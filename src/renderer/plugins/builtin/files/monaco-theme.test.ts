@@ -171,7 +171,7 @@ describe('monacoThemeName', () => {
 });
 
 describe('plugin themes with namespaced ids', () => {
-  const PLUGIN_ID = 'plugin:fall-themes:maple';
+  const PLUGIN_ID = 'plugin:test-fall:maple';
 
   it('registerAllMonacoThemes registers every builtin even with a namespaced plugin theme present', () => {
     registerTheme({ ...mockTheme, id: PLUGIN_ID as any, name: 'Maple' });

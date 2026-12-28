@@ -1,6 +1,7 @@
 /** Changing what is on a canvas: its tabs, cards, zones, connections, view and selection. Loading and saving them is in `canvas-store.ts`. */
 import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
 import type { StoreApi } from 'zustand';
+import { resolveThemeReplacement } from '../../../../shared/theme-replacements';
 import { rendererLog } from '../../renderer-logger';
 import type { CanvasView, CanvasInstance, ZoneCanvasView } from './canvas-types';
 import { useMcpBindingStore, type McpBindingEntry } from '../../../stores/mcpBindingStore';
@@ -357,7 +358,7 @@ export function canvasEditingActions(
       patchActive((canvas) => ({
         views: canvas.views.map((v) =>
           v.id === zoneId && v.type === 'zone'
-            ? { ...v, themeId } as ZoneCanvasView
+            ? { ...v, themeId: resolveThemeReplacement(themeId) } as ZoneCanvasView
             : v,
         ),
       }));

@@ -690,6 +690,17 @@ describe('annex-app-parity host handlers', () => {
     expect(deps.broadcastThemeChangedToAnnex).toHaveBeenCalledOnce();
   });
 
+  it('saves an old pack id as the built-in (#2755)', async () => {
+    const deps = makeDeps({ getBuiltinThemes: vi.fn(() => [{ id: 'maple', name: 'Maple', type: 'light' as const }]) });
+    const host = createAnnexAppParityHost(deps);
+    const read = await host.readTheme(() => true);
+    const expectedRevision = (read.body as { revision: string }).revision;
+
+    const saved = await host.saveTheme({ expectedRevision, themeId: 'plugin:fall-themes:maple' }, () => true);
+    expect((saved.body as { settings: { themeId: string } }).settings.themeId).toBe('maple');
+    expect(deps.recordThemeChanged).toHaveBeenCalledWith('maple');
+  });
+
   it('saves orchestrator settings with revision fence and maps LastAvailableCliError to 409', async () => {
     const deps = makeDeps();
     const host = createAnnexAppParityHost(deps);

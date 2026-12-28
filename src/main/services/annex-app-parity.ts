@@ -56,6 +56,7 @@ import {
 } from '../../shared/types';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays, type UsageSummaryOptions } from '../../shared/usage-summary';
 import { BUILTIN_THEMES } from '../../renderer/themes';
+import { resolveThemeReplacement } from '../../shared/theme-replacements';
 import { getAllProviders, getProvider } from '../orchestrators';
 import { getDiagNamespaces } from '../telemetry/diag';
 import { redactSecretValues } from '../telemetry/diag-redaction';
@@ -444,7 +445,8 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
     fields: ['themeId'],
     parse: ({ themeId }): ThemeId => {
       if (!isValidThemeIdInput(themeId)) return invalidBody();
-      return availableThemes().some((t) => t.id === themeId) ? themeId : answerWith(refuse(400, 'invalid_theme', 'Theme is not installed on this computer.'));
+      const id = resolveThemeReplacement(themeId);
+      return availableThemes().some((t) => t.id === id) ? id : answerWith(refuse(400, 'invalid_theme', 'Theme is not installed on this computer.'));
     },
     save: (themeId, precondition) => deps.updateThemeSettings((current) => ({ ...current, themeId }), precondition),
     apply: (themeId) => {

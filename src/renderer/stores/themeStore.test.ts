@@ -678,7 +678,7 @@ describe('themeStore', () => {
     });
 
     it('pushes a pack theme with the colors it omits derived (#2472)', async () => {
-      const id = 'plugin:neon-themes:cyberpunk' as ThemeId;
+      const id = 'plugin:test-neon:cyberpunk' as ThemeId;
       registerTheme({ ...NEON_CYBERPUNK_THEME, id } as unknown as ThemeDefinition);
       try {
         mockApp.syncActiveTheme.mockClear();
@@ -829,5 +829,39 @@ describe('themeStore', () => {
       // Cache was removed, not left stale
       expect(localStorageStore['clubhouse-theme-vars']).toBeUndefined();
     });
+  });
+});
+
+describe('replaced and missing themes (#2755)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockApp.getExperimentalSettings.mockResolvedValue({} as Record<string, boolean>);
+    useThemeStore.setState({ themeId: 'catppuccin-mocha', theme: THEMES['catppuccin-mocha'], experimentalGradients: true });
+  });
+
+  it('loads and saves an old pack id as the built-in, never showing a fallback', async () => {
+    mockApp.getTheme.mockResolvedValueOnce({ themeId: 'plugin:fall-themes:maple' });
+    await getState().loadTheme();
+    expect(getState().themeId).toBe('maple');
+    expect(applyTheme).toHaveBeenCalledExactlyOnceWith(THEMES.maple, expect.anything());
+
+    await getState().setTheme('plugin:neon-themes:cyberpunk' as ThemeId);
+    expect(getState().themeId).toBe('neon-cyberpunk');
+    expect(mockApp.saveTheme).toHaveBeenLastCalledWith({ themeId: 'neon-cyberpunk' });
+  });
+
+  it('shows Latte for a missing light theme, keeps the choice and returns to it', async () => {
+    const id = 'plugin:acme:dawn' as ThemeId;
+    mockApp.getTheme.mockResolvedValueOnce({ themeId: id, themeType: 'light' } as never);
+    await getState().loadTheme();
+    expect(getState()).toMatchObject({ themeId: id, theme: THEMES['catppuccin-latte'] });
+    try {
+      registerTheme({ ...THEMES['catppuccin-latte'], id, name: 'Dawn' });
+      expect(getState().theme.id).toBe(id);
+      unregisterTheme(id);
+      expect(getState()).toMatchObject({ themeId: id, theme: THEMES['catppuccin-latte'] });
+    } finally {
+      unregisterTheme(id);
+    }
   });
 });

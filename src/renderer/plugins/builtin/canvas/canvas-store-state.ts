@@ -6,6 +6,7 @@ import { generateCanvasName } from '../../../../shared/name-generator';
 import type { CanvasWidgetFilter, CanvasWidgetHandle, CanvasWidgetMetadata, ScopedStorage } from '../../../../shared/plugin-types';
 import type { McpBindingEntry } from '../../../stores/mcpBindingStore';
 import { rendererLog } from '../../renderer-logger';
+import { resolveThemeReplacement } from '../../../../shared/theme-replacements';
 import { clampViewport, generateCanvasId } from './canvas-operations';
 import type { CanvasInstance, CanvasInstanceData, CanvasView, CanvasViewType, Position, Size, Viewport } from './canvas-types';
 import type { ZoneWireDefinition } from './zone-wire-store';
@@ -218,6 +219,7 @@ export function normalizeCanvasInstance(
         metadata: v.metadata ?? {},
         displayName: v.displayName ?? v.title ?? v.type ?? '',
         ...(v.type === 'zone' ? { containedViewIds: v.containedViewIds ?? [] } : {}),
+        ...(v.type === 'zone' && typeof v.themeId === 'string' ? { themeId: resolveThemeReplacement(v.themeId) } : {}),
       })) as CanvasView[];
     const rawViewport: Partial<Viewport> = (s.viewport && typeof s.viewport === 'object') ? s.viewport : {};
     const viewport = options.source === 'remote' && options.existing

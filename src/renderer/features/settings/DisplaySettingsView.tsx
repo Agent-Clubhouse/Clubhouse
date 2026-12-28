@@ -149,7 +149,7 @@ function ThemePicker({ themeId, applied, availableThemeIds, gradientsEnabled, on
       )}
       {current && (
         <p className={`${settingsHelp} mb-3`} data-testid="current-theme">
-          Using {current.name}, from {themeSource(current, pluginName).label}.
+          Using {current.name}, from {themeSource(current, pluginName, themes).label}.
           {!currentShown && (
             <>
               {' '}It's hidden by the search or filter.{' '}

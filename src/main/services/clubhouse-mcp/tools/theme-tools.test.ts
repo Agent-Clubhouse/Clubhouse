@@ -104,6 +104,16 @@ describe('set_theme', () => {
   });
 });
 
+describe('set_theme with an old pack id (#2755)', () => {
+  it('saves and reports the built-in', async () => {
+    await updateAgentGrantChanges('plain', () => ({ changes: [{ action: 'settings.app.write', target: { kind: 'app' }, mode: 'allow' }] }));
+    const result = await invoke('plain', 'plugin:neon-themes:cyberpunk');
+    expect(result.isError).toBeFalsy();
+    expect(JSON.stringify(result)).toContain('neon-cyberpunk');
+    expect(getSettings().themeId).toBe('neon-cyberpunk');
+  });
+});
+
 const setWrite = (mode: 'allow' | 'ask' | 'off') => updateAgentGrantChanges('plain', () => ({ changes: [{ action: 'settings.app.write', target: { kind: 'app' }, mode }] }));
 const onDisk = () => JSON.parse(fs.readFileSync(path.join(data.dir, 'theme-settings.json'), 'utf-8')).themeId as string;
 const asksPerson = (result: unknown) => JSON.stringify(result).includes('Needs you');

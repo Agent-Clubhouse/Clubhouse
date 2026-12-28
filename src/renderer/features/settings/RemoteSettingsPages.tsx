@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { VALID_LOG_LEVELS, VALID_LOG_RETENTIONS, type RemoteLoggingSettingsPatch } from '../../../shared/remote-app-parity';
 import type { RemoteTelemetryStatus } from '../../../shared/remote-telemetry-parity';
 import type { LogLevel, LogRetention } from '../../../shared/types';
+import type { RemoteThemeResponse } from '../../../shared/remote-app-parity';
+import { resolveThemeReplacement } from '../../../shared/theme-replacements';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useRemoteRead } from '../../hooks/useRemoteRead';
@@ -98,6 +100,13 @@ export function RemoteAboutSettingsView(page: RemotePageProps) {
   );
 }
 
+/** A host on an older version lists a pack theme beside its built-in: show the built-in only (#2755). */
+function remoteTheme({ settings, availableThemes }: RemoteThemeResponse) {
+  const listed = new Set(availableThemes.map((t) => t.id));
+  const shownAs = (id: string) => (listed.has(resolveThemeReplacement(id)) ? resolveThemeReplacement(id) : id);
+  return { selected: shownAs(settings.themeId), themes: availableThemes.filter((t) => shownAs(t.id) === t.id) };
+}
+
 export function RemoteDisplaySettingsView(page: RemotePageProps) {
   const { fingerprint, hostName, connected } = page;
   const controller = useHostSettings(page);
@@ -123,11 +132,11 @@ export function RemoteDisplaySettingsView(page: RemotePageProps) {
         {theme.error && <p role="alert" className={`${settingsError} mb-3`}>{theme.error}</p>}
         {theme.value && (
           <SettingsSelectField label="Theme" help={`Color theme on ${hostName}.`}
-            value={theme.value.settings.themeId}
+            value={remoteTheme(theme.value).selected}
             disabled={!connected || theme.saving}
             onChange={(value) => void saveTheme(value)}
             className="cursor-pointer"
-            options={theme.value.availableThemes.map((t) => ({ value: t.id, label: `${t.name}${t.source === 'plugin' ? ' (plugin)' : ''}` }))}
+            options={remoteTheme(theme.value).themes.map((t) => ({ value: t.id, label: `${t.name}${t.source === 'plugin' ? ' (plugin)' : ''}` }))}
           />
         )}
         <CatalogFields page={page} controller={controller} keys={['experimental.newChrome', ['experimental.themeGradients', 'Theme gradients & fonts'], 'app.restart']} />

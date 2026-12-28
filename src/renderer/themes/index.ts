@@ -9,6 +9,7 @@ import { tokyoNight } from './tokyo-night';
 import { gruvboxDark } from './gruvbox-dark';
 import { cyberpunk } from './cyberpunk';
 import { withCompletePalette } from '../../shared/theme-colors';
+import { isReplacedThemeId, resolveThemeReplacement } from '../../shared/theme-replacements';
 import { aurora, canyon, nightbloom, orchidDusk, mulberry, moonrise, seaglass, daybreak, peony, sweetPea, mist, bluebell } from './gradient-themes';
 import { FALL_THEMES } from './packs/fall';
 import { WINTER_THEMES } from './packs/winter';
@@ -74,8 +75,13 @@ function notifyListeners(): void {
   }
 }
 
-/** Apply and sync a full palette even for partial plugin themes (#2472). */
+/**
+ * Apply and sync a full palette even for partial plugin themes (#2472). A theme
+ * with a replacement is left out, so no list shows both; its id still finds the
+ * replacement through getTheme.
+ */
 export function registerTheme(theme: ThemeDefinition): void {
+  if (isReplacedThemeId(theme.id)) return;
   themeRegistry.set(theme.id, withCompletePalette(theme));
   notifyListeners();
 }
@@ -90,7 +96,7 @@ export function unregisterTheme(themeId: ThemeId): void {
 
 /** Get a theme by ID from the registry. */
 export function getTheme(id: ThemeId): ThemeDefinition | undefined {
-  return themeRegistry.get(id);
+  return themeRegistry.get(resolveThemeReplacement(id));
 }
 
 /** Get all registered theme IDs (builtins + plugins). */

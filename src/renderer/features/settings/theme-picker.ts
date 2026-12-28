@@ -3,6 +3,7 @@
  * Pure, so the picker's rules are tested without rendering.
  */
 import type { ThemeDefinition } from '../../../shared/types';
+import { OFFICIAL_PACK_COLLECTIONS } from '../../../shared/theme-replacements';
 
 export type ThemeKindFilter = 'all' | 'dark' | 'light';
 
@@ -25,41 +26,78 @@ export function pluginIdOf(themeId: string): string | null {
   return end > 0 ? rest.slice(0, end) : null;
 }
 
-/** Where a theme comes from: the originals, a built-in collection, or a plugin, by its name when known. */
-export function themeSource(theme: ThemeDefinition, pluginName: (pluginId: string) => string | undefined): { key: string; label: string } {
+type PluginName = (pluginId: string) => string | undefined;
+
+/** The collection an official pack's theme belongs to, when it is from one. */
+function packCollection(pluginId: string): string | undefined {
+  return Object.prototype.hasOwnProperty.call(OFFICIAL_PACK_COLLECTIONS, pluginId) ? OFFICIAL_PACK_COLLECTIONS[pluginId] : undefined;
+}
+
+const withoutSuffix = (label: string): string => label.replace(/ Themes$/, '');
+
+/**
+ * A plugin group's name: without a trailing " Themes", unless that would read
+ * the same as another group. `themes` is every theme, not just the shown ones,
+ * so a search never renames a group.
+ */
+function pluginLabel(pluginId: string, themes: readonly ThemeDefinition[], pluginName: PluginName): string {
+  const full = pluginName(pluginId) ?? pluginId;
+  const short = withoutSuffix(full);
+  const taken = [ORIGINAL_THEMES_LABEL, ...Object.values(OFFICIAL_PACK_COLLECTIONS)];
+  for (const theme of themes) {
+    const other = pluginIdOf(theme.id);
+    if (!other) taken.push(theme.collection ?? ORIGINAL_THEMES_LABEL);
+    else if (other !== pluginId && !packCollection(other)) taken.push(withoutSuffix(pluginName(other) ?? other), pluginName(other) ?? other);
+  }
+  return taken.some((label) => label.toLowerCase() === short.toLowerCase()) ? full : short;
+}
+
+/**
+ * Where a theme comes from: the originals, a built-in collection, or a plugin,
+ * by its name when known. A theme an official pack has added since it was
+ * built in joins that pack's collection, so a collection has one section.
+ */
+export function themeSource(
+  theme: ThemeDefinition,
+  pluginName: PluginName,
+  themes: readonly ThemeDefinition[] = [theme],
+): { key: string; label: string } {
   const pluginId = pluginIdOf(theme.id);
-  if (pluginId) return { key: `plugin:${pluginId}`, label: pluginName(pluginId) ?? pluginId };
-  if (theme.collection) return { key: `collection:${theme.collection}`, label: theme.collection };
+  const collection = pluginId ? packCollection(pluginId) : theme.collection;
+  if (collection) return { key: `collection:${collection}`, label: collection };
+  if (pluginId) return { key: `plugin:${pluginId}`, label: pluginLabel(pluginId, themes, pluginName) };
   return { key: 'original', label: ORIGINAL_THEMES_LABEL };
 }
 
 /**
  * The themes that match, in groups. Every word of the query must appear in
- * the theme's name, its group's label, or its type (`light`, `dark`). Groups
- * keep the order themes first appear in, which puts the originals and the
- * built-in collections first, and plugin groups follow, by name.
+ * the theme's name, its group's label (or its plugin's full name), "themes",
+ * or its type (`light`, `dark`). Groups keep the order themes first appear in,
+ * which puts the originals and the built-in collections first, and plugin
+ * groups follow, by name.
  */
 export function groupThemes(
   themes: readonly ThemeDefinition[],
-  options: { query: string; kind: ThemeKindFilter; pluginName: (pluginId: string) => string | undefined },
+  options: { query: string; kind: ThemeKindFilter; pluginName: PluginName },
 ): ThemeGroup[] {
   const words = options.query.toLowerCase().split(/\s+/).filter(Boolean);
   const builtIn: ThemeGroup[] = [];
   const plugins: ThemeGroup[] = [];
   const byKey = new Map<string, ThemeGroup>();
   for (const theme of themes) {
-    if (options.kind !== 'all' && (theme.type ?? 'dark') !== options.kind) continue;
-    const source = themeSource(theme, options.pluginName);
-    const haystack = `${theme.name} ${source.label} ${theme.type ?? 'dark'}`.toLowerCase();
-    if (!words.every((w) => haystack.includes(w))) continue;
+    const source = themeSource(theme, options.pluginName, themes);
     let group = byKey.get(source.key);
     if (!group) {
       group = { key: source.key, label: source.label, themes: [] };
       byKey.set(source.key, group);
       (source.key.startsWith('plugin:') ? plugins : builtIn).push(group);
     }
-    group.themes.push(theme);
+    if (options.kind !== 'all' && (theme.type ?? 'dark') !== options.kind) continue;
+    const pluginId = pluginIdOf(theme.id);
+    const fullName = pluginId ? options.pluginName(pluginId) ?? pluginId : '';
+    const haystack = `${theme.name} ${source.label} ${fullName} themes ${theme.type ?? 'dark'}`.toLowerCase();
+    if (words.every((w) => haystack.includes(w))) group.themes.push(theme);
   }
   plugins.sort((a, b) => a.label.localeCompare(b.label));
-  return [...builtIn, ...plugins];
+  return [...builtIn, ...plugins].filter((group) => group.themes.length > 0);
 }

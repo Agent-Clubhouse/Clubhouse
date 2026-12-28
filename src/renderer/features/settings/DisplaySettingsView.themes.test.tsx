@@ -64,9 +64,9 @@ describe('theme picker with 56 built-ins and plugin themes (#2754)', () => {
     await show([...builtinIds, ...pluginIds]);
     expect(cards()).toHaveLength(61);
     const headings = within(screen.getByTestId('theme-picker')).getAllByRole('heading', { level: 4 }).map((h) => h.textContent);
-    expect(headings).toEqual(['Clubhouse', 'Gradients', 'Fall', 'Winter', 'Spring', 'Summer', 'Ocean', 'Tech Modern', 'Neon', 'Acme Themes', 'Beta Colors']);
+    expect(headings).toEqual(['Clubhouse', 'Gradients', 'Fall', 'Winter', 'Spring', 'Summer', 'Ocean', 'Tech Modern', 'Neon', 'Acme', 'Beta Colors']);
     // Every group is a named region, Tech Modern's space included.
-    for (const name of ['Clubhouse', 'Tech Modern', 'Acme Themes']) expect(screen.getByRole('region', { name })).toBeInTheDocument();
+    for (const name of ['Clubhouse', 'Tech Modern', 'Acme']) expect(screen.getByRole('region', { name })).toBeInTheDocument();
     const gradients = screen.getByRole('region', { name: 'Gradients' });
     expect(within(gradients).getAllByRole('button').map((b) => b.textContent)).toEqual(['Aurora', 'Canyon', 'Nightbloom', 'Orchid Dusk', 'Mulberry', 'Moonrise', 'Seaglass', 'Daybreak', 'Peony', 'Sweet Pea', 'Mist', 'Bluebell']);
     const winter = screen.getByRole('region', { name: 'Winter' });

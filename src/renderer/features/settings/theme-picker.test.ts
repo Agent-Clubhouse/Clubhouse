@@ -28,7 +28,7 @@ describe('theme picker grouping (#2754)', () => {
     const groups = groupThemes(all, { query: '', kind: 'all', pluginName });
     expect(groups.map((g) => g.label)).toEqual([
       'Clubhouse', 'Gradients', 'Fall', 'Winter', 'Spring', 'Summer', 'Ocean', 'Tech Modern', 'Neon',
-      'Acme Themes', 'Beta Colors', 'unnamed-pack', 'Zeta',
+      'Acme', 'Beta Colors', 'unnamed-pack', 'Zeta',
     ]);
     expect(groups[0].themes).toHaveLength(9);
     expect(groups.flatMap((g) => g.themes)).toHaveLength(61);
@@ -51,5 +51,36 @@ describe('theme picker grouping (#2754)', () => {
     expect(light.every((t) => t.type === 'light')).toBe(true);
     const typeless = { ...pluginThemes[0], id: 'plugin:x:y', type: undefined } as unknown as ThemeDefinition;
     expect(groupThemes([typeless], { query: '', kind: 'dark', pluginName }).flatMap((g) => g.themes)).toEqual([typeless]);
+  });
+});
+
+describe('one section for each collection (#2755)', () => {
+  const themes = [
+    ...builtins,
+    plugin('fall-themes', 'new-leaf', 'New Leaf', 'light'),
+    plugin('their-fall', 'maple', 'Maple', 'dark'),
+    plugin('solo-pack', 'one', 'One', 'dark'),
+  ];
+  const packNames: Record<string, string> = { 'fall-themes': 'Fall Themes', 'their-fall': 'Fall Themes', 'solo-pack': 'Solo Themes' };
+  const options = { query: '', kind: 'all' as const, pluginName: (id: string) => packNames[id] };
+  const labels = (query: string, kind: 'all' | 'dark' | 'light' = 'all') => groupThemes(themes, { ...options, query, kind }).map((g) => g.label);
+
+  it('puts an official pack addition in its collection', () => {
+    const fall = groupThemes(themes, options).filter((g) => g.key === 'collection:Fall');
+    expect(fall).toHaveLength(1);
+    expect(fall[0].themes.map((t) => t.name)).toContain('New Leaf');
+  });
+
+  it('drops a trailing "Themes" unless another section has that name', () => {
+    expect(labels('').slice(-2)).toEqual(['Fall Themes', 'Solo']);
+  });
+
+  it('keeps each name and place while searching and filtering', () => {
+    expect(labels('maple')).toEqual(['Fall', 'Fall Themes']);
+    expect(labels('fall themes')).toEqual(['Fall', 'Fall Themes']);
+    expect(labels('solo themes', 'dark')).toEqual(['Solo']);
+    expect(labels('new leaf')).toEqual(['Fall']);
+    expect(labels('fall themes', 'light')).toEqual(['Fall']);
+    expect(labels('neon themes')).toEqual(['Neon']);
   });
 });

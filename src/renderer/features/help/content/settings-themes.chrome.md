@@ -24,7 +24,7 @@ Older themes and plugins work too. When a highlight is missing or hard to read, 
 
 ## Theme collections
 
-The theme picker groups themes by where they come from. The originals are under **Clubhouse**, each collection under its own name, and themes from plugins come last, under each plugin's name. Themes are dark unless marked light.
+The theme picker groups themes by where they come from, with one section for each. The originals are under **Clubhouse**, each collection under its own name, and themes from plugins come last, under each plugin's name. A plugin name's trailing "Themes" is left off unless another section has the same name. Themes are dark unless marked light.
 
 | Collection | Themes |
 |------------|--------|
@@ -37,11 +37,15 @@ The theme picker groups themes by where they come from. The originals are under 
 | **Tech Modern** | Redmond, Mountain View (light), Cupertino (light), AI Lab (light), Seattle |
 | **Neon** | Neon Cyberpunk, Synthwave, Neon Tokyo, Electric, Vaporwave (light) |
 
-These started as separate theme packs. Some of their colors were adjusted so text, notices and code stay readable. If your saved theme isn't installed any more, the picker says so and shows another one until you pick a theme.
+These started as separate theme packs. Some of their colors were adjusted so text, notices and code stay readable.
+
+If you still have one of those packs installed, its themes aren't listed a second time. A theme you'd picked from a pack, for the app or for a canvas zone, now uses the built-in copy, even if the pack is off or removed. The pack's Cyberpunk is **Neon Cyberpunk**; the original **Cyberpunk** is unchanged. Clubhouse tells you once when it moves your app theme. Your packs and their files are left as they are.
+
+If your saved theme isn't installed, the picker says so and shows Catppuccin Latte or Mocha, matching light or dark when Clubhouse knows which yours was. Your choice is kept, so it comes back when you reinstall it. A theme saved by an earlier version may show Mocha after a restart even if it was light.
 
 ## Finding a theme
 
-**Search themes** matches a theme's name, its group, or "light" and "dark". **Show** narrows the list to **All themes**, **Dark** or **Light**. The line above the list says which theme you're using, and **Show all themes** brings it back when a search hides it.
+**Search themes** matches a theme's name, its group, or "light" and "dark", so "fall themes" finds the Fall collection. **Show** narrows the list to **All themes**, **Dark** or **Light**. The line above the list says which theme you're using, and **Show all themes** brings it back when a search hides it.
 
 **Theme gradients & fonts** lets a theme use its own font families and background gradients, including themes from plugins. Turn it off to keep every theme to its colors and the standard fonts.
 

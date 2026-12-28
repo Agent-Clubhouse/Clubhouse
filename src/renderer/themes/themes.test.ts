@@ -781,7 +781,7 @@ describe('Moonrise, Seaglass, Peony, Sweet Pea and Bluebell', () => {
 });
 
 describe('registerTheme color fallbacks (#2472)', () => {
-  const id = 'plugin:neon-themes:cyberpunk' as ThemeId;
+  const id = 'plugin:test-neon:cyberpunk' as ThemeId;
   afterEach(() => unregisterTheme(id));
 
   it('derives the colors a pack theme omits', () => {
