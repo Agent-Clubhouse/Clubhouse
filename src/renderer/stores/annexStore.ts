@@ -72,6 +72,23 @@ function trackWrite(write: Promise<unknown>): Promise<void> | undefined {
   return previous;
 }
 
+async function readSettingsAfterFailure(
+  operation: number,
+  previous: Promise<void> | undefined,
+): Promise<AnnexSettings | undefined> {
+  if (operation !== generation) return;
+  // Prior writes can still supply a confirmed fallback if the readback fails.
+  await previous;
+  if (operation !== generation) return;
+  try {
+    const saved = await window.clubhouse.annex.getSettings();
+    if (saved && operation === generation) confirm(operation, saved);
+  } catch {
+    // telemetry-exempt: use the last confirmed settings and let the caller surface the mutation failure.
+  }
+  return operation === generation ? confirmed.settings : undefined;
+}
+
 export const useAnnexStore = create<AnnexStoreState>((set) => ({
   settings: DEFAULT_SETTINGS,
   status: DEFAULT_STATUS,
@@ -110,18 +127,9 @@ export const useAnnexStore = create<AnnexStoreState>((set) => ({
       await write;
     } catch {
       // telemetry-exempt: main reports persistence errors and the latest failure shows a toast.
-      if (operation !== generation) return;
-      // Prior writes can still supply a confirmed fallback if the readback fails.
-      await previous;
-      if (operation !== generation) return;
-      try {
-        const saved = await window.clubhouse.annex.getSettings();
-        if (saved && operation === generation) confirm(operation, saved);
-      } catch {
-        // telemetry-exempt: use the last confirmed settings and show the save failure.
-      }
-      if (operation === generation) {
-        set({ settings: confirmed.settings });
+      const saved = await readSettingsAfterFailure(operation, previous);
+      if (saved && operation === generation) {
+        set({ settings: saved });
         useToastStore.getState().addToast('Couldn’t save Annex settings. Try again.', 'error');
       }
     } finally {
@@ -146,10 +154,16 @@ export const useAnnexStore = create<AnnexStoreState>((set) => ({
         const { alias, deviceName } = confirmed.settings;
         confirm(operation, { ...DEFAULT_SETTINGS, alias, deviceName });
       });
-    trackWrite(write);
+    const previous = trackWrite(write);
     try {
-      // A reset that didn't finish rejects, so the caller can't take it for done.
-      await write;
+      try {
+        await write;
+      } catch (error) {
+        const saved = await readSettingsAfterFailure(operation, previous);
+        if (saved && operation === generation) set({ settings: saved });
+        // The reset UI must still see the original failure.
+        throw error;
+      }
       if (operation !== generation) return;
       set({ settings: confirmed.settings, status: DEFAULT_STATUS, devices: [] });
       try {

@@ -280,11 +280,37 @@ describe('annexStore', () => {
     });
 
     it('rejects and keeps what is shown when the reset fails', async () => {
-      useAnnexStore.setState({ settings: { ...DEFAULT_SETTINGS, enableServer: true } });
+      const saved = { ...DEFAULT_SETTINGS, enableServer: true };
+      await getState().saveSettings(saved);
+      mockAnnex.getSettings.mockResolvedValueOnce(saved);
       purge.mockRejectedValueOnce(new Error('no copy'));
       await expect(getState().purgeServerConfig()).rejects.toThrow('no copy');
+      expect(getState().settings).toEqual(saved);
+    });
+
+    it.each([true, false])('clears a rejected optimistic save when the newer reset also fails (readback succeeds: %s)', async (readbackSucceeds) => {
+      const failingSave = deferred();
+      const failingReset = deferred();
+      mockAnnex.saveSettings.mockReturnValueOnce(failingSave.promise);
+      purge.mockReturnValueOnce(failingReset.promise);
+      const saved = { ...DEFAULT_SETTINGS, alias: 'Persisted in main' };
+      if (readbackSucceeds) mockAnnex.getSettings.mockResolvedValueOnce(saved);
+      else mockAnnex.getSettings.mockRejectedValueOnce(new Error('read failed'));
+
+      const saving = getState().saveSettings({ ...DEFAULT_SETTINGS, enableServer: true });
       expect(getState().settings.enableServer).toBe(true);
-      expect(mockAnnex.getSettings).not.toHaveBeenCalled();
+      const resetting = getState().purgeServerConfig();
+      const resetError = new Error('no copy');
+      const rejected = expect(resetting).rejects.toBe(resetError);
+      await vi.waitFor(() => expect(purge).toHaveBeenCalledOnce());
+
+      failingSave.reject(new Error('disk full'));
+      await saving;
+      failingReset.reject(resetError);
+      await rejected;
+
+      expect(getState().settings).toEqual(readbackSucceeds ? saved : DEFAULT_SETTINGS);
+      expect(mockAnnex.getSettings).toHaveBeenCalledOnce();
     });
 
     it('resolves once the reset finished, even if reading the settings back fails', async () => {
