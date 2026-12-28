@@ -14,7 +14,7 @@
       "overrideMinutes": 0
     },
     "projectMcps": {
-      "title": "Project MCP defaults apply until an agent makes its own selection",
+      "title": "Saved agent MCP selections take precedence over project defaults",
       "projectSelection": ["project-notes"],
       "agentSelection": []
     },
@@ -23,9 +23,9 @@
       "expected": { "stored": null, "effective": [], "source": "default", "state": "ok" }
     },
     "failedAnnexSave": {
-      "title": "A failed Annex preference save leaves the previous setting in effect",
-      "saved": false,
-      "attempted": true
+      "title": "A failed Annex Network save preserves the previous preference",
+      "saved": { "enableServer": false, "enableClient": false },
+      "attempted": { "enableServer": true, "enableClient": true, "networkEnabled": true }
     }
   },
   "capabilities": {
@@ -33,6 +33,8 @@
       "title": "Generic discovery advertises reading without offering editing or preview",
       "schemaVersion": 1,
       "readableKey": "agent.cli.effort",
+      "agentId": "agent-with-effort",
+      "savedEffort": "high",
       "expectedOperations": {
         "read": { "tool": "read_settings", "select": "listed-sections-or-keys" },
         "preview": "not-provided-by-generic-settings",

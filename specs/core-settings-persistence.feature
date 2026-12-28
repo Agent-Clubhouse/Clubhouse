@@ -19,30 +19,28 @@ Feature: Core settings persistence
     When I set the agent back to inherit
     Then the app's twenty-minute timeout applies to that agent again
 
-  Scenario: Project MCP defaults apply until an agent makes its own selection
-    Given a project has selected a default set of MCP servers
-    And an agent in that project inherits those defaults
-    When I reopen the settings for that agent
-    Then its effective selection is the project's default set
-    When I give the agent its own empty selection
-    Then no MCP servers are selected for that agent
-    And other agents can still inherit the project's selection
+  Scenario: Saved agent MCP selections take precedence over project defaults
+    Given a project already has a saved default selection of MCP servers
+    And one agent has no saved selection of its own
+    And another agent already has an explicitly empty saved selection
+    When I read the configured MCP selections for both agents
+    Then the first agent's effective selection is the project's saved selection
+    And the second agent's effective selection is empty
 
   Scenario: An unconfigured project has no default MCP selection
-    Given I have a project with no saved MCP defaults
-    And an agent in that project inherits the project's selection
-    When I inspect the agent's configured MCP servers
-    Then the effective selection is empty
-    And it is shown as the default rather than a saved agent choice
+    Given a project has no saved default selection of MCP servers
+    And an agent in that project has no saved selection of its own
+    When I read the agent's configured MCP selection
+    Then the readback reports an empty effective selection
+    And there is no saved agent choice
 
-  Scenario: A failed Annex preference save leaves the previous setting in effect
-    Given I have a saved Annex setting that leaves inbound connections off
-    And Clubhouse cannot save a change to that setting
-    When I try to turn on inbound connections
-    Then saving fails
-    And inbound connections remain off in the settings readback
+  Scenario: A failed Annex Network save preserves the previous preference
+    Given the saved preference has Annex Network off on this computer
+    And Clubhouse cannot persist changes to that preference
+    When I try to save Annex Network as on
+    Then reading back the saved preference still shows Annex Network off
     When saving works again and I retry the change
-    Then the new preference is available after reopening Clubhouse
+    Then the saved preference reads back as on after reopening Clubhouse
 
   Scenario: A missing theme pack has a temporary matching fallback
     Given I selected a light theme from a theme pack

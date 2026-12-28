@@ -37,14 +37,15 @@ Feature: First run and launch
   Scenario: A dismissed tour stays dismissed and can reopen from Help
     Given the new-user tour is open and I have no projects
     When I dismiss the tour
-    Then Get started is visible in the main workspace
+    Then the main workspace shows the welcome page with steps to get started
     When I reopen Clubhouse
     Then the tour stays closed
     When I open the welcome tour from Help
     Then the new-user tour starts from the welcome page
 
   Scenario: An upgrade with saved projects keeps existing work within reach
-    Given Clubhouse has saved projects and I have not seen the current welcome tour
+    Given Clubhouse has saved projects
+    And the current welcome tour has never opened on this profile
     When I open Clubhouse after upgrading
     Then I see the returning-user tour
     And the tour omits the Get started stop for an empty workspace

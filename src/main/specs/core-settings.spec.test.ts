@@ -6,7 +6,7 @@ import fixtures from '../../../specs/fixtures/core-settings.json';
 import { readAgentMcpIdsForSettings, readProjectMcpIdsForSettings, writeDefaultMcps } from '../services/agent-settings-service';
 import * as annex from '../services/annex-settings';
 import { chatIdleSettings, readAgentIdleSettings, readAppIdleSettings } from '../services/chat-idle-settings';
-import { listSettings } from '../services/settings-read-service';
+import { listSettings, readSettings } from '../services/settings-read-service';
 import { resetAllSettingsStoresForTests } from '../services/settings-store';
 import { DEFAULT_UPDATE_SETTINGS, getSettings, saveSettings } from '../services/update-settings';
 import { saveUpdatePreferences } from '../services/update-settings-control';
@@ -72,7 +72,6 @@ it(persistence.projectMcps.title, async () => {
   const configured = await readProjectMcpIdsForSettings(project);
   expect(readAgentMcpIdsForSettings(undefined, configured)).toMatchObject({ effective: projectSelection, source: 'project' });
   expect(readAgentMcpIdsForSettings(agentSelection, configured)).toMatchObject({ effective: agentSelection, source: 'agent' });
-  expect(readAgentMcpIdsForSettings(undefined, configured)).toMatchObject({ effective: projectSelection, source: 'project' });
 });
 
 it(persistence.unsetMcps.title, async () => {
@@ -83,25 +82,39 @@ it(persistence.unsetMcps.title, async () => {
 
 it(persistence.failedAnnexSave.title, async () => {
   const { saved, attempted } = persistence.failedAnnexSave;
-  await annex.saveSettings({ ...annex.getSettings(), enableServer: saved });
+  await annex.saveSettings({ ...annex.getSettings(), ...saved });
   const file = path.join(profile, 'annex-settings.json');
   const original = path.join(profile, 'original-annex-settings.json');
   fs.renameSync(file, original);
   fs.mkdirSync(file); // The destination cannot be replaced by a file.
-  await expect(annex.updateSettings((current) => ({ ...current, enableServer: attempted }))).rejects.toThrow();
-  expect(annex.getSettings().enableServer).toBe(saved);
+  await expect(annex.updateSettings((current) => ({ ...current, ...attempted }))).rejects.toThrow();
+  expect(annex.getSettings()).toMatchObject(saved);
   fs.rmdirSync(file);
   fs.renameSync(original, file);
-  await annex.updateSettings((current) => ({ ...current, enableServer: attempted }));
   resetAllSettingsStoresForTests();
-  expect(annex.getSettings().enableServer).toBe(attempted);
+  expect(annex.getSettings()).toMatchObject(saved);
+  await annex.updateSettings((current) => ({ ...current, ...attempted }));
+  resetAllSettingsStoresForTests();
+  expect(annex.getSettings()).toMatchObject(attempted);
 });
 
 it(capabilities.discovery.title, async () => {
-  const { schemaVersion, readableKey, expectedOperations } = capabilities.discovery;
+  const { schemaVersion, readableKey, agentId, savedEffort, expectedOperations } = capabilities.discovery;
+  const projectRecord = { id: 'spec-project', name: 'Spec project', path: project };
+  fs.writeFileSync(path.join(profile, 'projects.json'), JSON.stringify({ version: 1, projects: [projectRecord] }));
+  fs.mkdirSync(path.join(project, '.clubhouse'));
+  fs.writeFileSync(path.join(project, '.clubhouse', 'agents.json'), JSON.stringify([
+    { id: agentId, name: 'Spec agent', color: 'indigo', createdAt: '2026-12-01T00:00:00Z', effort: savedEffort },
+  ]));
   const catalog = await listSettings(dispatcher, schemaVersion);
   expect(catalog).toMatchObject({ schema_version: schemaVersion, operations: expectedOperations });
   expect(catalog.sections.flatMap(({ keys }) => keys)).toContain(readableKey);
+  const readback = await readSettings(dispatcher, { schemaVersion, select: [readableKey], agentIds: [agentId], detail: true });
+  expect(readback.targets).toMatchObject([{
+    target: 'agent',
+    id: agentId,
+    settings: { [readableKey]: { stored: savedEffort, source: 'agent' } },
+  }]);
 });
 
 it(capabilities.ordinaryAgent.title, async () => {
