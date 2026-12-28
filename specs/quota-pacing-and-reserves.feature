@@ -1,0 +1,52 @@
+Feature: Quota pacing and reserves
+  Auto can prefer eligible work before quota resets while protecting saved reserves.
+  Desktop calculates quota projections for the paired phone to display while current.
+
+  Scenario: A five-hour window can protect the reserve before weekly quota runs low
+    Given a provider reserves 20% in each applicable window
+    And its weekly usage is 30% while its five-hour usage is 80%
+    When an Auto helper is requested
+    Then the provider is held back at its reserve
+    And the explanation identifies the five-hour window
+
+  Scenario: An earlier reset can take precedence within reserves
+    Given reset-aware routing is enabled with a 20% reserve
+    And Claude Code has used 40% and resets in 12 hours
+    And Codex has used 20% and resets in four days
+    When an Auto helper is requested
+    Then it chooses Claude Code for its approaching reset
+    And the choice still accounts for the saved reserve
+
+  Scenario: An unreadable short window does not count as a weekly-only plan
+    Given two plans have the same weekly usage and approaching reset
+    And one normally reports a five-hour window that cannot be read
+    And the other has only a weekly window
+    When Clubhouse assesses quota pacing
+    Then only the weekly-only plan gets the weekly-only pacing assessment
+
+  Scenario: The short-window ratio explains weekly allowance at risk
+    Given a plan has two hours until both its weekly and five-hour limits reset
+    And its usable weekly allowance needs more than two short-window equivalents
+    When Clubhouse uses the default three-to-one ratio to assess pacing
+    Then the assessment identifies weekly allowance at risk of going unused
+    And it marks the approaching reset as urgent
+
+  Scenario: A quota projection expires as the reading ages
+    Given three recent weekly readings from the same reset window show a steady rate
+    When I review the two-hour projection on Desktop or Clubhouse Go
+    Then it shows the projected amount used at reset
+    When the newest reading is more than 30 minutes old
+    Then the projection is no longer current
+
+  Scenario: A reset needs a fresh reading before a reserve can admit work
+    Given a provider had reached its reserve in a five-hour window that has just reset
+    When Auto checks the provider before a fresh reading arrives
+    Then the provider is held back because its quota is incomplete
+    When a fresh reading for the new window shows usage below the reserve
+    Then the provider can accept a new Auto helper
+
+  Scenario: A weekly-only plan does not need a short-window ratio
+    Given a plan reports only a weekly limit with 30% used
+    And the weekly window resets in 12 hours
+    When Clubhouse assesses its quota pacing
+    Then the assessment identifies the approaching weekly reset without a short-window ratio
