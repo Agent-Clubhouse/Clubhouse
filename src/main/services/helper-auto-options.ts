@@ -111,7 +111,7 @@ async function poolOptions(
       }
       if (rechecked.clearedReason) cooldownCleared[provider] ??= rechecked.clearedReason;
       currentRaw = await readProviderQuota(provider, { model: base.cell.cell.model });
-      pool = poolQuota(provider, currentRaw, pool.id, now);
+      pool = poolQuota(provider, currentRaw, pool.id, Date.now());
     }
     const isHome = resolvedHome !== undefined && pool.id === resolvedHome;
     const activeBuckets = currentRaw.buckets ?? buckets;
@@ -185,14 +185,14 @@ export async function prepareAuto(request: StartPlanRequest): Promise<StartPlanR
         return resolved ? { resolved, configuredCell } : null;
       },
       readQuota: async ({ resolved, configuredCell }) => {
-        const now = Date.now();
-        const modelForGroup = antigravityRoutingModel(provider, resolved.cell.model, now);
         const raw = await readProviderQuota(provider, { model: resolved.cell.model });
-        const pooled = await poolOptions({ provider, cell: resolved, configuredCell }, raw, modelForGroup, now, poolSkips, cooldownCleared);
+        const readNow = Date.now();
+        const modelForGroup = antigravityRoutingModel(provider, resolved.cell.model, readNow);
+        const pooled = await poolOptions({ provider, cell: resolved, configuredCell }, raw, modelForGroup, readNow, poolSkips, cooldownCleared);
         if (pooled) {
           return { quota: raw, value: pooled, refusalReason: pooled.length === 0 ? poolSkips.find((p) => p.provider === provider)?.code ?? 'quota_incomplete' : null };
         }
-        const quota = antigravityAutoQuota(provider, raw, now, modelForGroup ? { model: modelForGroup } : {});
+        const quota = antigravityAutoQuota(provider, raw, readNow, modelForGroup ? { model: modelForGroup } : {});
         const incomplete = providerDescriptor(provider)?.helperRouting.requireKnownWeeklyQuota === true && (quota.state === 'unknown' || !quota.weekly);
         return { quota, value: incomplete ? [] : [{ provider, cell: resolved, configuredCell, quota, key: candidateKey(provider) }], refusalReason: incomplete ? 'quota_incomplete' as const : autoQuotaRefusal(quota) };
       },
