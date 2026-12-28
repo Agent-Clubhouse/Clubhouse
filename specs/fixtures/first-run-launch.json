@@ -1,0 +1,36 @@
+{
+  "unavailableStatus": {
+    "title": "The local startup choice works when startup status is unavailable",
+    "annexSettings": { "enableServer": true },
+    "chooseSafeMode": false
+  },
+  "slowStatus": {
+    "title": "A slow startup status service cannot choose for me",
+    "setupTimeoutMs": 1000,
+    "chooseSafeMode": true
+  },
+  "quit": {
+    "title": "Quitting retires the pending startup choice",
+    "lateChoice": false
+  },
+  "freshTour": {
+    "title": "A fresh profile opens the new-user tour",
+    "projectCount": 0,
+    "currentVersion": "1.0.0",
+    "expectedVariant": "new",
+    "expectedLastStop": "start"
+  },
+  "dismissedTour": {
+    "title": "A dismissed tour stays dismissed and can reopen from Help",
+    "projectCount": 0,
+    "currentVersion": "1.0.0",
+    "variant": "new"
+  },
+  "upgradeTour": {
+    "title": "An upgrade with saved projects keeps existing work within reach",
+    "projectCount": 1,
+    "currentVersion": "1.0.0",
+    "lastSeenVersion": "0.42.0",
+    "expectedVariant": "upgrade"
+  }
+}
