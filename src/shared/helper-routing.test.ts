@@ -201,6 +201,36 @@ describe('classifyQuota', () => {
     expect(classifyQuota([week(10, { asOf: NOW - 60_000 }), hours(10)], NOW).asOf).toBe(new Date(NOW - 60_000).toISOString());
   });
 
+  it('uses a current short reading while retaining evidence of a future-dated weekly window', () => {
+    expect(classifyQuota([week(99, { asOf: NOW + 60_000, limitReached: true }), hours(10)], NOW)).toMatchObject({
+      state: 'known', limitingWindow: 'fiveHour', asOf: new Date(NOW).toISOString(),
+      weekly: null, fiveHour: { usedPercent: 10 }, incompleteWindows: ['weekly'],
+    });
+  });
+
+  it.each([NOW + 60_000, NaN, Infinity, -Infinity, -Number.MAX_VALUE])('rejects an invalid reading time of %s', (asOf) => {
+    const invalid = week(5, { asOf });
+    expect(classifyQuota([invalid], NOW)).toEqual({
+      state: 'unknown', unknownReason: 'read_failed', asOf: null,
+      weekly: null, fiveHour: null, incompleteWindows: ['weekly'],
+    });
+    const old = NOW - QUOTA_STALE_MS - 1;
+    expect(classifyQuota([invalid, hours(10, { asOf: old })], NOW)).toMatchObject({
+      state: 'unknown', unknownReason: 'read_failed', asOf: new Date(old).toISOString(),
+      incompleteWindows: ['weekly', 'fiveHour'],
+    });
+  });
+
+  it.each([
+    { usedPercent: NaN }, { usedPercent: Infinity }, { usedPercent: -1 }, { usedPercent: 101 },
+    { resetsAt: NaN }, { resetsAt: Infinity }, { resetsAt: Number.MAX_VALUE },
+  ])('omits an invalid weekly window from the view and classification (%j)', (extra) => {
+    expect(classifyQuota([week(5, extra)], NOW)).toMatchObject({
+      state: 'unknown', unknownReason: 'read_failed', asOf: new Date(NOW).toISOString(),
+      weekly: null, incompleteWindows: ['weekly'],
+    });
+  });
+
   it('a model\'s limit is shown but only counts when that model is chosen, by exact name', () => {
     const windows = [week(10), { name: 'week:Fable', usedPercent: 99, resetsAt: NOW + 1000, asOf: NOW }, { name: 'week_opus', usedPercent: 96, asOf: NOW }];
     expect(classifyQuota(windows, NOW)).toMatchObject({

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { antigravityAutoQuota, classifyQuota, type QuotaWindow } from '../helper-routing';
+import { antigravityAutoQuota, classifyQuota, type QuotaView, type QuotaWindow } from '../helper-routing';
 import { isProjectionCurrent, projectQuota, PROJECTION_LOOKBACKS, quotaBars } from '../quota-pace';
 
 interface Fixture<Input, Expected> {
@@ -21,6 +21,10 @@ const fixtures = JSON.parse(readFileSync('specs/fixtures/smart-routing-and-quota
   selection: { scenario: string }[];
   budgetSelection: { scenario: string }[];
   pacing: { scenario: string }[];
+  quotaReadings: Fixture<
+    { nowMs: number; windows: QuotaWindow[] },
+    Omit<QuotaView, 'source' | 'refreshAfterSeconds'>
+  >[];
   buckets: Fixture<
     { nowMs: number; provider: string; model: string; windows: QuotaWindow[] },
     { state: string; scopedUsedPercent: number; bars: BucketBar[] }
@@ -40,7 +44,11 @@ function expectScenarioTitles(file: string, cases: { scenario: string }[]) {
 it('binds the named fixtures to the smart routing and quota pacing scenarios', () => {
   expect(fixtures.schemaVersion).toBe(1);
   expectScenarioTitles('specs/smart-routing-selection.feature', [...fixtures.selection, ...fixtures.buckets]);
-  expectScenarioTitles('specs/quota-pacing-and-reserves.feature', [...fixtures.budgetSelection, ...fixtures.pacing, ...fixtures.projections]);
+  expectScenarioTitles('specs/quota-pacing-and-reserves.feature', [...fixtures.budgetSelection, ...fixtures.pacing, ...fixtures.quotaReadings, ...fixtures.projections]);
+});
+
+it.each(fixtures.quotaReadings)('$scenario', ({ inputs, expected }) => {
+  expect(classifyQuota(inputs.windows, inputs.nowMs)).toEqual(expected);
 });
 
 it.each(fixtures.buckets)('$scenario', ({ inputs, expected }) => {
