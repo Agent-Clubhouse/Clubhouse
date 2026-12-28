@@ -642,6 +642,7 @@ export class AgentLaunch {
     if (this.params.kind !== 'durable') setMcpCallerQuick(this.params.agentId, this.params.projectPath);
     else setMcpCaller(this.params.agentId, this.params.projectPath, this.durableConfig);
     this.facts.model = this.params.model;
+    agentRegistry.setModel?.(this.params.agentId, this.params.model ?? null);
     if (this.params.kind === 'durable' && this.durableConfig?.contextWindow && !this.durableAutoSwitched && !this.helperCliChanged) {
       const { value, notice } = await contextWindowForLaunch(this.params.projectPath, this.provider.id, this.params.agentId, this.params.model, this.durableConfig.contextWindow);
       this.params = { ...this.params, contextWindow: value, contextWindowNotice: notice };

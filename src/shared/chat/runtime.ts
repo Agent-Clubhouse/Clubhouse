@@ -207,6 +207,8 @@ export interface RuntimePendingSnapshot {
   hasActiveTurn: boolean;
   /** Number of currently running/in-flight tool calls (#4766). */
   inFlightToolCount?: number;
+  /** Live active model id for the current session, or `null` when explicitly unknown/default. Omitted when the runtime does not report a model. */
+  activeModel?: string | null;
 }
 
 /** Freeze handle that serializes client-queue mutations across stop preservation (#4765). */

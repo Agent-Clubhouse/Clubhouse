@@ -381,6 +381,24 @@ describe('agent-registry', () => {
       agentRegistry.untrack('la-2');
       expect(isOrchestrationEnabled('la-2')).toBe(false);
     });
+
+    it('tracks and normalizes the live active model on a registration', () => {
+      agentRegistry.register('m-1', { projectPath: path.join('p', 'a'), orchestrator: 'antigravity-cli', runtime: 'chat' });
+      expect(agentRegistry.get('m-1')?.model).toBeUndefined();
+      agentRegistry.setModel('m-1', ' gemini-3-pro ');
+      expect(agentRegistry.get('m-1')?.model).toBe('gemini-3-pro');
+      agentRegistry.setModel('m-1', 'default');
+      expect(agentRegistry.get('m-1')?.model).toBeNull();
+      agentRegistry.setModel('m-1', 'claude-opus-4-6');
+      expect(agentRegistry.get('m-1')?.model).toBe('claude-opus-4-6');
+      agentRegistry.setModel('m-1', null);
+      expect(agentRegistry.get('m-1')?.model).toBeNull();
+      agentRegistry.setModel('m-1', undefined);
+      expect(agentRegistry.get('m-1')?.model).toBeUndefined();
+      agentRegistry.setModel('m-missing', 'gemini-3-pro');
+      expect(agentRegistry.get('m-missing')).toBeUndefined();
+      agentRegistry.untrack('m-1');
+    });
   });
 });
 
