@@ -14,7 +14,12 @@ describe('registry with the official packs installed (#2755)', () => {
 
   it('lists the same themes and sections with all seven packs on as with them off', () => {
     const before = getAllThemeIds();
-    for (const id of Object.keys(THEME_REPLACEMENTS)) add(id);
+    const packIds = Object.keys(THEME_REPLACEMENTS).filter((id) => id.startsWith('plugin:'));
+    // What listed before: 56 built-ins and 35 pack copies, in 9 sections and 7 more.
+    expect(before).toHaveLength(56);
+    expect(packIds).toHaveLength(35);
+    expect(new Set(packIds.map((id) => id.split(':')[1])).size).toBe(7);
+    for (const id of packIds) add(id);
     expect(getAllThemeIds()).toEqual(before);
     expect(groups()).toHaveLength(9);
   });

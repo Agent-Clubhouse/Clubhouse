@@ -30,13 +30,21 @@ const PACK_THEME_IDS: Readonly<Record<string, readonly string[]>> = {
   'neon-themes': ['cyberpunk', 'synthwave', 'neon-tokyo', 'electric', 'vaporwave'],
 };
 
-export const THEME_REPLACEMENTS: Readonly<Record<string, string>> = Object.fromEntries(
-  Object.entries(PACK_THEME_IDS).flatMap(([pack, ids]) => ids.map((id) => [
+/**
+ * Built-ins renamed or removed since they shipped, one line each:
+ * `'old-id': 'new-id',`. Pack aliases follow through them.
+ */
+const BUILTIN_REPLACEMENTS: Readonly<Record<string, string>> = {
+};
+
+export const THEME_REPLACEMENTS: Readonly<Record<string, string>> = {
+  ...Object.fromEntries(Object.entries(PACK_THEME_IDS).flatMap(([pack, ids]) => ids.map((id) => [
     `plugin:${pack}:${id}`,
     // The pack's Cyberpunk is not the original built-in Cyberpunk.
     pack === 'neon-themes' && id === 'cyberpunk' ? 'neon-cyberpunk' : id,
-  ])),
-);
+  ]))),
+  ...BUILTIN_REPLACEMENTS,
+};
 
 const has = (record: object, key: string): boolean => Object.prototype.hasOwnProperty.call(record, key);
 

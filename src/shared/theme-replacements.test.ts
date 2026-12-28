@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BUILTIN_THEMES } from '../renderer/themes';
 import { BUILTIN_THEME_IDS } from './types';
 import { OFFICIAL_PACK_COLLECTIONS, THEME_REPLACEMENTS, isReplacedThemeId, resolveThemeReplacement } from './theme-replacements';
 
@@ -20,6 +21,7 @@ const SHIPPED_PACK_THEMES: Record<string, string[]> = {
 const SHIPPED_BUILTIN_IDS = [
   'catppuccin-mocha', 'catppuccin-latte', 'solarized-dark', 'terminal', 'nord', 'dracula', 'tokyo-night', 'gruvbox-dark', 'cyberpunk',
   'aurora', 'canyon', 'daybreak', 'mist',
+  'nightbloom', 'orchid-dusk', 'mulberry', 'moonrise', 'seaglass', 'peony', 'sweet-pea', 'bluebell',
   'maple', 'harvest', 'pumpkin-spice', 'amber-forest', 'twilight-ember',
   'frost', 'evergreen', 'northern-lights', 'snowfall', 'polar-night',
   'cherry-blossom', 'spring-meadow', 'wisteria', 'daffodil', 'moonlit-garden',
@@ -33,21 +35,39 @@ const current = BUILTIN_THEME_IDS as readonly string[];
 const oldPackIds = Object.entries(SHIPPED_PACK_THEMES).flatMap(([pack, ids]) => ids.map((id) => `plugin:${pack}:${id}`));
 
 describe('theme replacements (#2755)', () => {
-  it('moves every official pack theme to its built-in', () => {
+  /** A theme the app can actually show, not only an id in a list. */
+  const reachable = (id: string) => Object.prototype.hasOwnProperty.call(BUILTIN_THEMES, id);
+
+  it('points every official pack theme at its built-in', () => {
     expect(oldPackIds).toHaveLength(35);
     for (const id of oldPackIds) {
       const inner = id.split(':')[2];
-      const expected = id === 'plugin:neon-themes:cyberpunk' ? 'neon-cyberpunk' : inner;
-      expect(resolveThemeReplacement(id), id).toBe(expected);
-      expect(current).toContain(expected);
+      expect(THEME_REPLACEMENTS[id], id).toBe(id === 'plugin:neon-themes:cyberpunk' ? 'neon-cyberpunk' : inner);
       expect(isReplacedThemeId(id)).toBe(true);
     }
-    expect(Object.keys(THEME_REPLACEMENTS)).toHaveLength(35);
+    // Other lines are built-in renames; there are no other pack aliases.
+    expect(Object.keys(THEME_REPLACEMENTS).filter((id) => id.startsWith('plugin:')).sort()).toEqual([...oldPackIds].sort());
     expect(Object.keys(OFFICIAL_PACK_COLLECTIONS).sort()).toEqual(Object.keys(SHIPPED_PACK_THEMES).sort());
   });
 
+  it('ends every replacement chain at a theme that exists', () => {
+    for (const id of Object.keys(THEME_REPLACEMENTS)) {
+      const final = resolveThemeReplacement(id);
+      expect(final, id).not.toBe(id);
+      expect(reachable(final), `${id} -> ${final}`).toBe(true);
+    }
+  });
+
   it('every theme ever shipped still resolves to one that exists', () => {
-    for (const id of SHIPPED_BUILTIN_IDS) expect(current, id).toContain(resolveThemeReplacement(id));
+    expect(SHIPPED_BUILTIN_IDS).toHaveLength(56);
+    for (const id of SHIPPED_BUILTIN_IDS) expect(reachable(resolveThemeReplacement(id)), id).toBe(true);
+  });
+
+  it('carries a pack alias on through a later built-in rename', () => {
+    const table = { ...THEME_REPLACEMENTS, maple: 'red-maple' };
+    const exists = (id: string) => id === 'red-maple';
+    expect(resolveThemeReplacement('plugin:fall-themes:maple', table, exists)).toBe('red-maple');
+    expect(resolveThemeReplacement('maple', table, exists)).toBe('red-maple');
   });
 
   it('a new built-in is added to the shipped list here', () => {

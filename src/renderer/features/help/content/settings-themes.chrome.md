@@ -39,7 +39,7 @@ The theme picker groups themes by where they come from, with one section for eac
 
 These started as separate theme packs. Some of their colors were adjusted so text, notices and code stay readable.
 
-If you still have one of those packs installed, its themes aren't listed a second time. A theme you'd picked from a pack, for the app or for a canvas zone, now uses the built-in copy, even if the pack is off or removed. The pack's Cyberpunk is **Neon Cyberpunk**; the original **Cyberpunk** is unchanged. Clubhouse tells you once when it moves your app theme. Your packs and their files are left as they are.
+If you still have one of those packs installed, its themes aren't listed a second time. A theme you'd picked from a pack, for the app or for a canvas zone, now uses the built-in copy, even if the pack is off or removed. The pack's Cyberpunk is **Neon Cyberpunk**. The original **Cyberpunk** is unchanged. Clubhouse tells you once when it moves your app theme. Your packs and their files are left as they are.
 
 If your saved theme isn't installed, the picker says so and shows Catppuccin Latte or Mocha, matching light or dark when Clubhouse knows which yours was. Your choice is kept, so it comes back when you reinstall it. A theme saved by an earlier version may show Mocha after a restart even if it was light.
 
