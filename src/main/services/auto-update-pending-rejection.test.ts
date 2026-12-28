@@ -1,6 +1,7 @@
 import * as path from 'path';
 import { EventEmitter } from 'events';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { UpdateSettings } from '../../shared/types';
 
 // An in-memory userData directory, so one "launch" can read what the last one left behind (#5240).
 const { files, unlinkErrors, writeErrors, httpsGetSpy } = vi.hoisted(() => ({
@@ -12,11 +13,14 @@ const { files, unlinkErrors, writeErrors, httpsGetSpy } = vi.hoisted(() => ({
 
 vi.mock('./log-service', () => ({ appLog: vi.fn(), flush: vi.fn(), flushSync: vi.fn() }));
 vi.mock('./settings-store', () => ({
-  createSettingsStore: () => ({
-    get: () => ({ autoUpdate: false, previewChannel: false, lastCheck: null, lastCheckError: null, dismissedVersion: null, lastSeenVersion: '0.25.0' }),
-    save: vi.fn(),
-    update: vi.fn(),
-  }),
+  createSettingsStore: () => {
+    let settings: UpdateSettings = { autoUpdate: false, previewChannel: false, lastCheck: null, lastCheckError: null, dismissedVersion: null, lastSeenVersion: '0.25.0' };
+    return {
+      get: () => ({ ...settings }),
+      save: vi.fn(),
+      update: async (fn: (current: UpdateSettings) => UpdateSettings) => (settings = fn({ ...settings })),
+    };
+  },
 }));
 vi.mock('https', () => ({ get: httpsGetSpy }));
 vi.mock('http', () => ({ get: vi.fn() }));

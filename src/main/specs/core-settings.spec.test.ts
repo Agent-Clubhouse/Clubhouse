@@ -8,8 +8,10 @@ import * as annex from '../services/annex-settings';
 import { chatIdleSettings, readAgentIdleSettings, readAppIdleSettings } from '../services/chat-idle-settings';
 import { listSettings, readSettings } from '../services/settings-read-service';
 import { resetAllSettingsStoresForTests } from '../services/settings-store';
-import { DEFAULT_UPDATE_SETTINGS, getSettings, saveSettings } from '../services/update-settings';
+import { DEFAULT_UPDATE_SETTINGS, getSettings, readPreviewChannelForEligibility, saveSettings } from '../services/update-settings';
 import { saveUpdatePreferences } from '../services/update-settings-control';
+
+import { useAnnexStore } from '../../renderer/stores/annexStore';
 
 let profile: string;
 let project: string;
@@ -29,6 +31,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   fs.rmSync(profile, { recursive: true, force: true });
 });
 
@@ -54,6 +57,28 @@ it(persistence.updatePreferences.title, async () => {
   await saveUpdatePreferences(patch);
   resetAllSettingsStoresForTests();
   expect(getSettings()).toMatchObject(expected);
+});
+
+it(persistence.failedPreviewSave.title, async () => {
+  const { saved, attempted } = persistence.failedPreviewSave;
+  await saveSettings({ ...DEFAULT_UPDATE_SETTINGS, ...saved });
+  const rename = fs.promises.rename.bind(fs.promises);
+  const failReplacement = vi.spyOn(fs.promises, 'rename').mockImplementation(async (source, destination) => {
+    if (destination === path.join(profile, 'update-settings.json')) throw new Error('disk replacement failed');
+    return rename(source, destination);
+  });
+
+  await expect(saveUpdatePreferences(attempted)).rejects.toThrow('disk replacement failed');
+  expect.soft(getSettings()).toMatchObject(saved);
+  expect.soft(readPreviewChannelForEligibility()).toBe(saved.previewChannel);
+  resetAllSettingsStoresForTests();
+  expect(getSettings()).toMatchObject(saved);
+  expect(readPreviewChannelForEligibility()).toBe(saved.previewChannel);
+
+  failReplacement.mockRestore();
+  await saveUpdatePreferences(attempted);
+  expect(getSettings()).toMatchObject(attempted);
+  expect(readPreviewChannelForEligibility()).toBe(attempted.previewChannel);
 });
 
 it(persistence.idleSleep.title, async () => {
@@ -87,13 +112,23 @@ it(persistence.failedAnnexSave.title, async () => {
   const original = path.join(profile, 'original-annex-settings.json');
   fs.renameSync(file, original);
   fs.mkdirSync(file); // The destination cannot be replaced by a file.
-  await expect(annex.updateSettings((current) => ({ ...current, ...attempted }))).rejects.toThrow();
+  const saveInMain = vi.fn(annex.saveSettings);
+  vi.stubGlobal('window', {
+    clubhouse: { annex: { getSettings: annex.getSettings, saveSettings: saveInMain } },
+  });
+  useAnnexStore.setState({ settings: annex.getSettings() });
+  const saveInSettings = useAnnexStore.getState().saveSettings;
+  const pending = saveInSettings({ ...annex.getSettings(), ...attempted });
+  expect(useAnnexStore.getState().settings).toMatchObject(attempted);
+  await pending;
+  expect(saveInMain.mock.settledResults[0]?.type).toBe('rejected');
+  expect(useAnnexStore.getState().settings).toMatchObject(saved);
   expect(annex.getSettings()).toMatchObject(saved);
   fs.rmdirSync(file);
   fs.renameSync(original, file);
   resetAllSettingsStoresForTests();
   expect(annex.getSettings()).toMatchObject(saved);
-  await annex.updateSettings((current) => ({ ...current, ...attempted }));
+  await saveInSettings({ ...annex.getSettings(), ...attempted });
   resetAllSettingsStoresForTests();
   expect(annex.getSettings()).toMatchObject(attempted);
 });

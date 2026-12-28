@@ -15,7 +15,7 @@ export const DEFAULT_UPDATE_SETTINGS: UpdateSettings = {
   lastSeenVersion: null,
 };
 const FILENAME = 'update-settings.json';
-const settingsStore = createSettingsStore<UpdateSettings>(FILENAME, DEFAULT_UPDATE_SETTINGS, undefined, { displaySnapshot: true, audit: { key: 'update', ignore: ['lastCheck', 'lastCheckError', 'dismissedVersion', 'lastSeenVersion'] } });
+const settingsStore = createSettingsStore<UpdateSettings>(FILENAME, DEFAULT_UPDATE_SETTINGS, undefined, { displaySnapshot: true, rollBackFailedSaves: true, skipUnchangedUpdates: true, audit: { key: 'update', ignore: ['lastCheck', 'lastCheckError', 'dismissedVersion', 'lastSeenVersion'] } });
 
 export const getSettings = settingsStore.get;
 export const saveSettings = settingsStore.save;

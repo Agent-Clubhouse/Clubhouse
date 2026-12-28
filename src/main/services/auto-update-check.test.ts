@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as crypto from 'crypto';
 import { EventEmitter, PassThrough, Readable, Writable } from 'stream';
-import type { UpdateManifest } from '../../shared/types';
+import type { UpdateManifest, UpdateSettings } from '../../shared/types';
 
 // ---------------------------------------------------------------------------
 // Hoisted variables for use in vi.mock factories
@@ -34,7 +34,11 @@ vi.mock('./settings-store', () => ({
   createSettingsStore: () => ({
     get: () => ({ ...mockSettings }),
     save: saveSettingsSpy,
-    update: vi.fn(),
+    update: async (fn: (current: UpdateSettings) => UpdateSettings) => {
+      const next = fn({ ...mockSettings });
+      await saveSettingsSpy(next);
+      return next;
+    },
   }),
 }));
 

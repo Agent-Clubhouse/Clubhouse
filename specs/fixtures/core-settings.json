@@ -6,6 +6,11 @@
       "patch": { "previewChannel": true, "lastCheck": null },
       "expected": { "autoUpdate": false, "previewChannel": true, "lastCheck": "2026-12-01T14:00:00.000Z" }
     },
+    "failedPreviewSave": {
+      "title": "A failed save keeps Preview versions off",
+      "saved": { "previewChannel": false },
+      "attempted": { "previewChannel": true }
+    },
     "idleSleep": {
       "title": "An agent can override the app's chat auto-sleep preference",
       "appMinutes": 20,

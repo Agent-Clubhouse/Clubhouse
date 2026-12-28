@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'stream';
+import type { UpdateSettings } from '../../shared/types';
 
 // ---------------------------------------------------------------------------
 // Hoisted variables for use in vi.mock factories
@@ -10,6 +11,7 @@ const { mockSettings, mockSave } = vi.hoisted(() => ({
     autoUpdate: true,
     previewChannel: false,
     lastCheck: null as string | null,
+    lastCheckError: null as string | null,
     dismissedVersion: null as string | null,
     lastSeenVersion: null as string | null,
   },
@@ -30,7 +32,15 @@ vi.mock('./settings-store', () => ({
   createSettingsStore: () => ({
     get: () => ({ ...mockSettings }),
     save: mockSave,
-    update: vi.fn(),
+    update: async (fn: (current: UpdateSettings) => UpdateSettings) => {
+      const current = { ...mockSettings };
+      const next = fn(current);
+      if (next !== current) {
+        await mockSave(next);
+        Object.assign(mockSettings, next);
+      }
+      return next;
+    },
   }),
 }));
 
