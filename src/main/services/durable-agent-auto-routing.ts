@@ -208,7 +208,8 @@ export async function resolveDurableAgentWakeProvider(
           },
           readQuota: async (preset) => {
             const rawQuota = await readProviderQuota(provider, { model: preset.model });
-            const quota = antigravityAutoQuota(provider, rawQuota, now);
+            // A fresh reading is stamped during the read, so `now` from before it would reject it as future-dated.
+            const quota = antigravityAutoQuota(provider, rawQuota, Date.now());
             const value = quotaSnapshotForSelection(quota, preset.model);
             const weekly = value.weeklyUsedPercent;
             const incomplete = Boolean(providerDescriptor(provider)?.helperRouting.requireKnownWeeklyQuota) && (quota.state === 'unknown' || typeof weekly !== 'number' || !Number.isFinite(weekly));

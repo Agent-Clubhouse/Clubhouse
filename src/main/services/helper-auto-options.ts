@@ -172,11 +172,13 @@ export async function prepareAuto(request: StartPlanRequest): Promise<StartPlanR
         const now = Date.now();
         const modelForGroup = antigravityRoutingModel(provider, resolved.cell.model, now);
         const raw = await readProviderQuota(provider, { model: resolved.cell.model });
-        const pooled = await poolOptions({ provider, cell: resolved, configuredCell }, raw, modelForGroup, now, poolSkips);
+        // A fresh reading is stamped during the read, so classify it against a time taken afterwards.
+        const readAt = Date.now();
+        const pooled = await poolOptions({ provider, cell: resolved, configuredCell }, raw, modelForGroup, readAt, poolSkips);
         if (pooled) {
           return { quota: raw, value: pooled, refusalReason: pooled.length === 0 ? poolSkips.find((p) => p.provider === provider)?.code ?? 'quota_incomplete' : null };
         }
-        const quota = antigravityAutoQuota(provider, raw, now, modelForGroup ? { model: modelForGroup } : {});
+        const quota = antigravityAutoQuota(provider, raw, readAt, modelForGroup ? { model: modelForGroup } : {});
         const incomplete = providerDescriptor(provider)?.helperRouting.requireKnownWeeklyQuota === true && (quota.state === 'unknown' || !quota.weekly);
         return { quota, value: incomplete ? [] : [{ provider, cell: resolved, configuredCell, quota, key: candidateKey(provider) }], refusalReason: incomplete ? 'quota_incomplete' as const : autoQuotaRefusal(quota) };
       },
