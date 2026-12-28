@@ -95,10 +95,13 @@ interface Reservation {
 }
 
 const reservations = new Map<string, Reservation>();
+/** Last snapshot-reconciled reserved counts by candidate key, invalidated on any reservation mutation. */
+let lastReservedByKey: Record<string, number> | null = null;
 
 /** Hold a provider for a decision, before its helper exists. */
 export function reserveAutoDecision(decisionId: string, reservation: { provider: string; key: string; rotation?: { cursorKey: string; key: string } }, now = Date.now()): void {
   reservations.set(decisionId, { ...reservation, at: now });
+  lastReservedByKey = null;
 }
 
 /** The helper exists: the decision commits, and its rotation is saved. */
@@ -106,6 +109,7 @@ export function commitAutoDecision(decisionId: string, helperId: string, now = D
   const reservation = reservations.get(decisionId);
   if (!reservation || reservation.helperId) return;
   reservation.helperId = helperId;
+  lastReservedByKey = null;
   if (reservation.rotation) commitRotation(reservation.rotation.cursorKey, reservation.rotation.key, now);
 }
 
@@ -120,17 +124,45 @@ export function settleAutoDecision(decisionId: string, result: HelperSpawnResult
   if (!reservation) return;
   if (result === 'started' && reservation.helperId) reservation.started = true;
   else reservations.delete(decisionId);
+  lastReservedByKey = null;
 }
 
 /** A helper agent-config has just written as no longer a live helper: whatever it held is released. */
 export function forgetAutoHelper(helperId: string): void {
-  for (const [decisionId, reservation] of reservations) if (reservation.helperId === helperId) reservations.delete(decisionId);
+  let changed = false;
+  for (const [decisionId, reservation] of reservations) {
+    if (reservation.helperId === helperId) {
+      reservations.delete(decisionId);
+      changed = true;
+    }
+  }
+  if (changed) lastReservedByKey = null;
 }
 
 /** What one count saw: helpers it counted live, and helpers whose rows it saw not running. */
 export interface HelperSnapshot {
   live: ReadonlySet<string>;
   notRunning: ReadonlySet<string>;
+}
+
+function reconcileReservedLoad(snapshot: HelperSnapshot): { byProvider: Record<string, number>; byKey: Record<string, number> } {
+  const byProvider: Record<string, number> = {};
+  const byKey: Record<string, number> = {};
+  for (const [decisionId, reservation] of reservations) {
+    const id = reservation.helperId;
+    if (id && snapshot.live.has(id)) {
+      if (reservation.started) reservations.delete(decisionId);
+      continue;
+    }
+    if (id && reservation.started && snapshot.notRunning.has(id)) {
+      reservations.delete(decisionId);
+      continue;
+    }
+    byProvider[reservation.provider] = (byProvider[reservation.provider] ?? 0) + 1;
+    byKey[reservation.key] = (byKey[reservation.key] ?? 0) + 1;
+  }
+  lastReservedByKey = byKey;
+  return { byProvider, byKey };
 }
 
 /**
@@ -147,20 +179,30 @@ export interface HelperSnapshot {
  * or marked it started, which the pass reconciles. Either way, once.
  */
 export function reservedLoad(snapshot: HelperSnapshot): Record<string, number> {
-  const load: Record<string, number> = {};
-  for (const [decisionId, reservation] of reservations) {
-    const id = reservation.helperId;
-    if (id && snapshot.live.has(id)) {
-      if (reservation.started) reservations.delete(decisionId);
-      continue;
-    }
-    if (id && reservation.started && snapshot.notRunning.has(id)) {
-      reservations.delete(decisionId);
-      continue;
-    }
-    load[reservation.provider] = (load[reservation.provider] ?? 0) + 1;
+  return reconcileReservedLoad(snapshot).byProvider;
+}
+
+/**
+ * Reservations per candidate key (`provider:default` or `provider:pool:<pool>`)
+ * that the snapshot doesn't already count, reconciling started entries identically
+ * to {@link reservedLoad}.
+ */
+export function reservedLoadByKey(snapshot: HelperSnapshot): Record<string, number> {
+  return reconcileReservedLoad(snapshot).byKey;
+}
+
+/**
+ * Current reserved counts by candidate key for synchronous decision-time lookup.
+ * Uses the latest snapshot-reconciled pass when no reservation changed since,
+ * otherwise counts held reservations directly by key.
+ */
+export function peekReservedLoadByKey(): Record<string, number> {
+  if (lastReservedByKey !== null) return { ...lastReservedByKey };
+  const byKey: Record<string, number> = {};
+  for (const reservation of reservations.values()) {
+    byKey[reservation.key] = (byKey[reservation.key] ?? 0) + 1;
   }
-  return load;
+  return byKey;
 }
 
 /** Reservations held, those started and not yet reconciled, and the oldest one's age, for a decision's record. Never dropped by age. */
@@ -176,6 +218,7 @@ export function reservationSummary(now = Date.now()): { held: number; startedPen
 /** For testing. */
 export function _resetHelperAutoStateForTesting(): void {
   reservations.clear();
+  lastReservedByKey = null;
   // In memory only: a test reset writes nothing, so it leaves no save to settle or fail.
   rotation = {};
 }

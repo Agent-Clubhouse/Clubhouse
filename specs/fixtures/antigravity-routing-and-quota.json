@@ -1,0 +1,454 @@
+{
+  "schemaVersion": 1,
+  "quotaIsolation": [
+    {
+      "scenario": "Distinct Antigravity model groups report separate weekly and five-hour limits",
+      "inputs": {
+        "provider": "antigravity-cli",
+        "nowMs": 1798480800000,
+        "windows": [
+          {
+            "name": "agy_bucket",
+            "group": "Gemini Models",
+            "bucket": "Weekly limit",
+            "window": "weekly",
+            "models": ["gemini-3-pro"],
+            "usedPercent": 1,
+            "resetsAt": 1798912800000,
+            "asOf": 1798480800000,
+            "limitReached": false
+          },
+          {
+            "name": "agy_bucket",
+            "group": "Gemini Models",
+            "bucket": "5-hour limit",
+            "window": "5h",
+            "models": ["gemini-3-pro"],
+            "usedPercent": 4,
+            "resetsAt": 1798498800000,
+            "asOf": 1798480800000,
+            "limitReached": false
+          },
+          {
+            "name": "agy_bucket",
+            "group": "Claude and GPT models",
+            "bucket": "Weekly limit",
+            "window": "weekly",
+            "models": ["claude-sonnet-4-6"],
+            "usedPercent": 100,
+            "resetsAt": 1798912800000,
+            "asOf": 1798480800000,
+            "limitReached": true
+          }
+        ]
+      },
+      "expected": {
+        "pools": [
+          {
+            "id": "Gemini Models",
+            "state": "known",
+            "weeklyUsedPercent": 1,
+            "fiveHourUsedPercent": 4
+          },
+          {
+            "id": "Claude and GPT models",
+            "state": "exhausted",
+            "weeklyUsedPercent": 100,
+            "fiveHourUsedPercent": null
+          }
+        ]
+      }
+    }
+  ],
+  "mixedNearLimit": [
+    {
+      "scenario": "A near-limit sibling group does not mark Antigravity near the limit overall",
+      "inputs": {
+        "provider": "antigravity-cli",
+        "nowMs": 1798480800000,
+        "windows": [
+          {
+            "name": "agy_bucket",
+            "group": "Gemini Models",
+            "bucket": "Weekly limit",
+            "window": "weekly",
+            "models": ["gemini-3-pro"],
+            "usedPercent": 1,
+            "resetsAt": 1798912800000,
+            "asOf": 1798480800000,
+            "limitReached": false
+          },
+          {
+            "name": "agy_bucket",
+            "group": "Claude and GPT models",
+            "bucket": "Weekly limit",
+            "window": "weekly",
+            "models": ["claude-sonnet-4-6"],
+            "usedPercent": 100,
+            "resetsAt": 1798912800000,
+            "asOf": 1798480800000,
+            "limitReached": false
+          }
+        ]
+      },
+      "expected": {
+        "summaryState": "known",
+        "omitsResetsAt": true,
+        "limitedPools": ["Claude and GPT models"],
+        "textContains": "Claude and GPT models is close to its plan limit."
+      }
+    }
+  ],
+  "poolCooldown": [
+    {
+      "scenario": "A rate-limit cooldown on one Antigravity group leaves sibling groups available",
+      "inputs": {
+        "provider": "antigravity-cli",
+        "nowMs": 1798480800000,
+        "failingModel": "claude-sonnet-4-6",
+        "healthyModel": "gemini-3-pro",
+        "failingPool": "Claude and GPT models",
+        "healthyPool": "Gemini Models",
+        "windows": [
+          {
+            "name": "agy_bucket",
+            "group": "Gemini Models",
+            "bucket": "Weekly limit",
+            "window": "weekly",
+            "models": ["gemini-3-pro"],
+            "usedPercent": 1,
+            "resetsAt": 1798912800000,
+            "asOf": 1798480800000,
+            "limitReached": false
+          },
+          {
+            "name": "agy_bucket",
+            "group": "Claude and GPT models",
+            "bucket": "Weekly limit",
+            "window": "weekly",
+            "models": ["claude-sonnet-4-6"],
+            "usedPercent": 100,
+            "resetsAt": 1798912800000,
+            "asOf": 1798480800000,
+            "limitReached": true
+          }
+        ],
+        "recoveryWindows": null
+      },
+      "expected": {
+        "providerWideCoolingDown": false,
+        "failingPoolCoolingDown": true,
+        "healthyPoolCoolingDown": false,
+        "recheckCoolingDown": null,
+        "clearedReason": null
+      }
+    },
+    {
+      "scenario": "A fresh Antigravity reading clears a group cooldown once that group has room",
+      "inputs": {
+        "provider": "antigravity-cli",
+        "nowMs": 1798480800000,
+        "failingModel": "claude-sonnet-4-6",
+        "healthyModel": "gemini-3-pro",
+        "failingPool": "Claude and GPT models",
+        "healthyPool": "Gemini Models",
+        "windows": [
+          {
+            "name": "agy_bucket",
+            "group": "Gemini Models",
+            "bucket": "Weekly limit",
+            "window": "weekly",
+            "models": ["gemini-3-pro"],
+            "usedPercent": 1,
+            "resetsAt": 1798912800000,
+            "asOf": 1798480800000,
+            "limitReached": false
+          },
+          {
+            "name": "agy_bucket",
+            "group": "Claude and GPT models",
+            "bucket": "Weekly limit",
+            "window": "weekly",
+            "models": ["claude-sonnet-4-6"],
+            "usedPercent": 100,
+            "resetsAt": 1798912800000,
+            "asOf": 1798480800000,
+            "limitReached": true
+          }
+        ],
+        "recoveryWindows": [
+          {
+            "name": "agy_bucket",
+            "group": "Gemini Models",
+            "bucket": "Weekly limit",
+            "window": "weekly",
+            "models": ["gemini-3-pro"],
+            "usedPercent": 98,
+            "resetsAt": 1798912800000,
+            "asOf": 1798480810000,
+            "limitReached": false
+          },
+          {
+            "name": "agy_bucket",
+            "group": "Claude and GPT models",
+            "bucket": "Weekly limit",
+            "window": "weekly",
+            "models": ["claude-sonnet-4-6"],
+            "usedPercent": 10,
+            "resetsAt": 1798999200000,
+            "asOf": 1798480810000,
+            "limitReached": false
+          }
+        ]
+      },
+      "expected": {
+        "providerWideCoolingDown": false,
+        "failingPoolCoolingDown": true,
+        "healthyPoolCoolingDown": false,
+        "recheckCoolingDown": false,
+        "clearedReason": "later_reset"
+      }
+    }
+  ],
+  "priorEpochReset": [
+    {
+      "scenario": "Previous-week burn does not leak into a newly reset Antigravity group",
+      "inputs": {
+        "provider": "antigravity-cli",
+        "pool": "Gemini Models",
+        "windowKey": "bucket:Gemini Models|weekly|Weekly limit",
+        "nowMs": 1798480800000,
+        "usedBp": 0,
+        "ceilingBp": 10000,
+        "resetsAtMs": 1799083800000,
+        "activeFixedCount": 1,
+        "activeHelperCount": 0,
+        "samples": [
+          {
+            "at": 1798466400000,
+            "usedPercent": 60,
+            "resetsAt": 1798479000000,
+            "fixedActive": 1,
+            "helperActive": 0
+          },
+          {
+            "at": 1798470000000,
+            "usedPercent": 61.1,
+            "resetsAt": 1798479000000,
+            "fixedActive": 1,
+            "helperActive": 0
+          },
+          {
+            "at": 1798473600000,
+            "usedPercent": 62.2,
+            "resetsAt": 1798479000000,
+            "fixedActive": 1,
+            "helperActive": 0
+          },
+          {
+            "at": 1798477200000,
+            "usedPercent": 63.3,
+            "resetsAt": 1798479000000,
+            "fixedActive": 1,
+            "helperActive": 0
+          },
+          {
+            "at": 1798480800000,
+            "usedPercent": 0,
+            "resetsAt": 1799083800000,
+            "fixedActive": 1,
+            "helperActive": 0
+          }
+        ]
+      },
+      "expected": {
+        "confidence": "insufficient",
+        "fixedRateBpPerHr": null,
+        "totalRateBpPerHr": null
+      }
+    }
+  ],
+  "poolPreparation": [
+    {
+      "scenario": "Smart routing chooses Gemini Models even when the default model mapping cannot be resolved",
+      "inputs": {
+        "nowMs": 1798480800000,
+        "hasLiveModelList": true,
+        "coolingPool": null,
+        "models": [
+          { "id": "default", "label": "Default" },
+          { "id": "gemini-3-pro", "label": "Gemini 3 Pro" },
+          { "id": "claude-sonnet-4-6", "label": "Claude Sonnet 4.6" }
+        ],
+        "buckets": [
+          {
+            "group": "Gemini Models",
+            "bucket": "Weekly limit",
+            "window": "weekly",
+            "models": ["gemini-3-pro"],
+            "usedPercent": 1,
+            "resetsAt": "2027-01-02T18:00:00.000Z",
+            "limitReached": false
+          },
+          {
+            "group": "Claude and GPT models",
+            "bucket": "Weekly limit",
+            "window": "weekly",
+            "models": ["claude-sonnet-4-6"],
+            "usedPercent": 100,
+            "resetsAt": "2027-01-02T18:00:00.000Z",
+            "limitReached": true
+          }
+        ]
+      },
+      "expected": {
+        "ok": true,
+        "chosenPool": "Gemini Models",
+        "chosenModel": "gemini-3-pro",
+        "preparedPools": ["Claude and GPT models", "Gemini Models"],
+        "skippedPools": []
+      }
+    },
+    {
+      "scenario": "Smart routing refuses cleanly when neither default identity nor a live model list can map any group",
+      "inputs": {
+        "nowMs": 1798480800000,
+        "hasLiveModelList": false,
+        "coolingPool": null,
+        "models": [],
+        "buckets": [
+          {
+            "group": "Gemini Models",
+            "bucket": "Weekly limit",
+            "window": "weekly",
+            "models": ["gemini-3-pro"],
+            "usedPercent": 1,
+            "resetsAt": "2027-01-02T18:00:00.000Z",
+            "limitReached": false
+          },
+          {
+            "group": "Claude and GPT models",
+            "bucket": "Weekly limit",
+            "window": "weekly",
+            "models": ["claude-sonnet-4-6"],
+            "usedPercent": 50,
+            "resetsAt": "2027-01-02T18:00:00.000Z",
+            "limitReached": false
+          }
+        ]
+      },
+      "expected": {
+        "ok": false,
+        "chosenPool": null,
+        "chosenModel": null,
+        "preparedPools": [],
+        "skippedPools": [
+          { "pool": "Gemini Models", "code": "no_valid_mapping" },
+          { "pool": "Claude and GPT models", "code": "no_valid_mapping" }
+        ]
+      }
+    },
+    {
+      "scenario": "A cooldown on Claude and GPT skips only that group during Smart routing",
+      "inputs": {
+        "nowMs": 1798480800000,
+        "hasLiveModelList": true,
+        "coolingPool": "Claude and GPT models",
+        "models": [
+          { "id": "default", "label": "Default" },
+          { "id": "gemini-3-pro", "label": "Gemini 3 Pro" },
+          { "id": "claude-sonnet-4-6", "label": "Claude Sonnet 4.6" }
+        ],
+        "buckets": [
+          {
+            "group": "Gemini Models",
+            "bucket": "Weekly limit",
+            "window": "weekly",
+            "models": ["gemini-3-pro"],
+            "usedPercent": 10,
+            "resetsAt": "2027-01-02T18:00:00.000Z",
+            "limitReached": false
+          },
+          {
+            "group": "Claude and GPT models",
+            "bucket": "Weekly limit",
+            "window": "weekly",
+            "models": ["claude-sonnet-4-6"],
+            "usedPercent": 5,
+            "resetsAt": "2027-01-02T18:00:00.000Z",
+            "limitReached": false
+          }
+        ]
+      },
+      "expected": {
+        "ok": true,
+        "chosenPool": "Gemini Models",
+        "chosenModel": "gemini-3-pro",
+        "preparedPools": ["Gemini Models"],
+        "skippedPools": [
+          { "pool": "Claude and GPT models", "code": "cooling_down" }
+        ]
+      }
+    }
+  ],
+  "poolLoadIsolation": [
+    {
+      "scenario": "Active and reserved helper load is tracked per Antigravity group",
+      "inputs": {
+        "nowMs": 1798480800000,
+        "weeklyUsedPercent": 20,
+        "resetsAt": "2027-01-02T18:00:00.000Z",
+        "partnerLiveHelpers": 4,
+        "partnerReservedHelpers": 2,
+        "geminiLiveHelpers": 0,
+        "geminiReservedHelpers": 0,
+        "codexLiveHelpers": 1
+      },
+      "expected": {
+        "provider": "antigravity-cli",
+        "pool": "Gemini Models",
+        "reason": "lower_load",
+        "geminiActiveHelperCount": 0
+      }
+    }
+  ],
+  "burnProjection": [
+    {
+      "scenario": "A low-usage Gemini group with days left is not demoted by an awake orchestrator burst",
+      "inputs": {
+        "nowMs": 1798480800000,
+        "hoursLeft": 120,
+        "reservePercent": 10,
+        "geminiUsedPercent": 1,
+        "geminiFixedRateBpPerHr": 110,
+        "geminiTotalRateBpPerHr": 20,
+        "codexUsedPercent": 55,
+        "codexTotalRateBpPerHr": 50
+      },
+      "expected": {
+        "provider": "antigravity-cli",
+        "key": "antigravity-cli:pool:Gemini Models",
+        "demotedNoSteerableHeadroom": false,
+        "minSteerableHeadroomBp": 7000
+      }
+    }
+  ],
+  "durableWake": [
+    {
+      "scenario": "A durable agent mapped to a Gemini model is not blocked by a capped sibling group",
+      "inputs": {
+        "nowMs": 1798480800000,
+        "currentProvider": "claude-code",
+        "antigravityModel": "gemini-3-pro",
+        "geminiUsedPercent": 5,
+        "partnerUsedPercent": 100
+      },
+      "expected": {
+        "action": "switch",
+        "provider": "antigravity-cli",
+        "model": "gemini-3-pro",
+        "reason": "current_quota_exhausted"
+      }
+    }
+  ]
+}

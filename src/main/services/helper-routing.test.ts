@@ -2015,15 +2015,26 @@ describe('Auto (#2671)', () => {
         routing: { pool: 'Gemini Models', resolved: { model: 'default' }, quota: { 'antigravity-cli': { state: 'known' } } },
       });
 
-      // A never-observed future-dated catalog is still rejected (stays conservative).
+      // A never-observed future-dated catalog is rejected for `default`, so Auto does not launch `default`
+      // as Gemini — it falls back to explicit pool splitting (or refuses if only `default` is listed).
       W.lists.set('antigravity-cli', { ...live(AGY), fetchedAt: wall + 60_000 });
+      expect(await decided()).toMatchObject({
+        provider: 'antigravity-cli',
+        model: 'gemini-3-pro',
+        routing: { pool: 'Gemini Models', resolved: { model: 'gemini-3-pro' }, source: { model: 'auto' } },
+      });
+      W.lists.set('antigravity-cli', { ...live([AGY[0]]), fetchedAt: wall + 60_000 });
       expect(await auto()).toMatchObject({ ok: false, code: 'no_candidate' });
 
-      // Monotonic stale-cache expiry still holds while the wall clock stays rolled back.
+      // Monotonic stale-cache expiry still holds for `default` while the wall clock stays rolled back.
       W.lists.set('antigravity-cli', { ...live(AGY), fetchedAt: wall });
-      expect(await decided()).toMatchObject({ provider: 'antigravity-cli', routing: { pool: 'Gemini Models' } });
+      expect(await decided()).toMatchObject({ provider: 'antigravity-cli', routing: { pool: 'Gemini Models', resolved: { model: 'default' } } });
       mono += HELPER_ROUTING_CATALOG_MAX_AGE_MS + 1;
-      expect(await auto()).toMatchObject({ ok: false, code: 'no_candidate' });
+      expect(await decided()).toMatchObject({
+        provider: 'antigravity-cli',
+        model: 'gemini-3-pro',
+        routing: { pool: 'Gemini Models', resolved: { model: 'gemini-3-pro' }, source: { model: 'auto' } },
+      });
     });
 
     it.each([false, true].flatMap((budget) => [true, undefined].map((unscopedLimitReached) => ({ budget, unscopedLimitReached }))))(
@@ -2163,14 +2174,15 @@ describe('Auto (#2671)', () => {
       ]);
     });
 
-    it('stays one candidate, as before, when the preset model\'s pool can\'t be told', async () => {
+    it('keeps pools independent even when the preset model\'s pool can\'t be told', async () => {
       W.lists.set('antigravity-cli', { ...live([m('default', [], { isDefault: true }), m('claude-sonnet-4-6', [])]), fetchedAt: now });
       W.quota.set('antigravity-cli', agy(pool('Gemini Models', 20), pool(PARTNER, 10)));
       const chosen = await decided();
-      const candidates = chosen.decision!.candidates.filter((c) => c.provider === 'antigravity-cli');
-      expect(candidates).toHaveLength(1);
-      expect(candidates[0].pool).toBeUndefined();
-      expect(chosen.routing.pool).toBeUndefined();
+      expect(chosen).toMatchObject({ provider: 'antigravity-cli', model: 'claude-sonnet-4-6', routing: { pool: PARTNER, source: { model: 'auto' } } });
+      expect(agyCandidates(chosen)).toEqual([
+        { pool: PARTNER, eligible: true, excluded: undefined, chosen: true },
+        { pool: 'Gemini Models', eligible: false, excluded: 'no_valid_mapping', chosen: undefined },
+      ]);
     });
 
     it('names each pool in a refusal', async () => {

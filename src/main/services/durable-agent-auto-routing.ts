@@ -34,6 +34,7 @@ import { resolveChatDriver } from './agent-runtime/chat-drivers';
 import { readProjectAgentDefaults } from './agent-settings-service';
 import { getSettings as getChatRuntimeSettings, isChatEnabled } from './chat-runtime-settings';
 import { agentAccess } from './free-agent-settings';
+import { peekHelperRoutingModel } from './helper-model-catalog';
 import { antigravityAutoQuota, resolveAutoLevel } from './helper-routing';
 import { appLog } from './log-service';
 import * as orchestrationSettings from './orchestration-settings';
@@ -207,16 +208,25 @@ export async function resolveDurableAgentWakeProvider(
             } : null;
           },
           readQuota: async (preset) => {
+            const routedModel = providerDescriptor(provider)?.helperRouting.allowsDefaultModelPreset && preset.model === 'default'
+              ? peekHelperRoutingModel(provider, preset.model, now).model
+              : preset.model;
             const rawQuota = await readProviderQuota(provider, { model: preset.model });
-            const quota = antigravityAutoQuota(provider, rawQuota, now);
-            const value = quotaSnapshotForSelection(quota, preset.model);
+            const quota = antigravityAutoQuota(provider, rawQuota, now, routedModel ? { model: routedModel } : {});
+            const value = quotaSnapshotForSelection(quota, routedModel ?? preset.model);
+            const poolCoolingDown = routedModel ? isProviderCoolingDownNow(provider, now, { model: routedModel }) : false;
             const weekly = value.weeklyUsedPercent;
             const incomplete = Boolean(providerDescriptor(provider)?.helperRouting.requireKnownWeeklyQuota) && (quota.state === 'unknown' || typeof weekly !== 'number' || !Number.isFinite(weekly));
-            return { quota, value, refusalReason: autoQuotaRefusal(quota) ?? (incomplete ? 'quota_incomplete' as const : null) };
+            return {
+              quota,
+              value,
+              refusalReason: poolCoolingDown ? 'cooling_down' as const : autoQuotaRefusal(quota) ?? (incomplete ? 'quota_incomplete' as const : null),
+            };
           },
         });
         const { available } = candidate;
-        const { compatibleAccess, compatibleRuntime, coolingDown } = candidate.context;
+        const { compatibleAccess, compatibleRuntime } = candidate.context;
+        const coolingDown = candidate.context.coolingDown || candidate.refusalReason === 'cooling_down';
         const preset = candidate.mapping;
         const quota: DurableAutoCandidateInput['quota'] = candidate.value ?? { state: 'unknown', unknownReason: 'not_read' };
 

@@ -221,6 +221,90 @@ describe('durable-agent-auto-routing service (#4766)', () => {
     expect(cooling).toMatchObject({ action: 'stay', provider: 'claude-code', reason: 'no_eligible_candidate' });
     expect(cooling.evaluations.find((e) => e.provider === 'codex-cli')?.excluded).toBe('cooling_down');
   });
+
+  it('scopes multi-pool quota and cooldown checks to the resolved preset model so a capped sibling pool does not block a healthy pool', async () => {
+    const now = Date.UTC(2026, 11, 5, 12, 0, 0);
+    const future = new Date(now + 86_400_000).toISOString();
+    M.enabledProviders = ['claude-code', 'antigravity-cli'];
+    M.available.set('antigravity-cli', true);
+    M.hasChatDriver.set('antigravity-cli', true);
+    M.access = 'ask';
+    M.presets.set('antigravity-cli:hard', {
+      ok: true,
+      provider: 'antigravity-cli',
+      level: 'hard',
+      model: 'gemini-3-pro',
+      effort: null,
+      source: 'custom_mapping',
+      fallback: 'none',
+    });
+    M.quotas.set('claude-code', { state: 'exhausted', source: 'cli_query', asOf: new Date(now).toISOString(), weekly: { usedPercent: 100, resetsAt: future, limitReached: true } });
+    const rawAgyQuota: QuotaView = {
+      state: 'exhausted',
+      source: 'cli_query',
+      asOf: new Date(now).toISOString(),
+      unscopedLimitReached: false,
+      buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent: 5, resetsAt: future, models: ['gemini-3-pro'] },
+        { group: 'Claude and GPT models', bucket: 'Weekly', window: 'weekly', usedPercent: 100, resetsAt: future, limitReached: true, models: ['claude-sonnet-4-6'] },
+      ],
+    };
+    M.quotas.set('antigravity-cli', rawAgyQuota);
+
+    const { antigravityAutoQuota } = await import('./helper-routing');
+    const actualShared = await vi.importActual<typeof import('../../shared/helper-routing')>('../../shared/helper-routing');
+    vi.mocked(antigravityAutoQuota).mockImplementation((p, q, t, opts) => actualShared.antigravityAutoQuota(p, q, t, opts));
+
+    const res = await resolveDurableAgentWakeProvider({
+      agentId: 'agent-1',
+      projectPath: '/proj',
+      config: baseConfig({
+        access: 'ask',
+        autoRouting: { enabled: true, providerOrder: ['claude-code', 'antigravity-cli'], level: 'hard' },
+      }),
+      currentProvider: 'claude-code',
+      now,
+    });
+
+    expect(antigravityAutoQuota).toHaveBeenCalledWith('antigravity-cli', rawAgyQuota, now, { model: 'gemini-3-pro' });
+    expect(res).toMatchObject({
+      action: 'switch',
+      provider: 'antigravity-cli',
+      model: 'gemini-3-pro',
+      reason: 'current_quota_exhausted',
+    });
+
+    // A pool-scoped cooldown on Claude/GPT does not block a Gemini preset, while cooling down Gemini DOES block it.
+    const { isProviderCoolingDownNow } = await import('./provider-quota');
+    vi.mocked(isProviderCoolingDownNow).mockImplementation((id, _t, scope?: { model?: string }) =>
+      id === 'antigravity-cli' && scope?.model === 'claude-sonnet-4-6');
+    const stillAllowed = await resolveDurableAgentWakeProvider({
+      agentId: 'agent-1',
+      projectPath: '/proj',
+      config: baseConfig({
+        access: 'ask',
+        autoRouting: { enabled: true, providerOrder: ['claude-code', 'antigravity-cli'], level: 'hard' },
+      }),
+      currentProvider: 'claude-code',
+      now,
+    });
+    expect(stillAllowed).toMatchObject({ action: 'switch', provider: 'antigravity-cli', model: 'gemini-3-pro' });
+
+    vi.mocked(isProviderCoolingDownNow).mockImplementation((id, _t, scope?: { model?: string }) =>
+      id === 'antigravity-cli' && scope?.model === 'gemini-3-pro');
+    const poolCooled = await resolveDurableAgentWakeProvider({
+      agentId: 'agent-1',
+      projectPath: '/proj',
+      config: baseConfig({
+        access: 'ask',
+        autoRouting: { enabled: true, providerOrder: ['claude-code', 'antigravity-cli'], level: 'hard' },
+      }),
+      currentProvider: 'claude-code',
+      now,
+    });
+    expect(poolCooled).toMatchObject({ action: 'stay', provider: 'claude-code', reason: 'no_eligible_candidate' });
+    expect(poolCooled.evaluations.find((e) => e.provider === 'antigravity-cli')?.excluded).toBe('cooling_down');
+  });
 });
 
 describe('durable Auto compatibility through resolveLaunchPlan (#5462)', () => {

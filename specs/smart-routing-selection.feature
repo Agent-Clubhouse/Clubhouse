@@ -55,3 +55,10 @@ Feature: Smart routing selection
     And Codex has weekly headroom
     When a new Auto helper is requested
     Then it chooses Codex and reports Claude Code's limit as reached
+
+  Scenario: Each quota pool is balanced independently without a capped sibling blocking it
+    Given a multi-pool provider reports separate weekly limits for Gemini Models and Claude and GPT models
+    And Claude and GPT models reached its weekly limit while Gemini Models has used 5%
+    When a new Auto helper is requested
+    Then it chooses Gemini Models
+    And the exhausted sibling pool does not exclude Gemini Models

@@ -164,6 +164,19 @@ describe('reservations', () => {
     S = await restart();
     expect(S.reservedLoad(none)).toEqual({});
   });
+
+  it('tracks reserved load per candidate key without mixing sibling pools', () => {
+    S.reserveAutoDecision('d1', { provider: 'antigravity-cli', key: 'antigravity-cli:default' });
+    S.reserveAutoDecision('d2', { provider: 'antigravity-cli', key: 'antigravity-cli:pool:Claude and GPT models' });
+    S.reserveAutoDecision('d3', { provider: 'antigravity-cli', key: 'antigravity-cli:pool:Claude and GPT models' });
+    const byKey = S.reservedLoadByKey(none);
+    expect(byKey).toEqual({
+      'antigravity-cli:default': 1,
+      'antigravity-cli:pool:Claude and GPT models': 2,
+    });
+    expect(S.peekReservedLoadByKey()).toEqual(byKey);
+    expect(S.reservedLoad(none)).toEqual({ 'antigravity-cli': 3 });
+  });
 });
 
 describe('rotation', () => {
