@@ -48,3 +48,17 @@ Feature: Helper presets and requests
     When the orchestrator asks for a Medium helper
     Then the helper is planned with Sonnet at medium effort
     And the routing explanation identifies the built-in choice
+
+  Scenario: Waking a pinned helper while Smart routing is on warns without overriding the saved choice
+    Given a sleeping helper was started with an explicit Codex and model choice
+    And Smart routing is now enabled for its orchestrator and project
+    When the orchestrator wakes that helper
+    Then the helper still resumes on its saved Codex and model choice
+    And the wake result includes a non-blocking warning explaining the choice was not re-evaluated
+
+  Scenario: Waking a pinned helper while Smart routing is off and quota is healthy emits no warning
+    Given a sleeping helper was started with an explicit Codex and model choice
+    And Smart routing is off and the provider quota is healthy
+    When the orchestrator wakes that helper
+    Then the helper resumes on its saved Codex and model choice
+    And no stale-pin or quota warning is returned

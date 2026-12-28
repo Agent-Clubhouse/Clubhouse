@@ -199,11 +199,21 @@ describe('built-ins', () => {
     expect(basics.content.content).toContain('`start_helper`');
     expect(basics.content.content).toContain('`hand_off`');
     expect(basics.content.content).toContain('`dispose_helper`');
+    expect(basics.content.content).toContain('one-and-done');
+    expect(basics.content.content).toContain('unrelated tasks');
     expect(basics.content.content).toContain('idle helpers');
     expect(basics.content.content).toContain('unique work in progress');
     expect(basics.content.content).toContain('completed source not yet landed');
     expect(basics.content.content).toContain('named agent identities');
     expect(basics.content.content).toContain('user-edited custom text or setups');
+
+    const orch = await user(() => service.getPart(BUILTIN_BLOCK_IDS.orchestrator));
+    expect(orch.content.kind).toBe('block');
+    if (orch.content.kind !== 'block') return;
+    expect(orch.content.content).toContain('one-and-done');
+    expect(orch.content.content).toContain('unrelated tasks');
+    expect(orch.content.content).toContain('same task/branch/PR');
+    expect(orch.content.content).toContain('persistent role');
 
     // Simulating an older installed built-in revision: ensureBuiltins bumps headRevision so inheriting agents pick up the new text on next start.
     const catalog = createAssetCatalogStore({ dir: path.join(root, 'catalog-upgrade') });
