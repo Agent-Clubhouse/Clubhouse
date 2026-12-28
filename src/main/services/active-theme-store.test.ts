@@ -223,3 +223,12 @@ describe('plugin pack themes without accent2/overlay* (#2472)', () => {
     });
   });
 });
+
+describe('a missing selection before the renderer syncs (#2755)', () => {
+  it('gives a phone Latte for a known light theme, else Mocha', () => {
+    const base = (type?: string) => resolveAnnexTheme('plugin:acme:gone', null, THEMES, type).colors.base;
+    expect(base('light')).toBe(THEMES['catppuccin-latte'].colors.base);
+    expect(base('dark')).toBe(THEMES['catppuccin-mocha'].colors.base);
+    expect(base()).toBe(THEMES['catppuccin-mocha'].colors.base);
+  });
+});

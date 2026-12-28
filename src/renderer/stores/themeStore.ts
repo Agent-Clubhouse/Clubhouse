@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { ThemeId, ThemeDefinition } from '../../shared/types';
 import { emphasisSourceForSync, withCompletePalette, type SyncedEmphasis } from '../../shared/theme-colors';
+import { resolveThemeReplacement } from '../../shared/theme-replacements';
 import { getTheme, getAllThemeIds, getAllThemes, BUILTIN_THEMES, onRegistryChange } from '../themes';
 import { applyTheme } from '../themes/apply-theme';
 import { rendererLog } from '../plugins/renderer-logger';
@@ -70,8 +71,9 @@ function isBuiltinTheme(id: string): boolean {
   return Object.prototype.hasOwnProperty.call(BUILTIN_THEMES, id);
 }
 
-function resolveTheme(id: ThemeId): ThemeDefinition {
-  return getTheme(id) || BUILTIN_THEMES['catppuccin-mocha'];
+/** What shows while the selected theme is missing: light for a light one, when that's known. */
+function fallbackTheme(type: string | undefined): ThemeDefinition {
+  return BUILTIN_THEMES[type === 'light' ? 'catppuccin-latte' : 'catppuccin-mocha'];
 }
 
 function isPopoutWindow(): boolean {
@@ -123,11 +125,11 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
         window.clubhouse.app.getExperimentalSettings().catch(() => ({} as Record<string, boolean>)),
       ]);
       if (version !== themeLoadVersion) return;
-      const id = (settings?.themeId || 'catppuccin-mocha') as ThemeId;
+      const id = resolveThemeReplacement(settings?.themeId || 'catppuccin-mocha') as ThemeId;
       const popout = isPopoutWindow();
       // A pop-out has no plugin themes: it applies the one main synced (#5635).
       const fromMain = popout && !getTheme(id) ? syncedThemeFor(id, settings?.activeTheme) : undefined;
-      const theme = fromMain ?? resolveTheme(id);
+      const theme = fromMain ?? getTheme(id) ?? fallbackTheme(settings?.themeType);
       const experimentalGradients = isGraduatedFlagOn(experimental, 'themeGradients');
       // localStorage is shared with the main window: a pop-out never rewrites the
       // caches the next launch's first paint reads, least of all with a fallback.
@@ -154,8 +156,9 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
     const { experimentalGradients } = get();
     applyTheme(theme, { experimentalGradients });
     syncAppliedTheme(theme, experimentalGradients);
-    set({ themeId: id, theme });
-    await window.clubhouse.app.saveTheme({ themeId: id });
+    const themeId = resolveThemeReplacement(id);
+    set({ themeId, theme });
+    await window.clubhouse.app.saveTheme({ themeId });
   },
 
   setThemeGradients: async (on) => {
@@ -211,7 +214,7 @@ onRegistryChange(() => {
     // themeId keeps the user's selection (same as loadTheme when a plugin theme isn't
     // registered yet): a pack refresh unregisters and re-registers its themes, and
     // overwriting themeId here would strand the user on the fallback (#2096).
-    const fallback = BUILTIN_THEMES['catppuccin-mocha'];
+    const fallback = fallbackTheme(store.theme.type);
     if (store.theme.id !== fallback.id) {
       try { localStorage.removeItem('clubhouse-theme-vars'); } catch { /* ignore */ }
       applyTheme(fallback, { experimentalGradients: store.experimentalGradients });

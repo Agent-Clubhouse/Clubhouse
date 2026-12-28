@@ -68,8 +68,8 @@ export function _resetForTesting(): void {
 
 export function getThemeColors(): { bg: string; mantle: string; text: string } {
   try {
-    const { themeId } = getThemeSettings();
-    return getThemeColorsForTitleBar(themeId);
+    const { themeId, themeType } = getThemeSettings();
+    return getThemeColorsForTitleBar(themeId, themeType);
   } catch {
     return getThemeColorsForTitleBar('catppuccin-mocha');
   }

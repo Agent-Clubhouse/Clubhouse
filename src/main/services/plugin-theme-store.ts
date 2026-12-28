@@ -10,6 +10,8 @@
  * plugin contributions to main so MCP tools can enumerate them.
  */
 
+import { isReplacedThemeId } from '../../shared/theme-replacements';
+
 export interface PluginThemeSummary {
   id: string;
   name: string;
@@ -20,7 +22,8 @@ let pluginThemes: PluginThemeSummary[] = [];
 
 /** Replace the full set of plugin-contributed themes. Called from IPC handler. */
 export function syncPluginThemes(themes: PluginThemeSummary[]): void {
-  pluginThemes = themes;
+  // A theme with a replacement is listed once, as the replacement (#2755).
+  pluginThemes = themes.filter((theme) => !isReplacedThemeId(theme.id));
 }
 
 /** Get the current list of plugin-contributed theme summaries. */

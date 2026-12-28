@@ -82,14 +82,13 @@ export interface ApplyThemeOptions {
   persistCache?: boolean;
 }
 
-export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions): void {
-  const el = document.documentElement;
+/** The root CSS variables for `theme`; an undefined one is to be cleared. */
+function rootVars(theme: ThemeDefinition, experimentalGradients: boolean): Record<string, string | undefined> {
   // A saved or synced theme can predate a colour role and bypass registration.
-  const active = withCompletePalette(theme, !!options?.experimentalGradients);
-  const cache: Record<string, string> = {};
+  const active = withCompletePalette(theme, experimentalGradients);
   // The theme's own fonts and gradients apply only while the feature is on.
-  const extras = options?.experimentalGradients ? active : undefined;
-  const vars: Record<string, string | undefined> = {
+  const extras = experimentalGradients ? active : undefined;
+  return {
     'color-scheme': theme.type === 'light' ? 'light' : 'dark',
     ...colorVars(active),
     ...Object.fromEntries(HLJS_KEYS.map((key) => [`--hljs-${key}`, active.hljs[key]])),
@@ -100,6 +99,25 @@ export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions):
     '--theme-gradient-surface': extras?.gradients?.surface || undefined,
     '--theme-gradient-accent': extras?.gradients?.accent || undefined,
   };
+}
+
+/**
+ * What applyTheme would cache for `theme`, for main to hand a new window (#2755).
+ * `gradientVersion` and `themeMono` are markers index.html reads, not CSS.
+ */
+export function bootThemeVars(theme: ThemeDefinition, experimentalGradients: boolean): Record<string, string> {
+  const vars = Object.fromEntries(Object.entries(rootVars(theme, experimentalGradients)).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  return {
+    ...vars,
+    ...(vars['--theme-gradient-bg'] ? { gradientVersion: '1' } : {}),
+    ...(theme.fontOverride ? { themeMono: '1' } : {}),
+  };
+}
+
+export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions): void {
+  const el = document.documentElement;
+  const cache: Record<string, string> = {};
+  const vars = rootVars(theme, !!options?.experimentalGradients);
   // An unset variable is cleared, so the previous theme's value doesn't linger and the index.css default applies.
   for (const [name, value] of Object.entries(vars)) {
     if (value === undefined) {

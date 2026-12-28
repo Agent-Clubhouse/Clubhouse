@@ -9,6 +9,7 @@ import { ArchInfo, BadgeSettings, LoggingSettings, NotificationSettings, ThemeId
 import { getCliInstallStatus, installCli, uninstallCli } from '../services/cli-install';
 import * as notificationService from '../services/notification-service';
 import * as themeService from '../services/theme-service';
+import { resolveThemeReplacement } from '../../shared/theme-replacements';
 import * as orchestratorSettings from '../services/orchestrator-settings';
 import { getProvider } from '../orchestrators';
 import { onOrchestratorHookServerChanged } from '../services/hook-server-toggle';
@@ -176,11 +177,12 @@ export function registerAppHandlers(): void {
   handleNoArgs(IPC.APP.GET_THEME, () => {
     // Only the ID is persisted. Never resurrect a saved palette in a pop-out
     // after the selected plugin has been removed or replaced.
-    const { themeId } = themeService.getSettings();
+    const { themeId, themeType } = themeService.getSettings();
     // Plugin and custom themes live only in the main window's registry, so a
     // pop-out can't look them up: it gets the full theme the main window synced (#5635).
     const activeTheme = getActiveThemeDefinition(themeId);
-    return activeTheme ? { themeId, activeTheme } : { themeId };
+    const settings = themeType ? { themeId, themeType } : { themeId };
+    return activeTheme ? { ...settings, activeTheme } : settings;
   });
 
   handle(IPC.APP.SAVE_THEME, [objectArg<{ themeId: ThemeId }>({
@@ -189,7 +191,7 @@ export function registerAppHandlers(): void {
     },
   })], async (settings) => {
     await themeService.saveSettings(settings);
-    themeChanged(settings.themeId);
+    themeChanged(resolveThemeReplacement(settings.themeId));
     // Pop-outs re-read the theme on this, as they do after set_theme (#1662).
     broadcastToAllWindows(IPC.APP.THEME_CHANGED);
     annexServer.broadcastThemeChanged();
@@ -204,6 +206,7 @@ export function registerAppHandlers(): void {
     },
   }))], (themes) => {
     syncPluginThemes(themes);
+    void themeService.rememberThemeType().catch((err) => logFailure('core:theme', 'Could not save the theme type', err));
   });
 
   // Receive the theme the renderer applied, so Annex can send phones the real

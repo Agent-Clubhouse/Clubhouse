@@ -102,7 +102,7 @@ describe('annex-snapshot-fields', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-02-01T00:00:00.000Z'));
 
-    mocks.themeGetSettings.mockReturnValue({ themeId: 'custom-theme' });
+    mocks.themeGetSettings.mockReturnValue({ themeId: 'custom-theme', themeType: 'light' });
     mocks.getActiveTheme.mockReturnValue({ id: 'custom-theme', colors: sampleColors });
     mocks.resolveAnnexTheme.mockReturnValue({
       colors: sampleColors,
@@ -151,6 +151,7 @@ describe('annex-snapshot-fields', () => {
         'custom-theme',
         { id: 'custom-theme', colors: sampleColors },
         THEMES,
+        'light',
       );
 
       mocks.resolveAnnexTheme.mockReturnValue({

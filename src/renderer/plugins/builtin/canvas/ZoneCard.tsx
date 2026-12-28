@@ -9,6 +9,7 @@ import type { ZoneCanvasView } from './canvas-types';
 import { ZONE_CARD_HEIGHT, ZONE_CARD_WIDTH } from './canvas-types';
 import { InlineRename } from './InlineRename';
 import { getAllThemeIds, getTheme } from '../../../themes';
+import { resolveThemeReplacement } from '../../../../shared/theme-replacements';
 import { CANVAS_Z } from './canvas-chrome';
 import { WireIcon } from './canvas-buttons';
 import { Tooltip } from '../../../components/Tooltip';
@@ -174,7 +175,7 @@ const ZoneThemePicker = React.forwardRef<HTMLDivElement, ZoneThemePickerProps>(
           {themeIds.map((id) => {
             const theme = getTheme(id);
             if (!theme) return null;
-            const selected = id === currentThemeId;
+            const selected = id === resolveThemeReplacement(currentThemeId);
             return (
               <button
                 key={id}

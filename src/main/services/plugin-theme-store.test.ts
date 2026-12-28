@@ -30,4 +30,11 @@ describe('plugin-theme-store', () => {
     expect(getPluginThemes()[0].id).toBe('plugin:b:two');
   });
 
+  it('leaves out a theme that has a built-in replacement (#2755)', () => {
+    syncPluginThemes([
+      { id: 'plugin:fall-themes:maple', name: 'Maple', type: 'light' },
+      { id: 'plugin:acme:maple', name: 'Maple', type: 'light' },
+    ]);
+    expect(getPluginThemes().map((theme) => theme.id)).toEqual(['plugin:acme:maple']);
+  });
 });

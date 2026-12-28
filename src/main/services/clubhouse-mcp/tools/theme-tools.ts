@@ -1,5 +1,6 @@
 import { BUILTIN_THEMES } from '../../../../renderer/themes';
 import { IPC } from '../../../../shared/ipc-channels';
+import { resolveThemeReplacement } from '../../../../shared/theme-replacements';
 import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
 import { themeChanged } from '../../../telemetry/feature-events';
 import { getPluginThemes } from '../../plugin-theme-store';
@@ -31,7 +32,8 @@ export function registerThemeTools(): void {
     inputSchema: { type: 'object', properties: { theme_id: { type: 'string', description: 'Installed built-in, plugin or custom theme id.' } }, required: ['theme_id'] },
   }, async (agentId, args) => {
     try {
-      const themeId = args.theme_id;
+      // An old id of a theme that was replaced sets the replacement (#2755).
+      const themeId = typeof args.theme_id === 'string' ? resolveThemeReplacement(args.theme_id) : args.theme_id;
       const validate = () => {
         const ids = installedIds();
         if (Object.keys(args).some((key) => key !== 'theme_id') || typeof themeId !== 'string' || !ids.includes(themeId)) {

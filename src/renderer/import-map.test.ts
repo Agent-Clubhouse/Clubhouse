@@ -4,7 +4,8 @@ import { fileURLToPath } from 'url';
 import * as path from 'path';
 import { runInNewContext } from 'node:vm';
 import { BUILTIN_THEMES } from './themes';
-import { applyTheme, hexToRgbChannels } from './themes/apply-theme';
+import { applyTheme, bootThemeVars, hexToRgbChannels } from './themes/apply-theme';
+import { bootThemeArg, parseBootThemeArg } from '../shared/boot-theme';
 
 // Regression guard for the v0.40+ plugin-launch failure
 //   TypeError: Failed to fetch dynamically imported module
@@ -41,6 +42,83 @@ describe('first paint from the saved palette in index.html', () => {
     });
     return { vars, classes, checked };
   }
+
+  it('paints the palette main sends over a stale cache, once per window, with the same checks (#2755)', () => {
+    const script = html.match(/<script nonce="%%NONCE%%">([\s\S]*?)<\/script>/)![1];
+    const session = new Map<string, string>();
+    const paint = (bootTheme: object | null) => {
+      const vars: Record<string, string> = {};
+      runInNewContext(script, {
+        window: { clubhouse: { bootTheme: bootTheme && Object.freeze(bootTheme) } },
+        sessionStorage: { getItem: (key: string) => session.get(key) ?? null, setItem: (key: string, value: string) => { session.set(key, value); } },
+        localStorage: { getItem: (key: string) => (key === 'clubhouse-theme-vars' ? JSON.stringify({ '--ctp-base': '30 30 46' }) : null) },
+        document: { documentElement: { style: { setProperty: (name: string, value: string) => { vars[name] = value; } }, classList: { add() {} } } },
+        CSS: { supports: () => false },
+      });
+      return vars;
+    };
+    expect(paint(null)).toEqual({ '--ctp-base': '30 30 46' });
+    const boot = { '--ctp-base': '252 245 240', '--theme-gradient-bg': 'linear-gradient(#000, #12g)', gradientVersion: '1' };
+    expect(paint(boot)).toEqual({ '--ctp-base': '252 245 240' });
+    // A reload: the cache has been written since the window opened.
+    expect(paint(boot)).toEqual({ '--ctp-base': '30 30 46' });
+  });
+
+  /** A window opening with what main sent, over what the last run left in localStorage. */
+  function openWindow(boot: object | null, saved: { vars?: object; font?: string } = {}) {
+    const script = html.match(/<script nonce="%%NONCE%%">([\s\S]*?)<\/script>/)![1];
+    const vars: Record<string, string> = {};
+    const classes: string[] = [];
+    const stored: Record<string, string | undefined> = {
+      'clubhouse-theme-vars': saved.vars && JSON.stringify(saved.vars),
+      'clubhouse-theme-font': saved.font,
+    };
+    runInNewContext(script, {
+      window: { clubhouse: { bootTheme: boot } },
+      sessionStorage: { getItem: () => null, setItem() {} },
+      localStorage: { getItem: (key: string) => stored[key] ?? null },
+      document: { documentElement: {
+        style: { setProperty: (name: string, value: string) => { vars[name] = value; } },
+        classList: { add: (name: string) => classes.push(name) },
+      } },
+      CSS: { supports: () => true },
+    });
+    return { vars, classes };
+  }
+
+  /** The palette as a window receives it: through the launch argument. */
+  const sent = (id: keyof typeof BUILTIN_THEMES, gradientsOn: boolean) =>
+    parseBootThemeArg([bootThemeArg(bootThemeVars(BUILTIN_THEMES[id], gradientsOn))])!;
+  const notCss = (vars: Record<string, string>) => Object.keys(vars).filter((name) => !name.startsWith('--') && name !== 'color-scheme');
+
+  describe.each([true, false])('the palette main sends, gradients %s (#2755)', (gradientsOn) => {
+    it.each(['terminal', 'cyberpunk'] as const)('paints %s monospaced', (id) => {
+      const { vars, classes } = openWindow(sent(id, gradientsOn));
+      expect(classes).toContain('theme-mono');
+      expect(notCss(vars)).toEqual([]);
+    });
+
+    it('drops a stale monospaced cache for a replacement that is not', () => {
+      const { vars, classes } = openWindow(sent('maple', gradientsOn), { vars: { '--ctp-base': '0 0 0' }, font: 'mono' });
+      expect(classes).not.toContain('theme-mono');
+      expect(classes.includes('theme-gradient-bg')).toBe(gradientsOn && !!BUILTIN_THEMES.maple.gradients?.background);
+      expect(vars['--ctp-base']).toBe(hexToRgbChannels(BUILTIN_THEMES.maple.colors.base));
+      expect(notCss(vars)).toEqual([]);
+    });
+  });
+
+  it.each(['', '0', 'true', 1, true])('ignores a malformed monospace marker (%j)', (themeMono) => {
+    const { vars, classes } = openWindow({ '--ctp-base': '0 0 0', themeMono }, { font: 'mono' });
+    expect(classes).not.toContain('theme-mono');
+    expect(vars).toEqual({ '--ctp-base': '0 0 0' });
+  });
+
+  it('takes the monospace class of an ordinary launch from the saved font alone', () => {
+    const saved = { '--ctp-base': '0 0 0' };
+    expect(openWindow(null, { vars: saved, font: 'mono' }).classes).toEqual(['theme-mono']);
+    expect(openWindow(null, { vars: saved }).classes).toEqual([]);
+    expect(openWindow(null, { vars: { ...saved, themeMono: '1' } })).toEqual({ vars: saved, classes: [] });
+  });
 
   const solid = { '--ctp-base': '255 255 255', '--ctp-text': '0 0 0' };
   const ink = { ...solid, '--ctp-emphasis': '104 104 104', '--ctp-tool-link': '20 65 150' };

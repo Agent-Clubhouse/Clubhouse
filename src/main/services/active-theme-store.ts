@@ -67,15 +67,18 @@ function nonEmptyGradients(gradients: object | undefined): ThemeGradients | unde
 /**
  * The synced theme when it is the selected one, completed so a phone always
  * gets a full palette (#2472); else the built-in for the id (Mocha for an
- * unknown id). A synced theme that is not the selected one is stale or a
- * fallback the renderer applied while a plugin theme loads.
+ * unknown id, or Latte when `selectedType` says it was light). A synced theme
+ * that is not the selected one is stale or a fallback the renderer applied
+ * while a plugin theme loads.
  */
 export function resolveAnnexTheme(
   selectedId: string,
   synced: ActiveThemeSnapshot | null,
   builtins: Record<string, ThemeDefinition>,
+  selectedType?: string,
 ): AnnexTheme {
-  const theme = synced && synced.id === selectedId ? synced : builtins[selectedId] ?? builtins[FALLBACK_THEME_ID];
+  const fallbackId = selectedType === 'light' ? 'catppuccin-latte' : FALLBACK_THEME_ID;
+  const theme = synced && synced.id === selectedId ? synced : builtins[selectedId] ?? builtins[fallbackId];
   const { colors, terminal } = completeThemePalette(theme);
   const gradients = checkedGradients(nonEmptyGradients(theme.gradients), colors.base);
   return { colors, terminal, ...(gradients ? { gradients } : {}) };

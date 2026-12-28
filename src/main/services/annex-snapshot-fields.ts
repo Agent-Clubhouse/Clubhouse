@@ -25,7 +25,8 @@ import * as themeService from './theme-service';
 
 /** The selected theme, with the renderer's synced colors for plugin and custom themes. */
 function getAnnexTheme(): AnnexTheme {
-  return resolveAnnexTheme(themeService.getSettings().themeId, getActiveTheme(), THEMES);
+  const { themeId, themeType } = themeService.getSettings();
+  return resolveAnnexTheme(themeId, getActiveTheme(), THEMES, themeType);
 }
 
 /** The snapshot's `theme`: the colors plus, additively, `gradients` when the theme has any. */

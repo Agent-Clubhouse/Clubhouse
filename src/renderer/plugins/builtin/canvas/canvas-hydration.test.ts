@@ -497,3 +497,18 @@ describe('canvas hydration safety', () => {
     expect(storage.write).not.toHaveBeenCalled();
   });
 });
+
+describe('zone themes from the official packs (#2755)', () => {
+  it('moves a saved zone, and a later pick, to the built-in', async () => {
+    const zone = { ...card('z'), type: 'zone', themeId: 'plugin:neon-themes:cyberpunk', containedViewIds: [] };
+    const { storage } = createStorage({ 'canvas-instances': canvasWith(zone) });
+    const store = createCanvasStore();
+    await store.getState().loadCanvas(storage);
+    expect(store.getState().views[0]).toMatchObject({ themeId: 'neon-cyberpunk' });
+
+    store.getState().updateZoneTheme('z', 'plugin:fall-themes:maple');
+    expect(store.getState().views[0]).toMatchObject({ themeId: 'maple' });
+    store.getState().updateZoneTheme('z', 'plugin:acme:maple');
+    expect(store.getState().views[0]).toMatchObject({ themeId: 'plugin:acme:maple' });
+  });
+});

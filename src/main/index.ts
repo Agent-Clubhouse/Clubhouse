@@ -10,6 +10,7 @@ import { scheduleChatMediaPrune } from './services/agent-runtime/chat-media-rete
 import { scheduleOrphanScratchSweep } from './services/agent-scratch-orphans';
 import { scheduleOrphanTranscriptSweep } from './services/agent-runtime/chat-transcript-orphans';
 import { registerAllHandlers } from './ipc';
+import { bootThemeArgs, migrateStoredTheme } from './services/theme-migration';
 import { setHostEntryUrl } from './ipc/host-sender';
 import { stopPeerNetworks } from './ipc/mcp-binding-handlers';
 import { startStaleSweep as startPtyStaleSweep, stopStaleSweep as stopPtyStaleSweep } from './services/pty-manager';
@@ -225,6 +226,7 @@ const createWindow = (): void => {
       additionalArguments: [
         ...(newChromeEnabled() ? [NEW_CHROME_ARG] : []),
         ...windowsPtyLaunchArgs(),
+        ...bootThemeArgs(),
       ],
     },
   });
@@ -320,6 +322,8 @@ app.on('ready', async () => {
   markStartup('register_ipc_start');
   registerAllHandlers();
   markStartup('register_ipc_end');
+  // Before any window, so a saved pack theme is written as its built-in (#2755).
+  void migrateStoredTheme();
   // E2E only: a no-op unless unpackaged and asked for (#2490).
   installHelperDeliverySeam();
   buildMenu();

@@ -13,6 +13,7 @@ export const THEME_TITLE_BAR_COLORS: Record<string, { bg: string; mantle: string
 
 const DEFAULT_COLORS = THEME_TITLE_BAR_COLORS['catppuccin-mocha'];
 
-export function getThemeColorsForTitleBar(themeId: string): { bg: string; mantle: string; text: string } {
-  return THEME_TITLE_BAR_COLORS[themeId] || DEFAULT_COLORS;
+/** `themeType` picks the light or dark default for a theme main can't look up. */
+export function getThemeColorsForTitleBar(themeId: string, themeType?: string): { bg: string; mantle: string; text: string } {
+  return THEME_TITLE_BAR_COLORS[themeId] || (themeType === 'light' ? THEME_TITLE_BAR_COLORS['catppuccin-latte'] : DEFAULT_COLORS);
 }

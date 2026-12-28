@@ -55,6 +55,11 @@ describe('THEME_TITLE_BAR_COLORS', () => {
 });
 
 describe('getThemeColorsForTitleBar', () => {
+  it('uses the light default for a missing light theme (#2755)', () => {
+    expect(getThemeColorsForTitleBar('plugin:acme:gone', 'light')).toEqual(getThemeColorsForTitleBar('catppuccin-latte'));
+    expect(getThemeColorsForTitleBar('plugin:acme:gone', 'dark')).toEqual(getThemeColorsForTitleBar('catppuccin-mocha'));
+  });
+
   it('returns colors for a known theme', () => {
     const colors = getThemeColorsForTitleBar('dracula');
     expect(colors.bg).toBe('#282a36');

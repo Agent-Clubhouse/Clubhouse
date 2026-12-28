@@ -93,6 +93,18 @@ describe('the editor and clipboard preferences of a paired computer', () => {
   });
 });
 
+describe('a paired computer that still lists an official pack (#2755)', () => {
+  it('shows the built-in once, selected', async () => {
+    host().appGetTheme = vi.fn(async () => ({ settings: { themeId: 'plugin:fall-themes:maple' }, revision: 'r', availableThemes: [
+      { id: 'maple', name: 'Maple' }, { id: 'plugin:fall-themes:maple', name: 'Maple', source: 'plugin' }, { id: 'plugin:acme:maple', name: 'Acme Maple', source: 'plugin' },
+    ] }));
+    render(<RemoteDisplaySettingsView {...PAGE} />);
+    const select = await screen.findByLabelText('Theme');
+    expect(select).toHaveValue('maple');
+    expect([...select.querySelectorAll('option')].map((option) => option.value)).toEqual(['maple', 'plugin:acme:maple']);
+  });
+});
+
 describe('a change on a paired computer that fails', () => {
   it('keeps the theme and says to refresh', async () => {
     host().appGetTheme = vi.fn(async () => ({ settings: { themeId: 'a' }, revision: 'r', availableThemes: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B', source: 'plugin' }] }));
