@@ -17,13 +17,14 @@ Feature: Cross-device approval reconciliation
     When I answer on the original agent
     Then the provider receives that answer
 
-  Scenario: A provider permission expires even if its timer is delayed
-    Given a provider permission has a deadline
+  Scenario: A hook-backed approval expires even if its timer is delayed
+    Given a terminal CLI is waiting for Clubhouse to answer a permission hook
+    And the approval wait has a deadline
     When a device submits an answer at the deadline before expiry has been processed
     Then the host refuses the answer
     When expiry is processed
     Then the request disappears from the host's pending list
-    And the provider receives the timeout outcome
+    And the CLI takes over with its own local permission prompt
 
   Scenario: A call approval is spent by one exact retry
     Given a Clubhouse call needs approval for its reviewed arguments

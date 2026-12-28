@@ -232,7 +232,7 @@
       }
     },
     {
-      "scenario": "A provider permission expires even if its timer is delayed",
+      "scenario": "A hook-backed approval expires even if its timer is delayed",
       "inputs": {
         "agent": "writer",
         "tool": "Read",

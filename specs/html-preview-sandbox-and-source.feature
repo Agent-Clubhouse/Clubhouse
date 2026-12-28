@@ -21,7 +21,9 @@ Feature: HTML Preview and Source
     Given an ordinary HTML report has inline styles, an inline script, and a public remote image
     When I open Preview on Desktop or Clubhouse Go
     Then the report's inline styles and script can render its content
-    And its public remote image is blocked
+    And its public remote image is initially blocked
+    And Clubhouse Go keeps remote content blocked throughout the sandboxed preview
+    And Desktop offers a choice to load remote content for the open view
     And I can return to the original Source
 
   Scenario: Desktop remote consent applies to the open view

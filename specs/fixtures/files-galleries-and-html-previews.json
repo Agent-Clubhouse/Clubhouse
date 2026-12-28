@@ -24,7 +24,7 @@
       "scenario": "An image is recognized from its contents",
       "inputs": {
         "name": "report.pdf",
-        "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/hFgAAAAASUVORK5CYII="
+        "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQilr3HwAD9gIqlUKC4QAAAABJRU5ErkJggg=="
       },
       "expected": {
         "mimeType": "image/png",
