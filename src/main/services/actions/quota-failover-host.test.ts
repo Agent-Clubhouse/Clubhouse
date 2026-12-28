@@ -10,6 +10,8 @@ import type { StepContext } from './engine-ports';
 interface FakeAgent {
   config: DurableAgentConfig;
   running: boolean;
+  registeredOrchestrator?: OrchestratorId;
+  registeredModel?: string | null;
   pending: RuntimePendingSnapshot;
   runtime: object;
   release: (discard?: boolean) => void;
@@ -19,6 +21,7 @@ const h = vi.hoisted(() => ({
   agents: new Map<string, FakeAgent>(),
   queues: new Map<string, PreservedQueuedMessage[]>(),
   quota: {} as Record<string, Partial<QuotaView>>,
+  getConfig: vi.fn<(path: string, id: string) => Promise<DurableAgentConfig | null>>(),
   stop: vi.fn<(id: string, path: string, provider: OrchestratorId, trigger: string, options: KillAgentOptions) => Promise<void>>(),
   spawn: vi.fn<(params: SpawnAgentParams) => Promise<void>>(),
   saveQueue: vi.fn<(id: string, messages: PreservedQueuedMessage[]) => Promise<number>>(),
@@ -37,12 +40,21 @@ const durableId = 'agent-1';
 const work = 'dispatcher-work';
 const chat = 'dispatcher-chat';
 vi.mock('../agent-config', () => ({
-  getDurableConfig: async (_path: string, id: string) => structuredClone(h.agents.get(id)?.config ?? null),
+  getDurableConfig: (path: string, id: string) => h.getConfig(path, id),
   updateDurableConfig: h.update,
 }));
 vi.mock('../agent-registry', () => ({
   DEFAULT_ORCHESTRATOR: 'claude-code',
-  agentRegistry: { get: (id: string) => h.agents.get(id)?.running ? { orchestrator: 'claude-code' } : undefined },
+  agentRegistry: {
+    get: (id: string) => {
+      const entry = h.agents.get(id);
+      if (!entry?.running) return undefined;
+      return {
+        orchestrator: entry.registeredOrchestrator ?? entry.config.orchestrator ?? 'claude-code',
+        ...(entry.registeredModel !== undefined && { model: entry.registeredModel }),
+      };
+    },
+  },
   readProjectOrchestrator: async (): Promise<undefined> => undefined,
 }));
 vi.mock('../agent-system', () => ({
@@ -120,6 +132,7 @@ beforeEach(() => {
   addAgent(durableId, 'Release lead');
   addAgent(work, 'Dispatcher');
   addAgent(chat, 'Dispatcher chat');
+  h.getConfig.mockImplementation(async (_path, id) => structuredClone(h.agents.get(id)?.config ?? null));
   h.stop.mockImplementation(async (id, _path, _provider, _trigger, options) => { options.beforeStop?.(); agent(id).running = false; });
   h.spawn.mockImplementation(async (params) => {
     params.beforeCreate?.();
@@ -226,6 +239,121 @@ describe('when a running agent may be stopped', () => {
     expect(await run({ hasActiveTurn: true }, true)).toMatchObject({ outcome: 'failed' });
     h.quota['claude-code'] = { state: 'exhausted', unscopedLimitReached: false, buckets: [{ ...bucket, group: 'Gemini Models' }] };
     expect(await run({ hasActiveTurn: true }, true)).toMatchObject({ outcome: 'done' });
+  });
+
+  it('refuses mid-turn grouped failover when live activeModel is in a non-exhausted group even if saved config.model is exhausted', async () => {
+    const bucket = { bucket: 'b', window: 'weekly', usedPercent: 100, resetsAt: null, limitReached: true };
+    agent(durableId).config.orchestrator = 'antigravity-cli';
+    agent(durableId).config.model = 'claude-opus-4-6';
+    h.quota['antigravity-cli'] = { state: 'exhausted', unscopedLimitReached: false, buckets: [{ ...bucket, group: 'Claude and GPT models' }] };
+    expect(await run({ hasActiveTurn: true, activeModel: 'gemini-3-pro' }, false)).toMatchObject({
+      outcome: 'failed',
+      detail: expect.stringContaining('antigravity-cli has not reached its limit'),
+    });
+    expect(h.stop).not.toHaveBeenCalled();
+  });
+
+  it('allows mid-turn grouped failover when live activeModel is in an exhausted group even if saved config.model is non-exhausted or unset', async () => {
+    const bucket = { bucket: 'b', window: 'weekly', usedPercent: 100, resetsAt: null, limitReached: true };
+    agent(durableId).config.orchestrator = 'antigravity-cli';
+    agent(durableId).config.model = 'gemini-3-pro';
+    h.quota['antigravity-cli'] = { state: 'exhausted', unscopedLimitReached: false, buckets: [{ ...bucket, group: 'Claude and GPT models' }] };
+    expect(await run({ hasActiveTurn: true, activeModel: 'claude-opus-4-6' }, true)).toMatchObject({ outcome: 'done' });
+
+    agent(durableId).config.model = undefined;
+    expect(await run({ hasActiveTurn: true, activeModel: 'claude-opus-4-6' }, false)).toMatchObject({ outcome: 'done' });
+    expect(h.stop).toHaveBeenCalledTimes(1);
+    expect(agent(durableId).config.providerMove?.previousModel).toBe('claude-opus-4-6');
+  });
+
+  it('conservatively refuses mid-turn grouped failover when live activeModel is explicitly null despite exhausted saved config.model', async () => {
+    const bucket = { bucket: 'b', window: 'weekly', usedPercent: 100, resetsAt: null, limitReached: true };
+    agent(durableId).config.orchestrator = 'antigravity-cli';
+    agent(durableId).config.model = 'claude-opus-4-6';
+    h.quota['antigravity-cli'] = { state: 'exhausted', unscopedLimitReached: false, buckets: [{ ...bucket, group: 'Claude and GPT models' }] };
+    expect(await run({ hasActiveTurn: true, activeModel: null }, false)).toMatchObject({
+      outcome: 'failed',
+      detail: expect.stringContaining('antigravity-cli has not reached its limit'),
+    });
+    expect(h.stop).not.toHaveBeenCalled();
+  });
+
+  it('conservatively refuses mid-turn grouped failover on an auto-switched provider when live active model is unknown', async () => {
+    const bucket = { bucket: 'b', window: 'weekly', usedPercent: 100, resetsAt: null, limitReached: true };
+    agent(durableId).config.orchestrator = 'claude-code';
+    agent(durableId).config.model = 'claude-opus-4-6';
+    agent(durableId).registeredOrchestrator = 'antigravity-cli';
+    h.quota['antigravity-cli'] = { state: 'exhausted', unscopedLimitReached: false, buckets: [{ ...bucket, group: 'Claude and GPT models' }] };
+    expect(await run({ hasActiveTurn: true }, false)).toMatchObject({
+      outcome: 'failed',
+      detail: expect.stringContaining('antigravity-cli has not reached its limit'),
+    });
+    expect(h.stop).not.toHaveBeenCalled();
+  });
+
+  it('uses registration.model on an auto-switched provider when pending.activeModel is absent', async () => {
+    const bucket = { bucket: 'b', window: 'weekly', usedPercent: 100, resetsAt: null, limitReached: true };
+    agent(durableId).config.orchestrator = 'claude-code';
+    agent(durableId).config.model = 'claude-opus-4-6';
+    agent(durableId).registeredOrchestrator = 'antigravity-cli';
+    agent(durableId).registeredModel = 'gemini-3-pro';
+    h.quota['antigravity-cli'] = { state: 'exhausted', unscopedLimitReached: false, buckets: [{ ...bucket, group: 'Claude and GPT models' }] };
+    expect(await run({ hasActiveTurn: true }, true)).toMatchObject({ outcome: 'failed' });
+
+    h.quota['antigravity-cli'] = { state: 'exhausted', unscopedLimitReached: false, buckets: [{ ...bucket, group: 'Gemini Models' }] };
+    expect(await run({ hasActiveTurn: true }, true)).toMatchObject({ outcome: 'done' });
+  });
+
+  it('uses session control events when pending.activeModel is absent', async () => {
+    const bucket = { bucket: 'b', window: 'weekly', usedPercent: 100, resetsAt: null, limitReached: true };
+    agent(durableId).config.orchestrator = 'antigravity-cli';
+    agent(durableId).config.model = 'claude-opus-4-6';
+    Object.assign(agent(durableId).runtime, {
+      getSessionControlEvents: () => [
+        { type: 'session_info', data: { model: 'claude-opus-4-6' } },
+        { type: 'model_changed', data: { modelId: 'gemini-3-pro' } },
+      ],
+    });
+    h.quota['antigravity-cli'] = { state: 'exhausted', unscopedLimitReached: false, buckets: [{ ...bucket, group: 'Claude and GPT models' }] };
+    expect(await run({ hasActiveTurn: true }, true)).toMatchObject({ outcome: 'failed' });
+
+    h.quota['antigravity-cli'] = { state: 'exhausted', unscopedLimitReached: false, buckets: [{ ...bucket, group: 'Gemini Models' }] };
+    expect(await run({ hasActiveTurn: true }, true)).toMatchObject({ outcome: 'done' });
+  });
+
+  it('rejects failover when saved config.model changes between pre-check and commit', async () => {
+    agent(durableId).config.model = 'claude-opus-4-6';
+    const initial = structuredClone(agent(durableId).config);
+    h.getConfig.mockImplementationOnce(async () => {
+      agent(durableId).config.model = 'claude-sonnet-4-6';
+      return initial;
+    });
+    expect(await quotaFailoverStep(input, ctx, false)).toMatchObject({
+      outcome: 'failed',
+      detail: expect.stringContaining('settings changed before failover'),
+    });
+    expect(h.stop).not.toHaveBeenCalled();
+    expect(h.update).not.toHaveBeenCalled();
+    expect(agent(durableId).config.model).toBe('claude-sonnet-4-6');
+  });
+
+  it('re-checks live activeModel before stopping when model changes mid-session during preparation', async () => {
+    const bucket = { bucket: 'b', window: 'weekly', usedPercent: 100, resetsAt: null, limitReached: true };
+    agent(durableId).config.orchestrator = 'antigravity-cli';
+    agent(durableId).config.model = 'claude-opus-4-6';
+    agent(durableId).running = true;
+    agent(durableId).pending = { ...idle, hasActiveTurn: true, activeModel: 'claude-opus-4-6', queuedMessages: [message('queued-1', 'keep going')] };
+    h.quota['antigravity-cli'] = { state: 'exhausted', unscopedLimitReached: false, buckets: [{ ...bucket, group: 'Claude and GPT models' }] };
+    h.saveQueue.mockImplementationOnce(async () => {
+      agent(durableId).pending = { ...agent(durableId).pending, activeModel: 'gemini-3-pro' };
+      return 1;
+    });
+    expect(await quotaFailoverStep(input, ctx, false)).toMatchObject({
+      outcome: 'failed',
+      detail: expect.stringContaining('antigravity-cli has not reached its limit'),
+    });
+    expect(h.stop).not.toHaveBeenCalled();
+    expect(h.update).not.toHaveBeenCalled();
   });
 
   it('refuses a tool call that starts just before the stop, and puts the saved queue back', async () => {

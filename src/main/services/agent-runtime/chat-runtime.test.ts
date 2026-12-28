@@ -7740,6 +7740,57 @@ describe('ChatAgentRuntime.getPendingSnapshot (#4765)', () => {
     }
   });
 
+  it('tracks live activeModel across launch, session_info, model_changed, and clearContext', async () => {
+    const driver = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+    agentRegistry.register('agent-1', { projectPath: '/repo', orchestrator: 'antigravity-cli', runtime: 'chat' });
+    const { runtime } = makeRuntime(driver, { model: 'gemini-3-pro' });
+    await runtime.start();
+    try {
+      expect(runtime.getPendingSnapshot().activeModel).toBe('gemini-3-pro');
+      expect(agentRegistry.get('agent-1')?.model).toBe('gemini-3-pro');
+
+      driver.last.emit({ type: 'session_info', data: { model: 'claude-sonnet-4-6' } });
+      await flush();
+      expect(runtime.getPendingSnapshot().activeModel).toBe('claude-sonnet-4-6');
+      expect(agentRegistry.get('agent-1')?.model).toBe('claude-sonnet-4-6');
+
+      // An unrelated session_info without a model field keeps the current active model.
+      driver.last.emit({ type: 'session_info', data: { title: 'Release check' } });
+      await flush();
+      expect(runtime.getPendingSnapshot().activeModel).toBe('claude-sonnet-4-6');
+      expect(agentRegistry.get('agent-1')?.model).toBe('claude-sonnet-4-6');
+
+      driver.last.emit({ type: 'model_changed', data: { modelId: 'gemini-3-flash' } });
+      await flush();
+      expect(runtime.getPendingSnapshot().activeModel).toBe('gemini-3-flash');
+      expect(agentRegistry.get('agent-1')?.model).toBe('gemini-3-flash');
+
+      // Explicit null or default marks the active model unknown rather than keeping a stale id.
+      driver.last.emit({ type: 'session_info', data: { model: null } });
+      await flush();
+      expect(runtime.getPendingSnapshot().activeModel).toBeNull();
+      expect(agentRegistry.get('agent-1')?.model).toBeNull();
+
+      driver.last.emit({ type: 'model_changed', data: { modelId: 'claude-opus-4-6' } });
+      await flush();
+      expect(runtime.getPendingSnapshot().activeModel).toBe('claude-opus-4-6');
+      expect(agentRegistry.get('agent-1')?.model).toBe('claude-opus-4-6');
+
+      driver.last.emit({ type: 'model_changed', data: { modelId: 'default' } });
+      await flush();
+      expect(runtime.getPendingSnapshot().activeModel).toBeNull();
+      expect(agentRegistry.get('agent-1')?.model).toBeNull();
+
+      // clearContext resets the live active model back to the launch model.
+      await runtime.clearContext();
+      expect(runtime.getPendingSnapshot().activeModel).toBe('gemini-3-pro');
+      expect(agentRegistry.get('agent-1')?.model).toBe('gemini-3-pro');
+    } finally {
+      await runtime.stop();
+      agentRegistry.untrack('agent-1');
+    }
+  });
+
   it('QA4836 snapshots every accepted queued message within the 32 KiB byte budget (M2)', async () => {
     const driver = new FakeChatDriver('copilot_sdk', 'copilot-cli', STEERLESS);
     const { runtime } = makeRuntime(driver);

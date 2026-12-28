@@ -21,6 +21,8 @@ export interface AgentRegistration {
   cwd?: string;
   orchestrator: OrchestratorId;
   runtime: AgentRuntime;
+  /** Live active model id for the running agent, or `null` when explicitly unknown/default. */
+  model?: string | null;
   nonce?: string;
   /**
    * What the agent runs with now (#2228): Free Agent Mode plus the resolved
@@ -119,6 +121,17 @@ class AgentRegistry {
     const registration = this.registrations.get(agentId);
     if (!registration) return;
     registration.runtime = runtime;
+  }
+
+  setModel(agentId: string, model: string | null | undefined): void {
+    const registration = this.registrations.get(agentId);
+    if (!registration) return;
+    if (model === undefined) {
+      registration.model = undefined;
+      return;
+    }
+    const trimmed = typeof model === 'string' ? model.trim() : '';
+    registration.model = trimmed && trimmed.toLowerCase() !== 'default' ? trimmed : null;
   }
 
   /**
