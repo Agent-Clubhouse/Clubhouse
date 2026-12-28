@@ -1599,11 +1599,13 @@ export function shouldAutoCheckOnStartup(): boolean {
 export async function startPeriodicChecks(): Promise<void> {
   if (checkTimer) return;
 
-  // Seed What's New on a fresh install and reset the session-scoped banner dismissal.
-  const settings = await updateSettings((current) => {
-    if (current.lastSeenVersion !== null && !current.dismissedVersion) return current;
-    return { ...current, lastSeenVersion: current.lastSeenVersion ?? app.getVersion(), dismissedVersion: null };
-  });
+  // Seed What's New on a fresh install.
+  await updateSettings((current) => current.lastSeenVersion === null
+    ? { ...current, lastSeenVersion: app.getVersion() } : current);
+
+  // Reset the session-scoped banner dismissal, retaining the seeded version.
+  const settings = await updateSettings((current) => current.dismissedVersion
+    ? { ...current, dismissedVersion: null } : current);
 
   // Detect previous apply attempt that failed silently (app restarted but
   // version didn't change).  If found, flag it so the UI shows manual download.

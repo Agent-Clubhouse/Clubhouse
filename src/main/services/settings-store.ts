@@ -296,6 +296,8 @@ export function createSettingsStore<T>(
      * (telemetry's migration must hold for the run even if it can't be saved).
      */
     rollBackFailedSaves?: boolean;
+    /** Keep the runtime view optimistic during a serialized save and restore it on failure. */
+    publishPendingSave?: true;
     /**
      * Skip persistence and audit when update returns its exact current object.
      * Opt-in only: callbacks must leave that object (including nested values)
@@ -441,23 +443,24 @@ export function createSettingsStore<T>(
     precondition?.check();
     // Even save-before-get must preserve an unreadable existing file.
     if (!cacheLoaded) loadSettings();
+    const immediateBefore = options?.rollBackFailedSaves ? undefined : auditSnapshot();
     const attempted = cloneSettings(settings);
 
     return () => {
-      const before = auditSnapshot();
+      const before = options?.rollBackFailedSaves ? auditSnapshot() : immediateBefore;
       const commit = () => {
         cachedSettings = attempted;
         displaySnapshot = options?.displaySnapshot ? { value: attempted as Readonly<T>, primary: attempted !== null && typeof attempted === 'object' && !Array.isArray(attempted) ? cloneSettings(attempted) as Record<string, unknown> : 'unreadable', origin: 'accepted-save', observedAt: Date.now() } : undefined;
         cacheLoaded = true;
       };
       let written: Promise<void>;
-      if (options?.rollBackFailedSaves) {
+      if (options?.rollBackFailedSaves && !options.publishPendingSave) {
         const write = () => { written = queueWrite(attempted, precondition).then(commit); };
         if (logicalCommit) logicalCommit(write); else write();
         if (!written) throw new Error('Conditional settings save was not admitted.');
       } else {
-        // Legacy stores still publish immediately, including conditional saves
-        // that historically restore the earlier value if a gate refuses the write.
+        // Optimistic saves restore the prior accepted state on a conditional
+        // refusal or when the store opts into rollback on any failure.
         const previous = { value: cachedSettings!, display: displaySnapshot };
         const previousSave = latestOptimisticSave;
         const save = { fallback: previous };
@@ -470,7 +473,7 @@ export function createSettingsStore<T>(
         written = queueWrite(attempted, precondition).then(() => {
           if (latestOptimisticSave === save) latestOptimisticSave = undefined;
         }, (err: unknown) => {
-          if (precondition) {
+          if (precondition || options?.rollBackFailedSaves) {
             save.fallback = previousSave?.fallback ?? previous;
             if (latestOptimisticSave === save) {
               cachedSettings = save.fallback.value;

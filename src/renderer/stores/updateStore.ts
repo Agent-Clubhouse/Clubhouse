@@ -9,6 +9,7 @@ const dismissal = createUpdateDismissal();
 interface UpdateStoreState {
   status: UpdateStatus;
   settings: UpdateSettings;
+  previewSaveRevision: number;
   dismissed: boolean;
   whatsNew: PendingReleaseNotes | null;
   showWhatsNew: boolean;
@@ -63,6 +64,7 @@ export function _resetPreferenceSavesForTesting(): void {
 export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
   status: DEFAULT_STATUS,
   settings: DEFAULT_SETTINGS,
+  previewSaveRevision: 0,
   dismissed: false,
   whatsNew: null,
   showWhatsNew: false,
@@ -122,6 +124,12 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
         }
         return { settings: reverted };
       });
+    } finally {
+      // Eligibility comes from main's committed settings. Refresh even when
+      // the visible switch already shows the saved value.
+      if (patch.previewChannel !== undefined) {
+        set((s) => ({ previewSaveRevision: s.previewSaveRevision + 1 }));
+      }
     }
   },
 

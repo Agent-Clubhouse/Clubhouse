@@ -28,14 +28,17 @@ const MANAGED_PAGES: SettingsCategory[] = [
  */
 export function useSettingsCategories(): { app: SettingsCategory[]; project: SettingsCategory[] } {
   const previewChannel = useUpdateStore((s) => s.settings.previewChannel);
+  const previewSaveRevision = useUpdateStore((s) => s.previewSaveRevision);
   const [showExperimental, setShowExperimental] = useState(false);
   const initFeedback = useFeedbackStore((s) => s.init);
   useEffect(() => { void initFeedback(); }, [initFeedback]);
   useEffect(() => {
+    let current = true;
     window.clubhouse.app.isPreviewEligible().then((isPreview) => {
-      setShowExperimental(isPreview);
+      if (current) setShowExperimental(isPreview);
     });
-  }, [previewChannel]);
+    return () => { current = false; };
+  }, [previewChannel, previewSaveRevision]);
 
   const app: SettingsCategory[] = [
     { label: 'About', page: 'about' },

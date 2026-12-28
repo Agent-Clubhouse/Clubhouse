@@ -47,6 +47,7 @@ const store = createSettingsStore<ExperimentalSettings>(FILENAME, {}, migrateExp
   audit: { key: 'experimental' },
   displaySnapshot: true,
   rollBackFailedSaves: true,
+  publishPendingSave: true,
   onLoad: (result) => {
     if ('error' in result) {
       chatTipCachedLoadUncertain = (result.error as NodeJS.ErrnoException)?.code !== 'ENOENT';

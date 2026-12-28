@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useUIStore } from '../stores/uiStore';
 import { useUpdateStore } from '../stores/updateStore';
@@ -59,6 +59,28 @@ describe('useSettingsCategories', () => {
     resetStores({ previewChannel: true });
     rerender();
     await waitFor(() => expect(labels(result.current.app)).toContain('Experimental'));
+  });
+
+  it('refreshes eligibility when a pending Preview opt-in finishes saving', async () => {
+    const eligibility = vi.spyOn(window.clubhouse.app, 'isPreviewEligible');
+    let finishSave!: () => void;
+    vi.spyOn(window.clubhouse.app, 'saveUpdateSettings').mockImplementationOnce(
+      () => new Promise<void>((resolve) => { finishSave = resolve; }),
+    );
+    const { result } = open();
+    await waitFor(() => expect(eligibility).toHaveBeenCalledTimes(1));
+
+    let saving!: Promise<void>;
+    act(() => {
+      const { settings, saveSettings } = useUpdateStore.getState();
+      saving = saveSettings({ ...settings, previewChannel: true });
+    });
+    await waitFor(() => expect(eligibility).toHaveBeenCalledTimes(2));
+    expect(labels(result.current.app)).not.toContain('Experimental');
+
+    eligibility.mockResolvedValue(true);
+    await act(async () => { finishSave(); await saving; });
+    expect(labels(result.current.app)).toContain('Experimental');
   });
 
   it('groups the managed pages after Agents & CLIs, in app settings only (#2750)', () => {
