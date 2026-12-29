@@ -3,7 +3,7 @@ import { accessLevelsFor, savedAccess, type AccessLevel } from '../../shared/age
 import { executionPolicyReason, hasExecutionPolicy, type ExecutionPolicy } from '../../shared/execution-policy';
 import type { ChatRuntimeSettings } from '../../shared/chat';
 import type { DurableAgentConfig, FreeAgentPermissionMode } from '../../shared/types';
-import type { QuotaView } from '../../shared/helper-routing';
+import { classifyQuota, type QuotaView } from '../../shared/helper-routing';
 import { CHAT_DRIVER_PREFERENCE_CASES, RUNTIME_PREFERENCE_CASES } from './dispatcher/__fixtures__/runtime-preference-cases';
 import type { AutoLevelResolution } from './helper-routing';
 
@@ -314,6 +314,56 @@ describe('durable-agent-auto-routing service (#4766)', () => {
     });
     expect(poolCooled).toMatchObject({ action: 'stay', provider: 'claude-code', reason: 'no_eligible_candidate' });
     expect(poolCooled.evaluations.find((e) => e.provider === 'antigravity-cli')?.excluded).toBe('cooling_down');
+  });
+
+  it.each([
+    { runningModel: 'claude-opus-5-5', cappedFamily: 'opus', reason: 'current_quota_exhausted' },
+    { runningModel: 'claude-opus-5-5[1m]', cappedFamily: 'opus', reason: 'current_quota_exhausted' },
+    { runningModel: 'claude-sonnet-4-6', cappedFamily: 'sonnet', reason: 'current_quota_exhausted' },
+    { runningModel: 'claude-sonnet-4-6[1m]', cappedFamily: 'sonnet', reason: 'current_quota_exhausted' },
+    { runningModel: 'default', cappedFamily: 'opus', reason: 'current_quota_exhausted' },
+    { runningModel: null, cappedFamily: 'opus', reason: 'current_quota_exhausted' },
+    { runningModel: 'unknown-model', cappedFamily: 'opus', reason: 'current_quota_exhausted' },
+    { runningModel: 'claude-sonnet-4-6[1m]', cappedFamily: 'opus', reason: 'current_healthy' },
+    { runningModel: 'claude-opus-5-5[1m]', cappedFamily: 'sonnet', reason: 'current_healthy' },
+  ])('returns $reason for Claude model $runningModel with the $cappedFamily window exhausted', async ({
+    runningModel, cappedFamily, reason,
+  }) => {
+    const now = Date.UTC(2026, 11, 5, 12);
+    const asOf = now - 1_000;
+    const resetsAt = now + 60 * 60_000;
+    const windows = [
+      { name: 'week', usedPercent: 30, asOf, resetsAt },
+      ...['opus', 'sonnet'].map((family) => ({
+        name: `week:${family}`,
+        usedPercent: family === cappedFamily ? 100 : 10,
+        limitReached: family === cappedFamily,
+        asOf,
+        resetsAt,
+      })),
+    ];
+    vi.mocked(readProviderQuota).mockImplementation(async (provider, options) => provider === 'claude-code'
+      ? { source: 'cli_query', ...classifyQuota(windows, now, options) }
+      : M.quotas.get(provider)!);
+
+    try {
+      const result = await resolveDurableAgentWakeProvider({
+        agentId: 'agent-1',
+        projectPath: '/proj',
+        config: baseConfig({
+          model: 'sonnet',
+          autoRouting: { enabled: true, providerOrder: ['claude-code', 'codex-cli'], level: 'hard' },
+        }),
+        currentProvider: 'claude-code',
+        runningModel,
+        now,
+      });
+      expect(result).toMatchObject(reason === 'current_healthy'
+        ? { action: 'stay', provider: 'claude-code', reason }
+        : { action: 'switch', provider: 'codex-cli', reason });
+    } finally {
+      vi.mocked(readProviderQuota).mockReset();
+    }
   });
 
   it('evaluates currentProvider quota and cooldown against runningModel rather than Auto preset model', async () => {

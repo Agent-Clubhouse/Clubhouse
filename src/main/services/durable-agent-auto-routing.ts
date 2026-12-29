@@ -30,6 +30,7 @@ import { executionPolicyReason, hasExecutionPolicy } from '../../shared/executio
 import {
   antigravityGroupForModel,
   autoPolicySkip,
+  claudeQuotaModelFamily,
   isLastResortProvider,
   isPresetModel,
   quotaPools,
@@ -456,14 +457,16 @@ export async function resolveDurableAgentWakeProvider(
               : providerDescriptor(provider)?.helperRouting.allowsDefaultModelPreset && preset.model === 'default'
                 ? peekHelperRoutingModel(provider, preset.model, now).model
                 : preset.model;
-            const quotaQueryModel = isCurrent ? stayModel : (routedModel ?? preset.model);
+            const quotaQueryModel = providerDescriptor(provider)?.acceptsModelFamilyAliases
+              ? claudeQuotaModelFamily(routedModel) ?? claudeQuotaModelFamily(preset.model) ?? preset.model
+              : routedModel ?? (isCurrent ? undefined : preset.model);
             const rawQuota = await readProviderQuota(provider, quotaQueryModel ? { model: quotaQueryModel } : {});
             // A reading fetched during this call is stamped after `now`, which would reject it as future-dated.
             // Classify it against a time taken after the read instead.
             const readNow = Date.parse(rawQuota.asOf ?? '') > now ? Date.now() : now;
             if (isCurrent) capturedCurrentQuota = { rawQuota, readNow };
             const quota = antigravityAutoQuota(provider, rawQuota, readNow, routedModel ? { model: routedModel } : {});
-            const value = quotaSnapshotForSelection(quota, routedModel ?? (isCurrent ? '' : preset.model));
+            const value = quotaSnapshotForSelection(quota, quotaQueryModel ?? '');
             const poolCoolingDown = routedModel ? isProviderCoolingDownNow(provider, now, { model: routedModel }) : false;
             const weekly = value.weeklyUsedPercent;
             const incomplete = Boolean(providerDescriptor(provider)?.helperRouting.requireKnownWeeklyQuota) && (quota.state === 'unknown' || typeof weekly !== 'number' || !Number.isFinite(weekly));
