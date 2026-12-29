@@ -39,6 +39,7 @@ import {
 import { providerDescriptor } from '../../shared/providers/descriptors';
 import type { DurableAgentConfig, OrchestratorId } from '../../shared/types';
 import { getProvider } from '../orchestrators';
+import { isClaudeModelAlias } from '../orchestrators/claude-model-aliases';
 import { resolveChatDriver } from './agent-runtime/chat-drivers';
 import { readProjectAgentDefaults } from './agent-settings-service';
 import { getSettings as getChatRuntimeSettings, isChatEnabled } from './chat-runtime-settings';
@@ -70,6 +71,15 @@ function autoAllowed(provider: string): boolean | undefined {
 
 function finitePercent(value: number | null | undefined): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function knownClaudeQuotaModel(provider: string, model: string | undefined, now: number): string | undefined {
+  const base = model?.replace(/\[1m\]$/i, '');
+  if (!base || base.toLowerCase() === 'default') return undefined;
+  const family = claudeQuotaModelFamily(base);
+  if (family || isClaudeModelAlias(base)) return family ?? base;
+  const canonical = peekHelperRoutingModel(provider, base, now).model;
+  return claudeQuotaModelFamily(canonical) ?? canonical;
 }
 
 function quotaSnapshotForSelection(
@@ -458,7 +468,7 @@ export async function resolveDurableAgentWakeProvider(
                 ? peekHelperRoutingModel(provider, preset.model, now).model
                 : preset.model;
             const quotaQueryModel = providerDescriptor(provider)?.acceptsModelFamilyAliases
-              ? claudeQuotaModelFamily(routedModel) ?? claudeQuotaModelFamily(preset.model) ?? preset.model
+              ? knownClaudeQuotaModel(provider, routedModel, now) ?? claudeQuotaModelFamily(preset.model) ?? preset.model
               : routedModel ?? (isCurrent ? undefined : preset.model);
             const rawQuota = await readProviderQuota(provider, quotaQueryModel ? { model: quotaQueryModel } : {});
             // A reading fetched during this call is stamped after `now`, which would reject it as future-dated.

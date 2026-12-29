@@ -87,6 +87,7 @@ import { resolveChatDriver } from './agent-runtime/chat-drivers';
 import { readProjectAgentDefaults } from './agent-settings-service';
 import { getSettings as getChatRuntimeSettings } from './chat-runtime-settings';
 import { agentAccess } from './free-agent-settings';
+import { peekHelperRoutingModel } from './helper-model-catalog';
 import { antigravityAutoQuota, resolveAutoLevel } from './helper-routing';
 import { readProviderQuota } from './provider-quota';
 import {
@@ -324,17 +325,25 @@ describe('durable-agent-auto-routing service (#4766)', () => {
     { runningModel: 'default', cappedFamily: 'opus', reason: 'current_quota_exhausted' },
     { runningModel: null, cappedFamily: 'opus', reason: 'current_quota_exhausted' },
     { runningModel: 'unknown-model', cappedFamily: 'opus', reason: 'current_quota_exhausted' },
+    { runningModel: 'haiku', cappedFamily: 'opus', reason: 'current_healthy' },
+    { runningModel: 'claude-haiku-4-5-20251001', cappedFamily: 'opus', reason: 'current_healthy' },
+    { runningModel: 'claude-haiku-4-5-20251001', cappedFamily: 'haiku', reason: 'current_quota_exhausted' },
+    { runningModel: 'opusplan', cappedFamily: 'opus', reason: 'current_healthy' },
+    {
+      runningModel: 'custom-claude-model', cappedFamily: 'opus', reason: 'current_healthy',
+      catalogModel: 'claude-custom-20261201',
+    },
     { runningModel: 'claude-sonnet-4-6[1m]', cappedFamily: 'opus', reason: 'current_healthy' },
     { runningModel: 'claude-opus-5-5[1m]', cappedFamily: 'sonnet', reason: 'current_healthy' },
   ])('returns $reason for Claude model $runningModel with the $cappedFamily window exhausted', async ({
-    runningModel, cappedFamily, reason,
+    runningModel, cappedFamily, reason, catalogModel,
   }) => {
     const now = Date.UTC(2026, 11, 5, 12);
     const asOf = now - 1_000;
     const resetsAt = now + 60 * 60_000;
     const windows = [
       { name: 'week', usedPercent: 30, asOf, resetsAt },
-      ...['opus', 'sonnet'].map((family) => ({
+      ...['opus', 'sonnet', 'haiku'].map((family) => ({
         name: `week:${family}`,
         usedPercent: family === cappedFamily ? 100 : 10,
         limitReached: family === cappedFamily,
@@ -347,6 +356,9 @@ describe('durable-agent-auto-routing service (#4766)', () => {
       : M.quotas.get(provider)!);
 
     try {
+      if (catalogModel) {
+        vi.mocked(peekHelperRoutingModel).mockReturnValueOnce({ model: catalogModel, reason: 'cached_catalog' });
+      }
       const result = await resolveDurableAgentWakeProvider({
         agentId: 'agent-1',
         projectPath: '/proj',

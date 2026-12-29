@@ -614,7 +614,7 @@ function usableFiveHourGroups(windows: ReadonlyArray<{ group: string; window: Qu
 
 /** Resolve a Claude model alias or full ID to its quota window name. */
 export function claudeQuotaModelFamily(model: string | undefined): string | undefined {
-  return /^(?:claude-(?:\d+-)*)?(opus|sonnet|fable)(?=$|-|\[)/i.exec(model ?? '')?.[1];
+  return /^(?:claude-(?:\d+-)*)?(opus|sonnet|haiku|fable)(?=$|-|\[)/i.exec(model ?? '')?.[1];
 }
 
 /**
