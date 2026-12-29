@@ -317,6 +317,8 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     read_helper_auto_rules: OPEN_READ,
     read_helper_presets: OPEN_READ,
     read_memory: INTERNAL_READ,
+    // Bounded, redacted prior-session transcript read on wake after a provider move.
+    read_move_transcript: INTERNAL_READ,
     read_provider_usage: OPEN_READ,
     read_settings: INTERNAL_READ,
     reconnect_device: INTERNAL_WRITE,
