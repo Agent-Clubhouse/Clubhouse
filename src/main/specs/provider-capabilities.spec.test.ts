@@ -44,6 +44,15 @@ vi.mock('../services/annex-permission-queue', () => ({
   remove: vi.fn(),
 }));
 vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+vi.mock('../orchestrators/shared', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../orchestrators/shared')>();
+  const findBinaryInPath = vi.fn((names: readonly string[]): string => `/mock/bin/${names[0]}`);
+  return {
+    ...actual,
+    findBinaryInPath,
+    findBinaryInPathAsync: vi.fn(async (names: readonly string[]) => findBinaryInPath(names)),
+  };
+});
 
 beforeEach(() => {
   userData = mkdtempSync(path.join(os.tmpdir(), 'provider-capabilities-spec-'));
