@@ -612,6 +612,11 @@ function usableFiveHourGroups(windows: ReadonlyArray<{ group: string; window: Qu
   return usable;
 }
 
+/** Resolve a Claude model alias or full ID to its quota window name. */
+export function claudeQuotaModelFamily(model: string | undefined): string | undefined {
+  return /^(?:claude-(?:\d+-)*)?(opus|sonnet|haiku|fable)(?=$|-|\[)/i.exec(model ?? '')?.[1];
+}
+
 /**
  * The state a set of windows comes to, from the most constrained one that can
  * be read: the highest used percent, with the later reset breaking a tie. A limit

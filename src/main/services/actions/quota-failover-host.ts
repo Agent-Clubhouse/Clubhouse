@@ -3,7 +3,7 @@ import { FAILOVER_HEADROOM_PERCENT, QUOTA_FAILOVER_REASON, type FailoverProvider
 import type { DispatcherRole } from '../../../shared/dispatcher-behavior';
 import { errorText } from '../../../shared/error-text';
 import { hasExecutionPolicy, executionPolicyReason } from '../../../shared/execution-policy';
-import { antigravityGroupForModel } from '../../../shared/helper-routing';
+import { antigravityGroupForModel, claudeQuotaModelFamily } from '../../../shared/helper-routing';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { quotaBars } from '../../../shared/quota-pace';
 import type { AgentRuntime, PreservedQueuedMessage, QueueStopFreezeHandle, RuntimePendingSnapshot } from '../../../shared/chat';
@@ -93,7 +93,7 @@ function activeRunningModel(
  */
 function quotaModel(provider: OrchestratorId, model: string): string {
   if (!providerDescriptor(provider)?.acceptsModelFamilyAliases) return model;
-  return /^(?:claude-(?:\d+-)*)?(opus|sonnet|fable)(?=$|-|\[)/i.exec(model)?.[1] ?? model;
+  return claudeQuotaModelFamily(model) ?? model;
 }
 
 /** Whether the provider reports the limit this agent runs under as reached, so its turn can't go on. */
