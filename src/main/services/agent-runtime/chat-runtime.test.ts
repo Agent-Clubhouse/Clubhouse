@@ -1081,6 +1081,91 @@ describe('generic coalesced submission ownership (#5187)', () => {
     } finally { await replacement.stop(); await cleanup(); now.mockRestore(); }
   });
 
+  it('refuses a clipped preview and keeps all forty live messages', async () => {
+    const { runtime, driver, cleanup } = await setup();
+    try {
+      await runtime.sendMessage('active', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'active', data: { trigger: 'prompt' } });
+      await flush();
+      const ids = [];
+      for (let i = 0; i < 40; i++) {
+        const held = await runtime.sendMessage('x'.repeat(980), { source: 'user', delivery: 'queued', clientQueue: true });
+        ids.push(held.messageId);
+      }
+      expect(runtime.getPendingSnapshot().queuedMessages).toHaveLength(31);
+      expect(() => runtime.freezeQueueForStop({ preserve: true })).toThrow(/preserv/i);
+      expect(ids.every(id => runtime.hasQueuedMessage(id))).toBe(true);
+      expect(await runtime.sendMessage('still live', { source: 'user', delivery: 'queued', clientQueue: true })).toBeDefined();
+    } finally { await cleanup(); }
+  });
+
+  it('restores the exact plain text item when the driver refuses close, then drains it once', async () => {
+    const { runtime, driver, cleanup } = await setup();
+    try {
+      await runtime.sendMessage('active', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'active', data: { trigger: 'prompt' } });
+      await flush();
+      const held = await runtime.sendMessage('plain', { source: 'user', delivery: 'queued', clientQueue: true });
+      const hold = runtime.freezeQueueForStop({ preserve: true });
+      const before = hold.snapshot().queuedMessages;
+      expect(before).toEqual([expect.objectContaining({ messageId: held.messageId, text: 'plain' })]);
+      vi.spyOn(driver.last, 'close').mockRejectedValueOnce(new Error('close refused'));
+      await expect(runtime.stop({ throwOnFailure: true })).rejects.toThrow('close refused');
+      expect(hold.retainsQueue?.()).toBe(true);
+      expect(hold.snapshot().queuedMessages).toEqual(before);
+      hold.release(false);
+      driver.last.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.last.sent.map(send => send.content)).toEqual(['active', 'plain'].map(text => [{ type: 'text', text }]));
+    } finally { await cleanup(); }
+  });
+
+  it.each(['clipped', 'attachment', 'scoped', 'task', 'upstream'] as const)('refuses %s work before taking custody', async kind => {
+    const { runtime, driver, cleanup } = await setup();
+    try {
+      await runtime.sendMessage('active', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'active', data: { trigger: 'prompt' } });
+      await flush();
+      const held = await runtime.sendMessage(kind === 'attachment'
+        ? [{ type: 'text', text: 'visible' }, { type: 'file', path: '/synthetic/attachment' }]
+        : kind === 'clipped' ? 'a'.repeat(1001) : 'plain', {
+        source: kind === 'upstream' ? 'group_project' : 'user', delivery: 'queued', clientQueue: true,
+        ...(kind === 'scoped' && { stillAllowed: () => {} }),
+        ...(kind === 'task' && { taskId: 'owned' }),
+      });
+      expect(() => runtime.freezeQueueForStop({ preserve: true })).toThrow(/preserv/i);
+      expect(runtime.hasQueuedMessage(held.messageId)).toBe(true);
+    } finally { await cleanup(); }
+  });
+
+  it('leaves an Action callback with its owner on preservation refusal', async () => {
+    const { runtime, driver, cleanup } = await setup();
+    const onSettled = vi.fn();
+    try {
+      await runtime.sendMessage('active', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'active', data: { trigger: 'prompt' } });
+      await flush();
+      const held = await runtime.sendMessage('owned', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'owned', onSettled } });
+      expect(() => runtime.freezeQueueForStop({ preserve: true })).toThrow(/preserv/i);
+      expect(runtime.hasQueuedMessage(held.messageId)).toBe(true);
+      expect(onSettled).not.toHaveBeenCalled();
+    } finally { await cleanup(); }
+    expect(onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it('excludes Restart and context replacement during preservation and respects prior Restart custody', async () => {
+    const { runtime, cleanup } = await setup();
+    try {
+      const hold = runtime.freezeQueueForStop({ preserve: true });
+      await expect(runtime.takeQueueForRestart()).rejects.toThrow(/preserv/i);
+      await expect(runtime.clearContext()).rejects.toThrow(/preserv/i);
+      hold.release(false);
+      const custody = await runtime.takeQueueForRestart();
+      expect(() => runtime.freezeQueueForStop({ preserve: true })).toThrow(/preserv/i);
+      runtime.restoreTakenQueueAfterRestartDecline(custody);
+    } finally { await cleanup(); }
+  });
+
   it('returns a declined take only to its original live source while preserving an external freeze', async () => {
     const { runtime, driver, cleanup } = await setup();
     try {

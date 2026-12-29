@@ -96,6 +96,8 @@ vi.mock('./durable-agent-auto-routing', () => ({
   noteDurableAgentAutoSwitch: (...args: unknown[]) => M.noteAutoSwitch(...args),
 }));
 vi.mock('./provider-move-bootstrap', () => ({
+  validatePreservedQueue: vi.fn(),
+  readPreservedQueue: async () => [],
   savePreservedQueue: (...args: unknown[]) => M.savePreservedQueue(...args),
   clearPreservedQueue: (...args: unknown[]) => M.clearPreservedQueue(...args),
   removePreservedQueueMessages: (...args: unknown[]) => M.removePreservedQueueMessages(...args),
@@ -236,7 +238,7 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
     }
     await flushMicrotasks();
 
-    expect(M.savePreservedQueue).toHaveBeenCalledWith('agent-1', M.pendingSnapshot.queuedMessages);
+    expect(M.savePreservedQueue).toHaveBeenCalledWith('agent-1', M.pendingSnapshot.queuedMessages, { strictCount: true });
     expect(M.killAgent).toHaveBeenCalledWith('agent-1', '/proj', 'claude-code', 'agent_tool', expect.objectContaining({ waitForExit: true }));
     // providerMove with bootstrapPending: true is persisted AFTER savePreservedQueue and BEFORE killAgent.
     expect(M.updateDurableConfig).toHaveBeenNthCalledWith(
@@ -409,6 +411,9 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
       { messageId: 'q1', source: 'user', queuedAt: M.now, text: 'Keep this queued' },
     ];
     M.updateDurableConfig.mockRejectedValueOnce(new Error('disk full'));
+    M.clearPreservedQueue.mockImplementationOnce(async () => {
+      expect(M.freezeReleased).toEqual([]);
+    });
 
     stop = startDurableAgentAutoFailover({ now: () => M.now });
     for (const l of M.quotaListeners) {
@@ -416,7 +421,7 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
     }
     await flushMicrotasks();
 
-    expect(M.savePreservedQueue).toHaveBeenCalledWith('agent-1', M.pendingSnapshot.queuedMessages);
+    expect(M.savePreservedQueue).toHaveBeenCalledWith('agent-1', M.pendingSnapshot.queuedMessages, { strictCount: true });
     expect(M.updateDurableConfig).toHaveBeenCalledWith(
       '/proj',
       'agent-1',
@@ -430,8 +435,25 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
     );
     expect(M.killAgent).not.toHaveBeenCalled();
     expect(M.spawnAgent).not.toHaveBeenCalled();
+    expect(M.clearPreservedQueue).toHaveBeenCalledTimes(1);
     expect(M.freezeReleased).toEqual([false]);
     expect(M.telemetrySwitched).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed' }));
+  });
+
+  it('undoes the pending move and saved copy on refused stop even with concurrent triggers', async () => {
+    M.pendingSnapshot.queuedMessages = [{ messageId: 'q1', source: 'user', queuedAt: M.now, text: 'keep' }];
+    M.killAgent.mockRejectedValueOnce(new Error('close refused'));
+    stop = startDurableAgentAutoFailover({ now: () => M.now });
+    for (const listener of M.quotaListeners) {
+      for (let i = 0; i < 2; i++) listener({ kind: 'runtime_rate_limited', providerId: 'claude-code', agentId: 'agent-1', now: M.now });
+    }
+    await flushMicrotasks();
+    expect(M.savePreservedQueue).toHaveBeenCalledTimes(1);
+    expect(M.killAgent).toHaveBeenCalledTimes(1);
+    expect(M.clearPreservedQueue).toHaveBeenCalledWith('agent-1', { strict: true });
+    expect(M.updateDurableConfig).toHaveBeenLastCalledWith('/proj', 'agent-1', { providerMove: null });
+    expect(M.freezeReleased).toEqual([false]);
+    expect(M.spawnAgent).not.toHaveBeenCalled();
   });
 
   it('leaves providerMove.bootstrapPending true and preserved queue intact and records next-start notice + appLog when spawnAgent throws', async () => {
@@ -577,7 +599,7 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
     }
     await flushMicrotasks();
 
-    expect(M.savePreservedQueue).toHaveBeenCalledWith('agent-1', M.pendingSnapshot.queuedMessages);
+    expect(M.savePreservedQueue).toHaveBeenCalledWith('agent-1', M.pendingSnapshot.queuedMessages, { strictCount: true });
     expect(M.updateDurableConfig).toHaveBeenNthCalledWith(
       1,
       '/proj',

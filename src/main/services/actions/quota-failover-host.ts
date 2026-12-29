@@ -6,7 +6,7 @@ import { hasExecutionPolicy, executionPolicyReason } from '../../../shared/execu
 import { antigravityGroupForModel, claudeQuotaModelFamily } from '../../../shared/helper-routing';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { quotaBars } from '../../../shared/quota-pace';
-import type { AgentRuntime, PreservedQueuedMessage, QueueStopFreezeHandle, RuntimePendingSnapshot } from '../../../shared/chat';
+import type { AgentRuntime, QueueStopFreezeHandle, RuntimePendingSnapshot } from '../../../shared/chat';
 import type { DurableAgentConfig, OrchestratorId, ProviderMoveProvenance } from '../../../shared/types';
 import { getDurableConfig, updateDurableConfig } from '../agent-config';
 import { DEFAULT_ORCHESTRATOR, agentRegistry, readProjectOrchestrator } from '../agent-registry';
@@ -30,7 +30,8 @@ import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import * as notifications from '../notification-service';
 import { listPendingForAgent } from '../annex-permission-queue';
-import { buildProviderMoveBootstrap, clearPreservedQueue, formatPreservedQueueChunk, MAX_PRESERVED_FILE_BYTES, readPreservedQueue, removePreservedQueueMessages, savePreservedQueue } from '../provider-move-bootstrap';
+import { prepareQueueTransfer, type QueueTransfer } from '../preserved-queue-transfer';
+import { buildProviderMoveBootstrap, formatPreservedQueueChunk, MAX_PRESERVED_FILE_BYTES, readPreservedQueue, removePreservedQueueMessages } from '../provider-move-bootstrap';
 import { isProviderCoolingDownNow, peekProviderQuota } from '../provider-quota';
 import { appendSettingsAudit, withSettingsSurface } from '../settings-audit';
 import type { StepContext } from './engine-ports';
@@ -227,8 +228,7 @@ interface PreparedTarget {
   target: Target;
   move: ProviderMoveProvenance;
   freeze?: QueueStopFreezeHandle;
-  priorQueue: PreservedQueuedMessage[];
-  queueSaved: boolean;
+  transfer?: QueueTransfer;
   /** The stop got past its last safety check, so the agent may be down even if the stop then failed. */
   stopStarted: boolean;
   stopped: boolean;
@@ -265,7 +265,7 @@ async function migrate(
   if (!ctx.failoverLedger) throw new Error('The failover history is unavailable.');
   const ledger = ctx.failoverLedger;
   const now = Date.now();
-  return reserveTargets(targets, async (leases) => {
+  return reserveTargets([...targets].sort((a, b) => a.id.localeCompare(b.id)), async (leases) => {
     const prepared: PreparedTarget[] = [];
     const authorize = () => {
       if ((step.target.kind === 'dispatcher' && !isDispatcherEnabled()) || (ctx.stillAllowed && !ctx.stillAllowed())) {
@@ -274,6 +274,7 @@ async function migrate(
     };
     const assertSafe = (item: PreparedTarget) => {
       authorize();
+      item.transfer?.check();
       const refusal = liveRefusal(item.target, item.freeze);
       if (refusal) throw new Error(refusal);
     };
@@ -287,10 +288,10 @@ async function migrate(
       for (const item of prepared) {
         const { target } = item;
         if (!target.running) continue;
-        await killAgent(target.id, target.path, target.provider, 'agent_tool', {
+        await leases.get(target.id)!(() => killAgent(target.id, target.path, target.provider, 'agent_tool', {
           waitForExit: true, throwOnFailure: true, by: 'Quota failover Action',
           beforeStop: () => { item.stopStarted = false; assertSafe(item); item.stopStarted = true; },
-        });
+        }));
         item.stopped = await waitForAgentStopped(target.id);
         if (!item.stopped) throw new Error(`${target.label} did not stop cleanly. Its provider was not changed.`);
       }
@@ -357,7 +358,7 @@ async function migrate(
     try {
       for (const target of targets) {
         if (!sameTarget(target, await getDurableConfig(target.path, target.id, { forLaunch: true }))) throw new Error(`${target.label} settings changed before failover.`);
-        const freeze = target.running ? target.runtime?.freezeQueueForStop?.() : undefined;
+        const freeze = target.running ? target.runtime?.freezeQueueForStop?.({ preserve: true }) : undefined;
         if (target.running && !freeze) throw new Error(`${target.label} cannot safely preserve its chat queue.`);
         const transcriptSessionId = target.runtime?.getSessionId?.() ?? target.config.lastSessionId;
         const previousModel = target.running
@@ -369,18 +370,12 @@ async function migrate(
           ...(target.config.effort && { previousEffort: target.config.effort }),
           ...(transcriptSessionId && { transcriptSessionId }), bootstrapPending: true,
         };
-        const item: PreparedTarget = { target, move, freeze, priorQueue: [], queueSaved: false, stopStarted: false, stopped: false };
+        const item: PreparedTarget = { target, move, freeze, stopStarted: false, stopped: false };
         prepared.push(item);
         assertSafe(item);
-        const queued = freeze?.snapshot().queuedMessages ?? [];
-        if (queued.length) {
-          item.priorQueue = await readPreservedQueue(target.id);
-          const messages = [...new Map([...item.priorQueue, ...queued].map((message) => [message.messageId, message])).values()];
-          const count = await savePreservedQueue(target.id, messages);
-          item.queueSaved = count > 0;
-          if (count !== messages.length) throw new Error(`${target.label} has more queued work than can be preserved safely.`);
-        }
+        if (freeze) item.transfer = await prepareQueueTransfer(target.id, freeze, { mergePrior: true });
       }
+      for (const item of prepared) await item.transfer?.save();
       if (step.target.kind === 'dispatcher') {
         await withDispatcherQuotaProviderMove(step.target.role ?? 'both', provider, targets.map((target) => target.id), moveRecords);
       } else await moveRecords();
@@ -389,14 +384,14 @@ async function migrate(
       failure = error;
     } finally {
       for (const item of prepared) {
-        // Once a stop began, the saved copy may be the only one left.
-        if (item.queueSaved && !item.stopStarted && item.target.runtime?.isRunning()) {
+        if (item.freeze?.retainsQueue?.()) item.stopStarted = false;
+        if (!item.stopStarted && item.target.runtime?.isRunning()) {
           try {
-            if (item.priorQueue.length) await savePreservedQueue(item.target.id, item.priorQueue);
-            else await clearPreservedQueue(item.target.id);
-          } catch {
-            // telemetry-exempt: the retained copy is recoverable if the queue file could not be restored
-            appLog('core:actions', 'warn', 'Could not restore prior preserved queue after refused failover', { meta: { agentId: item.target.id } });
+            await item.transfer?.rollback();
+          } catch (error) {
+            // telemetry-exempt: report after restoring the other roles, leaving this queue frozen.
+            failure = Object.assign(new Error('Could not restore the saved messages. The live queue remains frozen.'), { cause: error });
+            continue;
           }
         }
         item.freeze?.release(item.stopped);

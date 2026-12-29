@@ -83,6 +83,9 @@ vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../notification-service', () => ({ getSettings: () => ({ enabled: true }), sendNotification: h.toast }));
 vi.mock('../provider-move-bootstrap', () => ({
   MAX_PRESERVED_FILE_BYTES: 32 * 1024,
+  validatePreservedQueue: (messages: PreservedQueuedMessage[]) => {
+    if (new Set(messages.map(m => m.messageId)).size !== messages.length) throw new Error('Conflicting message IDs.');
+  },
   buildProviderMoveBootstrap: h.build, readPreservedQueue: async (id: string) => h.queues.get(id) ?? [], savePreservedQueue: h.saveQueue,
   removePreservedQueueMessages: h.removeQueue, clearPreservedQueue: async (id: string) => { h.queues.delete(id); },
   formatPreservedQueueChunk: (messages: PreservedQueuedMessage[]) => ({ text: messages.map((m) => m.text).join('\n'), deliveredIds: messages.map((m) => m.messageId) }),
@@ -167,13 +170,41 @@ describe('quota failover host integration', () => {
     expect(h.audit).toHaveBeenCalledWith(expect.objectContaining({ key: 'orchestrator', before: 'claude-code', after: 'codex-cli', outcome: 'ok' }));
   });
 
+  it('rejects conflicting prior work before writing or stopping either role', async () => {
+    runDispatcher();
+    const prior = [message(chat + '-q', 'different work')];
+    h.queues.set(chat, prior);
+    expect(await quotaFailoverStep(both, ctx, false)).toMatchObject({ outcome: 'failed' });
+    expect(h.saveQueue).not.toHaveBeenCalled();
+    expect(h.stop).not.toHaveBeenCalled();
+    expect(h.queues.get(chat)).toEqual(prior);
+  });
+
+  it('restores earlier saved work on a refused close with proven live custody', async () => {
+    const prior = [message('prior', 'still saved')];
+    h.queues.set(durableId, prior);
+    const live = agent(durableId);
+    live.running = true;
+    live.pending = { ...idle, queuedMessages: [message('later', 'still live')] };
+    Object.assign(live.runtime, { freezeQueueForStop: () => ({ snapshot: () => live.pending, release: live.release, retainsQueue: () => true }) });
+    h.stop.mockImplementationOnce(async (_id, _path, _provider, _trigger, options) => {
+      options.beforeStop?.();
+      throw new Error('close refused');
+    });
+    expect(await quotaFailoverStep(input, ctx, false)).toMatchObject({ outcome: 'failed' });
+    expect(h.queues.get(durableId)).toEqual(prior);
+    expect(h.saveQueue).toHaveBeenCalledTimes(2);
+    expect(live.release).toHaveBeenCalledExactlyOnceWith(false);
+    expect(h.spawn).not.toHaveBeenCalled();
+  });
+
   it('preserves queued work before stopping, launches with a fresh session and clears delivered messages after success', async () => {
     const queued = message('queued-1', 'finish deployment review');
     agent(durableId).running = true;
     agent(durableId).pending = { ...idle, queuedMessages: [queued], hasActiveTurn: true };
     h.quota['claude-code'] = { state: 'exhausted' };
     expect(await quotaFailoverStep(input, ctx, false)).toMatchObject({ outcome: 'done' });
-    expect(h.saveQueue).toHaveBeenCalledExactlyOnceWith(durableId, [queued]);
+    expect(h.saveQueue).toHaveBeenCalledExactlyOnceWith(durableId, [queued], { strictCount: true });
     expect(h.saveQueue.mock.invocationCallOrder[0]).toBeLessThan(h.stop.mock.invocationCallOrder[0]);
     expect(h.stop.mock.invocationCallOrder[0]).toBeLessThan(h.spawn.mock.invocationCallOrder[0]);
     expect(h.spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({

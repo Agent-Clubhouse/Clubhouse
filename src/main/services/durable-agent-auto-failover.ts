@@ -28,6 +28,8 @@ import type { AgentRuntime, ChatEvent, RuntimePendingSnapshot } from '../../shar
 import type { DurableAgentConfig, ProviderMoveProvenance } from '../../shared/types';
 import { durableAgentAutoSwitched } from '../telemetry/feature-events';
 import { getDurableConfig, updateDurableConfig } from './agent-config';
+import { withAgentTransition } from './agent-transition';
+import { prepareQueueTransfer, type QueueTransfer } from './preserved-queue-transfer';
 import { agentRegistry } from './agent-registry';
 import { getAgentRuntime } from './agent-runtime';
 import { onChatEvent } from './agent-runtime/chat-event-bus';
@@ -41,7 +43,6 @@ import { onProviderQuotaSignal, type ProviderQuotaSignal } from './provider-quot
 import {
   buildProviderMoveBootstrap,
   removePreservedQueueMessages,
-  savePreservedQueue,
 } from './provider-move-bootstrap';
 
 export interface DurableAutoFailoverOptions {
@@ -66,7 +67,7 @@ function errorName(err: unknown): string {
 
 /** Whether this agent may be moved by Auto at all: opted in, not deleted or a helper, and in no provider change already. */
 function autoMayMove(config: DurableAgentConfig | null): config is DurableAgentConfig {
-  if (!config || isDisposedAgent(config) || config.parentAgentId || config.providerTransition) return false;
+  if (!config || isDisposedAgent(config) || config.parentAgentId || config.providerTransition || config.providerMove?.bootstrapPending) return false;
   const auto = normalizeDurableAgentAutoRouting(config.autoRouting);
   return auto?.enabled === true && auto.paused !== true;
 }
@@ -133,6 +134,7 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
     return;
   }
 
+  if (inProgress.has(agentId)) return;
   inProgress.add(agentId);
   try {
     const now = nowFn();
@@ -168,226 +170,241 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
       policyVersion: selection.policyVersion,
     });
 
-    // Re-read config and freeze queue across atomic safe-point re-verification -> save -> stop.
-    const freshConfig = await savedConfig(reg.projectPath, agentId);
-    const liveReg = agentRegistry.get(agentId);
-    const liveRuntime = getAgentRuntime(agentId);
-    const freeze = liveRuntime?.kind === 'chat' ? liveRuntime.freezeQueueForStop?.() : undefined;
-    let freezeReleased = false;
-    const releaseFreeze = (discard: boolean) => {
-      if (freezeReleased) return;
-      freezeReleased = true;
-      freeze?.release(discard);
-    };
+    await withAgentTransition(agentId, async () => {
+      // Re-read config and freeze queue across atomic safe-point re-verification -> save -> stop.
+      const freshConfig = await savedConfig(reg.projectPath, agentId);
+      const liveReg = agentRegistry.get(agentId);
+      const liveRuntime = getAgentRuntime(agentId);
+      const freeze = liveRuntime?.kind === 'chat' ? liveRuntime.freezeQueueForStop?.({ preserve: true }) : undefined;
+      let transfer: QueueTransfer | undefined;
+      let freezeReleased = false;
+      let undoMove: (() => Promise<void>) | undefined;
+      const releaseFreeze = (discard: boolean) => {
+        if (freezeReleased) return;
+        freezeReleased = true;
+        freeze?.release(discard);
+      };
 
-    try {
-      if (
-        !autoMayMove(freshConfig)
-        || !liveReg
-        || liveReg.runtime !== 'chat'
-        || liveReg.orchestrator !== reg.orchestrator
-        || !liveRuntime
-        || liveRuntime.kind !== 'chat'
-        || !liveRuntime.isRunning()
-      ) return;
+      try {
+        if (
+          !autoMayMove(freshConfig)
+          || !liveReg
+          || liveReg.runtime !== 'chat'
+          || liveReg.orchestrator !== reg.orchestrator
+          || !liveRuntime
+          || liveRuntime.kind !== 'chat'
+          || !liveRuntime.isRunning()
+        ) return;
 
-      const frozenPending = freeze ? freeze.snapshot() : liveRuntime.getPendingSnapshot?.();
-      if (!frozenPending) return;
+        if (!freeze) return;
+        const frozenPending = freeze.snapshot();
 
-      const recheck = safePointOf(liveRuntime, frozenPending);
-      if (!recheck.safe) {
-        pendingFailoverCheck.add(agentId);
-        recordSwitch('deferred_unsafe', initialSafe.safePoint);
-        return;
-      }
+        const recheck = safePointOf(liveRuntime, frozenPending);
+        if (!recheck.safe) {
+          pendingFailoverCheck.add(agentId);
+          recordSwitch('deferred_unsafe', initialSafe.safePoint);
+          return;
+        }
 
-      const effectiveLiveModel = liveRunningModel(frozenPending, liveRuntime, liveReg);
-      if (
-        selection.provider === reg.orchestrator
-        && typeof effectiveLiveModel === 'string'
-        && effectiveLiveModel.trim().toLowerCase() === selection.model.trim().toLowerCase()
-      ) {
-        pendingFailoverCheck.delete(agentId);
-        stalledOnQuotaAgents.delete(agentId);
-        return;
-      }
+        const effectiveLiveModel = liveRunningModel(frozenPending, liveRuntime, liveReg);
+        if (
+          selection.provider === reg.orchestrator
+          && typeof effectiveLiveModel === 'string'
+          && effectiveLiveModel.trim().toLowerCase() === selection.model.trim().toLowerCase()
+        ) {
+          pendingFailoverCheck.delete(agentId);
+          stalledOnQuotaAgents.delete(agentId);
+          return;
+        }
 
-      const queued = frozenPending.queuedMessages;
-      if (queued.length > 0) {
+        const queued = frozenPending.queuedMessages;
+        if (queued.length > 0) {
+          try {
+            transfer = await prepareQueueTransfer(agentId, freeze);
+            await transfer.save();
+          } catch (err) {
+            appLog('core:agent', 'error', 'Durable agent Auto failover aborted: could not preserve queued work', {
+              meta: { agentId, queuedCount: queued.length, error: errorName(err) },
+            });
+            recordSwitch('failed', recheck.safePoint);
+            return;
+          }
+        }
+
+        const transcriptSessionId = liveRuntime.getSessionId?.();
+        const switchedAt = new Date(now).toISOString();
+        const previousModel = effectiveLiveModel !== undefined
+          ? (typeof effectiveLiveModel === 'string' && effectiveLiveModel.trim() && effectiveLiveModel.trim().toLowerCase() !== 'default'
+            ? effectiveLiveModel.trim()
+            : undefined)
+          : (freshConfig.model && freshConfig.model !== 'default' ? freshConfig.model : undefined);
+        const provenance: ProviderMoveProvenance = {
+          previousProvider: reg.orchestrator,
+          targetProvider: selection.provider,
+          reason: `auto_failover:${selection.reason}`,
+          movedAt: switchedAt,
+          ...(previousModel && { previousModel }),
+          ...(freshConfig.effort && { previousEffort: freshConfig.effort }),
+          ...(transcriptSessionId && { transcriptSessionId }),
+          bootstrapPending: true,
+        };
+
+        // Persist pending providerMove bookkeeping BEFORE stopping the runtime so any post-stop
+        // failure leaves recovery state intact for the next wake without touching pinned config.
         try {
-          const savedCount = await savePreservedQueue(agentId, queued);
-          if (savedCount === 0) throw new Error('Preserved queue save returned 0');
+          await updateDurableConfig(reg.projectPath, agentId, { providerMove: provenance });
+          undoMove = async () => {
+            await updateDurableConfig(reg.projectPath, agentId, { providerMove: freshConfig.providerMove ?? null });
+          };
         } catch (err) {
-          appLog('core:agent', 'error', 'Durable agent Auto failover aborted: could not preserve queued work', {
-            meta: { agentId, queuedCount: queued.length, error: errorName(err) },
+          appLog('core:agent', 'error', 'Durable agent Auto failover aborted: could not persist pending providerMove', {
+            meta: { agentId, ...providers, error: errorName(err) },
           });
           recordSwitch('failed', recheck.safePoint);
           return;
         }
-      }
 
-      const transcriptSessionId = liveRuntime.getSessionId?.();
-      const switchedAt = new Date(now).toISOString();
-      const previousModel = effectiveLiveModel !== undefined
-        ? (typeof effectiveLiveModel === 'string' && effectiveLiveModel.trim() && effectiveLiveModel.trim().toLowerCase() !== 'default'
-          ? effectiveLiveModel.trim()
-          : undefined)
-        : (freshConfig.model && freshConfig.model !== 'default' ? freshConfig.model : undefined);
-      const provenance: ProviderMoveProvenance = {
-        previousProvider: reg.orchestrator,
-        targetProvider: selection.provider,
-        reason: `auto_failover:${selection.reason}`,
-        movedAt: switchedAt,
-        ...(previousModel && { previousModel }),
-        ...(freshConfig.effort && { previousEffort: freshConfig.effort }),
-        ...(transcriptSessionId && { transcriptSessionId }),
-        bootstrapPending: true,
-      };
-
-      // Persist pending providerMove bookkeeping BEFORE stopping the runtime so any post-stop
-      // failure leaves recovery state intact for the next wake without touching pinned config.
-      try {
-        await updateDurableConfig(reg.projectPath, agentId, { providerMove: provenance });
-      } catch (err) {
-        appLog('core:agent', 'error', 'Durable agent Auto failover aborted: could not persist pending providerMove', {
-          meta: { agentId, ...providers, error: errorName(err) },
-        });
-        recordSwitch('failed', recheck.safePoint);
-        return;
-      }
-
-      await killAgent(agentId, reg.projectPath, reg.orchestrator, 'agent_tool', {
-        waitForExit: true,
-        by: 'Auto routing',
-      });
-      releaseFreeze(true);
-
-      const sameProvider = selection.provider === reg.orchestrator;
-      const switched = {
-        ...providers,
-        reason: selection.reason,
-        safePoint: recheck.safePoint,
-        ...(selection.pool && { toPool: selection.pool }),
-        ...(sameProvider && selection.model && selection.model !== 'default' && { toModel: selection.model }),
-      };
-      const recordPostKillFailure = (stage: string, err?: unknown): void => {
-        const priorNotices = takeNextStartNotices(agentId);
-        for (const notice of priorNotices) {
-          if (notice.code !== 'auto_provider_switched') noteNextStartNotice(agentId, notice);
-        }
-        const failSubject = sameProvider
-          ? `Auto pool switch on ${reg.orchestrator}${selection.pool ? ` to ${selection.pool}` : ''}`
-          : `Auto provider switch from ${reg.orchestrator} to ${selection.provider}`;
-        noteNextStartNotice(agentId, {
-          level: 'warn',
-          code: 'auto_provider_switch_failed',
-          message: queued.length > 0
-            ? `${failSubject} failed. Your ${queued.length} queued message${queued.length === 1 ? '' : 's'} will be delivered on the next wake.`
-            : `${failSubject} failed. Queued work and session context will be delivered on the next wake.`,
-        });
-        appLog('core:agent', 'warn', 'Durable agent Auto failover failed after stop; queued work and bootstrap will be delivered on the next wake', {
-          meta: {
-            agentId,
-            ...switched,
-            stage,
-            preservedQueuedCount: queued.length,
-            ...(err !== undefined && { error: errorName(err) }),
+        await killAgent(agentId, reg.projectPath, reg.orchestrator, 'agent_tool', {
+          waitForExit: true, throwOnFailure: true,
+          by: 'Auto routing',
+          beforeStop: () => {
+            transfer?.check();
+            if (!safePointOf(liveRuntime, freeze.snapshot()).safe) throw new Error('Auto switch is no longer safe.');
           },
         });
-        recordSwitch('failed', recheck.safePoint);
-      };
+        releaseFreeze(true);
 
-      let stage = 'wait_for_stop';
-      let bootstrap: Awaited<ReturnType<typeof buildProviderMoveBootstrap>>;
-      let spawnOutcome: SpawnOutcome | undefined;
-      try {
-        if (!await waitForAgentStopped(agentId)) {
-          recordPostKillFailure(stage);
+        const sameProvider = selection.provider === reg.orchestrator;
+        const switched = {
+          ...providers,
+          reason: selection.reason,
+          safePoint: recheck.safePoint,
+          ...(selection.pool && { toPool: selection.pool }),
+          ...(sameProvider && selection.model && selection.model !== 'default' && { toModel: selection.model }),
+        };
+        const recordPostKillFailure = (stage: string, err?: unknown): void => {
+          const priorNotices = takeNextStartNotices(agentId);
+          for (const notice of priorNotices) {
+            if (notice.code !== 'auto_provider_switched') noteNextStartNotice(agentId, notice);
+          }
+          const failSubject = sameProvider
+            ? `Auto pool switch on ${reg.orchestrator}${selection.pool ? ` to ${selection.pool}` : ''}`
+            : `Auto provider switch from ${reg.orchestrator} to ${selection.provider}`;
+          noteNextStartNotice(agentId, {
+            level: 'warn',
+            code: 'auto_provider_switch_failed',
+            message: queued.length > 0
+              ? `${failSubject} failed. Your ${queued.length} queued message${queued.length === 1 ? '' : 's'} will be delivered on the next wake.`
+              : `${failSubject} failed. Queued work and session context will be delivered on the next wake.`,
+          });
+          appLog('core:agent', 'warn', 'Durable agent Auto failover failed after stop; queued work and bootstrap will be delivered on the next wake', {
+            meta: {
+              agentId,
+              ...switched,
+              stage,
+              preservedQueuedCount: queued.length,
+              ...(err !== undefined && { error: errorName(err) }),
+            },
+          });
+          recordSwitch('failed', recheck.safePoint);
+        };
+
+        let stage = 'wait_for_stop';
+        let bootstrap: Awaited<ReturnType<typeof buildProviderMoveBootstrap>>;
+        let spawnOutcome: SpawnOutcome | undefined;
+        try {
+          if (!await waitForAgentStopped(agentId)) {
+            recordPostKillFailure(stage);
+            return;
+          }
+          stage = 'build_bootstrap';
+          bootstrap = await buildProviderMoveBootstrap(agentId, provenance, queued);
+
+          noteNextStartNotice(agentId, {
+            level: 'info',
+            code: 'auto_provider_switched',
+            message: formatAutoSwitchNotice({
+              ...switched,
+              bootstrapped: true,
+            }),
+          });
+          stage = 'spawn';
+          await spawnAgent({
+            agentId,
+            projectPath: reg.projectPath,
+            cwd: freshConfig.worktreePath || reg.projectPath,
+            kind: 'durable',
+            orchestrator: selection.provider,
+            model: selection.model && selection.model !== 'default' ? selection.model : undefined,
+            effort: selection.effort || undefined,
+            freeAgentMode: freshConfig.freeAgentMode,
+            resume: false,
+            sessionId: undefined,
+            mission: bootstrap.text,
+            missionRouted: [{ fromClubhouse: true, text: bootstrap.routedSummary }],
+            autoFailoverSwitch: true,
+            onOutcome: (outcome) => { spawnOutcome = outcome; },
+          });
+        } catch (err) {
+          recordPostKillFailure(stage, err);
           return;
         }
-        stage = 'build_bootstrap';
-        bootstrap = await buildProviderMoveBootstrap(agentId, provenance, queued);
 
-        noteNextStartNotice(agentId, {
-          level: 'info',
-          code: 'auto_provider_switched',
-          message: formatAutoSwitchNotice({
+        if (spawnOutcome?.runtime === 'not_started') {
+          recordPostKillFailure('spawn_not_started');
+          return;
+        }
+
+        // Clear one-shot bootstrapPending flag and record switch provenance only after spawn succeeded,
+        // without touching pinned provider/model/effort.
+        await updateDurableConfig(reg.projectPath, agentId, {
+          providerMove: { ...provenance, bootstrapPending: false },
+          lastAutoSwitch: {
             ...switched,
+            switchedAt,
+            level: selection.level,
             bootstrapped: true,
-          }),
-        });
-        stage = 'spawn';
-        await spawnAgent({
-          agentId,
-          projectPath: reg.projectPath,
-          cwd: freshConfig.worktreePath || reg.projectPath,
-          kind: 'durable',
-          orchestrator: selection.provider,
-          model: selection.model && selection.model !== 'default' ? selection.model : undefined,
-          effort: selection.effort || undefined,
-          freeAgentMode: freshConfig.freeAgentMode,
-          resume: false,
-          sessionId: undefined,
-          mission: bootstrap.text,
-          missionRouted: [{ fromClubhouse: true, text: bootstrap.routedSummary }],
-          autoFailoverSwitch: true,
-          onOutcome: (outcome) => { spawnOutcome = outcome; },
-        });
-      } catch (err) {
-        recordPostKillFailure(stage, err);
-        return;
-      }
-
-      if (spawnOutcome?.runtime === 'not_started') {
-        recordPostKillFailure('spawn_not_started');
-        return;
-      }
-
-      // Clear one-shot bootstrapPending flag and record switch provenance only after spawn succeeded,
-      // without touching pinned provider/model/effort.
-      await updateDurableConfig(reg.projectPath, agentId, {
-        providerMove: { ...provenance, bootstrapPending: false },
-        lastAutoSwitch: {
-          ...switched,
-          switchedAt,
-          level: selection.level,
-          bootstrapped: true,
-          ...(queued.length > 0 && { preservedQueuedCount: queued.length }),
-        },
-      }).catch((err: unknown) => {
-        // telemetry-exempt: spawn already succeeded; log metadata only.
-        appLog('core:agent', 'warn', 'Could not clear providerMove.bootstrapPending after Auto failover', {
-          meta: { agentId, error: errorName(err) },
-        });
-      });
-
-      if (bootstrap.deliveredQueuedIds.length > 0) {
-        await removePreservedQueueMessages(agentId, bootstrap.deliveredQueuedIds).catch((err: unknown) => {
-          // telemetry-exempt: best-effort cleanup after delivery.
-          appLog('core:agent', 'warn', 'Could not clear delivered preserved queue after Auto failover', {
+            ...(queued.length > 0 && { preservedQueuedCount: queued.length }),
+          },
+        }).catch((err: unknown) => {
+          // telemetry-exempt: spawn already succeeded; log metadata only.
+          appLog('core:agent', 'warn', 'Could not clear providerMove.bootstrapPending after Auto failover', {
             meta: { agentId, error: errorName(err) },
           });
         });
+
+        if (bootstrap.deliveredQueuedIds.length > 0) {
+          await removePreservedQueueMessages(agentId, bootstrap.deliveredQueuedIds).catch((err: unknown) => {
+            // telemetry-exempt: best-effort cleanup after delivery.
+            appLog('core:agent', 'warn', 'Could not clear delivered preserved queue after Auto failover', {
+              meta: { agentId, error: errorName(err) },
+            });
+          });
+        }
+
+        noteDurableAgentAutoSwitch(agentId, now);
+        pendingFailoverCheck.delete(agentId);
+        stalledOnQuotaAgents.delete(agentId);
+
+        recordSwitch('switched', recheck.safePoint);
+        appLog('core:agent', 'info', 'Durable agent Auto failover switched provider at safe point', {
+          meta: {
+            agentId,
+            ...switched,
+            level: selection.level,
+            policyVersion: selection.policyVersion,
+            bootstrapped: true,
+            preservedQueuedCount: queued.length,
+          },
+        });
+      } finally {
+        if (!freezeReleased && (freeze?.retainsQueue?.() ?? liveRuntime?.isRunning())) {
+          await transfer?.rollback();
+          try { await undoMove?.(); }
+          finally { releaseFreeze(false); }
+        } else releaseFreeze(false);
       }
-
-      noteDurableAgentAutoSwitch(agentId, now);
-      pendingFailoverCheck.delete(agentId);
-      stalledOnQuotaAgents.delete(agentId);
-
-      recordSwitch('switched', recheck.safePoint);
-      appLog('core:agent', 'info', 'Durable agent Auto failover switched provider at safe point', {
-        meta: {
-          agentId,
-          ...switched,
-          level: selection.level,
-          policyVersion: selection.policyVersion,
-          bootstrapped: true,
-          preservedQueuedCount: queued.length,
-        },
-      });
-    } finally {
-      releaseFreeze(false);
-    }
+    });
   } catch (err) {
     // telemetry-exempt: logged without prompts/secrets.
     appLog('core:agent', 'warn', 'Durable agent Auto failover failed', {

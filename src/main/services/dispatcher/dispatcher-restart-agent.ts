@@ -5,6 +5,7 @@
  * exit proof. Held input lives in memory and is lost if Clubhouse quits.
  */
 import * as agentConfig from '../agent-config';
+import { withAgentActivity } from '../agent-transition';
 import * as agentSystem from '../agent-system';
 import { getAgentRuntime } from '../agent-runtime';
 import { agentRegistry } from '../agent-registry';
@@ -226,7 +227,7 @@ export function heldDurableRestartResult(agentId: string): (DurableRestartResult
 }
 
 export function restartDurableAgent(options: DurableRestartOptions, deps: DurableRestartDeps = {}): Promise<DurableRestartResult> {
-  return restartOnce(options.agentId, () => restart(options, deps).catch(error => {
+  return restartOnce(options.agentId, () => withAgentActivity(options.agentId, () => restart(options, deps).catch(error => {
     if (isRestartDeclined(error)) {
       const state = held.get(options.agentId);
       if (state?.sources.some(source => source.stopped)) throw new Error('The session changed after stopping. Queued messages are held; press Restart to continue.');
@@ -245,7 +246,7 @@ export function restartDurableAgent(options: DurableRestartOptions, deps: Durabl
       clearHoldTimer(state); held.delete(options.agentId);
     }
     throw error;
-  }), options.automatic);
+  })), options.automatic);
 }
 
 function assertChatRestartMode(config: DurableAgentConfig, deps: DurableRestartDeps): void {
