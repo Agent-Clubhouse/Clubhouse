@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { claudeContextWindowOptions, copilotContextWindowOptions, type ContextWindowOptions } from '../../shared/context-window';
 
 const mocks = vi.hoisted(() => ({ options: null as unknown, clear: vi.fn(async () => undefined), fails: false }));
-vi.mock('./agent-system', () => ({
+vi.mock('./agent-registry', () => ({
   resolveOrchestrator: vi.fn(async () => {
     if (mocks.fails) throw new Error('no provider');
     return { id: 'x', displayName: 'X', getContextWindowOptions: async () => mocks.options };

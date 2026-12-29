@@ -8,7 +8,7 @@ import { settleWithin } from './timing';
 import { unsupportedContextWindowOptions, contextWindowRefusal, type ContextWindowOptions } from '../../shared/context-window';
 import type { ListModelsOptions } from '../orchestrators/types';
 import { appLog } from './log-service';
-import { resolveOrchestrator } from './agent-system';
+import { resolveOrchestrator } from './agent-registry';
 
 export type ContextWindowCheck =
   | { state: 'ok' }
