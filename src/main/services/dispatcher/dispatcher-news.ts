@@ -175,6 +175,11 @@ export function heldNews(): readonly HeldNews[] {
   return readState().held;
 }
 
+/** Observe reports during confirmation without retrying a read that could set a file aside. */
+export function cachedHeldNews(): { loaded: boolean; held: readonly HeldNews[] } {
+  return { loaded, held: state?.held ?? [] };
+}
+
 /**
  * Forget everything (#3046): drop the news held for the next check-in, so a
  * later check-in doesn't bring back what was forgotten. What was shown stays.

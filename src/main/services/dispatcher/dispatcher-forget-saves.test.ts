@@ -685,10 +685,31 @@ describe('Forget everything and the save files a crash left', () => {
 describe('Forget everything and damaged news copies', () => {
   const copy = (suffix: string) => `${newsFile()}.corrupt-${suffix}`;
 
-  it('includes a report held while walking memory in the confirmation scope', async () => {
+  it.each(['memory walk', 'copy scan'])('includes news set aside during the %s in the same confirmation', async (stage) => {
+    // Reading a directory fails. The next read can recover the damaged file.
+    fs.mkdirSync(newsFile());
+    h.afterList = async (dir) => {
+      if (dir !== (stage === 'memory walk' ? memory() : h.base)) return;
+      h.afterList = null;
+      fs.rmdirSync(newsFile());
+      write(newsFile(), `{${OLD}`);
+      if (stage === 'copy scan') {
+        await createGroupChatDelivery()({ message: 'Build passed.', from: 'api', kind: 'routine' });
+      }
+    };
+    const during = await forgetScopeFingerprint();
+    const copies = fs.readdirSync(h.base).filter((name) => name.startsWith('dispatcher-news.json.corrupt-'));
+    expect(copies).toHaveLength(1);
+    expect(heldNews()).toHaveLength(stage === 'copy scan' ? 1 : 0);
+    expect(during).toBe(await forgetScopeFingerprint());
+    fs.unlinkSync(inBase(copies[0]));
+    expect(await forgetScopeFingerprint()).not.toBe(during);
+  });
+
+  it.each(['memory walk', 'copy scan'])('includes a report held during the %s in the confirmation scope', async (stage) => {
     const before = await forgetScopeFingerprint();
     h.afterList = async (dir) => {
-      if (dir !== memory()) return;
+      if (dir !== (stage === 'memory walk' ? memory() : h.base)) return;
       h.afterList = null;
       await createGroupChatDelivery()({ message: 'Build passed.', from: 'api', kind: 'routine' });
     };

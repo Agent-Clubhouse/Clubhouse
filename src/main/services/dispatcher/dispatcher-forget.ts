@@ -37,7 +37,7 @@ import { dispatcherDirectoryExists, getDispatcherMemoryPath, getDispatcherNotesP
 import { ensureMemoryLayout, MEMORY_HISTORY_DIR, memoryAccessPath } from './dispatcher-memory';
 import { withMemoryReset } from './dispatcher-memory-gate';
 import { listNotesArchives } from './dispatcher-memory-migration';
-import { forgetHeldNews, getNewsStatePath, heldNews } from './dispatcher-news';
+import { cachedHeldNews, forgetHeldNews, getNewsStatePath, heldNews } from './dispatcher-news';
 import { refreshDispatcherInstructions } from './dispatcher-service';
 import { callJournalPath, forgetCallJournal } from './dispatcher-voice-call-log';
 import type { ForgetEverythingResult } from '../../../shared/dispatcher-settings-page';
@@ -66,7 +66,9 @@ export function getForgetGeneration(): number {
   return forgetGeneration;
 }
 
-async function damagedNewsCopies(note: (where: string, error: unknown) => void): Promise<Array<{ file: string; parent: Stats }>> {
+interface DamagedNewsCopy { file: string; parent: Stats; stat: Stats }
+
+async function damagedNewsCopies(note: (where: string, error: unknown) => void): Promise<DamagedNewsCopy[]> {
   const directory = path.dirname(getNewsStatePath());
   let parent: Stats | undefined;
   let names: string[];
@@ -79,7 +81,7 @@ async function damagedNewsCopies(note: (where: string, error: unknown) => void):
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT' || parent !== undefined) note(directory, err);
     return [];
   }
-  const copies: Array<{ file: string; parent: Stats }> = [];
+  const copies: DamagedNewsCopy[] = [];
   for (const name of names.sort()) {
     // openStateFileSync sets damaged news aside using Date.now() and a zero-based attempt.
     const match = /^dispatcher-news\.json\.corrupt-(0|[1-9]\d*)-(0|[1-9]\d*)$/.exec(name);
@@ -89,7 +91,7 @@ async function damagedNewsCopies(note: (where: string, error: unknown) => void):
     const file = path.join(directory, name);
     try {
       const stat = await fsp.lstat(file);
-      if (stat.isFile() && stat.nlink === 1) copies.push({ file, parent });
+      if (stat.isFile() && stat.nlink === 1) copies.push({ file, parent, stat });
     } catch (err) {
       // telemetry-exempt: a missing copy is gone, and the reset reports other errors.
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') note(file, err);
@@ -135,8 +137,7 @@ async function forgetTargets() {
     note(getDispatcherPath(), err);
   }
   stranded.push(...await strandedTempFiles(getNewsStatePath(), note));
-  const copies = await damagedNewsCopies(note);
-  return { targets, stranded, copies, unreadable };
+  return { targets, stranded, listCopies: () => damagedNewsCopies(note), unreadable };
 }
 
 /**
@@ -149,9 +150,9 @@ async function forgetTargets() {
  * and one that couldn't be looked at as present.
  */
 export async function forgetScopeFingerprint(): Promise<string> {
-  // Reading held news can set a damaged state file aside. Include it in the scope.
+  // Start loading news now so a transient read failure can be retried after the walk.
   heldNews();
-  const { targets, stranded, copies, unreadable } = await forgetTargets();
+  const { targets, stranded, listCopies, unreadable } = await forgetTargets();
   const hash = createHash('sha256');
   const add = (...parts: unknown[]) => hash.update(JSON.stringify(parts)).update('\n');
   const walk = async (target: string, full: string): Promise<void> => {
@@ -174,10 +175,21 @@ export async function forgetScopeFingerprint(): Promise<string> {
     add('dir', target, path.relative(target, full), stat.mtimeMs, stat.ctimeMs, names.length);
     for (const name of names) await walk(target, path.join(full, name));
   };
-  for (const target of [...targets, ...stranded, ...copies.map(({ file }) => file)]) await walk(target, target);
+  for (const target of [...targets, ...stranded]) await walk(target, target);
+
+  // Finish all reads that can set damaged news aside before listing copies.
+  heldNews();
+  const wasLoaded = cachedHeldNews().loaded;
+  let copies = await listCopies();
+  // A report can itself recover the file after readdir. Once loaded, news
+  // stays in memory, so at most one more scan is needed. Don't yield again
+  // between sampling the latest reports and finishing the digest.
+  if (!wasLoaded && cachedHeldNews().loaded) copies = await listCopies();
+  const { loaded, held } = cachedHeldNews();
+  for (const { file, stat } of copies) add('file', file, '', stat.size, stat.mtimeMs, stat.ctimeMs);
   for (const { path: where, error } of unreadable) add('unreadable', where, (error as NodeJS.ErrnoException)?.code ?? null);
-  // Reports can arrive while the filesystem walk is in progress.
-  add('held', heldNews());
+  if (!loaded) add('unreadable', getNewsStatePath());
+  add('held', held);
   return hash.digest('hex');
 }
 
@@ -221,10 +233,13 @@ async function eraseAll(memory: string, failures: unknown[]): Promise<ForgetEver
   };
   let removed = 0;
   let heldNews = 0;
-  // First, since the reset doesn't hold news saves: this waits for them, so any that comes later has only new news.
+  // Finish loading and saving news before listing copies. Success means
+  // later reports use the cache and cannot set another copy aside. If the
+  // file stays unreadable, the reset fails even if both scans are empty.
   await attempt(async () => { heldNews = await forgetHeldNews(); });
   await attempt(async () => {
-    const { targets, stranded, copies, unreadable } = await forgetTargets();
+    const { targets, stranded, listCopies, unreadable } = await forgetTargets();
+    const copies = await listCopies();
     for (const target of targets) {
       await attempt(async () => {
         if (!await canInspect(target) || !await exists(target)) return;
@@ -249,7 +264,8 @@ async function eraseAll(memory: string, failures: unknown[]): Promise<ForgetEver
   });
   // Read again, from disk: only what is really gone counts as forgotten.
   await attempt(async () => {
-    const { targets, stranded, copies, unreadable } = await forgetTargets();
+    const { targets, stranded, listCopies, unreadable } = await forgetTargets();
+    const copies = await listCopies();
     failures.push(...unreadable.map(({ error }) => error));
     for (const target of [...targets, ...stranded, ...copies.map(({ file }) => file)]) {
       if (await canInspect(target) && await exists(target)) throw new Error(`Some of the Dispatcher's memory is still there: ${path.basename(target)}`);
