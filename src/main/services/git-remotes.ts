@@ -66,12 +66,13 @@ export async function resolvePushRemote(dirPath: string, branch?: string, op: Gi
 export async function chooseRemote(dirPath: string, remoteOutput: string, branch: string | undefined, op: GitOp, coalesceReads = false): Promise<string | null> {
   const remotes = remoteOutput.split('\n').map((r) => r.trim()).filter(Boolean);
   if (remotes.length === 0) return null;
-  let pick: string | undefined;
-  if (branch && branch !== 'HEAD' && !branch.startsWith('-')) {
+  // A listed upstream and the fallback must agree when there's only one remote.
+  let pick = remotes.length === 1 ? remotes[0] : undefined;
+  if (!pick && branch && branch !== 'HEAD' && !branch.startsWith('-')) {
     const upstream = await tryGitExec(['config', '--get', `branch.${branch}.remote`], dirPath, op, false, coalesceReads);
     if (upstream && remotes.includes(upstream)) pick = upstream;
   }
-  pick ??= remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : undefined;
+  if (!pick && remotes.includes('origin')) pick = 'origin';
   if (!pick) return null;
   validateRemoteName(pick);
   return pick;

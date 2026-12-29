@@ -185,15 +185,19 @@ describe('getGitInfo', () => {
     });
   });
 
-  it('calculates ahead/behind from rev-list', async () => {
+  it.each(['origin', 'fork'])('calculates ahead/behind for sole remote %s without a config read', async remote => {
     mockGitInfoExec({
-      'remote': 'origin\n',
+      'remote': remote + '\n',
       'rev-list': '3\t5\n',
     });
     const info = await getGitInfo(DIR);
     expect(info.behind).toBe(3);
     expect(info.ahead).toBe(5);
-    expect(info.remote).toBe('origin');
+    expect(info.remote).toBe(remote);
+    const commands = vi.mocked(execFile).mock.calls.map(([, args]) => args);
+    expect(commands).toContainEqual(['rev-list', '--left-right', '--count', remote + '/main...HEAD']);
+    expect(commands).not.toContainEqual(['config', '--get', 'branch.main.remote']);
+    expect(commands.length).toBeLessThanOrEqual(8);
   });
 
   it('no remote returns ahead:0, behind:0', async () => {
@@ -366,7 +370,7 @@ describe('push and pull — which remote, and for how long (#4459)', () => {
     await operation(DIR);
     expect(spawned(verb)[0][2]).toMatchObject({ timeout: 10 * 60_000 });
     const read = vi.mocked(execFile).mock.calls.map((call) => (call[1] as string[])[0]);
-    for (const heavy of ['status', 'log', 'branch', 'stash']) expect(read).not.toContain(heavy);
+    expect(read).toEqual(['rev-parse', 'remote', verb]);
   });
 
   it('getGitInfo reports the same remote Push uses', async () => {
