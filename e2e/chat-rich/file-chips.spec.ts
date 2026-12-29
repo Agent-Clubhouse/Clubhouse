@@ -216,9 +216,11 @@ test.describe('claude: file chips in one reply', () => {
     };
     const pdfShown = async () => {
       await expect(view).toBeVisible();
-      const canvas = view.getByTestId('chat-file-preview-pdf').getByLabel('Page 1 of 2');
-      await expect(canvas).toBeVisible({ timeout: TURN_TIMEOUT });
-      await expectCanvasPainted(canvas);
+      await withPdfDiagnostics(view, async () => {
+        const canvas = view.getByTestId('chat-file-preview-pdf').getByLabel('Page 1 of 2');
+        await expect(canvas).toBeVisible({ timeout: TURN_TIMEOUT });
+        await expectCanvasPainted(canvas);
+      });
     };
 
     const chip = dom.fileChip(p.plan);

@@ -14,6 +14,7 @@
     "src/renderer/features/actions/action-draft.test.ts",
     "src/renderer/features/agents/chat/rich/file-paths.test.ts",
     "src/renderer/features/agents/chat/rich/link-tokens.test.ts",
+    "src/renderer/features/agents/chat/rich/pdf-document.reopen.test.ts",
     "src/renderer/features/agents/chat/streaming-blocks.test.ts",
     "src/renderer/features/agents/chat/view-model.test.ts",
     "src/renderer/features/agents/create-agent.test.ts",
