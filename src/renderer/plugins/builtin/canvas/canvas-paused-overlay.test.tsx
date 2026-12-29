@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('./AgentCanvasView', () => ({
@@ -57,6 +57,7 @@ describe('Canvas paused overlay — project-aware detection & full-canvas covera
   });
 
   afterEach(() => {
+    cleanup();
     useAnnexClientStore.setState({ satellites: [], satellitePaused: {} });
     useProjectStore.setState({ activeProjectId: null });
   });

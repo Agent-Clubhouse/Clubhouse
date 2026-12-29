@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, act } from '@testing-library/react';
+import { render, act, cleanup } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const wireSpy = vi.hoisted(() => ({
@@ -78,6 +78,7 @@ describe('CanvasWorkspace — granular sleeping-agent selector (PERF-1) & remote
   });
 
   afterEach(() => {
+    cleanup();
     useRemoteProjectStore.setState({ remoteAgents: {} });
   });
 
