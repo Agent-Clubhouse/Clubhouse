@@ -99,6 +99,8 @@ export interface ResolveDurableWakeRequest {
   projectPath: string;
   config: DurableAgentConfig;
   currentProvider: OrchestratorId | null;
+  /** Live running model (or explicit wake model override) on `currentProvider`; `null` explicitly means unknown/default without falling back to saved `config.model`. */
+  runningModel?: string | null;
   now?: number;
 }
 
@@ -149,12 +151,27 @@ export async function resolveDurableAgentWakeProvider(
     }
 
     const access = agentAccess(config, projectPath);
+    const stayModelRaw = request.runningModel !== undefined
+      ? request.runningModel
+      : (currentProvider === config.orchestrator ? config.model : undefined);
+    const resolveStayModel = (provider: OrchestratorId): string | undefined => {
+      if (provider !== currentProvider) return undefined;
+      const trimmed = typeof stayModelRaw === 'string' ? stayModelRaw.trim() : '';
+      if (trimmed && trimmed.toLowerCase() !== 'default') return trimmed;
+      if ((stayModelRaw === undefined || trimmed.toLowerCase() === 'default')
+        && providerDescriptor(provider)?.helperRouting.allowsDefaultModelPreset) {
+        return peekHelperRoutingModel(provider, 'default', now).model;
+      }
+      return undefined;
+    };
 
     const candidates: DurableAutoCandidateInput[] = await Promise.all(
       providerIds.map(async (provider): Promise<DurableAutoCandidateInput> => {
         const enabled = enabledList.length === 0 || enabledList.includes(provider);
         const policySkip = autoPolicySkip(provider, autoAllowed(provider));
         const instance = getProvider(provider as OrchestratorId);
+        const isCurrent = provider === currentProvider;
+        const stayModel = resolveStayModel(provider);
         const candidate = await collectAutoRoutingCandidate({
           provider, enabled, policySkip,
           availability: () => checkProviderAvailable(provider),
@@ -194,7 +211,7 @@ export async function resolveDurableAgentWakeProvider(
               : plan.refusal !== 'execution_policy';
             const compatibleAccess = accessSupported && executionPolicySupported;
 
-            const coolingDown = isProviderCoolingDownNow(provider, now);
+            const coolingDown = isProviderCoolingDownNow(provider, now, stayModel ? { model: stayModel } : undefined);
 
             return { compatibleAccess, compatibleRuntime, coolingDown };
           },
@@ -208,15 +225,18 @@ export async function resolveDurableAgentWakeProvider(
             } : null;
           },
           readQuota: async (preset) => {
-            const routedModel = providerDescriptor(provider)?.helperRouting.allowsDefaultModelPreset && preset.model === 'default'
-              ? peekHelperRoutingModel(provider, preset.model, now).model
-              : preset.model;
-            const rawQuota = await readProviderQuota(provider, { model: preset.model });
+            const routedModel = isCurrent
+              ? stayModel
+              : providerDescriptor(provider)?.helperRouting.allowsDefaultModelPreset && preset.model === 'default'
+                ? peekHelperRoutingModel(provider, preset.model, now).model
+                : preset.model;
+            const quotaQueryModel = isCurrent ? stayModel : (routedModel ?? preset.model);
+            const rawQuota = await readProviderQuota(provider, quotaQueryModel ? { model: quotaQueryModel } : {});
             // A reading fetched during this call is stamped after `now`, which would reject it as future-dated.
             // Classify it against a time taken after the read instead.
             const readNow = Date.parse(rawQuota.asOf ?? '') > now ? Date.now() : now;
             const quota = antigravityAutoQuota(provider, rawQuota, readNow, routedModel ? { model: routedModel } : {});
-            const value = quotaSnapshotForSelection(quota, routedModel ?? preset.model);
+            const value = quotaSnapshotForSelection(quota, routedModel ?? (isCurrent ? '' : preset.model));
             const poolCoolingDown = routedModel ? isProviderCoolingDownNow(provider, now, { model: routedModel }) : false;
             const weekly = value.weeklyUsedPercent;
             const incomplete = Boolean(providerDescriptor(provider)?.helperRouting.requireKnownWeeklyQuota) && (quota.state === 'unknown' || typeof weekly !== 'number' || !Number.isFinite(weekly));

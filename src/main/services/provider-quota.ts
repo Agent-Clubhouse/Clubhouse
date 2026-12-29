@@ -203,6 +203,8 @@ function entryFor(providerId: string): QuotaEntry {
 export interface CooldownScopeOptions {
   pool?: string;
   model?: string;
+  /** When true, include any active pool-scoped cooldown for conservative unscoped checks. */
+  anyPool?: boolean;
 }
 
 function resolveCooldownPool(entry: QuotaEntry, options?: CooldownScopeOptions): string | undefined {
@@ -631,6 +633,12 @@ export async function noteProviderFailure(
 
 function activeCooldowns(entry: QuotaEntry, now: number, scope?: CooldownScopeOptions): Cooldown[] {
   const active = Object.values(entry.cooldowns).filter((cooldown) => cooldown.until > now);
+  if (scope?.anyPool === true) {
+    for (const poolCooldown of Object.values(entry.quotaPoolCooldowns)) {
+      if (poolCooldown.until > now) active.push(poolCooldown);
+    }
+    return active;
+  }
   const pool = resolveCooldownPool(entry, scope);
   if (pool !== undefined) {
     const poolCooldown = entry.quotaPoolCooldowns[pool];

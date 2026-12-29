@@ -198,7 +198,7 @@ async function candidateRefusal(provider: OrchestratorId, targets: Target[], hea
 
 function quotaRefusal(provider: OrchestratorId, headroom: number, now: number): string | null {
   const quota = peekProviderQuota(provider, { now });
-  if (isProviderCoolingDownNow(provider, now)) return 'in provider cooldown';
+  if (isProviderCoolingDownNow(provider, now, { anyPool: true })) return 'in provider cooldown';
   const windows = [...quotaBars(quota), ...(quota.buckets?.length ? [quota.weekly, quota.fiveHour].filter((window) => window != null) : [])];
   if (quota.state === 'exhausted' || windows.some((window) => window.limitReached)) return 'quota limit reached';
   if (windows.some((window) => window.usedPercent !== null && window.usedPercent > 100 - headroom)) return `less than ${headroom}% quota headroom`;

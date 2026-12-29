@@ -50,6 +50,10 @@ vi.mock('./provider-quota', () => ({
   readProviderQuota: vi.fn(async (id: string) => M.quotas.get(id) ?? { state: 'unknown', unknownReason: 'not_read', source: 'none', asOf: null }),
 }));
 
+vi.mock('./helper-model-catalog', () => ({
+  peekHelperRoutingModel: vi.fn(() => ({ reason: 'missing_catalog' })),
+}));
+
 vi.mock('./helper-routing', () => ({
   resolveAutoLevel: vi.fn(async (provider: string, level: string) => M.presets.get(`${provider}:${level}`)
     ?? { ok: false, code: 'no_valid_mapping', message: `no ${level} preset for ${provider}` }),
@@ -304,6 +308,183 @@ describe('durable-agent-auto-routing service (#4766)', () => {
     });
     expect(poolCooled).toMatchObject({ action: 'stay', provider: 'claude-code', reason: 'no_eligible_candidate' });
     expect(poolCooled.evaluations.find((e) => e.provider === 'antigravity-cli')?.excluded).toBe('cooling_down');
+  });
+
+  it('evaluates currentProvider quota and cooldown against runningModel rather than Auto preset model', async () => {
+    const now = Date.UTC(2026, 11, 5, 12, 0, 0);
+    const future = new Date(now + 86_400_000).toISOString();
+    M.enabledProviders = ['antigravity-cli', 'codex-cli'];
+    M.available.set('antigravity-cli', true);
+    M.available.set('codex-cli', true);
+    M.hasChatDriver.set('antigravity-cli', true);
+    M.hasChatDriver.set('codex-cli', true);
+    M.access = 'ask';
+    M.presets.set('antigravity-cli:hard', {
+      ok: true,
+      provider: 'antigravity-cli',
+      level: 'hard',
+      model: 'gemini-3-pro',
+      effort: null,
+      source: 'custom_mapping',
+      fallback: 'none',
+    });
+    M.presets.set('codex-cli:hard', {
+      ok: true,
+      provider: 'codex-cli',
+      level: 'hard',
+      model: 'gpt-6.1-sol',
+      effort: 'high',
+      source: 'builtin_mapping',
+      fallback: 'none',
+    });
+
+    const claudeExhaustedGeminiHealthy: QuotaView = {
+      state: 'exhausted',
+      source: 'cli_query',
+      asOf: new Date(now).toISOString(),
+      unscopedLimitReached: false,
+      buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent: 5, resetsAt: future, models: ['gemini-3-pro'] },
+        { group: 'Claude and GPT models', bucket: 'Weekly', window: 'weekly', usedPercent: 100, resetsAt: future, limitReached: true, models: ['claude-sonnet-4-6'] },
+      ],
+    };
+    M.quotas.set('antigravity-cli', claudeExhaustedGeminiHealthy);
+    M.quotas.set('codex-cli', { state: 'known', source: 'cli_query', asOf: new Date(now).toISOString(), weekly: { usedPercent: 20, resetsAt: future } });
+
+    const { antigravityAutoQuota } = await import('./helper-routing');
+    const actualShared = await vi.importActual<typeof import('../../shared/helper-routing')>('../../shared/helper-routing');
+    vi.mocked(antigravityAutoQuota).mockImplementation((p, q, t, opts) => actualShared.antigravityAutoQuota(p, q, t, opts));
+
+    const agyConfig = baseConfig({
+      orchestrator: 'antigravity-cli',
+      model: 'gemini-3-pro',
+      access: 'ask',
+      autoRouting: { enabled: true, providerOrder: ['antigravity-cli', 'codex-cli'], level: 'hard' },
+    });
+
+    // 1. Agent is running claude-sonnet-4-6 (exhausted pool) while Auto preset is gemini-3-pro (healthy) -> must switch!
+    const exhaustedSwitch = await resolveDurableAgentWakeProvider({
+      agentId: 'agent-1',
+      projectPath: '/proj',
+      config: agyConfig,
+      currentProvider: 'antigravity-cli',
+      runningModel: 'claude-sonnet-4-6',
+      now,
+    });
+    expect(exhaustedSwitch).toMatchObject({
+      action: 'switch',
+      provider: 'codex-cli',
+      reason: 'current_quota_exhausted',
+    });
+    expect(readProviderQuota).toHaveBeenCalledWith('antigravity-cli', { model: 'claude-sonnet-4-6' });
+
+    // 2. Agent is running claude-sonnet-4-6 while Claude/GPT pool is cooling down (both pools healthy in quota) -> must switch!
+    const bothHealthy: QuotaView = {
+      state: 'known',
+      source: 'cli_query',
+      asOf: new Date(now).toISOString(),
+      buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent: 5, resetsAt: future, models: ['gemini-3-pro'] },
+        { group: 'Claude and GPT models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: future, models: ['claude-sonnet-4-6'] },
+      ],
+    };
+    M.quotas.set('antigravity-cli', bothHealthy);
+    const { isProviderCoolingDownNow } = await import('./provider-quota');
+    vi.mocked(isProviderCoolingDownNow).mockImplementation((id, _t, scope?: { model?: string }) =>
+      id === 'antigravity-cli' && scope?.model === 'claude-sonnet-4-6');
+    const cooldownSwitch = await resolveDurableAgentWakeProvider({
+      agentId: 'agent-1',
+      projectPath: '/proj',
+      config: agyConfig,
+      currentProvider: 'antigravity-cli',
+      runningModel: 'claude-sonnet-4-6',
+      now,
+    });
+    expect(cooldownSwitch).toMatchObject({
+      action: 'switch',
+      provider: 'codex-cli',
+      reason: 'current_cooling_down',
+    });
+
+    // 3. Agent is running gemini-3-pro (healthy) while Auto preset is claude-sonnet-4-6 (exhausted + cooling down) -> must STAY!
+    M.presets.set('antigravity-cli:hard', {
+      ok: true,
+      provider: 'antigravity-cli',
+      level: 'hard',
+      model: 'claude-sonnet-4-6',
+      effort: null,
+      source: 'custom_mapping',
+      fallback: 'none',
+    });
+    M.quotas.set('antigravity-cli', claudeExhaustedGeminiHealthy);
+    const stayHealthy = await resolveDurableAgentWakeProvider({
+      agentId: 'agent-1',
+      projectPath: '/proj',
+      config: agyConfig,
+      currentProvider: 'antigravity-cli',
+      runningModel: 'gemini-3-pro',
+      now,
+    });
+    expect(stayHealthy).toMatchObject({
+      action: 'stay',
+      provider: 'antigravity-cli',
+      reason: 'current_healthy',
+    });
+
+    // 4. Explicit runningModel: null must NOT fall back to stale saved config.model ('claude-sonnet-4-6') or preset.model!
+    vi.mocked(isProviderCoolingDownNow).mockImplementation((id, _t, scope?: { model?: string }) =>
+      id === 'antigravity-cli' && scope?.model === 'claude-sonnet-4-6');
+    M.quotas.set('antigravity-cli', bothHealthy);
+    const staleSavedConfig = baseConfig({
+      orchestrator: 'antigravity-cli',
+      model: 'claude-sonnet-4-6',
+      access: 'ask',
+      autoRouting: { enabled: true, providerOrder: ['antigravity-cli', 'codex-cli'], level: 'hard' },
+    });
+    const explicitNullStay = await resolveDurableAgentWakeProvider({
+      agentId: 'agent-1',
+      projectPath: '/proj',
+      config: staleSavedConfig,
+      currentProvider: 'antigravity-cli',
+      runningModel: null,
+      now,
+    });
+    expect(explicitNullStay).toMatchObject({
+      action: 'stay',
+      provider: 'antigravity-cli',
+      reason: 'current_healthy',
+    });
+
+    // 5. Omitted runningModel (undefined) DOES fall back to saved config.model when currentProvider === config.orchestrator
+    const fallbackSavedSwitch = await resolveDurableAgentWakeProvider({
+      agentId: 'agent-1',
+      projectPath: '/proj',
+      config: staleSavedConfig,
+      currentProvider: 'antigravity-cli',
+      now,
+    });
+    expect(fallbackSavedSwitch).toMatchObject({
+      action: 'switch',
+      provider: 'codex-cli',
+      reason: 'current_cooling_down',
+    });
+
+    // 6. runningModel: 'default' resolves via peekHelperRoutingModel on Antigravity
+    const { peekHelperRoutingModel } = await import('./helper-model-catalog');
+    vi.mocked(peekHelperRoutingModel).mockReturnValue({ model: 'claude-sonnet-4-6', reason: 'cached_catalog' });
+    const defaultCatalogSwitch = await resolveDurableAgentWakeProvider({
+      agentId: 'agent-1',
+      projectPath: '/proj',
+      config: agyConfig,
+      currentProvider: 'antigravity-cli',
+      runningModel: 'default',
+      now,
+    });
+    expect(defaultCatalogSwitch).toMatchObject({
+      action: 'switch',
+      provider: 'codex-cli',
+      reason: 'current_cooling_down',
+    });
   });
 });
 

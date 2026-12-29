@@ -324,4 +324,59 @@ describe('pool projections and pacing', () => {
     expect(winner.routing.skipped).toBeUndefined();
     expect(winner.routing.fallback).toBe('none');
   });
+
+  it('reflects conservative unknown-model pool counts for pooled candidates in load comparison and burn forecasting', () => {
+    const gemini = { ...option(agy, 'Gemini'), key: agy + ':pool:Gemini' };
+    gemini.cell = { cell: { model: 'gemini-3-pro', effort: null }, source: 'auto', fallback: 'none' };
+    const partner = { ...option(agy, 'Claude and GPT models'), key: agy + ':pool:Claude and GPT models' };
+    partner.cell = { cell: { model: 'claude-sonnet-4-6', effort: null }, source: 'auto', fallback: 'none' };
+    const codexOpt = option(codex);
+    vi.mocked(peekProviderQuota).mockImplementation((provider) => provider === agy
+      ? { ...known, buckets: [bucket('Gemini', 20), bucket('Claude and GPT models', 20)] }
+      : { ...known, weekly: { usedPercent: 20, resetsAt: reset } });
+    // Conservative host count: 1 unknown-model helper + 1 unknown-model fixed agent counted in both pools,
+    // plus 1 known partner helper isolated to Claude and GPT models.
+    vi.spyOn(forecast, 'peekLocalActivePoolCounts').mockImplementation((_provider, pool) =>
+      pool === 'Claude and GPT models' ? { fixedActive: 1, helperActive: 2 } : { fixedActive: 1, helperActive: 1 });
+    const burn = vi.spyOn(forecast, 'computeBurnDecomposition');
+
+    // Codex has 0 live helpers while Gemini conservatively sees 1 unknown-model helper -> Codex wins on lower load.
+    const winner = chosen(decideAutoPlan(pending(gemini, partner, codexOpt), {
+      [agy]: { live: 2, reserved: 0 },
+      [codex]: { live: 0, reserved: 0 },
+    }, now));
+    expect(winner.provider).toBe(codex);
+    expect(winner.routing.reason).toBe('lower_load');
+    expect(burn).toHaveBeenCalledWith(expect.objectContaining({
+      pool: 'Gemini',
+      activeFixedCount: 1,
+      activeHelperCount: 1,
+    }));
+    expect(burn).toHaveBeenCalledWith(expect.objectContaining({
+      pool: 'Claude and GPT models',
+      activeFixedCount: 1,
+      activeHelperCount: 2,
+    }));
+  });
+
+  it('catches a pool-only cooldown under the start lock for an unresolved multi-pool default fallback candidate via anyPool: true', () => {
+    vi.mocked(peekProviderQuota).mockReturnValue({
+      ...known,
+      buckets: [bucket('Gemini', 20), bucket('Claude and GPT models', 20)],
+    });
+    vi.mocked(isProviderCoolingDownNow).mockImplementation((provider, _now, opts) =>
+      provider === agy && opts?.anyPool === true);
+
+    const result = decideAutoPlan(pending(option(agy)), {}, now);
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'no_candidate',
+      decision: {
+        candidates: expect.arrayContaining([
+          expect.objectContaining({ provider: agy, excluded: 'cooling_down' }),
+        ]),
+      },
+    });
+    expect(isProviderCoolingDownNow).toHaveBeenCalledWith(agy, now, { anyPool: true });
+  });
 });

@@ -12,6 +12,7 @@ import {
   type AutoCandidate,
   type AutoPolicyInput,
 } from './helper-auto-policy';
+import { aggregateLocalAndPeerForecasts, computeBurnDecomposition } from './quota-burn-forecast';
 
 const NOW = 1_800_000_000_000;
 const A = 'claude-code:default';
@@ -581,3 +582,339 @@ describe('scheduled provider preferences', () => {
     });
   });
 });
+
+describe('non-Antigravity (claude-code / codex-cli) burn-projection verification', () => {
+    const HOUR = 3_600_000;
+    const budget = {
+      mode: 'reset_aware' as const,
+      reserves: { 'claude-code': 10, 'codex-cli': 10, 'antigravity-cli': 10 },
+    };
+    const peerA = Array(32).fill('aa').join(':');
+
+    function candidateFromBurn(
+      provider: 'claude-code' | 'codex-cli',
+      usedPercent: number,
+      hoursLeft: number,
+      burnForecast: AutoCandidate['burnForecast'],
+    ): AutoCandidate {
+      const resetsAtMs = NOW + hoursLeft * HOUR;
+      return {
+        key: `${provider}:default`,
+        provider,
+        quotaState: usedPercent >= 80 ? 'low' : 'known',
+        weekly: { usedPercent, resetsAtMs },
+        verified: true,
+        load: 0,
+        budgetQuota: {
+          complete: true,
+          asOfMs: NOW,
+          windows: [{ name: 'weekly', usedBp: Math.round(usedPercent * 100), resetsAtMs }],
+        },
+        burnForecast,
+      };
+    }
+
+    it('1. mid-week steady heavy fixed burn on claude-code (40% used, 120h left) projects high fixed burn and demotes when steerable headroom runs out', () => {
+      const resetMs = NOW + 120 * HOUR;
+      const claudeLocal = computeBurnDecomposition({
+        provider: 'claude-code',
+        pool: 'default',
+        windowKey: 'weekly',
+        now: NOW,
+        usedBp: 4000,
+        ceilingBp: 9000,
+        resetsAtMs: resetMs,
+        samples: [
+          { at: NOW - 4 * HOUR, usedPercent: 36, resetsAt: resetMs, activity: { fixedActive: 1, helperActive: 0 } },
+          { at: NOW - 3 * HOUR, usedPercent: 37, resetsAt: resetMs, activity: { fixedActive: 1, helperActive: 0 } },
+          { at: NOW - 2 * HOUR, usedPercent: 38, resetsAt: resetMs, activity: { fixedActive: 1, helperActive: 0 } },
+          { at: NOW - 1 * HOUR, usedPercent: 39, resetsAt: resetMs, activity: { fixedActive: 1, helperActive: 0 } },
+          { at: NOW, usedPercent: 40, resetsAt: resetMs, activity: { fixedActive: 1, helperActive: 0 } },
+        ],
+        activeFixedCount: 1,
+        activeHelperCount: 0,
+      });
+      const claudeAgg = aggregateLocalAndPeerForecasts({ local: claudeLocal, localCalibrationPlan: 'pro', configuredPeers: [], now: NOW });
+      expect(claudeLocal.fixedDutyCycle).toBe(1);
+      expect(claudeAgg.combinedFixedRateBpPerHr).toBe(100);
+
+      const codexLocal = computeBurnDecomposition({
+        provider: 'codex-cli',
+        pool: 'default',
+        windowKey: 'weekly',
+        now: NOW,
+        usedBp: 4500,
+        ceilingBp: 9000,
+        resetsAtMs: resetMs,
+        samples: [
+          { at: NOW - 3 * HOUR, usedPercent: 44.4, resetsAt: resetMs, activity: { fixedActive: 0, helperActive: 1 } },
+          { at: NOW - 2 * HOUR, usedPercent: 44.6, resetsAt: resetMs, activity: { fixedActive: 0, helperActive: 1 } },
+          { at: NOW - 1 * HOUR, usedPercent: 44.8, resetsAt: resetMs, activity: { fixedActive: 0, helperActive: 1 } },
+          { at: NOW, usedPercent: 45, resetsAt: resetMs, activity: { fixedActive: 0, helperActive: 1 } },
+        ],
+        activeFixedCount: 0,
+        activeHelperCount: 1,
+      });
+      const codexAgg = aggregateLocalAndPeerForecasts({ local: codexLocal, localCalibrationPlan: 'pro', configuredPeers: [], now: NOW });
+
+      const decision = decideAutoProvider({
+        now: NOW,
+        candidates: [
+          candidateFromBurn('claude-code', 40, 120, claudeAgg),
+          candidateFromBurn('codex-cli', 45, 120, codexAgg),
+        ],
+        cursors: {},
+        options: { usePacing: true, budget },
+      });
+      expect(decision.ok).toBe(true);
+      if (!decision.ok) return;
+      const claudeEval = decision.evaluations.find((e) => e.provider === 'claude-code')!;
+      expect(claudeEval.burnPacing).toMatchObject({
+        usableWeeklyBp: 5000,
+        projectedFixedToResetBp: 5000,
+        steerableHeadroomBp: 0,
+        demotedNoSteerableHeadroom: true,
+      });
+      expect(decision.provider).toBe('codex-cli');
+    });
+
+    it('2. near-reset high fixed burn on codex-cli (60% used, 20h left) still demotes with demotedNoSteerableHeadroom', () => {
+      const resetMs = NOW + 20 * HOUR;
+      const codexLocal = computeBurnDecomposition({
+        provider: 'codex-cli',
+        pool: 'default',
+        windowKey: 'weekly',
+        now: NOW,
+        usedBp: 6000,
+        ceilingBp: 9000,
+        resetsAtMs: resetMs,
+        samples: [
+          { at: NOW - 3 * HOUR, usedPercent: 54, resetsAt: resetMs, activity: { fixedActive: 1, helperActive: 0 } },
+          { at: NOW - 2 * HOUR, usedPercent: 56, resetsAt: resetMs, activity: { fixedActive: 1, helperActive: 0 } },
+          { at: NOW - 1 * HOUR, usedPercent: 58, resetsAt: resetMs, activity: { fixedActive: 1, helperActive: 0 } },
+          { at: NOW, usedPercent: 60, resetsAt: resetMs, activity: { fixedActive: 1, helperActive: 0 } },
+        ],
+        activeFixedCount: 1,
+        activeHelperCount: 0,
+      });
+      const codexAgg = aggregateLocalAndPeerForecasts({ local: codexLocal, localCalibrationPlan: 'pro', configuredPeers: [], now: NOW });
+      expect(codexAgg.combinedFixedRateBpPerHr).toBe(200);
+
+      const claudeLocal = computeBurnDecomposition({
+        provider: 'claude-code',
+        pool: 'default',
+        windowKey: 'weekly',
+        now: NOW,
+        usedBp: 6500,
+        ceilingBp: 9000,
+        resetsAtMs: resetMs,
+        samples: [
+          { at: NOW - 3 * HOUR, usedPercent: 64.4, resetsAt: resetMs, activity: { fixedActive: 0, helperActive: 1 } },
+          { at: NOW - 2 * HOUR, usedPercent: 64.6, resetsAt: resetMs, activity: { fixedActive: 0, helperActive: 1 } },
+          { at: NOW - 1 * HOUR, usedPercent: 64.8, resetsAt: resetMs, activity: { fixedActive: 0, helperActive: 1 } },
+          { at: NOW, usedPercent: 65, resetsAt: resetMs, activity: { fixedActive: 0, helperActive: 1 } },
+        ],
+        activeFixedCount: 0,
+        activeHelperCount: 1,
+      });
+      const claudeAgg = aggregateLocalAndPeerForecasts({ local: claudeLocal, localCalibrationPlan: 'pro', configuredPeers: [], now: NOW });
+
+      const decision = decideAutoProvider({
+        now: NOW,
+        candidates: [
+          candidateFromBurn('codex-cli', 60, 20, codexAgg),
+          candidateFromBurn('claude-code', 65, 20, claudeAgg),
+        ],
+        cursors: {},
+        options: { usePacing: true, budget },
+      });
+      expect(decision.ok).toBe(true);
+      if (!decision.ok) return;
+      const codexEval = decision.evaluations.find((e) => e.provider === 'codex-cli')!;
+      expect(codexEval.burnPacing).toMatchObject({
+        usableWeeklyBp: 3000,
+        projectedFixedToResetBp: 3000,
+        steerableHeadroomBp: 0,
+        demotedNoSteerableHeadroom: true,
+      });
+      expect(decision.provider).toBe('claude-code');
+    });
+
+    it('3. early-week brief fixed burst on claude-code (2% used, 144h left) is not falsely demoted', () => {
+      const resetMs = NOW + 144 * HOUR;
+      const claudeLocal = computeBurnDecomposition({
+        provider: 'claude-code',
+        pool: 'default',
+        windowKey: 'weekly',
+        now: NOW,
+        usedBp: 200,
+        ceilingBp: 9000,
+        resetsAtMs: resetMs,
+        samples: [
+          { at: NOW - 3 * HOUR, usedPercent: 0, resetsAt: resetMs, activity: { fixedActive: 0, helperActive: 0 } },
+          { at: NOW - 2 * HOUR, usedPercent: 0, resetsAt: resetMs, activity: { fixedActive: 1, helperActive: 0 } },
+          { at: NOW - 1 * HOUR, usedPercent: 1, resetsAt: resetMs, activity: { fixedActive: 1, helperActive: 0 } },
+          { at: NOW, usedPercent: 2, resetsAt: resetMs, activity: { fixedActive: 1, helperActive: 0 } },
+        ],
+        activeFixedCount: 1,
+        activeHelperCount: 0,
+      });
+      const claudeAgg = aggregateLocalAndPeerForecasts({ local: claudeLocal, localCalibrationPlan: 'pro', configuredPeers: [], now: NOW });
+      expect(claudeAgg.combinedFixedRateBpPerHr).toBe(67);
+
+      const codexLocal = computeBurnDecomposition({
+        provider: 'codex-cli',
+        pool: 'default',
+        windowKey: 'weekly',
+        now: NOW,
+        usedBp: 5500,
+        ceilingBp: 9000,
+        resetsAtMs: resetMs,
+        samples: [
+          { at: NOW - 3 * HOUR, usedPercent: 53.5, resetsAt: resetMs, activity: { fixedActive: 0, helperActive: 1 } },
+          { at: NOW - 2 * HOUR, usedPercent: 54, resetsAt: resetMs, activity: { fixedActive: 0, helperActive: 1 } },
+          { at: NOW - 1 * HOUR, usedPercent: 54.5, resetsAt: resetMs, activity: { fixedActive: 0, helperActive: 1 } },
+          { at: NOW, usedPercent: 55, resetsAt: resetMs, activity: { fixedActive: 0, helperActive: 1 } },
+        ],
+        activeFixedCount: 0,
+        activeHelperCount: 1,
+      });
+      const codexAgg = aggregateLocalAndPeerForecasts({ local: codexLocal, localCalibrationPlan: 'pro', configuredPeers: [], now: NOW });
+
+      const decision = decideAutoProvider({
+        now: NOW,
+        candidates: [
+          candidateFromBurn('claude-code', 2, 144, claudeAgg),
+          candidateFromBurn('codex-cli', 55, 144, codexAgg),
+        ],
+        cursors: {},
+        options: { usePacing: true, budget },
+      });
+      expect(decision.ok).toBe(true);
+      if (!decision.ok) return;
+      const claudeEval = decision.evaluations.find((e) => e.provider === 'claude-code')!;
+      expect(claudeEval.burnPacing?.demotedNoSteerableHeadroom).toBeUndefined();
+      expect(claudeEval.burnPacing?.projectedFixedToResetBp).toBe(2251);
+      expect(claudeEval.burnPacing?.steerableHeadroomBp).toBe(6549);
+      expect(decision.provider).toBe('claude-code');
+    });
+
+    it('4. sleeping fixed agents (activeFixedCount: 0) with prior fixed burn history project 0 active fixed burn', () => {
+      const resetMs = NOW + 72 * HOUR;
+      const claudeLocal = computeBurnDecomposition({
+        provider: 'claude-code',
+        pool: 'default',
+        windowKey: 'weekly',
+        now: NOW,
+        usedBp: 3000,
+        ceilingBp: 9000,
+        resetsAtMs: resetMs,
+        samples: [
+          { at: NOW - 4 * HOUR, usedPercent: 25.5, resetsAt: resetMs, activity: { fixedActive: 1, helperActive: 0 } },
+          { at: NOW - 3 * HOUR, usedPercent: 27, resetsAt: resetMs, activity: { fixedActive: 1, helperActive: 0 } },
+          { at: NOW - 2 * HOUR, usedPercent: 28.5, resetsAt: resetMs, activity: { fixedActive: 1, helperActive: 0 } },
+          { at: NOW - 1 * HOUR, usedPercent: 30, resetsAt: resetMs, activity: { fixedActive: 1, helperActive: 0 } },
+          { at: NOW, usedPercent: 30, resetsAt: resetMs, activity: { fixedActive: 0, helperActive: 0 } },
+        ],
+        activeFixedCount: 0,
+        activeHelperCount: 0,
+      });
+      const claudeAgg = aggregateLocalAndPeerForecasts({ local: claudeLocal, localCalibrationPlan: 'pro', configuredPeers: [], now: NOW });
+      expect(claudeAgg.combinedFixedRateBpPerHr).toBe(111);
+      expect(claudeAgg.activeFixedCount).toBe(0);
+
+      const decision = decideAutoProvider({
+        now: NOW,
+        candidates: [candidateFromBurn('claude-code', 30, 72, claudeAgg)],
+        cursors: {},
+        options: { usePacing: true, budget },
+      });
+      expect(decision.ok).toBe(true);
+      if (!decision.ok) return;
+      const claudeEval = decision.evaluations.find((e) => e.provider === 'claude-code')!;
+      expect(claudeEval.burnPacing).toMatchObject({
+        usableWeeklyBp: 6000,
+        projectedFixedToResetBp: 0,
+        steerableHeadroomBp: 6000,
+      });
+      expect(claudeEval.burnPacing?.demotedNoSteerableHeadroom).toBeUndefined();
+    });
+
+    it('5. multi-peer Annex forecast (matchedPeerCount > 0) keeps fixedDutyCycle undefined (conservative dutyCycle = 1)', () => {
+      const resetMs = NOW + 120 * HOUR;
+      // Local has low duty cycle (2h idle, 1h fixed -> fixedDutyCycle < 0.6)
+      const local = computeBurnDecomposition({
+        provider: 'claude-code',
+        pool: 'default',
+        windowKey: 'weekly',
+        now: NOW,
+        usedBp: 4000,
+        ceilingBp: 9000,
+        resetsAtMs: resetMs,
+        samples: [
+          { at: NOW - 4 * HOUR, usedPercent: 39, resetsAt: resetMs, activity: { fixedActive: 1, helperActive: 0 } },
+          { at: NOW - 3 * HOUR, usedPercent: 40, resetsAt: resetMs, activity: { fixedActive: 0, helperActive: 0 } },
+          { at: NOW - 2 * HOUR, usedPercent: 40, resetsAt: resetMs, activity: { fixedActive: 0, helperActive: 0 } },
+          { at: NOW - 1 * HOUR, usedPercent: 40, resetsAt: resetMs, activity: { fixedActive: 0, helperActive: 0 } },
+          { at: NOW, usedPercent: 40, resetsAt: resetMs, activity: { fixedActive: 0, helperActive: 0 } },
+        ],
+        activeFixedCount: 1,
+        activeHelperCount: 0,
+      });
+      expect(local.fixedDutyCycle).toBeDefined();
+      expect(local.fixedDutyCycle!).toBeLessThan(0.6);
+
+      const multiPeerAgg = aggregateLocalAndPeerForecasts({
+        local,
+        localCalibrationPlan: 'pro',
+        configuredPeers: [{
+          machine: peerA,
+          status: 'fresh',
+          snapshot: {
+            version: 1,
+            machine: peerA,
+            generatedAtMs: NOW - 30_000,
+            pools: [{
+              provider: 'claude-code',
+              pool: 'default',
+              calibrationPlan: 'pro',
+              windowKey: 'weekly',
+              asOfMs: NOW - 30_000,
+              usedBp: 4000,
+              resetsAtMs: resetMs,
+              activeFixedCount: 1,
+              activeHelperCount: 0,
+              fixedRateBpPerHr: 100,
+              helperRateBpPerHr: 0,
+              totalRateBpPerHr: 100,
+              confidence: 'qualified',
+            }],
+          },
+        }],
+        now: NOW,
+      });
+      expect(multiPeerAgg.matchedPeerCount).toBe(1);
+      expect(multiPeerAgg.fixedDutyCycle).toBeUndefined();
+      // Combined fixed rate = local (100) + peer (100) = 200 bp/hr with conservative dutyCycle = 1 -> combinedTotalRate >= 200
+      expect(multiPeerAgg.combinedFixedRateBpPerHr).toBe(200);
+      expect(multiPeerAgg.combinedTotalRateBpPerHr).toBe(200);
+
+      const decision = decideAutoProvider({
+        now: NOW,
+        candidates: [candidateFromBurn('claude-code', 40, 120, multiPeerAgg)],
+        cursors: {},
+        options: { usePacing: true, budget },
+      });
+      expect(decision.ok).toBe(true);
+      if (!decision.ok) return;
+      const claudeEval = decision.evaluations.find((e) => e.provider === 'claude-code')!;
+      // Conservative dutyCycle = 1 projects 200*24 + 83.33*96 = 12,800 bp -> capped to usableWeeklyBp 5000 -> steerableHeadroomBp = 0
+      expect(claudeEval.burnPacing).toMatchObject({
+        usableWeeklyBp: 5000,
+        projectedFixedToResetBp: 5000,
+        steerableHeadroomBp: 0,
+        demotedNoSteerableHeadroom: true,
+        matchedPeerCount: 1,
+      });
+    });
+  });

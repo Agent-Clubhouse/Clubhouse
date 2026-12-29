@@ -73,10 +73,13 @@ function poolModel(list: Awaited<ReturnType<typeof modelListFor>>, pool: string,
 
 /**
  * One option per plan-limit pool, for any provider whose reading reports two or
- * more pools (#5689). Undefined keeps single-pool providers on the single-candidate
- * path. When a provider reports >=2 pools, pools stay independent even if the
- * preset's home pool cannot be resolved (never collapsing back to unscoped
- * worst-pool aggregation).
+ * more pools (#5689). Returns undefined to stay on the single-candidate path for:
+ * - single-pool providers,
+ * - explicit custom preset models whose home pool cannot be mapped (preserving
+ *   the user's chosen model instead of replacing it with per-pool models), or
+ * - unresolved default presets when no live model matches any pool AND every
+ *   pool is healthy (none skipped for `cooling_down` or `quota_incomplete`).
+ * Otherwise pools stay independent with per-pool cooldown and quota checks.
  */
 async function poolOptions(
   base: Pick<AutoOption, 'provider' | 'configuredCell'> & { cell: ResolvedCell },
@@ -99,25 +102,28 @@ async function poolOptions(
     home = entry?.label ? antigravityGroupForModel(entry.label, buckets) : undefined;
   }
   const resolvedHome = home && pools.some((p) => p.id === home) ? home : undefined;
+  // Preserve explicit custom preset models whose pool cannot be mapped instead of replacing them with per-pool models.
+  if (resolvedHome === undefined && base.cell.cell.model !== CLI_DEFAULT_MODEL) return undefined;
   list ??= await livePoolModelList(provider);
+  const localSkips: PoolSkip[] = [];
   const out: AutoOption[] = [];
   for (const initialPool of pools) {
     let pool = initialPool;
     if (await isProviderCoolingDown(provider, { pool: pool.id })) {
       const rechecked = await recheckProviderQuotaCooldown(provider, { pool: pool.id });
       if (rechecked.coolingDown) {
-        poolSkips.push({ provider, pool: pool.id, code: 'cooling_down' });
+        localSkips.push({ provider, pool: pool.id, code: 'cooling_down' });
         continue;
       }
       if (rechecked.clearedReason) cooldownCleared[provider] ??= rechecked.clearedReason;
       currentRaw = await readProviderQuota(provider, { model: base.cell.cell.model });
       pool = poolQuota(provider, currentRaw, pool.id, Date.now());
     }
+    if (!pool.untried && (pool.quota.state === 'unknown' || !pool.quota.weekly)) { localSkips.push({ provider, pool: pool.id, code: 'quota_incomplete' }); continue; }
     const isHome = resolvedHome !== undefined && pool.id === resolvedHome;
     const activeBuckets = currentRaw.buckets ?? buckets;
     const model = isHome ? base.cell.cell.model : poolModel(list, pool.id, activeBuckets);
-    if (!model) { poolSkips.push({ provider, pool: pool.id, code: 'no_valid_mapping' }); continue; }
-    if (!pool.untried && (pool.quota.state === 'unknown' || !pool.quota.weekly)) { poolSkips.push({ provider, pool: pool.id, code: 'quota_incomplete' }); continue; }
+    if (!model) { localSkips.push({ provider, pool: pool.id, code: 'no_valid_mapping' }); continue; }
     out.push({
       provider: base.provider,
       configuredCell: base.configuredCell,
@@ -128,6 +134,11 @@ async function poolOptions(
       ...(pool.untried && { untried: true as const }),
     });
   }
+  // If no live model matched any pool (or no live list was available) and no pool was cooling down or incomplete, fall back cleanly to single-candidate default.
+  if (resolvedHome === undefined && out.length === 0 && localSkips.every((s) => s.code === 'no_valid_mapping')) {
+    return undefined;
+  }
+  poolSkips.push(...localSkips);
   return out;
 }
 

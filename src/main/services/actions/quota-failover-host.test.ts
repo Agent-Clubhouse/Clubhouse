@@ -22,6 +22,7 @@ const h = vi.hoisted(() => ({
   queues: new Map<string, PreservedQueuedMessage[]>(),
   quota: {} as Record<string, Partial<QuotaView>>,
   windows: {} as Record<string, QuotaWindow[]>,
+  coolingDown: vi.fn<(provider: string, now?: number, opts?: { pool?: string; model?: string; anyPool?: boolean }) => boolean>(),
   getConfig: vi.fn<(path: string, id: string) => Promise<DurableAgentConfig | null>>(),
   stop: vi.fn<(id: string, path: string, provider: OrchestratorId, trigger: string, options: KillAgentOptions) => Promise<void>>(),
   spawn: vi.fn<(params: SpawnAgentParams) => Promise<void>>(),
@@ -87,7 +88,7 @@ vi.mock('../provider-move-bootstrap', () => ({
   formatPreservedQueueChunk: (messages: PreservedQueuedMessage[]) => ({ text: messages.map((m) => m.text).join('\n'), deliveredIds: messages.map((m) => m.messageId) }),
 }));
 vi.mock('../provider-quota', () => ({
-  isProviderCoolingDownNow: () => false,
+  isProviderCoolingDownNow: (provider: string, now?: number, opts?: { pool?: string; model?: string; anyPool?: boolean }) => h.coolingDown(provider, now, opts),
   peekProviderQuota: (provider: string, options: { model?: string; now?: number }) => h.windows[provider]
     ? classifyQuota(h.windows[provider], options.now ?? Date.now(), options)
     : h.quota[provider] ?? { state: 'known', weekly: { usedPercent: 20 } },
@@ -132,6 +133,8 @@ beforeEach(() => {
   h.queues.clear();
   h.quota = {};
   h.windows = {};
+  h.coolingDown.mockReset();
+  h.coolingDown.mockReturnValue(false);
   h.byHand = false;
   addAgent(durableId, 'Release lead');
   addAgent(work, 'Dispatcher');
@@ -214,6 +217,15 @@ describe('quota failover host integration', () => {
     const result = await quotaFailoverStep(input, ctx, true);
     expect(result.outcome).toBe('done');
     expect(result.detail.includes('codex-cli: headroom unverified (quota unknown).')).toBe(unverified);
+  });
+
+  it('refuses a fallback candidate provider with an active pool-only cooldown via anyPool: true', async () => {
+    const agyFallback: FailoverProviderStep = { ...input, fallbackProviders: ['antigravity-cli'] };
+    h.coolingDown.mockImplementation((provider, _now, opts) => provider === 'antigravity-cli' && opts?.anyPool === true);
+
+    const preview = await quotaFailoverStep(agyFallback, ctx, true);
+    expect(preview).toMatchObject({ outcome: 'failed', detail: expect.stringContaining('in provider cooldown') });
+    expect(h.coolingDown).toHaveBeenCalledWith('antigravity-cli', expect.any(Number), { anyPool: true });
   });
 });
 

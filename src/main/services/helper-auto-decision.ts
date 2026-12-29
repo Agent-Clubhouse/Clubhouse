@@ -12,7 +12,7 @@ import { type AutoCandidate, decideAutoProvider } from './helper-auto-policy';
 import * as autoState from './helper-auto-state';
 import { autoDecisionRecord, type AutoLoad, isWindowSkip, noCandidate, percentBp, recordQuota } from './helper-decision-record';
 import { hasUnusableAntigravityFiveHourBucket, peekQuotaPacingRatio, primaryPacingModelGroup } from './helper-quota-pacing';
-import { sameCell } from './helper-routing-cells';
+import { CLI_DEFAULT_MODEL, sameCell } from './helper-routing-cells';
 import { AUTO_CLI, type AutoOption, type StartPlan, type StartPlanResult } from './helper-start-request';
 import * as orchestrationSettings from './orchestration-settings';
 import { getSettings as getOrchestratorSettings } from './orchestrator-settings';
@@ -57,9 +57,16 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
       : providerDescriptor(option.provider)?.helperRouting.requireKnownWeeklyQuota === true && (option.quota.state === 'unknown' || !option.quota.weekly);
     // An untried pool gets one trial start per stale window; its next reading then shows real use.
     const trialTaken = option.untried && (untriedTrials.get(option.key) ?? -Infinity) > now - QUOTA_STALE_MS;
+    const coolingDown = option.pool
+      ? isProviderCoolingDownNow(option.provider, now, { pool: option.pool })
+      : option.cell.cell.model === CLI_DEFAULT_MODEL
+        && providerDescriptor(option.provider)?.helperRouting.quotaPools
+        && !antigravityRoutingModel(option.provider, option.cell.cell.model, now)
+        ? isProviderCoolingDownNow(option.provider, now, { anyPool: true })
+        : isProviderCoolingDownNow(option.provider, now);
     const code: HelperRoutingSkip | undefined = cliDisabled ? 'cli_disabled'
       : policySkip ? policySkip
-        : (option.pool ? isProviderCoolingDownNow(option.provider, now, { pool: option.pool }) : isProviderCoolingDownNow(option.provider, now)) ? 'cooling_down'
+        : coolingDown ? 'cooling_down'
           : incomplete || trialTaken ? 'quota_incomplete'
             : !sameCell(option.configuredCell, orchestrationSettings.getPresets()[option.provider]?.[difficulty] ?? BUILTIN_PRESETS[option.provider][difficulty]) ? 'mapping_changed' : undefined;
     if (!code) return true;

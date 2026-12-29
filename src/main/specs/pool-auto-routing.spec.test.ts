@@ -25,7 +25,11 @@ const state = vi.hoisted(() => ({
   durableQuotas: new Map<string, QuotaView>(),
   durablePresets: new Map<string, AutoLevelResolution>(),
   chatListener: null as ((event: unknown) => void) | null,
-  registrations: new Map<string, { projectPath: string; orchestrator: string; model?: string | null }>(),
+  registrations: new Map<string, { projectPath: string; orchestrator: string; runtime?: string; model?: string | null }>(),
+  runtimes: new Map<string, { isRunning(): boolean; getSessionControlEvents?: () => unknown[] }>(),
+  knownAgents: new Map<string, { parentAgentId?: string }>(),
+  savedConfigs: new Map<string, { orchestrator?: string; model?: string }>(),
+  customPresets: {} as Record<string, Record<string, { model: string; effort: string | null }>>,
   poolCounts: new Map<string, { fixedActive: number; helperActive: number }>(),
 }));
 
@@ -39,7 +43,7 @@ vi.mock('../services/orchestrator-settings', () => ({
 }));
 
 vi.mock('../services/orchestration-settings', () => ({
-  getPresets: () => ({}),
+  getPresets: () => state.customPresets,
   getPresetsRevision: () => 1,
   getCopilotAuto: () => true,
   getAutoBudgetRules: () => undefined,
@@ -61,7 +65,26 @@ vi.mock('../services/model-check', () => ({
 }));
 
 vi.mock('../services/agent-registry', () => ({
-  agentRegistry: { get: (id: string) => state.registrations.get(id) },
+  agentRegistry: {
+    get: (id: string) => state.registrations.get(id),
+    getAllRegistrations: () => state.registrations,
+  },
+}));
+
+vi.mock('../services/agent-runtime', () => ({
+  getAgentRuntime: (id: string) => state.runtimes.get(id),
+}));
+
+vi.mock('../services/agent-config', () => ({
+  peekCachedDurableConfig: (_p: string, id: string) => state.savedConfigs.get(id) ?? null,
+}));
+
+vi.mock('../services/app-event-sources', () => ({
+  knownAgent: (id: string) => state.knownAgents.get(id),
+}));
+
+vi.mock('../services/headless-manager', () => ({
+  isHeadless: () => false,
 }));
 
 vi.mock('../services/agent-runtime/chat-event-bus', () => ({
@@ -131,6 +154,7 @@ import {
 } from '../services/provider-quota';
 import { exhaustedPoolText, mixedPoolSummary } from '../services/provider-quota-summary';
 import * as burnForecast from '../services/quota-burn-forecast';
+import { localActivePoolCounts } from '../services/quota-forecast-host';
 
 function registerMockProvider(id: string, withQuota = true): void {
   const provider = {
@@ -198,6 +222,10 @@ beforeEach(() => {
   state.durableQuotas.clear();
   state.durablePresets.clear();
   state.registrations.clear();
+  state.runtimes.clear();
+  state.knownAgents.clear();
+  state.savedConfigs.clear();
+  state.customPresets = {};
   state.poolCounts.clear();
   _resetProviderQuotaForTesting();
   _resetHelperAutoStateForTesting();
@@ -220,11 +248,13 @@ describe('Antigravity quota and Smart routing specs', () => {
       ...fixture.mixedNearLimit,
       ...fixture.poolCooldown,
       ...fixture.priorEpochReset,
+      ...fixture.anyPoolCooldown,
     ].map((c) => c.scenario).sort()).toEqual(scenarioTitles('specs/antigravity-quota.feature').sort());
 
     expect([
       ...fixture.poolPreparation,
       ...fixture.poolLoadIsolation,
+      ...fixture.unknownModelPoolCounts,
       ...fixture.burnProjection,
       ...fixture.durableWake,
     ].map((c) => c.scenario).sort()).toEqual(scenarioTitles('specs/antigravity-smart-selection.feature').sort());
@@ -306,10 +336,39 @@ describe('Antigravity quota and Smart routing specs', () => {
     expect(result.totalRateBpPerHr).toBe(expected.totalRateBpPerHr);
   });
 
+  it.each(fixture.anyPoolCooldown)('$scenario', async ({ inputs, expected }) => {
+    vi.setSystemTime(inputs.nowMs);
+    registerMockProvider(inputs.provider);
+    state.quotaReading = { kind: 'windows', windows: inputs.windows as QuotaWindow[] };
+    await readProviderQuota(inputs.provider);
+
+    vi.setSystemTime(inputs.nowMs + 1_000);
+    const unsub = watchSessionQuota();
+    try {
+      state.registrations.set('agy-session', { projectPath: '/p', orchestrator: inputs.provider, model: inputs.failingModel });
+      state.chatListener!({ type: 'error', agentId: 'agy-session', data: { code: 'rate_limited', message: '429 Too Many Requests' } });
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      unsub();
+    }
+
+    expect(isProviderCoolingDownNow(inputs.provider, Date.now())).toBe(expected.providerWideCoolingDown);
+    expect(isProviderCoolingDownNow(inputs.provider, Date.now(), { anyPool: true })).toBe(expected.anyPoolCoolingDownBefore);
+    expect(isProviderCoolingDownNow(inputs.provider, Date.now(), { pool: inputs.healthyPool })).toBe(expected.healthyPoolCoolingDown);
+
+    vi.setSystemTime(inputs.nowMs + 10_000);
+    state.quotaReading = { kind: 'windows', windows: inputs.recoveryWindows as QuotaWindow[] };
+    await recheckProviderQuotaCooldown(inputs.provider, { pool: inputs.failingPool });
+    expect(isProviderCoolingDownNow(inputs.provider, Date.now(), { anyPool: true })).toBe(expected.anyPoolCoolingDownAfterClear);
+  });
+
   it.each(fixture.poolPreparation)('$scenario', async ({ inputs, expected }) => {
     vi.setSystemTime(inputs.nowMs);
     registerMockProvider('antigravity-cli');
     state.enabled = ['antigravity-cli'];
+    if (inputs.presetModel && inputs.presetModel !== 'default') {
+      state.customPresets = { 'antigravity-cli': { medium: { model: inputs.presetModel, effort: null } } };
+    }
     state.quotaReading = {
       kind: 'windows',
       windows: inputs.buckets.map((b) => ({
@@ -351,14 +410,14 @@ describe('Antigravity quota and Smart routing specs', () => {
       return;
     }
     if (!prepared.ok || !prepared.plan?.pendingAuto) throw new Error('expected pendingAuto');
-    expect(prepared.plan.pendingAuto.options.map((o) => o.pool)).toEqual(expected.preparedPools);
+    expect(prepared.plan.pendingAuto.options.map((o) => o.pool).filter(Boolean)).toEqual(expected.preparedPools);
     expect((prepared.plan.pendingAuto.poolSkips ?? []).map(({ pool, code }) => ({ pool, code }))).toEqual(expected.skippedPools);
 
     const decided = decideAutoPlan(prepared.plan, {}, Date.now());
     expect(decided.ok).toBe(true);
     if (!decided.ok || !decided.plan) throw new Error('expected chosen plan');
-    expect(decided.plan.routing.pool).toBe(expected.chosenPool);
-    expect(decided.plan.model).toBe(expected.chosenModel);
+    expect(decided.plan.routing.pool ?? null).toBe(expected.chosenPool);
+    expect(decided.plan.model ?? null).toBe(expected.chosenModel);
   });
 
   it.each(fixture.poolLoadIsolation)('$scenario', async ({ inputs, expected }) => {
@@ -446,6 +505,34 @@ describe('Antigravity quota and Smart routing specs', () => {
       pool: 'Gemini Models',
       activeHelperCount: expected.geminiActiveHelperCount,
     }));
+  });
+
+  it.each(fixture.unknownModelPoolCounts)('$scenario', ({ inputs, expected }) => {
+    const agyQuota: QuotaView = {
+      state: 'known',
+      source: 'cli_query',
+      asOf: new Date(inputs.nowMs).toISOString(),
+      buckets: inputs.buckets,
+    };
+    for (const agent of inputs.agents) {
+      state.registrations.set(agent.id, {
+        projectPath: '/proj',
+        orchestrator: inputs.provider,
+        runtime: agent.runtime,
+        model: agent.registeredModel,
+      });
+      state.runtimes.set(agent.id, { isRunning: () => true });
+      if (agent.isHelper) state.knownAgents.set(agent.id, { parentAgentId: 'orch-1' });
+      if (agent.savedModel) state.savedConfigs.set(agent.id, { orchestrator: inputs.provider, model: agent.savedModel });
+    }
+    expect(localActivePoolCounts(inputs.provider, 'Gemini Models', agyQuota)).toEqual({
+      fixedActive: expected.geminiFixedActive,
+      helperActive: expected.geminiHelperActive,
+    });
+    expect(localActivePoolCounts(inputs.provider, 'Claude and GPT models', agyQuota)).toEqual({
+      fixedActive: expected.partnerFixedActive,
+      helperActive: expected.partnerHelperActive,
+    });
   });
 
   it.each(fixture.burnProjection)('$scenario', ({ inputs, expected }) => {
@@ -536,8 +623,9 @@ describe('Antigravity quota and Smart routing specs', () => {
   it.each(fixture.durableWake)('$scenario', async ({ inputs, expected }) => {
     vi.setSystemTime(inputs.nowMs);
     registerMockProvider('claude-code');
+    registerMockProvider('codex-cli');
     registerMockProvider('antigravity-cli');
-    state.enabled = ['claude-code', 'antigravity-cli'];
+    state.enabled = ['claude-code', 'codex-cli', 'antigravity-cli'];
     const futureIso = new Date(inputs.nowMs + 86_400_000).toISOString();
     const asOfIso = new Date(inputs.nowMs).toISOString();
     state.durablePresets.set('claude-code:hard', {
@@ -545,6 +633,15 @@ describe('Antigravity quota and Smart routing specs', () => {
       provider: 'claude-code',
       level: 'hard',
       model: 'opus',
+      effort: 'high',
+      source: 'builtin_mapping',
+      fallback: 'none',
+    });
+    state.durablePresets.set('codex-cli:hard', {
+      ok: true,
+      provider: 'codex-cli',
+      level: 'hard',
+      model: 'gpt-6.1-sol',
       effort: 'high',
       source: 'builtin_mapping',
       fallback: 'none',
@@ -558,11 +655,24 @@ describe('Antigravity quota and Smart routing specs', () => {
       source: 'custom_mapping',
       fallback: 'none',
     });
-    state.durableQuotas.set('claude-code', {
-      state: 'exhausted',
+    state.durableQuotas.set('claude-code', inputs.claudeCodeExhausted
+      ? {
+        state: 'exhausted',
+        source: 'cli_query',
+        asOf: asOfIso,
+        weekly: { usedPercent: 100, resetsAt: futureIso, limitReached: true },
+      }
+      : {
+        state: 'known',
+        source: 'cli_query',
+        asOf: asOfIso,
+        weekly: { usedPercent: 20, resetsAt: futureIso },
+      });
+    state.durableQuotas.set('codex-cli', {
+      state: 'known',
       source: 'cli_query',
       asOf: asOfIso,
-      weekly: { usedPercent: 100, resetsAt: futureIso, limitReached: true },
+      weekly: { usedPercent: inputs.codexUsedPercent, resetsAt: futureIso },
     });
     state.durableQuotas.set('antigravity-cli', {
       state: 'exhausted',
@@ -570,28 +680,47 @@ describe('Antigravity quota and Smart routing specs', () => {
       asOf: asOfIso,
       unscopedLimitReached: false,
       buckets: [
-        { group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: inputs.geminiUsedPercent, resetsAt: futureIso, models: [inputs.antigravityModel] },
-        { group: 'Claude and GPT models', bucket: 'Weekly limit', window: 'weekly', usedPercent: inputs.partnerUsedPercent, resetsAt: futureIso, limitReached: true, models: ['claude-sonnet-4-6'] },
+        { group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: inputs.geminiUsedPercent, resetsAt: futureIso, models: ['gemini-3-pro'] },
+        { group: 'Claude and GPT models', bucket: 'Weekly limit', window: 'weekly', usedPercent: inputs.partnerUsedPercent, resetsAt: futureIso, limitReached: inputs.partnerUsedPercent >= 100, models: ['claude-sonnet-4-6'] },
       ],
     });
+
+    if (inputs.coolingModel) {
+      await readProviderQuota('antigravity-cli');
+      vi.setSystemTime(inputs.nowMs + 1_000);
+      const unsub = watchSessionQuota();
+      try {
+        state.registrations.set('agy-cool-wake', { projectPath: '/proj', orchestrator: 'antigravity-cli', model: inputs.coolingModel });
+        state.chatListener!({ type: 'error', agentId: 'agy-cool-wake', data: { code: 'rate_limited', message: '429 Too Many Requests' } });
+        await vi.advanceTimersByTimeAsync(0);
+      } finally {
+        unsub();
+      }
+    }
 
     const config: DurableAgentConfig = {
       id: 'durable-1',
       name: 'Lead',
       color: 'indigo',
       createdAt: asOfIso,
-      orchestrator: 'claude-code',
-      model: 'opus',
+      orchestrator: inputs.savedProvider as 'claude-code' | 'antigravity-cli',
+      model: inputs.savedModel,
       access: 'ask',
-      autoRouting: { enabled: true, providerOrder: ['claude-code', 'antigravity-cli'], level: 'hard' },
+      autoRouting: { enabled: true, providerOrder: inputs.providerOrder as ('claude-code' | 'codex-cli' | 'antigravity-cli')[], level: 'hard' },
     };
     const res = await resolveDurableAgentWakeProvider({
       agentId: 'durable-1',
       projectPath: '/proj',
       config,
-      currentProvider: inputs.currentProvider as 'claude-code',
-      now: inputs.nowMs,
+      currentProvider: inputs.currentProvider as 'claude-code' | 'antigravity-cli',
+      ...(inputs.runningModel !== null && { runningModel: inputs.runningModel }),
+      now: Date.now(),
     });
-    expect(res).toMatchObject(expected);
+    expect(res).toMatchObject({
+      action: expected.action,
+      provider: expected.provider,
+      reason: expected.reason,
+      ...(expected.model !== null && { model: expected.model }),
+    });
   });
 });
