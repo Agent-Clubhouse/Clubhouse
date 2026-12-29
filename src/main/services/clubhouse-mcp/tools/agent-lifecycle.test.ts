@@ -703,6 +703,44 @@ describe('agent-lifecycle', () => {
       expect(parsed(result)).toMatchObject({ status: 'running', preservedQueuedDelivered: 1 });
     });
 
+    it('does not read a queue owned by an app start before registration (#6790)', async () => {
+      running = false;
+      system.isAgentStarting.mockReturnValue(true);
+      expect(parsed(await wakeWiredAgent(request)).status).toBe('starting');
+      expect(mocks.readPreservedQueue).not.toHaveBeenCalled();
+      expect(system.spawnAgent).not.toHaveBeenCalled();
+    });
+
+    it('retries the selected pool once across parallel wired wakes after a failed retry (#6790)', async () => {
+      running = false;
+      const move = {
+        previousProvider: 'claude-code', targetProvider: 'claude-code', targetModel: 'healthy',
+        reason: 'auto_failover:current_quota_exhausted', bootstrapPending: true,
+      };
+      mocks.listDurable.mockResolvedValue([{
+        id: 'target', name: 'boss', orchestrator: 'claude-code', model: 'exhausted',
+        lastSessionId: 'old', providerMove: move,
+      }]);
+      mocks.readPreservedQueue.mockResolvedValue([{ messageId: 'q1', text: 'queued' }]);
+      mocks.buildProviderMoveBootstrap.mockResolvedValue({
+        text: 'summary + queued', routedSummary: 'handoff', deliveredQueuedIds: ['q1'], preservedQueuedCount: 1,
+      });
+      system.spawnAgent.mockRejectedValueOnce(new Error('start failed'));
+      expect((await wakeWiredAgent(request)).isError).toBe(true);
+      expect(mocks.updateDurableConfig).not.toHaveBeenCalled();
+      expect(mocks.removePreservedQueueMessages).not.toHaveBeenCalled();
+      const results = await Promise.all([wakeWiredAgent(request), wakeWiredAgent(request)]);
+      expect(results.map(result => parsed(result).status)).toEqual(['running', 'starting']);
+      expect(system.spawnAgent).toHaveBeenCalledTimes(2);
+      expect(system.spawnAgent).toHaveBeenLastCalledWith(expect.objectContaining({
+        model: 'healthy', resume: false, mission: 'summary + queued', providerMoveBootstrapHandled: true,
+      }));
+      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledExactlyOnceWith('target', ['q1']);
+      expect(mocks.updateDurableConfig).toHaveBeenCalledExactlyOnceWith('/proj', 'target', {
+        providerMove: { ...move, bootstrapPending: false },
+      });
+    });
+
     it('delivers preserved queue and continuity bootstrap on wake_agent after a failed auto_failover switch without changing saved orchestrator (#4766)', async () => {
       running = false;
       const move = {

@@ -14,6 +14,7 @@ import { LogRedactor } from '../../../../shared/log-redaction';
 import { listDurable, peekDurableConfigs, getDurableConfig, updateDurableConfig } from '../../agent-config';
 import { QUOTA_FAILOVER_REASON } from '../../../../shared/actions/types';
 import { isDisposedAgent } from '../../../../shared/agent-helpers';
+import { pendingPoolModel, wiredWakes as waking } from '../../provider-move-wake';
 import { agentRegistry } from '../../agent-registry';
 import { currentRemoteCaller } from '../../annex-agent-calls';
 import { prepareDirectRemoteWireInput } from '../../remote-turn-provenance';
@@ -398,9 +399,6 @@ export interface WakeAdmissionContext {
   ownsRuntime(runtime: AgentRuntime | undefined): boolean;
 }
 
-/** Wakes in progress here: a parallel wake must not spawn the agent too. */
-const waking = new Set<string>();
-
 /** Readiness only: an admitted wake or native launch must keep its retry lane. */
 export function agentInputReadiness(agentId: string): 'sleeping' | 'starting' | 'stopping' | 'running' {
   if (agentSystem.isAgentStopping(agentId)) return 'stopping';
@@ -453,7 +451,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
     if (delivery === 'stopping') return stillStopping();
     return compactResult({ ...target, status: 'already_running', ...(mission && { messageDelivered: delivery === 'delivered' }) });
   }
-  if (isAlive(targetId)) return stillStarting();
+  if (isAlive(targetId) || agentSystem.isAgentStarting?.(targetId)) return stillStarting();
 
   // Claimed before anything is awaited.
   waking.add(targetId);
@@ -524,7 +522,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
         projectPath,
         cwd: agentConfig.worktreePath || projectPath,
         kind: 'durable',
-        model: agentConfig.model,
+        model: hasResumableSession ? agentConfig.model : pendingPoolModel(agentConfig) ?? agentConfig.model,
         mission: effectiveMission,
         missionRouted: effectiveMissionRouted,
         causalTaskId: taskId,
@@ -534,7 +532,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
         sessionId: resume ? agentConfig.lastSessionId : undefined,
         // Every caller is an agent, an Action, a group or a handoff.
         unattended: true,
-        ...(pendingMove && { providerMoveBootstrapHandled: true }),
+        ...((pendingMove || isPendingAutoFailover) && { providerMoveBootstrapHandled: true }),
         onOutcome: (o) => { outcome = o; },
         ...(admission && { beforeCreate: (runtime?: AgentRuntime) => {
           if (!admits('create', durable)) throw new Error(wakeRefusal);

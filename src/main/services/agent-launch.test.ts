@@ -55,7 +55,7 @@ vi.mock('./agent-runtime/stale-session', () => ({
   isSessionNotFound: host.missing, noteNextStartNotice: host.notice, takeChatStartFailure: vi.fn(),
 }));
 vi.mock('./provider-move-bootstrap', () => ({
-  buildProviderMoveBootstrap: host.bootstrap, readPreservedQueue: host.preservedQueue, removePreservedQueueMessages: host.removePreserved,
+  MAX_PRESERVED_FILE_BYTES: 32768, buildProviderMoveBootstrap: host.bootstrap, readPreservedQueue: host.preservedQueue, removePreservedQueueMessages: host.removePreserved,
 }));
 vi.mock('./agent-sessions', () => ({ inSessionStore: host.savedSession, inRemovedProfileStore: host.removed, clearResume: host.clear }));
 vi.mock('./agent-exit-broadcast', () => ({ broadcastAgentExit: host.exit }));
@@ -176,7 +176,7 @@ function expectNoRuntime() {
   expect(host.awake).not.toHaveBeenCalled();
 }
 
-describe('first wake after a quota Action', () => {
+describe('first wake after a quota Action or failed Auto switch', () => {
   const move = { reason: 'quota_failover_action', previousProvider: 'claude-code', targetProvider: 'codex-cli', bootstrapPending: true };
   const queue = [{ messageId: 'q1', text: 'Finish the review' }];
 
@@ -184,6 +184,52 @@ describe('first wake after a quota Action', () => {
     host.read.mockResolvedValue({ ...saved, orchestrator: 'codex-cli', providerMove: move });
     host.preservedQueue.mockResolvedValue(queue);
     host.bootstrap.mockResolvedValue({ text: 'Lossy summary handoff', routedSummary: 'Fresh native session', deliveredQueuedIds: ['q1'] });
+  });
+
+  it('defers to a wired wake that owns the pending Auto queue before spawn (#6790)', async () => {
+    const { wiredWakes } = await import('./provider-move-wake');
+    host.read.mockResolvedValue({ ...saved, providerMove: { ...move, reason: 'auto_failover:current_quota_exhausted' } });
+    wiredWakes.add(id);
+    try {
+      await expect(launch()).rejects.toThrow('already starting');
+      expect(host.preservedQueue).not.toHaveBeenCalled();
+      expectNoRuntime();
+    } finally {
+      wiredWakes.delete(id);
+    }
+  });
+
+  it('keeps the Auto queue pending if the CLI falls back to terminal (#6790)', async () => {
+    host.read.mockResolvedValue({ ...saved, providerMove: { ...move, reason: 'auto_failover:current_quota_exhausted' } });
+    host.chat.mockResolvedValue('terminal');
+    await expect(launch()).rejects.toThrow('Auto handoff');
+    expect(host.terminal).not.toHaveBeenCalled();
+    expect(host.removePreserved).not.toHaveBeenCalled();
+    expect(host.update.mock.calls.some(([, , update]) => update?.providerMove)).toBe(false);
+  });
+
+  it('retries a failed Auto pool switch until chat starts and consumes the queue once (#6790)', async () => {
+    const pending = { ...move, reason: 'auto_failover:current_quota_exhausted', previousProvider: codex, targetModel: 'healthy' };
+    const config = { ...saved, model: 'exhausted', autoRouting: { enabled: true }, providerMove: pending };
+    host.read.mockResolvedValue(config);
+    host.chat.mockResolvedValueOnce('failed');
+    const wake = () => launch({ ...resume, model: config.model });
+    await wake();
+    expect(host.removePreserved).not.toHaveBeenCalled();
+    expect(host.update.mock.calls.some(([, , update]) => update?.providerMove)).toBe(false);
+    await wake();
+    for (const [params] of host.chat.mock.calls) {
+      expect(params).toMatchObject({ model: 'healthy', resume: false, sessionId: undefined, mission: 'Lossy summary handoff' });
+    }
+    const settled = { ...pending, bootstrapPending: false };
+    expect(host.update).toHaveBeenCalledWith(project, id, { providerMove: settled });
+    host.read.mockResolvedValue({ ...config, providerMove: settled });
+    expect(host.route).not.toHaveBeenCalled();
+    await launch();
+    expect(host.route).toHaveBeenCalledTimes(1);
+    expect(host.chat.mock.calls[2][0].mission).toBeUndefined();
+    expect(host.bootstrap).toHaveBeenCalledTimes(2);
+    expect(host.removePreserved).toHaveBeenCalledExactlyOnceWith(id, ['q1']);
   });
 
   it('starts a fresh chat with the summary and clears the delivered queue after success', async () => {

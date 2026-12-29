@@ -587,6 +587,7 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
           previousProvider: 'antigravity-cli',
           previousModel: 'claude-sonnet-4-6',
           targetProvider: 'antigravity-cli',
+          targetModel: 'gemini-3-pro',
           reason: 'auto_failover:current_quota_exhausted',
           bootstrapPending: true,
         }),

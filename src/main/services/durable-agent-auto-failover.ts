@@ -236,6 +236,7 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
       const provenance: ProviderMoveProvenance = {
         previousProvider: reg.orchestrator,
         targetProvider: selection.provider,
+        ...(selection.provider === reg.orchestrator && { targetModel: selection.model }),
         reason: `auto_failover:${selection.reason}`,
         movedAt: switchedAt,
         ...(previousModel && { previousModel }),

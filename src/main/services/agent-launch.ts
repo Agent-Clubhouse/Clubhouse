@@ -50,6 +50,7 @@ import { loadsAllToolsUpFront, preapprovedClubhouseToolsFor } from './dispatcher
 import { isDispatcherChatPath, isDispatcherCoordinatorPath, isDispatcherPath } from './dispatcher/dispatcher-paths';
 import { noteDurableAgentAutoSwitch, resolveDurableAgentWakeProvider } from './durable-agent-auto-routing';
 import * as freeAgentSettings from './free-agent-settings';
+import { pendingPoolModel, wiredWakes } from './provider-move-wake';
 import { registerGroupWake } from './group-wake-registration';
 import * as headlessManager from './headless-manager';
 import * as headlessSettings from './headless-settings';
@@ -82,7 +83,7 @@ export class AgentLaunch {
   private readonly inParams: SpawnAgentParams;
   private params: SpawnAgentParams;
   private firstConfig: DurableAgentConfig | null = null;
-  private quotaWake?: { move: NonNullable<DurableAgentConfig['providerMove']>; deliveredIds: string[] };
+  private handoffWake?: { move: NonNullable<DurableAgentConfig['providerMove']>; deliveredIds: string[] };
   private assertReadOnlyManaged?: () => void;
   private strictManagedAtWake = false;
   private strictManagedSelectedProvider?: OrchestratorId;
@@ -132,10 +133,12 @@ export class AgentLaunch {
     // ahead of the CLI lookups that would block on their own read (#1638).
     const envLoading = waitForShellEnvironment();
     if (envLoading) await envLoading;
+    // Capture ownership before reading: the wired wake may settle during the read.
+    const wiredWake = wiredWakes.has(this.params.agentId);
     await this.readSavedConfig();
     await this.checkManagedStart();
     await this.initializeSavedConfig();
-    await this.prepareQuotaWake();
+    await this.prepareHandoffWake(wiredWake);
     await this.prepareDispatcher();
     await this.autoRouteDurable();
     await this.rerouteHelper();
@@ -167,20 +170,27 @@ export class AgentLaunch {
   }
 
   /**
-   * The first wake after a quota Action, whoever asks for it, starts a new session with the summary and the
+   * The first wake after a quota Action or failed Auto switch starts a new session with the summary and the
    * preserved queue ahead of the caller's own mission. A strict resume names its session, so it is left alone.
    */
-  private async prepareQuotaWake(): Promise<void> {
+  private async prepareHandoffWake(wiredWake: boolean): Promise<void> {
     const move = this.firstConfig?.providerMove;
     const { providerMoveBootstrapHandled, autoFailoverSwitch, strictResume, mission, missionRouted } = this.params;
-    if (providerMoveBootstrapHandled || autoFailoverSwitch || strictResume || !move?.bootstrapPending
-      || move.reason !== QUOTA_FAILOVER_REASON || move.targetProvider !== this.firstConfig?.orchestrator) return;
-    const { buildProviderMoveBootstrap, readPreservedQueue } = await import('./provider-move-bootstrap');
-    const bootstrap = await buildProviderMoveBootstrap(this.params.agentId, move, await readPreservedQueue(this.params.agentId));
-    this.quotaWake = { move, deliveredIds: bootstrap.deliveredQueuedIds };
+    if (providerMoveBootstrapHandled || autoFailoverSwitch || strictResume || !move?.bootstrapPending || !this.firstConfig) return;
+    const auto = move.reason?.startsWith('auto_failover:');
+    if (!auto && (move.reason !== QUOTA_FAILOVER_REASON || move.targetProvider !== this.firstConfig.orchestrator)) return;
+    if (wiredWake) throw new Error('This agent is already starting. Try again once it is running.');
+    const { buildProviderMoveBootstrap, readPreservedQueue, MAX_PRESERVED_FILE_BYTES } = await import('./provider-move-bootstrap');
+    const queue = await readPreservedQueue(this.params.agentId);
+    // Unlike wake_agent, app launches have no follow-up input loop. Include the whole bounded file.
+    const bootstrap = auto
+      ? await buildProviderMoveBootstrap(this.params.agentId, move, queue, { maxQueueChars: MAX_PRESERVED_FILE_BYTES })
+      : await buildProviderMoveBootstrap(this.params.agentId, move, queue);
+    this.handoffWake = { move, deliveredIds: bootstrap.deliveredQueuedIds };
     this.params = {
       ...this.params,
-      orchestrator: move.targetProvider,
+      orchestrator: auto ? this.firstConfig.orchestrator : move.targetProvider,
+      model: pendingPoolModel(this.firstConfig) ?? this.params.model,
       resume: false,
       sessionId: undefined,
       mission: mission ? `${bootstrap.text}\n\n---\n\n${mission}` : bootstrap.text,
@@ -189,9 +199,9 @@ export class AgentLaunch {
     };
   }
 
-  private async settleQuotaWake(): Promise<void> {
-    if (!this.quotaWake) return;
-    const { move, deliveredIds } = this.quotaWake;
+  private async settleHandoffWake(): Promise<void> {
+    if (!this.handoffWake) return;
+    const { move, deliveredIds } = this.handoffWake;
     const { agentId, projectPath } = this.params;
     try {
       const { removePreservedQueueMessages } = await import('./provider-move-bootstrap');
@@ -199,7 +209,7 @@ export class AgentLaunch {
       await updateDurableConfig(projectPath, agentId, { providerMove: { ...move, bootstrapPending: false } });
     } catch (err) {
       // telemetry-exempt: the running agent already received the handoff; log failed bookkeeping.
-      logFailure('core:agent', 'Could not record completion of the quota handoff', err, { agentId });
+      logFailure('core:agent', 'Could not record completion of the wake handoff', err, { agentId });
     }
   }
 
@@ -794,7 +804,7 @@ export class AgentLaunch {
       return true;
     }
     if (chatStart === 'chat') {
-      await this.settleQuotaWake();
+      await this.settleHandoffWake();
       await this.settleHelperWake('started');
       this.noteAutoSwitch();
       this.facts.runtime = 'chat';
@@ -811,7 +821,11 @@ export class AgentLaunch {
       ? this.chatFacts.terminalReason ?? this.chatFacts.reason ?? 'chat did not start'
       : undefined;
 
-    if (this.firstConfig?.providerMove?.bootstrapPending && this.firstConfig.providerMove.reason === QUOTA_FAILOVER_REASON) {
+    const move = this.firstConfig?.providerMove;
+    if (move?.bootstrapPending && move.reason?.startsWith('auto_failover:') && !this.params.strictResume) {
+      throw new Error('The Auto handoff requires a supported chat session. Its summary and queue are still pending.');
+    }
+    if (move?.bootstrapPending && move.reason === QUOTA_FAILOVER_REASON) {
       throw new Error('The quota handoff requires a supported chat session. Its summary and queue are still pending.');
     }
     this.recoveryAttempt = getProviderRecovery(this.params.agentId)?.attemptId;

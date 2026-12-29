@@ -3,6 +3,7 @@ import type { DurableAgentConfig } from '../../shared/types';
 import type { DurableAgentAutoSelectionResult } from '../../shared/agent-auto-routing';
 
 const M = vi.hoisted(() => ({
+  removeQueue: vi.fn(),
   durableConfig: null as DurableAgentConfig | null,
   resolveWake: vi.fn<(args: unknown) => Promise<DurableAgentAutoSelectionResult>>(),
   noteSwitch: vi.fn(),
@@ -25,6 +26,14 @@ const M = vi.hoisted(() => ({
   updateDurableConfig: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
 }));
 
+vi.mock('./provider-move-bootstrap', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./provider-move-bootstrap')>(),
+  // More than one default queue chunk, still within the preserved file size.
+  readPreservedQueue: async () => Array.from({ length: 10 }, (_, i) => ({
+    messageId: 'q' + i, source: 'user', text: 'queued-' + i + ' ' + 'work '.repeat(180),
+  })),
+  removePreservedQueueMessages: M.removeQueue,
+}));
 vi.mock('./durable-agent-auto-routing', () => ({
   resolveDurableAgentWakeProvider: (...args: unknown[]) => M.resolveWake(args[0]),
   noteDurableAgentAutoSwitch: (...args: unknown[]) => M.noteSwitch(...args),
@@ -207,6 +216,27 @@ describe('durable agent fresh-session Auto wake integration (#4766)', () => {
         level: 'hard',
       },
     };
+  });
+
+  it('shares one pending Auto handoff across simultaneous app wakes even for a different target CLI (#6790)', async () => {
+    const move = {
+      previousProvider: 'claude-code', targetProvider: 'codex-cli', reason: 'auto_failover:current_quota_exhausted',
+      movedAt: '2026-12-06T02:00:00Z', bootstrapPending: true,
+    };
+    M.durableConfig!.providerMove = move;
+    const wake = () => spawnAgent({
+      agentId: 'agent-1', projectPath: '/proj', cwd: '/proj', kind: 'durable',
+      orchestrator: 'claude-code', resume: true, sessionId: 'old',
+    });
+    await Promise.all([wake(), wake()]);
+    expect(M.chatStarts).toEqual([expect.objectContaining({
+      providerId: 'claude-code', resume: false, mission: expect.stringContaining('queued-9'),
+    })]);
+    expect(M.removeQueue).toHaveBeenCalledExactlyOnceWith('agent-1', Array.from({ length: 10 }, (_, i) => 'q' + i));
+    expect(M.updateDurableConfig).toHaveBeenCalledWith('/proj', 'agent-1', {
+      providerMove: { ...move, bootstrapPending: false },
+    });
+    expect(M.resolveWake).not.toHaveBeenCalled();
   });
 
   it('withAutoWakeReroute applies the chosen provider/model/effort and clears stale model/effort on default/null', () => {

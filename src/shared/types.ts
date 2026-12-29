@@ -314,6 +314,8 @@ export interface ManagedProviderTransition {
 /** Provenance recorded for a Dispatcher-driven provider move (#4765).
  * Operational continuity and move-back metadata only; never a grant or user preference. */
 export interface ProviderMoveProvenance {
+  /** One-shot model selected for an Auto pool switch. Does not change the saved model. */
+  targetModel?: string;
   previousProvider: OrchestratorId;
   targetProvider: OrchestratorId;
   reason: string;
