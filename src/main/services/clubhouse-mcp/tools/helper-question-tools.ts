@@ -28,14 +28,14 @@ import { PendingChatRequestError } from '../../../../shared/chat';
  */
 
 import { randomUUID } from 'crypto';
-import { registerGlobalTool } from '../tool-registry';
+import type * as toolRegistry from '../tool-registry';
 import { holdsGrant } from '../grant-check';
 import { mcpCallAccess } from '../mcp-call-gate';
 import { onOrchestrationGateChange } from '../orchestration-gate';
 import type { McpToolResult } from '../types';
-import * as agentConfig from '../../agent-config';
+import { getDurableConfig } from '../../agent-config-queries';
 import { agentRegistry } from '../../agent-registry';
-import { getAgentRuntime } from '../../agent-runtime';
+import { getAgentRuntime } from '../../agent-runtime/registry';
 import { mayHaveLanded } from '../../agent-runtime/terminal-input-guard';
 import { deliverToAgent } from '../../deliver-to-agent';
 import { logFailure } from '../../log-failure';
@@ -128,7 +128,7 @@ export async function routeHelperQuestion(helperId: string, question: QuestionDa
   try {
     const projectPath = agentRegistry.get(helperId)?.projectPath;
     if (!projectPath) return null;
-    const helper = await agentConfig.getDurableConfig(projectPath, helperId);
+    const helper = await getDurableConfig(projectPath, helperId);
     if (!helper?.parentAgentId) return null;
     const skip = new Set<string>();
     for (let attempt = 0; attempt < 4; attempt++) {
@@ -453,14 +453,15 @@ function startedOnlyByVoice(agentId: string): boolean {
 async function ownerNameOf(agentId: string): Promise<string | undefined> {
   const projectPath = agentRegistry.get(agentId)?.projectPath;
   if (!projectPath) return undefined;
-  return (await agentConfig.getDurableConfig(projectPath, agentId))?.name;
+  return (await getDurableConfig(projectPath, agentId))?.name;
 }
 
 // ── Registration ─────────────────────────────────────────────────────────
 
 let unwatchParentAccess: (() => void) | null = null;
 
-export function registerHelperQuestionTools(): void {
+// Chat startup imports the routing functions. Only tool setup needs the registry.
+export function registerHelperQuestionTools(registerGlobalTool: typeof toolRegistry.registerGlobalTool): void {
   unwatchParentAccess ??= onOrchestrationGateChange(onParentAccessChanged);
   setQueuedQuestionLifecycle(queuedQuestionLifecycle);
   registerGlobalTool(

@@ -13,7 +13,9 @@
  */
 import type { DurableAgentConfig } from '../../shared/types';
 import { isDisposedAgent } from '../../shared/agent-helpers';
-import * as agentConfig from './agent-config';
+import { agentConfigGeneration } from './agent-config-cache';
+import { getDurableConfig, peekDurableConfigs, peekDurableConfigsChecked } from './agent-config-queries';
+import { projectKey } from './agent-ids';
 import * as projectStore from './project-store';
 import { pathExists } from './fs-utils';
 import { logFailure } from './log-failure';
@@ -91,7 +93,7 @@ async function buildIndex(projectPathsInOrder: string[], readOnly = false, recei
   const keyOf = (p: string) => {
     let key = keyCache.get(p);
     if (!key) {
-      key = agentConfig.projectKey(p);
+      key = projectKey(p);
       keyCache.set(p, key);
     }
     return key;
@@ -112,11 +114,11 @@ async function buildIndex(projectPathsInOrder: string[], readOnly = false, recei
     let agents: readonly DurableAgentConfig[];
     try {
       if (readOnly) {
-        const inventory = await agentConfig.peekDurableConfigsChecked(projectPath, { strict: true });
+        const inventory = await peekDurableConfigsChecked(projectPath, { strict: true });
         if (!inventory.readable) throw new Error('Helper inventory is unreadable without recovery.');
         agents = inventory.agents;
         receipts?.push(captureReadOnlyAgentInventoryWitness(projectPath, agents));
-      } else agents = await agentConfig.peekDurableConfigs(projectPath);
+      } else agents = await peekDurableConfigs(projectPath);
     } catch (err) {
       if (readOnly) throw err;
       // telemetry-exempt: logged; one unreadable project doesn't hide the others' helpers.
@@ -141,11 +143,11 @@ async function buildIndex(projectPathsInOrder: string[], readOnly = false, recei
 async function indexFor(homePath: string, readOnly = false, receipts?: Array<{ current(): boolean }>): Promise<IndexedAgent[]> {
   const paths = await projectPaths(homePath, readOnly);
   const signature = `${readOnly ? 'strict:' : ''}${paths.join('\0')}`;
-  const generation = agentConfig.agentConfigGeneration();
+  const generation = agentConfigGeneration();
   if (!readOnly && snapshot && snapshot.generation === generation && snapshot.paths === signature) return snapshot.rows;
   const rows = await buildIndex(paths, readOnly, receipts);
   // A change while the build ran leaves it unsaved, so the next call reads again.
-  if (agentConfig.agentConfigGeneration() === generation) snapshot = { generation, paths: signature, rows };
+  if (agentConfigGeneration() === generation) snapshot = { generation, paths: signature, rows };
   return rows;
 }
 
@@ -160,7 +162,7 @@ export async function listHelpersEverywhere(
   orchestratorId: string,
   options: ListHelpersEverywhereOptions = {},
 ): Promise<HelperEntry[]> {
-  const homeKey = await agentConfig.projectKey(homePath);
+  const homeKey = await projectKey(homePath);
   const index = await indexFor(homePath, options.readOnly, options.readOnly ? options.receipts : undefined);
   const isChildOf = (row: IndexedAgent, parentKey: string, parentId: string) =>
     row.config.parentAgentId === parentId && row.parentKey === parentKey;
@@ -204,6 +206,6 @@ export async function findParent(helperPath: string, helperConfig: DurableAgentC
   if (!parentId) return null;
   const parentPath = helperConfig.parentProjectPath || helperPath;
   if (parentPath !== helperPath && !await pathExists(parentPath)) return null;
-  const config = await agentConfig.getDurableConfig(parentPath, parentId);
+  const config = await getDurableConfig(parentPath, parentId);
   return config ? { projectPath: parentPath, config } : null;
 }

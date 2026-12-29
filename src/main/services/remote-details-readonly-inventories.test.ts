@@ -9,8 +9,13 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./plugin-storage', () => ({ getGlobalPluginDataDir: () => path.join(context.root, 'plugins') }));
 vi.mock('./sound-service', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 vi.mock('./finished-quick-agents-store', () => ({ moveFinishedQuickAgents: vi.fn() }));
-vi.mock('./agent-config', () => ({ projectKey: async (p: string) => p, agentConfigGeneration: () => 0,
-  peekDurableConfigs: vi.fn(), peekDurableConfigsChecked: async () => ({ agents: [], readable: true }) }));
+vi.mock('./agent-ids', () => ({ projectKey: async (p: string) => p }));
+vi.mock('./agent-config-cache', () => ({ agentConfigGeneration: () => 0 }));
+vi.mock('./agent-config-queries', () => ({
+  peekDurableConfigs: vi.fn(),
+  peekDurableConfigsChecked: vi.fn(async () => ({ agents: [], readable: true })),
+}));
+import { peekDurableConfigs, peekDurableConfigsChecked } from './agent-config-queries';
 import * as projectStore from './project-store';
 import { getAgentCanvasMemberships } from './canvas-store-reader';
 import { clearHelperIndexCache, listHelpersEverywhere } from './helper-index';
@@ -38,6 +43,8 @@ describe('Details strict inventories never recover or rewrite project/canvas sto
     const before = await diskSnapshot(context.root);
     const recoveringList = vi.spyOn(projectStore, 'list');
     await expect(listHelpersEverywhere(home, 'a1', { includeDisposed: true, readOnly: true })).rejects.toThrow('unreadable');
+    expect(peekDurableConfigs).not.toHaveBeenCalled();
+    expect(peekDurableConfigsChecked).not.toHaveBeenCalled();
     await expect(getAgentCanvasMemberships('a1', 'p1', { strict: true })).rejects.toThrow();
     expect(recoveringList).not.toHaveBeenCalled();
     expect(await diskSnapshot(context.root)).toEqual(before);
