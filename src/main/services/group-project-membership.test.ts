@@ -131,6 +131,7 @@ async function start(): Promise<void> {
   await rebuildPersistedBindings();
   // Migration runs after the first complete rebuild.
   await vi.waitFor(async () => {
+    await _whenMembershipIdleForTesting();
     for (const p of await groupProjectRegistry.list()) {
       const m = await getMembership(p.id);
       expect(m.membershipPolicy === 'project-3546' || m.autoJoin || m.autoJoinOffer !== undefined).toBe(true);
@@ -835,6 +836,21 @@ describe('exclusions and preview', () => {
 describe('lead and admin end with membership (#3360)', () => {
   afterEach(() => _resetLifecycleForTesting());
 
+  // The role cache changes before the grant write finishes. The lifecycle also
+  // posts a separate leave bulletin. Both must settle before we remove the files.
+  async function removeDev(change: () => Promise<unknown>): Promise<void> {
+    const revoke = vi.spyOn(await import('./group-project-roles'), 'revokeGroupProjectRoles');
+    const post = vi.spyOn(groupProjectHost, 'post');
+    await change();
+    await vi.waitFor(() => {
+      const grant = revoke.mock.calls.findIndex(([id, agent]) => id === 'gp1' && agent === 'dev');
+      const leave = post.mock.calls.findIndex(([id, sender, topic, body]) =>
+        id === 'gp1' && sender === 'system' && topic === 'system' && body.includes('left project'));
+      expect(revoke.mock.settledResults[grant]).toEqual({ type: 'fulfilled', value: true });
+      expect(post.mock.settledResults[leave]?.type).toBe('fulfilled');
+    });
+  }
+
   it('an excluded lead loses lead and admin, and doesn\'t get them back by rejoining', async () => {
     groupProjectRegistry._setForTesting(gp('gp1'));
     // The lifecycle sees the members join at startup, then dev leave.
@@ -843,8 +859,8 @@ describe('lead and admin end with membership (#3360)', () => {
     await setGroupProjectRole('gp1', 'dev', 'lead', 'allow');
     await setGroupProjectRole('gp1', 'dev', 'admin', 'ask');
 
-    await excludeMember('gp1', 'dev');
-    await vi.waitFor(() => expect([roleModeOf('dev', 'gp1', 'lead'), roleModeOf('dev', 'gp1', 'admin')]).toEqual(['off', 'off']));
+    await removeDev(() => excludeMember('gp1', 'dev'));
+    expect([roleModeOf('dev', 'gp1', 'lead'), roleModeOf('dev', 'gp1', 'admin')]).toEqual(['off', 'off']);
 
     await addMember('gp1', 'dev');
     expect(membersOf('gp1')).toContain('dev');
@@ -859,8 +875,8 @@ describe('lead and admin end with membership (#3360)', () => {
     await setGroupProjectRole('gp1', 'lead', 'lead', 'allow');
 
     fx.configs.set(PROJ_A.path, fx.configs.get(PROJ_A.path)!.filter((a) => a.id !== 'dev'));
-    await reconcileMembership();
-    await vi.waitFor(() => expect(roleModeOf('dev', 'gp1', 'lead')).toBe('off'));
+    await removeDev(() => reconcileMembership());
+    expect(roleModeOf('dev', 'gp1', 'lead')).toBe('off');
     expect(roleModeOf('lead', 'gp1', 'lead')).toBe('allow');
   });
 });
