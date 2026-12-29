@@ -39,6 +39,13 @@ describe('a private file per agent', () => {
     await expect(file.remove('agent-1')).resolves.toBeUndefined();
   });
 
+  it('reports a transient strict read failure without treating the file as missing (#6790)', async () => {
+    await file.write('agent-1', 'queued');
+    vi.spyOn(fsp, 'open').mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+    await expect(file.read('agent-1', { strict: true })).rejects.toMatchObject({ code: 'EBUSY' });
+    expect(await file.read('agent-1', { strict: true })).toBe('queued');
+  });
+
   it('safely encodes dotted agent IDs without path traversal', async () => {
     expect(isSafeAgentId('agent.v1')).toBe(true);
     await file.write('agent.v1', 'dotted');

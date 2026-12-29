@@ -199,6 +199,59 @@ describe('first wake after a quota Action or failed Auto switch', () => {
     }
   });
 
+  it.each(['chat_input_outcome_unknown', 'failed', 'terminal'])('does not resend uncertain Auto input after %s (#6790)', async (outcome) => {
+    host.read.mockResolvedValue({ ...saved, providerMove: { ...move, reason: 'auto_failover:current_quota_exhausted' } });
+    let stored = [...queue, { messageId: 'q2', text: 'Unsent tail' }];
+    host.preservedQueue.mockImplementation(async () => stored);
+    host.bootstrap.mockImplementation(async (_id, _move, items) => ({
+      text: items[0].text, routedSummary: 'handoff', deliveredQueuedIds: [items[0].messageId],
+    }));
+    host.removePreserved.mockImplementation(async (_id, ids) => {
+      stored = stored.filter(item => !ids.includes(item.messageId));
+      return stored.length;
+    });
+    host.chat.mockImplementationOnce(async (_params, _provider, _prefix, _config, _observe, facts) => {
+      if (outcome === 'chat_input_outcome_unknown') throw Object.assign(new Error('Delivery unknown'), { code: outcome });
+      facts.attempts.push({ reason: 'failed_after_session_start' });
+      return outcome;
+    });
+    await expect(launch()).rejects.toMatchObject({ code: 'chat_input_outcome_unknown' });
+    expect(host.terminal).not.toHaveBeenCalled();
+    expect(stored.map(item => item.messageId)).toEqual(['q2']);
+    expect(host.update.mock.calls.some(([, , update]) => update?.providerMove)).toBe(false);
+    await launch();
+    expect(host.chat.mock.calls.map(([params]) => params.mission)).toEqual(['Finish the review', 'Unsent tail']);
+    expect(stored).toEqual([]);
+  });
+
+  it('warns when an uncertain input could not be retired from disk (#6790)', async () => {
+    host.read.mockResolvedValue({ ...saved, providerMove: { ...move, reason: 'auto_failover:current_quota_exhausted' } });
+    host.chat.mockRejectedValueOnce(Object.assign(new Error('unknown'), { code: 'chat_input_outcome_unknown' }));
+    let stored = [...queue];
+    host.preservedQueue.mockImplementation(async () => stored);
+    host.removePreserved.mockRejectedValueOnce(new Error('disk full')).mockImplementation(async () => { stored = []; });
+    await expect(launch()).rejects.toMatchObject({
+      code: 'chat_input_outcome_unknown', preservedQueueRemovalFailed: true, message: expect.stringContaining('storage error'),
+    });
+    expect(host.update.mock.calls.some(([, , update]) => update?.providerMove)).toBe(false);
+    await launch();
+    expect(host.bootstrap.mock.calls[1][2]).toEqual([]);
+  });
+
+  it('refuses to settle an unreadable Auto queue and delivers it on the next wake (#6790)', async () => {
+    host.read.mockResolvedValue({ ...saved, providerMove: { ...move, reason: 'auto_failover:current_quota_exhausted' } });
+    host.preservedQueue.mockImplementationOnce(async (_id, options) => {
+      if (options?.strict) throw new Error('Cannot read saved queue');
+      return [];
+    });
+    await expect(launch()).rejects.toThrow('Cannot read saved queue');
+    expectNoRuntime();
+    expect(host.update.mock.calls.some(([, , update]) => update?.providerMove)).toBe(false);
+    await launch();
+    expect(host.bootstrap.mock.calls[0][2]).toEqual(queue);
+    expect(host.removePreserved).toHaveBeenCalledExactlyOnceWith(id, ['q1']);
+  });
+
   it('keeps the Auto queue pending if the CLI falls back to terminal (#6790)', async () => {
     host.read.mockResolvedValue({ ...saved, providerMove: { ...move, reason: 'auto_failover:current_quota_exhausted' } });
     host.chat.mockResolvedValue('terminal');

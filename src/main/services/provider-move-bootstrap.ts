@@ -254,12 +254,13 @@ export async function savePreservedQueue(
   return bounded.length;
 }
 
-export async function readPreservedQueue(agentId: string): Promise<PreservedQueuedMessage[]> {
+/** Pending handoffs must never settle on a read error mistaken for an empty queue. */
+export async function readPreservedQueue(agentId: string, options: { strict?: boolean } = {}): Promise<PreservedQueuedMessage[]> {
   try {
-    const contents = await preservedQueue.read(agentId);
+    const contents = await preservedQueue.read(agentId, options);
     if (contents === null) return [];
     const parsed = JSON.parse(contents) as { version?: unknown; messages?: unknown };
-    if (parsed?.version !== 1 || !Array.isArray(parsed.messages)) return [];
+    if (parsed?.version !== 1 || !Array.isArray(parsed.messages)) throw new Error('Invalid queue format');
     const out: PreservedQueuedMessage[] = [];
     for (const raw of parsed.messages) {
       if (!raw || typeof raw !== 'object') continue;
@@ -272,9 +273,11 @@ export async function readPreservedQueue(agentId: string): Promise<PreservedQueu
         text: sanitizeText(row.text, MAX_PRESERVED_MESSAGE_CHARS).text,
       });
     }
+    if (options.strict && out.length !== parsed.messages.length) throw new Error('Invalid queue entry');
     return out;
   } catch {
-    // telemetry-exempt: a preserved queue that can't be parsed is the same as none.
+    if (options.strict) throw new Error('Cannot read the saved queue. The handoff is still pending.');
+    // Best-effort readers ignore unreadable data.
     return [];
   }
 }
@@ -284,17 +287,17 @@ export async function clearPreservedQueue(agentId: string): Promise<void> {
 }
 
 /**
- * Remove only the exact message IDs that were confirmed delivered, keeping any undelivered
- * messages durably on disk. Unlinks the queue file once zero messages remain.
+ * Retire only the exact IDs confirmed delivered or unsafe to replay after uncertain input.
+ * Keep all unsent messages durably on disk. Unlinks the queue file once zero messages remain.
  */
-export async function removePreservedQueueMessages(agentId: string, deliveredIds: readonly string[]): Promise<number> {
-  if (!deliveredIds.length) return (await readPreservedQueue(agentId)).length;
-  const current = await readPreservedQueue(agentId);
+export async function removePreservedQueueMessages(agentId: string, deliveredIds: readonly string[], options: { strict?: boolean } = {}): Promise<number> {
+  if (!deliveredIds.length) return (await readPreservedQueue(agentId, options)).length;
+  const current = await readPreservedQueue(agentId, options);
   if (!current.length) return 0;
   const delivered = new Set(deliveredIds);
   const remaining = current.filter((item) => !delivered.has(item.messageId));
   if (remaining.length === 0) {
-    await clearPreservedQueue(agentId);
+    await preservedQueue.remove(agentId, undefined, options);
     return 0;
   }
   if (remaining.length === current.length) return current.length;

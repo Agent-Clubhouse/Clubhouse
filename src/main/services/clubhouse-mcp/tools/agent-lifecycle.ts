@@ -1,4 +1,3 @@
-import { trackSessionCapture } from '../../session-capture-barrier';
 import { LogRedactor } from '../../../../shared/log-redaction';
 /**
  * Waking and sleeping another agent over MCP (#2577).
@@ -14,7 +13,7 @@ import { LogRedactor } from '../../../../shared/log-redaction';
 import { listDurable, peekDurableConfigs, getDurableConfig, updateDurableConfig } from '../../agent-config';
 import { QUOTA_FAILOVER_REASON } from '../../../../shared/actions/types';
 import { isDisposedAgent } from '../../../../shared/agent-helpers';
-import { pendingPoolModel, wiredWakes as waking } from '../../provider-move-wake';
+import { pendingPoolModel, retireUncertainInput, retryQueueRemoval, wiredWakes as waking } from '../../provider-move-wake';
 import { agentRegistry } from '../../agent-registry';
 import { currentRemoteCaller } from '../../annex-agent-calls';
 import { prepareDirectRemoteWireInput } from '../../remote-turn-provenance';
@@ -483,7 +482,8 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
       && (agentConfig.providerMove.targetProvider === agentConfig.orchestrator || isPendingAutoFailover)
       ? agentConfig.providerMove
       : undefined;
-    const preservedQueued = await readPreservedQueue(targetId);
+    await retryQueueRemoval(targetId);
+    const preservedQueued = await readPreservedQueue(targetId, { strict: !!pendingMove || isPendingAutoFailover });
     let bootstrap: ProviderMoveBootstrapResult | undefined;
     let moveHandoff: ProviderMoveHandoff | null = null;
     let effectiveMissionRouted = missionRouted;
@@ -674,12 +674,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
       // The waking gate stays closed until this saved removal finishes. Quit
       // waits for the same write, so a later wake cannot replay this chunk.
       const ids = unknownChunkIds.length ? unknownChunkIds : initialDeliveredIds;
-      if (ids.length) {
-        const removal = removePreservedQueueMessages(targetId, ids);
-        trackSessionCapture(targetId, removal.then(() => {}));
-        try { await removal; }
-        catch (error) { throw Object.assign(new Error(`${errorText(err)} The saved queue could not be updated; do not wake this agent again until the storage error is fixed.`), { code: 'chat_input_outcome_unknown', preservedQueueRemovalFailed: true, cause: error }); }
-      }
+      await retireUncertainInput(targetId, ids);
       throw err;
     }
     // telemetry-exempt: logged, and the error reaches the caller as the tool result

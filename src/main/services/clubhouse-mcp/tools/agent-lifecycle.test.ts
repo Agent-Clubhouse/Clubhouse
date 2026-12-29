@@ -981,7 +981,7 @@ describe('agent-lifecycle', () => {
       mocks.deliverNow.mockRejectedValueOnce(unknown);
       let finished = false;
       const result = wakeWiredAgent(request).then(value => { finished = true; return value; }, error => { finished = true; return error; });
-      await vi.waitFor(() => expect(mocks.removePreservedQueueMessages).toHaveBeenCalledWith('target', ['q2']));
+      await vi.waitFor(() => expect(mocks.removePreservedQueueMessages).toHaveBeenCalledWith('target', ['q2'], { strict: true }));
       expect(sessionCaptureFor('target')).toBeDefined();
       let quitReady = false; const quit = whenSessionCapturesSettled().then(() => { quitReady = true; });
       await Promise.resolve(); expect(finished).toBe(false); expect(quitReady).toBe(false);
@@ -1000,7 +1000,7 @@ describe('agent-lifecycle', () => {
       const unknown = Object.assign(new Error('Delivery unknown.'), { code: 'chat_input_outcome_unknown' });
       system.spawnAgent.mockRejectedValueOnce(unknown);
       await expect(wakeWiredAgent({ ...request, mission: 'new prompt' })).rejects.toBe(unknown);
-      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledExactlyOnceWith('target', ['q1']);
+      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledExactlyOnceWith('target', ['q1'], { strict: true });
       expect(mocks.broadcast.mock.calls.some(call => call[0] === IPC.AGENT.AGENT_WAKE_FAILED)).toBe(false);
     });
 

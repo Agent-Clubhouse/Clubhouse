@@ -15,10 +15,10 @@ import { chatTranscriptRoot } from './agent-runtime/chat-transcript';
 export interface AgentOwnedFile {
   /** Replaces the file. Throws instead of writing through a link, or over a file that isn't plainly ours. */
   write(agentId: string, payload: string): Promise<void>;
-  /** What it says, or null when it is missing, too large or unsafe. */
-  read(agentId: string): Promise<string | null>;
-  /** Removes it, if `matches` accepts what it says. Does nothing when it is missing or unsafe. */
-  remove(agentId: string, matches?: (contents: string) => boolean): Promise<void>;
+  /** Missing files return null. Strict reads throw on unreadable, oversized or unsafe files. */
+  read(agentId: string, options?: { strict?: boolean }): Promise<string | null>;
+  /** Removes it if `matches` accepts. Strict removal reports errors other than a missing file. */
+  remove(agentId: string, matches?: (contents: string) => boolean, options?: { strict?: boolean }): Promise<void>;
 }
 
 interface VerifiedDirChain {
@@ -53,9 +53,9 @@ function chainSegmentsForAgent(agentId: string): { userData: string; segments: s
   return { userData, segments: [...rootParts, segment(agentId)] };
 }
 
-async function verifyOwnedDirChain(agentId: string, createMissing: boolean): Promise<VerifiedDirChain | null> {
+async function verifyOwnedDirChain(agentId: string, createMissing: boolean, strict = false): Promise<VerifiedDirChain | null> {
   const refuse = (why: string): null => {
-    if (createMissing) throw new Error(why);
+    if (createMissing || strict) throw new Error(why);
     return null;
   };
   const spec = chainSegmentsForAgent(agentId);
@@ -126,24 +126,28 @@ export function agentOwnedFile(name: string, what: string, maxBytes: number): Ag
     if (!isOwnedByCurrentUser(lst) || !isOwnedByCurrentUser(fst)) throw new Error(`Refusing ${what} file not owned by current user`);
   }
 
-  /** Runs with the file open and known to be ours. Null when it is missing or unsafe. */
-  async function withFile<T>(agentId: string, run: (open: { chain: VerifiedDirChain; file: string; stat: fs.BigIntStats; contents(): Promise<string | null>; close(): Promise<void> }) => Promise<T>): Promise<T | null> {
+  /** Strict callers distinguish a missing file from an unsafe or unreadable one. */
+  async function withFile<T>(agentId: string, run: (open: { chain: VerifiedDirChain; file: string; stat: fs.BigIntStats; contents(): Promise<string | null>; close(): Promise<void> }) => Promise<T>, strict = false): Promise<T | null> {
     let handle: fsp.FileHandle | undefined;
     try {
-      const chain = await verifyOwnedDirChain(agentId, false);
+      const chain = await verifyOwnedDirChain(agentId, false, strict);
       if (!chain) return null;
       const file = path.join(chain.dir, name);
-      const opened = handle = await fsp.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+      const opened = await orIfMissing(fsp.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0)), null);
+      if (!opened) return null;
+      handle = opened;
       const [lst, stat] = await Promise.all([fsp.lstat(file, { bigint: true }), opened.stat({ bigint: true })]);
       assertOwnedRegularFile(lst, stat);
+      if (strict && stat.size > BigInt(maxBytes)) throw new Error(`Oversized ${what} file`);
       await assertDirChainUnchanged(chain);
       return await run({
         chain, file, stat,
         contents: async () => stat.size > BigInt(maxBytes) ? null : opened.readFile('utf8'),
         close: async () => { await opened.close(); handle = undefined; },
       });
-    } catch {
-      // telemetry-exempt: a missing, unreadable or unsafe file is the same as none.
+    } catch (error) {
+      if (strict) throw error;
+      // Best-effort readers treat unreadable files as absent.
       return null;
     } finally {
       await handle?.close().catch((): void => undefined);
@@ -151,9 +155,9 @@ export function agentOwnedFile(name: string, what: string, maxBytes: number): Ag
   }
 
   return {
-    read: (agentId) => withFile(agentId, ({ contents }) => contents()),
+    read: (agentId, options) => withFile(agentId, ({ contents }) => contents(), options?.strict),
 
-    async remove(agentId, matches) {
+    async remove(agentId, matches, options) {
       await withFile(agentId, async ({ chain, file, stat, contents, close }) => {
         if (matches) {
           const text = await contents();
@@ -164,7 +168,7 @@ export function agentOwnedFile(name: string, what: string, maxBytes: number): Ag
         await assertDirChainUnchanged(chain);
         await fsp.unlink(file);
         await syncDirectoryBestEffort(chain.dir, chain.entries[chain.entries.length - 1].stat);
-      });
+      }, options?.strict);
     },
 
     async write(agentId, payload) {

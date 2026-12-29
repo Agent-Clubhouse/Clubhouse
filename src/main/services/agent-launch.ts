@@ -50,7 +50,7 @@ import { loadsAllToolsUpFront, preapprovedClubhouseToolsFor } from './dispatcher
 import { isDispatcherChatPath, isDispatcherCoordinatorPath, isDispatcherPath } from './dispatcher/dispatcher-paths';
 import { noteDurableAgentAutoSwitch, resolveDurableAgentWakeProvider } from './durable-agent-auto-routing';
 import * as freeAgentSettings from './free-agent-settings';
-import { pendingPoolModel, wiredWakes } from './provider-move-wake';
+import { pendingPoolModel, retireUncertainInput, retryQueueRemoval, wiredWakes } from './provider-move-wake';
 import { registerGroupWake } from './group-wake-registration';
 import * as headlessManager from './headless-manager';
 import * as headlessSettings from './headless-settings';
@@ -157,8 +157,12 @@ export class AgentLaunch {
       await this.startInTerminal();
     } catch (err) {
       if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') {
-        await this.settleHelperWake('cancelled', err);
-        if (this.chatStartRuntime && getAgentRuntime(this.params.agentId) === this.chatStartRuntime && !this.chatStartRuntime.isRunning()) untrackAgent(this.params.agentId);
+        try {
+          if (this.handoffWake) await retireUncertainInput(this.params.agentId, this.handoffWake.deliveredIds);
+        } finally {
+          await this.settleHelperWake('cancelled', err);
+          if (this.chatStartRuntime && getAgentRuntime(this.params.agentId) === this.chatStartRuntime && !this.chatStartRuntime.isRunning()) untrackAgent(this.params.agentId);
+        }
         throw err;
       }
       await this.settleHelperWake('spawn_failed', err);
@@ -181,7 +185,8 @@ export class AgentLaunch {
     if (!auto && (move.reason !== QUOTA_FAILOVER_REASON || move.targetProvider !== this.firstConfig.orchestrator)) return;
     if (wiredWake) throw new Error('This agent is already starting. Try again once it is running.');
     const { buildProviderMoveBootstrap, readPreservedQueue, MAX_PRESERVED_FILE_BYTES } = await import('./provider-move-bootstrap');
-    const queue = await readPreservedQueue(this.params.agentId);
+    await retryQueueRemoval(this.params.agentId);
+    const queue = await readPreservedQueue(this.params.agentId, { strict: true });
     // Unlike wake_agent, app launches have no follow-up input loop. Include the whole bounded file.
     const bootstrap = auto
       ? await buildProviderMoveBootstrap(this.params.agentId, move, queue, { maxQueueChars: MAX_PRESERVED_FILE_BYTES })
@@ -766,6 +771,20 @@ export class AgentLaunch {
     assertDispatcherCanStart(this.params);
     this.settleLaunchOptions();
     let chatStart = await this.startChat(this.params);
+    // A session opened before failure may have accepted the mission. Don't try another
+    // session or a terminal. The owner of the queue retires just the attempted IDs.
+    if ((chatStart === 'failed' || chatStart === 'terminal')
+      && (this.handoffWake || (this.params.providerMoveBootstrapHandled && wiredWakes.has(this.params.agentId)))
+      && this.chatFacts.attempts.some(attempt => attempt.reason === 'failed_after_session_start')) {
+      const message = 'Delivery unknown. Chat failed after the session opened. Check the agent before sending queued messages again.';
+      this.chatFacts.failure = message;
+      if (agentRegistry.get(this.params.agentId) === this.spawnRegistration) {
+        untrackAgent(this.params.agentId);
+        broadcastAgentExit(this.params.agentId, 1);
+        announceChatStartFailure(this.params.agentId, this.chatFacts, this.params);
+      }
+      throw Object.assign(new Error(message), { code: 'chat_input_outcome_unknown' });
+    }
 
     // Chat couldn't resume because the session is gone: don't let anything
     // retry the same dead id (#2086). The chat runtime still works, so start a

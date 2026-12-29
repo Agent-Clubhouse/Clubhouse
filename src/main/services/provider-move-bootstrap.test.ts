@@ -431,6 +431,23 @@ describe('provider-move-bootstrap (#4765)', () => {
       expect(await savePreservedQueue('agent-1', exactList)).toBe(exactList.length);
     });
 
+    it('distinguishes a missing queue from an unreadable file and recovers on retry (#6790)', async () => {
+      const read = () => readPreservedQueue('agent-1', { strict: true });
+      expect(await read()).toEqual([]);
+      const messages = [{ messageId: 'm1', source: 'user' as const, queuedAt: 1, text: 'queued' }];
+      await savePreservedQueue('agent-1', messages);
+      const file = queueFile();
+      await fsp.rename(file, file + '.bak');
+      await fsp.mkdir(file);
+      await expect(read()).rejects.toThrow('saved queue');
+      await fsp.rmdir(file);
+      await fsp.writeFile(file, '{broken');
+      await expect(read()).rejects.toThrow('saved queue');
+      await fsp.unlink(file);
+      await fsp.rename(file + '.bak', file);
+      expect(await read()).toEqual(messages);
+    });
+
     it('fails closed on unsupported schema versions and skips malformed rows while normalizing fields on read', async () => {
       await fsp.mkdir(path.dirname(queueFile()), { recursive: true });
 
