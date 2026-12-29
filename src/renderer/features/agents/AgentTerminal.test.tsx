@@ -1,77 +1,13 @@
 import { render, act, fireEvent, screen } from '@testing-library/react';
-import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { attachClipboard, fitAddon, mockOnDataCallback, mockOnExitCallback, term, terminalCases, installTerminalFixture } from '../terminal/pty-terminal.fixture';
 import { preloadXterm, _resetXtermLoaderForTesting } from '../terminal/useXtermHost';
 import { webcrypto } from 'node:crypto';
 import { useThemeStore } from '../../stores/themeStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useClipboardSettingsStore } from '../../stores/clipboardSettingsStore';
 
-// Shared state holders for mock instances (using globalThis so hoisted vi.mock can set them)
 const g = globalThis as any;
-g.__testTerminal = null;
-g.__testFitAddon = null;
-g.__testAttachClipboard = vi.fn().mockReturnValue(vi.fn());
-
-vi.mock('@xterm/xterm', () => {
-  class Terminal {
-    loadAddon = vi.fn();
-    open = vi.fn().mockImplementation((container: HTMLElement) => {
-      // Create a mock .xterm-viewport element like real xterm does
-      const viewport = document.createElement('div');
-      viewport.classList.add('xterm-viewport');
-      // Default: large scrollback, at the bottom
-      Object.defineProperty(viewport, 'scrollHeight', { value: 200, configurable: true, writable: true });
-      Object.defineProperty(viewport, 'clientHeight', { value: 200, configurable: true, writable: true });
-      viewport.scrollTop = 0;
-      container.appendChild(viewport);
-
-      // Real xterm also creates an .xterm-helper-textarea to capture keystrokes.
-      // Focus-recovery tests attach a blur listener to this element.
-      const textarea = document.createElement('textarea');
-      textarea.classList.add('xterm-helper-textarea');
-      container.appendChild(textarea);
-    });
-    // Parses synchronously: call the completion callback right away.
-    write = vi.fn((_data: string, callback?: () => void) => { callback?.(); });
-    resize = vi.fn(function (this: { cols: number; rows: number }, cols: number, rows: number) {
-      this.cols = cols;
-      this.rows = rows;
-    });
-    focus = vi.fn();
-    dispose = vi.fn();
-    onData = vi.fn().mockReturnValue({ dispose: vi.fn() });
-    onBinary = vi.fn().mockReturnValue({ dispose: vi.fn() });
-    onScroll = vi.fn().mockReturnValue({ dispose: vi.fn() });
-    scrollToBottom = vi.fn();
-    buffer = {
-      active: { viewportY: 0, baseY: 0 },
-      onBufferChange: vi.fn().mockReturnValue({ dispose: vi.fn() }),
-    };
-    options: Record<string, any> = {};
-    cols = 80;
-    rows = 24;
-    constructor(opts?: any) {
-      (globalThis as any).__testTerminal = this;
-      (globalThis as any).__testTerminalOpts = opts;
-      if (opts?.theme) this.options.theme = opts.theme;
-    }
-  }
-  return { Terminal };
-});
-
-vi.mock('@xterm/addon-fit', () => {
-  class FitAddon {
-    fit = vi.fn();
-    constructor() {
-      (globalThis as any).__testFitAddon = this;
-    }
-  }
-  return { FitAddon };
-});
-
-vi.mock('../terminal/clipboard', () => ({
-  attachClipboardHandlers: (...args: any[]) => (globalThis as any).__testAttachClipboard(...args),
-}));
 
 vi.mock('../../plugins/renderer-logger', () => ({
   rendererLog: vi.fn(),
@@ -131,38 +67,14 @@ import { useTerminalFit } from '../terminal/useTerminalFit';
 import { ptyResize } from '../../services/project-proxy';
 import { REMOTE_PTY_MAX_SIZE } from '../../../shared/terminal-geometry';
 
-let mockOnDataCallback: ((id: string, data: string) => void) | null = null;
-let mockOnExitCallback: ((id: string, exitCode: number) => void) | null = null;
-let mockOnResizedCallback: ((id: string, cols: number, rows: number) => void) | null = null;
-const mockRemoveDataListener = vi.fn();
-const mockRemoveExitListener = vi.fn();
-const mockDisconnect = vi.fn();
+let mockOnResizedCallback: ((id: string, cols: number, rows: number) => void) | null;
 
 describe('AgentTerminal', () => {
-  beforeAll(() => preloadXterm());
-  // jsdom lays nothing out; give containers a size so mount fits run.
-  // Tests that need a hidden container override these spies.
-  let widthSpy: ReturnType<typeof vi.spyOn>;
-  let heightSpy: ReturnType<typeof vi.spyOn>;
-  beforeEach(() => {
-    widthSpy = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
-    heightSpy = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
-    // The app window has focus unless a test says otherwise.
-    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
-  });
-  afterEach(() => {
-    widthSpy.mockRestore();
-    heightSpy.mockRestore();
-  });
-
+  installTerminalFixture('agent');
   beforeEach(() => {
     // A resuming agent hides the scroll button and registers another PTY
     // listener. Don't carry the resume overlay fixture into the next test.
     useAgentStore.setState({ agents: {}, clearResuming: useAgentStore.getInitialState().clearResuming });
-    g.__testTerminal = null;
-    g.__testFitAddon = null;
-    g.__testAttachClipboard.mockClear();
-    g.__testAttachClipboard.mockReturnValue(vi.fn());
     g.__annexMockState = {
       sendPtyInput: vi.fn(),
       sendPtyBinary: vi.fn(),
@@ -171,71 +83,24 @@ describe('AgentTerminal', () => {
       satellites: [],
       sendPtyResize: vi.fn(),
     };
-    mockOnDataCallback = null;
-    mockOnExitCallback = null;
-    mockRemoveDataListener.mockClear();
-    mockRemoveExitListener.mockClear();
-    mockDisconnect.mockClear();
-
-    vi.stubGlobal('ResizeObserver', class {
-      constructor(_cb: () => void) {}
-      observe = vi.fn();
-      disconnect = mockDisconnect;
-      unobserve = vi.fn();
-    });
     vi.stubGlobal('requestAnimationFrame', (cb: () => void) => { cb(); return 0; });
 
-    window.clubhouse.pty.write = vi.fn();
-    window.clubhouse.pty.resize = vi.fn();
     window.clubhouse.pty.writeBinary = vi.fn();
-    window.clubhouse.pty.getBufferSnapshot = vi.fn().mockResolvedValue({ data: '', seq: 0 });
-    window.clubhouse.pty.onData = vi.fn().mockImplementation((cb: any) => {
-      mockOnDataCallback = cb;
-      return mockRemoveDataListener;
-    });
     mockOnResizedCallback = null;
-    (window.clubhouse.pty as any).onResized = vi.fn().mockImplementation((cb: any) => {
+    window.clubhouse.pty.onResized = vi.fn((cb) => {
       mockOnResizedCallback = cb;
       return vi.fn();
     });
-    window.clubhouse.pty.onExit = vi.fn().mockImplementation((cb: any) => {
-      mockOnExitCallback = cb;
-      return mockRemoveExitListener;
-    });
-
-    useThemeStore.setState({
-      theme: { terminal: { background: '#000', foreground: '#fff' } } as any,
-    });
-
-    useClipboardSettingsStore.setState({
-      clipboardCompat: false,
-      loaded: false,
-      loadSettings: vi.fn(),
-      saveSettings: vi.fn(),
-    });
   });
 
-  function term() { return g.__testTerminal; }
-  function fitAddon() { return g.__testFitAddon; }
+  terminalCases('agent-1', focused => render(<AgentTerminal agentId="agent-1" focused={focused} />));
 
   describe('initialization', () => {
-    it('creates a Terminal instance with theme colors', () => {
-      render(<AgentTerminal agentId="agent-1" />);
-      expect(term()).toBeDefined();
-      expect(term().options.theme).toEqual({ background: '#000', foreground: '#fff' });
-    });
-
-    it('creates and loads FitAddon', () => {
-      render(<AgentTerminal agentId="agent-1" />);
-      expect(fitAddon()).toBeDefined();
-      expect(term().loadAddon).toHaveBeenCalled();
-    });
-
     it('tells xterm the Windows pty backend for a local agent', () => {
       window.clubhouse.windowsPty = { backend: 'conpty', buildNumber: 22631 };
       try {
         render(<AgentTerminal agentId="agent-1" />);
-        expect(g.__testTerminalOpts.windowsPty).toEqual({ backend: 'conpty', buildNumber: 22631 });
+        expect(term().initial.windowsPty).toEqual({ backend: 'conpty', buildNumber: 22631 });
       } finally {
         window.clubhouse.windowsPty = undefined;
       }
@@ -258,7 +123,7 @@ describe('AgentTerminal', () => {
       window.clubhouse.windowsPty = { backend: 'conpty', buildNumber: 22631 };
       try {
         render(<AgentTerminal agentId="remote||sat-1||agent-1" />);
-        expect(g.__testTerminalOpts).not.toHaveProperty('windowsPty');
+        expect(term().initial).not.toHaveProperty('windowsPty');
       } finally {
         window.clubhouse.windowsPty = undefined;
       }
@@ -266,20 +131,7 @@ describe('AgentTerminal', () => {
 
     it('leaves windowsPty unset off Windows', () => {
       render(<AgentTerminal agentId="agent-1" />);
-      expect(g.__testTerminalOpts).not.toHaveProperty('windowsPty');
-    });
-
-    it('opens terminal on the container element', () => {
-      render(<AgentTerminal agentId="agent-1" />);
-      expect(term().open).toHaveBeenCalled();
-    });
-
-    it('calls fit and resize on mount, after the buffer replay', async () => {
-      render(<AgentTerminal agentId="agent-1" />);
-      expect(fitAddon().fit).not.toHaveBeenCalled();
-      await act(async () => {});
-      expect(fitAddon().fit).toHaveBeenCalled();
-      expect(window.clubhouse.pty.resize).toHaveBeenCalledWith('agent-1', 80, 24);
+      expect(term().initial).not.toHaveProperty('windowsPty');
     });
 
     it('replays the snapshot at its recorded PTY sizes before sizing the PTY (#2321)', async () => {
@@ -308,15 +160,6 @@ describe('AgentTerminal', () => {
         'fit',
         'pty.resize 60x20',
       ]);
-    });
-
-    it('does not fit or resize the PTY when mounted in a hidden container (#2323)', async () => {
-      widthSpy.mockReturnValue(0);
-      heightSpy.mockReturnValue(0);
-      render(<AgentTerminal agentId="agent-1" />);
-      await act(async () => {});
-      expect(fitAddon().fit).not.toHaveBeenCalled();
-      expect(window.clubhouse.pty.resize).not.toHaveBeenCalled();
     });
 
     it('follows a PTY resize after writing earlier output when it does not drive the size (#2322)', async () => {
@@ -362,38 +205,9 @@ describe('AgentTerminal', () => {
       act(() => { parsed.shift()!(); });
       expect(calls).toEqual(['write ', 'resize 100x25', 'write new-size output']);
     });
-
-    it('requests buffer content on mount', () => {
-      render(<AgentTerminal agentId="agent-1" />);
-      expect(window.clubhouse.pty.getBufferSnapshot).toHaveBeenCalledWith('agent-1');
-    });
-
-    it('loads clipboard settings on mount', () => {
-      const loadSettings = vi.fn();
-      useClipboardSettingsStore.setState({ loadSettings });
-      render(<AgentTerminal agentId="agent-1" />);
-      expect(loadSettings).toHaveBeenCalled();
-    });
   });
 
   describe('PTY communication', () => {
-    it('subscribes to PTY onData events', () => {
-      render(<AgentTerminal agentId="agent-1" />);
-      expect(window.clubhouse.pty.onData).toHaveBeenCalled();
-    });
-
-    it('subscribes to PTY onExit events', () => {
-      render(<AgentTerminal agentId="agent-1" />);
-      expect(window.clubhouse.pty.onExit).toHaveBeenCalled();
-    });
-
-    it('forwards terminal input to PTY write', () => {
-      render(<AgentTerminal agentId="agent-1" />);
-      const onDataCb = term().onData.mock.calls[0][0];
-      onDataCb('test input');
-      expect(window.clubhouse.pty.write).toHaveBeenCalledWith('agent-1', 'test input');
-    });
-
     it('writes PTY data to terminal for matching agentId after buffer replay', async () => {
       render(<AgentTerminal agentId="agent-1" />);
       // Flush the getBuffer() microtask so bufferReplayed is set
@@ -534,38 +348,6 @@ describe('AgentTerminal', () => {
     });
   });
 
-  describe('cleanup on unmount', () => {
-    it('removes PTY listeners on unmount', () => {
-      const { unmount } = render(<AgentTerminal agentId="agent-1" />);
-      unmount();
-      expect(mockRemoveDataListener).toHaveBeenCalled();
-      expect(mockRemoveExitListener).toHaveBeenCalled();
-    });
-
-    it('disconnects ResizeObserver on unmount', () => {
-      const { unmount } = render(<AgentTerminal agentId="agent-1" />);
-      unmount();
-      expect(mockDisconnect).toHaveBeenCalled();
-    });
-
-    it('disposes terminal on unmount', () => {
-      const { unmount } = render(<AgentTerminal agentId="agent-1" />);
-      unmount();
-      expect(term().dispose).toHaveBeenCalled();
-    });
-  });
-
-  describe('theme updates', () => {
-    it('updates terminal theme when theme store changes', () => {
-      render(<AgentTerminal agentId="agent-1" />);
-      const newTheme = { background: '#111', foreground: '#eee' };
-      act(() => {
-        useThemeStore.setState({ theme: { terminal: newTheme } as any });
-      });
-      expect(term().options.theme).toEqual(newTheme);
-    });
-  });
-
   describe('gradient transparency', () => {
     it('uses transparent background when gradient is active', () => {
       useThemeStore.setState({
@@ -648,11 +430,6 @@ describe('AgentTerminal', () => {
   });
 
   describe('focus behavior', () => {
-    it('focuses terminal when focused prop is true', () => {
-      render(<AgentTerminal agentId="agent-1" focused={true} />);
-      expect(term().focus).toHaveBeenCalled();
-    });
-
     it('re-focuses terminal on mousedown for focus recovery', () => {
       render(<AgentTerminal agentId="agent-1" focused={true} />);
       term().focus.mockClear();
@@ -840,28 +617,16 @@ describe('AgentTerminal', () => {
   });
 
   describe('clipboard', () => {
-    it('attaches clipboard handlers when clipboardCompat is true', () => {
-      useClipboardSettingsStore.setState({ clipboardCompat: true });
-      render(<AgentTerminal agentId="agent-1" />);
-      expect(g.__testAttachClipboard).toHaveBeenCalled();
-    });
-
     it('drops a paste that ends after the view moved to another remote agent', async () => {
       useClipboardSettingsStore.setState({ clipboardCompat: true });
       const view = render(<AgentTerminal agentId="remote||sat-1||agent-1" />);
-      const pasteIntoFirst = g.__testAttachClipboard.mock.calls[0][2];
+      const pasteIntoFirst = attachClipboard.mock.calls[0][2];
       pasteIntoFirst('early');
       expect(g.__annexMockState.sendPtyInput.mock.calls).toEqual([['sat-1', 'agent-1', 'early']]);
       view.rerender(<AgentTerminal agentId="remote||sat-1||agent-2" />);
       pasteIntoFirst('late');
       expect(g.__annexMockState.sendPtyInput).toHaveBeenCalledTimes(1);
       await act(async () => {});
-    });
-
-    it('does not attach clipboard handlers when clipboardCompat is false', () => {
-      useClipboardSettingsStore.setState({ clipboardCompat: false });
-      render(<AgentTerminal agentId="agent-1" />);
-      expect(g.__testAttachClipboard).not.toHaveBeenCalled();
     });
   });
 
@@ -879,25 +644,25 @@ describe('AgentTerminal', () => {
     it('passes a Windows satellite\'s pty backend to xterm', async () => {
       g.__annexMockState.satellites = [satellite({ platform: 'win32', ptyBackend: 'conpty', windowsBuild: 22631 })];
       await act(async () => { render(<AgentTerminal agentId="remote||sat-1||agent-1" />); });
-      expect(g.__testTerminal.options.windowsPty).toEqual({ backend: 'conpty', buildNumber: 22631 });
+      expect(term().options.windowsPty).toEqual({ backend: 'conpty', buildNumber: 22631 });
     });
 
     it('gives no hint for a non-Windows satellite', async () => {
       g.__annexMockState.satellites = [satellite({ platform: 'darwin', ptyBackend: null })];
       await act(async () => { render(<AgentTerminal agentId="remote||sat-1||agent-1" />); });
-      expect(g.__testTerminal.options.windowsPty?.backend).toBeUndefined();
+      expect(term().options.windowsPty?.backend).toBeUndefined();
     });
 
     it('gives no hint for an older satellite that does not report ptyHost', async () => {
       g.__annexMockState.satellites = [satellite()];
       await act(async () => { render(<AgentTerminal agentId="remote||sat-1||agent-1" />); });
-      expect(g.__testTerminal.options.windowsPty?.backend).toBeUndefined();
+      expect(term().options.windowsPty?.backend).toBeUndefined();
     });
 
     it('does not apply a satellite\'s backend to a local terminal', async () => {
       g.__annexMockState.satellites = [satellite({ platform: 'win32', ptyBackend: 'conpty' })];
       await act(async () => { render(<AgentTerminal agentId="agent-1" />); });
-      expect(g.__testTerminal.options.windowsPty).toBeUndefined();
+      expect(term().options.windowsPty).toBeUndefined();
     });
   });
 
@@ -945,7 +710,6 @@ describe('AgentTerminal', () => {
         expect(window.clubhouse.pty.write).not.toHaveBeenCalled(); expect(g.__annexMockState.sendPtyInput).not.toHaveBeenCalled();
       } finally { vi.stubGlobal('crypto', originalCrypto); }
     });
-
   });
 
   describe('scroll-to-bottom button', () => {
@@ -1217,7 +981,6 @@ describe('AgentTerminal', () => {
   describe('lazy xterm async first mount', () => {
     it('attaches scroll-to-bottom tracking after the xterm chunk finishes loading', async () => {
       _resetXtermLoaderForTesting();
-      g.__testTerminal = null;
       try {
         render(<AgentTerminal agentId="agent-lazy-scroll" />);
         expect(term()).toBeNull();
