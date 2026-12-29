@@ -478,7 +478,7 @@ describe('finished imports never use up import capacity (#4523)', { timeout: REA
     const plan = await preview(f);
     const stopped = earlier('failed', recent + 2);
     stopped.plan.destination += 'x'.repeat(1000);
-    const live = { ...earlier('completed', recent), phase: 'fetching' as const, cloneCompleted: false, projectId: undefined };
+    const live: ImportReceipt = { ...earlier('completed', recent), phase: 'fetching', cloneCompleted: false, projectId: undefined };
     const before = await fillForReservation(plan, 8, 'compact', stopped, live);
     const result = await f.service.start('dispatcher', plan.id, plan.destination, authorized);
     if (result.status !== 'started') throw new Error('expected started');
