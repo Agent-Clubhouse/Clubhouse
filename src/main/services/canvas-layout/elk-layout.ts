@@ -1,4 +1,4 @@
-import ELK, { ElkNode, ElkExtendedEdge } from 'elkjs/lib/elk.bundled.js';
+import ELK, { type ElkExtendedEdge, type ElkNode, type ElkPoint } from 'elkjs/lib/elk.bundled.js';
 import type {
   ElkAlgorithm,
   ElkLayoutInput,
@@ -129,6 +129,7 @@ export function resolveOverlaps(
   // Work with mutable copies
   const positions = nodes.map(n => ({ ...n }));
   if (positions.length <= 1) return positions;
+  const sizes = positions.map(n => cardSizes.get(n.id) ?? { width: 300, height: 200 });
 
   for (let iter = 0; iter < maxIterations; iter++) {
     let hadOverlap = false;
@@ -137,8 +138,8 @@ export function resolveOverlaps(
       for (let j = i + 1; j < positions.length; j++) {
         const a = positions[i];
         const b = positions[j];
-        const sizeA = cardSizes.get(a.id) ?? { width: 300, height: 200 };
-        const sizeB = cardSizes.get(b.id) ?? { width: 300, height: 200 };
+        const sizeA = sizes[i];
+        const sizeB = sizes[j];
 
         // Check AABB overlap with padding
         let dx = (b.x + sizeB.width / 2) - (a.x + sizeA.width / 2);
@@ -177,88 +178,45 @@ export function resolveOverlaps(
   return positions;
 }
 
-/** Convert ELK edge sections (start, bends, end) into an SVG cubic-bezier path. */
-function sectionsToSvgPath(sections: { startPoint: { x: number; y: number }; endPoint: { x: number; y: number }; bendPoints?: Array<{ x: number; y: number }> }[]): string {
-  if (!sections || sections.length === 0) return '';
-
+/** Translate as we emit each section. ELK paths keep their unsnapped coordinates. */
+function edgePath(edge: ElkExtendedEdge, offsetX: number, offsetY: number): string {
+  const point = ({ x, y }: ElkPoint) => `${x + offsetX} ${y + offsetY}`;
   const parts: string[] = [];
-  for (const section of sections) {
-    const { startPoint, endPoint, bendPoints } = section;
-    parts.push(`M ${startPoint.x} ${startPoint.y}`);
-
-    if (!bendPoints || bendPoints.length === 0) {
-      parts.push(`L ${endPoint.x} ${endPoint.y}`);
-    } else {
-      // Build cubic bezier segments.  ELK splines give us intermediate bend
-      // points — group them into triples for C commands.  If the count isn't
-      // a multiple of 3 we pad the last segment by repeating the final bend
-      // point so we always emit valid cubic curves.
-      const pts = [...bendPoints, endPoint];
-      let i = 0;
-      while (i < pts.length) {
-        const p1 = pts[i];
-        const p2 = pts[i + 1] ?? pts[pts.length - 1];
-        const p3 = pts[i + 2] ?? pts[pts.length - 1];
-        parts.push(`C ${p1.x} ${p1.y} ${p2.x} ${p2.y} ${p3.x} ${p3.y}`);
-        i += 3;
-      }
+  for (const { startPoint, endPoint, bendPoints } of edge.sections ?? []) {
+    parts.push(`M ${point(startPoint)}`);
+    if (!bendPoints?.length) {
+      parts.push(`L ${point(endPoint)}`);
+      continue;
+    }
+    // The endpoint follows the bends and fills any unused slots in the last cubic.
+    const at = (i: number) => point(bendPoints[i] ?? endPoint);
+    for (let i = 0; i <= bendPoints.length; i += 3) {
+      parts.push(`C ${at(i)} ${at(i + 1)} ${at(i + 2)}`);
     }
   }
   return parts.join(' ');
 }
 
-const snapNodes = (nodes: ElkLayoutResult['nodes']) => nodes.map((n) => ({ id: n.id, x: snapToGrid(n.x), y: snapToGrid(n.y) }));
-
-/** Collect positioned nodes from a (possibly nested) ELK result. */
-function flattenNodes(
-  elkNode: ElkNode,
-  offsetX = 0,
-  offsetY = 0,
-): Array<{ id: string; x: number; y: number }> {
-  const results: Array<{ id: string; x: number; y: number }> = [];
-  for (const child of elkNode.children ?? []) {
-    const absX = offsetX + (child.x ?? 0);
-    const absY = offsetY + (child.y ?? 0);
-
-    if (child.children && child.children.length > 0) {
-      // Compound (zone) node — recurse into children, don't emit the zone itself.
-      results.push(...flattenNodes(child, absX, absY));
-    } else {
-      results.push({ id: child.id, x: absX, y: absY });
+function readLayout(root: ElkNode): ElkLayoutResult {
+  const result: ElkLayoutResult = { nodes: [], edges: [] };
+  function visit(node: ElkNode, x: number, y: number) {
+    for (const edge of node.edges ?? []) {
+      const path = edgePath(edge, x, y);
+      if (path) result.edges.push({ id: edge.id, path });
+    }
+    for (const child of node.children ?? []) {
+      const cx = x + (child.x ?? 0);
+      const cy = y + (child.y ?? 0);
+      if (!child.children?.length) result.nodes.push({ id: child.id, x: snapToGrid(cx), y: snapToGrid(cy) });
+      if (child.children?.length || child.edges?.length) visit(child, cx, cy);
     }
   }
-  return results;
+  visit(root, 0, 0);
+  return result;
 }
 
-/** Collect edge paths from an ELK result (including nested edges). */
-function flattenEdges(
-  elkNode: ElkNode,
-  offsetX = 0,
-  offsetY = 0,
-): Array<{ id: string; path: string }> {
-  const results: Array<{ id: string; path: string }> = [];
-
-  for (const edge of (elkNode.edges ?? []) as ElkExtendedEdge[]) {
-    const sections = edge.sections ?? [];
-    // Offset sections by parent position.
-    const shifted = sections.map((s) => ({
-      startPoint: { x: s.startPoint.x + offsetX, y: s.startPoint.y + offsetY },
-      endPoint: { x: s.endPoint.x + offsetX, y: s.endPoint.y + offsetY },
-      bendPoints: s.bendPoints?.map((bp) => ({ x: bp.x + offsetX, y: bp.y + offsetY })),
-    }));
-    const path = sectionsToSvgPath(shifted);
-    if (path) {
-      results.push({ id: edge.id, path });
-    }
-  }
-
-  for (const child of elkNode.children ?? []) {
-    const absX = offsetX + (child.x ?? 0);
-    const absY = offsetY + (child.y ?? 0);
-    results.push(...flattenEdges(child, absX, absY));
-  }
-
-  return results;
+function box({ id, width, height }: ElkLayoutInput['cards'][number]): ElkNode {
+  return { id, width, height };
 }
 
 // ---------------------------------------------------------------------------
@@ -282,65 +240,42 @@ export async function layoutElk(input: ElkLayoutInput): Promise<ElkLayoutResult>
     rootId = options.rootId ?? pickRootNode(cards, edges);
   }
 
-  // Build a set of card ids that belong to a zone for quick lookup.
-  const zoneChildIds = new Set(zones.flatMap((z) => z.childIds));
-
-  // Top-level ELK children: zones (compound) + standalone cards.
-  const topChildren: ElkNode[] = [];
-
-  // Zone compound nodes.
-  for (const zone of zones) {
-    const zoneChildren: ElkNode[] = zone.childIds
-      .map((cid) => cards.find((c) => c.id === cid))
-      .filter(Boolean)
-      .map((c) => ({ id: c!.id, width: c!.width, height: c!.height }));
-
-    topChildren.push({
-      id: zone.id,
-      width: zone.width,
-      height: zone.height,
-      children: zoneChildren,
-      layoutOptions: { ...elkOptions },
-    });
-  }
-
-  // Standalone (non-zoned) cards.
-  for (const card of cards) {
-    if (!zoneChildIds.has(card.id)) {
-      const nodeProps: ElkNode = { id: card.id, width: card.width, height: card.height };
-      // Mark the root node for radial layout
-      if (rootId && card.id === rootId) {
-        nodeProps.layoutOptions = { 'elk.radial.centerOnRoot': 'true' };
+  const children: ElkNode[] = [];
+  const zoned = new Set<string>();
+  if (zones.length) {
+    const byId = new Map<string, typeof cards[number]>();
+    for (const card of cards) {
+      if (!byId.has(card.id)) byId.set(card.id, card);
+    }
+    for (const zone of zones) {
+      const members: ElkNode[] = [];
+      for (const id of zone.childIds) {
+        const card = byId.get(id);
+        if (!card) continue;
+        zoned.add(id);
+        members.push(box(card));
       }
-      topChildren.push(nodeProps);
+      children.push({ ...box(zone), children: members, layoutOptions: { ...elkOptions } });
     }
   }
-
-  // ELK edges.
-  const elkEdges: ElkExtendedEdge[] = edges.map((e) => ({
-    id: e.id,
-    sources: [e.source],
-    targets: [e.target],
-  }));
+  for (const card of cards) {
+    if (zoned.has(card.id)) continue;
+    const node = box(card);
+    if (rootId && card.id === rootId) node.layoutOptions = { 'elk.radial.centerOnRoot': 'true' };
+    children.push(node);
+  }
 
   const graph: ElkNode = {
     id: 'root',
-    children: topChildren,
-    edges: elkEdges,
-    layoutOptions: { ...elkOptions },
+    children,
+    edges: edges.map(({ id, source, target }) => ({ id, sources: [source], targets: [target] })),
+    layoutOptions: elkOptions,
   };
-
-  const elk = new ELK();
-  const result = await elk.layout(graph);
-
-  let nodes = snapNodes(flattenNodes(result));
-
-  // For radial layout, resolve any remaining overlaps caused by
-  // ELK not fully accounting for variable card dimensions
+  const result = readLayout(await new ELK().layout(graph));
   if (options?.algorithm === 'radial') {
-    const cardSizes = new Map(cards.map(c => [c.id, { width: c.width, height: c.height }]));
-    nodes = snapNodes(resolveOverlaps(nodes, cardSizes));
+    // Moving differently sized cards apart can take them off the grid again.
+    const sizes = new Map(cards.map(c => [c.id, c]));
+    result.nodes = resolveOverlaps(result.nodes, sizes).map(({ id, x, y }) => ({ id, x: snapToGrid(x), y: snapToGrid(y) }));
   }
-
-  return { nodes, edges: flattenEdges(result) };
+  return result;
 }

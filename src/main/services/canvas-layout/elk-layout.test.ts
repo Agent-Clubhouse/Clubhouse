@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import ELK from 'elkjs/lib/elk.bundled.js';
 import type { ElkLayoutInput } from '../../../shared/canvas-layout-types';
 import { layoutElk, resolveOverlaps, pickRootNode } from './elk-layout';
 
@@ -61,6 +62,42 @@ describe('elk-layout', () => {
       expect(node.x).toBeGreaterThanOrEqual(0);
       expect(node.y).toBeGreaterThanOrEqual(0);
     }
+  });
+
+  it('indexes zone members once and keeps the first matching card in zone order', async () => {
+    let reads = 0;
+    const cards = Array.from({ length: 64 }, (_, i) => ({
+      get id() { reads++; return String(i); }, width: i + 10, height: 40,
+    }));
+    const ids = cards.map(c => c.id).reverse();
+    cards.push({ id: '0', width: 800, height: 80 });
+    const layout = vi.spyOn(ELK.prototype, 'layout').mockResolvedValueOnce({ id: 'root' });
+    await layoutElk({ cards, edges: [], zones: [{ id: 'z', width: 500, height: 500, childIds: ['missing', ...ids] }] });
+    const members = ids.map(id => ({ id, width: Number(id) + 10, height: 40 }));
+    expect(layout).toHaveBeenCalledWith(expect.objectContaining({
+      children: [expect.objectContaining({ id: 'z', children: members })],
+    }));
+    expect(reads).toBeLessThan(8 * cards.length);
+  });
+
+  it('offsets nested paths before snapping leaves, keeping edge order and padding the final curve', async () => {
+    const section = { id: 's', startPoint: { x: 0, y: 0 }, endPoint: { x: 8, y: 10 } };
+    const edge = { id: 'outer', sources: ['a'], targets: ['b'], sections: [section] };
+    const bendPoints = [{ x: 1, y: 2 }, { x: 3, y: 4 }, { x: 5, y: 6 }];
+    vi.spyOn(ELK.prototype, 'layout').mockResolvedValueOnce({
+      id: 'root', edges: [edge], children: [{
+        id: 'zone', x: 7, y: 11, edges: [{ ...edge, id: 'inner', sections: [{ ...section, bendPoints }] }],
+        children: [{ id: 'a', x: 9, y: 12, edges: [{ ...edge, id: 'leaf' }] }],
+      }, { id: 'b', x: 55, y: 35, children: [] }],
+    });
+    expect(await layoutElk({ ...emptyInput(), cards: [{ id: 'a', width: 20, height: 20 }] })).toEqual({
+      nodes: [{ id: 'a', x: 20, y: 20 }, { id: 'b', x: 60, y: 40 }],
+      edges: [
+        { id: 'outer', path: 'M 0 0 L 8 10' },
+        { id: 'inner', path: 'M 7 11 C 8 13 10 15 12 17 C 15 21 15 21 15 21' },
+        { id: 'leaf', path: 'M 16 23 L 24 33' },
+      ],
+    });
   });
 
   it('produces valid SVG path strings for edges', async () => {
@@ -157,7 +194,9 @@ describe('resolveOverlaps', () => {
       ['b', { width: 200, height: 150 }],
       ['c', { width: 200, height: 150 }],
     ]);
+    const readSize = vi.spyOn(sizes, 'get');
     const result = resolveOverlaps(nodes, sizes);
+    expect(readSize.mock.calls.length).toBeLessThanOrEqual(nodes.length);
 
     // Check all pairs for no overlap
     for (let i = 0; i < result.length; i++) {
