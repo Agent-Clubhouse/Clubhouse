@@ -3,9 +3,23 @@ import { EditorView } from 'prosemirror-view';
 import { TextSelection } from 'prosemirror-state';
 import { serializePrompt, sourcePosition } from './prompt-codec';
 import { createPromptState, insertPlainText, replaceDraft } from './prompt-editor';
+import { clipboardHtmlToPlainText, clipboardPasteText } from './clipboard-html-to-markdown';
 
 /** How long a text the editor reported can still arrive back as a late prop. */
 export const ECHO_WINDOW_MS = 1500;
+/** How long a Cmd/Ctrl+Shift+V keydown arms the next paste as literal plain text. */
+const PLAIN_PASTE_WINDOW_MS = 1000;
+
+function isPlainPasteShortcut(event: KeyboardEvent): boolean {
+  if (!(event.metaKey || event.ctrlKey) || !event.shiftKey) return false;
+  if (event.altKey && !event.metaKey) return false;
+  return event.key.toLowerCase() === 'v' || (event.altKey && event.code === 'KeyV');
+}
+
+function isNormalPasteShortcut(event: KeyboardEvent): boolean {
+  if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return false;
+  return event.key.toLowerCase() === 'v';
+}
 
 export interface PromptToken { start: number; end: number; query: string }
 
@@ -40,26 +54,7 @@ export const promptView = (element: HTMLElement): EditorView => {
 /** Read an inert detached tree. Block elements and BR keep their line breaks;
  * scripts/styles never become editor nodes or executable document content. */
 export function clipboardHtmlText(html: string): string {
-  const template = document.createElement('template');
-  template.innerHTML = html;
-  const blocks = new Set(['P', 'DIV', 'LI', 'UL', 'OL', 'PRE', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'TR']);
-  let result = '';
-  let structuralBreak = false;
-  const read = (node: Node): void => {
-    if (node.nodeType === Node.TEXT_NODE) { result += node.textContent ?? ''; if (node.textContent) structuralBreak = false; return; }
-    if (node instanceof Element) {
-      if (['SCRIPT', 'STYLE', 'NOSCRIPT'].includes(node.tagName)) return;
-      if (node.tagName === 'BR') { result += '\n'; structuralBreak = false; return; }
-    }
-    for (const child of node.childNodes) {
-      const block = child instanceof Element && blocks.has(child.tagName);
-      if (block && result && !result.endsWith('\n')) result += '\n';
-      read(child);
-      if (block && !result.endsWith('\n')) { result += '\n'; structuralBreak = true; }
-    }
-  };
-  read(template.content);
-  return structuralBreak ? result.slice(0, -1) : result;
+  return clipboardHtmlToPlainText(html);
 }
 
 export const PromptEditor = forwardRef<PromptEditorHandle, Props>(function PromptEditor(props, ref) {
@@ -67,6 +62,7 @@ export const PromptEditor = forwardRef<PromptEditorHandle, Props>(function Promp
   const viewRef = useRef<EditorView | null>(null);
   const latest = useRef(props);
   latest.current = props;
+  const plainPasteUntil = useRef<number>(0);
   // Source text the editor reported through onChange that the owner has not
   // handed back as props yet. React can run a render's effect after the next
   // keystroke, so a stale prop that matches an echo is not an external edit.
@@ -131,29 +127,42 @@ export const PromptEditor = forwardRef<PromptEditorHandle, Props>(function Promp
         mousedown: (editor) => !editor.editable,
         // Returning true here leaves the native IME event alone and stops all
         // editor keymaps, including the last 229 event after composition ends.
-        keydown: (editor, event) => editor.composing || event.isComposing || event.keyCode === 229,
-        paste: (_editor, event) => latest.current.onPasteFiles(event),
+        keydown: (editor, event) => {
+          if (editor.composing || event.isComposing || event.keyCode === 229) return true;
+          if (isPlainPasteShortcut(event)) plainPasteUntil.current = Date.now() + PLAIN_PASTE_WINDOW_MS;
+          else if (isNormalPasteShortcut(event)) plainPasteUntil.current = 0;
+          return false;
+        },
+        paste: (editor, event) => {
+          if (latest.current.onPasteFiles(event)) return true;
+          const asPlainText = plainPasteUntil.current > 0 && Date.now() <= plainPasteUntil.current;
+          plainPasteUntil.current = 0;
+          if (latest.current.disabled) {
+            event.preventDefault();
+            return true;
+          }
+          const plainText = event.clipboardData?.getData('text/plain');
+          if (plainText === undefined) return false;
+          const html = event.clipboardData?.getData('text/html') ?? '';
+          const text = clipboardPasteText({ html, plainText, asPlainText });
+          event.preventDefault();
+          insertPlainText(editor, text);
+          return true;
+        },
       },
       handleKeyDown: (editor, event) => latest.current.onKeyDown(editor, event),
-      handlePaste(editor, event) {
-        if (latest.current.disabled) return true;
-        let text = event.clipboardData?.getData('text/plain');
-        if (text === undefined) return false;
-        if (!text) {
-          // A detached template is inert, and only its text leaves this branch.
-          const html = event.clipboardData?.getData('text/html');
-          if (html) text = clipboardHtmlText(html);
-        }
-        insertPlainText(editor, text);
-        return true;
-      },
       // Dropped external text/HTML is also limited to literal plain text.
       handleDrop(editor, event, _slice, moved) {
         if (moved) return false;
+        if (latest.current.disabled) return true;
+        if (Array.from(event.dataTransfer?.types ?? []).includes('Files')) return false;
         const text = event.dataTransfer?.getData('text/plain');
-        if (!text) return false;
-        insertPlainText(editor, text);
-        return true;
+        if (text) {
+          insertPlainText(editor, text);
+          return true;
+        }
+        if (event.dataTransfer?.getData('text/html')) return true;
+        return false;
       },
     });
     viewRef.current = view;
