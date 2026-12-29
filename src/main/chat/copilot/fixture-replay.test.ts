@@ -10,6 +10,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatDriverSession, ChatDriverStartOptions } from '../../../shared/chat/runtime';
 import { EventLog, chatFixturePath, createFakeCli, writeFakeCliShims, type FakeCli } from '../../orchestrators/adapters/testing/fake-cli';
+import { buildChatScript, writeChatScript } from '../../orchestrators/adapters/testing/chat-script';
 import { launchCopilotServer } from './launch';
 import { CopilotSdkChatDriver } from './driver';
 import { isFailedCopilotWrite } from './failed-writes';
@@ -79,6 +80,14 @@ async function start(name: string, overrides: Partial<ChatDriverStartOptions> = 
   return { fake, session, drafts };
 }
 
+// Keep the recorded multi-turn handshake. If no prompt reaches the CLI, it
+// must be ready for the SDK's detach instead of waiting for session.send.
+async function startWithoutTurns() {
+  const script = buildChatScript('copilot', { description: 'Open a session without sending a prompt', turns: [] });
+  const { fixture } = await writeChatScript(process.env.HOME!, 'no-turns', script);
+  return start(fixture);
+}
+
 async function replayProgress(fake: FakeCli): Promise<string> {
   try {
     const r = await fake.readReport(0);
@@ -137,10 +146,10 @@ describe('fake child environment', { timeout: 30_000 }, () => {
     expect((await new CopilotSdkChatDriver().probe(probe.binary)).handshakeOk).toBe(true);
     expect((await probe.fake.waitForReport()).credentialKeysPresent).toEqual([]);
 
-    const { fake, session } = await start('multi-turn');
+    const { fake, session } = await startWithoutTurns();
     const report = await fake.readReport();
     expect(report.credentialKeysPresent).toEqual([]);
-    await session.close();
+    await expectComplete(session, fake);
   });
 });
 
@@ -489,7 +498,7 @@ describe('CopilotSdkChatDriver sessions against fake Copilot', { timeout: 30_000
   });
 
   it('closing just after the connection breaks raises no unhandled rejection', async () => {
-    const { session } = await start('multi-turn');
+    const { session, fake } = await startWithoutTurns();
     await withBrokenPipe(session, async () => {
       const { server } = session as unknown as { server: { kill(): Promise<void> } };
       const closing = session.close();
@@ -497,10 +506,11 @@ describe('CopilotSdkChatDriver sessions against fake Copilot', { timeout: 30_000
       await closing;
       await new Promise((resolve) => setImmediate(resolve));
     });
+    expect(await fake.waitForReport()).toMatchObject({ complete: true, mismatch: null, unexpected: [] });
   });
 
   it('a send just after the connection breaks fails through its own promise and leaves no stray rejection (#2706)', async () => {
-    const { session } = await start('multi-turn');
+    const { session, fake } = await startWithoutTurns();
     await withBrokenPipe(session, async () => {
       const sent = await say(session, 'Reply with the word one.').then((): null => null, (err: unknown) => err);
       // The caller's own failure is a normal error, never filtered.
@@ -511,6 +521,7 @@ describe('CopilotSdkChatDriver sessions against fake Copilot', { timeout: 30_000
       await new Promise((resolve) => setImmediate(resolve));
       await new Promise((resolve) => setImmediate(resolve));
     });
+    await expectComplete(session, fake);
   });
 
   it('schema-drift: unknown events, fields and requests are tolerated, and the unknown request is refused', async () => {
