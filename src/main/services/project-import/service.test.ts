@@ -2,8 +2,9 @@ import { afterAll, afterEach, beforeAll, beforeEach as rawBeforeEach, describe, 
 import * as fs from 'fs';
 import * as path from 'path';
 import { execFileSync, spawn } from 'child_process';
-import type { Project } from '../../../shared/types';
+import type { DurableAgentConfig, Project } from '../../../shared/types';
 import { CheckpointFixtureLifetime } from '../../../../test/checkpoint-fixture-lifetime';
+import { deferredVoid } from '../../../../test/deferred';
 import { ownedRegistration, preservingFailure } from '../../../../test/dispatcher-work-owner';
 
 const lifetime = vi.hoisted(() => ({
@@ -65,7 +66,7 @@ import { ProjectImportService, type ImportAuthorization } from './service';
 import { ImportStore, IMPORT_HISTORY_MAX, IMPORT_STATE_MAX_BYTES } from './store';
 import { randomUUID } from 'crypto';
 import { createImportGit, importGitEnvironment, parseRemoteIdentity, type ImportGit } from './git';
-import { ACTIVE_PHASES, IMPORT_EFFECTS, ImportError, type ImportReceipt } from './types';
+import { ACTIVE_PHASES, IMPORT_EFFECTS, ImportError, type ImportPlan, type ImportReceipt } from './types';
 import * as projectStore from '../project-store';
 import { registerProjectFolder } from '../project-add';
 import { ensureGitignore } from '../agent-config';
@@ -111,7 +112,7 @@ const fixtureBinary = fs.realpathSync.native(fixtureCandidate);
 const fixtureEnv = importGitEnvironment({ ...environment(), PATH: fixturePath.join(path.delimiter) }, fixtureConfig);
 const git = (cwd: string, ...args: string[]) => execFileSync(fixtureBinary, ['-c', 'protocol.file.allow=always', ...args], { cwd, env: fixtureEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const assertCurrent = async (): Promise<void> => {};
-const authorized: ImportAuthorization = vi.fn(async () => ({ kind: 'approved', assertCurrent }));
+const authorized: ImportAuthorization = vi.fn<ImportAuthorization>(async () => ({ kind: 'approved', assertCurrent }));
 const projects: Project[] = [];
 const terminalUpdates = new Map<string, { promise: Promise<void>; resolve: () => void }>();
 const seed = path.join(temp.root, 'source-baseline');
@@ -170,8 +171,8 @@ function fixture(sourceEnvironment = environment, preparedRefs?: string) {
   const url = 'https://github.com/example/repository.git';
   const safeGit = createImportGit(sourceEnvironment);
   const runner: ImportGit = {
-    remote: vi.fn(async (remote, branch) => parseRemoteIdentity(remote, preparedRefs ?? git(source, 'ls-remote', '--symref', source, 'HEAD', 'refs/heads/*'), branch)),
-    run: vi.fn(async (args, options) => {
+    remote: vi.fn<ImportGit['remote']>(async (remote, branch) => parseRemoteIdentity(remote, preparedRefs ?? git(source, 'ls-remote', '--symref', source, 'HEAD', 'refs/heads/*'), branch)),
+    run: vi.fn<ImportGit['run']>(async (args, options) => {
       // Only this test adapter permits local fixture transport. Production never enables file://.
       if (args[0] === 'fetch') {
         args = ['-c', 'protocol.file.allow=always', ...args.map((arg) => arg === 'origin' ? source : arg)];
@@ -195,7 +196,7 @@ function fixture(sourceEnvironment = environment, preparedRefs?: string) {
     }
     return state;
   });
-  const register = vi.fn(async (folder: string) => {
+  const register = vi.fn(async (folder: string): ReturnType<typeof registerProjectFolder> => {
     const project: Project = { id: `proj_${n}`, name: path.basename(folder), path: folder };
     projects.push(project);
     return { project, created: true, gitignore: 'updated' as const };
@@ -297,7 +298,7 @@ describe('bounded import user flow using isolated real Git fixtures', { timeout:
     expect(again.id).toBe(first.id);
     expect(first).toMatchObject({ branch: 'trunk', defaultBranch: 'trunk', commit: f.commit, destination: f.destination });
     expect(fs.existsSync(f.destination)).toBe(false);
-    const ask: ImportAuthorization = vi.fn(async () => ({ kind: 'asked', text: 'Needs you' }));
+    const ask = vi.fn<ImportAuthorization>(async () => ({ kind: 'asked', text: 'Needs you' }));
     expect(await f.service.start('dispatcher', first.id, first.destination, ask)).toEqual({ status: 'approval_required', message: 'Needs you' });
     expect(ask).toHaveBeenCalledWith(first);
     expect(fs.existsSync(f.destination)).toBe(false);
@@ -393,13 +394,15 @@ describe('finished imports never use up import capacity (#4523)', { timeout: REA
   let f: ReturnType<typeof fixture>;
   beforeEach(() => { f = fixture(environment, seedRefs); });
 
-  /** An earlier import's receipt, with its plan still retained as older builds kept it. */
   /** Fills the ledger to just under its byte cap, so the next preview or start has to make room. */
-  function fill(state: import('./types').ImportState, next: (i: number) => ImportReceipt): void {
-    const bytes = () => Buffer.byteLength(`${JSON.stringify(state, null, 2)}\n`);
+  function bytes(state: import('./types').ImportState, layout: 'compact' | 'pretty'): number {
+    return Buffer.byteLength(layout === 'compact' ? JSON.stringify(state) : `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+  }
+
+  function fill(state: import('./types').ImportState, next: (i: number) => ImportReceipt, layout: 'compact' | 'pretty' = 'compact'): void {
     for (let i = 1; ; i++) {
       state.receipts.push(next(i));
-      if (bytes() > IMPORT_STATE_MAX_BYTES - 200) { state.receipts.pop(); return; }
+      if (bytes(state, layout) > IMPORT_STATE_MAX_BYTES - 200) { state.receipts.pop(); return; }
     }
   }
 
@@ -452,6 +455,144 @@ describe('finished imports never use up import capacity (#4523)', { timeout: REA
     expect(kept.length).toBeLessThan(stopped.length);
     expect(kept.map((r) => r.id)).toEqual(stopped.slice(stopped.length - kept.length).map((r) => r.id));
   }, 10_000); // Complete real Git checkout and guarded registration.
+
+  async function fillForReservation(plan: ImportPlan, freeBytes: number, layout: 'compact' | 'pretty', ...preserved: ImportReceipt[]) {
+    const next: ImportReceipt = {
+      id: randomUUID(), plan, phase: 'reserved', updatedAt: Date.now(),
+      cloneCompleted: false, agentCreated: false, agentStarted: false,
+    };
+    await f.store.update((state) => {
+      state.receipts.push(...preserved);
+      fill(state, (i) => earlier('completed', recent + i), layout);
+      // Account for the serialized reservation and platform-dependent path lengths.
+      const remaining = () => IMPORT_STATE_MAX_BYTES - freeBytes - bytes(state, layout);
+      state.receipts.push(next);
+      while (remaining() < 0) state.receipts.splice(-2, 1);
+      state.receipts.at(-2)!.plan.destination += 'x'.repeat(remaining());
+      state.receipts.pop();
+    });
+    return f.store.get();
+  }
+
+  it('persists checkout and registration when the reserved receipt nearly fills the ledger', async () => {
+    const plan = await preview(f);
+    const stopped = earlier('failed', recent + 2);
+    stopped.plan.destination += 'x'.repeat(1000);
+    const live: ImportReceipt = { ...earlier('completed', recent), phase: 'fetching', cloneCompleted: false, projectId: undefined };
+    const before = await fillForReservation(plan, 8, 'compact', stopped, live);
+    const result = await f.service.start('dispatcher', plan.id, plan.destination, authorized);
+    if (result.status !== 'started') throw new Error('expected started');
+    await expect(finished(f.service, result.receipt.id)).resolves.toMatchObject({ phase: 'completed', cloneCompleted: true });
+    const after = await f.store.get();
+    expect(after.receipts.filter((r) => r.id !== result.receipt.id)).toEqual(before.receipts.filter((r) => r.id !== stopped.id));
+  });
+
+  it.each([true, false])('completes with 700 bytes remaining after reservation (stopped receipt: %s)', async (hasStopped) => {
+    const plan = await preview(f);
+    const before = await fillForReservation(plan, 700, 'pretty', ...(hasStopped ? [earlier('failed', recent)] : []));
+    const result = await f.service.start('dispatcher', plan.id, plan.destination, authorized);
+    if (result.status !== 'started') throw new Error('expected started');
+    await expect(finished(f.service, result.receipt.id)).resolves.toMatchObject({ phase: 'completed' });
+    expect((await f.store.get()).receipts.filter((r) => r.id !== result.receipt.id)).toEqual(before.receipts);
+  });
+
+  it.each([
+    { layout: 'pretty', freeBytes: 1870, admitImport: true },
+    { layout: 'compact', freeBytes: 3200, admitImport: true },
+    { layout: 'compact', freeBytes: 1900, admitImport: false },
+  ] as const)('protects an admitted agent link ($layout, $freeBytes bytes)', async ({ layout, freeBytes, admitImport }) => {
+    const plan = await preview(f);
+    const previous = earlier('completed', recent);
+    // The agent callback is controlled here so the test isolates receipt capacity and write order.
+    vi.spyOn(f.service, 'projectForAgent').mockResolvedValue({
+      id: previous.projectId!, name: 'earlier', path: previous.plan.destination,
+    });
+    await fillForReservation(plan, freeBytes, layout, previous);
+    const creating = deferredVoid();
+    const releaseAgent = deferredVoid();
+    const registering = deferredVoid();
+    const releaseImport = deferredVoid();
+    lifetime.releases.push(releaseAgent.resolve, releaseImport.resolve);
+    const created = { id: 'a'.repeat(200) } as DurableAgentConfig;
+    const agent = owner().observeDirect(f.service.createAgentOnce('dispatcher', previous.id, 'a'.repeat(64), async () => [], async () => {
+      creating.resolve();
+      await releaseAgent.promise;
+      return created;
+    }));
+    const outcome = Promise.allSettled([agent]);
+    f.register.mockImplementationOnce(async (folder) => {
+      registering.resolve();
+      await releaseImport.promise;
+      return { project: { id: 'project', name: 'imported', path: folder }, created: true, gitignore: 'updated' };
+    });
+    try {
+      await creating.promise;
+      const startImport = f.service.start('dispatcher', plan.id, plan.destination, authorized);
+      if (admitImport) {
+        const result = await startImport;
+        if (result.status !== 'started') throw new Error('expected started');
+        await registering.promise;
+        releaseAgent.resolve();
+        expect(await outcome).toEqual([{ status: 'fulfilled', value: created }]);
+        releaseImport.resolve();
+        await expect(finished(f.service, result.receipt.id)).resolves.toMatchObject({ phase: 'completed' });
+      } else {
+        await expect(startImport).rejects.toMatchObject({ reason: 'history_limit' });
+        expect(fs.existsSync(f.destination)).toBe(false);
+        releaseAgent.resolve();
+        expect(await outcome).toEqual([{ status: 'fulfilled', value: created }]);
+      }
+      expect((await f.store.get()).receipts.find((r) => r.id === previous.id)?.agentCreation).toMatchObject({
+        phase: 'completed', agentId: created.id,
+      });
+    } finally {
+      releaseAgent.resolve();
+      releaseImport.resolve();
+    }
+  });
+
+  it('refuses before checkout or history writes when only the reserved receipt fits', async () => {
+    const plan = await preview(f);
+    await fillForReservation(plan, 8, 'compact');
+    const file = path.join(f.work, 'state.json');
+    const before = fs.readFileSync(file);
+    await expect(f.service.start('dispatcher', plan.id, plan.destination, authorized)).rejects.toMatchObject({
+      reason: 'history_limit', message: expect.stringContaining('Import history reached its byte limit'),
+    });
+    expect(fs.readFileSync(file)).toEqual(before);
+    expect(f.runner.run).not.toHaveBeenCalled();
+    expect(fs.existsSync(f.destination)).toBe(false);
+  });
+
+  it('protects space for a late failure receipt against a concurrent preview', async () => {
+    const plan = await preview(f);
+    const stopped = earlier('failed', recent + 1);
+    stopped.plan.destination += 'x'.repeat(1000);
+    await fillForReservation(plan, 8, 'compact', stopped);
+    const registering = deferredVoid();
+    const release = deferredVoid();
+    lifetime.releases.push(release.resolve);
+    const projectId = '\ud800'.repeat(200);
+    f.register.mockImplementationOnce(async (folder) => {
+      registering.resolve();
+      await release.promise;
+      return { project: { id: projectId, name: 'imported', path: folder }, created: true, gitignore: 'failed' };
+    });
+    const result = await f.service.start('dispatcher', plan.id, plan.destination, authorized);
+    if (result.status !== 'started') throw new Error('expected started');
+    try {
+      await registering.promise;
+      await expect(f.service.preview('dispatcher', {
+        url: f.url, destination: path.join(f.work, 'another-preview'),
+      })).rejects.toMatchObject({ reason: 'history_limit' });
+    } finally {
+      release.resolve();
+    }
+    await expect(finished(f.service, result.receipt.id)).resolves.toMatchObject({
+      phase: 'partial', cloneCompleted: true, projectId, gitignore: 'failed', reason: 'gitignore_failed', failedAt: 'registering',
+    });
+    expect((await f.store.get()).plans.map((p) => p.id)).toEqual([plan.id]);
+  });
 
   it('a ledger full of completed imports still refuses, and keeps them all', async () => {
     await f.store.update((state) => fill(state, (i) => earlier('completed', i)));
@@ -876,7 +1017,7 @@ describe('QA engine regressions with real Git and harmless isolated markers', { 
       const released = new Promise<void>((resolve) => { resume = resolve; });
       lifetime.releases.push(() => { resume(); arrived(); });
       const original = f.runner.remote;
-      f.runner.remote = vi.fn(async (...args) => {
+      f.runner.remote = vi.fn<ImportGit['remote']>(async (...args) => {
         const result = await original(...args);
         if ((await f.store.get()).receipts.some((entry) => entry.phase === 'registering')) finalRemoteChecked = true;
         return result;
@@ -921,7 +1062,7 @@ describe('QA engine regressions with real Git and harmless isolated markers', { 
       const paused = new Promise<void>((resolve) => { release = resolve; });
       lifetime.releases.push(() => { release(); entered(); });
       const remote = f.runner.remote;
-      f.runner.remote = vi.fn(async (...args) => {
+      f.runner.remote = vi.fn<ImportGit['remote']>(async (...args) => {
         const result = await remote(...args);
         if ((await f.store.get()).receipts.some((receipt) => receipt.phase === 'registering')) finalRemote = true;
         return result;
@@ -950,7 +1091,7 @@ describe('QA engine regressions with real Git and harmless isolated markers', { 
     let finalRemote = false;
     let injected = false;
     const remote = f.runner.remote;
-    f.runner.remote = vi.fn(async (...args) => {
+    f.runner.remote = vi.fn<ImportGit['remote']>(async (...args) => {
       const result = await remote(...args);
       if ((await f.store.get()).receipts.some((receipt) => receipt.phase === 'registering')) finalRemote = true;
       return result;

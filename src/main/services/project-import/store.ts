@@ -15,6 +15,12 @@ export const IMPORT_STATE_MAX_BYTES = 128 * 1024;
 export const IMPORT_HISTORY_MAX = 32;
 const PHASES = new Set([...ACTIVE_PHASES, 'completed', 'partial', 'cancelled', 'interrupted', 'failed']);
 const ID = /^[a-f0-9-]{36}$/;
+const DIRECTORY_IDENTITY_MAX = 100;
+const LINK_ID_MAX = 200;
+// A lone surrogate takes six JSON bytes per code unit.
+const LARGEST_LINK_ID = '\ud800'.repeat(LINK_ID_MAX);
+const REASON_MAX = 100;
+const REASON = new RegExp(`^[a-z_]{1,${REASON_MAX}}$`);
 const HASH = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
 async function verifyMissingParent(file: string): Promise<void> {
@@ -67,19 +73,19 @@ function validReceipt(value: unknown): value is ImportReceipt {
     && typeof value.phase === 'string' && PHASES.has(value.phase)
     && typeof value.updatedAt === 'number' && Number.isSafeInteger(value.updatedAt)
     && typeof value.cloneCompleted === 'boolean' && value.agentCreated === false && value.agentStarted === false
-    && (value.directoryIdentity === undefined || boundedString(value.directoryIdentity, 100))
-    && (value.projectId === undefined || boundedString(value.projectId, 200))
+    && (value.directoryIdentity === undefined || boundedString(value.directoryIdentity, DIRECTORY_IDENTITY_MAX))
+    && (value.projectId === undefined || boundedString(value.projectId, LINK_ID_MAX))
     && (value.gitignore === undefined || ['updated', 'unchanged', 'failed'].includes(String(value.gitignore)))
-    && (value.reason === undefined || (typeof value.reason === 'string' && /^[a-z_]{1,100}$/.test(value.reason)))
+    && (value.reason === undefined || (typeof value.reason === 'string' && REASON.test(value.reason)))
     && (value.failedAt === undefined || (typeof value.failedAt === 'string' && PHASES.has(value.failedAt)))
     && (value.agentCreation === undefined || (isRecord(value.agentCreation)
       && onlyKeys(value.agentCreation, ['key', 'requestId', 'phase', 'agentId'])
       && typeof value.agentCreation.key === 'string' && /^[a-f0-9]{64}$/.test(value.agentCreation.key)
       && typeof value.agentCreation.requestId === 'string' && ID.test(value.agentCreation.requestId)
       && ['reserved', 'completed', 'failed'].includes(String(value.agentCreation.phase))
-      && (value.agentCreation.agentId === undefined || boundedString(value.agentCreation.agentId, 200))
+      && (value.agentCreation.agentId === undefined || boundedString(value.agentCreation.agentId, LINK_ID_MAX))
       && (value.agentCreation.receiptSaved === undefined || (value.agentCreation.receiptSaved === false && value.agentCreation.phase === 'completed'))
-      && (value.agentCreation.phase !== 'completed' || boundedString(value.agentCreation.agentId, 200))))
+      && (value.agentCreation.phase !== 'completed' || boundedString(value.agentCreation.agentId, LINK_ID_MAX))))
     && (value.retirement === undefined || (isRecord(value.retirement)
       && onlyKeys(value.retirement, ['id', 'importId', 'agentId', 'destination', 'directoryIdentity', 'project', 'outcome', 'reviewedAt', 'phase'])
       && typeof value.retirement.id === 'string' && ID.test(value.retirement.id)
@@ -104,8 +110,24 @@ export function isLiveReceipt(receipt: ImportReceipt): boolean {
   return ACTIVE_PHASES.has(receipt.phase) && !receipt.retirement;
 }
 
-function encodedBytes(state: ImportState): number {
-  return Buffer.byteLength(`${JSON.stringify(state, null, 2)}\n`, 'utf8');
+function historyByteLimit(): ImportError {
+  return new ImportError('history_limit', 'Import history reached its byte limit. Existing imports are preserved; no new filesystem operation was started. Clubhouse drops only stopped attempts that downloaded nothing; other outcomes are kept.');
+}
+
+/** Size every field the running import can add, including a failure after registration. */
+function largestImportReceipt(receipt: ImportReceipt): ImportReceipt {
+  return {
+    ...receipt,
+    phase: 'checking_out',
+    updatedAt: -Number.MAX_SAFE_INTEGER,
+    directoryIdentity: '0'.repeat(DIRECTORY_IDENTITY_MAX), // directoryIdentity() emits ASCII.
+    cloneCompleted: false,
+    projectId: LARGEST_LINK_ID,
+    gitignore: 'unchanged',
+    reason: 'x'.repeat(REASON_MAX),
+    failedAt: 'checking_out',
+    progress: 100,
+  };
 }
 
 /** How long a stopped attempt that downloaded nothing stays listed. */
@@ -127,18 +149,42 @@ function neverDownloaded(r: ImportReceipt): boolean {
 export function dropStoppedAttempts(state: ImportState, now: number, running: (importId: string) => boolean): void {
   const stopped = state.receipts.filter((r) => neverDownloaded(r) && !running(r.id)).sort((a, b) => a.updatedAt - b.updatedAt);
   for (const receipt of stopped) {
-    if (now - receipt.updatedAt < STOPPED_ATTEMPT_KEPT_MS && encodedBytes(state) <= IMPORT_STATE_MAX_BYTES) return;
+    if (now - receipt.updatedAt < STOPPED_ATTEMPT_KEPT_MS && fitsByteLimit(JSON.stringify(state))) return;
     state.receipts = state.receipts.filter((r) => r !== receipt);
     state.plans = state.plans.filter((p) => p.id !== receipt.plan.id);
   }
 }
 
+/** Check whether all admitted work can finish, applying future eviction to a copy only. */
+export function assertHistoryCapacity(
+  state: ImportState, now: number, protectedReceipt: (id: string) => boolean,
+  activeImportId: string | undefined, creatingAgent: (id: string, requestId: string) => boolean,
+): void {
+  const projected = {
+    ...state,
+    receipts: state.receipts.map((receipt) => {
+      if (receipt.id === activeImportId && isLiveReceipt(receipt)) return largestImportReceipt(receipt);
+      if (receipt.agentCreation?.phase === 'reserved' && creatingAgent(receipt.id, receipt.agentCreation.requestId)) {
+        return { ...receipt, agentCreation: { ...receipt.agentCreation, phase: 'completed' as const, agentId: LARGEST_LINK_ID } };
+      }
+      return receipt;
+    }),
+  };
+  dropStoppedAttempts(projected, now, protectedReceipt);
+  if (!fitsByteLimit(JSON.stringify(projected))) throw historyByteLimit();
+}
+
+function fitsByteLimit(body: string): boolean {
+  return Buffer.byteLength(body, 'utf8') <= IMPORT_STATE_MAX_BYTES;
+}
+
 export function encodeImportState(state: ImportState): string {
-  const body = `${JSON.stringify(state, null, 2)}\n`;
-  if (Buffer.byteLength(body, 'utf8') > IMPORT_STATE_MAX_BYTES) {
-    throw new ImportError('history_limit', 'Import history reached its byte limit. Existing imports are preserved; no new filesystem operation was started. Clubhouse drops only stopped attempts that downloaded nothing; other outcomes are kept.');
-  }
-  return body;
+  const pretty = `${JSON.stringify(state, null, 2)}\n`;
+  if (fitsByteLimit(pretty)) return pretty;
+  // The version-1 reader accepts either layout. Drop whitespace before any history.
+  const compact = JSON.stringify(state);
+  if (fitsByteLimit(compact)) return compact;
+  throw historyByteLimit();
 }
 
 export function decodeImportState(raw: string): ImportState {
