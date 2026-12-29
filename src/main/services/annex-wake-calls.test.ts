@@ -33,7 +33,7 @@ vi.mock('./clubhouse-mcp/grant-check', () => ({
   outgoingRemoteToolRefusal: () => undefined, remoteDirectionPermits: () => peer.permitted,
 }));
 vi.mock('./agent-registry', () => ({}));
-vi.mock('./agent-config', () => ({}));
+vi.mock('./agent-config-queries', () => ({}));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./annex-agent-call-outbox', () => ({}));
 

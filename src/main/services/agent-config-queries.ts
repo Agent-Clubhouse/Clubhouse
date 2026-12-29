@@ -1,7 +1,8 @@
 /**
  * Looking up saved agents: lists, one agent, what is known without reading the disk, and the backup's list,
  * which can be restored. Apart from that restore, nothing here changes them. A read says when it can't vouch
- * for every record, so that nothing is decided from a partial list. Import these from `agent-config.ts`.
+ * for every record, so that nothing is decided from a partial list. Import through `agent-config.ts` for
+ * creation recovery. Cache-only callers can import here without loading the agent launcher.
  */
 import { readStateFile, readStateFileWithBackup } from '../util/state-file-backup';
 import { validateStoredExecutionPolicy } from '../../shared/execution-policy';

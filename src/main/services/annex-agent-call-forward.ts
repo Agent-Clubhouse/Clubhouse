@@ -4,7 +4,7 @@ import { formatAgentAddress, parseAgentAddress } from '../../shared/agent-addres
 import type { AnnexCallContext } from '../../shared/annex-delivery';
 import type { AgentAddress as ConnectionEnd } from '../../shared/connection-grants';
 import { federationRefusalText } from '../../shared/dispatcher-federation-requests';
-import { peekCachedDurableConfig } from './agent-config';
+import { peekCachedDurableConfig } from './agent-config-queries';
 import { agentRegistry } from './agent-registry';
 import { type AgentCallBody, isContext, payloadHash } from './annex-agent-call-body';
 import { hit, isReadTool, LOOP_LIMIT, LOOP_MESSAGE, LOOP_TOOLS, pairKey, QUEUED_TOOLS } from './annex-agent-call-limits';

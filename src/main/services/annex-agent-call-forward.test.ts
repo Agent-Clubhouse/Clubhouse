@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextFederationDepth } from '../../shared/dispatcher-federation-requests';
+import { peekCachedDurableConfig } from './agent-config-queries';
 import { forwardPreparedAgentCall as forward } from './annex-agent-call-forward';
 import { limits, LOOP_LIMIT, LOOP_MESSAGE, pairKey } from './annex-agent-call-limits';
 import { flushOutbox } from './annex-agent-call-outbox';
@@ -9,11 +10,11 @@ import { type AnnexDeliveryStore, type DeliveryFile, deliveryHash } from './anne
 import { textResult } from './clubhouse-mcp/tool-result';
 import type { McpToolResult } from './clubhouse-mcp/types';
 import { setFederationLookup, setFederationRequestRouter } from './dispatcher-federation-policy';
+import { heldAgentIdentityKey } from './held-agent-identity';
 
 const env = vi.hoisted(() => ({
   self: Array(16).fill('aa').join(':'), machine: Array(16).fill('bb').join(':'),
   epoch: 'remote', member: true, pending: false, active: true, trust: true, direction: 1,
-  identity: { projectPath: 'project', identity: 'saved', namespace: 'ns' },
 }));
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: env.self }) }));
 vi.mock('./annex-network-membership', () => ({ ownPairing: () => ({ id: 'local' }) }));
@@ -26,8 +27,10 @@ vi.mock('./connection-grants-store', () => ({
   connectionAuthority: () => ({ revision: env.direction }), getConnectionDirection: () => ({}), connectionDirectionActive: () => env.active,
 }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: (id: string) => id === 'sender' ? { projectPath: 'project' } : undefined } }));
-vi.mock('./agent-config', () => ({ peekCachedDurableConfig: () => undefined }));
-vi.mock('./held-agent-identity', () => ({ readHeldAgentIdentity: () => env.identity }));
+vi.mock('./agent-config-queries', () => ({ peekCachedDurableConfig: vi.fn(() => null) }));
+vi.mock(import('./held-agent-identity'), async original => ({
+  ...await original(), readHeldAgentIdentity: () => identity,
+}));
 vi.mock('./clubhouse-mcp/grant-check', () => ({
   isConfigurationReadTool: () => false, isRemoteDispatcherNewsTool: () => false,
   outgoingRemoteToolRefusal: (tool: string) => tool === 'blocked' ? 'Disabled by policy' : undefined,
@@ -40,6 +43,8 @@ vi.mock('./annex-agent-call-outbox', async importOriginal => ({
 }));
 
 const machine = env.machine, target = 'agent@' + machine;
+const sender = { id: 'sender', name: 'Sender', color: 'blue', createdAt: 'original' };
+const identity = { projectPath: 'project', identity: heldAgentIdentityKey(sender), namespace: 'ns' };
 const self = env.self;
 const initial = deliveries;
 const post = vi.fn<AgentCallTransport['post']>();
@@ -179,10 +184,21 @@ describe('queued admission', () => {
     expect(deliveries.get().outbox).toHaveLength(2);
   });
 
-  it('binds a held message to the saved sender and surfaces a confirmed immediate outcome', async () => {
+  it('refuses a held message when the cached sender no longer matches the saved identity', async () => {
+    vi.mocked(peekCachedDurableConfig).mockReturnValueOnce({ ...sender, createdAt: 'replacement' });
+    const result = await send('send_message', { hold_if_sleeping: true, message: 'hi' }, () => true);
+    expect(result).toEqual(textResult('The saved sender changed; no held message was admitted.', true));
+    expect(peekCachedDurableConfig).toHaveBeenCalledExactlyOnceWith('project', 'sender');
+    expect(deliveries.get().outbox).toEqual([]);
+    expect(flushOutbox).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it.each([null, sender])('binds a held message to the saved sender and surfaces a confirmed immediate outcome (cache %j)', async cached => {
+    vi.mocked(peekCachedDurableConfig).mockReturnValueOnce(cached);
     vi.mocked(flushOutbox).mockImplementationOnce(async () => {
       await deliveries.update(file => {
-        expect(file.outbox[0].heldSender).toEqual(env.identity);
+        expect(file.outbox[0].heldSender).toEqual(identity);
         expect(file.outbox[0].body.heldMessage).toMatchObject({ version: 1 });
         Object.assign(file.deliveries[0], { state: 'delivered', result: textResult('accepted') });
         file.outbox = [];
