@@ -25,8 +25,9 @@ interface Batch {
   move: Move;
   messages: Messages;
   pending: Pending;
-  // Stable config reference across delivery writes, independent of write CAS.
-  projection: { pending: boolean; reference: string };
+  // Config may still point to an earlier move. Only projected advances
+  // committed, even across multiple replacements before acknowledgement.
+  projection: { pending: boolean; reference: string; committed: string | null };
 }
 interface Outcome { intent: SavedChatIntent; outcomeOf: string }
 type Ready = Batch & ({ phase: 'saved' } | ({ phase: 'unsent' } & Outcome));
@@ -152,9 +153,11 @@ function validateState(state: State) {
     return validateMessages(state.messages, true);
   }
   const { move, messages, pending, projection } = state;
-  fields(projection, ['pending', 'reference']);
+  fields(projection, ['pending', 'reference', 'committed']);
   check(typeof projection.pending === 'boolean');
   generation(projection.reference);
+  if (projection.committed !== null) generation(projection.committed);
+  if (!projection.pending) check(projection.committed === projection.reference);
   fields(pending, [], ['bootstrapId', 'missionId']);
   if (pending.bootstrapId !== undefined) id(pending.bootstrapId);
   if (pending.missionId !== undefined) id(pending.missionId);
@@ -168,6 +171,7 @@ function validateState(state: State) {
     fields(state, [...batch, 'prior']);
     check(projection.pending);
     const { prior } = state;
+    check(projection.committed === (prior?.projection.committed ?? null));
     if (prior !== null) {
       check(prior.phase === 'saved' || prior.phase === 'unsent');
       validateState(prior);
@@ -240,13 +244,16 @@ function mergeParts(previous: Pending, parts: Pending): Pending {
 /** Recovery can follow a config reference over an attempt and its outcome.
  * Only the latest journal generation ever authorizes a write. */
 export function references(record: InputRecord, expected: string): boolean {
+  generation(expected);
   const { state } = record;
   if (record.generation === expected) return true;
-  if ('projection' in state && state.projection.reference === expected) return true;
-  if ('outcomeOf' in state && state.outcomeOf === expected) return true;
+  if (!('projection' in state)) return false;
+  if (state.projection.committed === expected || state.projection.reference === expected) return true;
+  if ('outcomeOf' in state && state.projection.pending && state.outcomeOf === expected) return true;
   if (state.phase !== 'staged' || !state.prior) return false;
-  return state.prior.projection.reference === expected
-    || (state.prior.phase === 'unsent' && state.prior.outcomeOf === expected);
+  const { prior } = state;
+  return prior.projection.reference === expected
+    || (prior.phase === 'unsent' && prior.projection.pending && prior.outcomeOf === expected);
 }
 
 export function validateSettlement(intent: SavedChatIntent, result: SavedChatOutcome) {
@@ -266,7 +273,7 @@ function transition(state: State, change: InputChange, previous: string, revisio
       return {
         phase: 'staged', prior, move: change.move, messages: [...(prior?.messages ?? []), ...change.messages],
         pending: mergeParts(prior?.pending ?? {}, change.pending ?? {}),
-        projection: { pending: true, reference: revision },
+        projection: { pending: true, reference: revision, committed: prior?.projection.committed ?? null },
       };
     }
     case 'promote':
@@ -291,7 +298,7 @@ function transition(state: State, change: InputChange, previous: string, revisio
     case 'projected': {
       check(state.phase === 'saved' || state.phase === 'unsent' || state.phase === 'confirmed' || state.phase === 'uncertain');
       check(state.move.moveId === change.moveId && state.projection.pending);
-      const projection = { reference: previous, pending: false };
+      const projection = { reference: previous, pending: false, committed: previous };
       if (state.phase === 'unsent' || state.phase === 'uncertain') return { ...state, projection };
       const pending = { ...state.pending };
       let messages = state.messages;

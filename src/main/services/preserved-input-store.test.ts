@@ -386,3 +386,96 @@ describe('private journal integrity', () => {
     expect(await files.current.read('agent')).toBe('replacement');
   });
 });
+
+describe('config reference lifetime', () => {
+  const recover = (reference: string) => new PreservedInputStore().recover(owner, reference);
+  const replace = (generation: string, moveId: string) =>
+    store.change(owner, generation, { ...stage, messages: [], move: { ...move, moveId } });
+  const project = (generation: string, moveId: string) => store.change(owner, generation, { type: 'projected', moveId });
+
+  it('refuses an absent or inconsistent committed reference', async () => {
+    const first = await saved();
+    await expect(recover(null)).rejects.toThrow();
+    const committed = await project(first.generation, move.moveId);
+    const staged = await replace(committed.generation, 'second');
+    const raw = JSON.parse(await files.current.read('agent'));
+    for (const value of [null, '-'.repeat(36), staged.generation]) {
+      raw.state.projection.committed = value;
+      await files.current.write('agent', JSON.stringify(raw));
+      await expect(restart()).rejects.toThrow();
+    }
+  });
+
+  it('keeps a partial confirmation config when the remaining batch moves again', async () => {
+    const ready = await saved();
+    const bootstrap = { ...intent, savedIds: [] };
+    const attempt = await store.change(owner, ready.generation, { type: 'attempt', intent: bootstrap });
+    const done = await store.change(owner, attempt.generation, { type: 'settle', result: { ...result, ...bootstrap } });
+    const committed = await project(done.generation, move.moveId);
+    const staged = await replace(committed.generation, 'second');
+    const second = await store.change(owner, staged.generation, { type: 'promote', moveId: 'second' });
+    expect(await recover(done.generation)).toMatchObject({ state: { messages: [row], pending: {} } });
+    await expect(recover(attempt.generation)).rejects.toThrow();
+    await project(second.generation, 'second');
+    await expect(recover(done.generation)).rejects.toThrow();
+  });
+
+  it('keeps the committed reference until the next config commit, including a failed acknowledgement', async () => {
+    const first = await saved();
+    const committed = await project(first.generation, move.moveId);
+    const staged = await replace(committed.generation, 'second');
+    expect(await recover(first.generation)).toMatchObject({ disposition: 'reconcile' });
+    const second = await store.change(owner, staged.generation, { type: 'promote', moveId: 'second' });
+    expect(await recover(first.generation)).toMatchObject(second);
+    await expect(project(first.generation, 'second')).rejects.toThrow();
+    vi.spyOn(files.current, 'write').mockRejectedValueOnce(new Error('disk'));
+    await expect(project(second.generation, 'second')).rejects.toThrow();
+    expect(await recover(first.generation)).toMatchObject(second);
+    expect(await recover(second.generation)).toMatchObject(second);
+    const projected = await project(second.generation, 'second');
+    expect(await recover(second.generation)).toMatchObject(projected);
+    await expect(recover(first.generation)).rejects.toThrow();
+    await expect(recover(staged.generation)).rejects.toThrow();
+  });
+
+  it.each(['unsent', 'confirmed', 'uncertain'] as const)('retains the committed reference through a replacement %s outcome', async status => {
+    const first = await saved();
+    const committed = await project(first.generation, move.moveId);
+    const staged = await replace(committed.generation, 'second');
+    const second = await store.change(owner, staged.generation, { type: 'promote', moveId: 'second' });
+    const attempt = await store.change(owner, second.generation, { type: 'attempt', intent });
+    expect(await recover(first.generation)).toMatchObject({ disposition: 'held' });
+    const outcome = await store.change(owner, attempt.generation, { type: 'settle', result: { ...result, status } });
+    for (const ref of [first.generation, staged.generation, attempt.generation, outcome.generation]) {
+      expect(await recover(ref)).toMatchObject(outcome);
+    }
+    const projected = await project(outcome.generation, 'second');
+    await expect(recover(first.generation)).rejects.toThrow();
+    await expect(recover(attempt.generation)).rejects.toThrow();
+    if (status === 'confirmed') expect(projected.disposition).toBe('idle');
+    else expect(await recover(outcome.generation)).toMatchObject(projected);
+  });
+
+  it('preserves the last committed reference across multiple unprojected moves, retries and rollback', async () => {
+    const first = await saved();
+    const committed = await project(first.generation, move.moveId);
+    const staged = await replace(committed.generation, 'second');
+    const second = await store.change(owner, staged.generation, { type: 'promote', moveId: 'second' });
+    const attempt = await store.change(owner, second.generation, { type: 'attempt', intent });
+    const unsent = await store.change(owner, attempt.generation, { type: 'settle', result: { ...result, status: 'unsent' } });
+    const third = await replace(unsent.generation, 'third');
+    expect(await recover(first.generation)).toMatchObject({ disposition: 'reconcile' });
+    const restored = await store.change(owner, third.generation, { type: 'rollback', moveId: 'third', retains: () => true });
+    expect(await recover(first.generation)).toMatchObject({ state: unsent.state });
+    await expect(recover(third.generation)).rejects.toThrow();
+    const retry = await store.change(owner, restored.generation, { type: 'attempt', intent: { ...intent, attemptId: 'retry' } });
+    const refused = await store.change(owner, retry.generation, {
+      type: 'settle', result: { ...result, attemptId: 'retry', status: 'unsent' },
+    });
+    const fourth = await replace(refused.generation, 'fourth');
+    const ready = await store.change(owner, fourth.generation, { type: 'promote', moveId: 'fourth' });
+    expect(await recover(first.generation)).toMatchObject(ready);
+    await project(ready.generation, 'fourth');
+    await expect(recover(first.generation)).rejects.toThrow();
+  });
+});
