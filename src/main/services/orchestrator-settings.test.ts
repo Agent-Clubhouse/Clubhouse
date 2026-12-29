@@ -1,26 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import * as path from 'path';
 
-vi.mock('electron', () => ({
-  app: { getPath: () => '/tmp/test-app' },
-}));
-
-vi.mock('fs', async () => {
-  const { atomicFsPromises } = await import('../../../test/atomic-fs-mock');
-  const writeFile = vi.fn(async () => {});
-  return {
-    existsSync: vi.fn(() => false),
-    readFileSync: vi.fn(() => { throw new Error('ENOENT'); }),
-    promises: {
-      ...atomicFsPromises(writeFile),
-      writeFile,
-    },
-  };
-});
+vi.mock('fs', async () => (await import('../../../test/atomic-fs-mock')).settingsFs());
 
 import * as fs from 'fs';
+import { settingsFile } from './__test-utils__/settings-file.qa';
 import { resetAllSettingsStoresForTests } from './settings-store';
 import {
+  type OrchestratorSettings,
   getSettings,
   saveSettings,
   autoDetectDefaults,
@@ -33,15 +19,13 @@ import {
   isAntigravityHeldOff,
 } from './orchestrator-settings';
 
+const file = settingsFile('orchestrator-settings.json', getSettings);
+
 describe('orchestrator-settings', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    resetAllSettingsStoresForTests();
-  });
+  beforeEach(resetAllSettingsStoresForTests);
 
   describe('getSettings', () => {
     it('returns defaults when no file exists', async () => {
-      vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
       const result = getSettings();
       expect(result).toEqual({ enabled: ['claude-code'] });
     });
@@ -55,9 +39,7 @@ describe('orchestrator-settings', () => {
     });
 
     it('returns defaults on corrupt JSON', async () => {
-      vi.mocked(fs.readFileSync).mockReturnValue('{{invalid');
-      vi.mocked(fs.existsSync).mockReturnValue(true);
-      const result = getSettings();
+      const result = file.readCorrupt('{{invalid');
       expect(result).toEqual({ enabled: ['claude-code'] });
     });
 
@@ -74,38 +56,28 @@ describe('orchestrator-settings', () => {
     });
 
     it('reads from the correct file path', async () => {
-      vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
       getSettings();
-      expect(vi.mocked(fs.readFileSync)).toHaveBeenCalledWith(
-        path.join('/tmp/test-app', 'orchestrator-settings.json'),
-        'utf-8',
-      );
+      file.expectRead();
     });
   });
 
   describe('saveSettings', () => {
     it('writes settings as JSON', async () => {
       await saveSettings({ enabled: ['claude-code', 'copilot'] });
-      expect(vi.mocked(fs.promises.writeFile)).toHaveBeenCalledWith(
-        expect.stringContaining('orchestrator-settings.json'),
-        expect.any(String),
-        'utf-8',
-      );
-      const written = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
+      const written = file.written();
       expect(written.enabled).toEqual(['claude-code', 'copilot']);
     });
 
     it('round-trips: saved settings can be read back', async () => {
       const settings = { enabled: ['provider-a', 'provider-b'] };
       await saveSettings(settings);
-      const written = vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string;
-      vi.mocked(fs.readFileSync).mockReturnValue(written);
       expect(getSettings()).toEqual(settings);
+      expect(file.reload()).toEqual(settings);
     });
 
     it('can save empty enabled list', async () => {
       await saveSettings({ enabled: [] });
-      const written = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
+      const written = file.written();
       expect(written.enabled).toEqual([]);
     });
   });
@@ -123,7 +95,7 @@ describe('orchestrator-settings', () => {
       });
 
       it('honours an explicit preference over the default', () => {
-        const settings = { enabled: [], hookServerEnabled: { 'claude-code': false, 'copilot-cli': true } };
+        const settings: OrchestratorSettings = { enabled: [], hookServerEnabled: { 'claude-code': false, 'copilot-cli': true } };
         expect(resolveHookServerEnabled(settings, 'claude-code')).toBe(false);
         expect(resolveHookServerEnabled(settings, 'copilot-cli')).toBe(true);
       });
@@ -131,7 +103,6 @@ describe('orchestrator-settings', () => {
 
     describe('isHookServerEnabled (from persisted store)', () => {
       it('reads the default when nothing is persisted', () => {
-        vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
         expect(isHookServerEnabled('claude-code')).toBe(true);
         expect(isHookServerEnabled('copilot-cli')).toBe(false);
       });
@@ -153,7 +124,7 @@ describe('orchestrator-settings', () => {
         expect(updated.enabled).toEqual(['claude-code', 'copilot-cli']);
         expect(updated.hookServerEnabled).toEqual({ 'claude-code': true, 'copilot-cli': true });
 
-        const written = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
+        const written = file.written();
         expect(written.enabled).toEqual(['claude-code', 'copilot-cli']);
         expect(written.hookServerEnabled).toEqual({ 'claude-code': true, 'copilot-cli': true });
       });
@@ -183,7 +154,6 @@ describe('orchestrator-settings', () => {
     it('enables all available providers on fresh install', async () => {
       // No settings file on disk
       vi.mocked(fs.existsSync).mockReturnValue(false);
-      vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
 
       await autoDetectDefaults([
         makeProvider('claude-code', true),
@@ -191,14 +161,13 @@ describe('orchestrator-settings', () => {
         makeProvider('codex-cli', false),
       ]);
 
-      const written = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
+      const written = file.written();
       expect(written.enabled).toEqual(['claude-code', 'copilot-cli']);
       expect(written.autoDetected).toBe(true);
     });
 
     it('enables only the single available provider on fresh install', async () => {
       vi.mocked(fs.existsSync).mockReturnValue(false);
-      vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
 
       await autoDetectDefaults([
         makeProvider('claude-code', false),
@@ -206,14 +175,13 @@ describe('orchestrator-settings', () => {
         makeProvider('codex-cli', false),
       ]);
 
-      const written = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
+      const written = file.written();
       expect(written.enabled).toEqual(['copilot-cli']);
       expect(written.autoDetected).toBe(true);
     });
 
     it('never enables or probes an experimental provider, even when it is the only one available', async () => {
       vi.mocked(fs.existsSync).mockReturnValue(false);
-      vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
       const antigravity = makeProvider('antigravity-cli', true);
 
       await autoDetectDefaults([
@@ -223,14 +191,13 @@ describe('orchestrator-settings', () => {
         antigravity,
       ]);
 
-      const written = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
+      const written = file.written();
       expect(written.enabled).toEqual(['claude-code']);
       expect(antigravity.checkAvailability).not.toHaveBeenCalled();
     });
 
     it('enables existing providers exactly as before when Antigravity is registered too', async () => {
       vi.mocked(fs.existsSync).mockReturnValue(false);
-      vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
 
       await autoDetectDefaults([
         makeProvider('claude-code', true),
@@ -239,13 +206,12 @@ describe('orchestrator-settings', () => {
         makeProvider('antigravity-cli', true),
       ]);
 
-      const written = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
+      const written = file.written();
       expect(written.enabled).toEqual(['claude-code', 'copilot-cli']);
     });
 
     it('falls back to claude-code when no providers are found', async () => {
       vi.mocked(fs.existsSync).mockReturnValue(false);
-      vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
 
       await autoDetectDefaults([
         makeProvider('claude-code', false),
@@ -253,7 +219,7 @@ describe('orchestrator-settings', () => {
         makeProvider('codex-cli', false),
       ]);
 
-      const written = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
+      const written = file.written();
       expect(written.enabled).toEqual(['claude-code']);
       expect(written.autoDetected).toBe(true);
     });
@@ -276,7 +242,7 @@ describe('orchestrator-settings', () => {
       expect(providers[1].checkAvailability).not.toHaveBeenCalled();
 
       // Should have saved with the original enabled list plus autoDetected flag
-      const written = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
+      const written = file.written();
       expect(written.enabled).toEqual(['claude-code']);
       expect(written.autoDetected).toBe(true);
     });
@@ -294,7 +260,6 @@ describe('orchestrator-settings', () => {
 
     it('handles provider checkAvailability throwing', async () => {
       vi.mocked(fs.existsSync).mockReturnValue(false);
-      vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
 
       const throwingProvider = {
         id: 'broken',
@@ -306,7 +271,7 @@ describe('orchestrator-settings', () => {
         throwingProvider,
       ]);
 
-      const written = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
+      const written = file.written();
       expect(written.enabled).toEqual(['claude-code']);
       expect(written.autoDetected).toBe(true);
     });
