@@ -12,13 +12,17 @@ import { app } from 'electron';
 import { orIfMissing } from '../util/missing-file';
 import { chatTranscriptRoot } from './agent-runtime/chat-transcript';
 
+// Rollback alone needs the final metadata change and a live-custody check
+// in one event-loop turn. All preparation and directory syncing stay async.
+export type FileCommit = (apply: () => void) => void;
+
 export interface AgentOwnedFile {
   /** Replaces the file. Throws instead of writing through a link, or over a file that isn't plainly ours. */
-  write(agentId: string, payload: string): Promise<void>;
+  write(agentId: string, payload: string, commit?: FileCommit): Promise<void>;
   /** Missing files return null. Strict reads throw on unreadable, oversized or unsafe files. */
   read(agentId: string, options?: { strict?: boolean }): Promise<string | null>;
   /** Removes it if `matches` accepts. Strict removal reports errors other than a missing file. */
-  remove(agentId: string, matches?: (contents: string) => boolean, options?: { strict?: boolean }): Promise<void>;
+  remove(agentId: string, matches?: (contents: string) => boolean, options?: { strict?: boolean; commit?: FileCommit }): Promise<void>;
 }
 
 interface VerifiedDirChain {
@@ -166,12 +170,13 @@ export function agentOwnedFile(name: string, what: string, maxBytes: number): Ag
         await close();
         assertOwnedRegularFile(await fsp.lstat(file, { bigint: true }), stat);
         await assertDirChainUnchanged(chain);
-        await fsp.unlink(file);
+        if (options?.commit) options.commit(() => fs.unlinkSync(file));
+        else await fsp.unlink(file);
         await syncDirectoryBestEffort(chain.dir, chain.entries[chain.entries.length - 1].stat);
       }, options?.strict);
     },
 
-    async write(agentId, payload) {
+    async write(agentId, payload, commit) {
       const chain = await verifyOwnedDirChain(agentId, true);
       if (!chain) throw new Error(`Could not verify owned directory for ${what}`);
       const file = path.join(chain.dir, name);
@@ -200,8 +205,11 @@ export function agentOwnedFile(name: string, what: string, maxBytes: number): Ag
         await handle.close();
         handle = undefined;
 
-        await fsp.rename(tmp, file);
-        renamed = true;
+        if (commit) commit(() => { fs.renameSync(tmp, file); renamed = true; });
+        else {
+          await fsp.rename(tmp, file);
+          renamed = true;
+        }
         await syncDirectoryBestEffort(chain.dir, chain.entries[chain.entries.length - 1].stat);
       } finally {
         if (handle) await handle.close().catch((): void => undefined);

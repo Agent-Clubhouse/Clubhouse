@@ -1099,6 +1099,25 @@ describe('generic coalesced submission ownership (#5187)', () => {
     } finally { await cleanup(); }
   });
 
+  it('does not claim live custody when the event pump ended before close refused', async () => {
+    const { runtime, driver, cleanup } = await setup();
+    try {
+      await runtime.sendMessage('active', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'active', data: { trigger: 'prompt' } });
+      await flush();
+      await runtime.sendMessage('plain', { source: 'user', delivery: 'queued', clientQueue: true });
+      const hold = runtime.freezeQueueForStop({ preserve: true });
+      vi.spyOn(driver.last, 'close').mockImplementationOnce(async () => {
+        driver.last.exit();
+        await flush();
+        throw new Error('close refused');
+      });
+      await expect(runtime.stop({ throwOnFailure: true })).rejects.toThrow('close refused');
+      expect(hold.retainsQueue?.()).toBe(false);
+      hold.release(true);
+    } finally { await cleanup(); }
+  });
+
   it('restores the exact plain text item when the driver refuses close, then drains it once', async () => {
     const { runtime, driver, cleanup } = await setup();
     try {
@@ -1120,7 +1139,7 @@ describe('generic coalesced submission ownership (#5187)', () => {
     } finally { await cleanup(); }
   });
 
-  it.each(['clipped', 'attachment', 'scoped', 'task', 'upstream'] as const)('refuses %s work before taking custody', async kind => {
+  it.each(['clipped', 'attachment', 'scoped', 'task', 'upstream', 'voice'] as const)('refuses %s work before taking custody', async kind => {
     const { runtime, driver, cleanup } = await setup();
     try {
       await runtime.sendMessage('active', { source: 'user' });
@@ -1129,7 +1148,7 @@ describe('generic coalesced submission ownership (#5187)', () => {
       const held = await runtime.sendMessage(kind === 'attachment'
         ? [{ type: 'text', text: 'visible' }, { type: 'file', path: '/synthetic/attachment' }]
         : kind === 'clipped' ? 'a'.repeat(1001) : 'plain', {
-        source: kind === 'upstream' ? 'group_project' : 'user', delivery: 'queued', clientQueue: true,
+        source: kind === 'upstream' ? 'group_project' : kind === 'voice' ? 'voice' : 'user', delivery: 'queued', clientQueue: true,
         ...(kind === 'scoped' && { stillAllowed: () => {} }),
         ...(kind === 'task' && { taskId: 'owned' }),
       });

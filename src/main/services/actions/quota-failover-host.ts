@@ -30,7 +30,7 @@ import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import * as notifications from '../notification-service';
 import { listPendingForAgent } from '../annex-permission-queue';
-import { prepareQueueTransfer, type QueueTransfer } from '../preserved-queue-transfer';
+import { prepareQueueTransfer, retryTransferRollback, rollbackTransfer, type QueueTransfer } from '../preserved-queue-transfer';
 import { buildProviderMoveBootstrap, formatPreservedQueueChunk, MAX_PRESERVED_FILE_BYTES, readPreservedQueue, removePreservedQueueMessages } from '../provider-move-bootstrap';
 import { isProviderCoolingDownNow, peekProviderQuota } from '../provider-quota';
 import { appendSettingsAudit, withSettingsSurface } from '../settings-audit';
@@ -358,6 +358,9 @@ async function migrate(
     try {
       for (const target of targets) {
         if (!sameTarget(target, await getDurableConfig(target.path, target.id, { forLaunch: true }))) throw new Error(`${target.label} settings changed before failover.`);
+        if (target.runtime && await leases.get(target.id)!(() => retryTransferRollback(target.runtime!))) {
+          throw new Error('The previous transfer was undone. Retry the move.');
+        }
         const freeze = target.running ? target.runtime?.freezeQueueForStop?.({ preserve: true }) : undefined;
         if (target.running && !freeze) throw new Error(`${target.label} cannot safely preserve its chat queue.`);
         const transcriptSessionId = target.runtime?.getSessionId?.() ?? target.config.lastSessionId;
@@ -385,16 +388,16 @@ async function migrate(
     } finally {
       for (const item of prepared) {
         if (item.freeze?.retainsQueue?.()) item.stopStarted = false;
-        if (!item.stopStarted && item.target.runtime?.isRunning()) {
+        if (!item.stopStarted && item.target.runtime && item.freeze) {
+          const { runtime, id } = item.target;
+          const { freeze, transfer } = item;
           try {
-            await item.transfer?.rollback();
+            await leases.get(id)!(() => rollbackTransfer(runtime, freeze, transfer));
           } catch (error) {
             // telemetry-exempt: report after restoring the other roles, leaving this queue frozen.
-            failure = Object.assign(new Error('Could not restore the saved messages. The live queue remains frozen.'), { cause: error });
-            continue;
+            failure = error;
           }
-        }
-        item.freeze?.release(item.stopped);
+        } else item.freeze?.release(item.stopped || item.transfer?.written);
       }
     }
 

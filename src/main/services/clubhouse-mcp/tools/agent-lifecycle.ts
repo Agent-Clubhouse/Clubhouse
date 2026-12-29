@@ -20,7 +20,7 @@ import { prepareDirectRemoteWireInput } from '../../remote-turn-provenance';
 import { getAgentRuntime, terminalProcessIdentity } from '../../agent-runtime';
 import { isChatAgentBusy } from '../../agent-runtime/chat-busy';
 import { withAgentTransition, AgentTransitionError } from '../../agent-transition';
-import { prepareQueueTransfer, type QueueTransfer } from '../../preserved-queue-transfer';
+import { prepareQueueTransfer, retryTransferRollback, rollbackTransfer, type QueueTransfer } from '../../preserved-queue-transfer';
 import * as agentSystem from '../../agent-system';
 import { listHelpersEverywhere } from '../../helper-index';
 import { logFailure } from '../../log-failure';
@@ -234,6 +234,9 @@ async function sleepUnderLease({ callerId, targetId, targetName, force, assertAu
       // Freeze client-queue mutations across snapshot -> durable persist -> stop boundary
       // so queued work is neither lost nor double-replayed, and refuse to stop if persistence fails (#4765).
       const runtime = getAgentRuntime(targetId);
+      if (runtime && await retryTransferRollback(runtime)) {
+        return errorResult('The previous transfer was undone. Retry sleep if still needed.');
+      }
       const freeze = runtime?.kind === 'chat' ? runtime.freezeQueueForStop?.({ preserve: true }) : undefined;
       let transfer: QueueTransfer | undefined;
       let stopCommitted = false;
@@ -280,8 +283,8 @@ async function sleepUnderLease({ callerId, targetId, targetName, force, assertAu
         });
         stopCommitted = !agentSystem.isAgentRunning(targetId);
       } finally {
-        if (!stopCommitted && (freeze?.retainsQueue?.() ?? agentSystem.isAgentRunning(targetId))) await transfer?.rollback();
-        freeze?.release(stopCommitted);
+        if (!stopCommitted && runtime && freeze) await rollbackTransfer(runtime, freeze, transfer);
+        else freeze?.release(stopCommitted);
       }
     }
 

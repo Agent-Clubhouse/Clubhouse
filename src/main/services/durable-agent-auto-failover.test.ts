@@ -14,6 +14,7 @@ const M = vi.hoisted(() => {
     now: Date.UTC(2026, 11, 5, 14, 0, 0),
     quotaListeners,
     chatListeners,
+    runtimes: new Map<string, object>(),
     registrations,
     configs,
     sessionControlEvents: [] as ChatEvent[],
@@ -38,6 +39,7 @@ const M = vi.hoisted(() => {
       policyVersion: 1,
       evaluations: [],
     } as DurableAgentAutoSelectionResult,
+    flushConfig: vi.fn(),
     resolveWake: vi.fn(),
     savePreservedQueue: vi.fn(),
     clearPreservedQueue: vi.fn(),
@@ -72,7 +74,9 @@ vi.mock('./agent-runtime', () => ({
   getAgentRuntime: (id: string) => {
     const reg = M.registrations.get(id);
     if (!reg) return undefined;
-    return {
+    const previous = M.runtimes.get(id);
+    if (previous) return previous;
+    const runtime = {
       kind: reg.runtime,
       agentId: id,
       isRunning: () => true,
@@ -81,13 +85,18 @@ vi.mock('./agent-runtime', () => ({
       getSessionControlEvents: () => M.sessionControlEvents,
       getPendingSnapshot: () => ({ ...M.pendingSnapshot }),
       freezeQueueForStop: () => ({
+        retainsQueue: () => true,
         snapshot: () => ({ ...M.pendingSnapshot }),
         release: (discard = false) => { M.freezeReleased.push(discard); },
       }),
     };
+    M.runtimes.set(id, runtime);
+    return runtime;
   },
 }));
 vi.mock('./agent-config', () => ({
+  flushAgentConfig: M.flushConfig,
+  peekCachedDurableConfig: (_path: string, id: string) => M.configs.get(id),
   getDurableConfig: vi.fn(async (_projectPath: string, agentId: string) => M.configs.get(agentId) ?? null),
   updateDurableConfig: (...args: unknown[]) => M.updateDurableConfig(...args),
 }));
@@ -152,7 +161,7 @@ function makeConfig(overrides: Partial<DurableAgentConfig> = {}): DurableAgentCo
 }
 
 async function flushMicrotasks(): Promise<void> {
-  for (let i = 0; i < 30; i++) await Promise.resolve();
+  for (let i = 0; i < 100; i++) await Promise.resolve();
 }
 
 describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () => {
@@ -163,10 +172,12 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
     vi.clearAllMocks();
     M.quotaListeners.clear();
     M.chatListeners.clear();
+    M.runtimes.clear();
     M.registrations.clear();
     M.configs.clear();
     M.sessionControlEvents = [];
     M.freezeReleased = [];
+    M.transcriptSessionId = 'chat_sess_1';
     M.runtimeState = 'idle';
     M.pendingSnapshot = {
       pendingPermissionIds: [],
@@ -189,7 +200,7 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
     };
     M.resolveWake.mockImplementation(async () => M.selection);
     M.savePreservedQueue.mockImplementation(async (_id: string, msgs: PreservedQueuedMessage[]) => msgs.length);
-    M.clearPreservedQueue.mockResolvedValue(undefined);
+    M.clearPreservedQueue.mockImplementation(async (_id, options) => options?.commit?.(() => {}));
     M.removePreservedQueueMessages.mockResolvedValue(undefined);
     M.buildBootstrap.mockResolvedValue({
       text: '[BOOTSTRAP SUMMARY]',
@@ -201,7 +212,8 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
       remainingQueuedCount: 0,
       truncated: false,
     });
-    M.killAgent.mockResolvedValue(undefined);
+    M.flushConfig.mockReset().mockResolvedValue(undefined);
+    M.killAgent.mockReset().mockResolvedValue(undefined);
     M.waitForAgentStopped.mockResolvedValue(true);
     M.spawnAgent.mockResolvedValue(undefined);
     M.takeNextStartNotices.mockReturnValue([]);
@@ -369,6 +381,87 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
     expect(M.spawnAgent).not.toHaveBeenCalled();
   });
 
+  async function signal() {
+    for (const listener of M.quotaListeners) {
+      listener({ kind: 'runtime_rate_limited', providerId: 'claude-code', agentId: 'agent-1', now: M.now });
+    }
+    await flushMicrotasks();
+  }
+
+  for (const when of ['selection', 'stop']) {
+    it.each(['registration', 'runtime', 'session', 'model', 'settings'])('rejects a changed %s during ' + when, async change => {
+      const replace = () => {
+        if (change === 'registration') M.registrations.set('agent-1', { ...M.registrations.get('agent-1')! });
+        if (change === 'runtime') M.runtimes.clear();
+        if (change === 'session') M.transcriptSessionId = 'replacement';
+        if (change === 'model') M.pendingSnapshot.activeModel = 'another-model';
+        if (change === 'settings') M.configs.get('agent-1')!.model = 'another-model';
+      };
+      let stopped = false;
+      if (when === 'selection') M.resolveWake.mockImplementationOnce(async () => { replace(); return M.selection; });
+      M.killAgent.mockImplementationOnce(async (_id, _path, _provider, _trigger, options) => {
+        if (when === 'stop') replace();
+        options.beforeStop();
+        stopped = true;
+      });
+      stop = startDurableAgentAutoFailover({ now: () => M.now });
+      await signal();
+      expect(stopped).toBe(false);
+      expect(M.spawnAgent).not.toHaveBeenCalled();
+      if (when === 'selection') expect(M.updateDurableConfig).not.toHaveBeenCalled();
+    });
+  }
+
+  it('does not stop when the provider choice changes under the lease', async () => {
+    M.resolveWake.mockResolvedValueOnce(M.selection).mockResolvedValueOnce({ action: 'stay', reason: 'current_healthy' });
+    stop = startDurableAgentAutoFailover({ now: () => M.now });
+    await signal();
+    expect(M.killAgent).not.toHaveBeenCalled();
+    expect(M.configs.get('agent-1')?.providerMove).toBeNull();
+  });
+
+  it('undoes a reported write failure that already published the move before thaw', async () => {
+    M.pendingSnapshot.queuedMessages = [{ messageId: 'q1', source: 'user', queuedAt: M.now, text: 'keep' }];
+    M.updateDurableConfig.mockImplementationOnce(async (_path, id, patch) => {
+      Object.assign(M.configs.get(id)!, patch);
+      throw new Error('late failure');
+    });
+    stop = startDurableAgentAutoFailover({ now: () => M.now });
+    await signal();
+    expect(M.killAgent).not.toHaveBeenCalled();
+    expect(M.configs.get('agent-1')?.providerMove).toBeNull();
+    expect(M.updateDurableConfig.mock.invocationCallOrder[1]).toBeLessThan(M.clearPreservedQueue.mock.invocationCallOrder[0]);
+    expect(M.freezeReleased).toEqual([false]);
+  });
+
+  it('permits an empty-queue switch despite a pending handoff', async () => {
+    M.configs.get('agent-1')!.providerMove = { previousProvider: 'codex-cli', targetProvider: 'claude-code',
+      movedAt: new Date(M.now).toISOString(), reason: 'previous', bootstrapPending: true };
+    stop = startDurableAgentAutoFailover({ now: () => M.now });
+    await signal();
+    expect(M.spawnAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['config', 'flush', 'queue'])('keeps the saved copy and retries a failed %s undo before thaw', async failure => {
+    M.pendingSnapshot.queuedMessages = [{ messageId: 'q1', source: 'user', queuedAt: M.now, text: 'keep' }];
+    M.killAgent.mockImplementationOnce(async () => {
+      if (failure === 'config') M.updateDurableConfig.mockRejectedValueOnce(new Error('disk full'));
+      else if (failure === 'flush') M.flushConfig.mockRejectedValueOnce(new Error('disk full'));
+      else M.clearPreservedQueue.mockRejectedValueOnce(new Error('busy'));
+      throw new Error('close refused');
+    });
+    stop = startDurableAgentAutoFailover({ now: () => M.now });
+    await signal();
+    expect(M.freezeReleased).toEqual([]);
+    if (failure !== 'queue') expect(M.clearPreservedQueue).not.toHaveBeenCalled();
+    expect(M.noteNextStartNotice).toHaveBeenCalledWith('agent-1', expect.objectContaining({ message: expect.stringMatching(/storage.*retry/i) }));
+    await signal();
+    expect(M.freezeReleased).toEqual([false]);
+    expect(M.killAgent).toHaveBeenCalledTimes(1);
+    expect(M.configs.get('agent-1')?.providerMove).toBeNull();
+    expect(M.clearPreservedQueue).toHaveBeenCalled();
+  });
+
   it('aborts cleanly if user pauses Auto while selection is in flight or if queue preservation fails', async () => {
     // User pauses while resolveWake is awaiting
     M.resolveWake.mockImplementationOnce(async () => {
@@ -411,8 +504,9 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
       { messageId: 'q1', source: 'user', queuedAt: M.now, text: 'Keep this queued' },
     ];
     M.updateDurableConfig.mockRejectedValueOnce(new Error('disk full'));
-    M.clearPreservedQueue.mockImplementationOnce(async () => {
+    M.clearPreservedQueue.mockImplementationOnce(async (_id, options) => {
       expect(M.freezeReleased).toEqual([]);
+      options.commit(() => {});
     });
 
     stop = startDurableAgentAutoFailover({ now: () => M.now });
@@ -450,7 +544,7 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
     await flushMicrotasks();
     expect(M.savePreservedQueue).toHaveBeenCalledTimes(1);
     expect(M.killAgent).toHaveBeenCalledTimes(1);
-    expect(M.clearPreservedQueue).toHaveBeenCalledWith('agent-1', { strict: true });
+    expect(M.clearPreservedQueue).toHaveBeenCalledWith('agent-1', { strict: true, commit: expect.any(Function) });
     expect(M.updateDurableConfig).toHaveBeenLastCalledWith('/proj', 'agent-1', { providerMove: null });
     expect(M.freezeReleased).toEqual([false]);
     expect(M.spawnAgent).not.toHaveBeenCalled();

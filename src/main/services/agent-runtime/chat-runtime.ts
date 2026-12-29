@@ -1266,16 +1266,24 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.preservationSnapshot();
       this.preservingQueue = true;
     }
+    const source = this.session;
     this.queueFreezeCount++;
     this.queue.armExpiry();
     let released = false;
     return {
-      retainsQueue: () => !released && this.preservingQueue && !!this.session && !this.ended && !this.stopping,
+      retainsQueue: () => !released && preserve && !!source && this.session === source && !this.ended && !this.stopping
+        && !this.failing && !this.swapping && this.recordOf(source).pumping && !this.recordOf(source).retired
+        && !this.isHeld(source) && source.hasExited?.() !== true,
       snapshot: () => preserve ? this.preservationSnapshot() : this.getPendingSnapshot(),
       release: (discard = false) => {
         if (released) return;
         released = true;
-        if (preserve) this.preservingQueue = false;
+        if (preserve) {
+          // A failed close can leave a session pointer without a live pump.
+          // Only the saved copy may own transferred messages in that case.
+          if (discard) this.queue.empty();
+          this.preservingQueue = false;
+        }
         this.queueFreezeCount = Math.max(0, this.queueFreezeCount - 1);
         if (this.queueFreezeCount > 0 || discard || this.ended || !this.session || this.stopping) return;
         this.queue.armExpiry();

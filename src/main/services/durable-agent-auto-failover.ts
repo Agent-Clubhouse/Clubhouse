@@ -17,6 +17,7 @@
  * - Reuses per-agent switch cooldowns and hysteresis from PR 1 to prevent flapping.
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import {
   evaluateAutoFailoverSafePoint,
   formatAutoSwitchNotice,
@@ -27,9 +28,9 @@ import { isDisposedAgent } from '../../shared/agent-helpers';
 import type { AgentRuntime, ChatEvent, RuntimePendingSnapshot } from '../../shared/chat';
 import type { DurableAgentConfig, ProviderMoveProvenance } from '../../shared/types';
 import { durableAgentAutoSwitched } from '../telemetry/feature-events';
-import { getDurableConfig, updateDurableConfig } from './agent-config';
+import { flushAgentConfig, getDurableConfig, peekCachedDurableConfig, updateDurableConfig } from './agent-config';
 import { withAgentTransition } from './agent-transition';
-import { prepareQueueTransfer, type QueueTransfer } from './preserved-queue-transfer';
+import { needsTransferRollback, prepareQueueTransfer, retryTransferRollback, rollbackTransfer, type QueueTransfer } from './preserved-queue-transfer';
 import { agentRegistry } from './agent-registry';
 import { getAgentRuntime } from './agent-runtime';
 import { onChatEvent } from './agent-runtime/chat-event-bus';
@@ -42,6 +43,7 @@ import { appLog } from './log-service';
 import { onProviderQuotaSignal, type ProviderQuotaSignal } from './provider-quota';
 import {
   buildProviderMoveBootstrap,
+  readPreservedQueue,
   removePreservedQueueMessages,
 } from './provider-move-bootstrap';
 
@@ -67,7 +69,7 @@ function errorName(err: unknown): string {
 
 /** Whether this agent may be moved by Auto at all: opted in, not deleted or a helper, and in no provider change already. */
 function autoMayMove(config: DurableAgentConfig | null): config is DurableAgentConfig {
-  if (!config || isDisposedAgent(config) || config.parentAgentId || config.providerTransition || config.providerMove?.bootstrapPending) return false;
+  if (!config || isDisposedAgent(config) || config.parentAgentId || config.providerTransition) return false;
   const auto = normalizeDurableAgentAutoRouting(config.autoRouting);
   return auto?.enabled === true && auto.paused !== true;
 }
@@ -98,6 +100,24 @@ function liveRunningModel(
   return reg.model;
 }
 
+function selectionInputs(config: DurableAgentConfig) {
+  const { id, createdAt, worktreePath, orchestrator, model, effort, autoRouting, runtimeMode,
+    access, freeAgentMode, sandbox, approvalPolicy, contextWindow } = config;
+  return JSON.stringify({ id, createdAt, worktreePath, orchestrator, model, effort, autoRouting, runtimeMode,
+    access, freeAgentMode, sandbox, approvalPolicy, contextWindow });
+}
+
+async function reportRollbackFailure(agentId: string, runtime: AgentRuntime): Promise<void> {
+  const notice = { level: 'warn' as const, code: 'auto_provider_switch_failed' as const,
+    message: 'Auto could not undo a provider change. Input is frozen. Check storage and retry sleep or wait for the next Auto check.' };
+  appLog('core:agent', 'error', notice.message, { meta: { agentId } });
+  if (runtime.addNotice) {
+    try { await runtime.addNotice(notice); return; }
+    catch { /* telemetry-exempt: surface the warning on next start below. */ }
+  }
+  noteNextStartNotice(agentId, notice);
+}
+
 async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger): Promise<void> {
   if (inProgress.has(agentId)) return;
 
@@ -108,8 +128,27 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
   const runtime = getAgentRuntime(agentId);
   if (!runtime || runtime.kind !== 'chat' || !runtime.isRunning()) return;
 
+  if (needsTransferRollback(runtime)) {
+    try {
+      await withAgentTransition(agentId, async () => {
+        if (getAgentRuntime(agentId) === runtime) await retryTransferRollback(runtime);
+      });
+    } catch {
+      // telemetry-exempt: the retained operation is retried on the next signal.
+      await reportRollbackFailure(agentId, runtime);
+    }
+    return;
+  }
+  const sessionId = runtime.getSessionId?.();
+  const { projectPath, cwd, orchestrator, nonce } = reg;
+  const sameSource = () => agentRegistry.get(agentId) === reg && reg.orchestrator === orchestrator
+    && reg.projectPath === projectPath && reg.nonce === nonce && reg.cwd === cwd && reg.runtime === 'chat'
+    && getAgentRuntime(agentId) === runtime && runtime.isRunning() && runtime.getSessionId?.() === sessionId;
   const config = await savedConfig(reg.projectPath, agentId);
-  if (!autoMayMove(config)) return;
+  if (!autoMayMove(config) || config.id !== agentId || !sameSource()) return;
+  const inputs = selectionInputs(config);
+  const createdAt = config.createdAt;
+  const previousMove = structuredClone(config.providerMove);
 
   const initialPending = runtime.getPendingSnapshot?.();
   if (!initialPending) return;
@@ -173,40 +212,41 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
     await withAgentTransition(agentId, async () => {
       // Re-read config and freeze queue across atomic safe-point re-verification -> save -> stop.
       const freshConfig = await savedConfig(reg.projectPath, agentId);
-      const liveReg = agentRegistry.get(agentId);
-      const liveRuntime = getAgentRuntime(agentId);
-      const freeze = liveRuntime?.kind === 'chat' ? liveRuntime.freezeQueueForStop?.({ preserve: true }) : undefined;
+      if (!sameSource()) { pendingFailoverCheck.add(agentId); return; }
+      const freeze = runtime.freezeQueueForStop?.({ preserve: true });
+      if (!freeze) return;
       let transfer: QueueTransfer | undefined;
       let freezeReleased = false;
       let undoMove: (() => Promise<void>) | undefined;
       const releaseFreeze = (discard: boolean) => {
         if (freezeReleased) return;
         freezeReleased = true;
-        freeze?.release(discard);
+        freeze.release(discard);
       };
 
       try {
         if (
-          !autoMayMove(freshConfig)
-          || !liveReg
-          || liveReg.runtime !== 'chat'
-          || liveReg.orchestrator !== reg.orchestrator
-          || !liveRuntime
-          || liveRuntime.kind !== 'chat'
-          || !liveRuntime.isRunning()
-        ) return;
+          !autoMayMove(freshConfig) || selectionInputs(freshConfig) !== inputs
+          || !isDeepStrictEqual(freshConfig.providerMove, previousMove)
+        ) {
+          pendingFailoverCheck.add(agentId);
+          return;
+        }
 
-        if (!freeze) return;
         const frozenPending = freeze.snapshot();
 
-        const recheck = safePointOf(liveRuntime, frozenPending);
+        const recheck = safePointOf(runtime, frozenPending);
         if (!recheck.safe) {
           pendingFailoverCheck.add(agentId);
           recordSwitch('deferred_unsafe', initialSafe.safePoint);
           return;
         }
 
-        const effectiveLiveModel = liveRunningModel(frozenPending, liveRuntime, liveReg);
+        const effectiveLiveModel = liveRunningModel(frozenPending, runtime, reg);
+        if (effectiveLiveModel !== runningModel) {
+          pendingFailoverCheck.add(agentId);
+          return;
+        }
         if (
           selection.provider === reg.orchestrator
           && typeof effectiveLiveModel === 'string'
@@ -218,6 +258,7 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
         }
 
         const queued = frozenPending.queuedMessages;
+        if (previousMove?.bootstrapPending && (queued.length || (await readPreservedQueue(agentId, { strict: true })).length)) return;
         if (queued.length > 0) {
           try {
             transfer = await prepareQueueTransfer(agentId, freeze);
@@ -231,7 +272,7 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
           }
         }
 
-        const transcriptSessionId = liveRuntime.getSessionId?.();
+        const transcriptSessionId = sessionId;
         const switchedAt = new Date(now).toISOString();
         const previousModel = effectiveLiveModel !== undefined
           ? (typeof effectiveLiveModel === 'string' && effectiveLiveModel.trim() && effectiveLiveModel.trim().toLowerCase() !== 'default'
@@ -252,10 +293,24 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
         // Persist pending providerMove bookkeeping BEFORE stopping the runtime so any post-stop
         // failure leaves recovery state intact for the next wake without touching pinned config.
         try {
-          await updateDurableConfig(reg.projectPath, agentId, { providerMove: provenance });
+          if (!sameSource()) { pendingFailoverCheck.add(agentId); return; }
+          // A write may publish and then report failure. Arm undo first,
+          // and make retry safe if the restore itself failed after publishing.
           undoMove = async () => {
-            await updateDurableConfig(reg.projectPath, agentId, { providerMove: freshConfig.providerMove ?? null });
+            const current = await savedConfig(projectPath, agentId);
+            if (!current || current.id !== agentId || current.createdAt !== createdAt) throw new Error('The original agent changed.');
+            if (!isDeepStrictEqual(current.providerMove ?? null, previousMove ?? null)) {
+              if (!isDeepStrictEqual(current.providerMove, provenance)) throw new Error('The previous Auto move changed.');
+              await updateDurableConfig(projectPath, agentId, { providerMove: previousMove ?? null });
+            }
+            // A cache update alone cannot authorize discarding the saved copy.
+            await flushAgentConfig(projectPath);
+            const restored = await savedConfig(projectPath, agentId);
+            if (!restored || restored.id !== agentId || restored.createdAt !== createdAt
+              || !isDeepStrictEqual(restored.providerMove ?? null, previousMove ?? null)) throw new Error('Auto move restoration could not be verified.');
           };
+          await updateDurableConfig(projectPath, agentId, { providerMove: provenance });
+          await flushAgentConfig(projectPath);
         } catch (err) {
           appLog('core:agent', 'error', 'Durable agent Auto failover aborted: could not persist pending providerMove', {
             meta: { agentId, ...providers, error: errorName(err) },
@@ -264,12 +319,35 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
           return;
         }
 
+        // Re-evaluate external inputs (quota, defaults, availability) under
+        // the lease. Stop only for the same choice and the same live source.
+        const current = await savedConfig(projectPath, agentId);
+        const unchanged = (candidate: DurableAgentConfig | null) => autoMayMove(candidate)
+          && selectionInputs(candidate) === inputs && sameSource()
+          && isDeepStrictEqual(candidate.providerMove, provenance)
+          && liveRunningModel(freeze.snapshot(), runtime, reg) === runningModel;
+        if (!current || !unchanged(current)) { pendingFailoverCheck.add(agentId); return; }
+        const verified = await resolveDurableAgentWakeProvider({
+          agentId, projectPath, config: current, currentProvider: orchestrator,
+          ...(runningModel !== undefined && { runningModel }), now: nowFn(),
+        });
+        if (verified.action !== 'switch' || verified.provider !== selection.provider || verified.model !== selection.model
+          || verified.effort !== selection.effort || verified.pool !== selection.pool
+          || !unchanged(peekCachedDurableConfig(projectPath, agentId))) {
+          pendingFailoverCheck.add(agentId);
+          return;
+        }
+
         await killAgent(agentId, reg.projectPath, reg.orchestrator, 'agent_tool', {
           waitForExit: true, throwOnFailure: true,
           by: 'Auto routing',
           beforeStop: () => {
+            if (!unchanged(peekCachedDurableConfig(projectPath, agentId))) {
+              pendingFailoverCheck.add(agentId);
+              throw new Error('The agent changed during Auto selection.');
+            }
             transfer?.check();
-            if (!safePointOf(liveRuntime, freeze.snapshot()).safe) throw new Error('Auto switch is no longer safe.');
+            if (!safePointOf(runtime, freeze.snapshot()).safe) throw new Error('Auto switch is no longer safe.');
           },
         });
         releaseFreeze(true);
@@ -398,11 +476,13 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
           },
         });
       } finally {
-        if (!freezeReleased && (freeze?.retainsQueue?.() ?? liveRuntime?.isRunning())) {
-          await transfer?.rollback();
-          try { await undoMove?.(); }
-          finally { releaseFreeze(false); }
-        } else releaseFreeze(false);
+        if (!freezeReleased) {
+          try { await rollbackTransfer(runtime, freeze, transfer, undoMove); }
+          catch {
+            // telemetry-exempt: report and retain the original freeze for retry.
+            await reportRollbackFailure(agentId, runtime);
+          }
+        }
       }
     });
   } catch (err) {

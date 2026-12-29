@@ -12,7 +12,7 @@ import * as fsp from 'node:fs/promises';
 import { hasAsciiControl } from '../../shared/ascii-control';
 import { MESSAGE_SOURCES, type ChatEvent, type MessageSource, type PreservedQueuedMessage } from '../../shared/chat';
 import type { OrchestratorId, ProviderMoveProvenance } from '../../shared/types';
-import { agentOwnedFile, isSafeAgentId } from './agent-owned-file';
+import { agentOwnedFile, isSafeAgentId, type FileCommit } from './agent-owned-file';
 import {
   chatTranscriptHead,
   listChatSessions,
@@ -256,14 +256,14 @@ export function validatePreservedQueue(messages: readonly PreservedQueuedMessage
 export async function savePreservedQueue(
   agentId: string,
   messages: readonly PreservedQueuedMessage[],
-  options: { strictCount?: boolean } = {},
+  options: { strictCount?: boolean; commit?: FileCommit } = {},
 ): Promise<number> {
   if (!messages.length) return 0;
   if (options.strictCount) validatePreservedQueue(messages);
   const { bounded, payload } = buildPreservedQueuePayload(messages);
   if (!bounded.length) return 0;
 
-  await preservedQueue.write(agentId, payload);
+  await preservedQueue.write(agentId, payload, options.commit);
   return bounded.length;
 }
 
@@ -305,7 +305,7 @@ export async function readPreservedQueue(agentId: string, options: { strict?: bo
   }
 }
 
-export async function clearPreservedQueue(agentId: string, options: { strict?: boolean } = {}): Promise<void> {
+export async function clearPreservedQueue(agentId: string, options: { strict?: boolean; commit?: FileCommit } = {}): Promise<void> {
   await preservedQueue.remove(agentId, undefined, options);
 }
 

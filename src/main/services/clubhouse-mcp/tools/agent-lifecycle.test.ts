@@ -109,7 +109,7 @@ describe('agent-lifecycle', () => {
     mocks.readPreservedQueue.mockResolvedValue([]);
     mocks.savePreservedQueue.mockImplementation(async (_id: string, items: unknown[]) => items.length);
     mocks.removePreservedQueueMessages.mockResolvedValue(0);
-    mocks.clearPreservedQueue.mockResolvedValue(undefined);
+    mocks.clearPreservedQueue.mockImplementation(async (_id, options) => options?.commit?.(() => {}));
     mocks.readMoveHandoff.mockResolvedValue(null);
     mocks.clearMoveHandoff.mockResolvedValue(undefined);
     mocks.buildProviderMoveBootstrap.mockResolvedValue({
@@ -829,7 +829,7 @@ describe('agent-lifecycle', () => {
       const queued = [{ messageId: 'm1', source: 'user', queuedAt: 100, text: 'Keep this message' }];
       mocks.getAgentRuntime.mockReturnValue({
         kind: 'chat',
-        freezeQueueForStop() { return { snapshot: this.getPendingSnapshot, release: vi.fn() }; },
+        freezeQueueForStop() { return { snapshot: this.getPendingSnapshot, release: vi.fn(), retainsQueue: () => true }; },
         getState: () => 'waiting_permission',
         hasPendingWork: () => true,
         getPendingSnapshot: () => ({
@@ -857,7 +857,7 @@ describe('agent-lifecycle', () => {
     it('QA4836 refuses to stop if preservation failed (H2)', async () => {
       mocks.getAgentRuntime.mockReturnValue({
         kind: 'chat',
-        freezeQueueForStop() { return { snapshot: this.getPendingSnapshot, release: vi.fn() }; },
+        freezeQueueForStop() { return { snapshot: this.getPendingSnapshot, release: vi.fn(), retainsQueue: () => true }; },
         getState: () => 'running',
         getPendingSnapshot: () => ({
           pendingPermissionIds: [],
@@ -886,7 +886,7 @@ describe('agent-lifecycle', () => {
       expect((await first).isError).toBe(true);
       expect(mocks.savePreservedQueue).toHaveBeenCalledTimes(1);
       expect(system.killAgent).toHaveBeenCalledTimes(1);
-      expect(mocks.clearPreservedQueue).toHaveBeenCalledWith('target', { strict: true });
+      expect(mocks.clearPreservedQueue).toHaveBeenCalledWith('target', { strict: true, commit: expect.any(Function) });
       expect(mocks.clearPreservedQueue.mock.invocationCallOrder[0]).toBeLessThan(release.mock.invocationCallOrder[0]);
       expect(release).toHaveBeenCalledExactlyOnceWith(false);
     });
@@ -895,7 +895,7 @@ describe('agent-lifecycle', () => {
       const queued = [{ messageId: 'q1', source: 'user', queuedAt: 1, text: 'first' }];
       mocks.getAgentRuntime.mockReturnValue({
         kind: 'chat',
-        freezeQueueForStop() { return { snapshot: this.getPendingSnapshot, release: vi.fn() }; },
+        freezeQueueForStop() { return { snapshot: this.getPendingSnapshot, release: vi.fn(), retainsQueue: () => true }; },
         getState: () => 'running',
         getPendingSnapshot: () => ({
           pendingPermissionIds: [],

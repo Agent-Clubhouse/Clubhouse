@@ -265,12 +265,30 @@ describe('provider-move-bootstrap (#4765)', () => {
       expect((await fsp.stat(path.join(dir, 'preserved-queue.json'))).mode & 0o777).toBe(0o600);
     });
 
+    it.each([false, true])('keeps the durable batch when the source exits during rollback (prior %s)', async hasPrior => {
+      const prior = hasPrior ? [message('prior')] : [];
+      const queuedMessages = [message('new')];
+      let live = true;
+      const freeze = {
+        snapshot: () => ({ queuedMessages, pendingPermissionIds: [], pendingQuestionIds: [], hasActiveTurn: false }),
+        retainsQueue: () => live, release: vi.fn(),
+      };
+      if (hasPrior) await savePreservedQueue('agent-1', prior);
+      const move = await prepareQueueTransfer('agent-1', freeze, { mergePrior: true });
+      await move.save();
+      const restoring = move.rollback();
+      live = false;
+      await restoring;
+      expect(await readPreservedQueue('agent-1')).toEqual([...prior, ...queuedMessages]);
+      expect(freeze.release).not.toHaveBeenCalledWith(false);
+    });
+
     it('restores the prior file after a refused transfer and never merges it into an unrelated sleep', async () => {
       const prior = [message('prior')];
       const queuedMessages = [message('new')];
       const freeze = {
         snapshot: () => ({ queuedMessages, pendingPermissionIds: [], pendingQuestionIds: [], hasActiveTurn: false }),
-        release: vi.fn(),
+        release: vi.fn(), retainsQueue: () => true,
       };
       await savePreservedQueue('agent-1', prior);
       await expect(prepareQueueTransfer('agent-1', freeze)).rejects.toThrow(/already has saved/);
