@@ -29,26 +29,19 @@ export interface ZoneDeleteDialogState {
 }
 
 export interface ZoneManagerOptions {
-  zones: ZoneCanvasView[];
   views: CanvasView[];
   viewport: Viewport;
   onRemoveZone: (zoneId: string, removeContents: boolean) => void;
   onMoveViews: (positions: Map<string, Position>) => void;
   onMoveView: (viewId: string, position: Position) => void;
   onResizeView: (viewId: string, size: Size) => void;
-  onSingleDragPosChange: (positions: Map<string, Position>) => void;
 }
 
-export function useZoneManager({
-  zones,
-  views,
-  viewport,
-  onRemoveZone,
-  onMoveViews,
-  onMoveView,
-  onResizeView,
-  onSingleDragPosChange,
-}: ZoneManagerOptions) {
+export function useZoneManager(
+  { views, viewport, onRemoveZone, onMoveViews, onMoveView, onResizeView }: ZoneManagerOptions,
+  zones: ZoneCanvasView[],
+  onSingleDragPosChange: (positions: Map<string, Position>) => void,
+) {
   const [zoneDrag, setZoneDrag] = useState<ZoneDragState | null>(null);
   const [zoneDragDelta, setZoneDragDelta] = useState<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
   const [zoneResize, setZoneResize] = useState<ZoneResizeState | null>(null);

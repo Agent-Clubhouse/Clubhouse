@@ -25,7 +25,6 @@ export interface ViewportControlsOptions {
   wireDefinitions: McpBindingEntry[];
   selectedViewId: string | null;
   layoutCenterId: string | null;
-  containerRef: React.RefObject<HTMLDivElement | null>;
   onViewportChange: (viewport: Viewport) => void;
   onMoveViews: (positions: Map<string, Position>) => void;
   onUpdateWireDefinition: (agentId: string, targetId: string, updates: Partial<McpBindingEntry>) => void;
@@ -37,18 +36,13 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return target.isContentEditable || target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
 }
 
-export function useViewportControls({
-  viewport,
-  views,
-  wireDefinitions,
-  selectedViewId,
-  layoutCenterId,
-  containerRef,
-  onViewportChange,
-  onMoveViews,
-  onUpdateWireDefinition,
-  onFocusView,
-}: ViewportControlsOptions) {
+export function useViewportControls(
+  {
+    viewport, views, wireDefinitions, selectedViewId, layoutCenterId,
+    onViewportChange, onMoveViews, onUpdateWireDefinition, onFocusView,
+  }: ViewportControlsOptions,
+  containerRef: React.RefObject<HTMLDivElement | null>,
+) {
   const panStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 });
   const { scheduleViewportChange } = useBatchedViewportChange(onViewportChange, viewport);
 
