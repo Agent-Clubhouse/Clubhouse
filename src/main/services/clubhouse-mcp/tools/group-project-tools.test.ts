@@ -1218,14 +1218,27 @@ describe('GroupProjectTools', () => {
   });
 
   describe('sleep_agent without force (#2577)', () => {
-    const fakeChatRuntime = (state: ChatSessionState) =>
-      ({ agentId: 'agent-2', kind: 'chat', isRunning: () => true, getState: () => state }) as unknown as AgentRuntime;
+    const fakeChatRuntime = (state: ChatSessionState) => {
+      const snapshot = () => ({
+        queuedMessages: [], pendingPermissionIds: state === 'waiting_permission' ? ['approval'] : [],
+        pendingQuestionIds: [], hasActiveTurn: state !== 'idle',
+      });
+      const release = vi.fn();
+      const freezeQueueForStop = vi.fn(() => ({ snapshot, release, retainsQueue: () => true }));
+      const runtime = { agentId: 'agent-2', kind: 'chat', isRunning: () => true, getState: () => state,
+        getPendingSnapshot: snapshot, freezeQueueForStop };
+      registerChatRuntime(runtime as unknown as AgentRuntime);
+      return { release, freezeQueueForStop };
+    };
 
     async function callSleep(args: Record<string, unknown> = {}) {
       const project = await groupProjectRegistry.create('SleepForce');
       grantLead('agent-1', project.id);
       mockIsRunning.mockImplementation((id: string) => id === 'agent-2');
-      mockKillAgent.mockImplementation(async () => { mockIsRunning.mockReturnValue(false); });
+      mockKillAgent.mockImplementation(async (_id, _path, _provider, _trigger, options) => {
+        options.beforeStop?.();
+        mockIsRunning.mockReturnValue(false);
+      });
       for (const [id, agentName] of [['agent-1', 'robin'], ['agent-2', 'falcon']]) {
         bindingManager.bind(id, { targetId: project.id, targetKind: 'group-project', label: 'SF', agentName, targetName: 'SleepForce' });
       }
@@ -1243,23 +1256,28 @@ describe('GroupProjectTools', () => {
     });
 
     it('refuses an admin stopping a chat member mid-turn', async () => {
-      registerChatRuntime(fakeChatRuntime('running'));
+      const { freezeQueueForStop } = fakeChatRuntime('running');
       const result = await callSleep();
+      expect(freezeQueueForStop).not.toHaveBeenCalled();
       expect(result.isError).toBe(true);
       expect(JSON.parse(result.content[0].text!)).toMatchObject({ status: 'refused', reason: 'mid_turn', state: 'running' });
       expect(mockKillAgent).not.toHaveBeenCalled();
     });
 
     it('stops a chat member mid-turn with force', async () => {
-      registerChatRuntime(fakeChatRuntime('waiting_permission'));
+      const { release, freezeQueueForStop } = fakeChatRuntime('waiting_permission');
       const result = await callSleep({ force: true });
+      expect(freezeQueueForStop).toHaveBeenCalledExactlyOnceWith({ preserve: true });
+      expect(release).toHaveBeenCalledExactlyOnceWith(true);
       expect(JSON.parse(result.content[0].text!).status).toBe('sleeping');
       expect(mockKillAgent).toHaveBeenCalledTimes(1);
     });
 
     it('stops an idle chat member without force', async () => {
-      registerChatRuntime(fakeChatRuntime('idle'));
+      const { release, freezeQueueForStop } = fakeChatRuntime('idle');
       const result = await callSleep();
+      expect(freezeQueueForStop).toHaveBeenCalledExactlyOnceWith({ preserve: true });
+      expect(release).toHaveBeenCalledExactlyOnceWith(true);
       expect(JSON.parse(result.content[0].text!).status).toBe('sleeping');
     });
 

@@ -19,7 +19,10 @@ const ALLOWLIST: Record<string, { calls: number; reason: string }> = {
   'src/main/orchestrators/copilot-hooks-config.ts': { calls: 1, reason: 'Preserves legacy permissions in a uniquely named backup; the simple repair uses replaceFile.' },
   'src/main/orchestrators/instruction-file-replace.ts': { calls: 1, reason: 'Provider-owned instruction transaction with verified original bytes and commit/rollback observations.' },
   'src/main/services/agent-artifact/snapshot-store.ts': { calls: 1, reason: 'Seals a witnessed immutable artifact snapshot before its directory publication.' },
-  'src/main/services/agent-owned-file.ts': { calls: 1, reason: 'Private per-agent publication verifies owner, descriptor, staging inode and parent chain, then syncs that witnessed directory.' },
+  'src/main/services/agent-owned-file.ts': {
+    calls: 2,
+    reason: 'Ordinary publication uses rename. Queue rollback uses renameSync so the live custody check, replacement and thaw cannot interleave. Both verify owner, descriptor, staging inode and parent chain, then sync the witnessed directory.',
+  },
   'src/main/services/agent-provider-mcp-files.ts': { calls: 1, reason: 'Witnessed provider-config transaction; chooses replacement or exclusive hard-link publication.' },
   'src/main/services/agent-provider-skills-files.ts': { calls: 1, reason: 'Witnessed skills-file edits retain original-byte and directory identity checks.' },
   'src/main/services/agent-runtime/chat-transcript-retention.ts': { calls: 2, reason: 'Publishes a complete compressed chat folder, and sets one aside before its deletion; never replaces one.' },

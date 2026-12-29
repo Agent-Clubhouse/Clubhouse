@@ -33,6 +33,7 @@ vi.mock('./agent-runtime/chat-transcript', async (original) => ({
   readChatTranscript: vi.fn(async () => state.events),
 }));
 
+import { prepareQueueTransfer } from './preserved-queue-transfer';
 import {
   buildProviderMoveBootstrap,
   buildProviderMoveProvenance,
@@ -180,6 +181,19 @@ describe('provider-move-bootstrap (#4765)', () => {
     expect(result.sessionId).toBeNull();
   });
 
+  it('refuses clipping, duplicate IDs and formatted overflow before replacing a prior queue', async () => {
+    const prior = { messageId: 'prior', source: 'user' as const, queuedAt: 1, text: 'keep' };
+    await savePreservedQueue('agent-1', [prior]);
+    for (const incoming of [
+      [{ ...prior, messageId: 'new', text: 'a'.repeat(1001) }],
+      [{ ...prior, text: 'different' }],
+      Array.from({ length: 10 }, (_, i) => ({ ...prior, messageId: String(i), text: 'a'.repeat(950) })),
+    ]) {
+      await expect(savePreservedQueue('agent-1', [prior, ...incoming], { strictCount: true })).rejects.toThrow();
+      expect(await readPreservedQueue('agent-1')).toEqual([prior]);
+    }
+  });
+
   it('persists, redacts, reads, and clears preserved queued messages privately on disk', async () => {
     const fakeKey = 'sk-ant-api03-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
     const saved = await savePreservedQueue('agent-1', [
@@ -249,6 +263,49 @@ describe('provider-move-bootstrap (#4765)', () => {
       await fsp.chmod(tmp, 0o644);
       await savePreservedQueue('agent-1', [message('q1')]);
       expect((await fsp.stat(path.join(dir, 'preserved-queue.json'))).mode & 0o777).toBe(0o600);
+    });
+
+    it.each([false, true])('keeps the durable batch when the source exits during rollback (prior %s)', async hasPrior => {
+      const prior = hasPrior ? [message('prior')] : [];
+      const queuedMessages = [message('new')];
+      let live = true;
+      const freeze = {
+        snapshot: () => ({ queuedMessages, pendingPermissionIds: [], pendingQuestionIds: [], hasActiveTurn: false }),
+        retainsQueue: () => live, release: vi.fn(),
+      };
+      if (hasPrior) await savePreservedQueue('agent-1', prior);
+      const move = await prepareQueueTransfer('agent-1', freeze, { mergePrior: true });
+      await move.save();
+      const restoring = move.rollback();
+      live = false;
+      await restoring;
+      expect(await readPreservedQueue('agent-1')).toEqual([...prior, ...queuedMessages]);
+      expect(freeze.release).not.toHaveBeenCalledWith(false);
+    });
+
+    it('restores the prior file after a refused transfer and never merges it into an unrelated sleep', async () => {
+      const prior = [message('prior')];
+      const queuedMessages = [message('new')];
+      const freeze = {
+        snapshot: () => ({ queuedMessages, pendingPermissionIds: [], pendingQuestionIds: [], hasActiveTurn: false }),
+        release: vi.fn(), retainsQueue: () => true,
+      };
+      await savePreservedQueue('agent-1', prior);
+      await expect(prepareQueueTransfer('agent-1', freeze)).rejects.toThrow(/already has saved/);
+      const move = await prepareQueueTransfer('agent-1', freeze, { mergePrior: true });
+      await move.save();
+      expect(await readPreservedQueue('agent-1')).toEqual([...prior, ...queuedMessages]);
+      await move.rollback();
+      expect(await readPreservedQueue('agent-1')).toEqual(prior);
+      expect(queuedMessages).toEqual([message('new')]);
+    });
+
+    it('keeps malformed prior data intact instead of treating a failed read as empty', async () => {
+      await savePreservedQueue('agent-1', [message('prior')]);
+      const file = path.join(path.dirname(transcriptPath('agent-1', 'sess-1')), 'preserved-queue.json');
+      await fsp.writeFile(file, 'PRIVATE DAMAGED QUEUE');
+      await expect(preserveQueuedMessagesForMove('agent-1', [message('next')], { strictCount: true })).rejects.toThrow('Could not verify the complete saved queue.');
+      expect(await fsp.readFile(file, 'utf8')).toBe('PRIVATE DAMAGED QUEUE');
     });
 
     it('QA4836 refuses reads and clears through a linked agent folder (H1)', async () => {

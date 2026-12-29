@@ -100,13 +100,14 @@ import {
   type SendOutcome,
   type SessionRecord,
 } from './chat-session-record';
+import { assertAgentTransitionAccess } from '../agent-transition';
 import { TurnInputs } from './chat-turn-inputs';
 import { UncertainDispatches } from './chat-uncertain-dispatches';
 import { isConcealedTool } from './concealed-tools';
 import { installTelemetryExportChatDisplay, TelemetryExportToolDisplay } from './telemetry-export-tool-display';
 import { agentRegistry } from '../agent-registry';
 import { fiveLevelOf, launchAccessForChatLevel } from '../../../shared/orchestration-policy';
-import { agentWorkOpen, runAgentWork, whenAgentWorkOpen } from '../launch-gate';
+import { agentWorkOpen, launchesOpen, runAgentWork, whenAgentWorkOpen } from '../launch-gate';
 import { isSlashMessage, takesVoiceTranscript, VoiceCallContextQueue, voiceCallBlocks, type VoiceCallContext } from './voice-call-transcript';
 
 export type { PendingPermissionRequest, QuestionRoute } from './chat-asks';
@@ -575,6 +576,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         // observe() applies the level in this same tick, so no setLevel can finish between the two. emit() checks again.
         draft = draft && this.withoutStaleLevel(session, draft);
         if (!draft) continue;
+        if (draft.type === 'session_ended' || (draft.type === 'error' && draft.data.fatal)) record.terminalReported = true;
         if (draft.type === 'session_ended') {
           reported = draft.data;
           continue;
@@ -610,6 +612,8 @@ export class ChatAgentRuntime implements AgentRuntime {
         } finally { publication?.release(); }
       }
     } catch (err) { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */
+      // No more events can arrive, even if cleanup waits on a slow close.
+      record.pumping = false;
       if (this.closingForClear) await this.closingForClear;
       if (this.session === session) {
         await this.emit({ type: 'error', data: { code: 'driver_stream_failed', message: errorText(err), fatal: true } });
@@ -1230,15 +1234,68 @@ export class ChatAgentRuntime implements AgentRuntime {
     };
   }
 
-  freezeQueueForStop(): QueueStopFreezeHandle {
+  private preservingQueue = false;
+
+  /** The display snapshot is bounded and omits ownership. Only a whole, independent
+   * user text item can round-trip through the v1 queue without those omissions. */
+  private preservationSnapshot(): RuntimePendingSnapshot {
+    const items = this.queue.items;
+    if (!this.session || this.ended || this.failing || this.stopping || this.swapping || this.closingForClear
+      || this.takingRestartQueue || this.restartCustody || this.restoredRestartCustody || this.recoveryFreeze
+      || this.queue.pendingDispatch || this.dispatchInFlight || this.draining || this.directPreparations.size || this.directDispatches.size) {
+      throw new Error('Cannot preserve the chat queue during dispatch or another lifecycle operation.');
+    }
+    for (const item of items) {
+      const part = item.parts[0];
+      if (item.parts.length !== 1 || item.source !== 'user' || part.source !== item.source || item.messageId !== part.messageId
+        || item.restartQueue || item.releaseChecks || item.actionQueue || item.expiresAt !== undefined || item.attemptId !== undefined
+        || item.voiceContext?.length || item.preamble.length || part.taskId !== undefined || part.actionQueue
+        || part.checks.length || part.inputs.length || !part.content.length
+        || part.content.some(block => block.type !== 'text' || block.contextOnly || !block.text)) {
+        throw new Error('Cannot preserve this queued input safely. Let it finish or remove it first.');
+      }
+    }
+    const snapshot = this.getPendingSnapshot();
+    if (snapshot.queuedMessages.length !== items.length || items.some((item, i) =>
+      item.parts[0].content.map(block => block.type === 'text' ? block.text : '').join('\n') !== snapshot.queuedMessages[i].text)) {
+      throw new Error('Cannot preserve the entire chat queue within the saved message limits.');
+    }
+    return snapshot;
+  }
+
+  /** Rollback may remove the durable copy only if this session can drain
+   * after thaw. A turn or an unanswered prompt can delay an otherwise live
+   * queue, so this deliberately does not require immediate prompt readiness. */
+  private canRetainQueue(source: ChatDriverSession | undefined): boolean {
+    if (!this.isSameLiveSession(source) || this.failing || !launchesOpen() || !agentWorkOpen()
+      || this.state === 'sleeping' || this.state === 'error') return false;
+    const record = this.recordOf(source);
+    return record.pumping && !record.retired && !record.unobserved && !record.stoppedForRestart
+      && !record.terminalReported && !source.isClosed?.() && !source.hasExited?.();
+  }
+
+  freezeQueueForStop({ preserve = false } = {}): QueueStopFreezeHandle {
+    if (preserve) {
+      if (this.queueFreezeCount) throw new Error('Another operation already holds the queue for preservation.');
+      this.preservationSnapshot();
+      this.preservingQueue = true;
+    }
+    const source = this.session;
     this.queueFreezeCount++;
     this.queue.armExpiry();
     let released = false;
     return {
-      snapshot: () => this.getPendingSnapshot(),
+      retainsQueue: () => !released && preserve && this.canRetainQueue(source),
+      snapshot: () => preserve ? this.preservationSnapshot() : this.getPendingSnapshot(),
       release: (discard = false) => {
         if (released) return;
         released = true;
+        if (preserve) {
+          // A failed close can leave a session pointer without a live pump.
+          // Only the saved copy may own transferred messages in that case.
+          if (discard) this.queue.empty();
+          this.preservingQueue = false;
+        }
         this.queueFreezeCount = Math.max(0, this.queueFreezeCount - 1);
         if (this.queueFreezeCount > 0 || discard || this.ended || !this.session || this.stopping) return;
         this.queue.armExpiry();
@@ -1949,6 +2006,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   async stop(opts: { throwOnFailure?: boolean } = {}): Promise<void> {
+    if (this.preservingQueue) assertAgentTransitionAccess(this.agentId);
     const operation = this.stopInFlight ??= this.stopSession();
     try {
       await operation;
@@ -1969,6 +2027,9 @@ export class ChatAgentRuntime implements AgentRuntime {
     appLog('core:chat', 'info', 'Stopping chat session', {
       meta: { agentId: this.agentId, driver: this.opts.driverId, nativeSessionId: this.nativeSessionId ?? null, sessionOpen: !!session },
     });
+    // A successful close must not report preserved input as dropped. Keep
+    // the original objects available until close commits, even on refusal.
+    const transferred = this.preservingQueue ? this.queue.items.splice(0) : [];
     this.stopRequested = true;
     this.stopping = true;
     clearAnnexChatTail(this);
@@ -1989,7 +2050,10 @@ export class ChatAgentRuntime implements AgentRuntime {
           meta: { agentId: this.agentId, driver: this.opts.driverId, result: 'close_failed' },
         });
         // Keep the session reachable for a retry; it takes input again only with evidence it is live.
-        if (!this.ended) this.keepAfterFailedClose(session, recorder);
+        if (!this.ended) {
+          this.queue.items.unshift(...transferred);
+          this.keepAfterFailedClose(session, recorder);
+        }
         throw err;
       }
     }
@@ -2025,6 +2089,7 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   /** Hold transport admission and expiry while recovery or its caller owns request bookkeeping. */
   setRecoveryHold(held: boolean): void {
+    if (held && this.preservingQueue) return;
     if (held) { this.clearIdleTimer(); if (!this.recoveryFreeze) { this.restartRefusalNotified = false; for (const item of this.queue.held()) item.releaseChecks = true; this.recoveryFreeze = this.freezeQueueForStop(); } }
     else {
       if (this.restoredRestartCustody) {
@@ -2047,6 +2112,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   /** Transfer only input that has never reached a provider. The host retains custody on failure. */
   async takeQueueForRestart(options: { automatic?: boolean; allowStalledPending?: boolean; assertAuthorized?: () => void } = {}): Promise<ChatRestartCustody> {
     options.assertAuthorized?.();
+    if (this.preservingQueue) throw new Error('The queue is frozen for preservation.');
     if (this.restartCustody) return this.restartCustody;
     if (this.restoredRestartCustody) { const held = restartQueues.get(this.restoredRestartCustody); if (held) held.hadOriginInput ||= this.inputs.hadOriginInput; return this.restoredRestartCustody; }
     if (this.takingRestartQueue || this.swapping || this.stopping || this.ended || this.failing) throw new Error('The chat session cannot transfer its queue during another lifecycle operation.');
@@ -2268,6 +2334,7 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   /** Restart waits until the old process has exited. No ordinary stop behavior changes. */
   async stopForRestart(): Promise<{ exitConfirmed: boolean }> {
+    if (this.preservingQueue) throw new Error('The queue is frozen for preservation.');
     this.setRecoveryHold(true);
     if (this.getRestartSourceFacts().exitProven) {
       noteDispatcherProcessStopped(this.agentId);
@@ -2343,6 +2410,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private async replaceContext(assertAuthorized?: () => void): Promise<void> {
+    if (this.preservingQueue) throw new Error('The queue is frozen for preservation.');
     if (this.recoveryFreeze || this.restartCustody || this.restoredRestartCustody) throw new Error('Finish Restart before starting a new chat.');
     if (this.failing) throw new Error('The chat session is ending after a failure.');
     let expectedId = this.sessionId;

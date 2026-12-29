@@ -7,6 +7,7 @@ import type { SpawnAgentParams } from '../agent-spawn-request';
 import type { KillAgentOptions } from '../agent-stop';
 import type { StepContext } from './engine-ports';
 
+interface CommitOptions { commit?: (apply: () => void) => void }
 interface FakeAgent {
   config: DurableAgentConfig;
   running: boolean;
@@ -26,7 +27,7 @@ const h = vi.hoisted(() => ({
   getConfig: vi.fn<(path: string, id: string) => Promise<DurableAgentConfig | null>>(),
   stop: vi.fn<(id: string, path: string, provider: OrchestratorId, trigger: string, options: KillAgentOptions) => Promise<void>>(),
   spawn: vi.fn<(params: SpawnAgentParams) => Promise<void>>(),
-  saveQueue: vi.fn<(id: string, messages: PreservedQueuedMessage[]) => Promise<number>>(),
+  saveQueue: vi.fn<(id: string, messages: PreservedQueuedMessage[], options?: CommitOptions) => Promise<number>>(),
   removeQueue: vi.fn<(id: string, ids: string[]) => Promise<void>>(),
   update: vi.fn<(path: string, id: string, updates: DurableConfigUpdates, beforeCommit?: () => void) => Promise<void>>(),
   build: vi.fn(),
@@ -83,8 +84,14 @@ vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../notification-service', () => ({ getSettings: () => ({ enabled: true }), sendNotification: h.toast }));
 vi.mock('../provider-move-bootstrap', () => ({
   MAX_PRESERVED_FILE_BYTES: 32 * 1024,
+  validatePreservedQueue: (messages: PreservedQueuedMessage[]) => {
+    if (new Set(messages.map(m => m.messageId)).size !== messages.length) throw new Error('Conflicting message IDs.');
+  },
   buildProviderMoveBootstrap: h.build, readPreservedQueue: async (id: string) => h.queues.get(id) ?? [], savePreservedQueue: h.saveQueue,
-  removePreservedQueueMessages: h.removeQueue, clearPreservedQueue: async (id: string) => { h.queues.delete(id); },
+  removePreservedQueueMessages: h.removeQueue, clearPreservedQueue: async (id: string, options?: CommitOptions) => {
+    if (options?.commit) options.commit(() => h.queues.delete(id));
+    else h.queues.delete(id);
+  },
   formatPreservedQueueChunk: (messages: PreservedQueuedMessage[]) => ({ text: messages.map((m) => m.text).join('\n'), deliveredIds: messages.map((m) => m.messageId) }),
 }));
 vi.mock('../provider-quota', () => ({
@@ -108,6 +115,7 @@ const ctx: StepContext = { action: { id: 'action', owner: { kind: 'user' } } as 
   failoverLedger: { get: () => undefined, record: h.record } };
 const idle: RuntimePendingSnapshot = { pendingPermissionIds: [], pendingQuestionIds: [], queuedMessages: [], hasActiveTurn: false, inFlightToolCount: 0 };
 const message = (messageId: string, text: string): PreservedQueuedMessage => ({ messageId, source: 'user', queuedAt: 10, text });
+const unconfirmed = new Set<string>();
 const agent = (id: string) => h.agents.get(id)!;
 const spawns = (id: string) => h.spawn.mock.calls.map(([params]) => params).filter((params) => params.agentId === id);
 
@@ -117,7 +125,7 @@ function addAgent(id: string, name: string): void {
     running: false, pending: idle, release,
     config: { id, name, color: 'blue', createdAt: '2026-12-12T00:00:00.000Z', orchestrator: 'claude-code', access: 'ask', freeAgentMode: false, lastSessionId: `${id}-session` },
     runtime: { kind: 'chat', isRunning: () => agent(id).running, getPendingSnapshot: () => agent(id).pending,
-      freezeQueueForStop: () => ({ snapshot: () => agent(id).pending, release }), getSessionId: () => 'session-1' },
+      freezeQueueForStop: () => ({ snapshot: () => agent(id).pending, retainsQueue: () => agent(id).running && !unconfirmed.has(id), release }), getSessionId: () => 'session-1' },
   });
 }
 
@@ -129,6 +137,7 @@ function runDispatcher(): void {
 }
 
 beforeEach(() => {
+  unconfirmed.clear();
   h.agents.clear();
   h.queues.clear();
   h.quota = {};
@@ -152,7 +161,11 @@ beforeEach(() => {
   });
   h.build.mockImplementation(async (id: string, _move: unknown, queue: PreservedQueuedMessage[]) => (
     { text: `A lossy handoff for ${id}`, routedSummary: 'Summary handoff', deliveredQueuedIds: queue.map((m) => m.messageId) }));
-  h.saveQueue.mockImplementation(async (id, messages) => { h.queues.set(id, messages); return messages.length; });
+  h.saveQueue.mockImplementation(async (id, messages, options) => {
+    if (options?.commit) options.commit(() => h.queues.set(id, messages));
+    else h.queues.set(id, messages);
+    return messages.length;
+  });
   h.removeQueue.mockImplementation(async (id, ids) => { h.queues.set(id, (h.queues.get(id) ?? []).filter((m) => !ids.includes(m.messageId))); });
 });
 
@@ -167,13 +180,41 @@ describe('quota failover host integration', () => {
     expect(h.audit).toHaveBeenCalledWith(expect.objectContaining({ key: 'orchestrator', before: 'claude-code', after: 'codex-cli', outcome: 'ok' }));
   });
 
+  it('rejects conflicting prior work before writing or stopping either role', async () => {
+    runDispatcher();
+    const prior = [message(chat + '-q', 'different work')];
+    h.queues.set(chat, prior);
+    expect(await quotaFailoverStep(both, ctx, false)).toMatchObject({ outcome: 'failed' });
+    expect(h.saveQueue).not.toHaveBeenCalled();
+    expect(h.stop).not.toHaveBeenCalled();
+    expect(h.queues.get(chat)).toEqual(prior);
+  });
+
+  it('restores earlier saved work on a refused close with proven live custody', async () => {
+    const prior = [message('prior', 'still saved')];
+    h.queues.set(durableId, prior);
+    const live = agent(durableId);
+    live.running = true;
+    live.pending = { ...idle, queuedMessages: [message('later', 'still live')] };
+    Object.assign(live.runtime, { freezeQueueForStop: () => ({ snapshot: () => live.pending, release: live.release, retainsQueue: () => true }) });
+    h.stop.mockImplementationOnce(async (_id, _path, _provider, _trigger, options) => {
+      options.beforeStop?.();
+      throw new Error('close refused');
+    });
+    expect(await quotaFailoverStep(input, ctx, false)).toMatchObject({ outcome: 'failed' });
+    expect(h.queues.get(durableId)).toEqual(prior);
+    expect(h.saveQueue).toHaveBeenCalledTimes(2);
+    expect(live.release).toHaveBeenCalledExactlyOnceWith(false);
+    expect(h.spawn).not.toHaveBeenCalled();
+  });
+
   it('preserves queued work before stopping, launches with a fresh session and clears delivered messages after success', async () => {
     const queued = message('queued-1', 'finish deployment review');
     agent(durableId).running = true;
     agent(durableId).pending = { ...idle, queuedMessages: [queued], hasActiveTurn: true };
     h.quota['claude-code'] = { state: 'exhausted' };
     expect(await quotaFailoverStep(input, ctx, false)).toMatchObject({ outcome: 'done' });
-    expect(h.saveQueue).toHaveBeenCalledExactlyOnceWith(durableId, [queued]);
+    expect(h.saveQueue).toHaveBeenCalledExactlyOnceWith(durableId, [queued], { strictCount: true });
     expect(h.saveQueue.mock.invocationCallOrder[0]).toBeLessThan(h.stop.mock.invocationCallOrder[0]);
     expect(h.stop.mock.invocationCallOrder[0]).toBeLessThan(h.spawn.mock.invocationCallOrder[0]);
     expect(h.spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
@@ -468,7 +509,10 @@ describe('moving both Dispatcher roles', () => {
   it('keeps the saved queue and says so when a stop times out with the agent still up', async () => {
     h.stop.mockImplementation(async (id, _path, _provider, _trigger, options) => {
       options.beforeStop?.();
-      if (id === chat) throw new Error('Timed out waiting for agent exit');
+      if (id === chat) {
+        unconfirmed.add(id);
+        throw new Error('Timed out waiting for agent exit');
+      }
       agent(id).running = false;
     });
     expect(await quotaFailoverStep(both, ctx, false)).toMatchObject({ outcome: 'failed', detail: expect.stringContaining('did not finish stopping') });

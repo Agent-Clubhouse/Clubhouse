@@ -3,6 +3,7 @@ import type { AgentRuntime, ChatEvent, ChatEventDataMap } from '../../../shared/
 import { COMPACTION_STARTED, COMPACTION_SETTLED } from '../../../shared/chat';
 import { onDispatcherRuntimeEvent } from './dispatcher-runtime-events';
 import { getDispatcherProcessLoss, noteDispatcherProcessExit, _resetDispatcherProcessExitsForTesting } from './dispatcher-process-exits';
+import { agentTransitionBusy } from '../agent-transition';
 import { getAgentRuntime } from '../agent-runtime';
 import { countsTowardQuarantine, REPEATED_TURN_FAILURES, noteNextStartNotice } from '../agent-runtime/stale-session';
 import { hasActiveHelpers } from '../helper-activity';
@@ -107,7 +108,7 @@ function blocked(deps: WorkHealthDeps): boolean {
   const rt = runtime(deps), snapshot = rt?.getPendingSnapshot?.();
   const id = (deps.workAgentId ?? getDispatcherAgentId)();
   return !(deps.workAllowed ?? (() => agentWorkOpen() && launchesOpen() && isDispatcherEnabled()))()
-    || !!(id && (dispatcherNeedsRestart(id) || hasHeldDurableRestart(id)))
+    || !!(id && (agentTransitionBusy(id) || dispatcherNeedsRestart(id) || hasHeldDurableRestart(id)))
     || (deps.hasWaitingUser ?? (() => getRequests().some((request) => request.status === 'waiting_user')))()
     || progress.asleep || progress.providerWait || progress.compacting
     || !!progress.permissions.size || !!progress.questions.size || !!progress.tools.size || !!progress.subagents.size

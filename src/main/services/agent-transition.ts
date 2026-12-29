@@ -16,9 +16,13 @@ export class AgentTransitionError extends Error {
 export const agentTransitionGeneration = (id: string): number => generations.get(id) ?? 0;
 export const agentTransitionBusy = (id: string): boolean => !!activities.get(id) || reservations.has(id);
 
-export async function withAgentActivity<T>(id: string, run: () => Promise<T>): Promise<T> {
+export function assertAgentTransitionAccess(id: string): void {
   const lease = reservations.get(id);
   if (lease && lease !== owner.getStore()) throw new AgentTransitionError();
+}
+
+export async function withAgentActivity<T>(id: string, run: () => Promise<T>): Promise<T> {
+  assertAgentTransitionAccess(id);
   activities.set(id, (activities.get(id) ?? 0) + 1);
   generations.set(id, agentTransitionGeneration(id) + 1);
   try { return await run(); }

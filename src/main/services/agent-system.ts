@@ -7,7 +7,7 @@ import { assertManagedProviderPlatform, managedProviderPlatformCapability } from
 // project-import-tools.test.ts mocks the first and needs that.
 import { AgentLaunch } from './agent-launch';
 import { withLocalCausalInput } from './dispatcher-federation-local-work';
-import { assertProviderSelection, withAgentActivity } from './agent-transition';
+import { assertAgentTransitionAccess, assertProviderSelection, withAgentActivity } from './agent-transition';
 import { getProvider, getAllProviders, OrchestratorId } from '../orchestrators';
 import { getDurableConfig } from './agent-config';
 import type { DurableAgentConfig } from '../../shared/types';
@@ -68,6 +68,7 @@ export async function spawnAgent(params: SpawnAgentParams): Promise<void> {
     ...(Array.isArray(params.allowedTools) && { allowedTools: [...params.allowedTools] }),
     ...(params.managedTemplate && { managedTemplate: structuredClone(params.managedTemplate) }),
   };
+  assertAgentTransitionAccess(params.agentId);
   const underway = startsByAgent.get(params.agentId);
   if (underway) {
     if (ownStart || !await underway.matches(params)) throw tagError(new Error('This agent is already starting. Try again once it is running.'), 'preflight_failed');

@@ -22,6 +22,7 @@ const state = vi.hoisted(() => ({
   durableQuotas: new Map<string, QuotaView>(),
   durablePresets: new Map<string, AutoLevelResolution>(),
   chatListeners: new Set<(event: ChatEvent) => void>(),
+  runtimes: new Map<string, object>(),
   registrations: new Map<string, { projectPath: string; cwd: string; orchestrator: string; runtime: 'chat' | 'pty'; model?: string | null }>(),
   configs: new Map<string, DurableAgentConfig>(),
   runtimeState: 'idle' as string,
@@ -103,7 +104,9 @@ vi.mock('../services/agent-runtime', () => ({
   getAgentRuntime: (id: string) => {
     const reg = state.registrations.get(id);
     if (!reg) return undefined;
-    return {
+    const previous = state.runtimes.get(id);
+    if (previous) return previous;
+    const runtime = {
       kind: reg.runtime,
       agentId: id,
       isRunning: () => true,
@@ -112,10 +115,13 @@ vi.mock('../services/agent-runtime', () => ({
       getSessionControlEvents: () => [],
       getPendingSnapshot: () => ({ ...state.pendingSnapshot }),
       freezeQueueForStop: () => ({
+        retainsQueue: () => true,
         snapshot: () => ({ ...state.pendingSnapshot }),
         release: () => undefined,
       }),
     };
+    state.runtimes.set(id, runtime);
+    return runtime;
   },
 }));
 
@@ -127,6 +133,7 @@ vi.mock('../services/agent-runtime/chat-event-bus', () => ({
 }));
 
 vi.mock('../services/agent-config', () => ({
+  flushAgentConfig: async () => undefined,
   getDurableConfig: async (_projectPath: string, agentId: string) => state.configs.get(agentId) ?? null,
   peekCachedDurableConfig: (_projectPath: string, agentId: string) => state.configs.get(agentId) ?? null,
   updateDurableConfig: async (_projectPath: string, agentId: string, patch: Partial<DurableAgentConfig>) => {
@@ -270,6 +277,7 @@ beforeEach(() => {
   state.durableQuotas.clear();
   state.durablePresets.clear();
   state.chatListeners.clear();
+  state.runtimes.clear();
   state.registrations.clear();
   state.configs.clear();
   state.runtimeState = 'idle';

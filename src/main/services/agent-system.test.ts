@@ -763,6 +763,9 @@ describe('agent-system', () => {
       try {
         await Promise.race([atProcessCreate, spawn.then(() => { throw new Error('Spawn returned before process creation'); })]);
         await expect(withAgentActivity('agent-1', async () => undefined)).rejects.toMatchObject({ code: 'agent_transition_busy' });
+        await expect(spawnAgent({
+          agentId: 'agent-1', projectPath: '/my/project', cwd: '/my/project', kind: 'durable',
+        })).rejects.toMatchObject({ code: 'agent_transition_busy' });
         expect(mockPtySpawn).toHaveBeenCalledOnce();
       } finally {
         release();

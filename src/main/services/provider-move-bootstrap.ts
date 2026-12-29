@@ -12,7 +12,7 @@ import * as fsp from 'node:fs/promises';
 import { hasAsciiControl } from '../../shared/ascii-control';
 import { MESSAGE_SOURCES, type ChatEvent, type MessageSource, type PreservedQueuedMessage } from '../../shared/chat';
 import type { OrchestratorId, ProviderMoveProvenance } from '../../shared/types';
-import { agentOwnedFile, isSafeAgentId } from './agent-owned-file';
+import { agentOwnedFile, isSafeAgentId, type FileCommit } from './agent-owned-file';
 import {
   chatTranscriptHead,
   listChatSessions,
@@ -220,7 +220,7 @@ export async function preserveQueuedMessagesForMove(
   newlyFrozen: readonly PreservedQueuedMessage[],
   options: { strictCount?: boolean } = {},
 ): Promise<PreserveQueuedMessagesResult> {
-  const priorQueue = await readPreservedQueue(agentId);
+  const priorQueue = await readPreservedQueue(agentId, { strict: options.strictCount });
   if (!newlyFrozen.length) {
     return { priorQueue, savedCount: priorQueue.length, totalCount: priorQueue.length };
   }
@@ -238,28 +238,50 @@ export async function preserveQueuedMessagesForMove(
   return { priorQueue, savedCount, totalCount: merged.length };
 }
 
+/** Check the exact v1 representation and the whole formatted wake before replacing any file. */
+export function validatePreservedQueue(messages: readonly PreservedQueuedMessage[]): void {
+  const { bounded } = buildPreservedQueuePayload(messages);
+  if (bounded.length !== messages.length || new Set(messages.map(m => m.messageId)).size !== messages.length
+    || bounded.some((row, i) => {
+      const input = messages[i];
+      return row.messageId !== input.messageId || row.source !== input.source || row.queuedAt !== input.queuedAt
+        || input.text.length > MAX_PRESERVED_MESSAGE_CHARS || sanitizeText(input.text, MAX_PRESERVED_MESSAGE_CHARS).truncated;
+    })) throw new Error('Queued work exceeds what can be preserved safely.');
+  const chunk = formatPreservedQueueChunk(bounded);
+  if (chunk.truncated || chunk.deliveredIds.length !== messages.length) {
+    throw new Error('The entire preserved queue must fit in one wake.');
+  }
+}
+
 export async function savePreservedQueue(
   agentId: string,
   messages: readonly PreservedQueuedMessage[],
-  options: { strictCount?: boolean } = {},
+  options: { strictCount?: boolean; commit?: FileCommit } = {},
 ): Promise<number> {
   if (!messages.length) return 0;
-  const { bounded, payload, droppedCount } = buildPreservedQueuePayload(messages);
-  if (options.strictCount && (droppedCount > 0 || bounded.length !== messages.length)) {
-    throw new Error('Queued work exceeds what can be preserved safely.');
-  }
+  if (options.strictCount) validatePreservedQueue(messages);
+  const { bounded, payload } = buildPreservedQueuePayload(messages);
   if (!bounded.length) return 0;
 
-  await preservedQueue.write(agentId, payload);
+  await preservedQueue.write(agentId, payload, options.commit);
   return bounded.length;
 }
 
-export async function readPreservedQueue(agentId: string): Promise<PreservedQueuedMessage[]> {
+export async function readPreservedQueue(agentId: string, options: { strict?: boolean } = {}): Promise<PreservedQueuedMessage[]> {
   try {
-    const contents = await preservedQueue.read(agentId);
+    const contents = await preservedQueue.read(agentId, options);
     if (contents === null) return [];
     const parsed = JSON.parse(contents) as { version?: unknown; messages?: unknown };
-    if (parsed?.version !== 1 || !Array.isArray(parsed.messages)) return [];
+    if (parsed?.version !== 1 || !Array.isArray(parsed.messages)) throw new Error('Invalid preserved queue.');
+    if (options.strict) {
+      if (Object.keys(parsed).some(key => key !== 'version' && key !== 'messages')) throw new Error('Unknown preserved queue data.');
+      if (parsed.messages.some(row => !row || typeof row !== 'object' || typeof row.messageId !== 'string'
+        || typeof row.text !== 'string' || !Number.isFinite(row.queuedAt) || !VALID_SOURCES.has(row.source)
+        || Object.keys(row).some(key => !['messageId', 'text', 'queuedAt', 'source'].includes(key))
+        || sanitizeText(row.text, MAX_PRESERVED_MESSAGE_CHARS).text !== row.text)) throw new Error('Invalid preserved queue entry.');
+      validatePreservedQueue(parsed.messages);
+      return parsed.messages;
+    }
     const out: PreservedQueuedMessage[] = [];
     for (const raw of parsed.messages) {
       if (!raw || typeof raw !== 'object') continue;
@@ -273,14 +295,18 @@ export async function readPreservedQueue(agentId: string): Promise<PreservedQueu
       });
     }
     return out;
-  } catch {
+  } catch (error) {
+    if (options.strict) {
+      // JSON syntax errors may quote private text from a damaged queue.
+      throw Object.assign(new Error('Could not verify the complete saved queue.'), { cause: error });
+    }
     // telemetry-exempt: a preserved queue that can't be parsed is the same as none.
     return [];
   }
 }
 
-export async function clearPreservedQueue(agentId: string): Promise<void> {
-  await preservedQueue.remove(agentId);
+export async function clearPreservedQueue(agentId: string, options: { strict?: boolean; commit?: FileCommit } = {}): Promise<void> {
+  await preservedQueue.remove(agentId, undefined, options);
 }
 
 /**

@@ -54,6 +54,7 @@ vi.mock('../../agent-config', () => ({
 vi.mock('../../provider-move-bootstrap', () => ({
   buildProviderMoveBootstrap: mocks.buildProviderMoveBootstrap,
   formatPreservedQueueChunk: mocks.formatPreservedQueueChunk,
+  validatePreservedQueue: vi.fn(),
   savePreservedQueue: mocks.savePreservedQueue,
   readPreservedQueue: mocks.readPreservedQueue,
   removePreservedQueueMessages: mocks.removePreservedQueueMessages,
@@ -70,6 +71,10 @@ vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 
 import { sessionCaptureFor, whenSessionCapturesSettled } from '../../session-capture-barrier';
 import { agentInputReadiness, durableAgentIn, sleepAgent, wakeWiredAgent } from './agent-lifecycle';
+
+function freezeQueueForStop() {
+  return { snapshot: () => ({ queuedMessages: [], pendingPermissionIds: [], pendingQuestionIds: [], hasActiveTurn: false }), release: vi.fn() };
+}
 
 const request = { callerId: 'dispatcher', targetId: 'target', targetName: 'boss' };
 
@@ -92,7 +97,7 @@ describe('agent-lifecycle', () => {
     system.spawnAgent.mockImplementation(async () => { running = true; });
     mocks.registryGet.mockImplementation((id: string) =>
       id === 'target' && running ? { projectPath: '/proj', orchestrator: 'claude-code', runtime: 'chat' } : undefined);
-    mocks.getAgentRuntime.mockReturnValue({ kind: 'chat', getState: () => 'idle' });
+    mocks.getAgentRuntime.mockReturnValue({ kind: 'chat', freezeQueueForStop, getState: () => 'idle' });
     mocks.deliverNow.mockResolvedValue('delivered');
     mocks.listHelpersEverywhere.mockResolvedValue([]);
     mocks.listProjects.mockResolvedValue([{ path: '/proj' }]);
@@ -104,7 +109,7 @@ describe('agent-lifecycle', () => {
     mocks.readPreservedQueue.mockResolvedValue([]);
     mocks.savePreservedQueue.mockImplementation(async (_id: string, items: unknown[]) => items.length);
     mocks.removePreservedQueueMessages.mockResolvedValue(0);
-    mocks.clearPreservedQueue.mockResolvedValue(undefined);
+    mocks.clearPreservedQueue.mockImplementation(async (_id, options) => options?.commit?.(() => {}));
     mocks.readMoveHandoff.mockResolvedValue(null);
     mocks.clearMoveHandoff.mockResolvedValue(undefined);
     mocks.buildProviderMoveBootstrap.mockResolvedValue({
@@ -180,14 +185,14 @@ describe('agent-lifecycle', () => {
       expect(parsed(await sleepAgent({ ...request, force: false, assertAuthorized })).status).toBe('sleeping');
       expect(effects).toBe(1);
       expect(system.killAgent).toHaveBeenCalledWith('target', '/proj', 'claude-code', 'agent_tool',
-        { by: 'Dispatcher', waitForExit: true, beforeStop: expect.any(Function) });
+        { by: 'Dispatcher', waitForExit: true, throwOnFailure: true, beforeStop: expect.any(Function) });
     });
 
     it('keeps the no-force turn refusal at the final recipient stop boundary', async () => {
       let effects = 0;
       system.killAgent.mockImplementationOnce(async (_id, _path, _provider, _trigger, options) => {
         await Promise.resolve();
-        mocks.getAgentRuntime.mockReturnValue({ kind: 'chat', getState: () => 'running' });
+        mocks.getAgentRuntime.mockReturnValue({ kind: 'chat', freezeQueueForStop, getState: () => 'running' });
         options.beforeStop(); effects++;
       });
       const result = await sleepAgent({ ...request, force: false, assertAuthorized: () => {} });
@@ -207,7 +212,7 @@ describe('agent-lifecycle', () => {
     it('stops an idle chat agent, waits for exit and records the caller', async () => {
       const result = await sleepAgent({ ...request, force: false });
       expect(parsed(result)).toEqual({ agentId: 'target', agentName: 'boss', status: 'sleeping' });
-      expect(system.killAgent).toHaveBeenCalledWith('target', '/proj', 'claude-code', 'agent_tool', { by: 'Dispatcher', waitForExit: true });
+      expect(system.killAgent).toHaveBeenCalledWith('target', '/proj', 'claude-code', 'agent_tool', { by: 'Dispatcher', waitForExit: true, throwOnFailure: true, beforeStop: expect.any(Function) });
       expect(mocks.broadcast).toHaveBeenCalledWith('agent:agent-sleeping', 'target');
     });
 
@@ -220,8 +225,14 @@ describe('agent-lifecycle', () => {
       expect(mocks.broadcast).not.toHaveBeenCalled();
     });
 
+    it('refuses a chat without a full capture capability even with force', async () => {
+      mocks.getAgentRuntime.mockReturnValue({ kind: 'chat', getState: () => 'idle' });
+      expect((await sleepAgent({ ...request, force: true })).isError).toBe(true);
+      expect(system.killAgent).not.toHaveBeenCalled();
+    });
+
     it('stops a chat agent mid-turn with force', async () => {
-      mocks.getAgentRuntime.mockReturnValue({ kind: 'chat', getState: () => 'running' });
+      mocks.getAgentRuntime.mockReturnValue({ kind: 'chat', freezeQueueForStop, getState: () => 'running' });
       const result = await sleepAgent({ ...request, force: true });
       expect(parsed(result).status).toBe('sleeping');
       expect(system.killAgent).toHaveBeenCalledTimes(1);
@@ -818,6 +829,7 @@ describe('agent-lifecycle', () => {
       const queued = [{ messageId: 'm1', source: 'user', queuedAt: 100, text: 'Keep this message' }];
       mocks.getAgentRuntime.mockReturnValue({
         kind: 'chat',
+        freezeQueueForStop() { return { snapshot: this.getPendingSnapshot, release: vi.fn(), retainsQueue: () => true }; },
         getState: () => 'waiting_permission',
         hasPendingWork: () => true,
         getPendingSnapshot: () => ({
@@ -829,7 +841,7 @@ describe('agent-lifecycle', () => {
       });
       const result = await sleepAgent({ ...request, force: true });
       expect(result.isError).toBeFalsy();
-      expect(mocks.savePreservedQueue).toHaveBeenCalledWith('target', queued);
+      expect(mocks.savePreservedQueue).toHaveBeenCalledWith('target', queued, { strictCount: true });
       expect(system.killAgent).toHaveBeenCalledTimes(1);
       expect(parsed(result)).toMatchObject({
         status: 'sleeping',
@@ -845,6 +857,7 @@ describe('agent-lifecycle', () => {
     it('QA4836 refuses to stop if preservation failed (H2)', async () => {
       mocks.getAgentRuntime.mockReturnValue({
         kind: 'chat',
+        freezeQueueForStop() { return { snapshot: this.getPendingSnapshot, release: vi.fn(), retainsQueue: () => true }; },
         getState: () => 'running',
         getPendingSnapshot: () => ({
           pendingPermissionIds: [],
@@ -860,10 +873,29 @@ describe('agent-lifecycle', () => {
       expect(system.killAgent).not.toHaveBeenCalled();
     });
 
-    it('QA4836 retains messages arriving while the queue save awaits (M1)', async () => {
+    it('excludes a second sleep and rolls back plain text before thaw on refused stop', async () => {
+      const release = vi.fn();
+      const snapshot = () => ({ pendingPermissionIds: [], pendingQuestionIds: [], hasActiveTurn: false,
+        queuedMessages: [{ messageId: 'q1', source: 'user', queuedAt: 1, text: 'keep' }] });
+      mocks.getAgentRuntime.mockReturnValue({ kind: 'chat', getPendingSnapshot: snapshot,
+        freezeQueueForStop: () => ({ snapshot, release, retainsQueue: () => true }) });
+      system.killAgent.mockRejectedValueOnce(new Error('close refused'));
+      const first = sleepAgent({ ...request, force: true });
+      const second = await sleepAgent({ ...request, force: true });
+      expect(second.isError).toBe(true);
+      expect((await first).isError).toBe(true);
+      expect(mocks.savePreservedQueue).toHaveBeenCalledTimes(1);
+      expect(system.killAgent).toHaveBeenCalledTimes(1);
+      expect(mocks.clearPreservedQueue).toHaveBeenCalledWith('target', { strict: true, commit: expect.any(Function) });
+      expect(mocks.clearPreservedQueue.mock.invocationCallOrder[0]).toBeLessThan(release.mock.invocationCallOrder[0]);
+      expect(release).toHaveBeenCalledExactlyOnceWith(false);
+    });
+
+    it('refuses a broken freeze if messages change during save', async () => {
       const queued = [{ messageId: 'q1', source: 'user', queuedAt: 1, text: 'first' }];
       mocks.getAgentRuntime.mockReturnValue({
         kind: 'chat',
+        freezeQueueForStop() { return { snapshot: this.getPendingSnapshot, release: vi.fn(), retainsQueue: () => true }; },
         getState: () => 'running',
         getPendingSnapshot: () => ({
           pendingPermissionIds: [],
@@ -877,9 +909,8 @@ describe('agent-lifecycle', () => {
         return 1;
       });
       const result = await sleepAgent({ ...request, force: true });
-      expect(result.isError).toBeFalsy();
-      expect(system.killAgent).toHaveBeenCalled();
-      expect(mocks.savePreservedQueue.mock.calls.at(-1)?.[1]).toEqual(queued);
+      expect(result.isError).toBe(true);
+      expect(system.killAgent).not.toHaveBeenCalled();
     });
 
     it('QA4836 never clears undelivered preserved messages when a later bounded chunk cannot be delivered on wake (M2)', async () => {

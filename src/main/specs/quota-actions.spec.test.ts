@@ -83,7 +83,11 @@ vi.mock('../services/agent-owned-file', () => ({
   agentOwnedFile: (file: string) => ({
     read: async (id: string) => h.files.get(`${id}/${file}`) ?? null,
     write: async (id: string, text: string) => { h.files.set(`${id}/${file}`, text); },
-    remove: async (id: string) => { h.files.delete(`${id}/${file}`); },
+    remove: async (id: string, _matches: unknown, options?: { commit?: (apply: () => void) => void }) => {
+      const apply = () => { h.files.delete(`${id}/${file}`); };
+      if (options?.commit) options.commit(apply);
+      else apply();
+    },
   }),
 }));
 vi.mock('../services/agent-runtime/chat-transcript', () => ({
@@ -164,6 +168,7 @@ const move: FailoverProviderStep = {
 };
 const both: FailoverProviderStep = { ...move, target: { kind: 'dispatcher', role: 'both' } };
 const engines: ActionsEngine[] = [];
+const unconfirmed = new Set<string>();
 const agent = (id: string) => h.agents.get(id)!;
 const queue = (id: string, text: string): PreservedQueuedMessage[] => [{ messageId: `${id}-queued`, source: 'user', queuedAt: start, text }];
 const reading = (group: string, usedPercent: number, asOf: number, resetsAt: number): QuotaWindow =>
@@ -180,7 +185,7 @@ function addAgent(id: string, text = '', overrides: Partial<DurableAgentConfig> 
     runtime: {
       kind: 'chat', isRunning: () => agent(id).running,
       getPendingSnapshot: () => agent(id).pending,
-      freezeQueueForStop: () => ({ snapshot: () => agent(id).pending, release: vi.fn() }),
+      freezeQueueForStop: () => ({ snapshot: () => agent(id).pending, retainsQueue: () => agent(id).running && !unconfirmed.has(id), release: vi.fn() }),
       getSessionId: () => `${id}-session`,
     },
   });
@@ -207,6 +212,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(start);
   resetAppEventBus();
+  unconfirmed.clear();
   h.agents.clear();
   h.files.clear();
   h.quota.clear();
@@ -561,7 +567,7 @@ it.each(fixture.stopTimeout.inputs.variants)(`${fixture.stopTimeout.scenario} (c
   addAgent(chat, inputs.chat);
   h.stop.mockImplementation(async (id, path, provider, cause, options) => {
     if (id !== chat || variant.exited) await stop(id, path, provider, cause, options);
-    else options.beforeStop?.();
+    else { options.beforeStop?.(); unconfirmed.add(id); }
     if (id === chat) throw new Error(inputs.error);
   });
   const result = await quotaFailoverStep(both, context(), false);

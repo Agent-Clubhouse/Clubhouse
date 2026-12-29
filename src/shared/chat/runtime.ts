@@ -214,6 +214,8 @@ export interface RuntimePendingSnapshot {
 /** Freeze handle that serializes client-queue mutations across stop preservation (#4765). */
 export interface QueueStopFreezeHandle {
   snapshot(): RuntimePendingSnapshot;
+  /** True only when this live session still owns the frozen queue after a failed stop. */
+  retainsQueue?(): boolean;
   /** Release the freeze. When `discard` is false, restores live queue draining if still running. */
   release(discard?: boolean): void;
 }
@@ -293,7 +295,7 @@ export interface AgentRuntime {
   /** The sources of the messages the running turn carries; empty between turns or when unknown. */
   getCurrentTurnSources?(): ReadonlySet<MessageSource>;
   /** Freeze client-queue enqueues and drains across stop preservation so queued work is neither lost nor double-replayed (#4765). */
-  freezeQueueForStop?(): QueueStopFreezeHandle;
+  freezeQueueForStop?(options?: { preserve?: boolean }): QueueStopFreezeHandle;
   /** Whether this runtime has accepted input or started a turn since launch, including direct MCP/Annex input. */
   hasReceivedInput?(): boolean;
   /** Clubhouse chat session identity, used to reject stale remote commands. */
