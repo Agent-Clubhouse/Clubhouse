@@ -30,7 +30,7 @@ import * as path from 'path';
 import { removeStrandedTempFile, strandedTempFiles } from '../../util/atomic-file';
 import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
-import { getDispatcherMemoryPath, getDispatcherNotesPath } from './dispatcher-paths';
+import { dispatcherDirectoryExists, getDispatcherMemoryPath, getDispatcherNotesPath, getDispatcherPath } from './dispatcher-paths';
 import { ensureMemoryLayout, MEMORY_HISTORY_DIR, memoryAccessPath } from './dispatcher-memory';
 import { withMemoryReset } from './dispatcher-memory-gate';
 import { listNotesArchives } from './dispatcher-memory-migration';
@@ -77,11 +77,22 @@ async function forgetTargets(): Promise<{ targets: string[]; stranded: string[];
   const memory = getDispatcherMemoryPath();
   const access = memoryAccessPath(memory);
   const journal = callJournalPath(memory);
+  const targets: string[] = [];
   const stranded: string[] = [];
   const unreadable: Array<{ path: string; error: unknown }> = [];
   const note = (where: string, error: unknown) => { unreadable.push({ path: where, error }); };
-  for (const file of [journal, access, getNewsStatePath()]) stranded.push(...await strandedTempFiles(file, note));
-  return { targets: [memory, access, journal, getDispatcherNotesPath(), ...await listNotesArchives(undefined, note)], stranded, unreadable };
+  try {
+    if (await dispatcherDirectoryExists()) {
+      targets.push(memory, access, journal, getDispatcherNotesPath());
+      targets.push(...await listNotesArchives(undefined, note));
+      for (const file of [journal, access]) stranded.push(...await strandedTempFiles(file, note));
+    }
+  } catch (err) {
+    // telemetry-exempt: the caller treats the Dispatcher targets as unreadable.
+    note(getDispatcherPath(), err);
+  }
+  stranded.push(...await strandedTempFiles(getNewsStatePath(), note));
+  return { targets, stranded, unreadable };
 }
 
 /**
@@ -128,9 +139,15 @@ export async function forgetEverything(refreshInstructions: () => Promise<void> 
   // Before anything goes, so a second request confirmed for the same memory can't run it again.
   forgetGeneration++;
   const memory = getDispatcherMemoryPath();
+  const failures: unknown[] = [];
   // Before the reset starts: it waits for the journal's own queue, whose saves the reset holds.
-  await forgetCallJournal(callJournalPath(memory));
-  const { removed, heldNews } = await withMemoryReset(() => eraseAll(memory));
+  try {
+    await forgetCallJournal(callJournalPath(memory));
+  } catch (err) {
+    // telemetry-exempt: report the original failure after completing the reset.
+    failures.push(err);
+  }
+  const { removed, heldNews } = await withMemoryReset(() => eraseAll(memory, failures));
 
   // After the reset lets go: this waits for the service's queue, which can hold a save the reset was holding.
   try {
@@ -144,8 +161,9 @@ export async function forgetEverything(refreshInstructions: () => Promise<void> 
 }
 
 /** Every target, then the fresh layout. Tries all of it, then throws the first failure. */
-async function eraseAll(memory: string): Promise<ForgetEverythingResult> {
-  const failures: unknown[] = [];
+async function eraseAll(memory: string, failures: unknown[]): Promise<ForgetEverythingResult> {
+  const dispatcher = getDispatcherPath();
+  const canInspect = async (target: string) => path.dirname(target) !== dispatcher || await dispatcherDirectoryExists();
   const attempt = async (step: () => Promise<void>): Promise<void> => {
     try {
       await step();
@@ -162,13 +180,14 @@ async function eraseAll(memory: string): Promise<ForgetEverythingResult> {
     const { targets, stranded, unreadable } = await forgetTargets();
     for (const target of targets) {
       await attempt(async () => {
-        if (!(await exists(target))) return;
+        if (!await canInspect(target) || !await exists(target)) return;
         await erase(target);
         removed++;
       });
     }
     for (const file of stranded) {
       await attempt(async () => {
+        if (!await canInspect(file)) return;
         await removeStrandedTempFile(file);
         removed++;
       });
@@ -181,13 +200,33 @@ async function eraseAll(memory: string): Promise<ForgetEverythingResult> {
     const { targets, stranded, unreadable } = await forgetTargets();
     failures.push(...unreadable.map(({ error }) => error));
     for (const target of [...targets, ...stranded]) {
-      if (await exists(target)) throw new Error(`Some of the Dispatcher's memory is still there: ${path.basename(target)}`);
+      if (await canInspect(target) && await exists(target)) throw new Error(`Some of the Dispatcher's memory is still there: ${path.basename(target)}`);
     }
   });
-  await attempt(async () => { await ensureMemoryLayout(memory); });
-  // Writing the fresh index left a version and an access entry of its own.
-  await attempt(() => erase(path.join(memory, MEMORY_HISTORY_DIR)));
-  await attempt(() => erase(memoryAccessPath(memory)));
+  await attempt(async () => {
+    if (!await dispatcherDirectoryExists()) {
+      await fsp.mkdir(path.dirname(dispatcher), { recursive: true });
+      await fsp.mkdir(dispatcher);
+    }
+    const access = memoryAccessPath(memory);
+    if (await exists(memory) || await exists(access)) throw new Error('Some of the Dispatcher\'s memory is still there.');
+    // An exclusive mkdir prevents reusing a path that appeared after the absence check.
+    await fsp.mkdir(memory);
+    const fresh = await fsp.lstat(memory);
+    if (!fresh.isDirectory()) throw new Error('The new memory folder must be a directory.');
+    if (!await dispatcherDirectoryExists()) throw new Error('The Dispatcher folder is missing.');
+    await attempt(async () => { await ensureMemoryLayout(memory); });
+    // Writing the fresh index can leave a version and an access entry of its own.
+    if (!await dispatcherDirectoryExists()) throw new Error('The Dispatcher folder is missing.');
+    const current = await fsp.lstat(memory);
+    if (!current.isDirectory() || current.dev !== fresh.dev || current.ino !== fresh.ino) {
+      throw new Error('The new memory folder changed during the reset.');
+    }
+    await attempt(() => erase(path.join(memory, MEMORY_HISTORY_DIR)));
+    await attempt(async () => {
+      if (await dispatcherDirectoryExists()) await erase(access);
+    });
+  });
   if (failures.length > 0) throw failures[0];
   return { removed, heldNews };
 }

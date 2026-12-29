@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   onRm: null as null | ((target: string, run: () => Promise<void>) => Promise<void>),
   onRename: null as null | ((to: string) => void),
   onMkdir: null as null | ((dir: string) => Promise<void>),
+  onRead: null as null | ((file: string) => void),
   /** Folders that can't be listed, and paths that can't be looked at. */
   denied: new Set<string>(),
 }));
@@ -35,7 +36,11 @@ vi.mock('fs/promises', async (importOriginal) => {
     if (h.denied.has(String(target))) throw Object.assign(new Error(`EPERM: operation not permitted, '${String(target)}'`), { code: 'EPERM' });
   };
   const readdir = (async (dir: string, options?: object) => { refuse(dir); return actual.readdir(dir, options as never); }) as unknown as typeof actual.readdir;
-  return { ...actual, rm, mkdir, readdir, default: { ...actual, rm, mkdir, readdir } };
+  const readFile = (async (file: unknown, options?: unknown) => {
+    h.onRead?.(String(file));
+    return actual.readFile(file as never, options as never);
+  }) as typeof actual.readFile;
+  return { ...actual, rm, mkdir, readdir, readFile, default: { ...actual, rm, mkdir, readdir, readFile } };
 });
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => h.base }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
@@ -137,6 +142,7 @@ afterEach(() => {
   h.onRm = null;
   h.onRename = null;
   h.onMkdir = null;
+  h.onRead = null;
   h.denied.clear();
   vi.restoreAllMocks();
   _setCallLogDepsForTesting(null);
@@ -316,6 +322,83 @@ describe('Forget everything when part of it can\'t be erased', () => {
     await forgetEverything();
     expect(oldText()).toEqual([]);
     startedOver();
+  });
+
+  it('reports a preflight read failure after erasing the reset targets', async () => {
+    const journal = callJournalPath(memory());
+    write(journal, '{}');
+    write(inBase('dispatcher', 'notes', 'n.md'), OLD);
+    const denied = Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+    h.onRead = (file) => { if (file === journal) throw denied; };
+    await expect(forgetEverything()).rejects.toBe(denied);
+    expect(fs.existsSync(journal)).toBe(false);
+    expect(fs.existsSync(inBase('dispatcher', 'notes'))).toBe(false);
+    startedOver();
+  });
+
+  it('leaves a directory link target intact when removing the memory link fails', async () => {
+    const outside = inBase('outside');
+    const kept = path.join(outside, 'history', 'keep.txt');
+    write(kept, 'keep');
+    fs.rmSync(memory(), { recursive: true });
+    fs.symlinkSync(outside, memory(), 'junction');
+    write(inBase('dispatcher', 'notes', 'n.md'), OLD);
+    const denied = busy(memory());
+    h.onRm = async (target, run) => { if (target === memory()) throw denied; await run(); };
+
+    await expect(forgetEverything()).rejects.toBe(denied);
+    expect(filesUnder(outside)).toEqual([kept]);
+    expect(fs.readFileSync(kept, 'utf8')).toBe('keep');
+    expect(fs.existsSync(inBase('dispatcher', 'notes'))).toBe(false);
+  });
+
+  it('can replace a removed memory link with a fresh local directory', async () => {
+    const outside = inBase('outside');
+    const kept = path.join(outside, 'history', 'keep.txt');
+    write(kept, 'keep');
+    fs.rmSync(memory(), { recursive: true });
+    fs.symlinkSync(outside, memory(), 'junction');
+
+    await forgetEverything();
+    expect(fs.lstatSync(memory()).isDirectory()).toBe(true);
+    startedOver();
+    expect(filesUnder(outside)).toEqual([kept]);
+  });
+
+  it('leaves a linked Dispatcher directory alone while clearing independent reset targets', async () => {
+    const dispatcher = inBase('dispatcher');
+    const outside = inBase('outside');
+    fs.renameSync(dispatcher, outside);
+    const kept = path.join(outside, 'notes', 'keep.txt');
+    write(kept, 'keep');
+    const journal = callJournalPath(memory());
+    write(path.join(outside, path.basename(journal)), '{}');
+    fs.symlinkSync(outside, dispatcher, 'junction');
+    write(newsFile(), JSON.stringify({ held: [{ text: OLD, at: 1 }], shown: [] }));
+    const before = filesUnder(outside);
+    const read = vi.fn();
+    h.onRead = read;
+
+    const failure = await forgetEverything().then(() => null, (error: unknown) => error);
+    expect(filesUnder(outside)).toEqual(before);
+    expect(fs.readFileSync(kept, 'utf8')).toBe('keep');
+    expect(read).not.toHaveBeenCalledWith(journal);
+    expect(heldNews()).toEqual([]);
+    expect(failure).toBeInstanceOf(Error);
+  });
+
+  it('skips layout when the prior access record survives and still erases other targets', async () => {
+    const access = memoryAccessPath(memory());
+    const read = vi.fn();
+    h.onRead = read;
+    write(inBase('dispatcher', 'notes', 'n.md'), OLD);
+    const denied = busy(access);
+    h.onRm = async (target, run) => { if (target === access) throw denied; await run(); };
+
+    await expect(forgetEverything()).rejects.toBe(denied);
+    expect(read).not.toHaveBeenCalledWith(access);
+    expect(fs.existsSync(memory())).toBe(false);
+    expect(fs.existsSync(inBase('dispatcher', 'notes'))).toBe(false);
   });
 
   it('never reports success for something it can\'t confirm is gone', async () => {
