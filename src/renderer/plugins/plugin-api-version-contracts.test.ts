@@ -10,7 +10,7 @@
  * @see https://github.com/Agent-Clubhouse/Clubhouse/issues/239
  */
 import { describe, it, expect } from 'vitest';
-import { validateManifest, DEPRECATED_PLUGIN_API_VERSIONS } from './manifest-validator';
+import { validateManifest, DEPRECATED_PLUGIN_API_VERSIONS } from '../../shared/manifest-validator';
 import { SUPPORTED_PLUGIN_API_VERSIONS, REMOVED_PLUGIN_API_VERSIONS } from '../../shared/marketplace-types';
 import { createMockAPI, createMockContext, installMockWindowClubhouse } from './testing';
 import { createPluginAPI } from './plugin-api-factory';

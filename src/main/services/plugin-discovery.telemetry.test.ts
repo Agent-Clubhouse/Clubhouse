@@ -4,7 +4,8 @@ vi.mock('electron', () => ({ app: { getPath: () => '/tmp/test-clubhouse-discover
 vi.mock('fs/promises', () => ({ lstat: vi.fn(async () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }) }));
 vi.mock('./plugin-storage', () => ({ getGlobalPluginDataDir: () => '/tmp/data' }));
 vi.mock('./agent-settings-service', () => ({}));
-vi.mock('./plugin-manifest-registry', () => ({ registerTrustedManifest: vi.fn() }));
+// Discovery must load independently of the registry that consumes it.
+vi.mock('./plugin-manifest-registry', () => { throw new Error('Discovery loaded the manifest registry'); });
 vi.mock('./fs-utils', () => ({ pathExists: vi.fn(async () => false) }));
 
 const flows = vi.hoisted(() => [] as Array<{ name: string; attrs: Record<string, unknown> }>);

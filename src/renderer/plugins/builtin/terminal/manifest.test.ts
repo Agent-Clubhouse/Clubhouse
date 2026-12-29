@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { manifest } from './manifest';
-import { validateBuiltinManifest } from '../../manifest-validator';
+import { validateBuiltinManifest } from '../../../../shared/manifest-validator';
 
 describe('terminal plugin manifest', () => {
   it('passes manifest validation', () => {

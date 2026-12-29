@@ -1,4 +1,4 @@
-import { validateBuiltinManifest } from '../manifest-validator';
+import { validateBuiltinManifest } from '../../../shared/manifest-validator';
 import type { BuiltinPlugin } from './index';
 
 interface ValidationResult {

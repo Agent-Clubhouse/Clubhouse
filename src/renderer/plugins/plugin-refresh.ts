@@ -1,6 +1,6 @@
 /** Reading the installed plugins again, and starting, reloading or stopping what changed. */
 import { permissionsToApprove } from './accepted-permissions';
-import { validateManifest } from './manifest-validator';
+import { validateManifest } from '../../shared/manifest-validator';
 import { activatePlugin } from './plugin-activation';
 import { holdForApproval } from './plugin-approval';
 import { hotReloadPlugin } from './plugin-hot-reload';

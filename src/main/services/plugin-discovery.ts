@@ -5,7 +5,6 @@ import type { PluginManifest } from '../../shared/plugin-types';
 import type { ProjectPluginInjections } from '../../shared/types';
 import { getGlobalPluginDataDir } from './plugin-storage';
 import * as agentSettings from './agent-settings-service';
-import { getManifest, refreshManifest } from './plugin-manifest-registry';
 import { pathExists } from './fs-utils';
 import { isMissingFileError } from '../util/missing-file';
 import { tel } from '../telemetry/facade';
@@ -85,19 +84,6 @@ export async function discoverCommunityPlugins(opts?: { failOnUnreadable?: boole
     if (opts?.failOnUnreadable && !isMissingFileError(err)) throw err;
   }
   return results;
-}
-
-/**
- * Re-read a plugin's manifest from disk and update the trusted registry.
- * Used during hot-reload to ensure the main process has the latest
- * security-sensitive fields without trusting the renderer.
- *
- * Returns the refreshed manifest, or null if the plugin was not found on disk.
- */
-export async function refreshManifestFromDisk(pluginId: string): Promise<PluginManifest | null> {
-  assertSafePluginId(pluginId);
-  await refreshManifest(pluginId);
-  return getManifest(pluginId) ?? null;
 }
 
 /** `clubhouse.plugin.uninstall` (spec §4.11); the id is hashed. */
