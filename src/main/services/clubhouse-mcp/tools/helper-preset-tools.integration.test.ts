@@ -188,6 +188,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await _settleHelperRoutingForTesting();
   resetAllSettingsStoresForTests();
   _resetHelperRoutingForTesting();
@@ -261,6 +262,69 @@ describe('set_helper_presets end-to-end post-approval regression coverage (#6726
     const replay = await callTool('dispatcher', 'set_helper_presets', deleteArgs);
     expect(replay.isError).toBe(true);
     expect(replay.content[0].text).toContain('needs the user\'s approval');
+  });
+
+  it('deletes the active codex-cli 3rd rule from a single-line 2-expired + 1-active array at r115.0 after approval, advances to r116.0, survives cold reload, and refuses r115.0 retry', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(1_767_605_400_000);
+
+    const expired1Raw = '{"id": "expired-1", "provider": "claude-code", "startMs": 1767596400000, "endMs": 1767600000000, "createdAtMs": 1767510000000, "zone": "America/Chicago"}';
+    const expired2Raw = '{"id": "expired-2", "provider": "antigravity-cli", "startMs": 1767600000000, "endMs": 1767603600000, "createdAtMs": 1767510001000, "zone": "UTC"}';
+    const activeCodexRaw = '{"id": "active-codex", "provider": "codex-cli", "startMs": 1767603600000, "endMs": 1767607200000, "createdAtMs": 1767510002000, "zone": "UTC"}';
+    const initial = [
+      '{',
+      '  "globalHelperCap": 20,',
+      `  "helperAutoRules": [${expired1Raw}, ${expired2Raw}, ${activeCodexRaw}],`,
+      '  "helperPresetsRevision": 115',
+      '}',
+      '',
+    ].join('\n');
+    seedSettingsFile(initial);
+
+    const beforeRead = parseResult(await callTool('plain', 'read_helper_auto_rules', {}));
+    expect(beforeRead.revision).toBe('r115.0');
+    expect(beforeRead.rules.map((r: { id: string; status: string }) => [r.id, r.status])).toEqual([
+      ['expired-1', 'Expired'],
+      ['expired-2', 'Expired'],
+      ['active-codex', 'Active'],
+    ]);
+
+    const result = await approveAndCallSetHelperPresets({
+      revision: 'r115.0',
+      autoRule: { operation: 'delete', id: 'active-codex' },
+    });
+    expect(result.isError).toBeFalsy();
+    const body = parseResult(result);
+    expect(body).toMatchObject({ ok: true, revision: 'r116.0' });
+    expect(body.rules.map((r: { id: string }) => r.id)).toEqual(['expired-1', 'expired-2']);
+
+    const afterDisk = readSettingsText();
+    const parsedDisk = JSON.parse(afterDisk);
+    expect(parsedDisk.helperPresetsRevision).toBe(116);
+    expect(parsedDisk.helperAutoRules.map((r: { id: string }) => r.id)).toEqual(['expired-1', 'expired-2']);
+    expect(afterDisk).toContain(`"helperAutoRules": [${expired1Raw}, ${expired2Raw}]`);
+    expect(afterDisk).not.toContain('active-codex');
+
+    resetAllSettingsStoresForTests();
+    const coldRead = parseResult(await callTool('plain', 'read_helper_auto_rules', {}));
+    expect(coldRead.revision).toBe('r116.0');
+    expect(coldRead.rules.map((r: { id: string; status: string }) => [r.id, r.status])).toEqual([
+      ['expired-1', 'Expired'],
+      ['expired-2', 'Expired'],
+    ]);
+
+    // Retrying with the pre-delete r115.0 revision after approval is refused without mutating disk.
+    const staleRetry = await approveAndCallSetHelperPresets({
+      revision: 'r115.0',
+      autoRule: { operation: 'delete', id: 'expired-2' },
+    });
+    expect(staleRetry.isError).toBe(true);
+    expect(parseResult(staleRetry)).toMatchObject({
+      ok: false,
+      code: 'helper_routing_stale',
+      revision: 'r116.0',
+    });
+    expect(readSettingsText()).toBe(afterDisk);
   });
 
   it('deletes the first, middle, and only remaining rules cleanly on single-line arrays and preserves adjacent unrecognized legacy rules verbatim', async () => {
