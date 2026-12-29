@@ -29,7 +29,8 @@ import { createHash } from 'crypto';
 import type { Stats } from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { removeCleanupFile, removeStrandedTempFile, strandedTempFiles } from '../../util/atomic-file';
+import { removeCleanupFile, removeStrandedTempFile, strandedTempFiles, verifyCleanupParent } from '../../util/atomic-file';
+import { DEFAULT_SET_ASIDE_ATTEMPTS } from '../../util/state-file-backup';
 import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import { dispatcherDirectoryExists, getDispatcherMemoryPath, getDispatcherNotesPath, getDispatcherPath } from './dispatcher-paths';
@@ -81,14 +82,26 @@ async function damagedNewsCopies(note: (where: string, error: unknown) => void):
   const copies: Array<{ file: string; parent: Stats }> = [];
   for (const name of names.sort()) {
     // openStateFileSync sets damaged news aside using Date.now() and a zero-based attempt.
-    if (!/^dispatcher-news\.json\.corrupt-(?:0|[1-9]\d*)-(?:0|[1-9]\d*)$/.test(name)) continue;
+    const match = /^dispatcher-news\.json\.corrupt-(0|[1-9]\d*)-(0|[1-9]\d*)$/.exec(name);
+    if (!match) continue;
+    const [, timestamp, attempt] = match;
+    if (Number(attempt) >= DEFAULT_SET_ASIDE_ATTEMPTS || Number.isNaN(new Date(Number(timestamp)).getTime())) continue;
     const file = path.join(directory, name);
     try {
-      if ((await fsp.lstat(file)).isFile()) copies.push({ file, parent });
+      const stat = await fsp.lstat(file);
+      if (stat.isFile() && stat.nlink === 1) copies.push({ file, parent });
     } catch (err) {
       // telemetry-exempt: a missing copy is gone, and the reset reports other errors.
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') note(file, err);
     }
+  }
+  // Even if every listed copy disappeared, the scan must still cover the same folder.
+  try {
+    await verifyCleanupParent(directory, parent);
+  } catch (err) {
+    // telemetry-exempt: report the invalid scan along with other unreadable targets.
+    note(directory, err);
+    return [];
   }
   return copies;
 }
@@ -137,7 +150,7 @@ async function forgetTargets() {
  */
 export async function forgetScopeFingerprint(): Promise<string> {
   // Reading held news can set a damaged state file aside. Include it in the scope.
-  const held = heldNews();
+  heldNews();
   const { targets, stranded, copies, unreadable } = await forgetTargets();
   const hash = createHash('sha256');
   const add = (...parts: unknown[]) => hash.update(JSON.stringify(parts)).update('\n');
@@ -163,7 +176,8 @@ export async function forgetScopeFingerprint(): Promise<string> {
   };
   for (const target of [...targets, ...stranded, ...copies.map(({ file }) => file)]) await walk(target, target);
   for (const { path: where, error } of unreadable) add('unreadable', where, (error as NodeJS.ErrnoException)?.code ?? null);
-  add('held', held);
+  // Reports can arrive while the filesystem walk is in progress.
+  add('held', heldNews());
   return hash.digest('hex');
 }
 
@@ -227,8 +241,7 @@ async function eraseAll(memory: string, failures: unknown[]): Promise<ForgetEver
     }
     for (const { file, parent } of copies) {
       await attempt(async () => {
-        await removeCleanupFile(file, parent);
-        removed++;
+        if (await removeCleanupFile(file, parent, { requireSingleLink: true })) removed++;
       });
     }
     // What couldn't be looked at may still be there, so the reset fails, once the rest is gone.

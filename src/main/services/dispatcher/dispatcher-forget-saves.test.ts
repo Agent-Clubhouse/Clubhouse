@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   onRm: null as null | ((target: string, run: () => Promise<void>) => Promise<void>),
   onRename: null as null | ((to: string) => void),
   onMkdir: null as null | ((dir: string) => Promise<void>),
+  afterList: null as null | ((dir: string) => Promise<void>),
   onRead: null as null | ((file: string) => void),
   /** Folders that can't be listed, and paths that can't be looked at. */
   denied: new Set<string>(),
@@ -35,7 +36,12 @@ vi.mock('fs/promises', async (importOriginal) => {
   const refuse = (target: unknown) => {
     if (h.denied.has(String(target))) throw Object.assign(new Error(`EPERM: operation not permitted, '${String(target)}'`), { code: 'EPERM' });
   };
-  const readdir = (async (dir: string, options?: object) => { refuse(dir); return actual.readdir(dir, options as never); }) as unknown as typeof actual.readdir;
+  const readdir = (async (dir: string, options?: object) => {
+    refuse(dir);
+    const entries = await actual.readdir(dir, options as never);
+    await h.afterList?.(dir);
+    return entries;
+  }) as unknown as typeof actual.readdir;
   const readFile = (async (file: unknown, options?: unknown) => {
     h.onRead?.(String(file));
     return actual.readFile(file as never, options as never);
@@ -68,7 +74,7 @@ import { migrateNotesToMemory } from './dispatcher-memory-migration';
 import { readDispatcherMemory } from './dispatcher-memory-reader';
 import { appendTimeline } from './dispatcher-memory-timeline';
 import { writeDispatcherMemory } from './dispatcher-memory-writer';
-import { _resetDispatcherNewsForTesting, getNewsStatePath, heldNews } from './dispatcher-news';
+import { _resetDispatcherNewsForTesting, createGroupChatDelivery, getNewsStatePath, heldNews } from './dispatcher-news';
 import { getDispatcherMemoryPath } from './dispatcher-paths';
 import { searchDispatcher } from './dispatcher-search';
 import { runMemoryUpkeep } from './dispatcher-upkeep';
@@ -143,6 +149,7 @@ afterEach(() => {
   h.onRename = null;
   h.onMkdir = null;
   h.onRead = null;
+  h.afterList = null;
   h.denied.clear();
   vi.restoreAllMocks();
   _setCallLogDepsForTesting(null);
@@ -677,6 +684,67 @@ describe('Forget everything and the save files a crash left', () => {
 
 describe('Forget everything and damaged news copies', () => {
   const copy = (suffix: string) => `${newsFile()}.corrupt-${suffix}`;
+
+  it('includes a report held while walking memory in the confirmation scope', async () => {
+    const before = await forgetScopeFingerprint();
+    h.afterList = async (dir) => {
+      if (dir !== memory()) return;
+      h.afterList = null;
+      await createGroupChatDelivery()({ message: 'Build passed.', from: 'api', kind: 'routine' });
+    };
+    const during = await forgetScopeFingerprint();
+    expect(heldNews()).toHaveLength(1);
+    expect(during).not.toBe(before);
+    expect(during).toBe(await forgetScopeFingerprint());
+  });
+
+  it.each(['4242-100', '8640000000000001-0', '9999999999999999999999-1'])('ignores impossible suffix %s', async (suffix) => {
+    const before = await forgetScopeFingerprint();
+    write(copy(suffix), 'keep');
+    expect.soft(await forgetScopeFingerprint()).toBe(before);
+    write(copy('8640000000000000-99'), OLD);
+    await forgetEverything();
+    expect(fs.existsSync(copy('8640000000000000-99'))).toBe(false);
+    expect(fs.existsSync(copy(suffix))).toBe(true);
+  });
+
+  it.each(['discovery', 'first unlink', 'retry'])('keeps a hard link present at %s', async (stage) => {
+    const file = copy('4242-0');
+    const link = () => fs.linkSync(file, inBase('other'));
+    const before = await forgetScopeFingerprint();
+    write(file, 'keep');
+    if (stage === 'discovery') {
+      link();
+      expect.soft(await forgetScopeFingerprint()).toBe(before);
+    }
+    if (stage === 'first unlink') whileErasing(link);
+    const unlink = fs.promises.unlink;
+    let attempts = 0;
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (target) => {
+      if (target === file && ++attempts === 1 && stage === 'retry') {
+        link();
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      await unlink(target);
+    });
+    await forgetEverything();
+    expect(attempts).toBe(stage === 'retry' ? 1 : 0);
+    expect(fs.lstatSync(file).nlink).toBe(2);
+  });
+
+  it('reports a base folder swapped between listing and inspecting the first copy', async () => {
+    const file = copy('4242-0');
+    const moved = h.base + '-previous';
+    write(file, OLD);
+    h.afterList = async (dir) => {
+      if (dir !== h.base) return;
+      h.afterList = null;
+      fs.renameSync(dir, moved);
+      fs.mkdirSync(dir);
+    };
+    await expect(forgetEverything()).rejects.toThrow('parent changed');
+    expect(fs.readFileSync(path.join(moved, path.basename(file)), 'utf8')).toBe(OLD);
+  });
 
   it('removes existing copies and the copy made during the reset', async () => {
     const before = await forgetScopeFingerprint();

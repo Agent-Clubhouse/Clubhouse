@@ -72,9 +72,10 @@ export async function strandedTempFiles(filePath: string, unreadable: (path: str
   return found;
 }
 
-async function isOrdinaryFile(file: string): Promise<boolean> {
+async function isOrdinaryFile(file: string, requireSingleLink = false): Promise<boolean> {
   try {
-    return (await fs.promises.lstat(file)).isFile();
+    const stat = await fs.promises.lstat(file);
+    return stat.isFile() && (!requireSingleLink || stat.nlink === 1);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw err;
@@ -98,25 +99,30 @@ export async function removeStrandedTempFile(file: string): Promise<void> {
   await removeCleanupFile(file, await fs.promises.lstat(path.dirname(file)));
 }
 
+export async function verifyCleanupParent(directory: string, parent: fs.Stats): Promise<void> {
+  const current = await fs.promises.lstat(directory);
+  if (!current.isDirectory() || current.dev !== parent.dev || current.ino !== parent.ino) {
+    throw new Error('Cleanup file parent changed during cleanup.');
+  }
+}
+
 /** Apply the same cleanup checks to a file found in a previously verified directory. */
-export async function removeCleanupFile(file: string, parent: fs.Stats): Promise<void> {
+export async function removeCleanupFile(file: string, parent: fs.Stats, options: { requireSingleLink?: boolean } = {}): Promise<boolean> {
   const directory = path.dirname(file);
   if (!parent.isDirectory()) throw new Error('Cleanup file parent must be a directory.');
   for (let attempt = 0; ; attempt++) {
     let checkingParent = false;
     try {
-      const ordinary = await isOrdinaryFile(file);
+      const ordinary = await isOrdinaryFile(file, options.requireSingleLink);
       checkingParent = true;
-      const current = await fs.promises.lstat(directory);
-      if (!current.isDirectory() || current.dev !== parent.dev || current.ino !== parent.ino) {
-        throw new Error('Cleanup file parent changed during cleanup.');
-      }
+      await verifyCleanupParent(directory, parent);
       checkingParent = false;
-      if (ordinary && !liveTempFiles.has(file)) await fs.promises.unlink(file);
-      return;
+      if (!ordinary || liveTempFiles.has(file)) return false;
+      await fs.promises.unlink(file);
+      return true;
     } catch (err) {
       if (checkingParent) throw err;
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
       if (attempt >= STRANDED_RETRIES) throw err;
       await renameSleep(STRANDED_RETRY_DELAY_MS);
     }
