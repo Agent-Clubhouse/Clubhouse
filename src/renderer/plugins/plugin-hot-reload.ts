@@ -1,6 +1,5 @@
 /** Replacing a running plugin with a changed copy of itself. */
-import { isSameManifest } from '../../shared/manifest-validator';
-import { validateManifest } from './manifest-validator';
+import { isSameManifest, validateManifest } from '../../shared/manifest-validator';
 import type { OpenProject } from './open-project';
 import { activatePlugin } from './plugin-activation';
 import { holdForApproval } from './plugin-approval';

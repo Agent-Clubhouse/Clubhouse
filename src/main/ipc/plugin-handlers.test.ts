@@ -1,4 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { readFile } from 'fs/promises';
+import { deferredVoid } from '../../../test/deferred';
+
+vi.mock('fs/promises', async original => {
+  const fs = await original<typeof import('fs/promises')>();
+  return { ...fs, readFile: vi.fn(fs.readFile) };
+});
 
 vi.mock('electron', () => ({
   app: { isPackaged: false, getPath: vi.fn(() => '/tmp/clubhouse-plugin-handlers-test') },
@@ -18,7 +25,6 @@ vi.mock('../services/plugin-storage', () => ({
 vi.mock('../services/plugin-discovery', () => ({
   discoverCommunityPlugins: vi.fn(async () => []),
   uninstallPlugin: vi.fn(),
-  refreshManifestFromDisk: vi.fn(async () => null),
   listProjectPluginInjections: vi.fn(() => ({
     skills: [],
     agentTemplates: [],
@@ -289,11 +295,35 @@ describe('plugin-handlers', () => {
     expect(pluginManifestRegistry.unregisterManifest).toHaveBeenCalledWith('p1');
   });
 
-  it('REFRESH_MANIFEST_FROM_DISK uses the gated main registry', async () => {
-    const handler = handlers.get(IPC.PLUGIN.REFRESH_MANIFEST_FROM_DISK)!;
-    await handler({}, 'p1');
-    expect(pluginManifestRegistry.refreshManifest).toHaveBeenCalledWith('p1');
-    expect(pluginDiscovery.refreshManifestFromDisk).not.toHaveBeenCalled();
+  it.each(['my-plugin', 'excluded-plugin'])('REFRESH_MANIFEST_FROM_DISK waits for registry policy on %s', async (id) => {
+    const manifest: PluginManifest = {
+      id, name: 'Plugin', version: '1.0.0', engine: { api: 0.9 }, scope: 'project', allowedCommands: ['node'],
+    };
+    const admitted = id === 'my-plugin' ? manifest : undefined;
+    const refresh = vi.mocked(pluginManifestRegistry.refreshManifest);
+    const read = vi.mocked(pluginManifestRegistry.getManifest);
+    const ready = deferredVoid();
+    const started = deferredVoid();
+    const refreshed = deferredVoid();
+    vi.mocked(pluginManifestRegistry.initializeTrustedManifests).mockReturnValueOnce(ready.promise);
+    registerPluginHandlers();
+    refresh.mockImplementationOnce(async () => {
+      started.resolve();
+      await refreshed.promise;
+      read.mockReturnValue(admitted);
+    });
+
+    const reply = handlers.get(IPC.PLUGIN.REFRESH_MANIFEST_FROM_DISK)!({}, id);
+    expect(refresh).not.toHaveBeenCalled();
+    ready.resolve();
+    await started.promise;
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(id);
+    expect(read).not.toHaveBeenCalled();
+    refreshed.resolve();
+    await expect(reply).resolves.toBe(admitted ?? null);
+    expect(read).toHaveBeenCalledExactlyOnceWith(id);
+    expect(pluginDiscovery.discoverCommunityPlugins).not.toHaveBeenCalled();
+    expect(readFile).not.toHaveBeenCalled();
   });
 
   it('LIST_PROJECT_INJECTIONS delegates to pluginDiscovery.listProjectPluginInjections', async () => {

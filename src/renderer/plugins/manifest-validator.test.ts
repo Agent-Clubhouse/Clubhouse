@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { validateManifest, DEPRECATED_PLUGIN_API_VERSIONS } from './manifest-validator';
+import { validateManifest, DEPRECATED_PLUGIN_API_VERSIONS } from '../../shared/manifest-validator';
 import { SUPPORTED_PLUGIN_API_VERSIONS } from '../../shared/marketplace-types';
 import { PERMISSION_HIERARCHY } from '../../shared/plugin-types';
 
@@ -178,24 +178,15 @@ describe('manifest-validator', () => {
 
     // --- Scope/contributes consistency ---
 
-    it('rejects project-scoped plugin with railItem', () => {
-      const result = validateManifest({
-        ...validManifest,
-        scope: 'project',
-        contributes: { railItem: { label: 'Test' }, help: {} },
-      });
+    it.each([
+      ['rejects project-scoped plugin with railItem', 'project', 'railItem', 'Test'],
+      ['rejects app-scoped plugin with tab', 'app', 'tab', 'Test'],
+      ['still rejects project-scoped with railItem after dual support', 'project', 'railItem', 'Rail'],
+      ['still rejects app-scoped with tab after dual support', 'app', 'tab', 'Tab'],
+    ])('%s', (_, scope, item, label) => {
+      const result = validateManifest({ ...validManifest, scope, contributes: { [item]: { label }, help: {} } });
       expect(result.valid).toBe(false);
-      expect(result.errors[0]).toContain('cannot contribute railItem');
-    });
-
-    it('rejects app-scoped plugin with tab', () => {
-      const result = validateManifest({
-        ...validManifest,
-        scope: 'app',
-        contributes: { tab: { label: 'Test' }, help: {} },
-      });
-      expect(result.valid).toBe(false);
-      expect(result.errors[0]).toContain('cannot contribute tab');
+      expect(result.errors[0]).toContain(`cannot contribute ${item}`);
     });
 
     it('collects multiple errors at once', () => {
@@ -218,82 +209,19 @@ describe('manifest-validator', () => {
 
     // --- Dual scope ---
 
-    it('accepts a valid dual-scoped manifest', () => {
-      const result = validateManifest({ ...validManifest, scope: 'dual' });
-      expect(result.valid).toBe(true);
-    });
-
-    it('accepts dual-scoped plugin with both tab and railItem', () => {
-      const result = validateManifest({
-        ...validManifest,
-        scope: 'dual',
-        contributes: {
-          tab: { label: 'Tab' },
-          railItem: { label: 'Rail' },
-          help: {},
-        },
-      });
-      expect(result.valid).toBe(true);
-    });
-
-    it('accepts dual-scoped plugin with only tab', () => {
-      const result = validateManifest({
-        ...validManifest,
-        scope: 'dual',
-        contributes: { tab: { label: 'Tab' }, help: {} },
-      });
-      expect(result.valid).toBe(true);
-    });
-
-    it('accepts dual-scoped plugin with only railItem', () => {
-      const result = validateManifest({
-        ...validManifest,
-        scope: 'dual',
-        contributes: { railItem: { label: 'Rail' }, help: {} },
-      });
-      expect(result.valid).toBe(true);
-    });
-
-    it('accepts dual-scoped plugin with no contributes besides help', () => {
-      const result = validateManifest({
-        ...validManifest,
-        scope: 'dual',
-      });
-      expect(result.valid).toBe(true);
-    });
-
-    it('accepts dual-scoped plugin with tab, railItem, and commands', () => {
-      const result = validateManifest({
-        ...validManifest,
-        scope: 'dual',
-        contributes: {
-          tab: { label: 'Tab' },
-          railItem: { label: 'Rail' },
-          commands: [{ id: 'do-thing', title: 'Do Thing' }],
-          help: {},
-        },
-      });
-      expect(result.valid).toBe(true);
-    });
-
-    it('still rejects project-scoped with railItem after dual support', () => {
-      const result = validateManifest({
-        ...validManifest,
-        scope: 'project',
-        contributes: { railItem: { label: 'Rail' }, help: {} },
-      });
-      expect(result.valid).toBe(false);
-      expect(result.errors[0]).toContain('cannot contribute railItem');
-    });
-
-    it('still rejects app-scoped with tab after dual support', () => {
-      const result = validateManifest({
-        ...validManifest,
-        scope: 'app',
-        contributes: { tab: { label: 'Tab' }, help: {} },
-      });
-      expect(result.valid).toBe(false);
-      expect(result.errors[0]).toContain('cannot contribute tab');
+    const tab = { label: 'Tab' };
+    const railItem = { label: 'Rail' };
+    it.each([
+      ['accepts a valid dual-scoped manifest', validManifest.contributes],
+      ['accepts dual-scoped plugin with both tab and railItem', { tab, railItem, help: {} }],
+      ['accepts dual-scoped plugin with only tab', { tab, help: {} }],
+      ['accepts dual-scoped plugin with only railItem', { railItem, help: {} }],
+      ['accepts dual-scoped plugin with no contributes besides help', { help: {} }],
+      ['accepts dual-scoped plugin with tab, railItem, and commands', {
+        tab, railItem, commands: [{ id: 'do-thing', title: 'Do Thing' }], help: {},
+      }],
+    ] as const)('%s', (_, contributes) => {
+      expect(validateManifest({ ...validManifest, scope: 'dual', contributes }).valid).toBe(true);
     });
 
     it('error message lists all three valid scopes', () => {
@@ -577,68 +505,18 @@ describe('manifest-validator', () => {
   });
 
   describe('commands', () => {
-    const cmdBase = {
-      id: 'test-plugin',
-      name: 'Test Plugin',
-      version: '1.0.0',
-      engine: { api: 0.7 },
-      scope: 'project' as const,
-      permissions: ['commands'],
-      contributes: { help: {} },
-    };
-
-    it('accepts commands with defaultBinding', () => {
+    it.each([
+      ['accepts commands with defaultBinding', { defaultBinding: 'Meta+Shift+R' }, null],
+      ['rejects non-string defaultBinding', { defaultBinding: 42 }, 'defaultBinding must be a string'],
+      ['rejects non-boolean global flag', { global: 'yes' }, 'global must be a boolean'],
+      ['accepts boolean global flag', { global: true }, null],
+    ] as const)('%s', (_, fields, error) => {
       const result = validateManifest({
-        ...cmdBase,
-        contributes: {
-          help: {},
-          commands: [
-            { id: 'run', title: 'Run', defaultBinding: 'Meta+Shift+R' },
-          ],
-        },
+        ...validManifest, permissions: ['commands'],
+        contributes: { help: {}, commands: [{ id: 'run', title: 'Run', ...fields }] },
       });
-      expect(result.valid).toBe(true);
-    });
-
-    it('rejects non-string defaultBinding', () => {
-      const result = validateManifest({
-        ...cmdBase,
-        contributes: {
-          help: {},
-          commands: [
-            { id: 'run', title: 'Run', defaultBinding: 42 },
-          ],
-        },
-      });
-      expect(result.valid).toBe(false);
-      expect(result.errors[0]).toContain('defaultBinding must be a string');
-    });
-
-    it('rejects non-boolean global flag', () => {
-      const result = validateManifest({
-        ...cmdBase,
-        contributes: {
-          help: {},
-          commands: [
-            { id: 'run', title: 'Run', global: 'yes' },
-          ],
-        },
-      });
-      expect(result.valid).toBe(false);
-      expect(result.errors[0]).toContain('global must be a boolean');
-    });
-
-    it('accepts boolean global flag', () => {
-      const result = validateManifest({
-        ...cmdBase,
-        contributes: {
-          help: {},
-          commands: [
-            { id: 'run', title: 'Run', global: true },
-          ],
-        },
-      });
-      expect(result.valid).toBe(true);
+      expect(result.valid).toBe(error === null);
+      if (error) expect(result.errors[0]).toContain(error);
     });
   });
 
@@ -1250,120 +1128,45 @@ describe('manifest-validator', () => {
   });
 
   describe('v0.8 contributes.tab.title / railItem.title', () => {
-    it('accepts tab.title on v0.8 manifest', () => {
-      const result = validateManifest({
-        id: 'title-test',
-        name: 'Title Test',
-        version: '1.0.0',
-        engine: { api: 0.8 },
-        scope: 'project',
-        permissions: ['files'],
-        contributes: {
-          help: {},
-          tab: { label: 'My Tab', title: 'Custom Window Title' },
-        },
+    const cases = [
+      {
+        test: 'accepts tab.title on v0.8 manifest', id: 'title-test', name: 'Title Test', api: 0.8,
+        tab: { label: 'My Tab', title: 'Custom Window Title' },
+      },
+      {
+        test: 'accepts railItem.title on v0.8 app-scoped manifest', id: 'rail-title', name: 'Rail Title', api: 0.8,
+        railItem: { label: 'My Rail', title: 'Custom Rail Title' },
+      },
+      {
+        test: 'rejects tab.title on v0.7 manifest', id: 'title-old', name: 'Title Old', api: 0.7,
+        tab: { label: 'Tab', title: 'Custom' }, error: 'tab.title requires API >= 0.8',
+      },
+      {
+        test: 'rejects railItem.title on v0.7 manifest', id: 'rail-old', name: 'Rail Old', api: 0.7,
+        railItem: { label: 'Rail', title: 'Custom' }, error: 'railItem.title requires API >= 0.8',
+      },
+      {
+        test: 'rejects empty string tab.title', id: 'empty-title', name: 'Empty Title', api: 0.8,
+        tab: { label: 'Tab', title: '' }, error: 'tab.title must be a non-empty string',
+      },
+      {
+        test: 'rejects non-string tab.title', id: 'bad-title', name: 'Bad Title', api: 0.8,
+        tab: { label: 'Tab', title: 42 }, error: 'tab.title must be a non-empty string',
+      },
+      {
+        test: 'allows tab without title on v0.8 (title is optional)', id: 'no-title', name: 'No Title', api: 0.8,
+        tab: { label: 'Tab' },
+      },
+    ];
+    for (const { test, id, name, api, tab, railItem, error } of cases) {
+      it(test, () => {
+        const result = validateManifest({
+          ...validManifest, id, name, engine: { api }, scope: railItem ? 'app' : 'project',
+          contributes: railItem ? { help: {}, railItem } : { help: {}, tab },
+        });
+        expect(result.valid).toBe(!error);
+        if (error) expect(result.errors.some(e => e.includes(error))).toBe(true);
       });
-      expect(result.valid).toBe(true);
-    });
-
-    it('accepts railItem.title on v0.8 app-scoped manifest', () => {
-      const result = validateManifest({
-        id: 'rail-title',
-        name: 'Rail Title',
-        version: '1.0.0',
-        engine: { api: 0.8 },
-        scope: 'app',
-        permissions: ['files'],
-        contributes: {
-          help: {},
-          railItem: { label: 'My Rail', title: 'Custom Rail Title' },
-        },
-      });
-      expect(result.valid).toBe(true);
-    });
-
-    it('rejects tab.title on v0.7 manifest', () => {
-      const result = validateManifest({
-        id: 'title-old',
-        name: 'Title Old',
-        version: '1.0.0',
-        engine: { api: 0.7 },
-        scope: 'project',
-        permissions: ['files'],
-        contributes: {
-          help: {},
-          tab: { label: 'Tab', title: 'Custom' },
-        },
-      });
-      expect(result.valid).toBe(false);
-      expect(result.errors.some(e => e.includes('tab.title requires API >= 0.8'))).toBe(true);
-    });
-
-    it('rejects railItem.title on v0.7 manifest', () => {
-      const result = validateManifest({
-        id: 'rail-old',
-        name: 'Rail Old',
-        version: '1.0.0',
-        engine: { api: 0.7 },
-        scope: 'app',
-        permissions: ['files'],
-        contributes: {
-          help: {},
-          railItem: { label: 'Rail', title: 'Custom' },
-        },
-      });
-      expect(result.valid).toBe(false);
-      expect(result.errors.some(e => e.includes('railItem.title requires API >= 0.8'))).toBe(true);
-    });
-
-    it('rejects empty string tab.title', () => {
-      const result = validateManifest({
-        id: 'empty-title',
-        name: 'Empty Title',
-        version: '1.0.0',
-        engine: { api: 0.8 },
-        scope: 'project',
-        permissions: ['files'],
-        contributes: {
-          help: {},
-          tab: { label: 'Tab', title: '' },
-        },
-      });
-      expect(result.valid).toBe(false);
-      expect(result.errors.some(e => e.includes('tab.title must be a non-empty string'))).toBe(true);
-    });
-
-    it('rejects non-string tab.title', () => {
-      const result = validateManifest({
-        id: 'bad-title',
-        name: 'Bad Title',
-        version: '1.0.0',
-        engine: { api: 0.8 },
-        scope: 'project',
-        permissions: ['files'],
-        contributes: {
-          help: {},
-          tab: { label: 'Tab', title: 42 },
-        },
-      });
-      expect(result.valid).toBe(false);
-      expect(result.errors.some(e => e.includes('tab.title must be a non-empty string'))).toBe(true);
-    });
-
-    it('allows tab without title on v0.8 (title is optional)', () => {
-      const result = validateManifest({
-        id: 'no-title',
-        name: 'No Title',
-        version: '1.0.0',
-        engine: { api: 0.8 },
-        scope: 'project',
-        permissions: ['files'],
-        contributes: {
-          help: {},
-          tab: { label: 'Tab' },
-        },
-      });
-      expect(result.valid).toBe(true);
-    });
+    }
   });
 });

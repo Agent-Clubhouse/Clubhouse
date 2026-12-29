@@ -1,11 +1,19 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as os from 'os';
+import type { Dirent } from 'fs';
 import * as path from 'path';
 import { app } from 'electron';
 
+type Entry = Pick<Dirent, 'name' | 'isDirectory' | 'isSymbolicLink'>;
+const readDirectory = vi.hoisted(() => vi.fn<() => Promise<Entry[]>>());
+
+function entry(name: string, kind: 'directory' | 'symlink' | 'file' = 'directory'): Entry {
+  return { name, isDirectory: () => kind === 'directory', isSymbolicLink: () => kind === 'symlink' };
+}
+
 vi.mock('fs/promises', () => ({
   readFile: vi.fn(),
-  readdir: vi.fn(),
+  readdir: readDirectory,
   realpath: vi.fn(),
   stat: vi.fn(),
   lstat: vi.fn(),
@@ -19,8 +27,6 @@ vi.mock('./fs-utils', () => ({
 
 vi.mock('./plugin-manifest-registry', () => ({
   registerTrustedManifest: vi.fn(),
-  refreshManifest: vi.fn(async () => {}),
-  getManifest: vi.fn(),
 }));
 
 vi.mock('./agent-settings-service', () => ({
@@ -42,10 +48,9 @@ vi.mock('./agent-settings-service', () => ({
 import * as fsp from 'fs/promises';
 import { pathExists } from './fs-utils';
 import * as agentSettings from './agent-settings-service';
-import { getManifest, refreshManifest, registerTrustedManifest } from './plugin-manifest-registry';
+import { registerTrustedManifest } from './plugin-manifest-registry';
 import {
   discoverCommunityPlugins,
-  refreshManifestFromDisk,
   uninstallPlugin,
   listProjectPluginInjections,
   cleanupProjectPluginInjections,
@@ -69,92 +74,54 @@ describe('plugin-discovery', () => {
 
     it('reports a folder it cannot read when asked, and takes a missing one as empty', async () => {
       vi.mocked(pathExists).mockResolvedValue(true);
-      vi.mocked(fsp.readdir).mockRejectedValue(Object.assign(new Error('denied'), { code: 'EACCES' }));
+      readDirectory.mockRejectedValue(Object.assign(new Error('denied'), { code: 'EACCES' }));
       expect(await discoverCommunityPlugins()).toEqual([]);
       await expect(discoverCommunityPlugins({ failOnUnreadable: true })).rejects.toThrow('denied');
 
-      vi.mocked(fsp.readdir).mockRejectedValue(Object.assign(new Error('gone'), { code: 'ENOENT' }));
+      readDirectory.mockRejectedValue(Object.assign(new Error('gone'), { code: 'ENOENT' }));
       expect(await discoverCommunityPlugins({ failOnUnreadable: true })).toEqual([]);
     });
 
-    it('discovers plugins with valid manifest.json', async () => {
-      vi.mocked(pathExists).mockImplementation(async (p: any) => {
-        const s = String(p);
-        if (s === PLUGINS_DIR) return true;
-        if (s.endsWith('manifest.json')) return true;
-        return false;
+    const cases = [
+      {
+        test: 'discovers plugins with valid manifest.json', folder: 'my-plugin', api: 0.1,
+        fields: { id: 'my-plugin', name: 'My Plugin' },
+      },
+      {
+        test: 'sets fromMarketplace true when .marketplace marker exists', folder: 'market-plugin', api: 0.9,
+        fields: { id: 'market-plugin', name: 'Market Plugin' }, marketplace: true,
+      },
+      {
+        test: 'sets fromMarketplace false when .marketplace marker is absent', folder: 'local-plugin', api: 0.9,
+        fields: { id: 'local-plugin', name: 'Local Plugin' },
+      },
+      {
+        test: 'keeps discovery read-only so it cannot bypass registry policy', folder: 'my-plugin', api: 0.9,
+        fields: { id: 'my-plugin', name: 'My Plugin', allowedCommands: ['git'] },
+      },
+      {
+        test: 'does not register manifest without an id', folder: 'no-id-plugin', api: 0.9,
+        fields: { name: 'No ID' },
+      },
+    ];
+    for (const { test, folder, api, fields, marketplace = false } of cases) {
+      it(test, async () => {
+        const manifest = { ...fields, version: '1.0.0', engine: { api }, scope: 'project' };
+        const pluginPath = path.join(PLUGINS_DIR, folder);
+        const files = [PLUGINS_DIR, path.join(pluginPath, 'manifest.json')];
+        if (marketplace) files.push(path.join(pluginPath, '.marketplace'));
+        vi.mocked(pathExists).mockImplementation(async p => files.includes(String(p)));
+        readDirectory.mockResolvedValue([entry(folder)]);
+        vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify(manifest));
+
+        expect(await discoverCommunityPlugins()).toEqual([{ manifest, pluginPath, fromMarketplace: marketplace }]);
+        expect(registerTrustedManifest).not.toHaveBeenCalled();
       });
-      vi.mocked(fsp.readdir).mockResolvedValue([
-        { name: 'my-plugin', isDirectory: () => true, isSymbolicLink: () => false },
-      ] as any);
-      vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify({
-        id: 'my-plugin',
-        name: 'My Plugin',
-        version: '1.0.0',
-        engine: { api: 0.1 },
-        scope: 'project',
-      }));
-
-      const result = await discoverCommunityPlugins();
-      expect(result).toHaveLength(1);
-      expect(result[0].manifest.id).toBe('my-plugin');
-      expect(result[0].pluginPath).toBe(path.join(PLUGINS_DIR, 'my-plugin'));
-      expect(result[0].fromMarketplace).toBe(false);
-    });
-
-    it('sets fromMarketplace true when .marketplace marker exists', async () => {
-      vi.mocked(pathExists).mockImplementation(async (p: any) => {
-        const s = String(p);
-        if (s === PLUGINS_DIR) return true;
-        if (s.endsWith('manifest.json')) return true;
-        if (s.endsWith('.marketplace')) return true;
-        return false;
-      });
-      vi.mocked(fsp.readdir).mockResolvedValue([
-        { name: 'market-plugin', isDirectory: () => true, isSymbolicLink: () => false },
-      ] as any);
-      vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify({
-        id: 'market-plugin',
-        name: 'Market Plugin',
-        version: '1.0.0',
-        engine: { api: 0.9 },
-        scope: 'project',
-      }));
-
-      const result = await discoverCommunityPlugins();
-      expect(result).toHaveLength(1);
-      expect(result[0].fromMarketplace).toBe(true);
-    });
-
-    it('sets fromMarketplace false when .marketplace marker is absent', async () => {
-      vi.mocked(pathExists).mockImplementation(async (p: any) => {
-        const s = String(p);
-        if (s === PLUGINS_DIR) return true;
-        if (s.endsWith('manifest.json')) return true;
-        if (s.endsWith('.marketplace')) return false;
-        return false;
-      });
-      vi.mocked(fsp.readdir).mockResolvedValue([
-        { name: 'local-plugin', isDirectory: () => true, isSymbolicLink: () => false },
-      ] as any);
-      vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify({
-        id: 'local-plugin',
-        name: 'Local Plugin',
-        version: '1.0.0',
-        engine: { api: 0.9 },
-        scope: 'project',
-      }));
-
-      const result = await discoverCommunityPlugins();
-      expect(result).toHaveLength(1);
-      expect(result[0].fromMarketplace).toBe(false);
-    });
+    }
 
     it('skips non-directory entries', async () => {
       vi.mocked(pathExists).mockResolvedValue(true);
-      vi.mocked(fsp.readdir).mockResolvedValue([
-        { name: 'readme.md', isDirectory: () => false, isSymbolicLink: () => false },
-      ] as any);
+      readDirectory.mockResolvedValue([entry('readme.md', 'file')]);
 
       const result = await discoverCommunityPlugins();
       expect(result).toEqual([]);
@@ -167,9 +134,7 @@ describe('plugin-discovery', () => {
         if (s.endsWith('manifest.json')) return false;
         return false;
       });
-      vi.mocked(fsp.readdir).mockResolvedValue([
-        { name: 'incomplete', isDirectory: () => true, isSymbolicLink: () => false },
-      ] as any);
+      readDirectory.mockResolvedValue([entry('incomplete')]);
 
       const result = await discoverCommunityPlugins();
       expect(result).toEqual([]);
@@ -177,9 +142,7 @@ describe('plugin-discovery', () => {
 
     it('skips plugins with invalid JSON', async () => {
       vi.mocked(pathExists).mockResolvedValue(true);
-      vi.mocked(fsp.readdir).mockResolvedValue([
-        { name: 'bad-json', isDirectory: () => true, isSymbolicLink: () => false },
-      ] as any);
+      readDirectory.mockResolvedValue([entry('bad-json')]);
       vi.mocked(fsp.readFile).mockResolvedValue('{{not valid json');
 
       const result = await discoverCommunityPlugins();
@@ -188,10 +151,7 @@ describe('plugin-discovery', () => {
 
     it('discovers multiple plugins', async () => {
       vi.mocked(pathExists).mockResolvedValue(true);
-      vi.mocked(fsp.readdir).mockResolvedValue([
-        { name: 'plugin-a', isDirectory: () => true, isSymbolicLink: () => false },
-        { name: 'plugin-b', isDirectory: () => true, isSymbolicLink: () => false },
-      ] as any);
+      readDirectory.mockResolvedValue([entry('plugin-a'), entry('plugin-b')]);
       vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
         const s = String(p);
         if (s.includes('plugin-a')) {
@@ -212,9 +172,7 @@ describe('plugin-discovery', () => {
         if (s.endsWith('manifest.json')) return true;
         return false;
       });
-      vi.mocked(fsp.readdir).mockResolvedValue([
-        { name: 'my-plugin', isDirectory: () => false, isSymbolicLink: () => true },
-      ] as any);
+      readDirectory.mockResolvedValue([entry('my-plugin', 'symlink')]);
       vi.mocked(fsp.stat).mockResolvedValue({ isDirectory: () => true } as any);
       vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify({
         id: 'my-plugin',
@@ -232,9 +190,7 @@ describe('plugin-discovery', () => {
 
     it('skips symlinks pointing to non-directories', async () => {
       vi.mocked(pathExists).mockResolvedValue(true);
-      vi.mocked(fsp.readdir).mockResolvedValue([
-        { name: 'some-file', isDirectory: () => false, isSymbolicLink: () => true },
-      ] as any);
+      readDirectory.mockResolvedValue([entry('some-file', 'symlink')]);
       vi.mocked(fsp.stat).mockResolvedValue({ isDirectory: () => false } as any);
 
       const result = await discoverCommunityPlugins();
@@ -243,9 +199,7 @@ describe('plugin-discovery', () => {
 
     it('skips broken symlinks', async () => {
       vi.mocked(pathExists).mockResolvedValue(true);
-      vi.mocked(fsp.readdir).mockResolvedValue([
-        { name: 'broken-link', isDirectory: () => false, isSymbolicLink: () => true },
-      ] as any);
+      readDirectory.mockResolvedValue([entry('broken-link', 'symlink')]);
       vi.mocked(fsp.stat).mockRejectedValue(new Error('ENOENT'));
 
       const result = await discoverCommunityPlugins();
@@ -254,7 +208,7 @@ describe('plugin-discovery', () => {
 
     it('handles unreadable plugins dir gracefully', async () => {
       vi.mocked(pathExists).mockResolvedValue(true);
-      vi.mocked(fsp.readdir).mockRejectedValue(new Error('EACCES'));
+      readDirectory.mockRejectedValue(new Error('EACCES'));
       expect(await discoverCommunityPlugins()).toEqual([]);
     });
   });
@@ -319,10 +273,9 @@ describe('plugin-discovery', () => {
       );
     });
 
-    it('rejects pluginId containing path separators', async () => {
-      await expect(uninstallPlugin('../../etc')).rejects.toThrow('Invalid plugin ID');
-      await expect(uninstallPlugin('foo/bar')).rejects.toThrow('Invalid plugin ID');
-      await expect(uninstallPlugin('foo\\bar')).rejects.toThrow('Invalid plugin ID');
+    it.each(['../../../etc/passwd', '../../etc', 'foo/bar', 'foo\\bar', 'foo\0bar'])('rejects unsafe plugin ID %j before disk access', async (id) => {
+      await expect(uninstallPlugin(id)).rejects.toThrow('Invalid plugin ID');
+      expect(fsp.lstat).not.toHaveBeenCalled();
       expect(fsp.rm).not.toHaveBeenCalled();
       expect(fsp.unlink).not.toHaveBeenCalled();
     });
@@ -532,7 +485,7 @@ describe('plugin-discovery', () => {
     const PROJECT_PATH = '/my/project';
 
     it('returns empty array when no plugin-data dir exists', async () => {
-      vi.mocked(fsp.readdir).mockRejectedValue(new Error('ENOENT'));
+      readDirectory.mockRejectedValue(new Error('ENOENT'));
       vi.mocked(agentSettings.readProjectAgentDefaults).mockResolvedValue({});
 
       const result = await listOrphanedPluginIds(PROJECT_PATH, ['plugin-a']);
@@ -540,10 +493,10 @@ describe('plugin-discovery', () => {
     });
 
     it('finds orphaned _agentconfig directories', async () => {
-      vi.mocked(fsp.readdir).mockResolvedValue([
-        { name: '_agentconfig:orphan-plugin', isDirectory: () => true } as any,
-        { name: '_agentconfig:known-plugin', isDirectory: () => true } as any,
-        { name: 'other-dir', isDirectory: () => true } as any,
+      readDirectory.mockResolvedValue([
+        entry('_agentconfig:orphan-plugin'),
+        entry('_agentconfig:known-plugin'),
+        entry('other-dir'),
       ]);
       vi.mocked(agentSettings.readProjectAgentDefaults).mockResolvedValue({});
 
@@ -553,7 +506,7 @@ describe('plugin-discovery', () => {
     });
 
     it('finds orphaned plugin IDs from instruction markers', async () => {
-      vi.mocked(fsp.readdir).mockRejectedValue(new Error('ENOENT'));
+      readDirectory.mockRejectedValue(new Error('ENOENT'));
       vi.mocked(agentSettings.readProjectAgentDefaults).mockResolvedValue({
         instructions: '<!-- plugin:ghost-plugin:start -->\nHello\n<!-- plugin:ghost-plugin:end -->',
       });
@@ -563,7 +516,7 @@ describe('plugin-discovery', () => {
     });
 
     it('finds orphaned plugin IDs from permission rule comments', async () => {
-      vi.mocked(fsp.readdir).mockRejectedValue(new Error('ENOENT'));
+      readDirectory.mockRejectedValue(new Error('ENOENT'));
       vi.mocked(agentSettings.readProjectAgentDefaults).mockResolvedValue({
         permissions: { allow: ['Bash(read:**) /* plugin:ghost-plugin */'] },
       });
@@ -573,9 +526,7 @@ describe('plugin-discovery', () => {
     });
 
     it('does not flag known plugins as orphans', async () => {
-      vi.mocked(fsp.readdir).mockResolvedValue([
-        { name: '_agentconfig:known-plugin', isDirectory: () => true } as any,
-      ]);
+      readDirectory.mockResolvedValue([entry('_agentconfig:known-plugin')]);
       vi.mocked(agentSettings.readProjectAgentDefaults).mockResolvedValue({
         instructions: '<!-- plugin:known-plugin:start -->\nHello\n<!-- plugin:known-plugin:end -->',
         permissions: { allow: ['Bash(read:**) /* plugin:known-plugin */'] },
@@ -584,92 +535,6 @@ describe('plugin-discovery', () => {
       const result = await listOrphanedPluginIds(PROJECT_PATH, ['known-plugin']);
       expect(result).toEqual([]);
     });
-  });
-
-  // ── Trusted manifest registration during discovery ─────────────────
-
-  describe('trusted manifest registration', () => {
-    it('keeps discovery read-only so it cannot bypass registry policy', async () => {
-      vi.mocked(pathExists).mockImplementation(async (p: any) => {
-        const s = String(p);
-        if (s === PLUGINS_DIR) return true;
-        if (s.endsWith('manifest.json')) return true;
-        return false;
-      });
-      vi.mocked(fsp.readdir).mockResolvedValue([
-        { name: 'my-plugin', isDirectory: () => true, isSymbolicLink: () => false },
-      ] as any);
-      vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify({
-        id: 'my-plugin',
-        name: 'My Plugin',
-        version: '1.0.0',
-        engine: { api: 0.9 },
-        scope: 'project',
-        allowedCommands: ['git'],
-      }));
-
-      await discoverCommunityPlugins();
-
-      expect(registerTrustedManifest).not.toHaveBeenCalled();
-    });
-
-    it('does not register manifest without an id', async () => {
-      vi.mocked(pathExists).mockImplementation(async (p: any) => {
-        const s = String(p);
-        if (s === PLUGINS_DIR) return true;
-        if (s.endsWith('manifest.json')) return true;
-        return false;
-      });
-      vi.mocked(fsp.readdir).mockResolvedValue([
-        { name: 'no-id-plugin', isDirectory: () => true, isSymbolicLink: () => false },
-      ] as any);
-      vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify({
-        name: 'No ID',
-        version: '1.0.0',
-        engine: { api: 0.9 },
-        scope: 'project',
-      }));
-
-      await discoverCommunityPlugins();
-
-      expect(registerTrustedManifest).not.toHaveBeenCalled();
-    });
-  });
-
-  // ── refreshManifestFromDisk ──────────────────────────────────────────
-
-  describe('refreshManifestFromDisk', () => {
-    it('delegates refresh to the validated and gated registry', async () => {
-      const manifest = { id: 'my-plugin', allowedCommands: ['node'] };
-      vi.mocked(getManifest).mockReturnValue(manifest as any);
-      expect(await refreshManifestFromDisk('my-plugin')).toBe(manifest);
-      expect(refreshManifest).toHaveBeenCalledWith('my-plugin');
-      expect(registerTrustedManifest).not.toHaveBeenCalled();
-      expect(fsp.readFile).not.toHaveBeenCalled();
-    });
-
-    it('returns null when registry policy excludes the plugin', async () => {
-      vi.mocked(getManifest).mockReturnValue(undefined);
-      expect(await refreshManifestFromDisk('excluded-plugin')).toBeNull();
-      expect(refreshManifest).toHaveBeenCalledWith('excluded-plugin');
-      expect(registerTrustedManifest).not.toHaveBeenCalled();
-    });
-
-    it('rejects path traversal attempts', async () => {
-      // pluginId with path traversal is now rejected at input validation
-      await expect(refreshManifestFromDisk('../../../etc/passwd')).rejects.toThrow('Invalid plugin ID');
-      expect(registerTrustedManifest).not.toHaveBeenCalled();
-    });
-
-    it('rejects pluginId containing path separators', async () => {
-      await expect(refreshManifestFromDisk('../../etc')).rejects.toThrow('Invalid plugin ID');
-      await expect(refreshManifestFromDisk('foo/bar')).rejects.toThrow('Invalid plugin ID');
-      await expect(refreshManifestFromDisk('foo\\bar')).rejects.toThrow('Invalid plugin ID');
-      await expect(refreshManifestFromDisk('foo\0bar')).rejects.toThrow('Invalid plugin ID');
-      expect(registerTrustedManifest).not.toHaveBeenCalled();
-    });
-
-
   });
 });
 

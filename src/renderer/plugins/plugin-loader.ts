@@ -3,7 +3,7 @@ import type { PluginManifest } from '../../shared/plugin-types';
 import { pluginIdConflict, usePluginStore } from './plugin-store';
 import { readDisabledBuiltins, readSystemValue, saveAppEnabled } from './system-storage';
 import { _resetAcceptedPermissions, recordPluginsAlreadyOn } from './accepted-permissions';
-import { validateManifest } from './manifest-validator';
+import { validateManifest } from '../../shared/manifest-validator';
 import { getBuiltinPlugins, getDefaultEnabledIds } from './builtin';
 import { rendererLog } from './renderer-logger';
 import { RETIRED_EXPERIMENTAL_FLAGS, stripRetiredPluginIds } from './retired-plugins';
