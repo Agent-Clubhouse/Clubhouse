@@ -4,7 +4,7 @@ import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { copyGitFixture } from '../../../test/git-fixture';
+import { copyGitFixture, GIT_FIXTURE_FORMAT } from '../../../test/git-fixture';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
@@ -357,7 +357,7 @@ describe('session config git left out of the worktree', () => {
 describe('a branch that can not be pushed by its name', () => {
   it.each([['work:main', 'the branch name "work:main" can\'t be pushed'], ['--force', 'the branch name "--force" can\'t be pushed'], ['refs/heads/*', 'the branch name "refs/heads/*" can\'t be pushed'], [undefined, "the agent has no branch name that can't be pushed"]])('%s stops after the commit and sends nothing', async (branch, message) => {
     const remote = fs.mkdtempSync(path.join(base, 'remote-'));
-    execFileSync('git', ['init', '-q', '--bare', remote]); git('remote', 'add', 'origin', remote);
+    execFileSync('git', ['init', '-q', '--bare', GIT_FIXTURE_FORMAT, remote]); git('remote', 'add', 'origin', remote);
     write('work.txt', 'work\n');
     await expect(save({ branch })).rejects.toThrow(`The work is committed locally, but ${message}`);
     expect(git('show', 'HEAD:work.txt')).toBe('work');

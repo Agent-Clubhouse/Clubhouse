@@ -1,4 +1,4 @@
-import { copyGitFixture } from '../../../test/git-fixture';
+import { copyGitFixture, GIT_FIXTURE_FORMAT } from '../../../test/git-fixture';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'child_process';
@@ -112,7 +112,7 @@ async function agentRow(): Promise<DurableAgentConfig | undefined> {
 
 function setupRemote(): string {
   const remote = path.join(root, 'remote.git');
-  git(['init', '-q', '--bare', remote], root);
+  git(['init', '-q', '--bare', GIT_FIXTURE_FORMAT, remote], root);
   git(['remote', 'add', 'origin', remote], project);
   return remote;
 }

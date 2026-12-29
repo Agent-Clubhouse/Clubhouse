@@ -1,4 +1,4 @@
-import { copyGitFixture } from '../../../test/git-fixture';
+import { copyGitFixture, GIT_FIXTURE_FORMAT } from '../../../test/git-fixture';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { execFileSync } from 'child_process';
 import { createHash } from 'crypto';
@@ -321,7 +321,7 @@ describe('worktrees that a patch could not hold', () => {
   it.each([true, false])('names a repository inside the worktree (with commits: %s)', async (withCommits) => {
     const nested = path.join(wt, 'nested');
     write('nested/file.txt', 'work\n');
-    gitIn(nested, 'init', '-q');
+    gitIn(nested, 'init', '-q', GIT_FIXTURE_FORMAT);
     configureGitRepo(nested);
     if (withCommits) {
       gitIn(nested, 'add', '-A');
@@ -470,7 +470,7 @@ describe('worktrees that a patch could not hold', () => {
   it('allows an unpopulated submodule (mode 160000) and refuses one with checked-out files', async () => {
     const sub = path.join(root, 'sub-origin');
     fs.mkdirSync(sub);
-    gitIn(sub, 'init', '-q', '-b', 'main');
+    gitIn(sub, 'init', '-q', GIT_FIXTURE_FORMAT, '-b', 'main');
     configureGitRepo(sub);
     write('inner.txt', 'hello\n', sub);
     gitIn(sub, 'add', '-A');

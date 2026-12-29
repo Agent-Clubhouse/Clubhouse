@@ -1,4 +1,4 @@
-import { copyGitFixture } from '../../../test/git-fixture';
+import { copyGitFixture, GIT_FIXTURE_FORMAT } from '../../../test/git-fixture';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'child_process';
@@ -70,7 +70,7 @@ beforeEach(async () => {
   project = path.join(root, 'project');
   await copyGitFixture(project, { files: { 'README.md': 'README.md\n' }, message: 'add README.md' });
   const remote = path.join(root, 'remote.git');
-  git(['init', '-q', '--bare', remote]);
+  git(['init', '-q', '--bare', GIT_FIXTURE_FORMAT, remote]);
   git(['remote', 'add', 'origin', remote]);
   git(['push', '-q', 'origin', 'main']);
 

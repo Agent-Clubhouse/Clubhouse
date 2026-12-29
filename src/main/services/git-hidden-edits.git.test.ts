@@ -1,4 +1,4 @@
-import { copyGitFixture } from '../../../test/git-fixture';
+import { copyGitFixture, GIT_FIXTURE_FORMAT } from '../../../test/git-fixture';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'child_process';
@@ -422,7 +422,7 @@ describe('save-before-delete refuses hidden edits without committing or deleting
     MODES.flatMap((m) => (['skip-worktree', 'assume-unchanged'] as const).map((mark) => ({ ...m, mark }))),
   )('$name refuses edited --$mark file, creates no objects/commits/branches, and keeps files intact', async ({ run, branch, mark }) => {
     const remote = path.join(root, 'remote.git');
-    git(['init', '-q', '--bare', remote], root);
+    git(['init', '-q', '--bare', GIT_FIXTURE_FORMAT, remote], root);
     git(['remote', 'add', 'origin', remote]);
 
     git(['update-index', `--${mark}`, 'src/config.ts'], wt);
@@ -458,7 +458,7 @@ describe('save-before-delete refuses hidden edits without committing or deleting
 
   it.each(MODES)('$name refuses a deleted bare --assume-unchanged file without committing or deleting', async ({ run, branch }) => {
     const remote = path.join(root, 'remote.git');
-    git(['init', '-q', '--bare', remote], root);
+    git(['init', '-q', '--bare', GIT_FIXTURE_FORMAT, remote], root);
     git(['remote', 'add', 'origin', remote]);
 
     git(['update-index', '--assume-unchanged', 'src/config.ts'], wt);
@@ -498,7 +498,7 @@ describe('save-before-delete refuses hidden edits without committing or deleting
 
   it('saves and deletes normally when marked files are unedited or sparse-checkout missing', async () => {
     const remote = path.join(root, 'remote.git');
-    git(['init', '-q', '--bare', remote], root);
+    git(['init', '-q', '--bare', GIT_FIXTURE_FORMAT, remote], root);
     git(['remote', 'add', 'origin', remote]);
 
     git(['sparse-checkout', 'set', '--cone', 'src'], wt);

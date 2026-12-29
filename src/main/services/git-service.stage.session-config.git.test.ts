@@ -4,7 +4,7 @@ import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { copyGitFixture } from '../../../test/git-fixture';
+import { copyGitFixture, GIT_FIXTURE_FORMAT } from '../../../test/git-fixture';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
@@ -444,7 +444,7 @@ describe('Stage all in less usual repositories', () => {
   it('stages a changed submodule', async () => {
     const sub = path.join(repo, 'sub');
     const inSub = (...args: string[]) => execFileSync('git', args, { cwd: sub, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-    fs.mkdirSync(sub); inSub('init', '-q'); inSub('commit', '-q', '--allow-empty', '-m', 'One'); commit('Submodule');
+    fs.mkdirSync(sub); inSub('init', '-q', GIT_FIXTURE_FORMAT); inSub('commit', '-q', '--allow-empty', '-m', 'One'); commit('Submodule');
     inSub('commit', '-q', '--allow-empty', '-m', 'Two'); write('.mcp.json', ONLY_GENERATED);
     expect(await stageAll(repo)).toMatchObject({ ok: true });
     expect(staged()).toEqual(['sub']);

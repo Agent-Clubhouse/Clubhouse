@@ -1,4 +1,4 @@
-import { copyGitFixture } from '../../../test/git-fixture';
+import { copyGitFixture, GIT_FIXTURE_FORMAT } from '../../../test/git-fixture';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'child_process';
@@ -164,7 +164,7 @@ beforeEach(async () => {
   project = path.join(root, 'project');
   otherClone = path.join(root, 'other');
 
-  git(['init', '-q', '--bare', '-b', 'main', remote], root);
+  git(['init', '-q', '--bare', GIT_FIXTURE_FORMAT, '-b', 'main', remote], root);
   await copyGitFixture(project, { files: { 'app.txt': 'line1\nline2\nline3\n' }, message: 'initial commit' });
   git(['remote', 'add', 'origin', remote], project);
   git(['push', '-q', '-u', 'origin', 'main'], project);
