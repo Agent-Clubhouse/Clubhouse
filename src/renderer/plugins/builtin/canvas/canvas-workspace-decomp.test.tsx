@@ -8,6 +8,7 @@ vi.mock('./AgentCanvasView', () => ({
   ),
 }));
 
+import { canvasApi } from './__test-utils__/canvas-workspace.qa';
 import { useSelectionManager } from './useSelectionManager';
 import { useZoneManager } from './useZoneManager';
 import { ZoomedViewOverlay } from './ZoomedViewOverlay';
@@ -23,7 +24,7 @@ import {
   type ZoneCanvasView,
 } from './canvas-types';
 import { registerCanvasWidgetType } from '../../canvas-widget-registry';
-import type { Disposable, PluginAPI } from '../../../../shared/plugin-types';
+import type { Disposable, ProjectInfo } from '../../../../shared/plugin-types';
 
 const DEFAULT_VIEWPORT: Viewport = { panX: 0, panY: 0, zoom: 1 };
 
@@ -75,15 +76,7 @@ function makeZone(overrides: Partial<ZoneCanvasView> = {}): ZoneCanvasView {
   };
 }
 
-function stubApi(projects: Array<{ id: string; name: string; path: string }> = []): PluginAPI {
-  return {
-    agents: { list: () => [], onAnyChange: () => ({ dispose: () => {} }), getDetailedStatus: () => null },
-    projects: { list: () => projects },
-    context: { mode: 'project', projectId: 'p1' },
-    widgets: { AgentAvatar: () => null, AgentTerminal: () => null, SleepingAgent: () => null },
-    settings: { get: () => undefined, getAll: () => ({}), set: () => {}, onChange: () => ({ dispose: () => {} }) },
-  } as unknown as PluginAPI;
-}
+const stubApi = (projects: ProjectInfo[] = []) => canvasApi({ projects });
 
 // ── useSelectionManager ────────────────────────────────────────────────
 

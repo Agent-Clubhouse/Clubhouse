@@ -3,13 +3,13 @@
  * person adding a card to a zone adds a member. Showing another canvas tab,
  * or a reload, re-expands its zones as restores, which never undo an exclusion.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
 import React from 'react';
 import { act, render } from '@testing-library/react';
+import { workspaceProps } from './__test-utils__/canvas-workspace.qa';
 import { CanvasWorkspace } from './CanvasWorkspace';
 import type { AgentCanvasView, CanvasView, PluginCanvasView, ZoneCanvasView } from './canvas-types';
 import type { ZoneWireDefinition } from './zone-wire-store';
-import type { PluginAPI } from '../../../../shared/plugin-types';
 import { useMcpBindingStore } from '../../../stores/mcpBindingStore';
 
 const zone = (id: string, containedViewIds: string[]): ZoneCanvasView => ({
@@ -25,38 +25,18 @@ const gpCard = (id: string, gpId: string): PluginCanvasView => ({
 });
 const wire: ZoneWireDefinition = { id: 'zw', sourceZoneId: 'z1', targetId: 'gp_1', targetType: 'group-project' };
 
-function api(): PluginAPI {
-  return {
-    agents: { list: () => [], onAnyChange: () => ({ dispose: () => {} }), getDetailedStatus: () => null },
-    projects: { list: () => [] },
-    context: { mode: 'project', projectId: 'p1' },
-    widgets: { AgentAvatar: () => null, AgentTerminal: () => null, SleepingAgent: () => null },
-    settings: { get: () => undefined, getAll: () => ({}), set: () => {}, onChange: () => ({ dispose: () => {} }) },
-  } as unknown as PluginAPI;
-}
-
 function workspace(views: CanvasView[], zoneSessionKey: string) {
-  const noop = vi.fn();
-  return (
-    <CanvasWorkspace
-      views={views} viewport={{ panX: 0, panY: 0, zoom: 1 }} zoomedViewId={null} selectedViewId={null} selectedViewIds={[]}
-      wireDefinitions={[]} onAddWireDefinition={noop} onRemoveWireDefinition={noop} onUpdateWireDefinition={noop}
-      zoneWireDefinitions={[wire]} zoneSessionKey={zoneSessionKey}
-      api={api()} onViewportChange={noop} onAddView={noop} onAddPluginView={noop} onRemoveView={noop} onMoveView={noop}
-      onMoveViews={noop} onResizeView={noop} onFocusView={noop} onUpdateView={noop} onZoomView={noop} onSelectView={noop}
-      onToggleSelectView={noop} onSetSelectedViewIds={noop} onClearSelection={noop}
-    />
-  );
+  return <CanvasWorkspace {...workspaceProps({ views, zoneWireDefinitions: [wire], zoneSessionKey })} />;
 }
 
-const binds = (bind: ReturnType<typeof vi.fn>) => bind.mock.calls.map((c) => [c[0], c[2]]);
+type BindSpy = MockInstance<typeof window.clubhouse.mcpBinding.bind>;
+const binds = (bind: BindSpy) => bind.mock.calls.map(([agent, , cause]) => [agent, cause]);
 
 describe('zone wires to a group project (#3357)', () => {
-  let bind: ReturnType<typeof vi.fn>;
+  let bind: BindSpy;
   beforeEach(() => {
     useMcpBindingStore.setState({ bindings: [] });
-    bind = vi.fn(async () => ({ notMember: true }));
-    vi.spyOn(window.clubhouse.mcpBinding, 'bind').mockImplementation(bind);
+    bind = vi.spyOn(window.clubhouse.mcpBinding, 'bind').mockImplementation(async () => ({ notMember: true }));
   });
 
   it('switching canvas tabs re-expands the new canvas as restores, never adding its zone members', async () => {

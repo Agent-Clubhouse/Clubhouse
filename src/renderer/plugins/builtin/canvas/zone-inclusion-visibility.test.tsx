@@ -13,75 +13,13 @@
 import { describe, it, expect, vi } from 'vitest';
 import React from 'react';
 import { render, fireEvent } from '@testing-library/react';
+import { workspaceProps } from './__test-utils__/canvas-workspace.qa';
 import { CanvasWorkspace } from './CanvasWorkspace';
 import { createCanvasStore } from './canvas-store';
-import type { CanvasView, Viewport, ZoneCanvasView, Position } from './canvas-types';
-import type { PluginAPI } from '../../../../shared/plugin-types';
-
-const defaultViewport: Viewport = { panX: 0, panY: 0, zoom: 1 };
-
-function stubApi(): PluginAPI {
-  return {
-    agents: {
-      list: () => [],
-      onAnyChange: () => ({ dispose: () => {} }),
-      getDetailedStatus: () => null,
-    },
-    projects: { list: () => [] },
-    context: { mode: 'project', projectId: 'p1' },
-    widgets: {
-      AgentAvatar: () => null,
-      AgentTerminal: () => null,
-      SleepingAgent: () => null,
-    },
-    settings: {
-      get: () => undefined,
-      getAll: () => ({}),
-      set: () => {},
-      onChange: () => ({ dispose: () => {} }),
-    },
-  } as unknown as PluginAPI;
-}
+import type { CanvasView, ZoneCanvasView, Position } from './canvas-types';
 
 function renderWorkspace(views: CanvasView[], overrides: Partial<React.ComponentProps<typeof CanvasWorkspace>> = {}) {
-  const props = {
-    views,
-    viewport: defaultViewport,
-    zoomedViewId: null,
-    selectedViewId: null,
-    selectedViewIds: [] as string[],
-    wireDefinitions: [],
-    onAddWireDefinition: vi.fn(),
-    onRemoveWireDefinition: vi.fn(),
-    onUpdateWireDefinition: vi.fn(),
-    api: stubApi(),
-    onViewportChange: vi.fn(),
-    onAddView: vi.fn(),
-    onAddPluginView: vi.fn(),
-    onRemoveView: vi.fn(),
-    onMoveView: vi.fn(),
-    onMoveViews: vi.fn(),
-    onResizeView: vi.fn(),
-    onFocusView: vi.fn(),
-    onUpdateView: vi.fn(),
-    onZoomView: vi.fn(),
-    onSelectView: vi.fn(),
-    onToggleSelectView: vi.fn(),
-    onSetSelectedViewIds: vi.fn(),
-    onClearSelection: vi.fn(),
-    onRemoveZone: vi.fn(),
-    onUpdateZoneTheme: vi.fn(),
-    minimapAutoHide: false,
-    onMinimapAutoHideChange: vi.fn(),
-    elkAlgorithm: 'layered' as const,
-    elkDirection: 'RIGHT' as const,
-    layoutCenterId: null,
-    onElkAlgorithmChange: vi.fn(),
-    onElkDirectionChange: vi.fn(),
-    onSetLayoutCenterId: vi.fn(),
-    ...overrides,
-  };
-  return render(<CanvasWorkspace {...props} />);
+  return render(<CanvasWorkspace {...workspaceProps({ views, ...overrides })} />);
 }
 
 /** Effective stacking value of a rendered element ('auto' → 0). */

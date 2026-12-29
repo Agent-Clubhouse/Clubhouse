@@ -1,10 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
 import { render, screen, fireEvent, act } from '@testing-library/react';
+import { canvasApi, workspaceProps } from './__test-utils__/canvas-workspace.qa';
 import { CanvasWorkspace } from './CanvasWorkspace';
 import { CanvasViewComponent } from './CanvasView';
-import type { CanvasView, Viewport } from './canvas-types';
-import type { PluginAPI } from '../../../../shared/plugin-types';
+import type { CanvasView } from './canvas-types';
 
 // ── Fixtures ────────────────────────────────────────────────────────────
 
@@ -20,68 +20,10 @@ const baseView: CanvasView = {
   agentId: 'agent_1',
 } as CanvasView;
 
-const defaultViewport: Viewport = { panX: 0, panY: 0, zoom: 1 };
-
-function stubApi(): PluginAPI {
-  return {
-    agents: {
-      list: () => [],
-      onAnyChange: () => ({ dispose: () => {} }),
-      getDetailedStatus: () => null,
-    },
-    projects: { list: () => [] },
-    context: { mode: 'project', projectId: 'p1' },
-    widgets: {
-      AgentAvatar: () => null,
-      AgentTerminal: () => null,
-      SleepingAgent: () => null,
-    },
-    settings: {
-      get: () => undefined,
-      getAll: () => ({}),
-      set: () => {},
-      onChange: () => ({ dispose: () => {} }),
-    },
-  } as unknown as PluginAPI;
-}
-
 // ── Helpers ─────────────────────────────────────────────────────────────
 
-function renderWorkspace(overrides: {
-  views?: CanvasView[];
-  viewport?: Viewport;
-  selectedViewId?: string | null;
-  onViewportChange?: (v: Viewport) => void;
-  onSelectView?: (id: string | null) => void;
-  onClearSelection?: () => void;
-} = {}) {
-  const props = {
-    views: overrides.views ?? [],
-    viewport: overrides.viewport ?? defaultViewport,
-    zoomedViewId: null,
-    selectedViewId: overrides.selectedViewId ?? null,
-    selectedViewIds: [] as string[],
-    wireDefinitions: [],
-    onAddWireDefinition: vi.fn(),
-    onRemoveWireDefinition: vi.fn(),
-    onUpdateWireDefinition: vi.fn(),
-    api: stubApi(),
-    onViewportChange: overrides.onViewportChange ?? vi.fn(),
-    onAddView: vi.fn(),
-    onAddPluginView: vi.fn(),
-    onRemoveView: vi.fn(),
-    onMoveView: vi.fn(),
-    onMoveViews: vi.fn(),
-    onResizeView: vi.fn(),
-    onFocusView: vi.fn(),
-    onUpdateView: vi.fn(),
-    onZoomView: vi.fn(),
-    onSelectView: overrides.onSelectView ?? vi.fn(),
-    onToggleSelectView: vi.fn(),
-    onSetSelectedViewIds: vi.fn(),
-    onClearSelection: overrides.onClearSelection ?? vi.fn(),
-  };
-  return render(<CanvasWorkspace {...props} />);
+function renderWorkspace(overrides: Partial<React.ComponentProps<typeof CanvasWorkspace>> = {}) {
+  return render(<CanvasWorkspace {...workspaceProps(overrides)} />);
 }
 
 // ── Tests: auto-focus & arrow-key panning ────────────────────────────────
@@ -158,42 +100,8 @@ describe('canvas keyboard focus', () => {
   });
 
   it('workspace regains focus when selectedViewId transitions to null', () => {
-    const multiSelectProps = {
-      selectedViewIds: [] as string[],
-      onMoveViews: vi.fn(),
-      onToggleSelectView: vi.fn(),
-      onSetSelectedViewIds: vi.fn(),
-      onClearSelection: vi.fn(),
-    };
-
-    const wireDefProps = {
-      wireDefinitions: [],
-      onAddWireDefinition: vi.fn(),
-      onRemoveWireDefinition: vi.fn(),
-      onUpdateWireDefinition: vi.fn(),
-    };
-
-    const { rerender } = render(
-      <CanvasWorkspace
-        views={[baseView]}
-        viewport={defaultViewport}
-        zoomedViewId={null}
-        selectedViewId={baseView.id}
-        api={stubApi()}
-        onViewportChange={vi.fn()}
-        onAddView={vi.fn()}
-        onAddPluginView={vi.fn()}
-        onRemoveView={vi.fn()}
-        onMoveView={vi.fn()}
-        onResizeView={vi.fn()}
-        onFocusView={vi.fn()}
-        onUpdateView={vi.fn()}
-        onZoomView={vi.fn()}
-        onSelectView={vi.fn()}
-        {...multiSelectProps}
-        {...wireDefProps}
-      />,
-    );
+    const props = workspaceProps({ views: [baseView] });
+    const { rerender } = render(<CanvasWorkspace {...props} selectedViewId={baseView.id} />);
 
     // Blur the workspace to simulate focus being on a widget's internal element
     const ws = screen.getByTestId('canvas-workspace');
@@ -201,27 +109,7 @@ describe('canvas keyboard focus', () => {
     expect(document.activeElement).not.toBe(ws);
 
     // Re-render with selection cleared
-    rerender(
-      <CanvasWorkspace
-        views={[baseView]}
-        viewport={defaultViewport}
-        zoomedViewId={null}
-        selectedViewId={null}
-        api={stubApi()}
-        onViewportChange={vi.fn()}
-        onAddView={vi.fn()}
-        onAddPluginView={vi.fn()}
-        onRemoveView={vi.fn()}
-        onMoveView={vi.fn()}
-        onResizeView={vi.fn()}
-        onFocusView={vi.fn()}
-        onUpdateView={vi.fn()}
-        onZoomView={vi.fn()}
-        onSelectView={vi.fn()}
-        {...multiSelectProps}
-        {...wireDefProps}
-      />,
-    );
+    rerender(<CanvasWorkspace {...props} />);
 
     expect(document.activeElement).toBe(ws);
   });
@@ -234,7 +122,7 @@ describe('canvas view pointer-events', () => {
     return render(
       <CanvasViewComponent
         view={baseView}
-        api={stubApi()}
+        api={canvasApi()}
         isSelected={isSelected}
         onClose={vi.fn()}
         onFocus={vi.fn()}
@@ -290,68 +178,13 @@ describe('canvas view pointer-events', () => {
 // ── Tests: GH-1460 — zoomed view overlay hides canvas toolbar ───────────────
 
 describe('canvas zoomed-view toolbar suppression (GH-1460)', () => {
-  const wireDefProps = {
-    wireDefinitions: [],
-    onAddWireDefinition: vi.fn(),
-    onRemoveWireDefinition: vi.fn(),
-    onUpdateWireDefinition: vi.fn(),
-  };
-
   it('canvas-controls renders when no view is zoomed', () => {
-    render(
-      <CanvasWorkspace
-        views={[baseView]}
-        viewport={defaultViewport}
-        zoomedViewId={null}
-        selectedViewId={null}
-        selectedViewIds={[]}
-        api={stubApi()}
-        onViewportChange={vi.fn()}
-        onAddView={vi.fn()}
-        onAddPluginView={vi.fn()}
-        onRemoveView={vi.fn()}
-        onMoveView={vi.fn()}
-        onMoveViews={vi.fn()}
-        onResizeView={vi.fn()}
-        onFocusView={vi.fn()}
-        onUpdateView={vi.fn()}
-        onZoomView={vi.fn()}
-        onSelectView={vi.fn()}
-        onToggleSelectView={vi.fn()}
-        onSetSelectedViewIds={vi.fn()}
-        onClearSelection={vi.fn()}
-        {...wireDefProps}
-      />,
-    );
+    renderWorkspace({ views: [baseView] });
     expect(screen.getByTestId('canvas-controls')).toBeInTheDocument();
   });
 
   it('canvas-controls is removed from DOM when a view is zoomed (GH-1460)', () => {
-    render(
-      <CanvasWorkspace
-        views={[baseView]}
-        viewport={defaultViewport}
-        zoomedViewId={baseView.id}
-        selectedViewId={null}
-        selectedViewIds={[]}
-        api={stubApi()}
-        onViewportChange={vi.fn()}
-        onAddView={vi.fn()}
-        onAddPluginView={vi.fn()}
-        onRemoveView={vi.fn()}
-        onMoveView={vi.fn()}
-        onMoveViews={vi.fn()}
-        onResizeView={vi.fn()}
-        onFocusView={vi.fn()}
-        onUpdateView={vi.fn()}
-        onZoomView={vi.fn()}
-        onSelectView={vi.fn()}
-        onToggleSelectView={vi.fn()}
-        onSetSelectedViewIds={vi.fn()}
-        onClearSelection={vi.fn()}
-        {...wireDefProps}
-      />,
-    );
+    renderWorkspace({ views: [baseView], zoomedViewId: baseView.id });
     expect(screen.queryByTestId('canvas-controls')).not.toBeInTheDocument();
     expect(screen.getByTestId('canvas-zoom-overlay')).toBeInTheDocument();
   });
