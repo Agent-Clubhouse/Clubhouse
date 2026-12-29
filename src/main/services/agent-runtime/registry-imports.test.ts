@@ -27,3 +27,7 @@ it('can load context checks and patch preparation without starting the launcher 
   await import('../context-window');
   await import('../agent-patch-delete');
 });
+
+it('can load Annex call forwarding without loading the agent launcher or configuration writers', async () => {
+  await import('../annex-agent-calls');
+});

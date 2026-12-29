@@ -161,11 +161,7 @@ export async function getDurableConfig(projectPath: string, agentId: string, opt
   }
 }
 
-/** A detached, already-loaded snapshot for synchronous lifecycle effect fences. Never loads or writes. */
-export function peekCachedDurableConfig(projectPath: string, agentId: string): Readonly<DurableAgentConfig> | null {
-  const agent = configCache.get(projectPath)?.agentsById.get(agentId);
-  return agent ? structuredClone(agent) : null;
-}
+export { peekCachedDurableConfig } from './agent-config-cache';
 
 /** A read ceiling, not a creation limit. */
 export const CACHED_DURABLE_CONFIGS_MAX_AGENTS = 5_000;
