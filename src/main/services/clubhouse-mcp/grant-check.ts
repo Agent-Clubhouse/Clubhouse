@@ -444,6 +444,7 @@ export function checkGrantRequestCaller(agentId: string, remoteOrigin: boolean):
 const LOCAL_ONLY_REFUSALS = {
   write_helper_closeout: 'Helper closeouts can only be written locally by the helper or its direct parent.',
   write_move_handoff: 'Move handoffs can only be written by the local agent itself.',
+  read_move_transcript: 'Move transcripts can only be read by the local agent itself.',
 } as const;
 
 /** Tools an agent runs only on its own computer. */

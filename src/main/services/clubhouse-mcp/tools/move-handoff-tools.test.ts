@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   registryGet: vi.fn(),
   getDurableConfig: vi.fn(),
   writeMoveHandoff: vi.fn(),
+  readMoveTranscriptPage: vi.fn(),
+  appLog: vi.fn(),
   remoteCaller: undefined as { agentId: string; machineId: string } | undefined,
   askOrigin: undefined as { name: string; machineName: string } | undefined,
 }));
@@ -36,7 +38,12 @@ vi.mock('../../provider-move-handoff', async (original) => ({
   writeMoveHandoff: mocks.writeMoveHandoff,
 }));
 
-vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
+vi.mock('../../provider-move-bootstrap', async (original) => ({
+  ...await original<typeof import('../../provider-move-bootstrap')>(),
+  readMoveTranscriptPage: mocks.readMoveTranscriptPage,
+}));
+
+vi.mock('../../log-service', () => ({ appLog: mocks.appLog }));
 
 import {
   callTool,
@@ -163,5 +170,162 @@ describe('write_move_handoff MCP tool (#5886)', () => {
     expect(originRes.content[0].text).toContain('local agent itself');
 
     expect(mocks.writeMoveHandoff).not.toHaveBeenCalled();
+  });
+});
+
+describe('read_move_transcript MCP tool', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.remoteCaller = undefined;
+    mocks.askOrigin = undefined;
+    _resetForTesting();
+    _resetMcpCallGateForTesting();
+    _resetDispatcherGateForTesting();
+    registerMoveHandoffTools();
+
+    setMcpCaller('agent-1', '/proj', {});
+    mocks.registryGet.mockImplementation((id: string) =>
+      id === 'agent-1' ? { projectPath: '/proj', orchestrator: 'codex-cli', runtime: 'chat' } : undefined,
+    );
+    mocks.getDurableConfig.mockResolvedValue({
+      id: 'agent-1',
+      name: 'lead',
+      color: 'blue',
+      createdAt: '2026-12-16T00:00:00.000Z',
+      orchestrator: 'codex-cli',
+      providerMove: {
+        previousProvider: 'claude-code',
+        targetProvider: 'codex-cli',
+        reason: 'quota_exhausted',
+        movedAt: '2026-12-29T12:00:00.000Z',
+        transcriptSessionId: 'prior-sess-1',
+        bootstrapPending: false,
+      },
+    });
+    mocks.readMoveTranscriptPage.mockResolvedValue({
+      sessionId: 'prior-sess-1',
+      items: [
+        { seq: 4, kind: 'user', text: 'Finish the release' },
+        { seq: 5, kind: 'assistant', text: 'Working on it.' },
+      ],
+      hasMore: true,
+      nextBeforeSeq: 4,
+      truncated: false,
+    });
+  });
+
+  it('registers with agent.read on self grant and INTERNAL_READ annotations', () => {
+    const entry = listToolGrants().find((t) => t.name === 'read_move_transcript');
+    expect(entry).toMatchObject({
+      kind: 'global',
+      name: 'read_move_transcript',
+      group: 'agentMoveHandoff',
+      grant: { actions: ['agent.read'], target: 'self' },
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    });
+    expect(getScopedToolList('agent-1').map((t) => t.name)).toContain('read_move_transcript');
+  });
+
+  it('defaults sessionId to config.providerMove.transcriptSessionId and logs metadata only', async () => {
+    const result = await callTool('agent-1', 'read_move_transcript', {});
+    expect(result.isError).toBeFalsy();
+    expect(mocks.readMoveTranscriptPage).toHaveBeenCalledExactlyOnceWith('agent-1', {
+      sessionId: 'prior-sess-1',
+      beforeSeq: undefined,
+      limit: undefined,
+    });
+    expect(JSON.parse(result.content[0].text!)).toEqual({
+      sessionId: 'prior-sess-1',
+      items: [
+        { seq: 4, kind: 'user', text: 'Finish the release' },
+        { seq: 5, kind: 'assistant', text: 'Working on it.' },
+      ],
+      hasMore: true,
+      nextBeforeSeq: 4,
+      truncated: false,
+    });
+    expect(mocks.appLog).toHaveBeenCalledWith('core:mcp', 'info', 'read_move_transcript: read', {
+      meta: { agentId: 'agent-1', itemCount: 2, hasMore: true, truncated: false },
+    });
+  });
+
+  it('passes explicit sessionId, beforeSeq, and limit through to readMoveTranscriptPage', async () => {
+    const result = await callTool('agent-1', 'read_move_transcript', {
+      sessionId: 'older-sess',
+      beforeSeq: 12,
+      limit: 10,
+    });
+    expect(result.isError).toBeFalsy();
+    expect(mocks.readMoveTranscriptPage).toHaveBeenCalledExactlyOnceWith('agent-1', {
+      sessionId: 'older-sess',
+      beforeSeq: 12,
+      limit: 10,
+    });
+  });
+
+  it('rejects unexpected arguments, invalid types, out-of-range bounds, and unsafe sessionId values', async () => {
+    const invalidCalls: Record<string, unknown>[] = [
+      { agentId: 'other-agent' },
+      { maxChars: 99999 },
+      { sessionId: '' },
+      { sessionId: '   ' },
+      { sessionId: '../other' },
+      { sessionId: 'a/b' },
+      { sessionId: 'a\\b' },
+      { sessionId: 'bad\x07id' },
+      { sessionId: 'x'.repeat(129) },
+      { beforeSeq: 0 },
+      { beforeSeq: -5 },
+      { beforeSeq: 1.5 },
+      { limit: 0 },
+      { limit: 51 },
+      { limit: 2.5 },
+    ];
+    for (const args of invalidCalls) {
+      const res = await callTool('agent-1', 'read_move_transcript', args);
+      expect(res.isError, JSON.stringify(args)).toBe(true);
+    }
+    expect(mocks.readMoveTranscriptPage).not.toHaveBeenCalled();
+  });
+
+  it('refuses quick agents, scribes, Dispatcher chat, disposed agents, and unregistered callers', async () => {
+    setMcpCallerQuick('quick-1', '/proj');
+    setMcpCaller('scribe-1', '/proj', { scribe: true });
+    setMcpCaller('chat-1', '/proj', {});
+    setDispatcherChatAgent('chat-1', true);
+
+    for (const caller of ['quick-1', 'scribe-1', 'chat-1']) {
+      expect(getScopedToolList(caller).map((t) => t.name)).not.toContain('read_move_transcript');
+      expect((await callTool(caller, 'read_move_transcript', {})).isError, caller).toBe(true);
+    }
+
+    mocks.getDurableConfig.mockResolvedValueOnce({
+      id: 'agent-1',
+      name: 'lead',
+      color: 'blue',
+      createdAt: '2026-12-16T00:00:00.000Z',
+      disposedAt: '2026-12-16T11:00:00.000Z',
+    });
+    expect((await callTool('agent-1', 'read_move_transcript', {})).isError).toBe(true);
+
+    mocks.registryGet.mockReturnValue(undefined);
+    expect((await callTool('agent-1', 'read_move_transcript', {})).isError).toBe(true);
+
+    expect(mocks.readMoveTranscriptPage).not.toHaveBeenCalled();
+  });
+
+  it('refuses remote callers and remote ask origins as defense in depth', async () => {
+    mocks.remoteCaller = { agentId: 'remote-1', machineId: 'peer-1' };
+    const remoteRes = await callTool('agent-1', 'read_move_transcript', {});
+    expect(remoteRes.isError).toBe(true);
+    expect(remoteRes.content[0].text).toContain('local agent itself');
+
+    mocks.remoteCaller = undefined;
+    mocks.askOrigin = { name: 'Peer', machineName: 'Remote' };
+    const originRes = await callTool('agent-1', 'read_move_transcript', {});
+    expect(originRes.isError).toBe(true);
+    expect(originRes.content[0].text).toContain('local agent itself');
+
+    expect(mocks.readMoveTranscriptPage).not.toHaveBeenCalled();
   });
 });

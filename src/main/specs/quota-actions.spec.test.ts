@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import fixture from '../../../specs/fixtures/quota-actions-and-failover.json';
 import type { AccessLevel } from '../../shared/agent-access';
 import type { Action, ActionRun, FailoverProviderStep, HelperAutoRuleStep, QuotaTrigger } from '../../shared/actions';
-import type { ChatEvent, PreservedQueuedMessage, RuntimePendingSnapshot } from '../../shared/chat';
+import type { ChatEvent, PreservedQueuedMessage, RuntimePendingSnapshot, RuntimeTranscriptPageOptions } from '../../shared/chat';
 import type { HelperAutoRule } from '../../shared/helper-auto-rules';
 import type { QuotaView, QuotaWindow } from '../../shared/helper-routing';
 import type { DurableAgentConfig, DurableConfigUpdates, OrchestratorId } from '../../shared/types';
@@ -27,6 +27,7 @@ const h = vi.hoisted(() => ({
   notice: vi.fn(),
   audit: vi.fn(),
   logFailure: vi.fn(),
+  remoteCaller: undefined as { agentId: string; machineId: string } | undefined,
 }));
 
 vi.mock('../services/agent-config', () => ({
@@ -35,7 +36,7 @@ vi.mock('../services/agent-config', () => ({
 }));
 vi.mock('../services/agent-registry', () => ({
   DEFAULT_ORCHESTRATOR: 'claude-code',
-  agentRegistry: { get: (id: string) => h.agents.get(id)?.running ? { orchestrator: h.agents.get(id)?.config.orchestrator } : undefined },
+  agentRegistry: { get: (id: string) => h.agents.get(id)?.running ? { projectPath: '/project', orchestrator: h.agents.get(id)?.config.orchestrator } : undefined },
   readProjectOrchestrator: async () => undefined,
 }));
 vi.mock('../services/agent-system', () => ({
@@ -78,6 +79,7 @@ vi.mock('../services/orchestration-settings', () => ({
   },
 }));
 vi.mock('../services/agent-owned-file', () => ({
+  isSafeAgentId: (id: string) => !!id && id !== '.' && id !== '..' && !/[\\/\0]/.test(id),
   agentOwnedFile: (file: string) => ({
     read: async (id: string) => h.files.get(`${id}/${file}`) ?? null,
     write: async (id: string, text: string) => { h.files.set(`${id}/${file}`, text); },
@@ -85,10 +87,37 @@ vi.mock('../services/agent-owned-file', () => ({
   }),
 }));
 vi.mock('../services/agent-runtime/chat-transcript', () => ({
-  chatTranscriptHead: async () => ({ sessionId: null }),
+  chatTranscriptHead: async (id: string) => {
+    const own = h.events.filter(event => event.agentId === id);
+    const last = own[own.length - 1];
+    return { sessionId: last?.sessionId ?? null, lastSeq: last?.seq ?? 0 };
+  },
+  listChatSessions: async (id: string) => {
+    const ids = [...new Set(h.events.filter(event => event.agentId === id).map(event => event.sessionId))];
+    return ids.map(sessionId => ({ sessionId, startedAt: 0, lastActiveAt: 0, lastSeq: 0 }));
+  },
   readChatTranscript: async (id: string, options: { sessionId?: string } = {}) =>
     h.events.filter(event => event.agentId === id && (!options.sessionId || event.sessionId === options.sessionId)),
+  readChatTranscriptPage: async (id: string, options: RuntimeTranscriptPageOptions) => {
+    const matching = h.events.filter(event => event.agentId === id && (!options.sessionId || event.sessionId === options.sessionId));
+    const eligible = matching
+      .map(event => options.shown ? options.shown(event) : event)
+      .filter((event): event is ChatEvent => !!event && (options.beforeSeq === undefined || event.seq < options.beforeSeq));
+    return {
+      sessionId: options.sessionId ?? null,
+      lastSeq: matching[matching.length - 1]?.seq,
+      events: eligible.slice(-(options.limit + 1)),
+    };
+  },
   transcriptPath: () => '',
+}));
+vi.mock('../services/annex-agent-calls', async (original) => ({
+  ...await original<typeof import('../services/annex-agent-calls')>(),
+  currentRemoteCaller: () => h.remoteCaller as ReturnType<typeof import('../services/annex-agent-calls').currentRemoteCaller>,
+}));
+vi.mock('../services/clubhouse-mcp/mcp-call-gate', async (original) => ({
+  ...await original<typeof import('../services/clubhouse-mcp/mcp-call-gate')>(),
+  mcpCallAccess: () => 'open',
 }));
 vi.mock('../services/git-service', () => ({}));
 vi.mock('../services/clubhouse-owned-files', () => ({}));
@@ -103,7 +132,17 @@ import { helperAutoStep } from '../services/actions/helper-auto-step';
 import { quotaFailoverStep } from '../services/actions/quota-failover-host';
 import { createGrantRights } from '../services/actions/rights';
 import { createStepRunner } from '../services/actions/steps';
-import { readPreservedQueue } from '../services/provider-move-bootstrap';
+import {
+  buildProviderMoveBootstrap,
+  buildProviderMoveProvenance,
+  preserveQueuedMessagesForMove,
+  readPreservedQueue,
+  savePreservedQueue,
+} from '../services/provider-move-bootstrap';
+import { callTool, _resetForTesting as resetToolRegistry } from '../services/clubhouse-mcp/tool-registry';
+import { setMcpCaller, setMcpCallerQuick, _resetMcpCallGateForTesting } from '../services/clubhouse-mcp/mcp-call-gate';
+import { _resetDispatcherGateForTesting } from '../services/clubhouse-mcp/dispatcher-gate';
+import { registerMoveHandoffTools } from '../services/clubhouse-mcp/tools/move-handoff-tools';
 
 const start = 1_800_000_000_000;
 const minutes = (count: number) => count * 60_000;
@@ -173,6 +212,10 @@ beforeEach(() => {
   h.quota.clear();
   h.rules = [];
   h.events = [];
+  h.remoteCaller = undefined;
+  resetToolRegistry();
+  _resetMcpCallGateForTesting();
+  _resetDispatcherGateForTesting();
   h.stop.mockImplementation(stop);
   h.update.mockImplementation(update);
   h.spawn.mockImplementation(spawn);
@@ -561,3 +604,129 @@ it.each([fixture.stopRefusal, fixture.firstWrite, fixture.secondWrite, fixture.m
     }
   },
 );
+
+it(fixture.unifiedHandoff.scenario, async () => {
+  const { inputs, expected } = fixture.unifiedHandoff;
+  addAgent(durable);
+
+  // Explicit opt-in consent remains required on Quota Actions.
+  const engine = harness().open();
+  expect(() => engine.create({ trigger, steps: [{ ...move, allowLossyHandoff: false }] }, user)).toThrow(expected.consentReason);
+
+  // Prior queued messages are merged once in order and credential-redacted.
+  await savePreservedQueue(durable, [
+    { messageId: 'q-prior', source: 'user', queuedAt: start, text: inputs.priorQueued },
+  ]);
+  const merged = await preserveQueuedMessagesForMove(durable, [
+    { messageId: 'q-prior', source: 'user', queuedAt: start, text: 'Duplicate should be skipped' },
+    { messageId: 'q-new', source: 'mcp', queuedAt: start + 10, text: `${inputs.newQueued} ${inputs.credential}\x07\x1b[31m` },
+  ], { strictCount: true });
+  expect(merged.savedCount).toBe(2);
+  expect(merged.totalCount).toBe(2);
+
+  const savedQueue = await readPreservedQueue(durable);
+  expect(savedQueue.map(m => m.messageId)).toEqual(expected.mergedIds);
+  expect(savedQueue[1].text).not.toContain(inputs.credential);
+  expect(savedQueue[1].text).not.toContain('\x07');
+
+  // Shared provenance + bounded bootstrap redacts transcript secrets and points to read_move_transcript.
+  const sessionId = `${durable}-session`;
+  h.events = Array.from({ length: 6 }, (_, i) => ({
+    v: 2, agentId: durable, sessionId, seq: i + 1, ts: start + i * 1000, type: 'agent_message',
+    data: { messageId: `m-${i}`, text: `Turn ${i + 1} token ${inputs.credential} ${'x'.repeat(240)}` },
+  })) as ChatEvent[];
+
+  const provenance = buildProviderMoveProvenance({
+    previousProvider: source,
+    targetProvider: fallback,
+    reason: 'quota_failover',
+    movedAt: start,
+    previousModel: 'default',
+    transcriptSessionId: sessionId,
+  });
+  expect('previousModel' in provenance).toBe(false);
+
+  const bootstrap = await buildProviderMoveBootstrap(durable, provenance, savedQueue, { maxChars: inputs.maxChars });
+  const excerptPart = bootstrap.text.split('## Preserved Queued Messages')[0].trimEnd();
+  expect(excerptPart.length).toBeLessThanOrEqual(inputs.maxChars);
+  expect(bootstrap.text).toContain(expected.pointer);
+  expect(bootstrap.text).not.toContain(inputs.credential);
+  expect(bootstrap.text).toContain(inputs.priorQueued);
+  expect(bootstrap.text).toContain(inputs.newQueued);
+});
+
+it(fixture.wakeTranscriptRead.scenario, async () => {
+  const { inputs, expected } = fixture.wakeTranscriptRead;
+  const priorSession = `${durable}-prior`;
+  const otherAgent = 'other-agent';
+  const otherSession = `${otherAgent}-session`;
+  const moveProvenance = buildProviderMoveProvenance({
+    previousProvider: source,
+    targetProvider: fallback,
+    reason: 'quota_failover',
+    movedAt: start,
+    transcriptSessionId: priorSession,
+    bootstrapPending: false,
+  });
+  addAgent(durable, '', { orchestrator: fallback, providerMove: moveProvenance });
+  await savePreservedQueue(durable, [{ messageId: 'keep-q', source: 'user', queuedAt: start, text: 'Wait for review' }]);
+
+  h.events = [
+    { v: 2, agentId: durable, sessionId: priorSession, seq: 1, ts: start, type: 'user_message', data: { source: 'user', content: [{ type: 'text', text: `${inputs.turns[0]} ${inputs.credential}` }] } },
+    { v: 2, agentId: durable, sessionId: priorSession, seq: 2, ts: start + 1000, type: 'agent_message', data: { messageId: 'a1', text: inputs.turns[1] } },
+    { v: 2, agentId: durable, sessionId: priorSession, seq: 3, ts: start + 2000, type: 'user_message', data: { source: 'user', content: [{ type: 'text', text: inputs.turns[2] }] } },
+    { v: 2, agentId: otherAgent, sessionId: otherSession, seq: 1, ts: start, type: 'user_message', data: { source: 'user', content: [{ type: 'text', text: inputs.otherAgentText }] } },
+  ] as ChatEvent[];
+
+  registerMoveHandoffTools();
+  setMcpCaller(durable, '/project', {});
+
+  // Page 1 (newest 2 items).
+  const firstRes = await callTool(durable, 'read_move_transcript', { limit: inputs.pageLimit });
+  expect(firstRes.isError).toBeFalsy();
+  const page1 = JSON.parse(firstRes.content[0].text!) as {
+    sessionId: string | null;
+    items: Array<{ seq: number; kind: string; text: string }>;
+    hasMore: boolean;
+    nextBeforeSeq: number | null;
+  };
+  expect(page1.sessionId).toBe(priorSession);
+  expect(page1.items.map(i => i.seq)).toEqual([2, 3]);
+  expect(page1.hasMore).toBe(true);
+  expect(page1.nextBeforeSeq).toBe(2);
+
+  // Page 2 (older remaining item, redacted).
+  const secondRes = await callTool(durable, 'read_move_transcript', { beforeSeq: page1.nextBeforeSeq!, limit: inputs.pageLimit });
+  expect(secondRes.isError).toBeFalsy();
+  const page2 = JSON.parse(secondRes.content[0].text!) as typeof page1;
+  expect(page2.items.map(i => i.seq)).toEqual([1]);
+  expect(page2.items[0].text).toContain(inputs.turns[0]);
+  expect(page2.items[0].text).not.toContain(inputs.credential);
+  expect(page2.hasMore).toBe(false);
+  expect(page2.nextBeforeSeq).toBeNull();
+  expect(page1.items.length + page2.items.length).toBe(expected.totalItems);
+
+  // Read-only: providerMove and preserved queue remain untouched.
+  expect(agent(durable).config.providerMove).toEqual(moveProvenance);
+  expect((await readPreservedQueue(durable)).map(m => m.messageId)).toEqual(['keep-q']);
+  expect(h.update).not.toHaveBeenCalled();
+
+  // Foreign session request never leaks another agent's transcript.
+  const foreignRes = await callTool(durable, 'read_move_transcript', { sessionId: otherSession });
+  expect(foreignRes.isError).toBeFalsy();
+  const foreignPage = JSON.parse(foreignRes.content[0].text!) as typeof page1;
+  expect(foreignPage.items).toEqual([]);
+  expect(foreignRes.content[0].text).not.toContain(inputs.otherAgentText);
+
+  // Remote caller is refused.
+  h.remoteCaller = { agentId: 'remote-1', machineId: 'peer-1' };
+  const remoteRes = await callTool(durable, 'read_move_transcript', {});
+  expect(remoteRes.isError).toBe(true);
+  expect(remoteRes.content[0].text).toContain(expected.remoteRefusal);
+  h.remoteCaller = undefined;
+
+  // Quick agent caller is refused.
+  setMcpCallerQuick('quick-1', '/project');
+  const quickRes = await callTool('quick-1', 'read_move_transcript', {});
+  expect(quickRes.isError).toBe(true);
+});

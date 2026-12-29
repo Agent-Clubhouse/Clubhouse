@@ -2195,8 +2195,10 @@ describe('callers and targets a handler refuses (#5460)', () => {
   it('keeps closeouts and move handoffs on the agent\'s own computer', () => {
     expect(checkLocalOnlyTool('write_helper_closeout', true)).toBe('Helper closeouts can only be written locally by the helper or its direct parent.');
     expect(checkLocalOnlyTool('write_move_handoff', true)).toBe('Move handoffs can only be written by the local agent itself.');
+    expect(checkLocalOnlyTool('read_move_transcript', true)).toBe('Move transcripts can only be read by the local agent itself.');
     expect(checkLocalOnlyTool('write_helper_closeout', false)).toBeUndefined();
     expect(checkLocalOnlyTool('write_move_handoff', false)).toBeUndefined();
+    expect(checkLocalOnlyTool('read_move_transcript', false)).toBeUndefined();
   });
 
   it('refuses Actions to quick agents and to a Dispatcher agent that is not the running controller', () => {

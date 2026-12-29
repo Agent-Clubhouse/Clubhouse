@@ -9,10 +9,17 @@
  * - Never logs prompts, transcripts, or secrets.
  */
 import * as fsp from 'node:fs/promises';
+import { hasAsciiControl } from '../../shared/ascii-control';
 import { MESSAGE_SOURCES, type ChatEvent, type MessageSource, type PreservedQueuedMessage } from '../../shared/chat';
-import type { ProviderMoveProvenance } from '../../shared/types';
-import { agentOwnedFile } from './agent-owned-file';
-import { chatTranscriptHead, readChatTranscript, transcriptPath } from './agent-runtime/chat-transcript';
+import type { OrchestratorId, ProviderMoveProvenance } from '../../shared/types';
+import { agentOwnedFile, isSafeAgentId } from './agent-owned-file';
+import {
+  chatTranscriptHead,
+  listChatSessions,
+  readChatTranscript,
+  readChatTranscriptPage,
+  transcriptPath,
+} from './agent-runtime/chat-transcript';
 import {
   DEFAULT_MAX_HANDOFF_WAKE_CHARS,
   formatMoveHandoffForWake,
@@ -25,12 +32,71 @@ export const DEFAULT_MAX_BOOTSTRAP_CHARS = 8_000;
 export const DEFAULT_MAX_QUEUE_CHUNK_CHARS = 8_000;
 export const DEFAULT_MAX_BOOTSTRAP_TURNS = 12;
 export const DEFAULT_MAX_EVENT_CHARS = 800;
+export const DEFAULT_MOVE_TRANSCRIPT_LIMIT = 20;
+export const MAX_MOVE_TRANSCRIPT_LIMIT = 50;
+export const DEFAULT_MOVE_TRANSCRIPT_MAX_CHARS = 8_000;
+export const MIN_MOVE_TRANSCRIPT_MAX_CHARS = 512;
+export const MAX_MOVE_TRANSCRIPT_MAX_CHARS = 16_000;
+export const MIN_MOVE_TRANSCRIPT_EVENT_CHARS = 64;
+export const MAX_MOVE_TRANSCRIPT_EVENT_CHARS = 2_000;
+export const MAX_MOVE_TRANSCRIPT_SESSION_ID_CHARS = 128;
 const TAIL_EVENTS_TO_READ = 250;
+const READ_TRANSCRIPT_PAGE_MIN_RAW = 250;
+const READ_TRANSCRIPT_PAGE_MAX_RAW = 4_000;
 const MAX_PRESERVED_MESSAGE_CHARS = 1_000;
 export const MAX_PRESERVED_FILE_BYTES = 32 * 1024;
 const preservedQueue = agentOwnedFile('preserved-queue.json', 'preserved queue', MAX_PRESERVED_FILE_BYTES);
 // Every source, so none is rewritten to 'user' (a spoken message stays 'voice').
 const VALID_SOURCES: ReadonlySet<string> = new Set(MESSAGE_SOURCES);
+const FOLDABLE_EVENT_TYPES: ReadonlySet<ChatEvent['type']> = new Set([
+  'user_message',
+  'agent_message_chunk',
+  'agent_message',
+  'tool_call',
+  'tool_call_update',
+  'error',
+]);
+
+export interface BuildProviderMoveProvenanceInput {
+  previousProvider: OrchestratorId;
+  targetProvider: OrchestratorId;
+  reason: string;
+  movedAt?: string | number;
+  resetsAt?: string | null;
+  previousModel?: string | null;
+  previousEffort?: string | null;
+  transcriptSessionId?: string | null;
+  handoffId?: string | null;
+  bootstrapPending?: boolean;
+}
+
+export interface PreserveQueuedMessagesResult {
+  priorQueue: PreservedQueuedMessage[];
+  savedCount: number;
+  totalCount: number;
+}
+
+export interface MoveTranscriptItem {
+  seq: number;
+  kind: 'user' | 'assistant' | 'tool' | 'error';
+  text: string;
+}
+
+export interface ReadMoveTranscriptPageOptions {
+  sessionId?: string;
+  beforeSeq?: number;
+  limit?: number;
+  maxChars?: number;
+  maxEventChars?: number;
+}
+
+export interface ReadMoveTranscriptPageResult {
+  sessionId: string | null;
+  items: MoveTranscriptItem[];
+  hasMore: boolean;
+  nextBeforeSeq: number | null;
+  truncated: boolean;
+}
 
 export interface ProviderMoveBootstrapOptions {
   maxChars?: number;
@@ -59,6 +125,84 @@ export interface ProviderMoveBootstrapResult {
   deliveredQueuedIds: string[];
   remainingQueuedCount: number;
   truncated: boolean;
+}
+
+export function isValidMoveTranscriptSessionId(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  if (!value || value.length > MAX_MOVE_TRANSCRIPT_SESSION_ID_CHARS) return false;
+  if (!value.trim() || hasAsciiControl(value)) return false;
+  if (value === '.' || value === '..' || value.includes('..') || /[\\/]/.test(value)) return false;
+  return true;
+}
+
+/**
+ * Canonical builder for `ProviderMoveProvenance`, shared across automatic durable
+ * Auto failover and Quota Action failover. Normalizes `previousModel` (ignoring
+ * `'default'` and blanks), optional metadata, and defaults `bootstrapPending: true`.
+ */
+export function buildProviderMoveProvenance(input: BuildProviderMoveProvenanceInput): ProviderMoveProvenance {
+  const movedAt = typeof input.movedAt === 'number' && Number.isFinite(input.movedAt)
+    ? new Date(input.movedAt).toISOString()
+    : typeof input.movedAt === 'string' && input.movedAt.trim()
+      ? input.movedAt.trim()
+      : new Date().toISOString();
+  const reason = sanitizeText(input.reason, 128).text || 'provider_move';
+
+  const rawModel = typeof input.previousModel === 'string' ? input.previousModel.trim() : '';
+  const previousModel = rawModel && rawModel.toLowerCase() !== 'default'
+    ? sanitizeText(rawModel, 128).text
+    : '';
+  const previousEffort = typeof input.previousEffort === 'string'
+    ? sanitizeText(input.previousEffort, 64).text
+    : '';
+  const rawSession = typeof input.transcriptSessionId === 'string' ? input.transcriptSessionId.trim() : '';
+  const transcriptSessionId = isValidMoveTranscriptSessionId(rawSession) ? rawSession : '';
+  const resetsAt = typeof input.resetsAt === 'string' ? sanitizeText(input.resetsAt, 64).text : '';
+  const handoffId = typeof input.handoffId === 'string' ? sanitizeText(input.handoffId, 128).text : '';
+
+  return {
+    previousProvider: input.previousProvider,
+    targetProvider: input.targetProvider,
+    reason,
+    movedAt,
+    ...(resetsAt && { resetsAt }),
+    ...(previousModel && { previousModel }),
+    ...(previousEffort && { previousEffort }),
+    ...(transcriptSessionId && { transcriptSessionId }),
+    ...(handoffId && { handoffId }),
+    bootstrapPending: input.bootstrapPending ?? true,
+  };
+}
+
+/**
+ * Merge newly frozen queued messages with any existing preserved queue on disk,
+ * deduplicating by `messageId` in order (`[...prior, ...newlyFrozen]`) and writing
+ * bounded, credential-redacted messages back to disk.
+ */
+export async function preserveQueuedMessagesForMove(
+  agentId: string,
+  newlyFrozen: readonly PreservedQueuedMessage[],
+  options: { strictCount?: boolean } = {},
+): Promise<PreserveQueuedMessagesResult> {
+  const priorQueue = await readPreservedQueue(agentId);
+  if (!newlyFrozen.length) {
+    return { priorQueue, savedCount: priorQueue.length, totalCount: priorQueue.length };
+  }
+  const seen = new Set<string>();
+  const merged: PreservedQueuedMessage[] = [];
+  for (const message of [...priorQueue, ...newlyFrozen]) {
+    const id = typeof message.messageId === 'string' ? message.messageId.trim() : '';
+    if (id) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+    }
+    merged.push(message);
+  }
+  const savedCount = await savePreservedQueue(agentId, merged);
+  if (options.strictCount && savedCount !== merged.length) {
+    throw new Error('Queued work exceeds what can be preserved safely.');
+  }
+  return { priorQueue, savedCount, totalCount: merged.length };
 }
 
 export async function savePreservedQueue(agentId: string, messages: readonly PreservedQueuedMessage[]): Promise<number> {
@@ -201,28 +345,32 @@ export function formatPreservedQueueChunk(
   };
 }
 
-interface FoldedItem {
-  kind: 'user' | 'assistant' | 'tool' | 'error';
-  text: string;
+function clampInt(value: number | undefined, fallback: number, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(value)));
 }
 
-function foldTranscriptEvents(events: readonly ChatEvent[], maxEventChars: number): { items: FoldedItem[]; truncated: boolean } {
-  const items: FoldedItem[] = [];
+function isFoldableChatEvent(event: ChatEvent): ChatEvent | null {
+  return FOLDABLE_EVENT_TYPES.has(event.type) ? event : null;
+}
+
+function foldTranscriptEvents(events: readonly ChatEvent[], maxEventChars: number): { items: MoveTranscriptItem[]; truncated: boolean } {
+  const items: MoveTranscriptItem[] = [];
   const assistantIndex = new Map<string, number>();
   const assistantBuffers = new Map<string, string>();
   const toolIndex = new Map<string, number>();
   const toolMeta = new Map<string, { title: string; status: string; error?: string }>();
   let truncated = false;
 
-  const sanitized = (kind: FoldedItem['kind'], raw: string): FoldedItem => {
+  const sanitized = (seq: number, kind: MoveTranscriptItem['kind'], raw: string): MoveTranscriptItem => {
     const s = sanitizeText(raw, maxEventChars);
     if (s.truncated) truncated = true;
-    return { kind, text: s.text };
+    return { seq, kind, text: s.text };
   };
-  /** Replaces the item already listed under this id, or adds one. */
-  const put = (index: Map<string, number>, id: string, item: FoldedItem) => {
+  /** Replaces the item already listed under this id (preserving its earliest seq), or adds one. */
+  const put = (index: Map<string, number>, id: string, item: MoveTranscriptItem) => {
     const idx = index.get(id);
-    if (idx !== undefined) items[idx] = item;
+    if (idx !== undefined) items[idx] = { ...item, seq: items[idx].seq };
     else index.set(id, items.push(item) - 1);
   };
 
@@ -233,20 +381,20 @@ function foldTranscriptEvents(events: readonly ChatEvent[], maxEventChars: numbe
           .map((c) => (c.type === 'text' ? c.text : c.type === 'file' ? `[file: ${c.name || c.path}]` : ''))
           .filter(Boolean)
           .join('\n');
-        if (raw.trim()) items.push(sanitized('user', raw));
+        if (raw.trim()) items.push(sanitized(event.seq, 'user', raw));
         break;
       }
       case 'agent_message_chunk': {
         const id = event.data.messageId;
         const next = (assistantBuffers.get(id) ?? '') + event.data.text;
         assistantBuffers.set(id, next);
-        put(assistantIndex, id, sanitized('assistant', next));
+        put(assistantIndex, id, sanitized(event.seq, 'assistant', next));
         break;
       }
       case 'agent_message': {
         const id = event.data.messageId;
         assistantBuffers.set(id, event.data.text);
-        const item = sanitized('assistant', event.data.text);
+        const item = sanitized(event.seq, 'assistant', event.data.text);
         if (item.text || assistantIndex.has(id)) put(assistantIndex, id, item);
         break;
       }
@@ -254,7 +402,7 @@ function foldTranscriptEvents(events: readonly ChatEvent[], maxEventChars: numbe
         const id = event.data.toolCallId;
         const meta = { title: event.data.title || id, status: event.data.status };
         toolMeta.set(id, meta);
-        toolIndex.set(id, items.push(sanitized('tool', `${meta.title} (${meta.status})`)) - 1);
+        toolIndex.set(id, items.push(sanitized(event.seq, 'tool', `${meta.title} (${meta.status})`)) - 1);
         break;
       }
       case 'tool_call_update': {
@@ -266,11 +414,11 @@ function foldTranscriptEvents(events: readonly ChatEvent[], maxEventChars: numbe
           error: event.data.error ?? prev.error,
         };
         toolMeta.set(id, meta);
-        put(toolIndex, id, sanitized('tool', `${meta.title} (${meta.status}${meta.error ? `: ${meta.error}` : ''})`));
+        put(toolIndex, id, sanitized(event.seq, 'tool', `${meta.title} (${meta.status}${meta.error ? `: ${meta.error}` : ''})`));
         break;
       }
       case 'error': {
-        if (event.data.message?.trim()) items.push(sanitized('error', event.data.message));
+        if (event.data.message?.trim()) items.push(sanitized(event.seq, 'error', event.data.message));
         break;
       }
       default:
@@ -279,6 +427,163 @@ function foldTranscriptEvents(events: readonly ChatEvent[], maxEventChars: numbe
   }
 
   return { items: items.filter((item) => item.text.length > 0), truncated };
+}
+
+/**
+ * Safely read and paginate bounded, control-char-sanitized, credential-redacted
+ * folded items from `agentId`'s own saved prior chat session transcript.
+ *
+ * - Strictly scoped to `agentId`; validates `sessionId` against `agentId`'s own sessions.
+ * - Zero LLM calls; never constructs arbitrary filesystem paths; degrades cleanly on error.
+ */
+export async function readMoveTranscriptPage(
+  agentId: string,
+  options: ReadMoveTranscriptPageOptions = {},
+): Promise<ReadMoveTranscriptPageResult> {
+  const empty = (sessionId: string | null): ReadMoveTranscriptPageResult => ({
+    sessionId,
+    items: [],
+    hasMore: false,
+    nextBeforeSeq: null,
+    truncated: false,
+  });
+
+  if (!isSafeAgentId(agentId)) return empty(null);
+
+  const limit = clampInt(options.limit, DEFAULT_MOVE_TRANSCRIPT_LIMIT, 1, MAX_MOVE_TRANSCRIPT_LIMIT);
+  const maxChars = clampInt(options.maxChars, DEFAULT_MOVE_TRANSCRIPT_MAX_CHARS, MIN_MOVE_TRANSCRIPT_MAX_CHARS, MAX_MOVE_TRANSCRIPT_MAX_CHARS);
+  const maxEventChars = clampInt(options.maxEventChars, DEFAULT_MAX_EVENT_CHARS, MIN_MOVE_TRANSCRIPT_EVENT_CHARS, MAX_MOVE_TRANSCRIPT_EVENT_CHARS);
+
+  let resolvedSessionId: string | null = null;
+  if (options.sessionId !== undefined) {
+    if (!isValidMoveTranscriptSessionId(options.sessionId)) return empty(null);
+    try {
+      const sessions = await listChatSessions(agentId);
+      let known = sessions.some((s) => s.sessionId === options.sessionId);
+      if (!known) {
+        const head = await chatTranscriptHead(agentId);
+        known = head.sessionId === options.sessionId;
+      }
+      if (!known) return empty(null);
+      resolvedSessionId = options.sessionId;
+    } catch {
+      // telemetry-exempt: unreadable transcript index degrades cleanly.
+      return empty(null);
+    }
+  } else {
+    try {
+      const head = await chatTranscriptHead(agentId);
+      resolvedSessionId = head.sessionId && isValidMoveTranscriptSessionId(head.sessionId) ? head.sessionId : null;
+    } catch {
+      // telemetry-exempt: missing transcript index degrades cleanly.
+      return empty(null);
+    }
+  }
+
+  if (!resolvedSessionId) return empty(null);
+
+  let beforeSeq: number | undefined;
+  if (options.beforeSeq !== undefined) {
+    if (typeof options.beforeSeq !== 'number' || !Number.isFinite(options.beforeSeq)) return empty(resolvedSessionId);
+    const seq = Math.trunc(options.beforeSeq);
+    if (seq < 1) return empty(resolvedSessionId);
+    beforeSeq = seq;
+  }
+
+  try {
+    let cursorBeforeSeq = beforeSeq;
+    const collectedChunks: ChatEvent[][] = [];
+    let totalRaw = 0;
+    let rawHasOlder = false;
+    let rawCapped = false;
+
+    while (true) {
+      const chunkLimit = Math.min(Math.max(READ_TRANSCRIPT_PAGE_MIN_RAW, limit * 25), READ_TRANSCRIPT_PAGE_MAX_RAW - totalRaw);
+      if (chunkLimit <= 0) {
+        rawCapped = true;
+        break;
+      }
+      const page = await readChatTranscriptPage(agentId, {
+        sessionId: resolvedSessionId,
+        ...(cursorBeforeSeq !== undefined && { beforeSeq: cursorBeforeSeq }),
+        limit: chunkLimit,
+        shown: isFoldableChatEvent,
+      });
+      if (!page.events.length) {
+        rawHasOlder = false;
+        break;
+      }
+      const moreInFile = page.events.length > chunkLimit;
+      const pageEvents = moreInFile ? page.events.slice(-chunkLimit) : page.events;
+      collectedChunks.push(pageEvents);
+      totalRaw += pageEvents.length;
+      rawHasOlder = moreInFile;
+
+      if (!moreInFile) break;
+
+      const combinedSoFar = collectedChunks.slice().reverse().flat();
+      const foldedSoFar = foldTranscriptEvents(combinedSoFar, maxEventChars);
+      if (foldedSoFar.items.length > limit) break;
+
+      const oldestSeq = pageEvents[0].seq;
+      if (cursorBeforeSeq !== undefined && oldestSeq >= cursorBeforeSeq) {
+        rawCapped = true;
+        break;
+      }
+      cursorBeforeSeq = oldestSeq;
+      if (totalRaw >= READ_TRANSCRIPT_PAGE_MAX_RAW) {
+        rawCapped = true;
+        break;
+      }
+    }
+
+    const combined = collectedChunks.reverse().flat();
+    const folded = foldTranscriptEvents(combined, maxEventChars);
+    let items = folded.items;
+    let hasMore = rawHasOlder;
+    let truncated = folded.truncated || rawCapped;
+
+    if (items.length > limit) {
+      items = items.slice(-limit);
+      hasMore = true;
+    }
+
+    const kept: MoveTranscriptItem[] = [];
+    let usedChars = 0;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i];
+      if (usedChars + item.text.length <= maxChars) {
+        kept.push(item);
+        usedChars += item.text.length;
+      } else {
+        if (kept.length === 0) {
+          const clamped = sanitizeText(item.text, maxChars);
+          if (clamped.text) kept.push({ seq: item.seq, kind: item.kind, text: clamped.text });
+          if (i > 0) hasMore = true;
+        } else {
+          hasMore = true;
+        }
+        truncated = true;
+        break;
+      }
+    }
+    kept.reverse();
+
+    const nextBeforeSeq = hasMore
+      ? (kept.length > 0 ? kept[0].seq : (combined[0]?.seq ?? null))
+      : null;
+
+    return {
+      sessionId: resolvedSessionId,
+      items: kept,
+      hasMore: nextBeforeSeq !== null,
+      nextBeforeSeq,
+      truncated,
+    };
+  } catch {
+    // telemetry-exempt: unreadable transcript never blocks wake.
+    return empty(resolvedSessionId);
+  }
 }
 
 export async function buildProviderMoveBootstrap(
@@ -344,6 +649,9 @@ export async function buildProviderMoveBootstrap(
     'Full saved transcript pointer:',
     `- Session ID: ${sessionId ?? 'none recorded'}`,
     `- Transcript file: ${filePointer ?? 'no saved chat transcript found'}`,
+    ...(sessionId
+      ? ['- To read and summarize earlier context from this saved session, call read_move_transcript (optionally with sessionId and beforeSeq to page backward).']
+      : []),
   ];
   const headerLines = resolvedHandoff
     ? pointerLines
@@ -355,7 +663,7 @@ export async function buildProviderMoveBootstrap(
     : false;
 
   // Bound the transcript excerpt strictly within `maxChars`, completely separate from move handoff and preserved queue chunks.
-  const buildExcerptText = (slice: readonly FoldedItem[], isTruncated: boolean): string => {
+  const buildExcerptText = (slice: readonly MoveTranscriptItem[], isTruncated: boolean): string => {
     const excerptHeader = slice.length > 0
       ? ['', `## Recent Transcript Excerpt (${slice.length} recent item${slice.length === 1 ? '' : 's'}, deterministic, bounded, redacted${isTruncated ? ', truncated' : ''})`]
       : ['', '## Recent Transcript Excerpt', '- (no recent transcript items available)'];

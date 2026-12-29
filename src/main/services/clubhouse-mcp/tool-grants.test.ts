@@ -311,6 +311,7 @@ describe('tool grant declarations (#2967)', () => {
       read_helper_auto_rules: settings.app.read on app
       read_helper_presets: settings.app.read on app
       read_memory: agent.read on self
+      read_move_transcript: agent.read on self
       read_provider_usage: settings.app.read on app
       read_settings: agent.read on agent_arg; project.read on project_arg; settings.app.read on app
       reconnect_device: device.manage on app
