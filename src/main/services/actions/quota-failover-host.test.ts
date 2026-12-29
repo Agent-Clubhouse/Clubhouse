@@ -180,8 +180,20 @@ describe('quota failover host integration', () => {
       orchestrator: 'codex-cli', resume: false, unattended: true, mission: `A lossy handoff for ${durableId}`, providerMoveBootstrapHandled: true,
       missionRouted: [{ text: 'Summary handoff', fromClubhouse: true }],
     }));
-    expect(h.removeQueue).toHaveBeenCalledExactlyOnceWith(durableId, ['queued-1']);
+    expect(h.removeQueue).toHaveBeenCalledExactlyOnceWith(durableId, ['queued-1'], { strict: true });
     expect(agent(durableId).config.providerMove?.bootstrapPending).toBe(false);
+  });
+
+  it.each(['unknown', 'refused', 'cleanup failed'])('protects queued input on quota restart after %s (#6790)', async outcome => {
+    const { retryQueueRemoval } = await import('../provider-move-wake');
+    agent(durableId).running = true;
+    const queued = message('q1', 'review');
+    agent(durableId).pending = { ...idle, queuedMessages: [queued] };
+    if (outcome === 'cleanup failed') h.removeQueue.mockRejectedValueOnce(new Error('EBUSY'));
+    else h.spawn.mockRejectedValueOnce(Object.assign(new Error(outcome), { code: outcome === 'unknown' ? 'chat_input_outcome_unknown' : 'refused' }));
+    await quotaFailoverStep(input, ctx, false);
+    await retryQueueRemoval(durableId);
+    expect(h.queues.get(durableId)).toEqual(outcome === 'refused' ? [queued] : []);
   });
 
   it('refuses an interaction that arrived during preparation without stopping or changing configuration', async () => {

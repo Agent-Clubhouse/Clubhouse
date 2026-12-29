@@ -187,23 +187,69 @@ describe('first wake after a quota Action or failed Auto switch', () => {
   });
 
   it('defers to a wired wake that owns the pending Auto queue before spawn (#6790)', async () => {
-    const { wiredWakes } = await import('./provider-move-wake');
+    const { wakeClaims } = await import('./provider-move-wake');
     host.read.mockResolvedValue({ ...saved, providerMove: { ...move, reason: 'auto_failover:current_quota_exhausted' } });
-    wiredWakes.add(id);
+    wakeClaims.add(id);
     try {
       await expect(launch()).rejects.toThrow('already starting');
       expect(host.preservedQueue).not.toHaveBeenCalled();
       expectNoRuntime();
     } finally {
-      wiredWakes.delete(id);
+      wakeClaims.delete(id);
     }
+  });
+
+  it('retries a proven pre-write refusal after session start without retiring the input (#6790)', async () => {
+    host.read.mockResolvedValue({ ...saved, providerMove: { ...move, reason: 'auto_failover:current_quota_exhausted' } });
+    host.chat.mockImplementationOnce(async (_params, _provider, _prefix, _config, _observe, facts) => {
+      facts.attempts.push({ reason: 'failed_after_session_start', missionNotAdmitted: true });
+      return 'failed';
+    });
+    await launch();
+    expect(host.removePreserved).not.toHaveBeenCalled();
+    await launch();
+    expect(host.chat.mock.calls.map(([params]) => params.mission)).toEqual(['Lossy summary handoff', 'Lossy summary handoff']);
+    expect(host.removePreserved).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([{ autoFailoverSwitch: true }, { providerMoveBootstrapHandled: true }])('leaves refused caller-owned input to retry under %j (#6790)', async caller => {
+    host.chat.mockImplementationOnce(async (_params, _provider, _prefix, _config, _observe, facts) => {
+      facts.attempts.push({ reason: 'failed_after_session_start', missionNotAdmitted: true });
+      return 'failed';
+    });
+    await launch({ ...caller, mission: 'queued' });
+    expect(host.outcome).toHaveBeenCalledWith(expect.objectContaining({ runtime: 'not_started' }));
+    expect(host.removePreserved).not.toHaveBeenCalled();
+  });
+
+  it('reports a post-start failure to the original Auto coordinator as uncertain (#6790)', async () => {
+    host.chat.mockImplementationOnce(async (_params, _provider, _prefix, _config, _observe, facts) => {
+      facts.attempts.push({ reason: 'failed_after_session_start' });
+      return 'failed';
+    });
+    await expect(launch({ autoFailoverSwitch: true, mission: 'queued' })).rejects.toMatchObject({ code: 'chat_input_outcome_unknown' });
+    expect(host.removePreserved).not.toHaveBeenCalled();
+  });
+
+  it('retries confirmed cleanup before another app wake builds the pending handoff (#6790)', async () => {
+    host.read.mockResolvedValue({ ...saved, providerMove: { ...move, reason: 'auto_failover:current_quota_exhausted' } });
+    let stored = [...queue];
+    host.preservedQueue.mockImplementation(async () => stored);
+    host.bootstrap.mockImplementation(async (_id, _move, items: typeof queue) => ({
+      text: items[0]?.text ?? 'context', deliveredQueuedIds: items.map(item => item.messageId),
+    }));
+    host.removePreserved.mockRejectedValueOnce(new Error('EBUSY')).mockImplementation(async () => { stored = []; });
+    await launch();
+    expect(host.outcome).toHaveBeenCalledWith(expect.objectContaining({ runtime: 'chat' }));
+    await launch();
+    expect(host.chat.mock.calls.map(([params]) => params.mission)).toEqual(['Finish the review', 'context']);
   });
 
   it.each(['chat_input_outcome_unknown', 'failed', 'terminal'])('does not resend uncertain Auto input after %s (#6790)', async (outcome) => {
     host.read.mockResolvedValue({ ...saved, providerMove: { ...move, reason: 'auto_failover:current_quota_exhausted' } });
     let stored = [...queue, { messageId: 'q2', text: 'Unsent tail' }];
     host.preservedQueue.mockImplementation(async () => stored);
-    host.bootstrap.mockImplementation(async (_id, _move, items) => ({
+    host.bootstrap.mockImplementation(async (_id, _move, items: typeof queue) => ({
       text: items[0].text, routedSummary: 'handoff', deliveredQueuedIds: [items[0].messageId],
     }));
     host.removePreserved.mockImplementation(async (_id, ids) => {
@@ -249,7 +295,7 @@ describe('first wake after a quota Action or failed Auto switch', () => {
     expect(host.update.mock.calls.some(([, , update]) => update?.providerMove)).toBe(false);
     await launch();
     expect(host.bootstrap.mock.calls[0][2]).toEqual(queue);
-    expect(host.removePreserved).toHaveBeenCalledExactlyOnceWith(id, ['q1']);
+    expect(host.removePreserved).toHaveBeenCalledExactlyOnceWith(id, ['q1'], { strict: true });
   });
 
   it('keeps the Auto queue pending if the CLI falls back to terminal (#6790)', async () => {
@@ -282,16 +328,16 @@ describe('first wake after a quota Action or failed Auto switch', () => {
     expect(host.route).toHaveBeenCalledTimes(1);
     expect(host.chat.mock.calls[2][0].mission).toBeUndefined();
     expect(host.bootstrap).toHaveBeenCalledTimes(2);
-    expect(host.removePreserved).toHaveBeenCalledExactlyOnceWith(id, ['q1']);
+    expect(host.removePreserved).toHaveBeenCalledExactlyOnceWith(id, ['q1'], { strict: true });
   });
 
   it('starts a fresh chat with the summary and clears the delivered queue after success', async () => {
     await launch({ unattended: false, orchestrator: 'codex-cli', resume: true, sessionId: 'previous' });
-    expect(host.bootstrap).toHaveBeenCalledExactlyOnceWith(id, move, queue);
+    expect(host.bootstrap).toHaveBeenCalledExactlyOnceWith(id, move, queue, { maxQueueChars: 32768 });
     expect(host.chat.mock.calls[0][0]).toMatchObject({
       resume: false, mission: 'Lossy summary handoff', missionRouted: [{ fromClubhouse: true, text: 'Fresh native session' }],
     });
-    expect(host.removePreserved).toHaveBeenCalledExactlyOnceWith(id, ['q1']);
+    expect(host.removePreserved).toHaveBeenCalledExactlyOnceWith(id, ['q1'], { strict: true });
     expect(host.update).toHaveBeenCalledWith(project, id, { providerMove: { ...move, bootstrapPending: false } });
   });
 
@@ -303,7 +349,7 @@ describe('first wake after a quota Action or failed Auto switch', () => {
       resume: false, sessionId: undefined, mission: 'Lossy summary handoff\n\n---\n\nPlease ship it',
       missionRouted: [{ fromClubhouse: true, text: 'Fresh native session' }, ...missionRouted],
     });
-    expect(host.removePreserved).toHaveBeenCalledExactlyOnceWith(id, ['q1']);
+    expect(host.removePreserved).toHaveBeenCalledExactlyOnceWith(id, ['q1'], { strict: true });
     expect(host.update).toHaveBeenCalledWith(project, id, { providerMove: { ...move, bootstrapPending: false } });
   });
 
@@ -321,9 +367,12 @@ describe('first wake after a quota Action or failed Auto switch', () => {
   });
 
   it('keeps the running agent when recording the delivered handoff fails', async () => {
-    host.removePreserved.mockRejectedValue(new Error('disk full'));
+    host.removePreserved.mockRejectedValueOnce(new Error('disk full'));
     await expect(launch({ unattended: true })).resolves.toBeUndefined();
     expect(host.outcome).toHaveBeenCalledWith(expect.objectContaining({ runtime: 'chat' }));
+    const { retryQueueRemoval } = await import('./provider-move-wake');
+    await retryQueueRemoval(id);
+    expect(host.removePreserved).toHaveBeenCalledTimes(2);
   });
 
   it('keeps the bootstrap and preserved queue when chat fails to start', async () => {

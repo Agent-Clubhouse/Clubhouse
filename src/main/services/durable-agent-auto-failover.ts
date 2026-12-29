@@ -40,9 +40,11 @@ import { appLog } from './log-service';
 import { onProviderQuotaSignal, type ProviderQuotaSignal } from './provider-quota';
 import {
   buildProviderMoveBootstrap,
-  removePreservedQueueMessages,
+  MAX_PRESERVED_FILE_BYTES,
+  readPreservedQueue,
   savePreservedQueue,
 } from './provider-move-bootstrap';
+import { retireQueueInput, retryQueueRemoval, wakeClaims } from './provider-move-wake';
 
 export interface DurableAutoFailoverOptions {
   now?: () => number;
@@ -66,7 +68,7 @@ function errorName(err: unknown): string {
 
 /** Whether this agent may be moved by Auto at all: opted in, not deleted or a helper, and in no provider change already. */
 function autoMayMove(config: DurableAgentConfig | null): config is DurableAgentConfig {
-  if (!config || isDisposedAgent(config) || config.parentAgentId || config.providerTransition) return false;
+  if (!config || isDisposedAgent(config) || config.parentAgentId || config.providerTransition || config.providerMove?.bootstrapPending) return false;
   const auto = normalizeDurableAgentAutoRouting(config.autoRouting);
   return auto?.enabled === true && auto.paused !== true;
 }
@@ -133,6 +135,7 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
     return;
   }
 
+  if (inProgress.has(agentId)) return; // A second signal can arrive during the config read.
   inProgress.add(agentId);
   try {
     const now = nowFn();
@@ -172,7 +175,10 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
     const freshConfig = await savedConfig(reg.projectPath, agentId);
     const liveReg = agentRegistry.get(agentId);
     const liveRuntime = getAgentRuntime(agentId);
+    if (wakeClaims.has(agentId)) return;
     const freeze = liveRuntime?.kind === 'chat' ? liveRuntime.freezeQueueForStop?.() : undefined;
+    // Own the queue across stop, spawn and retirement, including both gaps outside spawnAgent.
+    wakeClaims.add(agentId);
     let freezeReleased = false;
     const releaseFreeze = (discard: boolean) => {
       if (freezeReleased) return;
@@ -212,10 +218,12 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
         return;
       }
 
-      const queued = frozenPending.queuedMessages;
-      if (queued.length > 0) {
+      await retryQueueRemoval(agentId);
+      const prior = await readPreservedQueue(agentId, { strict: true });
+      const queued = [...new Map([...prior, ...frozenPending.queuedMessages].map(item => [item.messageId, item])).values()];
+      if (frozenPending.queuedMessages.length > 0) {
         try {
-          const savedCount = await savePreservedQueue(agentId, queued);
+          const savedCount = await savePreservedQueue(agentId, queued, { strictCount: true });
           if (savedCount === 0) throw new Error('Preserved queue save returned 0');
         } catch (err) {
           appLog('core:agent', 'error', 'Durable agent Auto failover aborted: could not preserve queued work', {
@@ -299,7 +307,7 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
       };
 
       let stage = 'wait_for_stop';
-      let bootstrap: Awaited<ReturnType<typeof buildProviderMoveBootstrap>>;
+      let bootstrap: Awaited<ReturnType<typeof buildProviderMoveBootstrap>> | undefined;
       let spawnOutcome: SpawnOutcome | undefined;
       try {
         if (!await waitForAgentStopped(agentId)) {
@@ -307,7 +315,7 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
           return;
         }
         stage = 'build_bootstrap';
-        bootstrap = await buildProviderMoveBootstrap(agentId, provenance, queued);
+        bootstrap = await buildProviderMoveBootstrap(agentId, provenance, queued, { maxQueueChars: MAX_PRESERVED_FILE_BYTES });
 
         noteNextStartNotice(agentId, {
           level: 'info',
@@ -335,6 +343,21 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
           onOutcome: (outcome) => { spawnOutcome = outcome; },
         });
       } catch (err) {
+        // telemetry-exempt: both paths record the failure and a notice without message text.
+        if (bootstrap && (err as { code?: unknown })?.code === 'chat_input_outcome_unknown') {
+          const problem = await retireQueueInput(agentId, bootstrap.deliveredQueuedIds, 'unknown')
+            .catch((error: unknown) => error);
+          for (const notice of takeNextStartNotices(agentId)) {
+            if (notice.code !== 'auto_provider_switched') noteNextStartNotice(agentId, notice);
+          }
+          noteNextStartNotice(agentId, {
+            level: 'warn', code: 'auto_provider_switch_failed',
+            message: problem ? 'Delivery unknown. Check storage and the agent before waking it again.'
+              : 'Delivery unknown after the Auto switch. Check the agent before resending any queued messages.',
+          });
+          recordSwitch('failed', recheck.safePoint);
+          return;
+        }
         recordPostKillFailure(stage, err);
         return;
       }
@@ -343,6 +366,13 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
         recordPostKillFailure('spawn_not_started');
         return;
       }
+
+      await retireQueueInput(agentId, bootstrap.deliveredQueuedIds, 'confirmed').catch((err: unknown) => {
+        // telemetry-exempt: a running agent keeps its handoff. Retirement retries before another delivery.
+        appLog('core:agent', 'warn', 'Could not clear delivered preserved queue after Auto failover', {
+          meta: { agentId, error: errorName(err) },
+        });
+      });
 
       // Clear one-shot bootstrapPending flag and record switch provenance only after spawn succeeded,
       // without touching pinned provider/model/effort.
@@ -362,15 +392,6 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
         });
       });
 
-      if (bootstrap.deliveredQueuedIds.length > 0) {
-        await removePreservedQueueMessages(agentId, bootstrap.deliveredQueuedIds).catch((err: unknown) => {
-          // telemetry-exempt: best-effort cleanup after delivery.
-          appLog('core:agent', 'warn', 'Could not clear delivered preserved queue after Auto failover', {
-            meta: { agentId, error: errorName(err) },
-          });
-        });
-      }
-
       noteDurableAgentAutoSwitch(agentId, now);
       pendingFailoverCheck.delete(agentId);
       stalledOnQuotaAgents.delete(agentId);
@@ -387,6 +408,7 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
         },
       });
     } finally {
+      wakeClaims.delete(agentId);
       releaseFreeze(false);
     }
   } catch (err) {

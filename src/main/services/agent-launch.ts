@@ -50,7 +50,7 @@ import { loadsAllToolsUpFront, preapprovedClubhouseToolsFor } from './dispatcher
 import { isDispatcherChatPath, isDispatcherCoordinatorPath, isDispatcherPath } from './dispatcher/dispatcher-paths';
 import { noteDurableAgentAutoSwitch, resolveDurableAgentWakeProvider } from './durable-agent-auto-routing';
 import * as freeAgentSettings from './free-agent-settings';
-import { pendingPoolModel, retireUncertainInput, retryQueueRemoval, wiredWakes } from './provider-move-wake';
+import { pendingPoolModel, retireQueueInput, retryQueueRemoval, wakeClaims } from './provider-move-wake';
 import { registerGroupWake } from './group-wake-registration';
 import * as headlessManager from './headless-manager';
 import * as headlessSettings from './headless-settings';
@@ -134,11 +134,11 @@ export class AgentLaunch {
     const envLoading = waitForShellEnvironment();
     if (envLoading) await envLoading;
     // Capture ownership before reading: the wired wake may settle during the read.
-    const wiredWake = wiredWakes.has(this.params.agentId);
+    const claimed = wakeClaims.has(this.params.agentId);
     await this.readSavedConfig();
     await this.checkManagedStart();
     await this.initializeSavedConfig();
-    await this.prepareHandoffWake(wiredWake);
+    await this.prepareHandoffWake(claimed);
     await this.prepareDispatcher();
     await this.autoRouteDurable();
     await this.rerouteHelper();
@@ -158,7 +158,7 @@ export class AgentLaunch {
     } catch (err) {
       if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') {
         try {
-          if (this.handoffWake) await retireUncertainInput(this.params.agentId, this.handoffWake.deliveredIds);
+          if (this.handoffWake) await retireQueueInput(this.params.agentId, this.handoffWake.deliveredIds, 'unknown');
         } finally {
           await this.settleHelperWake('cancelled', err);
           if (this.chatStartRuntime && getAgentRuntime(this.params.agentId) === this.chatStartRuntime && !this.chatStartRuntime.isRunning()) untrackAgent(this.params.agentId);
@@ -177,20 +177,18 @@ export class AgentLaunch {
    * The first wake after a quota Action or failed Auto switch starts a new session with the summary and the
    * preserved queue ahead of the caller's own mission. A strict resume names its session, so it is left alone.
    */
-  private async prepareHandoffWake(wiredWake: boolean): Promise<void> {
+  private async prepareHandoffWake(claimed: boolean): Promise<void> {
     const move = this.firstConfig?.providerMove;
     const { providerMoveBootstrapHandled, autoFailoverSwitch, strictResume, mission, missionRouted } = this.params;
     if (providerMoveBootstrapHandled || autoFailoverSwitch || strictResume || !move?.bootstrapPending || !this.firstConfig) return;
     const auto = move.reason?.startsWith('auto_failover:');
     if (!auto && (move.reason !== QUOTA_FAILOVER_REASON || move.targetProvider !== this.firstConfig.orchestrator)) return;
-    if (wiredWake) throw new Error('This agent is already starting. Try again once it is running.');
+    if (claimed) throw new Error('This agent is already starting. Try again once it is running.');
     const { buildProviderMoveBootstrap, readPreservedQueue, MAX_PRESERVED_FILE_BYTES } = await import('./provider-move-bootstrap');
     await retryQueueRemoval(this.params.agentId);
     const queue = await readPreservedQueue(this.params.agentId, { strict: true });
     // Unlike wake_agent, app launches have no follow-up input loop. Include the whole bounded file.
-    const bootstrap = auto
-      ? await buildProviderMoveBootstrap(this.params.agentId, move, queue, { maxQueueChars: MAX_PRESERVED_FILE_BYTES })
-      : await buildProviderMoveBootstrap(this.params.agentId, move, queue);
+    const bootstrap = await buildProviderMoveBootstrap(this.params.agentId, move, queue, { maxQueueChars: MAX_PRESERVED_FILE_BYTES });
     this.handoffWake = { move, deliveredIds: bootstrap.deliveredQueuedIds };
     this.params = {
       ...this.params,
@@ -209,8 +207,7 @@ export class AgentLaunch {
     const { move, deliveredIds } = this.handoffWake;
     const { agentId, projectPath } = this.params;
     try {
-      const { removePreservedQueueMessages } = await import('./provider-move-bootstrap');
-      await removePreservedQueueMessages(agentId, deliveredIds);
+      await retireQueueInput(agentId, deliveredIds, 'confirmed');
       await updateDurableConfig(projectPath, agentId, { providerMove: { ...move, bootstrapPending: false } });
     } catch (err) {
       // telemetry-exempt: the running agent already received the handoff; log failed bookkeeping.
@@ -774,8 +771,8 @@ export class AgentLaunch {
     // A session opened before failure may have accepted the mission. Don't try another
     // session or a terminal. The owner of the queue retires just the attempted IDs.
     if ((chatStart === 'failed' || chatStart === 'terminal')
-      && (this.handoffWake || (this.params.providerMoveBootstrapHandled && wiredWakes.has(this.params.agentId)))
-      && this.chatFacts.attempts.some(attempt => attempt.reason === 'failed_after_session_start')) {
+      && (this.handoffWake || this.params.autoFailoverSwitch || this.params.providerMoveBootstrapHandled)
+      && this.chatFacts.attempts.some(attempt => attempt.reason === 'failed_after_session_start' && !attempt.missionNotAdmitted)) {
       const message = 'Delivery unknown. Chat failed after the session opened. Check the agent before sending queued messages again.';
       this.chatFacts.failure = message;
       if (agentRegistry.get(this.params.agentId) === this.spawnRegistration) {

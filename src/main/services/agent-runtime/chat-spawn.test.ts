@@ -8,7 +8,7 @@ import * as path from 'path';
 import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { agentScratchDir } from '../agent-scratch';
 import type { ChatDriver, ChatDriverId, ChatDriverSession, ChatDriverStartOptions, ChatEvent } from '../../../shared/chat';
-import { CHAT_CONTRACT_VERSION } from '../../../shared/chat';
+import { CHAT_CONTRACT_VERSION, ChatNonAdmissionError } from '../../../shared/chat';
 import { HOST_SESSION_ENV_FIXTURE, USER_CLAUDE_CONFIG_FIXTURE } from '../../util/__fixtures__/host-session-env';
 
 const checkCopilotHooks = vi.hoisted(() => vi.fn(async (_cwd: string) => {}));
@@ -1589,6 +1589,23 @@ describe('chat start facts for telemetry (#2304)', () => {
       { driver: 'claude_stream_json', versionStatus: 'below_min', reason: 'version_below_min' },
     ]);
     expect(f.reason).toBe('version_below_min');
+  });
+
+  it.each([true, false])('binds a pre-write refusal to the initial mission attempt (matching: %s) (#6790)', async matching => {
+    const { sdk } = drivers();
+    sdk.start = async opts => {
+      const session: ChatDriverSession = await FakeChatDriver.prototype.start.call(sdk, opts);
+      session.send = async (_content, _delivery, _check, options) => {
+        throw new ChatNonAdmissionError('refused', {
+          code: 'before_input_refused', stage: 'before_write', attemptId: matching ? options?.attemptId : 'other',
+        });
+      };
+      return session;
+    };
+    const result = facts();
+    await tryStartChatAgent({ ...params, mission: 'queued' }, provider, undefined, null, undefined, result);
+    expect(result.reason).toBe('failed_after_session_start');
+    expect(result.attempts[0].missionNotAdmitted === true).toBe(matching);
   });
 
   it('records a login at the probe or at session start as login_required, and a failure after the session started', async () => {

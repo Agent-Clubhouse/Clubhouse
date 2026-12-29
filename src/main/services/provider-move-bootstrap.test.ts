@@ -11,6 +11,10 @@ const state = vi.hoisted(() => ({
   headSessionId: 'sess-1' as string | null,
 }));
 
+vi.mock('node:fs/promises', async original => {
+  const real = await original<typeof import('node:fs/promises')>();
+  return { ...real, default: real };
+});
 vi.mock('electron', () => ({
   app: { getPath: () => state.userData },
 }));
@@ -429,6 +433,43 @@ describe('provider-move-bootstrap (#4765)', () => {
       const exactList = [...baseMessages, { ...padMsg, text: 'b'.repeat(exactPad) }];
       expect(Buffer.byteLength(JSON.stringify({ version: 1, messages: exactList }), 'utf8')).toBe(MAX_PRESERVED_FILE_BYTES);
       expect(await savePreservedQueue('agent-1', exactList)).toBe(exactList.length);
+    });
+
+    it('can still prune the queue when recording the receipt alone fails (#6790)', async () => {
+      const messages = ['q1', 'q2'].map(messageId => ({ messageId, source: 'user' as const, queuedAt: 1, text: messageId }));
+      await savePreservedQueue('agent-1', messages);
+      const rename = vi.spyOn(fsp, 'rename').mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+      try {
+        await removePreservedQueueMessages('agent-1', ['q1'], { strict: true });
+      } finally { rename.mockRestore(); }
+      expect(await readPreservedQueue('agent-1', { strict: true })).toEqual([messages[1]]);
+    });
+
+    it('finishes a failed unlink from the on-disk receipt before serving a queue (#6790)', async () => {
+      await savePreservedQueue('agent-1', [{ messageId: 'q1', source: 'user', queuedAt: 1, text: 'private queued text' }]);
+      const unlink = vi.spyOn(fsp, 'unlink').mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+      try {
+        await expect(removePreservedQueueMessages('agent-1', ['q1'], { strict: true })).rejects.toMatchObject({ code: 'EBUSY' });
+      } finally { unlink.mockRestore(); }
+      const receipt = path.join(path.dirname(queueFile()), 'preserved-queue-retired.json');
+      expect(JSON.parse(await fsp.readFile(receipt, 'utf8'))).toEqual(['q1']);
+      expect(await readPreservedQueue('agent-1', { strict: true })).toEqual([]);
+      await expect(fsp.stat(queueFile())).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(fsp.stat(receipt)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('recovers retired IDs from disk after a failed cleanup without losing the unsent tail (#6790)', async () => {
+      const messages = ['q1', 'q2'].map(messageId => ({ messageId, source: 'user' as const, queuedAt: 1, text: messageId }));
+      await savePreservedQueue('agent-1', messages);
+      const file = queueFile();
+      await fsp.rename(file, file + '.bak');
+      await fsp.mkdir(file);
+      await expect(removePreservedQueueMessages('agent-1', ['q1'], { strict: true })).rejects.toThrow();
+      await fsp.rmdir(file);
+      await fsp.rename(file + '.bak', file);
+      // No in-memory retry. A new process must recover directly from the owned files.
+      expect(await readPreservedQueue('agent-1', { strict: true })).toEqual([messages[1]]);
+      expect(await readPreservedQueue('agent-1')).toEqual([messages[1]]);
     });
 
     it('distinguishes a missing queue from an unreadable file and recovers on retry (#6790)', async () => {

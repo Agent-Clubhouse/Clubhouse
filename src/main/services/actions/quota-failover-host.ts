@@ -30,7 +30,8 @@ import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import * as notifications from '../notification-service';
 import { listPendingForAgent } from '../annex-permission-queue';
-import { buildProviderMoveBootstrap, clearPreservedQueue, formatPreservedQueueChunk, MAX_PRESERVED_FILE_BYTES, readPreservedQueue, removePreservedQueueMessages, savePreservedQueue } from '../provider-move-bootstrap';
+import { buildProviderMoveBootstrap, clearPreservedQueue, formatPreservedQueueChunk, MAX_PRESERVED_FILE_BYTES, readPreservedQueue, savePreservedQueue } from '../provider-move-bootstrap';
+import { retireQueueInput, retryQueueRemoval } from '../provider-move-wake';
 import { isProviderCoolingDownNow, peekProviderQuota } from '../provider-quota';
 import { appendSettingsAudit, withSettingsSurface } from '../settings-audit';
 import type { StepContext } from './engine-ports';
@@ -310,25 +311,32 @@ async function migrate(
     };
 
     /** Start an agent this step stopped, in chat, or throw. */
-    const start = async (target: Target, params: Partial<SpawnAgentParams>) => {
+    const start = async (target: Target, ids: readonly string[], params: Partial<SpawnAgentParams>) => {
       let outcome: SpawnOutcome | undefined;
       setAgentChain(target.id, ctx.chain);
-      await spawnAgent({
-        agentId: target.id, projectPath: target.path, cwd: target.config.worktreePath || target.path,
-        kind: 'durable', unattended: true, ...params, onOutcome: (result) => { outcome = result; },
-      });
+      try {
+        await spawnAgent({
+          agentId: target.id, projectPath: target.path, cwd: target.config.worktreePath || target.path,
+          kind: 'durable', unattended: true, ...params, onOutcome: (result) => { outcome = result; },
+        });
+      } catch (error) {
+        if ((error as { code?: unknown })?.code === 'chat_input_outcome_unknown') {
+          await retireQueueInput(target.id, ids, 'unknown');
+        }
+        throw error;
+      }
       if (outcome?.runtime !== 'chat') throw new Error(outcome?.failure ?? 'Chat did not start.');
+      if (ids.length) await afterStart(target, 'clear the delivered queue', () => retireQueueInput(target.id, ids, 'confirmed'));
     };
     const restartMoved = async ({ target, move }: PreparedTarget) => {
       authorize();
-      const bootstrap = await buildProviderMoveBootstrap(target.id, move, await readPreservedQueue(target.id));
+      const bootstrap = await buildProviderMoveBootstrap(target.id, move, await readPreservedQueue(target.id, { strict: true }), { maxQueueChars: MAX_PRESERVED_FILE_BYTES });
       await leases.get(target.id)!(async () => {
-        await start(target, {
+        await start(target, bootstrap.deliveredQueuedIds, {
           orchestrator: provider, resume: false, providerMoveBootstrapHandled: true,
           mission: bootstrap.text, missionRouted: [{ text: bootstrap.routedSummary, fromClubhouse: true }],
           beforeCreate: () => { authorize(); assertCandidateQuota(); }, beforeInput: authorize,
         });
-        await afterStart(target, 'clear the delivered queue', () => removePreservedQueueMessages(target.id, bootstrap.deliveredQueuedIds));
         await afterStart(target, 'record the delivered handoff', () => updateDurableConfig(target.path, target.id, { providerMove: { ...move, bootstrapPending: false } }));
       });
     };
@@ -338,18 +346,18 @@ async function migrate(
       // Read after the stop, which saves the session to resume.
       const sessionId = (await getDurableConfig(target.path, target.id, { forLaunch: true }))?.lastSessionId;
       // The saved file is bounded, so a budget above that bound delivers all of it at once.
-      const queue = formatPreservedQueueChunk(await readPreservedQueue(target.id), 2 * MAX_PRESERVED_FILE_BYTES);
+      const queue = formatPreservedQueueChunk(await readPreservedQueue(target.id, { strict: true }), 2 * MAX_PRESERVED_FILE_BYTES);
       await leases.get(target.id)!(async () => {
-        await start(target, {
+        await start(target, queue.deliveredIds, {
           orchestrator: target.provider, resume: !!sessionId, sessionId,
           // Running on another provider than its saved one, as Auto does: the saved model isn't that provider's.
           ...(target.provider !== target.savedProvider && { autoFailoverSwitch: true }),
           ...(queue.text && {
+            providerMoveBootstrapHandled: true,
             mission: queue.text,
             missionRouted: [{ text: `Delivering ${queue.deliveredIds.length} queued message(s) kept while a provider failover was undone.`, fromClubhouse: true }],
           }),
         });
-        if (queue.deliveredIds.length) await afterStart(target, 'clear the restored queue', () => removePreservedQueueMessages(target.id, queue.deliveredIds));
       });
     };
 
@@ -372,9 +380,10 @@ async function migrate(
         const item: PreparedTarget = { target, move, freeze, priorQueue: [], queueSaved: false, stopStarted: false, stopped: false };
         prepared.push(item);
         assertSafe(item);
+        await retryQueueRemoval(target.id);
         const queued = freeze?.snapshot().queuedMessages ?? [];
         if (queued.length) {
-          item.priorQueue = await readPreservedQueue(target.id);
+          item.priorQueue = await readPreservedQueue(target.id, { strict: true });
           const messages = [...new Map([...item.priorQueue, ...queued].map((message) => [message.messageId, message])).values()];
           const count = await savePreservedQueue(target.id, messages);
           item.queueSaved = count > 0;
@@ -420,7 +429,9 @@ async function migrate(
       } catch (error) {
         // telemetry-exempt: logged here and thrown below with every other role's result
         failed = true;
-        const problem = moved
+        const problem = (error as { code?: unknown })?.code === 'chat_input_outcome_unknown'
+          ? `${target.label} delivery unknown. Check the agent before resending queued messages. ${sentence(error)}`
+          : moved
           ? `${target.label} was moved but could not restart: ${sentence(error)} Its lossy handoff remains pending for its next wake.`
           : `${target.label} was not moved and could not be restarted on ${target.provider}: ${sentence(error)} Wake it to continue. Its queued messages are saved.`;
         report.push(problem);

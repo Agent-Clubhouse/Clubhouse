@@ -45,6 +45,9 @@ const READ_TRANSCRIPT_PAGE_MIN_RAW = 250;
 const READ_TRANSCRIPT_PAGE_MAX_RAW = 4_000;
 const MAX_PRESERVED_MESSAGE_CHARS = 1_000;
 export const MAX_PRESERVED_FILE_BYTES = 32 * 1024;
+// A private receipt outlives the process if pruning the queue fails after delivery.
+// IDs only. A queue can't contain more ID bytes than its entire serialized file.
+const retiredQueueIds = agentOwnedFile('preserved-queue-retired.json', 'retired queue IDs', MAX_PRESERVED_FILE_BYTES);
 const preservedQueue = agentOwnedFile('preserved-queue.json', 'preserved queue', MAX_PRESERVED_FILE_BYTES);
 // Every source, so none is rewritten to 'user' (a spoken message stays 'voice').
 const VALID_SOURCES: ReadonlySet<string> = new Set(MESSAGE_SOURCES);
@@ -220,7 +223,7 @@ export async function preserveQueuedMessagesForMove(
   newlyFrozen: readonly PreservedQueuedMessage[],
   options: { strictCount?: boolean } = {},
 ): Promise<PreserveQueuedMessagesResult> {
-  const priorQueue = await readPreservedQueue(agentId);
+  const priorQueue = await readPreservedQueue(agentId, { strict: true });
   if (!newlyFrozen.length) {
     return { priorQueue, savedCount: priorQueue.length, totalCount: priorQueue.length };
   }
@@ -257,29 +260,40 @@ export async function savePreservedQueue(
 /** Pending handoffs must never settle on a read error mistaken for an empty queue. */
 export async function readPreservedQueue(agentId: string, options: { strict?: boolean } = {}): Promise<PreservedQueuedMessage[]> {
   try {
-    const contents = await preservedQueue.read(agentId, options);
-    if (contents === null) return [];
-    const parsed = JSON.parse(contents) as { version?: unknown; messages?: unknown };
-    if (parsed?.version !== 1 || !Array.isArray(parsed.messages)) throw new Error('Invalid queue format');
-    const out: PreservedQueuedMessage[] = [];
-    for (const raw of parsed.messages) {
-      if (!raw || typeof raw !== 'object') continue;
-      const row = raw as Record<string, unknown>;
-      if (typeof row.text !== 'string' || !row.text.trim()) continue;
-      out.push({
-        messageId: typeof row.messageId === 'string' ? row.messageId.slice(0, 128) : `q_${out.length + 1}`,
-        source: typeof row.source === 'string' && VALID_SOURCES.has(row.source) ? row.source as MessageSource : 'user',
-        queuedAt: typeof row.queuedAt === 'number' && Number.isFinite(row.queuedAt) ? row.queuedAt : 0,
-        text: sanitizeText(row.text, MAX_PRESERVED_MESSAGE_CHARS).text,
-      });
+    const receipt = await retiredQueueIds.read(agentId, { strict: true });
+    if (receipt !== null) {
+      const ids: unknown = JSON.parse(receipt);
+      if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) throw new Error('Invalid retirement record');
+      await pruneQueue(agentId, ids, await readQueueFile(agentId, { strict: true }), { strict: true });
+      await retiredQueueIds.remove(agentId, undefined, { strict: true });
     }
-    if (options.strict && out.length !== parsed.messages.length) throw new Error('Invalid queue entry');
-    return out;
+    return await readQueueFile(agentId, options);
   } catch {
     if (options.strict) throw new Error('Cannot read the saved queue. The handoff is still pending.');
-    // Best-effort readers ignore unreadable data.
+    // Best-effort callers must not expose messages awaiting retirement either.
     return [];
   }
+}
+
+async function readQueueFile(agentId: string, options: { strict?: boolean }): Promise<PreservedQueuedMessage[]> {
+  const contents = await preservedQueue.read(agentId, options);
+  if (contents === null) return [];
+  const parsed = JSON.parse(contents) as { version?: unknown; messages?: unknown };
+  if (parsed?.version !== 1 || !Array.isArray(parsed.messages)) throw new Error('Invalid queue format');
+  const out: PreservedQueuedMessage[] = [];
+  for (const raw of parsed.messages) {
+    if (!raw || typeof raw !== 'object') continue;
+    const row = raw as Record<string, unknown>;
+    if (typeof row.text !== 'string' || !row.text.trim()) continue;
+    out.push({
+      messageId: typeof row.messageId === 'string' ? row.messageId.slice(0, 128) : `q_${out.length + 1}`,
+      source: typeof row.source === 'string' && VALID_SOURCES.has(row.source) ? row.source as MessageSource : 'user',
+      queuedAt: typeof row.queuedAt === 'number' && Number.isFinite(row.queuedAt) ? row.queuedAt : 0,
+      text: sanitizeText(row.text, MAX_PRESERVED_MESSAGE_CHARS).text,
+    });
+  }
+  if (options.strict && out.length !== parsed.messages.length) throw new Error('Invalid queue entry');
+  return out;
 }
 
 export async function clearPreservedQueue(agentId: string): Promise<void> {
@@ -292,7 +306,25 @@ export async function clearPreservedQueue(agentId: string): Promise<void> {
  */
 export async function removePreservedQueueMessages(agentId: string, deliveredIds: readonly string[], options: { strict?: boolean } = {}): Promise<number> {
   if (!deliveredIds.length) return (await readPreservedQueue(agentId, options)).length;
-  const current = await readPreservedQueue(agentId, options);
+  if (!options.strict) return pruneQueue(agentId, deliveredIds, await readPreservedQueue(agentId), options);
+
+  // Record the receipt before touching the queue. If the queue read, rewrite
+  // or unlink fails, even a new process will finish this work before replay.
+  try {
+    await retiredQueueIds.write(agentId, JSON.stringify(deliveredIds));
+  } catch {
+    // telemetry-exempt: the receipt itself may be locked. Try the strict queue
+    // mutation directly. A second failure is reported and retried by the owner.
+    return pruneQueue(agentId, deliveredIds, await readQueueFile(agentId, options), options);
+  }
+  const remaining = await pruneQueue(agentId, deliveredIds, await readQueueFile(agentId, options), options);
+  await retiredQueueIds.remove(agentId, undefined, options);
+  return remaining;
+}
+
+async function pruneQueue(
+  agentId: string, deliveredIds: readonly string[], current: PreservedQueuedMessage[], options: { strict?: boolean },
+): Promise<number> {
   if (!current.length) return 0;
   const delivered = new Set(deliveredIds);
   const remaining = current.filter((item) => !delivered.has(item.messageId));
@@ -301,7 +333,7 @@ export async function removePreservedQueueMessages(agentId: string, deliveredIds
     return 0;
   }
   if (remaining.length === current.length) return current.length;
-  await savePreservedQueue(agentId, remaining);
+  await savePreservedQueue(agentId, remaining, { strictCount: true });
   return remaining.length;
 }
 

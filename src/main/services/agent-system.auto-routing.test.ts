@@ -232,7 +232,7 @@ describe('durable agent fresh-session Auto wake integration (#4766)', () => {
     expect(M.chatStarts).toEqual([expect.objectContaining({
       providerId: 'claude-code', resume: false, mission: expect.stringContaining('queued-9'),
     })]);
-    expect(M.removeQueue).toHaveBeenCalledExactlyOnceWith('agent-1', Array.from({ length: 10 }, (_, i) => 'q' + i));
+    expect(M.removeQueue).toHaveBeenCalledExactlyOnceWith('agent-1', Array.from({ length: 10 }, (_, i) => 'q' + i), { strict: true });
     expect(M.updateDurableConfig).toHaveBeenCalledWith('/proj', 'agent-1', {
       providerMove: { ...move, bootstrapPending: false },
     });

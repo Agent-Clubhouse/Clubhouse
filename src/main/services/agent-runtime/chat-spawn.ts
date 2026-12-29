@@ -200,6 +200,8 @@ export interface ChatDriverAttempt {
   driver: ChatDriver['id'];
   /** Why it was left; unset when the agent runs on it. */
   reason?: ChatStartReason;
+  /** The initial mission never reached the driver, or this exact attempt was refused. */
+  missionNotAdmitted?: boolean;
   /** A bounded error code (the probe's `errorCode`, a start error's `code`); never the message. */
   errorCode?: string;
   versionStatus?: ChatCliVersionStatus;
@@ -296,7 +298,7 @@ function chatStartFailed(facts: ChatStartFacts, providerId: string, reason: stri
 export function announceChatStartFailure(agentId: string, facts: ChatStartFacts, context: { mission?: string; systemPrompt?: string }): void {
   // After the session started, the mission may have reached the agent: the
   // renderer then doesn't put it back in the composer as unsent.
-  const mayHaveSent = facts.attempts.some((a) => a.reason === 'failed_after_session_start');
+  const mayHaveSent = facts.attempts.some((a) => a.reason === 'failed_after_session_start' && !a.missionNotAdmitted);
   notifyFallback(agentId, { level: 'warn', code: mayHaveSent ? CHAT_START_FAILED_AFTER_START_NOTICE : CHAT_START_FAILED_NOTICE, message: facts.failure ?? "Chat didn't start." }, context);
 }
 
@@ -602,6 +604,7 @@ async function runChatStart(
     if (outcome.errorCode) attempt.errorCode = outcome.errorCode;
     if (outcome.sessionStarted) {
       attempt.reason = 'failed_after_session_start';
+      if (outcome.missionNotAdmitted) attempt.missionNotAdmitted = true;
       // The CLI may already have the mission: don't hand it to another driver.
       skipped.push(`${driverLabel(driver)} failed after its session started: ${outcome.error}`);
       break;
@@ -732,7 +735,7 @@ async function runChatStart(
     driver: ChatDriver,
     startNotices: ChatRuntimeNotice[],
     { env, mcpServers, mcpHttpEndpoints, continued, nonce }: NonNullable<typeof prepared>,
-  ): Promise<{ ok: true } | { ok: false; error: string; errorCode?: string; sessionStarted: boolean }> {
+  ): Promise<{ ok: true } | { ok: false; error: string; errorCode?: string; sessionStarted: boolean; missionNotAdmitted?: boolean }> {
     let sessionStarted = false;
     let guardPending = true;
     let guardFailed = false;
@@ -932,7 +935,8 @@ async function runChatStart(
       appLog('core:chat', 'warn', 'Chat start failed', { meta: { agentId: params.agentId, driver: driver.id, error: new LogRedactor([], [params.mission ?? '', params.systemPrompt ?? '']).text(message), sessionStarted } });
       recordBreadcrumb('error', `chat.start_failed.${codePart(driver.id)}`);
       const code = errorCodeOf(err);
-      return { ok: false, error: message, ...(code && { errorCode: code }), sessionStarted };
+      return { ok: false, error: message, ...(code && { errorCode: code }), sessionStarted,
+        missionNotAdmitted: !!params.mission && runtime.missionNotAdmitted };
     }
   }
 }

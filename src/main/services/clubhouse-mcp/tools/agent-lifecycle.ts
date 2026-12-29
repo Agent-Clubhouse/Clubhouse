@@ -13,7 +13,7 @@ import { LogRedactor } from '../../../../shared/log-redaction';
 import { listDurable, peekDurableConfigs, getDurableConfig, updateDurableConfig } from '../../agent-config';
 import { QUOTA_FAILOVER_REASON } from '../../../../shared/actions/types';
 import { isDisposedAgent } from '../../../../shared/agent-helpers';
-import { pendingPoolModel, retireUncertainInput, retryQueueRemoval, wiredWakes as waking } from '../../provider-move-wake';
+import { pendingPoolModel, retireQueueInput, retryQueueRemoval, wakeClaims as waking } from '../../provider-move-wake';
 import { agentRegistry } from '../../agent-registry';
 import { currentRemoteCaller } from '../../annex-agent-calls';
 import { prepareDirectRemoteWireInput } from '../../remote-turn-provenance';
@@ -35,7 +35,6 @@ import {
   clearPreservedQueue,
   formatPreservedQueueChunk,
   readPreservedQueue,
-  removePreservedQueueMessages,
   savePreservedQueue,
   type ProviderMoveBootstrapResult,
 } from '../../provider-move-bootstrap';
@@ -483,7 +482,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
       ? agentConfig.providerMove
       : undefined;
     await retryQueueRemoval(targetId);
-    const preservedQueued = await readPreservedQueue(targetId, { strict: !!pendingMove || isPendingAutoFailover });
+    const preservedQueued = await readPreservedQueue(targetId, { strict: true });
     let bootstrap: ProviderMoveBootstrapResult | undefined;
     let moveHandoff: ProviderMoveHandoff | null = null;
     let effectiveMissionRouted = missionRouted;
@@ -532,7 +531,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
         sessionId: resume ? agentConfig.lastSessionId : undefined,
         // Every caller is an agent, an Action, a group or a handoff.
         unattended: true,
-        ...((pendingMove || isPendingAutoFailover) && { providerMoveBootstrapHandled: true }),
+        ...((pendingMove || isPendingAutoFailover || initialDeliveredIds.length > 0) && { providerMoveBootstrapHandled: true }),
         onOutcome: (o) => { outcome = o; },
         ...(admission && { beforeCreate: (runtime?: AgentRuntime) => {
           if (!admits('create', durable)) throw new Error(wakeRefusal);
@@ -565,18 +564,19 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
       }, failed);
     }
     remoteTurn?.accepted('woke');
-    // Clear one-shot bootstrap flag, consumed move handoff, and preserved queue only after the target actually started.
-    const moveToClear = pendingMove ?? (isPendingAutoFailover ? agentConfig.providerMove : undefined);
-    if (moveToClear) {
+    // Stop before a later chunk if this one could not be retired. Report the
+    // accepted input as delivered and leave its unsent tail on disk.
+    const retire = async (ids: readonly string[]): Promise<boolean> => {
       try {
-        await updateDurableConfig(projectPath, targetId, {
-          providerMove: { ...moveToClear, bootstrapPending: false },
-        });
+        await retireQueueInput(targetId, ids, 'confirmed');
+        return true;
       } catch (err) {
-        // telemetry-exempt: wake already succeeded; log metadata only.
-        logFailure('core:mcp', 'wake_agent: could not clear providerMove.bootstrapPending', err, { callerId, targetId });
+        // telemetry-exempt: the input was accepted. Stop here and report the remaining count.
+        logFailure('core:mcp', 'wake_agent: could not retire delivered queue input', err, { callerId, targetId });
+        return false;
       }
-    }
+    };
+    const initialRetired = await retire(initialDeliveredIds);
     if (moveHandoff) {
       try {
         await clearMoveHandoff(targetId, moveHandoff.handoffId);
@@ -588,7 +588,6 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
     let deliveredQueuedCount = 0;
     let remainingQueuedCount = preservedQueued.length;
     if (preservedQueued.length > 0 && initialDeliveredIds.length > 0) {
-      await removePreservedQueueMessages(targetId, initialDeliveredIds);
       const deliveredSet = new Set(initialDeliveredIds);
       deliveredQueuedCount = initialDeliveredIds.length;
       let remaining = preservedQueued.filter((m) => !deliveredSet.has(m.messageId));
@@ -598,7 +597,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
         if (!admits('input', durable)) throw new Error(inputRefusal);
       } : undefined;
 
-      while (remaining.length > 0) {
+      while (initialRetired && remaining.length > 0) {
         const nextChunk = formatPreservedQueueChunk(remaining);
         if (!nextChunk.deliveredIds.length) break;
         let status: Awaited<ReturnType<typeof deliverNow>> = 'not_running';
@@ -616,11 +615,24 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
           break;
         }
         if (status !== 'delivered') break;
-        await removePreservedQueueMessages(targetId, nextChunk.deliveredIds);
+        const retired = await retire(nextChunk.deliveredIds);
         for (const id of nextChunk.deliveredIds) deliveredSet.add(id);
         deliveredQueuedCount += nextChunk.deliveredIds.length;
         remaining = remaining.filter((m) => !deliveredSet.has(m.messageId));
         remainingQueuedCount = remaining.length;
+        if (!retired) break;
+      }
+    }
+    // Clear one-shot bootstrap flag, consumed move handoff, and preserved queue only after the target actually started.
+    const moveToClear = pendingMove ?? (isPendingAutoFailover ? agentConfig.providerMove : undefined);
+    if (moveToClear && !(isPendingAutoFailover && remainingQueuedCount > 0)) {
+      try {
+        await updateDurableConfig(projectPath, targetId, {
+          providerMove: { ...moveToClear, bootstrapPending: false },
+        });
+      } catch (err) {
+        // telemetry-exempt: wake already succeeded; log metadata only.
+        logFailure('core:mcp', 'wake_agent: could not clear providerMove.bootstrapPending', err, { callerId, targetId });
       }
     }
     // What actually happened, not what was asked (#4619): a saved session the
@@ -674,7 +686,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
       // The waking gate stays closed until this saved removal finishes. Quit
       // waits for the same write, so a later wake cannot replay this chunk.
       const ids = unknownChunkIds.length ? unknownChunkIds : initialDeliveredIds;
-      await retireUncertainInput(targetId, ids);
+      await retireQueueInput(targetId, ids, 'unknown');
       throw err;
     }
     // telemetry-exempt: logged, and the error reaches the caller as the tool result

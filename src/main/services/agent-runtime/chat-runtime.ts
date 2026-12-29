@@ -403,6 +403,11 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   // ── Lifecycle ──────────────────────────────────────────────────────────
 
+  // Bound to the initial mission, never to an unrelated send on this runtime.
+  private missionAttempt?: string;
+  private missionMayHaveReachedDriver = false;
+  get missionNotAdmitted(): boolean { return !this.missionMayHaveReachedDriver; }
+
   async start(mission?: string | ContentBlock[], routed?: RoutedMessagePart[]): Promise<void> {
     const resumedInputs = !mission ? captureFederationInputs() : [];
     if (resumedInputs.length) {
@@ -420,7 +425,8 @@ export class ChatAgentRuntime implements AgentRuntime {
     }
     await this.openSession(this.opts.resumeNativeSessionId, undefined, resumedInputs.length > 0);
     if (mission && (typeof mission !== 'string' || mission.trim() !== '')) {
-      await this.sendMessage(mission, { source: 'mission', delivery: 'prompt', ...(routed && { routed }), ...(this.opts.beforeInput && { beforeInput: this.opts.beforeInput }) });
+      this.missionAttempt = randomUUID();
+      await this.sendMessage(mission, { attemptId: this.missionAttempt, source: 'mission', delivery: 'prompt', ...(routed && { routed }), ...(this.opts.beforeInput && { beforeInput: this.opts.beforeInput }) });
     }
   }
 
@@ -1507,7 +1513,13 @@ export class ChatAgentRuntime implements AgentRuntime {
       try {
         beforeInput?.();
         if (this.queueFreezeCount > 0) throw new Error('Agent queue is frozen while stopping for preservation.');
-        const sending = this.inputs.submit(session, outgoing, wanted, owner, pending, beforeInput, () => { dispatchAttempted = true; this.directPreparations.delete(preparation); this.inputs.registerInputReceipt(session, inputId, pending, { messageId, source: opts.source }, federation); this.directDispatches.set(directAttempt, { session, messageId, taskId: opts.taskId, restartUnknown: () => restarted.resolve(unknown) }); }, undefined, { attemptId, inputId });
+        const sending = this.inputs.submit(session, outgoing, wanted, owner, pending, beforeInput, () => {
+          dispatchAttempted = true;
+          if (this.missionAttempt === attemptId) this.missionMayHaveReachedDriver = true;
+          this.directPreparations.delete(preparation);
+          this.inputs.registerInputReceipt(session, inputId, pending, { messageId, source: opts.source }, federation);
+          this.directDispatches.set(directAttempt, { session, messageId, taskId: opts.taskId, restartUnknown: () => restarted.resolve(unknown) });
+        }, undefined, { attemptId, inputId });
         const result = await Promise.race([sending, restarted.promise]);
         if (result === unknown) throw new ChatInputOutcomeUnknownError();
         delivered = result;
@@ -1541,6 +1553,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         // send can still have an unknown provider outcome.
         this.voiceTranscript.restore(voiceContext);
         const notAdmitted = !dispatchAttempted || isChatNonAdmissionError(error, attemptId);
+        if (notAdmitted && this.missionAttempt === attemptId) this.missionMayHaveReachedDriver = false;
         if (notAdmitted) this.inputs.forgetInput(session, inputId);
         for (const context of federation) { if (notAdmitted) context?.notSubmitted(); else context?.refused(); }
         await rollbackAssignment();

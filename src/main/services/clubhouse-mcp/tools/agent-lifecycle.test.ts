@@ -653,7 +653,7 @@ describe('agent-lifecycle', () => {
       expect(mocks.updateDurableConfig).toHaveBeenCalledWith('/proj', 'target', {
         providerMove: { ...move, bootstrapPending: false },
       });
-      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledWith('target', ['q1']);
+      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledWith('target', ['q1'], { strict: true });
       expect(parsed(ok)).toMatchObject({
         status: 'running',
         resumed: false,
@@ -699,7 +699,7 @@ describe('agent-lifecycle', () => {
       const result = await wakeWiredAgent(request);
       expect(result.isError).toBeFalsy();
       expect(system.spawnAgent.mock.calls[0][0].mission).toContain('Queued task from before sleep');
-      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledWith('target', ['q1']);
+      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledWith('target', ['q1'], { strict: true });
       expect(parsed(result)).toMatchObject({ status: 'running', preservedQueuedDelivered: 1 });
     });
 
@@ -735,7 +735,7 @@ describe('agent-lifecycle', () => {
       expect(system.spawnAgent).toHaveBeenLastCalledWith(expect.objectContaining({
         model: 'healthy', resume: false, mission: 'summary + queued', providerMoveBootstrapHandled: true,
       }));
-      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledExactlyOnceWith('target', ['q1']);
+      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledExactlyOnceWith('target', ['q1'], { strict: true });
       expect(mocks.updateDurableConfig).toHaveBeenCalledExactlyOnceWith('/proj', 'target', {
         providerMove: { ...move, bootstrapPending: false },
       });
@@ -792,7 +792,7 @@ describe('agent-lifecycle', () => {
       expect(mocks.updateDurableConfig).toHaveBeenCalledWith('/proj', 'target', {
         providerMove: { ...move, bootstrapPending: false },
       });
-      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledWith('target', ['q1']);
+      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledWith('target', ['q1'], { strict: true });
       expect(parsed(ok)).toMatchObject({
         status: 'running',
         resumed: false,
@@ -957,12 +957,50 @@ describe('agent-lifecycle', () => {
       expect(result.isError).toBeFalsy();
       expect(mocks.clearPreservedQueue).not.toHaveBeenCalled();
       expect(mocks.removePreservedQueueMessages).toHaveBeenCalledTimes(1);
-      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledWith('target', ['q1']);
+      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledWith('target', ['q1'], { strict: true });
       expect(parsed(result)).toMatchObject({
         status: 'running',
         bootstrapDelivered: true,
         bootstrap: { preservedQueuedCount: 1, preservedQueuedRemaining: 1 },
       });
+    });
+
+    it('waits for confirmed queue retirement before releasing the wake claim or letting quit finish (#6790)', async () => {
+      running = false;
+      mocks.readPreservedQueue.mockResolvedValue([{ messageId: 'q1', text: 'queued' }]);
+      let release!: () => void;
+      const wait = new Promise<void>(resolve => { release = resolve; });
+      mocks.removePreservedQueueMessages.mockImplementationOnce(() => wait);
+      const result = wakeWiredAgent(request);
+      try {
+        await vi.waitFor(() => expect(mocks.removePreservedQueueMessages).toHaveBeenCalled());
+        expect(sessionCaptureFor('target')).toBeDefined();
+        expect(parsed(await wakeWiredAgent(request)).status).toBe('starting');
+      } finally {
+        release();
+        await result;
+      }
+    });
+
+    it.each(['q1', 'q2'])('retries failed confirmed retirement of %s before the next wired wake (#6790)', async failedId => {
+      running = false;
+      let stored = ['q1', 'q2', 'q3'].map(messageId => ({ messageId, source: 'user', queuedAt: 1, text: messageId }));
+      mocks.readPreservedQueue.mockImplementation(async () => [...stored]);
+      mocks.formatPreservedQueueChunk.mockImplementation(items => ({ text: items[0].text, deliveredIds: [items[0].messageId] }));
+      let fail = true;
+      mocks.removePreservedQueueMessages.mockImplementation(async (_id, ids) => {
+        if (fail && ids.includes(failedId)) { fail = false; throw new Error('EBUSY'); }
+        stored = stored.filter(item => !ids.includes(item.messageId));
+        return stored.length;
+      });
+      const sent: string[] = [];
+      system.spawnAgent.mockImplementation(async params => { running = true; if (params.mission) sent.push(params.mission); });
+      mocks.deliverNow.mockImplementation(async (_id, text) => { sent.push(text); return 'delivered'; });
+      await wakeWiredAgent(request);
+      running = false;
+      await wakeWiredAgent(request);
+      expect(sent).toEqual(['q1', 'q2', 'q3']);
+      expect(stored).toEqual([]);
     });
 
     it('saves an unknown chunk removal before wake finishes or quit settles, leaving its tail in order', async () => {
@@ -1039,8 +1077,8 @@ describe('agent-lifecycle', () => {
       });
       const result = await wakeWiredAgent(request);
       expect(result.isError).toBeFalsy();
-      expect(mocks.removePreservedQueueMessages).toHaveBeenNthCalledWith(1, 'target', ['q1']);
-      expect(mocks.removePreservedQueueMessages).toHaveBeenNthCalledWith(2, 'target', ['q2']);
+      expect(mocks.removePreservedQueueMessages).toHaveBeenNthCalledWith(1, 'target', ['q1'], { strict: true });
+      expect(mocks.removePreservedQueueMessages).toHaveBeenNthCalledWith(2, 'target', ['q2'], { strict: true });
       expect(mocks.deliverNow).toHaveBeenCalledTimes(1);
       expect(mocks.deliverNow.mock.calls[0][1]).toContain('Second chunk item');
       expect(parsed(result)).toMatchObject({

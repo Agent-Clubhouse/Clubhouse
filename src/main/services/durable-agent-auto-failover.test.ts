@@ -96,6 +96,7 @@ vi.mock('./durable-agent-auto-routing', () => ({
   noteDurableAgentAutoSwitch: (...args: unknown[]) => M.noteAutoSwitch(...args),
 }));
 vi.mock('./provider-move-bootstrap', () => ({
+  MAX_PRESERVED_FILE_BYTES: 32768, readPreservedQueue: async () => [],
   savePreservedQueue: (...args: unknown[]) => M.savePreservedQueue(...args),
   clearPreservedQueue: (...args: unknown[]) => M.clearPreservedQueue(...args),
   removePreservedQueueMessages: (...args: unknown[]) => M.removePreservedQueueMessages(...args),
@@ -234,9 +235,9 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
     for (const l of M.quotaListeners) {
       l({ kind: 'runtime_rate_limited', providerId: 'claude-code', agentId: 'agent-1', now: M.now });
     }
-    await flushMicrotasks();
+    await vi.waitFor(() => expect(M.telemetrySwitched).toHaveBeenCalled());
 
-    expect(M.savePreservedQueue).toHaveBeenCalledWith('agent-1', M.pendingSnapshot.queuedMessages);
+    expect(M.savePreservedQueue).toHaveBeenCalledWith('agent-1', M.pendingSnapshot.queuedMessages, { strictCount: true });
     expect(M.killAgent).toHaveBeenCalledWith('agent-1', '/proj', 'claude-code', 'agent_tool', expect.objectContaining({ waitForExit: true }));
     // providerMove with bootstrapPending: true is persisted AFTER savePreservedQueue and BEFORE killAgent.
     expect(M.updateDurableConfig).toHaveBeenNthCalledWith(
@@ -262,7 +263,7 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
         targetProvider: 'codex-cli',
         bootstrapPending: true,
       }),
-      M.pendingSnapshot.queuedMessages,
+      M.pendingSnapshot.queuedMessages, { maxQueueChars: 32768 },
     );
     expect(M.noteNextStartNotice).toHaveBeenCalledWith(
       'agent-1',
@@ -309,7 +310,7 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
       mission: '[BOOTSTRAP SUMMARY]',
       autoFailoverSwitch: true,
     }));
-    expect(M.removePreservedQueueMessages).toHaveBeenCalledWith('agent-1', ['q1']);
+    expect(M.removePreservedQueueMessages).toHaveBeenCalledWith('agent-1', ['q1'], { strict: true });
     expect(M.noteAutoSwitch).toHaveBeenCalledWith('agent-1', M.now);
     expect(M.telemetrySwitched).toHaveBeenCalledWith(expect.objectContaining({
       fromProvider: 'claude-code',
@@ -416,7 +417,7 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
     }
     await flushMicrotasks();
 
-    expect(M.savePreservedQueue).toHaveBeenCalledWith('agent-1', M.pendingSnapshot.queuedMessages);
+    expect(M.savePreservedQueue).toHaveBeenCalledWith('agent-1', M.pendingSnapshot.queuedMessages, { strictCount: true });
     expect(M.updateDurableConfig).toHaveBeenCalledWith(
       '/proj',
       'agent-1',
@@ -432,6 +433,43 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
     expect(M.spawnAgent).not.toHaveBeenCalled();
     expect(M.freezeReleased).toEqual([false]);
     expect(M.telemetrySwitched).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed' }));
+  });
+
+  it('holds the wake claim through retirement of an uncertain original switch (#6790)', async () => {
+    const { wakeClaims } = await import('./provider-move-wake');
+    M.pendingSnapshot.queuedMessages = [{ messageId: 'q1', source: 'user', queuedAt: M.now, text: 'review' }];
+    M.spawnAgent.mockRejectedValueOnce(Object.assign(new Error('unknown'), { code: 'chat_input_outcome_unknown' }));
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    M.removePreservedQueueMessages.mockImplementationOnce(() => wait);
+    stop = startDurableAgentAutoFailover({ now: () => M.now });
+    for (const listener of M.quotaListeners) listener({ kind: 'runtime_rate_limited', providerId: 'claude-code', agentId: 'agent-1', now: M.now });
+    try {
+      await flushMicrotasks();
+      expect(wakeClaims.has('agent-1')).toBe(true);
+    } finally { release(); }
+    await vi.waitFor(() => expect(wakeClaims.has('agent-1')).toBe(false));
+    expect(M.removePreservedQueueMessages).toHaveBeenCalledExactlyOnceWith('agent-1', ['q1'], { strict: true });
+  });
+
+  it.each(['unknown', 'confirmed'])('retires only the original switch input after %s delivery, even across a failed write (#6790)', async outcome => {
+    const { retryQueueRemoval } = await import('./provider-move-wake');
+    let stored = ['q1', 'q2'];
+    M.pendingSnapshot.queuedMessages = stored.map(messageId => ({ messageId, source: 'user', queuedAt: M.now, text: messageId }));
+    M.removePreservedQueueMessages.mockRejectedValueOnce(new Error('EBUSY')).mockImplementation(async (_id, ids) => {
+      stored = stored.filter(id => !ids.includes(id));
+    });
+    if (outcome === 'unknown') M.spawnAgent.mockRejectedValueOnce(Object.assign(new Error('uncertain'), { code: 'chat_input_outcome_unknown' }));
+    stop = startDurableAgentAutoFailover({ now: () => M.now });
+    for (const listener of M.quotaListeners) listener({ kind: 'runtime_rate_limited', providerId: 'claude-code', agentId: 'agent-1', now: M.now });
+    await vi.waitFor(() => expect(M.telemetrySwitched).toHaveBeenCalled());
+    await retryQueueRemoval('agent-1');
+    expect(stored).toEqual(['q2']);
+    if (outcome === 'unknown') {
+      expect(M.configs.get('agent-1')?.providerMove?.bootstrapPending).toBe(true);
+      expect(M.noteNextStartNotice.mock.calls.at(-1)?.[1].message).toMatch(/unknown/i);
+      expect(M.noteNextStartNotice.mock.calls.at(-1)?.[1].message).not.toMatch(/will be delivered/i);
+    }
   });
 
   it('leaves providerMove.bootstrapPending true and preserved queue intact and records next-start notice + appLog when spawnAgent throws', async () => {
@@ -575,9 +613,9 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
     for (const l of M.quotaListeners) {
       l({ kind: 'runtime_rate_limited', providerId: 'antigravity-cli', agentId: 'agent-1', now: M.now });
     }
-    await flushMicrotasks();
+    await vi.waitFor(() => expect(M.telemetrySwitched).toHaveBeenCalled());
 
-    expect(M.savePreservedQueue).toHaveBeenCalledWith('agent-1', M.pendingSnapshot.queuedMessages);
+    expect(M.savePreservedQueue).toHaveBeenCalledWith('agent-1', M.pendingSnapshot.queuedMessages, { strictCount: true });
     expect(M.updateDurableConfig).toHaveBeenNthCalledWith(
       1,
       '/proj',
@@ -611,7 +649,7 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
       }),
     );
     expect(M.noteAutoSwitch).toHaveBeenCalledWith('agent-1', M.now);
-    expect(M.removePreservedQueueMessages).toHaveBeenCalledWith('agent-1', ['q1']);
+    expect(M.removePreservedQueueMessages).toHaveBeenCalledWith('agent-1', ['q1'], { strict: true });
     for (const call of M.updateDurableConfig.mock.calls) {
       const writtenPatch = call[2] as Record<string, unknown>;
       expect(writtenPatch).not.toHaveProperty('orchestrator');
