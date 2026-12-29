@@ -1,3 +1,4 @@
+import { app } from 'electron';
 import { CodexChatEventMapper } from '../../orchestrators/adapters/codex-chat-events';
 import { boundChatEvent } from '../annex-chat-bounds';
 import { buildChatPage } from '../annex-chat-pages';
@@ -17,6 +18,7 @@ const mediaRoot = vi.hoisted(() => {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'chat-runtime-media-'));
 });
 vi.mock('./chat-transcript', () => ({
+  chatTranscriptRoot: () => `${mediaRoot}/preservation`,
   agentMediaDir: (agentId: string) => `${mediaRoot}/${agentId}/media`,
   appendChatEvent: vi.fn(async (e: ChatEvent) => { transcript.push(e); }),
   readChatTranscript: vi.fn(async (_agentId: string, opts: { sessionId?: string; afterSeq?: number; tail?: number } = {}) => {
@@ -57,7 +59,7 @@ import { accessLevelOf } from '../../../shared/orchestration-policy';
 import { chatSessionFoldOf } from '../../../shared/chat/session-folds';
 import { appLog } from '../log-service';
 import { takeNextStartNotices } from './stale-session';
-import { closeAgentWork, hasAgentWorkInFlight, reopenLaunches } from '../launch-gate';
+import { closeAgentWork, closeLaunches, hasAgentWorkInFlight, reopenLaunches } from '../launch-gate';
 import { ActionsEngine, type EngineState } from '../actions/engine';
 import { createStepRunner } from '../actions/steps';
 import { deliverHelperUpdate, _resetHelperDeliveryForTesting } from '../clubhouse-mcp/tools/helper-delivery';
@@ -1097,6 +1099,62 @@ describe('generic coalesced submission ownership (#5187)', () => {
       expect(ids.every(id => runtime.hasQueuedMessage(id))).toBe(true);
       expect(await runtime.sendMessage('still live', { source: 'user', delivery: 'queued', clientQueue: true })).toBeDefined();
     } finally { await cleanup(); }
+  });
+
+  it.each(['closed transport', 'child exit', 'session end', 'fatal error', 'sleeping', 'error', 'shutdown', 'work closed'] as const)(
+    'keeps the durable copy when the pump still runs after %s', async signal => {
+      const { runtime, driver, cleanup } = await setup();
+      const { prepareQueueTransfer, rollbackTransfer } = await import('../preserved-queue-transfer');
+      const { readPreservedQueue, clearPreservedQueue } = await import('../provider-move-bootstrap');
+      const getPath = vi.spyOn(app, 'getPath').mockReturnValue(mediaRoot);
+      try {
+        await runtime.sendMessage('active', { source: 'user' });
+        const session = driver.last;
+        session.emit({ type: 'turn_started', turnId: 'active', data: { trigger: 'prompt' } });
+        await flush();
+        const queued = await runtime.sendMessage('keep me', { source: 'user', delivery: 'queued', clientQueue: true });
+        const hold = runtime.freezeQueueForStop({ preserve: true });
+        const transfer = await prepareQueueTransfer(runtime.agentId, hold);
+        await transfer.save();
+        if (signal === 'session end') session.emit({ type: 'session_ended', data: { reason: 'process_exit' } });
+        if (signal === 'fatal error') session.emit({ type: 'error', data: { code: 'driver_stream_failed', message: 'failed', fatal: true } });
+        if (signal === 'sleeping' || signal === 'error') session.emit({ type: 'session_state', data: { state: signal } });
+        await flush();
+        vi.spyOn(session, 'close').mockImplementationOnce(async () => {
+          Object.assign(session, { isClosed: () => signal === 'closed transport', hasExited: () => signal === 'child exit' });
+          if (signal === 'shutdown') closeLaunches('quitting');
+          if (signal === 'work closed') closeAgentWork();
+          throw new Error('close refused');
+        });
+        await expect(runtime.stop({ throwOnFailure: true })).rejects.toThrow('close refused');
+        expect(runtime.isRunning()).toBe(true);
+        await rollbackTransfer(runtime, hold, transfer);
+        expect(await readPreservedQueue(runtime.agentId)).toEqual(transfer.messages);
+        expect(runtime.hasQueuedMessage(queued.messageId)).toBe(false);
+        expect(session.sent).toHaveLength(1);
+      } finally {
+        reopenLaunches();
+        await clearPreservedQueue(runtime.agentId);
+        getPath.mockRestore();
+        await cleanup();
+      }
+    },
+  );
+
+  it('withdraws custody immediately on a failed stream even while the driver close is pending', async () => {
+    const { runtime, driver, cleanup } = await setup();
+    let finish!: () => void;
+    const closing = new Promise<void>(resolve => { finish = resolve; });
+    try {
+      const hold = runtime.freezeQueueForStop({ preserve: true });
+      const close = vi.spyOn(driver.last, 'close').mockImplementationOnce(() => closing);
+      driver.last.emit({ type: 'session_state', data: { state: 'idle' } });
+      driver.last.queue.fail(new Error('stream failed'));
+      await flush();
+      expect(close).toHaveBeenCalledOnce();
+      expect(hold.retainsQueue?.()).toBe(false);
+      hold.release(true);
+    } finally { finish(); await flush(); await cleanup(); }
   });
 
   it('does not claim live custody when the event pump ended before close refused', async () => {

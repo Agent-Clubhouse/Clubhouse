@@ -77,6 +77,8 @@ export interface SessionRecord {
   terminal: Deferred;
   /** A pump is still reading its events. */
   pumping: boolean;
+  /** A terminal driver event can precede the end of its event stream. */
+  terminalReported?: true;
   /** A failed close kept it after its pump had exited: nothing can show it is live. */
   unobserved: boolean;
   /** Restart stopped it and ends the runtime itself. */

@@ -107,7 +107,7 @@ import { isConcealedTool } from './concealed-tools';
 import { installTelemetryExportChatDisplay, TelemetryExportToolDisplay } from './telemetry-export-tool-display';
 import { agentRegistry } from '../agent-registry';
 import { fiveLevelOf, launchAccessForChatLevel } from '../../../shared/orchestration-policy';
-import { agentWorkOpen, runAgentWork, whenAgentWorkOpen } from '../launch-gate';
+import { agentWorkOpen, launchesOpen, runAgentWork, whenAgentWorkOpen } from '../launch-gate';
 import { isSlashMessage, takesVoiceTranscript, VoiceCallContextQueue, voiceCallBlocks, type VoiceCallContext } from './voice-call-transcript';
 
 export type { PendingPermissionRequest, QuestionRoute } from './chat-asks';
@@ -576,6 +576,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         // observe() applies the level in this same tick, so no setLevel can finish between the two. emit() checks again.
         draft = draft && this.withoutStaleLevel(session, draft);
         if (!draft) continue;
+        if (draft.type === 'session_ended' || (draft.type === 'error' && draft.data.fatal)) record.terminalReported = true;
         if (draft.type === 'session_ended') {
           reported = draft.data;
           continue;
@@ -611,6 +612,8 @@ export class ChatAgentRuntime implements AgentRuntime {
         } finally { publication?.release(); }
       }
     } catch (err) { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */
+      // No more events can arrive, even if cleanup waits on a slow close.
+      record.pumping = false;
       if (this.closingForClear) await this.closingForClear;
       if (this.session === session) {
         await this.emit({ type: 'error', data: { code: 'driver_stream_failed', message: errorText(err), fatal: true } });
@@ -1260,6 +1263,17 @@ export class ChatAgentRuntime implements AgentRuntime {
     return snapshot;
   }
 
+  /** Rollback may remove the durable copy only if this session can drain
+   * after thaw. A turn or an unanswered prompt can delay an otherwise live
+   * queue, so this deliberately does not require immediate prompt readiness. */
+  private canRetainQueue(source: ChatDriverSession | undefined): boolean {
+    if (!this.isSameLiveSession(source) || this.failing || !launchesOpen() || !agentWorkOpen()
+      || this.state === 'sleeping' || this.state === 'error') return false;
+    const record = this.recordOf(source);
+    return record.pumping && !record.retired && !record.unobserved && !record.stoppedForRestart
+      && !record.terminalReported && !source.isClosed?.() && !source.hasExited?.();
+  }
+
   freezeQueueForStop({ preserve = false } = {}): QueueStopFreezeHandle {
     if (preserve) {
       if (this.queueFreezeCount) throw new Error('Another operation already holds the queue for preservation.');
@@ -1271,9 +1285,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.queue.armExpiry();
     let released = false;
     return {
-      retainsQueue: () => !released && preserve && !!source && this.session === source && !this.ended && !this.stopping
-        && !this.failing && !this.swapping && this.recordOf(source).pumping && !this.recordOf(source).retired
-        && !this.isHeld(source) && source.hasExited?.() !== true,
+      retainsQueue: () => !released && preserve && this.canRetainQueue(source),
       snapshot: () => preserve ? this.preservationSnapshot() : this.getPendingSnapshot(),
       release: (discard = false) => {
         if (released) return;
