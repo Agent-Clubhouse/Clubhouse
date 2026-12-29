@@ -26,6 +26,7 @@ import type { McpToolResult } from '../types';
 import { appLog } from '../../log-service';
 import { deliverToChat, handOffToDispatcher, presentToDispatcherChat, type ChannelResult, type HandOffResult } from '../../dispatcher/dispatcher-channel';
 import { MemoryReadError, readDispatcherMemory } from '../../dispatcher/dispatcher-memory-reader';
+import { MemoryWasResetError } from '../../dispatcher/dispatcher-memory-gate';
 import { writeDispatcherMemory } from '../../dispatcher/dispatcher-memory-writer';
 import { optionalString, requireString } from './validation';
 import { NEWS_KINDS, isNewsKind, type NewsKind } from '../../dispatcher/dispatcher-triage';
@@ -143,7 +144,7 @@ export function registerDispatcherChatTools(): void {
       const { text } = args;
       if (!page || typeof text !== 'string') return textResult('write_memory needs page and text.', true);
       return guardedAnswer('write_memory', agentId, async () => jsonResult(await writeDispatcherMemory(page, text)),
-        { refusals: [MemoryReadError], prefix: 'Memory could not be written: ' });
+        { refusals: [MemoryReadError, MemoryWasResetError], prefix: 'Memory could not be written: ' });
     },
     { group: 'dispatcher', grant: { actions: ['memory.write'], target: 'self' } },
   );

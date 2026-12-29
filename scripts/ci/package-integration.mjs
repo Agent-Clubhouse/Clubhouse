@@ -56,12 +56,17 @@ const configLoader = require('@electron-forge/core/dist/util/forge-config');
 // Register the object and assert the actual resolved config in prePackage.
 configLoader.registerForgeConfigForDirectory(root, config);
 const packagePath = path.join(root, 'package.json');
+const { EMIT_ENV, expectedBundleIdentity, restampBundleFacts } = require('../main-bundle-facts.js');
+const factsFile = process.env[EMIT_ENV];
+const checkout = factsFile && expectedBundleIdentity(root);
+let built;
 const originalPackage = fs.readFileSync(packagePath, 'utf8');
 const pkg = JSON.parse(originalPackage);
 const output = path.join(root, 'integration-artifact');
 fs.mkdirSync(output, { recursive: true });
 try {
   fs.writeFileSync(packagePath, JSON.stringify({ ...pkg, productName: name, version }, null, 2) + '\n');
+  built = factsFile && expectedBundleIdentity(root);
   const { api } = require('@electron-forge/core');
   await api.package({ dir: root, platform: 'darwin', arch: process.arch, interactive: false });
   const app = path.join(root, 'out', `${name}-darwin-${process.arch}`, `${name}.app`);
@@ -88,4 +93,9 @@ try {
 } finally {
   fs.writeFileSync(packagePath, originalPackage);
   configLoader.unregisterForgeConfigForDirectory(root);
+}
+// The chunk guards check these facts from a plain checkout, without the rewritten package.json.
+if (factsFile) {
+  assert.deepEqual(expectedBundleIdentity(root), checkout, 'The checkout changed while packaging');
+  restampBundleFacts(path.resolve(factsFile), built, checkout);
 }

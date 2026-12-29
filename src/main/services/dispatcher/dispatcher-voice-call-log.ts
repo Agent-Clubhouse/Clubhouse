@@ -24,12 +24,15 @@ import { replaceFile } from '../../util/atomic-file';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { errorKind } from '../../../shared/error-text';
+import { orIfMissing } from '../../util/missing-file';
 import { serialQueue } from '../../util/serial-queue';
 import { VOICE_CALL_CARD_CODE, type CallLogRead, type VoiceCallCard } from '../../../shared/chat/events';
 import type { VoiceCallContext } from '../agent-runtime/voice-call-transcript';
 import { appLog } from '../log-service';
 import { boundedMemoryText, resolveMemoryPage, MemoryReadError } from './dispatcher-memory-reader';
 import { memoryPaths, readIfExists } from './dispatcher-memory';
+import { MemoryWasResetError, withMemoryWork } from './dispatcher-memory-gate';
+import { dispatcherDirectoryExists } from './dispatcher-paths';
 import { getRequests } from './dispatcher-requests';
 import { isVoiceEnabled } from '../voice/voice-credentials';
 import { onVoiceCallLog, redactCallLog, redactTranscriptText, setVoiceCallJournal, type VoiceCallLog } from '../voice/voice-call-log';
@@ -218,12 +221,10 @@ async function summarizeInto(page: string, log: CallLog, root: string | undefine
 export async function storeCallLog(
   log: VoiceCallLog, options: { skipIfStored?: boolean } = {},
 ): Promise<{ page: string; summary: Promise<void> } | null> {
-  if (!deps.enabled() || journalDone.has(log.callId)) return null;
+  if (!deps.enabled() || isForgotten(log)) return null;
   if (!log.turns.some((t) => t.text.trim()) && !log.unspokenUpdates && !log.openRequestIds?.length && !log.unspokenTellUserUpdates?.length) return null;
   const root = deps.memoryRoot();
   const redacted = redactCallLog(log);
-  // A recovered call that was stored before the crash keeps its page.
-  if (options.skipIfStored && (await readIfExists(path.join(memoryPaths(root).root, callLogPage(redacted)))) !== null) return null;
   const transcript = renderTranscriptLines(redacted.turns).join('\n');
   const openRequestIds = [...new Set([...(redacted.openRequestIds ?? []), ...(deps.openRequestIds?.() ?? [])])];
   const unspokenUpdates = redacted.unspokenTellUserUpdates;
@@ -235,8 +236,17 @@ export async function storeCallLog(
   // The page and its timeline line (the pointer the Dispatcher reads) are written first, then the card.
   let page: string;
   try {
-    ({ page } = await writeCallLog(redacted, null, root));
+    const stored = await withMemoryWork(async () => {
+      if (isForgotten(log)) return null;
+      // A recovered call that was stored before the crash keeps its page.
+      if (options.skipIfStored && (await readIfExists(path.join(memoryPaths(root).root, callLogPage(redacted)))) !== null) return null;
+      return writeCallLog(redacted, null, root);
+    });
+    if (!stored) return null;
+    ({ page } = stored);
   } catch (error) {
+    // telemetry-exempt: memory was reset first, so there is nothing to keep
+    if (error instanceof MemoryWasResetError) return null;
     // Preserve the journal for recovery. Still offer a bounded call reference;
     // No card is shown without a real saved page for View transcript.
     await postContext({ callId: redacted.callId, ...handoffExtras });
@@ -324,6 +334,12 @@ function boundForJournal(log: VoiceCallLog): VoiceCallLog {
 const enqueueJournal = serialQueue();
 /** Calls already cleaned up: a journal save still queued for one is dropped. */
 const journalDone = new Set<string>();
+/** When Forget everything last ran (ms). What began before it is forgotten. */
+let forgottenAt = -Infinity;
+
+function isForgotten(log: Pick<VoiceCallLog, 'callId' | 'startedAt'>): boolean {
+  return journalDone.has(log.callId) || Date.parse(log.startedAt) <= forgottenAt;
+}
 
 function queueJournal(work: () => Promise<void>): Promise<void> {
   return enqueueJournal(work).catch((err: unknown) => {
@@ -333,12 +349,12 @@ function queueJournal(work: () => Promise<void>): Promise<void> {
 
 /** Keep the live call's transcript so far, redacted and bounded, for recovery after a crash. */
 export function saveCallJournal(log: VoiceCallLog): Promise<void> {
-  return queueJournal(async () => {
-    if (!deps.enabled() || journalDone.has(log.callId)) return;
+  return queueJournal(() => withMemoryWork(async () => {
+    if (!deps.enabled() || isForgotten(log)) return;
     const call = redactCallLog(boundForJournal(log));
     await fsp.mkdir(path.dirname(callJournalPath()), { recursive: true });
     await replaceFile(callJournalPath(), `${JSON.stringify({ version: 1, call })}\n`, undefined);
-  });
+  }, { afterReset: 'run' }));
 }
 
 /** Forget the journal of a call once it is cleaned up. */
@@ -352,7 +368,11 @@ export function clearCallJournal(callId: string): Promise<void> {
 
 /** Drain queued saves and stop this call from restoring memory after Forget everything. */
 export function forgetCallJournal(file: string = callJournalPath()): Promise<void> {
-  return queueJournal(async () => {
+  forgottenAt = Date.now();
+  return enqueueJournal(async () => {
+    if (!await dispatcherDirectoryExists()) return;
+    const stat = await orIfMissing(fsp.lstat(file), null);
+    if (!stat?.isFile()) return;
     const call = readJournal(await readIfExists(file));
     if (call) journalDone.add(call.callId);
   });

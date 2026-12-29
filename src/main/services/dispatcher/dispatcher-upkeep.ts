@@ -39,6 +39,7 @@ import {
   MEMORY_HISTORY_DIR,
   type TopicStatus,
 } from './dispatcher-memory';
+import { withMemoryWork } from './dispatcher-memory-gate';
 import { isoWeekOf, linkTargets, monthOfWeek, rollUpTimeline, type RollupResult } from './dispatcher-memory-timeline';
 import { orIfMissing } from '../../util/missing-file';
 import { pathExists } from '../fs-utils';
@@ -314,7 +315,11 @@ function citedFiles(root: string, page: string, text: string): string[] {
   return [...out];
 }
 
-export async function runMemoryUpkeep(now: Date, options: UpkeepOptions = {}): Promise<UpkeepReport> {
+export function runMemoryUpkeep(now: Date, options: UpkeepOptions = {}): Promise<UpkeepReport> {
+  return withMemoryWork(() => runMemoryUpkeepNow(now, options));
+}
+
+async function runMemoryUpkeepNow(now: Date, options: UpkeepOptions): Promise<UpkeepReport> {
   const root = memoryPaths(options.root).root;
   const fileExists = options.fileExists ?? pathExists;
   const report: UpkeepReport = { rolledUp: { days: [], weeks: [] }, linksFixed: [], archived: [], brokenLinks: [], missingSources: [], conflictingPages: [], directEdits: [], neglectedPages: [], changed: false };

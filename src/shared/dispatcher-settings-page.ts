@@ -37,7 +37,7 @@ export interface ConnectableAgent {
 
 /** What Forget everything removed. Agents, connections and Actions are never touched. */
 export interface ForgetEverythingResult {
-  /** Folders removed: memory, and any old notes folders. */
+  /** Folders and files removed: memory, its own records, any old notes folders, and save files a crash left. */
   removed: number;
   /** News held for the next check-in that was dropped. */
   heldNews: number;

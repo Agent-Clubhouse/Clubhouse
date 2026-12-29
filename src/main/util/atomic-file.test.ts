@@ -7,10 +7,12 @@ import {
   RENAME_RETRY_DELAYS_MS,
   _setRenameSleepForTesting,
   _setRenameSyncSleepForTesting,
+  removeStrandedTempFile,
   renameSyncWithRetry,
   renameWithRetry,
   replaceFile,
   replaceFileSync,
+  strandedTempFiles,
   syncRecoveryDirectory,
   type CommitPrecondition,
   type ReplaceFileOptions,
@@ -534,5 +536,113 @@ describe('caller-owned rename recovery', () => {
         expect(fs.readdirSync(directory)).toEqual([]);
       }
     } finally { restore(); }
+  });
+});
+
+describe('stranded temp files', () => {
+  it.each([
+    ['first attempt', 0],
+    ['retry', 1],
+  ] as const)('checks the current parent before cleanup on the %s', async (_label, priorAttempts) => {
+    const file = path.join(directory, '.state.json.tmp-4242-1');
+    fs.writeFileSync(file, 'staged');
+    const otherParent = fs.lstatSync(fs.mkdtempSync(path.join(directory, 'other-')));
+    const lstat = fs.promises.lstat;
+    let inspections = 0;
+    vi.spyOn(fs.promises, 'lstat').mockImplementation((async (name: fs.PathLike) => {
+      if (name === directory && inspections > priorAttempts) return otherParent;
+      const stat = await lstat(name);
+      if (name === file) inspections++;
+      return stat;
+    }) as typeof lstat);
+    const unlink = vi.spyOn(fs.promises, 'unlink').mockResolvedValue(undefined);
+    if (priorAttempts) {
+      unlink.mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+    }
+    const restoreSleep = _setRenameSleepForTesting(async () => {});
+    try {
+      await expect(removeStrandedTempFile(file)).rejects.toThrow('Temporary file parent changed during cleanup.');
+      expect(unlink).toHaveBeenCalledTimes(priorAttempts);
+    } finally {
+      restoreSleep();
+    }
+  });
+
+  it.each([true, false])('classifies a file while exclusive create is pending (collision: %s)', async (collision) => {
+    const file = path.join(directory, 'state.json');
+    const open = fs.promises.open;
+    const lstat = fs.promises.lstat;
+    let staging = '';
+    let staged!: () => void;
+    let inspected!: () => void;
+    let unblock!: () => void;
+    const ready = new Promise<void>((resolve) => { staged = resolve; });
+    const lookedAt = new Promise<void>((resolve) => { inspected = resolve; });
+    const pending = new Promise<void>((resolve) => { unblock = resolve; });
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (name, flags, mode) => {
+      staging = String(name);
+      if (collision) fs.writeFileSync(staging, 'stranded');
+      const handle = collision ? undefined : await open(name, flags, mode);
+      staged();
+      await pending;
+      return handle ?? open(name, flags, mode);
+    });
+    vi.spyOn(fs.promises, 'lstat').mockImplementation((async (name: fs.PathLike) => {
+      const stat = await lstat(name);
+      if (name === staging) inspected();
+      return stat;
+    }) as typeof lstat);
+
+    const save = replaceFile(file, 'replacement', 0o600).catch((error: unknown) => error);
+    await ready;
+    const scan = strandedTempFiles(file, vi.fn());
+    await lookedAt;
+    unblock();
+    expect(await scan).toEqual(collision ? [staging] : []);
+    if (collision) expect(await save).toMatchObject({ code: 'EEXIST' });
+    else expect(await save).toBeUndefined();
+  });
+
+  it('holds a save\'s file as in use until it is over, however it ends', async () => {
+    const file = path.join(directory, 'state.json');
+    const rename = fs.promises.rename;
+    const seen: Array<[string[], string[]]> = [];
+    let fail = false;
+    vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      seen.push([fs.readdirSync(directory).filter((name) => name.startsWith('.')), await strandedTempFiles(file, vi.fn())]);
+      if (fail) throw Object.assign(new Error('refused'), { code: 'EIO' });
+      await rename(from, to);
+    });
+    await replaceFile(file, 'one', undefined);
+    fail = true;
+    // Its cleanup fails too, so the file stays, and nothing is using it any more.
+    vi.spyOn(fs.promises, 'rm').mockRejectedValueOnce(new Error('busy'));
+    await expect(replaceFile(file, 'two', undefined)).rejects.toThrow('refused');
+    expect(seen.map(([onDisk, stranded]) => [onDisk.length, stranded])).toEqual([[1, []], [1, []]]);
+    expect(await strandedTempFiles(file, vi.fn())).toEqual([path.join(directory, seen[1][0][0])]);
+  });
+
+  it('finds none in a folder that isn\'t there, and reports one it can\'t read', async () => {
+    const unreadable = vi.fn();
+    expect(await strandedTempFiles(path.join(directory, 'missing', 'state.json'), unreadable)).toEqual([]);
+    expect(unreadable).not.toHaveBeenCalled();
+    const denied = Object.assign(new Error('denied'), { code: 'EACCES' });
+    vi.spyOn(fs.promises, 'readdir').mockRejectedValueOnce(denied);
+    expect(await strandedTempFiles(path.join(directory, 'state.json'), unreadable)).toEqual([]);
+    expect(unreadable.mock.calls).toEqual([[directory, denied]]);
+  });
+
+  it('reports a file it can\'t look at, and still finds the others', async () => {
+    const [stuck, other] = ['4242-1', '4242-2'].map((suffix) => path.join(directory, `.state.json.tmp-${suffix}`));
+    for (const file of [stuck, other]) fs.writeFileSync(file, 'half');
+    const denied = Object.assign(new Error('denied'), { code: 'EPERM' });
+    const lstat = fs.promises.lstat;
+    vi.spyOn(fs.promises, 'lstat').mockImplementation((async (file: fs.PathLike) => {
+      if (file === stuck) throw denied;
+      return lstat(file);
+    }) as typeof fs.promises.lstat);
+    const unreadable = vi.fn();
+    expect(await strandedTempFiles(path.join(directory, 'state.json'), unreadable)).toEqual([other]);
+    expect(unreadable.mock.calls).toEqual([[stuck, denied]]);
   });
 });

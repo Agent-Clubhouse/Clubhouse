@@ -49,6 +49,7 @@ vi.mock('../../dispatcher/dispatcher-requests', () => ({
 }));
 
 import { MemoryReadError } from '../../dispatcher/dispatcher-memory-reader';
+import { MemoryWasResetError } from '../../dispatcher/dispatcher-memory-gate';
 import { MAX_CHANNEL_TEXT, registerDispatcherChatTools } from './dispatcher-chat-tools';
 
 function call(toolName: string, agentId: string, args: Record<string, unknown> = {}) {
@@ -217,6 +218,12 @@ describe('read_memory, write_memory, and list_abilities', () => {
     const refused = await call('write_memory', 'disp_1', { page: 'history/x.md', text: 'x' });
     expect(refused.isError).toBe(true);
     expect(refused.content[0].text).toBe('History is read only.');
+
+    env.writeDispatcherMemory.mockRejectedValueOnce(new MemoryWasResetError());
+    const reset = await call('write_memory', 'disp_1', { page: 'topics/a.md', text: 'x' });
+    expect(reset.isError).toBe(true);
+    expect(reset.content[0].text).toBe('Memory was just reset, so this was not saved. Read memory again before writing.');
+    expect(env.appLog).not.toHaveBeenCalled();
 
     env.writeDispatcherMemory.mockRejectedValueOnce(new Error('ENOSPC'));
     const failed = await call('write_memory', 'disp_1', { page: 'topics/a.md', text: 'x' });

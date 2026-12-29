@@ -35,6 +35,7 @@ import {
   setIndexSection,
   memoryWrite,
 } from './dispatcher-memory';
+import { withMemoryWork } from './dispatcher-memory-gate';
 
 const NS = 'core:dispatcher';
 const DAY_NOTE = /^\d{4}-\d{2}-\d{2}\.md$/i;
@@ -86,14 +87,41 @@ async function freeArchiveDir(first: string): Promise<string> {
   }
 }
 
+/** The archives found by trying each name in turn, for a folder that can't be listed. */
+async function countNotesArchives(first: string): Promise<string[]> {
+  const found: string[] = [];
+  for (let n = 1; ; n++) {
+    const candidate = archiveCandidate(first, n);
+    // telemetry-exempt: the folder is already known to be unreadable, so this only finds what it can
+    if (!(await exists(candidate).catch(() => false))) return found;
+    found.push(candidate);
+  }
+}
+
 /**
  * Every archive folder a migration made, in order. Forget everything (#3046)
- * clears these along with memory.
+ * clears these along with memory. With `unreadable`, a folder that can't be read
+ * goes there instead of rejecting, and the archives up to the first gap are returned.
  */
-export async function listNotesArchives(first: string = getDispatcherNotesArchivePath()): Promise<string[]> {
-  const found: string[] = [];
-  for (let n = 1; await exists(archiveCandidate(first, n)); n++) found.push(archiveCandidate(first, n));
-  return found;
+export async function listNotesArchives(
+  first: string = getDispatcherNotesArchivePath(), unreadable?: (path: string, error: unknown) => void,
+): Promise<string[]> {
+  let names: string[];
+  try {
+    names = await orIfMissing(fsp.readdir(path.dirname(first)), []);
+  } catch (err) {
+    if (!unreadable) throw err;
+    // telemetry-exempt: handed to the caller, which decides what it means
+    unreadable(path.dirname(first), err);
+    return countNotesArchives(first);
+  }
+  const base = path.basename(first);
+  // Read from the folder, not counted up from the first: a reset that stopped partway can leave a gap.
+  return names
+    .map((name) => ({ name, n: name === base ? 1 : name.startsWith(`${base}-`) && /^([2-9]|[1-9]\d+)$/.test(name.slice(base.length + 1)) ? Number(name.slice(base.length + 1)) : 0 }))
+    .filter(({ n }) => n > 0)
+    .sort((a, b) => a.n - b.n)
+    .map(({ name }) => path.join(path.dirname(first), name));
 }
 
 /** Every regular file under `dir`, relative to it, sorted. */
@@ -157,7 +185,11 @@ async function moveDir(from: string, to: string): Promise<void> {
 }
 
 /** Sort `notes/` into memory and retire it. See the file comment. */
-export async function migrateNotesToMemory(options: NotesMigrationOptions = {}): Promise<NotesMigrationResult> {
+export function migrateNotesToMemory(options: NotesMigrationOptions = {}): Promise<NotesMigrationResult> {
+  return withMemoryWork(() => migrateNotesNow(options), { afterReset: 'run' });
+}
+
+async function migrateNotesNow(options: NotesMigrationOptions): Promise<NotesMigrationResult> {
   const notesDir = options.notesDir ?? getDispatcherNotesPath();
   const root = options.memoryRoot ?? getDispatcherMemoryPath();
   const paths = await ensureMemoryLayout(root);

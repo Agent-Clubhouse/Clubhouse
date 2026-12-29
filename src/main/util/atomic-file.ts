@@ -36,6 +36,89 @@ let tempFileCounter = 0;
 // Dot-prefixed siblings stay on the same filesystem and out of ordinary file listings.
 export const tempPrefix = (filePath: string): string => path.join(path.dirname(filePath), `.${path.basename(filePath)}.tmp-`);
 
+/** Ownership starts with a successful exclusive create. Pending creates settle to whether they succeeded. */
+const liveTempFiles = new Map<string, true | Promise<boolean>>();
+
+/**
+ * The temp files beside `filePath` that no save is using: what a crash between
+ * the write and the rename left, or a cleanup that failed. Only ordinary files
+ * whose whole name is one `replaceFile` makes for `filePath`; never a folder or
+ * a link. This run's saves are left out by the files they hold, not by process id.
+ *
+ * Never rejects: a folder that can't be read, or a matching file that can't be
+ * looked at, goes to `unreadable`, and the rest is still returned.
+ */
+export async function strandedTempFiles(filePath: string, unreadable: (path: string, error: unknown) => void): Promise<string[]> {
+  const prefix = path.basename(tempPrefix(filePath));
+  let names: string[];
+  try {
+    names = await fs.promises.readdir(path.dirname(filePath));
+  } catch (err) {
+    // telemetry-exempt: handed to the caller, which decides what it means
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') unreadable(path.dirname(filePath), err);
+    return [];
+  }
+  const found: string[] = [];
+  for (const name of names.sort()) {
+    if (!name.startsWith(prefix) || !/^[1-9]\d*-[1-9]\d*$/.test(name.slice(prefix.length))) continue;
+    const file = path.join(path.dirname(filePath), name);
+    try {
+      if (await isStranded(file)) found.push(file);
+    } catch (err) {
+      // telemetry-exempt: handed to the caller, which decides what it means
+      unreadable(file, err);
+    }
+  }
+  return found;
+}
+
+async function isOrdinaryFile(file: string): Promise<boolean> {
+  try {
+    return (await fs.promises.lstat(file)).isFile();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw err;
+  }
+}
+
+async function isStranded(file: string): Promise<boolean> {
+  if (!await isOrdinaryFile(file)) return false;
+  return !await liveTempFiles.get(file);
+}
+
+const STRANDED_RETRIES = 5;
+const STRANDED_RETRY_DELAY_MS = 100;
+
+/**
+ * Delete one file `strandedTempFiles` returned. Each try requires the same
+ * parent directory, an ordinary file, and no save using or creating it.
+ * Retried, since Windows can refuse while a scanner has it open; then throws.
+ */
+export async function removeStrandedTempFile(file: string): Promise<void> {
+  const directory = path.dirname(file);
+  const parent = await fs.promises.lstat(directory);
+  if (!parent.isDirectory()) throw new Error('Temporary file parent must be a directory.');
+  for (let attempt = 0; ; attempt++) {
+    let checkingParent = false;
+    try {
+      const ordinary = await isOrdinaryFile(file);
+      checkingParent = true;
+      const current = await fs.promises.lstat(directory);
+      if (!current.isDirectory() || current.dev !== parent.dev || current.ino !== parent.ino) {
+        throw new Error('Temporary file parent changed during cleanup.');
+      }
+      checkingParent = false;
+      if (ordinary && !liveTempFiles.has(file)) await fs.promises.unlink(file);
+      return;
+    } catch (err) {
+      if (checkingParent) throw err;
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+      if (attempt >= STRANDED_RETRIES) throw err;
+      await renameSleep(STRANDED_RETRY_DELAY_MS);
+    }
+  }
+}
+
 /**
  * Windows can refuse a rename while another process (often a virus scanner or
  * the search indexer) has the file open. Retry with backoff for about 3 seconds.
@@ -157,6 +240,7 @@ function* replacementSteps(
     if (precondition) { yield precondition.prepare(); precondition.check(); }
     const handle = (yield io.open(tmp, keep ?? 0o666)) as ReplacementHandle;
     created = true;
+    liveTempFiles.set(tmp, true);
     try {
       precondition?.beforeWrite?.();
       yield handle.writeFile(body, 'utf-8');
@@ -192,12 +276,18 @@ function* replacementSteps(
   } catch (err) {
     if (created && !retain) { try { yield io.remove(tmp); } catch { /* telemetry-exempt: best-effort cleanup of this write's own temporary file */ } }
     throw err;
+  } finally {
+    liveTempFiles.delete(tmp);
   }
 }
 
 const asynchronousReplacementIO: ReplacementIO = {
   existingMode,
-  open: (file, mode) => fs.promises.open(file, REPLACEMENT_OPEN_FLAGS, mode),
+  open: (file, mode) => {
+    const opening = fs.promises.open(file, REPLACEMENT_OPEN_FLAGS, mode);
+    liveTempFiles.set(file, opening.then(() => true, () => false));
+    return opening;
+  },
   chmod: (file, mode) => fs.promises.chmod(file, mode),
   rename: renameOver,
   remove: (file) => fs.promises.rm(file, { force: true }),

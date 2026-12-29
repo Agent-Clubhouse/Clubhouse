@@ -9,6 +9,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { pathExists } from '../fs-utils';
 import { getDispatcherMemoryPath } from './dispatcher-paths';
+import { withMemoryWork } from './dispatcher-memory-gate';
 import { capIndex, readIndex, recordMemoryRead, relativeMemoryPage, MEMORY_HISTORY_DIR } from './dispatcher-memory';
 
 /** One page's text at most; memory pages are meant to be short. */
@@ -97,8 +98,13 @@ export async function resolveMemoryPage(page: string, root: string, writing = fa
 /**
  * Read one memory page, or with none, the index and the list of pages. A page
  * is a `.md` path relative to the memory folder, such as `agents/webapp-lead.md`.
+ * A read is recorded, so it waits for a reset like a save does, then reads what is there.
  */
-export async function readDispatcherMemory(page?: string, root: string = getDispatcherMemoryPath()): Promise<MemoryRead> {
+export function readDispatcherMemory(page?: string, root: string = getDispatcherMemoryPath()): Promise<MemoryRead> {
+  return withMemoryWork(() => readMemoryNow(page, root), { afterReset: 'run' });
+}
+
+async function readMemoryNow(page: string | undefined, root: string): Promise<MemoryRead> {
   if (!(await pathExists(root))) return { text: 'There is no memory yet.', pages: [] };
   const realRoot = await fsp.realpath(root);
 

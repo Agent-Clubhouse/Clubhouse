@@ -14,7 +14,7 @@ import { assertClaudeSdkChunk } from './check-claude-sdk-chunk.mjs';
 import { assertCopilotSdkChunk } from './check-copilot-sdk-chunk.mjs';
 import { assertTelemetryChunks } from './check-telemetry-chunk-size.mjs';
 import { assertVoiceChunk, VOICE_LAZY_FILES, VOICE_MAIN_FILES } from './check-voice-chunk.mjs';
-import { createBundleFactsPlugins, EMIT_ENV, READ_ENV, readBundleFacts as readFacts, expectedBundleIdentity, writeMainBundleFacts } from './main-bundle-facts';
+import { createBundleFactsPlugins, EMIT_ENV, READ_ENV, readBundleFacts as readFacts, restampBundleFacts, expectedBundleIdentity, writeMainBundleFacts } from './main-bundle-facts';
 
 const ROOT = path.resolve(__dirname, '..');
 const CLAUDE = '@anthropic-ai/claude-agent-sdk';
@@ -199,6 +199,39 @@ describe('facts a guard can’t trust', () => {
   it('adds nothing to the main config unless the facts are asked for', () => {
     expect(createBundleFactsPlugins({})).toEqual([]);
     expect(createBundleFactsPlugins({ [EMIT_ENV]: '' })).toEqual([]);
+  });
+});
+
+describe('facts from a build that rewrote package.json (the macOS test artifact)', () => {
+  /** Builds with package.json rewritten, then puts it back, as package-integration.mjs does. */
+  async function buildRewritten(name: string) {
+    const app = path.join(dir, name);
+    const pkg = path.join(app, 'package.json');
+    seedScripts(app);
+    const original = JSON.stringify({ name: 'app', version: '1.0.0' });
+    write(pkg, JSON.stringify({ name: 'app', productName: 'Integration', version: '0.0.0-integration.1.1' }));
+    const file = await build(name, []);
+    const built = expectedBundleIdentity(app);
+    write(pkg, original);
+    return { app, file, built, checkout: expectedBundleIdentity(app) };
+  }
+
+  it('are refused until restamped, then pass for the plain checkout with the same bundle', async () => {
+    const { file, built, checkout } = await buildRewritten('rewritten');
+    expect(() => readFacts(file, checkout)).toThrow('identity mismatch');
+    const before = readFacts(file, built);
+    restampBundleFacts(file, built, checkout);
+    expect(readFacts(file, checkout)).toEqual({ ...before, identity: checkout });
+  });
+
+  it('are removed, not restamped, when they are some other build\'s', async () => {
+    const { file, built, checkout } = await buildRewritten('rewritten-other');
+    const other = path.join(dir, 'rewritten-other.json');
+    writeFileSync(other, readFileSync(file));
+    expect(() => restampBundleFacts(other, { ...built, inputs: 'another-input' }, checkout)).toThrow('identity mismatch');
+    expect(existsSync(other)).toBe(false);
+    expect(() => restampBundleFacts(file, built, { ...checkout, arch: 'another-arch' })).toThrow('different checkout or machine');
+    expect(existsSync(file)).toBe(false);
   });
 });
 

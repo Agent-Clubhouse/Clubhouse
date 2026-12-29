@@ -13,6 +13,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { orIfMissing } from '../../util/missing-file';
 import { memoryPaths, readIfExists, memoryWrite, relativeMemoryPage } from './dispatcher-memory';
+import { withMemoryWork } from './dispatcher-memory-gate';
 
 const DAY_FILE = /^(\d{4})-(\d{2})-(\d{2})\.md$/;
 const WEEK_FILE = /^(\d{4})-W(\d{2})\.md$/;
@@ -77,8 +78,12 @@ export interface TimelineEntry {
   transcript?: string;
 }
 
-/** Add a line to the entry's day file, creating it if needed. Returns the file. */
-export async function appendTimeline(entry: TimelineEntry, root?: string): Promise<string> {
+/** Add a line to the entry's day file, creating it if needed. Returns the file. A line held by a reset is added after it. */
+export function appendTimeline(entry: TimelineEntry, root?: string): Promise<string> {
+  return withMemoryWork(() => appendTimelineNow(entry, root), { afterReset: 'run' });
+}
+
+async function appendTimelineNow(entry: TimelineEntry, root?: string): Promise<string> {
   const dir = memoryPaths(root).timeline;
   await fsp.mkdir(dir, { recursive: true });
   const key = dayKey(entry.at);
@@ -117,7 +122,11 @@ async function appendSection(file: string, title: string, heading: string, body:
  * Roll old days into weeks, then old weeks into months, as of `now`.
  * Idempotent: a second run with nothing old enough does nothing.
  */
-export async function rollUpTimeline(now: Date, root?: string): Promise<RollupResult> {
+export function rollUpTimeline(now: Date, root?: string): Promise<RollupResult> {
+  return withMemoryWork(() => rollUpTimelineNow(now, root));
+}
+
+async function rollUpTimelineNow(now: Date, root?: string): Promise<RollupResult> {
   const dir = memoryPaths(root).timeline;
   const today = dayKeyToUtc(dayKey(now));
   const result: RollupResult = { days: [], weeks: [] };

@@ -8,25 +8,33 @@
  *   `notes-archive` the sorting left (#3038): both are memory from before;
  * - news held for the next check-in (dispatcher-news), so a check-in can't
  *   bring back what was forgotten;
- * - the live voice call journal, so crash recovery can't bring it back either.
+ * - the live voice call journal, so crash recovery can't bring it back either;
+ * - save files a crash left beside the single files above. Only those files'
+ *   own, and never one a save is using now.
  *
  * What stays: the Dispatcher's agents and their ids, connections and links,
  * permissions, Actions and subscriptions, Behavior, and its conversation.
  * Clear chat (#3043) is the separate way to start the conversation over.
  *
- * Both instructions files are written again so the memory index they carry is
- * the empty one. An agent's card lived on its memory page, so the next
- * card sync asks it again (#3041).
+ * It runs alone (dispatcher-memory-gate): saves under way finish first and are
+ * erased with the rest, and later ones wait. It succeeds only when everything
+ * above is gone. When part of it can't be erased, the rest still goes and the
+ * reset fails, so asking again finishes it.
+ *
+ * Both instructions files are written again afterwards. An agent's card lived
+ * on its memory page, so the next card sync asks it again (#3041).
  */
 import { createHash } from 'crypto';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { removeStrandedTempFile, strandedTempFiles } from '../../util/atomic-file';
 import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
-import { getDispatcherMemoryPath, getDispatcherNotesPath } from './dispatcher-paths';
-import { ensureMemoryLayout, memoryAccessPath } from './dispatcher-memory';
+import { dispatcherDirectoryExists, getDispatcherMemoryPath, getDispatcherNotesPath, getDispatcherPath } from './dispatcher-paths';
+import { ensureMemoryLayout, MEMORY_HISTORY_DIR, memoryAccessPath } from './dispatcher-memory';
+import { withMemoryReset } from './dispatcher-memory-gate';
 import { listNotesArchives } from './dispatcher-memory-migration';
-import { clearHeldNews, heldNews } from './dispatcher-news';
+import { forgetHeldNews, getNewsStatePath, heldNews } from './dispatcher-news';
 import { refreshDispatcherInstructions } from './dispatcher-service';
 import { callJournalPath, forgetCallJournal } from './dispatcher-voice-call-log';
 import type { ForgetEverythingResult } from '../../../shared/dispatcher-settings-page';
@@ -35,10 +43,16 @@ async function exists(p: string): Promise<boolean> {
   try {
     await fsp.lstat(p);
     return true;
-  } catch {
-    // telemetry-exempt: a missing folder is simply nothing to remove.
-    return false;
+  } catch (err) {
+    // Only a missing path is nothing to remove: one that can't be looked at may still be there.
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw err;
   }
+}
+
+/** Windows can refuse a delete while a scanner has the file open, so each one is retried. */
+function erase(target: string): Promise<void> {
+  return fsp.rm(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 /** Bumped by every Forget everything, from any surface, so a confirmation read before it goes stale (#3206). */
@@ -51,13 +65,34 @@ export function getForgetGeneration(): number {
 
 /**
  * Everything Forget everything removes from disk, in the order it removes it:
- * memory, its access record, the live call journal, the old notes and every
- * notes archive. The erase and a phone's confirmation both read this one list, so what a
- * confirmation is bound to can't drift from what it erases (#4663).
+ * memory, its access record, the live call journal, the old notes, every notes
+ * archive, and the save files a crash left (`stranded`). The erase and a phone's
+ * confirmation both read this one list, so what a confirmation is bound to
+ * can't drift from what it erases (#4663).
+ *
+ * Never rejects: a place that couldn't be looked in is in `unreadable`, and
+ * everything else is still listed, so it doesn't keep the rest from being erased.
  */
-async function forgetTargets(): Promise<{ memory: string; targets: string[] }> {
+async function forgetTargets(): Promise<{ targets: string[]; stranded: string[]; unreadable: Array<{ path: string; error: unknown }> }> {
   const memory = getDispatcherMemoryPath();
-  return { memory, targets: [memory, memoryAccessPath(memory), callJournalPath(memory), getDispatcherNotesPath(), ...await listNotesArchives()] };
+  const access = memoryAccessPath(memory);
+  const journal = callJournalPath(memory);
+  const targets: string[] = [];
+  const stranded: string[] = [];
+  const unreadable: Array<{ path: string; error: unknown }> = [];
+  const note = (where: string, error: unknown) => { unreadable.push({ path: where, error }); };
+  try {
+    if (await dispatcherDirectoryExists()) {
+      targets.push(memory, access, journal, getDispatcherNotesPath());
+      targets.push(...await listNotesArchives(undefined, note));
+      for (const file of [journal, access]) stranded.push(...await strandedTempFiles(file, note));
+    }
+  } catch (err) {
+    // telemetry-exempt: the caller treats the Dispatcher targets as unreadable.
+    note(getDispatcherPath(), err);
+  }
+  stranded.push(...await strandedTempFiles(getNewsStatePath(), note));
+  return { targets, stranded, unreadable };
 }
 
 /**
@@ -66,10 +101,11 @@ async function forgetTargets(): Promise<{ memory: string; targets: string[] }> {
  * moves on any write and can't be set back) and the news held for the next
  * check-in. A phone's Forget everything confirmation is bound to it, so one
  * read before any of that changed (memory, notes, an archive, held news) no
- * longer confirms erasing it. Never throws: a missing target reads as absent.
+ * longer confirms erasing it. Never throws: a missing target reads as absent,
+ * and one that couldn't be looked at as present.
  */
 export async function forgetScopeFingerprint(): Promise<string> {
-  const { targets } = await forgetTargets();
+  const { targets, stranded, unreadable } = await forgetTargets();
   const hash = createHash('sha256');
   const add = (...parts: unknown[]) => hash.update(JSON.stringify(parts)).update('\n');
   const walk = async (target: string, full: string): Promise<void> => {
@@ -92,7 +128,8 @@ export async function forgetScopeFingerprint(): Promise<string> {
     add('dir', target, path.relative(target, full), stat.mtimeMs, stat.ctimeMs, names.length);
     for (const name of names) await walk(target, path.join(full, name));
   };
-  for (const target of targets) await walk(target, target);
+  for (const target of [...targets, ...stranded]) await walk(target, target);
+  for (const { path: where, error } of unreadable) add('unreadable', where, (error as NodeJS.ErrnoException)?.code ?? null);
   add('held', heldNews());
   return hash.digest('hex');
 }
@@ -101,27 +138,95 @@ export async function forgetScopeFingerprint(): Promise<string> {
 export async function forgetEverything(refreshInstructions: () => Promise<void> = refreshDispatcherInstructions): Promise<ForgetEverythingResult> {
   // Before anything goes, so a second request confirmed for the same memory can't run it again.
   forgetGeneration++;
-  const { memory, targets } = await forgetTargets();
-  await forgetCallJournal(callJournalPath(memory));
-
-  let removed = 0;
-  for (const target of targets) {
-    if (!(await exists(target))) continue;
-    await fsp.rm(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    removed++;
+  const memory = getDispatcherMemoryPath();
+  const failures: unknown[] = [];
+  // Before the reset starts: it waits for the journal's own queue, whose saves the reset holds.
+  try {
+    await forgetCallJournal(callJournalPath(memory));
+  } catch (err) {
+    // telemetry-exempt: report the original failure after completing the reset.
+    failures.push(err);
   }
-  await ensureMemoryLayout(memory);
-  const heldNews = clearHeldNews();
+  const { removed, heldNews } = await withMemoryReset(() => eraseAll(memory, failures));
 
+  // After the reset lets go: this waits for the service's queue, which can hold a save the reset was holding.
   try {
     await refreshInstructions();
   } catch (err) {
     // telemetry-exempt: memory is already cleared; each start writes the instructions again anyway.
     logFailure('core:dispatcher', 'Instructions not rewritten after Forget everything', err);
   }
-  // Layout/instruction refresh may read the new index; none of that is retained access.
-  await fsp.rm(memoryAccessPath(memory), { force: true });
-  await fsp.rm(path.join(memory, 'history'), { recursive: true, force: true });
   appLog('core:dispatcher', 'info', 'Dispatcher memory forgotten', { meta: { removed, heldNews } });
+  return { removed, heldNews };
+}
+
+/** Every target, then the fresh layout. Tries all of it, then throws the first failure. */
+async function eraseAll(memory: string, failures: unknown[]): Promise<ForgetEverythingResult> {
+  const dispatcher = getDispatcherPath();
+  const canInspect = async (target: string) => path.dirname(target) !== dispatcher || await dispatcherDirectoryExists();
+  const attempt = async (step: () => Promise<void>): Promise<void> => {
+    try {
+      await step();
+    } catch (err) {
+      // telemetry-exempt: the first failure is thrown once the rest was tried
+      failures.push(err);
+    }
+  };
+  let removed = 0;
+  let heldNews = 0;
+  // First, since the reset doesn't hold news saves: this waits for them, so any that comes later has only new news.
+  await attempt(async () => { heldNews = await forgetHeldNews(); });
+  await attempt(async () => {
+    const { targets, stranded, unreadable } = await forgetTargets();
+    for (const target of targets) {
+      await attempt(async () => {
+        if (!await canInspect(target) || !await exists(target)) return;
+        await erase(target);
+        removed++;
+      });
+    }
+    for (const file of stranded) {
+      await attempt(async () => {
+        if (!await canInspect(file)) return;
+        await removeStrandedTempFile(file);
+        removed++;
+      });
+    }
+    // What couldn't be looked at may still be there, so the reset fails, once the rest is gone.
+    failures.push(...unreadable.map(({ error }) => error));
+  });
+  // Read again, from disk: only what is really gone counts as forgotten.
+  await attempt(async () => {
+    const { targets, stranded, unreadable } = await forgetTargets();
+    failures.push(...unreadable.map(({ error }) => error));
+    for (const target of [...targets, ...stranded]) {
+      if (await canInspect(target) && await exists(target)) throw new Error(`Some of the Dispatcher's memory is still there: ${path.basename(target)}`);
+    }
+  });
+  await attempt(async () => {
+    if (!await dispatcherDirectoryExists()) {
+      await fsp.mkdir(path.dirname(dispatcher), { recursive: true });
+      await fsp.mkdir(dispatcher);
+    }
+    const access = memoryAccessPath(memory);
+    if (await exists(memory) || await exists(access)) throw new Error('Some of the Dispatcher\'s memory is still there.');
+    // An exclusive mkdir prevents reusing a path that appeared after the absence check.
+    await fsp.mkdir(memory);
+    const fresh = await fsp.lstat(memory);
+    if (!fresh.isDirectory()) throw new Error('The new memory folder must be a directory.');
+    if (!await dispatcherDirectoryExists()) throw new Error('The Dispatcher folder is missing.');
+    await attempt(async () => { await ensureMemoryLayout(memory); });
+    // Writing the fresh index can leave a version and an access entry of its own.
+    if (!await dispatcherDirectoryExists()) throw new Error('The Dispatcher folder is missing.');
+    const current = await fsp.lstat(memory);
+    if (!current.isDirectory() || current.dev !== fresh.dev || current.ino !== fresh.ino) {
+      throw new Error('The new memory folder changed during the reset.');
+    }
+    await attempt(() => erase(path.join(memory, MEMORY_HISTORY_DIR)));
+    await attempt(async () => {
+      if (await dispatcherDirectoryExists()) await erase(access);
+    });
+  });
+  if (failures.length > 0) throw failures[0];
   return { removed, heldNews };
 }

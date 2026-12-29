@@ -1,0 +1,676 @@
+/**
+ * Forget everything while Clubhouse is saving to memory, and when part of it
+ * can't be erased (#6754). The real erase and the real writers, on a temporary
+ * base folder. `h.onRm`, `h.onRename` and `h.onMkdir` step in at the file system, so each
+ * overlap happens every time instead of by luck.
+ */
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AsyncLocalStorage } from 'async_hooks';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+type Rm = typeof import('fs/promises').rm;
+const h = vi.hoisted(() => ({
+  base: '',
+  onRm: null as null | ((target: string, run: () => Promise<void>) => Promise<void>),
+  onRename: null as null | ((to: string) => void),
+  onMkdir: null as null | ((dir: string) => Promise<void>),
+  onRead: null as null | ((file: string) => void),
+  /** Folders that can't be listed, and paths that can't be looked at. */
+  denied: new Set<string>(),
+}));
+
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
+  const rm: Rm = (target, options) => {
+    const run = () => actual.rm(target, options);
+    return h.onRm ? h.onRm(String(target), run) : run();
+  };
+  const mkdir = (async (dir: string, options?: object) => {
+    await h.onMkdir?.(String(dir));
+    return actual.mkdir(dir, options);
+  }) as typeof actual.mkdir;
+  const refuse = (target: unknown) => {
+    if (h.denied.has(String(target))) throw Object.assign(new Error(`EPERM: operation not permitted, '${String(target)}'`), { code: 'EPERM' });
+  };
+  const readdir = (async (dir: string, options?: object) => { refuse(dir); return actual.readdir(dir, options as never); }) as unknown as typeof actual.readdir;
+  const readFile = (async (file: unknown, options?: unknown) => {
+    h.onRead?.(String(file));
+    return actual.readFile(file as never, options as never);
+  }) as typeof actual.readFile;
+  return { ...actual, rm, mkdir, readdir, readFile, default: { ...actual, rm, mkdir, readdir, readFile } };
+});
+vi.mock('../base-dir', () => ({ getBaseDirPath: () => h.base }));
+vi.mock('../log-service', () => ({ appLog: vi.fn() }));
+vi.mock('../clubhouse-mcp/binding-manager', () => ({ bindingManager: { getAllBindings: () => [] } }));
+vi.mock('../agent-config', () => ({ getDurableConfig: vi.fn(async () => null) }));
+vi.mock('./dispatcher-service', () => ({
+  defaultDispatcherOrchestrator: () => 'claude-code',
+  getDispatcherAgentId: () => 'coordinator',
+  isDispatcherIdentityAgentId: (id: string) => id === 'coordinator' || id === 'chat',
+  refreshDispatcherInstructions: vi.fn(async () => undefined),
+}));
+vi.mock('./dispatcher-channel', () => ({ CHAT_UPDATE_TAG: '[FROM:Clubhouse]', setChatDelivery: () => {} }));
+
+import { replaceFile } from '../../util/atomic-file';
+import { serialQueue } from '../../util/serial-queue';
+import { forgetEverything, forgetScopeFingerprint } from './dispatcher-forget';
+import { AgentCards } from './dispatcher-agent-cards';
+import { MemoryWasResetError } from './dispatcher-memory-gate';
+import {
+  AGENT_CARD_PLACEHOLDER, DEFAULT_INDEX, ensureMemoryLayout, memoryAccessPath, memoryWrite, moveAgentPage, readAgentPage,
+  writeAgentCard, writeAgentNotes, writeRemoteDispatcherCard,
+} from './dispatcher-memory';
+import { recordCallSummary, writeCallLog } from './dispatcher-memory-calls';
+import { migrateNotesToMemory } from './dispatcher-memory-migration';
+import { readDispatcherMemory } from './dispatcher-memory-reader';
+import { appendTimeline } from './dispatcher-memory-timeline';
+import { writeDispatcherMemory } from './dispatcher-memory-writer';
+import { _resetDispatcherNewsForTesting, getNewsStatePath, heldNews } from './dispatcher-news';
+import { getDispatcherMemoryPath } from './dispatcher-paths';
+import { searchDispatcher } from './dispatcher-search';
+import { runMemoryUpkeep } from './dispatcher-upkeep';
+import { _setCallLogDepsForTesting, callJournalPath, storeCallLog } from './dispatcher-voice-call-log';
+
+/** Starts work as the rest of the app would, not as part of the reset whose delete it interrupts. */
+const elsewhere = AsyncLocalStorage.snapshot();
+
+const realRename = fs.promises.rename;
+const top = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-forget-saves-'));
+afterAll(() => removeTestTempDirSync(top));
+
+const OLD = 'said before the reset';
+const memory = () => getDispatcherMemoryPath();
+const inBase = (...parts: string[]) => path.join(h.base, ...parts);
+const newsFile = () => inBase('dispatcher-news.json');
+const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+function write(file: string, text: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+}
+function filesUnder(dir: string): string[] {
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    return entry.isDirectory() ? filesUnder(full) : [full];
+  });
+}
+/** Files under the base folder, relative to it, that still hold text from before the reset. */
+const oldText = () => filesUnder(h.base).filter((f) => fs.readFileSync(f, 'utf8').includes(OLD)).map((f) => path.relative(h.base, f));
+/** Memory as a reset leaves it: a fresh index, empty folders, no history and no access record. */
+function startedOver(): void {
+  expect(filesUnder(memory()).map((f) => path.relative(memory(), f))).toEqual(['index.md']);
+  expect(fs.readFileSync(path.join(memory(), 'index.md'), 'utf8')).toBe(DEFAULT_INDEX);
+  expect(fs.existsSync(path.join(memory(), 'history'))).toBe(false);
+  expect(fs.existsSync(memoryAccessPath(memory()))).toBe(false);
+}
+const cardsFor = (name = 'conductor') => new AgentCards({
+  storePath: () => inBase('dispatcher-agent-cards.json'), activeDispatcherId: () => 'coordinator', dispatcherName: () => 'Dispatcher',
+  isDispatcherPath: () => false, listProjects: async () => [{ path: '/p', name: 'web' }],
+  listAgents: async () => [{ id: 'a1', name, color: 'indigo', createdAt: '' }] as never,
+  connectedIds: async () => new Set(['a1']), isWiredToDispatcher: () => false, send: async () => 'not_running', log: () => {},
+});
+const longLog = (text: string) => ({
+  callId: 'c1', startedAt: '2026-12-01T10:00:00Z', endedAt: '2026-12-01T10:05:00Z', endReason: 'stopped',
+  turns: Array.from({ length: 60 }, () => ({ speaker: 'person' as const, at: '2026-12-01T10:00:01Z', text: `${text} `.repeat(200) })),
+});
+const topic = (text: string) => `Status: confirmed\nSource: test\n\n${text}\n`;
+/** Runs `during` once, while the reset is deleting memory. */
+function whileErasing(during: () => void): void {
+  let ran = false;
+  h.onRm = async (target, run) => {
+    if (!ran && target === memory()) { ran = true; elsewhere(during); await pause(20); }
+    await run();
+  };
+}
+
+let n = 0;
+beforeEach(async () => {
+  await _resetDispatcherNewsForTesting();
+  h.base = path.join(top, String(++n));
+  fs.mkdirSync(h.base);
+  const rename = fs.promises.rename.bind(fs.promises);
+  vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+    h.onRename?.(String(to));
+    await rename(from, to);
+  });
+  await ensureMemoryLayout();
+});
+afterEach(() => {
+  h.onRm = null;
+  h.onRename = null;
+  h.onMkdir = null;
+  h.onRead = null;
+  h.denied.clear();
+  vi.restoreAllMocks();
+  _setCallLogDepsForTesting(null);
+});
+
+describe('Forget everything while memory is being saved', () => {
+  it('a card sync during the last delete neither fails the reset nor is lost', async () => {
+    const cards = cardsFor();
+    await cards.sync();
+    let sync: Promise<void> | undefined;
+    const history = path.join(memory(), 'history');
+    h.onRm = async (target, run) => {
+      if (target !== history || sync) return run();
+      // As a recursive delete does it: the contents, then the folder, with the sync landing in between.
+      for (const name of fs.readdirSync(history)) fs.rmSync(path.join(history, name), { recursive: true });
+      sync = elsewhere(() => cards.sync());
+      await Promise.race([sync, pause(300)]);
+      fs.rmdirSync(history);
+    };
+    expect(await forgetEverything()).toMatchObject({ heldNews: 0 });
+    expect(sync).toBeDefined();
+    await sync;
+    expect(await readAgentPage('conductor (web)')).toEqual({ card: AGENT_CARD_PLACEHOLDER, notes: '' });
+  });
+
+  const seedCard = () => writeAgentNotes('a', OLD);
+  let page = '';
+  const under: Array<[string, { prep?: () => Promise<unknown>; save: () => Promise<unknown> }]> = [
+    ['a topic', { prep: () => memoryWrite('topics/t.md', topic(OLD), 'seed'), save: () => writeDispatcherMemory('topics/t.md', topic(`${OLD} again`)) }],
+    ['a card', { prep: seedCard, save: () => writeAgentCard('a', 'New card') }],
+    ['notes', { prep: seedCard, save: () => writeAgentNotes('a', `${OLD} again`) }],
+    ['a rename', { prep: seedCard, save: () => moveAgentPage('a', 'b') }],
+    ['a timeline line', { prep: () => appendTimeline({ at: new Date(), text: OLD }), save: () => appendTimeline({ at: new Date(), text: `${OLD} again` }) }],
+    ['a page in parts', { save: () => writeCallLog(longLog(OLD), null) }],
+    ['a summary', {
+      prep: async () => { page = (await writeCallLog({ ...longLog(OLD), turns: longLog(OLD).turns.slice(0, 1) }, null)).page; },
+      save: () => recordCallSummary(page, OLD),
+    }],
+    ['old notes being sorted', {
+      prep: async () => { for (const name of ['one', 'two', 'three']) write(inBase('dispatcher', 'notes', `${name}.md`), OLD); },
+      save: () => migrateNotesToMemory(),
+    }],
+    ['upkeep', {
+      prep: async () => {
+        const old = new Date(Date.now() - 90 * 86_400_000);
+        for (let i = 0; i < 5; i++) {
+          const file = path.join(memory(), 'topics', `s${i}.md`);
+          write(file, `Status: unconfirmed\nSource: test\n\n${OLD}\n`);
+          fs.utimesSync(file, old, old);
+        }
+      },
+      save: () => runMemoryUpkeep(new Date()),
+    }],
+  ];
+  it.each(under)('%s under way leaves nothing from before the reset', async (_name, { prep, save }) => {
+    await prep?.();
+    // The reset comes as the save is about to write a page, and the save goes on once it is over or had time to be.
+    let reset: ReturnType<typeof forgetEverything> | undefined;
+    h.onMkdir = async (dir) => {
+      if (reset || dir !== memory()) return;
+      reset = elsewhere(() => forgetEverything());
+      await Promise.race([reset, pause(150)]);
+    };
+    await save();
+    expect(reset).toBeDefined();
+    await reset;
+    expect(oldText()).toEqual([]);
+    startedOver();
+  });
+
+  it('drops the saves that were waiting, then takes new ones', async () => {
+    await writeAgentCard('conductor (web)', OLD);
+    const cards = cardsFor();
+    await cards.sync();
+    const postContext = vi.fn(async () => undefined);
+    _setCallLogDepsForTesting({ enabled: () => true, postCard: async () => undefined, postContext, summarize: vi.fn() });
+    let held: Array<Promise<unknown>> = [];
+    whileErasing(() => {
+      held = [
+        writeDispatcherMemory('topics/t.md', topic(OLD)),
+        writeAgentCard('a', OLD),
+        writeAgentNotes('a', OLD),
+        runMemoryUpkeep(new Date()),
+        cards.saveUserCard('a1', { owns: 'Checkout' }),
+        storeCallLog(longLog(OLD)),
+      ];
+      for (const save of held) save.catch(() => undefined);
+    });
+    await forgetEverything();
+    const results = await Promise.allSettled(held);
+    for (const result of results.slice(0, 4)) expect((result as PromiseRejectedResult).reason).toBeInstanceOf(MemoryWasResetError);
+    expect((results[4] as PromiseFulfilledResult<unknown>).value).toMatchObject({ ok: false, error: expect.stringContaining('just reset') });
+    expect((results[5] as PromiseFulfilledResult<unknown>).value).toBeNull();
+    expect(postContext).not.toHaveBeenCalled();
+    startedOver();
+
+    await writeDispatcherMemory('topics/t.md', topic('New decision'));
+    expect((await cards.saveUserCard('a1', { owns: 'Checkout' })).ok).toBe(true);
+    expect((await readDispatcherMemory('topics/t.md')).text).toContain('New decision');
+    expect((await readAgentPage('conductor (web)'))?.card).toBe('Owns: Checkout');
+    expect(oldText()).toEqual([]);
+  });
+
+  it('drops a card save that waited behind a card sync, and the sync still runs', async () => {
+    const cards = cardsFor();
+    await cards.sync();
+    let sync!: Promise<void>;
+    let save!: ReturnType<typeof cards.saveUserCard>;
+    whileErasing(() => {
+      sync = cards.sync();
+      save = cards.saveUserCard('a1', { owns: 'Checkout' });
+    });
+    await forgetEverything();
+    await sync;
+    expect(await save).toMatchObject({ ok: false, error: expect.stringContaining('just reset') });
+    expect((await readAgentPage('conductor (web)'))?.card).toBe(AGENT_CARD_PLACEHOLDER);
+    expect((await cards.saveUserCard('a1', { owns: 'Checkout' })).ok).toBe(true);
+  });
+
+  it('keeps what is new: a line, another computer\'s card and a read made during it land after it', async () => {
+    await memoryWrite('topics/t.md', topic(OLD), 'seed');
+    let held!: [Promise<string>, Promise<unknown>, ReturnType<typeof readDispatcherMemory>, ReturnType<typeof searchDispatcher>];
+    whileErasing(() => {
+      held = [
+        appendTimeline({ at: new Date(), text: 'Asked just now' }),
+        writeRemoteDispatcherCard('m:x', 'Mini', 'On another computer'),
+        readDispatcherMemory(),
+        searchDispatcher(OLD, { scope: 'memory' as never, folders: [], stores: [] }),
+      ];
+    });
+    await forgetEverything();
+    const [line, , read, found] = await Promise.all(held);
+    expect(fs.readFileSync(line, 'utf8')).toContain('Asked just now');
+    expect(read.pages).not.toContain('topics/t.md');
+    expect(found.memory).toEqual([]);
+    expect(fs.readFileSync(memoryAccessPath(memory()), 'utf8')).not.toContain('topics/t.md');
+  });
+
+  it('finishes when the instructions wait behind a save the reset was holding', async () => {
+    const queue = serialQueue();
+    let start!: Promise<unknown>;
+    whileErasing(() => { start = queue(() => migrateNotesToMemory()); });
+    await forgetEverything(() => queue(async () => undefined));
+    await start;
+    startedOver();
+  });
+});
+
+describe('Forget everything when part of it can\'t be erased', () => {
+  const busy = (target: string) => Object.assign(new Error(`EBUSY: resource busy or locked, rmdir '${target}'`), { code: 'EBUSY' });
+
+  it('fails, erases the rest, and a retry finishes it', async () => {
+    await memoryWrite('topics/t.md', topic(OLD), 'seed');
+    for (const dir of ['notes', 'notes-archive', 'notes-archive-2', 'notes-archive-3']) write(inBase('dispatcher', dir, 'n.md'), OLD);
+    write(newsFile(), JSON.stringify({ held: [{ text: OLD, at: 1 }], shown: [] }));
+    const stuck = inBase('dispatcher', 'notes-archive-2');
+    h.onRm = async (target, run) => { if (target === stuck) throw busy(target); await run(); };
+    await expect(forgetEverything()).rejects.toThrow('EBUSY');
+    expect(oldText()).toEqual([path.join('dispatcher', 'notes-archive-2', 'n.md')]);
+    startedOver();
+    // Saves aren't held by a reset that failed.
+    await writeDispatcherMemory('topics/new.md', topic('Saved meanwhile'));
+
+    h.onRm = null;
+    // The archive is found although the one before it is already gone.
+    expect(await forgetEverything()).toEqual({ removed: 3, heldNews: 0 });
+    expect(oldText()).toEqual([]);
+    expect(fs.existsSync(stuck)).toBe(false);
+    startedOver();
+  });
+
+  it('fails when memory itself is stuck, and a retry finishes it', async () => {
+    await memoryWrite('topics/t.md', topic(OLD), 'seed');
+    h.onRm = async (target, run) => { if (target === memory()) throw busy(target); await run(); };
+    await expect(forgetEverything()).rejects.toThrow('EBUSY');
+    h.onRm = null;
+    await forgetEverything();
+    expect(oldText()).toEqual([]);
+    startedOver();
+  });
+
+  it('reports a preflight read failure after erasing the reset targets', async () => {
+    const journal = callJournalPath(memory());
+    write(journal, '{}');
+    write(inBase('dispatcher', 'notes', 'n.md'), OLD);
+    const denied = Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+    h.onRead = (file) => { if (file === journal) throw denied; };
+    await expect(forgetEverything()).rejects.toBe(denied);
+    expect(fs.existsSync(journal)).toBe(false);
+    expect(fs.existsSync(inBase('dispatcher', 'notes'))).toBe(false);
+    startedOver();
+  });
+
+  it('leaves a directory link target intact when removing the memory link fails', async () => {
+    const outside = inBase('outside');
+    const kept = path.join(outside, 'history', 'keep.txt');
+    write(kept, 'keep');
+    fs.rmSync(memory(), { recursive: true });
+    fs.symlinkSync(outside, memory(), 'junction');
+    write(inBase('dispatcher', 'notes', 'n.md'), OLD);
+    const denied = busy(memory());
+    h.onRm = async (target, run) => { if (target === memory()) throw denied; await run(); };
+
+    await expect(forgetEverything()).rejects.toBe(denied);
+    expect(filesUnder(outside)).toEqual([kept]);
+    expect(fs.readFileSync(kept, 'utf8')).toBe('keep');
+    expect(fs.existsSync(inBase('dispatcher', 'notes'))).toBe(false);
+  });
+
+  it('can replace a removed memory link with a fresh local directory', async () => {
+    const outside = inBase('outside');
+    const kept = path.join(outside, 'history', 'keep.txt');
+    write(kept, 'keep');
+    fs.rmSync(memory(), { recursive: true });
+    fs.symlinkSync(outside, memory(), 'junction');
+
+    await forgetEverything();
+    expect(fs.lstatSync(memory()).isDirectory()).toBe(true);
+    startedOver();
+    expect(filesUnder(outside)).toEqual([kept]);
+  });
+
+  it('leaves a linked Dispatcher directory alone while clearing independent reset targets', async () => {
+    const dispatcher = inBase('dispatcher');
+    const outside = inBase('outside');
+    fs.renameSync(dispatcher, outside);
+    const kept = path.join(outside, 'notes', 'keep.txt');
+    write(kept, 'keep');
+    const journal = callJournalPath(memory());
+    write(path.join(outside, path.basename(journal)), '{}');
+    fs.symlinkSync(outside, dispatcher, 'junction');
+    write(newsFile(), JSON.stringify({ held: [{ text: OLD, at: 1 }], shown: [] }));
+    const before = filesUnder(outside);
+    const read = vi.fn();
+    h.onRead = read;
+
+    const failure = await forgetEverything().then(() => null, (error: unknown) => error);
+    expect(filesUnder(outside)).toEqual(before);
+    expect(fs.readFileSync(kept, 'utf8')).toBe('keep');
+    expect(read).not.toHaveBeenCalledWith(journal);
+    expect(heldNews()).toEqual([]);
+    expect(failure).toBeInstanceOf(Error);
+  });
+
+  it('skips layout when the prior access record survives and still erases other targets', async () => {
+    const access = memoryAccessPath(memory());
+    const read = vi.fn();
+    h.onRead = read;
+    write(inBase('dispatcher', 'notes', 'n.md'), OLD);
+    const denied = busy(access);
+    h.onRm = async (target, run) => { if (target === access) throw denied; await run(); };
+
+    await expect(forgetEverything()).rejects.toBe(denied);
+    expect(read).not.toHaveBeenCalledWith(access);
+    expect(fs.existsSync(memory())).toBe(false);
+    expect(fs.existsSync(inBase('dispatcher', 'notes'))).toBe(false);
+  });
+
+  it('never reports success for something it can\'t confirm is gone', async () => {
+    write(inBase('dispatcher', 'notes', 'n.md'), OLD);
+    // A delete that says it worked but didn't.
+    h.onRm = async (target, run) => { if (target !== inBase('dispatcher', 'notes')) await run(); };
+    await expect(forgetEverything()).rejects.toThrow('still there: notes');
+  });
+
+  it('fails while held news is still on disk, and a retry clears it', async () => {
+    write(newsFile(), JSON.stringify({ held: [{ text: OLD, at: 1 }], shown: [] }));
+    h.onRename = (to) => { if (to === newsFile()) throw new Error('disk full'); };
+    await expect(forgetEverything()).rejects.toThrow('disk full');
+    expect(oldText()).toEqual(['dispatcher-news.json']);
+    h.onRename = null;
+    await forgetEverything();
+    expect(heldNews()).toEqual([]);
+    expect(oldText()).toEqual([]);
+  });
+});
+
+describe('Forget everything and the save files a crash left', () => {
+  /** The three single files a reset clears. */
+  const files = () => [callJournalPath(memory()), memoryAccessPath(memory()), getNewsStatePath()];
+  /** The name a save of `file` writes to before its rename. */
+  const temp = (file: string, suffix: string) => path.join(path.dirname(file), `.${path.basename(file)}.tmp-${suffix}`);
+  // A crashed run's process id can be this run's too.
+  const suffixes = ['4242-7', `${process.pid}-900001`];
+  const leave = () => files().flatMap((file) => suffixes.map((suffix) => {
+    const left = temp(file, suffix);
+    write(left, OLD);
+    return left;
+  }));
+  const refused = () => Object.assign(new Error('EBUSY: resource busy or locked, unlink'), { code: 'EBUSY' });
+
+  it('removes them, whichever process left them', async () => {
+    const left = leave();
+    expect(left).toHaveLength(6);
+    // Memory, its access record and those six.
+    expect(await forgetEverything()).toEqual({ removed: 8, heldNews: 0 });
+    expect(left.filter((file) => fs.existsSync(file))).toEqual([]);
+    expect(oldText()).toEqual([]);
+    startedOver();
+  });
+
+  it('leaves every other name, other files\' saves, folders and links alone', async () => {
+    const kept: string[] = [];
+    for (const file of files()) {
+      const base = path.basename(file);
+      const dir = path.dirname(file);
+      kept.push(...[
+        ...['4242-7.bak', '4242-7-1', '4242-7 ', 'x4242-7', '4242-seven', 'pid-7', '0-7', '4242-0', '04242-7', '4242-07', '4242', '4242-', '-7', '4242_7', '-4242-7', '4242-7\u0661']
+          // Windows drops a space at the end of a name.
+          .filter((suffix) => process.platform !== 'win32' || !suffix.endsWith(' ')).map((suffix) => temp(file, suffix)),
+        path.join(dir, `${base}.tmp-4242-7`),
+        path.join(dir, `..${base}.tmp-4242-7`),
+        path.join(dir, `.x${base}.tmp-4242-7`),
+        path.join(dir, `.${base}.bak.tmp-4242-7`),
+        path.join(dir, `.${base}.temp-4242-7`),
+        path.join(dir, 'deeper', `.${base}.tmp-4242-7`),
+        path.join(dir, `${base}.corrupt-4242-7`),
+      ]);
+    }
+    for (const dir of [h.base, inBase('dispatcher')]) {
+      for (const other of ['settings.json', 'agents.json', 'projects.json', 'dispatcher-agent-cards.json']) kept.push(path.join(dir, `.${other}.tmp-4242-7`));
+    }
+    // Each of the three only in its own folder.
+    kept.push(inBase(path.basename(temp(files()[1], '4242-7'))), inBase('dispatcher', path.basename(temp(files()[2], '4242-7'))));
+    for (const file of kept) write(file, 'keep');
+    const inFolders = files().map((file) => path.join(temp(file, '4242-8'), 'inside.txt'));
+    for (const file of inFolders) write(file, 'keep');
+    const target = inBase('elsewhere', 'target.txt');
+    write(target, 'keep');
+    const links = files().flatMap((file) => [temp(file, '4242-9'), temp(file, '4242-10')]);
+    links.forEach((link, i) => {
+      if (i % 2) fs.symlinkSync(path.dirname(target), link, 'junction');
+      else fs.symlinkSync(target, link, 'file');
+    });
+
+    expect(await forgetEverything()).toEqual({ removed: 2, heldNews: 0 });
+    for (const file of [...kept, ...inFolders, target]) expect(fs.readFileSync(file, 'utf8'), file).toBe('keep');
+    for (const link of links) expect(fs.lstatSync(link).isSymbolicLink(), link).toBe(true);
+  });
+
+  it('leaves a save that is still under way, which then lands', async () => {
+    const left = leave();
+    const news = getNewsStatePath();
+    let arrived!: () => void;
+    let release!: () => void;
+    const staged = new Promise<void>((resolve) => { arrived = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (to === news) { arrived(); await held; }
+      await realRename(from, to);
+    });
+    const save = replaceFile(news, JSON.stringify({ held: [], shown: [] }), undefined);
+    await staged;
+    const mine = () => fs.readdirSync(h.base).filter((name) => name.startsWith('.dispatcher-news.json.tmp-'));
+    expect(mine()).toHaveLength(3);
+    await forgetEverything();
+    expect(left.filter((file) => fs.existsSync(file))).toEqual([]);
+    expect(mine()).toHaveLength(1);
+    release();
+    await save;
+    expect(mine()).toEqual([]);
+    expect(JSON.parse(fs.readFileSync(news, 'utf8'))).toEqual({ held: [], shown: [] });
+  });
+
+  it('tries again when a delete is refused for a moment', async () => {
+    const [stuck] = leave();
+    const unlink = fs.promises.unlink;
+    let refusals = 2;
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (file) => {
+      if (file === stuck && refusals-- > 0) throw refused();
+      await unlink(file);
+    });
+    await forgetEverything();
+    expect(oldText()).toEqual([]);
+  });
+
+  it('erases a name collision while a save is waiting to create its staging file', async () => {
+    const file = getNewsStatePath();
+    const open = vi.spyOn(fs.promises, 'open');
+    await replaceFile(file, JSON.stringify({ held: [], shown: [] }), 0o600);
+    const previous = String(open.mock.calls.find(([name, flags]) => String(name).startsWith(temp(file, '')) && flags === 'wx')?.[0]);
+    const counter = Number(previous.slice(previous.lastIndexOf('-') + 1));
+    expect(counter).toBeGreaterThan(0);
+    const collision = temp(file, `${process.pid}-${counter + 1}`);
+    write(collision, OLD);
+    let started!: () => void;
+    let unblock!: () => void;
+    const preparing = new Promise<void>((resolve) => { started = resolve; });
+    const blocked = new Promise<void>((resolve) => { unblock = resolve; });
+    const saving = replaceFile(file, JSON.stringify({ held: [], shown: [] }), 0o600, {
+      prepare: () => { started(); return blocked; },
+      check: () => {},
+    }).catch((error: unknown) => error);
+    await preparing;
+    try {
+      await forgetEverything();
+      expect(fs.existsSync(collision)).toBe(false);
+    } finally {
+      unblock();
+      await saving;
+    }
+    expect(await saving).toBeUndefined();
+  });
+
+  it.each(['link', 'directory'] as const)('stops retrying a delete after its parent is replaced by a %s', async (replacement) => {
+    const state = memoryAccessPath(memory());
+    const left = temp(state, suffixes[0]);
+    const parent = path.dirname(left);
+    const moved = inBase('previous');
+    const other = inBase('outside');
+    const replacementFile = path.join(other, path.basename(left));
+    write(left, OLD);
+    write(replacementFile, 'keep');
+    const unlink = fs.promises.unlink;
+    let tried = 0;
+    const retained = replacement === 'link' ? replacementFile : left;
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (file) => {
+      if (file === left && ++tried === 1) {
+        fs.renameSync(parent, moved);
+        if (replacement === 'link') fs.symlinkSync(other, parent, 'junction');
+        else fs.renameSync(other, parent);
+        throw refused();
+      }
+      await unlink(file);
+    });
+
+    const failure = await forgetEverything().then(() => null, (error: unknown) => error);
+    expect(tried).toBe(1);
+    expect(fs.readFileSync(retained, 'utf8')).toBe('keep');
+    expect(fs.readFileSync(path.join(moved, path.basename(left)), 'utf8')).toBe(OLD);
+    expect(failure).toBeInstanceOf(Error);
+  });
+
+  it.each([0, 1, 2])('fails when one can\'t be deleted (file %i), erases the rest, and a retry finishes it', async (i) => {
+    await memoryWrite('topics/t.md', topic(OLD), 'seed');
+    leave();
+    const stuck = temp(files()[i], suffixes[0]);
+    const unlink = fs.promises.unlink;
+    const spy = vi.spyOn(fs.promises, 'unlink').mockImplementation(async (file) => {
+      if (file === stuck) throw refused();
+      await unlink(file);
+    });
+    await expect(forgetEverything()).rejects.toThrow('EBUSY');
+    expect(oldText()).toEqual([path.relative(h.base, stuck)]);
+    startedOver();
+    spy.mockRestore();
+    expect(await forgetEverything()).toEqual({ removed: 2, heldNews: 0 });
+    expect(oldText()).toEqual([]);
+  });
+
+  it('never reports success for one a delete left behind', async () => {
+    const [stuck] = leave();
+    const unlink = fs.promises.unlink;
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (file) => { if (file !== stuck) await unlink(file); });
+    await expect(forgetEverything()).rejects.toThrow(`still there: ${path.basename(stuck)}`);
+  });
+
+  it('counts in the confirmation exactly what the erase takes', async () => {
+    const before = await forgetScopeFingerprint();
+    for (const file of files()) {
+      const left = temp(file, '4242-7');
+      write(left, OLD);
+      const present = await forgetScopeFingerprint();
+      expect(present).not.toBe(before);
+      write(left, `${OLD}, longer`);
+      expect(await forgetScopeFingerprint()).not.toBe(present);
+      fs.rmSync(left);
+      expect(await forgetScopeFingerprint()).toBe(before);
+      // What the erase leaves alone doesn't count.
+      write(temp(file, '4242-7.bak'), OLD);
+      fs.mkdirSync(temp(file, '4242-8'));
+      fs.symlinkSync(path.dirname(file), temp(file, '4242-9'), 'junction');
+      expect(await forgetScopeFingerprint()).toBe(before);
+    }
+  });
+
+  describe('when it can\'t look for them', () => {
+    beforeEach(async () => {
+      const { lstat, readdir } = fs.promises;
+      const refuse = (target: unknown) => {
+        if (h.denied.has(String(target))) throw Object.assign(new Error(`EPERM: operation not permitted, '${String(target)}'`), { code: 'EPERM' });
+      };
+      vi.spyOn(fs.promises, 'lstat').mockImplementation((async (file: fs.PathLike) => { refuse(file); return lstat(file); }) as typeof lstat);
+      vi.spyOn(fs.promises, 'readdir').mockImplementation((async (dir: fs.PathLike) => { refuse(dir); return readdir(dir); }) as unknown as typeof readdir);
+      await memoryWrite('topics/t.md', topic(OLD), 'seed');
+      for (const dir of ['notes', 'notes-archive', 'notes-archive-2']) write(inBase('dispatcher', dir, 'n.md'), OLD);
+      write(callJournalPath(memory()), OLD);
+      write(getNewsStatePath(), JSON.stringify({ held: [{ text: OLD, at: 1 }], shown: [] }));
+    });
+
+    it.each<[string, () => string, () => string[]]>([
+      ['the base folder can\'t be listed', () => h.base, () => suffixes.map((suffix) => temp(getNewsStatePath(), suffix))],
+      ['the Dispatcher folder can\'t be listed', () => inBase('dispatcher'), () => files().slice(0, 2).flatMap((file) => suffixes.map((suffix) => temp(file, suffix)))],
+      ['one of them can\'t be looked at', () => temp(files()[0], suffixes[0]), () => [temp(files()[0], suffixes[0])]],
+    ])('fails when %s, still erases everything else, and a retry finishes it', async (_name, denied, unseen) => {
+      leave();
+      const before = await forgetScopeFingerprint();
+      h.denied.add(denied());
+      // The confirmation still reads, knows something is there it can't see, and stays the same until that changes.
+      const present = await forgetScopeFingerprint();
+      expect(present).not.toBe(before);
+      expect(await forgetScopeFingerprint()).toBe(present);
+
+      await expect(forgetEverything()).rejects.toThrow('EPERM');
+      expect(oldText().sort()).toEqual(unseen().map((file) => path.relative(h.base, file)).sort());
+      startedOver();
+
+      h.denied.clear();
+      await forgetEverything();
+      expect(oldText()).toEqual([]);
+      startedOver();
+    });
+
+    // Windows has no such permission, and root ignores it.
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0).each([
+      ['base', () => h.base],
+      ['Dispatcher', () => inBase('dispatcher')],
+    ] as Array<[string, () => string]>)('does the same with a real %s folder that can\'t be listed', async (_name, folder) => {
+      leave();
+      fs.chmodSync(folder(), 0o300);
+      try {
+        await expect(forgetScopeFingerprint()).resolves.toMatch(/^[0-9a-f]{64}$/);
+        await expect(forgetEverything()).rejects.toThrow('EACCES');
+      } finally { fs.chmodSync(folder(), 0o700); }
+      startedOver();
+      expect(oldText().filter((file) => !path.basename(file).includes('.tmp-'))).toEqual([]);
+      await forgetEverything();
+      expect(oldText()).toEqual([]);
+    });
+  });
+});

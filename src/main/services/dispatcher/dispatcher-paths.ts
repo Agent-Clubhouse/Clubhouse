@@ -1,4 +1,6 @@
+import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { orIfMissing } from '../../util/missing-file';
 import { getBaseDirPath } from '../base-dir';
 
 /**
@@ -15,6 +17,14 @@ import { getBaseDirPath } from '../base-dir';
  */
 export function getDispatcherPath(): string {
   return path.join(getBaseDirPath(), 'dispatcher');
+}
+
+/** Check the parent of reset targets without following a directory link. */
+export async function dispatcherDirectoryExists(): Promise<boolean> {
+  const stat = await orIfMissing(fsp.lstat(getDispatcherPath()), null);
+  if (!stat) return false;
+  if (!stat.isDirectory()) throw new Error('The Dispatcher folder must be a directory.');
+  return true;
 }
 
 /**

@@ -25,6 +25,7 @@ import { getDispatcherFolders, getDispatcherMemoryPath } from './dispatcher-path
 import { getAllProviders } from '../../orchestrators/registry';
 import { isSessionCapable } from '../../orchestrators/types';
 import { isRecord } from '../../../shared/records';
+import { withMemoryWork } from './dispatcher-memory-gate';
 import { MEMORY_HISTORY_DIR, recordMemoryRead, relativeMemoryPage } from './dispatcher-memory';
 
 /** History is opt-in so obsolete versions never compete with current facts by default. */
@@ -542,13 +543,16 @@ export async function searchDispatcher(query: string, options: SearchOptions = {
   const limit = clampLimit(options.limit);
 
   if (scope !== 'transcripts') {
-    const { hits, incomplete } = await searchMemory(options.memoryRoot ?? getDispatcherMemoryPath(), terms, scope === 'history');
-    // Preserve existing active-memory responses; make new history limits explicit.
-    if (scope === 'history' && incomplete) result.incomplete = true;
-    hits.sort((a, b) => b.score - a.score || a.page.localeCompare(b.page) || a.line - b.line);
-    if (hits.length > limit) result.more = true;
-    result.memory = hits.slice(0, limit).map(({ score: _score, ...hit }) => hit);
-    for (const page of new Set(result.memory.map((hit) => hit.page))) await recordMemoryRead(page, options.memoryRoot);
+    // Found and recorded as one job, so a reset between the two can't record a page it erased.
+    await withMemoryWork(async () => {
+      const { hits, incomplete } = await searchMemory(options.memoryRoot ?? getDispatcherMemoryPath(), terms, scope === 'history');
+      // Preserve existing active-memory responses; make new history limits explicit.
+      if (scope === 'history' && incomplete) result.incomplete = true;
+      hits.sort((a, b) => b.score - a.score || a.page.localeCompare(b.page) || a.line - b.line);
+      if (hits.length > limit) result.more = true;
+      result.memory = hits.slice(0, limit).map(({ score: _score, ...hit }) => hit);
+      for (const page of new Set(result.memory.map((hit) => hit.page))) await recordMemoryRead(page, options.memoryRoot);
+    }, { afterReset: 'run' });
   }
 
   if (scope === 'all' || scope === 'transcripts') {
