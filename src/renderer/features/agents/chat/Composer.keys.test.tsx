@@ -263,34 +263,35 @@ describe('structured composer accessibility and paste', () => {
     expect(box().querySelector('ol ul li')).toHaveTextContent('nested');
   });
 
-  it('pastes only literal plain text even when HTML and Markdown are offered', () => {
+  it('pastes literal plain text byte for byte when only plain text is offered', () => {
     render(<Harness />);
     const text = '- pasted\n**literal**\n<tag>literal</tag>';
     fireEvent.paste(box(), { clipboardData: {
-      files: [], types: ['text/plain', 'text/html'],
-      getData: (kind: string) => kind === 'text/plain' ? text : '<h1>unsafe</h1>',
+      files: [], types: ['text/plain'],
+      getData: (kind: string) => kind === 'text/plain' ? text : '',
     } });
     expect(box().querySelector('ul, strong, tag, h1')).toBeNull();
     expect(box()).toHaveTextContent('- pasted**literal**<tag>literal</tag>');
     expect(promptSource(box())).toBe(text);
   });
 
-  it('extracts text from HTML-only clipboard content without inserting HTML', () => {
+  it('converts rich HTML paste into inert Markdown text without inserting HTML nodes', () => {
     render(<Harness />);
     fireEvent.paste(box(), { clipboardData: {
       files: [], types: ['text/html'],
       getData: (kind: string) => kind === 'text/html' ? '<b>plain</b><img src="invalid" onerror="bad()">' : '',
     } });
-    expect(box()).toHaveTextContent('plain');
+    expect(box()).toHaveTextContent('**plain**');
+    expect(promptSource(box())).toBe('**plain**');
     expect(box().querySelector('b, strong, img')).toBeNull();
   });
 
   it.each([
-    ['<p>first</p><p>second</p>', 'first\nsecond'],
+    ['<p>first</p><p>second</p>', 'first\n\nsecond'],
     ['<div>first<br>second</div><div>third</div>', 'first\nsecond\nthird'],
-    ['<ul><li>first</li><li>second</li></ul><script>bad()</script>', 'first\nsecond'],
-    ['<p>first<br></p>', 'first\n'],
-  ])('keeps block breaks from inert HTML-only paste %s', (html, expected) => {
+    ['<ul><li>first</li><li>second</li></ul><script>bad()</script>', '- first\n- second'],
+    ['<p>first<br></p>', 'first'],
+  ])('converts inert HTML-only paste %s to clean Markdown without HTML nodes', (html, expected) => {
     render(<Harness />);
     fireEvent.paste(box(), { clipboardData: {
       files: [], types: ['text/html'], getData: (kind: string) => kind === 'text/html' ? html : '',

@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 1,
+  "scenarios": [
+    {
+      "scenario": "Apple Notes rich text paste preserves headings, emphasis, nested lists, and paragraphs as Markdown",
+      "inputs": {
+        "plainText": "Sprint Notes\nShip bold, italic, and old items.\nPrepare rollout\nVerify alerts\nNotify team",
+        "html": "<h2>Sprint Notes</h2><p>Ship <b>bold</b>, <i>italic</i>, and <s>old</s> items.</p><ul><li>Prepare rollout</li><ul><li>Verify alerts</li></ul><li>Notify team</li></ul>",
+        "repeatCount": 0,
+        "repeatChunk": "",
+        "asPlainText": false
+      },
+      "expected": {
+        "markdown": "## Sprint Notes\n\nShip **bold**, *italic*, and ~~old~~ items.\n\n- Prepare rollout\n  - Verify alerts\n- Notify team",
+        "forbiddenDomSelectors": ["h2", "b", "strong", "i", "em", "s", "ul", "li"]
+      }
+    },
+    {
+      "scenario": "Microsoft Word paste strips document wrapper metadata while keeping links and tables as readable Markdown",
+      "inputs": {
+        "plainText": "See Spec\nService Owner | Team\nAPI Core Platform",
+        "html": "Version:0.9\r\nStartHTML:00000097\r\nEndHTML:00000999\r\n<html><head><style>p.MsoNormal{margin:0;}</style></head><body><!--StartFragment--><p class=\"MsoNormal\">See&nbsp;<a href=\"https://example.com/spec\">Spec</a><o:p>&nbsp;</o:p></p><table><thead><tr><th style=\"font-weight:bold\">Service</th><th>Owner | Team</th></tr></thead><tbody><tr><td><p class=\"MsoNormal\">API<o:p>&nbsp;</o:p></p></td><td><p>Core<br>Platform</p></td></tr></tbody></table><!--EndFragment--></body></html>",
+        "repeatCount": 0,
+        "repeatChunk": "",
+        "asPlainText": false
+      },
+      "expected": {
+        "markdown": "See [Spec](https://example.com/spec)\n\n| Service | Owner \\| Team |\n| --- | --- |\n| API | Core Platform |",
+        "forbiddenDomSelectors": ["style", "a", "table", "tr", "td", "th"]
+      }
+    },
+    {
+      "scenario": "Google Docs paste ignores the non-bold document wrapper and preserves real emphasis and links",
+      "inputs": {
+        "plainText": "Review the launch checklist with care and open docs.",
+        "html": "<meta charset=\"utf-8\"><b style=\"font-weight:normal;\" id=\"docs-internal-guid-1\"><p><span style=\"font-weight:400;\">Review the </span><span style=\"font-weight:700;\">launch checklist</span><span style=\"font-weight:400;\"> with </span><span style=\"font-style:italic;font-weight:400;\">care</span><span style=\"font-weight:400;\"> and open </span><a href=\"https://docs.example.com/launch\"><span style=\"font-weight:400;\">docs</span></a><span style=\"font-weight:400;\">.</span></p></b>",
+        "repeatCount": 0,
+        "repeatChunk": "",
+        "asPlainText": false
+      },
+      "expected": {
+        "markdown": "Review the **launch checklist** with *care* and open [docs](https://docs.example.com/launch).",
+        "forbiddenDomSelectors": ["b", "strong", "em", "a", "meta"]
+      }
+    },
+    {
+      "scenario": "Web and Slack rich paste converts links, inline code, fenced code blocks, quotes, and dividers to Markdown",
+      "inputs": {
+        "plainText": "Check Guide and run npm test\nconst ok = true;\nOuter\nInner\nDone",
+        "html": "<p>Check <a href=\"https://example.com/guide\">Guide</a> and run <code>npm test</code></p><pre><code class=\"language-ts\">const ok = true;\n</code></pre><blockquote><p>Outer</p><blockquote><p>Inner</p></blockquote></blockquote><hr><p>Done</p>",
+        "repeatCount": 0,
+        "repeatChunk": "",
+        "asPlainText": false
+      },
+      "expected": {
+        "markdown": "Check [Guide](https://example.com/guide) and run `npm test`\n\n```ts\nconst ok = true;\n```\n\n> Outer\n>\n> > Inner\n\n---\n\nDone",
+        "forbiddenDomSelectors": ["a", "code", "pre", "blockquote", "hr"]
+      }
+    },
+    {
+      "scenario": "Code editor and terminal syntax-highlighted paste preserves raw plain text verbatim",
+      "inputs": {
+        "plainText": "const count_total = a * b;\n// keep_raw *stars*",
+        "html": "<meta charset=\"utf-8\"><div style=\"color:#d4d4d4;background-color:#1e1e1e;font-family:Menlo, Monaco, monospace;white-space:pre;\"><div><span style=\"color:#569cd6;font-weight:bold;\">const</span><span style=\"color:#d4d4d4;\"> count_total = a * b;</span></div><div><span style=\"color:#6a9955;font-style:italic;\">// keep_raw *stars*</span></div></div>",
+        "repeatCount": 0,
+        "repeatChunk": "",
+        "asPlainText": false
+      },
+      "expected": {
+        "markdown": "const count_total = a * b;\n// keep_raw *stars*",
+        "forbiddenDomSelectors": ["span", "div", "strong", "em"]
+      }
+    },
+    {
+      "scenario": "Malicious HTML and unsafe link schemes are stripped without injecting raw markup or scripts",
+      "inputs": {
+        "plainText": "Click bad, data, and safe.",
+        "html": "<script>alert(1)</script><iframe src=\"https://evil.example\"></iframe><svg onload=\"alert(1)\"><text>bad</text></svg><p>Click <a href=\"javascript:alert(1)\">bad</a>, <a href=\"data:text/html,hi\">data</a>, and <a href=\"https://safe.example/doc\">safe</a>.<img src=\"https://evil.example/pixel.png\" onerror=\"alert(1)\"></p>",
+        "repeatCount": 0,
+        "repeatChunk": "",
+        "asPlainText": false
+      },
+      "expected": {
+        "markdown": "Click bad, data, and [safe](https://safe.example/doc).",
+        "forbiddenDomSelectors": ["script", "iframe", "svg", "img", "a"]
+      }
+    },
+    {
+      "scenario": "Unformatted HTML and paste-as-plain-text insert literal plain text without escaping existing syntax",
+      "inputs": {
+        "plainText": "foo_bar *keep* # heading **bold** arr[0]",
+        "html": "<h1>Ignored Heading</h1><p><strong>Ignored Bold</strong></p>",
+        "repeatCount": 0,
+        "repeatChunk": "",
+        "asPlainText": true
+      },
+      "expected": {
+        "markdown": "foo_bar *keep* # heading **bold** arr[0]",
+        "forbiddenDomSelectors": ["h1", "strong"]
+      }
+    },
+    {
+      "scenario": "Oversize clipboard HTML bypasses rich conversion and falls back safely to plain text",
+      "inputs": {
+        "plainText": "plain fallback for oversize clipboard",
+        "html": "",
+        "repeatCount": 14000,
+        "repeatChunk": "<p><b>oversize</b></p>",
+        "asPlainText": false
+      },
+      "expected": {
+        "markdown": "plain fallback for oversize clipboard",
+        "forbiddenDomSelectors": ["b", "strong"]
+      }
+    }
+  ]
+}

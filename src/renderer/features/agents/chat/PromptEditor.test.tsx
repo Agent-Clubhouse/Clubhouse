@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 import { undo } from 'prosemirror-history';
 import { ECHO_WINDOW_MS, PromptEditor, promptView } from './PromptEditor';
 import { insertPlainText, softReturn } from './prompt-editor';
@@ -8,16 +8,18 @@ import { pastedDrafts } from './prompt-editor.testing';
 
 /** #3564: the owner hands text back through props after the editor reported it,
  * and React can run those effects after the next keystroke. */
-function mount(text = '') {
+function mount(text = '', overrides: Partial<{ disabled: boolean; onPasteFiles: (event: ClipboardEvent) => boolean }> = {}) {
   const onChange = vi.fn();
+  const onPasteFiles = overrides.onPasteFiles ?? vi.fn(() => false);
   const props = (value: string) => ({
-    text: value, onChange, onSelection: vi.fn(), onKeyDown: () => false, onPasteFiles: () => false,
+    text: value, onChange, onSelection: vi.fn(), onKeyDown: () => false, onPasteFiles,
+    disabled: overrides.disabled,
     placeholder: '', description: '', line: false,
   });
   const view = render(<PromptEditor {...props(text)} />);
   const editor = view.container.querySelector<HTMLElement>('[role="textbox"]')!;
   return {
-    editor, onChange, rerenderWith: (value: string) => view.rerender(<PromptEditor {...props(value)} />),
+    editor, onChange, onPasteFiles, rerenderWith: (value: string) => view.rerender(<PromptEditor {...props(value)} />),
     source: () => serializePrompt(promptView(editor).state.doc).text,
   };
 }
@@ -141,5 +143,126 @@ describe('disabled composer selection', () => {
     act(() => editor.dispatchEvent(press));
     expect(view.editable).toBe(false);
     expect(press.defaultPrevented).toBe(false);
+  });
+});
+
+describe('rich-text paste and drop', () => {
+  function pasteClipboard(editor: HTMLElement, data: { plain?: string; html?: string; files?: File[] }) {
+    const types: string[] = [];
+    if (data.plain !== undefined) types.push('text/plain');
+    if (data.html !== undefined) types.push('text/html');
+    fireEvent.paste(editor, {
+      clipboardData: {
+        files: data.files ?? [],
+        types,
+        getData: (kind: string) => (kind === 'text/plain' ? (data.plain ?? '') : kind === 'text/html' ? (data.html ?? '') : ''),
+      },
+    });
+  }
+
+  it('converts rich HTML paste to Markdown and inserts via plain-text transaction without HTML DOM nodes', () => {
+    const { editor, source } = mount('');
+    pasteClipboard(editor, {
+      plain: 'Title\nBold and italic\nOne\nTwo',
+      html: '<h2>Title</h2><p><strong>Bold</strong> and <em>italic</em></p><ul><li>One</li><li>Two</li></ul><script>alert(1)</script>',
+    });
+    expect(source()).toBe('## Title\n\n**Bold** and *italic*\n\n- One\n- Two');
+    expect(editor.querySelector('h2, strong, em, ul, li, script')).toBeNull();
+  });
+
+  it('inserts plain-text-only paste verbatim without escaping Markdown syntax', () => {
+    const { editor, source } = mount('');
+    const plain = 'foo_bar_baz * a * b # heading\n[arr](0) **already**';
+    pasteClipboard(editor, { plain });
+    expect(source()).toBe(plain);
+    expect(editor.querySelector('strong, em, a, h1')).toBeNull();
+  });
+
+  it.each([
+    ['Cmd+Shift+V', { metaKey: true, shiftKey: true, key: 'v' }],
+    ['Ctrl+Shift+V', { ctrlKey: true, shiftKey: true, key: 'v' }],
+    ['Cmd+Option+Shift+V', { metaKey: true, altKey: true, shiftKey: true, key: 'v' }],
+  ])('%s pastes literal plain text even when rich HTML is present, and the next normal paste converts rich text again', (_label, shortcut) => {
+    const { editor, source } = mount('');
+    fireEvent.keyDown(editor, shortcut);
+    pasteClipboard(editor, {
+      plain: 'plain fallback text',
+      html: '<p><strong>rich</strong> <a href="https://example.com">link</a></p>',
+    });
+    expect(source()).toBe('plain fallback text');
+
+    // A normal paste immediately after converts rich text again.
+    pasteClipboard(editor, {
+      plain: ' and bold',
+      html: '<p> and <strong>bold</strong></p>',
+    });
+    expect(source()).toBe('plain fallback textand **bold**');
+  });
+
+  it('clears an unconsumed plain-paste shortcut when a normal Cmd/Ctrl+V follows', () => {
+    const { editor, source } = mount('');
+    fireEvent.keyDown(editor, { metaKey: true, shiftKey: true, key: 'v' });
+    fireEvent.keyDown(editor, { metaKey: true, key: 'v' });
+    pasteClipboard(editor, {
+      plain: 'bold text',
+      html: '<strong>bold text</strong>',
+    });
+    expect(source()).toBe('**bold text**');
+  });
+
+  it('lets onPasteFiles intercept file/image pastes before handlePaste', () => {
+    const onPasteFiles = vi.fn(() => true);
+    const { editor, source } = mount('', { onPasteFiles });
+    const file = new File(['png'], 'shot.png', { type: 'image/png' });
+    pasteClipboard(editor, {
+      plain: 'ignored',
+      html: '<b>ignored</b>',
+      files: [file],
+    });
+    expect(onPasteFiles).toHaveBeenCalledOnce();
+    expect(source()).toBe('');
+  });
+
+  it('keeps handleDrop limited to literal plain text and ignores dropped HTML', () => {
+    const { editor, source } = mount('');
+    const view = promptView(editor);
+    const dropEvent = {
+      dataTransfer: {
+        getData: (kind: string) => (kind === 'text/plain' ? 'dropped_plain *text*' : kind === 'text/html' ? '<h1>Dropped HTML</h1>' : ''),
+      },
+    } as unknown as DragEvent;
+    let handled = false;
+    act(() => {
+      handled = Boolean(view.someProp('handleDrop', (fn) => fn(view, dropEvent, view.state.doc.slice(0, 0), false)));
+    });
+    expect(handled).toBe(true);
+    expect(source()).toBe('dropped_plain *text*');
+    expect(editor.querySelector('h1')).toBeNull();
+  });
+
+  it('ignores HTML-only drops without inserting raw HTML nodes', () => {
+    const { editor, source } = mount('');
+    const view = promptView(editor);
+    const dropEvent = {
+      dataTransfer: {
+        getData: (kind: string) => (kind === 'text/html' ? '<h1>Dropped HTML</h1>' : ''),
+      },
+    } as unknown as DragEvent;
+    let handled = false;
+    act(() => {
+      handled = Boolean(view.someProp('handleDrop', (fn) => fn(view, dropEvent, view.state.doc.slice(0, 0), false)));
+    });
+    expect(handled).toBe(true);
+    expect(source()).toBe('');
+    expect(editor.querySelector('h1')).toBeNull();
+  });
+
+  it('suppresses paste when the composer is disabled', () => {
+    const { editor, source } = mount('locked', { disabled: true });
+    pasteClipboard(editor, {
+      plain: 'should not insert',
+      html: '<strong>should not insert</strong>',
+    });
+    expect(source()).toBe('locked');
   });
 });
