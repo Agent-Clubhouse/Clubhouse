@@ -1,148 +1,21 @@
 import { render, act, fireEvent } from '@testing-library/react';
-import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
-import { preloadXterm } from './useXtermHost';
-import { useThemeStore } from '../../stores/themeStore';
-import { useClipboardSettingsStore } from '../../stores/clipboardSettingsStore';
-
-// Shared state holders for mock instances (using globalThis so hoisted vi.mock can set them)
-const g = globalThis as any;
-g.__testTerminal = null;
-g.__testFitAddon = null;
-g.__testAttachClipboard = vi.fn().mockReturnValue(vi.fn());
-
-vi.mock('@xterm/xterm', () => {
-  class Terminal {
-    loadAddon = vi.fn();
-    open = vi.fn();
-    // Parses synchronously: call the completion callback right away.
-    write = vi.fn((_data: string, callback?: () => void) => { callback?.(); });
-    resize = vi.fn(function (this: { cols: number; rows: number }, cols: number, rows: number) {
-      this.cols = cols;
-      this.rows = rows;
-    });
-    focus = vi.fn();
-    dispose = vi.fn();
-    onData = vi.fn().mockReturnValue({ dispose: vi.fn() });
-    onBinary = vi.fn().mockReturnValue({ dispose: vi.fn() });
-    onScroll = vi.fn().mockReturnValue({ dispose: vi.fn() });
-    scrollToBottom = vi.fn();
-    buffer = {
-      active: { viewportY: 0, baseY: 0 },
-      onBufferChange: vi.fn().mockReturnValue({ dispose: vi.fn() }),
-    };
-    attachCustomKeyEventHandler = vi.fn();
-    options: Record<string, any> = {};
-    cols = 80;
-    rows = 24;
-    constructor(opts?: any) {
-      (globalThis as any).__testTerminal = this;
-      if (opts?.theme) this.options.theme = opts.theme;
-    }
-  }
-  return { Terminal };
-});
-
-vi.mock('@xterm/addon-fit', () => {
-  class FitAddon {
-    fit = vi.fn();
-    constructor() {
-      (globalThis as any).__testFitAddon = this;
-    }
-  }
-  return { FitAddon };
-});
-
-vi.mock('./clipboard', () => ({
-  attachClipboardHandlers: (...args: any[]) => (globalThis as any).__testAttachClipboard(...args),
-}));
-
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { fitAddon, installTerminalFixture, mockOnDataCallback, mockOnExitCallback, term, terminalCases } from './__test-utils__/pty-terminal.qa';
 import { ShellTerminal } from './ShellTerminal';
 
-let mockOnDataCallback: ((id: string, data: string) => void) | null = null;
-let mockOnExitCallback: ((id: string, exitCode: number) => void) | null = null;
-const mockRemoveDataListener = vi.fn();
-const mockRemoveExitListener = vi.fn();
-const mockDisconnect = vi.fn();
-
 describe('ShellTerminal', () => {
-  beforeAll(() => preloadXterm());
-  // jsdom lays nothing out; give containers a size so mount fits run.
-  // Tests that need a hidden container override these spies.
-  let widthSpy: ReturnType<typeof vi.spyOn>;
-  let heightSpy: ReturnType<typeof vi.spyOn>;
+  installTerminalFixture('shell');
   beforeEach(() => {
-    widthSpy = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
-    heightSpy = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
-    // The app window has focus unless a test says otherwise.
-    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
-  });
-  afterEach(() => {
-    widthSpy.mockRestore();
-    heightSpy.mockRestore();
-  });
-
-  beforeEach(() => {
-    g.__testTerminal = null;
-    g.__testFitAddon = null;
-    g.__testAttachClipboard.mockClear();
-    g.__testAttachClipboard.mockReturnValue(vi.fn());
-    mockOnDataCallback = null;
-    mockOnExitCallback = null;
-    mockRemoveDataListener.mockClear();
-    mockRemoveExitListener.mockClear();
-    mockDisconnect.mockClear();
-
-    vi.stubGlobal('ResizeObserver', class {
-      constructor(_cb: () => void) {}
-      observe = vi.fn();
-      disconnect = mockDisconnect;
-      unobserve = vi.fn();
-    });
     vi.stubGlobal('requestAnimationFrame', (cb: () => void) => { cb(); return 1; });
     vi.stubGlobal('cancelAnimationFrame', vi.fn());
 
-    window.clubhouse.pty.write = vi.fn();
-    window.clubhouse.pty.resize = vi.fn();
     window.clubhouse.pty.writeBinary = vi.fn();
     window.clubhouse.pty.getBuffer = vi.fn().mockResolvedValue('');
-    window.clubhouse.pty.getBufferSnapshot = vi.fn().mockResolvedValue({ data: '', seq: 0 });
-    window.clubhouse.pty.onData = vi.fn().mockImplementation((cb: any) => {
-      mockOnDataCallback = cb;
-      return mockRemoveDataListener;
-    });
-    window.clubhouse.pty.onExit = vi.fn().mockImplementation((cb: any) => {
-      mockOnExitCallback = cb;
-      return mockRemoveExitListener;
-    });
-
-    useThemeStore.setState({
-      theme: { terminal: { background: '#000', foreground: '#fff' } } as any,
-    });
-
-    useClipboardSettingsStore.setState({
-      clipboardCompat: false,
-      loaded: false,
-      loadSettings: vi.fn(),
-      saveSettings: vi.fn(),
-    });
   });
 
-  function term() { return g.__testTerminal; }
-  function fitAddon() { return g.__testFitAddon; }
+  terminalCases('shell-1', focused => render(<ShellTerminal sessionId="shell-1" focused={focused} />));
 
   describe('initialization', () => {
-    it('creates a Terminal instance with theme colors', () => {
-      render(<ShellTerminal sessionId="shell-1" />);
-      expect(term()).toBeDefined();
-      expect(term().options.theme).toEqual({ background: '#000', foreground: '#fff' });
-    });
-
-    it('creates and loads FitAddon', () => {
-      render(<ShellTerminal sessionId="shell-1" />);
-      expect(fitAddon()).toBeDefined();
-      expect(term().loadAddon).toHaveBeenCalled();
-    });
-
     it('tells xterm the Windows pty backend when preload reports one', () => {
       window.clubhouse.windowsPty = { backend: 'conpty', buildNumber: 22631 };
       try {
@@ -171,28 +44,6 @@ describe('ShellTerminal', () => {
       }
     });
 
-    it('opens terminal on the container element', () => {
-      render(<ShellTerminal sessionId="shell-1" />);
-      expect(term().open).toHaveBeenCalled();
-    });
-
-    it('calls fit and resize on mount, after the buffer replay', async () => {
-      render(<ShellTerminal sessionId="shell-1" />);
-      expect(fitAddon().fit).not.toHaveBeenCalled();
-      await act(async () => {});
-      expect(fitAddon().fit).toHaveBeenCalled();
-      expect(window.clubhouse.pty.resize).toHaveBeenCalledWith('shell-1', 80, 24);
-    });
-
-    it('does not fit or resize the PTY when mounted in a hidden container (#2323)', async () => {
-      widthSpy.mockReturnValue(0);
-      heightSpy.mockReturnValue(0);
-      render(<ShellTerminal sessionId="shell-1" />);
-      await act(async () => {});
-      expect(fitAddon().fit).not.toHaveBeenCalled();
-      expect(window.clubhouse.pty.resize).not.toHaveBeenCalled();
-    });
-
     it('fits to the pane before writing a snapshot without sizes', async () => {
       (window.clubhouse.pty.getBufferSnapshot as any).mockResolvedValue({ data: 'old', seq: 3 });
       const calls: string[] = [];
@@ -214,38 +65,9 @@ describe('ShellTerminal', () => {
       expect(term().resize.mock.calls).toEqual([[100, 30], [60, 20]]);
       expect(term().write.mock.calls.map((c: unknown[]) => c[0])).toEqual(['abc', 'def']);
     });
-
-    it('requests buffer content on mount', () => {
-      render(<ShellTerminal sessionId="shell-1" />);
-      expect(window.clubhouse.pty.getBufferSnapshot).toHaveBeenCalledWith('shell-1');
-    });
-
-    it('loads clipboard settings on mount', () => {
-      const loadSettings = vi.fn();
-      useClipboardSettingsStore.setState({ loadSettings });
-      render(<ShellTerminal sessionId="shell-1" />);
-      expect(loadSettings).toHaveBeenCalled();
-    });
   });
 
   describe('PTY communication', () => {
-    it('subscribes to PTY onData events', () => {
-      render(<ShellTerminal sessionId="shell-1" />);
-      expect(window.clubhouse.pty.onData).toHaveBeenCalled();
-    });
-
-    it('subscribes to PTY onExit events', () => {
-      render(<ShellTerminal sessionId="shell-1" />);
-      expect(window.clubhouse.pty.onExit).toHaveBeenCalled();
-    });
-
-    it('forwards terminal input to PTY write', () => {
-      render(<ShellTerminal sessionId="shell-1" />);
-      const onDataCb = term().onData.mock.calls[0][0];
-      onDataCb('test input');
-      expect(window.clubhouse.pty.write).toHaveBeenCalledWith('shell-1', 'test input');
-    });
-
     it('writes PTY data to terminal for matching sessionId', async () => {
       render(<ShellTerminal sessionId="shell-1" />);
       // Flush the snapshot promise so the live-data gate opens
@@ -278,9 +100,7 @@ describe('ShellTerminal', () => {
     it('reset sequences include cursor show and attribute reset', () => {
       render(<ShellTerminal sessionId="shell-1" />);
       act(() => { mockOnExitCallback!('shell-1', 0); });
-      const resetCall = term().write.mock.calls.find(
-        (c: string[]) => c[0].includes('\x1b[?1049l')
-      );
+      const resetCall = term().write.mock.calls.find(([data]) => data.includes('\x1b[?1049l'));
       expect(resetCall).toBeDefined();
       expect(resetCall![0]).toContain('\x1b[?25h'); // show cursor
       expect(resetCall![0]).toContain('\x1b[0m');   // reset attributes
@@ -288,25 +108,6 @@ describe('ShellTerminal', () => {
   });
 
   describe('cleanup on unmount', () => {
-    it('removes PTY listeners on unmount', () => {
-      const { unmount } = render(<ShellTerminal sessionId="shell-1" />);
-      unmount();
-      expect(mockRemoveDataListener).toHaveBeenCalled();
-      expect(mockRemoveExitListener).toHaveBeenCalled();
-    });
-
-    it('disconnects ResizeObserver on unmount', () => {
-      const { unmount } = render(<ShellTerminal sessionId="shell-1" />);
-      unmount();
-      expect(mockDisconnect).toHaveBeenCalled();
-    });
-
-    it('disposes terminal on unmount', () => {
-      const { unmount } = render(<ShellTerminal sessionId="shell-1" />);
-      unmount();
-      expect(term().dispose).toHaveBeenCalled();
-    });
-
     it('nulls out refs on unmount', () => {
       const { unmount } = render(<ShellTerminal sessionId="shell-1" />);
       const termBefore = term();
@@ -317,23 +118,7 @@ describe('ShellTerminal', () => {
     });
   });
 
-  describe('theme updates', () => {
-    it('updates terminal theme when theme store changes', () => {
-      render(<ShellTerminal sessionId="shell-1" />);
-      const newTheme = { background: '#111', foreground: '#eee' };
-      act(() => {
-        useThemeStore.setState({ theme: { terminal: newTheme } as any });
-      });
-      expect(term().options.theme).toEqual(newTheme);
-    });
-  });
-
   describe('focus behavior', () => {
-    it('focuses terminal when focused prop is true', () => {
-      render(<ShellTerminal sessionId="shell-1" focused={true} />);
-      expect(term().focus).toHaveBeenCalled();
-    });
-
     it('does not call extra focus when focused prop is false', () => {
       render(<ShellTerminal sessionId="shell-1" focused={false} />);
       // focus() is called once during mount (in requestAnimationFrame callback)
@@ -347,20 +132,6 @@ describe('ShellTerminal', () => {
       term().focus.mockClear();
       fireEvent.mouseDown(getByTestId('shell-terminal'));
       expect(term().focus).toHaveBeenCalled();
-    });
-  });
-
-  describe('clipboard', () => {
-    it('attaches clipboard handlers when clipboardCompat is true', () => {
-      useClipboardSettingsStore.setState({ clipboardCompat: true });
-      render(<ShellTerminal sessionId="shell-1" />);
-      expect(g.__testAttachClipboard).toHaveBeenCalled();
-    });
-
-    it('does not attach clipboard handlers when clipboardCompat is false', () => {
-      useClipboardSettingsStore.setState({ clipboardCompat: false });
-      render(<ShellTerminal sessionId="shell-1" />);
-      expect(g.__testAttachClipboard).not.toHaveBeenCalled();
     });
   });
 
@@ -548,7 +319,7 @@ describe('ShellTerminal', () => {
       // Wait a tick for the promise
       await act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); });
       // write should not have been called with empty string
-      const writeCalls = term().write.mock.calls.filter((c: string[]) => c[0] === '');
+      const writeCalls = term().write.mock.calls.filter(([data]) => data === '');
       expect(writeCalls).toHaveLength(0);
     });
   });
