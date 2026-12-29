@@ -99,6 +99,8 @@ export interface ResolveDurableWakeRequest {
   projectPath: string;
   config: DurableAgentConfig;
   currentProvider: OrchestratorId | null;
+  /** The model the agent runs, or would run by staying. Defaults to the saved model on the saved CLI. */
+  runningModel?: string | null;
   now?: number;
 }
 
@@ -149,6 +151,9 @@ export async function resolveDurableAgentWakeProvider(
     }
 
     const access = agentAccess(config, projectPath);
+    // Staying keeps the agent on its own model, not the preset's, so that is the pool whose cooldown counts.
+    const savedModel = request.runningModel ?? (currentProvider === config.orchestrator ? config.model : undefined);
+    const runningModel = savedModel && savedModel !== 'default' ? savedModel : undefined;
 
     const candidates: DurableAutoCandidateInput[] = await Promise.all(
       providerIds.map(async (provider): Promise<DurableAutoCandidateInput> => {
@@ -194,7 +199,9 @@ export async function resolveDurableAgentWakeProvider(
               : plan.refusal !== 'execution_policy';
             const compatibleAccess = accessSupported && executionPolicySupported;
 
-            const coolingDown = isProviderCoolingDownNow(provider, now);
+            const coolingDown = provider === currentProvider && runningModel
+              ? isProviderCoolingDownNow(provider, now, { model: runningModel })
+              : isProviderCoolingDownNow(provider, now);
 
             return { compatibleAccess, compatibleRuntime, coolingDown };
           },
@@ -214,7 +221,10 @@ export async function resolveDurableAgentWakeProvider(
             const rawQuota = await readProviderQuota(provider, { model: preset.model });
             const quota = antigravityAutoQuota(provider, rawQuota, now, routedModel ? { model: routedModel } : {});
             const value = quotaSnapshotForSelection(quota, routedModel ?? preset.model);
-            const poolCoolingDown = routedModel ? isProviderCoolingDownNow(provider, now, { model: routedModel }) : false;
+            // The current CLI's running model was checked above; the preset's pool only matters to a switch.
+            const poolCoolingDown = routedModel && !(provider === currentProvider && runningModel)
+              ? isProviderCoolingDownNow(provider, now, { model: routedModel })
+              : false;
             const weekly = value.weeklyUsedPercent;
             const incomplete = Boolean(providerDescriptor(provider)?.helperRouting.requireKnownWeeklyQuota) && (quota.state === 'unknown' || typeof weekly !== 'number' || !Number.isFinite(weekly));
             return {

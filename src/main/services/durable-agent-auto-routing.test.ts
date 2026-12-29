@@ -476,3 +476,68 @@ describe('durable Auto compatibility through resolveLaunchPlan (#5462)', () => {
     expect(JSON.stringify(config)).toBe(before);
   });
 });
+
+describe('durable Auto cooldown of the running model', () => {
+  const RUNNING = 'claude-sonnet-4-6';
+  const PRESET = 'gemini-3-pro';
+
+  beforeEach(() => {
+    _resetDurableAgentAutoRoutingForTesting();
+    vi.clearAllMocks();
+    M.projectDefaults = {};
+    M.enabledProviders = ['antigravity-cli', 'claude-code'];
+    M.available = new Map([['antigravity-cli', true], ['claude-code', true]]);
+    M.coolingDown = new Set();
+    M.access = 'ask'; // Antigravity has no Auto access level.
+    M.permissions = true;
+    M.chatEnabled = false;
+    M.quotas = new Map(['antigravity-cli', 'claude-code'].map((id) => [id, {
+      state: 'known', source: 'cli_query', asOf: new Date().toISOString(), weekly: { usedPercent: 20, resetsAt: null },
+    } satisfies QuotaView]));
+  });
+
+  const wake = async (
+    { cooled, preset, runningModel, saved = RUNNING }: { cooled: string; preset: string; runningModel?: string; saved?: string },
+  ) => {
+    M.presets = new Map<string, AutoLevelResolution>([
+      ['antigravity-cli:hard', { ok: true, provider: 'antigravity-cli', level: 'hard', model: preset, effort: null, source: 'custom_mapping', fallback: 'none' }],
+      ['claude-code:hard', { ok: true, provider: 'claude-code', level: 'hard', model: 'opus', effort: 'high', source: 'builtin_mapping', fallback: 'none' }],
+    ]);
+    const { isProviderCoolingDownNow } = await import('./provider-quota');
+    vi.mocked(isProviderCoolingDownNow).mockImplementation((id, _now, scope?: { model?: string }) =>
+      id === 'antigravity-cli' && scope?.model === cooled);
+    try {
+      return await resolveDurableAgentWakeProvider({
+        agentId: 'agent-1',
+        projectPath: '/proj',
+        config: baseConfig({
+          orchestrator: 'antigravity-cli',
+          model: saved,
+          autoRouting: { enabled: true, providerOrder: ['antigravity-cli', 'claude-code'], level: 'hard' },
+        }),
+        currentProvider: 'antigravity-cli',
+        runningModel,
+      });
+    } finally {
+      vi.mocked(isProviderCoolingDownNow).mockImplementation((id) => M.coolingDown.has(id));
+    }
+  };
+
+  const moved = { action: 'switch', provider: 'claude-code', reason: 'current_cooling_down' };
+
+  it('moves off a cooling pool when the preset is in another pool', async () => {
+    expect(await wake({ cooled: RUNNING, preset: PRESET })).toMatchObject(moved);
+  });
+
+  it("moves off a cooling pool when the preset is 'default' with no model catalog", async () => {
+    expect(await wake({ cooled: RUNNING, preset: 'default' })).toMatchObject(moved);
+  });
+
+  it("checks the caller's running model over the saved one", async () => {
+    expect(await wake({ cooled: RUNNING, preset: PRESET, saved: PRESET, runningModel: RUNNING })).toMatchObject(moved);
+  });
+
+  it("stays when only the preset's pool is cooling, not the running model's", async () => {
+    expect(await wake({ cooled: PRESET, preset: PRESET })).toMatchObject({ action: 'stay', provider: 'antigravity-cli' });
+  });
+});

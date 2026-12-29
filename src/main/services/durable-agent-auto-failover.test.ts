@@ -8,7 +8,7 @@ import type { ProviderQuotaSignal } from './provider-quota';
 const M = vi.hoisted(() => {
   const quotaListeners = new Set<(s: ProviderQuotaSignal) => void>();
   const chatListeners = new Set<(e: ChatEvent) => void>();
-  const registrations = new Map<string, { projectPath: string; cwd: string; orchestrator: string; runtime: 'chat' | 'pty' }>();
+  const registrations = new Map<string, { projectPath: string; cwd: string; orchestrator: string; runtime: 'chat' | 'pty'; model?: string }>();
   const configs = new Map<string, DurableAgentConfig>();
   return {
     now: Date.UTC(2026, 11, 5, 14, 0, 0),
@@ -316,6 +316,19 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
       level: 'hard',
       outcome: 'switched',
     }));
+  });
+
+  it("passes the agent's running model to routing", async () => {
+    M.registrations.set('agent-1', { ...M.registrations.get('agent-1')!, model: 'sonnet' });
+    M.runtimeState = 'error';
+
+    stop = startDurableAgentAutoFailover({ now: () => M.now });
+    for (const l of M.quotaListeners) {
+      l({ kind: 'runtime_rate_limited', providerId: 'claude-code', agentId: 'agent-1', now: M.now });
+    }
+    await flushMicrotasks();
+
+    expect(M.resolveWake).toHaveBeenCalledWith(expect.objectContaining({ runningModel: 'sonnet' }));
   });
 
   it('refuses to switch while an approval is pending, never cancels it, and switches once human settles and agent becomes idle', async () => {

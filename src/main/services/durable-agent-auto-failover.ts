@@ -118,6 +118,7 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
       projectPath: reg.projectPath,
       config,
       currentProvider: reg.orchestrator,
+      runningModel: reg.model,
       now,
     });
     if (selection.action !== 'switch' || selection.provider === reg.orchestrator) {

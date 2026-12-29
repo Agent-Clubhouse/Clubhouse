@@ -321,6 +321,7 @@ export class AgentLaunch {
         projectPath: this.params.projectPath,
         config: this.firstConfig,
         currentProvider: currentResolved,
+        runningModel: this.params.model,
       });
       if (autoDecision.action === 'switch') {
         this.params = withAutoWakeReroute(this.params, { ...autoDecision, cliChanged: true });
