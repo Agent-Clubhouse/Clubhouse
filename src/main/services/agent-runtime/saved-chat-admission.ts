@@ -70,8 +70,11 @@ export class SavedChatAttempt {
       // No yield before send. A later receipt/publication failure cannot undo acceptance.
       const value = await send({
         attemptId: this.intent.attemptId,
-        onHandoffEntered: () => { this.handedOff = true; },
-        onLocalOnly: () => { this.localOnly = true; },
+        onHandoffEntered: () => { this.handedOff = true; this.status = 'uncertain'; },
+        onLocalOnly: () => {
+          this.localOnly = true;
+          if (!this.handedOff) this.status = 'unsent';
+        },
       });
       if (!this.localOnly) this.status = 'confirmed';
       return value;

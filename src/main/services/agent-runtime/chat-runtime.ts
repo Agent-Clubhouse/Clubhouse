@@ -200,7 +200,7 @@ export class ChatStartCancelledError extends Error {
   }
 }
 
-/** A Restart ended an exact provider attempt without a transport acceptance receipt. */
+/** The session retired without a transport acceptance receipt for this attempt. */
 export class ChatInputOutcomeUnknownError extends Error {
   readonly code = 'chat_input_outcome_unknown' as const;
   constructor() {
@@ -235,7 +235,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   private restartStopSession: ChatDriverSession | undefined;
   private restartPendingOpen: Promise<void> | undefined;
   private restartResume: { hadOriginInput: boolean } | undefined;
-  private readonly directDispatches = new Map<symbol, { session: ChatDriverSession; messageId: string; taskId?: string; restartUnknown: () => void }>();
+  private readonly directDispatches = new Map<symbol, { session: ChatDriverSession; messageId: string; taskId?: string; saved: boolean; restartUnknown: () => void }>();
   private readonly directPreparations = new Map<symbol, { session: ChatDriverSession; messageId: string; taskId?: string }>();
   private turnId: string | undefined;
   /** When the running turn started, for status timestamps (Annex). */
@@ -431,8 +431,12 @@ export class ChatAgentRuntime implements AgentRuntime {
     const session = this.session;
     const current = this.captureObservationWitness();
     const turns = this.observedTurnStarts;
+    const requested = this.opts.resumeNativeSessionId;
+    // The driver and the event stream can each change the reported session after open.
+    const matchesResume = () => !session?.resumeFallback
+      && (!requested || (session?.nativeSessionId === requested && this.nativeSessionId === requested));
     // After reservation our own pending prompt is expected. TurnInputs checks its exclusive token.
-    const ready = () => current?.() && turns === this.observedTurnStarts && this.canRetainQueue(session)
+    const ready = () => current?.() && matchesResume() && turns === this.observedTurnStarts && this.canRetainQueue(session)
       && this.isQuiet() && !this.queueFreezeCount && !this.draining && !this.queue.pendingDispatch
       && !this.dispatchInFlight && !this.queue.items.length && !this.unsettledCurrent();
     const untouched = () => !this.receivedInput && !this.hasPendingWork()
@@ -682,6 +686,11 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (record.retired) return;
     record.retired = true;
     record.terminal.resolve();
+    // Allow a receipt already settling with close to win this turn. Never wait for
+    // a retired driver to answer before reporting an unresolved saved attempt.
+    for (const attempt of this.directDispatches.values()) {
+      if (attempt.saved && attempt.session === session) setImmediate(attempt.restartUnknown);
+    }
     const inFlight = this.dispatchInFlight;
     if (inFlight?.session !== session) return;
     this.dispatchInFlight = undefined;
@@ -1587,13 +1596,25 @@ export class ChatAgentRuntime implements AgentRuntime {
       const directAttempt = Symbol();
       const unknown = Symbol();
       const restarted = deferred<typeof unknown>();
-      const beforeInput = federation.length ? () => { opts.beforeInput?.(); for (const context of federation) context?.beforeDispatch(); } : opts.beforeInput;
+      const beforeInput = federation.length || saved ? () => {
+        opts.beforeInput?.();
+        for (const context of federation) context?.beforeDispatch();
+        if (saved && dispatchAttempted && (this.directPreparations.size || this.directDispatches.size !== 1
+          || !this.directDispatches.has(directAttempt))) throw new Error('Competing chat input.');
+      } : opts.beforeInput;
       let federationAccepted = false;
       try {
         beforeInput?.();
         if (this.queueFreezeCount > 0) throw new Error('Agent queue is frozen while stopping for preservation.');
         if (saved && (this.directPreparations.size !== 1 || this.directDispatches.size)) throw new Error('Competing chat input.');
-        const sending = this.inputs.submit(session, outgoing, wanted, owner, pending, beforeInput, () => { dispatchAttempted = true; this.directPreparations.delete(preparation); this.inputs.registerInputReceipt(session, inputId, pending, { messageId, source: opts.source }, federation); this.directDispatches.set(directAttempt, { session, messageId, taskId: opts.taskId, restartUnknown: () => restarted.resolve(unknown) }); }, undefined, { attemptId, inputId }, saved);
+        const sending = this.inputs.submit(session, outgoing, wanted, owner, pending, beforeInput, () => {
+          dispatchAttempted = true;
+          this.directPreparations.delete(preparation);
+          this.inputs.registerInputReceipt(session, inputId, pending, { messageId, source: opts.source }, federation);
+          this.directDispatches.set(directAttempt, {
+            session, messageId, taskId: opts.taskId, saved: !!saved, restartUnknown: () => restarted.resolve(unknown),
+          });
+        }, undefined, { attemptId, inputId }, saved);
         const result = await Promise.race([sending, restarted.promise]);
         if (result === unknown) throw new ChatInputOutcomeUnknownError();
         delivered = result;

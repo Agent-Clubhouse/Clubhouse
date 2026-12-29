@@ -983,7 +983,7 @@ async function runChatStart(
         throw err;
       }
       if (cancelled) {
-        if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') throw err;
+        if (!saved && (err as { code?: unknown })?.code === 'chat_input_outcome_unknown') throw err;
         throw new ChatStartCancelledError();
       }
       const message = errorText(err);

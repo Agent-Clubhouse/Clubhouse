@@ -73,7 +73,7 @@ vi.mock('./chat-version-policy', async (importActual) => {
   return { ...actual, evaluateCliVersion: vi.fn(actual.evaluateCliVersion) };
 });
 
-import { ChatNonAdmissionError } from '../../../shared/chat';
+import { ChatNonAdmissionError, toPreWriteError } from '../../../shared/chat';
 import { SavedChatDelivery, levelForFreeAgent, findChatSessionFor, tryStartChatAgent, isLoginRequiredError, cancelChatStart, hasChatStartInFlight, stopAllChatAgents, untilCancelled, type ChatStartFacts } from './chat-spawn';
 import { HelperEvalsStore, _setHelperEvalsStoreForTesting } from '../helper-evals-store';
 import { _resetHelperEvalsCaptureForTesting } from '../helper-evals-capture';
@@ -270,6 +270,82 @@ describe('saved chat admission', () => {
       });
       expect((await run()).status).toBe('unsent');
       expect(send).toHaveBeenCalledTimes(change === 'busy' ? 1 : 0);
+    });
+
+    it('rechecks exclusive ownership when another prompt gets to the driver first', async () => {
+      const { run, send } = fixture(native);
+      const writes: string[] = [];
+      send.mockImplementationOnce(async (_blocks, _delivery, check, options) => {
+        await getAgentRuntime(params.agentId)!.sendMessage('other', { source: 'mission', delivery: 'prompt' });
+        try { check!(); }
+        catch (error) { throw toPreWriteError(error, 'before_input_refused', options?.attemptId); }
+        writes.push('saved');
+        return 'prompt';
+      }).mockImplementationOnce(async () => { writes.push('other'); return 'prompt'; });
+      expect((await run()).status).toBe('unsent');
+      expect(writes).toEqual(['other']);
+    });
+
+    it('settles cancellation without a driver reply and ignores a late refusal', async () => {
+      const { run, send, settle } = fixture(native);
+      let rejectLate!: () => void;
+      send.mockImplementation((_blocks, _delivery, _check, options) => new Promise<never>((_resolve, reject) => {
+        options?.onHandoffEntered?.();
+        rejectLate = () => reject(new ChatNonAdmissionError('late', {
+          stage: 'rpc_pre_admission', code: 'rpc_invalid_params', attemptId: options?.attemptId,
+        }));
+      }));
+      const pending = run();
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      try {
+        await cancelChatStart(params.agentId);
+        await vi.waitFor(() => expect(settle).toHaveBeenCalledOnce());
+        expect(await pending).toMatchObject({ status: 'uncertain', start: 'cancelled' });
+      } finally {
+        rejectLate();
+        await pending;
+      }
+      await flushMicrotasks();
+      expect(settle).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 'uncertain' }));
+      await expect(run('rollback')).rejects.toThrow(/blocked/);
+    });
+
+    it.each(['command_hidden', 'command_busy'] as const)('records %s as definitively local', async reason => {
+      const { run, send, settle } = fixture(native);
+      send.mockImplementationOnce(async (_blocks, _delivery, _check, options) => {
+        options?.onLocalOnly?.(reason);
+        return 'prompt';
+      });
+      const outcome = await run();
+      expect(outcome.status).toBe('unsent');
+      expect(settle).toHaveBeenCalledExactlyOnceWith(outcome);
+    });
+
+    it.each(['driver', 'reported', 'fallback'] as const)('rejects %s resume drift before invocation and before write', async change => {
+      for (const stage of ['prepare', 'write']) {
+        clearChatDrivers();
+        const { run, attempting, send, driver } = fixture(native);
+        const drift = async () => {
+          if (change === 'driver') driver.last.nativeSessionId = 'unrelated';
+          if (change === 'fallback') driver.last.resumeFallback = 'stalled';
+          if (change === 'reported') {
+            driver.last.emit({ type: 'session_info', data: { nativeSessionId: 'unrelated' } });
+            await flushMicrotasks();
+          }
+        };
+        const write = vi.fn();
+        if (stage === 'prepare') attempting.mockImplementation(drift);
+        send.mockImplementationOnce(async (_blocks, _delivery, check, options) => {
+          if (stage === 'write') await drift();
+          try { check!(); }
+          catch (error) { throw toPreWriteError(error, 'before_input_refused', options?.attemptId); }
+          write();
+          return 'prompt';
+        });
+        expect((await run()).status).toBe('unsent');
+        expect(send).toHaveBeenCalledTimes(stage === 'prepare' ? 0 : 1);
+        expect(write).not.toHaveBeenCalled();
+      }
     });
 
     it('keeps transport acceptance even when the start is cancelled', async () => {

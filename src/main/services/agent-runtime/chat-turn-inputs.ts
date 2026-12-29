@@ -63,6 +63,8 @@ export interface ObservedStart {
 export class TurnInputs {
   /** Accepted input whose turn has not started. */
   private readonly pendingTurns = new Set<symbol>();
+  // A native receipt can retire a competing reservation before the saved driver reaches beforeInput.
+  private latestReservation?: symbol;
   /**
    * Receiptless idle prompts awaiting an observed start. A generic start
    * releases this admission hold, but cannot prove every accepted prompt
@@ -262,7 +264,10 @@ export class TurnInputs {
   reserveTurn(session: ChatDriverSession, owner: symbol, token = Symbol(), nativeQueued = false): symbol {
     // Generic drivers retain their existing registration behavior. Native
     // ownership cannot be granted after an await crossed real replacement.
-    if (!session.sendWithReceipt || this.host.ownsInput(owner)) this.pendingTurns.add(token);
+    if (!session.sendWithReceipt || this.host.ownsInput(owner)) {
+      this.pendingTurns.add(token);
+      this.latestReservation = token;
+    }
     if (!session.sendWithReceipt && !this.host.turnId() && this.host.ownsInput(owner)) this.receiptlessStarts.add(token);
     if (!session.sendWithReceipt && nativeQueued && this.host.ownsInput(owner)) this.receiptlessQueuedStarts.add(token);
     return token;
@@ -273,8 +278,16 @@ export class TurnInputs {
     session: ChatDriverSession, content: ContentBlock[], delivery: MessageDelivery, owner: symbol, pending: symbol | undefined,
     beforeInput: (() => void) | undefined, onDispatch: () => void, onReceipt: ((receipt: ReceiptStart) => void) | undefined, sendOptions: ChatDriverSendOptions, saved?: SavedChatAttempt,
   ): Promise<MessageDelivery> {
-    if (saved && (!pending || !this.pendingTurns.has(pending) || this.pendingTurns.size !== 1)) {
-      throw new Error('Saved chat lost exclusive prompt ownership.');
+    if (saved) {
+      const checkReservation = () => {
+        if (this.host.session() !== session || !this.host.ownsInput(owner)
+          || !pending || this.latestReservation !== pending || !this.pendingTurns.has(pending) || this.pendingTurns.size !== 1) {
+          throw new Error('Saved chat lost exclusive prompt ownership.');
+        }
+      };
+      checkReservation();
+      const checkInput = beforeInput;
+      beforeInput = () => { checkInput?.(); checkReservation(); };
     }
     if (this.host.session() !== session || !this.host.ownsInput(owner)) throw new Error('The original chat session changed before input dispatch.');
     if (!session.sendWithReceipt) {
