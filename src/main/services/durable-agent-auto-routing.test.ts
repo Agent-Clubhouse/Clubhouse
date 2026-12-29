@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accessLevelsFor, savedAccess, type AccessLevel } from '../../shared/agent-access';
 import { executionPolicyReason, hasExecutionPolicy, type ExecutionPolicy } from '../../shared/execution-policy';
 import type { ChatRuntimeSettings } from '../../shared/chat';
@@ -78,7 +78,7 @@ import { resolveChatDriver } from './agent-runtime/chat-drivers';
 import { readProjectAgentDefaults } from './agent-settings-service';
 import { getSettings as getChatRuntimeSettings } from './chat-runtime-settings';
 import { agentAccess } from './free-agent-settings';
-import { resolveAutoLevel } from './helper-routing';
+import { antigravityAutoQuota, resolveAutoLevel } from './helper-routing';
 import { readProviderQuota } from './provider-quota';
 import {
   _resetDurableAgentAutoRoutingForTesting,
@@ -474,5 +474,74 @@ describe('durable Auto compatibility through resolveLaunchPlan (#5462)', () => {
     expect(resolveAutoLevel).not.toHaveBeenCalled();
     expect(readProviderQuota).not.toHaveBeenCalled();
     expect(JSON.stringify(config)).toBe(before);
+  });
+});
+
+describe('durable Auto quota read timing', () => {
+  const START = Date.UTC(2026, 11, 5, 12, 0, 0);
+  const resetsAt = new Date(START + 24 * 60 * 60_000).toISOString();
+
+  beforeEach(async () => {
+    const actual = await vi.importActual<typeof import('../../shared/helper-routing')>('../../shared/helper-routing');
+    _resetDurableAgentAutoRoutingForTesting();
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.setSystemTime(START);
+    M.projectDefaults = {};
+    M.enabledProviders = ['antigravity-cli'];
+    M.available = new Map([['antigravity-cli', true]]);
+    M.coolingDown = new Set();
+    M.access = 'ask'; // Antigravity has no Auto access level.
+    M.permissions = true;
+    M.chatEnabled = false;
+    M.presets = new Map<string, AutoLevelResolution>([
+      ['antigravity-cli:hard', { ok: true, provider: 'antigravity-cli', level: 'hard', model: 'default', effort: null, source: 'builtin_mapping', fallback: 'none' }],
+    ]);
+    vi.mocked(antigravityAutoQuota).mockImplementation(actual.antigravityAutoQuota);
+  });
+
+  afterEach(() => {
+    vi.mocked(antigravityAutoQuota).mockImplementation((_provider, quota) => quota);
+    vi.useRealTimers();
+  });
+
+  const wakeWithSlowRead = (stampOffsetMs: number, now?: number) => {
+    vi.mocked(readProviderQuota).mockImplementationOnce(async () => {
+      vi.setSystemTime(Date.now() + 1_500);
+      return {
+        state: 'known',
+        source: 'cli_query',
+        asOf: new Date(Date.now() + stampOffsetMs).toISOString(),
+        buckets: [
+          { group: 'Gemini', bucket: 'g-week', window: 'weekly', usedPercent: 20, resetsAt },
+          { group: 'Gemini', bucket: 'g-5h', window: '5h', usedPercent: 10, resetsAt },
+        ],
+      };
+    });
+    return resolveDurableAgentWakeProvider({
+      agentId: 'agent-1',
+      projectPath: '/proj',
+      config: baseConfig({
+        orchestrator: 'antigravity-cli',
+        autoRouting: { enabled: true, providerOrder: ['antigravity-cli'], level: 'hard' },
+      }),
+      currentProvider: 'antigravity-cli',
+      now,
+    });
+  };
+
+  it('accepts a fresh reading when the caller passed its own earlier time', async () => {
+    const res = await wakeWithSlowRead(0, START);
+    expect(res).toMatchObject({ action: 'stay', provider: 'antigravity-cli', reason: 'current_healthy' });
+  });
+
+  it('accepts a reading stamped while the quota read was in flight', async () => {
+    const res = await wakeWithSlowRead(0);
+    expect(res).toMatchObject({ action: 'stay', provider: 'antigravity-cli', reason: 'current_healthy' });
+  });
+
+  it('still rejects a reading dated after the read finished', async () => {
+    const res = await wakeWithSlowRead(60 * 60_000);
+    expect(res).toMatchObject({ reason: 'no_eligible_candidate' });
   });
 });

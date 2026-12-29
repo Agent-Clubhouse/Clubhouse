@@ -212,7 +212,10 @@ export async function resolveDurableAgentWakeProvider(
               ? peekHelperRoutingModel(provider, preset.model, now).model
               : preset.model;
             const rawQuota = await readProviderQuota(provider, { model: preset.model });
-            const quota = antigravityAutoQuota(provider, rawQuota, now, routedModel ? { model: routedModel } : {});
+            // A reading fetched during this call is stamped after `now`, which would reject it as future-dated.
+            // Classify it against a time taken after the read instead.
+            const readNow = Date.parse(rawQuota.asOf ?? '') > now ? Date.now() : now;
+            const quota = antigravityAutoQuota(provider, rawQuota, readNow, routedModel ? { model: routedModel } : {});
             const value = quotaSnapshotForSelection(quota, routedModel ?? preset.model);
             const poolCoolingDown = routedModel ? isProviderCoolingDownNow(provider, now, { model: routedModel }) : false;
             const weekly = value.weeklyUsedPercent;

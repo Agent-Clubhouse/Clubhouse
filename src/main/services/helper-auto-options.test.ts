@@ -856,3 +856,39 @@ describe('prepareAuto multi-pool quota assembly', () => {
     expect(result.plan.pendingAuto.cooldownCleared).toEqual({ 'antigravity-cli': 'below_ceiling' });
   });
 });
+
+describe('prepareAuto quota read timing', () => {
+  const readTakesAWhile = (stampOffsetMs: number) => async (): Promise<QuotaView> => {
+    vi.setSystemTime(Date.now() + 1_500);
+    const asOf = new Date(Date.now() + stampOffsetMs).toISOString();
+    return knownQuota({
+      asOf,
+      buckets: [
+        { group: 'Gemini', bucket: 'g-week', window: 'weekly', usedPercent: 20, resetsAt: FUTURE_ISO },
+        { group: 'Gemini', bucket: 'g-5h', window: '5h', usedPercent: 10, resetsAt: FUTURE_ISO },
+      ],
+    });
+  };
+
+  beforeEach(() => {
+    registerProviders([makeProvider('antigravity-cli')]);
+    mocks.getOrchestratorSettings.mockReturnValue({ enabled: ['antigravity-cli'] });
+  });
+
+  it('accepts a reading stamped while the quota read was in flight', async () => {
+    mocks.readProviderQuota.mockImplementation(readTakesAWhile(0));
+
+    const result = await prepareAuto({ difficulty: 'medium', projectPath: '/proj' });
+    expect(result.ok).toBe(true);
+    if (!result.ok || !result.plan?.pendingAuto) throw new Error('expected pendingAuto');
+    expect(result.plan.pendingAuto.options.map((o) => o.key)).toEqual(['antigravity-cli:default']);
+    expect(result.plan.pendingAuto.options[0].quota.state).toBe('known');
+  });
+
+  it('still rejects a reading dated after the read finished', async () => {
+    mocks.readProviderQuota.mockImplementation(readTakesAWhile(60 * 60_000));
+
+    const refused = expectRefusal(await prepareAuto({ difficulty: 'medium', projectPath: '/proj' }));
+    expect(refused.code).toBe('no_candidate');
+  });
+});
