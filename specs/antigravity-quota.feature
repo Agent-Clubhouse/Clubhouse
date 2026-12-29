@@ -60,3 +60,11 @@ Feature: Antigravity quota reporting and cooldown isolation
     And stale prior-week usage cannot inflate projected burn in the fresh week
     And Gemini Models keeps its full weekly headroom until new-week readings accumulate
     And Smart routing does not demote Gemini Models on phantom prior-week burn
+
+  Scenario: An unscoped provider failover check treats a single-group cooldown as cooling down
+    Given Antigravity has current readings for Gemini Models and Claude and GPT models
+    And Claude and GPT models enters quota cooldown after a session rate-limit error
+    When Clubhouse checks Antigravity conservatively across all model groups for provider failover
+    Then the provider-wide check without group aggregation remains clear so Gemini Models stays usable
+    And the conservative all-groups check reports Antigravity as cooling down
+    And once a fresh reading clears the Claude and GPT models cooldown the all-groups check reports available

@@ -8,7 +8,7 @@ import type { ProviderQuotaSignal } from './provider-quota';
 const M = vi.hoisted(() => {
   const quotaListeners = new Set<(s: ProviderQuotaSignal) => void>();
   const chatListeners = new Set<(e: ChatEvent) => void>();
-  const registrations = new Map<string, { projectPath: string; cwd: string; orchestrator: string; runtime: 'chat' | 'pty' }>();
+  const registrations = new Map<string, { projectPath: string; cwd: string; orchestrator: string; runtime: 'chat' | 'pty'; model?: string | null }>();
   const configs = new Map<string, DurableAgentConfig>();
   return {
     now: Date.UTC(2026, 11, 5, 14, 0, 0),
@@ -16,6 +16,7 @@ const M = vi.hoisted(() => {
     chatListeners,
     registrations,
     configs,
+    sessionControlEvents: [] as ChatEvent[],
     runtimeState: 'idle' as string,
     pendingSnapshot: {
       pendingPermissionIds: [] as string[],
@@ -77,6 +78,7 @@ vi.mock('./agent-runtime', () => ({
       isRunning: () => true,
       getState: () => M.runtimeState,
       getSessionId: () => M.transcriptSessionId,
+      getSessionControlEvents: () => M.sessionControlEvents,
       getPendingSnapshot: () => ({ ...M.pendingSnapshot }),
       freezeQueueForStop: () => ({
         snapshot: () => ({ ...M.pendingSnapshot }),
@@ -161,6 +163,7 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
     M.chatListeners.clear();
     M.registrations.clear();
     M.configs.clear();
+    M.sessionControlEvents = [];
     M.freezeReleased = [];
     M.runtimeState = 'idle';
     M.pendingSnapshot = {
@@ -474,5 +477,60 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
       }),
     );
     expect(M.telemetrySwitched).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed' }));
+  });
+
+  it('passes live runningModel to resolveDurableAgentWakeProvider preferring activeModel, then session control events, then registration.model without falling back past explicit null', async () => {
+    M.selection = { action: 'stay', provider: 'antigravity-cli', reason: 'current_healthy', policyVersion: 1, evaluations: [] };
+    M.registrations.set('agent-1', {
+      projectPath: '/proj',
+      cwd: '/proj/.clubhouse/agents/lead',
+      orchestrator: 'antigravity-cli',
+      runtime: 'chat',
+      model: 'claude-sonnet-4-6',
+    });
+    M.configs.set('agent-1', makeConfig({ orchestrator: 'antigravity-cli', model: 'claude-opus-4-6' }));
+
+    stop = startDurableAgentAutoFailover({ now: () => M.now });
+
+    // 1. Live activeModel wins over registration.model and saved config.model (mid-session model switch)
+    M.pendingSnapshot = { ...M.pendingSnapshot, activeModel: 'gemini-3-pro' };
+    for (const l of M.quotaListeners) l({ kind: 'quota_updated', providerId: 'antigravity-cli', source: 'cli_query', now: M.now });
+    await flushMicrotasks();
+    expect(M.resolveWake).toHaveBeenLastCalledWith(expect.objectContaining({
+      currentProvider: 'antigravity-cli',
+      runningModel: 'gemini-3-pro',
+    }));
+
+    // 2. Explicit activeModel: null is preserved (must NOT fall back to reg.model or saved config.model)
+    M.pendingSnapshot = { ...M.pendingSnapshot, activeModel: null };
+    for (const l of M.quotaListeners) l({ kind: 'quota_updated', providerId: 'antigravity-cli', source: 'cli_query', now: M.now });
+    await flushMicrotasks();
+    expect(M.resolveWake).toHaveBeenLastCalledWith(expect.objectContaining({
+      currentProvider: 'antigravity-cli',
+      runningModel: null,
+    }));
+
+    // 3. Omitted activeModel uses session control events before reg.model
+    const { activeModel: _drop, ...withoutActive } = M.pendingSnapshot;
+    M.pendingSnapshot = withoutActive;
+    M.sessionControlEvents = [
+      { type: 'session_info', data: { model: 'claude-sonnet-4-6' } } as unknown as ChatEvent,
+      { type: 'model_changed', data: { modelId: 'gemini-3-flash' } } as unknown as ChatEvent,
+    ];
+    for (const l of M.quotaListeners) l({ kind: 'quota_updated', providerId: 'antigravity-cli', source: 'cli_query', now: M.now });
+    await flushMicrotasks();
+    expect(M.resolveWake).toHaveBeenLastCalledWith(expect.objectContaining({
+      currentProvider: 'antigravity-cli',
+      runningModel: 'gemini-3-flash',
+    }));
+
+    // 4. Omitted activeModel and no control events falls back to reg.model
+    M.sessionControlEvents = [];
+    for (const l of M.quotaListeners) l({ kind: 'quota_updated', providerId: 'antigravity-cli', source: 'cli_query', now: M.now });
+    await flushMicrotasks();
+    expect(M.resolveWake).toHaveBeenLastCalledWith(expect.objectContaining({
+      currentProvider: 'antigravity-cli',
+      runningModel: 'claude-sonnet-4-6',
+    }));
   });
 });

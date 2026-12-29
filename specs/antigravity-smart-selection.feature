@@ -16,15 +16,22 @@ Feature: Antigravity Smart routing pool selection
     And it selects an explicit Gemini model in the Gemini Models group
     And it does not launch the ambiguous default model when its group is unknown
 
-  Scenario: Smart routing refuses cleanly when neither default identity nor a live model list can map any group
+  Scenario: Smart routing falls back to Antigravity default when both groups are healthy without a live model list
     Given Antigravity uses its built-in default model preset
     And Antigravity's default model identity is not present in the local catalog cache
     And no fresh live model list is available for Antigravity
-    And Antigravity reports separate Gemini Models and Claude and GPT models quota groups
+    And both Gemini Models and Claude and GPT models report healthy 20% weekly usage
     When a new Auto helper is requested
-    Then Smart routing refuses the request instead of guessing from a fallback list
-    And it does not collapse Antigravity to a single unscoped candidate
-    And each Antigravity group records that no valid model mapping was available
+    Then Smart routing falls back to a single healthy Antigravity default candidate
+    And it does not refuse the request with missing model mappings
+
+  Scenario: Smart routing preserves an explicit unmapped custom preset model instead of replacing it
+    Given Antigravity uses an explicit custom preset model that does not map to any reported group
+    And Antigravity's live model list offers other models for Gemini Models and Claude and GPT models
+    And both Gemini Models and Claude and GPT models report healthy weekly usage
+    When a new Auto helper is requested
+    Then Smart routing keeps the user's explicit custom preset model as a single candidate
+    And it does not silently replace the custom model with per-group models from the live list
 
   Scenario: A cooldown on Claude and GPT skips only that group during Smart routing
     Given Antigravity has healthy readings for both Gemini Models and Claude and GPT models
@@ -46,6 +53,14 @@ Feature: Antigravity Smart routing pool selection
     And it chooses Gemini Models over Codex and Claude and GPT models for lower load
     And burn forecasting for Gemini Models sees zero active helpers
 
+  Scenario: Running Antigravity sessions with an unknown model are counted conservatively in every group
+    Given Antigravity has current readings for Gemini Models and Claude and GPT models
+    And one running helper is known to use Gemini Models while another is known to use Claude and GPT models
+    And an additional running helper and a running fixed agent have no identifiable active model
+    When Clubhouse counts active sessions for each Antigravity group
+    Then each known-model helper is counted only in its own group
+    And the unknown-model helper and fixed agent are counted conservatively in every group so neither load nor burn reads as idle
+
   Scenario: A low-usage Gemini group with days left is not demoted by an awake orchestrator burst
     Given reset-aware routing is enabled with a 10% reserve for every provider
     And Gemini Models reports 1% weekly usage with five days left until reset
@@ -65,3 +80,21 @@ Feature: Antigravity Smart routing pool selection
     Then automatic routing scopes Antigravity quota and cooldown checks to the Gemini model's group
     And exhaustion in Claude and GPT models does not disqualify Antigravity
     And it switches the durable agent to Antigravity's Gemini model
+
+  Scenario: A durable agent running on an exhausted Antigravity group switches away even when the preset targets a healthy group
+    Given a durable agent is currently running a Claude model on Antigravity with automatic routing enabled
+    And Antigravity's configured durable preset resolves to a healthy Gemini model
+    And Antigravity's Claude and GPT models group is exhausted while Gemini Models reports 5% weekly usage
+    And Codex reports healthy weekly quota
+    When automatic routing evaluates the durable agent
+    Then it checks Antigravity quota and cooldown against the agent's running Claude model rather than the Gemini preset
+    And it switches the durable agent to Codex because its running group is exhausted
+
+  Scenario: A durable agent running on a healthy Antigravity group stays even when the preset targets an exhausted group
+    Given a durable agent is currently running a Gemini model on Antigravity with automatic routing enabled
+    And Antigravity's configured durable preset resolves to a Claude model whose group is exhausted and cooling down
+    And Antigravity's Gemini Models group reports 5% weekly usage with no cooldown
+    And Codex reports healthy weekly quota
+    When automatic routing evaluates the durable agent
+    Then it checks Antigravity quota and cooldown against the agent's running Gemini model rather than the Claude preset
+    And it keeps the durable agent on Antigravity because its running group is healthy

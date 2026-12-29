@@ -442,6 +442,11 @@ describe('routing and helper ceilings', () => {
     host.read.mockResolvedValue(auto);
     host.route.mockResolvedValue({ action: 'switch', provider: 'claude-code', model: 'default', reason: 'current_quota_exhausted' });
     await launch({ mission: 'review', model: 'stale' });
+    expect(host.route).toHaveBeenCalledWith(expect.objectContaining({
+      agentId: id,
+      projectPath: project,
+      runningModel: 'stale',
+    }));
     const [input, cli] = host.chat.mock.calls[0];
     expect(cli.id).toBe('claude-code');
     expect(input.mission).toBe('review');

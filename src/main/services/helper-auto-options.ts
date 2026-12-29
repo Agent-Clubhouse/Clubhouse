@@ -99,14 +99,19 @@ async function poolOptions(
     home = entry?.label ? antigravityGroupForModel(entry.label, buckets) : undefined;
   }
   const resolvedHome = home && pools.some((p) => p.id === home) ? home : undefined;
+  // Preserve explicit custom preset models whose pool cannot be mapped instead of replacing them with per-pool models.
+  if (resolvedHome === undefined && base.cell.cell.model !== CLI_DEFAULT_MODEL) return undefined;
   list ??= await livePoolModelList(provider);
+  // Without a resolved home pool or fresh live model list, fall back to the single-candidate path.
+  if (resolvedHome === undefined && !list) return undefined;
+  const localSkips: PoolSkip[] = [];
   const out: AutoOption[] = [];
   for (const initialPool of pools) {
     let pool = initialPool;
     if (await isProviderCoolingDown(provider, { pool: pool.id })) {
       const rechecked = await recheckProviderQuotaCooldown(provider, { pool: pool.id });
       if (rechecked.coolingDown) {
-        poolSkips.push({ provider, pool: pool.id, code: 'cooling_down' });
+        localSkips.push({ provider, pool: pool.id, code: 'cooling_down' });
         continue;
       }
       if (rechecked.clearedReason) cooldownCleared[provider] ??= rechecked.clearedReason;
@@ -116,8 +121,8 @@ async function poolOptions(
     const isHome = resolvedHome !== undefined && pool.id === resolvedHome;
     const activeBuckets = currentRaw.buckets ?? buckets;
     const model = isHome ? base.cell.cell.model : poolModel(list, pool.id, activeBuckets);
-    if (!model) { poolSkips.push({ provider, pool: pool.id, code: 'no_valid_mapping' }); continue; }
-    if (!pool.untried && (pool.quota.state === 'unknown' || !pool.quota.weekly)) { poolSkips.push({ provider, pool: pool.id, code: 'quota_incomplete' }); continue; }
+    if (!model) { localSkips.push({ provider, pool: pool.id, code: 'no_valid_mapping' }); continue; }
+    if (!pool.untried && (pool.quota.state === 'unknown' || !pool.quota.weekly)) { localSkips.push({ provider, pool: pool.id, code: 'quota_incomplete' }); continue; }
     out.push({
       provider: base.provider,
       configuredCell: base.configuredCell,
@@ -128,6 +133,11 @@ async function poolOptions(
       ...(pool.untried && { untried: true as const }),
     });
   }
+  // If no live model matched any pool and no pool was cooling down or incomplete, fall back cleanly to single-candidate default.
+  if (resolvedHome === undefined && out.length === 0 && localSkips.every((s) => s.code === 'no_valid_mapping')) {
+    return undefined;
+  }
+  poolSkips.push(...localSkips);
   return out;
 }
 

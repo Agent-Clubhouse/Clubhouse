@@ -1297,6 +1297,8 @@ describe('pool-scoped quota cooldowns', () => {
     expect(await isProviderCoolingDown('antigravity-cli')).toBe(false);
     expect(isProviderCoolingDownNow('antigravity-cli', Date.now(), { pool: 'Gemini Models' })).toBe(false);
     expect(isProviderCoolingDownNow('antigravity-cli', Date.now(), { model: 'gemini-3-pro' })).toBe(false);
+    // Conservative unscoped check with anyPool: true DOES see the pool-only cooldown.
+    expect(isProviderCoolingDownNow('antigravity-cli', Date.now(), { anyPool: true })).toBe(true);
     // Claude and GPT models IS cooling down.
     expect(isProviderCoolingDownNow('antigravity-cli', Date.now(), { pool: 'Claude and GPT models' })).toBe(true);
     expect(isProviderCoolingDownNow('antigravity-cli', Date.now(), { model: 'claude-sonnet-4-6' })).toBe(true);
@@ -1313,6 +1315,7 @@ describe('pool-scoped quota cooldowns', () => {
     const rechecked = await recheckProviderQuotaCooldown('antigravity-cli', { pool: 'Claude and GPT models' });
     expect(rechecked).toEqual({ coolingDown: false, clearedReason: 'later_reset' });
     expect(isProviderCoolingDownNow('antigravity-cli', Date.now(), { pool: 'Claude and GPT models' })).toBe(false);
+    expect(isProviderCoolingDownNow('antigravity-cli', Date.now(), { anyPool: true })).toBe(false);
   });
 
   it('scopes providerStartWarning to quota_near_limit for mixed near-limit readings without marking healthy pools limited', async () => {

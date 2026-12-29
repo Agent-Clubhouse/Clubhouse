@@ -74,6 +74,29 @@ function autoMayMove(config: DurableAgentConfig | null): config is DurableAgentC
 const savedConfig = (projectPath: string, agentId: string) =>
   getDurableConfig(projectPath, agentId, { forLaunch: true }).catch((): null => null);
 
+function controlEventModel(runtime: AgentRuntime): string | null | undefined {
+  let model: string | null | undefined;
+  for (const event of runtime.getSessionControlEvents?.() ?? []) {
+    if ((event.type === 'session_started' || event.type === 'session_info') && event.data.model !== undefined) {
+      model = event.data.model;
+    } else if (event.type === 'model_changed') {
+      model = event.data.modelId;
+    }
+  }
+  return model;
+}
+
+function liveRunningModel(
+  pending: RuntimePendingSnapshot,
+  runtime: AgentRuntime,
+  reg: { model?: string | null },
+): string | null | undefined {
+  if (pending.activeModel !== undefined) return pending.activeModel;
+  const fromControls = controlEventModel(runtime);
+  if (fromControls !== undefined) return fromControls;
+  return reg.model;
+}
+
 async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger): Promise<void> {
   if (inProgress.has(agentId)) return;
 
@@ -113,11 +136,13 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
   inProgress.add(agentId);
   try {
     const now = nowFn();
+    const runningModel = liveRunningModel(initialPending, runtime, reg);
     const selection = await resolveDurableAgentWakeProvider({
       agentId,
       projectPath: reg.projectPath,
       config,
       currentProvider: reg.orchestrator,
+      ...(runningModel !== undefined && { runningModel }),
       now,
     });
     if (selection.action !== 'switch' || selection.provider === reg.orchestrator) {
