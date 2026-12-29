@@ -814,6 +814,23 @@ describe('provider-move-bootstrap (#4765)', () => {
         previousModel: '  DEFAULT ',
       });
       expect('previousModel' in upperDefault).toBe(false);
+
+      // Out-of-range finite numeric movedAt falls back safely to current ISO timestamp; string movedAt is sanitized.
+      const outOfRange = buildProviderMoveProvenance({
+        previousProvider: 'claude-code',
+        targetProvider: 'codex-cli',
+        reason: 'quota_failover',
+        movedAt: 1e20,
+      });
+      expect(Number.isNaN(Date.parse(outOfRange.movedAt))).toBe(false);
+
+      const sanitizedMovedAt = buildProviderMoveProvenance({
+        previousProvider: 'claude-code',
+        targetProvider: 'codex-cli',
+        reason: 'quota_failover',
+        movedAt: '2026-12-29T12:00:00.000Z\x07\x1b[31m',
+      });
+      expect(sanitizedMovedAt.movedAt).toBe('2026-12-29T12:00:00.000Z');
     });
 
     it('merges and deduplicates preserved queued messages in order and enforces strictCount when requested', async () => {
@@ -842,7 +859,9 @@ describe('provider-move-bootstrap (#4765)', () => {
       expect(noop.savedCount).toBe(3);
       expect(noop.totalCount).toBe(3);
 
-      // Strict count throws when byte budget trims messages.
+      // Strict count throws BEFORE writing disk when byte budget trims messages or an empty item would be dropped,
+      // leaving existing preserved-queue.json completely untouched.
+      const beforeReject = await readPreservedQueue('agent-1');
       const oversized = Array.from({ length: 40 }, (_, i) => ({
         messageId: `big-${i}`,
         source: 'user' as const,
@@ -850,6 +869,13 @@ describe('provider-move-bootstrap (#4765)', () => {
         text: `payload-${i}-${'x'.repeat(950)}`,
       }));
       await expect(preserveQueuedMessagesForMove('agent-1', oversized, { strictCount: true })).rejects.toThrow();
+      expect(await readPreservedQueue('agent-1')).toEqual(beforeReject);
+      expect((await readPreservedQueue('agent-1')).map((m) => m.messageId)).toEqual(['m1', 'm2', 'm3']);
+
+      await expect(preserveQueuedMessagesForMove('agent-1', [
+        { messageId: 'empty-strict', source: 'user', queuedAt: 999, text: '   \x07  ' },
+      ], { strictCount: true })).rejects.toThrow();
+      expect(await readPreservedQueue('agent-1')).toEqual(beforeReject);
     });
 
     it('includes read_move_transcript wake guidance only when a saved sessionId exists', async () => {
@@ -1006,6 +1032,44 @@ describe('provider-move-bootstrap (#4765)', () => {
       expect(await readMoveTranscriptPage('agent-1', { sessionId: session, beforeSeq: Number.NaN })).toEqual({
         sessionId: session, items: [], hasMore: false, nextBeforeSeq: null, truncated: false,
       });
+    });
+
+    it('handles 4,000 streamed assistant chunks in linear time without redacting per chunk and scopes truncated to kept items', async () => {
+      const session = 'sess-4k-chunks';
+      const fakeKey = 'sk-ant-api03-EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE';
+      // Older item that exceeds maxEventChars (200), followed by a 4,000-chunk assistant reply and a short newest turn.
+      await appendChatEvent(makeEvent(1, 'user_message', { source: 'user', content: [{ type: 'text', text: `OLD-${'z'.repeat(400)}` }] }, session));
+      for (let i = 0; i < 3998; i++) {
+        const chunk = i === 0 ? `HEAD:${fakeKey}:` : `chunk-${String(i).padStart(4, '0')}-abcdef `;
+        await appendChatEvent(makeEvent(i + 2, 'agent_message_chunk', { messageId: 'big-stream', text: chunk }, session));
+      }
+      await appendChatEvent(makeEvent(4000, 'user_message', { source: 'user', content: [{ type: 'text', text: 'Short final turn' }] }, session));
+      await flushTranscript('agent-1');
+
+      // Page containing only the short newest item must report truncated: false even though older items exceed maxEventChars.
+      const newestOnly = await readMoveTranscriptPage('agent-1', { sessionId: session, limit: 1, maxEventChars: 200 });
+      expect(newestOnly.items).toEqual([{ seq: 4000, kind: 'user', text: 'Short final turn' }]);
+      expect(newestOnly.hasMore).toBe(true);
+      expect(newestOnly.nextBeforeSeq).toBe(4000);
+      expect(newestOnly.truncated).toBe(false);
+
+      // Reading the 4,000-chunk assistant reply must finish quickly in linear time and redact the secret.
+      const t0 = performance.now();
+      const streamedPage = await readMoveTranscriptPage('agent-1', {
+        sessionId: session, beforeSeq: newestOnly.nextBeforeSeq!, limit: 1, maxEventChars: 200,
+      });
+      const elapsedMs = performance.now() - t0;
+
+      expect(streamedPage.items).toHaveLength(1);
+      expect(streamedPage.items[0].seq).toBe(2);
+      expect(streamedPage.items[0].kind).toBe('assistant');
+      expect(streamedPage.items[0].text).toContain('HEAD:');
+      expect(streamedPage.items[0].text).not.toContain(fakeKey);
+      expect(streamedPage.items[0].text.length).toBeLessThanOrEqual(200);
+      expect(streamedPage.truncated).toBe(true);
+      expect(streamedPage.hasMore).toBe(true);
+      expect(streamedPage.nextBeforeSeq).toBe(2);
+      expect(elapsedMs).toBeLessThan(2_000);
     });
   });
 });

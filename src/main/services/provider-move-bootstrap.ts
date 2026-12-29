@@ -141,11 +141,16 @@ export function isValidMoveTranscriptSessionId(value: unknown): value is string 
  * `'default'` and blanks), optional metadata, and defaults `bootstrapPending: true`.
  */
 export function buildProviderMoveProvenance(input: BuildProviderMoveProvenanceInput): ProviderMoveProvenance {
-  const movedAt = typeof input.movedAt === 'number' && Number.isFinite(input.movedAt)
-    ? new Date(input.movedAt).toISOString()
-    : typeof input.movedAt === 'string' && input.movedAt.trim()
-      ? input.movedAt.trim()
-      : new Date().toISOString();
+  let movedAt: string;
+  if (typeof input.movedAt === 'number' && Number.isFinite(input.movedAt)) {
+    const parsed = new Date(input.movedAt);
+    movedAt = Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
+  } else if (typeof input.movedAt === 'string') {
+    const cleaned = sanitizeText(input.movedAt, 64).text;
+    movedAt = cleaned || new Date().toISOString();
+  } else {
+    movedAt = new Date().toISOString();
+  }
   const reason = sanitizeText(input.reason, 128).text || 'provider_move';
 
   const rawModel = typeof input.previousModel === 'string' ? input.previousModel.trim() : '';
@@ -174,10 +179,41 @@ export function buildProviderMoveProvenance(input: BuildProviderMoveProvenanceIn
   };
 }
 
+function buildPreservedQueuePayload(messages: readonly PreservedQueuedMessage[]): {
+  bounded: PreservedQueuedMessage[];
+  payload: string;
+  droppedCount: number;
+} {
+  const bounded: PreservedQueuedMessage[] = [];
+  let droppedCount = 0;
+  for (const item of messages) {
+    const clean = sanitizeText(item.text, MAX_PRESERVED_MESSAGE_CHARS).text;
+    if (!clean) {
+      droppedCount++;
+      continue;
+    }
+    bounded.push({
+      messageId: sanitizeText(String(item.messageId ?? ''), 128).text || `q_${bounded.length + 1}`,
+      source: VALID_SOURCES.has(item.source) ? item.source : 'user',
+      queuedAt: typeof item.queuedAt === 'number' && Number.isFinite(item.queuedAt) ? item.queuedAt : Date.now(),
+      text: clean,
+    });
+  }
+  let payload = JSON.stringify({ version: 1, messages: bounded });
+  while (bounded.length > 0 && Buffer.byteLength(payload, 'utf8') > MAX_PRESERVED_FILE_BYTES) {
+    bounded.shift();
+    droppedCount++;
+    payload = JSON.stringify({ version: 1, messages: bounded });
+  }
+  return { bounded, payload, droppedCount };
+}
+
 /**
  * Merge newly frozen queued messages with any existing preserved queue on disk,
  * deduplicating by `messageId` in order (`[...prior, ...newlyFrozen]`) and writing
  * bounded, credential-redacted messages back to disk.
+ * When `strictCount` is true, validates byte budget and non-empty items BEFORE
+ * writing to disk so an overflow never destroys existing preserved messages.
  */
 export async function preserveQueuedMessagesForMove(
   agentId: string,
@@ -198,30 +234,19 @@ export async function preserveQueuedMessagesForMove(
     }
     merged.push(message);
   }
-  const savedCount = await savePreservedQueue(agentId, merged);
-  if (options.strictCount && savedCount !== merged.length) {
-    throw new Error('Queued work exceeds what can be preserved safely.');
-  }
+  const savedCount = await savePreservedQueue(agentId, merged, { strictCount: options.strictCount });
   return { priorQueue, savedCount, totalCount: merged.length };
 }
 
-export async function savePreservedQueue(agentId: string, messages: readonly PreservedQueuedMessage[]): Promise<number> {
+export async function savePreservedQueue(
+  agentId: string,
+  messages: readonly PreservedQueuedMessage[],
+  options: { strictCount?: boolean } = {},
+): Promise<number> {
   if (!messages.length) return 0;
-  const bounded: PreservedQueuedMessage[] = [];
-  for (const item of messages) {
-    const clean = sanitizeText(item.text, MAX_PRESERVED_MESSAGE_CHARS).text;
-    if (!clean) continue;
-    bounded.push({
-      messageId: sanitizeText(String(item.messageId ?? ''), 128).text || `q_${bounded.length + 1}`,
-      source: VALID_SOURCES.has(item.source) ? item.source : 'user',
-      queuedAt: typeof item.queuedAt === 'number' && Number.isFinite(item.queuedAt) ? item.queuedAt : Date.now(),
-      text: clean,
-    });
-  }
-  let payload = JSON.stringify({ version: 1, messages: bounded });
-  while (bounded.length > 0 && Buffer.byteLength(payload, 'utf8') > MAX_PRESERVED_FILE_BYTES) {
-    bounded.shift();
-    payload = JSON.stringify({ version: 1, messages: bounded });
+  const { bounded, payload, droppedCount } = buildPreservedQueuePayload(messages);
+  if (options.strictCount && (droppedCount > 0 || bounded.length !== messages.length)) {
+    throw new Error('Queued work exceeds what can be preserved safely.');
   }
   if (!bounded.length) return 0;
 
@@ -354,25 +379,27 @@ function isFoldableChatEvent(event: ChatEvent): ChatEvent | null {
   return FOLDABLE_EVENT_TYPES.has(event.type) ? event : null;
 }
 
-function foldTranscriptEvents(events: readonly ChatEvent[], maxEventChars: number): { items: MoveTranscriptItem[]; truncated: boolean } {
-  const items: MoveTranscriptItem[] = [];
+interface FoldedTranscriptItem extends MoveTranscriptItem {
+  truncated: boolean;
+}
+
+interface RawFoldedEntry {
+  seq: number;
+  kind: MoveTranscriptItem['kind'];
+  text?: string;
+  assistantId?: string;
+  toolCallId?: string;
+}
+
+function foldTranscriptEvents(
+  events: readonly ChatEvent[],
+  maxEventChars: number,
+): { items: FoldedTranscriptItem[]; truncated: boolean } {
+  const rawItems: RawFoldedEntry[] = [];
   const assistantIndex = new Map<string, number>();
-  const assistantBuffers = new Map<string, string>();
+  const assistantChunks = new Map<string, string[]>();
   const toolIndex = new Map<string, number>();
   const toolMeta = new Map<string, { title: string; status: string; error?: string }>();
-  let truncated = false;
-
-  const sanitized = (seq: number, kind: MoveTranscriptItem['kind'], raw: string): MoveTranscriptItem => {
-    const s = sanitizeText(raw, maxEventChars);
-    if (s.truncated) truncated = true;
-    return { seq, kind, text: s.text };
-  };
-  /** Replaces the item already listed under this id (preserving its earliest seq), or adds one. */
-  const put = (index: Map<string, number>, id: string, item: MoveTranscriptItem) => {
-    const idx = index.get(id);
-    if (idx !== undefined) items[idx] = { ...item, seq: items[idx].seq };
-    else index.set(id, items.push(item) - 1);
-  };
 
   for (const event of events) {
     switch (event.type) {
@@ -381,44 +408,53 @@ function foldTranscriptEvents(events: readonly ChatEvent[], maxEventChars: numbe
           .map((c) => (c.type === 'text' ? c.text : c.type === 'file' ? `[file: ${c.name || c.path}]` : ''))
           .filter(Boolean)
           .join('\n');
-        if (raw.trim()) items.push(sanitized(event.seq, 'user', raw));
+        if (raw.trim()) rawItems.push({ seq: event.seq, kind: 'user', text: raw });
         break;
       }
       case 'agent_message_chunk': {
         const id = event.data.messageId;
-        const next = (assistantBuffers.get(id) ?? '') + event.data.text;
-        assistantBuffers.set(id, next);
-        put(assistantIndex, id, sanitized(event.seq, 'assistant', next));
+        let chunks = assistantChunks.get(id);
+        if (!chunks) {
+          chunks = [];
+          assistantChunks.set(id, chunks);
+        }
+        chunks.push(event.data.text);
+        if (!assistantIndex.has(id)) {
+          assistantIndex.set(id, rawItems.push({ seq: event.seq, kind: 'assistant', assistantId: id }) - 1);
+        }
         break;
       }
       case 'agent_message': {
         const id = event.data.messageId;
-        assistantBuffers.set(id, event.data.text);
-        const item = sanitized(event.seq, 'assistant', event.data.text);
-        if (item.text || assistantIndex.has(id)) put(assistantIndex, id, item);
+        assistantChunks.set(id, [event.data.text]);
+        if (!assistantIndex.has(id) && event.data.text.trim()) {
+          assistantIndex.set(id, rawItems.push({ seq: event.seq, kind: 'assistant', assistantId: id }) - 1);
+        }
         break;
       }
       case 'tool_call': {
         const id = event.data.toolCallId;
-        const meta = { title: event.data.title || id, status: event.data.status };
-        toolMeta.set(id, meta);
-        toolIndex.set(id, items.push(sanitized(event.seq, 'tool', `${meta.title} (${meta.status})`)) - 1);
+        toolMeta.set(id, { title: event.data.title || id, status: event.data.status });
+        if (!toolIndex.has(id)) {
+          toolIndex.set(id, rawItems.push({ seq: event.seq, kind: 'tool', toolCallId: id }) - 1);
+        }
         break;
       }
       case 'tool_call_update': {
         const id = event.data.toolCallId;
         const prev = toolMeta.get(id) ?? { title: event.data.title || id, status: 'in_progress' };
-        const meta = {
+        toolMeta.set(id, {
           title: event.data.title ?? prev.title,
           status: event.data.status ?? prev.status,
           error: event.data.error ?? prev.error,
-        };
-        toolMeta.set(id, meta);
-        put(toolIndex, id, sanitized(event.seq, 'tool', `${meta.title} (${meta.status}${meta.error ? `: ${meta.error}` : ''})`));
+        });
+        if (!toolIndex.has(id)) {
+          toolIndex.set(id, rawItems.push({ seq: event.seq, kind: 'tool', toolCallId: id }) - 1);
+        }
         break;
       }
       case 'error': {
-        if (event.data.message?.trim()) items.push(sanitized(event.seq, 'error', event.data.message));
+        if (event.data.message?.trim()) rawItems.push({ seq: event.seq, kind: 'error', text: event.data.message });
         break;
       }
       default:
@@ -426,7 +462,26 @@ function foldTranscriptEvents(events: readonly ChatEvent[], maxEventChars: numbe
     }
   }
 
-  return { items: items.filter((item) => item.text.length > 0), truncated };
+  // Finalize in linear time: run control-char stripping + credential redaction once per folded item.
+  const items: FoldedTranscriptItem[] = [];
+  let truncated = false;
+  for (const entry of rawItems) {
+    let raw: string;
+    if (entry.assistantId !== undefined) {
+      raw = (assistantChunks.get(entry.assistantId) ?? []).join('');
+    } else if (entry.toolCallId !== undefined) {
+      const meta = toolMeta.get(entry.toolCallId);
+      raw = meta ? `${meta.title} (${meta.status}${meta.error ? `: ${meta.error}` : ''})` : '';
+    } else {
+      raw = entry.text ?? '';
+    }
+    const s = sanitizeText(raw, maxEventChars);
+    if (!s.text) continue;
+    if (s.truncated) truncated = true;
+    items.push({ seq: entry.seq, kind: entry.kind, text: s.text, truncated: s.truncated });
+  }
+
+  return { items, truncated };
 }
 
 /**
@@ -497,6 +552,35 @@ export async function readMoveTranscriptPage(
     let rawHasOlder = false;
     let rawCapped = false;
 
+    // Cheaply track distinct folded item count per raw batch without regex redaction or re-folding.
+    const seenMessageIds = new Set<string>();
+    const seenToolCallIds = new Set<string>();
+    let standaloneCount = 0;
+    const countChunkEvents = (events: readonly ChatEvent[]): void => {
+      for (const event of events) {
+        switch (event.type) {
+          case 'user_message':
+            if (event.data.content.some((c) => (c.type === 'text' && c.text.trim().length > 0) || c.type === 'file')) {
+              standaloneCount++;
+            }
+            break;
+          case 'agent_message_chunk':
+          case 'agent_message':
+            if (event.data.text.trim().length > 0) seenMessageIds.add(event.data.messageId);
+            break;
+          case 'tool_call':
+          case 'tool_call_update':
+            seenToolCallIds.add(event.data.toolCallId);
+            break;
+          case 'error':
+            if (event.data.message?.trim()) standaloneCount++;
+            break;
+          default:
+            break;
+        }
+      }
+    };
+
     while (true) {
       const chunkLimit = Math.min(Math.max(READ_TRANSCRIPT_PAGE_MIN_RAW, limit * 25), READ_TRANSCRIPT_PAGE_MAX_RAW - totalRaw);
       if (chunkLimit <= 0) {
@@ -518,12 +602,10 @@ export async function readMoveTranscriptPage(
       collectedChunks.push(pageEvents);
       totalRaw += pageEvents.length;
       rawHasOlder = moreInFile;
+      countChunkEvents(pageEvents);
 
       if (!moreInFile) break;
-
-      const combinedSoFar = collectedChunks.slice().reverse().flat();
-      const foldedSoFar = foldTranscriptEvents(combinedSoFar, maxEventChars);
-      if (foldedSoFar.items.length > limit) break;
+      if (standaloneCount + seenMessageIds.size + seenToolCallIds.size > limit) break;
 
       const oldestSeq = pageEvents[0].seq;
       if (cursorBeforeSeq !== undefined && oldestSeq >= cursorBeforeSeq) {
@@ -541,15 +623,15 @@ export async function readMoveTranscriptPage(
     const folded = foldTranscriptEvents(combined, maxEventChars);
     let items = folded.items;
     let hasMore = rawHasOlder;
-    let truncated = folded.truncated || rawCapped;
 
     if (items.length > limit) {
       items = items.slice(-limit);
       hasMore = true;
     }
 
-    const kept: MoveTranscriptItem[] = [];
+    const kept: FoldedTranscriptItem[] = [];
     let usedChars = 0;
+    let maxCharsTruncated = false;
     for (let i = items.length - 1; i >= 0; i--) {
       const item = items[i];
       if (usedChars + item.text.length <= maxChars) {
@@ -558,24 +640,25 @@ export async function readMoveTranscriptPage(
       } else {
         if (kept.length === 0) {
           const clamped = sanitizeText(item.text, maxChars);
-          if (clamped.text) kept.push({ seq: item.seq, kind: item.kind, text: clamped.text });
+          if (clamped.text) kept.push({ seq: item.seq, kind: item.kind, text: clamped.text, truncated: true });
           if (i > 0) hasMore = true;
         } else {
           hasMore = true;
         }
-        truncated = true;
+        maxCharsTruncated = true;
         break;
       }
     }
     kept.reverse();
 
+    const truncated = rawCapped || maxCharsTruncated || kept.some((item) => item.truncated);
     const nextBeforeSeq = hasMore
       ? (kept.length > 0 ? kept[0].seq : (combined[0]?.seq ?? null))
       : null;
 
     return {
       sessionId: resolvedSessionId,
-      items: kept,
+      items: kept.map(({ seq, kind, text }) => ({ seq, kind, text })),
       hasMore: nextBeforeSeq !== null,
       nextBeforeSeq,
       truncated,
