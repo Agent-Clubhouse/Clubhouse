@@ -28,7 +28,7 @@ import { removeTempDir } from './e2e-cleanup';
 export const PROFILE_DIR_PREFIX = 'clubhouse-e2e-';
 
 /** Env vars the launch primitive owns; a test may not set them via `env`. */
-export const RESERVED_ENV_KEYS = ['CLUBHOUSE_USER_DATA', 'CLUBHOUSE_DISABLE_AUTO_UPDATE'] as const;
+export const RESERVED_ENV_KEYS = ['CLUBHOUSE_USER_DATA', 'CLUBHOUSE_DISABLE_AUTO_UPDATE', 'CLUBHOUSE_NO_STARTUP_DEVTOOLS'] as const;
 
 export interface DisposableProfile {
   /** Passed to the app as `CLUBHOUSE_USER_DATA` (userData and app home). */
@@ -188,5 +188,8 @@ export function buildLaunchEnv(baseEnv: NodeJS.ProcessEnv, opts: LaunchEnvOption
   // focus clicks, canvas context menus). Belt-and-suspenders with the
   // isPackaged gate — this also covers a packaged smoke-test launch.
   env.CLUBHOUSE_DISABLE_AUTO_UPDATE = '1';
+  // E2E runs unpackaged, which opens DevTools in a window of its own. As it
+  // opened it could take keyboard focus from the page, so a key press was lost.
+  env.CLUBHOUSE_NO_STARTUP_DEVTOOLS = '1';
   return env;
 }

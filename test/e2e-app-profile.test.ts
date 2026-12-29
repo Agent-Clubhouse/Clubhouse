@@ -199,11 +199,12 @@ describe('seedProfile', () => {
 });
 
 describe('buildLaunchEnv', () => {
-  it('points the app at the profile and disables auto-update', () => {
+  it('points the app at the profile, and disables auto-update and startup DevTools', () => {
     const profile = createDisposableProfile({ tmpDir: sandbox });
     const env = buildLaunchEnv({ PATH: '/bin' }, { profile });
     expect(env.CLUBHOUSE_USER_DATA).toBe(profile.userDataDir);
     expect(env.CLUBHOUSE_DISABLE_AUTO_UPDATE).toBe('1');
+    expect(env.CLUBHOUSE_NO_STARTUP_DEVTOOLS).toBe('1');
     expect(env.PATH).toBe('/bin');
   });
 
@@ -232,7 +233,7 @@ describe('buildLaunchEnv', () => {
       },
       { profile },
     );
-    expect(Object.keys(env).filter((key) => /^clubhouse_/i.test(key)).sort()).toEqual(['CLUBHOUSE_DISABLE_AUTO_UPDATE', 'CLUBHOUSE_USER_DATA']);
+    expect(Object.keys(env).filter((key) => /^clubhouse_/i.test(key)).sort()).toEqual(['CLUBHOUSE_DISABLE_AUTO_UPDATE', 'CLUBHOUSE_NO_STARTUP_DEVTOOLS', 'CLUBHOUSE_USER_DATA']);
     expect(env.PATH).toBe('/bin');
   });
 
@@ -253,7 +254,7 @@ describe('buildLaunchEnv', () => {
     expect(env.PATH).toBe('/fakes:/bin');
   });
 
-  it.each(['CLUBHOUSE_USER_DATA', 'CLUBHOUSE_DISABLE_AUTO_UPDATE'])('refuses an env override of %s', (key) => {
+  it.each(['CLUBHOUSE_USER_DATA', 'CLUBHOUSE_DISABLE_AUTO_UPDATE', 'CLUBHOUSE_NO_STARTUP_DEVTOOLS'])('refuses an env override of %s', (key) => {
     const profile = createDisposableProfile({ tmpDir: sandbox });
     expect(() => buildLaunchEnv({}, { profile, env: { [key]: 'x' } })).toThrow(new RegExp(key));
   });
