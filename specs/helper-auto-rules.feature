@@ -48,3 +48,16 @@ Feature: Helper Auto rules
     Then it chooses Codex
     And the decision shows no applied rule
     And the expired preference can still be reviewed on Desktop
+
+  Scenario: Deleting the last rule after approval keeps remaining expired rules valid across restart
+    Given two expired rules and one active Codex rule are saved on Desktop
+    And deleting the active rule waits for app settings approval
+    When I approve deleting the last rule
+    Then the active rule is removed and the settings revision advances
+    And the two expired rules remain intact and readable after restart
+
+  Scenario: Deleting a rule with an outdated revision is refused without changing saved rules
+    Given two expired rules and one active Codex rule are saved on Desktop
+    When a rule deletion is approved using an outdated settings revision
+    Then the deletion is refused as out of date
+    And the saved rules and settings revision remain unchanged
