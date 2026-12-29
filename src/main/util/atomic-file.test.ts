@@ -7,6 +7,7 @@ import {
   RENAME_RETRY_DELAYS_MS,
   _setRenameSleepForTesting,
   _setRenameSyncSleepForTesting,
+  removeStrandedTempFile,
   renameSyncWithRetry,
   renameWithRetry,
   replaceFile,
@@ -539,6 +540,34 @@ describe('caller-owned rename recovery', () => {
 });
 
 describe('stranded temp files', () => {
+  it.each([
+    ['first attempt', 0],
+    ['retry', 1],
+  ] as const)('checks the current parent before cleanup on the %s', async (_label, priorAttempts) => {
+    const file = path.join(directory, '.state.json.tmp-4242-1');
+    fs.writeFileSync(file, 'staged');
+    const otherParent = fs.lstatSync(fs.mkdtempSync(path.join(directory, 'other-')));
+    const lstat = fs.promises.lstat;
+    let inspections = 0;
+    vi.spyOn(fs.promises, 'lstat').mockImplementation((async (name: fs.PathLike) => {
+      if (name === directory && inspections > priorAttempts) return otherParent;
+      const stat = await lstat(name);
+      if (name === file) inspections++;
+      return stat;
+    }) as typeof lstat);
+    const unlink = vi.spyOn(fs.promises, 'unlink').mockResolvedValue(undefined);
+    if (priorAttempts) {
+      unlink.mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+    }
+    const restoreSleep = _setRenameSleepForTesting(async () => {});
+    try {
+      await expect(removeStrandedTempFile(file)).rejects.toThrow('Temporary file parent changed during cleanup.');
+      expect(unlink).toHaveBeenCalledTimes(priorAttempts);
+    } finally {
+      restoreSleep();
+    }
+  });
+
   it.each([true, false])('classifies a file while exclusive create is pending (collision: %s)', async (collision) => {
     const file = path.join(directory, 'state.json');
     const open = fs.promises.open;

@@ -99,16 +99,19 @@ export async function removeStrandedTempFile(file: string): Promise<void> {
   const parent = await fs.promises.lstat(directory);
   if (!parent.isDirectory()) throw new Error('Temporary file parent must be a directory.');
   for (let attempt = 0; ; attempt++) {
-    if (attempt > 0) {
+    let checkingParent = false;
+    try {
+      const ordinary = await isOrdinaryFile(file);
+      checkingParent = true;
       const current = await fs.promises.lstat(directory);
       if (!current.isDirectory() || current.dev !== parent.dev || current.ino !== parent.ino) {
         throw new Error('Temporary file parent changed during cleanup.');
       }
-    }
-    try {
-      if (await isOrdinaryFile(file) && !liveTempFiles.has(file)) await fs.promises.unlink(file);
+      checkingParent = false;
+      if (ordinary && !liveTempFiles.has(file)) await fs.promises.unlink(file);
       return;
     } catch (err) {
+      if (checkingParent) throw err;
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
       if (attempt >= STRANDED_RETRIES) throw err;
       await renameSleep(STRANDED_RETRY_DELAY_MS);
