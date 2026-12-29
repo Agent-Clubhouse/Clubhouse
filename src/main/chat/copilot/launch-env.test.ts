@@ -2,7 +2,7 @@
  * What each Copilot launch path puts in the child env. Spawn and the SDK are
  * faked. process.env is synthetic throughout, so a failure prints no real value.
  */
-import { spawn } from 'child_process';
+import { spawn, type ChildProcess } from 'child_process';
 import { EventEmitter } from 'events';
 import * as os from 'os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +11,11 @@ import { INHERITED_AGENT_ENV_VARS } from '../../util/shell';
 
 const fake = vi.hoisted(() => ({ authenticated: true, configs: [] as any[] }));
 vi.mock('child_process', async (importOriginal) => ({ ...(await importOriginal<typeof import('child_process')>()), spawn: vi.fn() }));
+// A fake child has no PID. Give its group a stop that reaches the fake kill
+// without ever signalling a process on the host.
+vi.mock('./process-group', () => ({
+  ownProcessGroup: (child: ChildProcess) => ({ stop: async () => { child.kill(); } }),
+}));
 vi.mock('./sdk-loader', () => ({
   loadCopilotSdk: async () => ({
     RuntimeConnection: { forTcp: () => ({}) },
@@ -18,12 +23,12 @@ vi.mock('./sdk-loader', () => ({
       start = async () => {};
       getStatus = async () => ({ version: 'fixture' });
       getAuthStatus = async () => ({ isAuthenticated: fake.authenticated });
-      listModels = async () => [];
+      listModels = async () => [] as const;
       createSession = async (config: unknown) => {
         fake.configs.push(config);
         return {
           sessionId: 'fake-session',
-          rpc: { mode: { set: async () => {} }, model: { getCurrent: async () => ({ modelId: 'fake' }) }, commands: { list: async () => ({ commands: [] }) } },
+          rpc: { mode: { set: async () => {} }, model: { getCurrent: async () => ({ modelId: 'fake' }) }, commands: { list: async () => ({ commands: [] as const }) } },
           disconnect: async () => {},
         };
       };
@@ -51,7 +56,7 @@ function parentEnv(): NodeJS.ProcessEnv {
 }
 
 /** A launch env as callers build it, with a marker of its own that must not pass. */
-const launchEnv = (): Record<string, string> => ({
+const launchEnv = () => ({
   PATH: 'synthetic-path',
   SYNTHETIC_PROFILE: 'profile',
   CLAUDECODE: 'carried-by-caller',
@@ -73,6 +78,7 @@ function expectNoParentOnlyMarkers(env: NodeJS.ProcessEnv): void {
 }
 
 let originalEnv: NodeJS.ProcessEnv;
+const closed = vi.fn();
 
 beforeEach(() => {
   originalEnv = process.env;
@@ -81,9 +87,16 @@ beforeEach(() => {
   fake.configs.length = 0;
   vi.mocked(spawn).mockReset().mockImplementation((() => {
     const child = Object.assign(new EventEmitter(), {
-      stdout: new EventEmitter(), stderr: new EventEmitter(), exitCode: null, signalCode: null, pid: undefined,
-      kill: () => { child.emit('close', 0); return true; },
+      stdout: new EventEmitter(), stderr: new EventEmitter(), exitCode: null as number | null, signalCode: null, pid: undefined,
+      kill: () => {
+        if (child.exitCode != null) return false;
+        child.exitCode = 0;
+        child.emit('exit', 0, null);
+        child.emit('close', 0, null);
+        return true;
+      },
     });
+    child.once('close', closed);
     queueMicrotask(() => child.stdout.emit('data', Buffer.from('listening on port 1234')));
     return child;
   }) as unknown as typeof spawn);
@@ -91,6 +104,7 @@ beforeEach(() => {
 
 afterEach(() => {
   process.env = originalEnv;
+  expect(closed).toHaveBeenCalledTimes(vi.mocked(spawn).mock.calls.length);
 });
 
 const LAUNCHES: Array<[string, (env: Record<string, string>) => Promise<void>]> = [

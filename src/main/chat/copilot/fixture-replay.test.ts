@@ -7,7 +7,7 @@ import * as fs from 'fs';
 import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatDriverSession, ChatDriverStartOptions } from '../../../shared/chat/runtime';
 import { EventLog, chatFixturePath, createFakeCli, writeFakeCliShims, type FakeCli } from '../../orchestrators/adapters/testing/fake-cli';
 import { launchCopilotServer } from './launch';
@@ -107,6 +107,27 @@ async function expectStopped(fake: FakeCli): Promise<void> {
 }
 
 const say = (session: ChatDriverSession, text: string) => session.send([{ type: 'text', text }], 'prompt');
+
+/** Fail writes before the SDK hears of the break. Restore the socket before fixture teardown sends its own requests. */
+async function withBrokenPipe(session: ChatDriverSession, run: () => Promise<void>): Promise<void> {
+  const { client } = session as unknown as { client: { socket: net.Socket } };
+  const write = vi.spyOn(client.socket, 'write').mockImplementation((...args: unknown[]) => {
+    const callback = args.at(-1) as (err: Error) => void;
+    callback(new Error('write EPIPE'));
+    return false;
+  });
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    await run();
+    expect(write).toHaveBeenCalled();
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    write.mockRestore();
+  }
+  expect(unhandled).toEqual([]);
+}
 
 describe('fake child environment', { timeout: 30_000 }, () => {
   it('strips inherited credential sentinels for probe and session start', async () => {
@@ -386,7 +407,8 @@ describe('CopilotSdkChatDriver sessions against fake Copilot', { timeout: 30_000
     expect(await drafts.waitFor({ type: 'agent_message' })).toMatchObject({ data: { text: expect.stringContaining('Session Info') } });
     expect(await drafts.waitFor({ type: 'turn_ended' })).toMatchObject({ data: { stopReason: 'end_turn' } });
     await say(session, '/compact');
-    expect(await drafts.waitFor({ type: 'notice', data: { code: 'command_failed' } })).toMatchObject({ data: { message: '/compact: Nothing to compact.' } });
+    const refusal = await drafts.waitFor((draft) => draft.type === 'notice' && draft.data.code === 'command_failed');
+    expect(refusal).toMatchObject({ data: { message: '/compact: Nothing to compact.' } });
     await expectComplete(session, fake);
   });
 
@@ -468,51 +490,27 @@ describe('CopilotSdkChatDriver sessions against fake Copilot', { timeout: 30_000
 
   it('closing just after the connection breaks raises no unhandled rejection', async () => {
     const { session } = await start('multi-turn');
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown) => unhandled.push(reason);
-    process.on('unhandledRejection', onUnhandled);
-    try {
-      // The CLI has just died: writes fail, but the connection hasn't heard yet.
-      const { client, server } = session as unknown as { client: { socket: net.Socket }; server: { kill(): Promise<void> } };
-      client.socket.write = ((...args: unknown[]) => {
-        const callback = args.at(-1) as (err: Error) => void;
-        callback(new Error('write EPIPE'));
-        return false;
-      }) as typeof client.socket.write;
+    await withBrokenPipe(session, async () => {
+      const { server } = session as unknown as { server: { kill(): Promise<void> } };
       const closing = session.close();
       void server.kill();
       await closing;
       await new Promise((resolve) => setImmediate(resolve));
-    } finally {
-      process.off('unhandledRejection', onUnhandled);
-    }
-    expect(unhandled).toEqual([]);
+    });
   });
 
   it('a send just after the connection breaks fails through its own promise and leaves no stray rejection (#2706)', async () => {
     const { session } = await start('multi-turn');
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown) => unhandled.push(reason);
-    process.on('unhandledRejection', onUnhandled);
-    try {
-      const { client } = session as unknown as { client: { socket: net.Socket } };
-      client.socket.write = ((...args: unknown[]) => {
-        const callback = args.at(-1) as (err: Error) => void;
-        callback(new Error('write EPIPE'));
-        return false;
-      }) as typeof client.socket.write;
-      const sent = await say(session, 'Reply with the word one.').then(() => null, (err: unknown) => err);
+    await withBrokenPipe(session, async () => {
+      const sent = await say(session, 'Reply with the word one.').then((): null => null, (err: unknown) => err);
       // The caller's own failure is a normal error, never filtered.
       expect(sent).toBeTruthy();
       expect(isFailedCopilotWrite(sent)).toBe(false);
+      // vscode-jsonrpc 10 only rejects the request's promise. 8.2.1 also left a
+      // second, unhandled copy (failed-writes.ts).
       await new Promise((resolve) => setImmediate(resolve));
       await new Promise((resolve) => setImmediate(resolve));
-    } finally {
-      process.off('unhandledRejection', onUnhandled);
-    }
-    // vscode-jsonrpc 10 only rejects the request's promise; 8.2.1 also left a
-    // second, unhandled copy (failed-writes.ts).
-    expect(unhandled).toEqual([]);
+    });
   });
 
   it('schema-drift: unknown events, fields and requests are tolerated, and the unknown request is refused', async () => {
