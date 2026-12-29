@@ -65,6 +65,7 @@ interface CanvasWorkspaceProps extends
   zoomedViewId: string | null;
   onAddWireDefinition: (entry: McpBindingEntry) => void;
   onRemoveWireDefinition: (agentId: string, targetId: string) => void;
+  onUpdateWireDefinition: (agentId: string, targetId: string, updates: Partial<McpBindingEntry>) => void;
   /** Persisted zone-level wires (zone → target). Source of truth in canvas store. */
   zoneWireDefinitions?: ZoneWireDefinition[];
   onAddZoneWireDefinition?: (wire: Omit<ZoneWireDefinition, 'id'>) => ZoneWireDefinition;

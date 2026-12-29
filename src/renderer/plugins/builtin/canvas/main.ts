@@ -741,6 +741,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
             onAddWireDefinition: actions.addWireDefinition,
             onRemoveWireDefinition: actions.removeWireDefinition,
             onUpdateWireDefinition: actions.updateWireDefinition,
+            onRouteWires: actions.updateWireRoutes,
             zoneWireDefinitions,
             zoneSessionKey: `${activeCanvasId}:${hydrationSeq}`,
             navigationBaseline: reconciledNavigation === navigationHandoff ? undefined : navigationHandoff?.state,

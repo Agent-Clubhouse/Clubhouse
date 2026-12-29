@@ -62,6 +62,7 @@ export interface CanvasState {
   addWireDefinition: (entry: McpBindingEntry) => void;
   removeWireDefinition: (agentId: string, targetId: string) => void;
   updateWireDefinition: (agentId: string, targetId: string, updates: Partial<McpBindingEntry>) => void;
+  updateWireRoutes: (routes: ReadonlyMap<string, ReadonlyMap<string, string>>) => void;
 
   // Zone wire persistence — zone wires are conceptual wires from a zone to a
   // target that expand into per-agent bindings. Persisted + synced alongside

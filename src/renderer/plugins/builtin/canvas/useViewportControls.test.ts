@@ -2,6 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import type React from 'react';
 import { useViewportControls, type ViewportControlsOptions } from './useViewportControls';
+import { workspaceProps } from './__test-utils__/canvas-workspace.qa';
+import { createCanvasStore } from './canvas-store';
 
 function setup() {
   const onViewportChange = vi.fn();
@@ -13,7 +15,6 @@ function setup() {
     layoutCenterId: null,
     onViewportChange,
     onMoveViews: vi.fn(),
-    onUpdateWireDefinition: vi.fn(),
   }, { current: document.createElement('div') }));
   return { result, onViewportChange };
 }
@@ -103,7 +104,6 @@ describe('useViewportControls search focus and pan ref', () => {
       layoutCenterId: null,
       onViewportChange,
       onMoveViews: vi.fn(),
-      onUpdateWireDefinition: vi.fn(),
       onFocusView,
     }, { current: container }));
 
@@ -116,5 +116,76 @@ describe('useViewportControls search focus and pan ref', () => {
     result.current.handleSearchSelect('v1');
     expect(onViewportChange).toHaveBeenCalledWith({ panX: -200, panY: -200, zoom: 1 });
     expect(onFocusView).toHaveBeenCalledWith('v1');
+  });
+});
+
+describe('canvas auto-layout', () => {
+  it('resolves the first matching card and zone and publishes all routes against the latest wires once', async () => {
+    const store = createCanvasStore();
+    const { updateWireDefinition, removeWireDefinition, addWireDefinition } = store.getState();
+    const box = {
+      position: { x: 0, y: 0 }, size: { width: 140, height: 80 },
+      title: '', displayName: '', zIndex: 1, metadata: {},
+    };
+    const wire = (agentId: string, targetId: string) => ({ agentId, targetId, targetKind: 'agent' as const, label: targetId });
+    const first = wire('a:b', 'c');
+    const second = wire('a', 'b:c');
+    const missing = wire('a', 'unknown');
+    const removed = wire('c', 'a');
+    const wireDefinitions = [first, missing, second, removed, first];
+    store.setState({ wireDefinitions });
+    const options = workspaceProps({
+      views: [
+        { ...box, type: 'zone', id: 'z1', themeId: '', containedViewIds: ['one'] },
+        { ...box, type: 'zone', id: 'z2', themeId: '', containedViewIds: ['one', 'a'] },
+        { ...box, type: 'agent', id: 'one', agentId: 'a:b' },
+        { ...box, type: 'agent', id: 'a:b', agentId: 'c' },
+        { ...box, type: 'agent', id: 'a', agentId: 'a:b' },
+        { ...box, type: 'agent', id: 'b:c', agentId: null },
+      ],
+      wireDefinitions, selectedViewId: 'a',
+      onRouteWires: store.getState().updateWireRoutes,
+    });
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
+    try {
+      const layout = vi.mocked(window.clubhouse.canvas.layoutElk).mockResolvedValue({
+        nodes: [{ id: 'one', x: 50, y: 80 }],
+        edges: [
+          { id: 'e3', path: 'old' }, { id: 'e2', path: 'removed' }, { id: 'e1', path: 'second' },
+          { id: 'e0', path: 'first' }, { id: 'e99', path: 'unknown' },
+        ],
+      });
+      const { result } = renderHook(() => useViewportControls(options, { current: null }));
+      await result.current.handleAutolayout({ algorithm: 'radial' });
+      expect(layout).toHaveBeenCalledExactlyOnceWith({
+        cards: [
+          { id: 'one', ...box.size, zoneId: 'z1' }, { id: 'a:b', ...box.size, zoneId: undefined },
+          { id: 'a', ...box.size, zoneId: 'z2' }, { id: 'b:c', ...box.size, zoneId: undefined },
+        ],
+        zones: [{ id: 'z1', ...box.size, childIds: ['one'] }, { id: 'z2', ...box.size, childIds: ['one', 'a'] }],
+        edges: [
+          { id: 'e0', source: 'one', target: 'a:b' }, { id: 'e1', source: 'a', target: 'b:c' },
+          { id: 'e2', source: 'a:b', target: 'a' }, { id: 'e3', source: 'one', target: 'a:b' },
+        ],
+        options: { algorithm: 'radial', direction: undefined, rootId: 'a' },
+      });
+
+      // User edits while the layout is animating must survive the last frame.
+      const edit = { disabledTools: ['broadcast'], instructions: { '*': 'ask' } };
+      updateWireDefinition('a:b', 'c', edit);
+      removeWireDefinition('c', 'a');
+      const added = wire('b:c', 'a');
+      addWireDefinition(added);
+      const published = vi.fn();
+      store.subscribe(published);
+      frames[0](performance.now() + 1000);
+      expect(options.onMoveViews).toHaveBeenCalledWith(new Map([['one', { x: 50, y: 80 }]]));
+      const routed = { ...first, ...edit, routedPath: 'first' };
+      expect(store.getState().wireDefinitions).toEqual([routed, missing, { ...second, routedPath: 'second' }, routed, added]);
+      expect(published).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -6,7 +6,8 @@
  */
 
 import { useCallback, useRef } from 'react';
-import type { CanvasView, ZoneCanvasView, Viewport, Position } from './canvas-types';
+import type { CanvasView, Viewport, Position } from './canvas-types';
+import type { CanvasState } from './canvas-store-state';
 import { zoomTowardPoint, clampZoom, viewportToCenterView, viewportToFitViews, resolveRadialRootId } from './canvas-operations';
 import { useBatchedViewportChange } from './canvas-viewport-batching';
 import type { AutolayoutOptions } from './CanvasControls';
@@ -27,7 +28,8 @@ export interface ViewportControlsOptions {
   layoutCenterId: string | null;
   onViewportChange: (viewport: Viewport) => void;
   onMoveViews: (positions: Map<string, Position>) => void;
-  onUpdateWireDefinition: (agentId: string, targetId: string, updates: Partial<McpBindingEntry>) => void;
+  /** Pop-outs forward moves but do not own the saved wire paths. */
+  onRouteWires?: CanvasState['updateWireRoutes'];
   onFocusView?: (viewId: string) => void;
 }
 
@@ -39,7 +41,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 export function useViewportControls(
   {
     viewport, views, wireDefinitions, selectedViewId, layoutCenterId,
-    onViewportChange, onMoveViews, onUpdateWireDefinition, onFocusView,
+    onViewportChange, onMoveViews, onRouteWires, onFocusView,
   }: ViewportControlsOptions,
   containerRef: React.RefObject<HTMLDivElement | null>,
 ) {
@@ -141,32 +143,30 @@ export function useViewportControls(
   const handleAutolayout = useCallback(async (opts: AutolayoutOptions) => {
     if (views.length === 0) return;
 
-    const zoneViews = views.filter(v => v.type === 'zone') as ZoneCanvasView[];
-    const elkZones = zoneViews.map(z => ({
-      id: z.id,
-      width: z.size.width,
-      height: z.size.height,
-      childIds: z.containedViewIds || [],
-    }));
+    const zoneByCard = new Map<string, string>();
+    const elkZones = views.filter(v => v.type === 'zone').map(z => {
+      const childIds = z.containedViewIds || [];
+      for (const id of childIds) if (!zoneByCard.has(id)) zoneByCard.set(id, z.id);
+      return { id: z.id, width: z.size.width, height: z.size.height, childIds };
+    });
 
     const nonZoneViews = views.filter(v => v.type !== 'zone');
-    const cardIdSet = new Set(nonZoneViews.map(v => v.id));
+    // A wire end can name either a card or an agent. The first matching card wins.
+    const cardByEndpoint = new Map<string, string>();
     const elkCards = nonZoneViews.map(v => {
-      const zoneId = zoneViews.find(z => (z.containedViewIds || []).includes(v.id))?.id;
-      return { id: v.id, width: v.size.width, height: v.size.height, zoneId };
+      if (!cardByEndpoint.has(v.id)) cardByEndpoint.set(v.id, v.id);
+      if ('agentId' in v && v.agentId != null && !cardByEndpoint.has(v.agentId)) cardByEndpoint.set(v.agentId, v.id);
+      return { id: v.id, width: v.size.width, height: v.size.height, zoneId: zoneByCard.get(v.id) };
     });
 
     const edgeIndexToWire: Array<{ agentId: string; targetId: string }> = [];
     const elkEdges: Array<{ id: string; source: string; target: string }> = [];
-    for (let i = 0; i < wireDefinitions.length; i++) {
-      const wire = wireDefinitions[i];
-      const sourceView = nonZoneViews.find(v => (v as any).agentId === wire.agentId || v.id === wire.agentId);
-      const targetView = nonZoneViews.find(v => (v as any).agentId === wire.targetId || v.id === wire.targetId);
-      if (sourceView && targetView && cardIdSet.has(sourceView.id) && cardIdSet.has(targetView.id)) {
-        const edgeId = `e${elkEdges.length}`;
-        elkEdges.push({ id: edgeId, source: sourceView.id, target: targetView.id });
-        edgeIndexToWire.push({ agentId: wire.agentId, targetId: wire.targetId });
-      }
+    for (const { agentId, targetId } of wireDefinitions) {
+      const source = cardByEndpoint.get(agentId);
+      const target = cardByEndpoint.get(targetId);
+      if (source === undefined || target === undefined) continue;
+      elkEdges.push({ id: `e${elkEdges.length}`, source, target });
+      edgeIndexToWire.push({ agentId, targetId });
     }
 
     const rootId = resolveRadialRootId(opts.algorithm, selectedViewId, layoutCenterId);
@@ -183,7 +183,6 @@ export function useViewportControls(
       const startPositions = new Map(nonZoneViews.map(v => [v.id, { ...v.position }]));
       const duration = 500;
       const startTime = performance.now();
-      const wireMap = [...edgeIndexToWire];
 
       function animateStep(now: number) {
         const elapsed = now - startTime;
@@ -198,12 +197,16 @@ export function useViewportControls(
         onMoveViews(positions);
         if (t < 1) {
           requestAnimationFrame(animateStep);
-        } else {
-          for (const edge of result.edges) {
-            const idx = parseInt(edge.id.slice(1));
-            const wire = wireMap[idx];
-            if (wire) onUpdateWireDefinition(wire.agentId, wire.targetId, { routedPath: edge.path });
+        } else if (onRouteWires) {
+          const routes = new Map<string, Map<string, string>>();
+          for (const { id, path } of result.edges) {
+            const wire = edgeIndexToWire[parseInt(id.slice(1))];
+            if (!wire) continue;
+            const targets = routes.get(wire.agentId);
+            if (targets) targets.set(wire.targetId, path);
+            else routes.set(wire.agentId, new Map([[wire.targetId, path]]));
           }
+          if (routes.size) onRouteWires(routes);
         }
       }
 
@@ -211,7 +214,7 @@ export function useViewportControls(
     } catch (err) {
       console.error('[Autolayout] layout failed:', err);
     }
-  }, [views, wireDefinitions, selectedViewId, layoutCenterId, onMoveViews, onUpdateWireDefinition]);
+  }, [views, wireDefinitions, selectedViewId, layoutCenterId, onMoveViews, onRouteWires]);
 
   return {
     handleWheel,

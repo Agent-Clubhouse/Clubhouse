@@ -37,7 +37,8 @@ function closeRemovedTerminal(view: CanvasView, projectId?: string): void {
 }
 
 type EditingAction =
-  | 'addWireDefinition' | 'removeWireDefinition' | 'updateWireDefinition' | 'addZoneWireDefinition' | 'removeZoneWireDefinition' | 'addCanvas'
+  | 'addWireDefinition' | 'removeWireDefinition' | 'updateWireDefinition' | 'updateWireRoutes'
+  | 'addZoneWireDefinition' | 'removeZoneWireDefinition' | 'addCanvas'
   | 'removeCanvas' | 'snapshotDeletedCanvas' | 'removeCanvasAndConnections' | 'restoreDeletedCanvas' | 'renameCanvas' | 'removeDeletedGroupProject'
   | 'setActiveCanvas' | 'addView' | 'addPluginView' | 'removeView' | 'moveView' | 'resizeView' | 'focusView' | 'updateView' | 'queryViews'
   | 'removeZone' | 'updateZoneTheme' | 'setViewport' | 'setMinimapAutoHide' | 'setElkAlgorithm' | 'setElkDirection' | 'setLayoutCenterId' | 'zoomView'
@@ -78,6 +79,20 @@ export function canvasEditingActions(
             : w,
         ),
       }));
+    },
+
+    updateWireRoutes: (routes) => {
+      // Layout is asynchronous. Apply just the paths to the wires that still exist.
+      set((state) => {
+        let changed = false;
+        const wireDefinitions = state.wireDefinitions.map((wire) => {
+          const routedPath = routes.get(wire.agentId)?.get(wire.targetId);
+          if (routedPath === undefined || routedPath === wire.routedPath) return wire;
+          changed = true;
+          return { ...wire, routedPath };
+        });
+        return changed ? { wireDefinitions } : state;
+      });
     },
 
     addZoneWireDefinition: (wire) => {
