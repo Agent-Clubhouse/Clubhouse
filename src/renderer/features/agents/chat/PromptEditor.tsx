@@ -13,7 +13,7 @@ const PLAIN_PASTE_WINDOW_MS = 1000;
 function isPlainPasteShortcut(event: KeyboardEvent): boolean {
   if (!(event.metaKey || event.ctrlKey) || !event.shiftKey) return false;
   if (event.altKey && !event.metaKey) return false;
-  return event.key.toLowerCase() === 'v';
+  return event.key.toLowerCase() === 'v' || (event.altKey && event.code === 'KeyV');
 }
 
 function isNormalPasteShortcut(event: KeyboardEvent): boolean {
@@ -155,6 +155,7 @@ export const PromptEditor = forwardRef<PromptEditorHandle, Props>(function Promp
       handleDrop(editor, event, _slice, moved) {
         if (moved) return false;
         if (latest.current.disabled) return true;
+        if (Array.from(event.dataTransfer?.types ?? []).includes('Files')) return false;
         const text = event.dataTransfer?.getData('text/plain');
         if (text) {
           insertPlainText(editor, text);

@@ -182,6 +182,7 @@ describe('rich-text paste and drop', () => {
     ['Cmd+Shift+V', { metaKey: true, shiftKey: true, key: 'v' }],
     ['Ctrl+Shift+V', { ctrlKey: true, shiftKey: true, key: 'v' }],
     ['Cmd+Option+Shift+V', { metaKey: true, altKey: true, shiftKey: true, key: 'v' }],
+    ['macOS Cmd+Option+Shift+V dead-key glyph', { metaKey: true, altKey: true, shiftKey: true, key: '◊', code: 'KeyV' }],
   ])('%s pastes literal plain text even when rich HTML is present, and the next normal paste converts rich text again', (_label, shortcut) => {
     const { editor, source } = mount('');
     fireEvent.keyDown(editor, shortcut);
@@ -255,6 +256,23 @@ describe('rich-text paste and drop', () => {
     expect(handled).toBe(true);
     expect(source()).toBe('');
     expect(editor.querySelector('h1')).toBeNull();
+  });
+
+  it('yields simultaneous Files + text/plain drops to the Composer file drop handler', () => {
+    const { editor, source } = mount('');
+    const view = promptView(editor);
+    const dropEvent = {
+      dataTransfer: {
+        types: ['Files', 'text/plain'],
+        getData: (kind: string) => (kind === 'text/plain' ? '/tmp/photo.png' : ''),
+      },
+    } as unknown as DragEvent;
+    let handled = true;
+    act(() => {
+      handled = Boolean(view.someProp('handleDrop', (fn) => fn(view, dropEvent, view.state.doc.slice(0, 0), false)));
+    });
+    expect(handled).toBe(false);
+    expect(source()).toBe('');
   });
 
   it('suppresses paste when the composer is disabled', () => {

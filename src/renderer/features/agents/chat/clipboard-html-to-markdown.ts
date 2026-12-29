@@ -40,7 +40,7 @@ const PLAIN_TEXT_BLOCKS = new Set([
 
 const ALLOWED_LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
 
-const MONOSPACE_FONT_PATTERN = /\b(?:monospace|ui-monospace|menlo|consolas|sf\s*mono|jetbrains\s*mono|fira\s*code|cascadia(?:\s+(?:code|mono))?|monaco|courier(?:\s+new)?|source\s*code\s*pro|ubuntu\s*mono|roboto\s*mono|inconsolata|hack|dejavu\s*sans\s*mono|liberation\s*mono)\b/i;
+const MONOSPACE_FONT_PATTERN = /\b(?:monospace|ui-monospace|menlo|consolas|sf[ \t]?mono|jetbrains[ \t]?mono|fira[ \t]?code|cascadia(?:[ \t]+(?:code|mono))?|monaco|courier(?:[ \t]+new)?|source[ \t]?code[ \t]?pro|ubuntu[ \t]?mono|roboto[ \t]?mono|inconsolata|hack|dejavu[ \t]?sans[ \t]?mono|liberation[ \t]?mono)\b/i;
 
 const RICH_STRUCTURAL_TAGS = new Set([
   'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
@@ -50,10 +50,55 @@ const RICH_STRUCTURAL_TAGS = new Set([
   'CODE', 'KBD', 'SAMP',
 ]);
 
-const START_FRAGMENT_RE = /<!--\s*StartFragment\s*-->/i;
-const END_FRAGMENT_RE = /<!--\s*EndFragment\s*-->/i;
+const START_FRAGMENT_RE = /<!--\s{0,8}StartFragment\s{0,8}-->/i;
+const END_FRAGMENT_RE = /<!--\s{0,8}EndFragment\s{0,8}-->/i;
 // eslint-disable-next-line no-control-regex -- Reject ASCII control characters in clipboard hrefs to block whitespace/control-char obfuscated schemes.
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
+
+function isAsciiSpaceOrTab(ch: string): boolean {
+  return ch === ' ' || ch === '\t';
+}
+
+function isUnicodeWhitespace(ch: string): boolean {
+  return /\s/.test(ch);
+}
+
+function trimStartChar(str: string, target: string): string {
+  let start = 0;
+  while (start < str.length && str[start] === target) start += 1;
+  return start === 0 ? str : str.slice(start);
+}
+
+function trimEndChar(str: string, target: string): string {
+  let end = str.length;
+  while (end > 0 && str[end - 1] === target) end -= 1;
+  return end === str.length ? str : str.slice(0, end);
+}
+
+function trimBoundaryChar(str: string, target: string): string {
+  let start = 0;
+  let end = str.length;
+  while (start < end && str[start] === target) start += 1;
+  while (end > start && str[end - 1] === target) end -= 1;
+  return start === 0 && end === str.length ? str : str.slice(start, end);
+}
+
+function splitBoundaryWhitespace(
+  str: string,
+  isSpace: (ch: string) => boolean,
+): { leading: string; core: string; trailing: string } {
+  const len = str.length;
+  let start = 0;
+  while (start < len && isSpace(str[start])) start += 1;
+  if (start === len) return { leading: str, core: '', trailing: '' };
+  let end = len;
+  while (end > start && isSpace(str[end - 1])) end -= 1;
+  return {
+    leading: start === 0 ? '' : str.slice(0, start),
+    core: start === 0 && end === len ? str : str.slice(start, end),
+    trailing: end === len ? '' : str.slice(end),
+  };
+}
 
 class BudgetExceededError extends Error {
   constructor() {
@@ -201,8 +246,8 @@ export function sanitizeClipboardHref(rawHref: string | null | undefined): strin
   }
 
   if (!ALLOWED_LINK_PROTOCOLS.has(parsed.protocol)) return null;
-  if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.hostname) {
-    return null;
+  if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    if (!/^https?:\/\//i.test(trimmed) || !parsed.hostname) return null;
   }
   if (parsed.protocol === 'mailto:') {
     const recipient = trimmed.slice('mailto:'.length).trim();
@@ -210,7 +255,7 @@ export function sanitizeClipboardHref(rawHref: string | null | undefined): strin
   }
 
   return trimmed
-    .replace(/ /g, '%20')
+    .replace(/\s/g, (ch) => encodeURIComponent(ch))
     .replace(/\(/g, '%28')
     .replace(/\)/g, '%29')
     .replace(/</g, '%3C')
@@ -390,7 +435,7 @@ function serializeInlineTokens(
 
   for (const token of merged) {
     if (token.kind === 'break') {
-      out = out.replace(/ +$/, '') + '\n';
+      out = trimEndChar(out, ' ') + '\n';
       continue;
     }
     if (token.kind === 'code') {
@@ -403,12 +448,10 @@ function serializeInlineTokens(
     }
     if (token.kind === 'link') {
       const innerRaw = serializeInlineTokens(token.tokens, state, true);
-      const match = /^([ \t]*)([\s\S]*?)([ \t]*)$/.exec(innerRaw);
-      let leading = match?.[1] ?? '';
-      const core = match?.[2] ?? '';
-      const trailing = match?.[3] ?? '';
+      const parts = splitBoundaryWhitespace(innerRaw, isAsciiSpaceOrTab);
+      const leading = out.endsWith(' ') || out.endsWith('\n') ? '' : parts.leading;
+      const { core, trailing } = parts;
       if (!core) continue;
-      if (out.endsWith(' ') || out.endsWith('\n')) leading = '';
       const isPlainSameUrl = core === token.href;
       const rendered = isPlainSameUrl
         ? token.href
@@ -421,7 +464,7 @@ function serializeInlineTokens(
     // Text token
     let text = token.text;
     if (out.endsWith('\n') || out.endsWith(' ')) {
-      text = text.replace(/^ +/, '');
+      text = trimStartChar(text, ' ');
     }
     if (!text) continue;
     const content = inLinkLabel ? escapeLinkLabelBrackets(text) : text;
@@ -429,20 +472,17 @@ function serializeInlineTokens(
       out += content;
       continue;
     }
-    if (/^\s+$/.test(content)) {
-      out += content;
+    const { leading, core, trailing } = splitBoundaryWhitespace(content, isUnicodeWhitespace);
+    if (!core) {
+      out += leading;
       continue;
     }
-    const match = /^(\s*)([\s\S]*?)(\s*)$/.exec(content);
-    const leading = match?.[1] ?? '';
-    const core = match?.[2] ?? '';
-    const trailing = match?.[3] ?? '';
     out += leading + wrapStyleMarkers(core, token, state) + trailing;
   }
 
   return out
     .split('\n')
-    .map((line) => line.replace(/^ +| +$/g, ''))
+    .map((line) => trimBoundaryChar(line, ' '))
     .join('\n');
 }
 
@@ -628,7 +668,7 @@ function renderListElement(
 
     const flushInline = () => {
       if (!inlineBuffer.length) return;
-      const rendered = serializeInlineTokens(inlineBuffer, state).replace(/\n+$/g, '').replace(/^\n+/g, '');
+      const rendered = trimBoundaryChar(serializeInlineTokens(inlineBuffer, state), '\n');
       inlineBuffer = [];
       if (rendered) itemTextParts.push(rendered);
     };
@@ -869,7 +909,7 @@ function renderElementBlocks(
     for (const child of el.childNodes) {
       collectInlineTokens(child, nextStyle, state, depth + 1, tokens);
     }
-    const content = serializeInlineTokens(tokens, state).replace(/^\n+|\n+$/g, '');
+    const content = trimBoundaryChar(serializeInlineTokens(tokens, state), '\n');
     if (!content) return [];
     return [{ text: content, spacing: 'paragraph' }];
   }
@@ -884,7 +924,7 @@ function renderElementBlocks(
     for (const child of el.childNodes) {
       collectInlineTokens(child, nextStyle, state, depth + 1, tokens);
     }
-    const content = serializeInlineTokens(tokens, state).replace(/^\n+|\n+$/g, '');
+    const content = trimBoundaryChar(serializeInlineTokens(tokens, state), '\n');
     if (!content) return [];
     return [{ text: content, spacing: 'line' }];
   }
@@ -897,7 +937,7 @@ function renderElementBlocks(
 
   const tokens: InlineToken[] = [];
   collectInlineTokens(el, style, state, depth, tokens);
-  const content = serializeInlineTokens(tokens, state).replace(/^\n+|\n+$/g, '');
+  const content = trimBoundaryChar(serializeInlineTokens(tokens, state), '\n');
   if (!content) return [];
   return [{ text: content, spacing: 'line' }];
 }
@@ -913,7 +953,7 @@ function renderChildrenAsBlocks(
 
   const flushInline = () => {
     if (!inlineBuffer.length) return;
-    const content = serializeInlineTokens(inlineBuffer, state).replace(/^\n+|\n+$/g, '');
+    const content = trimBoundaryChar(serializeInlineTokens(inlineBuffer, state), '\n');
     inlineBuffer = [];
     if (content) blocks.push({ text: content, spacing: 'line' });
   };

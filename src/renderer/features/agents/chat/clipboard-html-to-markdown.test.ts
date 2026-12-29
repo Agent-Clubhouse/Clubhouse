@@ -16,6 +16,7 @@ describe('sanitizeClipboardHref', () => {
     ['mailto:team@example.com', 'mailto:team@example.com'],
     ['https://en.wikipedia.org/wiki/Markdown_(markup)', 'https://en.wikipedia.org/wiki/Markdown_%28markup%29'],
     ['https://example.com/path with spaces/doc', 'https://example.com/path%20with%20spaces/doc'],
+    ['https://example.com/a\u00A0b\u3000c', 'https://example.com/a%C2%A0b%E3%80%80c'],
   ])('accepts safe destination %s', (input, expected) => {
     expect(sanitizeClipboardHref(input)).toBe(expected);
   });
@@ -40,6 +41,9 @@ describe('sanitizeClipboardHref', () => {
     'mailto:',
     'mailto:   ',
     'https://',
+    'http:example.com',
+    'https:example.com',
+    'http:/example.com',
   ])('rejects unsafe or non-allowlisted href %j', (input) => {
     expect(sanitizeClipboardHref(input)).toBeNull();
   });
@@ -362,5 +366,30 @@ describe('Security, sanitization, and DoS bounds', () => {
     expect(clipboardHtmlToMarkdown(deeplyNested, 'deep fallback')).toBeNull();
     expect(clipboardPasteText({ html: deeplyNested, plainText: 'deep fallback' })).toBe('deep fallback');
     expect(clipboardHtmlToPlainText(deeplyNested)).toBe('deep');
+  });
+
+  it.each([
+    [
+      'link wrapping long space-padded inline code',
+      `<a href="https://example.com"><code>a${' '.repeat(100_000)}b</code></a>`,
+      `[\`a${' '.repeat(100_000)}b\`](https://example.com)`,
+    ],
+    [
+      'bold span containing long ideographic whitespace run',
+      `<b>a${'\u3000'.repeat(100_000)}b</b>`,
+      `**a${'\u3000'.repeat(100_000)}b**`,
+    ],
+    [
+      'paragraph with long trailing-space inline code before break',
+      `<p><code>a${' '.repeat(100_000)}</code><br>b</p>`,
+      `\`a${' '.repeat(100_000)}\`\nb`,
+    ],
+  ])('handles adversarial 100k-char %s in strictly linear time without ReDoS', (_label, html, expected) => {
+    expect(html.length).toBeLessThan(MAX_CLIPBOARD_HTML_CHARS);
+    const start = performance.now();
+    const result = clipboardPasteText({ html, plainText: 'fallback' });
+    const elapsedMs = performance.now() - start;
+    expect(result).toBe(expected);
+    expect(elapsedMs).toBeLessThan(500);
   });
 });
