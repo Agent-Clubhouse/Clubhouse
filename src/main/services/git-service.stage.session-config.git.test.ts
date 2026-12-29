@@ -4,6 +4,7 @@ import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { copyGitFixture, GIT_FIXTURE_FORMAT } from '../../../test/git-fixture';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
@@ -41,14 +42,14 @@ const linkAsText = () => {
 };
 const servers = (spec: string) => JSON.parse(git('show', spec)).mcpServers;
 
-beforeEach(() => {
+beforeEach(async () => {
   base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-stage-')));
   const config = path.join(base, 'gitconfig');
   fs.writeFileSync(config, '[core]\n\tautocrlf = false\n[commit]\n\tgpgsign = false\n[user]\n\tname = Test\n\temail = test@example.com\n');
   vi.stubEnv('GIT_CONFIG_GLOBAL', config); vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1'); vi.stubEnv('XDG_CONFIG_HOME', base);
-  repo = path.join(base, 'repo'); fs.mkdirSync(repo);
-  git('init', '-q'); git('checkout', '-q', '-b', 'work');
-  write('README.md', 'readme\n'); commit('Start');
+  repo = path.join(base, 'repo');
+  await copyGitFixture(repo, { files: { 'README.md': 'readme\n' }, message: 'Start' });
+  git('branch', '-m', 'work');
 });
 afterEach(() => { vi.unstubAllEnvs(); removeTestTempDirSync(base); });
 
@@ -443,7 +444,7 @@ describe('Stage all in less usual repositories', () => {
   it('stages a changed submodule', async () => {
     const sub = path.join(repo, 'sub');
     const inSub = (...args: string[]) => execFileSync('git', args, { cwd: sub, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-    fs.mkdirSync(sub); inSub('init', '-q'); inSub('commit', '-q', '--allow-empty', '-m', 'One'); commit('Submodule');
+    fs.mkdirSync(sub); inSub('init', '-q', GIT_FIXTURE_FORMAT); inSub('commit', '-q', '--allow-empty', '-m', 'One'); commit('Submodule');
     inSub('commit', '-q', '--allow-empty', '-m', 'Two'); write('.mcp.json', ONLY_GENERATED);
     expect(await stageAll(repo)).toMatchObject({ ok: true });
     expect(staged()).toEqual(['sub']);

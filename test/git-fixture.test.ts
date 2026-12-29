@@ -4,7 +4,7 @@ import path from 'node:path';
 import { execFile } from 'child_process';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { copyGitFixture, prepareGitFixture } from './git-fixture';
+import { copyGitFixture, GIT_FIXTURE_FORMAT, prepareGitFixture } from './git-fixture';
 import { removeTestTempDir } from './temp-dir';
 
 const commands = vi.hoisted(() => [] as string[][]);
@@ -58,6 +58,16 @@ it('initializes one seed with three Git calls and performs no Git calls for subs
   await copyGitFixture(path.join(root, 'a'), seed);
   await copyGitFixture(path.join(root, 'b'), seed);
   expect(commands.map(args => args[0])).toEqual(['init', 'add', 'commit']);
+});
+
+it('can push to a matching remote even when the host defaults to another object format', async () => {
+  vi.stubEnv('GIT_DEFAULT_HASH', 'sha256');
+  const repo = path.join(root, 'repo');
+  const remote = path.join(root, 'remote.git');
+  await copyGitFixture(repo, base);
+  await git(root, 'init', '--bare', GIT_FIXTURE_FORMAT, remote);
+  await git(repo, 'push', remote, 'HEAD:refs/heads/main');
+  expect(await git(remote, 'rev-parse', 'refs/heads/main')).toBe(await git(repo, 'rev-parse', 'HEAD'));
 });
 
 it('preserves exact worktree bytes, a clean index, main and one initial commit without an origin', async () => {
