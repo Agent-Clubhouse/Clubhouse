@@ -17,6 +17,8 @@ const h = vi.hoisted(() => ({
   onRm: null as null | ((target: string, run: () => Promise<void>) => Promise<void>),
   onRename: null as null | ((to: string) => void),
   onMkdir: null as null | ((dir: string) => Promise<void>),
+  /** Folders that can't be listed, and paths that can't be looked at. */
+  denied: new Set<string>(),
 }));
 
 vi.mock('fs/promises', async (importOriginal) => {
@@ -29,7 +31,11 @@ vi.mock('fs/promises', async (importOriginal) => {
     await h.onMkdir?.(String(dir));
     return actual.mkdir(dir, options);
   }) as typeof actual.mkdir;
-  return { ...actual, rm, mkdir, default: { ...actual, rm, mkdir } };
+  const refuse = (target: unknown) => {
+    if (h.denied.has(String(target))) throw Object.assign(new Error(`EPERM: operation not permitted, '${String(target)}'`), { code: 'EPERM' });
+  };
+  const readdir = (async (dir: string, options?: object) => { refuse(dir); return actual.readdir(dir, options as never); }) as unknown as typeof actual.readdir;
+  return { ...actual, rm, mkdir, readdir, default: { ...actual, rm, mkdir, readdir } };
 });
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => h.base }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
@@ -131,6 +137,7 @@ afterEach(() => {
   h.onRm = null;
   h.onRename = null;
   h.onMkdir = null;
+  h.denied.clear();
   vi.restoreAllMocks();
   _setCallLogDepsForTesting(null);
 });
@@ -470,5 +477,60 @@ describe('Forget everything and the save files a crash left', () => {
       fs.symlinkSync(path.dirname(file), temp(file, '4242-9'), 'junction');
       expect(await forgetScopeFingerprint()).toBe(before);
     }
+  });
+
+  describe('when it can\'t look for them', () => {
+    beforeEach(async () => {
+      const { lstat, readdir } = fs.promises;
+      const refuse = (target: unknown) => {
+        if (h.denied.has(String(target))) throw Object.assign(new Error(`EPERM: operation not permitted, '${String(target)}'`), { code: 'EPERM' });
+      };
+      vi.spyOn(fs.promises, 'lstat').mockImplementation((async (file: fs.PathLike) => { refuse(file); return lstat(file); }) as typeof lstat);
+      vi.spyOn(fs.promises, 'readdir').mockImplementation((async (dir: fs.PathLike) => { refuse(dir); return readdir(dir); }) as unknown as typeof readdir);
+      await memoryWrite('topics/t.md', topic(OLD), 'seed');
+      for (const dir of ['notes', 'notes-archive', 'notes-archive-2']) write(inBase('dispatcher', dir, 'n.md'), OLD);
+      write(callJournalPath(memory()), OLD);
+      write(getNewsStatePath(), JSON.stringify({ held: [{ text: OLD, at: 1 }], shown: [] }));
+    });
+
+    it.each<[string, () => string, () => string[]]>([
+      ['the base folder can\'t be listed', () => h.base, () => suffixes.map((suffix) => temp(getNewsStatePath(), suffix))],
+      ['the Dispatcher folder can\'t be listed', () => inBase('dispatcher'), () => files().slice(0, 2).flatMap((file) => suffixes.map((suffix) => temp(file, suffix)))],
+      ['one of them can\'t be looked at', () => temp(files()[0], suffixes[0]), () => [temp(files()[0], suffixes[0])]],
+    ])('fails when %s, still erases everything else, and a retry finishes it', async (_name, denied, unseen) => {
+      leave();
+      const before = await forgetScopeFingerprint();
+      h.denied.add(denied());
+      // The confirmation still reads, knows something is there it can't see, and stays the same until that changes.
+      const present = await forgetScopeFingerprint();
+      expect(present).not.toBe(before);
+      expect(await forgetScopeFingerprint()).toBe(present);
+
+      await expect(forgetEverything()).rejects.toThrow('EPERM');
+      expect(oldText().sort()).toEqual(unseen().map((file) => path.relative(h.base, file)).sort());
+      startedOver();
+
+      h.denied.clear();
+      await forgetEverything();
+      expect(oldText()).toEqual([]);
+      startedOver();
+    });
+
+    // Windows has no such permission, and root ignores it.
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0).each([
+      ['base', () => h.base],
+      ['Dispatcher', () => inBase('dispatcher')],
+    ] as Array<[string, () => string]>)('does the same with a real %s folder that can\'t be listed', async (_name, folder) => {
+      leave();
+      fs.chmodSync(folder(), 0o300);
+      try {
+        await expect(forgetScopeFingerprint()).resolves.toMatch(/^[0-9a-f]{64}$/);
+        await expect(forgetEverything()).rejects.toThrow('EACCES');
+      } finally { fs.chmodSync(folder(), 0o700); }
+      startedOver();
+      expect(oldText().filter((file) => !path.basename(file).includes('.tmp-'))).toEqual([]);
+      await forgetEverything();
+      expect(oldText()).toEqual([]);
+    });
   });
 });

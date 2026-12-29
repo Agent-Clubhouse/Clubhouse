@@ -66,16 +66,22 @@ export function getForgetGeneration(): number {
 /**
  * Everything Forget everything removes from disk, in the order it removes it:
  * memory, its access record, the live call journal, the old notes, every notes
- * archive, and the save files a crash left (`stranded`). The erase and a phone's confirmation both read this one list, so what a
- * confirmation is bound to can't drift from what it erases (#4663).
+ * archive, and the save files a crash left (`stranded`). The erase and a phone's
+ * confirmation both read this one list, so what a confirmation is bound to
+ * can't drift from what it erases (#4663).
+ *
+ * Never rejects: a place that couldn't be looked in is in `unreadable`, and
+ * everything else is still listed, so it doesn't keep the rest from being erased.
  */
-async function forgetTargets(): Promise<{ targets: string[]; stranded: string[] }> {
+async function forgetTargets(): Promise<{ targets: string[]; stranded: string[]; unreadable: Array<{ path: string; error: unknown }> }> {
   const memory = getDispatcherMemoryPath();
   const access = memoryAccessPath(memory);
   const journal = callJournalPath(memory);
   const stranded: string[] = [];
-  for (const file of [journal, access, getNewsStatePath()]) stranded.push(...await strandedTempFiles(file));
-  return { targets: [memory, access, journal, getDispatcherNotesPath(), ...await listNotesArchives()], stranded };
+  const unreadable: Array<{ path: string; error: unknown }> = [];
+  const note = (where: string, error: unknown) => { unreadable.push({ path: where, error }); };
+  for (const file of [journal, access, getNewsStatePath()]) stranded.push(...await strandedTempFiles(file, note));
+  return { targets: [memory, access, journal, getDispatcherNotesPath(), ...await listNotesArchives(undefined, note)], stranded, unreadable };
 }
 
 /**
@@ -84,10 +90,11 @@ async function forgetTargets(): Promise<{ targets: string[]; stranded: string[] 
  * moves on any write and can't be set back) and the news held for the next
  * check-in. A phone's Forget everything confirmation is bound to it, so one
  * read before any of that changed (memory, notes, an archive, held news) no
- * longer confirms erasing it. Never throws: a missing target reads as absent.
+ * longer confirms erasing it. Never throws: a missing target reads as absent,
+ * and one that couldn't be looked at as present.
  */
 export async function forgetScopeFingerprint(): Promise<string> {
-  const { targets, stranded } = await forgetTargets();
+  const { targets, stranded, unreadable } = await forgetTargets();
   const hash = createHash('sha256');
   const add = (...parts: unknown[]) => hash.update(JSON.stringify(parts)).update('\n');
   const walk = async (target: string, full: string): Promise<void> => {
@@ -111,6 +118,7 @@ export async function forgetScopeFingerprint(): Promise<string> {
     for (const name of names) await walk(target, path.join(full, name));
   };
   for (const target of [...targets, ...stranded]) await walk(target, target);
+  for (const { path: where, error } of unreadable) add('unreadable', where, (error as NodeJS.ErrnoException)?.code ?? null);
   add('held', heldNews());
   return hash.digest('hex');
 }
@@ -151,7 +159,7 @@ async function eraseAll(memory: string): Promise<ForgetEverythingResult> {
   // First, since the reset doesn't hold news saves: this waits for them, so any that comes later has only new news.
   await attempt(async () => { heldNews = await forgetHeldNews(); });
   await attempt(async () => {
-    const { targets, stranded } = await forgetTargets();
+    const { targets, stranded, unreadable } = await forgetTargets();
     for (const target of targets) {
       await attempt(async () => {
         if (!(await exists(target))) return;
@@ -165,10 +173,13 @@ async function eraseAll(memory: string): Promise<ForgetEverythingResult> {
         removed++;
       });
     }
+    // What couldn't be looked at may still be there, so the reset fails, once the rest is gone.
+    failures.push(...unreadable.map(({ error }) => error));
   });
   // Read again, from disk: only what is really gone counts as forgotten.
   await attempt(async () => {
-    const { targets, stranded } = await forgetTargets();
+    const { targets, stranded, unreadable } = await forgetTargets();
+    failures.push(...unreadable.map(({ error }) => error));
     for (const target of [...targets, ...stranded]) {
       if (await exists(target)) throw new Error(`Some of the Dispatcher's memory is still there: ${path.basename(target)}`);
     }

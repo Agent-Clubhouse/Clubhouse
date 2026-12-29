@@ -44,21 +44,30 @@ const liveTempFiles = new Set<string>();
  * the write and the rename left, or a cleanup that failed. Only ordinary files
  * whose whole name is one `replaceFile` makes for `filePath`; never a folder or
  * a link. This run's saves are left out by the files they hold, not by process id.
+ *
+ * Never rejects: a folder that can't be read, or a matching file that can't be
+ * looked at, goes to `unreadable`, and the rest is still returned.
  */
-export async function strandedTempFiles(filePath: string): Promise<string[]> {
+export async function strandedTempFiles(filePath: string, unreadable: (path: string, error: unknown) => void): Promise<string[]> {
   const prefix = path.basename(tempPrefix(filePath));
   let names: string[];
   try {
     names = await fs.promises.readdir(path.dirname(filePath));
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw err;
+    // telemetry-exempt: handed to the caller, which decides what it means
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') unreadable(path.dirname(filePath), err);
+    return [];
   }
   const found: string[] = [];
   for (const name of names.sort()) {
     if (!name.startsWith(prefix) || !/^[1-9]\d*-[1-9]\d*$/.test(name.slice(prefix.length))) continue;
     const file = path.join(path.dirname(filePath), name);
-    if (await isStranded(file)) found.push(file);
+    try {
+      if (await isStranded(file)) found.push(file);
+    } catch (err) {
+      // telemetry-exempt: handed to the caller, which decides what it means
+      unreadable(file, err);
+    }
   }
   return found;
 }

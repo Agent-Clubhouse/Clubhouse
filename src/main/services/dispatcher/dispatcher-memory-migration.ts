@@ -87,12 +87,34 @@ async function freeArchiveDir(first: string): Promise<string> {
   }
 }
 
+/** The archives found by trying each name in turn, for a folder that can't be listed. */
+async function countNotesArchives(first: string): Promise<string[]> {
+  const found: string[] = [];
+  for (let n = 1; ; n++) {
+    const candidate = archiveCandidate(first, n);
+    // telemetry-exempt: the folder is already known to be unreadable, so this only finds what it can
+    if (!(await exists(candidate).catch(() => false))) return found;
+    found.push(candidate);
+  }
+}
+
 /**
  * Every archive folder a migration made, in order. Forget everything (#3046)
- * clears these along with memory.
+ * clears these along with memory. With `unreadable`, a folder that can't be read
+ * goes there instead of rejecting, and the archives up to the first gap are returned.
  */
-export async function listNotesArchives(first: string = getDispatcherNotesArchivePath()): Promise<string[]> {
-  const names = await orIfMissing(fsp.readdir(path.dirname(first)), []);
+export async function listNotesArchives(
+  first: string = getDispatcherNotesArchivePath(), unreadable?: (path: string, error: unknown) => void,
+): Promise<string[]> {
+  let names: string[];
+  try {
+    names = await orIfMissing(fsp.readdir(path.dirname(first)), []);
+  } catch (err) {
+    if (!unreadable) throw err;
+    // telemetry-exempt: handed to the caller, which decides what it means
+    unreadable(path.dirname(first), err);
+    return countNotesArchives(first);
+  }
   const base = path.basename(first);
   // Read from the folder, not counted up from the first: a reset that stopped partway can leave a gap.
   return names

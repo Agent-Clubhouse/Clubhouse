@@ -545,7 +545,7 @@ describe('stranded temp files', () => {
     const seen: Array<[string[], string[]]> = [];
     let fail = false;
     vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
-      seen.push([fs.readdirSync(directory).filter((name) => name.startsWith('.')), await strandedTempFiles(file)]);
+      seen.push([fs.readdirSync(directory).filter((name) => name.startsWith('.')), await strandedTempFiles(file, vi.fn())]);
       if (fail) throw Object.assign(new Error('refused'), { code: 'EIO' });
       await rename(from, to);
     });
@@ -555,12 +555,30 @@ describe('stranded temp files', () => {
     vi.spyOn(fs.promises, 'rm').mockRejectedValueOnce(new Error('busy'));
     await expect(replaceFile(file, 'two', undefined)).rejects.toThrow('refused');
     expect(seen.map(([onDisk, stranded]) => [onDisk.length, stranded])).toEqual([[1, []], [1, []]]);
-    expect(await strandedTempFiles(file)).toEqual([path.join(directory, seen[1][0][0])]);
+    expect(await strandedTempFiles(file, vi.fn())).toEqual([path.join(directory, seen[1][0][0])]);
   });
 
-  it('finds none in a folder that isn\'t there, and fails for one it can\'t read', async () => {
-    expect(await strandedTempFiles(path.join(directory, 'missing', 'state.json'))).toEqual([]);
-    vi.spyOn(fs.promises, 'readdir').mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }));
-    await expect(strandedTempFiles(path.join(directory, 'state.json'))).rejects.toThrow('denied');
+  it('finds none in a folder that isn\'t there, and reports one it can\'t read', async () => {
+    const unreadable = vi.fn();
+    expect(await strandedTempFiles(path.join(directory, 'missing', 'state.json'), unreadable)).toEqual([]);
+    expect(unreadable).not.toHaveBeenCalled();
+    const denied = Object.assign(new Error('denied'), { code: 'EACCES' });
+    vi.spyOn(fs.promises, 'readdir').mockRejectedValueOnce(denied);
+    expect(await strandedTempFiles(path.join(directory, 'state.json'), unreadable)).toEqual([]);
+    expect(unreadable.mock.calls).toEqual([[directory, denied]]);
+  });
+
+  it('reports a file it can\'t look at, and still finds the others', async () => {
+    const [stuck, other] = ['4242-1', '4242-2'].map((suffix) => path.join(directory, `.state.json.tmp-${suffix}`));
+    for (const file of [stuck, other]) fs.writeFileSync(file, 'half');
+    const denied = Object.assign(new Error('denied'), { code: 'EPERM' });
+    const lstat = fs.promises.lstat;
+    vi.spyOn(fs.promises, 'lstat').mockImplementation((async (file: fs.PathLike) => {
+      if (file === stuck) throw denied;
+      return lstat(file);
+    }) as typeof fs.promises.lstat);
+    const unreadable = vi.fn();
+    expect(await strandedTempFiles(path.join(directory, 'state.json'), unreadable)).toEqual([other]);
+    expect(unreadable.mock.calls).toEqual([[stuck, denied]]);
   });
 });
