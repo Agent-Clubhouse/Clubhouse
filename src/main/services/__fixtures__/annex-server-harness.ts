@@ -5,6 +5,7 @@
  */
 import http from 'http';
 import https from 'https';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import type * as tls from 'tls';
 import forgeLib from 'node-forge';
 import { expect, vi } from 'vitest';
@@ -96,7 +97,7 @@ export function createAnnexServerTestHarness(deps: AnnexServerHarnessDeps) {
   /** Starts the server; every request then comes from TEST_CONTROLLER, already paired and pinned. */
   async function startAndPair(): Promise<{ port: number; token: string; pin: string }> {
     deps.annexServer.start();
-    await vi.waitFor(() => expect(deps.annexServer.getStatus().port).toBeGreaterThan(0));
+    await waitForListeners(1_000);
     const status = deps.annexServer.getStatus();
     const previousPorts = deps.annexSettings.getLastPorts();
     if (previousPorts.mainPort) expect(status.port).toBe(previousPorts.mainPort);
@@ -105,13 +106,16 @@ export function createAnnexServerTestHarness(deps: AnnexServerHarnessDeps) {
     return { port: status.port, token: 'ignored-bearer', pin: status.pin };
   }
 
-  /** Both listeners bind before their ports are published, so these ports are the startup-ready signal. */
-  async function waitForListeners(): Promise<void> {
-    await vi.waitFor(() => {
+  /** Each port is published after its own listener binds. */
+  async function waitForListeners(timeout = 10_000): Promise<void> {
+    await vi.waitFor(async () => {
+      // Let Node report both binds before the first check. A synchronous
+      // check always misses and costs one polling interval per server.
+      await nextTurn();
       const status = deps.annexServer.getStatus();
       expect(status.port).toBeGreaterThan(0);
       expect(status.pairingPort).toBeGreaterThan(0);
-    }, { timeout: 10_000 });
+    }, { timeout });
   }
 
   /** The next connection presents no paired identity. */
