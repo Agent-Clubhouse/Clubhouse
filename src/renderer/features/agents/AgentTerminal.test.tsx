@@ -1,6 +1,8 @@
 import { render, act, fireEvent, screen } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { attachClipboard, fitAddon, mockOnDataCallback, mockOnExitCallback, term, terminalCases, installTerminalFixture } from '../terminal/pty-terminal.fixture';
+import {
+  attachClipboard, fitAddon, installTerminalFixture, mockOnDataCallback, mockOnExitCallback, term, terminalCases,
+} from '../terminal/__test-utils__/pty-terminal.qa';
 import { preloadXterm, _resetXtermLoaderForTesting } from '../terminal/useXtermHost';
 import { webcrypto } from 'node:crypto';
 import { useThemeStore } from '../../stores/themeStore';

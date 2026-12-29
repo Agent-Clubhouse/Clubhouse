@@ -7,7 +7,7 @@
  */
 import { render, act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { mockOnDataCallback, term, installTerminalFixture } from '../terminal/pty-terminal.fixture';
+import { installTerminalFixture, mockOnDataCallback, term } from '../terminal/__test-utils__/pty-terminal.qa';
 import { Terminal as HeadlessTerminal } from '@xterm/headless';
 import { useAgentStore } from '../../stores/agentStore';
 

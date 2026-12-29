@@ -1,7 +1,6 @@
 import { render, act, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fitAddon, mockOnDataCallback, mockOnExitCallback, term, terminalCases, installTerminalFixture } from './pty-terminal.fixture';
-
+import { fitAddon, installTerminalFixture, mockOnDataCallback, mockOnExitCallback, term, terminalCases } from './__test-utils__/pty-terminal.qa';
 import { ShellTerminal } from './ShellTerminal';
 
 describe('ShellTerminal', () => {

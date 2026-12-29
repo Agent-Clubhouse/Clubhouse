@@ -1,10 +1,10 @@
 import { act, type RenderResult } from '@testing-library/react';
 import type { ITerminalOptions } from '@xterm/xterm';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ThemeDefinition } from '../../../shared/types';
-import { useClipboardSettingsStore } from '../../stores/clipboardSettingsStore';
-import { useThemeStore } from '../../stores/themeStore';
-import { preloadXterm } from './useXtermHost';
+import type { ThemeDefinition } from '../../../../shared/types';
+import { useClipboardSettingsStore } from '../../../stores/clipboardSettingsStore';
+import { useThemeStore } from '../../../stores/themeStore';
+import { preloadXterm } from '../useXtermHost';
 
 // The views load xterm lazily. Keep each test's instances here so the tests can
 // see the next mount without putting the terminal or its options on globalThis.
@@ -12,7 +12,7 @@ type View = 'agent' | 'batching' | 'shell';
 let current: { view: View; terminal: Terminal | null; addon: FitAddon | null };
 export const term = () => current.terminal;
 export const fitAddon = () => current.addon;
-export const attachClipboard = vi.fn<typeof import('./clipboard').attachClipboardHandlers>();
+export const attachClipboard = vi.fn<typeof import('../clipboard').attachClipboardHandlers>();
 
 class Terminal {
   loadAddon = vi.fn();
@@ -60,7 +60,7 @@ class FitAddon {
 
 vi.mock('@xterm/xterm', () => ({ Terminal }));
 vi.mock('@xterm/addon-fit', () => ({ FitAddon }));
-vi.mock('./clipboard', () => ({
+vi.mock('../clipboard', () => ({
   attachClipboardHandlers: (...args: Parameters<typeof attachClipboard>) => attachClipboard(...args),
 }));
 
