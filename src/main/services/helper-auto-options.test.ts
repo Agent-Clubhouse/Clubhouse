@@ -585,7 +585,7 @@ describe('prepareAuto multi-pool quota assembly', () => {
       { provider: 'antigravity-cli', pool: 'OtherPool', code: 'no_valid_mapping' },
     ]);
 
-    // Fallback or liveError list returns null from livePoolModelList -> non-home pools skipped as no_valid_mapping
+    // Fallback or liveError list returns null from livePoolModelList -> incomplete pools still report quota_incomplete ahead of no_valid_mapping
     mocks.modelListFor.mockResolvedValue({
       source: 'fallback',
       via: 'static',
@@ -596,8 +596,8 @@ describe('prepareAuto multi-pool quota assembly', () => {
     expect(resFallback.ok).toBe(true);
     if (!resFallback.ok || !resFallback.plan?.pendingAuto) throw new Error('expected pendingAuto');
     expect(resFallback.plan.pendingAuto.poolSkips).toEqual([
-      { provider: 'antigravity-cli', pool: 'Claude', code: 'no_valid_mapping' },
-      { provider: 'antigravity-cli', pool: 'UnreadablePool', code: 'no_valid_mapping' },
+      { provider: 'antigravity-cli', pool: 'Claude', code: 'quota_incomplete' },
+      { provider: 'antigravity-cli', pool: 'UnreadablePool', code: 'quota_incomplete' },
       { provider: 'antigravity-cli', pool: 'OtherPool', code: 'no_valid_mapping' },
     ]);
 
@@ -820,6 +820,82 @@ describe('prepareAuto multi-pool quota assembly', () => {
     expect(refused.code).toBe('no_candidate');
     expect(refused.decision?.candidates).toEqual(expect.arrayContaining([
       expect.objectContaining({ provider: 'antigravity-cli', pool: 'Claude', excluded: 'cooling_down' }),
+      expect.objectContaining({ provider: 'antigravity-cli', pool: 'Gemini', excluded: 'no_valid_mapping' }),
+    ]));
+  });
+
+  it('refuses cleanly when catalog is cold, no live model list is available, and one pool is cooling down', async () => {
+    registerProviders([makeProvider('antigravity-cli')]);
+    mocks.getOrchestratorSettings.mockReturnValue({ enabled: ['antigravity-cli'] });
+    mocks.peekHelperRoutingModel.mockReturnValue({ reason: 'missing_catalog' });
+    mocks.modelListFor.mockResolvedValue(null);
+    mocks.readProviderQuota.mockResolvedValue({
+      state: 'known',
+      source: 'cli_query',
+      asOf: NOW_ISO,
+      buckets: [
+        { group: 'Gemini', bucket: 'g-week', window: 'weekly', usedPercent: 20, resetsAt: FUTURE_ISO },
+        { group: 'Claude', bucket: 'c-week', window: 'weekly', usedPercent: 20, resetsAt: FUTURE_ISO },
+      ],
+    });
+    mocks.isProviderCoolingDown.mockImplementation(async (_provider, opts) => opts?.pool === 'Claude');
+    mocks.recheckProviderQuotaCooldown.mockResolvedValue({ coolingDown: true });
+
+    const refused = expectRefusal(await prepareAuto({ difficulty: 'medium', projectPath: '/proj' }));
+    expect(refused.code).toBe('no_candidate');
+    expect(refused.decision?.candidates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ provider: 'antigravity-cli', pool: 'Claude', excluded: 'cooling_down' }),
+      expect.objectContaining({ provider: 'antigravity-cli', pool: 'Gemini', excluded: 'no_valid_mapping' }),
+    ]));
+  });
+
+  it('refuses with quota_incomplete when catalog is cold, live model list has zero matching models, and one pool is missing its weekly bucket', async () => {
+    registerProviders([makeProvider('antigravity-cli')]);
+    mocks.getOrchestratorSettings.mockReturnValue({ enabled: ['antigravity-cli'] });
+    mocks.peekHelperRoutingModel.mockReturnValue({ reason: 'missing_catalog' });
+    mocks.modelListFor.mockResolvedValue({
+      source: 'live',
+      via: 'handshake',
+      fetchedAt: Date.parse(NOW_ISO),
+      models: [{ id: 'opaque-xyz', label: 'Unmatched Label' }],
+    });
+    mocks.readProviderQuota.mockResolvedValue({
+      state: 'known',
+      source: 'cli_query',
+      asOf: NOW_ISO,
+      buckets: [
+        { group: 'Gemini', bucket: 'g-week', window: 'weekly', usedPercent: 20, resetsAt: FUTURE_ISO },
+        { group: 'Claude', bucket: 'c-5h', window: '5h', usedPercent: 10, resetsAt: FUTURE_ISO },
+      ],
+    });
+
+    const refused = expectRefusal(await prepareAuto({ difficulty: 'medium', projectPath: '/proj' }));
+    expect(refused.code).toBe('no_candidate');
+    expect(refused.decision?.candidates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ provider: 'antigravity-cli', pool: 'Claude', excluded: 'quota_incomplete' }),
+      expect.objectContaining({ provider: 'antigravity-cli', pool: 'Gemini', excluded: 'no_valid_mapping' }),
+    ]));
+  });
+
+  it('refuses with quota_incomplete when catalog is cold, no live model list is available, and one pool is missing its weekly bucket', async () => {
+    registerProviders([makeProvider('antigravity-cli')]);
+    mocks.getOrchestratorSettings.mockReturnValue({ enabled: ['antigravity-cli'] });
+    mocks.peekHelperRoutingModel.mockReturnValue({ reason: 'missing_catalog' });
+    mocks.modelListFor.mockResolvedValue(null);
+    mocks.readProviderQuota.mockResolvedValue({
+      state: 'known',
+      source: 'cli_query',
+      asOf: NOW_ISO,
+      buckets: [
+        { group: 'Gemini', bucket: 'g-week', window: 'weekly', usedPercent: 20, resetsAt: FUTURE_ISO },
+        { group: 'Claude', bucket: 'c-5h', window: '5h', usedPercent: 10, resetsAt: FUTURE_ISO },
+      ],
+    });
+
+    const refused = expectRefusal(await prepareAuto({ difficulty: 'medium', projectPath: '/proj' }));
+    expect(refused.code).toBe('no_candidate');
+    expect(refused.decision?.candidates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ provider: 'antigravity-cli', pool: 'Claude', excluded: 'quota_incomplete' }),
       expect.objectContaining({ provider: 'antigravity-cli', pool: 'Gemini', excluded: 'no_valid_mapping' }),
     ]));
   });

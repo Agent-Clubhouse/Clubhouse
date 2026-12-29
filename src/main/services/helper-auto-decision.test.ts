@@ -358,4 +358,25 @@ describe('pool projections and pacing', () => {
       activeHelperCount: 2,
     }));
   });
+
+  it('catches a pool-only cooldown under the start lock for an unresolved multi-pool default fallback candidate via anyPool: true', () => {
+    vi.mocked(peekProviderQuota).mockReturnValue({
+      ...known,
+      buckets: [bucket('Gemini', 20), bucket('Claude and GPT models', 20)],
+    });
+    vi.mocked(isProviderCoolingDownNow).mockImplementation((provider, _now, opts) =>
+      provider === agy && opts?.anyPool === true);
+
+    const result = decideAutoPlan(pending(option(agy)), {}, now);
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'no_candidate',
+      decision: {
+        candidates: expect.arrayContaining([
+          expect.objectContaining({ provider: agy, excluded: 'cooling_down' }),
+        ]),
+      },
+    });
+    expect(isProviderCoolingDownNow).toHaveBeenCalledWith(agy, now, { anyPool: true });
+  });
 });
