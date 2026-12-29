@@ -66,6 +66,7 @@ import { registerTelemetryRendererHandlers } from './ipc/telemetry-renderer-hand
 import { configuredRecordingLevel } from './telemetry/bootstrap';
 import { installAgentTelemetry } from './telemetry/agent-telemetry';
 import { installChatTelemetry } from './telemetry/chat-telemetry';
+import { usageAgentInfo } from './services/agent-runtime/usage-agent-info';
 import { startUsageAttributionLog } from './services/agent-runtime/usage-attribution-log';
 import { startUsageStore, usageRecordingAllowed, usageStoreDir } from './services/usage-attribution-store';
 import { installHelperUsageTelemetry } from './telemetry/helper-usage';
@@ -139,7 +140,7 @@ installChatTelemetry();
 installHelperUsageTelemetry({ ledgerFile: path.join(getBaseDirPath(), 'helper-decisions.json') });
 // Not telemetry: local usage records and log lines, written only as the logging settings allow.
 startUsageStore({ dir: usageStoreDir(getLogDir()), recording: () => usageRecordingAllowed(getLoggingSettings()), redact: redactDiagText });
-startUsageAttributionLog();
+startUsageAttributionLog({ agentInfo: usageAgentInfo });
 // Before registerAllHandlers, so every app invoke handler is timed at the
 // Detailed level. Telemetry's own handlers (registered above) stay untimed.
 installIpcTelemetry(ipcMain);

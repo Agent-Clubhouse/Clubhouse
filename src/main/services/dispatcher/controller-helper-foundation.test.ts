@@ -89,11 +89,8 @@ import {
   stopAppEventSources,
 } from '../app-event-sources';
 import { clearHelperIndexCache, listHelpersEverywhere } from '../helper-index';
-import {
-  _resetUsageAttributionForTesting,
-  _setUsageAttributionDepsForTesting,
-  startUsageAttributionLog,
-} from '../agent-runtime/usage-attribution-log';
+import { usageAgentInfo } from '../agent-runtime/usage-agent-info';
+import { _resetUsageAttributionForTesting, startUsageAttributionLog } from '../agent-runtime/usage-attribution-log';
 import { publishChatEvent, removeAllChatEventListeners } from '../agent-runtime/chat-event-bus';
 import { resetAllSettingsStoresForTests } from '../settings-store';
 import {
@@ -354,7 +351,7 @@ describe('app-event-sources, core:usage, and dispatcher-usage for controller hel
     await startAppEventSources();
     onAppEvent((e) => events.push(e));
     startDispatcherUsage();
-    startUsageAttributionLog();
+    startUsageAttributionLog({ agentInfo: usageAgentInfo });
 
     const storePath = getDispatcherHelpersPath();
     const helper = await (await beginDurableCreation(storePath, {
@@ -382,7 +379,6 @@ describe('app-event-sources, core:usage, and dispatcher-usage for controller hel
     expect(events.some((e) => e.type === 'helper.finished' && e.agentId === helper.id && e.parentAgentId === CONTROLLER_ID)).toBe(true);
 
     // core:usage logs role: 'helper' and parentAgentId: controllerId
-    _setUsageAttributionDepsForTesting(null);
     const { appLog } = await import('../log-service');
     vi.mocked(appLog).mockImplementation((ns, _level, msg, opts) => {
       if (ns === 'core:usage') usageLines.push({ msg, meta: (opts?.meta ?? {}) as Record<string, unknown> });
