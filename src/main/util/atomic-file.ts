@@ -95,9 +95,13 @@ const STRANDED_RETRY_DELAY_MS = 100;
  * Retried, since Windows can refuse while a scanner has it open; then throws.
  */
 export async function removeStrandedTempFile(file: string): Promise<void> {
+  await removeCleanupFile(file, await fs.promises.lstat(path.dirname(file)));
+}
+
+/** Apply the same cleanup checks to a file found in a previously verified directory. */
+export async function removeCleanupFile(file: string, parent: fs.Stats): Promise<void> {
   const directory = path.dirname(file);
-  const parent = await fs.promises.lstat(directory);
-  if (!parent.isDirectory()) throw new Error('Temporary file parent must be a directory.');
+  if (!parent.isDirectory()) throw new Error('Cleanup file parent must be a directory.');
   for (let attempt = 0; ; attempt++) {
     let checkingParent = false;
     try {
@@ -105,7 +109,7 @@ export async function removeStrandedTempFile(file: string): Promise<void> {
       checkingParent = true;
       const current = await fs.promises.lstat(directory);
       if (!current.isDirectory() || current.dev !== parent.dev || current.ino !== parent.ino) {
-        throw new Error('Temporary file parent changed during cleanup.');
+        throw new Error('Cleanup file parent changed during cleanup.');
       }
       checkingParent = false;
       if (ordinary && !liveTempFiles.has(file)) await fs.promises.unlink(file);

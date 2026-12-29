@@ -459,7 +459,7 @@ describe('Forget everything and the save files a crash left', () => {
         path.join(dir, `.${base}.bak.tmp-4242-7`),
         path.join(dir, `.${base}.temp-4242-7`),
         path.join(dir, 'deeper', `.${base}.tmp-4242-7`),
-        path.join(dir, `${base}.corrupt-4242-7`),
+        path.join(dir, `${base}.corrupt-4242-7${file === getNewsStatePath() ? '.bak' : ''}`),
       ]);
     }
     for (const dir of [h.base, inBase('dispatcher')]) {
@@ -672,5 +672,80 @@ describe('Forget everything and the save files a crash left', () => {
       await forgetEverything();
       expect(oldText()).toEqual([]);
     });
+  });
+});
+
+describe('Forget everything and damaged news copies', () => {
+  const copy = (suffix: string) => `${newsFile()}.corrupt-${suffix}`;
+
+  it('removes existing copies and the copy made during the reset', async () => {
+    const before = await forgetScopeFingerprint();
+    const existing = copy('4242-0');
+    write(existing, OLD);
+    expect.soft(await forgetScopeFingerprint()).not.toBe(before);
+    await _resetDispatcherNewsForTesting();
+    write(newsFile(), `{${OLD}`);
+
+    await forgetEverything();
+    expect(fs.existsSync(newsFile())).toBe(false);
+    expect(fs.readdirSync(h.base).filter((name) => name.startsWith('dispatcher-news.json.corrupt-'))).toEqual([]);
+  });
+
+  it('keeps similar names, nested copies, folders and links', async () => {
+    const removed = copy('4242-1');
+    const target = inBase('outside', path.basename(removed));
+    const kept = [target, path.join(copy('4242-2'), 'inside.txt'),
+      ...['4242', '4242-03', '04242-3', '4242-3.bak', '4242-3-4', '4242-x'].map(copy),
+      inBase('other.json.corrupt-4242-3')];
+    write(removed, OLD);
+    for (const file of kept) write(file, 'keep');
+    const directoryLink = copy('4242-4');
+    const fileLink = copy('4242-5');
+    fs.symlinkSync(path.dirname(target), directoryLink, 'junction');
+    fs.symlinkSync(target, fileLink, 'file');
+
+    await forgetEverything();
+    expect.soft(fs.existsSync(removed)).toBe(false);
+    for (const file of kept) expect(fs.readFileSync(file, 'utf8'), file).toBe('keep');
+    for (const link of [directoryLink, fileLink]) expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+  });
+
+  it.each(['refused', 'left behind'] as const)('reports a copy that is %s and erases the rest', async (mode) => {
+    const stuck = copy('4242-0');
+    const other = copy('4242-1');
+    write(stuck, OLD);
+    write(other, OLD);
+    const unlink = fs.promises.unlink;
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (file) => {
+      if (file !== stuck) await unlink(file);
+      else if (mode === 'refused') throw new Error('Delete refused');
+    });
+
+    await expect(forgetEverything()).rejects.toThrow(mode === 'refused' ? 'Delete refused' : 'still there');
+    expect(fs.readFileSync(stuck, 'utf8')).toBe(OLD);
+    expect(fs.existsSync(other)).toBe(false);
+    startedOver();
+  });
+
+  it('checks the base folder again before the next deletion', async () => {
+    const first = copy('4242-0');
+    const second = copy('4242-1');
+    const moved = `${h.base}-previous`;
+    const replacement = `${h.base}-replacement`;
+    write(first, OLD);
+    write(second, OLD);
+    write(path.join(replacement, path.basename(second)), 'keep');
+    const unlink = fs.promises.unlink;
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (file) => {
+      await unlink(file);
+      if (file === first) {
+        fs.renameSync(h.base, moved);
+        fs.renameSync(replacement, h.base);
+      }
+    });
+
+    await expect(forgetEverything()).rejects.toThrow('parent changed');
+    expect(fs.readFileSync(second, 'utf8')).toBe('keep');
+    expect(fs.readFileSync(path.join(moved, path.basename(second)), 'utf8')).toBe(OLD);
   });
 });

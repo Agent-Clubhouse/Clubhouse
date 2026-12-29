@@ -561,7 +561,7 @@ describe('stranded temp files', () => {
     }
     const restoreSleep = _setRenameSleepForTesting(async () => {});
     try {
-      await expect(removeStrandedTempFile(file)).rejects.toThrow('Temporary file parent changed during cleanup.');
+      await expect(removeStrandedTempFile(file)).rejects.toThrow('parent changed during cleanup.');
       expect(unlink).toHaveBeenCalledTimes(priorAttempts);
     } finally {
       restoreSleep();

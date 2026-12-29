@@ -11,6 +11,7 @@
  * - the live voice call journal, so crash recovery can't bring it back either;
  * - save files a crash left beside the single files above. Only those files'
  *   own, and never one a save is using now.
+ * - damaged copies of the news state.
  *
  * What stays: the Dispatcher's agents and their ids, connections and links,
  * permissions, Actions and subscriptions, Behavior, and its conversation.
@@ -25,9 +26,10 @@
  * on its memory page, so the next card sync asks it again (#3041).
  */
 import { createHash } from 'crypto';
+import type { Stats } from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { removeStrandedTempFile, strandedTempFiles } from '../../util/atomic-file';
+import { removeCleanupFile, removeStrandedTempFile, strandedTempFiles } from '../../util/atomic-file';
 import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import { dispatcherDirectoryExists, getDispatcherMemoryPath, getDispatcherNotesPath, getDispatcherPath } from './dispatcher-paths';
@@ -63,17 +65,45 @@ export function getForgetGeneration(): number {
   return forgetGeneration;
 }
 
+async function damagedNewsCopies(note: (where: string, error: unknown) => void): Promise<Array<{ file: string; parent: Stats }>> {
+  const directory = path.dirname(getNewsStatePath());
+  let parent: Stats | undefined;
+  let names: string[];
+  try {
+    parent = await fsp.lstat(directory);
+    if (!parent.isDirectory()) throw new Error('The Clubhouse folder must be a directory.');
+    names = await fsp.readdir(directory);
+  } catch (err) {
+    // telemetry-exempt: the reset reports anything it could not inspect.
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT' || parent !== undefined) note(directory, err);
+    return [];
+  }
+  const copies: Array<{ file: string; parent: Stats }> = [];
+  for (const name of names.sort()) {
+    // openStateFileSync sets damaged news aside using Date.now() and a zero-based attempt.
+    if (!/^dispatcher-news\.json\.corrupt-(?:0|[1-9]\d*)-(?:0|[1-9]\d*)$/.test(name)) continue;
+    const file = path.join(directory, name);
+    try {
+      if ((await fsp.lstat(file)).isFile()) copies.push({ file, parent });
+    } catch (err) {
+      // telemetry-exempt: a missing copy is gone, and the reset reports other errors.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') note(file, err);
+    }
+  }
+  return copies;
+}
+
 /**
  * Everything Forget everything removes from disk, in the order it removes it:
  * memory, its access record, the live call journal, the old notes, every notes
- * archive, and the save files a crash left (`stranded`). The erase and a phone's
- * confirmation both read this one list, so what a confirmation is bound to
+ * archive, the save files a crash left (`stranded`), and damaged news copies.
+ * The erase and a phone's confirmation both read this one list, so the scope
  * can't drift from what it erases (#4663).
  *
  * Never rejects: a place that couldn't be looked in is in `unreadable`, and
  * everything else is still listed, so it doesn't keep the rest from being erased.
  */
-async function forgetTargets(): Promise<{ targets: string[]; stranded: string[]; unreadable: Array<{ path: string; error: unknown }> }> {
+async function forgetTargets() {
   const memory = getDispatcherMemoryPath();
   const access = memoryAccessPath(memory);
   const journal = callJournalPath(memory);
@@ -92,7 +122,8 @@ async function forgetTargets(): Promise<{ targets: string[]; stranded: string[];
     note(getDispatcherPath(), err);
   }
   stranded.push(...await strandedTempFiles(getNewsStatePath(), note));
-  return { targets, stranded, unreadable };
+  const copies = await damagedNewsCopies(note);
+  return { targets, stranded, copies, unreadable };
 }
 
 /**
@@ -105,11 +136,13 @@ async function forgetTargets(): Promise<{ targets: string[]; stranded: string[];
  * and one that couldn't be looked at as present.
  */
 export async function forgetScopeFingerprint(): Promise<string> {
-  const { targets, stranded, unreadable } = await forgetTargets();
+  // Reading held news can set a damaged state file aside. Include it in the scope.
+  const held = heldNews();
+  const { targets, stranded, copies, unreadable } = await forgetTargets();
   const hash = createHash('sha256');
   const add = (...parts: unknown[]) => hash.update(JSON.stringify(parts)).update('\n');
   const walk = async (target: string, full: string): Promise<void> => {
-    let stat: import('fs').Stats;
+    let stat: Stats;
     try {
       stat = await fsp.lstat(full);
     } catch {
@@ -128,9 +161,9 @@ export async function forgetScopeFingerprint(): Promise<string> {
     add('dir', target, path.relative(target, full), stat.mtimeMs, stat.ctimeMs, names.length);
     for (const name of names) await walk(target, path.join(full, name));
   };
-  for (const target of [...targets, ...stranded]) await walk(target, target);
+  for (const target of [...targets, ...stranded, ...copies.map(({ file }) => file)]) await walk(target, target);
   for (const { path: where, error } of unreadable) add('unreadable', where, (error as NodeJS.ErrnoException)?.code ?? null);
-  add('held', heldNews());
+  add('held', held);
   return hash.digest('hex');
 }
 
@@ -177,7 +210,7 @@ async function eraseAll(memory: string, failures: unknown[]): Promise<ForgetEver
   // First, since the reset doesn't hold news saves: this waits for them, so any that comes later has only new news.
   await attempt(async () => { heldNews = await forgetHeldNews(); });
   await attempt(async () => {
-    const { targets, stranded, unreadable } = await forgetTargets();
+    const { targets, stranded, copies, unreadable } = await forgetTargets();
     for (const target of targets) {
       await attempt(async () => {
         if (!await canInspect(target) || !await exists(target)) return;
@@ -192,14 +225,20 @@ async function eraseAll(memory: string, failures: unknown[]): Promise<ForgetEver
         removed++;
       });
     }
+    for (const { file, parent } of copies) {
+      await attempt(async () => {
+        await removeCleanupFile(file, parent);
+        removed++;
+      });
+    }
     // What couldn't be looked at may still be there, so the reset fails, once the rest is gone.
     failures.push(...unreadable.map(({ error }) => error));
   });
   // Read again, from disk: only what is really gone counts as forgotten.
   await attempt(async () => {
-    const { targets, stranded, unreadable } = await forgetTargets();
+    const { targets, stranded, copies, unreadable } = await forgetTargets();
     failures.push(...unreadable.map(({ error }) => error));
-    for (const target of [...targets, ...stranded]) {
+    for (const target of [...targets, ...stranded, ...copies.map(({ file }) => file)]) {
       if (await canInspect(target) && await exists(target)) throw new Error(`Some of the Dispatcher's memory is still there: ${path.basename(target)}`);
     }
   });
