@@ -1,3 +1,4 @@
+import '../services/__test-utils__/mock-registry-resolver';
 import { AgentResumeError, AgentTransitionError } from '../services/agent-transition';
 import { runtimeSwitchErrorDetails } from '../services/agent-runtime-switch-errors';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
