@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, act } from '@testing-library/react';
+import { render, act, cleanup } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const wireSpy = vi.hoisted(() => ({
@@ -28,60 +28,34 @@ vi.mock('./WireOverlay', () => {
   };
 });
 
+import { canvasApi, workspaceProps, type CanvasAgent } from './__test-utils__/canvas-workspace.qa';
 import { CanvasWorkspace } from './CanvasWorkspace';
-import type { CanvasView, Viewport } from './canvas-types';
+import type { CanvasView } from './canvas-types';
 import type { ZoneWireDefinition } from './zone-wire-store';
 import type { PluginAPI } from '../../../../shared/plugin-types';
 import { useRemoteProjectStore } from '../../../stores/remoteProjectStore';
 
 const EMPTY_VIEWS: CanvasView[] = [];
 const EMPTY_ZONE_WIRES: ZoneWireDefinition[] = [];
-const DEFAULT_VIEWPORT: Viewport = { panX: 0, panY: 0, zoom: 1 };
 
-interface FakeAgent {
-  id: string;
-  name: string;
-  status: string;
-  kind: string;
-  projectId: string;
-}
-
-function createAgentHarness(initialAgents: FakeAgent[]) {
+function createAgentHarness(initialAgents: CanvasAgent[]) {
   let agents = [...initialAgents];
   const listeners = new Set<() => void>();
   const disposeSpies: Array<ReturnType<typeof vi.fn>> = [];
 
-  const api = {
-    agents: {
-      list: () => agents,
-      getDetailedStatus: () => null,
-      onAnyChange: (cb: () => void) => {
-        listeners.add(cb);
-        const dispose = vi.fn(() => {
-          listeners.delete(cb);
-        });
-        disposeSpies.push(dispose);
-        return { dispose };
-      },
-    },
-    projects: { list: () => [] },
-    context: { mode: 'project', projectId: 'p1' },
-    widgets: {
-      AgentAvatar: () => null,
-      AgentTerminal: () => null,
-      SleepingAgent: () => null,
-    },
-    settings: {
-      get: () => undefined,
-      getAll: () => ({}),
-      set: () => {},
-      onChange: () => ({ dispose: () => {} }),
-    },
-  } as unknown as PluginAPI;
+  const api = canvasApi({ listAgents: () => agents });
+  api.agents.onAnyChange = (cb) => {
+    listeners.add(cb);
+    const dispose = vi.fn(() => {
+      listeners.delete(cb);
+    });
+    disposeSpies.push(dispose);
+    return { dispose };
+  };
 
   return {
     api,
-    setAgents(next: FakeAgent[]) {
+    setAgents(next: CanvasAgent[]) {
       agents = [...next];
     },
     fireChange() {
@@ -92,46 +66,8 @@ function createAgentHarness(initialAgents: FakeAgent[]) {
 }
 
 function renderWorkspace(api: PluginAPI) {
-  const noop = vi.fn();
-  return render(
-    <CanvasWorkspace
-      views={EMPTY_VIEWS}
-      viewport={DEFAULT_VIEWPORT}
-      zoomedViewId={null}
-      selectedViewId={null}
-      selectedViewIds={[]}
-      wireDefinitions={[]}
-      zoneWireDefinitions={EMPTY_ZONE_WIRES}
-      onAddWireDefinition={noop}
-      onRemoveWireDefinition={noop}
-      onUpdateWireDefinition={noop}
-      api={api}
-      onViewportChange={noop}
-      onAddView={noop}
-      onAddPluginView={noop}
-      onRemoveView={noop}
-      onMoveView={noop}
-      onMoveViews={noop}
-      onResizeView={noop}
-      onFocusView={noop}
-      onUpdateView={noop}
-      onZoomView={noop}
-      onSelectView={noop}
-      onToggleSelectView={noop}
-      onSetSelectedViewIds={noop}
-      onClearSelection={noop}
-      onRemoveZone={noop}
-      onUpdateZoneTheme={noop}
-      minimapAutoHide={false}
-      onMinimapAutoHideChange={noop}
-      elkAlgorithm="layered"
-      elkDirection="RIGHT"
-      layoutCenterId={null}
-      onElkAlgorithmChange={noop}
-      onElkDirectionChange={noop}
-      onSetLayoutCenterId={noop}
-    />,
-  );
+  const props = workspaceProps({ api, views: EMPTY_VIEWS, zoneWireDefinitions: EMPTY_ZONE_WIRES });
+  return render(<CanvasWorkspace {...props} />);
 }
 
 describe('CanvasWorkspace — granular sleeping-agent selector (PERF-1) & remote wake tracking', () => {
@@ -142,6 +78,7 @@ describe('CanvasWorkspace — granular sleeping-agent selector (PERF-1) & remote
   });
 
   afterEach(() => {
+    cleanup();
     useRemoteProjectStore.setState({ remoteAgents: {} });
   });
 

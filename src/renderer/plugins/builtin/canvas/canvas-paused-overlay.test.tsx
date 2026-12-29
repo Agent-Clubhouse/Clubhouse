@@ -1,20 +1,18 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('./AgentCanvasView', () => ({
   AgentCanvasView: () => <div data-testid="agent-canvas-view-stub" />,
 }));
 
+import { canvasApi, workspaceProps } from './__test-utils__/canvas-workspace.qa';
 import { CanvasWorkspace } from './CanvasWorkspace';
 import { CanvasViewComponent } from './CanvasView';
 import { CANVAS_Z } from './canvas-chrome';
-import type { AgentCanvasView, CanvasView, Viewport } from './canvas-types';
-import type { PluginAPI } from '../../../../shared/plugin-types';
+import type { AgentCanvasView, CanvasView } from './canvas-types';
 import { useAnnexClientStore, type SatelliteConnection } from '../../../stores/annexClientStore';
 import { useProjectStore } from '../../../stores/projectStore';
-
-const DEFAULT_VIEWPORT: Viewport = { panX: 0, panY: 0, zoom: 1 };
 
 function makeAgentView(id = 'cv_1'): AgentCanvasView {
   return {
@@ -30,69 +28,10 @@ function makeAgentView(id = 'cv_1'): AgentCanvasView {
   };
 }
 
-function stubApi(): PluginAPI {
-  return {
-    agents: {
-      list: () => [],
-      onAnyChange: () => ({ dispose: () => {} }),
-      getDetailedStatus: () => null,
-    },
-    projects: { list: () => [] },
-    context: { mode: 'project', projectId: 'remote||sat-1||proj-1' },
-    widgets: {
-      AgentAvatar: () => null,
-      AgentTerminal: () => null,
-      SleepingAgent: () => null,
-    },
-    settings: {
-      get: () => undefined,
-      getAll: () => ({}),
-      set: () => {},
-      onChange: () => ({ dispose: () => {} }),
-    },
-  } as unknown as PluginAPI;
-}
+const remoteApi = () => canvasApi({ projectId: 'remote||sat-1||proj-1' });
 
 function renderWorkspace(views: CanvasView[] = [makeAgentView()]) {
-  const noop = vi.fn();
-  return render(
-    <CanvasWorkspace
-      views={views}
-      viewport={DEFAULT_VIEWPORT}
-      zoomedViewId={null}
-      selectedViewId={null}
-      selectedViewIds={[]}
-      wireDefinitions={[]}
-      onAddWireDefinition={noop}
-      onRemoveWireDefinition={noop}
-      onUpdateWireDefinition={noop}
-      api={stubApi()}
-      onViewportChange={noop}
-      onAddView={noop}
-      onAddPluginView={noop}
-      onRemoveView={noop}
-      onMoveView={noop}
-      onMoveViews={noop}
-      onResizeView={noop}
-      onFocusView={noop}
-      onUpdateView={noop}
-      onZoomView={noop}
-      onSelectView={noop}
-      onToggleSelectView={noop}
-      onSetSelectedViewIds={noop}
-      onClearSelection={noop}
-      onRemoveZone={noop}
-      onUpdateZoneTheme={noop}
-      minimapAutoHide={false}
-      onMinimapAutoHideChange={noop}
-      elkAlgorithm="layered"
-      elkDirection="RIGHT"
-      layoutCenterId={null}
-      onElkAlgorithmChange={noop}
-      onElkDirectionChange={noop}
-      onSetLayoutCenterId={noop}
-    />,
-  );
+  return render(<CanvasWorkspace {...workspaceProps({ views, api: remoteApi() })} />);
 }
 
 function makeSatellite(id: string, alias: string): SatelliteConnection {
@@ -118,6 +57,7 @@ describe('Canvas paused overlay — project-aware detection & full-canvas covera
   });
 
   afterEach(() => {
+    cleanup();
     useAnnexClientStore.setState({ satellites: [], satellitePaused: {} });
     useProjectStore.setState({ activeProjectId: null });
   });
@@ -205,7 +145,7 @@ describe('Canvas paused overlay — project-aware detection & full-canvas covera
     render(
       <CanvasViewComponent
         view={makeAgentView()}
-        api={stubApi()}
+        api={remoteApi()}
         onClose={noop}
         onFocus={noop}
         onSelect={noop}

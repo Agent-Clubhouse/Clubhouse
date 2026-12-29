@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
+import { canvasApi } from './__test-utils__/canvas-workspace.qa';
 import { CanvasViewComponent } from './CanvasView';
 import type { CanvasView } from './canvas-types';
-import type { PluginAPI } from '../../../../shared/plugin-types';
 
 // A chat card's content: a transcript that scrolls, plus a strip that doesn't.
 vi.mock('./AgentCanvasView', () => ({
@@ -30,13 +30,7 @@ const view: CanvasView = {
   agentId: 'agent_1',
 } as CanvasView;
 
-const api = {
-  agents: { list: () => [], onAnyChange: () => ({ dispose: () => {} }), getDetailedStatus: () => null },
-  projects: { list: () => [] },
-  context: { mode: 'project', projectId: 'p1' },
-  widgets: { AgentAvatar: () => null, AgentTerminal: () => null, SleepingAgent: () => null },
-  settings: { get: () => undefined, getAll: () => ({}), set: () => {}, onChange: () => ({ dispose: () => {} }) },
-} as unknown as PluginAPI;
+const api = canvasApi();
 
 const noop = () => {};
 

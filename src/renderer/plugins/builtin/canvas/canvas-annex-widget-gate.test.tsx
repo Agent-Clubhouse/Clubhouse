@@ -1,38 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
 import { render, screen } from '@testing-library/react';
+import { canvasApi } from './__test-utils__/canvas-workspace.qa';
 import { CanvasViewComponent } from './CanvasView';
 import type { PluginCanvasView } from './canvas-types';
-import type { PluginAPI } from '../../../../shared/plugin-types';
 import { useRemoteProjectStore } from '../../../stores/remoteProjectStore';
 import * as registry from '../../canvas-widget-registry';
 
 // ── Fixtures ────────────────────────────────────────────────────────────
 
 const noop = () => {};
-
-function stubApi(projectId: string): PluginAPI {
-  return {
-    agents: {
-      list: () => [],
-      onAnyChange: () => ({ dispose: () => {} }),
-      getDetailedStatus: () => null,
-    },
-    projects: { list: () => [] },
-    context: { mode: 'project', projectId },
-    widgets: {
-      AgentAvatar: () => null,
-      AgentTerminal: () => null,
-      SleepingAgent: () => null,
-    },
-    settings: {
-      get: () => undefined,
-      getAll: () => ({}),
-      set: () => {},
-      onChange: () => ({ dispose: () => {} }),
-    },
-  } as unknown as PluginAPI;
-}
 
 function makePluginView(pluginId: string, widgetType: string): PluginCanvasView {
   return {
@@ -53,7 +30,7 @@ function renderPluginView(projectId: string, view: PluginCanvasView) {
   return render(
     <CanvasViewComponent
       view={view}
-      api={stubApi(projectId)}
+      api={canvasApi({ projectId })}
       isSelected={false}
       onClose={noop}
       onFocus={noop}

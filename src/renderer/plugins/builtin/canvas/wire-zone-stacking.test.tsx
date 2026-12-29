@@ -1,34 +1,9 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
+import { workspaceProps } from './__test-utils__/canvas-workspace.qa';
 import { CanvasWorkspace } from './CanvasWorkspace';
-import type { AgentCanvasView, CanvasView, Viewport, ZoneCanvasView } from './canvas-types';
-import type { PluginAPI } from '../../../../shared/plugin-types';
-
-const defaultViewport: Viewport = { panX: 0, panY: 0, zoom: 1 };
-
-function stubApi(): PluginAPI {
-  return {
-    agents: {
-      list: () => [],
-      onAnyChange: () => ({ dispose: () => {} }),
-      getDetailedStatus: () => null,
-    },
-    projects: { list: () => [] },
-    context: { mode: 'project', projectId: 'p1' },
-    widgets: {
-      AgentAvatar: () => null,
-      AgentTerminal: () => null,
-      SleepingAgent: () => null,
-    },
-    settings: {
-      get: () => undefined,
-      getAll: () => ({}),
-      set: () => {},
-      onChange: () => ({ dispose: () => {} }),
-    },
-  } as unknown as PluginAPI;
-}
+import type { AgentCanvasView, CanvasView, ZoneCanvasView } from './canvas-types';
 
 function makeZone(id: string, zIndex: number): ZoneCanvasView {
   return {
@@ -60,45 +35,7 @@ function makeAgent(id: string, zIndex: number): AgentCanvasView {
 }
 
 function renderWorkspace(views: CanvasView[]) {
-  const noop = vi.fn();
-  return render(
-    <CanvasWorkspace
-      views={views}
-      viewport={defaultViewport}
-      zoomedViewId={null}
-      selectedViewId={null}
-      selectedViewIds={[]}
-      wireDefinitions={[]}
-      onAddWireDefinition={noop}
-      onRemoveWireDefinition={noop}
-      onUpdateWireDefinition={noop}
-      api={stubApi()}
-      onViewportChange={noop}
-      onAddView={noop}
-      onAddPluginView={noop}
-      onRemoveView={noop}
-      onMoveView={noop}
-      onMoveViews={noop}
-      onResizeView={noop}
-      onFocusView={noop}
-      onUpdateView={noop}
-      onZoomView={noop}
-      onSelectView={noop}
-      onToggleSelectView={noop}
-      onSetSelectedViewIds={noop}
-      onClearSelection={noop}
-      onRemoveZone={noop}
-      onUpdateZoneTheme={noop}
-      minimapAutoHide={false}
-      onMinimapAutoHideChange={noop}
-      elkAlgorithm="layered"
-      elkDirection="RIGHT"
-      layoutCenterId={null}
-      onElkAlgorithmChange={noop}
-      onElkDirectionChange={noop}
-      onSetLayoutCenterId={noop}
-    />,
-  );
+  return render(<CanvasWorkspace {...workspaceProps({ views })} />);
 }
 
 function zOf(el: HTMLElement): number {
