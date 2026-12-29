@@ -1,8 +1,7 @@
 /**
  * Looking up saved agents: lists, one agent, what is known without reading the disk, and the backup's list,
  * which can be restored. Apart from that restore, nothing here changes them. A read says when it can't vouch
- * for every record, so that nothing is decided from a partial list. Import through `agent-config.ts` for
- * creation recovery. Cache-only callers can import here without loading the agent launcher.
+ * for every record, so that nothing is decided from a partial list. Import these from `agent-config.ts`.
  */
 import { readStateFile, readStateFileWithBackup } from '../util/state-file-backup';
 import { validateStoredExecutionPolicy } from '../../shared/execution-policy';
@@ -162,11 +161,7 @@ export async function getDurableConfig(projectPath: string, agentId: string, opt
   }
 }
 
-/** A detached, already-loaded snapshot for synchronous lifecycle effect fences. Never loads or writes. */
-export function peekCachedDurableConfig(projectPath: string, agentId: string): Readonly<DurableAgentConfig> | null {
-  const agent = configCache.get(projectPath)?.agentsById.get(agentId);
-  return agent ? structuredClone(agent) : null;
-}
+export { peekCachedDurableConfig } from './agent-config-cache';
 
 /** A read ceiling, not a creation limit. */
 export const CACHED_DURABLE_CONFIGS_MAX_AGENTS = 5_000;
