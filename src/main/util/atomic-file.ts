@@ -36,8 +36,8 @@ let tempFileCounter = 0;
 // Dot-prefixed siblings stay on the same filesystem and out of ordinary file listings.
 export const tempPrefix = (filePath: string): string => path.join(path.dirname(filePath), `.${path.basename(filePath)}.tmp-`);
 
-/** Temp files a save in this run is using now. The process id in a name can't tell: a crashed run may have had the same one. */
-const liveTempFiles = new Set<string>();
+/** Ownership starts with a successful exclusive create. Pending creates settle to whether they succeeded. */
+const liveTempFiles = new Map<string, true | Promise<boolean>>();
 
 /**
  * The temp files beside `filePath` that no save is using: what a crash between
@@ -72,28 +72,41 @@ export async function strandedTempFiles(filePath: string, unreadable: (path: str
   return found;
 }
 
-async function isStranded(file: string): Promise<boolean> {
+async function isOrdinaryFile(file: string): Promise<boolean> {
   try {
-    // Asked after the look at the disk, with nothing in between: a save claims its file before making it.
-    return (await fs.promises.lstat(file)).isFile() && !liveTempFiles.has(file);
+    return (await fs.promises.lstat(file)).isFile();
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw err;
   }
 }
 
+async function isStranded(file: string): Promise<boolean> {
+  if (!await isOrdinaryFile(file)) return false;
+  return !await liveTempFiles.get(file);
+}
+
 const STRANDED_RETRIES = 5;
 const STRANDED_RETRY_DELAY_MS = 100;
 
 /**
- * Delete one file `strandedTempFiles` returned. It is looked at again before
- * each try. Never recursive, so a folder or a link's target can't go with it.
+ * Delete one file `strandedTempFiles` returned. Each try requires the same
+ * parent directory, an ordinary file, and no save using or creating it.
  * Retried, since Windows can refuse while a scanner has it open; then throws.
  */
 export async function removeStrandedTempFile(file: string): Promise<void> {
+  const directory = path.dirname(file);
+  const parent = await fs.promises.lstat(directory);
+  if (!parent.isDirectory()) throw new Error('Temporary file parent must be a directory.');
   for (let attempt = 0; ; attempt++) {
+    if (attempt > 0) {
+      const current = await fs.promises.lstat(directory);
+      if (!current.isDirectory() || current.dev !== parent.dev || current.ino !== parent.ino) {
+        throw new Error('Temporary file parent changed during cleanup.');
+      }
+    }
     try {
-      if (await isStranded(file)) await fs.promises.unlink(file);
+      if (await isOrdinaryFile(file) && !liveTempFiles.has(file)) await fs.promises.unlink(file);
       return;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
@@ -221,10 +234,10 @@ function* replacementSteps(
   let created = false;
   let retain = false;
   try {
-    liveTempFiles.add(tmp);
     if (precondition) { yield precondition.prepare(); precondition.check(); }
     const handle = (yield io.open(tmp, keep ?? 0o666)) as ReplacementHandle;
     created = true;
+    liveTempFiles.set(tmp, true);
     try {
       precondition?.beforeWrite?.();
       yield handle.writeFile(body, 'utf-8');
@@ -267,7 +280,11 @@ function* replacementSteps(
 
 const asynchronousReplacementIO: ReplacementIO = {
   existingMode,
-  open: (file, mode) => fs.promises.open(file, REPLACEMENT_OPEN_FLAGS, mode),
+  open: (file, mode) => {
+    const opening = fs.promises.open(file, REPLACEMENT_OPEN_FLAGS, mode);
+    liveTempFiles.set(file, opening.then(() => true, () => false));
+    return opening;
+  },
   chmod: (file, mode) => fs.promises.chmod(file, mode),
   rename: renameOver,
   remove: (file) => fs.promises.rm(file, { force: true }),

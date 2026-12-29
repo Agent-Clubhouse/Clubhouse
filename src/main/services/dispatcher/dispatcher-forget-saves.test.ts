@@ -519,6 +519,63 @@ describe('Forget everything and the save files a crash left', () => {
     expect(oldText()).toEqual([]);
   });
 
+  it('erases a name collision while a save is waiting to create its staging file', async () => {
+    const file = getNewsStatePath();
+    const open = vi.spyOn(fs.promises, 'open');
+    await replaceFile(file, JSON.stringify({ held: [], shown: [] }), 0o600);
+    const previous = String(open.mock.calls.find(([name, flags]) => String(name).startsWith(temp(file, '')) && flags === 'wx')?.[0]);
+    const counter = Number(previous.slice(previous.lastIndexOf('-') + 1));
+    expect(counter).toBeGreaterThan(0);
+    const collision = temp(file, `${process.pid}-${counter + 1}`);
+    write(collision, OLD);
+    let started!: () => void;
+    let unblock!: () => void;
+    const preparing = new Promise<void>((resolve) => { started = resolve; });
+    const blocked = new Promise<void>((resolve) => { unblock = resolve; });
+    const saving = replaceFile(file, JSON.stringify({ held: [], shown: [] }), 0o600, {
+      prepare: () => { started(); return blocked; },
+      check: () => {},
+    }).catch((error: unknown) => error);
+    await preparing;
+    try {
+      await forgetEverything();
+      expect(fs.existsSync(collision)).toBe(false);
+    } finally {
+      unblock();
+      await saving;
+    }
+    expect(await saving).toBeUndefined();
+  });
+
+  it.each(['link', 'directory'] as const)('stops retrying a delete after its parent is replaced by a %s', async (replacement) => {
+    const state = memoryAccessPath(memory());
+    const left = temp(state, suffixes[0]);
+    const parent = path.dirname(left);
+    const moved = inBase('previous');
+    const other = inBase('outside');
+    const replacementFile = path.join(other, path.basename(left));
+    write(left, OLD);
+    write(replacementFile, 'keep');
+    const unlink = fs.promises.unlink;
+    let tried = 0;
+    const retained = replacement === 'link' ? replacementFile : left;
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (file) => {
+      if (file === left && ++tried === 1) {
+        fs.renameSync(parent, moved);
+        if (replacement === 'link') fs.symlinkSync(other, parent, 'junction');
+        else fs.renameSync(other, parent);
+        throw refused();
+      }
+      await unlink(file);
+    });
+
+    const failure = await forgetEverything().then(() => null, (error: unknown) => error);
+    expect(tried).toBe(1);
+    expect(fs.readFileSync(retained, 'utf8')).toBe('keep');
+    expect(fs.readFileSync(path.join(moved, path.basename(left)), 'utf8')).toBe(OLD);
+    expect(failure).toBeInstanceOf(Error);
+  });
+
   it.each([0, 1, 2])('fails when one can\'t be deleted (file %i), erases the rest, and a retry finishes it', async (i) => {
     await memoryWrite('topics/t.md', topic(OLD), 'seed');
     leave();

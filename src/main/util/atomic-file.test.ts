@@ -539,6 +539,41 @@ describe('caller-owned rename recovery', () => {
 });
 
 describe('stranded temp files', () => {
+  it.each([true, false])('classifies a file while exclusive create is pending (collision: %s)', async (collision) => {
+    const file = path.join(directory, 'state.json');
+    const open = fs.promises.open;
+    const lstat = fs.promises.lstat;
+    let staging = '';
+    let staged!: () => void;
+    let inspected!: () => void;
+    let unblock!: () => void;
+    const ready = new Promise<void>((resolve) => { staged = resolve; });
+    const lookedAt = new Promise<void>((resolve) => { inspected = resolve; });
+    const pending = new Promise<void>((resolve) => { unblock = resolve; });
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (name, flags, mode) => {
+      staging = String(name);
+      if (collision) fs.writeFileSync(staging, 'stranded');
+      const handle = collision ? undefined : await open(name, flags, mode);
+      staged();
+      await pending;
+      return handle ?? open(name, flags, mode);
+    });
+    vi.spyOn(fs.promises, 'lstat').mockImplementation((async (name: fs.PathLike) => {
+      const stat = await lstat(name);
+      if (name === staging) inspected();
+      return stat;
+    }) as typeof lstat);
+
+    const save = replaceFile(file, 'replacement', 0o600).catch((error: unknown) => error);
+    await ready;
+    const scan = strandedTempFiles(file, vi.fn());
+    await lookedAt;
+    unblock();
+    expect(await scan).toEqual(collision ? [staging] : []);
+    if (collision) expect(await save).toMatchObject({ code: 'EEXIST' });
+    else expect(await save).toBeUndefined();
+  });
+
   it('holds a save\'s file as in use until it is over, however it ends', async () => {
     const file = path.join(directory, 'state.json');
     const rename = fs.promises.rename;
