@@ -153,9 +153,19 @@ export class ProjectImportService {
     };
   }
 
-  private dropStopped(state: ImportState): void {
-    dropStoppedAttempts(state, this.deps.now(), (id) => this.running.has(id) || id === this.reserving
-      || this.terminal.has(id)); // Its last save failed, so its record on disk may be behind.
+  private dropStopped(state: ImportState, activeImportId?: string): void {
+    // Receipts with an in-memory terminal outcome may still be behind on disk.
+    const protectedReceipt = (id: string) => this.running.has(id) || id === this.reserving || this.terminal.has(id);
+    dropStoppedAttempts(state, this.deps.now(), protectedReceipt, activeImportId);
+  }
+
+  private updateHistory(mutate: (state: ImportState) => void, compact = false): Promise<ImportState> {
+    return this.deps.store.update((state) => {
+      mutate(state);
+      // Every queued writer must leave the running import enough space to reach a terminal outcome.
+      const activeImportId = this.reserving ?? this.running.keys().next().value;
+      if (compact || activeImportId) this.dropStopped(state, activeImportId);
+    });
   }
 
   private async placement(input: string): Promise<{ destination: string; parent: string; parentIdentity: string }> {
@@ -213,7 +223,7 @@ export class ProjectImportService {
       ...remote, ...placement, id: randomUUID(), agentId,
       createdAt: now, expiresAt: now + PLAN_TTL_MS, effects: IMPORT_EFFECTS,
     };
-    await this.deps.store.update((current) => {
+    await this.updateHistory((current) => {
       // A finished receipt keeps its own copy of its plan, so only unused previews and live imports' plans stay.
       current.plans = current.plans.filter((p) => !current.receipts.some((r) => r.plan.id === p.id && !isLiveReceipt(r))
         && (p.expiresAt > now || current.receipts.some((r) => r.plan.id === p.id)));
@@ -223,8 +233,7 @@ export class ProjectImportService {
       if (same) { plan = same; return; }
       if (current.plans.length >= IMPORT_HISTORY_MAX) throw new ImportError('history_limit', 'Too many imports are previewed or running at once. Nothing was cloned; wait for running imports to finish or unused previews to expire (10 minutes), then try again.');
       current.plans.push(plan);
-      this.dropStopped(current);
-    });
+    }, true);
     return {
       status: 'ready' as const, plan,
       message: 'Preview only. The import needs exact current human approval in Needs you, including when project.add is set to Allow. No repository files or agents were created.',
@@ -284,13 +293,12 @@ export class ProjectImportService {
         agentCreated: false, agentStarted: false,
       };
       this.reserving = receipt.id;
-      const reserved = await this.deps.store.update((current) => {
+      const reserved = await this.updateHistory((current) => {
         if (JSON.stringify(current.plans.find((p) => p.id === plan.id)) !== JSON.stringify(plan)) throw new ImportError('plan_changed', 'The reviewed plan changed before reservation. Preview and approve again.');
         if (current.receipts.some((r) => r.plan.destination === destination)) throw new ImportError('destination_reserved', 'This destination already has an import receipt. Inspect/reuse that import; no duplicate checkout was started.');
         if (current.receipts.filter(isLiveReceipt).length >= IMPORT_HISTORY_MAX) throw new ImportError('history_limit', 'Too many imports are in progress. Existing receipts and checkouts were preserved; no new checkout was started.');
         current.receipts.push(receipt);
-        this.dropStopped(current);
-      });
+      }, true);
       const outcomes = new Map(reserved.receipts.map((r) => [r.id, isLiveReceipt(r) ? 'live' as const : 'finished' as const]));
       await this.deps.reserveMembership(destination, receipt.id, agentId, (importId) => outcomes.get(importId));
       const controller = new AbortController();
@@ -319,7 +327,7 @@ export class ProjectImportService {
   private async save(receipt: ImportReceipt, phase: ImportReceipt['phase']): Promise<void> {
     receipt.phase = phase;
     receipt.updatedAt = this.deps.now();
-    await this.deps.store.update((state) => {
+    await this.updateHistory((state) => {
       const index = state.receipts.findIndex((r) => r.id === receipt.id);
       if (index < 0) throw new ImportError('history_corrupt', 'The import receipt disappeared. Files were preserved; inspect before retrying.');
       state.receipts[index] = structuredClone(receipt);
@@ -598,7 +606,7 @@ export class ProjectImportService {
     this.dropStopped(state);
     if (state.receipts.length < recorded) {
       // telemetry-exempt: the store logged why it couldn't be saved; the attempts stay listed.
-      state = await this.deps.store.update((current) => this.dropStopped(current)).catch(() => this.deps.store.get());
+      state = await this.updateHistory(() => {}, true).catch(() => this.deps.store.get());
     }
     return Promise.all(state.receipts.map((receipt) => this.status(receipt.plan.agentId, receipt.id)));
   }
@@ -704,7 +712,7 @@ export class ProjectImportService {
   }
 
   private async saveAgentLink(agentId: string, importId: string, key: string, requestId: string, createdAgentId: string): Promise<void> {
-    await this.deps.store.update((state) => {
+    await this.updateHistory((state) => {
       const receipt = state.receipts.find((r) => r.id === importId && r.plan.agentId === agentId);
       if (!receipt?.agentCreation || receipt.agentCreation.requestId !== requestId || receipt.agentCreation.key !== key) {
         throw new ImportError('history_corrupt', 'Agent creation finished but its receipt changed. Inspect the existing project agent; do not recreate it.');
@@ -734,7 +742,7 @@ export class ProjectImportService {
       }
       const requestId = randomUUID();
       let reserved: ImportReceipt | undefined;
-      await this.deps.store.update((state) => {
+      await this.updateHistory((state) => {
         const receipt = state.receipts.find((r) => r.id === importId && r.plan.agentId === agentId);
         if (!receipt || receipt.agentCreation) throw new ImportError('agent_creation_reserved', 'Agent creation already has a receipt. Inspect it instead of repeating creation.');
         receipt.agentCreation = { key, requestId, phase: 'reserved' };
@@ -752,7 +760,7 @@ export class ProjectImportService {
           this.terminal.set(importId, { ...reserved, agentCreation: completed });
           markImportsChanged();
           try {
-            await this.deps.store.update((state) => {
+            await this.updateHistory((state) => {
               const receipt = state.receipts.find((r) => r.id === importId && r.plan.agentId === agentId);
               if (!receipt?.agentCreation || receipt.agentCreation.requestId !== requestId || receipt.agentCreation.key !== key) {
                 throw new ImportError('history_corrupt', 'The existing agent link changed; no receipt was replaced.');
@@ -767,7 +775,7 @@ export class ProjectImportService {
         }
         // telemetry-exempt: the reserved receipt remains a no-replay barrier if its final write fails.
         try {
-          await this.deps.store.update((state) => {
+          await this.updateHistory((state) => {
             const receipt = state.receipts.find((r) => r.id === importId);
             if (receipt?.agentCreation?.requestId === requestId) receipt.agentCreation.phase = 'failed';
           });

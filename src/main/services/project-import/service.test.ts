@@ -65,7 +65,7 @@ import { ProjectImportService, type ImportAuthorization } from './service';
 import { ImportStore, IMPORT_HISTORY_MAX, IMPORT_STATE_MAX_BYTES } from './store';
 import { randomUUID } from 'crypto';
 import { createImportGit, importGitEnvironment, parseRemoteIdentity, type ImportGit } from './git';
-import { ACTIVE_PHASES, IMPORT_EFFECTS, ImportError, type ImportReceipt } from './types';
+import { ACTIVE_PHASES, IMPORT_EFFECTS, ImportError, type ImportPlan, type ImportReceipt } from './types';
 import * as projectStore from '../project-store';
 import { registerProjectFolder } from '../project-add';
 import { ensureGitignore } from '../agent-config';
@@ -195,7 +195,7 @@ function fixture(sourceEnvironment = environment, preparedRefs?: string) {
     }
     return state;
   });
-  const register = vi.fn(async (folder: string) => {
+  const register = vi.fn(async (folder: string): ReturnType<typeof registerProjectFolder> => {
     const project: Project = { id: `proj_${n}`, name: path.basename(folder), path: folder };
     projects.push(project);
     return { project, created: true, gitignore: 'updated' as const };
@@ -393,7 +393,6 @@ describe('finished imports never use up import capacity (#4523)', { timeout: REA
   let f: ReturnType<typeof fixture>;
   beforeEach(() => { f = fixture(environment, seedRefs); });
 
-  /** An earlier import's receipt, with its plan still retained as older builds kept it. */
   /** Fills the ledger to just under its byte cap, so the next preview or start has to make room. */
   function fill(state: import('./types').ImportState, next: (i: number) => ImportReceipt): void {
     const bytes = () => Buffer.byteLength(`${JSON.stringify(state, null, 2)}\n`);
@@ -452,6 +451,81 @@ describe('finished imports never use up import capacity (#4523)', { timeout: REA
     expect(kept.length).toBeLessThan(stopped.length);
     expect(kept.map((r) => r.id)).toEqual(stopped.slice(stopped.length - kept.length).map((r) => r.id));
   }, 10_000); // Complete real Git checkout and guarded registration.
+
+  async function fillForReservation(plan: ImportPlan, ...preserved: ImportReceipt[]) {
+    const next: ImportReceipt = {
+      id: randomUUID(), plan, phase: 'reserved', updatedAt: Date.now(),
+      cloneCompleted: false, agentCreated: false, agentStarted: false,
+    };
+    await f.store.update((state) => {
+      state.receipts.push(...preserved);
+      fill(state, (i) => earlier('completed', recent + i));
+      // Leave exactly eight bytes after adding the new reserved receipt, regardless of path length.
+      const remaining = () => IMPORT_STATE_MAX_BYTES - 8
+        - Buffer.byteLength(`${JSON.stringify(state, null, 2)}\n`, 'utf8');
+      state.receipts.push(next);
+      while (remaining() < 0) state.receipts.splice(-2, 1);
+      state.receipts.at(-2)!.plan.destination += 'x'.repeat(remaining());
+      state.receipts.pop();
+    });
+    return f.store.get();
+  }
+
+  it('persists checkout and registration when the reserved receipt nearly fills the ledger', async () => {
+    const plan = await preview(f);
+    const stopped = earlier('failed', recent + 2);
+    stopped.plan.destination += 'x'.repeat(1000);
+    const live = { ...earlier('completed', recent), phase: 'fetching' as const, cloneCompleted: false, projectId: undefined };
+    const before = await fillForReservation(plan, stopped, live);
+    const result = await f.service.start('dispatcher', plan.id, plan.destination, authorized);
+    if (result.status !== 'started') throw new Error('expected started');
+    await expect(finished(f.service, result.receipt.id)).resolves.toMatchObject({ phase: 'completed', cloneCompleted: true });
+    const after = await f.store.get();
+    expect(after.receipts.filter((r) => r.id !== result.receipt.id)).toEqual(before.receipts.filter((r) => r.id !== stopped.id));
+  });
+
+  it('refuses before checkout or history writes when only the reserved receipt fits', async () => {
+    const plan = await preview(f);
+    await fillForReservation(plan);
+    const file = path.join(f.work, 'state.json');
+    const before = fs.readFileSync(file);
+    await expect(f.service.start('dispatcher', plan.id, plan.destination, authorized)).rejects.toMatchObject({
+      reason: 'history_limit', message: expect.stringContaining('Import history reached its byte limit'),
+    });
+    expect(fs.readFileSync(file)).toEqual(before);
+    expect(f.runner.run).not.toHaveBeenCalled();
+    expect(fs.existsSync(f.destination)).toBe(false);
+  });
+
+  it('protects space for a late failure receipt against a concurrent preview', async () => {
+    const plan = await preview(f);
+    const stopped = earlier('failed', recent + 1);
+    stopped.plan.destination += 'x'.repeat(1000);
+    await fillForReservation(plan, stopped);
+    const registering = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    lifetime.releases.push(release.resolve);
+    const projectId = '\ud800'.repeat(200);
+    f.register.mockImplementationOnce(async (folder) => {
+      registering.resolve();
+      await release.promise;
+      return { project: { id: projectId, name: 'imported', path: folder }, created: true, gitignore: 'failed' };
+    });
+    const result = await f.service.start('dispatcher', plan.id, plan.destination, authorized);
+    if (result.status !== 'started') throw new Error('expected started');
+    try {
+      await registering.promise;
+      await expect(f.service.preview('dispatcher', {
+        url: f.url, destination: path.join(f.work, 'another-preview'),
+      })).rejects.toMatchObject({ reason: 'history_limit' });
+    } finally {
+      release.resolve();
+    }
+    await expect(finished(f.service, result.receipt.id)).resolves.toMatchObject({
+      phase: 'partial', cloneCompleted: true, projectId, gitignore: 'failed', reason: 'gitignore_failed', failedAt: 'registering',
+    });
+    expect((await f.store.get()).plans.map((p) => p.id)).toEqual([plan.id]);
+  });
 
   it('a ledger full of completed imports still refuses, and keeps them all', async () => {
     await f.store.update((state) => fill(state, (i) => earlier('completed', i)));
