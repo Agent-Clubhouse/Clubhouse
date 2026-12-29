@@ -1,31 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('electron', () => ({
-  app: { getPath: () => '/tmp/test-app' },
-}));
-
-vi.mock('fs', async () => {
-  const { atomicFsPromises } = await import('../../../test/atomic-fs-mock');
-  const writeFile = vi.fn(async () => {});
-  return {
-    existsSync: vi.fn(() => false),
-    readFileSync: vi.fn(() => { throw new Error('ENOENT'); }),
-    promises: {
-      ...atomicFsPromises(writeFile),
-      writeFile,
-    },
-  };
-});
+vi.mock('fs', async () => (await import('../../../test/atomic-fs-mock')).settingsFs());
 
 import * as fs from 'fs';
+import { settingsFile } from './__test-utils__/settings-file.qa';
 import { resetAllSettingsStoresForTests } from './settings-store';
 import { getSpawnMode, setProjectSpawnMode, getSettings, saveSettings, migrateHeadlessSettings } from './headless-settings';
 
+const file = settingsFile('headless-settings.json', getSettings);
+
 describe('headless-settings', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    resetAllSettingsStoresForTests();
-  });
+  beforeEach(resetAllSettingsStoresForTests);
 
   // ============================================================
   // getSpawnMode
@@ -85,7 +70,6 @@ describe('headless-settings', () => {
     });
 
     it('returns headless when settings file does not exist (default)', async () => {
-      vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
       expect(getSpawnMode('/project')).toBe('headless');
     });
 
@@ -218,8 +202,7 @@ describe('headless-settings', () => {
 
       await setProjectSpawnMode('/new-project', 'headless');
 
-      expect(fs.promises.writeFile).toHaveBeenCalledTimes(1);
-      const written = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
+      const written = file.written();
       expect(written.enabled).toBe(true);
       expect(written.projectOverrides).toEqual({
         '/existing': 'interactive',
@@ -235,7 +218,7 @@ describe('headless-settings', () => {
 
       await setProjectSpawnMode('/project', 'interactive');
 
-      const written = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
+      const written = file.written();
       expect(written.projectOverrides['/project']).toBe('interactive');
     });
 
@@ -244,7 +227,7 @@ describe('headless-settings', () => {
 
       await setProjectSpawnMode('/project', 'interactive');
 
-      const written = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
+      const written = file.written();
       expect(written.projectOverrides).toEqual({ '/project': 'interactive' });
     });
   });
@@ -271,7 +254,6 @@ describe('headless-settings', () => {
     });
 
     it('returns defaults when file does not exist', async () => {
-      vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
       const settings = getSettings();
       expect(settings.enabled).toBe(true);
     });
@@ -291,12 +273,7 @@ describe('headless-settings', () => {
     it('writes settings as JSON to correct path', async () => {
       await saveSettings({ enabled: true, projectOverrides: { '/p': 'headless' } });
 
-      expect(fs.promises.writeFile).toHaveBeenCalledWith(
-        expect.stringContaining('headless-settings.json'),
-        expect.any(String),
-        'utf-8'
-      );
-      const written = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
+      const written = file.written();
       expect(written.enabled).toBe(true);
       expect(written.projectOverrides).toEqual({ '/p': 'headless' });
     });

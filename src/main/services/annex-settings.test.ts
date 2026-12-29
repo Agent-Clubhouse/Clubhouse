@@ -1,37 +1,21 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as os from 'os';
-import * as path from 'path';
 
-vi.mock('electron', () => ({
-  app: { getPath: () => '/tmp/test-app' },
-}));
-
-vi.mock('fs', async () => {
-  const { atomicFsPromises } = await import('../../../test/atomic-fs-mock');
-  const writeFile = vi.fn(async () => {});
-  return {
-    existsSync: vi.fn(() => false),
-    readFileSync: vi.fn(() => { throw new Error('ENOENT'); }),
-    promises: {
-      ...atomicFsPromises(writeFile),
-      writeFile,
-    },
-  };
-});
+vi.mock('fs', async () => (await import('../../../test/atomic-fs-mock')).settingsFs());
 
 import * as fs from 'fs';
+import { settingsFile } from './__test-utils__/settings-file.qa';
 import { resetAllSettingsStoresForTests } from './settings-store';
 import { getSettings, saveSettings } from './annex-settings';
 
+const device = { alias: 'Studio', icon: 'computer', color: 'indigo', autoReconnect: true, loopbackOnly: false, statusDebug: false };
+const file = settingsFile('annex-settings.json', getSettings);
+
 describe('annex-settings', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    resetAllSettingsStoresForTests();
-  });
+  beforeEach(resetAllSettingsStoresForTests);
 
   describe('getSettings', () => {
     it('returns defaults when no file exists', async () => {
-      vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
       const result = getSettings();
       expect(result.enableServer).toBe(false);
       expect(result.enableClient).toBe(false);
@@ -76,12 +60,8 @@ describe('annex-settings', () => {
     });
 
     it('reads from the correct file path', async () => {
-      vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
       getSettings();
-      expect(vi.mocked(fs.readFileSync)).toHaveBeenCalledWith(
-        path.join('/tmp/test-app', 'annex-settings.json'),
-        'utf-8',
-      );
+      file.expectRead();
     });
   });
 
@@ -100,29 +80,23 @@ describe('annex-settings', () => {
     });
 
     it('writes settings as JSON', async () => {
-      await saveSettings({ enableServer: true, enableClient: true, deviceName: 'Test Device' });
-      expect(vi.mocked(fs.promises.writeFile)).toHaveBeenCalledWith(
-        expect.stringContaining('annex-settings.json'),
-        expect.any(String),
-        'utf-8',
-      );
-      const written = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
+      await saveSettings({ ...device, enableServer: true, enableClient: true, deviceName: 'Test Device' });
+      const written = file.written();
       expect(written.enableServer).toBe(true);
       expect(written.enableClient).toBe(true);
       expect(written.deviceName).toBe('Test Device');
     });
 
     it('round-trips: saved settings can be read back', async () => {
-      const settings = { enableServer: true, enableClient: true, deviceName: 'Round Trip Device' };
+      const settings = { ...device, enableServer: true, enableClient: true, deviceName: 'Round Trip Device' };
       await saveSettings(settings);
-      const written = vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string;
-      vi.mocked(fs.readFileSync).mockReturnValue(written);
       expect(getSettings()).toEqual(settings);
+      expect(file.reload()).toEqual(settings);
     });
 
     it('can disable annex', async () => {
-      await saveSettings({ enableServer: false, enableClient: false, deviceName: 'My Device' });
-      const written = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
+      await saveSettings({ ...device, enableServer: false, enableClient: false, deviceName: 'My Device' });
+      const written = file.written();
       expect(written.enableServer).toBe(false);
       expect(written.enableClient).toBe(false);
     });
@@ -162,8 +136,8 @@ describe('annex-settings', () => {
     });
 
     it('strips enabled field on save even if passed', async () => {
-      await saveSettings({ enabled: true, enableServer: true, enableClient: false, deviceName: 'Strip Test' } as any);
-      const written = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
+      await saveSettings({ ...device, enabled: true, enableServer: true, enableClient: false, deviceName: 'Strip Test' });
+      const written = file.written();
       expect(written.enabled).toBeUndefined();
       // enabled: true overrides both to true during migration
       expect(written.enableServer).toBe(true);
@@ -189,11 +163,10 @@ describe('annex-settings', () => {
     });
 
     it('round-trips new settings with both toggles correctly', async () => {
-      const settings = { enableServer: true, enableClient: false, deviceName: 'Split Config' };
+      const settings = { ...device, enableServer: true, enableClient: false, deviceName: 'Split Config' };
       await saveSettings(settings);
-      const written = vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string;
-      vi.mocked(fs.readFileSync).mockReturnValue(written);
-      const result = getSettings();
+      expect(getSettings()).toEqual(settings);
+      const result = file.reload();
       expect(result.enableServer).toBe(true);
       expect(result.enableClient).toBe(false);
       expect(result.deviceName).toBe('Split Config');
@@ -234,7 +207,6 @@ describe('opt-in sharedQuotaPools setting (#5935)', () => {
 
   it('defaults to empty/off and never auto-merges peers', async () => {
     const { getSharedQuotaPools, sharedQuotaPeersForProvider } = await import('./annex-settings');
-    vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
     expect(getSharedQuotaPools()).toEqual({});
     expect(sharedQuotaPeersForProvider('claude-code')).toEqual([]);
   });
@@ -257,7 +229,6 @@ describe('opt-in sharedQuotaPools setting (#5935)', () => {
 
   it('toggles per-peer/per-provider opt-in cleanly and omits empty map on save', async () => {
     const { getSharedQuotaPools, setSharedQuotaPool, sharedQuotaPeersForProvider } = await import('./annex-settings');
-    vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
     await setSharedQuotaPool(peerA.toUpperCase(), 'claude-code', true);
     expect(getSharedQuotaPools()).toEqual({ [peerA]: ['claude-code'] });
     expect(sharedQuotaPeersForProvider('claude-code')).toEqual([peerA]);
