@@ -6,16 +6,13 @@ import * as os from 'os';
 import * as path from 'path';
 
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../dispatcher/dispatcher-service', () => ({ isDispatcherIdentityAgentId: () => false }));
-vi.mock('../app-event-sources', () => ({ knownAgent: () => undefined }));
-vi.mock('../project-store', () => ({ list: async () => [], projectPathKey: (p: string) => p, onProjectsChanged: () => () => {} }));
+vi.mock('../project-store', () => ({ list: async (): Promise<[]> => [], projectPathKey: (p: string) => p, onProjectsChanged: () => () => {} }));
 
 import type { ChatEvent } from '../../../shared/chat';
 import { rollupUsage } from '../../../shared/usage-rollup.mjs';
-// @ts-expect-error -- plain .mjs script, no types
 import { storeLines, usageRecords } from '../../../../scripts/usage-rollup.mjs';
 import { publishChatEvent } from './chat-event-bus';
-import { _resetUsageAttributionForTesting, _setUsageAttributionDepsForTesting, startUsageAttributionLog } from './usage-attribution-log';
+import { _resetUsageAttributionForTesting, startUsageAttributionLog } from './usage-attribution-log';
 
 let tmp: string;
 let seq = 0;
@@ -54,13 +51,12 @@ describe('usage log to rollup', () => {
   it('sums the turns a resumed session logged, without its lifetime total', () => {
     const file = path.join(tmp, 'telemetry-2026-11-24T10-00-00.000.jsonl');
     const out: string[] = [JSON.stringify({ t: 'signal', name: 'other' })];
-    _setUsageAttributionDepsForTesting({
+    startUsageAttributionLog({
       agentInfo: () => ({ role: 'helper', parentAgentId: 'orch' }),
       // As the local recorder writes a diag line.
       log: (msg, meta) => out.push(JSON.stringify({ t: 'diag', ts: '2026-11-24T10:00:00.000Z', ns: 'core:usage', level: 'info', msg, meta })),
       now: () => 0,
     });
-    startUsageAttributionLog();
     emit('session_started', { driver: 'codex_app_server', provider: 'codex-cli', cwd: '/w', resumed: true, capabilities: {} });
     for (const [id, input] of [['t1', 100], ['t2', 50]] as const) {
       emit('turn_started', { trigger: 'prompt' }, id);

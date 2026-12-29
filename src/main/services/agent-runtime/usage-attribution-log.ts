@@ -26,8 +26,8 @@
  * Role, parent and project id come from the last read of the agent's config
  * and the project list; a line never carries a path. An agent
  * that read doesn't know yet is `unknown`, with no parent, and is looked up
- * again on its next line. An agent running in a
- * terminal publishes no chat events, so it logs nothing here.
+ * again on its next line. Terminal and headless agents log a finished
+ * run directly, without chat events.
  *
  * No message text, tool input or output, prompt or credential is read.
  */
@@ -38,10 +38,8 @@ import type { UsageSample } from '../../telemetry/helper-usage-accounting';
 import { USAGE_FIGURE_KEYS, usageCompleteness, type UsageDedup, type UsageFigures, type UsageSource } from '../../../shared/telemetry/helper-usage-contract';
 import type { HeadlessRunUsage } from '../headless-usage';
 import { appLog } from '../log-service';
-import { knownAgent } from '../app-event-sources';
 import * as projectStore from '../project-store';
 import { recordUsageTurn } from '../usage-attribution-store';
-import { isDispatcherIdentityAgentId } from '../dispatcher/dispatcher-service';
 import { subscribeRunUsage, type RunUsageEvent } from './run-usage-meter';
 
 export const USAGE_LOG_NS = 'core:usage';
@@ -59,9 +57,9 @@ export interface UsageAgentInfo {
 }
 
 interface Deps {
-  agentInfo(agentId: string): UsageAgentInfo;
-  log(msg: string, meta: Record<string, unknown>): void;
-  now(): number;
+  agentInfo(agentId: string, projectIds: ReadonlyMap<string, string>): UsageAgentInfo;
+  log?(msg: string, meta: Record<string, unknown>): void;
+  now?(): number;
 }
 
 interface SessionState {
@@ -95,7 +93,7 @@ async function refreshProjectIds(): Promise<void> {
 }
 
 function now(): number {
-  return deps?.now() ?? Date.now();
+  return deps?.now?.() ?? Date.now();
 }
 
 function write(msg: string, meta: Record<string, unknown>): void {
@@ -123,21 +121,12 @@ function writeTurn(turn: Record<string, unknown>): void {
 }
 
 function emit(msg: string, meta: Record<string, unknown>): void {
-  if (deps) deps.log(msg, meta);
+  if (deps?.log) deps.log(msg, meta);
   else appLog(USAGE_LOG_NS, 'info', msg, { meta });
 }
 
 function agentInfo(agentId: string): UsageAgentInfo {
-  if (deps) return deps.agentInfo(agentId);
-  if (isDispatcherIdentityAgentId(agentId)) return { role: 'dispatcher' };
-  const known = knownAgent(agentId);
-  if (!known) return { role: 'unknown' };
-  const role: UsageRole = known.quick ? 'quick' : known.parentAgentId ? 'helper' : known.orchestrates ? 'orchestrator' : 'agent';
-  // Typed as required, but read from saved config: a missing or odd value just leaves the project out.
-  // Project-targeted controller helpers attribute to their target project id, never their store path (#4749).
-  const projectPath = known.targetProjectPath ?? known.projectPath;
-  const projectId = typeof projectPath === 'string' && projectPath ? projectIds.get(projectStore.projectPathKey(projectPath)) : undefined;
-  return { role, ...(known.parentAgentId && { parentAgentId: known.parentAgentId }), ...(projectId && { projectId }) };
+  return deps?.agentInfo(agentId, projectIds) ?? { role: 'unknown' };
 }
 
 function who(s: SessionState): Record<string, unknown> {
@@ -325,9 +314,10 @@ export function logTerminalRunUsage(run: {
   writeRunLine({ ...run, sessionId: `terminal:${run.startedAt}`, driver: 'terminal', requested: false });
 }
 
-/** Start logging. Idempotent. */
-export function startUsageAttributionLog(): void {
+/** Wire the lookup once at startup so recording a run never loads the launcher. */
+export function startUsageAttributionLog(sources: Deps): void {
   if (stopListening) return;
+  deps = sources;
   void refreshProjectIds();
   const stopProjects = projectStore.onProjectsChanged(() => void refreshProjectIds());
   const stopUsage = subscribeRunUsage(logRunUsage);
@@ -335,11 +325,6 @@ export function startUsageAttributionLog(): void {
     stopUsage();
     stopProjects();
   };
-}
-
-/** For tests: the agent lookup, where lines go, and the clock. */
-export function _setUsageAttributionDepsForTesting(next: Deps | null): void {
-  deps = next;
 }
 
 export function _resetUsageAttributionForTesting(): void {
