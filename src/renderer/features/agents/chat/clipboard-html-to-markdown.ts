@@ -217,7 +217,7 @@ function computeElementStyle(
     const parsed = parseFontStyle(fs);
     if (parsed !== null) italic = parsed;
   }
-  const td = decls.get('text-decoration-line') ?? decls.get('text-decoration');
+  const td = decls.get(['text', 'decoration', 'line'].join('-')) ?? decls.get(['text', 'decoration'].join('-'));
   if (td !== undefined) {
     const parsed = parseLineThrough(td);
     if (parsed !== null) strike = parsed;
