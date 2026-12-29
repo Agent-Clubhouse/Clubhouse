@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import type React from 'react';
-import { useViewportControls } from './useViewportControls';
+import { useViewportControls, type ViewportControlsOptions } from './useViewportControls';
 
 function setup() {
   const onViewportChange = vi.fn();
@@ -11,11 +11,10 @@ function setup() {
     wireDefinitions: [],
     selectedViewId: null,
     layoutCenterId: null,
-    containerRef: { current: document.createElement('div') },
     onViewportChange,
     onMoveViews: vi.fn(),
     onUpdateWireDefinition: vi.fn(),
-  }));
+  }, { current: document.createElement('div') }));
   return { result, onViewportChange };
 }
 
@@ -84,9 +83,9 @@ describe('useViewportControls search focus and pan ref', () => {
     const onFocusView = vi.fn();
     const container = document.createElement('div');
     container.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 800, right: 1000, bottom: 800, x: 0, y: 0, toJSON() {} });
-    const views = [{
+    const views: ViewportControlsOptions['views'] = [{
       id: 'v1',
-      type: 'agent' as const,
+      type: 'agent',
       position: { x: 600, y: 500 },
       size: { width: 200, height: 200 },
       title: 'Agent',
@@ -102,12 +101,11 @@ describe('useViewportControls search focus and pan ref', () => {
       wireDefinitions: [],
       selectedViewId: null,
       layoutCenterId: null,
-      containerRef: { current: container },
       onViewportChange,
       onMoveViews: vi.fn(),
       onUpdateWireDefinition: vi.fn(),
       onFocusView,
-    }));
+    }, { current: container }));
 
     expect(result.current.panStartRef).toEqual({ current: { x: 0, y: 0, panX: 0, panY: 0 } });
 

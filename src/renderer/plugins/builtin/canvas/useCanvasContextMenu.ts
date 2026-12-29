@@ -6,7 +6,7 @@
  */
 
 import { useState, useCallback } from 'react';
-import type { CanvasViewType, Viewport } from './canvas-types';
+import type { CanvasViewType, Viewport, Position, Size } from './canvas-types';
 import type { ContextMenuSelection } from './CanvasContextMenu';
 import { screenToCanvas } from './canvas-operations';
 import { contentContext } from '../../../../shared/content-context-target';
@@ -26,21 +26,16 @@ export interface ViewContextMenuState {
 
 export interface CanvasContextMenuOptions {
   viewport: Viewport;
-  containerRef: React.RefObject<HTMLDivElement | null>;
   layoutCenterId: string | null;
-  onAddView: (type: CanvasViewType, position: { x: number; y: number }) => void;
-  onAddPluginView: (pluginId: string, qualifiedType: string, label: string, position: { x: number; y: number }, defaultSize?: { width: number; height: number }) => void;
+  onAddView: (type: CanvasViewType, position: Position) => void;
+  onAddPluginView: (pluginId: string, qualifiedType: string, label: string, position: Position, defaultSize?: Size) => void;
   onSetLayoutCenterId: (value: string | null) => void;
 }
 
-export function useCanvasContextMenu({
-  viewport,
-  containerRef,
-  layoutCenterId,
-  onAddView,
-  onAddPluginView,
-  onSetLayoutCenterId,
-}: CanvasContextMenuOptions) {
+export function useCanvasContextMenu(
+  { viewport, layoutCenterId, onAddView, onAddPluginView, onSetLayoutCenterId }: CanvasContextMenuOptions,
+  containerRef: React.RefObject<HTMLDivElement | null>,
+) {
   const [contextMenu, setContextMenu] = useState<CanvasContextMenuState | null>(null);
   const [viewContextMenu, setViewContextMenu] = useState<ViewContextMenuState | null>(null);
 

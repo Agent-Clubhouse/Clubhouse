@@ -27,21 +27,15 @@ export interface SelectionManagerOptions {
   views: CanvasView[];
   viewport: Viewport;
   selectedViewIds: string[];
-  containerRef: React.RefObject<HTMLDivElement | null>;
   onSetSelectedViewIds: (ids: string[]) => void;
   onMoveViews: (positions: Map<string, Position>) => void;
   onClearSelection: () => void;
 }
 
-export function useSelectionManager({
-  views,
-  viewport,
-  selectedViewIds,
-  containerRef,
-  onSetSelectedViewIds,
-  onMoveViews,
-  onClearSelection,
-}: SelectionManagerOptions) {
+export function useSelectionManager(
+  { views, viewport, selectedViewIds, onSetSelectedViewIds, onMoveViews, onClearSelection }: SelectionManagerOptions,
+  containerRef: React.RefObject<HTMLDivElement | null>,
+) {
   const [selectionRect, setSelectionRect] = useState<SelectionRect | null>(null);
   const [multiDrag, setMultiDrag] = useState<MultiDragState | null>(null);
   const [multiDragDelta, setMultiDragDelta] = useState<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
