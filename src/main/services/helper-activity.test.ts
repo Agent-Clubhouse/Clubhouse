@@ -14,7 +14,7 @@ const { knownAgents, getAgentRuntime } = vi.hoisted(() => ({
   getAgentRuntime: vi.fn<(id: string) => { isRunning(): boolean } | undefined>(),
 }));
 vi.mock('./app-event-sources', () => ({ knownAgents }));
-vi.mock('./agent-runtime', () => ({ getAgentRuntime }));
+vi.mock('./agent-runtime/registry', () => ({ getAgentRuntime }));
 
 beforeEach(() => {
   knownAgents.mockReturnValue(new Map());

@@ -681,48 +681,46 @@ export interface ReadTranscriptOptions {
 const TAIL_CHUNK_BYTES = 64 * 1024;
 
 /**
- * Read only enough of the end of the file for `tail` lines, so frequent
- * pollers (MCP read_output) don't parse the whole transcript each time.
+ * Visit session events newest first until the visitor returns true.
+ * For a tail, read whole 64 KiB chunks until we pass the newline budget.
+ * Surplus rows in the last chunk can replace torn, foreign or filtered rows.
  */
-function readTailText(file: string, tail: number): Promise<string> {
-  return readingFile(file, '', async (handle) => {
-    const { size } = await handle.stat();
-    let position = size;
-    const chunks: Buffer[] = [];
-    let newlines = 0;
-    while (position > 0 && newlines <= tail) {
-      const length = Math.min(TAIL_CHUNK_BYTES, position);
-      position -= length;
-      const buf = Buffer.alloc(length);
-      await handle.read(buf, 0, length, position);
-      chunks.unshift(buf);
-      // Keep exactly the same 64 KiB window, including surplus rows that
-      // can fill in for torn, foreign or filtered events in the last chunk.
-      for (let nl = buf.indexOf(10); nl !== -1; nl = buf.indexOf(10, nl + 1)) {
-        if (++newlines > tail) break;
-      }
+async function visitNewest(
+  handle: fsp.FileHandle, id: string, start: number, end: number,
+  visit: (event: ChatEvent, at: number) => boolean, tail?: number,
+): Promise<boolean> {
+  let parts: Buffer[] = [];
+  const accept = (data: Buffer, from: number, to: number) => {
+    let text: string;
+    if (parts.length) {
+      parts.push(data.subarray(from, to));
+      text = Buffer.concat(parts.reverse()).toString('utf8');
+      parts = [];
+    } else {
+      text = data.toString('utf8', from, to);
     }
-    let text = (chunks.length === 1 ? chunks[0] : Buffer.concat(chunks)).toString('utf-8');
-    // Drop a partial first line when we stopped mid-file (it may also split a UTF-8 sequence).
-    if (position > 0) text = text.slice(text.indexOf('\n') + 1);
-    return text;
-  });
-}
-
-// Apply the same session and sequence filters before counting a row. Reading
-// newest first avoids parsing hundreds of surplus events for a one-row poll.
-function tailEvents(raw: string, id: string, tail: number, afterSeq?: number): ChatEvent[] {
-  const events: ChatEvent[] = [];
-  let end = raw.length;
-  while (end > 0 && events.length < tail) {
-    const nl = raw.lastIndexOf('\n', end - 1);
-    if (nl + 1 < end) {
-      const event = sessionEvent(raw.slice(nl + 1, end), id);
-      if (event && (afterSeq === undefined || event.seq > afterSeq)) events.push(event);
+    const event = text && sessionEvent(text, id);
+    return !!event && visit(event, end + from);
+  };
+  let remaining = tail ?? Infinity;
+  while (end > start && remaining >= 0) {
+    const length = Math.min(TAIL_CHUNK_BYTES, end - start);
+    end -= length;
+    const data = Buffer.alloc(length);
+    const { bytesRead } = await handle.read(data, 0, length, end);
+    // Preserve the tail reader's zero padding on short reads.
+    let to = tail === undefined ? bytesRead : length;
+    while (to > 0) {
+      const nl = data.lastIndexOf(10, to - 1);
+      if (nl < 0) break;
+      if (accept(data, nl + 1, to)) return true;
+      remaining--;
+      to = nl;
     }
-    end = nl;
+    if (end === start) return accept(data, 0, to);
+    if (to) parts.push(data.subarray(0, to));
   }
-  return events.reverse();
+  return false;
 }
 
 export function readChatTranscript(agentId: string, opts: ReadTranscriptOptions = {}): Promise<ChatEvent[]> {
@@ -732,11 +730,18 @@ export function readChatTranscript(agentId: string, opts: ReadTranscriptOptions 
     const id = opts.sessionId ?? index.currentSessionId;
     if (!id) return [];
     const file = transcriptPath(agentId, id);
-    const raw = await (opts.tail ? readTailText(file, opts.tail) : readText(file));
-    if (opts.tail > 0 && Number.isSafeInteger(opts.tail)) return tailEvents(raw, id, opts.tail, opts.afterSeq);
-    let events = parseEvents(raw).filter((e) => e.sessionId === id);
-    if (opts.afterSeq !== undefined) events = events.filter((e) => e.seq > opts.afterSeq!);
-    return opts.tail ? events.slice(-opts.tail) : events;
+    const { afterSeq, tail } = opts;
+    const matches = (event: ChatEvent) => afterSeq === undefined || event.seq > afterSeq;
+    if (!tail) return parseEvents(await readText(file)).filter((event) => event.sessionId === id && matches(event));
+    return readingFile(file, [], async (handle) => {
+      const events: ChatEvent[] = [];
+      const count = Math.trunc(tail) || Infinity; // Same count as slice(-tail).
+      await visitNewest(handle, id, 0, (await handle.stat()).size, (event) => {
+        if (matches(event)) events.push(event);
+        return events.length >= count;
+      }, tail);
+      return events.reverse();
+    });
   });
 }
 // ── Ranged reads (#4449) ──────────────────────────────────────────────
@@ -862,26 +867,6 @@ async function scanLines(
   return lineStart;
 }
 
-/** The lines of [start, end), newest first, with where each starts. A range ending in a line break yields an empty last line. */
-async function* linesBackward(handle: fsp.FileHandle, start: number, end: number): AsyncGenerator<{ text: string; start: number }> {
-  let position = end;
-  let parts: Buffer[] = [];
-  while (position > start) {
-    const length = Math.min(TAIL_CHUNK_BYTES, position - start);
-    position -= length;
-    const data = await readAt(handle, position, position + length);
-    let lineEnd = data.length;
-    for (let nl = lineEnd > 0 ? data.lastIndexOf(10, lineEnd - 1) : -1; nl !== -1; nl = lineEnd > 0 ? data.lastIndexOf(10, lineEnd - 1) : -1) {
-      parts.unshift(data.subarray(nl + 1, lineEnd));
-      yield { text: Buffer.concat(parts).toString('utf-8'), start: position + nl + 1 };
-      parts = [];
-      lineEnd = nl;
-    }
-    parts.unshift(data.subarray(0, lineEnd));
-  }
-  yield { text: Buffer.concat(parts).toString('utf-8'), start };
-}
-
 /** This file's scan, brought up to its current end. Rebuilt when the file was replaced, cut or rewritten. */
 async function currentScan(handle: fsp.FileHandle, file: string, id: string, stat: fs.BigIntStats): Promise<TranscriptScan> {
   const size = Number(stat.size);
@@ -935,35 +920,33 @@ export function readChatTranscriptPage(agentId: string, opts: RuntimeTranscriptP
       const size = Number(stat.size);
       const before = opts.beforeSeq;
       const scan = opts.whole || before !== undefined ? await currentScan(handle, file, id, stat) : undefined;
-      // Newest first. Without a scan, the file from its end.
-      const all: Array<[number, number]> = scan
-        ? [[scan.scanned, size], ...scan.blocks.map((b): [number, number] => [b.start, b.end]).reverse()] : [[0, size]];
-      const eligibleIn = scan && before !== undefined
-        ? [all[0], ...scan.blocks.filter((b) => b.minSeq < before).map((b): [number, number] => [b.start, b.end]).reverse()] : all;
       const tail: ChatEvent[] = [];
       let tailStart = size;
       const want = opts.limit + 1;
-      walk: for (const [start, end] of eligibleIn) {
-        for await (const line of linesBackward(handle, start, end)) {
-          const event = sessionEvent(line.text, id);
-          if (!event) continue;
-          if (before === undefined) page.lastSeq ??= event.seq;
-          const shown = opts.shown ? opts.shown(event) : event;
-          if (!shown || (before !== undefined && !(shown.seq < before))) continue;
-          tail.push(shown);
-          tailStart = line.start;
-          if (tail.length >= want) break walk;
-        }
-      }
-      tail.reverse();
-      if (before !== undefined) {
-        last: for (const [start, end] of all) {
-          for await (const line of linesBackward(handle, start, end)) {
-            const event = sessionEvent(line.text, id);
-            if (event) { page.lastSeq = event.seq; break last; }
+      const collect = (event: ChatEvent, at: number) => {
+        page.lastSeq ??= event.seq;
+        const shown = opts.shown ? opts.shown(event) : event;
+        if (!shown || (before !== undefined && !(shown.seq < before))) return false;
+        tail.push(shown);
+        tailStart = at;
+        return tail.length >= want;
+      };
+      const full = await visitNewest(handle, id, scan?.scanned ?? 0, size, collect);
+      if (!full && scan) {
+        for (let i = scan.blocks.length - 1; i >= 0; i--) {
+          const { start, end, minSeq } = scan.blocks[i];
+          if (before === undefined || minSeq < before) {
+            if (await visitNewest(handle, id, start, end, collect)) break;
+          } else if (page.lastSeq === undefined) {
+            // Even a block with no eligible rows may hold the session's last event.
+            await visitNewest(handle, id, start, end, (event) => {
+              page.lastSeq = event.seq;
+              return true;
+            });
           }
         }
       }
+      tail.reverse();
       const older: ChatEvent[] = [];
       if (scan && opts.whole && tail.length >= want) {
         for (const row of scan.queued) {

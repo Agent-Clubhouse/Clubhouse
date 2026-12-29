@@ -4,6 +4,7 @@ import type { DispatcherRole } from '../../../shared/dispatcher-behavior';
 import { errorText } from '../../../shared/error-text';
 import { hasExecutionPolicy, executionPolicyReason } from '../../../shared/execution-policy';
 import { antigravityGroupForModel } from '../../../shared/helper-routing';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { quotaBars } from '../../../shared/quota-pace';
 import type { AgentRuntime, PreservedQueuedMessage, QueueStopFreezeHandle, RuntimePendingSnapshot } from '../../../shared/chat';
 import type { DurableAgentConfig, OrchestratorId, ProviderMoveProvenance } from '../../../shared/types';
@@ -46,9 +47,58 @@ interface Target extends FailoverTarget {
   savedProvider: OrchestratorId;
 }
 
+function normalizeActiveModel(model: string | null | undefined): string | undefined {
+  if (typeof model !== 'string') return undefined;
+  const trimmed = model.trim();
+  return trimmed && trimmed.toLowerCase() !== 'default' ? trimmed : undefined;
+}
+
+function controlEventModel(runtime: AgentRuntime | undefined): string | null | undefined {
+  let model: string | null | undefined;
+  for (const event of runtime?.getSessionControlEvents?.() ?? []) {
+    if ((event.type === 'session_started' || event.type === 'session_info') && event.data.model !== undefined) {
+      model = event.data.model;
+    } else if (event.type === 'model_changed') {
+      model = event.data.modelId;
+    }
+  }
+  return model;
+}
+
+/**
+ * Resolve the model a running chat agent is actually executing under.
+ * Live signals (`pending.activeModel`, session control events, `registration.model`)
+ * always win over saved config; an explicit `null` or `'default'` suppresses fallback.
+ * Saved `config.model` is only used when no live signal was reported and the running
+ * provider still matches the saved provider.
+ */
+function activeRunningModel(
+  provider: OrchestratorId,
+  savedProvider: OrchestratorId,
+  savedModel: string | undefined,
+  pending: RuntimePendingSnapshot | undefined,
+  runtime: AgentRuntime | undefined,
+  registration: { model?: string | null } | undefined,
+): string | undefined {
+  if (pending?.activeModel !== undefined) return normalizeActiveModel(pending.activeModel);
+  const fromControls = controlEventModel(runtime);
+  if (fromControls !== undefined) return normalizeActiveModel(fromControls);
+  if (registration?.model !== undefined) return normalizeActiveModel(registration.model);
+  return provider === savedProvider ? normalizeActiveModel(savedModel) : undefined;
+}
+
+/**
+ * The name Claude's per-model quota windows use (`opus`) for a model a chat may
+ * report as a full ID (`claude-opus-5-5[1m]`). Other providers' ids are kept.
+ */
+function quotaModel(provider: OrchestratorId, model: string): string {
+  if (!providerDescriptor(provider)?.acceptsModelFamilyAliases) return model;
+  return /^(?:claude-(?:\d+-)*)?(opus|sonnet|fable)(?=$|-|\[)/i.exec(model)?.[1] ?? model;
+}
+
 /** Whether the provider reports the limit this agent runs under as reached, so its turn can't go on. */
 function providerCapped(provider: OrchestratorId, model: string | undefined): boolean {
-  const quota = peekProviderQuota(provider, { now: Date.now(), ...(model && { model }) });
+  const quota = peekProviderQuota(provider, { now: Date.now(), ...(model && { model: quotaModel(provider, model) }) });
   if (quota.state !== 'exhausted') return false;
   // False means only some model groups are out, which stops this agent only when its own group is one of them.
   if (quota.unscopedLimitReached !== false) return true;
@@ -73,11 +123,15 @@ async function readTarget(id: string, path: string, role?: DispatcherRole, saved
   const running = isAgentRunning(id);
   const provider = registration?.orchestrator ?? saved;
   const preferred = resolveLaunchRuntimePreference(saved, config.runtimeMode);
+  const pending = running && runtime?.kind === 'chat' ? runtime.getPendingSnapshot?.() : undefined;
+  const activeModel = running && runtime?.kind === 'chat'
+    ? activeRunningModel(provider, saved, config.model, pending, runtime, registration)
+    : undefined;
   const refusal = config.providerTransition ? 'This agent has a verified provider transition. Use its provider controls to change it.'
     : config.parentAgentId ? 'Helper providers follow their own routing settings.'
       : config.providerMove?.bootstrapPending ? 'A previous provider handoff is waiting for the next wake.'
         : agentTransitionBusy(id) || isAgentStarting(id) || isAgentStopping(id) ? 'The agent is changing state. Try again once it settles.'
-          : running ? (runtime?.kind !== 'chat' ? 'The running agent does not have a chat session.' : pendingRefusal(id, provider, config.model, runtime.getPendingSnapshot?.()))
+          : running ? (runtime?.kind !== 'chat' ? 'The running agent does not have a chat session.' : pendingRefusal(id, provider, activeModel, pending))
             : preferred.mode !== 'chat' ? 'The saved agent is configured for a terminal session.' : undefined;
   return { id, label: role ? `${dispatcherDisplayName(role)} (${role})` : config.name, path, role, config, provider, savedProvider: saved, runtime, running, access: agentAccess(config, path), refusal };
 }
@@ -110,6 +164,7 @@ async function readTargets(step: FailoverProviderStep) {
 
 function sameTarget(before: Target, after: DurableAgentConfig | null): boolean {
   return !!after && before.config.orchestrator === after.orchestrator
+    && before.config.model === after.model
     && before.config.runtimeMode === after.runtimeMode && before.config.worktreePath === after.worktreePath
     && before.config.access === after.access && before.config.freeAgentMode === after.freeAgentMode
     && before.config.sandbox === after.sandbox && before.config.approvalPolicy === after.approvalPolicy
@@ -118,10 +173,16 @@ function sameTarget(before: Target, after: DurableAgentConfig | null): boolean {
 
 function liveRefusal(target: Target, freeze?: QueueStopFreezeHandle): string | undefined {
   const runtime = getAgentRuntime(target.id);
-  if (isAgentRunning(target.id) !== target.running || (target.running && runtime !== target.runtime) || isAgentStarting(target.id) || isAgentStopping(target.id)) {
+  const registration = agentRegistry.get(target.id);
+  if (isAgentRunning(target.id) !== target.running || (target.running && runtime !== target.runtime)
+    || (target.running && registration?.orchestrator && registration.orchestrator !== target.provider)
+    || isAgentStarting(target.id) || isAgentStopping(target.id)) {
     return 'The agent’s runtime changed before failover.';
   }
-  return target.running ? pendingRefusal(target.id, target.provider, target.config.model, freeze?.snapshot() ?? runtime?.getPendingSnapshot?.()) : undefined;
+  if (!target.running) return undefined;
+  const pending = freeze?.snapshot() ?? runtime?.getPendingSnapshot?.();
+  const activeModel = activeRunningModel(target.provider, target.savedProvider, target.config.model, pending, runtime, registration);
+  return pendingRefusal(target.id, target.provider, activeModel, pending);
 }
 
 async function candidateRefusal(provider: OrchestratorId, targets: Target[], headroom: number, now: number): Promise<string | null> {
@@ -137,7 +198,7 @@ async function candidateRefusal(provider: OrchestratorId, targets: Target[], hea
 
 function quotaRefusal(provider: OrchestratorId, headroom: number, now: number): string | null {
   const quota = peekProviderQuota(provider, { now });
-  if (isProviderCoolingDownNow(provider, now)) return 'in provider cooldown';
+  if (isProviderCoolingDownNow(provider, now, { anyPool: true })) return 'in provider cooldown';
   const windows = [...quotaBars(quota), ...(quota.buckets?.length ? [quota.weekly, quota.fiveHour].filter((window) => window != null) : [])];
   if (quota.state === 'exhausted' || windows.some((window) => window.limitReached)) return 'quota limit reached';
   if (windows.some((window) => window.usedPercent !== null && window.usedPercent > 100 - headroom)) return `less than ${headroom}% quota headroom`;
@@ -299,9 +360,12 @@ async function migrate(
         const freeze = target.running ? target.runtime?.freezeQueueForStop?.() : undefined;
         if (target.running && !freeze) throw new Error(`${target.label} cannot safely preserve its chat queue.`);
         const transcriptSessionId = target.runtime?.getSessionId?.() ?? target.config.lastSessionId;
+        const previousModel = target.running
+          ? activeRunningModel(target.provider, target.savedProvider, target.config.model, freeze?.snapshot(), target.runtime, agentRegistry.get(target.id))
+          : normalizeActiveModel(target.config.model);
         const move: ProviderMoveProvenance = {
           previousProvider: target.provider, targetProvider: provider, reason: QUOTA_FAILOVER_REASON, movedAt: new Date(now).toISOString(),
-          ...(target.config.model && { previousModel: target.config.model }),
+          ...(previousModel && { previousModel }),
           ...(target.config.effort && { previousEffort: target.config.effort }),
           ...(transcriptSessionId && { transcriptSessionId }), bootstrapPending: true,
         };

@@ -151,6 +151,8 @@ export interface ChatAgentRuntimeOptions extends ChatAskOptions {
   /** Sequence number already written for `sessionId`. */
   lastSeq?: number;
   level: PermissionLevel;
+  /** Launch model requested for this chat session, before the driver reports session_info or model_changed. */
+  model?: string;
   /**
    * Agent system prompt. Drivers that can pass it natively receive it in their
    * start options; for drivers whose capabilities say `systemPrompt: false`,
@@ -294,6 +296,8 @@ export class ChatAgentRuntime implements AgentRuntime {
   private readonly asks: ChatAsks;
   /** The level the session runs at now, as far as is known; never Full access before it is confirmed. */
   private liveLevel: PermissionLevel | undefined;
+  /** The active model id this session runs on, or `null` when unknown/default. */
+  private liveModel: string | null;
   /** The session a setLevel took effect on: what its handshake said about the level is out of date. */
   private levelSetOn: ChatDriverSession | undefined;
   private resumingQueue = false;
@@ -335,6 +339,7 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   constructor(private readonly opts: ChatAgentRuntimeOptions) {
     this.agentId = opts.agentId;
+    this.liveModel = normalizeLiveModel(opts.model);
     this.asks = new ChatAsks(opts, this.telemetryExportDisplay, {
       agentId: opts.agentId,
       now: () => this.now(),
@@ -459,6 +464,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     expected = session;
     agentRegistry.setUserLaunchAccess(this.agentId, undefined);
     this.recordLevel(this.opts.level, 'report');
+    this.recordModel(this.opts.model);
     this.capabilities = session.capabilities;
     this.noteNativeSessionId(session.nativeSessionId ?? resumeNativeSessionId);
     this.resumeOpen = resumeNativeSessionId
@@ -849,6 +855,9 @@ export class ChatAgentRuntime implements AgentRuntime {
         // The ceiling for this agent's helpers follows its live level (#2228).
         this.recordLevel(draft.data.level, 'report');
         break;
+      case 'model_changed':
+        this.recordModel(draft.data.modelId);
+        break;
       case 'question':
         // Preserve provable in-turn identity via explicit draft.turnId or live-turn source-scoped toolCallId; leave unrelated/out-of-turn waits untagged (#5261).
         draft.turnId ??= this.correlatedToolTurn(draft.data.toolCallId, draft.data.subagentId);
@@ -878,6 +887,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (draft.data.level && (!this.liveLevel || FIVE_LEVELS.indexOf(draft.data.level) < FIVE_LEVELS.indexOf(this.liveLevel))) {
           this.recordLevel(draft.data.level, 'lower');
         }
+        if (draft.data.model !== undefined) this.recordModel(draft.data.model);
         if (draft.data.nativeSessionId) this.noteNativeSessionId(draft.data.nativeSessionId);
         if (draft.data.mcpServers) this.mcpHandshakes = draft.data.mcpServers;
         if (draft.data.providerInventory) this.noteProviderInventory(draft.data.providerInventory);
@@ -1216,6 +1226,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       queuedMessages,
       hasActiveTurn: this.turnId !== undefined || this.draining || this.inputs.pendingCount > 0 || this.unsettledCurrent(),
       inFlightToolCount: this.inFlightTools.size,
+      activeModel: this.liveModel,
     };
   }
 
@@ -2522,6 +2533,11 @@ export class ChatAgentRuntime implements AgentRuntime {
     agentRegistry.reportLaunchAccess(this.agentId, next);
   }
 
+  private recordModel(model: string | null | undefined): void {
+    this.liveModel = normalizeLiveModel(model);
+    agentRegistry.setModel?.(this.agentId, this.liveModel);
+  }
+
   async setModel(modelId: string, effort?: string | null): Promise<ChatModelSwitchResult> {
     return this.requireSession().setModel(modelId, effort);
   }
@@ -2737,6 +2753,12 @@ export class ChatAgentRuntime implements AgentRuntime {
 
 /** Events that set what the composer offers: see getSessionControlEvents. */
 const CONTROL_EVENT_TYPES: ReadonlySet<ChatEvent['type']> = new Set(['session_started', 'session_info', 'mode_changed', 'model_changed', 'commands_available']);
+
+function normalizeLiveModel(model: string | null | undefined): string | null {
+  if (typeof model !== 'string') return null;
+  const trimmed = model.trim();
+  return trimmed && trimmed.toLowerCase() !== 'default' ? trimmed : null;
+}
 
 /**
  * A driver's session_started, as the session_info the runtime writes for it

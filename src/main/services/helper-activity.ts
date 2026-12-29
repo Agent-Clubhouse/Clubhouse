@@ -11,7 +11,7 @@
  */
 
 import { knownAgents } from './app-event-sources';
-import { getAgentRuntime } from './agent-runtime';
+import { getAgentRuntime } from './agent-runtime/registry';
 
 /** Helpers a start or wake is spawning, by helper id, with their parent's id. */
 const spawning = new Map<string, string>();

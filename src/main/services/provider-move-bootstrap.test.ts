@@ -35,10 +35,13 @@ vi.mock('./agent-runtime/chat-transcript', async (original) => ({
 
 import {
   buildProviderMoveBootstrap,
+  buildProviderMoveProvenance,
   clearPreservedQueue,
   DEFAULT_MAX_BOOTSTRAP_CHARS,
   formatPreservedQueueChunk,
   MAX_PRESERVED_FILE_BYTES,
+  preserveQueuedMessagesForMove,
+  readMoveTranscriptPage,
   readPreservedQueue,
   removePreservedQueueMessages,
   savePreservedQueue,
@@ -48,7 +51,14 @@ import {
   MOVE_HANDOFF_FILENAME,
   writeMoveHandoff,
 } from './provider-move-handoff';
-import { chatTranscriptHead, readChatTranscript, transcriptPath } from './agent-runtime/chat-transcript';
+import {
+  appendChatEvent,
+  chatTranscriptHead,
+  flushTranscript,
+  readChatTranscript,
+  resetTranscriptCache,
+  transcriptPath,
+} from './agent-runtime/chat-transcript';
 
 function makeEvent(seq: number, type: string, data: Record<string, unknown>, sessionId = 'sess-1'): ChatEvent {
   return {
@@ -74,12 +84,14 @@ const provenance: ProviderMoveProvenance = {
 
 describe('provider-move-bootstrap (#4765)', () => {
   beforeEach(async () => {
+    resetTranscriptCache();
     state.userData = await fsp.mkdtemp(path.join(os.tmpdir(), 'provider-move-bootstrap-'));
     state.headSessionId = 'sess-1';
     state.events = [];
   });
 
   afterEach(async () => {
+    resetTranscriptCache();
     await fsp.rm(state.userData, { recursive: true, force: true });
   });
 
@@ -741,6 +753,323 @@ describe('provider-move-bootstrap (#4765)', () => {
       expect(queueTrunc.truncated).toBe(true);
       expect(queueTrunc.deliveredQueuedIds).toEqual(['q1']);
       expect(queueTrunc.remainingQueuedCount).toBe(1);
+    });
+  });
+
+  describe('unified provenance, queue preservation, wake pointer, and transcript paging', () => {
+    it('builds canonical ProviderMoveProvenance normalizing default/blank model and optional metadata', () => {
+      const full = buildProviderMoveProvenance({
+        previousProvider: 'claude-code',
+        targetProvider: 'codex-cli',
+        reason: 'auto_failover:current_quota_exhausted',
+        movedAt: '2026-12-29T12:00:00.000Z',
+        previousModel: '  claude-opus-4-6  ',
+        previousEffort: '  high ',
+        transcriptSessionId: 'sess-prior',
+        resetsAt: '2026-12-29T15:00:00.000Z',
+        handoffId: 'handoff-123',
+      });
+      expect(full).toEqual({
+        previousProvider: 'claude-code',
+        targetProvider: 'codex-cli',
+        reason: 'auto_failover:current_quota_exhausted',
+        movedAt: '2026-12-29T12:00:00.000Z',
+        previousModel: 'claude-opus-4-6',
+        previousEffort: 'high',
+        transcriptSessionId: 'sess-prior',
+        resetsAt: '2026-12-29T15:00:00.000Z',
+        handoffId: 'handoff-123',
+        bootstrapPending: true,
+      });
+
+      const normalized = buildProviderMoveProvenance({
+        previousProvider: 'claude-code',
+        targetProvider: 'codex-cli',
+        reason: 'quota_failover',
+        movedAt: Date.UTC(2026, 11, 29, 12, 0, 0),
+        previousModel: 'default',
+        previousEffort: '   ',
+        transcriptSessionId: '',
+        resetsAt: null,
+        handoffId: undefined,
+      });
+      expect(normalized).toEqual({
+        previousProvider: 'claude-code',
+        targetProvider: 'codex-cli',
+        reason: 'quota_failover',
+        movedAt: '2026-12-29T12:00:00.000Z',
+        bootstrapPending: true,
+      });
+      expect('previousModel' in normalized).toBe(false);
+      expect('previousEffort' in normalized).toBe(false);
+      expect('transcriptSessionId' in normalized).toBe(false);
+      expect('resetsAt' in normalized).toBe(false);
+      expect('handoffId' in normalized).toBe(false);
+
+      const upperDefault = buildProviderMoveProvenance({
+        previousProvider: 'claude-code',
+        targetProvider: 'codex-cli',
+        reason: 'quota_failover',
+        movedAt: '2026-12-29T12:00:00.000Z',
+        previousModel: '  DEFAULT ',
+      });
+      expect('previousModel' in upperDefault).toBe(false);
+
+      // Out-of-range finite numeric movedAt falls back safely to current ISO timestamp; string movedAt is sanitized.
+      const outOfRange = buildProviderMoveProvenance({
+        previousProvider: 'claude-code',
+        targetProvider: 'codex-cli',
+        reason: 'quota_failover',
+        movedAt: 1e20,
+      });
+      expect(Number.isNaN(Date.parse(outOfRange.movedAt))).toBe(false);
+
+      const sanitizedMovedAt = buildProviderMoveProvenance({
+        previousProvider: 'claude-code',
+        targetProvider: 'codex-cli',
+        reason: 'quota_failover',
+        movedAt: '2026-12-29T12:00:00.000Z\x07\x1b[31m',
+      });
+      expect(sanitizedMovedAt.movedAt).toBe('2026-12-29T12:00:00.000Z');
+    });
+
+    it('merges and deduplicates preserved queued messages in order and enforces strictCount when requested', async () => {
+      const fakeKey = 'sk-ant-api03-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC';
+      await savePreservedQueue('agent-1', [
+        { messageId: 'm1', source: 'user', queuedAt: 100, text: 'First prior message' },
+        { messageId: 'm2', source: 'mcp', queuedAt: 200, text: 'Second prior message' },
+      ]);
+
+      const merged = await preserveQueuedMessagesForMove('agent-1', [
+        { messageId: 'm2', source: 'mcp', queuedAt: 200, text: 'Duplicate m2 should not repeat' },
+        { messageId: 'm3', source: 'user', queuedAt: 300, text: `Third with ${fakeKey}` },
+      ]);
+      expect(merged.priorQueue.map((m) => m.messageId)).toEqual(['m1', 'm2']);
+      expect(merged.totalCount).toBe(3);
+      expect(merged.savedCount).toBe(3);
+
+      const loaded = await readPreservedQueue('agent-1');
+      expect(loaded.map((m) => m.messageId)).toEqual(['m1', 'm2', 'm3']);
+      expect(loaded[1].text).toBe('Second prior message');
+      expect(loaded[2].text).not.toContain(fakeKey);
+
+      // Empty newlyFrozen preserves existing queue without failing.
+      const noop = await preserveQueuedMessagesForMove('agent-1', []);
+      expect(noop.priorQueue.map((m) => m.messageId)).toEqual(['m1', 'm2', 'm3']);
+      expect(noop.savedCount).toBe(3);
+      expect(noop.totalCount).toBe(3);
+
+      // Strict count throws BEFORE writing disk when byte budget trims messages or an empty item would be dropped,
+      // leaving existing preserved-queue.json completely untouched.
+      const beforeReject = await readPreservedQueue('agent-1');
+      const oversized = Array.from({ length: 40 }, (_, i) => ({
+        messageId: `big-${i}`,
+        source: 'user' as const,
+        queuedAt: 400 + i,
+        text: `payload-${i}-${'x'.repeat(950)}`,
+      }));
+      await expect(preserveQueuedMessagesForMove('agent-1', oversized, { strictCount: true })).rejects.toThrow();
+      expect(await readPreservedQueue('agent-1')).toEqual(beforeReject);
+      expect((await readPreservedQueue('agent-1')).map((m) => m.messageId)).toEqual(['m1', 'm2', 'm3']);
+
+      await expect(preserveQueuedMessagesForMove('agent-1', [
+        { messageId: 'empty-strict', source: 'user', queuedAt: 999, text: '   \x07  ' },
+      ], { strictCount: true })).rejects.toThrow();
+      expect(await readPreservedQueue('agent-1')).toEqual(beforeReject);
+    });
+
+    it('includes read_move_transcript wake guidance only when a saved sessionId exists', async () => {
+      state.events = [
+        makeEvent(1, 'user_message', { source: 'user', content: [{ type: 'text', text: 'Continue review' }] }),
+      ];
+      const withSession = await buildProviderMoveBootstrap('agent-1', provenance);
+      expect(withSession.text).toContain(
+        '- To read and summarize earlier context from this saved session, call read_move_transcript (optionally with sessionId and beforeSeq to page backward).',
+      );
+
+      state.headSessionId = null;
+      state.events = [];
+      const withoutSession = await buildProviderMoveBootstrap('agent-1', { ...provenance, transcriptSessionId: undefined });
+      expect(withoutSession.text).not.toContain('read_move_transcript');
+    });
+
+    it('paginates folded, sanitized, redacted transcript pages backward without skipping or repeating items', async () => {
+      const fakePat = 'ghp_1234567890abcdefghijklmnopqrstuvwxyz1234';
+      const session = 'sess-paged';
+      const events: ChatEvent[] = [
+        makeEvent(1, 'user_message', { source: 'user', content: [{ type: 'text', text: 'Turn 1 prompt' }] }, session),
+        makeEvent(2, 'agent_thought_chunk', { messageId: 't1', text: 'private thought ignored' }, session),
+        makeEvent(3, 'agent_message_chunk', { messageId: 'a1', text: 'Turn 1 ' }, session),
+        makeEvent(4, 'agent_message_chunk', { messageId: 'a1', text: `reply with ${fakePat} and\x07\x1b[31m alert` }, session),
+        makeEvent(5, 'tool_call', { toolCallId: 'tc1', title: 'Run tests', status: 'in_progress' }, session),
+        makeEvent(6, 'tool_call_update', { toolCallId: 'tc1', title: 'Run tests', status: 'completed' }, session),
+        makeEvent(7, 'user_message', { source: 'user', content: [{ type: 'text', text: 'Turn 2 prompt' }] }, session),
+        makeEvent(8, 'agent_message', { messageId: 'a2', text: 'Turn 2 reply' }, session),
+        makeEvent(9, 'error', { message: 'Quota exhausted at 100%' }, session),
+      ];
+      for (const ev of events) await appendChatEvent(ev);
+      await flushTranscript('agent-1');
+
+      const page1 = await readMoveTranscriptPage('agent-1', { sessionId: session, limit: 2 });
+      expect(page1.sessionId).toBe(session);
+      expect(page1.hasMore).toBe(true);
+      expect(page1.truncated).toBe(false);
+      expect(page1.items).toEqual([
+        { seq: 8, kind: 'assistant', text: 'Turn 2 reply' },
+        { seq: 9, kind: 'error', text: 'Quota exhausted at 100%' },
+      ]);
+      expect(page1.nextBeforeSeq).toBe(8);
+
+      const page2 = await readMoveTranscriptPage('agent-1', { sessionId: session, beforeSeq: page1.nextBeforeSeq!, limit: 2 });
+      expect(page2.hasMore).toBe(true);
+      expect(page2.items).toEqual([
+        { seq: 5, kind: 'tool', text: 'Run tests (completed)' },
+        { seq: 7, kind: 'user', text: 'Turn 2 prompt' },
+      ]);
+      expect(page2.nextBeforeSeq).toBe(5);
+
+      const page3 = await readMoveTranscriptPage('agent-1', { sessionId: session, beforeSeq: page2.nextBeforeSeq!, limit: 2 });
+      expect(page3.hasMore).toBe(false);
+      expect(page3.nextBeforeSeq).toBeNull();
+      expect(page3.items).toHaveLength(2);
+      expect(page3.items[0]).toEqual({ seq: 1, kind: 'user', text: 'Turn 1 prompt' });
+      expect(page3.items[1].seq).toBe(3);
+      expect(page3.items[1].kind).toBe('assistant');
+      expect(page3.items[1].text).toContain('Turn 1 reply with');
+      expect(page3.items[1].text).not.toContain(fakePat);
+      expect(page3.items[1].text).not.toContain('\x07');
+      expect(page3.items[1].text).not.toContain('\x1b');
+      expect(page3.items.map((i) => i.text).join(' ')).not.toContain('private thought ignored');
+    });
+
+    it('strictly scopes readMoveTranscriptPage to agentId, rejects traversal/foreign sessions, and enforces char bounds', async () => {
+      const ownSession = 'own-sess';
+      const otherSession = 'other-agent-sess';
+      await appendChatEvent(makeEvent(1, 'user_message', { source: 'user', content: [{ type: 'text', text: `Item 1 ${'a'.repeat(400)}` }] }, ownSession));
+      await appendChatEvent(makeEvent(2, 'user_message', { source: 'user', content: [{ type: 'text', text: `Item 2 ${'b'.repeat(400)}` }] }, ownSession));
+      await flushTranscript('agent-1');
+
+      const foreignEvent = {
+        ...makeEvent(1, 'user_message', { source: 'user', content: [{ type: 'text', text: 'Secret from agent-2' }] }, otherSession),
+        agentId: 'agent-2',
+      };
+      await appendChatEvent(foreignEvent);
+      await flushTranscript('agent-2');
+
+      // Foreign session belonging to agent-2 cannot be read by agent-1.
+      const foreign = await readMoveTranscriptPage('agent-1', { sessionId: otherSession });
+      expect(foreign).toEqual({ sessionId: null, items: [], hasMore: false, nextBeforeSeq: null, truncated: false });
+
+      // Path traversal and control characters in sessionId are rejected.
+      for (const bad of ['', '   ', '../agent-2/other-agent-sess', 'a/b', 'a\\b', 'sess\x00id', 'x'.repeat(129)]) {
+        const res = await readMoveTranscriptPage('agent-1', { sessionId: bad });
+        expect(res, `sessionId=${JSON.stringify(bad)}`).toEqual({
+          sessionId: null, items: [], hasMore: false, nextBeforeSeq: null, truncated: false,
+        });
+      }
+
+      // maxChars clamps returned page and sets hasMore + nextBeforeSeq so dropped items can be paged.
+      const bounded = await readMoveTranscriptPage('agent-1', { sessionId: ownSession, maxChars: 512, maxEventChars: 500 });
+      expect(bounded.items).toHaveLength(1);
+      expect(bounded.items[0].seq).toBe(2);
+      expect(bounded.items[0].text.length).toBeLessThanOrEqual(512);
+      expect(bounded.hasMore).toBe(true);
+      expect(bounded.nextBeforeSeq).toBe(2);
+      expect(bounded.truncated).toBe(true);
+
+      const older = await readMoveTranscriptPage('agent-1', {
+        sessionId: ownSession, beforeSeq: bounded.nextBeforeSeq!, maxChars: 512, maxEventChars: 500,
+      });
+      expect(older.items).toHaveLength(1);
+      expect(older.items[0].seq).toBe(1);
+      expect(older.hasMore).toBe(false);
+      expect(older.nextBeforeSeq).toBeNull();
+
+      // Default session fallback via chatTranscriptHead when sessionId is omitted.
+      state.headSessionId = ownSession;
+      const fallback = await readMoveTranscriptPage('agent-1');
+      expect(fallback.sessionId).toBe(ownSession);
+      expect(fallback.items).toHaveLength(2);
+    });
+
+    it('keeps a streamed assistant message intact across raw-event page boundaries and degrades cleanly on edge inputs', async () => {
+      const session = 'sess-streamed';
+      await appendChatEvent(makeEvent(1, 'user_message', { source: 'user', content: [{ type: 'text', text: 'First question' }] }, session));
+      // 260 streaming chunks (> READ_TRANSCRIPT_PAGE_MIN_RAW = 250) belonging to a single assistant message (~780 chars).
+      for (let i = 0; i < 260; i++) {
+        await appendChatEvent(makeEvent(i + 2, 'agent_message_chunk', { messageId: 'stream-1', text: i === 0 ? 'START:' : i === 259 ? ':END' : 'aaa' }, session));
+      }
+      await flushTranscript('agent-1');
+
+      const newest = await readMoveTranscriptPage('agent-1', { sessionId: session, limit: 1, maxEventChars: 2000 });
+      expect(newest.items).toHaveLength(1);
+      expect(newest.items[0].seq).toBe(2);
+      expect(newest.items[0].kind).toBe('assistant');
+      expect(newest.items[0].text.startsWith('START:')).toBe(true);
+      expect(newest.items[0].text.endsWith(':END')).toBe(true);
+      expect(newest.hasMore).toBe(true);
+      expect(newest.nextBeforeSeq).toBe(2);
+
+      const previous = await readMoveTranscriptPage('agent-1', { sessionId: session, beforeSeq: newest.nextBeforeSeq!, limit: 1 });
+      expect(previous.items).toEqual([{ seq: 1, kind: 'user', text: 'First question' }]);
+      expect(previous.hasMore).toBe(false);
+      expect(previous.nextBeforeSeq).toBeNull();
+
+      // Single item exceeding tight maxChars (512) is clamped and still makes forward progress.
+      const singleClamped = await readMoveTranscriptPage('agent-1', { sessionId: session, limit: 1, maxChars: 512, maxEventChars: 800 });
+      expect(singleClamped.items).toHaveLength(1);
+      expect(singleClamped.items[0].text.length).toBeLessThanOrEqual(512);
+      expect(singleClamped.truncated).toBe(true);
+      expect(singleClamped.hasMore).toBe(true);
+
+      // Unsafe agentId and invalid beforeSeq degrade cleanly without throwing.
+      expect(await readMoveTranscriptPage('../escape', { sessionId: session })).toEqual({
+        sessionId: null, items: [], hasMore: false, nextBeforeSeq: null, truncated: false,
+      });
+      expect(await readMoveTranscriptPage('agent-1', { sessionId: session, beforeSeq: 0 })).toEqual({
+        sessionId: session, items: [], hasMore: false, nextBeforeSeq: null, truncated: false,
+      });
+      expect(await readMoveTranscriptPage('agent-1', { sessionId: session, beforeSeq: Number.NaN })).toEqual({
+        sessionId: session, items: [], hasMore: false, nextBeforeSeq: null, truncated: false,
+      });
+    });
+
+    it('handles 4,000 streamed assistant chunks in linear time without redacting per chunk and scopes truncated to kept items', async () => {
+      const session = 'sess-4k-chunks';
+      const fakeKey = 'sk-ant-api03-EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE';
+      // Older item that exceeds maxEventChars (200), followed by a 4,000-chunk assistant reply and a short newest turn.
+      await appendChatEvent(makeEvent(1, 'user_message', { source: 'user', content: [{ type: 'text', text: `OLD-${'z'.repeat(400)}` }] }, session));
+      for (let i = 0; i < 3998; i++) {
+        const chunk = i === 0 ? `HEAD:${fakeKey}:` : `chunk-${String(i).padStart(4, '0')}-abcdef `;
+        await appendChatEvent(makeEvent(i + 2, 'agent_message_chunk', { messageId: 'big-stream', text: chunk }, session));
+      }
+      await appendChatEvent(makeEvent(4000, 'user_message', { source: 'user', content: [{ type: 'text', text: 'Short final turn' }] }, session));
+      await flushTranscript('agent-1');
+
+      // Page containing only the short newest item must report truncated: false even though older items exceed maxEventChars.
+      const newestOnly = await readMoveTranscriptPage('agent-1', { sessionId: session, limit: 1, maxEventChars: 200 });
+      expect(newestOnly.items).toEqual([{ seq: 4000, kind: 'user', text: 'Short final turn' }]);
+      expect(newestOnly.hasMore).toBe(true);
+      expect(newestOnly.nextBeforeSeq).toBe(4000);
+      expect(newestOnly.truncated).toBe(false);
+
+      // Reading the 4,000-chunk assistant reply must finish quickly in linear time and redact the secret.
+      const t0 = performance.now();
+      const streamedPage = await readMoveTranscriptPage('agent-1', {
+        sessionId: session, beforeSeq: newestOnly.nextBeforeSeq!, limit: 1, maxEventChars: 200,
+      });
+      const elapsedMs = performance.now() - t0;
+
+      expect(streamedPage.items).toHaveLength(1);
+      expect(streamedPage.items[0].seq).toBe(2);
+      expect(streamedPage.items[0].kind).toBe('assistant');
+      expect(streamedPage.items[0].text).toContain('HEAD:');
+      expect(streamedPage.items[0].text).not.toContain(fakeKey);
+      expect(streamedPage.items[0].text.length).toBeLessThanOrEqual(200);
+      expect(streamedPage.truncated).toBe(true);
+      expect(streamedPage.hasMore).toBe(true);
+      expect(streamedPage.nextBeforeSeq).toBe(2);
+      expect(elapsedMs).toBeLessThan(2_000);
     });
   });
 });

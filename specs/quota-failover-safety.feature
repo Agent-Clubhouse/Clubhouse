@@ -82,3 +82,21 @@ Feature: Quota failover safety and recovery
     When the work role fails to resume its original conversation
     Then the result reports that work could not be restarted and its short queued message is saved
     And chat resumes its original conversation and receives its own queued message
+
+  Scenario: Unified provider-move handoff redacts credentials, bounds excerpts, and preserves queued work without weakening consent
+    Given a durable chat agent has a recognizable credential in its prior conversation and queued messages waiting
+    And a quota Action does not explicitly opt in to a lossy summary handoff
+    When I try to save that quota Action
+    Then Clubhouse still refuses to save the failover step until explicit consent is given
+    When the shared provider-move handoff builds the wake context and merges preserved queued messages
+    Then credentials and control characters are removed from both the transcript excerpt and queued messages
+    And the wake context stays within its character budget and points to reading earlier session history
+    And duplicate queued messages are merged once in order without losing prior queued work
+
+  Scenario: Newly moved agent reads bounded, redacted pages of its own prior transcript while unsafe callers are refused
+    Given a durable chat agent has moved to a new provider with a saved prior session containing multiple turns and a credential
+    When the newly started local agent reads pages of its own prior saved transcript
+    Then it receives bounded, redacted items in order and can page backward to earlier turns without repeating or skipping them
+    And its saved provider-move state and queued work remain unchanged
+    When a remote caller, a quick agent, or a request for another agent's session tries to read that transcript
+    Then Clubhouse refuses the remote and non-durable callers and never exposes another agent's transcript

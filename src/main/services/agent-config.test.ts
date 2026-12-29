@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as path from 'path';
+import type { DurableAgentConfig } from '../../shared/types';
 import { withHandoffControlAuthority } from './handoff-control-authority';
 
 const creationContextCheck = vi.hoisted(() => vi.fn(async () => ({ state: 'ok' as string })));
@@ -40,7 +41,7 @@ vi.mock('./clubhouse-delivered-files', () => ({
   DELIVERED_FILES: new Map(),
   sha256: () => '',
   readDeliveredFiles: async () => new Map(),
-  witnessWorktree: async () => null,
+  witnessWorktree: async (): Promise<null> => null,
   assertSameWorktree: async () => {},
   saveDeliveredFiles: async () => {},
   forgetDeliveredFiles: async () => {},
@@ -176,19 +177,18 @@ function gitCallsBesidesExcludeLookup(): string[][] {
 
 /** Every write the service made to a project's .gitignore, through any fs call. */
 function gitignoreWrites(): unknown[][] {
-  return [fsp.appendFile, fsp.writeFile, fsp.rename, fsp.copyFile]
-    .flatMap((fn) => vi.mocked(fn).mock.calls)
-    .filter((call) => call.some((arg) => String(arg).endsWith('.gitignore')));
+  const calls: unknown[][] = [
+    ...vi.mocked(fsp.appendFile).mock.calls,
+    ...vi.mocked(fsp.writeFile).mock.calls,
+    ...vi.mocked(fsp.rename).mock.calls,
+    ...vi.mocked(fsp.copyFile).mock.calls,
+  ];
+  return calls.filter((call) => call.some((arg) => String(arg).endsWith('.gitignore')));
 }
 
-// Clear the write-back cache before every test to prevent cross-test contamination.
-// Also set up default mocks for atomic-write helpers (rename, copyFile) so that
-// existing tests work without modification after the atomic write refactor.
 beforeEach(() => {
   clearAgentConfigCache();
-  // Default rename mock: simulate atomic rename by making the dest path
-  // "appear" to have the data.  Tests that track writtenData override this
-  // in their own beforeEach with a data-moving implementation.
+  // Read-only fixtures can ignore writes. Writable fixtures model the rename below.
   vi.mocked(fsp.rename).mockResolvedValue(undefined);
   vi.mocked(fsp.copyFile).mockResolvedValue(undefined);
 });
@@ -203,6 +203,39 @@ function mockAgentsFile(agents: any[]) {
     if (String(p).endsWith('agents.json')) return JSON.stringify(agents);
     return '';
   });
+}
+
+const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
+
+/** Each case owns its files. A staged write reaches the reader only on rename. */
+function mockAgentWrites() {
+  const files: Record<string, string> = {};
+  vi.mocked(fsp.writeFile).mockImplementation(async (file, data) => { files[String(file)] = String(data); });
+  vi.mocked(fsp.rename).mockImplementation(async (src, dest) => {
+    files[String(dest)] = files[String(src)] || '';
+    delete files[String(src)];
+  });
+  vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+  return files;
+}
+
+function setupWritableAgents(agents: readonly unknown[]) {
+  const files = mockAgentWrites();
+  files[agentsJsonPath] = JSON.stringify(agents);
+  vi.mocked(pathExists).mockImplementation(async (file) => String(file).endsWith('agents.json'));
+  vi.mocked(fsp.readFile).mockImplementation(async (file) => files[String(file)] || '[]');
+  return files;
+}
+
+/** Verify the file-backed result separately from the value just returned by the cache. */
+async function expectSavedAgent(agent: DurableAgentConfig) {
+  await flushAgentConfig(PROJECT_PATH);
+  clearAgentConfigCache(PROJECT_PATH);
+  const reads = vi.mocked(fsp.readFile).mock.calls;
+  const before = reads.length;
+  const saved = await getDurableConfig(PROJECT_PATH, agent.id);
+  expect(reads.slice(before).map(([file]) => String(file))).toContain(agentsJsonPath);
+  expect(saved).toEqual(agent);
 }
 
 function mockNoAgentsFile() {
@@ -370,39 +403,26 @@ describe('passive lists and explicit initialization', () => {
 });
 
 describe('createDurable', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    // Default: project is inside a git repo
-    vi.mocked(isInsideGitRepo).mockResolvedValue(true);
-    const writtenData: Record<string, string> = {};
-    vi.mocked(pathExists).mockImplementation(async (p: any) => {
-      const s = String(p);
-      if (s.endsWith('.git')) return true;
-      if (s.endsWith('.gitignore')) return false;
-      if (s.endsWith('agents.json')) return !!writtenData[s];
-      if (s.endsWith('CLAUDE.md')) return false;
-      if (s.endsWith('settings.json')) return false;
-      return false;
+  function setupNewProject(hasGitignore = false) {
+    const files = mockAgentWrites();
+    vi.mocked(pathExists).mockImplementation(async (file) => {
+      const name = String(file);
+      if (name.endsWith('.gitignore')) return hasGitignore;
+      return name.endsWith('.git') || (name.endsWith('agents.json') && !!files[name]);
     });
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      const s = String(p);
-      if (writtenData[s]) return writtenData[s];
-      if (/agents\.json(?:\.bak)?$/.test(s)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    vi.mocked(fsp.readFile).mockImplementation(async (file) => {
+      const name = String(file);
+      if (hasGitignore && name.endsWith('.gitignore')) return '';
+      if (files[name]) return files[name];
+      if (/agents\.json(?:\.bak)?$/.test(name)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
       return '[]';
     });
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
-      writtenData[String(p)] = String(data);
-    });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
-    vi.mocked(fsp.copyFile).mockResolvedValue(undefined);
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(isInsideGitRepo).mockResolvedValue(true);
+    setupNewProject();
     vi.mocked(fsp.appendFile).mockResolvedValue(undefined);
     // Default: async exec succeeds for all commands
     mockGitCmd((_cmd: any, cb: any) => {
@@ -513,29 +533,7 @@ describe('createDurable', () => {
   });
 
   it('creates initial commit with .gitignore when repo has no commits', async () => {
-    const writtenData: Record<string, string> = {};
-    vi.mocked(pathExists).mockImplementation(async (p: any) => {
-      const s = String(p);
-      if (s.endsWith('.git')) return true;
-      // .gitignore exists after ensureGitignore creates it
-      if (s.endsWith('.gitignore')) return true;
-      if (s.endsWith('agents.json')) return !!writtenData[s];
-      return false;
-    });
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      const s = String(p);
-      if (s.endsWith('.gitignore')) return '';
-      if (writtenData[s]) return writtenData[s];
-      if (/agents\.json(?:\.bak)?$/.test(s)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-      return '[]';
-    });
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
-      writtenData[String(p)] = String(data);
-    });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
+    setupNewProject(true);
     mockGitCmd((cmd: any, cb: any) => {
       const c = String(cmd);
       // Simulate empty repo: rev-parse HEAD fails
@@ -584,28 +582,8 @@ describe('createDurable', () => {
 
   it('appends to existing config, does not overwrite', async () => {
     const existing = [{ id: 'durable_old', name: 'old', color: 'amber', branch: 'old/standby', worktreePath: '/old', createdAt: '2024-01-01' }];
-    const writtenData: Record<string, string> = {};
-    const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-    writtenData[agentsJsonPath] = JSON.stringify(existing);
-    vi.mocked(pathExists).mockImplementation(async (p: any) => {
-      const s = String(p);
-      if (s.endsWith('.git')) return true;
-      if (s.endsWith('.gitignore')) return false;
-      if (s.endsWith('agents.json')) return true;
-      if (s.endsWith('CLAUDE.local.md')) return false;
-      if (s.endsWith('settings.json')) return false;
-      return false;
-    });
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      return writtenData[String(p)] || '[]';
-    });
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
-      writtenData[String(p)] = String(data);
-    });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
+    const writtenData = setupWritableAgents(existing);
+    vi.mocked(pathExists).mockImplementation(async (file) => String(file).endsWith('.git') || String(file).endsWith('agents.json'));
 
     await createDurable(PROJECT_PATH, 'new-agent', 'emerald');
     await flushAgentConfig(PROJECT_PATH);
@@ -850,7 +828,7 @@ describe('deleteDurable', () => {
 
   describe('branch ownership (#2226)', () => {
     const OTHER_SHA = 'b'.repeat(40);
-    function setup(agent: Record<string, unknown>, impl?: (args: string[]) => { err?: Error; out?: string } | void) {
+    function setup(agent: Record<string, unknown>, impl?: (args: string[]) => { err?: Error; out?: string } | undefined) {
       vi.mocked(pathExists).mockImplementation(async (p: any) => String(p).endsWith('agents.json') || String(p).endsWith('.git'));
       vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify([agent]));
       vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
@@ -1112,12 +1090,8 @@ describe('updateDurable', () => {
   it('no-op for unknown agentId', async () => {
     await updateDurable(PROJECT_PATH, 'nonexistent', { name: 'foo' });
     await flushAgentConfig(PROJECT_PATH);
-    const writeCalls = vi.mocked(fsp.writeFile).mock.calls;
-    const agentWrites = writeCalls.filter((c) => String(c[0]).includes('.agents.json.tmp-'));
-    if (agentWrites.length > 0) {
-      const lastWritten = JSON.parse(String(agentWrites[agentWrites.length - 1][1]));
-      expect(lastWritten[0].name).toBe('old-name'); // not 'foo'
-    }
+    expect(fsp.writeFile).not.toHaveBeenCalled();
+    expect(await listDurable(PROJECT_PATH)).toEqual(agents);
   });
 
   it('sets emoji', async () => {
@@ -1514,25 +1488,7 @@ describe('updateDurableConfig', () => {
     const agents = [
       { id: 'durable_upd', name: 'upd', color: 'indigo', branch: 'upd/standby', worktreePath: '/test/wt', createdAt: '2024-01-01' },
     ];
-    const writtenData: Record<string, string> = {};
-    const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-    writtenData[agentsJsonPath] = JSON.stringify(agents);
-
-    vi.mocked(pathExists).mockImplementation(async (p: any) => {
-      if (String(p).endsWith('agents.json')) return true;
-      return false;
-    });
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      return writtenData[String(p)] || '[]';
-    });
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
-      writtenData[String(p)] = String(data);
-    });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    setupWritableAgents(agents);
 
     const defaults = { systemPrompt: 'Be concise', allowedTools: ['Bash(npm test:*)'], defaultModel: 'sonnet' };
     await updateDurableConfig(PROJECT_PATH, 'durable_upd', { quickAgentDefaults: defaults });
@@ -1541,6 +1497,7 @@ describe('updateDurableConfig', () => {
     const result = await getDurableConfig(PROJECT_PATH, 'durable_upd');
     expect(result).not.toBeNull();
     expect(result!.quickAgentDefaults).toEqual(defaults);
+    await expectSavedAgent(result!);
   });
 
   it('no-op for unknown agent', async () => {
@@ -1556,48 +1513,23 @@ describe('updateDurableConfig', () => {
     const agents = [
       { id: 'durable_model', name: 'model-agent', color: 'indigo', createdAt: '2024-01-01' },
     ];
-    const writtenData: Record<string, string> = {};
-    const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-    writtenData[agentsJsonPath] = JSON.stringify(agents);
-
-    vi.mocked(pathExists).mockImplementation(async (p: any) => {
-      if (String(p).endsWith('agents.json')) return true;
-      return false;
-    });
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      return writtenData[String(p)] || '[]';
-    });
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
-      writtenData[String(p)] = String(data);
-    });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    setupWritableAgents(agents);
 
     await updateDurableConfig(PROJECT_PATH, 'durable_model', { model: 'sonnet' });
 
     const result = await getDurableConfig(PROJECT_PATH, 'durable_model');
     expect(result).not.toBeNull();
     expect(result!.model).toBe('sonnet');
+    await expectSavedAgent(result!);
   });
 
   it('tells open windows when a managed agent\'s model or Free Agent Mode changes, so its bar refreshes (#2819)', async () => {
-    const managed = { version: 1, blocks: [], skills: [], mcps: [] };
+    const managed: DurableAgentConfig['managed'] = { version: 1, blocks: [], skills: [], mcps: [] };
     const agents = [
       { id: 'durable_managed', name: 'managed-one', color: 'indigo', createdAt: '2024-01-01', managed },
       { id: 'durable_plain', name: 'plain-one', color: 'indigo', createdAt: '2024-01-01' },
     ];
-    const writtenData: Record<string, string> = { [path.join(PROJECT_PATH, '.clubhouse', 'agents.json')]: JSON.stringify(agents) };
-    vi.mocked(pathExists).mockImplementation(async (p: any) => String(p).endsWith('agents.json'));
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => writtenData[String(p)] || '[]');
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => { writtenData[String(p)] = String(data); });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    setupWritableAgents(agents);
     vi.mocked(noteManagedSettingsChanged).mockClear();
     await updateDurableConfig(PROJECT_PATH, 'durable_managed', { model: 'sonnet' });
     await updateDurableConfig(PROJECT_PATH, 'durable_managed', { freeAgentMode: true });
@@ -1618,19 +1550,7 @@ describe('updateDurableConfig', () => {
     const agents = [
       { id: 'durable_idle', name: 'idle-agent', color: 'indigo', createdAt: '2024-01-01' },
     ];
-    const writtenData: Record<string, string> = {};
-    const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-    writtenData[agentsJsonPath] = JSON.stringify(agents);
-    vi.mocked(pathExists).mockImplementation(async (p: any) => String(p).endsWith('agents.json'));
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => writtenData[String(p)] || '[]');
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
-      writtenData[String(p)] = String(data);
-    });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    setupWritableAgents(agents);
     vi.mocked(setAgentIdleSleep).mockClear();
 
     await updateDurableConfig(PROJECT_PATH, 'durable_idle', { idleSleep: 15 });
@@ -1660,109 +1580,46 @@ describe('updateDurableConfig', () => {
     const agents = [
       { id: 'durable_defmodel', name: 'def-model', color: 'indigo', model: 'opus', createdAt: '2024-01-01' },
     ];
-    const writtenData: Record<string, string> = {};
-    const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-    writtenData[agentsJsonPath] = JSON.stringify(agents);
-
-    vi.mocked(pathExists).mockImplementation(async (p: any) => {
-      if (String(p).endsWith('agents.json')) return true;
-      return false;
-    });
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      return writtenData[String(p)] || '[]';
-    });
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
-      writtenData[String(p)] = String(data);
-    });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    setupWritableAgents(agents);
 
     await updateDurableConfig(PROJECT_PATH, 'durable_defmodel', { model: 'default' });
 
     const result = await getDurableConfig(PROJECT_PATH, 'durable_defmodel');
     expect(result).not.toBeNull();
     expect(result!.model).toBeUndefined();
+    await expectSavedAgent(result!);
   });
 
   it('persists freeAgentMode when set to true', async () => {
     const agents = [
       { id: 'durable_fam', name: 'fam-agent', color: 'indigo', createdAt: '2024-01-01' },
     ];
-    const writtenData: Record<string, string> = {};
-    const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-    writtenData[agentsJsonPath] = JSON.stringify(agents);
-
-    vi.mocked(pathExists).mockImplementation(async (p: any) => {
-      if (String(p).endsWith('agents.json')) return true;
-      return false;
-    });
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      return writtenData[String(p)] || '[]';
-    });
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
-      writtenData[String(p)] = String(data);
-    });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    setupWritableAgents(agents);
 
     await updateDurableConfig(PROJECT_PATH, 'durable_fam', { freeAgentMode: true });
 
     const result = await getDurableConfig(PROJECT_PATH, 'durable_fam');
     expect(result).not.toBeNull();
     expect(result!.freeAgentMode).toBe(true);
+    await expectSavedAgent(result!);
   });
 
   it('removes freeAgentMode field when set to false', async () => {
     const agents = [
       { id: 'durable_fam_off', name: 'fam-off', color: 'indigo', freeAgentMode: true, createdAt: '2024-01-01' },
     ];
-    const writtenData: Record<string, string> = {};
-    const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-    writtenData[agentsJsonPath] = JSON.stringify(agents);
-
-    vi.mocked(pathExists).mockImplementation(async (p: any) => {
-      if (String(p).endsWith('agents.json')) return true;
-      return false;
-    });
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      return writtenData[String(p)] || '[]';
-    });
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
-      writtenData[String(p)] = String(data);
-    });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    setupWritableAgents(agents);
 
     await updateDurableConfig(PROJECT_PATH, 'durable_fam_off', { freeAgentMode: false });
 
     const result = await getDurableConfig(PROJECT_PATH, 'durable_fam_off');
     expect(result).not.toBeNull();
     expect(result!.freeAgentMode).toBeUndefined();
+    await expectSavedAgent(result!);
   });
 
   describe('Access updates (#2761)', () => {
-    const written: Record<string, string> = {};
-    const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-    const seed = (agent: Record<string, unknown>) => {
-      written[agentsJsonPath] = JSON.stringify([{ name: 'acc', color: 'indigo', createdAt: '2024-01-01', ...agent }]);
-      vi.mocked(pathExists).mockImplementation(async (p: any) => String(p).endsWith('agents.json'));
-      vi.mocked(fsp.readFile).mockImplementation(async (p: any) => written[String(p)] || '[]');
-      vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => { written[String(p)] = String(data); });
-      vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-        written[String(dest)] = written[String(src)] || '';
-        delete written[String(src)];
-      });
-      vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
-    };
+    const base = { name: 'acc', color: 'indigo', createdAt: '2024-01-01' };
 
     it.each([
       ['plan', undefined],
@@ -1772,17 +1629,16 @@ describe('updateDurableConfig', () => {
       ['full_access', true],
     ] as const)('saves %s and writes the legacy flag beside it', async (level, legacy) => {
       const id = `durable_acc_${level}`;
-      seed({ id, freeAgentMode: true });
+      setupWritableAgents([{ ...base, id, freeAgentMode: true }]);
       await updateDurableConfig(PROJECT_PATH, id, { access: level });
       const result = await getDurableConfig(PROJECT_PATH, id);
       expect(result!.access).toBe(level);
       expect(result!.freeAgentMode).toBe(legacy);
+      await expectSavedAgent(result!);
     });
 
     it('moves a legacy on/off (an older phone) to the nearest level', async () => {
-      const base = { name: 'acc', color: 'indigo', createdAt: '2024-01-01' };
-      seed({ id: 'unused' });
-      written[agentsJsonPath] = JSON.stringify([
+      setupWritableAgents([
         { ...base, id: 'durable_acc_plan_on', access: 'plan' },
         { ...base, id: 'durable_acc_auto_on', access: 'auto', freeAgentMode: true },
         { ...base, id: 'durable_acc_edits_off', access: 'auto_edit' },
@@ -1806,134 +1662,63 @@ describe('updateDurableConfig', () => {
     const agents = [
       { id: 'durable_sess', name: 'sess-agent', color: 'indigo', createdAt: '2024-01-01' },
     ];
-    const writtenData: Record<string, string> = {};
-    const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-    writtenData[agentsJsonPath] = JSON.stringify(agents);
-
-    vi.mocked(pathExists).mockImplementation(async (p: any) => {
-      if (String(p).endsWith('agents.json')) return true;
-      return false;
-    });
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      return writtenData[String(p)] || '[]';
-    });
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
-      writtenData[String(p)] = String(data);
-    });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    setupWritableAgents(agents);
 
     await updateDurableConfig(PROJECT_PATH, 'durable_sess', { lastSessionId: 'sess-abc-123' });
 
     const result = await getDurableConfig(PROJECT_PATH, 'durable_sess');
     expect(result).not.toBeNull();
     expect(result!.lastSessionId).toBe('sess-abc-123');
+    await expectSavedAgent(result!);
   });
 
   it('removes lastSessionId field when set to null', async () => {
     const agents = [
       { id: 'durable_clearsess', name: 'clearsess', color: 'indigo', lastSessionId: 'old-session', createdAt: '2024-01-01' },
     ];
-    const writtenData: Record<string, string> = {};
-    const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-    writtenData[agentsJsonPath] = JSON.stringify(agents);
-
-    vi.mocked(pathExists).mockImplementation(async (p: any) => {
-      if (String(p).endsWith('agents.json')) return true;
-      return false;
-    });
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      return writtenData[String(p)] || '[]';
-    });
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
-      writtenData[String(p)] = String(data);
-    });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    setupWritableAgents(agents);
 
     await updateDurableConfig(PROJECT_PATH, 'durable_clearsess', { lastSessionId: null });
 
     const result = await getDurableConfig(PROJECT_PATH, 'durable_clearsess');
     expect(result).not.toBeNull();
     expect(result!.lastSessionId).toBeUndefined();
+    await expectSavedAgent(result!);
   });
 
   it('persists mission field and round-trips', async () => {
     const agents = [
       { id: 'durable_mission', name: 'msn', color: 'indigo', createdAt: '2024-01-01' },
     ];
-    const writtenData: Record<string, string> = {};
-    const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-    writtenData[agentsJsonPath] = JSON.stringify(agents);
-
-    vi.mocked(pathExists).mockImplementation(async (p: any) => String(p).endsWith('agents.json'));
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => writtenData[String(p)] || '[]');
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
-      writtenData[String(p)] = String(data);
-    });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    setupWritableAgents(agents);
 
     await updateDurableConfig(PROJECT_PATH, 'durable_mission', { mission: 'investigate-and-report' });
 
     const result = await getDurableConfig(PROJECT_PATH, 'durable_mission');
     expect(result).not.toBeNull();
     expect(result!.mission).toBe('investigate-and-report');
+    await expectSavedAgent(result!);
   });
 
   it('removes mission field when set to empty string', async () => {
     const agents = [
       { id: 'durable_clearmsn', name: 'clearmsn', color: 'indigo', mission: 'old-mission', createdAt: '2024-01-01' },
     ];
-    const writtenData: Record<string, string> = {};
-    const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-    writtenData[agentsJsonPath] = JSON.stringify(agents);
-
-    vi.mocked(pathExists).mockImplementation(async (p: any) => String(p).endsWith('agents.json'));
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => writtenData[String(p)] || '[]');
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
-      writtenData[String(p)] = String(data);
-    });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    setupWritableAgents(agents);
 
     await updateDurableConfig(PROJECT_PATH, 'durable_clearmsn', { mission: '' });
 
     const result = await getDurableConfig(PROJECT_PATH, 'durable_clearmsn');
     expect(result).not.toBeNull();
     expect(result!.mission).toBeUndefined();
+    await expectSavedAgent(result!);
   });
 
   it('keeps a legacy persona field and no longer writes it (#2901)', async () => {
     const agents = [
       { id: 'durable_clearpersona', name: 'clearper', color: 'indigo', persona: 'qa', createdAt: '2024-01-01' },
     ];
-    const writtenData: Record<string, string> = {};
-    const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-    writtenData[agentsJsonPath] = JSON.stringify(agents);
-
-    vi.mocked(pathExists).mockImplementation(async (p: any) => String(p).endsWith('agents.json'));
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => writtenData[String(p)] || '[]');
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
-      writtenData[String(p)] = String(data);
-    });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    setupWritableAgents(agents);
 
     await updateDurableConfig(PROJECT_PATH, 'durable_clearpersona', { persona: '', model: 'opus' } as never);
 
@@ -1941,24 +1726,14 @@ describe('updateDurableConfig', () => {
     expect(result).not.toBeNull();
     expect(result!.persona).toBe('qa');
     expect(result!.model).toBe('opus');
+    await expectSavedAgent(result!);
   });
 
   it('persists per-agent command + provider wildcard overrides', async () => {
     const agents = [
       { id: 'durable_wc', name: 'wc', color: 'indigo', createdAt: '2024-01-01' },
     ];
-    const writtenData: Record<string, string> = {};
-    const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-    writtenData[agentsJsonPath] = JSON.stringify(agents);
-
-    vi.mocked(pathExists).mockImplementation(async (p: any) => String(p).endsWith('agents.json'));
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => writtenData[String(p)] || '[]');
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => { writtenData[String(p)] = String(data); });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    setupWritableAgents(agents);
 
     await updateDurableConfig(PROJECT_PATH, 'durable_wc', {
       buildCommand: 'make build',
@@ -1972,6 +1747,7 @@ describe('updateDurableConfig', () => {
     expect(result!.testCommand).toBe('make test');
     expect(result!.lintCommand).toBe('make lint');
     expect(result!.sourceControlProvider).toBe('azure-devops');
+    await expectSavedAgent(result!);
   });
 
   it('clears command + provider overrides when blank/null', async () => {
@@ -1981,18 +1757,7 @@ describe('updateDurableConfig', () => {
         buildCommand: 'make build', testCommand: 'make test', lintCommand: 'make lint', sourceControlProvider: 'azure-devops',
       },
     ];
-    const writtenData: Record<string, string> = {};
-    const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-    writtenData[agentsJsonPath] = JSON.stringify(agents);
-
-    vi.mocked(pathExists).mockImplementation(async (p: any) => String(p).endsWith('agents.json'));
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => writtenData[String(p)] || '[]');
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => { writtenData[String(p)] = String(data); });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    setupWritableAgents(agents);
 
     await updateDurableConfig(PROJECT_PATH, 'durable_wc_clear', {
       buildCommand: '', testCommand: '', lintCommand: '', sourceControlProvider: null,
@@ -2003,6 +1768,7 @@ describe('updateDurableConfig', () => {
     expect(result!.testCommand).toBeUndefined();
     expect(result!.lintCommand).toBeUndefined();
     expect(result!.sourceControlProvider).toBeUndefined();
+    await expectSavedAgent(result!);
   });
 });
 
@@ -2011,62 +1777,28 @@ describe('updateSessionId', () => {
     const agents = [
       { id: 'durable_sid', name: 'sid-agent', color: 'indigo', createdAt: '2024-01-01' },
     ];
-    const writtenData: Record<string, string> = {};
-    const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-    writtenData[agentsJsonPath] = JSON.stringify(agents);
-
-    vi.mocked(pathExists).mockImplementation(async (p: any) => {
-      if (String(p).endsWith('agents.json')) return true;
-      return false;
-    });
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      return writtenData[String(p)] || '[]';
-    });
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
-      writtenData[String(p)] = String(data);
-    });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    setupWritableAgents(agents);
 
     await updateSessionId(PROJECT_PATH, 'durable_sid', 'session-uuid-789');
 
     const result = await getDurableConfig(PROJECT_PATH, 'durable_sid');
     expect(result).not.toBeNull();
     expect(result!.lastSessionId).toBe('session-uuid-789');
+    await expectSavedAgent(result!);
   });
 
   it('clears session ID when null', async () => {
     const agents = [
       { id: 'durable_clr', name: 'clr-agent', color: 'indigo', lastSessionId: 'old-sess', createdAt: '2024-01-01' },
     ];
-    const writtenData: Record<string, string> = {};
-    const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-    writtenData[agentsJsonPath] = JSON.stringify(agents);
-
-    vi.mocked(pathExists).mockImplementation(async (p: any) => {
-      if (String(p).endsWith('agents.json')) return true;
-      return false;
-    });
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      return writtenData[String(p)] || '[]';
-    });
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
-      writtenData[String(p)] = String(data);
-    });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    setupWritableAgents(agents);
 
     await updateSessionId(PROJECT_PATH, 'durable_clr', null);
 
     const result = await getDurableConfig(PROJECT_PATH, 'durable_clr');
     expect(result).not.toBeNull();
     expect(result!.lastSessionId).toBeUndefined();
+    await expectSavedAgent(result!);
   });
 });
 
@@ -2076,21 +1808,11 @@ describe('updateDurableConfig: a new CLI (#2593)', () => {
   });
 
   function setup(extra: Record<string, unknown>) {
-    const written: Record<string, string> = {
-      [path.join(PROJECT_PATH, '.clubhouse', 'agents.json')]: JSON.stringify([
-        { id: 'durable_cli', name: 'cli', color: 'indigo', createdAt: '2024-01-01', ...extra },
-      ]),
-    };
-    vi.mocked(pathExists).mockImplementation(async (p: any) => String(p).endsWith('agents.json'));
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => written[String(p)] || '[]');
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => { written[String(p)] = String(data); });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      written[String(dest)] = written[String(src)] || '';
-      delete written[String(src)];
-    });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
-    return written;
+    return setupWritableAgents([
+      { id: 'durable_cli', name: 'cli', color: 'indigo', createdAt: '2024-01-01', ...extra },
+    ]);
   }
+
   it('persists guided transition evidence across reload, keeps it for same-provider choices and clears it on another provider', async () => {
     const marker = { version: 2 as const, provider: 'codex-cli' as const, agentId: 'durable_cli', delivery: 'read_only_managed' as const, composition: '1'.repeat(64), nativeFingerprint: '2'.repeat(64) };
     setup({ orchestrator: 'claude-code', lastSessionId: 'old', sessionHistory: [entry('old', 'claude-code')] });
@@ -2297,29 +2019,6 @@ describe('updateDurableConfig: a new CLI (#2593)', () => {
 });
 
 describe('addSessionEntry', () => {
-  function setupWritableAgents(agents: any[]) {
-    const writtenData: Record<string, string> = {};
-    const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-    writtenData[agentsJsonPath] = JSON.stringify(agents);
-
-    vi.mocked(pathExists).mockImplementation(async (p: any) => {
-      if (String(p).endsWith('agents.json')) return true;
-      return false;
-    });
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      return writtenData[String(p)] || '[]';
-    });
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
-      writtenData[String(p)] = String(data);
-    });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
-    return writtenData;
-  }
-
   it('persists nothing when the final session-history commit fence refuses', async () => {
     const original = { id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01', lastSessionId: 'old', sessionHistory: [{ sessionId: 'old', startedAt: 'old', lastActiveAt: 'old' }] };
     const writes = setupWritableAgents([original]);
@@ -2391,7 +2090,9 @@ describe('addSessionEntry', () => {
       startedAt: '2024-06-01T00:00:00Z',
       lastActiveAt: '2024-06-01T01:00:00Z',
     });
-    // Should not throw
+    await flushAgentConfig(PROJECT_PATH);
+    expect(fsp.writeFile).not.toHaveBeenCalled();
+    expect(await listDurable(PROJECT_PATH)).toEqual([]);
   });
 
   describe('touchSessionEntry (chat sessions, #2157)', () => {
@@ -2475,9 +2176,7 @@ describe('addSessionEntry', () => {
 
 describe('updateSessionName', () => {
   it('sets a friendly name on an existing session', async () => {
-    const writtenData: Record<string, string> = {};
-    const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-    writtenData[agentsJsonPath] = JSON.stringify([
+    setupWritableAgents([
       {
         id: 'durable_n1', name: 'agent-n1', color: 'indigo', createdAt: '2024-01-01',
         sessionHistory: [
@@ -2486,20 +2185,16 @@ describe('updateSessionName', () => {
       },
     ]);
     vi.mocked(pathExists).mockResolvedValue(true);
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => writtenData[String(p)] || '[]');
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => { writtenData[String(p)] = String(data); });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
 
     await updateSessionName(PROJECT_PATH, 'durable_n1', 'sess-001', 'Bug Fix Session');
 
     const config = await getDurableConfig(PROJECT_PATH, 'durable_n1');
     expect(config!.sessionHistory![0].friendlyName).toBe('Bug Fix Session');
+    await expectSavedAgent(config!);
   });
 
   it('clears a friendly name when null', async () => {
-    const writtenData: Record<string, string> = {};
-    const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-    writtenData[agentsJsonPath] = JSON.stringify([
+    setupWritableAgents([
       {
         id: 'durable_n2', name: 'agent-n2', color: 'indigo', createdAt: '2024-01-01',
         sessionHistory: [
@@ -2508,14 +2203,12 @@ describe('updateSessionName', () => {
       },
     ]);
     vi.mocked(pathExists).mockResolvedValue(true);
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => writtenData[String(p)] || '[]');
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => { writtenData[String(p)] = String(data); });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
 
     await updateSessionName(PROJECT_PATH, 'durable_n2', 'sess-002', null);
 
     const config = await getDurableConfig(PROJECT_PATH, 'durable_n2');
     expect(config!.sessionHistory![0].friendlyName).toBeUndefined();
+    await expectSavedAgent(config!);
   });
 });
 
@@ -2721,36 +2414,12 @@ describe('saveAgentIcon', () => {
 });
 
 describe('write-back cache', () => {
-  const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-
-  function setupCacheTest(agents: any[]) {
-    const writtenData: Record<string, string> = {};
-    writtenData[agentsJsonPath] = JSON.stringify(agents);
-
-    vi.mocked(pathExists).mockImplementation(async (p: any) => {
-      if (String(p).endsWith('agents.json')) return true;
-      return false;
-    });
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      return writtenData[String(p)] || '[]';
-    });
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
-      writtenData[String(p)] = String(data);
-    });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      writtenData[String(dest)] = writtenData[String(src)] || '';
-      delete writtenData[String(src)];
-    });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
-    return writtenData;
-  }
-
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
   it('rejects an Access save when its canonical disk flush fails, before acknowledging cached readback (#4259 B1)', async () => {
-    const disk = setupCacheTest([{ id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01', access: 'ask' }]);
+    const disk = setupWritableAgents([{ id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01', access: 'ask' }]);
     vi.mocked(fsp.writeFile).mockRejectedValue(new Error('synthetic disk full'));
     try {
       await expect(updateDurableConfig(PROJECT_PATH, 'durable_1', { access: 'auto' })).rejects.toThrow('synthetic disk full');
@@ -2760,7 +2429,7 @@ describe('write-back cache', () => {
   });
 
   it('rejects a Context save and restores the confirmed choice when the flush fails (#4259 B1)', async () => {
-    const disk = setupCacheTest([{ id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01', contextWindow: '500000' }]);
+    const disk = setupWritableAgents([{ id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01', contextWindow: '500000' }]);
     vi.mocked(fsp.writeFile).mockRejectedValue(new Error('synthetic disk full'));
     try {
       await expect(updateDurableConfig(PROJECT_PATH, 'durable_1', { contextWindow: null })).rejects.toThrow('synthetic disk full');
@@ -2770,7 +2439,7 @@ describe('write-back cache', () => {
   });
 
   it('does not acknowledge Access before its pending native flush has reached disk (#4259 B1)', async () => {
-    const disk = setupCacheTest([{ id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01', access: 'ask' }]);
+    const disk = setupWritableAgents([{ id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01', access: 'ask' }]);
     let release!: () => void;
     const pending = new Promise<void>(resolve => { release = resolve; });
     const write = vi.mocked(fsp.writeFile).getMockImplementation()!;
@@ -2787,7 +2456,7 @@ describe('write-back cache', () => {
   });
 
   it.each([false, true])('preserves a later same-value legacy Access writer after an older flush fails (guided=%s) (#4259 B2)', async (guided) => {
-    const disk = setupCacheTest([{ id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01', access: 'ask' }]);
+    const disk = setupWritableAgents([{ id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01', access: 'ask' }]);
     let entered!: () => void, release!: () => void;
     const writing = new Promise<void>(resolve => { entered = resolve; });
     const blocked = new Promise<void>(resolve => { release = resolve; });
@@ -2811,7 +2480,7 @@ describe('write-back cache', () => {
   });
 
   it('preserves a later CLI generation that clears the same Context value when an older clear fails (#4259 B2)', async () => {
-    const disk = setupCacheTest([{ id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01', orchestrator: 'claude-code', contextWindow: '500000' }]);
+    const disk = setupWritableAgents([{ id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01', orchestrator: 'claude-code', contextWindow: '500000' }]);
     let entered!: () => void, release!: () => void;
     const writing = new Promise<void>(resolve => { entered = resolve; });
     const blocked = new Promise<void>(resolve => { release = resolve; });
@@ -2834,7 +2503,7 @@ describe('write-back cache', () => {
   });
 
   it('does not resurrect a refused Context ancestor when overlapping clear generations both fail (#4259 B2)', async () => {
-    const disk = setupCacheTest([{ id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01', contextWindow: '500000' }]);
+    const disk = setupWritableAgents([{ id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01', contextWindow: '500000' }]);
     let entered!: () => void, release!: () => void;
     const writing = new Promise<void>(resolve => { entered = resolve; });
     const blocked = new Promise<void>(resolve => { release = resolve; });
@@ -2853,7 +2522,7 @@ describe('write-back cache', () => {
   });
 
   it('does not populate mutable cache from passive lists', async () => {
-    setupCacheTest([
+    setupWritableAgents([
       { id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01' },
     ]);
 
@@ -2891,7 +2560,7 @@ describe('write-back cache', () => {
   });
 
   it('coalesces multiple writes into one disk write on flush', async () => {
-    setupCacheTest([
+    setupWritableAgents([
       { id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01' },
     ]);
 
@@ -2919,7 +2588,7 @@ describe('write-back cache', () => {
   });
 
   it('serves updated data from cache before flush', async () => {
-    setupCacheTest([
+    setupWritableAgents([
       { id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01' },
     ]);
 
@@ -2936,7 +2605,7 @@ describe('write-back cache', () => {
   });
 
   it('preserves external edits made before a debounced flush', async () => {
-    const writtenData = setupCacheTest([
+    const writtenData = setupWritableAgents([
       { id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01' },
     ]);
 
@@ -2960,7 +2629,7 @@ describe('write-back cache', () => {
   });
 
   it('does not resurrect a locally deleted agent after an external edit', async () => {
-    const writtenData = setupCacheTest([
+    const writtenData = setupWritableAgents([
       { id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01' },
     ]);
 
@@ -2981,7 +2650,7 @@ describe('write-back cache', () => {
   });
 
   it('clearAgentConfigCache discards pending writes', async () => {
-    setupCacheTest([
+    setupWritableAgents([
       { id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01' },
     ]);
 
@@ -2999,7 +2668,7 @@ describe('write-back cache', () => {
   });
 
   it('flushAgentConfig is idempotent when no changes pending', async () => {
-    setupCacheTest([
+    setupWritableAgents([
       { id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01' },
     ]);
 
@@ -3017,7 +2686,7 @@ describe('write-back cache', () => {
   });
 
   it('sequential operations only read from disk once', async () => {
-    setupCacheTest([
+    setupWritableAgents([
       { id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01' },
       { id: 'durable_2', name: 'agent-2', color: 'amber', createdAt: '2024-01-02' },
     ]);

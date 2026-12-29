@@ -86,6 +86,9 @@ describe('#4012 mixed advertised ranges with the representative full-server harn
       for (const who of ['A', 'B'] as const) {
         expect((await status(who)).snapshot).toMatchObject({ protocolVersion: 2, projects: [expect.objectContaining({ id: target(who).projectId })] });
       }
+      // Snapshots can arrive before the separate link exchange that authorizes get_status.
+      expect(a.connections().incoming?.link).toBeTruthy();
+      expect(await b.call<boolean>('hasIncomingLink')).toBe(true);
     }, { timeout: 15_000, interval: 25 });
   }, 60_000);
 

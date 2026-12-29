@@ -13,7 +13,9 @@ interface Fixture<Input, Expected> {
 const fixtures = JSON.parse(readFileSync('specs/fixtures/helper-presets-and-auto-rules.json', 'utf8')) as {
   schemaVersion: number;
   requests: { scenario: string }[];
+  wakeWarnings: { scenario: string }[];
   scheduledSelection: { scenario: string }[];
+  ruleDeletion: { scenario: string }[];
   ruleTimeline: Fixture<{ rule: HelperAutoRule; timesMs: number[] }, { statuses: string[] }>[];
   autoStatus: Fixture<Parameters<typeof decideHelperAuto>[0], { effective: boolean; source: string; reason: string; label: string }>[];
 };
@@ -24,9 +26,9 @@ function scenarioTitles(file: string): string[] {
 
 it('binds the named fixtures to the helper preset and Auto rule scenarios', () => {
   expect(fixtures.schemaVersion).toBe(1);
-  expect(fixtures.requests.map(({ scenario }) => scenario).sort())
+  expect([...fixtures.requests, ...fixtures.wakeWarnings].map(({ scenario }) => scenario).sort())
     .toEqual(scenarioTitles('specs/helper-presets-and-requests.feature').sort());
-  expect([...fixtures.ruleTimeline, ...fixtures.autoStatus, ...fixtures.scheduledSelection].map(({ scenario }) => scenario).sort())
+  expect([...fixtures.ruleTimeline, ...fixtures.autoStatus, ...fixtures.scheduledSelection, ...fixtures.ruleDeletion].map(({ scenario }) => scenario).sort())
     .toEqual(scenarioTitles('specs/helper-auto-rules.feature').sort());
 });
 

@@ -187,6 +187,13 @@ export function buildAgentsById(agents: DurableAgentConfig[]): Map<string, Durab
 }
 
 export const configCache = new Map<string, CacheEntry>();
+
+/** A detached, already-loaded snapshot for synchronous lifecycle effect fences. Never loads or writes. */
+export function peekCachedDurableConfig(projectPath: string, agentId: string): Readonly<DurableAgentConfig> | null {
+  const agent = configCache.get(projectPath)?.agentsById.get(agentId);
+  return agent ? structuredClone(agent) : null;
+}
+
 // A caller can still hold mutable rows after a watcher drops their clean entry.
 // Keep the disk baseline separately until the next read/write, bounded even if
 // projects are never read again. Evicted entries use the guarded cold read.

@@ -7,6 +7,8 @@ import {
   DURABLE_AUTO_SWITCH_COOLDOWN_MS,
   DURABLE_AUTO_TARGET_HEADROOM_MIN_PERCENT,
   effectiveAutoLevelForProvider,
+  formatAutoSwitchNotice,
+  formatAutoSwitchSummary,
   normalizeDurableAgentAutoRouting,
   selectDurableAgentProvider,
   validateDurableAgentAutoRouting,
@@ -330,5 +332,43 @@ describe('selectDurableAgentProvider pure selection (#4766)', () => {
       ],
     });
     expect(res).toMatchObject({ action: 'switch', provider: 'codex-cli', reason: 'initial_selection' });
+  });
+
+  it('formats same-CLI sibling pool switch notices and summaries clearly without duplicating provider names', () => {
+    const freshNotice = formatAutoSwitchNotice({
+      fromProvider: 'antigravity-cli',
+      toProvider: 'antigravity-cli',
+      reason: 'current_quota_exhausted',
+      safePoint: 'fresh_wake',
+      bootstrapped: false,
+      toPool: 'Gemini Models',
+    });
+    expect(freshNotice).toContain('Antigravity CLI (Gemini Models)');
+    expect(freshNotice).not.toMatch(/Antigravity CLI instead of Antigravity CLI/i);
+
+    const safePointNotice = formatAutoSwitchNotice({
+      fromProvider: 'antigravity-cli',
+      toProvider: 'antigravity-cli',
+      reason: 'current_cooling_down',
+      safePoint: 'stalled_on_quota',
+      bootstrapped: true,
+      toPool: 'Gemini\u202e Models',
+    });
+    expect(safePointNotice).toContain('within Antigravity CLI to Gemini Models');
+    expect(safePointNotice).not.toContain('\u202e');
+    expect(safePointNotice).toMatch(/transcript summary/i);
+
+    const summary = formatAutoSwitchSummary({
+      fromProvider: 'antigravity-cli',
+      toProvider: 'antigravity-cli',
+      reason: 'current_quota_exhausted',
+      safePoint: 'turn_boundary',
+      switchedAt: '2026-12-05T12:00:00.000Z',
+      level: 'hard',
+      bootstrapped: true,
+      toPool: 'Gemini Models',
+    });
+    expect(summary).toContain('Switched within Antigravity CLI to Gemini Models');
+    expect(summary).not.toMatch(/from Antigravity CLI to Antigravity CLI/i);
   });
 });

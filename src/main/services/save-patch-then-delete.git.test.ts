@@ -1,3 +1,4 @@
+import { copyGitFixture } from '../../../test/git-fixture';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
@@ -9,6 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 const m = vi.hoisted(() => ({
   root: '',
+  isAgentRunning: vi.fn(() => false),
   helpers: [] as unknown[],
   /** Stands in for `git worktree remove`. */
   removal: undefined as undefined | ((run: () => Promise<unknown>) => Promise<unknown>),
@@ -27,8 +29,9 @@ vi.mock('../telemetry/workspace', async (original) => {
       ? m.removal(async () => args[1]()) : actual.stepUnderFlow(...args)),
   };
 });
+vi.mock('./agent-running', () => ({ isAgentRunning: m.isAgentRunning }));
 vi.mock('./agent-system', () => ({
-  resolveOrchestrator: vi.fn(), isAgentRunning: vi.fn(() => false), killAgent: vi.fn(() => { throw new Error('Nothing may be stopped'); }),
+  resolveOrchestrator: vi.fn(), isAgentRunning: m.isAgentRunning, killAgent: vi.fn(() => { throw new Error('Nothing may be stopped'); }),
 }));
 vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
 vi.mock('./free-agent-settings', () => ({ accessForNewAgent: vi.fn(), agentAccess: vi.fn(), getPermissionMode: vi.fn() }));
@@ -121,14 +124,11 @@ beforeEach(async () => {
   wt = path.join(m.root, 'worktree');
   patch = path.join(m.root, 'chosen.patch');
   agents = path.join(project, '.clubhouse', 'agents.json');
+  await copyGitFixture(project, {
+    message: 'base',
+    files: { 'tracked.txt': 'base\n', 'other.txt': 'other\n', '.gitignore': '.env\n.clubhouse/\n' },
+  });
   fs.mkdirSync(path.dirname(agents), { recursive: true });
-  git(project, 'init', '-q', '-b', 'main');
-  for (const [key, value] of [['core.autocrlf', 'false'], ['commit.gpgsign', 'false'], ['user.name', 'Dev'], ['user.email', 'dev@example.com']]) git(project, 'config', key, value);
-  fs.writeFileSync(path.join(project, 'tracked.txt'), 'base\n');
-  fs.writeFileSync(path.join(project, 'other.txt'), 'other\n');
-  fs.writeFileSync(path.join(project, '.gitignore'), '.env\n.clubhouse/\n');
-  git(project, 'add', '-A');
-  git(project, 'commit', '-q', '-m', 'base');
   base = git(project, 'rev-parse', 'HEAD');
   git(project, 'worktree', 'add', '-q', '-b', 'agent', wt);
   register(project);

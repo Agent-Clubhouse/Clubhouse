@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import './__test-utils__/mock-registry-resolver';
 import { skipFsync } from '../../../test/skip-fsync';
 import type { ManagedTemplate } from '../../shared/managed-agents-types';
 import type { DurableAgentConfig } from '../../shared/types';

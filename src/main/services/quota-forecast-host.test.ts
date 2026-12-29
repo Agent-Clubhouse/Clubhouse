@@ -17,10 +17,10 @@ const state = vi.hoisted(() => ({
   quota: new Map<string, QuotaView>(),
   history: new Map<string, Record<string, QuotaHistorySampleV2[]>>(),
   plan: new Map<string, { plan: string }>(),
-  registrations: new Map<string, { orchestrator: string; runtime: string; projectPath: string }>(),
+  registrations: new Map<string, { orchestrator: string; runtime: string; projectPath: string; model?: string | null }>(),
   runtimes: new Map<string, { isRunning(): boolean; getSessionControlEvents?: () => unknown[] }>(),
   known: new Map<string, { parentAgentId?: string; controllerHelper?: boolean }>(),
-  configs: new Map<string, { parentAgentId?: string; model?: string }>(),
+  configs: new Map<string, { parentAgentId?: string; orchestrator?: string; model?: string }>(),
 }));
 
 vi.mock('./annex-identity', () => ({ getOrCreateIdentity: () => ({ fingerprint: LOCAL_MACHINE }) }));
@@ -55,6 +55,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 import {
   _resetQuotaForecastHostForTesting,
+  localActivePoolCounts,
   readCachedPeerForecastsForProvider,
   receiveQuotaForecastProbe,
   refreshSharedPeerForecasts,
@@ -283,5 +284,50 @@ describe('quota-forecast-host (#5935 Phase 2)', () => {
     clock = NOW + 35_000 + PEER_FORECAST_FAILURE_BACKOFF_MS + PEER_FORECAST_REFRESH_MS - 1;
     await refreshSharedPeerForecasts(() => clock);
     expect(state.post).toHaveBeenCalledTimes(2);
+  });
+
+  it('isolates known-model Antigravity agents per pool while conservatively counting unknown-model running agents', () => {
+    state.registrations.clear();
+    state.runtimes.clear();
+    state.known.clear();
+    state.configs.clear();
+
+    const resetsAt = new Date(NOW + 48 * HOUR).toISOString();
+    const agyQuota: QuotaView = {
+      state: 'known',
+      source: 'cli_query',
+      asOf: new Date(NOW).toISOString(),
+      buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt, models: ['gemini-3-pro'] },
+        { group: 'Claude and GPT models', bucket: 'Weekly', window: 'weekly', usedPercent: 20, resetsAt, models: ['claude-sonnet-4-6'] },
+      ],
+    };
+
+    // 1. Known Gemini helper (via reg.model) -> counts ONLY in Gemini Models
+    state.registrations.set('h-gemini', { orchestrator: 'antigravity-cli', runtime: 'chat', projectPath: '/proj', model: 'gemini-3-pro' });
+    state.runtimes.set('h-gemini', { isRunning: () => true });
+    state.known.set('h-gemini', { parentAgentId: 'orch-1' });
+
+    // 2. Known Claude helper (via reg.model) -> counts ONLY in Claude and GPT models
+    state.registrations.set('h-claude', { orchestrator: 'antigravity-cli', runtime: 'chat', projectPath: '/proj', model: 'claude-sonnet-4-6' });
+    state.runtimes.set('h-claude', { isRunning: () => true });
+    state.known.set('h-claude', { parentAgentId: 'orch-1' });
+
+    expect(localActivePoolCounts('antigravity-cli', 'Gemini Models', agyQuota)).toEqual({ fixedActive: 0, helperActive: 1 });
+    expect(localActivePoolCounts('antigravity-cli', 'Claude and GPT models', agyQuota)).toEqual({ fixedActive: 0, helperActive: 1 });
+
+    // 3. Unknown-model PTY helper (no model, no control events) + unknown-model fixed agent (reg.model: null despite stale config.model)
+    state.registrations.set('h-unknown-pty', { orchestrator: 'antigravity-cli', runtime: 'pty', projectPath: '/proj' });
+    state.runtimes.set('h-unknown-pty', { isRunning: () => true });
+    state.known.set('h-unknown-pty', { parentAgentId: 'orch-1' });
+
+    state.registrations.set('fixed-null', { orchestrator: 'antigravity-cli', runtime: 'chat', projectPath: '/proj', model: null });
+    state.runtimes.set('fixed-null', { isRunning: () => true });
+    state.configs.set('fixed-null', { orchestrator: 'antigravity-cli', model: 'claude-sonnet-4-6' });
+
+    // Both pools conservatively include the unknown-model helper and fixed agent (never dropping to 0 / idle),
+    // and fixed-null does NOT wrongly fall back to stale config.model 'claude-sonnet-4-6'.
+    expect(localActivePoolCounts('antigravity-cli', 'Gemini Models', agyQuota)).toEqual({ fixedActive: 1, helperActive: 2 });
+    expect(localActivePoolCounts('antigravity-cli', 'Claude and GPT models', agyQuota)).toEqual({ fixedActive: 1, helperActive: 2 });
   });
 });

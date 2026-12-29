@@ -77,9 +77,12 @@ export function localActivePoolCounts(provider: string, pool = 'default', quota?
     const known = knownAgent(id);
     const config = peekCachedDurableConfig(reg.projectPath, id);
     if (providerDescriptor(provider)?.helperRouting.quotaPools && pool !== 'default' && buckets.length > 0) {
-      const model = sessionModel(runtime?.getSessionControlEvents?.(), config?.model);
+      const fallbackModel = reg.model !== undefined
+        ? (reg.model ?? undefined)
+        : (!config?.orchestrator || config.orchestrator === provider ? config?.model : undefined);
+      const model = sessionModel(runtime?.getSessionControlEvents?.(), fallbackModel);
       const group = model ? antigravityGroupForModel(model, buckets) : undefined;
-      if (!group || group !== pool) continue;
+      if (group && group !== pool) continue;
     }
     const isHelper = !!(known?.parentAgentId || known?.controllerHelper || config?.parentAgentId);
     if (isHelper) counts.helperActive++;

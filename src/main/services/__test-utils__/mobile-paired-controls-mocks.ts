@@ -1,4 +1,5 @@
 import { vi } from 'vitest';
+import './mock-registry-resolver';
 import { permissionControlsFixture, setupControlsFixture, blockControlsFixture, templateControlsFixture, skillControlsFixture } from './mobile-paired-controls-fixture';
 
 vi.mock('../annex-agent-permissions-host', async original => {

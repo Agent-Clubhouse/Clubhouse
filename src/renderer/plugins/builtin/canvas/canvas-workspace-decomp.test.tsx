@@ -8,6 +8,8 @@ vi.mock('./AgentCanvasView', () => ({
   ),
 }));
 
+import { canvasApi, workspaceProps } from './__test-utils__/canvas-workspace.qa';
+import { CanvasWorkspace } from './CanvasWorkspace';
 import { useSelectionManager } from './useSelectionManager';
 import { useZoneManager } from './useZoneManager';
 import { ZoomedViewOverlay } from './ZoomedViewOverlay';
@@ -23,7 +25,7 @@ import {
   type ZoneCanvasView,
 } from './canvas-types';
 import { registerCanvasWidgetType } from '../../canvas-widget-registry';
-import type { Disposable, PluginAPI } from '../../../../shared/plugin-types';
+import type { Disposable, ProjectInfo } from '../../../../shared/plugin-types';
 
 const DEFAULT_VIEWPORT: Viewport = { panX: 0, panY: 0, zoom: 1 };
 
@@ -75,15 +77,22 @@ function makeZone(overrides: Partial<ZoneCanvasView> = {}): ZoneCanvasView {
   };
 }
 
-function stubApi(projects: Array<{ id: string; name: string; path: string }> = []): PluginAPI {
-  return {
-    agents: { list: () => [], onAnyChange: () => ({ dispose: () => {} }), getDetailedStatus: () => null },
-    projects: { list: () => projects },
-    context: { mode: 'project', projectId: 'p1' },
-    widgets: { AgentAvatar: () => null, AgentTerminal: () => null, SleepingAgent: () => null },
-    settings: { get: () => undefined, getAll: () => ({}), set: () => {}, onChange: () => ({ dispose: () => {} }) },
-  } as unknown as PluginAPI;
-}
+const stubApi = (projects: ProjectInfo[] = []) => canvasApi({ projects });
+
+it('uses the latest add handler at the position where the workspace menu opened', () => {
+  const props = workspaceProps({ viewport: { panX: 10, panY: -20, zoom: 2 } });
+  const { rerender } = render(<CanvasWorkspace {...props} />);
+  const workspace = screen.getByTestId('canvas-workspace');
+  vi.spyOn(workspace, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 10, 800, 600));
+  fireEvent.contextMenu(workspace, { clientX: 220, clientY: 130 });
+
+  const onAddView = vi.fn();
+  rerender(<CanvasWorkspace {...props} viewport={DEFAULT_VIEWPORT} onAddView={onAddView} />);
+  fireEvent.click(screen.getByTestId('canvas-context-menu-agent'));
+  expect(props.onAddView).not.toHaveBeenCalled();
+  expect(onAddView).toHaveBeenCalledExactlyOnceWith('agent', { x: 90, y: 80 });
+  expect(screen.queryByTestId('canvas-context-menu-agent')).not.toBeInTheDocument();
+});
 
 // ── useSelectionManager ────────────────────────────────────────────────
 
@@ -101,11 +110,10 @@ describe('useSelectionManager', () => {
       views,
       viewport: DEFAULT_VIEWPORT,
       selectedViewIds: [],
-      containerRef: { current: container },
       onSetSelectedViewIds,
       onMoveViews: vi.fn(),
       onClearSelection: vi.fn(),
-    }));
+    }, { current: container }));
 
     // Empty lasso area -> does not call onSetSelectedViewIds
     act(() => { result.current.startSelectionRect(0, 0); });
@@ -136,11 +144,10 @@ describe('useSelectionManager', () => {
         views,
         viewport: DEFAULT_VIEWPORT,
         selectedViewIds,
-        containerRef: { current: document.createElement('div') },
         onSetSelectedViewIds: vi.fn(),
         onMoveViews,
         onClearSelection,
-      }),
+      }, { current: document.createElement('div') }),
       { initialProps: { selectedViewIds: ['v1'] } },
     );
 
@@ -184,15 +191,13 @@ describe('useZoneManager', () => {
     const onMoveViews = vi.fn();
 
     const { result, unmount } = renderHook(() => useZoneManager({
-      zones: [zone],
       views,
       viewport: DEFAULT_VIEWPORT,
       onRemoveZone: vi.fn(),
       onMoveViews,
       onMoveView: vi.fn(),
       onResizeView: vi.fn(),
-      onSingleDragPosChange,
-    }));
+    }, [zone], onSingleDragPosChange));
 
     act(() => {
       result.current.handleZoneDragStart('z1', {
@@ -233,15 +238,13 @@ describe('useZoneManager', () => {
     const onMoveView = vi.fn();
 
     const { result } = renderHook(() => useZoneManager({
-      zones: [zone],
       views: [zone],
       viewport: DEFAULT_VIEWPORT,
       onRemoveZone: vi.fn(),
       onMoveViews: vi.fn(),
       onMoveView,
       onResizeView,
-      onSingleDragPosChange: vi.fn(),
-    }));
+    }, [zone], vi.fn()));
 
     act(() => {
       result.current.handleZoneResizeStart('z1', 'nw', {
@@ -271,15 +274,13 @@ describe('useZoneManager', () => {
     const onRemoveZone = vi.fn();
 
     const { result } = renderHook(() => useZoneManager({
-      zones: [emptyZone, fullZone],
       views: [emptyZone, fullZone],
       viewport: DEFAULT_VIEWPORT,
       onRemoveZone,
       onMoveViews: vi.fn(),
       onMoveView: vi.fn(),
       onResizeView: vi.fn(),
-      onSingleDragPosChange: vi.fn(),
-    }));
+    }, [emptyZone, fullZone], vi.fn()));
 
     // Empty zone skips confirmation dialog
     act(() => { result.current.handleZoneDelete('z-empty'); });

@@ -9,6 +9,7 @@
  * suiteTls.credentials from its harness before it starts a server.
  */
 import { vi } from 'vitest';
+import '../__test-utils__/mock-registry-resolver';
 import './annex-server-common-mocks';
 import { TEST_CONTROLLER } from './annex-server-harness';
 

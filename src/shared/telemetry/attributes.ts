@@ -577,7 +577,7 @@ export const ATTR = {
     'preview_agent_setup', 'preview_close_project', 'preview_delete_group_project', 'preview_group_project_create',
     'preview_group_project_retention', 'preview_group_project_scope', 'preview_provider', 'preview_remote_agent_provider', 'preview_repository_import',
     'probe_capacity', 'push_agent_template', 'read_agent_config', 'read_bulletin',
-    'read_helper_auto_rules', 'read_helper_presets', 'read_memory', 'read_message', 'read_output',
+    'read_helper_auto_rules', 'read_helper_presets', 'read_memory', 'read_message', 'read_move_transcript', 'read_output',
     'read_provider_usage', 'read_settings', 'read_topic', 'reconnect_device',
     'remove_device', 'remove_from_group_project', 'rename_device', 'report_remote_request', 'request_app_update',
     'request_grant', 'respond_to_handoff', 'restart_agent', 'run_action', 'save_agent_template',

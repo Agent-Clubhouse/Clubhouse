@@ -777,6 +777,7 @@ async function runChatStart(
       // Read from the env the CLI runs with: COPILOT_HOME moves it.
       sessionOutputDir: (nativeSessionId) => sessionOutputDir(provider.id, nativeSessionId, env),
       level,
+      ...(params.model && { model: params.model }),
       // A resumed session already has its instructions; only new sessions need them.
       systemPrompt: resumeNativeSessionId ? undefined : params.systemPrompt,
       resumeNativeSessionId,

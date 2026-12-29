@@ -88,16 +88,21 @@ function recencyDecay(ageMs: number): number {
   return FAST_DECAY_WEIGHT * w24 + BASELINE_DECAY_WEIGHT * w72;
 }
 
+export interface LocalBurnDecomposition extends ProviderBurnDecomposition {
+  /** Fraction (0, 1] of recency-weighted tagged interval time with active fixed work. */
+  fixedDutyCycle?: number;
+}
+
 /**
  * Decompose provider/pool burn rate into fixed overhead (`fixedRateBpPerHr`),
  * steerable helper excess (`helperRateBpPerHr`), external/idle residual
  * (`residualRateBpPerHr`), and aggregate observed burn (`totalRateBpPerHr`).
  *
- * Drops cross-reset boundaries, negative jumps, and gaps > 2h. Cold-start or
- * stale histories return `confidence: 'insufficient'` with `null` rates so
- * callers never mistake missing evidence for zero burn.
+ * Drops cross-reset boundaries, prior-epoch chains, negative jumps, and gaps > 2h.
+ * Cold-start or stale histories return `confidence: 'insufficient'` with `null`
+ * rates so callers never mistake missing evidence for zero burn.
  */
-export function computeBurnDecomposition(input: BurnDecompositionInput): ProviderBurnDecomposition {
+export function computeBurnDecomposition(input: BurnDecompositionInput): LocalBurnDecomposition {
   const tolerance = resetTolerance(input.resetToleranceMs);
   const usedBp = clampBp(input.usedBp);
   const ceilingBp = clampBp(input.ceilingBp);
@@ -114,53 +119,70 @@ export function computeBurnDecomposition(input: BurnDecompositionInput): Provide
   }
   const ordered = [...byTime.values()].sort((a, b) => a.at - b.at);
 
+  // Segment ordered samples into same-reset chains. When the current epoch's
+  // `resetsAtMs` is known, only chains matching that epoch contribute intervals
+  // so prior-week burn never leaks across a weekly reset.
+  const chains: QuotaHistorySampleV2[][] = [];
+  for (const s of ordered) {
+    const current = chains[chains.length - 1];
+    if (current && sameReset(current[current.length - 1].resetsAt, s.resetsAt, tolerance)) {
+      current.push(s);
+    } else {
+      chains.push([s]);
+    }
+  }
+  const activeChains = input.resetsAtMs !== null
+    ? chains.filter((chain) => chain.some((s) => sameReset(s.resetsAt, input.resetsAtMs, tolerance)))
+    : chains;
+
   const intervals: ClassifiedInterval[] = [];
   let coveredDurationMs = 0;
   let earliestValidStart: number | null = null;
   let newestValidEnd: number | null = null;
 
-  for (let i = 1; i < ordered.length; i++) {
-    const prev = ordered[i - 1];
-    const curr = ordered[i];
-    const dtMs = curr.at - prev.at;
-    if (dtMs <= 0 || dtMs > BURN_RATE_MAX_GAP_MS) continue;
-    if (!sameReset(prev.resetsAt, curr.resetsAt, tolerance)) continue;
-    const deltaU = curr.usedPercent - prev.usedPercent;
-    if (deltaU < 0) continue;
+  for (const chain of activeChains) {
+    for (let i = 1; i < chain.length; i++) {
+      const prev = chain[i - 1];
+      const curr = chain[i];
+      const dtMs = curr.at - prev.at;
+      if (dtMs <= 0 || dtMs > BURN_RATE_MAX_GAP_MS) continue;
+      const deltaU = curr.usedPercent - prev.usedPercent;
+      if (deltaU < 0) continue;
 
-    const dtHr = dtMs / HOUR_MS;
-    const deltaBp = deltaU * 100;
-    const rateBpPerHr = deltaBp / dtHr;
-    const recencyWeight = recencyDecay(input.now - curr.at);
+      const dtHr = dtMs / HOUR_MS;
+      const deltaBp = deltaU * 100;
+      const rateBpPerHr = deltaBp / dtHr;
+      const recencyWeight = recencyDecay(input.now - curr.at);
 
-    let kind: ClassifiedInterval['kind'] = 'untagged';
-    let fixedActive = 0;
-    let helperActive = 0;
-    if (curr.activity) {
-      fixedActive = prev.activity
-        ? Math.max(prev.activity.fixedActive, curr.activity.fixedActive)
-        : curr.activity.fixedActive;
-      helperActive = prev.activity
-        ? Math.max(prev.activity.helperActive, curr.activity.helperActive)
-        : curr.activity.helperActive;
-      if (helperActive > 0) kind = 'helper_active';
-      else if (fixedActive > 0) kind = 'fixed_only';
-      else kind = 'idle_clubhouse';
+      let kind: ClassifiedInterval['kind'] = 'untagged';
+      let fixedActive = 0;
+      let helperActive = 0;
+      if (curr.activity) {
+        fixedActive = prev.activity
+          ? Math.max(prev.activity.fixedActive, curr.activity.fixedActive)
+          : curr.activity.fixedActive;
+        helperActive = prev.activity
+          ? Math.max(prev.activity.helperActive, curr.activity.helperActive)
+          : curr.activity.helperActive;
+        if (helperActive > 0) kind = 'helper_active';
+        else if (fixedActive > 0) kind = 'fixed_only';
+        else kind = 'idle_clubhouse';
+      }
+
+      intervals.push({
+        endAt: curr.at,
+        dtHr,
+        deltaBp,
+        rateBpPerHr,
+        recencyWeight,
+        kind,
+        fixedActive,
+        helperActive,
+      });
+      coveredDurationMs += dtMs;
+      if (earliestValidStart === null) earliestValidStart = prev.at;
+      newestValidEnd = curr.at;
     }
-
-    intervals.push({
-      endAt: curr.at,
-      dtHr,
-      deltaBp,
-      rateBpPerHr,
-      recencyWeight,
-      kind,
-      fixedActive,
-      helperActive,
-    });
-    coveredDurationMs += dtMs;
-    if (earliestValidStart === null) earliestValidStart = prev.at;
-    newestValidEnd = curr.at;
   }
 
   const sampleSpanMs = earliestValidStart !== null && newestValidEnd !== null
@@ -237,7 +259,28 @@ export function computeBurnDecomposition(input: BurnDecompositionInput): Provide
   // External / idle-Clubhouse burn is reported only when positive delta occurred during idle intervals.
   const residualRateBpPerHr = residualPositiveIntervals.length > 0 ? weightedRate(idleIntervals) : null;
 
-  return { ...unrated, fixedRateBpPerHr, helperRateBpPerHr, residualRateBpPerHr, totalRateBpPerHr, confidence: 'qualified' };
+  // Measured fixed-activity duty cycle across recency-weighted tagged intervals.
+  let taggedTimeWeight = 0;
+  let fixedTimeWeight = 0;
+  for (const iv of intervals) {
+    if (iv.kind === 'untagged') continue;
+    const w = iv.recencyWeight * iv.dtHr;
+    taggedTimeWeight += w;
+    if (iv.fixedActive > 0) fixedTimeWeight += w;
+  }
+  const fixedDutyCycle = taggedTimeWeight > 0 && fixedTimeWeight > 0
+    ? Math.min(1, fixedTimeWeight / taggedTimeWeight)
+    : undefined;
+
+  return {
+    ...unrated,
+    fixedRateBpPerHr,
+    helperRateBpPerHr,
+    residualRateBpPerHr,
+    totalRateBpPerHr,
+    confidence: 'qualified',
+    ...(fixedDutyCycle !== undefined && { fixedDutyCycle }),
+  };
 }
 
 // ── Fail-closed Annex peer congruence & aggregation ──────────────────────
@@ -330,7 +373,7 @@ export interface AggregatedBurnForecast extends AutoBurnInput {
  * and mark `peerCoverage: 'partial'`.
  */
 export function aggregateLocalAndPeerForecasts(args: {
-  local: ProviderBurnDecomposition;
+  local: LocalBurnDecomposition;
   localCalibrationPlan: string | null;
   localFiveHour?: PeerFiveHourSnapshot;
   configuredPeers: readonly ConfiguredPeerForecast[];
@@ -406,8 +449,12 @@ export function aggregateLocalAndPeerForecasts(args: {
     ? 'qualified'
     : 'insufficient';
   const combinedFixedRateBpPerHr = !unknownFixedBaseline && hasFixedRate ? clampRate(fixedSum) : null;
+  const fixedDutyCycle = matchedPeerCount === 0 ? local.fixedDutyCycle : undefined;
+  const activeFixedFloor = combinedActiveFixedCount > 0 && combinedFixedRateBpPerHr !== null
+    ? Math.round(combinedFixedRateBpPerHr * (fixedDutyCycle ?? 1))
+    : 0;
   const combinedTotalRateBpPerHr = confidence === 'qualified' && maxTotalRate !== null
-    ? clampRate(Math.max(maxTotalRate, combinedFixedRateBpPerHr ?? 0))
+    ? clampRate(Math.max(maxTotalRate, activeFixedFloor))
     : null;
   const peerCoverage: PeerCoverage = configuredPeers.length === 0
     ? 'local_only'
@@ -423,6 +470,7 @@ export function aggregateLocalAndPeerForecasts(args: {
     peerLimitReached,
     activeFixedCount: combinedActiveFixedCount,
     unknownFixedBaseline,
+    ...(fixedDutyCycle !== undefined && { fixedDutyCycle }),
     localFixedRateBpPerHr: local.fixedRateBpPerHr,
     localHelperRateBpPerHr: local.helperRateBpPerHr,
     localResidualRateBpPerHr: local.residualRateBpPerHr,

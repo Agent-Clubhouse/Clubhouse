@@ -1,6 +1,6 @@
 import React, { useCallback, useMemo, useRef, useState, useEffect, useLayoutEffect } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import type { CanvasView, CanvasViewType, ZoneCanvasView, AgentCanvasView as AgentCanvasViewType, Viewport, Position, Size } from './canvas-types';
+import type { CanvasView, ZoneCanvasView, AgentCanvasView as AgentCanvasViewType, Viewport, Position, Size } from './canvas-types';
 import { GRID_SIZE } from './canvas-types';
 import type { ResizeDirection } from './ResizeHandles';
 import { snapSize, snapPosition, screenToCanvas, viewportToCenterView, findAgentCard } from './canvas-operations';
@@ -31,11 +31,11 @@ import { useSatelliteName } from '../../../hooks/useSatelliteName';
 import { useRemoteProjectStore, isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
 import { useProjectStore } from '../../../stores/projectStore';
 import type { PluginAPI } from '../../../../shared/plugin-types';
-import { useViewportControls } from './useViewportControls';
+import { useViewportControls, type ViewportControlsOptions } from './useViewportControls';
 import { useBatchedViewportChange } from './canvas-viewport-batching';
-import { useSelectionManager } from './useSelectionManager';
-import { useZoneManager } from './useZoneManager';
-import { useCanvasContextMenu } from './useCanvasContextMenu';
+import { useSelectionManager, type SelectionManagerOptions } from './useSelectionManager';
+import { useZoneManager, type ZoneManagerOptions } from './useZoneManager';
+import { useCanvasContextMenu, type CanvasContextMenuOptions } from './useCanvasContextMenu';
 import { ZoomedViewOverlay } from './ZoomedViewOverlay';
 import { PinnedWidgetBar } from './PinnedWidgetBar';
 import { CANVAS_Z } from './canvas-chrome';
@@ -60,46 +60,30 @@ const LayoutCenterIcon = (
   </svg>
 );
 
-interface CanvasWorkspaceProps {
-  views: CanvasView[];
-  viewport: Viewport;
+interface CanvasWorkspaceProps extends
+  ViewportControlsOptions, SelectionManagerOptions, ZoneManagerOptions, CanvasContextMenuOptions {
   zoomedViewId: string | null;
-  selectedViewId: string | null;
-  selectedViewIds: string[];
-  wireDefinitions: McpBindingEntry[];
   onAddWireDefinition: (entry: McpBindingEntry) => void;
   onRemoveWireDefinition: (agentId: string, targetId: string) => void;
-  onUpdateWireDefinition: (agentId: string, targetId: string, updates: Partial<McpBindingEntry>) => void;
   /** Persisted zone-level wires (zone → target). Source of truth in canvas store. */
   zoneWireDefinitions?: ZoneWireDefinition[];
   onAddZoneWireDefinition?: (wire: Omit<ZoneWireDefinition, 'id'>) => ZoneWireDefinition;
   onRemoveZoneWireDefinition?: (wireId: string) => void;
   api: PluginAPI;
-  onViewportChange: (viewport: Viewport) => void;
-  onAddView: (type: CanvasViewType, position: Position) => void;
-  onAddPluginView: (pluginId: string, qualifiedType: string, label: string, position: Position, defaultSize?: { width: number; height: number }) => void;
   onRemoveView: (viewId: string) => void;
-  onMoveView: (viewId: string, position: Position) => void;
-  onMoveViews: (positions: Map<string, Position>) => void;
-  onResizeView: (viewId: string, size: Size) => void;
   onFocusView: (viewId: string) => void;
   onUpdateView: (viewId: string, updates: Partial<CanvasView>) => void;
   onCreateAgentCard?: (parentView: AgentCanvasViewType, agentId: string) => void;
   onZoomView: (viewId: string | null) => void;
   onSelectView: (viewId: string | null) => void;
   onToggleSelectView: (viewId: string) => void;
-  onSetSelectedViewIds: (ids: string[]) => void;
-  onClearSelection: () => void;
-  onRemoveZone: (zoneId: string, removeContents: boolean) => void;
   onUpdateZoneTheme: (zoneId: string, themeId: string) => void;
   minimapAutoHide: boolean;
   onMinimapAutoHideChange: (value: boolean) => void;
   elkAlgorithm: 'layered' | 'radial' | 'force' | 'mrtree';
   elkDirection: 'RIGHT' | 'DOWN' | 'LEFT' | 'UP';
-  layoutCenterId: string | null;
   onElkAlgorithmChange: (value: 'layered' | 'radial' | 'force' | 'mrtree') => void;
   onElkDirectionChange: (value: 'RIGHT' | 'DOWN' | 'LEFT' | 'UP') => void;
-  onSetLayoutCenterId: (value: string | null) => void;
   bidirectionalWires?: boolean;
   createBidirectionalWires?: boolean;
   navigationBaseline?: { views: CanvasView[]; zoneWireDefinitions: ZoneWireDefinition[] };
@@ -202,51 +186,14 @@ function useSleepingAgentIds(api: PluginAPI): Set<string> {
   return useMemo(() => new Set([...local, ...remote]), [local, remote]);
 }
 
-export function CanvasWorkspace({
-  views,
-  viewport,
-  zoomedViewId,
-  selectedViewId,
-  selectedViewIds,
-  wireDefinitions,
-  onAddWireDefinition,
-  onRemoveWireDefinition,
-  onUpdateWireDefinition,
-  zoneWireDefinitions = [],
-  onAddZoneWireDefinition,
-  onRemoveZoneWireDefinition,
-  api,
-  onViewportChange,
-  onAddView,
-  onAddPluginView,
-  onRemoveView,
-  onMoveView,
-  onMoveViews,
-  onResizeView,
-  onFocusView,
-  onUpdateView,
-  onCreateAgentCard,
-  onZoomView,
-  onSelectView,
-  onToggleSelectView,
-  onSetSelectedViewIds,
-  onClearSelection,
-  onRemoveZone,
-  onUpdateZoneTheme,
-  minimapAutoHide,
-  onMinimapAutoHideChange,
-  elkAlgorithm,
-  elkDirection,
-  layoutCenterId,
-  onElkAlgorithmChange,
-  onElkDirectionChange,
-  onSetLayoutCenterId,
-  bidirectionalWires,
-  createBidirectionalWires,
-  navigationBaseline,
-  zoneSessionKey,
-  navigationFocus,
-}: CanvasWorkspaceProps) {
+export function CanvasWorkspace(props: CanvasWorkspaceProps) {
+  const {
+    views, viewport, selectedViewId, selectedViewIds, zoomedViewId, api,
+    wireDefinitions, zoneWireDefinitions = [], onAddWireDefinition, onAddZoneWireDefinition,
+    onViewportChange, onRemoveView, onMoveView, onResizeView, onUpdateView,
+    onCreateAgentCard, onZoomView, onSelectView, onClearSelection, onUpdateZoneTheme,
+    layoutCenterId, bidirectionalWires, navigationBaseline, zoneSessionKey, navigationFocus,
+  } = props;
   const [deleteGroup, setDeleteGroup] = useState<{ id: string; name: string } | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   // No file drop target here: keep a dropped file from opening in the window.
@@ -345,7 +292,7 @@ export function CanvasWorkspace({
     onAddWireDefinition(entry as McpBindingEntry);
   }, [onAddWireDefinition]);
 
-  const { wireDrag, startWireDrag, isWireDragging } = useWiring(views, viewport, containerRef, handleZoneWire, handleAddWireDef, createBidirectionalWires);
+  const { wireDrag, startWireDrag, isWireDragging } = useWiring(views, viewport, containerRef, handleZoneWire, handleAddWireDef, props.createBidirectionalWires);
   const [wirePopover, setWirePopover] = useState<{ binding: McpBindingEntry; x: number; y: number } | null>(null);
 
   // ── Zone containment ──────────────────────────────────────────────
@@ -386,31 +333,8 @@ export function CanvasWorkspace({
 
   const offScreenIndicators = computeOffScreenIndicators(views, attentionMap, viewport, containerSize);
 
-  // ── Viewport controls hook ────────────────────────────────────
-  const {
-    handleWheel,
-    handleKeyDown,
-    handleZoomIn,
-    handleZoomOut,
-    handleZoomReset,
-    handleCenter,
-    handleSizeToFit,
-    handleAutolayout,
-    handleSearchSelect,
-    handleCenterView,
-    panStartRef,
-  } = useViewportControls({
-    viewport,
-    views,
-    wireDefinitions,
-    selectedViewId,
-    layoutCenterId,
-    containerRef,
-    onViewportChange,
-    onMoveViews,
-    onUpdateWireDefinition,
-    onFocusView,
-  });
+  const controls = useViewportControls(props, containerRef);
+  const { panStartRef } = controls;
 
   useLayoutEffect(() => {
     if (!navigationFocus) return;
@@ -423,68 +347,12 @@ export function CanvasWorkspace({
     navigationFocus.onRevealed(centered);
   }, [navigationFocus, containerSize, views, viewport.zoom, onViewportChange]);
 
-  // ── Selection manager hook ────────────────────────────────────
-  const {
-    selectionRect,
-    multiDrag,
-    multiDragDelta,
-    singleDragPos,
-    setSingleDragPos,
-    handleViewMultiDragStart,
-    handleViewDragMove,
-    handleViewDragEnd,
-    startSelectionRect,
-  } = useSelectionManager({
-    views,
-    viewport,
-    selectedViewIds,
-    containerRef,
-    onSetSelectedViewIds,
-    onMoveViews,
-    onClearSelection,
-  });
-
-  // ── Zone manager hook ─────────────────────────────────────────
-  const {
-    zoneDrag,
-    zoneDragDelta,
-    zoneResize,
-    zoneDeleteDialog,
-    handleZoneDragStart,
-    handleZoneResizeStart,
-    handleZoneDelete,
-    handleZoneDeleteConfirm,
-    handleZoneDeleteCancel,
-  } = useZoneManager({
-    zones,
-    views,
-    viewport,
-    onRemoveZone,
-    onMoveViews,
-    onMoveView,
-    onResizeView,
-    onSingleDragPosChange: setSingleDragPos,
-  });
-
-  // ── Context menu hook ─────────────────────────────────────────
-  const {
-    contextMenu,
-    viewContextMenu,
-    handleContextMenu,
-    handleContextMenuAction,
-    handleDismissContextMenu,
-    handleViewContextMenu,
-    handleSetLayoutCenter,
-    handleDismissViewContextMenu,
-    handleCenterViewFromMenu,
-  } = useCanvasContextMenu({
-    viewport,
-    containerRef,
-    layoutCenterId,
-    onAddView,
-    onAddPluginView,
-    onSetLayoutCenterId,
-  });
+  const selection = useSelectionManager(props, containerRef);
+  const { selectionRect, multiDrag, multiDragDelta, singleDragPos, startSelectionRect } = selection;
+  const zoneManager = useZoneManager(props, zones, selection.setSingleDragPos);
+  const { zoneDrag, zoneDragDelta, zoneResize, zoneDeleteDialog } = zoneManager;
+  const menu = useCanvasContextMenu(props, containerRef);
+  const { contextMenu, viewContextMenu } = menu;
 
   // ── Auto-focus container for arrow-key panning ────────────────
   useEffect(() => {
@@ -546,14 +414,14 @@ export function CanvasWorkspace({
     onMoveView(viewId, snapPosition(position));
   }, [onResizeView, onMoveView]);
 
-  const centerCard = useCardAction(handleCenterView);
-  const startCardDrag = useCardAction(handleViewMultiDragStart);
+  const centerCard = useCardAction(controls.handleCenterView);
+  const startCardDrag = useCardAction(selection.handleViewMultiDragStart);
   const handleToggleZoomView = useCardAction((viewId: string) => {
     if (zoomedViewId === viewId) {
       onZoomView(null);
     } else {
       onZoomView(viewId);
-      handleCenterView(viewId);
+      controls.handleCenterView(viewId);
     }
   });
 
@@ -565,7 +433,7 @@ export function CanvasWorkspace({
     if (!existing) return false;
     if (zoomedViewId === pickerView.id) onZoomView(null);
     onRemoveView(pickerView.id);
-    handleSearchSelect(existing.id);
+    controls.handleSearchSelect(existing.id);
     return true;
   });
 
@@ -585,7 +453,7 @@ export function CanvasWorkspace({
 
   const zoomedView = zoomedViewId ? views.find((v) => v.id === zoomedViewId) : null;
   const handleViewDragEndForCard = useCardAction(
-    (viewId: string, position: Position) => handleViewDragEnd(viewId, position, onMoveView),
+    (viewId: string, position: Position) => selection.handleViewDragEnd(viewId, position, onMoveView),
   );
 
   const gridSpacing = GRID_SIZE * viewport.zoom;
@@ -604,10 +472,10 @@ export function CanvasWorkspace({
       tabIndex={-1}
       style={dotGridStyle}
       onMouseDown={handleMouseDown}
-      onWheel={handleWheel}
-      onKeyDown={(e) => handleKeyDown(e, selectedViewId, selectedViewIds, onClearSelection)}
-      onContextMenu={handleContextMenu}
-      onClick={handleDismissContextMenu}
+      onWheel={controls.handleWheel}
+      onKeyDown={(e) => controls.handleKeyDown(e, selectedViewId, selectedViewIds, onClearSelection)}
+      onContextMenu={menu.handleContextMenu}
+      onClick={menu.handleDismissContextMenu}
       data-testid="canvas-workspace"
     >
       <div
@@ -627,7 +495,7 @@ export function CanvasWorkspace({
             zone={zone}
             dragOffset={zoneDrag?.zoneId === zone.id ? zoneDragDelta : undefined}
             resizeOverride={zoneResize?.zoneId === zone.id ? { size: zoneResize.size, position: zoneResize.position } : undefined}
-            onResizeStart={(dir: ResizeDirection, e: React.MouseEvent) => handleZoneResizeStart(zone.id, dir, e)}
+            onResizeStart={(dir: ResizeDirection, e: React.MouseEvent) => zoneManager.handleZoneResizeStart(zone.id, dir, e)}
           />
         ))}
 
@@ -648,7 +516,7 @@ export function CanvasWorkspace({
             viewPositions={wireViewPositions}
             sleepingAgentIds={sleepingAgentIds}
             onWireClick={handleWireClick}
-            onZoneWireClick={onRemoveZoneWireDefinition}
+            onZoneWireClick={props.onRemoveZoneWireDefinition}
             forceBidirectional={bidirectionalWires}
           />
         </div>
@@ -676,20 +544,20 @@ export function CanvasWorkspace({
                 zoneThemeId={themeOverride}
                 onStartWireDrag={startWireDrag}
                 onRemoveView={onRemoveView}
-                onFocusView={onFocusView}
+                onFocusView={props.onFocusView}
                 onSelectView={onSelectView}
                 onClearSelection={onClearSelection}
-                onToggleSelectView={onToggleSelectView}
+                onToggleSelectView={props.onToggleSelectView}
                 onCenterView={centerCard}
                 onZoomView={handleToggleZoomView}
                 onDragStart={startCardDrag}
-                onDragMove={handleViewDragMove}
+                onDragMove={selection.handleViewDragMove}
                 onDragEnd={handleViewDragEndForCard}
                 onResizeEnd={handleViewResizeEnd}
                 onUpdateView={onUpdateView}
                 onCreateAgentCard={onCreateAgentCard}
                 onFocusAgentCard={handleFocusAgentCard}
-                onViewContextMenu={handleViewContextMenu}
+                onViewContextMenu={menu.handleViewContextMenu}
                 isLayoutCenter={layoutCenterId === view.id}
               />
             );
@@ -704,8 +572,8 @@ export function CanvasWorkspace({
             dragOffset={zoneDrag?.zoneId === zone.id ? zoneDragDelta : undefined}
             onRename={(name) => onUpdateView(zone.id, { displayName: name, title: name })}
             onThemeChange={(themeId) => onUpdateZoneTheme(zone.id, themeId)}
-            onDelete={() => handleZoneDelete(zone.id)}
-            onDragStart={(e) => handleZoneDragStart(zone.id, e)}
+            onDelete={() => zoneManager.handleZoneDelete(zone.id)}
+            onDragStart={(e) => zoneManager.handleZoneDragStart(zone.id, e)}
             onStartWireDrag={() => startWireDrag(zone)}
           />
         ))}
@@ -771,8 +639,8 @@ export function CanvasWorkspace({
           selectedViewIds={selectedViewIds}
           attentionMap={attentionMap}
           onViewportChange={onViewportChange}
-          autoHide={minimapAutoHide}
-          onAutoHideChange={onMinimapAutoHideChange}
+          autoHide={props.minimapAutoHide}
+          onAutoHideChange={props.onMinimapAutoHideChange}
         />
       )}
 
@@ -790,28 +658,28 @@ export function CanvasWorkspace({
 
       <CanvasAttentionIndicators
         indicators={offScreenIndicators}
-        onNavigate={handleSearchSelect}
+        onNavigate={controls.handleSearchSelect}
       />
 
       {/* Canvas controls + pinned widgets — hidden while a view is maximized */}
       {!zoomedView && (
         <CanvasControls
           zoom={viewport.zoom}
-          onZoomIn={handleZoomIn}
-          onZoomOut={handleZoomOut}
-          onZoomReset={handleZoomReset}
-          onCenter={handleCenter}
-          onSizeToFit={handleSizeToFit}
-          onAutolayout={handleAutolayout}
+          onZoomIn={controls.handleZoomIn}
+          onZoomOut={controls.handleZoomOut}
+          onZoomReset={controls.handleZoomReset}
+          onCenter={controls.handleCenter}
+          onSizeToFit={controls.handleSizeToFit}
+          onAutolayout={controls.handleAutolayout}
           hasSelection={selectedViewId !== null}
-          elkAlgorithm={elkAlgorithm}
-          elkDirection={elkDirection}
+          elkAlgorithm={props.elkAlgorithm}
+          elkDirection={props.elkDirection}
           layoutCenterId={layoutCenterId}
-          onElkAlgorithmChange={onElkAlgorithmChange}
-          onElkDirectionChange={onElkDirectionChange}
+          onElkAlgorithmChange={props.onElkAlgorithmChange}
+          onElkDirectionChange={props.onElkDirectionChange}
           hasViews={views.length > 0}
           views={views}
-          onSelectView={handleSearchSelect}
+          onSelectView={controls.handleSearchSelect}
           attentionMap={attentionMap}
         />
       )}
@@ -831,8 +699,8 @@ export function CanvasWorkspace({
         <CanvasContextMenu
           x={contextMenu.x}
           y={contextMenu.y}
-          onSelect={handleContextMenuAction}
-          onDismiss={handleDismissContextMenu}
+          onSelect={menu.handleContextMenuAction}
+          onDismiss={menu.handleDismissContextMenu}
         />
       )}
 
@@ -842,19 +710,19 @@ export function CanvasWorkspace({
           testId="view-context-menu"
           position={{ x: viewContextMenu.x, y: viewContextMenu.y }}
           minWidth={200}
-          onClose={handleDismissViewContextMenu}
+          onClose={menu.handleDismissViewContextMenu}
           items={[
             {
               id: 'set-layout-center',
               label: layoutCenterId === viewContextMenu.viewId ? 'Remove as layout center' : 'Set as layout center',
               icon: LayoutCenterIcon,
-              onSelect: () => handleSetLayoutCenter(viewContextMenu.viewId),
+              onSelect: () => menu.handleSetLayoutCenter(viewContextMenu.viewId),
             },
             {
               id: 'center-view',
               label: 'Center in viewport',
               icon: <CenterIcon size={14} />,
-              onSelect: () => handleCenterViewFromMenu(viewContextMenu.viewId, handleCenterView),
+              onSelect: () => menu.handleCenterViewFromMenu(viewContextMenu.viewId, controls.handleCenterView),
             },
             ...views.filter((view) => view.id === viewContextMenu.viewId && isGroupProjectView(view)
               && typeof view.metadata.groupProjectId === 'string').map((view) => ({
@@ -874,8 +742,8 @@ export function CanvasWorkspace({
           y={wirePopover.y}
           onClose={handleWirePopoverClose}
           onAddWireDefinition={onAddWireDefinition}
-          onRemoveWireDefinition={onRemoveWireDefinition}
-          onUpdateWireDefinition={onUpdateWireDefinition}
+          onRemoveWireDefinition={props.onRemoveWireDefinition}
+          onUpdateWireDefinition={props.onUpdateWireDefinition}
           forceBidirectional={bidirectionalWires}
         />
       )}
@@ -884,8 +752,8 @@ export function CanvasWorkspace({
         <ZoneDeleteDialog
           zoneName={zoneDeleteDialog.zoneName}
           containedCount={zoneDeleteDialog.containedCount}
-          onConfirm={handleZoneDeleteConfirm}
-          onCancel={handleZoneDeleteCancel}
+          onConfirm={zoneManager.handleZoneDeleteConfirm}
+          onCancel={zoneManager.handleZoneDeleteCancel}
         />
       )}
     </div>

@@ -1,3 +1,4 @@
+import './__test-utils__/mock-registry-resolver';
 import { spyOnAtomicFileWrites } from '../../../test/atomic-fs-mock';
 /** Disposable native catalog/state/config/grant writers; external operations, audit and tool notices inert. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';

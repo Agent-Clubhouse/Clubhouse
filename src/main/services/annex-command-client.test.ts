@@ -102,7 +102,7 @@ describe('annex-command-client', () => {
         .rejects.toThrow('No command epoch from that computer');
     });
 
-    it('retries once with a fresh epoch on epoch_mismatch', async () => {
+    it('retries once with a fresh epoch and new commandId on epoch_mismatch when no caller commandId is supplied', async () => {
       const { client, sendJson } = makeHosts();
       client.rememberEpoch(FP, { epoch: 'ep-old' });
 
@@ -111,13 +111,73 @@ describe('annex-command-client', () => {
         .mockResolvedValueOnce({ status: 200, body: { epoch: 'ep-new' } })
         .mockResolvedValueOnce({ status: 200, body: { status: 'completed', result: 'ok' } });
 
-      const res = await client.sendChatCommand(FP, { type: 'chat.send', text: 'retry' }, 'fixed-id');
+      const res = await client.sendChatCommand(FP, { type: 'chat.send', text: 'fresh' });
       expect(res).toEqual({ status: 'completed', result: 'ok' });
+      expect(sendJson).toHaveBeenCalledTimes(3);
       expect(sendJson).toHaveBeenNthCalledWith(2, FP, 'GET', '/api/v1/mobile/capabilities');
-      expect(sendJson).toHaveBeenNthCalledWith(3, FP, 'POST', '/api/v1/mobile/commands', expect.objectContaining({
-        epoch: 'ep-new',
-        commandId: 'fixed-id',
+      const firstBody = sendJson.mock.calls[0][3] as Record<string, unknown>;
+      const retryBody = sendJson.mock.calls[2][3] as Record<string, unknown>;
+      expect(firstBody).toMatchObject({ epoch: 'ep-old', version: 1, text: 'fresh' });
+      expect(retryBody).toMatchObject({ epoch: 'ep-new', version: 1, text: 'fresh' });
+      expect(typeof firstBody.commandId).toBe('string');
+      expect(typeof retryBody.commandId).toBe('string');
+      expect(retryBody.commandId).not.toBe(firstBody.commandId);
+
+      // Two consecutive epoch_mismatch responses only retry once and forget the stale epoch
+      sendJson.mockReset();
+      sendJson
+        .mockResolvedValueOnce({ status: 409, body: { status: 'rejected', error: { code: 'epoch_mismatch' } } })
+        .mockResolvedValueOnce({ status: 200, body: { epoch: 'ep-stale-2' } })
+        .mockResolvedValueOnce({ status: 409, body: { status: 'rejected', error: { code: 'epoch_mismatch' } } });
+
+      await expect(client.sendChatCommand(FP, { type: 'chat.send', text: 'double-mismatch' }))
+        .resolves.toEqual({ status: 'rejected', error: { code: 'epoch_mismatch' } });
+      expect(sendJson).toHaveBeenCalledTimes(3);
+
+      // Stale epoch from the failed retry was cleared, so the next command refreshes capabilities
+      sendJson.mockReset();
+      sendJson
+        .mockResolvedValueOnce({ status: 200, body: { epoch: 'ep-current' } })
+        .mockResolvedValueOnce({ status: 200, body: { status: 'completed', result: 'fresh-ok' } });
+      await expect(client.sendChatCommand(FP, { type: 'chat.send', text: 'after-double-mismatch' }))
+        .resolves.toEqual({ status: 'completed', result: 'fresh-ok' });
+      expect(sendJson).toHaveBeenNthCalledWith(1, FP, 'GET', '/api/v1/mobile/capabilities');
+      expect(sendJson).toHaveBeenNthCalledWith(2, FP, 'POST', '/api/v1/mobile/commands', expect.objectContaining({
+        epoch: 'ep-current',
+        text: 'after-double-mismatch',
+      }));
+    });
+
+    it('never auto-resubmits an explicit caller commandId into a new epoch on epoch_mismatch', async () => {
+      const { client, sendJson } = makeHosts();
+      client.rememberEpoch(FP, { epoch: 'ep-old' });
+
+      const mismatch = { status: 'rejected', error: { code: 'epoch_mismatch' } };
+      sendJson.mockResolvedValueOnce({ status: 409, body: mismatch });
+
+      const res = await client.sendChatCommand(FP, { type: 'chat.send', text: 'retry' }, 'explicit-id');
+      expect(res).toEqual(mismatch);
+      expect(sendJson).toHaveBeenCalledTimes(1);
+      expect(sendJson).toHaveBeenCalledWith(FP, 'POST', '/api/v1/mobile/commands', {
+        type: 'chat.send',
+        text: 'retry',
         version: 1,
+        epoch: 'ep-old',
+        commandId: 'explicit-id',
+      });
+
+      // Stale cached epoch was forgotten so a subsequent fresh command fetches capabilities
+      sendJson.mockReset();
+      sendJson
+        .mockResolvedValueOnce({ status: 200, body: { epoch: 'ep-new' } })
+        .mockResolvedValueOnce({ status: 200, body: { status: 'completed', result: 'reconciled' } });
+
+      await expect(client.sendChatCommand(FP, { type: 'chat.send', text: 'after-reconcile' }))
+        .resolves.toEqual({ status: 'completed', result: 'reconciled' });
+      expect(sendJson).toHaveBeenNthCalledWith(1, FP, 'GET', '/api/v1/mobile/capabilities');
+      expect(sendJson).toHaveBeenNthCalledWith(2, FP, 'POST', '/api/v1/mobile/commands', expect.objectContaining({
+        epoch: 'ep-new',
+        text: 'after-reconcile',
       }));
     });
 

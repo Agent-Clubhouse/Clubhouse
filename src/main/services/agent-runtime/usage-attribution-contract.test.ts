@@ -9,16 +9,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../dispatcher/dispatcher-service', () => ({ isDispatcherIdentityAgentId: () => false }));
-vi.mock('../app-event-sources', () => ({ knownAgent: () => undefined }));
-vi.mock('../project-store', () => ({ list: async () => [], projectPathKey: (p: string) => p, onProjectsChanged: () => () => {} }));
+vi.mock('../project-store', () => ({ list: async (): Promise<[]> => [], projectPathKey: (p: string) => p, onProjectsChanged: () => () => {} }));
 
 import type { ChatEvent, ChatEventDraft } from '../../../shared/chat';
 import type { ChatDriverId } from '../../../shared/chat/capabilities';
 import { AcpUpdateMapper } from '../../chat/acp/mapper';
 import { CodexChatEventMapper } from '../../orchestrators/adapters/codex-chat-events';
 import { publishChatEvent } from './chat-event-bus';
-import { _resetUsageAttributionForTesting, _setUsageAttributionDepsForTesting, startUsageAttributionLog } from './usage-attribution-log';
+import { _resetUsageAttributionForTesting, startUsageAttributionLog } from './usage-attribution-log';
 
 let lines: Array<{ msg: string; meta: Record<string, unknown> }>;
 let seq = 0;
@@ -26,8 +24,7 @@ let seq = 0;
 beforeEach(() => {
   lines = [];
   _resetUsageAttributionForTesting();
-  _setUsageAttributionDepsForTesting({ agentInfo: () => ({ role: 'agent' }), log: (msg, meta) => lines.push({ msg, meta }), now: () => 0 });
-  startUsageAttributionLog();
+  startUsageAttributionLog({ agentInfo: () => ({ role: 'agent' }), log: (msg, meta) => lines.push({ msg, meta }), now: () => 0 });
 });
 afterEach(() => _resetUsageAttributionForTesting());
 
@@ -123,8 +120,7 @@ describe('usage contract across providers', () => {
   it('every provider: a turn that reports nothing is logged as none, never as zeros', () => {
     for (const driver of ['claude_agent_sdk', 'claude_stream_json', 'codex_app_server', 'copilot_sdk']) {
       _resetUsageAttributionForTesting();
-      _setUsageAttributionDepsForTesting({ agentInfo: () => ({ role: 'agent' }), log: (msg, meta) => lines.push({ msg, meta }), now: () => 0 });
-      startUsageAttributionLog();
+      startUsageAttributionLog({ agentInfo: () => ({ role: 'agent' }), log: (msg, meta) => lines.push({ msg, meta }), now: () => 0 });
       lines = [];
       session(driver);
       feed([{ type: 'turn_started', data: { trigger: 'prompt' } }, { type: 'turn_ended', data: { stopReason: 'end_turn' } }], 't1');

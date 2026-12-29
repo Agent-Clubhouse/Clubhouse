@@ -6,6 +6,7 @@ vi.mock('./AgentCanvasView', () => ({
   AgentCanvasView: () => <div data-testid="agent-canvas-view-stub" />,
 }));
 
+import { canvasApi, workspaceProps, type CanvasAgent } from './__test-utils__/canvas-workspace.qa';
 import { CanvasViewComponent } from './CanvasView';
 import type { ResizeDirection } from './ResizeHandles';
 import { CanvasWorkspace } from './CanvasWorkspace';
@@ -19,7 +20,6 @@ import {
   type PluginCanvasView,
   type Position,
   type Size,
-  type Viewport,
   type ZoneCanvasView,
 } from './canvas-types';
 import { registerCanvasWidgetType } from '../../canvas-widget-registry';
@@ -74,31 +74,12 @@ function makePluginView(overrides: Partial<PluginCanvasView> = {}): PluginCanvas
 }
 
 function stubApi(options: {
-  agents?: Array<{ id: string; name: string; status: string; kind: string; projectId: string }>;
-  kill?: ReturnType<typeof vi.fn>;
+  agents?: CanvasAgent[];
+  kill?: PluginAPI['agents']['kill'];
 } = {}): PluginAPI {
-  const kill = options.kill ?? vi.fn(async () => {});
-  return {
-    agents: {
-      list: () => options.agents ?? [],
-      onAnyChange: () => ({ dispose: () => {} }),
-      getDetailedStatus: () => null,
-      kill,
-    },
-    projects: { list: () => [] },
-    context: { mode: 'project', projectId: 'p1' },
-    widgets: {
-      AgentAvatar: () => null,
-      AgentTerminal: () => null,
-      SleepingAgent: () => null,
-    },
-    settings: {
-      get: () => undefined,
-      getAll: () => ({}),
-      set: () => {},
-      onChange: () => ({ dispose: () => {} }),
-    },
-  } as unknown as PluginAPI;
+  const api = canvasApi({ listAgents: () => options.agents ?? [] });
+  api.agents.kill = options.kill ?? vi.fn(async () => {});
+  return api;
 }
 
 function renderCard(options: {
@@ -249,7 +230,7 @@ describe('CanvasViewComponent — attention indicator', () => {
 
 describe('CanvasViewComponent — sleep button', () => {
   it('shows sleep button for running and creating agents and kills agent on click', () => {
-    for (const status of ['running', 'creating']) {
+    for (const status of ['running', 'creating'] as const) {
       const kill = vi.fn(async () => {});
       const { unmount } = renderCard({
         view: makeAgentView({ agentId: 'agent_1' }),
@@ -266,7 +247,7 @@ describe('CanvasViewComponent — sleep button', () => {
   });
 
   it('hides sleep button for sleeping, error, missing, unassigned, and non-agent views', () => {
-    for (const status of ['sleeping', 'error']) {
+    for (const status of ['sleeping', 'error'] as const) {
       const { unmount } = renderCard({
         view: makeAgentView({ agentId: 'agent_1' }),
         api: stubApi({
@@ -374,53 +355,13 @@ describe('CanvasViewComponent — plugin widget metadata and registry updates', 
 });
 
 describe('CanvasWorkspace — zoom view toggle', () => {
-  const defaultViewport: Viewport = { panX: 0, panY: 0, zoom: 1 };
-
   function renderWorkspaceForZoom(zoomedViewId: string | null) {
     const onZoomView = vi.fn();
-    const noopFn = vi.fn();
     const views: CanvasView[] = [
       makeAgentView({ id: 'cv_1', displayName: 'One' }),
       makeAgentView({ id: 'cv_2', displayName: 'Two', position: { x: 640, y: 100 } }),
     ];
-    render(
-      <CanvasWorkspace
-        views={views}
-        viewport={defaultViewport}
-        zoomedViewId={zoomedViewId}
-        selectedViewId={null}
-        selectedViewIds={[]}
-        wireDefinitions={[]}
-        onAddWireDefinition={noopFn}
-        onRemoveWireDefinition={noopFn}
-        onUpdateWireDefinition={noopFn}
-        api={stubApi()}
-        onViewportChange={noopFn}
-        onAddView={noopFn}
-        onAddPluginView={noopFn}
-        onRemoveView={noopFn}
-        onMoveView={noopFn}
-        onMoveViews={noopFn}
-        onResizeView={noopFn}
-        onFocusView={noopFn}
-        onUpdateView={noopFn}
-        onZoomView={onZoomView}
-        onSelectView={noopFn}
-        onToggleSelectView={noopFn}
-        onSetSelectedViewIds={noopFn}
-        onClearSelection={noopFn}
-        onRemoveZone={noopFn}
-        onUpdateZoneTheme={noopFn}
-        minimapAutoHide={false}
-        onMinimapAutoHideChange={noopFn}
-        elkAlgorithm="layered"
-        elkDirection="RIGHT"
-        layoutCenterId={null}
-        onElkAlgorithmChange={noopFn}
-        onElkDirectionChange={noopFn}
-        onSetLayoutCenterId={noopFn}
-      />,
-    );
+    render(<CanvasWorkspace {...workspaceProps({ api: stubApi(), views, zoomedViewId, onZoomView })} />);
     return { onZoomView };
   }
 
@@ -447,50 +388,11 @@ describe('CanvasWorkspace — zoom view toggle', () => {
 });
 
 describe('CanvasWorkspace — multi-drag and zone-drag visual offsets', () => {
-  const defaultViewport: Viewport = { panX: 0, panY: 0, zoom: 1 };
-
   function renderWorkspaceForDrag(views: CanvasView[], selectedViewIds: string[] = []) {
     const onMoveViews = vi.fn();
     const onClearSelection = vi.fn();
-    const noopFn = vi.fn();
-    render(
-      <CanvasWorkspace
-        views={views}
-        viewport={defaultViewport}
-        zoomedViewId={null}
-        selectedViewId={null}
-        selectedViewIds={selectedViewIds}
-        wireDefinitions={[]}
-        onAddWireDefinition={noopFn}
-        onRemoveWireDefinition={noopFn}
-        onUpdateWireDefinition={noopFn}
-        api={stubApi()}
-        onViewportChange={noopFn}
-        onAddView={noopFn}
-        onAddPluginView={noopFn}
-        onRemoveView={noopFn}
-        onMoveView={noopFn}
-        onMoveViews={onMoveViews}
-        onResizeView={noopFn}
-        onFocusView={noopFn}
-        onUpdateView={noopFn}
-        onZoomView={noopFn}
-        onSelectView={noopFn}
-        onToggleSelectView={noopFn}
-        onSetSelectedViewIds={noopFn}
-        onClearSelection={onClearSelection}
-        onRemoveZone={noopFn}
-        onUpdateZoneTheme={noopFn}
-        minimapAutoHide={false}
-        onMinimapAutoHideChange={noopFn}
-        elkAlgorithm="layered"
-        elkDirection="RIGHT"
-        layoutCenterId={null}
-        onElkAlgorithmChange={noopFn}
-        onElkDirectionChange={noopFn}
-        onSetLayoutCenterId={noopFn}
-      />,
-    );
+    const props = workspaceProps({ api: stubApi(), views, selectedViewIds, onMoveViews, onClearSelection });
+    render(<CanvasWorkspace {...props} />);
     return { onMoveViews, onClearSelection };
   }
 

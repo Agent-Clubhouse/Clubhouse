@@ -39,12 +39,17 @@ describe('remote resolution', () => {
 
   it.each([
     ['fork\norigin', 'origin'],
-    [' \n fork \r\n\n', 'fork'],
     ['fork\nmirror', null],
   ])('falls back safely for %j when the upstream is stale', async (output, expected) => {
     read.mockResolvedValue('gone');
     await expect(chooseRemote(dir, output, branch, 'push')).resolves.toBe(expected);
     expect(read).toHaveBeenCalledExactlyOnceWith(remoteArgs, dir, 'push', false, false);
+  });
+
+  it('selects the only remote without looking up the branch upstream', async () => {
+    read.mockResolvedValue('gone');
+    await expect(chooseRemote(dir, ' \n fork \r\n\n', branch, 'push')).resolves.toBe('fork');
+    expect(read).not.toHaveBeenCalled();
   });
 
   it('skips even a valid branch lookup when the remote list is blank', async () => {
@@ -54,6 +59,8 @@ describe('remote resolution', () => {
 
   it.each(['-option', 'bad name', 'nul\0byte'])('rejects an invalid selected remote %j', async name => {
     await expect(chooseRemote(dir, name, undefined, 'push')).rejects.toThrow('Invalid remote name');
+    await expect(chooseRemote(dir, name, branch, 'push')).rejects.toThrow('Invalid remote name');
+    expect(read).not.toHaveBeenCalled();
   });
 });
 

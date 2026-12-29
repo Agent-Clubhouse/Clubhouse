@@ -397,6 +397,18 @@ describe('ranged reads take part of the file (#4449)', () => {
     expect(fsp.readFile).not.toHaveBeenCalledWith(file, expect.anything());
   });
 
+  it('reads the newest eligible block just once for a history page and its session cursor', async () => {
+    const rows = Array.from({ length: 80 }, (_, i) => event('agent_message', i + 1, { messageId: 'm', text: '🌿' }));
+    const body = rows.map((row) => JSON.stringify(row)).join('\n') + '\n';
+    const file = await writeFixture(body);
+    await readChatSessionFold(AGENT, 's1');
+    const reads = countReads(file);
+    const page = await readChatTranscriptPage(AGENT, { sessionId: 's1', limit: 40, beforeSeq: 78 });
+    expect(page.lastSeq).toBe(80);
+    expect(page.events).toEqual(rows.slice(36, 77));
+    expect(reads.bytes()).toBeLessThanOrEqual(Buffer.byteLength(body) + 64);
+  });
+
   it('a live page and a beforeSeq page read only new bytes and the page once the file is scanned', async () => {
     const file = await writeFixture(longSession());
     const size = fs.statSync(file).size;

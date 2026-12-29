@@ -74,6 +74,29 @@ function autoMayMove(config: DurableAgentConfig | null): config is DurableAgentC
 const savedConfig = (projectPath: string, agentId: string) =>
   getDurableConfig(projectPath, agentId, { forLaunch: true }).catch((): null => null);
 
+function controlEventModel(runtime: AgentRuntime): string | null | undefined {
+  let model: string | null | undefined;
+  for (const event of runtime.getSessionControlEvents?.() ?? []) {
+    if ((event.type === 'session_started' || event.type === 'session_info') && event.data.model !== undefined) {
+      model = event.data.model;
+    } else if (event.type === 'model_changed') {
+      model = event.data.modelId;
+    }
+  }
+  return model;
+}
+
+function liveRunningModel(
+  pending: RuntimePendingSnapshot,
+  runtime: AgentRuntime,
+  reg: { model?: string | null },
+): string | null | undefined {
+  if (pending.activeModel !== undefined) return pending.activeModel;
+  const fromControls = controlEventModel(runtime);
+  if (fromControls !== undefined) return fromControls;
+  return reg.model;
+}
+
 async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger): Promise<void> {
   if (inProgress.has(agentId)) return;
 
@@ -113,16 +136,25 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
   inProgress.add(agentId);
   try {
     const now = nowFn();
+    const runningModel = liveRunningModel(initialPending, runtime, reg);
     const selection = await resolveDurableAgentWakeProvider({
       agentId,
       projectPath: reg.projectPath,
       config,
       currentProvider: reg.orchestrator,
+      ...(runningModel !== undefined && { runningModel }),
       now,
     });
-    if (selection.action !== 'switch' || selection.provider === reg.orchestrator) {
+    const sameProviderNoOp = selection.action === 'switch'
+      && selection.provider === reg.orchestrator
+      && (
+        !selection.model
+        || selection.model.trim().toLowerCase() === 'default'
+        || (typeof runningModel === 'string' && selection.model.trim().toLowerCase() === runningModel.trim().toLowerCase())
+      );
+    if (selection.action !== 'switch' || sameProviderNoOp) {
       pendingFailoverCheck.delete(agentId);
-      if (selection.reason !== 'switch_cooldown') stalledOnQuotaAgents.delete(agentId);
+      if (sameProviderNoOp || selection.reason !== 'switch_cooldown') stalledOnQuotaAgents.delete(agentId);
       return;
     }
 
@@ -169,6 +201,17 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
         return;
       }
 
+      const effectiveLiveModel = liveRunningModel(frozenPending, liveRuntime, liveReg);
+      if (
+        selection.provider === reg.orchestrator
+        && typeof effectiveLiveModel === 'string'
+        && effectiveLiveModel.trim().toLowerCase() === selection.model.trim().toLowerCase()
+      ) {
+        pendingFailoverCheck.delete(agentId);
+        stalledOnQuotaAgents.delete(agentId);
+        return;
+      }
+
       const queued = frozenPending.queuedMessages;
       if (queued.length > 0) {
         try {
@@ -185,12 +228,17 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
 
       const transcriptSessionId = liveRuntime.getSessionId?.();
       const switchedAt = new Date(now).toISOString();
+      const previousModel = effectiveLiveModel !== undefined
+        ? (typeof effectiveLiveModel === 'string' && effectiveLiveModel.trim() && effectiveLiveModel.trim().toLowerCase() !== 'default'
+          ? effectiveLiveModel.trim()
+          : undefined)
+        : (freshConfig.model && freshConfig.model !== 'default' ? freshConfig.model : undefined);
       const provenance: ProviderMoveProvenance = {
         previousProvider: reg.orchestrator,
         targetProvider: selection.provider,
         reason: `auto_failover:${selection.reason}`,
         movedAt: switchedAt,
-        ...(freshConfig.model && freshConfig.model !== 'default' && { previousModel: freshConfig.model }),
+        ...(previousModel && { previousModel }),
         ...(freshConfig.effort && { previousEffort: freshConfig.effort }),
         ...(transcriptSessionId && { transcriptSessionId }),
         bootstrapPending: true,
@@ -214,18 +262,28 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
       });
       releaseFreeze(true);
 
-      const switched = { ...providers, reason: selection.reason, safePoint: recheck.safePoint };
+      const sameProvider = selection.provider === reg.orchestrator;
+      const switched = {
+        ...providers,
+        reason: selection.reason,
+        safePoint: recheck.safePoint,
+        ...(selection.pool && { toPool: selection.pool }),
+        ...(sameProvider && selection.model && selection.model !== 'default' && { toModel: selection.model }),
+      };
       const recordPostKillFailure = (stage: string, err?: unknown): void => {
         const priorNotices = takeNextStartNotices(agentId);
         for (const notice of priorNotices) {
           if (notice.code !== 'auto_provider_switched') noteNextStartNotice(agentId, notice);
         }
+        const failSubject = sameProvider
+          ? `Auto pool switch on ${reg.orchestrator}${selection.pool ? ` to ${selection.pool}` : ''}`
+          : `Auto provider switch from ${reg.orchestrator} to ${selection.provider}`;
         noteNextStartNotice(agentId, {
           level: 'warn',
           code: 'auto_provider_switch_failed',
           message: queued.length > 0
-            ? `Auto provider switch from ${reg.orchestrator} to ${selection.provider} failed. Your ${queued.length} queued message${queued.length === 1 ? '' : 's'} will be delivered on the next wake.`
-            : `Auto provider switch from ${reg.orchestrator} to ${selection.provider} failed. Queued work and session context will be delivered on the next wake.`,
+            ? `${failSubject} failed. Your ${queued.length} queued message${queued.length === 1 ? '' : 's'} will be delivered on the next wake.`
+            : `${failSubject} failed. Queued work and session context will be delivered on the next wake.`,
         });
         appLog('core:agent', 'warn', 'Durable agent Auto failover failed after stop; queued work and bootstrap will be delivered on the next wake', {
           meta: {

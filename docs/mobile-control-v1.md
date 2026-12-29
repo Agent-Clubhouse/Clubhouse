@@ -89,7 +89,7 @@ A 404 means unsupported: do not send mobile commands. Gate durable-agent creatio
 - `helper.decline`: `{requestId}`; decline it. The orchestrator is told, as from the desktop.
 - `grant.answer`: `{requestId, answer, updateMode?, reviewedDigest?}`; answer a Clubhouse permission request (an Ask-first call or a `request_grant` ask) as Needs you does, from any device that controls this computer. `answer` is `allow_once`, `allow_lasting` or `decline`. An update's `allow_once` additionally requires `updateMode:"now"|"when_idle"`, and reviewed requests may require `reviewedDigest`. See [Grant requests](#grant-requests) and [Desktop updates](#desktop-updates).
 - `app.update.check`: `{}`; run the desktop manual check and its existing download behavior, without requiring the Dispatcher. See [Desktop updates](#desktop-updates).
-- `app.update.request`: `{}`; request human approval of the ready desktop update through the Dispatcher. Never installs or approves anything. See [Desktop updates](#desktop-updates).
+- `app.update.request`: `{}`; request human approval of the ready desktop update, without requiring the Dispatcher. Never installs or approves anything. See [Desktop updates](#desktop-updates).
 - `app.update.cancel`: `{requestId}`; cancel a pending update approval or an approved idle wait. See [Desktop updates](#desktop-updates).
 - `handoff.offer`: `{agentId, to, task, brief, mode, manifest?}`; offer a code/task handoff (`mode: "branch"|"worktree"`) from a host-local agent. See [By-hand code and task handoffs](#by-hand-code-and-task-handoffs-3999-phone-14).
 - `handoff.respond`: `{agentId, id, accept, target_agent?, target_project?, reason?}`; accept or decline a handoff offer for a host-local agent. See [By-hand code and task handoffs](#by-hand-code-and-task-handoffs-3999-phone-14).
@@ -180,9 +180,9 @@ The completed receipt's `result` is the entire current `appUpdate` object. On ma
 
 `app.update.request` takes no fields beyond `{version:1,commandId,epoch,type:"app.update.request"}`. Its successful receipt's `result` is the whole request object above with `state:"pending_approval"`. Completion means the request was recorded, not approved or installed. There is only one active update request across every device and agent.
 
-The Dispatcher must be enabled and available. This command never turns it on, wakes a model or runs a paid prompt. When the Dispatcher is unavailable, the person can still update from the desktop banner. The Dispatcher-only MCP tool `request_app_update` records exactly the same kind of request. Its narrow grant is `app.update` on the app, default Ask first for the Dispatcher and absent for all other agents and its read-only chat. Even changing it to Allow never bypasses the person's installation approval.
+Human-initiated `app.update.request` commands do not require the Dispatcher to be enabled or running: Desktop records an app-owned human approval (`projectId:"__app__"`, `agentId:"__app__"`, `agentName:"Clubhouse"`), never turns on the Dispatcher, and never wakes a model or runs a paid prompt. (Older desktops returned `409 dispatcher_unavailable` when the Dispatcher was off, and older clients — including Clubhouse Go `57c8e6115d` — may still gate the update-request button on the Dispatcher being enabled and available.) The Dispatcher-only MCP tool `request_app_update` records the same kind of request, preserving its Dispatcher placement (`projectId:"__dispatcher__"`) while the Dispatcher is enabled and falling back to `"__app__"` otherwise. Its narrow grant is `app.update` on the app, default Ask first for the Dispatcher and absent for all other agents and its read-only chat. Even changing it to Allow never bypasses the person's installation approval.
 
-The existing Needs you list and Dispatcher approvals bar show **Update Clubhouse to &lt;version&gt;**. The existing `grantRequests` snapshot has the matching `kind:"call"`, `actions:["app.update"]`, `toolName:"request_app_update"`, `answers:["allow_once","decline"]`, `projectId:"__dispatcher__"` row. It includes all existing fields and additionally:
+The existing Needs you list and Dispatcher approvals bar show **Update Clubhouse to &lt;version&gt;**. The existing `grantRequests` snapshot has the matching `kind:"call"`, `actions:["app.update"]`, `toolName:"request_app_update"`, `answers:["allow_once","decline"]`, and `projectId:"__app__"` for app-owned human requests (or `projectId:"__dispatcher__"` for requests originated by an enabled Dispatcher). It includes all existing fields and additionally:
 
 ```json
 "update": {
@@ -214,7 +214,7 @@ All commands use the existing pinned-mTLS authentication, per-peer/per-epoch ide
 | HTTP/code | Refusal or action |
 |---|---|
 | 409 `update_unsupported` | This installation cannot self-update; show `error.message`. |
-| 409 `dispatcher_unavailable` | Dispatcher is off/unavailable; use the desktop banner or turn on the Dispatcher. |
+| 409 `dispatcher_unavailable` | Legacy refusal from older desktops when the Dispatcher was off; current desktops accept app-owned human `app.update.request` without requiring the Dispatcher. |
 | 409 `update_not_ready` | Wait for ready, or the version/readiness changed while preparing the request. |
 | 409 `update_request_active` | Another request is being created, pending approval, waiting for idle or restarting. Reconcile from `appUpdate.request`. |
 | 409 `update_approval_capacity` | Dispatcher has too many approvals, or the interruption list is too large to review safely. Answer existing approvals or use desktop. |
@@ -303,8 +303,9 @@ These are not CLI permission requests (`permission_request` chat events, answere
 `grantRequests` lists every waiting request that desktop Needs you shows, oldest first. Replace the whole list from each snapshot.
 
 - Requests from agents in registered projects.
+- App-owned requests (such as human-requested desktop updates), shown under `projectId` `__app__` (`agentId` `__app__`).
 - The Dispatcher's requests while Needs you shows them: while it is on, or still running after being turned off. They are shown on the Dispatcher agent you talk to (`dispatcher.agent.id`), under `projectId` `__dispatcher__`.
-- Not a Manage devices call that names the receiving device itself (its `id` argument is that device's fingerprint). Each device's snapshot leaves that row out, and only the desktop or another device can answer it.
+- Device-management (`Manage devices`) requests have local parity: a controlling device can see and answer waiting `Manage devices` requests on the same terms as desktop Needs you, including a request naming that device itself (only its authenticated human UI `grant.answer` command reaches this path).
 
 ```json
 {"requestId":"grant_…","kind":"call","projectId":"__dispatcher__","agent":{"agentId":"durable_dispatcher","name":"Dispatcher"},
@@ -332,7 +333,7 @@ These are not CLI permission requests (`permission_request` chat events, answere
 
 Each is broadcast and buffered for `mobile:replay`, and a fresh `snapshot` follows it. Neither carries the request's arguments, detail or reason: read the row from the snapshot.
 
-- `{"type":"grant_request:opened","payload":{"agentId":"…","requestId":"grant_…","kind":"call"|"grant","projectId":"…"},"seq":n}`. `agentId` is the agent the row shows on. An id the next snapshot doesn't list isn't one this device may see (it names this device): ignore it.
+- `{"type":"grant_request:opened","payload":{"agentId":"…","requestId":"grant_…","kind":"call"|"grant","projectId":"…"},"seq":n}`. `agentId` is the agent the row shows on. If the next snapshot does not list the id (for example, it already resolved or is no longer shown by Needs you), ignore it.
 - `{"type":"grant_request:resolved","payload":{"requestIds":["grant_…"],"outcome":"answered"|"expired"|"withdrawn"},"seq":n}`. `answered` is any answer from any device or the desktop; `withdrawn` is its agent being deleted. Tolerate other outcomes, and ids you never saw.
 
 A request whose lasting Allow couldn't be saved comes back: `resolved` (`answered`), then `opened` with the same `requestId`. It doesn't come back if its agent was deleted meanwhile, or if the agent asked for the same thing again meanwhile (that newer request waits instead).
@@ -349,7 +350,7 @@ Result `{requestId, kind, answer}`. The request is used up as the answer starts,
 
 Errors (`message` is a sentence to show):
 
-- 404 `grant_request_not_found`: expired, already answered (from anywhere), withdrawn, or not one this device may see (a Manage devices call naming it, the Dispatcher's while Needs you hides them, or an agent in no registered project). Drop the row.
+- 404 `grant_request_not_found`: expired, already answered (from anywhere), withdrawn, or not shown by Needs you (such as the Dispatcher's while Needs you hides them, or an agent in no registered project; older desktops also returned this for a Manage devices call naming the answering device). Drop the row.
 - 409 `grant_answer_not_offered`: an `answer` the request's `answers` don't list (`allow_lasting` for a call, `allow_once` for a grant). Nothing changed; the request still waits.
 - 409 `grant_answer_failed`: a lasting Allow couldn't be saved. Nothing changed; the request still waits, so the user can try again or decline.
 - 400 `invalid_command`: any other `answer` value.

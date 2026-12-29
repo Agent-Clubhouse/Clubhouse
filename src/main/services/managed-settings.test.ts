@@ -10,18 +10,7 @@ vi.mock('electron', () => ({
   },
 }));
 
-vi.mock('fs', async () => {
-  const { atomicFsPromises } = await import('../../../test/atomic-fs-mock');
-  const writeFile = vi.fn(async () => {});
-  return {
-    existsSync: vi.fn(() => false),
-    readFileSync: vi.fn(() => { throw new Error('ENOENT'); }),
-    promises: {
-      ...atomicFsPromises(writeFile),
-      writeFile,
-    },
-  };
-});
+vi.mock('fs', async () => (await import('../../../test/atomic-fs-mock')).settingsFs());
 
 vi.mock('../telemetry/feature-events', async (importActual) => ({
   ...(await importActual<typeof import('../telemetry/feature-events')>()),

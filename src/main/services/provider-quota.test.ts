@@ -1267,3 +1267,78 @@ describe('reset tolerances', () => {
     expect(await recheckProviderQuotaCooldown('claude-code')).toEqual(expected);
   });
 });
+
+describe('pool-scoped quota cooldowns', () => {
+  it('isolates a quota cooldown on one pool from sibling pools and clears against that pool reading', async () => {
+    const now = AGY_QUOTA_AS_OF;
+    vi.setSystemTime(now);
+    const weekReset = now + 5 * 86_400_000;
+    W.read = async () => ({
+      kind: 'windows',
+      windows: [
+        { name: 'agy_bucket', group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent: 1, resetsAt: weekReset, asOf: Date.now(), models: ['gemini-3-pro'] },
+        { name: 'agy_bucket', group: 'Claude and GPT models', bucket: 'Weekly', window: 'weekly', usedPercent: 100, limitReached: true, resetsAt: weekReset, asOf: Date.now(), models: ['claude-sonnet-4-6'] },
+      ],
+    });
+    await readProviderQuota('antigravity-cli');
+    vi.setSystemTime(now + 1_000);
+
+    // Session rate limit on Claude/GPT model cools down ONLY Claude and GPT models.
+    const unsub = watchSessionQuota();
+    try {
+      W.registrations.set('agy-claude', { projectPath: '/p', orchestrator: 'antigravity-cli', model: 'claude-sonnet-4-6' } as never);
+      W.chat!({ type: 'error', agentId: 'agy-claude', data: { code: 'rate_limited', message: '429 Too Many Requests' } });
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      unsub();
+    }
+
+    // Provider-wide cooldown is NOT active and Gemini Models is NOT cooling down.
+    expect(await isProviderCoolingDown('antigravity-cli')).toBe(false);
+    expect(isProviderCoolingDownNow('antigravity-cli', Date.now(), { pool: 'Gemini Models' })).toBe(false);
+    expect(isProviderCoolingDownNow('antigravity-cli', Date.now(), { model: 'gemini-3-pro' })).toBe(false);
+    // Conservative unscoped check with anyPool: true DOES see the pool-only cooldown.
+    expect(isProviderCoolingDownNow('antigravity-cli', Date.now(), { anyPool: true })).toBe(true);
+    // Claude and GPT models IS cooling down.
+    expect(isProviderCoolingDownNow('antigravity-cli', Date.now(), { pool: 'Claude and GPT models' })).toBe(true);
+    expect(isProviderCoolingDownNow('antigravity-cli', Date.now(), { model: 'claude-sonnet-4-6' })).toBe(true);
+
+    // Fresh reading where Claude/GPT recovers clears ONLY that pool's cooldown even if Gemini is high.
+    vi.setSystemTime(now + 10_000);
+    W.read = async () => ({
+      kind: 'windows',
+      windows: [
+        { name: 'agy_bucket', group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent: 98, resetsAt: weekReset, asOf: Date.now(), models: ['gemini-3-pro'] },
+        { name: 'agy_bucket', group: 'Claude and GPT models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: weekReset + 86_400_000, asOf: Date.now(), models: ['claude-sonnet-4-6'] },
+      ],
+    });
+    const rechecked = await recheckProviderQuotaCooldown('antigravity-cli', { pool: 'Claude and GPT models' });
+    expect(rechecked).toEqual({ coolingDown: false, clearedReason: 'later_reset' });
+    expect(isProviderCoolingDownNow('antigravity-cli', Date.now(), { pool: 'Claude and GPT models' })).toBe(false);
+    expect(isProviderCoolingDownNow('antigravity-cli', Date.now(), { anyPool: true })).toBe(false);
+  });
+
+  it('scopes providerStartWarning to quota_near_limit for mixed near-limit readings without marking healthy pools limited', async () => {
+    const now = AGY_QUOTA_AS_OF;
+    vi.setSystemTime(now);
+    const weekReset = now + 5 * 86_400_000;
+    W.read = async () => ({
+      kind: 'windows',
+      windows: [
+        { name: 'agy_bucket', group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent: 1, resetsAt: weekReset, asOf: now, models: ['gemini-3-pro'] },
+        { name: 'agy_bucket', group: 'Claude and GPT models', bucket: 'Weekly', window: 'weekly', usedPercent: 100, resetsAt: weekReset, asOf: now, models: ['claude-sonnet-4-6'] },
+      ],
+    });
+    await readProviderQuota('antigravity-cli');
+
+    expect(await providerStartWarning('antigravity-cli', 'gemini-3-pro')).toBeUndefined();
+    expect(await providerStartWarning('antigravity-cli', 'claude-sonnet-4-6')).toMatchObject({
+      code: 'quota_near_limit',
+      message: expect.stringContaining('Claude and GPT models'),
+    });
+    expect(await providerStartWarning('antigravity-cli')).toMatchObject({
+      code: 'quota_near_limit',
+      message: expect.stringMatching(/Claude and GPT models is close to its plan limit\..+Other models on antigravity-cli still have quota/),
+    });
+  });
+});

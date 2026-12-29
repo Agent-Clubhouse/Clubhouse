@@ -8,6 +8,9 @@ import { promisify } from 'node:util';
 import { afterAll } from 'vitest';
 import { removeTestTempDir } from './temp-dir';
 
+/** Use the same object format for the seed and any remote or submodule that shares its objects. */
+export const GIT_FIXTURE_FORMAT = '--object-format=sha1';
+
 export interface GitFixture {
   files: Record<string, string | { contents: string | Uint8Array; executable?: boolean }>;
   message: string;
@@ -95,7 +98,7 @@ async function build(spec: ReturnType<typeof specification>): Promise<Seed> {
       GIT_CONFIG_KEY_1: 'maintenance.auto', GIT_CONFIG_VALUE_1: 'false',
     });
     const git = (...args: string[]) => exec('git', args, { cwd: repository, env, windowsHide: true, timeout: 30_000 });
-    await git('init', '-b', 'main', '--template=');
+    await git('init', '-b', 'main', '--template=', GIT_FIXTURE_FORMAT);
     // Append to Git's platform-specific core settings rather than replacing
     // filemode/ignorecase detection. Quoted values cannot inject config lines.
     await fs.writeFile(path.join(repository, '.git', 'fixture-attributes'), '');

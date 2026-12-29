@@ -1,38 +1,19 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import * as path from 'path';
-import { app } from 'electron';
 
-vi.mock('fs', async () => {
-  const { atomicFsPromises } = await import('../../../test/atomic-fs-mock');
-  const writeFile = vi.fn(async () => {});
-  return {
-    existsSync: vi.fn(),
-    readFileSync: vi.fn(),
-    promises: {
-      ...atomicFsPromises(writeFile),
-      writeFile,
-    },
-    mkdirSync: vi.fn(),
-  };
-});
+vi.mock('fs', async () => ({ ...(await import('../../../test/atomic-fs-mock')).settingsFs(), mkdirSync: vi.fn() }));
 
 import * as fs from 'fs';
+import { settingsFile } from './__test-utils__/settings-file.qa';
 import { resetAllSettingsStoresForTests } from './settings-store';
 import { getSettings, saveSettings } from './theme-service';
 
-const SETTINGS_PATH = path.join(app.getPath('userData'), 'theme-settings.json');
+const file = settingsFile('theme-settings.json', getSettings);
 
 describe('theme-service', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    resetAllSettingsStoresForTests();
-  });
+  beforeEach(resetAllSettingsStoresForTests);
 
   describe('getSettings', () => {
     it('returns default catppuccin-mocha when no file exists', async () => {
-      vi.mocked(fs.readFileSync).mockImplementation(() => {
-        throw new Error('ENOENT');
-      });
       const result = getSettings();
       expect(result).toEqual({ themeId: 'catppuccin-mocha' });
     });
@@ -61,10 +42,7 @@ describe('theme-service', () => {
   describe('saveSettings', () => {
     it('writes JSON to the settings path', async () => {
       await saveSettings({ themeId: 'nord' });
-      expect(vi.mocked(fs.promises.writeFile)).toHaveBeenCalledTimes(1);
-      const [path, data] = vi.mocked(fs.promises.writeFile).mock.calls[0] as [string, string, string];
-      expect(fs.promises.rename).toHaveBeenCalledWith(path, SETTINGS_PATH);
-      const parsed = JSON.parse(data);
+      const parsed = file.written();
       expect(parsed.themeId).toBe('nord');
     });
 
@@ -83,8 +61,7 @@ describe('theme-service', () => {
       for (const id of themeIds) {
         vi.clearAllMocks();
         await saveSettings({ themeId: id });
-        const [, data] = vi.mocked(fs.promises.writeFile).mock.calls[0] as [string, string, string];
-        expect(JSON.parse(data).themeId).toBe(id);
+        expect(file.written().themeId).toBe(id);
       }
     });
   });

@@ -49,3 +49,12 @@ Feature: Paired command receipts and reconciliation
     And the Desktop host also refuses an original command submission from that earlier run
     When Clubhouse Go knows that the host is in a new run and tries to recover the send
     Then Clubhouse Go stops recovery locally and shows the send as uncertain
+
+  Scenario: A retried command is not silently resubmitted after a host restart
+    Given a paired controller cached the paired desktop's earlier run
+    And the paired desktop restarted into a new run
+    When the controller retries a command carrying an explicit original command identity
+    Then the controller returns the host's run-mismatch refusal without resubmitting into the new run
+    And the controller clears the stale run so later fresh commands check the current run
+    When the controller sends a fresh command with no earlier command identity against a stale run
+    Then the controller refreshes the current run once and submits the fresh command under a new identity

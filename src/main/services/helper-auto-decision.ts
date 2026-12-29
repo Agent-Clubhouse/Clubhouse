@@ -9,10 +9,10 @@ import { providerDescriptor } from '../../shared/providers/descriptors';
 import { bucketKey } from '../../shared/quota-pace';
 import { antigravityRoutingModel, autoAllowed, candidateKey, decisionQuota } from './helper-auto-options';
 import { type AutoCandidate, decideAutoProvider } from './helper-auto-policy';
-import { reserveAutoDecision, rotationCursors } from './helper-auto-state';
+import * as autoState from './helper-auto-state';
 import { autoDecisionRecord, type AutoLoad, isWindowSkip, noCandidate, percentBp, recordQuota } from './helper-decision-record';
 import { hasUnusableAntigravityFiveHourBucket, peekQuotaPacingRatio, primaryPacingModelGroup } from './helper-quota-pacing';
-import { sameCell } from './helper-routing-cells';
+import { CLI_DEFAULT_MODEL, sameCell } from './helper-routing-cells';
 import { AUTO_CLI, type AutoOption, type StartPlan, type StartPlanResult } from './helper-start-request';
 import * as orchestrationSettings from './orchestration-settings';
 import { getSettings as getOrchestratorSettings } from './orchestrator-settings';
@@ -57,9 +57,16 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
       : providerDescriptor(option.provider)?.helperRouting.requireKnownWeeklyQuota === true && (option.quota.state === 'unknown' || !option.quota.weekly);
     // An untried pool gets one trial start per stale window; its next reading then shows real use.
     const trialTaken = option.untried && (untriedTrials.get(option.key) ?? -Infinity) > now - QUOTA_STALE_MS;
+    const coolingDown = option.pool
+      ? isProviderCoolingDownNow(option.provider, now, { pool: option.pool })
+      : option.cell.cell.model === CLI_DEFAULT_MODEL
+        && providerDescriptor(option.provider)?.helperRouting.quotaPools
+        && !antigravityRoutingModel(option.provider, option.cell.cell.model, now)
+        ? isProviderCoolingDownNow(option.provider, now, { anyPool: true })
+        : isProviderCoolingDownNow(option.provider, now);
     const code: HelperRoutingSkip | undefined = cliDisabled ? 'cli_disabled'
       : policySkip ? policySkip
-        : isProviderCoolingDownNow(option.provider, now) ? 'cooling_down'
+        : coolingDown ? 'cooling_down'
           : incomplete || trialTaken ? 'quota_incomplete'
             : !sameCell(option.configuredCell, orchestrationSettings.getPresets()[option.provider]?.[difficulty] ?? BUILTIN_PRESETS[option.provider][difficulty]) ? 'mapping_changed' : undefined;
     if (!code) return true;
@@ -71,6 +78,10 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     if (keySkipped[option.key] && !eligible.some((e) => e.provider === option.provider)) skipped[option.provider] ??= keySkipped[option.key];
   }
   const total = (provider: string) => (load[provider]?.live ?? 0) + (load[provider]?.reserved ?? 0);
+  const reservedByKey = 'peekReservedLoadByKey' in autoState && typeof autoState.peekReservedLoadByKey === 'function'
+    ? autoState.peekReservedLoadByKey()
+    : {};
+  const loadByKey = new Map<string, number>();
   const decisionId = randomUUID();
   const budgetRules = orchestrationSettings.getAutoBudgetRules();
   const weeklyHistoryKeyFor = (o: AutoOption, pool: string): string => {
@@ -99,11 +110,17 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     const reserveCeilingBp = budgetRules && budgetRules.mode !== 'invalid' && reserveProvider
       ? 10_000 - autoReserve(budgetRules.reserves, reserveProvider) * 100
       : QUOTA_NEAR_LIMIT_PERCENT * 100;
+    let localCountsCache: { fixedActive: number; helperActive: number } | undefined;
+    const localCounts = () => (localCountsCache ??= peekLocalActivePoolCounts(o.provider, modelGroup, o.quota));
+    const candidateLoad = o.pool
+      ? localCounts().helperActive + (reservedByKey[o.key] ?? 0)
+      : total(o.provider);
+    loadByKey.set(o.key, candidateLoad);
     const burnForecast = !o.untried && weeklyUsedBp !== undefined && o.quota.state !== 'unknown'
       ? (() => {
         const windowKey = weeklyHistoryKeyFor(o, modelGroup);
         const samples = quotaHistoryV2(o.provider)[windowKey] ?? [];
-        const localCounts = peekLocalActivePoolCounts(o.provider, modelGroup, o.quota);
+        const counts = localCounts();
         const localBurn = computeBurnDecomposition({
           provider: o.provider,
           pool: modelGroup,
@@ -113,8 +130,8 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
           ceilingBp: reserveCeilingBp,
           resetsAtMs: weeklyResetsAtMs,
           samples,
-          activeFixedCount: localCounts.fixedActive,
-          activeHelperCount: Math.max(localCounts.helperActive, total(o.provider)),
+          activeFixedCount: counts.fixedActive,
+          activeHelperCount: o.pool ? candidateLoad : Math.max(counts.helperActive, total(o.provider)),
         });
         const configuredPeers = peekCachedPeerForecastsForProvider(o.provider, now);
         return aggregateLocalAndPeerForecasts({
@@ -151,29 +168,39 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
       }),
       ...(pacingRatio && { pacingRatio }),
       verified: o.cell.fallback !== 'model_unverified',
-      load: total(o.provider),
+      load: candidateLoad,
       ...(o.untried && { untried: true as const }),
     };
   });
-  const decision = decideAutoProvider({ now, candidates, cursors: rotationCursors(), options: { usePacing: true, budget: budgetRules, providerRules: orchestrationSettings.getHelperAutoRules() } });
+  const decision = decideAutoProvider({ now, candidates, cursors: autoState.rotationCursors(), options: { usePacing: true, budget: budgetRules, providerRules: orchestrationSettings.getHelperAutoRules() } });
   const poolContext = { keySkipped, ...(poolSkips && { poolSkips }) };
   if (decision.ok === false) return noCandidate(difficulty, skipped, options, orchestratorCli, { now, load, decision, ...poolContext, ...(cooldownCleared && { cooldownCleared }) });
   const chosen = options.find((o) => o.key === decision.key)!;
   if (chosen.untried) untriedTrials.set(chosen.key, now);
   const allSkipped: Record<string, HelperRoutingSkip> = { ...skipped };
   const skippedWindow: Record<string, QuotaWindowName> = {};
+  const admittedKeys = new Set(decision.evaluations.filter((e) => !e.excluded).map((e) => e.key));
+  const admittedProviders = new Set(decision.evaluations.filter((e) => !e.excluded).map((e) => e.provider));
   for (const e of decision.evaluations) {
-    // A pool left out doesn't mark its provider skipped while the provider's chosen pool runs.
-    if (!e.excluded || e.provider === chosen.provider) continue;
-    allSkipped[e.provider] = e.excluded;
+    // A pool left out doesn't mark its provider skipped while another pool of that provider is admitted or chosen.
+    if (!e.excluded || e.provider === chosen.provider || admittedProviders.has(e.provider)) continue;
+    allSkipped[e.provider] ??= e.excluded;
     const window = e.blockingWindow ?? (isWindowSkip(e.excluded) ? options.find((o) => o.key === e.key)?.quota.limitingWindow : undefined);
-    if (window) skippedWindow[e.provider] = window;
+    if (window) skippedWindow[e.provider] ??= window;
   }
-  // One option per provider for the per-provider fields: the chosen one, else the preset's own pool, else the first.
+  // One option per provider for the per-provider fields: the chosen one, else an admitted one (preferring the preset's own pool), else the preset's own pool, else the first.
   const shown = new Map<string, AutoOption>();
   for (const o of options) {
     const current = shown.get(o.provider);
-    if (!current || o.key === chosen.key || (current.key !== chosen.key && o.key === candidateKey(o.provider))) shown.set(o.provider, o);
+    if (!current || o.key === chosen.key) {
+      shown.set(o.provider, o);
+    } else if (current.key !== chosen.key) {
+      const oAdmitted = admittedKeys.has(o.key);
+      const curAdmitted = admittedKeys.has(current.key);
+      if ((oAdmitted && !curAdmitted) || (oAdmitted === curAdmitted && o.key === candidateKey(o.provider))) {
+        shown.set(o.provider, o);
+      }
+    }
   }
   const { cell } = chosen;
   const effort = cell.cell.effort ?? undefined;
@@ -196,7 +223,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     ...(decision.burnPacing && { burnPacing: decision.burnPacing }),
     fallback: cell.fallback !== 'none' ? cell.fallback : Object.values(allSkipped).some((code) => code !== 'auto_not_supported') ? 'candidate_skipped' : 'none',
     context: { status: 'none' },
-    load: Object.fromEntries([...shown.values()].map((o) => [o.provider, total(o.provider)])),
+    load: Object.fromEntries([...shown.values()].map((o) => [o.provider, o.pool ? (loadByKey.get(o.key) ?? total(o.provider)) : total(o.provider)])),
     quota: Object.fromEntries([...shown.values()].map((o) => [o.provider, decisionQuota(o.quota)])),
     ...(chosen.pool && { pool: chosen.pool }),
     quotaBasis: decision.tier === 'unmeasured' || decision.tier === 'last_resort' ? 'unknown_fallback' : 'known',
@@ -205,7 +232,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     ...(cooldownCleared && Object.keys(cooldownCleared).length > 0 && { cooldownCleared }),
   };
   const { cursorKey, cursorAfter } = decision.tie;
-  reserveAutoDecision(decisionId, { provider: decision.provider, key: decision.key, ...(cursorKey && cursorAfter && { rotation: { cursorKey, key: cursorAfter } }) }, now);
+  autoState.reserveAutoDecision(decisionId, { provider: decision.provider, key: decision.key, ...(cursorKey && cursorAfter && { rotation: { cursorKey, key: cursorAfter } }) }, now);
   return {
     ok: true,
     plan: {

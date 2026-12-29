@@ -6,10 +6,9 @@ import { useCanvasContextMenu } from './useCanvasContextMenu';
 function setup() {
   return renderHook(() => useCanvasContextMenu({
     viewport: { panX: 0, panY: 0, zoom: 1 },
-    containerRef: { current: document.createElement('div') },
     layoutCenterId: null,
     onAddView: vi.fn(), onAddPluginView: vi.fn(), onSetLayoutCenterId: vi.fn(),
-  })).result;
+  }, { current: document.createElement('div') })).result;
 }
 function event(target: Element, defaultPrevented = false) {
   const nativeEvent = new MouseEvent('contextmenu', { clientX: 12, clientY: 20 });
@@ -67,12 +66,11 @@ describe('useCanvasContextMenu actions and layout center', () => {
     const onAddPluginView = vi.fn();
     const { result } = renderHook(() => useCanvasContextMenu({
       viewport: { panX: 10, panY: 20, zoom: 1 },
-      containerRef: { current: container },
       layoutCenterId: null,
       onAddView,
       onAddPluginView,
       onSetLayoutCenterId: vi.fn(),
-    }));
+    }, { current: container }));
 
     // Child event must be ignored (e.target !== e.currentTarget)
     const child = document.createElement('span');
@@ -132,12 +130,11 @@ describe('useCanvasContextMenu actions and layout center', () => {
     const { result, rerender } = renderHook(
       ({ layoutCenterId }: { layoutCenterId: string | null }) => useCanvasContextMenu({
         viewport: { panX: 0, panY: 0, zoom: 1 },
-        containerRef: { current: document.createElement('div') },
         layoutCenterId,
         onAddView: vi.fn(),
         onAddPluginView: vi.fn(),
         onSetLayoutCenterId,
-      }),
+      }, { current: document.createElement('div') }),
       { initialProps: { layoutCenterId: null as string | null } },
     );
 

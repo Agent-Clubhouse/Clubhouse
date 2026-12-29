@@ -1,3 +1,4 @@
+import { copyGitFixture, GIT_FIXTURE_FORMAT } from '../../../test/git-fixture';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { execFileSync } from 'child_process';
 import { createHash } from 'crypto';
@@ -145,7 +146,7 @@ beforeAll(() => {
   for (const key of ISOLATION_ENV) savedEnv[key] = process.env[key];
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-save-patch-')));
   // Keep the developer's own git config (hooks, filters, line endings) out of these repositories.
   process.env.GIT_CONFIG_GLOBAL = path.join(root, 'empty.gitconfig');
@@ -154,16 +155,16 @@ beforeEach(() => {
   project = path.join(root, 'project');
   wt = path.join(root, 'worktree');
   patch = path.join(root, 'saved.patch');
-  fs.mkdirSync(project);
-  gitIn(project, 'init', '-q', '-b', 'main');
-  configureGitRepo(project);
-  write('changed.txt', 'one\ntwo\nthree\n', project);
-  write('kept.txt', 'kept\n', project);
-  write('deleted.txt', 'deleted\n', project);
-  write('old name.txt', Array.from({ length: 40 }, (_, line) => `line ${line}\n`).join(''), project);
-  write('image.bin', Buffer.from([0, 1, 2, 3, 255, 254]), project);
-  gitIn(project, 'add', '-A');
-  gitIn(project, 'commit', '-q', '-m', 'base');
+  await copyGitFixture(project, {
+    message: 'base',
+    files: {
+      'changed.txt': 'one\ntwo\nthree\n',
+      'kept.txt': 'kept\n',
+      'deleted.txt': 'deleted\n',
+      'old name.txt': Array.from({ length: 40 }, (_, line) => `line ${line}\n`).join(''),
+      'image.bin': { contents: Buffer.from([0, 1, 2, 3, 255, 254]) },
+    },
+  });
   base = gitIn(project, 'rev-parse', 'HEAD');
   gitIn(project, 'worktree', 'add', '-q', '-b', 'agent', wt);
 });
@@ -320,7 +321,7 @@ describe('worktrees that a patch could not hold', () => {
   it.each([true, false])('names a repository inside the worktree (with commits: %s)', async (withCommits) => {
     const nested = path.join(wt, 'nested');
     write('nested/file.txt', 'work\n');
-    gitIn(nested, 'init', '-q');
+    gitIn(nested, 'init', '-q', GIT_FIXTURE_FORMAT);
     configureGitRepo(nested);
     if (withCommits) {
       gitIn(nested, 'add', '-A');
@@ -469,7 +470,7 @@ describe('worktrees that a patch could not hold', () => {
   it('allows an unpopulated submodule (mode 160000) and refuses one with checked-out files', async () => {
     const sub = path.join(root, 'sub-origin');
     fs.mkdirSync(sub);
-    gitIn(sub, 'init', '-q', '-b', 'main');
+    gitIn(sub, 'init', '-q', GIT_FIXTURE_FORMAT, '-b', 'main');
     configureGitRepo(sub);
     write('inner.txt', 'hello\n', sub);
     gitIn(sub, 'add', '-A');

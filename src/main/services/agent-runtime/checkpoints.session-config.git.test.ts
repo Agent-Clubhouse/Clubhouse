@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+import { copyGitFixture } from '../../../../test/git-fixture';
 
 const realFs = vi.hoisted(() => ({ lstat: undefined as typeof import('fs/promises').lstat | undefined }));
 vi.mock('fs/promises', async (importOriginal) => {
@@ -140,22 +141,17 @@ function allBlobTexts(): string[] {
   return texts;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-checkpoints-session-cfg-'));
   repo = path.join(tempRoot, 'repo');
-  fs.mkdirSync(repo);
+  await copyGitFixture(repo, {
+    message: 'init',
+    files: { 'src/app.ts': 'export const version = 1;\n', 'README.md': '# demo\n' },
+  });
   const noGlobalIgnores = path.join(tempRoot, 'no-global-ignores');
   fs.writeFileSync(noGlobalIgnores, '');
-  git('init', '-q', '-b', 'main');
-  git('config', 'core.autocrlf', 'false');
   git('config', 'gc.auto', '0');
   git('config', 'core.excludesFile', noGlobalIgnores);
-  git('config', 'user.email', 'dev@example.com');
-  git('config', 'user.name', 'Dev');
-  write('src/app.ts', 'export const version = 1;\n');
-  write('README.md', '# demo\n');
-  git('add', '-A');
-  git('commit', '-q', '-m', 'init');
 });
 
 afterEach(async () => {

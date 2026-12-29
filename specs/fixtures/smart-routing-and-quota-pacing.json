@@ -263,6 +263,47 @@
           "claude-code": "quota_exhausted"
         }
       }
+    },
+    {
+      "scenario": "Each quota pool is balanced independently without a capped sibling blocking it",
+      "inputs": {
+        "candidates": [
+          {
+            "provider": "antigravity-cli",
+            "key": "antigravity-cli:pool:Claude and GPT models",
+            "verified": true,
+            "load": 0,
+            "quotaState": "exhausted",
+            "quotaLimitingWindow": "weekly",
+            "weekly": {
+              "usedPercent": 100,
+              "resetsAtMs": 1767951000000
+            }
+          },
+          {
+            "provider": "antigravity-cli",
+            "key": "antigravity-cli:pool:Gemini Models",
+            "verified": true,
+            "load": 0,
+            "quotaState": "known",
+            "weekly": {
+              "usedPercent": 5,
+              "resetsAtMs": 1767951000000
+            }
+          }
+        ],
+        "now": 1767605400000,
+        "cursors": {},
+        "options": {}
+      },
+      "expected": {
+        "provider": "antigravity-cli",
+        "key": "antigravity-cli:pool:Gemini Models",
+        "reason": "better_quota_tier",
+        "excluded": {
+          "antigravity-cli:pool:Claude and GPT models": "quota_exhausted"
+        }
+      }
     }
   ],
   "buckets": [
@@ -550,6 +591,119 @@
       "expected": {
         "provider": "claude-code",
         "reason": "reset_urgency"
+      }
+    },
+    {
+      "scenario": "A low-usage pool with days remaining is not falsely demoted by a brief fixed burst",
+      "inputs": {
+        "candidates": [
+          {
+            "provider": "antigravity-cli",
+            "key": "antigravity-cli:pool:Gemini Models",
+            "quotaState": "known",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 1,
+              "resetsAtMs": 1768037400000
+            },
+            "budgetQuota": {
+              "asOfMs": 1767605400000,
+              "complete": true,
+              "windows": [
+                {
+                  "name": "weekly",
+                  "usedBp": 100,
+                  "resetsAtMs": 1768037400000
+                },
+                {
+                  "name": "fiveHour",
+                  "usedBp": 400,
+                  "resetsAtMs": 1767623400000
+                }
+              ]
+            },
+            "burnForecast": {
+              "pool": "Gemini Models",
+              "confidence": "qualified",
+              "effectiveUsedBp": 100,
+              "effectiveFiveHourUsedBp": 400,
+              "activeFixedCount": 1,
+              "localFixedRateBpPerHr": 110,
+              "localHelperRateBpPerHr": 0,
+              "localResidualRateBpPerHr": null,
+              "localTotalRateBpPerHr": 20,
+              "combinedFixedRateBpPerHr": 110,
+              "combinedTotalRateBpPerHr": 20,
+              "combinedActiveHelperLoad": 0,
+              "peerCoverage": "local_only",
+              "matchedPeerCount": 0
+            }
+          },
+          {
+            "provider": "codex-cli",
+            "key": "codex-cli:default",
+            "quotaState": "known",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 55,
+              "resetsAtMs": 1768037400000
+            },
+            "budgetQuota": {
+              "asOfMs": 1767605400000,
+              "complete": true,
+              "windows": [
+                {
+                  "name": "weekly",
+                  "usedBp": 5500,
+                  "resetsAtMs": 1768037400000
+                },
+                {
+                  "name": "fiveHour",
+                  "usedBp": 1000,
+                  "resetsAtMs": 1767623400000
+                }
+              ]
+            },
+            "burnForecast": {
+              "pool": "default",
+              "confidence": "qualified",
+              "effectiveUsedBp": 5500,
+              "effectiveFiveHourUsedBp": 1000,
+              "activeFixedCount": 0,
+              "localFixedRateBpPerHr": 0,
+              "localHelperRateBpPerHr": 50,
+              "localResidualRateBpPerHr": null,
+              "localTotalRateBpPerHr": 50,
+              "combinedFixedRateBpPerHr": 0,
+              "combinedTotalRateBpPerHr": 50,
+              "combinedActiveHelperLoad": 0,
+              "peerCoverage": "local_only",
+              "matchedPeerCount": 0
+            }
+          }
+        ],
+        "now": 1767605400000,
+        "cursors": {},
+        "options": {
+          "budget": {
+            "mode": "reset_aware",
+            "reserves": {
+              "claude-code": 10,
+              "codex-cli": 10,
+              "antigravity-cli": 10
+            }
+          },
+          "usePacing": true
+        }
+      },
+      "expected": {
+        "provider": "antigravity-cli",
+        "key": "antigravity-cli:pool:Gemini Models",
+        "reason": "lower_pressure",
+        "ceilingBp": 9000,
+        "demotedNoSteerableHeadroom": false
       }
     }
   ],

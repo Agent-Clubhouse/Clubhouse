@@ -6,72 +6,14 @@
  * vi.useFakeTimers, which corrupts vi.stubGlobal rAF state via restoreMocks).
  */
 import { render, act } from '@testing-library/react';
-import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
-import { preloadXterm } from '../terminal/useXtermHost';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { installTerminalFixture, mockOnDataCallback, term } from '../terminal/__test-utils__/pty-terminal.qa';
 import { Terminal as HeadlessTerminal } from '@xterm/headless';
-import { useThemeStore } from '../../stores/themeStore';
 import { useAgentStore } from '../../stores/agentStore';
-import { useClipboardSettingsStore } from '../../stores/clipboardSettingsStore';
 
-// Shared state holders for mock instances
 const g = globalThis as any;
-g.__testTerminal = null;
-g.__testFitAddon = null;
-g.__testAttachClipboard = vi.fn().mockReturnValue(vi.fn());
 g.__satelliteBusListener = null;
 g.__satelliteBusUnsubscribe = vi.fn();
-
-vi.mock('@xterm/xterm', () => {
-  class Terminal {
-    loadAddon = vi.fn();
-    open = vi.fn().mockImplementation((container: HTMLElement) => {
-      const viewport = document.createElement('div');
-      viewport.classList.add('xterm-viewport');
-      Object.defineProperty(viewport, 'scrollHeight', { value: 200, configurable: true, writable: true });
-      Object.defineProperty(viewport, 'clientHeight', { value: 200, configurable: true, writable: true });
-      viewport.scrollTop = 0;
-      container.appendChild(viewport);
-    });
-    // Parses synchronously: call the completion callback right away.
-    write = vi.fn((_data: string, callback?: () => void) => { callback?.(); });
-    resize = vi.fn(function (this: { cols: number; rows: number }, cols: number, rows: number) {
-      this.cols = cols;
-      this.rows = rows;
-    });
-    focus = vi.fn();
-    dispose = vi.fn();
-    onData = vi.fn().mockReturnValue({ dispose: vi.fn() });
-    onBinary = vi.fn().mockReturnValue({ dispose: vi.fn() });
-    onScroll = vi.fn().mockReturnValue({ dispose: vi.fn() });
-    scrollToBottom = vi.fn();
-    buffer = {
-      active: { viewportY: 0, baseY: 0 },
-      onBufferChange: vi.fn().mockReturnValue({ dispose: vi.fn() }),
-    };
-    options: Record<string, any> = {};
-    cols = 80;
-    rows = 24;
-    constructor(opts?: any) {
-      (globalThis as any).__testTerminal = this;
-      if (opts?.theme) this.options.theme = opts.theme;
-    }
-  }
-  return { Terminal };
-});
-
-vi.mock('@xterm/addon-fit', () => {
-  class FitAddon {
-    fit = vi.fn();
-    constructor() {
-      (globalThis as any).__testFitAddon = this;
-    }
-  }
-  return { FitAddon };
-});
-
-vi.mock('../terminal/clipboard', () => ({
-  attachClipboardHandlers: (...args: any[]) => (globalThis as any).__testAttachClipboard(...args),
-}));
 
 vi.mock('../../plugins/renderer-logger', () => ({
   rendererLog: vi.fn(),
@@ -120,36 +62,11 @@ import { AgentTerminal } from './AgentTerminal';
 import { rendererLog } from '../../plugins/renderer-logger';
 import { _resetRenderDiagnosticsForTests } from '../terminal/render-diagnostics';
 
-let mockOnDataCallback: ((id: string, data: string) => void) | null = null;
-const mockRemoveDataListener = vi.fn();
-const mockRemoveExitListener = vi.fn();
-const mockDisconnect = vi.fn();
-
 describe('AgentTerminal write batching', () => {
-  beforeAll(() => preloadXterm());
+  installTerminalFixture('batching');
   let rafQueue: Array<() => void>;
-
-  // jsdom lays nothing out; give containers a size so mount fits run.
-  // Tests that need a hidden container override these spies.
-  let widthSpy: ReturnType<typeof vi.spyOn>;
-  let heightSpy: ReturnType<typeof vi.spyOn>;
   beforeEach(() => {
     _resetRenderDiagnosticsForTests();
-    widthSpy = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
-    heightSpy = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
-    // The app window has focus unless a test says otherwise.
-    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
-  });
-  afterEach(() => {
-    widthSpy.mockRestore();
-    heightSpy.mockRestore();
-  });
-
-  beforeEach(() => {
-    g.__testTerminal = null;
-    g.__testFitAddon = null;
-    g.__testAttachClipboard.mockClear();
-    g.__testAttachClipboard.mockReturnValue(vi.fn());
     g.__annexMockState = {
       sendPtyInput: vi.fn(),
       sendClipboardImage: vi.fn(),
@@ -157,10 +74,6 @@ describe('AgentTerminal write batching', () => {
       satellites: [],
       sendPtyResize: vi.fn(),
     };
-    mockOnDataCallback = null;
-    mockRemoveDataListener.mockClear();
-    mockRemoveExitListener.mockClear();
-    mockDisconnect.mockClear();
     g.__satelliteBusListener = null;
     g.__satelliteBusUnsubscribe.mockClear();
 
@@ -172,34 +85,6 @@ describe('AgentTerminal write batching', () => {
     });
     vi.stubGlobal('cancelAnimationFrame', (id: number) => {
       if (id > 0 && id <= rafQueue.length) rafQueue[id - 1] = () => {};
-    });
-    vi.stubGlobal('ResizeObserver', class {
-      constructor(_cb: () => void) {}
-      observe = vi.fn();
-      disconnect = mockDisconnect;
-      unobserve = vi.fn();
-    });
-
-    window.clubhouse.pty.write = vi.fn();
-    window.clubhouse.pty.resize = vi.fn();
-    window.clubhouse.pty.getBufferSnapshot = vi.fn().mockResolvedValue({ data: '', seq: 0 });
-    window.clubhouse.pty.onData = vi.fn().mockImplementation((cb: any) => {
-      mockOnDataCallback = cb;
-      return mockRemoveDataListener;
-    });
-    window.clubhouse.pty.onExit = vi.fn().mockImplementation((_cb: any) => {
-      return mockRemoveExitListener;
-    });
-
-    useThemeStore.setState({
-      theme: { terminal: { background: '#000', foreground: '#fff' } } as any,
-    });
-
-    useClipboardSettingsStore.setState({
-      clipboardCompat: false,
-      loaded: false,
-      loadSettings: vi.fn(),
-      saveSettings: vi.fn(),
     });
 
     useAgentStore.setState({
@@ -223,8 +108,6 @@ describe('AgentTerminal write batching', () => {
       },
     });
   });
-
-  function term() { return g.__testTerminal; }
 
   function flushRAF() {
     while (rafQueue.length) rafQueue.shift()!();

@@ -1,3 +1,4 @@
+import '../__test-utils__/mock-registry-resolver';
 import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'node:fs';
 import * as os from 'node:os';

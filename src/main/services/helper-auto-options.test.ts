@@ -16,9 +16,9 @@ const mocks = vi.hoisted(() => ({
   getPresets: vi.fn<() => SavedPresets>(),
   getAutoBudgetRules: vi.fn<() => AutoBudgetRules | undefined>(),
   getOrchestratorSettings: vi.fn<() => { enabled?: string[] }>(),
-  isProviderCoolingDown: vi.fn<(provider: string) => Promise<boolean>>(),
+  isProviderCoolingDown: vi.fn<(provider: string, opts?: { pool?: string; model?: string }) => Promise<boolean>>(),
   readProviderQuota: vi.fn<(provider: string, opts?: { model?: string }) => Promise<QuotaView>>(),
-  recheckProviderQuotaCooldown: vi.fn<(provider: string) => Promise<{ coolingDown: boolean; clearedReason?: 'below_ceiling' | 'later_reset' | 'lower_usage' }>>(),
+  recheckProviderQuotaCooldown: vi.fn<(provider: string, opts?: { pool?: string; model?: string }) => Promise<{ coolingDown: boolean; clearedReason?: 'below_ceiling' | 'later_reset' | 'lower_usage' }>>(),
   triggerSharedPeerForecastRefresh: vi.fn(),
 }));
 
@@ -585,7 +585,7 @@ describe('prepareAuto multi-pool quota assembly', () => {
       { provider: 'antigravity-cli', pool: 'OtherPool', code: 'no_valid_mapping' },
     ]);
 
-    // Fallback or liveError list returns null from livePoolModelList -> non-home pools skipped as no_valid_mapping
+    // Fallback or liveError list returns null from livePoolModelList -> incomplete pools still report quota_incomplete ahead of no_valid_mapping
     mocks.modelListFor.mockResolvedValue({
       source: 'fallback',
       via: 'static',
@@ -596,8 +596,8 @@ describe('prepareAuto multi-pool quota assembly', () => {
     expect(resFallback.ok).toBe(true);
     if (!resFallback.ok || !resFallback.plan?.pendingAuto) throw new Error('expected pendingAuto');
     expect(resFallback.plan.pendingAuto.poolSkips).toEqual([
-      { provider: 'antigravity-cli', pool: 'Claude', code: 'no_valid_mapping' },
-      { provider: 'antigravity-cli', pool: 'UnreadablePool', code: 'no_valid_mapping' },
+      { provider: 'antigravity-cli', pool: 'Claude', code: 'quota_incomplete' },
+      { provider: 'antigravity-cli', pool: 'UnreadablePool', code: 'quota_incomplete' },
       { provider: 'antigravity-cli', pool: 'OtherPool', code: 'no_valid_mapping' },
     ]);
 
@@ -685,7 +685,53 @@ describe('prepareAuto multi-pool quota assembly', () => {
     ]);
   });
 
-  it('falls back to single-candidate path when home pool cannot be determined', async () => {
+  it('keeps multi-pool candidates independent when home pool cannot be determined instead of collapsing to worst-pool aggregate', async () => {
+    registerProviders([makeProvider('antigravity-cli')]);
+    mocks.getOrchestratorSettings.mockReturnValue({ enabled: ['antigravity-cli'] });
+    mocks.peekHelperRoutingModel.mockReturnValue({ reason: 'missing_catalog' });
+    mocks.readProviderQuota.mockResolvedValue({
+      state: 'exhausted',
+      source: 'cli_query',
+      asOf: NOW_ISO,
+      unscopedLimitReached: false,
+      buckets: [
+        { group: 'Gemini Models', bucket: 'g-week', window: 'weekly', usedPercent: 1, resetsAt: FUTURE_ISO, models: ['gemini-3-pro'] },
+        { group: 'Claude and GPT models', bucket: 'c-week', window: 'weekly', usedPercent: 100, limitReached: true, resetsAt: FUTURE_ISO, models: ['claude-sonnet-4-6'] },
+      ],
+    });
+    mocks.modelListFor.mockResolvedValue({
+      source: 'live',
+      via: 'handshake',
+      fetchedAt: Date.parse(NOW_ISO),
+      models: [
+        { id: 'default', label: 'Default' },
+        { id: 'gemini-3-pro', label: 'Gemini 3 Pro' },
+        { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
+      ],
+    });
+
+    const result = await prepareAuto({ difficulty: 'medium', projectPath: '/proj' });
+    expect(result.ok).toBe(true);
+    if (!result.ok || !result.plan?.pendingAuto) throw new Error('expected pendingAuto');
+    expect(result.plan.pendingAuto.options).toEqual([
+      expect.objectContaining({
+        provider: 'antigravity-cli',
+        pool: 'Claude and GPT models',
+        key: 'antigravity-cli:pool:Claude and GPT models',
+        cell: { cell: { model: 'claude-sonnet-4-6', effort: null }, source: 'auto', fallback: 'none' },
+        quota: expect.objectContaining({ state: 'exhausted' }),
+      }),
+      expect.objectContaining({
+        provider: 'antigravity-cli',
+        pool: 'Gemini Models',
+        key: 'antigravity-cli:pool:Gemini Models',
+        cell: { cell: { model: 'gemini-3-pro', effort: null }, source: 'auto', fallback: 'none' },
+        quota: expect.objectContaining({ state: 'known', weekly: { usedPercent: 1, resetsAt: FUTURE_ISO } }),
+      }),
+    ]);
+  });
+
+  it('falls back to the single-candidate path on healthy multi-pool Antigravity when catalog is cold and no live model list is available', async () => {
     registerProviders([makeProvider('antigravity-cli')]);
     mocks.getOrchestratorSettings.mockReturnValue({ enabled: ['antigravity-cli'] });
     mocks.peekHelperRoutingModel.mockReturnValue({ reason: 'missing_catalog' });
@@ -695,7 +741,44 @@ describe('prepareAuto multi-pool quota assembly', () => {
       asOf: NOW_ISO,
       buckets: [
         { group: 'Gemini', bucket: 'g-week', window: 'weekly', usedPercent: 20, resetsAt: FUTURE_ISO },
-        { group: 'Claude', bucket: 'c-week', window: 'weekly', usedPercent: 50, resetsAt: FUTURE_ISO },
+        { group: 'Claude', bucket: 'c-week', window: 'weekly', usedPercent: 20, resetsAt: FUTURE_ISO },
+      ],
+    });
+
+    const result = await prepareAuto({ difficulty: 'medium', projectPath: '/proj' });
+    expect(result.ok).toBe(true);
+    if (!result.ok || !result.plan?.pendingAuto) throw new Error('expected pendingAuto');
+    expect(result.plan.pendingAuto.options).toEqual([
+      expect.objectContaining({
+        provider: 'antigravity-cli',
+        key: 'antigravity-cli:default',
+        cell: { cell: { model: 'default', effort: null }, source: 'builtin_mapping', fallback: 'none' },
+        quota: expect.objectContaining({ state: 'known', weekly: { usedPercent: 20, resetsAt: FUTURE_ISO } }),
+      }),
+    ]);
+    expect(result.plan.pendingAuto.poolSkips).toBeUndefined();
+  });
+
+  it('falls back to single-candidate default when live model list has zero models matching any pool and no pool is cooling down or incomplete', async () => {
+    registerProviders([makeProvider('antigravity-cli')]);
+    mocks.getOrchestratorSettings.mockReturnValue({ enabled: ['antigravity-cli'] });
+    mocks.peekHelperRoutingModel.mockReturnValue({ reason: 'missing_catalog' });
+    mocks.readProviderQuota.mockResolvedValue({
+      state: 'known',
+      source: 'cli_query',
+      asOf: NOW_ISO,
+      buckets: [
+        { group: 'Gemini', bucket: 'g-week', window: 'weekly', usedPercent: 20, resetsAt: FUTURE_ISO },
+        { group: 'Claude', bucket: 'c-week', window: 'weekly', usedPercent: 25, resetsAt: FUTURE_ISO },
+      ],
+    });
+    mocks.modelListFor.mockResolvedValue({
+      source: 'live',
+      via: 'handshake',
+      fetchedAt: Date.parse(NOW_ISO),
+      models: [
+        { id: 'default', label: 'Default' },
+        { id: 'opaque-xyz', label: 'Unmatched Label' },
       ],
     });
 
@@ -703,7 +786,310 @@ describe('prepareAuto multi-pool quota assembly', () => {
     expect(result.ok).toBe(true);
     if (!result.ok || !result.plan?.pendingAuto) throw new Error('expected pendingAuto');
     expect(result.plan.pendingAuto.options).toHaveLength(1);
-    expect(result.plan.pendingAuto.options[0].key).toBe('antigravity-cli:default');
-    expect(result.plan.pendingAuto.options[0].pool).toBeUndefined();
+    expect(result.plan.pendingAuto.options[0]).toMatchObject({
+      provider: 'antigravity-cli',
+      key: 'antigravity-cli:default',
+      cell: { cell: { model: 'default', effort: null } },
+    });
+    expect(result.plan.pendingAuto.poolSkips).toBeUndefined();
+  });
+
+  it('refuses cleanly rather than bypassing a pool cooldown when live model list has no matching models and a pool is cooling down', async () => {
+    registerProviders([makeProvider('antigravity-cli')]);
+    mocks.getOrchestratorSettings.mockReturnValue({ enabled: ['antigravity-cli'] });
+    mocks.peekHelperRoutingModel.mockReturnValue({ reason: 'missing_catalog' });
+    mocks.readProviderQuota.mockResolvedValue({
+      state: 'known',
+      source: 'cli_query',
+      asOf: NOW_ISO,
+      buckets: [
+        { group: 'Gemini', bucket: 'g-week', window: 'weekly', usedPercent: 20, resetsAt: FUTURE_ISO },
+        { group: 'Claude', bucket: 'c-week', window: 'weekly', usedPercent: 25, resetsAt: FUTURE_ISO },
+      ],
+    });
+    mocks.modelListFor.mockResolvedValue({
+      source: 'live',
+      via: 'handshake',
+      fetchedAt: Date.parse(NOW_ISO),
+      models: [{ id: 'opaque-xyz', label: 'Unmatched Label' }],
+    });
+    mocks.isProviderCoolingDown.mockImplementation(async (_provider, opts) => opts?.pool === 'Claude');
+    mocks.recheckProviderQuotaCooldown.mockResolvedValue({ coolingDown: true });
+
+    const refused = expectRefusal(await prepareAuto({ difficulty: 'medium', projectPath: '/proj' }));
+    expect(refused.code).toBe('no_candidate');
+    expect(refused.decision?.candidates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ provider: 'antigravity-cli', pool: 'Claude', excluded: 'cooling_down' }),
+      expect.objectContaining({ provider: 'antigravity-cli', pool: 'Gemini', excluded: 'no_valid_mapping' }),
+    ]));
+  });
+
+  it('refuses cleanly when catalog is cold, no live model list is available, and one pool is cooling down', async () => {
+    registerProviders([makeProvider('antigravity-cli')]);
+    mocks.getOrchestratorSettings.mockReturnValue({ enabled: ['antigravity-cli'] });
+    mocks.peekHelperRoutingModel.mockReturnValue({ reason: 'missing_catalog' });
+    mocks.modelListFor.mockResolvedValue(null);
+    mocks.readProviderQuota.mockResolvedValue({
+      state: 'known',
+      source: 'cli_query',
+      asOf: NOW_ISO,
+      buckets: [
+        { group: 'Gemini', bucket: 'g-week', window: 'weekly', usedPercent: 20, resetsAt: FUTURE_ISO },
+        { group: 'Claude', bucket: 'c-week', window: 'weekly', usedPercent: 20, resetsAt: FUTURE_ISO },
+      ],
+    });
+    mocks.isProviderCoolingDown.mockImplementation(async (_provider, opts) => opts?.pool === 'Claude');
+    mocks.recheckProviderQuotaCooldown.mockResolvedValue({ coolingDown: true });
+
+    const refused = expectRefusal(await prepareAuto({ difficulty: 'medium', projectPath: '/proj' }));
+    expect(refused.code).toBe('no_candidate');
+    expect(refused.decision?.candidates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ provider: 'antigravity-cli', pool: 'Claude', excluded: 'cooling_down' }),
+      expect.objectContaining({ provider: 'antigravity-cli', pool: 'Gemini', excluded: 'no_valid_mapping' }),
+    ]));
+  });
+
+  it('refuses with quota_incomplete when catalog is cold, live model list has zero matching models, and one pool is missing its weekly bucket', async () => {
+    registerProviders([makeProvider('antigravity-cli')]);
+    mocks.getOrchestratorSettings.mockReturnValue({ enabled: ['antigravity-cli'] });
+    mocks.peekHelperRoutingModel.mockReturnValue({ reason: 'missing_catalog' });
+    mocks.modelListFor.mockResolvedValue({
+      source: 'live',
+      via: 'handshake',
+      fetchedAt: Date.parse(NOW_ISO),
+      models: [{ id: 'opaque-xyz', label: 'Unmatched Label' }],
+    });
+    mocks.readProviderQuota.mockResolvedValue({
+      state: 'known',
+      source: 'cli_query',
+      asOf: NOW_ISO,
+      buckets: [
+        { group: 'Gemini', bucket: 'g-week', window: 'weekly', usedPercent: 20, resetsAt: FUTURE_ISO },
+        { group: 'Claude', bucket: 'c-5h', window: '5h', usedPercent: 10, resetsAt: FUTURE_ISO },
+      ],
+    });
+
+    const refused = expectRefusal(await prepareAuto({ difficulty: 'medium', projectPath: '/proj' }));
+    expect(refused.code).toBe('no_candidate');
+    expect(refused.decision?.candidates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ provider: 'antigravity-cli', pool: 'Claude', excluded: 'quota_incomplete' }),
+      expect.objectContaining({ provider: 'antigravity-cli', pool: 'Gemini', excluded: 'no_valid_mapping' }),
+    ]));
+  });
+
+  it('refuses with quota_incomplete when catalog is cold, no live model list is available, and one pool is missing its weekly bucket', async () => {
+    registerProviders([makeProvider('antigravity-cli')]);
+    mocks.getOrchestratorSettings.mockReturnValue({ enabled: ['antigravity-cli'] });
+    mocks.peekHelperRoutingModel.mockReturnValue({ reason: 'missing_catalog' });
+    mocks.modelListFor.mockResolvedValue(null);
+    mocks.readProviderQuota.mockResolvedValue({
+      state: 'known',
+      source: 'cli_query',
+      asOf: NOW_ISO,
+      buckets: [
+        { group: 'Gemini', bucket: 'g-week', window: 'weekly', usedPercent: 20, resetsAt: FUTURE_ISO },
+        { group: 'Claude', bucket: 'c-5h', window: '5h', usedPercent: 10, resetsAt: FUTURE_ISO },
+      ],
+    });
+
+    const refused = expectRefusal(await prepareAuto({ difficulty: 'medium', projectPath: '/proj' }));
+    expect(refused.code).toBe('no_candidate');
+    expect(refused.decision?.candidates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ provider: 'antigravity-cli', pool: 'Claude', excluded: 'quota_incomplete' }),
+      expect.objectContaining({ provider: 'antigravity-cli', pool: 'Gemini', excluded: 'no_valid_mapping' }),
+    ]));
+  });
+
+  it('preserves an explicit unmapped custom preset model on the single-candidate path both with and without a live model list', async () => {
+    registerProviders([makeProvider('antigravity-cli')]);
+    mocks.getOrchestratorSettings.mockReturnValue({ enabled: ['antigravity-cli'] });
+    const customPreset: PresetCell = { model: 'my-custom-codename', effort: null };
+    mocks.getPresets.mockReturnValue({ 'antigravity-cli': { medium: customPreset } });
+    mocks.resolveCell.mockResolvedValue({
+      resolved: resolvedCell('my-custom-codename', null, 'custom_mapping'),
+      problems: [],
+    });
+    mocks.readProviderQuota.mockResolvedValue({
+      state: 'known',
+      source: 'cli_query',
+      asOf: NOW_ISO,
+      buckets: [
+        { group: 'Gemini Models', bucket: 'g-week', window: 'weekly', usedPercent: 20, resetsAt: FUTURE_ISO, models: ['gemini-3-pro'] },
+        { group: 'Claude and GPT models', bucket: 'c-week', window: 'weekly', usedPercent: 30, resetsAt: FUTURE_ISO, models: ['claude-sonnet-4-6'] },
+      ],
+    });
+
+    // With live model list that maps other models to pools, custom preset must NOT be silently replaced.
+    mocks.modelListFor.mockResolvedValue({
+      source: 'live',
+      via: 'handshake',
+      fetchedAt: Date.parse(NOW_ISO),
+      models: [
+        { id: 'my-custom-codename', label: 'My Custom Model' },
+        { id: 'gemini-3-pro', label: 'Gemini 3 Pro' },
+        { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
+      ],
+    });
+    const withList = await prepareAuto({ difficulty: 'medium', projectPath: '/proj' });
+    expect(withList.ok).toBe(true);
+    if (!withList.ok || !withList.plan?.pendingAuto) throw new Error('expected pendingAuto');
+    expect(withList.plan.pendingAuto.options).toHaveLength(1);
+    expect(withList.plan.pendingAuto.options[0]).toMatchObject({
+      provider: 'antigravity-cli',
+      key: 'antigravity-cli:default',
+      cell: { cell: { model: 'my-custom-codename', effort: null }, source: 'custom_mapping' },
+    });
+    expect(withList.plan.pendingAuto.options[0].pool).toBeUndefined();
+
+    // Without a live model list, custom preset is also preserved instead of returning no_candidate.
+    mocks.modelListFor.mockResolvedValue(null);
+    const withoutList = await prepareAuto({ difficulty: 'medium', projectPath: '/proj' });
+    expect(withoutList.ok).toBe(true);
+    if (!withoutList.ok || !withoutList.plan?.pendingAuto) throw new Error('expected pendingAuto');
+    expect(withoutList.plan.pendingAuto.options).toHaveLength(1);
+    expect(withoutList.plan.pendingAuto.options[0]).toMatchObject({
+      provider: 'antigravity-cli',
+      key: 'antigravity-cli:default',
+      cell: { cell: { model: 'my-custom-codename', effort: null }, source: 'custom_mapping' },
+    });
+  });
+
+  it('skips only the cooling-down pool while keeping healthy sibling pools eligible in prepareAuto', async () => {
+    registerProviders([makeProvider('antigravity-cli')]);
+    mocks.getOrchestratorSettings.mockReturnValue({ enabled: ['antigravity-cli'] });
+    mocks.peekHelperRoutingModel.mockReturnValue({ model: 'gemini-3-pro', reason: 'cached_catalog' });
+    mocks.readProviderQuota.mockResolvedValue({
+      state: 'known',
+      source: 'cli_query',
+      asOf: NOW_ISO,
+      buckets: [
+        { group: 'Gemini Models', bucket: 'g-week', window: 'weekly', usedPercent: 5, resetsAt: FUTURE_ISO, models: ['gemini-3-pro'] },
+        { group: 'Claude and GPT models', bucket: 'c-week', window: 'weekly', usedPercent: 20, resetsAt: FUTURE_ISO, models: ['claude-sonnet-4-6'] },
+      ],
+    });
+    mocks.modelListFor.mockResolvedValue({
+      source: 'live',
+      via: 'handshake',
+      fetchedAt: Date.parse(NOW_ISO),
+      models: [
+        { id: 'gemini-3-pro', label: 'Gemini 3 Pro' },
+        { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
+      ],
+    });
+    mocks.isProviderCoolingDown.mockImplementation(async (_provider, opts) => opts?.pool === 'Claude and GPT models');
+    mocks.recheckProviderQuotaCooldown.mockResolvedValue({ coolingDown: true });
+
+    const result = await prepareAuto({ difficulty: 'medium', projectPath: '/proj' });
+    expect(result.ok).toBe(true);
+    if (!result.ok || !result.plan?.pendingAuto) throw new Error('expected pendingAuto');
+    expect(result.plan.pendingAuto.options.map((o) => o.pool)).toEqual(['Gemini Models']);
+    expect(result.plan.pendingAuto.poolSkips).toEqual([
+      { provider: 'antigravity-cli', pool: 'Claude and GPT models', code: 'cooling_down' },
+    ]);
+  });
+
+  it('uses fresh Date.now() after async pool cooldown recovery and cold live quota reads so newer asOf readings are not dropped as quota_incomplete', async () => {
+    registerProviders([makeProvider('antigravity-cli')]);
+    mocks.getOrchestratorSettings.mockReturnValue({ enabled: ['antigravity-cli'] });
+    mocks.peekHelperRoutingModel.mockReturnValue({ model: 'gemini-3-pro', reason: 'cached_catalog' });
+    mocks.modelListFor.mockResolvedValue({
+      source: 'live',
+      via: 'handshake',
+      fetchedAt: Date.parse(NOW_ISO),
+      models: [
+        { id: 'gemini-3-pro', label: 'Gemini 3 Pro' },
+        { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
+      ],
+    });
+
+    // Case 1: Cold live read takes +50ms, returning asOf = NOW + 50ms, then pool cooldown recheck
+    // takes another +50ms, clearing the cooldown and returning a fresh reading with asOf = NOW + 100ms.
+    let readCall = 0;
+    mocks.readProviderQuota.mockImplementation(async () => {
+      readCall++;
+      if (readCall === 1) {
+        vi.setSystemTime(Date.parse(NOW_ISO) + 50);
+        return {
+          state: 'known',
+          source: 'cli_query',
+          asOf: new Date(Date.now()).toISOString(),
+          buckets: [
+            { group: 'Gemini Models', bucket: 'g-week', window: 'weekly', usedPercent: 5, resetsAt: FUTURE_ISO, models: ['gemini-3-pro'] },
+            { group: 'Claude and GPT models', bucket: 'c-week', window: 'weekly', usedPercent: 100, resetsAt: FUTURE_ISO, models: ['claude-sonnet-4-6'] },
+          ],
+        };
+      }
+      vi.setSystemTime(Date.parse(NOW_ISO) + 100);
+      return {
+        state: 'known',
+        source: 'cli_query',
+        asOf: new Date(Date.now()).toISOString(),
+        buckets: [
+          { group: 'Gemini Models', bucket: 'g-week', window: 'weekly', usedPercent: 5, resetsAt: FUTURE_ISO, models: ['gemini-3-pro'] },
+          { group: 'Claude and GPT models', bucket: 'c-week', window: 'weekly', usedPercent: 15, resetsAt: FUTURE_ISO, models: ['claude-sonnet-4-6'] },
+        ],
+      };
+    });
+    mocks.isProviderCoolingDown.mockImplementation(async (_provider, opts) => opts?.pool === 'Claude and GPT models');
+    mocks.recheckProviderQuotaCooldown.mockImplementation(async (_provider, opts) => {
+      if (opts?.pool === 'Claude and GPT models') {
+        return { coolingDown: false, clearedReason: 'below_ceiling' };
+      }
+      return { coolingDown: true };
+    });
+
+    const result = await prepareAuto({ difficulty: 'medium', projectPath: '/proj' });
+    expect(result.ok).toBe(true);
+    if (!result.ok || !result.plan?.pendingAuto) throw new Error('expected pendingAuto');
+    expect(result.plan.pendingAuto.options).toEqual([
+      expect.objectContaining({
+        provider: 'antigravity-cli',
+        pool: 'Gemini Models',
+        quota: expect.objectContaining({ state: 'known', weekly: { usedPercent: 5, resetsAt: FUTURE_ISO } }),
+      }),
+      expect.objectContaining({
+        provider: 'antigravity-cli',
+        pool: 'Claude and GPT models',
+        quota: expect.objectContaining({ state: 'known', weekly: { usedPercent: 15, resetsAt: FUTURE_ISO } }),
+      }),
+    ]);
+    expect(result.plan.pendingAuto.poolSkips).toBeUndefined();
+    expect(result.plan.pendingAuto.cooldownCleared).toEqual({ 'antigravity-cli': 'below_ceiling' });
+  });
+});
+
+describe('prepareAuto quota read timing', () => {
+  const readTakesAWhile = (stampOffsetMs: number) => async (): Promise<QuotaView> => {
+    vi.setSystemTime(Date.now() + 1_500);
+    const asOf = new Date(Date.now() + stampOffsetMs).toISOString();
+    return knownQuota({
+      asOf,
+      buckets: [
+        { group: 'Gemini', bucket: 'g-week', window: 'weekly', usedPercent: 20, resetsAt: FUTURE_ISO },
+        { group: 'Gemini', bucket: 'g-5h', window: '5h', usedPercent: 10, resetsAt: FUTURE_ISO },
+      ],
+    });
+  };
+
+  beforeEach(() => {
+    registerProviders([makeProvider('antigravity-cli')]);
+    mocks.getOrchestratorSettings.mockReturnValue({ enabled: ['antigravity-cli'] });
+  });
+
+  it('accepts a reading stamped while the quota read was in flight', async () => {
+    mocks.readProviderQuota.mockImplementation(readTakesAWhile(0));
+
+    const result = await prepareAuto({ difficulty: 'medium', projectPath: '/proj' });
+    expect(result.ok).toBe(true);
+    if (!result.ok || !result.plan?.pendingAuto) throw new Error('expected pendingAuto');
+    expect(result.plan.pendingAuto.options.map((o) => o.key)).toEqual(['antigravity-cli:default']);
+    expect(result.plan.pendingAuto.options[0].quota.state).toBe('known');
+  });
+
+  it('still rejects a reading dated after the read finished', async () => {
+    mocks.readProviderQuota.mockImplementation(readTakesAWhile(60 * 60_000));
+
+    const refused = expectRefusal(await prepareAuto({ difficulty: 'medium', projectPath: '/proj' }));
+    expect(refused.code).toBe('no_candidate');
   });
 });

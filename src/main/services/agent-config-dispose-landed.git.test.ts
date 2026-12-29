@@ -1,3 +1,4 @@
+import { copyGitFixture, GIT_FIXTURE_FORMAT } from '../../../test/git-fixture';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'child_process';
@@ -150,7 +151,7 @@ function seedDefaultFamily(helperExtra: Partial<DurableAgentConfig> = {}, startR
   return { orch, helper };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   clearAgentConfigCache();
   hoisted.running.clear();
   hoisted.onKill = null;
@@ -163,10 +164,8 @@ beforeEach(() => {
   project = path.join(root, 'project');
   otherClone = path.join(root, 'other');
 
-  git(['init', '-q', '--bare', '-b', 'main', remote], root);
-  fs.mkdirSync(project);
-  git(['init', '-q', '-b', 'main'], project);
-  writeAndCommit(project, 'app.txt', 'line1\nline2\nline3\n', 'initial commit');
+  git(['init', '-q', '--bare', GIT_FIXTURE_FORMAT, '-b', 'main', remote], root);
+  await copyGitFixture(project, { files: { 'app.txt': 'line1\nline2\nline3\n' }, message: 'initial commit' });
   git(['remote', 'add', 'origin', remote], project);
   git(['push', '-q', '-u', 'origin', 'main'], project);
   git(['remote', 'set-head', 'origin', 'main'], project);
@@ -209,6 +208,7 @@ describe('files Clubhouse delivered into the helper\'s worktree', () => {
     seedDefaultFamily();
     const wt = worktreePathFor('helper');
     const exclude = path.join(project, '.git', 'info', 'exclude');
+    fs.mkdirSync(path.dirname(exclude), { recursive: true });
     fs.appendFileSync(exclude, `\n${(await rootFileExcludes(wt, new ClaudeCodeProvider())).join('\n')}\n`);
     for (const [rel, content] of [['CLAUDE.md', 'You are a helper.\n'], ['.mcp.json', JSON.stringify({ mcpServers: {} })]]) {
       fs.writeFileSync(path.join(wt, rel), content);

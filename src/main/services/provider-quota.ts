@@ -67,6 +67,7 @@ interface SettledRead {
   startedAt: number;
   outcome: PlanQuotaReading['kind'] | 'failed';
   clearedQuotaCooldownReason?: QuotaCooldownClearReason;
+  clearedPoolCooldownReasons?: Record<string, QuotaCooldownClearReason>;
 }
 
 interface Cooldown {
@@ -103,6 +104,8 @@ interface QuotaEntry {
    * others can't.
    */
   cooldowns: Partial<Record<StartFailureClass, Cooldown>>;
+  /** Per-pool quota cooldowns for multi-pool providers (keeps sibling pools eligible). */
+  quotaPoolCooldowns: Record<string, Cooldown>;
 }
 
 export type ProviderQuotaSignal =
@@ -191,10 +194,36 @@ export function maskSyntheticQuotaView(providerId: string, view: QuotaView): Quo
 function entryFor(providerId: string): QuotaEntry {
   let entry = entries.get(providerId);
   if (!entry) {
-    entry = { windows: [], source: 'none', cooldowns: {} };
+    entry = { windows: [], source: 'none', cooldowns: {}, quotaPoolCooldowns: {} };
     entries.set(providerId, entry);
   }
   return entry;
+}
+
+export interface CooldownScopeOptions {
+  pool?: string;
+  model?: string;
+  /** When true, include any active pool-scoped cooldown for conservative unscoped checks. */
+  anyPool?: boolean;
+}
+
+function resolveCooldownPool(entry: QuotaEntry, options?: CooldownScopeOptions): string | undefined {
+  if (options?.pool) return options.pool;
+  if (!options?.model) return undefined;
+  const buckets = entry.windows
+    .filter((w) => w.name === 'agy_bucket' && w.group)
+    .map((w) => ({ group: w.group!, ...(w.models && { models: w.models }) }));
+  if (buckets.length === 0) return undefined;
+  return antigravityGroupForModel(options.model, buckets);
+}
+
+function hasMultipleWindowPools(entry: QuotaEntry): boolean {
+  const groups = new Set<string>();
+  for (const w of entry.windows) {
+    if (w.name === 'agy_bucket' && w.group) groups.add(w.group);
+    if (groups.size >= 2) return true;
+  }
+  return false;
 }
 
 /** Structural plan/account fingerprint from a quota entry; changes on plan/tier/login transitions (#4706). */
@@ -285,6 +314,24 @@ function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> 
           meta: { provider: providerId, reason: clearedQuotaCooldownReason },
         });
       }
+      const clearedPoolCooldownReasons: Record<string, QuotaCooldownClearReason> = {};
+      for (const [pool, poolCooldown] of Object.entries(entry.quotaPoolCooldowns)) {
+        if (poolCooldown.until <= now) {
+          delete entry.quotaPoolCooldowns[pool];
+          continue;
+        }
+        if (reading.kind === 'windows' && poolCooldown.at < startedAt) {
+          const poolProjected = poolQuota(providerId, view, pool, now).quota;
+          const reason = quotaCooldownClearReason(poolCooldown, poolProjected);
+          if (reason) {
+            delete entry.quotaPoolCooldowns[pool];
+            clearedPoolCooldownReasons[pool] = reason;
+            appLog('core:orchestrator', 'info', 'Cleared provider quota cooldown from fresh reading', {
+              meta: { provider: providerId, pool, reason },
+            });
+          }
+        }
+      }
       helperQuotaRead(providerId, projected.state, true);
       observeQuotaPacingSample(providerId, projected, entry.calibrationPlan, now);
       recordQuotaSample(providerId, projected);
@@ -298,6 +345,7 @@ function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> 
         startedAt,
         outcome: reading.kind,
         ...(clearedQuotaCooldownReason && { clearedQuotaCooldownReason }),
+        ...(Object.keys(clearedPoolCooldownReasons).length > 0 && { clearedPoolCooldownReasons }),
       };
     })
     .catch((err: unknown): SettledRead => {
@@ -510,36 +558,50 @@ export function classifyStartFailure(err: unknown): StartFailureClass {
 }
 
 /** When the last of the limits already known to be reached comes back. */
-function knownReachedReset(entry: QuotaEntry, now: number): number | undefined {
+function knownReachedReset(entry: QuotaEntry, now: number, pool?: string): number | undefined {
   return entry.windows
-    .filter((w) => w.limitReached && !w.syntheticReset && w.resetsAt !== undefined && w.resetsAt > now)
+    .filter((w) => w.limitReached && !w.syntheticReset && w.resetsAt !== undefined && w.resetsAt > now
+      && (pool === undefined || (w.name === 'agy_bucket' && w.group === pool)))
     .map((w) => w.resetsAt!)
     .sort((a, b) => b - a)[0];
 }
 
 /**
- * Auto leaves this provider alone for a fixed while. Runtime rate limits
- * are cooldown evidence, not evidence that any plan window is exhausted.
- * Only quota readings update plan windows. Never throws.
+ * Auto leaves this provider (or a specific quota pool on a multi-pool provider)
+ * alone for a fixed while. Runtime rate limits are cooldown evidence, not
+ * evidence that any plan window is exhausted. Only quota readings update plan
+ * windows. Never throws.
  */
-export async function noteProviderFailure(providerId: string, kind: StartFailureClass, resetsAt?: number): Promise<void> {
+export async function noteProviderFailure(
+  providerId: string,
+  kind: StartFailureClass,
+  resetsAt?: number,
+  options?: CooldownScopeOptions,
+): Promise<void> {
   try {
     const entry = entryFor(providerId);
     const now = Date.now();
+    const resolvedPool = kind === 'quota' ? resolveCooldownPool(entry, options) : undefined;
+    const poolScope = resolvedPool !== undefined && (options?.pool !== undefined || hasMultipleWindowPools(entry))
+      ? resolvedPool
+      : undefined;
     // A limit we already know is reached says when it comes back.
     const knownReset = kind === 'quota'
-      ? resetsAt ?? knownReachedReset(entry, now)
+      ? resetsAt ?? knownReachedReset(entry, now, poolScope)
       : undefined;
     const until = knownReset && knownReset > now ? knownReset : now + COOLDOWN_MS[kind];
     if (kind === 'quota') {
       const activeWindows = entry.windows.filter((w) =>
         (w.resetsAt === undefined || w.resetsAt > now)
-        && (w.name === '5h' || w.name === 'week' || (w.name === 'agy_bucket' && antigravityBucketWindowName(w.window ?? '') !== null)));
+        && (poolScope !== undefined
+          ? w.name === 'agy_bucket' && w.group === poolScope && antigravityBucketWindowName(w.window ?? '') !== null
+          : w.name === '5h' || w.name === 'week' || (w.name === 'agy_bucket' && antigravityBucketWindowName(w.window ?? '') !== null)));
       const target = [...activeWindows].sort((a, b) =>
         Number(!!b.limitReached) - Number(!!a.limitReached)
         || (b.usedPercent ?? -1) - (a.usedPercent ?? -1)
         || (b.resetsAt ?? 0) - (a.resetsAt ?? 0))[0];
-      const prev = entry.cooldowns.quota && entry.cooldowns.quota.until > now ? entry.cooldowns.quota : undefined;
+      const current = poolScope !== undefined ? entry.quotaPoolCooldowns[poolScope] : entry.cooldowns.quota;
+      const prev = current && current.until > now ? current : undefined;
       // Take (limitingWindow, anchoredReset, usedPercent) solely from the current
       // matching fresh window; never inherit prev's anchor or attach on a mismatched reset.
       const anchors = target !== undefined
@@ -548,7 +610,7 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
         && now - target.asOf <= QUOTA_STALE_MS
         && (resetsAt === undefined || target.resetsAt === undefined || sameReset(target.resetsAt, resetsAt, REPORTED_RESET_TOLERANCE_MS));
       const usedPercent = Number.isFinite(target?.usedPercent) ? target?.usedPercent : undefined;
-      entry.cooldowns.quota = {
+      const next: Cooldown = {
         until: Math.max(prev?.until ?? 0, until),
         at: now,
         ...(anchors && (target.resetsAt !== undefined || usedPercent !== undefined) && {
@@ -557,6 +619,8 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
           ...(usedPercent !== undefined && { usedPercent }),
         }),
       };
+      if (poolScope !== undefined) entry.quotaPoolCooldowns[poolScope] = next;
+      else entry.cooldowns.quota = next;
     } else {
       entry.cooldowns[kind] = { until: Math.max(entry.cooldowns[kind]?.until ?? 0, until), at: now };
     }
@@ -567,18 +631,30 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
   }
 }
 
-function activeCooldowns(entry: QuotaEntry, now: number): Cooldown[] {
-  return Object.values(entry.cooldowns).filter((cooldown) => cooldown.until > now);
+function activeCooldowns(entry: QuotaEntry, now: number, scope?: CooldownScopeOptions): Cooldown[] {
+  const active = Object.values(entry.cooldowns).filter((cooldown) => cooldown.until > now);
+  if (scope?.anyPool === true) {
+    for (const poolCooldown of Object.values(entry.quotaPoolCooldowns)) {
+      if (poolCooldown.until > now) active.push(poolCooldown);
+    }
+    return active;
+  }
+  const pool = resolveCooldownPool(entry, scope);
+  if (pool !== undefined) {
+    const poolCooldown = entry.quotaPoolCooldowns[pool];
+    if (poolCooldown && poolCooldown.until > now) active.push(poolCooldown);
+  }
+  return active;
 }
 
-export async function isProviderCoolingDown(providerId: string): Promise<boolean> {
-  return isProviderCoolingDownNow(providerId);
+export async function isProviderCoolingDown(providerId: string, options?: CooldownScopeOptions): Promise<boolean> {
+  return isProviderCoolingDownNow(providerId, Date.now(), options);
 }
 
 /** Synchronous with the reservation/load pass under the helper start lock. */
-export function isProviderCoolingDownNow(providerId: string, now = Date.now()): boolean {
+export function isProviderCoolingDownNow(providerId: string, now = Date.now(), options?: CooldownScopeOptions): boolean {
   const entry = entries.get(providerId);
-  return !!entry && activeCooldowns(entry, now).length > 0;
+  return !!entry && activeCooldowns(entry, now, options).length > 0;
 }
 
 export interface QuotaCooldownRecheckResult {
@@ -587,22 +663,31 @@ export interface QuotaCooldownRecheckResult {
 }
 
 /**
- * For Auto candidate evaluation: when a provider is cooling down for quota only
- * (never login or availability), take or force a rate-limited fresh quota read
- * through the existing provider-quota path when the cached read is older than
- * the cooldown, the cache has expired, or a newer session reading shows room.
- * Never throws.
+ * For Auto candidate evaluation: when a provider (or specific pool) is cooling
+ * down for quota only (never login or availability), take or force a rate-limited
+ * fresh quota read through the existing provider-quota path when the cached read
+ * is older than the cooldown, the cache has expired, or a newer session reading
+ * shows room. Never throws.
  */
 export async function recheckProviderQuotaCooldown(
   providerId: string,
-  options: { budgetMs?: number } = {},
+  options: { budgetMs?: number; pool?: string; model?: string } = {},
 ): Promise<QuotaCooldownRecheckResult> {
   try {
     const entry = entryFor(providerId);
     const now = Date.now();
-    const active = activeCooldowns(entry, now);
-    const quotaCooldown = active.find((cooldown) => cooldown === entry.cooldowns.quota);
-    if (!quotaCooldown || active.length > 1) return { coolingDown: active.length > 0 };
+    const targetPool = resolveCooldownPool(entry, options);
+    const scope = targetPool !== undefined ? { pool: targetPool } : undefined;
+    const providerActive = activeCooldowns(entry, now);
+    const nonQuotaActive = providerActive.some((cooldown) => cooldown !== entry.cooldowns.quota);
+    if (nonQuotaActive) return { coolingDown: true };
+
+    const poolCooldown = targetPool !== undefined
+      ? (entry.quotaPoolCooldowns[targetPool]?.until ?? 0) > now ? entry.quotaPoolCooldowns[targetPool] : undefined
+      : undefined;
+    const unscopedQuotaCooldown = entry.cooldowns.quota && entry.cooldowns.quota.until > now ? entry.cooldowns.quota : undefined;
+    const quotaCooldown = poolCooldown ?? unscopedQuotaCooldown;
+    if (!quotaCooldown) return { coolingDown: false };
 
     const provider = getProvider(providerId as OrchestratorId);
     if (!provider?.readPlanQuota) return { coolingDown: true };
@@ -610,10 +695,13 @@ export async function recheckProviderQuotaCooldown(
     const waitForRead = async (read: Promise<SettledRead>): Promise<QuotaCooldownRecheckResult> => {
       const settled = await settleWithin(read, options.budgetMs ?? QUOTA_READ_BUDGET_MS);
 
-      const coolingDown = isProviderCoolingDownNow(providerId);
+      const coolingDown = isProviderCoolingDownNow(providerId, Date.now(), scope);
+      const clearedReason = targetPool !== undefined
+        ? settled?.clearedPoolCooldownReasons?.[targetPool] ?? settled?.clearedQuotaCooldownReason
+        : settled?.clearedQuotaCooldownReason;
       return {
         coolingDown,
-        ...(!coolingDown && settled?.clearedQuotaCooldownReason && { clearedReason: settled.clearedQuotaCooldownReason }),
+        ...(!coolingDown && clearedReason && { clearedReason }),
       };
     };
 
@@ -627,8 +715,11 @@ export async function recheckProviderQuotaCooldown(
     const sessionNewerThanRead = newestWindowAsOf !== undefined
       && (entry.readAt === undefined || newestWindowAsOf > entry.readAt)
       && newestWindowAsOf > quotaCooldown.at;
+    const projectedForScope = targetPool !== undefined
+      ? poolQuota(providerId, viewOf(entry, now), targetPool, now).quota
+      : antigravityAutoQuota(providerId, viewOf(entry, now), now);
     const sessionShowsRoom = sessionNewerThanRead
-      && quotaCooldownClearReason(quotaCooldown, antigravityAutoQuota(providerId, viewOf(entry, now), now)) !== undefined;
+      && quotaCooldownClearReason(quotaCooldown, projectedForScope) !== undefined;
     const recheckBackingOff = entry.cooldownRecheckAt !== undefined && now - entry.cooldownRecheckAt < QUOTA_COOLDOWN_RECHECK_MS;
 
     if (!cacheExpired && (recheckBackingOff || (!readingOlderThanCooldown && !sessionShowsRoom))) {
@@ -642,7 +733,7 @@ export async function recheckProviderQuotaCooldown(
     appLog('core:orchestrator', 'warn', 'Could not recheck quota cooldown', {
       meta: { provider: providerId, error: err instanceof Error ? err.name : 'unknown' },
     });
-    return { coolingDown: isProviderCoolingDownNow(providerId) };
+    return { coolingDown: isProviderCoolingDownNow(providerId, Date.now(), options) };
   }
 }
 
@@ -658,7 +749,7 @@ export async function providerStartWarning(providerId: string, model?: string): 
   try {
     const entry = entryFor(providerId);
     const now = Date.now();
-    const cooling = activeCooldowns(entry, now);
+    const cooling = activeCooldowns(entry, now, model ? { model } : undefined);
     if (cooling.length > 0) {
       return {
         code: 'cooling_down',
@@ -688,7 +779,7 @@ export async function providerStartWarning(providerId: string, model?: string): 
     const { state, asOf } = raw;
     const mixed = mixedPoolSummary(providerId, raw, now);
     if (mixed) return {
-      code: 'quota_exhausted', asOf,
+      code: state === 'exhausted' ? 'quota_exhausted' : 'quota_near_limit', asOf,
       message: `${exhaustedPoolText(mixed.exhausted)} Other models on ${providerId} still have quota. The helper is started as asked.`,
     };
     if (state === 'exhausted') return { code: 'quota_exhausted', asOf, message: `${providerId} reports its plan limit reached. The helper is started on it anyway, as asked, and may stop right away.` };
@@ -731,8 +822,12 @@ export function watchSessionQuota(options: { backgroundSampling?: boolean } = {}
       if (kind && running?.orchestrator) {
         const now = Date.now();
         const providerId = running.orchestrator;
-        const knownReset = kind === 'quota' ? knownReachedReset(entryFor(providerId), now) : undefined;
-        void noteProviderFailure(providerId, kind);
+        const model = typeof running.model === 'string' && running.model ? running.model : undefined;
+        const entry = entryFor(providerId);
+        const resolvedPool = kind === 'quota' ? resolveCooldownPool(entry, model ? { model } : undefined) : undefined;
+        const poolScope = resolvedPool !== undefined && hasMultipleWindowPools(entry) ? resolvedPool : undefined;
+        const knownReset = kind === 'quota' ? knownReachedReset(entry, now, poolScope) : undefined;
+        void noteProviderFailure(providerId, kind, undefined, model ? { model } : undefined);
         if (kind === 'quota' && data.willRetry !== true) {
           quotaSignalListeners.emitToCurrent({
             kind: 'runtime_rate_limited',

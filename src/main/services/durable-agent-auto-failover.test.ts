@@ -8,7 +8,7 @@ import type { ProviderQuotaSignal } from './provider-quota';
 const M = vi.hoisted(() => {
   const quotaListeners = new Set<(s: ProviderQuotaSignal) => void>();
   const chatListeners = new Set<(e: ChatEvent) => void>();
-  const registrations = new Map<string, { projectPath: string; cwd: string; orchestrator: string; runtime: 'chat' | 'pty' }>();
+  const registrations = new Map<string, { projectPath: string; cwd: string; orchestrator: string; runtime: 'chat' | 'pty'; model?: string | null }>();
   const configs = new Map<string, DurableAgentConfig>();
   return {
     now: Date.UTC(2026, 11, 5, 14, 0, 0),
@@ -16,6 +16,7 @@ const M = vi.hoisted(() => {
     chatListeners,
     registrations,
     configs,
+    sessionControlEvents: [] as ChatEvent[],
     runtimeState: 'idle' as string,
     pendingSnapshot: {
       pendingPermissionIds: [] as string[],
@@ -77,6 +78,7 @@ vi.mock('./agent-runtime', () => ({
       isRunning: () => true,
       getState: () => M.runtimeState,
       getSessionId: () => M.transcriptSessionId,
+      getSessionControlEvents: () => M.sessionControlEvents,
       getPendingSnapshot: () => ({ ...M.pendingSnapshot }),
       freezeQueueForStop: () => ({
         snapshot: () => ({ ...M.pendingSnapshot }),
@@ -161,6 +163,7 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
     M.chatListeners.clear();
     M.registrations.clear();
     M.configs.clear();
+    M.sessionControlEvents = [];
     M.freezeReleased = [];
     M.runtimeState = 'idle';
     M.pendingSnapshot = {
@@ -474,5 +477,191 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
       }),
     );
     expect(M.telemetrySwitched).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed' }));
+  });
+
+  it('passes live runningModel to resolveDurableAgentWakeProvider preferring activeModel, then session control events, then registration.model without falling back past explicit null', async () => {
+    M.selection = { action: 'stay', provider: 'antigravity-cli', reason: 'current_healthy', policyVersion: 1, evaluations: [] };
+    M.registrations.set('agent-1', {
+      projectPath: '/proj',
+      cwd: '/proj/.clubhouse/agents/lead',
+      orchestrator: 'antigravity-cli',
+      runtime: 'chat',
+      model: 'claude-sonnet-4-6',
+    });
+    M.configs.set('agent-1', makeConfig({ orchestrator: 'antigravity-cli', model: 'claude-opus-4-6' }));
+
+    stop = startDurableAgentAutoFailover({ now: () => M.now });
+
+    // 1. Live activeModel wins over registration.model and saved config.model (mid-session model switch)
+    M.pendingSnapshot = { ...M.pendingSnapshot, activeModel: 'gemini-3-pro' };
+    for (const l of M.quotaListeners) l({ kind: 'quota_updated', providerId: 'antigravity-cli', source: 'cli_query', now: M.now });
+    await flushMicrotasks();
+    expect(M.resolveWake).toHaveBeenLastCalledWith(expect.objectContaining({
+      currentProvider: 'antigravity-cli',
+      runningModel: 'gemini-3-pro',
+    }));
+
+    // 2. Explicit activeModel: null is preserved (must NOT fall back to reg.model or saved config.model)
+    M.pendingSnapshot = { ...M.pendingSnapshot, activeModel: null };
+    for (const l of M.quotaListeners) l({ kind: 'quota_updated', providerId: 'antigravity-cli', source: 'cli_query', now: M.now });
+    await flushMicrotasks();
+    expect(M.resolveWake).toHaveBeenLastCalledWith(expect.objectContaining({
+      currentProvider: 'antigravity-cli',
+      runningModel: null,
+    }));
+
+    // 3. Omitted activeModel uses session control events before reg.model
+    const { activeModel: _drop, ...withoutActive } = M.pendingSnapshot;
+    M.pendingSnapshot = withoutActive;
+    M.sessionControlEvents = [
+      { type: 'session_info', data: { model: 'claude-sonnet-4-6' } } as unknown as ChatEvent,
+      { type: 'model_changed', data: { modelId: 'gemini-3-flash' } } as unknown as ChatEvent,
+    ];
+    for (const l of M.quotaListeners) l({ kind: 'quota_updated', providerId: 'antigravity-cli', source: 'cli_query', now: M.now });
+    await flushMicrotasks();
+    expect(M.resolveWake).toHaveBeenLastCalledWith(expect.objectContaining({
+      currentProvider: 'antigravity-cli',
+      runningModel: 'gemini-3-flash',
+    }));
+
+    // 4. Omitted activeModel and no control events falls back to reg.model
+    M.sessionControlEvents = [];
+    for (const l of M.quotaListeners) l({ kind: 'quota_updated', providerId: 'antigravity-cli', source: 'cli_query', now: M.now });
+    await flushMicrotasks();
+    expect(M.resolveWake).toHaveBeenLastCalledWith(expect.objectContaining({
+      currentProvider: 'antigravity-cli',
+      runningModel: 'claude-sonnet-4-6',
+    }));
+  });
+
+  it('executes same-CLI sibling pool failover cleanly without mutating saved config', async () => {
+    M.registrations.set('agent-1', {
+      projectPath: '/proj',
+      cwd: '/proj/.clubhouse/agents/lead',
+      orchestrator: 'antigravity-cli',
+      runtime: 'chat',
+      model: 'claude-sonnet-4-6',
+    });
+    M.configs.set('agent-1', makeConfig({
+      orchestrator: 'antigravity-cli',
+      model: 'default',
+      effort: undefined,
+      autoRouting: { enabled: true, providerOrder: ['antigravity-cli', 'codex-cli'], level: 'hard' },
+    }));
+    M.pendingSnapshot = {
+      pendingPermissionIds: [],
+      pendingQuestionIds: [],
+      queuedMessages: [{ messageId: 'q1', source: 'user', queuedAt: M.now, text: 'Finish same-CLI pool switch' }],
+      hasActiveTurn: true,
+      inFlightToolCount: 0,
+      activeModel: 'claude-sonnet-4-6',
+    };
+    M.runtimeState = 'error';
+    M.selection = {
+      action: 'switch',
+      provider: 'antigravity-cli',
+      model: 'gemini-3-pro',
+      effort: null,
+      level: 'hard',
+      presetSource: 'builtin_mapping',
+      verified: true,
+      reason: 'current_quota_exhausted',
+      pool: 'Gemini Models',
+      policyVersion: 1,
+      evaluations: [],
+    };
+
+    stop = startDurableAgentAutoFailover({ now: () => M.now });
+    for (const l of M.quotaListeners) {
+      l({ kind: 'runtime_rate_limited', providerId: 'antigravity-cli', agentId: 'agent-1', now: M.now });
+    }
+    await flushMicrotasks();
+
+    expect(M.savePreservedQueue).toHaveBeenCalledWith('agent-1', M.pendingSnapshot.queuedMessages);
+    expect(M.updateDurableConfig).toHaveBeenNthCalledWith(
+      1,
+      '/proj',
+      'agent-1',
+      {
+        providerMove: expect.objectContaining({
+          previousProvider: 'antigravity-cli',
+          previousModel: 'claude-sonnet-4-6',
+          targetProvider: 'antigravity-cli',
+          reason: 'auto_failover:current_quota_exhausted',
+          bootstrapPending: true,
+        }),
+      },
+    );
+    expect(M.killAgent).toHaveBeenCalledWith('agent-1', '/proj', 'antigravity-cli', 'agent_tool', expect.objectContaining({ waitForExit: true }));
+    expect(M.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({
+      agentId: 'agent-1',
+      orchestrator: 'antigravity-cli',
+      model: 'gemini-3-pro',
+      resume: false,
+      mission: '[BOOTSTRAP SUMMARY]',
+      autoFailoverSwitch: true,
+    }));
+    expect(M.noteNextStartNotice).toHaveBeenCalledWith(
+      'agent-1',
+      expect.objectContaining({
+        code: 'auto_provider_switched',
+        level: 'info',
+        message: expect.stringMatching(/within Antigravity.*Gemini Models/i),
+      }),
+    );
+    expect(M.noteAutoSwitch).toHaveBeenCalledWith('agent-1', M.now);
+    expect(M.removePreservedQueueMessages).toHaveBeenCalledWith('agent-1', ['q1']);
+    for (const call of M.updateDurableConfig.mock.calls) {
+      const writtenPatch = call[2] as Record<string, unknown>;
+      expect(writtenPatch).not.toHaveProperty('orchestrator');
+      expect(writtenPatch).not.toHaveProperty('model');
+      expect(writtenPatch).not.toHaveProperty('effort');
+    }
+  });
+
+  it('skips same-CLI no-op switch when target model matches live running model or is default', async () => {
+    M.registrations.set('agent-1', {
+      projectPath: '/proj',
+      cwd: '/proj/.clubhouse/agents/lead',
+      orchestrator: 'antigravity-cli',
+      runtime: 'chat',
+      model: 'claude-sonnet-4-6',
+    });
+    M.configs.set('agent-1', makeConfig({
+      orchestrator: 'antigravity-cli',
+      model: 'claude-sonnet-4-6',
+      autoRouting: { enabled: true, providerOrder: ['antigravity-cli', 'codex-cli'], level: 'hard' },
+    }));
+    M.pendingSnapshot.activeModel = 'claude-sonnet-4-6';
+    M.selection = {
+      action: 'switch',
+      provider: 'antigravity-cli',
+      model: 'claude-sonnet-4-6',
+      effort: null,
+      level: 'hard',
+      presetSource: 'builtin_mapping',
+      verified: true,
+      reason: 'current_quota_exhausted',
+      policyVersion: 1,
+      evaluations: [],
+    };
+
+    stop = startDurableAgentAutoFailover({ now: () => M.now });
+    for (const l of M.quotaListeners) {
+      l({ kind: 'quota_updated', providerId: 'antigravity-cli', source: 'cli_query', now: M.now });
+    }
+    await flushMicrotasks();
+
+    expect(M.killAgent).not.toHaveBeenCalled();
+    expect(M.spawnAgent).not.toHaveBeenCalled();
+
+    M.selection = { ...M.selection, model: 'default' };
+    for (const l of M.quotaListeners) {
+      l({ kind: 'quota_updated', providerId: 'antigravity-cli', source: 'cli_query', now: M.now });
+    }
+    await flushMicrotasks();
+
+    expect(M.killAgent).not.toHaveBeenCalled();
+    expect(M.spawnAgent).not.toHaveBeenCalled();
   });
 });

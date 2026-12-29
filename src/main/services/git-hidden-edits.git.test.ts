@@ -1,3 +1,4 @@
+import { copyGitFixture, GIT_FIXTURE_FORMAT } from '../../../test/git-fixture';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'child_process';
@@ -77,7 +78,7 @@ function agentRow(id = HELPER_ID): DurableAgentConfig | undefined {
   return rows.find((r) => r.id === id);
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   clearAgentConfigCache();
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-hidden-git-'));
   base.dir = path.join(root, 'base');
@@ -90,20 +91,16 @@ beforeEach(() => {
   for (const key of IDENTITY_ENV_KEYS) delete process.env[key];
 
   project = path.join(root, 'project');
-  fs.mkdirSync(project);
-  git(['init', '-q']);
-  git(['checkout', '-q', '-b', 'main']);
-  git(['config', 'core.autocrlf', 'false']);
-  git(['config', 'commit.gpgsign', 'false']);
-  git(['config', 'user.name', 'Clubhouse Test']);
-  git(['config', 'user.email', 'test@example.com']);
-  writeFile(project, '.gitignore', '.clubhouse/\n');
-  writeFile(project, 'README.md', 'readme\n');
-  writeFile(project, 'src/config.ts', 'export const env = "prod";\n');
-  writeFile(project, 'src/other.ts', 'export const other = 1;\n');
-  writeFile(project, 'sparse/only.txt', 'sparse content\n');
-  git(['add', '-A']);
-  git(['commit', '-q', '-m', 'init']);
+  await copyGitFixture(project, {
+    message: 'init',
+    files: {
+      '.gitignore': '.clubhouse/\n',
+      'README.md': 'readme\n',
+      'src/config.ts': 'export const env = "prod";\n',
+      'src/other.ts': 'export const other = 1;\n',
+      'sparse/only.txt': 'sparse content\n',
+    },
+  });
 
   const orchWt = path.join(project, '.clubhouse', 'agents', 'orch');
   wt = path.join(project, '.clubhouse', 'agents', 'helper');
@@ -425,7 +422,7 @@ describe('save-before-delete refuses hidden edits without committing or deleting
     MODES.flatMap((m) => (['skip-worktree', 'assume-unchanged'] as const).map((mark) => ({ ...m, mark }))),
   )('$name refuses edited --$mark file, creates no objects/commits/branches, and keeps files intact', async ({ run, branch, mark }) => {
     const remote = path.join(root, 'remote.git');
-    git(['init', '-q', '--bare', remote], root);
+    git(['init', '-q', '--bare', GIT_FIXTURE_FORMAT, remote], root);
     git(['remote', 'add', 'origin', remote]);
 
     git(['update-index', `--${mark}`, 'src/config.ts'], wt);
@@ -461,7 +458,7 @@ describe('save-before-delete refuses hidden edits without committing or deleting
 
   it.each(MODES)('$name refuses a deleted bare --assume-unchanged file without committing or deleting', async ({ run, branch }) => {
     const remote = path.join(root, 'remote.git');
-    git(['init', '-q', '--bare', remote], root);
+    git(['init', '-q', '--bare', GIT_FIXTURE_FORMAT, remote], root);
     git(['remote', 'add', 'origin', remote]);
 
     git(['update-index', '--assume-unchanged', 'src/config.ts'], wt);
@@ -501,7 +498,7 @@ describe('save-before-delete refuses hidden edits without committing or deleting
 
   it('saves and deletes normally when marked files are unedited or sparse-checkout missing', async () => {
     const remote = path.join(root, 'remote.git');
-    git(['init', '-q', '--bare', remote], root);
+    git(['init', '-q', '--bare', GIT_FIXTURE_FORMAT, remote], root);
     git(['remote', 'add', 'origin', remote]);
 
     git(['sparse-checkout', 'set', '--cone', 'src'], wt);

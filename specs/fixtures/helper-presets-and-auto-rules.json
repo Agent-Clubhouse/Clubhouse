@@ -459,5 +459,158 @@
         "label": "This project turned it off"
       }
     }
+  ],
+  "ruleDeletion": [
+    {
+      "scenario": "Deleting the last rule after approval keeps remaining expired rules valid across restart",
+      "inputs": {
+        "nowMs": 1767605400000,
+        "initialRevision": 115,
+        "requestRevision": "r115.0",
+        "deleteId": "active-codex",
+        "singleLine": true,
+        "rules": [
+          {
+            "id": "expired-claude",
+            "provider": "claude-code",
+            "startMs": 1767596400000,
+            "endMs": 1767600000000,
+            "priority": 0,
+            "zone": "America/Chicago",
+            "createdAtMs": 1767510000000
+          },
+          {
+            "id": "expired-antigravity",
+            "provider": "antigravity-cli",
+            "startMs": 1767600000000,
+            "endMs": 1767603600000,
+            "priority": 0,
+            "zone": "UTC",
+            "createdAtMs": 1767510001000
+          },
+          {
+            "id": "active-codex",
+            "provider": "codex-cli",
+            "startMs": 1767603600000,
+            "endMs": 1767607200000,
+            "priority": 0,
+            "zone": "UTC",
+            "createdAtMs": 1767510002000
+          }
+        ]
+      },
+      "expected": {
+        "ok": true,
+        "errorCode": null,
+        "revision": "r116.0",
+        "revisionNumber": 116,
+        "remainingIds": [
+          "expired-claude",
+          "expired-antigravity"
+        ],
+        "remainingStatuses": [
+          "Expired",
+          "Expired"
+        ],
+        "diskChanged": true,
+        "requiresReapproval": true
+      }
+    },
+    {
+      "scenario": "Deleting a rule with an outdated revision is refused without changing saved rules",
+      "inputs": {
+        "nowMs": 1767605400000,
+        "initialRevision": 115,
+        "requestRevision": "r114.0",
+        "deleteId": "active-codex",
+        "singleLine": true,
+        "rules": [
+          {
+            "id": "expired-claude",
+            "provider": "claude-code",
+            "startMs": 1767596400000,
+            "endMs": 1767600000000,
+            "priority": 0,
+            "zone": "America/Chicago",
+            "createdAtMs": 1767510000000
+          },
+          {
+            "id": "expired-antigravity",
+            "provider": "antigravity-cli",
+            "startMs": 1767600000000,
+            "endMs": 1767603600000,
+            "priority": 0,
+            "zone": "UTC",
+            "createdAtMs": 1767510001000
+          },
+          {
+            "id": "active-codex",
+            "provider": "codex-cli",
+            "startMs": 1767603600000,
+            "endMs": 1767607200000,
+            "priority": 0,
+            "zone": "UTC",
+            "createdAtMs": 1767510002000
+          }
+        ]
+      },
+      "expected": {
+        "ok": false,
+        "errorCode": "helper_routing_stale",
+        "revision": "r115.0",
+        "revisionNumber": 115,
+        "remainingIds": [
+          "expired-claude",
+          "expired-antigravity",
+          "active-codex"
+        ],
+        "remainingStatuses": [
+          "Expired",
+          "Expired",
+          "Active"
+        ],
+        "diskChanged": false,
+        "requiresReapproval": true
+      }
+    }
+  ],
+  "wakeWarnings": [
+    {
+      "scenario": "Waking a pinned helper while Smart routing is on warns without overriding the saved choice",
+      "inputs": {
+        "savedMode": "explicit",
+        "provider": "codex-cli",
+        "model": "gpt-6.1-sol",
+        "smartRoutingEnabled": true,
+        "providerCoolingDown": false
+      },
+      "expected": {
+        "resumedOnSavedChoice": true,
+        "warns": true,
+        "warningMentions": [
+          "explicit pin",
+          "codex-cli/gpt-6.1-sol",
+          "Smart routing",
+          "provider: \"auto\""
+        ],
+        "hasQuotaWarning": false
+      }
+    },
+    {
+      "scenario": "Waking a pinned helper while Smart routing is off and quota is healthy emits no warning",
+      "inputs": {
+        "savedMode": "explicit",
+        "provider": "codex-cli",
+        "model": "gpt-6.1-sol",
+        "smartRoutingEnabled": false,
+        "providerCoolingDown": false
+      },
+      "expected": {
+        "resumedOnSavedChoice": true,
+        "warns": false,
+        "warningMentions": [],
+        "hasQuotaWarning": false
+      }
+    }
   ]
 }

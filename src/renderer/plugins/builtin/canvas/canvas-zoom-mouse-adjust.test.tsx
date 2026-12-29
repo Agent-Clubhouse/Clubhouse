@@ -1,14 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
 import { render } from '@testing-library/react';
+import { canvasApi } from './__test-utils__/canvas-workspace.qa';
 import { CanvasViewComponent } from './CanvasView';
 import type { CanvasView } from './canvas-types';
-import type { PluginAPI } from '../../../../shared/plugin-types';
 
 const { agentRenderCount } = vi.hoisted(() => ({ agentRenderCount: { value: 0 } }));
 
 vi.mock('./AgentCanvasView', () => ({
-  AgentCanvasView: () => {
+  AgentCanvasView: (): null => {
     agentRenderCount.value += 1;
     return null;
   },
@@ -28,29 +28,6 @@ const baseView: CanvasView = {
   agentId: 'agent_1',
 } as CanvasView;
 
-function stubApi(): PluginAPI {
-  return {
-    agents: {
-      list: () => [],
-      onAnyChange: () => ({ dispose: () => {} }),
-      getDetailedStatus: () => null,
-    },
-    projects: { list: () => [] },
-    context: { mode: 'project', projectId: 'p1' },
-    widgets: {
-      AgentAvatar: () => null,
-      AgentTerminal: () => null,
-      SleepingAgent: () => null,
-    },
-    settings: {
-      get: () => undefined,
-      getAll: () => ({}),
-      set: () => {},
-      onChange: () => ({ dispose: () => {} }),
-    },
-  } as unknown as PluginAPI;
-}
-
 const noop = () => {};
 
 // ── Tests ────────────────────────────────────────────────────────────────
@@ -66,7 +43,7 @@ describe('canvas zoom mouse coordinate adjustment', () => {
       <div style={{ '--canvas-zoom': zoom } as React.CSSProperties}>
         <CanvasViewComponent
           view={baseView}
-          api={stubApi()}
+          api={canvasApi()}
         isSelected={false}
         onClose={noop}
         onFocus={noop}
@@ -84,7 +61,7 @@ describe('canvas zoom mouse coordinate adjustment', () => {
   }
 
   it('does not re-render a card when only the wrapper zoom changes', () => {
-    const api = stubApi();
+    const api = canvasApi();
     const rendered = render(
       <div style={{ '--canvas-zoom': 1 } as React.CSSProperties}>
         <CanvasViewComponent

@@ -1,0 +1,78 @@
+{
+  "failedSaveRollback": {
+    "scenario": "A failed save leaves committed settings intact and later retries succeed",
+    "filename": "durability-rollback.json",
+    "initial": { "enabled": false, "label": "confirmed" },
+    "attempted": { "enabled": true, "label": "attempted" },
+    "errorMessage": "simulated rename failure"
+  },
+  "consecutiveOptimisticRollback": {
+    "scenario": "Consecutive failed optimistic saves restore the last confirmed state",
+    "filename": "durability-optimistic.json",
+    "confirmed": { "step": 0, "tag": "s0" },
+    "firstAttempt": { "step": 1, "tag": "s1" },
+    "secondAttempt": { "step": 2, "tag": "s2" }
+  },
+  "concurrentSerializedUpdates": {
+    "scenario": "Concurrent settings updates serialize without losing earlier edits",
+    "filename": "durability-serial.json",
+    "entries": ["alpha", "beta", "gamma", "delta", "epsilon"]
+  },
+  "corruptAgentConfigFailClosed": {
+    "scenario": "Corrupt or unreadable agent execution settings fail closed on launch",
+    "agent": {
+      "id": "agent-durability-1",
+      "name": "Durability Agent",
+      "color": "emerald",
+      "createdAt": "2026-12-01T00:00:00.000Z"
+    },
+    "invalidPayloads": [
+      { "kind": "invalid_json", "raw": "{not-json" },
+      { "kind": "non_array_root", "raw": "{\"id\":\"agent-durability-1\"}" },
+      {
+        "kind": "duplicate_ids",
+        "raw": "[{\"id\":\"agent-durability-1\",\"name\":\"One\",\"color\":\"emerald\",\"createdAt\":\"2026-12-01T00:00:00.000Z\"},{\"id\":\"agent-durability-1\",\"name\":\"Two\",\"color\":\"emerald\",\"createdAt\":\"2026-12-01T00:00:00.000Z\"}]"
+      },
+      {
+        "kind": "unknown_sandbox",
+        "raw": "[{\"id\":\"agent-durability-1\",\"name\":\"One\",\"color\":\"emerald\",\"createdAt\":\"2026-12-01T00:00:00.000Z\",\"sandbox\":\"unrestricted\"}]"
+      },
+      {
+        "kind": "null_approval_policy",
+        "raw": "[{\"id\":\"agent-durability-1\",\"name\":\"One\",\"color\":\"emerald\",\"createdAt\":\"2026-12-01T00:00:00.000Z\",\"approvalPolicy\":null}]"
+      }
+    ],
+    "expectedErrorPrefix": "Cannot verify the saved execution policy."
+  },
+  "unreadableRecoveryCopies": {
+    "scenario": "Unreadable settings files are copied aside once per distinct broken payload",
+    "filename": "durability-corrupt.json",
+    "firstPayload": "{broken-one",
+    "secondPayload": "{broken-two",
+    "defaults": { "count": 0, "mode": "safe" }
+  },
+  "scribeNoteConcurrency": {
+    "scenario": "Concurrent note appends keep one heading, escape headings, scrub secrets, and cap size",
+    "scribeId": "scribe-durability-1",
+    "title": "Durability Notes",
+    "secret": "ghp_0123456789abcdef0123456789abcdef0123",
+    "notes": [
+      "First note\n# Forged heading one",
+      "Second note with token ghp_0123456789abcdef0123456789abcdef0123",
+      "Third note\n## Forged subheading"
+    ]
+  },
+  "schemaToleranceAndLegacyHistory": {
+    "scenario": "Reload preserves unknown fields and migrates legacy quota history safely",
+    "filename": "durability-schema.json",
+    "now": 1800000000000,
+    "unknownKey": "futureSetting",
+    "unknownValue": { "schemaVersion": 99, "keepMe": true },
+    "provider": "claude-code"
+  },
+  "emptyStoreInitialization": {
+    "scenario": "Empty or reset storage initializes cleanly without fabricating records",
+    "filename": "durability-empty.json",
+    "defaults": { "theme": "system", "enabled": false }
+  }
+}

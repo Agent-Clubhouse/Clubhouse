@@ -4,14 +4,16 @@ const configListeners: Array<(projectPath: string) => void> = [];
 const exitListeners: Array<(agentId: string, code: number, run?: QuickAgentRun) => void> = [];
 let durables: Record<string, Array<Record<string, unknown>>> = {};
 
-vi.mock('./agent-config', () => ({
+vi.mock('./agent-config-queries', () => ({
   listDurableChecked: vi.fn(async (p: string) => ({ agents: durables[p] ?? [], source: 'primary' })),
-  onAgentConfigChanged: vi.fn((l: (p: string) => void) => { configListeners.push(l); return () => undefined; }),
+}));
+vi.mock('./agent-config-cache', () => ({
+  onAgentConfigChanged: vi.fn((l: (p: string) => void) => { configListeners.push(l); return (): void => undefined; }),
 }));
 vi.mock('./agent-exit-broadcast', () => ({
-  onAgentExit: vi.fn((l: typeof exitListeners[number]) => { exitListeners.push(l); return () => undefined; }),
+  onAgentExit: vi.fn((l: typeof exitListeners[number]) => { exitListeners.push(l); return (): void => undefined; }),
 }));
-vi.mock('./agent-runtime/chat-event-bus', () => ({ onChatEvent: vi.fn(() => () => undefined) }));
+vi.mock('./agent-runtime/chat-event-bus', () => ({ onChatEvent: vi.fn(() => (): void => undefined) }));
 vi.mock('./project-store', () => ({ list: vi.fn(async () => [{ id: 'p1', path: '/p1' }]) }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 

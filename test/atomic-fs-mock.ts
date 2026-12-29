@@ -15,6 +15,18 @@ export function atomicFsPromises(writeFile: (file: string, body: string, encodin
   };
 }
 
+/** Missing settings file by default, with each atomic write visible to the suite. */
+export function settingsFs() {
+  const writeFile = vi.fn(async () => {});
+  return {
+    existsSync: vi.fn(() => false),
+    readdirSync: vi.fn((): string[] => []),
+    statSync: vi.fn(),
+    readFileSync: vi.fn(() => { throw new Error('ENOENT'); }),
+    promises: { ...atomicFsPromises(writeFile), writeFile },
+  };
+}
+
 /** Keep consumer fault injection and in-memory bytes behind file-handle writes. */
 export function withAtomicFsPromises<T extends {
   writeFile(file: string, body: string, encoding: string): unknown;

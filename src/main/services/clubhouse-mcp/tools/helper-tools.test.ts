@@ -339,7 +339,7 @@ import { callTool, getScopedToolList, refusalReasonOf, _resetForTesting } from '
 import { agentRegistry } from '../../agent-registry';
 import { hasActiveHelpers } from '../../helper-activity';
 import { setHelperStartFields as agentConfigSetStartFields, updateDurableConfig as agentConfigUpdate } from '../../agent-config';
-import { _resetProviderQuotaForTesting, noteProviderFailure } from '../../provider-quota';
+import { _resetProviderQuotaForTesting, noteProviderFailure, readProviderQuota } from '../../provider-quota';
 import { _resetHelperRoutingForTesting } from '../../helper-routing';
 import { commitAutoDecision, reservationSummary, reserveAutoDecision, settleAutoDecision } from '../../helper-auto-state';
 import { setOrchestrationEnabled, _resetOrchestrationGateForTesting } from '../orchestration-gate';
@@ -546,6 +546,8 @@ describe('gating', () => {
     const startTool = getScopedToolList('orch').find((t) => t.name === 'start_helper');
     expect(startTool?.description).toContain('hand_off');
     expect(startTool?.description).toContain('dispose_helper');
+    expect(startTool?.description).toContain('one-and-done');
+    expect(startTool?.description).toContain('unrelated tasks');
     expect(startTool?.description).toContain('idle helpers');
     expect(startTool?.description).toContain('unique work in progress');
     expect(startTool?.description).toContain('unlanded completed source');
@@ -3516,8 +3518,213 @@ describe('start_helper description', () => {
     const props = (start?.inputSchema as { properties: Record<string, { description: string }> }).properties;
     expect(props.provider.description).toContain('CLI id');
     expect(props.provider.description).toContain('"auto"');
+    expect(props.provider.description).toContain('eligible providers');
+    expect(props.provider.description).not.toContain('Clubhouse picks Claude Code or Codex');
     expect(props.cli.description).toContain('older name for provider');
     expect(start?.description).toContain('provider "auto"');
+  });
+
+  it('aligns sleep_helper and wake_helper descriptions with one-and-done lifecycle and non-Auto pin behavior', () => {
+    const tools = getScopedToolList('orch');
+    const sleep = tools.find((t) => t.name === 'sleep_helper');
+    const wake = tools.find((t) => t.name === 'wake_helper');
+    expect(sleep?.description).toContain('unrelated tasks');
+    expect(sleep?.description).toContain('dispose_helper');
+    expect(wake?.description).toContain('same task');
+    expect(wake?.description).toContain('unrelated tasks');
+    expect(wake?.description).toContain('provider "auto"');
+    expect(wake?.description).toContain('without Smart routing re-evaluation');
+  });
+});
+
+describe('wake_helper non-Auto stale-pin and quota warnings', () => {
+  const autoPolicy = { orchestrate: true, access: 'same', control: 'hands-off', maxHelpers: 5, autoHelpers: true, sources: { autoHelpers: 'agent' } };
+  const manualPolicy = { orchestrate: true, access: 'same', control: 'hands-off', maxHelpers: 5, autoHelpers: false, sources: { autoHelpers: 'agent' } };
+  const fixturePath = path.join(process.cwd(), 'specs/fixtures/helper-presets-and-auto-rules.json');
+  const wakeFixtures = (JSON.parse(fs.readFileSync(fixturePath, 'utf8')) as {
+    wakeWarnings: Array<{
+      scenario: string;
+      inputs: {
+        savedMode: 'explicit' | 'preset';
+        provider: string;
+        model: string | null;
+        smartRoutingEnabled: boolean;
+        providerCoolingDown: boolean;
+      };
+      expected: {
+        resumedOnSavedChoice: boolean;
+        warns: boolean;
+        warningMentions: string[];
+        hasQuotaWarning: boolean;
+      };
+    }>;
+  }).wakeWarnings;
+
+  beforeEach(() => {
+    _resetProviderQuotaForTesting();
+    _resetHelperRoutingForTesting();
+    agyQuota = null;
+    mockGetPolicy.mockResolvedValue(manualPolicy);
+    agents.set('orch', { ...agents.get('orch')!, orchestration: { orchestrate: true, autoHelpers: false } } as never);
+  });
+
+  afterEach(() => {
+    agyQuota = null;
+  });
+
+  function pinnedHelper(id: string, opts: {
+    mode?: 'explicit' | 'preset' | 'auto';
+    provider?: DurableAgentConfig['orchestrator'];
+    model?: string;
+    scribe?: boolean;
+  } = {}) {
+    const provider = opts.provider ?? 'codex-cli';
+    return addAgent({
+      id,
+      name: id,
+      parentAgentId: 'orch',
+      worktreePath: worktreeOf(id),
+      lastSessionId: `${id}-sess`,
+      orchestrator: provider,
+      ...(opts.model && { model: opts.model }),
+      ...(opts.scribe && { scribe: true as const }),
+      ...(opts.mode && {
+        routing: {
+          mode: opts.mode,
+          balanced: opts.mode === 'auto',
+          decidedAt: '2026-12-28T00:00:00.000Z',
+          policyVersion: 1,
+          requested: { provider: opts.mode === 'explicit' ? provider : null, model: opts.model ?? null, effort: null, difficulty: opts.mode === 'explicit' ? null : 'hard' },
+          resolved: { provider, model: opts.model ?? null, effort: null, difficulty: opts.mode === 'explicit' ? null : 'hard' },
+          source: {
+            provider: opts.mode === 'explicit' ? 'request' : opts.mode === 'auto' ? 'auto' : 'orchestrator',
+            model: opts.model ? 'request' : 'cli_default',
+            effort: 'cli_default',
+          },
+          reason: opts.mode === 'explicit' ? 'explicit_request' : opts.mode === 'preset' ? 'preset_on_cli' : 'lower_pressure',
+          fallback: 'none',
+          context: { status: 'not_applied' },
+        },
+      }),
+    });
+  }
+
+  it.each(wakeFixtures)('fixture: $scenario', async ({ inputs, expected }) => {
+    mockGetPolicy.mockResolvedValue(inputs.smartRoutingEnabled ? autoPolicy : manualPolicy);
+    agents.set('orch', { ...agents.get('orch')!, orchestration: { orchestrate: true, autoHelpers: inputs.smartRoutingEnabled } } as never);
+    pinnedHelper('pinned', { mode: inputs.savedMode, provider: inputs.provider as DurableAgentConfig['orchestrator'], model: inputs.model ?? undefined });
+    if (inputs.providerCoolingDown) await noteProviderFailure(inputs.provider, 'quota');
+
+    const woke = parse(await callTool('orch', 'wake_helper', { helper: 'pinned', message: 'follow-up' }));
+    expect(woke).toMatchObject({ status: 'running', resumed: expected.resumedOnSavedChoice });
+    expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({
+      orchestrator: inputs.provider,
+      ...(inputs.model && { model: inputs.model }),
+      resume: true,
+    }));
+    if (expected.warns) {
+      expect(typeof woke.warning).toBe('string');
+      for (const phrase of expected.warningMentions) expect(woke.warning).toContain(phrase);
+    } else {
+      expect(woke.warning).toBeUndefined();
+    }
+    if (expected.hasQuotaWarning) expect(typeof woke.quotaWarning).toBe('string');
+    else expect(woke.quotaWarning).toBeUndefined();
+  });
+
+  it('warns non-blockingly for preset and unrouted helpers when Smart routing is enabled', async () => {
+    mockGetPolicy.mockResolvedValue(autoPolicy);
+    agents.set('orch', { ...agents.get('orch')!, orchestration: { orchestrate: true, autoHelpers: true } } as never);
+    pinnedHelper('preset_h', { mode: 'preset', provider: 'claude-code', model: 'opus' });
+    pinnedHelper('saved_h', { provider: 'codex-cli' });
+
+    const wokePreset = parse(await callTool('orch', 'wake_helper', { helper: 'preset_h' }));
+    expect(wokePreset).toMatchObject({ status: 'running', resumed: true });
+    expect(wokePreset.warning).toContain('preset pin');
+    expect(wokePreset.warning).toContain('claude-code/opus');
+    expect(wokePreset.warning).toContain('provider: "auto"');
+    expect(wokePreset.quotaWarning).toBeUndefined();
+
+    const wokeSaved = parse(await callTool('orch', 'wake_helper', { helper: 'saved_h' }));
+    expect(wokeSaved).toMatchObject({ status: 'running', resumed: true });
+    expect(wokeSaved.warning).toContain('saved pin');
+    expect(wokeSaved.warning).toContain('codex-cli');
+    expect(wokeSaved.quotaWarning).toBeUndefined();
+  });
+
+  it('combines stale-pin and cooldown warnings when both apply, and warns on quota alone when Smart routing is off', async () => {
+    pinnedHelper('exp_h', { mode: 'explicit', provider: 'codex-cli', model: 'gpt-6.1-sol' });
+    await noteProviderFailure('codex-cli', 'quota');
+
+    const offWoke = parse(await callTool('orch', 'wake_helper', { helper: 'exp_h' }));
+    expect(offWoke).toMatchObject({ status: 'running', resumed: true });
+    expect(offWoke.warning).toContain('hit its limit recently');
+    expect(offWoke.warning).not.toContain('Smart routing is enabled');
+    expect(offWoke.quotaWarning).toContain('hit its limit recently');
+
+    running.delete('exp_h');
+    mockGetPolicy.mockResolvedValue(autoPolicy);
+    agents.set('orch', { ...agents.get('orch')!, orchestration: { orchestrate: true, autoHelpers: true } } as never);
+    const onWoke = parse(await callTool('orch', 'wake_helper', { helper: 'exp_h' }));
+    expect(onWoke).toMatchObject({ status: 'running', resumed: true });
+    expect(onWoke.warning).toContain('explicit pin (codex-cli/gpt-6.1-sol)');
+    expect(onWoke.warning).toContain('hit its limit recently');
+    expect(onWoke.quotaWarning).toContain('hit its limit recently');
+  });
+
+  it('scopes quota warnings on wake to the pinned model pool', async () => {
+    const now = Date.now();
+    agyQuota = {
+      kind: 'windows',
+      windows: [
+        { name: 'agy_bucket', group: 'Gemini', bucket: 'Weekly', window: 'weekly', usedPercent: 20, resetsAt: now + 86400_000, asOf: now },
+        { name: 'agy_bucket', group: 'Claude', bucket: 'Weekly', window: 'weekly', usedPercent: 98, limitReached: true, resetsAt: now + 86400_000, asOf: now },
+      ],
+    };
+    await readProviderQuota('antigravity-cli');
+    pinnedHelper('gem_h', { mode: 'explicit', provider: 'antigravity-cli', model: 'gemini-4-neon-high' });
+    pinnedHelper('cla_h', { mode: 'explicit', provider: 'antigravity-cli', model: 'claude-sonnet-4-6' });
+
+    const gemWoke = parse(await callTool('orch', 'wake_helper', { helper: 'gem_h' }));
+    expect(gemWoke.warning).toBeUndefined();
+    expect(gemWoke.quotaWarning).toBeUndefined();
+
+    const claWoke = parse(await callTool('orch', 'wake_helper', { helper: 'cla_h' }));
+    expect(claWoke.warning).toContain('reached');
+    expect(claWoke.quotaWarning).toContain('reached');
+  });
+
+  it('emits the non-blocking warning when calling wake_helper on an already-running pinned helper', async () => {
+    mockGetPolicy.mockResolvedValue(autoPolicy);
+    agents.set('orch', { ...agents.get('orch')!, orchestration: { orchestrate: true, autoHelpers: true } } as never);
+    pinnedHelper('live_h', { mode: 'explicit', provider: 'codex-cli', model: 'gpt-6.1-sol' });
+    await noteProviderFailure('codex-cli', 'quota');
+    running.add('live_h');
+
+    const res = parse(await callTool('orch', 'wake_helper', { helper: 'live_h', message: 'ping' }));
+    expect(res).toMatchObject({ status: 'already_running', messageDelivered: true });
+    expect(res.warning).toContain('explicit pin (codex-cli/gpt-6.1-sol)');
+    expect(res.warning).toContain('hit its limit recently');
+    expect(res.quotaWarning).toContain('hit its limit recently');
+    expect(sent.get('live_h')?.[0]).toContain('ping');
+    expect(mockSpawnAgent).not.toHaveBeenCalled();
+  });
+
+  it('emits no stale-pin warning for Auto-routed helpers or Scribes when Smart routing is on', async () => {
+    mockGetPolicy.mockResolvedValue(autoPolicy);
+    agents.set('orch', { ...agents.get('orch')!, orchestration: { orchestrate: true, autoHelpers: true } } as never);
+    pinnedHelper('auto_h', { mode: 'auto', provider: 'codex-cli', model: 'gpt-6.1-sol' });
+    pinnedHelper('scribe_h', { mode: 'explicit', provider: 'codex-cli', scribe: true });
+
+    const autoWoke = parse(await callTool('orch', 'wake_helper', { helper: 'auto_h' }));
+    expect(autoWoke).toMatchObject({ status: 'running' });
+    expect(autoWoke.warning).toBeUndefined();
+    expect(autoWoke.quotaWarning).toBeUndefined();
+
+    const scribeWoke = parse(await callTool('orch', 'wake_helper', { helper: 'scribe_h' }));
+    expect(scribeWoke).toMatchObject({ status: 'running' });
+    expect(scribeWoke.warning).toBeUndefined();
+    expect(scribeWoke.quotaWarning).toBeUndefined();
   });
 });
 

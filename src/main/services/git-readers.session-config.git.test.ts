@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { copyGitFixture } from '../../../test/git-fixture';
 import { removeTestTempDir } from '../../../test/temp-dir';
 import * as gitRead from './annex-git-read';
 import * as gitService from './git-service';
@@ -93,11 +94,7 @@ beforeEach(async () => {
   process.env.XDG_CONFIG_HOME = tmpRoot;
 
   repo = join(tmpRoot, 'repo');
-  await mkdir(repo, { recursive: true });
-  git(repo, 'init', '-b', 'main', '.');
-  await writeRepoFile('README.md', 'hello\n');
-  git(repo, 'add', '-A');
-  git(repo, 'commit', '-m', 'initial');
+  await copyGitFixture(repo, { files: { 'README.md': 'hello\n' }, message: 'initial' });
   git(repo, 'checkout', '-b', 'agent/work');
 });
 

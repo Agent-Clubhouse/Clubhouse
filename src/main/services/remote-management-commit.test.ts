@@ -1,3 +1,4 @@
+import './__test-utils__/mock-registry-resolver';
 import { spyOnAtomicFileWrites } from '../../../test/atomic-fs-mock';
 
 /** Actual receiver -> tool registry -> appearance handler -> native project writer.

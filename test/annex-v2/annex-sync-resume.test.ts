@@ -1,7 +1,7 @@
 import { on, once } from 'node:events';
 import { X509Certificate } from 'node:crypto';
 import { connect } from 'node:tls';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import WebSocket, { type RawData } from 'ws';
 import { generateTestIdentity } from '../../e2e/annex-v2/tls-test-utils';
 import { suiteTls } from '../../src/main/services/__fixtures__/annex-server-parent-mocks';
@@ -18,6 +18,9 @@ import { freshSavedPairing } from '../../src/main/services/annex-pairing-incarna
 
 const { suiteCredentials, startAndPair } = createAnnexServerTestHarness({ annexServer, annexSettings, annexTls });
 suiteTls.credentials = suiteCredentials;
+
+// Startup can fail after only one listener binds, before any socket exists.
+afterEach(() => annexServer.stop());
 
 async function receive(messages: ReturnType<typeof on>): Promise<Record<string, unknown>> {
   const { value } = await messages.next();
@@ -63,7 +66,6 @@ it('sends a cold snapshot in two tiers over a pinned TLS WebSocket', async () =>
     expect(second).toMatchObject({ payload: { tier: 2, snapshotId, lastSeq } });
   } finally {
     ws.terminate();
-    annexServer.stop();
   }
 });
 
@@ -86,16 +88,14 @@ it('refuses a removed phone that resumes its TLS session', async () => {
     peer.destroy();
     return { ...result, ticket, status: /^HTTP\/1\.1 (\d+)/.exec(reply)?.[1] };
   };
-  try {
-    const first = await upgrade();
-    expect(first).toMatchObject({ protocol: 'TLSv1.3', resumed: false, status: '101', ticket: expect.any(Buffer) });
-    expect(await upgrade(first.ticket)).toMatchObject({ resumed: true, status: '101' });
-    vi.mocked(peers.getPeer).mockReturnValue(undefined);
-    // The ticket still saves the handshake. It doesn't stand in for the pairing.
-    const removed = await upgrade(first.ticket);
-    expect(removed.resumed).toBe(true);
-    expect(removed.status).toBe('401');
-  } finally { annexServer.stop(); }
+  const first = await upgrade();
+  expect(first).toMatchObject({ protocol: 'TLSv1.3', resumed: false, status: '101', ticket: expect.any(Buffer) });
+  expect(await upgrade(first.ticket)).toMatchObject({ resumed: true, status: '101' });
+  vi.mocked(peers.getPeer).mockReturnValue(undefined);
+  // The ticket still saves the handshake. It doesn't stand in for the pairing.
+  const removed = await upgrade(first.ticket);
+  expect(removed.resumed).toBe(true);
+  expect(removed.status).toBe('401');
 });
 
 it('resumes a leased session over a new pinned TLS WebSocket', async () => {
@@ -141,6 +141,5 @@ it('resumes a leased session over a new pinned TLS WebSocket', async () => {
   } finally {
     first.terminate();
     second?.terminate();
-    annexServer.stop();
   }
 });

@@ -334,5 +334,39 @@
       "work": "saved",
       "chat": "resume"
     }
+  },
+  "unifiedHandoff": {
+    "scenario": "Unified provider-move handoff redacts credentials, bounds excerpts, and preserves queued work without weakening consent",
+    "inputs": {
+      "credential": "sk-ant-api03-DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+      "priorQueued": "Existing queued task",
+      "newQueued": "Follow-up task",
+      "maxChars": 1200
+    },
+    "expected": {
+      "consentReason": "Confirm the lossy summary handoff opt-in",
+      "pointer": "read_move_transcript",
+      "mergedIds": [
+        "q-prior",
+        "q-new"
+      ]
+    }
+  },
+  "wakeTranscriptRead": {
+    "scenario": "Newly moved agent reads bounded, redacted pages of its own prior transcript while unsafe callers are refused",
+    "inputs": {
+      "credential": "ghp_1234567890abcdefghijklmnopqrstuvwxyz1234",
+      "turns": [
+        "Investigate quota failover logs",
+        "Confirmed root cause in provider handoff",
+        "Prepare bounded transcript reader"
+      ],
+      "otherAgentText": "Private session from another agent",
+      "pageLimit": 2
+    },
+    "expected": {
+      "remoteRefusal": "local agent itself",
+      "totalItems": 3
+    }
   }
 }

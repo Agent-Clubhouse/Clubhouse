@@ -133,6 +133,7 @@ global:read_agent_config readOnly=true destructive=false openWorld=false
 global:read_helper_auto_rules readOnly=true destructive=false openWorld=true
 global:read_helper_presets readOnly=true destructive=false openWorld=true
 global:read_memory readOnly=true destructive=false openWorld=false
+global:read_move_transcript readOnly=true destructive=false openWorld=false
 global:read_provider_usage readOnly=true destructive=false openWorld=true
 global:read_settings readOnly=true destructive=false openWorld=false
 global:reconnect_device readOnly=false destructive=false openWorld=false

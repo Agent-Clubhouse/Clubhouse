@@ -9,8 +9,6 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../services/dispatcher/dispatcher-service', () => ({ isDispatcherIdentityAgentId: () => false }));
-vi.mock('../services/app-event-sources', () => ({ knownAgent: (): undefined => undefined }));
 vi.mock('../services/project-store', () => ({
   list: async (): Promise<never[]> => [],
   projectPathKey: (p: string) => p,
@@ -22,7 +20,7 @@ import type { ChatEvent, ChatEventType } from '../../shared/chat/events';
 import type { TelAttr } from '../../shared/telemetry/attributes';
 import { broadcastAgentExit } from '../services/agent-exit-broadcast';
 import { publishChatEvent } from '../services/agent-runtime/chat-event-bus';
-import { _resetUsageAttributionForTesting, _setUsageAttributionDepsForTesting, startUsageAttributionLog } from '../services/agent-runtime/usage-attribution-log';
+import { _resetUsageAttributionForTesting, startUsageAttributionLog } from '../services/agent-runtime/usage-attribution-log';
 import { passThroughSink } from './__test-utils__/producing-runtime';
 import { RUN_USAGE_FIXTURE } from './__test-utils__/run-usage-fixture';
 import { abortPending, setLocalSink } from './facade';
@@ -51,9 +49,8 @@ beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'helper-usage-parity-'));
   _resetHelperUsageForTests({ now: () => NOW });
   _resetUsageAttributionForTesting();
-  _setUsageAttributionDepsForTesting({ agentInfo: () => ({ role: 'helper' }), log: (msg, meta) => logged.push({ msg, meta }), now: () => NOW });
   installHelperUsageTelemetry({ ledgerFile: path.join(dir, 'ledger.json') });
-  startUsageAttributionLog();
+  startUsageAttributionLog({ agentInfo: () => ({ role: 'helper' }), log: (msg, meta) => logged.push({ msg, meta }), now: () => NOW });
   recordLocally();
   recordHelperDecision({
     decisionId: 'decision-1', decidedAtMs: NOW, policyVersion: 1, mode: 'auto', outcome: 'chosen', helperId: 'helper-1',

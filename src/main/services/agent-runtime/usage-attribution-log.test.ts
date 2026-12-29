@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../dispatcher/dispatcher-service', () => ({ isDispatcherIdentityAgentId: () => false }));
-const registry = vi.hoisted(() => ({ known: undefined as { projectPath: string; parentAgentId?: string } | undefined }));
-vi.mock('../app-event-sources', () => ({ knownAgent: () => registry.known }));
+vi.mock('../dispatcher/dispatcher-service', () => ({ isDispatcherIdentityAgentId: vi.fn(() => false) }));
+vi.mock('../app-event-sources', () => ({ knownAgent: vi.fn() }));
 vi.mock('../project-store', () => ({
-  list: async () => [{ id: 'proj-1', path: '/Users/someone/src/app' }],
+  list: vi.fn(async () => [{ id: 'proj-1', path: '/Users/someone/src/app' }]),
   projectPathKey: (p: string) => p.toLowerCase(),
   onProjectsChanged: () => () => {},
 }));
@@ -14,15 +13,19 @@ const kept = vi.hoisted(() => ({ turns: [] as Array<Record<string, unknown>>, at
 vi.mock('../usage-attribution-store', () => ({ recordUsageTurn: (meta: Record<string, unknown>, at: number) => { kept.turns.push(meta); kept.at.push(at); } }));
 
 import type { ChatEvent } from '../../../shared/chat';
+import { knownAgent } from '../app-event-sources';
+import * as projectStore from '../project-store';
+import { isDispatcherIdentityAgentId } from '../dispatcher/dispatcher-service';
 import { appLog } from '../log-service';
 import { createDiagnosticsRing, DIAGNOSTICS_CATALOG } from '../framebriar/feedback-diagnostics';
 import { publishChatEvent, removeAllChatEventListeners } from './chat-event-bus';
+import { usageAgentInfo } from './usage-agent-info';
 import {
   logHeadlessRunUsage,
+  logTerminalRunUsage,
   USAGE_LOG_MAX_LINES_PER_HOUR,
   USAGE_LOG_NS,
   _resetUsageAttributionForTesting,
-  _setUsageAttributionDepsForTesting,
   startUsageAttributionLog,
   type UsageAgentInfo,
 } from './usage-attribution-log';
@@ -41,12 +44,11 @@ beforeEach(() => {
   kept.at = [];
   now = 1_000_000;
   _resetUsageAttributionForTesting();
-  _setUsageAttributionDepsForTesting({
+  startUsageAttributionLog({
     agentInfo: (id) => agents[id] ?? { role: 'unknown' },
     log: (msg, meta) => lines.push({ msg, meta }),
     now: () => now,
   });
-  startUsageAttributionLog();
 });
 afterEach(() => {
   _resetUsageAttributionForTesting();
@@ -206,7 +208,8 @@ describe('usage attribution log', () => {
   });
 
   it('writes through appLog at info, with no telemetry bridge, when no test sink is set', () => {
-    _setUsageAttributionDepsForTesting(null);
+    _resetUsageAttributionForTesting();
+    startUsageAttributionLog({ agentInfo: usageAgentInfo });
     vi.mocked(appLog).mockClear();
     start('orch');
     emit('orch', 'turn_started', {}, 't1');
@@ -230,55 +233,63 @@ describe('usage attribution log', () => {
 
   it('names the project by id and never writes a path', async () => {
     _resetUsageAttributionForTesting();
-    let restoreList: (() => void) | undefined;
-    let bodyFailure: { error: unknown } | undefined;
-    let cleanupFailure: { error: unknown } | undefined;
-    try {
-      registry.known = { projectPath: '/Users/someone/src/app', parentAgentId: 'orch' };
-      vi.mocked(appLog).mockClear();
-      const projectStore = await import('../project-store');
-      const listSpy = vi.spyOn(projectStore, 'list');
-      restoreList = () => listSpy.mockRestore();
-      startUsageAttributionLog();
-      expect(listSpy).toHaveBeenCalledTimes(1);
-      // The refresh registered its map update on this read before start returned.
-      await listSpy.mock.results[0]!.value;
-      publishChatEvent({ v: 1, agentId: 'h', sessionId: 's', seq: ++seq, ts: now, type: 'session_started', data: { driver: 'codex_app_server', provider: 'codex', cwd: '/Users/someone/src/app/.clubhouse/agents/h', resumed: false, capabilities: {} } } as unknown as ChatEvent);
-      publishChatEvent({ v: 1, agentId: 'h', sessionId: 's', seq: ++seq, ts: now, type: 'turn_started', turnId: 't', data: {} } as unknown as ChatEvent);
-      publishChatEvent({ v: 1, agentId: 'h', sessionId: 's', seq: ++seq, ts: now, type: 'turn_ended', turnId: 't', data: { stopReason: 'end_turn', usage: { input: 1, output: 1 } } } as unknown as ChatEvent);
-      const metas = vi.mocked(appLog).mock.calls.map((c) => c[3]?.meta as Record<string, unknown>);
-      expect(metas[1]).toMatchObject({ role: 'helper', parentAgentId: 'orch', projectId: 'proj-1' });
-      for (const meta of metas) {
-        expect(meta).not.toHaveProperty('projectPath');
-        for (const value of Object.values(meta)) if (typeof value === 'string') expect(value).not.toMatch(/^(\/|[A-Za-z]:[\\/]|~)/);
-      }
-    } catch (error) {
-      bodyFailure = { error };
-    } finally {
-      registry.known = undefined;
-      try {
-        restoreList?.();
-      } catch (error) {
-        cleanupFailure = { error };
-      }
+    vi.mocked(knownAgent).mockReturnValue({ projectPath: '/Users/someone/src/app', parentAgentId: 'orch' });
+    vi.mocked(appLog).mockClear();
+    const listSpy = vi.mocked(projectStore.list).mockClear();
+    startUsageAttributionLog({ agentInfo: usageAgentInfo });
+    expect(listSpy).toHaveBeenCalledTimes(1);
+    // The refresh registered its map update on this read before start returned.
+    await listSpy.mock.results[0]!.value;
+    publishChatEvent({ v: 1, agentId: 'h', sessionId: 's', seq: ++seq, ts: now, type: 'session_started', data: { driver: 'codex_app_server', provider: 'codex', cwd: '/Users/someone/src/app/.clubhouse/agents/h', resumed: false, capabilities: {} } } as unknown as ChatEvent);
+    publishChatEvent({ v: 1, agentId: 'h', sessionId: 's', seq: ++seq, ts: now, type: 'turn_started', turnId: 't', data: {} } as unknown as ChatEvent);
+    publishChatEvent({ v: 1, agentId: 'h', sessionId: 's', seq: ++seq, ts: now, type: 'turn_ended', turnId: 't', data: { stopReason: 'end_turn', usage: { input: 1, output: 1 } } } as unknown as ChatEvent);
+    const metas = vi.mocked(appLog).mock.calls.map((c) => c[3]?.meta as Record<string, unknown>);
+    expect(metas[1]).toMatchObject({ role: 'helper', parentAgentId: 'orch', projectId: 'proj-1' });
+    for (const meta of metas) {
+      expect(meta).not.toHaveProperty('projectPath');
+      for (const value of Object.values(meta)) if (typeof value === 'string') expect(value).not.toMatch(/^(\/|[A-Za-z]:[\\/]|~)/);
     }
-    if (bodyFailure && cleanupFailure) {
-      throw new AggregateError([bodyFailure.error, cleanupFailure.error], 'Project read test and spy cleanup failed');
-    }
-    if (bodyFailure) throw bodyFailure.error;
-    if (cleanupFailure) throw cleanupFailure.error;
   });
 
   it('leaves the project out, without failing, when the agent record has no project path', () => {
     _resetUsageAttributionForTesting();
-    registry.known = { projectPath: undefined as unknown as string };
+    vi.mocked(knownAgent).mockReturnValue({ projectPath: undefined as unknown as string });
     vi.mocked(appLog).mockClear();
-    startUsageAttributionLog();
+    startUsageAttributionLog({ agentInfo: usageAgentInfo });
     publishChatEvent({ v: 1, agentId: 'h', sessionId: 's', seq: ++seq, ts: now, type: 'session_started', data: { driver: 'codex_app_server', provider: 'codex', cwd: '/w', resumed: false, capabilities: {} } } as unknown as ChatEvent);
-    registry.known = undefined;
     const meta = vi.mocked(appLog).mock.calls[0]?.[3]?.meta as Record<string, unknown>;
     expect(meta).toMatchObject({ role: 'agent' });
     expect(meta).not.toHaveProperty('projectId');
+  });
+
+  it('keeps the first lookup on repeated start and reads current identities for each completed run', () => {
+    _resetUsageAttributionForTesting();
+    const dispatcher = vi.mocked(isDispatcherIdentityAgentId);
+    vi.mocked(projectStore.list).mockClear();
+    startUsageAttributionLog({ agentInfo: usageAgentInfo });
+    startUsageAttributionLog({ agentInfo: () => ({ role: 'agent' }) });
+    expect(projectStore.list).toHaveBeenCalledTimes(1);
+    expect(dispatcher).not.toHaveBeenCalled();
+
+    const run = { agentId: 'work', provider: 'codex-cli', outcome: 'completed' };
+    logHeadlessRunUsage({ ...run, startedAt: 1, usage: undefined });
+    vi.mocked(knownAgent).mockReturnValue({ projectPath: '/workers', parentAgentId: 'parent', orchestrates: true });
+    dispatcher.mockImplementation(id => id === 'work' || id === 'chat');
+    logTerminalRunUsage({ ...run, startedAt: 2, usage: undefined });
+    logHeadlessRunUsage({ ...run, agentId: 'chat', startedAt: 3, usage: undefined });
+    dispatcher.mockReturnValue(false);
+    logTerminalRunUsage({ ...run, startedAt: 4, usage: undefined });
+    expect(kept.turns.map(({ role, parentAgentId }) => [role, parentAgentId])).toEqual([
+      ['unknown', undefined], ['dispatcher', undefined], ['dispatcher', undefined], ['helper', 'parent'],
+    ]);
+  });
+
+  it('prefers a registered target project and keeps quick agents distinct from their parents', () => {
+    const projects = new Map([['/workers', 'store'], ['/work', 'target']]);
+    vi.mocked(knownAgent).mockReturnValue({ projectPath: '/workers', targetProjectPath: '/Work', parentAgentId: 'parent', quick: true });
+    expect(usageAgentInfo('child', projects)).toEqual({ role: 'quick', parentAgentId: 'parent', projectId: 'target' });
+    vi.mocked(knownAgent).mockReturnValue({ projectPath: '/workers', orchestrates: true });
+    expect(usageAgentInfo('parent', projects)).toEqual({ role: 'orchestrator', projectId: 'store' });
   });
 
   it('logs a headless run as one requested-settings run line, with figures only where reported', () => {
