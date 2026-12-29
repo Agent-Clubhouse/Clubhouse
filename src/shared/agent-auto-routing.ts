@@ -12,6 +12,7 @@
 import {
   isAutoCandidateProvider,
   isAutoLevel,
+  poolLabel,
   QUOTA_LOW_PERCENT,
   type AutoLevel,
   type QuotaState,
@@ -284,9 +285,13 @@ export type DurableAgentAutoSelectionResult =
     presetSource: 'custom_mapping' | 'builtin_mapping';
     verified: boolean;
     reason: DurableAutoSwitchReason;
+    /** Target quota pool when switching within or into a multi-pool provider. */
+    pool?: string;
     policyVersion: number;
     evaluations: DurableAutoCandidateEvaluation[];
   };
+
+export type DurableAgentAutoSwitchResult = Extract<DurableAgentAutoSelectionResult, { action: 'switch' }>;
 
 const HEALTH_TIER_RANK: Readonly<Record<DurableAutoHealthTier, number>> = {
   healthy: 0,
@@ -518,6 +523,10 @@ export interface DurableAgentAutoSwitchRecord {
   level: AutoLevel;
   bootstrapped: boolean;
   preservedQueuedCount?: number;
+  /** Target quota pool when switching between pools on a multi-pool provider. */
+  toPool?: string;
+  /** Target model id when switching pools/models within the same provider. */
+  toModel?: string;
 }
 
 /**
@@ -587,20 +596,37 @@ export function formatAutoSafePointLabel(safePoint: DurableAutoSwitchPoint): str
   return AUTO_SAFE_POINT_LABELS[safePoint] ?? safePoint;
 }
 
-function switchWords({ fromProvider, toProvider, reason }: Pick<DurableAgentAutoSwitchRecord, 'fromProvider' | 'toProvider' | 'reason'>) {
+function switchWords({
+  fromProvider,
+  toProvider,
+  reason,
+  toPool,
+  toModel,
+}: Pick<DurableAgentAutoSwitchRecord, 'fromProvider' | 'toProvider' | 'reason' | 'toPool' | 'toModel'>) {
   const from = providerName(fromProvider);
+  const to = providerName(toProvider);
+  const sameProvider = fromProvider === toProvider;
   const aboutFrom = reason !== 'higher_preference_recovered' && reason !== 'initial_selection';
-  return { from, to: providerName(toProvider), why: `${aboutFrom ? `${from} ` : ''}${formatAutoSwitchReason(reason)}` };
+  const safePool = toPool ? poolLabel(toPool) : '';
+  const targetDetail = safePool || toModel || 'another model group';
+  const why = sameProvider && aboutFrom
+    ? `${from}'s previous model group ${formatAutoSwitchReason(reason)}`
+    : `${aboutFrom ? `${from} ` : ''}${formatAutoSwitchReason(reason)}`;
+  return { from, to, sameProvider, targetDetail, why };
 }
 
 /** Plain, secret-free chat notice posted on the new session after an Auto switch. */
 export function formatAutoSwitchNotice(
-  args: Pick<DurableAgentAutoSwitchRecord, 'fromProvider' | 'toProvider' | 'reason' | 'safePoint' | 'bootstrapped'>,
+  args: Pick<DurableAgentAutoSwitchRecord, 'fromProvider' | 'toProvider' | 'reason' | 'safePoint' | 'bootstrapped' | 'toPool' | 'toModel'>,
 ): string {
-  const { from, to, why } = switchWords(args);
-  const prefix = args.safePoint === 'fresh_wake'
-    ? `Auto routing started this session on ${to} instead of ${from}: ${why}.`
-    : `Auto routing switched from ${from} to ${to} at a safe point (${formatAutoSafePointLabel(args.safePoint)}): ${why}.`;
+  const { from, to, sameProvider, targetDetail, why } = switchWords(args);
+  const prefix = sameProvider
+    ? args.safePoint === 'fresh_wake'
+      ? `Auto routing started this session on ${to} (${targetDetail}): ${why}.`
+      : `Auto routing switched within ${to} to ${targetDetail} at a safe point (${formatAutoSafePointLabel(args.safePoint)}): ${why}.`
+    : args.safePoint === 'fresh_wake'
+      ? `Auto routing started this session on ${to} instead of ${from}: ${why}.`
+      : `Auto routing switched from ${from} to ${to} at a safe point (${formatAutoSafePointLabel(args.safePoint)}): ${why}.`;
   return args.bootstrapped
     ? `${prefix} Session continuity was bootstrapped from a transcript summary.`
     : prefix;
@@ -608,6 +634,9 @@ export function formatAutoSwitchNotice(
 
 /** One-line plain summary for Agent Details and Settings. */
 export function formatAutoSwitchSummary(record: DurableAgentAutoSwitchRecord): string {
-  const { from, to, why } = switchWords(record);
+  const { from, to, sameProvider, targetDetail, why } = switchWords(record);
+  if (sameProvider) {
+    return `Switched within ${to} to ${targetDetail} (${formatAutoSafePointLabel(record.safePoint)}): ${why}.`;
+  }
   return `Switched from ${from} to ${to} (${formatAutoSafePointLabel(record.safePoint)}): ${why}.`;
 }

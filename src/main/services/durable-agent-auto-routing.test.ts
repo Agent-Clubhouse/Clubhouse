@@ -20,6 +20,7 @@ const M = vi.hoisted(() => ({
   providerRuntime: {} as ChatRuntimeSettings,
   hasChatDriver: new Map<string, boolean>(),
   permissions: true,
+  modelList: null as import('../orchestrators/types').ModelList | null,
 }));
 
 vi.mock('./agent-settings-service', () => ({
@@ -52,6 +53,10 @@ vi.mock('./provider-quota', () => ({
 
 vi.mock('./helper-model-catalog', () => ({
   peekHelperRoutingModel: vi.fn(() => ({ reason: 'missing_catalog' })),
+}));
+
+vi.mock('./model-check', () => ({
+  modelListFor: vi.fn(async () => M.modelList),
 }));
 
 vi.mock('./helper-routing', () => ({
@@ -116,6 +121,7 @@ describe('durable-agent-auto-routing service (#4766)', () => {
     M.permissions = true;
     M.chatEnabled = true;
     M.providerRuntime = {};
+    M.modelList = null;
     M.hasChatDriver = new Map([['claude-code', true], ['codex-cli', true], ['copilot-cli', true]]);
     M.presets = new Map<string, AutoLevelResolution>([
       ['claude-code:hard', { ok: true, provider: 'claude-code', level: 'hard', model: 'opus', effort: 'high', source: 'builtin_mapping', fallback: 'none' }],
@@ -362,7 +368,8 @@ describe('durable-agent-auto-routing service (#4766)', () => {
       autoRouting: { enabled: true, providerOrder: ['antigravity-cli', 'codex-cli'], level: 'hard' },
     });
 
-    // 1. Agent is running claude-sonnet-4-6 (exhausted pool) while Auto preset is gemini-3-pro (healthy) -> must switch!
+    // 1. Agent is running claude-sonnet-4-6 (exhausted pool) while Auto preset is gemini-3-pro (healthy)
+    // -> evaluates quota against runningModel (not staying healthy) and prefers the healthy same-CLI Gemini sibling pool first!
     const exhaustedSwitch = await resolveDurableAgentWakeProvider({
       agentId: 'agent-1',
       projectPath: '/proj',
@@ -373,12 +380,15 @@ describe('durable-agent-auto-routing service (#4766)', () => {
     });
     expect(exhaustedSwitch).toMatchObject({
       action: 'switch',
-      provider: 'codex-cli',
+      provider: 'antigravity-cli',
+      model: 'gemini-3-pro',
+      pool: 'Gemini Models',
       reason: 'current_quota_exhausted',
     });
     expect(readProviderQuota).toHaveBeenCalledWith('antigravity-cli', { model: 'claude-sonnet-4-6' });
 
-    // 2. Agent is running claude-sonnet-4-6 while Claude/GPT pool is cooling down (both pools healthy in quota) -> must switch!
+    // 2. Agent is running claude-sonnet-4-6 while Claude/GPT pool is cooling down (both pools healthy in quota)
+    // -> prefers the healthy same-CLI Gemini sibling pool before leaving Antigravity!
     const bothHealthy: QuotaView = {
       state: 'known',
       source: 'cli_query',
@@ -402,7 +412,9 @@ describe('durable-agent-auto-routing service (#4766)', () => {
     });
     expect(cooldownSwitch).toMatchObject({
       action: 'switch',
-      provider: 'codex-cli',
+      provider: 'antigravity-cli',
+      model: 'gemini-3-pro',
+      pool: 'Gemini Models',
       reason: 'current_cooling_down',
     });
 
@@ -532,6 +544,7 @@ describe('durable Auto compatibility through resolveLaunchPlan (#5462)', () => {
     M.permissions = true;
     M.chatEnabled = true;
     M.providerRuntime = {};
+    M.modelList = null;
     M.hasChatDriver = new Map();
     M.presets = new Map(PROVIDERS.map((p): [string, AutoLevelResolution] => [
       `${p}:hard`, { ok: true, provider: p, level: 'hard', model: 'default', effort: null, source: 'builtin_mapping', fallback: 'none' },
@@ -724,5 +737,291 @@ describe('durable Auto quota read timing', () => {
   it('still rejects a reading dated after the read finished', async () => {
     const res = await wakeWithSlowRead(60 * 60_000);
     expect(res).toMatchObject({ reason: 'no_eligible_candidate' });
+  });
+});
+
+describe('durable Auto same-CLI sibling pool failover preference (#4766)', () => {
+  const NOW = Date.UTC(2026, 11, 5, 12, 0, 0);
+  const FUTURE = new Date(NOW + 86_400_000).toISOString();
+  const AS_OF = new Date(NOW).toISOString();
+
+  beforeEach(async () => {
+    const actual = await vi.importActual<typeof import('../../shared/helper-routing')>('../../shared/helper-routing');
+    _resetDurableAgentAutoRoutingForTesting();
+    vi.clearAllMocks();
+    M.projectDefaults = {};
+    M.enabledProviders = ['antigravity-cli', 'codex-cli', 'claude-code'];
+    M.available = new Map([['antigravity-cli', true], ['codex-cli', true], ['claude-code', true]]);
+    M.coolingDown = new Set();
+    M.access = 'ask';
+    M.permissions = true;
+    M.chatEnabled = true;
+    M.providerRuntime = {};
+    M.hasChatDriver = new Map([['antigravity-cli', true], ['codex-cli', true], ['claude-code', true]]);
+    M.modelList = {
+      source: 'live',
+      via: 'handshake',
+      fetchedAt: NOW,
+      models: [
+        { id: 'default', label: 'Default' },
+        { id: 'gemini-3-pro', label: 'Gemini 3 Pro' },
+        { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
+      ],
+    };
+    M.presets = new Map<string, AutoLevelResolution>([
+      ['antigravity-cli:hard', { ok: true, provider: 'antigravity-cli', level: 'hard', model: 'default', effort: null, source: 'builtin_mapping', fallback: 'none' }],
+      ['codex-cli:hard', { ok: true, provider: 'codex-cli', level: 'hard', model: 'gpt-6.1-sol', effort: 'high', source: 'builtin_mapping', fallback: 'none' }],
+      ['claude-code:hard', { ok: true, provider: 'claude-code', level: 'hard', model: 'opus', effort: 'high', source: 'builtin_mapping', fallback: 'none' }],
+    ]);
+    M.quotas = new Map<string, QuotaView>([
+      ['codex-cli', { state: 'known', source: 'cli_query', asOf: AS_OF, weekly: { usedPercent: 20, resetsAt: FUTURE } }],
+      ['claude-code', { state: 'known', source: 'cli_query', asOf: AS_OF, weekly: { usedPercent: 25, resetsAt: FUTURE } }],
+      ['antigravity-cli', {
+        state: 'exhausted',
+        source: 'cli_query',
+        asOf: AS_OF,
+        unscopedLimitReached: false,
+        buckets: [
+          { group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent: 5, resetsAt: FUTURE, models: ['gemini-3-pro'] },
+          { group: 'Claude and GPT models', bucket: 'Weekly', window: 'weekly', usedPercent: 100, resetsAt: FUTURE, limitReached: true, models: ['claude-sonnet-4-6'] },
+        ],
+      }],
+    ]);
+    vi.mocked(antigravityAutoQuota).mockImplementation(actual.antigravityAutoQuota);
+  });
+
+  afterEach(async () => {
+    vi.mocked(antigravityAutoQuota).mockImplementation((_provider, quota) => quota);
+    const { isProviderCoolingDownNow } = await import('./provider-quota');
+    vi.mocked(isProviderCoolingDownNow).mockImplementation((id: string) => M.coolingDown.has(id));
+  });
+
+  const agyConfig = (providerOrder: ('antigravity-cli' | 'codex-cli' | 'claude-code')[] = ['antigravity-cli', 'codex-cli']) => baseConfig({
+    orchestrator: 'antigravity-cli',
+    model: 'claude-sonnet-4-6',
+    access: 'ask',
+    autoRouting: { enabled: true, providerOrder, level: 'hard' },
+  });
+
+  it('prefers healthy same-CLI sibling pool via live model list before switching away to another CLI when current pool is exhausted', async () => {
+    const res = await resolveDurableAgentWakeProvider({
+      agentId: 'agent-1',
+      projectPath: '/proj',
+      config: agyConfig(),
+      currentProvider: 'antigravity-cli',
+      runningModel: 'claude-sonnet-4-6',
+      now: NOW,
+    });
+    expect(res).toMatchObject({
+      action: 'switch',
+      provider: 'antigravity-cli',
+      model: 'gemini-3-pro',
+      effort: null,
+      level: 'hard',
+      pool: 'Gemini Models',
+      reason: 'current_quota_exhausted',
+    });
+  });
+
+  it('prefers healthy same-CLI sibling pool when current pool is near_limit or pool-cooling-down', async () => {
+    // Near limit (96% used, no limitReached)
+    M.quotas.set('antigravity-cli', {
+      state: 'near_limit',
+      source: 'cli_query',
+      asOf: AS_OF,
+      unscopedLimitReached: false,
+      buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: FUTURE, models: ['gemini-3-pro'] },
+        { group: 'Claude and GPT models', bucket: 'Weekly', window: 'weekly', usedPercent: 96, resetsAt: FUTURE, models: ['claude-sonnet-4-6'] },
+      ],
+    });
+    const nearLimit = await resolveDurableAgentWakeProvider({
+      agentId: 'agent-1',
+      projectPath: '/proj',
+      config: agyConfig(),
+      currentProvider: 'antigravity-cli',
+      runningModel: 'claude-sonnet-4-6',
+      now: NOW,
+    });
+    expect(nearLimit).toMatchObject({
+      action: 'switch',
+      provider: 'antigravity-cli',
+      model: 'gemini-3-pro',
+      pool: 'Gemini Models',
+      reason: 'current_quota_near_limit',
+    });
+
+    // Pool-scoped cooldown on Claude and GPT models (provider-wide cooldown is false)
+    M.quotas.set('antigravity-cli', {
+      state: 'known',
+      source: 'cli_query',
+      asOf: AS_OF,
+      buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: FUTURE, models: ['gemini-3-pro'] },
+        { group: 'Claude and GPT models', bucket: 'Weekly', window: 'weekly', usedPercent: 20, resetsAt: FUTURE, models: ['claude-sonnet-4-6'] },
+      ],
+    });
+    const { isProviderCoolingDownNow } = await import('./provider-quota');
+    vi.mocked(isProviderCoolingDownNow).mockImplementation((id, _t, scope?: { model?: string; pool?: string }) =>
+      id === 'antigravity-cli' && (scope?.model === 'claude-sonnet-4-6' || scope?.pool === 'Claude and GPT models'));
+
+    const poolCooldown = await resolveDurableAgentWakeProvider({
+      agentId: 'agent-1',
+      projectPath: '/proj',
+      config: agyConfig(),
+      currentProvider: 'antigravity-cli',
+      runningModel: 'claude-sonnet-4-6',
+      now: NOW,
+    });
+    expect(poolCooldown).toMatchObject({
+      action: 'switch',
+      provider: 'antigravity-cli',
+      model: 'gemini-3-pro',
+      pool: 'Gemini Models',
+      reason: 'current_cooling_down',
+    });
+  });
+
+  it('falls through to another CLI when Antigravity has provider-wide cooldown, no fresh live model list, or sibling pool is unhealthy/cooling', async () => {
+    const { isProviderCoolingDownNow } = await import('./provider-quota');
+
+    // 1. Provider-wide cooldown blocks same-CLI sibling switch
+    vi.mocked(isProviderCoolingDownNow).mockImplementation((id) => id === 'antigravity-cli');
+    const wideCooldown = await resolveDurableAgentWakeProvider({
+      agentId: 'agent-1',
+      projectPath: '/proj',
+      config: agyConfig(),
+      currentProvider: 'antigravity-cli',
+      runningModel: 'claude-sonnet-4-6',
+      now: NOW,
+    });
+    expect(wideCooldown).toMatchObject({ action: 'switch', provider: 'codex-cli', reason: 'current_cooling_down' });
+
+    // 2. Sibling pool cooling down blocks same-CLI sibling switch
+    vi.mocked(isProviderCoolingDownNow).mockImplementation((id, _t, scope?: { model?: string; pool?: string }) =>
+      id === 'antigravity-cli' && (scope?.pool === 'Gemini Models' || scope?.model === 'gemini-3-pro'));
+    const siblingCooldown = await resolveDurableAgentWakeProvider({
+      agentId: 'agent-1',
+      projectPath: '/proj',
+      config: agyConfig(),
+      currentProvider: 'antigravity-cli',
+      runningModel: 'claude-sonnet-4-6',
+      now: NOW,
+    });
+    expect(siblingCooldown).toMatchObject({ action: 'switch', provider: 'codex-cli', reason: 'current_quota_exhausted' });
+
+    // 3. Fallback/stale model list is never used to guess a sibling model
+    vi.mocked(isProviderCoolingDownNow).mockImplementation(() => false);
+    M.modelList = {
+      source: 'fallback',
+      via: 'static',
+      fetchedAt: NOW,
+      liveError: 'handshake timed out',
+      models: [{ id: 'gemini-3-pro', label: 'Gemini 3 Pro' }],
+    };
+    const fallbackList = await resolveDurableAgentWakeProvider({
+      agentId: 'agent-1',
+      projectPath: '/proj',
+      config: agyConfig(),
+      currentProvider: 'antigravity-cli',
+      runningModel: 'claude-sonnet-4-6',
+      now: NOW,
+    });
+    expect(fallbackList).toMatchObject({ action: 'switch', provider: 'codex-cli', reason: 'current_quota_exhausted' });
+
+    // 4. Low (<20% headroom) sibling pool is not treated as healthy
+    M.modelList = {
+      source: 'live',
+      via: 'handshake',
+      fetchedAt: NOW,
+      models: [{ id: 'gemini-3-pro', label: 'Gemini 3 Pro' }],
+    };
+    M.quotas.set('antigravity-cli', {
+      state: 'exhausted',
+      source: 'cli_query',
+      asOf: AS_OF,
+      unscopedLimitReached: false,
+      buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent: 85, resetsAt: FUTURE, models: ['gemini-3-pro'] },
+        { group: 'Claude and GPT models', bucket: 'Weekly', window: 'weekly', usedPercent: 100, resetsAt: FUTURE, limitReached: true, models: ['claude-sonnet-4-6'] },
+      ],
+    });
+    const lowSibling = await resolveDurableAgentWakeProvider({
+      agentId: 'agent-1',
+      projectPath: '/proj',
+      config: agyConfig(),
+      currentProvider: 'antigravity-cli',
+      runningModel: 'claude-sonnet-4-6',
+      now: NOW,
+    });
+    expect(lowSibling).toMatchObject({ action: 'switch', provider: 'codex-cli', reason: 'current_quota_exhausted' });
+  });
+
+  it('picks the sibling pool with highest weekly headroom (deterministic tie-break) and works even when Antigravity is the only configured provider', async () => {
+    M.modelList = {
+      source: 'live',
+      via: 'handshake',
+      fetchedAt: NOW,
+      models: [
+        { id: 'hidden-gemini', label: 'Gemini Hidden', hidden: true },
+        { id: 'gemini-3-pro', label: 'Gemini 3 Pro' },
+        { id: 'alpha-ultra', label: 'Alpha Ultra' },
+      ],
+    };
+    M.quotas.set('antigravity-cli', {
+      state: 'exhausted',
+      source: 'cli_query',
+      asOf: AS_OF,
+      unscopedLimitReached: false,
+      buckets: [
+        { group: 'Alpha Models', bucket: 'Weekly', window: 'weekly', usedPercent: 15, resetsAt: FUTURE, models: ['alpha-ultra'] },
+        { group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent: 15, resetsAt: FUTURE, models: ['gemini-3-pro'] },
+        { group: 'Claude and GPT models', bucket: 'Weekly', window: 'weekly', usedPercent: 100, resetsAt: FUTURE, limitReached: true, models: ['claude-sonnet-4-6'] },
+      ],
+    });
+
+    const tieBreak = await resolveDurableAgentWakeProvider({
+      agentId: 'agent-1',
+      projectPath: '/proj',
+      config: agyConfig(['antigravity-cli']),
+      currentProvider: 'antigravity-cli',
+      runningModel: 'claude-sonnet-4-6',
+      now: NOW,
+    });
+    expect(tieBreak).toMatchObject({
+      action: 'switch',
+      provider: 'antigravity-cli',
+      model: 'alpha-ultra',
+      pool: 'Alpha Models',
+      reason: 'current_quota_exhausted',
+    });
+
+    // Higher headroom wins over alphabetical pool id
+    M.quotas.set('antigravity-cli', {
+      state: 'exhausted',
+      source: 'cli_query',
+      asOf: AS_OF,
+      unscopedLimitReached: false,
+      buckets: [
+        { group: 'Alpha Models', bucket: 'Weekly', window: 'weekly', usedPercent: 40, resetsAt: FUTURE, models: ['alpha-ultra'] },
+        { group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent: 5, resetsAt: FUTURE, models: ['gemini-3-pro'] },
+        { group: 'Claude and GPT models', bucket: 'Weekly', window: 'weekly', usedPercent: 100, resetsAt: FUTURE, limitReached: true, models: ['claude-sonnet-4-6'] },
+      ],
+    });
+    const highestHeadroom = await resolveDurableAgentWakeProvider({
+      agentId: 'agent-1',
+      projectPath: '/proj',
+      config: agyConfig(['antigravity-cli']),
+      currentProvider: 'antigravity-cli',
+      runningModel: 'claude-sonnet-4-6',
+      now: NOW,
+    });
+    expect(highestHeadroom).toMatchObject({
+      action: 'switch',
+      provider: 'antigravity-cli',
+      model: 'gemini-3-pro',
+      pool: 'Gemini Models',
+      reason: 'current_quota_exhausted',
+    });
   });
 });

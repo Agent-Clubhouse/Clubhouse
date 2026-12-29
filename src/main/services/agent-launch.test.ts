@@ -458,6 +458,40 @@ describe('routing and helper ceilings', () => {
     expect(host.update).not.toHaveBeenCalled();
   });
 
+  it('starts a fresh same-CLI sibling pool switch cleanly without bleeding saved model/context or mutating saved config', async () => {
+    const agyAuto = { ...saved, orchestrator: 'antigravity-cli', model: 'claude-sonnet-4-6', effort: 'high', contextWindow: '1m', autoRouting: { enabled: true } };
+    host.read.mockResolvedValue(agyAuto);
+    host.route.mockResolvedValue({
+      action: 'switch',
+      provider: 'antigravity-cli',
+      model: 'gemini-3-pro',
+      effort: null,
+      level: 'hard',
+      presetSource: 'builtin_mapping',
+      verified: true,
+      reason: 'current_quota_exhausted',
+      pool: 'Gemini Models',
+      policyVersion: 1,
+      evaluations: [],
+    });
+    await launch({ orchestrator: 'antigravity-cli', model: 'claude-sonnet-4-6', mission: 'continue', resume: true });
+    const [input, cli] = host.chat.mock.calls[0];
+    expect(cli.id).toBe('antigravity-cli');
+    expect(input.model).toBe('gemini-3-pro');
+    expect(input.effort).toBeUndefined();
+    expect(input.resume).toBe(false);
+    expect(input.sessionId).toBeUndefined();
+    expect(input.mission).toBe('continue');
+    expect(host.context).not.toHaveBeenCalled();
+    expect(host.notice).toHaveBeenCalledWith(id, expect.objectContaining({
+      code: 'auto_provider_switched',
+      level: 'info',
+      message: expect.stringMatching(/Antigravity.*Gemini Models/i),
+    }));
+    expect(host.switched).toHaveBeenCalledWith(id);
+    expect(host.update).not.toHaveBeenCalled();
+  });
+
   it.each(['already routed', 'spawning'])('skips a second helper selection when %s', async (state) => {
     host.read.mockResolvedValue(autoHelper);
     host.spawning.mockReturnValue(state === 'spawning');

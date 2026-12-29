@@ -1,0 +1,188 @@
+{
+  "schemaVersion": 1,
+  "safePointDeferral": [
+    {
+      "scenario": "Automatic failover defers during pending approvals or active turns and refuses terminal runtimes",
+      "inputs": {
+        "nowMs": 1798480800000,
+        "providerOrder": ["claude-code", "codex-cli"],
+        "fromProvider": "claude-code",
+        "toProvider": "codex-cli",
+        "toModel": "gpt-6.1-sol",
+        "pendingPermissionIds": ["perm-approval-1"]
+      },
+      "expected": {
+        "terminalUnsafeReason": "terminal_runtime_unverified",
+        "approvalUnsafeReason": "pending_approvals_or_questions",
+        "activeTurnUnsafeReason": "active_turn",
+        "turnBoundarySafePoint": "turn_boundary",
+        "switchedProviderAfterTurnEnd": "codex-cli",
+        "switchedModelAfterTurnEnd": "gpt-6.1-sol"
+      }
+    }
+  ],
+  "preservedQueueAndBootstrap": [
+    {
+      "scenario": "Queued messages are preserved across automatic failover and cleared only after startup succeeds",
+      "inputs": {
+        "nowMs": 1798480800000,
+        "agentId": "durable-failover-queue",
+        "savedProvider": "claude-code",
+        "savedModel": "opus",
+        "savedEffort": "high",
+        "providerOrder": ["claude-code", "codex-cli"],
+        "targetProvider": "codex-cli",
+        "targetModel": "gpt-6.1-sol",
+        "queuedMessages": [
+          {
+            "messageId": "q-1",
+            "source": "user",
+            "text": "Finish the failover verification"
+          },
+          {
+            "messageId": "q-2",
+            "source": "user",
+            "text": "Report the final results"
+          }
+        ]
+      },
+      "expected": {
+        "switchedProvider": "codex-cli",
+        "switchedModel": "gpt-6.1-sol",
+        "deliveredQueuedIds": ["q-1", "q-2"],
+        "remainingQueuedAfterSuccess": 0,
+        "bootstrapPendingAfterSuccess": false,
+        "savedProviderUnchanged": "claude-code",
+        "savedModelUnchanged": "opus",
+        "savedEffortUnchanged": "high"
+      }
+    }
+  ],
+  "postStopFailureRecovery": [
+    {
+      "scenario": "Failed replacement startup keeps the pending handoff, queued messages, and warning notice intact",
+      "inputs": {
+        "nowMs": 1798480800000,
+        "agentId": "durable-failover-recover",
+        "savedProvider": "claude-code",
+        "savedModel": "opus",
+        "savedEffort": "high",
+        "providerOrder": ["claude-code", "codex-cli"],
+        "targetProvider": "codex-cli",
+        "targetModel": "gpt-6.1-sol",
+        "queuedMessages": [
+          {
+            "messageId": "q-recover-1",
+            "source": "user",
+            "text": "Preserve this task across failed restart"
+          }
+        ]
+      },
+      "expected": {
+        "bootstrapPendingAfterFailure": true,
+        "remainingQueuedAfterFailure": 1,
+        "preservedMessageId": "q-recover-1",
+        "warningNoticeCode": "auto_provider_switch_failed",
+        "savedProviderUnchanged": "claude-code",
+        "savedModelUnchanged": "opus",
+        "savedEffortUnchanged": "high"
+      }
+    }
+  ],
+  "sameProviderSiblingPool": [
+    {
+      "scenario": "A durable agent on an exhausted Antigravity group switches to a healthy Antigravity group first",
+      "inputs": {
+        "nowMs": 1798480800000,
+        "agentId": "durable-failover-sibling",
+        "savedProvider": "antigravity-cli",
+        "savedModel": "default",
+        "runningModel": "claude-sonnet-4-6",
+        "providerOrder": ["antigravity-cli", "codex-cli"],
+        "antigravityPresetModel": "default",
+        "codexUsedPercent": 20,
+        "geminiUsedPercent": 5,
+        "partnerUsedPercent": 100,
+        "liveModels": [
+          { "id": "default", "label": "Default" },
+          { "id": "gemini-3-pro", "label": "Gemini 3 Pro" },
+          { "id": "claude-sonnet-4-6", "label": "Claude Sonnet 4.6" }
+        ]
+      },
+      "expected": {
+        "action": "switch",
+        "provider": "antigravity-cli",
+        "model": "gemini-3-pro",
+        "pool": "Gemini Models",
+        "reason": "current_quota_exhausted",
+        "previousModelRecorded": "claude-sonnet-4-6",
+        "savedProviderUnchanged": "antigravity-cli",
+        "savedModelUnchanged": "default"
+      }
+    }
+  ],
+  "crossProviderFallback": [
+    {
+      "scenario": "A durable agent switches to a fallback provider when no healthy sibling group is available",
+      "inputs": {
+        "nowMs": 1798480800000,
+        "agentId": "durable-failover-cross",
+        "savedProvider": "antigravity-cli",
+        "savedModel": "default",
+        "runningModel": "claude-sonnet-4-6",
+        "providerOrder": ["antigravity-cli", "codex-cli"],
+        "antigravityPresetModel": "default",
+        "codexUsedPercent": 20,
+        "geminiUsedPercent": 100,
+        "partnerUsedPercent": 100,
+        "liveModels": [
+          { "id": "default", "label": "Default" },
+          { "id": "gemini-3-pro", "label": "Gemini 3 Pro" },
+          { "id": "claude-sonnet-4-6", "label": "Claude Sonnet 4.6" }
+        ]
+      },
+      "expected": {
+        "action": "switch",
+        "provider": "codex-cli",
+        "model": "gpt-6.1-sol",
+        "reason": "current_quota_exhausted",
+        "savedProviderUnchanged": "antigravity-cli",
+        "savedModelUnchanged": "default"
+      }
+    }
+  ],
+  "cooldownAndAntiPingPong": [
+    {
+      "scenario": "Cooling-down sibling groups are skipped and non-emergency switches respect the switch cooldown",
+      "inputs": {
+        "nowMs": 1798480800000,
+        "agentId": "durable-failover-cooldown",
+        "savedProvider": "antigravity-cli",
+        "savedModel": "claude-sonnet-4-6",
+        "runningModel": "claude-sonnet-4-6",
+        "coolingSiblingModel": "gemini-3-pro",
+        "providerOrder": ["antigravity-cli", "codex-cli"],
+        "codexUsedPercent": 20,
+        "geminiUsedPercent": 5,
+        "partnerUsedPercent": 100,
+        "liveModels": [
+          { "id": "default", "label": "Default" },
+          { "id": "gemini-3-pro", "label": "Gemini 3 Pro" },
+          { "id": "claude-sonnet-4-6", "label": "Claude Sonnet 4.6" }
+        ],
+        "followUpOffsetMs": 120000,
+        "followUpCurrentUsedPercent": 85,
+        "followUpAlternateUsedPercent": 15
+      },
+      "expected": {
+        "initialAction": "switch",
+        "initialProvider": "codex-cli",
+        "initialModel": "gpt-6.1-sol",
+        "initialReason": "current_quota_exhausted",
+        "followUpAction": "stay",
+        "followUpProvider": "codex-cli",
+        "followUpReason": "switch_cooldown"
+      }
+    }
+  ]
+}

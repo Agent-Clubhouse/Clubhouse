@@ -631,7 +631,7 @@
       }
     },
     {
-      "scenario": "A durable agent running on an exhausted Antigravity group switches away even when the preset targets a healthy group",
+      "scenario": "A durable agent running on an exhausted Antigravity group switches to its healthy sibling group first",
       "inputs": {
         "nowMs": 1798480800000,
         "savedProvider": "antigravity-cli",
@@ -648,8 +648,8 @@
       },
       "expected": {
         "action": "switch",
-        "provider": "codex-cli",
-        "model": "gpt-6.1-sol",
+        "provider": "antigravity-cli",
+        "model": "gemini-3-pro",
         "reason": "current_quota_exhausted"
       }
     },
