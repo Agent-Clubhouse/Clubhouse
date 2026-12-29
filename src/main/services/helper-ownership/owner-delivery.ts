@@ -29,9 +29,9 @@ import { randomUUID } from 'crypto';
 import type { RoutedMessagePart } from '../../../shared/chat';
 import type { DurableAgentConfig } from '../../../shared/types';
 import { isDisposedAgent } from '../../../shared/agent-helpers';
-import * as agentConfig from '../agent-config';
+import { getDurableConfig } from '../agent-config-queries';
 import { agentRegistry } from '../agent-registry';
-import { getAgentRuntime } from '../agent-runtime';
+import { getAgentRuntime } from '../agent-runtime/registry';
 import { isAgentStoppingError } from '../agent-runtime/agent-stopping';
 import { isAgentWaitingError, MAY_REPEAT, mayHaveLanded, onWaitOver } from '../agent-runtime/terminal-input-guard';
 import { onAppEvent } from '../app-event-bus';
@@ -135,7 +135,7 @@ async function dispatcherOwner(): Promise<HelperOwner | null> {
 export async function resolveHelperOwner(helperId: string, skip: ReadonlySet<string> = new Set()): Promise<HelperOwner | null> {
   const projectPath = projectPathOf(helperId);
   if (!projectPath) return null;
-  const helper = await agentConfig.getDurableConfig(projectPath, helperId).catch((): null => null);
+  const helper = await getDurableConfig(projectPath, helperId).catch((): null => null);
   if (!helper?.parentAgentId) return null;
   return resolveFrom(projectPath, helper, skip);
 }
@@ -369,7 +369,7 @@ async function reportAsleepOwner(ownerId: string): Promise<void> {
   const dispatcherId = (await dispatcherService()).getDispatcherAgentId();
   if (!dispatcherId) return;
   const projectPath = projectPathOf(ownerId);
-  const owner = projectPath ? await agentConfig.getDurableConfig(projectPath, ownerId).catch((): null => null) : null;
+  const owner = projectPath ? await getDurableConfig(projectPath, ownerId).catch((): null => null) : null;
   const name = owner?.name ?? ownerId;
   const helpers = [...new Set(items.map((i) => i.helperName).filter((n): n is string => !!n))];
   const text = `[Clubhouse] Shoulder tap: ${name} (${ownerId}) has been asleep for over ${OWNER_ASLEEP_REPORT_MS / 3_600_000} h `

@@ -7,6 +7,7 @@ import type { ChatEventDataMap, ChatQuestion, RuntimeSendOptions } from '../../.
 // ── Mocks: no CLI or disk is touched ───────────────────────────────────────
 
 const agents = new Map<string, DurableAgentConfig>();
+vi.mock('../../agent-config-queries', () => import('../../agent-config'));
 vi.mock('../../agent-config', () => ({
   getDurableConfig: vi.fn(async (_projectPath: string, id: string) => agents.get(id) ?? null),
 }));
@@ -133,7 +134,7 @@ import {
   flushOwnerInbox, listPending, listRoutedQuestions, _reloadOwnerInboxForTesting, _setOwnerInboxDepsForTesting,
 } from '../../helper-ownership/owner-inbox';
 import { drainOwner, stopOwnerDelivery } from '../../helper-ownership/owner-delivery';
-import { callTool, _resetForTesting } from '../tool-registry';
+import { callTool, _resetForTesting, registerGlobalTool } from '../tool-registry';
 import { agentRegistry } from '../../agent-registry';
 import { notifyToolGateChange, setOrchestrationEnabled, _resetOrchestrationGateForTesting } from '../orchestration-gate';
 
@@ -207,7 +208,7 @@ beforeEach(() => {
   _resetOrchestrationGateForTesting();
   _resetHelperQuestionsForTesting();
   _resetHelperDeliveryForTesting();
-  registerHelperQuestionTools();
+  registerHelperQuestionTools(registerGlobalTool);
 
   mockGetPolicy.mockResolvedValue({ orchestrate: true, access: 'same', control: 'hands-off', maxHelpers: 5 });
   addAgent({ id: 'orch', name: 'Orch' });
@@ -553,7 +554,7 @@ describe('an owner the call gate keeps closed', () => {
     const top = run('top', true);
     const helper = run('worker');
     helper.pending.add('q1');
-    registerHelperQuestionTools();
+    registerHelperQuestionTools(registerGlobalTool);
     expect(await routeHelperQuestion('worker', question('q1', [BRANCH]))).toEqual({ agentId: 'lead', name: 'lead' });
 
     // A gate change that leaves it open passes nothing on.
@@ -575,7 +576,7 @@ describe('an owner the call gate keeps closed', () => {
     run('lead', true);
     const helper = run('worker');
     helper.pending.add('q1');
-    registerHelperQuestionTools();
+    registerHelperQuestionTools(registerGlobalTool);
     await routeHelperQuestion('worker', question('q1', [BRANCH]));
     access.value = 'closed';
     notifyToolGateChange('lead');

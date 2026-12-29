@@ -79,6 +79,7 @@ vi.mock('../../fs-utils', () => ({
   pathExists: vi.fn(async () => true),
 }));
 
+vi.mock('../../agent-config-queries', () => import('../../agent-config'));
 vi.mock('../../agent-config', () => ({
   isSameProject: vi.fn(async (a: string, b: string) => samePath(a, b)),
   projectKey: vi.fn(async (p: string) => path.resolve(p)),
@@ -355,7 +356,7 @@ import {
   isCrossProjectEnabled,
   setOrchestrationEnabled,
 } from '../orchestration-gate';
-import { _resetForTesting, callTool, getScopedToolList } from '../tool-registry';
+import { _resetForTesting, callTool, getScopedToolList, registerGlobalTool } from '../tool-registry';
 import { registerHelperDisposeTools } from './helper-dispose-tools';
 import {
   _resetHelperQuestionsForTesting,
@@ -495,7 +496,7 @@ beforeEach(async () => {
   registerPersistedBindingSource(helperWireBindingSource);
   registerHelperTools();
   registerHelperDisposeTools();
-  registerHelperQuestionTools();
+  registerHelperQuestionTools(registerGlobalTool);
   registerHelperTransferTools();
 
   // Default fixture: two orchestrators in Project A, one orchestrator in Project B, and a helper owned by orch_a.

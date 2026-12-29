@@ -9,7 +9,7 @@ const stopping = vi.hoisted(() => new Set<string>());
 vi.mock('../pty-manager', () => ({ isStopping: (id: string) => stopping.has(id) }));
 
 const agents = new Map<string, DurableAgentConfig>();
-vi.mock('../agent-config', () => ({ getDurableConfig: vi.fn(async (_p: string, id: string) => agents.get(id) ?? null) }));
+vi.mock('../agent-config-queries', () => ({ getDurableConfig: vi.fn(async (_p: string, id: string) => agents.get(id) ?? null) }));
 vi.mock('../helper-index', () => ({
   findParent: vi.fn(async (helperPath: string, helper: DurableAgentConfig) => {
     const config = helper.parentAgentId ? agents.get(helper.parentAgentId) : undefined;
@@ -23,7 +23,7 @@ vi.mock('../clubhouse-mcp/grant-check', () => ({ holdsGrant: () => true }));
 
 const running = new Set<string>();
 const sent = vi.hoisted(() => ({ updates: [] as Array<{ to: string; text: string }>, dispatcher: [] as Array<{ text: string; toolName: string }> }));
-vi.mock('../agent-runtime', () => ({
+vi.mock('../agent-runtime/registry', () => ({
   getAgentRuntime: (id: string) => (running.has(id) ? { kind: 'pty', isRunning: () => running.has(id), hasPendingQuestion: () => true } : undefined),
 }));
 vi.mock('../clubhouse-mcp/tools/helper-delivery', () => ({
