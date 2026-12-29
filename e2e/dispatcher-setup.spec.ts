@@ -139,7 +139,22 @@ test('Set up later keeps the defaults, and the chat offers setup again after a r
   expect(saved?.behavior).toBeUndefined();
   expect(saved?.personality).toBeUndefined();
   expect((await chatConfigs())[0]?.name).toBe('Dispatcher');
-  expect(await fs.promises.readFile(path.join(baseDir(), 'dispatcher-chat', 'CLAUDE.md'), 'utf8')).toContain('Be short and direct.');
+  // Saving Set up later does not wait for startup to publish the default instructions.
+  const instructions = path.join(baseDir(), 'dispatcher-chat', 'CLAUDE.md');
+  const startedReading = performance.now();
+  let waitedForPublication = false;
+  await expect.poll(async () => {
+    try {
+      return await fs.promises.readFile(instructions, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      waitedForPublication = true;
+      return undefined;
+    }
+  }, { message: 'Dispatcher startup publishes the default chat instructions' }).toContain('Be short and direct.');
+  if (waitedForPublication) {
+    console.info(`Default Dispatcher instructions appeared after ${Math.round(performance.now() - startedReading)} ms`);
+  }
 
   w = await relaunch();
   await openDispatcher(w);
