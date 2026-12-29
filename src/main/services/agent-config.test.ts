@@ -1090,12 +1090,8 @@ describe('updateDurable', () => {
   it('no-op for unknown agentId', async () => {
     await updateDurable(PROJECT_PATH, 'nonexistent', { name: 'foo' });
     await flushAgentConfig(PROJECT_PATH);
-    const writeCalls = vi.mocked(fsp.writeFile).mock.calls;
-    const agentWrites = writeCalls.filter((c) => String(c[0]).includes('.agents.json.tmp-'));
-    if (agentWrites.length > 0) {
-      const lastWritten = JSON.parse(String(agentWrites[agentWrites.length - 1][1]));
-      expect(lastWritten[0].name).toBe('old-name'); // not 'foo'
-    }
+    expect(fsp.writeFile).not.toHaveBeenCalled();
+    expect(await listDurable(PROJECT_PATH)).toEqual(agents);
   });
 
   it('sets emoji', async () => {
@@ -2094,7 +2090,9 @@ describe('addSessionEntry', () => {
       startedAt: '2024-06-01T00:00:00Z',
       lastActiveAt: '2024-06-01T01:00:00Z',
     });
-    // Should not throw
+    await flushAgentConfig(PROJECT_PATH);
+    expect(fsp.writeFile).not.toHaveBeenCalled();
+    expect(await listDurable(PROJECT_PATH)).toEqual([]);
   });
 
   describe('touchSessionEntry (chat sessions, #2157)', () => {
