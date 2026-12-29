@@ -1,4 +1,4 @@
-import { mkdtemp, rm, stat, symlink, writeFile, readFile } from 'node:fs/promises';
+import { chmod, mkdtemp, rm, stat, symlink, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -46,6 +46,67 @@ async function attempting() {
 const restart = () => new PreservedInputStore().recover(owner);
 
 describe('inactive saved input journal', () => {
+  it('commits an empty Auto config without inventing a chat attempt', async () => {
+    const staged = await store.change(owner, null, { ...stage, messages: [] });
+    const ready = await store.change(owner, staged.generation, { type: 'promote', moveId: move.moveId });
+    const projected = await store.change(owner, ready.generation, { type: 'projected', moveId: move.moveId });
+    expect(ready.state).toMatchObject({ projection: { pending: true, reference: staged.generation } });
+    expect(await restart()).toMatchObject({ ...projected, disposition: 'idle' });
+  });
+
+  it('preserves independent pending bootstrap intent when empty Auto config commits', async () => {
+    const pending = { bootstrapId: 'boot' };
+    const staged = await store.change(owner, null, { ...stage, messages: [], pending });
+    const ready = await store.change(owner, staged.generation, { type: 'promote', moveId: move.moveId });
+    const projected = await store.change(owner, ready.generation, { type: 'projected', moveId: move.moveId });
+    expect(await restart()).toMatchObject({ state: { pending, projection: { pending: false }, messages: [] } });
+    await expect(store.change(owner, projected.generation, {
+      type: 'attempt', intent: { ...intent, savedIds: [], bootstrapId: 'foreign' },
+    })).rejects.toThrow();
+  });
+
+  it('projects a move independently while the entire batch waits', async () => {
+    const ready = await saved();
+    const projected = await store.change(owner, ready.generation, { type: 'projected', moveId: move.moveId });
+    expect(await store.recover(owner, ready.generation)).toMatchObject({
+      disposition: 'ready', state: { projection: { pending: false }, messages: [row] },
+    });
+    const attempt = await store.change(owner, projected.generation, { type: 'attempt', intent });
+    const done = await store.change(owner, attempt.generation, { type: 'settle', result });
+    expect(done.state).toMatchObject({ phase: 'confirmed', projection: { pending: true } });
+    expect(await store.recover(owner, ready.generation)).toMatchObject(done);
+  });
+
+  it.each(['confirmed', 'unsent', 'uncertain'] as const)('recovers %s with a lagging config reference only for reads', async status => {
+    const attempt = await attempting();
+    const done = await store.change(owner, attempt.generation, { type: 'settle', result: { ...result, status } });
+    expect(await new PreservedInputStore().recover(owner, attempt.generation)).toMatchObject(done);
+    await expect(store.recover(owner, 'a6ce0e05-cc7b-40de-b772-81c9f0840e04')).rejects.toThrow();
+    await expect(store.change(owner, attempt.generation, { type: 'projected', moveId: move.moveId })).rejects.toThrow();
+  });
+
+  it('carries unsent identities across promotion and independent partial confirmations', async () => {
+    const attempt = await attempting();
+    const unsent = await store.change(owner, attempt.generation, { type: 'settle', result: { ...result, status: 'unsent' } });
+    const next = { ...move, moveId: 'next' };
+    const staged = await store.change(owner, unsent.generation, { ...stage, messages: [], move: next });
+    const ready = await store.change(owner, staged.generation, { type: 'promote', moveId: next.moveId });
+    expect(await restart()).toMatchObject({ state: { messages: [row], pending: { bootstrapId: 'boot', missionId: 'mission' } } });
+    const onlyBatch = { attemptId: 'retry', kind: 'fresh', savedIds: ['first'] } as const;
+    const batch = await store.change(owner, ready.generation, { type: 'attempt', intent: onlyBatch });
+    const done = await store.change(owner, batch.generation, { type: 'settle', result: { ...onlyBatch, start: 'chat', status: 'confirmed' } });
+    await store.change(owner, done.generation, { type: 'projected', moveId: next.moveId });
+    expect(await restart()).toMatchObject({ state: { phase: 'saved', messages: [], pending: { bootstrapId: 'boot', missionId: 'mission' } } });
+  });
+
+  it.each(['-'.repeat(36), 'a6ce0e05-cc7b-10de-b772-81c9f0840e04', 'a6ce0e05-cc7b-40de-f772-81c9f0840e04'])(
+    'rejects a noncanonical generation %s', async generation => {
+      await saved();
+      const raw = JSON.parse(await files.current.read('agent'));
+      await files.current.write('agent', JSON.stringify({ ...raw, generation }));
+      await expect(restart()).rejects.toThrow();
+    });
+
   it('keeps empty Auto transfers fenced until proven, even on restart', async () => {
     const record = await store.change(owner, null, { ...stage, messages: [] });
     expect(await restart()).toMatchObject({ disposition: 'reconcile', state: { phase: 'staged', move } });
@@ -212,5 +273,116 @@ describe('legacy custody', () => {
     await rm(file);
     await symlink('missing', file);
     await expect(restart()).rejects.toThrow();
+  });
+});
+
+describe('private journal integrity', () => {
+  it.each(['legacy', 'current'] as const)('rejects invalid UTF-8 in %s without replacing bytes', async which => {
+    if (which === 'legacy') await legacy.write('agent', payload);
+    else await saved();
+    const path = join(dir, 'agent', which === 'legacy' ? 'preserved-queue.json' : 'preserved-input-v2.json');
+    const bytes = await readFile(path);
+    bytes[bytes.indexOf('hello')] = 0xff;
+    await writeFile(path, bytes);
+    await expect(which === 'legacy' ? store.importLegacy(owner) : restart()).rejects.toThrow();
+    expect(await readFile(path)).toEqual(bytes);
+    expect(await files.quarantine.read('agent')).toBeNull();
+  });
+
+  it.each(['legacy', 'current'] as const)('rejects duplicate keys in %s, including escaped names', async which => {
+    if (which === 'legacy') await legacy.write('agent', payload);
+    else await saved();
+    const file = files[which];
+    const raw = (await file.read('agent')).replace('"messages":', '"mess\\u0061ges":[],"messages":');
+    await file.write('agent', raw);
+    await expect(which === 'legacy' ? store.importLegacy(owner) : restart()).rejects.toThrow();
+    expect(await file.read('agent')).toBe(raw);
+  });
+
+  it('pins the first settlement before a failed read and only allows the same retry', async () => {
+    const attempt = await attempting();
+    vi.spyOn(files.current, 'read').mockRejectedValueOnce(new Error('disk'));
+    const settle = { type: 'settle', result } as const;
+    await expect(store.change(owner, attempt.generation, settle)).rejects.toThrow();
+    await expect(store.change(owner, attempt.generation, {
+      type: 'settle', result: { ...result, status: 'unsent' },
+    })).rejects.toThrow();
+    expect(await restart()).toMatchObject({ disposition: 'held' });
+    await store.change(owner, attempt.generation, settle);
+    expect(await restart()).toMatchObject({ disposition: 'project' });
+  });
+
+  it('permits only an identical retry after both result writes fail', async () => {
+    const attempt = await attempting();
+    const write = vi.spyOn(files.current, 'write').mockRejectedValue(new Error('disk'));
+    const settle = { type: 'settle', result } as const;
+    await expect(store.change(owner, attempt.generation, settle)).rejects.toThrow();
+    write.mockRestore();
+    await expect(store.change(owner, attempt.generation, {
+      type: 'settle', result: { ...result, status: 'unsent' },
+    })).rejects.toThrow();
+    await store.change(owner, attempt.generation, settle);
+    expect(await restart()).toMatchObject({ disposition: 'project' });
+  });
+
+  it('preserves a changed v1 file even if lossy decoding would match the imported text', async () => {
+    await legacy.write('agent', payload.replace('hello', '\ufffd'));
+    const path = join(dir, 'agent', 'preserved-queue.json');
+    const changed = Buffer.from(payload.replace('hello', '!'));
+    changed[changed.indexOf('!')] = 0xff;
+    const remove = files.legacy.remove;
+    vi.spyOn(files.legacy, 'remove').mockImplementationOnce(async (...args) => {
+      await writeFile(path, changed);
+      return remove(...args);
+    });
+    await expect(store.importLegacy(owner)).rejects.toThrow();
+    expect(await readFile(path)).toEqual(changed);
+  });
+
+  it('fences interrupted retirement instead of treating it as an empty queue', async () => {
+    await legacy.write('agent', payload);
+    const held = await store.importLegacy(owner);
+    vi.spyOn(files.current, 'write').mockRejectedValueOnce(new Error('disk'));
+    await expect(store.retireLegacy(owner, held.generation)).rejects.toThrow();
+    expect(await files.quarantine.read('agent')).toBeNull();
+    await expect(restart()).rejects.toThrow();
+    await expect(store.change(owner, held.generation, stage)).rejects.toThrow();
+  });
+
+  it('blocks ready records alongside unbound quarantine', async () => {
+    const ready = await saved();
+    await files.quarantine.write('agent', payload);
+    await expect(restart()).rejects.toThrow();
+    await expect(store.change(owner, ready.generation, { type: 'attempt', intent })).rejects.toThrow();
+  });
+
+  it('binds exact quarantine bytes to a held import until explicit retirement', async () => {
+    await legacy.write('agent', payload);
+    const held = await store.importLegacy(owner);
+    await files.quarantine.write('agent', payload + ' ');
+    await expect(restart()).rejects.toThrow();
+    await expect(store.retireLegacy(owner, held.generation)).rejects.toThrow();
+    await files.quarantine.write('agent', payload);
+    await expect(store.retireLegacy(owner, 'stale')).rejects.toThrow();
+    await store.retireLegacy(owner, held.generation);
+    expect(await files.quarantine.read('agent')).toBeNull();
+    expect(await restart()).toMatchObject({ disposition: 'idle' });
+  });
+
+  it.runIf(process.platform !== 'win32')('refuses public journal permissions', async () => {
+    await saved();
+    await chmod(join(dir, 'agent', 'preserved-input-v2.json'), 0o666);
+    await expect(restart()).rejects.toThrow();
+  });
+
+  it('does not overwrite a replacement after loading the expected generation', async () => {
+    const ready = await saved();
+    const original = files.current.write;
+    vi.spyOn(files.current, 'write').mockImplementationOnce(async (...args) => {
+      await original('agent', 'replacement');
+      return original(...args);
+    });
+    await expect(store.change(owner, ready.generation, { type: 'attempt', intent })).rejects.toThrow();
+    expect(await files.current.read('agent')).toBe('replacement');
   });
 });

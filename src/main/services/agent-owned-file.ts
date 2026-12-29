@@ -17,8 +17,9 @@ import { chatTranscriptRoot } from './agent-runtime/chat-transcript';
 export type FileCommit = (apply: () => void) => void;
 
 export interface AgentOwnedFile {
-  /** Replaces the file. Throws instead of writing through a link, or over a file that isn't plainly ours. */
-  write(agentId: string, payload: string, commit?: FileCommit): Promise<void>;
+  /** Never writes through links. Supply expected contents (null for absence)
+   * to recheck the destination after preparing the replacement. */
+  write(agentId: string, payload: string, commit?: FileCommit, expected?: string | null): Promise<void>;
   /** Missing files return null. Strict reads throw on unreadable, oversized or unsafe files. */
   read(agentId: string, options?: { strict?: boolean }): Promise<string | null>;
   /** Removes it if `matches` accepts. Strict removal reports errors other than a missing file. */
@@ -122,7 +123,34 @@ async function syncDirectoryBestEffort(dir: string, expectedStat: fs.BigIntStats
 }
 
 /** `what` names the file in errors. */
-export function agentOwnedFile(name: string, what: string, maxBytes: number): AgentOwnedFile {
+export function agentOwnedFile(
+  name: string, what: string, maxBytes: number, options?: { privateJournal: boolean },
+): AgentOwnedFile {
+  const journal = options?.privateJournal;
+
+  async function readJournal(handle: fsp.FileHandle, stat: fs.BigIntStats) {
+    const size = Number(stat.size);
+    const bytes = Buffer.alloc(size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    if (offset !== size) throw new Error('Journal changed while reading');
+    // Preserve a BOM as data so re-encoding always reproduces the original bytes.
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size));
+  }
+
+  function assertUnchanged(file: string, expected: fs.BigIntStats | null) {
+    const actual = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!expected && !actual) return;
+    if (!actual || !expected || !sameInode(actual, expected) || actual.ctimeNs !== expected.ctimeNs
+      || actual.mtimeNs !== expected.mtimeNs || actual.size !== expected.size) {
+      throw new Error('Journal destination changed before commit');
+    }
+  }
+
   function assertOwnedRegularFile(lst: fs.BigIntStats, fst: fs.BigIntStats): void {
     if (!lst.isFile() || lst.isSymbolicLink() || !fst.isFile()) throw new Error(`Refusing non-regular ${what} file`);
     if (!sameInode(lst, fst)) throw new Error(`The ${what} file changed during the check`);
@@ -142,11 +170,14 @@ export function agentOwnedFile(name: string, what: string, maxBytes: number): Ag
       handle = opened;
       const [lst, stat] = await Promise.all([fsp.lstat(file, { bigint: true }), opened.stat({ bigint: true })]);
       assertOwnedRegularFile(lst, stat);
+      if (journal && process.platform !== 'win32' && (stat.mode & 0o077n) !== 0n) {
+        throw new Error('Refusing non-private journal file');
+      }
       if (strict && stat.size > BigInt(maxBytes)) throw new Error(`Oversized ${what} file`);
       await assertDirChainUnchanged(chain);
       return await run({
         chain, file, stat,
-        contents: async () => stat.size > BigInt(maxBytes) ? null : opened.readFile('utf8'),
+        contents: async () => stat.size > BigInt(maxBytes) ? null : journal ? readJournal(opened, stat) : opened.readFile('utf8'),
         close: async () => { await opened.close(); handle = undefined; },
       });
     } catch (error) {
@@ -170,13 +201,18 @@ export function agentOwnedFile(name: string, what: string, maxBytes: number): Ag
         await close();
         assertOwnedRegularFile(await fsp.lstat(file, { bigint: true }), stat);
         await assertDirChainUnchanged(chain);
-        if (options?.commit) options.commit(() => fs.unlinkSync(file));
+        const apply = () => {
+          if (journal) assertUnchanged(file, stat);
+          fs.unlinkSync(file);
+        };
+        if (options?.commit) options.commit(apply);
+        else if (journal) apply();
         else await fsp.unlink(file);
         await syncDirectoryBestEffort(chain.dir, chain.entries[chain.entries.length - 1].stat);
       }, options?.strict);
     },
 
-    async write(agentId, payload, commit) {
+    async write(agentId, payload, commit, expected) {
       const chain = await verifyOwnedDirChain(agentId, true);
       if (!chain) throw new Error(`Could not verify owned directory for ${what}`);
       const file = path.join(chain.dir, name);
@@ -205,7 +241,22 @@ export function agentOwnedFile(name: string, what: string, maxBytes: number): Ag
         await handle.close();
         handle = undefined;
 
-        if (commit) commit(() => { fs.renameSync(tmp, file); renamed = true; });
+        if (expected !== undefined) {
+          const snapshot = await withFile(agentId, async open => {
+            if (await open.contents() !== expected) throw new Error('Journal contents changed before commit');
+            return open.stat;
+          }, true);
+          if (!snapshot && expected !== null) throw new Error('Missing journal destination');
+          await assertDirChainUnchanged(chain);
+          const apply = () => {
+            assertUnchanged(tmp, tmpLinkStat);
+            assertUnchanged(file, snapshot);
+            fs.renameSync(tmp, file);
+            renamed = true;
+          };
+          if (commit) commit(apply);
+          else apply();
+        } else if (commit) commit(() => { fs.renameSync(tmp, file); renamed = true; });
         else {
           await fsp.rename(tmp, file);
           renamed = true;

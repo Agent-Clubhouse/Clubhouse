@@ -3,18 +3,21 @@
  * service must hold the lifecycle lease across transfer, dispatch and config.
  * These short claims only serialize journal operations in the main process.
  */
+import { isDeepStrictEqual } from 'node:util';
+import type { SavedChatOutcome } from './agent-runtime/saved-chat-admission';
 import { agentOwnedFile } from './agent-owned-file';
 import {
-  check, decodeRecord, legacyState, RECORD_BYTES, recordFor, recovered, transition, validateOwner,
+  check, decodeRecord, digest, legacyState, nextRecord, RECORD_BYTES, recordFor, recovered, references, validateOwner, validateSettlement,
   type InputChange, type InputOwner, type InputRecord,
 } from './preserved-input-record';
 import { MAX_PRESERVED_FILE_BYTES } from './provider-move-bootstrap';
 
 export function preservedInputFiles() {
+  const privateFile = { privateJournal: true };
   return {
-    current: agentOwnedFile('preserved-input-v2.json', 'saved input', RECORD_BYTES),
-    legacy: agentOwnedFile('preserved-queue.json', 'legacy input', MAX_PRESERVED_FILE_BYTES),
-    quarantine: agentOwnedFile('preserved-queue.v1.quarantine', 'quarantined input', MAX_PRESERVED_FILE_BYTES),
+    current: agentOwnedFile('preserved-input-v2.json', 'saved input', RECORD_BYTES, privateFile),
+    legacy: agentOwnedFile('preserved-queue.json', 'legacy input', MAX_PRESERVED_FILE_BYTES, privateFile),
+    quarantine: agentOwnedFile('preserved-queue.v1.quarantine', 'quarantined input', MAX_PRESERVED_FILE_BYTES, privateFile),
   };
 }
 
@@ -39,7 +42,7 @@ async function claim<T>(owner: InputOwner, operation: () => Promise<T>): Promise
 export class PreservedInputStore {
   // A disk record is evidence of possible dispatch, never authority to
   // manufacture a refusal after restart. Only the preparing owner can settle.
-  private readonly liveAttempts = new Map<string, string>();
+  private readonly liveAttempts = new Map<string, { attempt: InputRecord; result?: SavedChatOutcome }>();
 
   constructor(private readonly files = preservedInputFiles()) {}
 
@@ -54,50 +57,70 @@ export class PreservedInputStore {
     const raw = await this.files.current.read(id, strict);
     const record = raw === null ? null : decodeRecord(raw, owner);
     if (expected !== undefined) check((record?.generation ?? null) === expected);
-    if (!record) check(await this.files.quarantine.read(id, strict) === null);
-    return record;
+    const quarantine = await this.files.quarantine.read(id, strict);
+    if (record?.state.phase === 'legacy') {
+      check(quarantine !== null && digest(quarantine) === record.state.quarantineDigest);
+      check(isDeepStrictEqual(legacyState(quarantine), record.state));
+    } else check(quarantine === null);
+    return { record, raw };
   }
 
   /** Supply the outstanding config reference when one exists. */
   recover(owner: InputOwner, expected?: string) {
     owner = { ...owner };
     return claim(owner, async () => {
-      const record = await this.load(owner, expected);
+      const { record } = await this.load(owner);
+      if (expected !== undefined) check(record && references(record, expected));
       return record && recovered(record);
     });
   }
 
   /** Null means create only. Idle tombstones prevent stale create after completion. */
-  change(owner: InputOwner, expected: string | null, change: InputChange) {
+  async change(owner: InputOwner, expected: string | null, change: InputChange) {
     owner = { ...owner };
     const retains = change.type === 'rollback' ? change.retains : undefined;
     const command = change.type === 'rollback' ? { ...change } : structuredClone(change);
+    // Pin before any I/O (including the initial read). A foreign callback
+    // cannot consume this attempt. Only an identical retry can finish it.
+    if (command.type === 'settle') {
+      const live = this.liveAttempts.get(owner.agentId);
+      check(live && live.attempt.generation === expected && isDeepStrictEqual(live.attempt.owner, owner));
+      if (live.result) check(isDeepStrictEqual(live.result, command.result));
+      else {
+        check(live.attempt.state.phase === 'attempting');
+        validateSettlement(live.attempt.state.intent, command.result);
+        live.result = command.result;
+      }
+    }
     return claim(owner, async () => {
       check(expected !== undefined);
-      const current = await this.load(owner, expected);
-      const next = recordFor(owner, transition(current?.state ?? { phase: 'idle' }, command));
-      const raw = JSON.stringify(next);
+      const { record: current, raw: previous } = await this.load(owner, expected);
       if (command.type === 'settle') {
-        check(this.liveAttempts.get(owner.agentId) === expected);
-        this.liveAttempts.delete(owner.agentId);
+        check(previous === JSON.stringify(this.liveAttempts.get(owner.agentId)?.attempt));
       }
+      const next = nextRecord(owner, current, command);
+      const raw = JSON.stringify(next);
       try {
         await this.files.current.write(owner.agentId, raw, command.type === 'rollback' ? apply => {
           check(retains?.() === true);
           apply();
-        } : undefined);
+        } : undefined, previous);
       } catch (cause) {
         if (command.type !== 'settle' || current?.state.phase !== 'attempting') throw cause;
         // The original attempting barrier is itself a hold if neither write lands.
-        const held = recordFor(owner, { ...current.state, phase: 'uncertain' });
+        const held = nextRecord(owner, current, {
+          type: 'settle', result: { ...command.result, status: 'uncertain' },
+        });
         try {
-          await this.files.current.write(owner.agentId, JSON.stringify(held));
+          await this.files.current.write(owner.agentId, JSON.stringify(held), undefined, previous);
+          this.liveAttempts.delete(owner.agentId);
         } catch (fallback) {
           throw Object.assign(new Error('Could not record outcome.'), { errors: [cause, fallback] });
         }
         throw cause;
       }
-      if (command.type === 'attempt') this.liveAttempts.set(owner.agentId, next.generation);
+      if (command.type === 'settle') this.liveAttempts.delete(owner.agentId);
+      if (command.type === 'attempt') this.liveAttempts.set(owner.agentId, { attempt: structuredClone(next) });
       return recovered(next);
     });
   }
@@ -114,15 +137,34 @@ export class PreservedInputStore {
       check(raw !== null);
       const record: InputRecord = recordFor(owner, legacyState(raw));
       const payload = JSON.stringify(record);
-      await current.write(id, payload);
+      await current.write(id, payload, undefined, null);
       const verified = await current.read(id, strict);
       check(verified === payload);
       decodeRecord(verified, owner);
-      await quarantine.write(id, raw);
+      await quarantine.write(id, raw, undefined, null);
       check(await quarantine.read(id, strict) === raw);
+      check(await current.read(id, strict) === payload);
       await legacy.remove(id, contents => contents === raw, strict);
       check(await legacy.read(id, strict) === null);
       return recovered(record);
+    });
+  }
+
+  /** Only after authorized review marks this exact import handled. A crash
+   * between removal and the tombstone leaves a mismatched, fenced journal. */
+  retireLegacy(owner: InputOwner, expected: string) {
+    owner = { ...owner };
+    return claim(owner, async () => {
+      const { record, raw } = await this.load(owner, expected);
+      check(record?.state.phase === 'legacy' && record.generation === expected);
+      const { quarantineDigest } = record.state;
+      const id = owner.agentId;
+      const { quarantine, current } = this.files;
+      await quarantine.remove(id, contents => digest(contents) === quarantineDigest, strict);
+      check(await quarantine.read(id, strict) === null);
+      const idle = recordFor(owner, { phase: 'idle' });
+      await current.write(id, JSON.stringify(idle), undefined, raw);
+      return recovered(idle);
     });
   }
 }
