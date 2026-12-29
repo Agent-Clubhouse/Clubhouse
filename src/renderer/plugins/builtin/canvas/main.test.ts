@@ -528,6 +528,14 @@ describe('canvas main', () => {
       expect(store.getState().wireDefinitions.find((w) => w.agentId === 'ws-a')?.disabledTools).toEqual(['broadcast']);
       await waitFor(() => expect(workspaceSpy.props!.wireDefinitions.find((w: { agentId: string }) => w.agentId === 'ws-a')?.disabledTools).toEqual(['broadcast']));
 
+      const routes = new Map([['ws-a', new Map([['ws-b', 'M 1 2 L 3 4']])]]);
+      act(() => { workspaceSpy.props!.onRouteWires(routes); });
+      const routed = store.getState().wireDefinitions;
+      expect(routed[0]).toMatchObject({ routedPath: 'M 1 2 L 3 4', disabledTools: ['broadcast'] });
+      expect(routed[1].routedPath).toBeUndefined();
+      act(() => { workspaceSpy.props!.onRouteWires(routes); });
+      expect(store.getState().wireDefinitions).toBe(routed);
+
       act(() => { workspaceSpy.props!.onRemoveWireDefinition('ws-a', 'ws-b'); });
       expect(store.getState().wireDefinitions.map((w) => `${w.agentId}>${w.targetId}`)).toEqual(['ws-b>ws-a']);
       await waitFor(() => expect(workspaceSpy.props!.wireDefinitions).toHaveLength(1));

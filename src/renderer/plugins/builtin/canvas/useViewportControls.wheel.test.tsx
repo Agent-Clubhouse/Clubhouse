@@ -19,7 +19,7 @@ function setup() {
   const { result } = renderHook(() => useViewportControls({
     viewport: { panX: 0, panY: 0, zoom: 1 },
     views: [], wireDefinitions: [], selectedViewId: null, layoutCenterId: null,
-    onViewportChange, onMoveViews: vi.fn(), onUpdateWireDefinition: vi.fn(),
+    onViewportChange, onMoveViews: vi.fn(),
   }, containerRef));
   return { result, frames, onViewportChange };
 }
