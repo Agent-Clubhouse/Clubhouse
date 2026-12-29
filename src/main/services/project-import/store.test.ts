@@ -129,7 +129,7 @@ describe('bounded fail-closed import lifecycle history', () => {
     expect(() => decodeImportState(JSON.stringify({ version: 1, plans: [p, p], receipts: [] }))).toThrow(/unsupported schema/);
   });
 
-  it('enforces the exact persisted pretty-JSON UTF-8 byte limit, not JS character count or compact JSON size', () => {
+  it('enforces the actual UTF-8 byte limit and uses compact JSON when indentation would overflow', () => {
     const state = empty();
     const p = plan();
     // Escaping expands a single character to six JSON bytes, while UTF-8 expands the multibyte text.
@@ -137,6 +137,16 @@ describe('bounded fail-closed import lifecycle history', () => {
     state.plans.push(p);
     const encoded = encodeImportState(state);
     expect(Buffer.byteLength(encoded)).toBe(Buffer.byteLength(`${JSON.stringify(state, null, 2)}\n`));
+    const packed = empty();
+    while (Buffer.byteLength(`${JSON.stringify(packed, null, 2)}\n`) <= IMPORT_STATE_MAX_BYTES) {
+      const long = plan();
+      long.parent = path.resolve('/', 'x'.repeat(3000));
+      long.destination = path.join(long.parent, 'repo');
+      packed.plans.push(long);
+    }
+    const compact = encodeImportState(packed);
+    expect(compact).toBe(JSON.stringify(packed));
+    expect(decodeImportState(compact)).toEqual(packed);
     p.agentId = '\u00e9'.repeat(IMPORT_STATE_MAX_BYTES / 2);
     expect(JSON.stringify(state).length).toBeLessThan(IMPORT_STATE_MAX_BYTES);
     expect(() => encodeImportState(state)).toThrow(/byte limit/);
@@ -192,7 +202,7 @@ describe('bounded fail-closed import lifecycle history', () => {
       const stopped = Array.from({ length: 80 }, (_, i) => receipt(i % 2 ? 'retired' : 'failed', i + 1));
       const s = state([completed, ...stopped, downloading, interrupted]);
       for (const r of s.receipts) s.plans.push(structuredClone(r.plan));
-      expect(Buffer.byteLength(`${JSON.stringify(s, null, 2)}\n`)).toBeGreaterThan(IMPORT_STATE_MAX_BYTES);
+      expect(Buffer.byteLength(JSON.stringify(s))).toBeGreaterThan(IMPORT_STATE_MAX_BYTES);
       dropStoppedAttempts(s, 100, none);
       expect(() => encodeImportState(s)).not.toThrow();
       // Kept: everything that got as far as a download, and the newest stopped attempts.
@@ -227,7 +237,7 @@ describe('bounded fail-closed import lifecycle history', () => {
     });
 
     it('removes nothing else when no stopped attempt is left', () => {
-      const full = state(Array.from({ length: 120 }, () => receipt('completed')));
+      const full = state(Array.from({ length: 160 }, () => receipt('completed')));
       const count = full.receipts.length;
       dropStoppedAttempts(full, 1, none);
       expect(full.receipts).toHaveLength(count);

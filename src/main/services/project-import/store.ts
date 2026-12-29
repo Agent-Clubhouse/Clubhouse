@@ -16,7 +16,9 @@ export const IMPORT_HISTORY_MAX = 32;
 const PHASES = new Set([...ACTIVE_PHASES, 'completed', 'partial', 'cancelled', 'interrupted', 'failed']);
 const ID = /^[a-f0-9-]{36}$/;
 const DIRECTORY_IDENTITY_MAX = 100;
-const PROJECT_ID_MAX = 200;
+const LINK_ID_MAX = 200;
+// A lone surrogate takes six JSON bytes per code unit.
+const LARGEST_LINK_ID = '\ud800'.repeat(LINK_ID_MAX);
 const REASON_MAX = 100;
 const REASON = new RegExp(`^[a-z_]{1,${REASON_MAX}}$`);
 const HASH = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -72,7 +74,7 @@ function validReceipt(value: unknown): value is ImportReceipt {
     && typeof value.updatedAt === 'number' && Number.isSafeInteger(value.updatedAt)
     && typeof value.cloneCompleted === 'boolean' && value.agentCreated === false && value.agentStarted === false
     && (value.directoryIdentity === undefined || boundedString(value.directoryIdentity, DIRECTORY_IDENTITY_MAX))
-    && (value.projectId === undefined || boundedString(value.projectId, PROJECT_ID_MAX))
+    && (value.projectId === undefined || boundedString(value.projectId, LINK_ID_MAX))
     && (value.gitignore === undefined || ['updated', 'unchanged', 'failed'].includes(String(value.gitignore)))
     && (value.reason === undefined || (typeof value.reason === 'string' && REASON.test(value.reason)))
     && (value.failedAt === undefined || (typeof value.failedAt === 'string' && PHASES.has(value.failedAt)))
@@ -81,9 +83,9 @@ function validReceipt(value: unknown): value is ImportReceipt {
       && typeof value.agentCreation.key === 'string' && /^[a-f0-9]{64}$/.test(value.agentCreation.key)
       && typeof value.agentCreation.requestId === 'string' && ID.test(value.agentCreation.requestId)
       && ['reserved', 'completed', 'failed'].includes(String(value.agentCreation.phase))
-      && (value.agentCreation.agentId === undefined || boundedString(value.agentCreation.agentId, 200))
+      && (value.agentCreation.agentId === undefined || boundedString(value.agentCreation.agentId, LINK_ID_MAX))
       && (value.agentCreation.receiptSaved === undefined || (value.agentCreation.receiptSaved === false && value.agentCreation.phase === 'completed'))
-      && (value.agentCreation.phase !== 'completed' || boundedString(value.agentCreation.agentId, 200))))
+      && (value.agentCreation.phase !== 'completed' || boundedString(value.agentCreation.agentId, LINK_ID_MAX))))
     && (value.retirement === undefined || (isRecord(value.retirement)
       && onlyKeys(value.retirement, ['id', 'importId', 'agentId', 'destination', 'directoryIdentity', 'project', 'outcome', 'reviewedAt', 'phase'])
       && typeof value.retirement.id === 'string' && ID.test(value.retirement.id)
@@ -120,7 +122,7 @@ function largestImportReceipt(receipt: ImportReceipt): ImportReceipt {
     updatedAt: -Number.MAX_SAFE_INTEGER,
     directoryIdentity: '0'.repeat(DIRECTORY_IDENTITY_MAX), // directoryIdentity() emits ASCII.
     cloneCompleted: false,
-    projectId: '\ud800'.repeat(PROJECT_ID_MAX), // A lone surrogate takes six JSON bytes per code unit.
+    projectId: LARGEST_LINK_ID,
     gitignore: 'unchanged',
     reason: 'x'.repeat(REASON_MAX),
     failedAt: 'checking_out',
@@ -144,35 +146,45 @@ function neverDownloaded(r: ImportReceipt): boolean {
  * the attempt made, a project registered there since and the registry's entry all stay. Any
  * other receipt is kept, so the write can still refuse.
  */
-export function dropStoppedAttempts(
-  state: ImportState, now: number, running: (importId: string) => boolean, activeImportId?: string,
-): void {
-  const active = state.receipts.find((r) => r.id === activeImportId && isLiveReceipt(r));
-  const largest = active && largestImportReceipt(active);
-  const fits = () => {
-    const sized = largest ? { ...state, receipts: state.receipts.map((r) => r === active ? largest : r) } : state;
-    return Buffer.byteLength(stringifyImportState(sized), 'utf8') <= IMPORT_STATE_MAX_BYTES;
-  };
+export function dropStoppedAttempts(state: ImportState, now: number, running: (importId: string) => boolean): void {
   const stopped = state.receipts.filter((r) => neverDownloaded(r) && !running(r.id)).sort((a, b) => a.updatedAt - b.updatedAt);
   for (const receipt of stopped) {
-    if (now - receipt.updatedAt < STOPPED_ATTEMPT_KEPT_MS && fits()) return;
+    if (now - receipt.updatedAt < STOPPED_ATTEMPT_KEPT_MS && fitsByteLimit(JSON.stringify(state))) return;
     state.receipts = state.receipts.filter((r) => r !== receipt);
     state.plans = state.plans.filter((p) => p.id !== receipt.plan.id);
   }
-  // Check the projected size before the reservation or any competing update is committed.
-  if (largest && !fits()) throw historyByteLimit();
 }
 
-function stringifyImportState(state: ImportState): string {
-  return `${JSON.stringify(state, null, 2)}\n`;
+/** Check whether all admitted work can finish, applying future eviction to a copy only. */
+export function assertHistoryCapacity(
+  state: ImportState, now: number, protectedReceipt: (id: string) => boolean,
+  activeImportId: string | undefined, creatingAgent: (id: string, requestId: string) => boolean,
+): void {
+  const projected = {
+    ...state,
+    receipts: state.receipts.map((receipt) => {
+      if (receipt.id === activeImportId && isLiveReceipt(receipt)) return largestImportReceipt(receipt);
+      if (receipt.agentCreation?.phase === 'reserved' && creatingAgent(receipt.id, receipt.agentCreation.requestId)) {
+        return { ...receipt, agentCreation: { ...receipt.agentCreation, phase: 'completed' as const, agentId: LARGEST_LINK_ID } };
+      }
+      return receipt;
+    }),
+  };
+  dropStoppedAttempts(projected, now, protectedReceipt);
+  if (!fitsByteLimit(JSON.stringify(projected))) throw historyByteLimit();
+}
+
+function fitsByteLimit(body: string): boolean {
+  return Buffer.byteLength(body, 'utf8') <= IMPORT_STATE_MAX_BYTES;
 }
 
 export function encodeImportState(state: ImportState): string {
-  const body = stringifyImportState(state);
-  if (Buffer.byteLength(body, 'utf8') > IMPORT_STATE_MAX_BYTES) {
-    throw historyByteLimit();
-  }
-  return body;
+  const pretty = `${JSON.stringify(state, null, 2)}\n`;
+  if (fitsByteLimit(pretty)) return pretty;
+  // The version-1 reader accepts either layout. Drop whitespace before any history.
+  const compact = JSON.stringify(state);
+  if (fitsByteLimit(compact)) return compact;
+  throw historyByteLimit();
 }
 
 export function decodeImportState(raw: string): ImportState {

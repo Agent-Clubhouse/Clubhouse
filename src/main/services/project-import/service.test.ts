@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach as rawBeforeEach, describe, 
 import * as fs from 'fs';
 import * as path from 'path';
 import { execFileSync, spawn } from 'child_process';
-import type { Project } from '../../../shared/types';
+import type { DurableAgentConfig, Project } from '../../../shared/types';
 import { CheckpointFixtureLifetime } from '../../../../test/checkpoint-fixture-lifetime';
 import { ownedRegistration, preservingFailure } from '../../../../test/dispatcher-work-owner';
 
@@ -394,11 +394,14 @@ describe('finished imports never use up import capacity (#4523)', { timeout: REA
   beforeEach(() => { f = fixture(environment, seedRefs); });
 
   /** Fills the ledger to just under its byte cap, so the next preview or start has to make room. */
-  function fill(state: import('./types').ImportState, next: (i: number) => ImportReceipt): void {
-    const bytes = () => Buffer.byteLength(`${JSON.stringify(state, null, 2)}\n`);
+  function bytes(state: import('./types').ImportState, layout: 'compact' | 'pretty'): number {
+    return Buffer.byteLength(layout === 'compact' ? JSON.stringify(state) : `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+  }
+
+  function fill(state: import('./types').ImportState, next: (i: number) => ImportReceipt, layout: 'compact' | 'pretty' = 'compact'): void {
     for (let i = 1; ; i++) {
       state.receipts.push(next(i));
-      if (bytes() > IMPORT_STATE_MAX_BYTES - 200) { state.receipts.pop(); return; }
+      if (bytes(state, layout) > IMPORT_STATE_MAX_BYTES - 200) { state.receipts.pop(); return; }
     }
   }
 
@@ -452,17 +455,16 @@ describe('finished imports never use up import capacity (#4523)', { timeout: REA
     expect(kept.map((r) => r.id)).toEqual(stopped.slice(stopped.length - kept.length).map((r) => r.id));
   }, 10_000); // Complete real Git checkout and guarded registration.
 
-  async function fillForReservation(plan: ImportPlan, ...preserved: ImportReceipt[]) {
+  async function fillForReservation(plan: ImportPlan, freeBytes: number, layout: 'compact' | 'pretty', ...preserved: ImportReceipt[]) {
     const next: ImportReceipt = {
       id: randomUUID(), plan, phase: 'reserved', updatedAt: Date.now(),
       cloneCompleted: false, agentCreated: false, agentStarted: false,
     };
     await f.store.update((state) => {
       state.receipts.push(...preserved);
-      fill(state, (i) => earlier('completed', recent + i));
-      // Leave exactly eight bytes after adding the new reserved receipt, regardless of path length.
-      const remaining = () => IMPORT_STATE_MAX_BYTES - 8
-        - Buffer.byteLength(`${JSON.stringify(state, null, 2)}\n`, 'utf8');
+      fill(state, (i) => earlier('completed', recent + i), layout);
+      // Account for the serialized reservation and platform-dependent path lengths.
+      const remaining = () => IMPORT_STATE_MAX_BYTES - freeBytes - bytes(state, layout);
       state.receipts.push(next);
       while (remaining() < 0) state.receipts.splice(-2, 1);
       state.receipts.at(-2)!.plan.destination += 'x'.repeat(remaining());
@@ -476,7 +478,7 @@ describe('finished imports never use up import capacity (#4523)', { timeout: REA
     const stopped = earlier('failed', recent + 2);
     stopped.plan.destination += 'x'.repeat(1000);
     const live = { ...earlier('completed', recent), phase: 'fetching' as const, cloneCompleted: false, projectId: undefined };
-    const before = await fillForReservation(plan, stopped, live);
+    const before = await fillForReservation(plan, 8, 'compact', stopped, live);
     const result = await f.service.start('dispatcher', plan.id, plan.destination, authorized);
     if (result.status !== 'started') throw new Error('expected started');
     await expect(finished(f.service, result.receipt.id)).resolves.toMatchObject({ phase: 'completed', cloneCompleted: true });
@@ -484,9 +486,73 @@ describe('finished imports never use up import capacity (#4523)', { timeout: REA
     expect(after.receipts.filter((r) => r.id !== result.receipt.id)).toEqual(before.receipts.filter((r) => r.id !== stopped.id));
   });
 
+  it.each([true, false])('completes with 700 bytes remaining after reservation (stopped receipt: %s)', async (hasStopped) => {
+    const plan = await preview(f);
+    const before = await fillForReservation(plan, 700, 'pretty', ...(hasStopped ? [earlier('failed', recent)] : []));
+    const result = await f.service.start('dispatcher', plan.id, plan.destination, authorized);
+    if (result.status !== 'started') throw new Error('expected started');
+    await expect(finished(f.service, result.receipt.id)).resolves.toMatchObject({ phase: 'completed' });
+    expect((await f.store.get()).receipts.filter((r) => r.id !== result.receipt.id)).toEqual(before.receipts);
+  });
+
+  it.each([
+    { layout: 'pretty', freeBytes: 1870, admitImport: true },
+    { layout: 'compact', freeBytes: 3200, admitImport: true },
+    { layout: 'compact', freeBytes: 1900, admitImport: false },
+  ] as const)('protects an admitted agent link ($layout, $freeBytes bytes)', async ({ layout, freeBytes, admitImport }) => {
+    const plan = await preview(f);
+    const previous = earlier('completed', recent);
+    // The agent callback is controlled here so the test isolates receipt capacity and write order.
+    vi.spyOn(f.service, 'projectForAgent').mockResolvedValue({
+      id: previous.projectId!, name: 'earlier', path: previous.plan.destination,
+    });
+    await fillForReservation(plan, freeBytes, layout, previous);
+    const creating = Promise.withResolvers<void>();
+    const releaseAgent = Promise.withResolvers<void>();
+    const registering = Promise.withResolvers<void>();
+    const releaseImport = Promise.withResolvers<void>();
+    lifetime.releases.push(releaseAgent.resolve, releaseImport.resolve);
+    const created = { id: 'a'.repeat(200) } as DurableAgentConfig;
+    const agent = owner().observeDirect(f.service.createAgentOnce('dispatcher', previous.id, 'a'.repeat(64), async () => [], async () => {
+      creating.resolve();
+      await releaseAgent.promise;
+      return created;
+    }));
+    const outcome = Promise.allSettled([agent]);
+    f.register.mockImplementationOnce(async (folder) => {
+      registering.resolve();
+      await releaseImport.promise;
+      return { project: { id: 'project', name: 'imported', path: folder }, created: true, gitignore: 'updated' };
+    });
+    try {
+      await creating.promise;
+      const startImport = f.service.start('dispatcher', plan.id, plan.destination, authorized);
+      if (admitImport) {
+        const result = await startImport;
+        if (result.status !== 'started') throw new Error('expected started');
+        await registering.promise;
+        releaseAgent.resolve();
+        expect(await outcome).toEqual([{ status: 'fulfilled', value: created }]);
+        releaseImport.resolve();
+        await expect(finished(f.service, result.receipt.id)).resolves.toMatchObject({ phase: 'completed' });
+      } else {
+        await expect(startImport).rejects.toMatchObject({ reason: 'history_limit' });
+        expect(fs.existsSync(f.destination)).toBe(false);
+        releaseAgent.resolve();
+        expect(await outcome).toEqual([{ status: 'fulfilled', value: created }]);
+      }
+      expect((await f.store.get()).receipts.find((r) => r.id === previous.id)?.agentCreation).toMatchObject({
+        phase: 'completed', agentId: created.id,
+      });
+    } finally {
+      releaseAgent.resolve();
+      releaseImport.resolve();
+    }
+  });
+
   it('refuses before checkout or history writes when only the reserved receipt fits', async () => {
     const plan = await preview(f);
-    await fillForReservation(plan);
+    await fillForReservation(plan, 8, 'compact');
     const file = path.join(f.work, 'state.json');
     const before = fs.readFileSync(file);
     await expect(f.service.start('dispatcher', plan.id, plan.destination, authorized)).rejects.toMatchObject({
@@ -501,7 +567,7 @@ describe('finished imports never use up import capacity (#4523)', { timeout: REA
     const plan = await preview(f);
     const stopped = earlier('failed', recent + 1);
     stopped.plan.destination += 'x'.repeat(1000);
-    await fillForReservation(plan, stopped);
+    await fillForReservation(plan, 8, 'compact', stopped);
     const registering = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     lifetime.releases.push(release.resolve);

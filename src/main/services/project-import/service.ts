@@ -12,7 +12,7 @@ import { appLog } from '../log-service';
 import { markImportsChanged } from './change-signal';
 import { createImportGit, type ImportGit } from './git';
 import { SAFE_OPEN, checkoutFingerprint, fileSignature, protectedRuntimeName } from './checkout';
-import { ImportStore, IMPORT_HISTORY_MAX, dropStoppedAttempts, isLiveReceipt } from './store';
+import { ImportStore, IMPORT_HISTORY_MAX, assertHistoryCapacity, dropStoppedAttempts, isLiveReceipt } from './store';
 import {
   ACTIVE_PHASES, IMPORT_EFFECTS, ImportAgentReceiptError, ImportError, containsControlCharacters, directoryIdentity, matchesDirectoryIdentity, validateGithubUrl, validateImportBranch,
   type ImportInput, type ImportPlan, type ImportReceipt, type ImportState,
@@ -140,7 +140,7 @@ export class ProjectImportService {
   private starting = false;
   /** The import start() has written to the history and not yet begun. */
   private reserving: string | undefined;
-  private readonly creatingAgents = new Map<string, { key: string; operation: Promise<DurableAgentConfig> }>();
+  private readonly creatingAgents = new Map<string, { key: string; requestId: string; operation: Promise<DurableAgentConfig> }>();
   /** Terminal in-memory failures stay visible even if the last ledger write failed. */
   private readonly terminal = new Map<string, ImportReceipt>();
 
@@ -153,18 +153,25 @@ export class ProjectImportService {
     };
   }
 
-  private dropStopped(state: ImportState, activeImportId?: string): void {
-    // Receipts with an in-memory terminal outcome may still be behind on disk.
-    const protectedReceipt = (id: string) => this.running.has(id) || id === this.reserving || this.terminal.has(id);
-    dropStoppedAttempts(state, this.deps.now(), protectedReceipt, activeImportId);
+  // Receipts with an in-memory terminal outcome may still be behind on disk.
+  private readonly protectedReceipt = (id: string): boolean =>
+    this.running.has(id) || id === this.reserving || this.terminal.has(id);
+
+  private dropStopped(state: ImportState): void {
+    dropStoppedAttempts(state, this.deps.now(), this.protectedReceipt);
   }
 
   private updateHistory(mutate: (state: ImportState) => void, compact = false): Promise<ImportState> {
     return this.deps.store.update((state) => {
       mutate(state);
-      // Every queued writer must leave the running import enough space to reach a terminal outcome.
       const activeImportId = this.reserving ?? this.running.keys().next().value;
-      if (compact || activeImportId) this.dropStopped(state, activeImportId);
+      const admittedWork = activeImportId !== undefined || this.creatingAgents.size > 0;
+      if (compact || admittedWork) this.dropStopped(state);
+      // Reserve capacity for all queued effects. Only actual writes can evict a recent attempt.
+      if (admittedWork) {
+        assertHistoryCapacity(state, this.deps.now(), this.protectedReceipt, activeImportId,
+          (id, requestId) => this.creatingAgents.get(id)?.requestId === requestId);
+      }
     });
   }
 
@@ -733,6 +740,7 @@ export class ProjectImportService {
       if (pending.key !== key) throw new ImportError('agent_choice_changed', 'This import already has a different agent creation request. Inspect/reuse it; nothing was duplicated.');
       return pending.operation;
     }
+    const requestId = randomUUID();
     const run = async () => {
       const creation = (await this.deps.store.get()).receipts.find((r) => r.id === importId)?.agentCreation;
       if (creation) {
@@ -740,7 +748,6 @@ export class ProjectImportService {
         if (existing) return existing;
         throw new ImportError('agent_creation_interrupted', 'This creation was reserved, interrupted, failed or its agent was removed. Nothing was recreated. Inspect the project agents and preserved worktree; reuse any existing agent. Create a different additional agent only when requested, without importId.');
       }
-      const requestId = randomUUID();
       let reserved: ImportReceipt | undefined;
       await this.updateHistory((state) => {
         const receipt = state.receipts.find((r) => r.id === importId && r.plan.agentId === agentId);
@@ -788,7 +795,7 @@ export class ProjectImportService {
       }
     };
     const operation = run();
-    this.creatingAgents.set(importId, { key, operation });
+    this.creatingAgents.set(importId, { key, requestId, operation });
     try { return await operation; } finally { this.creatingAgents.delete(importId); }
   }
 }
