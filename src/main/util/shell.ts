@@ -215,8 +215,9 @@ export function invalidateShellEnvironmentCache(): void {
  * so this is deliberately not a CLAUDE_CODE_* wildcard.
  */
 export const HOST_SESSION_ENV_VARS: readonly string[] = [
-  // The test launcher's update policy applies only to Clubhouse itself.
+  // The test launcher's update and DevTools switches apply only to Clubhouse itself.
   'CLUBHOUSE_DISABLE_AUTO_UPDATE',
+  'CLUBHOUSE_NO_STARTUP_DEVTOOLS',
 
   // Nested-agent markers: the CLI refuses to start, or starts as a child of
   // the host, when it sees these.

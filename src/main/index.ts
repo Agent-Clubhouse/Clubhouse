@@ -32,6 +32,7 @@ import { unpublishCliEndpoint } from './services/cli-endpoint';
 import { flushAllPending as flushPendingBroadcasts } from './util/ipc-broadcast';
 import { preWarmShellEnvironment } from './util/shell';
 import { loadPendingResume } from './services/restart-session-service';
+import { openStartupDevTools } from './startup-devtools';
 import { applyWindowSecurityGuards } from './window-security-guards';
 import { installBrowserSessionGuard } from './browser-session-guard';
 import { installAppPermissionHandlers } from './services/app-permissions';
@@ -258,9 +259,7 @@ const createWindow = (): void => {
     mainWindow?.show();
   });
 
-  if (process.env.NODE_ENV === 'development' || !app.isPackaged) {
-    mainWindow.webContents.openDevTools({ mode: 'detach' });
-  }
+  openStartupDevTools(mainWindow, app.isPackaged);
 };
 
 installClientCertificatePolicy(app);

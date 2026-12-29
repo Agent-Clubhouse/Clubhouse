@@ -94,6 +94,11 @@ test.afterAll(async () => {
 // ---------------------------------------------------------------------------
 
 test.describe('Command Palette – Open/Close', () => {
+  // As that window opened, it could take focus from the palette, and Escape was lost.
+  test('no DevTools window opens beside the app', async () => {
+    expect(await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some((w) => w.webContents.isDevToolsOpened()))).toBe(false);
+  });
+
   test('opens with Cmd+K', async () => {
     await openPalette();
     await expect(window.locator('[data-testid="command-palette-overlay"] [role="dialog"]')).toHaveAttribute('aria-label', 'Command palette');
