@@ -6,6 +6,7 @@
  * turn consumed. One without only reports that some turn started, so as soon as two inputs overlap
  * nobody can say which turn carries which: that is recorded as unknown, never guessed.
  */
+import type { SavedChatAttempt } from './saved-chat-admission';
 import type {
   ChatCapabilities,
   ChatDriverSendOptions,
@@ -270,8 +271,11 @@ export class TurnInputs {
   /** Hand input to the driver. Throws when the conversation it was meant for is gone. */
   async submit(
     session: ChatDriverSession, content: ContentBlock[], delivery: MessageDelivery, owner: symbol, pending: symbol | undefined,
-    beforeInput: (() => void) | undefined, onDispatch: () => void, onReceipt: ((receipt: ReceiptStart) => void) | undefined, sendOptions: ChatDriverSendOptions,
+    beforeInput: (() => void) | undefined, onDispatch: () => void, onReceipt: ((receipt: ReceiptStart) => void) | undefined, sendOptions: ChatDriverSendOptions, saved?: SavedChatAttempt,
   ): Promise<MessageDelivery> {
+    if (saved && (!pending || !this.pendingTurns.has(pending) || this.pendingTurns.size !== 1)) {
+      throw new Error('Saved chat lost exclusive prompt ownership.');
+    }
     if (this.host.session() !== session || !this.host.ownsInput(owner)) throw new Error('The original chat session changed before input dispatch.');
     if (!session.sendWithReceipt) {
       if (pending) {
@@ -280,6 +284,7 @@ export class TurnInputs {
       }
       if (this.receiptlessOwnershipUnknown) markFederationInputOwnershipUnknown(this.host.agentId);
       onDispatch();
+      if (saved) return saved.invoke(options => session.send(content, delivery, beforeInput, { ...sendOptions, ...options }));
       return session.send(content, delivery, beforeInput, sendOptions);
     }
     // Supplied tokens were registered by the caller before activation. Never
@@ -289,7 +294,9 @@ export class TurnInputs {
     submissions.inFlight++;
     try {
       onDispatch();
-      const receipt = await session.sendWithReceipt(content, delivery, beforeInput, sendOptions);
+      const receipt = saved
+        ? await saved.invoke(options => session.sendWithReceipt!(content, delivery, beforeInput, { ...sendOptions, ...options }))
+        : await session.sendWithReceipt(content, delivery, beforeInput, sendOptions);
       const turn = receipt.nativeTurn;
       // Read before the finally below forgets the starts: what the receipt names, as seen so far.
       const start = turn && (submissions.observed.get(turn.id) ?? (submissions.current?.nativeId === turn.id ? submissions.current : undefined));

@@ -49,6 +49,7 @@ import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { listChatDrivers, resolveChatDriver } from './chat-drivers';
 import { driverHealthKey, driverPausedReason, probeDriver, recordDriverFailure, recordDriverSuccess } from './chat-driver-health';
 import { cliLabel, evaluateCliVersion, type CliVersionStatus } from './chat-version-policy';
+import { SavedChatAttempt, type SavedChatIntent, type SavedChatOutcome, type SavedChatOwner, type SavedChatParts } from './saved-chat-admission';
 import { ChatAgentRuntime, ChatStartCancelledError } from './chat-runtime';
 import { getAgentRuntime, listChatRuntimes, registerChatRuntime, unregisterChatRuntime } from './index';
 import { trackSessionCapture, noteSessionCaptureFailure } from '../session-capture-barrier';
@@ -395,7 +396,7 @@ export function hasChatStartInFlight(agentId: string): boolean {
  * `facts`, when given, collects each driver tried and why the start ended
  * where it did, for the caller's telemetry.
  */
-export async function tryStartChatAgent(
+export function tryStartChatAgent(
   params: ChatSpawnParams,
   provider: OrchestratorProvider,
   commandPrefix: string | undefined,
@@ -403,9 +404,60 @@ export async function tryStartChatAgent(
   onStarting?: () => void,
   facts: ChatStartFacts = { attempts: [] },
 ): Promise<ChatStartResult> {
+  return startChat(params, provider, commandPrefix, durableConfig, onStarting, facts);
+}
+
+/** Dormant until the preserved-input owner cuts over. Never exposes a terminal fallback. */
+export class SavedChatDelivery {
+  private blocked = false;
+  private readonly batch: SavedChatParts & { readonly text: string };
+
+  constructor(private agentId: string, batch: SavedChatParts & { text: string }, private owner: SavedChatOwner) {
+    if (!batch.text.trim()) throw new Error('Empty saved chat envelope.');
+    this.batch = { ...batch, savedIds: [...batch.savedIds] };
+  }
+
+  async start(
+    kind: SavedChatIntent['kind'], params: Omit<ChatSpawnParams, 'mission' | 'missionRouted'>,
+    provider: OrchestratorProvider, commandPrefix: string | undefined, durableConfig: DurableAgentConfig | null | undefined,
+    facts: ChatStartFacts = { attempts: [] },
+  ): Promise<SavedChatOutcome> {
+    if (this.blocked || params.agentId !== this.agentId) throw new Error('Saved chat delivery blocked.');
+    if (params.kind !== 'durable' || (kind === 'resume' && !params.resume) || (kind === 'fresh' && params.resume)
+      || (params.resume && !params.sessionId)) throw new Error('Invalid saved chat start target.');
+    this.blocked = true;
+    const attempt = new SavedChatAttempt(this.owner, kind, this.batch);
+    let start: SavedChatOutcome['start'] = 'failed';
+    try {
+      const result = await startChat({ ...params, strictResume: true, mission: this.batch.text, missionRouted: undefined },
+        provider, commandPrefix, durableConfig, undefined, facts, attempt);
+      if (result === 'chat' || result === 'cancelled') start = result;
+    } catch {
+      // telemetry-exempt: guard failures may include private input. Report the start and delivery separately.
+      start = 'failed';
+    }
+    const outcome = await attempt.finish(start);
+    this.blocked = outcome.status !== 'unsent';
+    return outcome;
+  }
+}
+
+async function startChat(
+  params: ChatSpawnParams,
+  provider: OrchestratorProvider,
+  commandPrefix: string | undefined,
+  durableConfig: DurableAgentConfig | null | undefined,
+  onStarting: (() => void) | undefined,
+  facts: ChatStartFacts,
+  saved?: SavedChatAttempt,
+): Promise<ChatStartResult> {
   const remote = captureRemoteManagementAuthority();
   if (remote) {
     remote();
+    // runtime.start runs outside the remote management scope. Retain the exact
+    // authority for saved input through the durable write and driver pre-write.
+    const input = params.beforeInput;
+    if (saved) params = { ...params, beforeInput: () => { input?.(); remote(); } };
     const original = params.beforeCreate;
     params = { ...params, beforeCreate: runtime => { original?.(runtime); remote(); } };
   }
@@ -415,7 +467,7 @@ export async function tryStartChatAgent(
   const recoveryAttempt = params.kind === 'durable' ? beginProviderAttempt(params.agentId, provider.id) : undefined;
   try {
   const resolved = resolveLaunchRuntimePreference(provider.id, durableConfig?.runtimeMode);
-  if (resolved.mode !== 'chat') return 'terminal';
+  if (resolved.mode !== 'chat') return saved ? 'failed' : 'terminal';
   if (providerDescriptor(provider.id)?.terminalOnlyHooks) await assertNoCopilotTerminalHooksForChat(params.cwd);
   const candidates = chatDriverCandidates(provider.id, resolved.driver);
   const unavailablePreference = resolved.driver && candidates[0]?.id !== resolved.driver
@@ -425,6 +477,7 @@ export async function tryStartChatAgent(
   // there is no chat to fail: the agent opens in the CLI view as before. The
   // explicit, no-fallback failure below applies once a driver exists and its start fails.
   if (candidates.length === 0) {
+    if (saved) return chatStartFailed(facts, provider.id, 'no chat driver is registered');
     if (unavailablePreference) notifyFallback(params.agentId, { level: 'warn', code: 'fallback', message: `Opened in the Terminal view: ${unavailablePreference}${copilotRecoveryHint(provider.id, resolved.driver)}` }, params);
     facts.terminalReason = unavailablePreference ?? `no chat driver is registered for ${cliLabel(provider.id)}`;
     appLog('core:chat', 'info', 'No chat driver registered for provider; using the terminal', {
@@ -436,16 +489,17 @@ export async function tryStartChatAgent(
   facts.preferredDriver = resolved.driver ?? candidates[0].id;
   if (!provider.getBinaryPath) {
     facts.reason = 'binary_missing';
+    if (saved) return chatStartFailed(facts, provider.id, 'missing chat binary');
     return 'terminal';
   }
   let binaryPath: string;
   try {
     binaryPath = provider.getBinaryPath();
   } catch (err) {
-    logFailure('core:chat', 'CLI binary not found for chat; using the terminal', err, { agentId: params.agentId, provider: provider.id });
+    logFailure('core:chat', saved ? 'CLI binary not found for saved chat' : 'CLI binary not found for chat; using the terminal', err, { agentId: params.agentId, provider: provider.id });
     recordBreadcrumb('error', `chat.binary_missing.${codePart(provider.id)}`);
     facts.reason = 'binary_missing';
-    if (chatFailsExplicitly(provider.id)) {
+    if (saved || chatFailsExplicitly(provider.id)) {
       return chatStartFailed(facts, provider.id, `${cliLabel(provider.id)} wasn't found`);
     }
     facts.terminalReason = `${cliLabel(provider.id)} wasn't found`;
@@ -470,7 +524,7 @@ export async function tryStartChatAgent(
   }
   onStarting?.();
   try {
-    return await runChatStart(params, provider, commandPrefix, durableConfig, candidates, binaryPath, start, facts, recoveryAttempt, unavailablePreference);
+    return await runChatStart(params, provider, commandPrefix, durableConfig, candidates, binaryPath, start, facts, recoveryAttempt, unavailablePreference, saved);
   } catch (err) {
     if (!(err instanceof ChatStartCancelledError)) {
       facts.reason = 'error';
@@ -511,6 +565,7 @@ async function runChatStart(
   facts: ChatStartFacts,
   recoveryAttempt: string | undefined,
   unavailablePreference?: string,
+  saved?: SavedChatAttempt,
 ): Promise<ChatStartResult> {
   const { signal } = start.controller;
   /** Called after every await: a cancelled start stops where it is. */
@@ -632,7 +687,7 @@ async function runChatStart(
   }
   facts.reason = facts.attempts[facts.attempts.length - 1]?.reason ?? 'error';
   if (login && recoveryAttempt) noteProviderRecovery(params.agentId, recoveryAttempt, 'login_required');
-  if (chatFailsExplicitly(provider.id)) {
+  if (saved || chatFailsExplicitly(provider.id)) {
     return chatStartFailed(facts, provider.id, skipped.join('; ') || 'the chat session ended before it started');
   }
   facts.terminalReason = login ? `${cliLabel(provider.id)} requires sign-in` : skipped.join('; ') || 'the chat session ended before it started';
@@ -784,9 +839,10 @@ async function runChatStart(
       sessionId: continued?.sessionId,
       lastSeq: continued?.lastSeq,
       startNotices,
-      ...(params.beforeInput && { beforeInput: () => {
+      ...((saved || params.beforeInput) && { beforeInput: () => {
         try {
-          params.beforeInput!();
+          params.beforeInput?.();
+          if (saved) checkpoint();
           if (getAgentRuntime(params.agentId) !== runtime) throw new Error('The chat runtime changed before initial input.');
         } catch (error) { guardFailed = true; throw error; }
       } }),
@@ -899,7 +955,9 @@ async function runChatStart(
     setAgentIdleSleep(params.agentId, durableConfig?.idleSleep);
     stopIdleWatch = onAgentIdleSleepChange(params.agentId, () => runtime.idleTimeoutChanged());
     try {
-      await outsideRemoteManagementCall(() => runtime.start(params.mission, params.missionRouted));
+      await outsideRemoteManagementCall(() => saved
+        ? runtime.start(params.mission, params.missionRouted, saved)
+        : runtime.start(params.mission, params.missionRouted));
       try { params.observeStarted?.(runtime); }
       catch { /* telemetry-exempt: read-only display observations never affect runtime lifecycle. */ }
       if (resumeResult) recordResumeOutcome(provider.id, params.agentId, resumeResult, 'chat');

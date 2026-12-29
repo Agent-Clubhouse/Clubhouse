@@ -73,7 +73,8 @@ vi.mock('./chat-version-policy', async (importActual) => {
   return { ...actual, evaluateCliVersion: vi.fn(actual.evaluateCliVersion) };
 });
 
-import { levelForFreeAgent, findChatSessionFor, tryStartChatAgent, isLoginRequiredError, cancelChatStart, hasChatStartInFlight, stopAllChatAgents, untilCancelled, type ChatStartFacts } from './chat-spawn';
+import { ChatNonAdmissionError } from '../../../shared/chat';
+import { SavedChatDelivery, levelForFreeAgent, findChatSessionFor, tryStartChatAgent, isLoginRequiredError, cancelChatStart, hasChatStartInFlight, stopAllChatAgents, untilCancelled, type ChatStartFacts } from './chat-spawn';
 import { HelperEvalsStore, _setHelperEvalsStoreForTesting } from '../helper-evals-store';
 import { _resetHelperEvalsCaptureForTesting } from '../helper-evals-capture';
 import type { HelperDecisionRecord } from '../../../shared/telemetry/helper-usage-contract';
@@ -194,6 +195,180 @@ describe('chat spawn of an unattended helper', () => {
     await getAgentRuntime(params.agentId)?.stop();
     expect(await tryStartChatAgent({ ...params, kind: 'quick', interactive: true, access: 'full_access', unattended: true }, provider, undefined, null)).toBe('chat');
     expect(optionsFor(params.agentId)).not.toHaveProperty('unattended');
+  });
+});
+
+describe('saved chat admission', () => {
+  const batch = { savedIds: ['q1', 'q2'], bootstrapId: 'move', missionId: 'caller', text: 'one whole envelope' };
+  const { mission: _mission, ...launch } = params;
+
+  function fixture(native = false) {
+    const driver = new FakeChatDriver();
+    const send = vi.fn<ChatDriverSession['send']>().mockResolvedValue('prompt');
+    const start = driver.start.bind(driver);
+    vi.spyOn(driver, 'start').mockImplementation(async opts => {
+      const session = await start(opts);
+      if (native) session.sendWithReceipt = async (...args: Parameters<ChatDriverSession['send']>) => ({ delivery: await send(...args) });
+      else session.send = send;
+      return session;
+    });
+    registerChatDriver(driver);
+    const attempting = vi.fn(async () => {});
+    const settle = vi.fn(async () => {});
+    const isCurrent = vi.fn(() => true);
+    const delivery = new SavedChatDelivery(params.agentId, batch, { attempting, settle, isCurrent });
+    const run = (kind: 'resume' | 'fresh' | 'rollback' = 'resume') =>
+      delivery.start(kind, kind === 'resume' ? { ...launch, resume: true, sessionId: 'original' } : launch, provider, undefined, null);
+    return { run, driver, send, attempting, settle, isCurrent };
+  }
+
+  afterEach(async () => {
+    await getAgentRuntime(params.agentId)?.stop();
+    await whenSessionCapturesSettled();
+  });
+
+  describe.each([false, true])('native receipt = %s', native => {
+    it.each(['accepted', 'exact', 'foreign', 'untagged', 'disconnect'] as const)('records %s at the transport boundary', async result => {
+      const { run, send, attempting, settle } = fixture(native);
+      send.mockImplementation(async (_blocks, _mode, _check, options) => {
+        expect(attempting).toHaveBeenCalledOnce();
+        if (result === 'accepted') return 'prompt';
+        if (result === 'disconnect') throw new Error('lost response');
+        throw new ChatNonAdmissionError('refused', { stage: 'before_write', code: 'before_input_refused',
+          attemptId: result === 'exact' ? options?.attemptId : result === 'foreign' ? 'other' : undefined });
+      });
+      const outcome = await run();
+      const status = result === 'accepted' ? 'confirmed' : result === 'exact' ? 'unsent' : 'uncertain';
+      expect(outcome).toMatchObject({ status, kind: 'resume', savedIds: batch.savedIds, missionId: 'caller', bootstrapId: 'move' });
+      expect(send).toHaveBeenCalledExactlyOnceWith([{ type: 'text', text: batch.text }], 'prompt', expect.any(Function),
+        expect.objectContaining({ attemptId: outcome.attemptId }));
+      expect(settle).toHaveBeenCalledExactlyOnceWith(outcome);
+      if (status !== 'unsent') await expect(run('fresh')).rejects.toThrow(/blocked/);
+    });
+
+    it('checks authority after the attempt write without yielding before send', async () => {
+      const { run, attempting, isCurrent, send } = fixture(native);
+      let checked = false;
+      attempting.mockImplementation(async () => {
+        isCurrent.mockImplementation(() => { checked = true; queueMicrotask(() => { checked = false; }); return true; });
+      });
+      let atDispatch = false;
+      send.mockImplementation(async () => { atDispatch = checked; return 'prompt'; });
+      expect((await run()).status).toBe('confirmed');
+      expect(atDispatch).toBe(true);
+    });
+
+    it.each(['revoke', 'cancel', 'freeze', 'replace', 'busy'] as const)('keeps input unsent on %s during persistence', async change => {
+      const { run, attempting, isCurrent, send } = fixture(native);
+      attempting.mockImplementation(async () => {
+        const runtime = getAgentRuntime(params.agentId)!;
+        if (change === 'cancel') await cancelChatStart(params.agentId);
+        if (change === 'revoke') isCurrent.mockReturnValue(false);
+        if (change === 'freeze') (runtime as ChatAgentRuntime).freezeQueueForStop();
+        if (change === 'replace') clearChatRuntimes();
+        if (change === 'busy') await runtime.sendMessage('other', { source: 'mission' });
+      });
+      expect((await run()).status).toBe('unsent');
+      expect(send).toHaveBeenCalledTimes(change === 'busy' ? 1 : 0);
+    });
+
+    it('keeps transport acceptance even when the start is cancelled', async () => {
+      const { run, send } = fixture(native);
+      send.mockImplementation(async () => { await cancelChatStart(params.agentId); return 'prompt'; });
+      expect(await run()).toMatchObject({ status: 'confirmed', start: 'cancelled' });
+      await expect(run('fresh')).rejects.toThrow(/blocked/);
+    });
+
+    it('accepts exact RPC non-admission after handoff but rejects contradictory pre-write evidence', async () => {
+      const { run, send } = fixture(native);
+      send.mockImplementation(async (_content, _mode, _before, options) => {
+        options?.onHandoffEntered?.();
+        throw new ChatNonAdmissionError('RPC refused', { stage: 'rpc_pre_admission', code: 'rpc_invalid_params', attemptId: options?.attemptId });
+      });
+      expect((await run()).status).toBe('unsent');
+      send.mockImplementation(async (_content, _mode, _before, options) => {
+        options?.onHandoffEntered?.();
+        throw new ChatNonAdmissionError('conflicting evidence', { stage: 'before_write', code: 'before_input_refused', attemptId: options?.attemptId });
+      });
+      expect((await run('fresh')).status).toBe('uncertain');
+    });
+
+    it('retains unknown delivery across cancellation after dispatch', async () => {
+      const { run, send, settle } = fixture(native);
+      send.mockImplementation(async () => { await cancelChatStart(params.agentId); throw new Error('disconnected'); });
+      const result = await run();
+      expect(result.status).toBe('uncertain');
+      expect(settle).toHaveBeenCalledExactlyOnceWith(result);
+      await expect(run('rollback')).rejects.toThrow(/blocked/);
+    });
+  });
+
+  it.each(['fresh', 'rollback'] as const)('classifies the %s attempt separately and fences further starts', async kind => {
+    const { run, send, driver, settle } = fixture();
+    vi.mocked(driver.start).mockRejectedValueOnce(new Error('stale session'));
+    const first = await run();
+    expect(first.status).toBe('unsent');
+    send.mockRejectedValueOnce(new Error('lost reply'));
+    const second = await run(kind);
+    expect(second).toMatchObject({ kind, status: 'uncertain' });
+    expect(second.attemptId).not.toBe(first.attemptId);
+    expect(settle).toHaveBeenLastCalledWith(second);
+    await expect(run('rollback')).rejects.toThrow(/blocked/);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('does not pass a disconnected attempt to a fallback driver', async () => {
+    const { run, driver, send } = fixture();
+    const fallback = new FakeChatDriver('claude_agent_sdk');
+    registerChatDriver(fallback);
+    mode.value = { mode: 'chat', driver: driver.id };
+    const fallbackStart = vi.spyOn(fallback, 'start');
+    send.mockRejectedValueOnce(new Error('connection lost'));
+    expect(await run()).toMatchObject({ start: 'failed', status: 'uncertain' });
+    expect(fallbackStart).not.toHaveBeenCalled();
+  });
+
+  it('rechecks remote authority after persistence, even outside the management scope', async () => {
+    const { run, attempting, send } = fixture();
+    let live = true;
+    attempting.mockImplementation(async () => { live = false; });
+    const outcome = await withRemoteManagementAuthority(() => {
+      if (!live) throw new RemoteManagementAuthorityError();
+    }, () => run());
+    expect(outcome.status).toBe('unsent');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('requires an explicit fresh attempt after a driver silently substitutes another session', async () => {
+    const { run, driver, send } = fixture();
+    driver.resumeFallback = 'not_found';
+    expect((await run()).status).toBe('unsent');
+    expect(send).not.toHaveBeenCalled();
+    expect((await run('fresh')).status).toBe('confirmed');
+  });
+
+  it.each(['attempting', 'settle'] as const)('blocks retries when %s fails', async write => {
+    const test = fixture();
+    const cause = new Error('disk unavailable');
+    test[write].mockRejectedValueOnce(cause);
+    await expect(test.run()).rejects.toBe(cause);
+    expect(test.send).toHaveBeenCalledTimes(write === 'settle' ? 1 : 0);
+    await expect(test.run('rollback')).rejects.toThrow(/blocked/);
+  });
+
+  it('does not retry during settlement', async () => {
+    const { run, settle } = fixture();
+    let concurrent: unknown;
+    settle.mockImplementation(async () => { concurrent = await run('rollback').catch(error => error); });
+    expect((await run()).status).toBe('confirmed');
+    expect(concurrent).toMatchObject({ message: 'Saved chat delivery blocked.' });
+  });
+
+  it('refuses terminal delivery', async () => {
+    const { run, send } = fixture();
+    clearChatDrivers();
+    expect((await run()).status).toBe('unsent');
+    expect(send).not.toHaveBeenCalled();
   });
 });
 
