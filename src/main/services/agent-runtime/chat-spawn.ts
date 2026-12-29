@@ -51,7 +51,7 @@ import { driverHealthKey, driverPausedReason, probeDriver, recordDriverFailure, 
 import { cliLabel, evaluateCliVersion, type CliVersionStatus } from './chat-version-policy';
 import { SavedChatAttempt, type SavedChatIntent, type SavedChatOutcome, type SavedChatOwner, type SavedChatParts } from './saved-chat-admission';
 import { ChatAgentRuntime, ChatStartCancelledError } from './chat-runtime';
-import { getAgentRuntime, listChatRuntimes, registerChatRuntime, unregisterChatRuntime } from './index';
+import { getAgentRuntime, hasChatRuntime, listChatRuntimes, registerChatRuntime, unregisterChatRuntime } from './index';
 import { trackSessionCapture, noteSessionCaptureFailure } from '../session-capture-barrier';
 import { listChatSessions } from './chat-transcript';
 import { captureBeforePrompt } from './checkpoint-tracker';
@@ -422,7 +422,11 @@ export class SavedChatDelivery {
     provider: OrchestratorProvider, commandPrefix: string | undefined, durableConfig: DurableAgentConfig | null | undefined,
     facts: ChatStartFacts = { attempts: [] },
   ): Promise<SavedChatOutcome> {
-    if (this.blocked || params.agentId !== this.agentId) throw new Error('Saved chat delivery blocked.');
+    // Local-only handling proves non-admission but leaves a running chat. Its
+    // registration lasts through stop (including a refused strict close).
+    if (this.blocked || params.agentId !== this.agentId || hasChatRuntime(this.agentId) || hasChatStartInFlight(this.agentId)) {
+      throw new Error('Saved chat delivery blocked.');
+    }
     if (params.kind !== 'durable' || (kind === 'resume' && !params.resume) || (kind === 'fresh' && params.resume)
       || (params.resume && !params.sessionId)) throw new Error('Invalid saved chat start target.');
     this.blocked = true;
@@ -507,6 +511,8 @@ async function startChat(
   }
 
   const previous = inflightStarts.get(params.agentId);
+  // Provider preflight can yield. A saved start never supersedes a new owner.
+  if (saved && (previous || hasChatRuntime(params.agentId))) return 'failed';
   const start: InflightStart = { controller: new AbortController(), prepared: false, projectPath: params.projectPath };
   inflightStarts.set(params.agentId, start);
   if (previous) {
@@ -958,14 +964,21 @@ async function runChatStart(
       await outsideRemoteManagementCall(() => saved
         ? runtime.start(params.mission, params.missionRouted, saved)
         : runtime.start(params.mission, params.missionRouted));
+      if (saved && (signal.aborted || runtime.wasStopped)) throw new ChatStartCancelledError();
       try { params.observeStarted?.(runtime); }
       catch { /* telemetry-exempt: read-only display observations never affect runtime lifecycle. */ }
       if (resumeResult) recordResumeOutcome(provider.id, params.agentId, resumeResult, 'chat');
       return { ok: true };
     } catch (err) {
-      stopIdleWatch();
-      // Killed or replaced mid-start.
       const cancelled = signal.aborted || runtime.wasStopped;
+      if (saved && cancelled) {
+        // Delivery can settle before close. A kill owns stop and onEnded, or
+        // leaves this runtime registered for another strict stop. A superseding
+        // start owns abandon/unregister instead, so no onEnded removes the watch.
+        if (start.cancelReason === 'superseded') stopIdleWatch();
+        throw new ChatStartCancelledError();
+      }
+      stopIdleWatch();
       // stop() already ended a killed one the usual way. A replaced or failed one is
       // closed here without firing onEnded: another start or a fallback reuses this
       // agent id, and a late untrack/exit broadcast would hit it.
@@ -983,7 +996,7 @@ async function runChatStart(
         throw err;
       }
       if (cancelled) {
-        if (!saved && (err as { code?: unknown })?.code === 'chat_input_outcome_unknown') throw err;
+        if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') throw err;
         throw new ChatStartCancelledError();
       }
       const message = errorText(err);

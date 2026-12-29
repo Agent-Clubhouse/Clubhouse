@@ -310,6 +310,119 @@ describe('saved chat admission', () => {
       await expect(run('rollback')).rejects.toThrow(/blocked/);
     });
 
+    it.each(['slow success', 'slow refusal', 'immediate refusal'] as const)(
+      'settles a killed attempt independently of the original strict stop (%s)', async mode => {
+        const { restoreForAgent } = await import('../config-pipeline');
+        const { run, driver, send, settle } = fixture(native);
+        send.mockImplementationOnce((_blocks, _delivery, _check, options) => {
+          options?.onHandoffEntered?.();
+          return new Promise<never>(() => {});
+        });
+        const pending = run();
+        await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+        const original = getAgentRuntime(params.agentId)!;
+        const session = driver.last;
+        const close = session.close.bind(session);
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const refusal = new Error('strict close refused');
+        const closing = vi.spyOn(session, 'close').mockImplementationOnce(async () => {
+          if (mode !== 'immediate refusal') await gate;
+          if (mode !== 'slow success') throw refusal;
+          await close();
+        }).mockImplementationOnce(async () => { await gate; await close(); });
+        const stop = cancelChatStart(params.agentId, { throwOnFailure: true }).catch(error => error);
+        try {
+          await vi.waitFor(() => expect(settle).toHaveBeenCalledOnce());
+          expect(await pending).toMatchObject({ status: 'uncertain', start: 'cancelled' });
+          expect(closing).toHaveBeenCalledOnce();
+          expect(getAgentRuntime(params.agentId)).toBe(original);
+          expect(restoreForAgent).not.toHaveBeenCalled();
+          expect(untrackAgent).not.toHaveBeenCalled();
+          expect(exitBroadcast.broadcastAgentExit).not.toHaveBeenCalled();
+          release();
+          if (mode === 'slow success') {
+            expect(await stop).toBe(true);
+            expect(closing).toHaveBeenCalledOnce();
+          } else {
+            expect(await stop).toBe(refusal);
+            expect(getAgentRuntime(params.agentId)).toBe(original);
+            expect(original.isRunning()).toBe(true);
+            expect(closing).toHaveBeenCalledOnce();
+            expect(exitBroadcast.broadcastAgentExit).not.toHaveBeenCalled();
+            await original.stop({ throwOnFailure: true });
+            expect(closing).toHaveBeenCalledTimes(2);
+          }
+          expect(session.closed).toBe(true);
+          expect(getAgentRuntime(params.agentId)).toBeUndefined();
+          expect(restoreForAgent).toHaveBeenCalledExactlyOnceWith(params.agentId);
+          expect(untrackAgent).toHaveBeenCalledExactlyOnceWith(params.agentId);
+          expect(exitBroadcast.broadcastAgentExit).toHaveBeenCalledExactlyOnceWith(params.agentId, 0);
+          expect(settle).toHaveBeenCalledOnce();
+        } finally {
+          release();
+          await Promise.all([stop, pending]);
+        }
+      });
+
+    it('lets the superseding start close the old driver without ending the replacement', async () => {
+      const { run, driver, send, settle } = fixture(native);
+      send.mockImplementationOnce(() => new Promise<never>(() => {}));
+      const pending = run();
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      const old = getAgentRuntime(params.agentId) as ChatAgentRuntime;
+      const abandon = vi.spyOn(old, 'abandon');
+      const prior = driver.last;
+      const close = prior.close.bind(prior);
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const closing = vi.spyOn(prior, 'close').mockImplementation(async () => { await gate; await close(); });
+      const replacement = tryStartChatAgent(launch, provider, undefined, null);
+      try {
+        await vi.waitFor(() => expect(settle).toHaveBeenCalledOnce());
+        expect(await pending).toMatchObject({ status: 'uncertain', start: 'cancelled' });
+        expect(abandon).toHaveBeenCalledOnce();
+        expect(closing).toHaveBeenCalledOnce();
+        expect(getAgentRuntime(params.agentId)).toBe(old);
+      } finally {
+        release();
+        await replacement;
+      }
+      expect(await replacement).toBe('chat');
+      expect(prior.closed).toBe(true);
+      expect(getAgentRuntime(params.agentId)).not.toBe(old);
+      expect(getAgentRuntime(params.agentId)?.isRunning()).toBe(true);
+      expect(untrackAgent).not.toHaveBeenCalled();
+      expect(exitBroadcast.broadcastAgentExit).not.toHaveBeenCalled();
+    });
+
+    it('blocks a local-only retry until the first runtime has closed', async () => {
+      const { run, driver, send } = fixture(native);
+      send.mockImplementationOnce(async (_blocks, _delivery, _check, options) => {
+        options?.onLocalOnly?.('command_hidden');
+        return 'prompt';
+      });
+      expect(await run()).toMatchObject({ status: 'unsent', start: 'chat' });
+      const original = getAgentRuntime(params.agentId)!;
+      const first = driver.last;
+      try {
+        await expect(run('fresh')).rejects.toThrow(/blocked/);
+        expect(getAgentRuntime(params.agentId)).toBe(original);
+        expect(driver.sessions).toHaveLength(1);
+        expect(first.closed).toBe(false);
+        vi.spyOn(first, 'close').mockRejectedValueOnce(new Error('still running'));
+        await expect(original.stop({ throwOnFailure: true })).rejects.toThrow('still running');
+        await expect(run('rollback')).rejects.toThrow(/blocked/);
+        expect(getAgentRuntime(params.agentId)).toBe(original);
+        expect(driver.sessions).toHaveLength(1);
+      } finally {
+        await original.stop();
+      }
+      expect(first.closed).toBe(true);
+      expect((await run('fresh')).status).toBe('confirmed');
+      expect(driver.sessions).toHaveLength(2);
+    });
+
     it.each(['command_hidden', 'command_busy'] as const)('records %s as definitively local', async reason => {
       const { run, send, settle } = fixture(native);
       send.mockImplementationOnce(async (_blocks, _delivery, _check, options) => {
