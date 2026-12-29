@@ -4,6 +4,7 @@ import * as path from 'path';
 import { execFileSync, spawn } from 'child_process';
 import type { DurableAgentConfig, Project } from '../../../shared/types';
 import { CheckpointFixtureLifetime } from '../../../../test/checkpoint-fixture-lifetime';
+import { deferredVoid } from '../../../../test/deferred';
 import { ownedRegistration, preservingFailure } from '../../../../test/dispatcher-work-owner';
 
 const lifetime = vi.hoisted(() => ({
@@ -111,7 +112,7 @@ const fixtureBinary = fs.realpathSync.native(fixtureCandidate);
 const fixtureEnv = importGitEnvironment({ ...environment(), PATH: fixturePath.join(path.delimiter) }, fixtureConfig);
 const git = (cwd: string, ...args: string[]) => execFileSync(fixtureBinary, ['-c', 'protocol.file.allow=always', ...args], { cwd, env: fixtureEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const assertCurrent = async (): Promise<void> => {};
-const authorized: ImportAuthorization = vi.fn(async () => ({ kind: 'approved', assertCurrent }));
+const authorized: ImportAuthorization = vi.fn<ImportAuthorization>(async () => ({ kind: 'approved', assertCurrent }));
 const projects: Project[] = [];
 const terminalUpdates = new Map<string, { promise: Promise<void>; resolve: () => void }>();
 const seed = path.join(temp.root, 'source-baseline');
@@ -170,8 +171,8 @@ function fixture(sourceEnvironment = environment, preparedRefs?: string) {
   const url = 'https://github.com/example/repository.git';
   const safeGit = createImportGit(sourceEnvironment);
   const runner: ImportGit = {
-    remote: vi.fn(async (remote, branch) => parseRemoteIdentity(remote, preparedRefs ?? git(source, 'ls-remote', '--symref', source, 'HEAD', 'refs/heads/*'), branch)),
-    run: vi.fn(async (args, options) => {
+    remote: vi.fn<ImportGit['remote']>(async (remote, branch) => parseRemoteIdentity(remote, preparedRefs ?? git(source, 'ls-remote', '--symref', source, 'HEAD', 'refs/heads/*'), branch)),
+    run: vi.fn<ImportGit['run']>(async (args, options) => {
       // Only this test adapter permits local fixture transport. Production never enables file://.
       if (args[0] === 'fetch') {
         args = ['-c', 'protocol.file.allow=always', ...args.map((arg) => arg === 'origin' ? source : arg)];
@@ -297,7 +298,7 @@ describe('bounded import user flow using isolated real Git fixtures', { timeout:
     expect(again.id).toBe(first.id);
     expect(first).toMatchObject({ branch: 'trunk', defaultBranch: 'trunk', commit: f.commit, destination: f.destination });
     expect(fs.existsSync(f.destination)).toBe(false);
-    const ask: ImportAuthorization = vi.fn(async () => ({ kind: 'asked', text: 'Needs you' }));
+    const ask = vi.fn<ImportAuthorization>(async () => ({ kind: 'asked', text: 'Needs you' }));
     expect(await f.service.start('dispatcher', first.id, first.destination, ask)).toEqual({ status: 'approval_required', message: 'Needs you' });
     expect(ask).toHaveBeenCalledWith(first);
     expect(fs.existsSync(f.destination)).toBe(false);
@@ -507,10 +508,10 @@ describe('finished imports never use up import capacity (#4523)', { timeout: REA
       id: previous.projectId!, name: 'earlier', path: previous.plan.destination,
     });
     await fillForReservation(plan, freeBytes, layout, previous);
-    const creating = Promise.withResolvers<void>();
-    const releaseAgent = Promise.withResolvers<void>();
-    const registering = Promise.withResolvers<void>();
-    const releaseImport = Promise.withResolvers<void>();
+    const creating = deferredVoid();
+    const releaseAgent = deferredVoid();
+    const registering = deferredVoid();
+    const releaseImport = deferredVoid();
     lifetime.releases.push(releaseAgent.resolve, releaseImport.resolve);
     const created = { id: 'a'.repeat(200) } as DurableAgentConfig;
     const agent = owner().observeDirect(f.service.createAgentOnce('dispatcher', previous.id, 'a'.repeat(64), async () => [], async () => {
@@ -568,8 +569,8 @@ describe('finished imports never use up import capacity (#4523)', { timeout: REA
     const stopped = earlier('failed', recent + 1);
     stopped.plan.destination += 'x'.repeat(1000);
     await fillForReservation(plan, 8, 'compact', stopped);
-    const registering = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    const registering = deferredVoid();
+    const release = deferredVoid();
     lifetime.releases.push(release.resolve);
     const projectId = '\ud800'.repeat(200);
     f.register.mockImplementationOnce(async (folder) => {
@@ -1016,7 +1017,7 @@ describe('QA engine regressions with real Git and harmless isolated markers', { 
       const released = new Promise<void>((resolve) => { resume = resolve; });
       lifetime.releases.push(() => { resume(); arrived(); });
       const original = f.runner.remote;
-      f.runner.remote = vi.fn(async (...args) => {
+      f.runner.remote = vi.fn<ImportGit['remote']>(async (...args) => {
         const result = await original(...args);
         if ((await f.store.get()).receipts.some((entry) => entry.phase === 'registering')) finalRemoteChecked = true;
         return result;
@@ -1061,7 +1062,7 @@ describe('QA engine regressions with real Git and harmless isolated markers', { 
       const paused = new Promise<void>((resolve) => { release = resolve; });
       lifetime.releases.push(() => { release(); entered(); });
       const remote = f.runner.remote;
-      f.runner.remote = vi.fn(async (...args) => {
+      f.runner.remote = vi.fn<ImportGit['remote']>(async (...args) => {
         const result = await remote(...args);
         if ((await f.store.get()).receipts.some((receipt) => receipt.phase === 'registering')) finalRemote = true;
         return result;
@@ -1090,7 +1091,7 @@ describe('QA engine regressions with real Git and harmless isolated markers', { 
     let finalRemote = false;
     let injected = false;
     const remote = f.runner.remote;
-    f.runner.remote = vi.fn(async (...args) => {
+    f.runner.remote = vi.fn<ImportGit['remote']>(async (...args) => {
       const result = await remote(...args);
       if ((await f.store.get()).receipts.some((receipt) => receipt.phase === 'registering')) finalRemote = true;
       return result;
