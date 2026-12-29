@@ -22,6 +22,16 @@ export function settingsFile<T>(filename: string, getSettings: () => T) {
 
   return {
     expectRead,
+    // Even if the store cannot copy the corrupt file, defaults must remain readable.
+    readCorrupt(text: string): T {
+      vi.mocked(fs.readFileSync).mockReturnValue(text);
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.statSync).mockImplementation(() => { throw new Error('Cannot read file permissions'); });
+      const value = getSettings();
+      expect(fs.statSync).toHaveBeenCalledWith(target);
+      expect(fs.promises.writeFile).not.toHaveBeenCalled();
+      return value;
+    },
     written: (): T => JSON.parse(savedBytes()),
     reload(): T {
       const bytes = savedBytes();

@@ -39,9 +39,7 @@ describe('orchestrator-settings', () => {
     });
 
     it('returns defaults on corrupt JSON', async () => {
-      vi.mocked(fs.readFileSync).mockReturnValue('{{invalid');
-      vi.mocked(fs.existsSync).mockReturnValue(true);
-      const result = getSettings();
+      const result = file.readCorrupt('{{invalid');
       expect(result).toEqual({ enabled: ['claude-code'] });
     });
 

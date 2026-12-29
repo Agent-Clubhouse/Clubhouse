@@ -33,9 +33,7 @@ describe('annex-settings', () => {
     });
 
     it('returns defaults on corrupt JSON', async () => {
-      vi.mocked(fs.readFileSync).mockReturnValue('{{invalid');
-      vi.mocked(fs.existsSync).mockReturnValue(true);
-      const result = getSettings();
+      const result = file.readCorrupt('{{invalid');
       expect(result.enableServer).toBe(false);
       expect(result.enableClient).toBe(false);
       expect(result.deviceName).toBe(`Clubhouse on ${os.hostname()}`);

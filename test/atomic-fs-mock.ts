@@ -20,6 +20,8 @@ export function settingsFs() {
   const writeFile = vi.fn(async () => {});
   return {
     existsSync: vi.fn(() => false),
+    readdirSync: vi.fn((): string[] => []),
+    statSync: vi.fn(),
     readFileSync: vi.fn(() => { throw new Error('ENOENT'); }),
     promises: { ...atomicFsPromises(writeFile), writeFile },
   };

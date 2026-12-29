@@ -259,9 +259,7 @@ describe('headless-settings', () => {
     });
 
     it('returns defaults when file contains invalid JSON', async () => {
-      vi.mocked(fs.existsSync).mockReturnValue(true);
-      vi.mocked(fs.readFileSync).mockReturnValue('not json');
-      const settings = getSettings();
+      const settings = file.readCorrupt('not json');
       expect(settings.enabled).toBe(true);
     });
   });
