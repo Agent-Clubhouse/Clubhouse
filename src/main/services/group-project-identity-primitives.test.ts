@@ -60,7 +60,7 @@ vi.mock('./group-project-coverage', () => ({
 import { groupProjectHost } from './group-project-host';
 import { groupProjectRegistry } from './group-project-registry';
 import { _resetAllBoardsForTesting, getBulletinBoard } from './group-project-bulletin';
-import { _resetDeliveryForTesting, COALESCE_MS, getGroupProjectDeliveryHold, watchGroupProjectDelivery } from './group-project-delivery';
+import { _resetDeliveryForTesting, _whenDeliveryIdleForTesting, COALESCE_MS, getGroupProjectDeliveryHold, watchGroupProjectDelivery } from './group-project-delivery';
 import { _resetMembershipForTesting, watchGroupProjectMembership } from './group-project-membership';
 import { _resetLocalMachineIdForTesting } from './local-machine-id';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
@@ -466,18 +466,23 @@ describe('delivery identity primitives (slice A)', () => {
       const coalesceTimers = () => timeouts.delays.filter((delay) => delay === COALESCE_MS).length;
       try {
         await groupProjectHost.post(gp.id, 'alice', 'general', 'first held');
-        await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)?.code).toBe('ambiguous_recipient'), DELIVERY_IO);
-        await vi.waitFor(() => expect(coalesceTimers()).toBe(1), DELIVERY_IO);
-        await groupProjectHost.post(gp.id, 'alice', 'general', 'second held');
-        await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)?.code).toBe('ambiguous_recipient'), DELIVERY_IO);
+        await _whenDeliveryIdleForTesting();
+        expect(getGroupProjectDeliveryHold(gp.id)?.code).toBe('ambiguous_recipient');
+        expect(coalesceTimers()).toBe(1);
 
-        // Inventory becomes readable again before COALESCE_MS; agent-config change resumes and replays held posts without duplicating qa's window.
+        await groupProjectHost.post(gp.id, 'alice', 'general', 'second held');
+        await _whenDeliveryIdleForTesting();
+        expect(getGroupProjectDeliveryHold(gp.id)?.code).toBe('ambiguous_recipient');
+
+        // The hold clears and the first timer arms before the full replay can finish.
         fx.unreadableProjects.delete('/repo/app');
         for (const listener of fx.agentConfigListeners) listener();
-        await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)).toBeNull(), DELIVERY_IO);
-        await vi.waitFor(() => expect(coalesceTimers()).toBe(2), DELIVERY_IO);
+        await _whenDeliveryIdleForTesting();
+        expect(getGroupProjectDeliveryHold(gp.id)).toBeNull();
+        expect(coalesceTimers()).toBe(2);
         await vi.advanceTimersByTimeAsync(COALESCE_MS + 100);
-        await vi.waitFor(() => expect(fx.sent).toHaveLength(2), DELIVERY_IO);
+        await _whenDeliveryIdleForTesting();
+        expect(fx.sent).toHaveLength(2);
       } finally {
         timeouts.stop();
         vi.useRealTimers();

@@ -467,17 +467,33 @@ describe('repository import provenance beside projects.json (#4523)', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  async function reserveFinished(count: number): Promise<string[]> {
-    const ids: string[] = [];
-    for (let i = 0; i < count; i++) {
-      ids.push(randomUUID());
-      await projectStore.reserveRepositoryImport(at(`done-${i}`), ids[i], 'dispatcher', finished);
+  function importEntries(count: number, prefix = 'done') {
+    return Array.from({ length: count }, (_, i) => ({
+      destination: at(`${prefix}-${i}`), importId: randomUUID(), agentId: 'dispatcher',
+    }));
+  }
+
+  function writeMembership(entries: ReturnType<typeof importEntries>, moved: ReturnType<typeof importEntries> = []) {
+    fs.mkdirSync(temp.base, { recursive: true });
+    fs.writeFileSync(registry(), JSON.stringify({ version: 1, projects: [], repositoryImports: entries }));
+    if (moved.length !== 0) {
+      fs.writeFileSync(provenance(), JSON.stringify({ version: 1, repositoryImports: moved }));
     }
-    return ids;
+  }
+
+  function seedFinished(count: number): string[] {
+    const records = importEntries(count);
+    const moved = Math.max(0, count - 32);
+    writeMembership(records.slice(moved), records.slice(0, moved));
+    return records.map(({ importId }) => importId);
   }
 
   it('keeps projects.json at 32 import entries after 45 imports, so an older build still reads it', async () => {
-    const ids = await reserveFinished(45);
+    const ids = seedFinished(32);
+    for (const entry of importEntries(13, 'new')) {
+      await projectStore.reserveRepositoryImport(entry.destination, entry.importId, entry.agentId, finished);
+      ids.push(entry.importId);
+    }
     const kept = onDisk(registry());
     // 32 is every older build's bound on this list; more and it treats projects.json as damaged.
     expect(kept).toHaveLength(32);
@@ -505,18 +521,16 @@ describe('repository import provenance beside projects.json (#4523)', () => {
   });
 
   it('never moves a live import: full of those, a new import is refused and nothing moves', async () => {
-    const ids: string[] = [];
-    for (let i = 0; i < 32; i++) {
-      ids.push(randomUUID());
-      await projectStore.reserveRepositoryImport(at(`held-${i}`), ids[i], 'dispatcher', () => 'live');
-    }
+    const entries = importEntries(32, 'held');
+    writeMembership(entries);
+    const ids = entries.map(({ importId }) => importId);
     await expect(projectStore.reserveRepositoryImport(at('extra'), randomUUID(), 'dispatcher', () => 'live')).rejects.toThrow(/membership is full/);
     expect(onDisk(registry())).toEqual(ids);
     expect(fs.existsSync(provenance())).toBe(false);
   });
 
   it('gives a dropped attempt\'s destination to a new import, wherever its entry is kept', async () => {
-    const ids = await reserveFinished(33);
+    const ids = seedFinished(33);
     expect(onDisk(provenance())).toEqual([ids[0]]);
     const [again, moved] = [randomUUID(), randomUUID()];
     const outcome = (importId: string) => ([ids[0], ids[5]].includes(importId) ? undefined : 'finished' as const);
@@ -528,18 +542,21 @@ describe('repository import provenance beside projects.json (#4523)', () => {
   });
 
   it('forgets a dropped attempt\'s moved entry once a later import of the same destination moves too', async () => {
-    const ids = await reserveFinished(33);
-    const again = randomUUID();
-    const outcome = (importId: string) => (importId === ids[0] ? undefined : 'finished' as const);
-    await projectStore.reserveRepositoryImport(at('done-0'), again, 'dispatcher', outcome);
-    for (let i = 0; i < 32; i++) await projectStore.reserveRepositoryImport(at(`later-${i}`), randomUUID(), 'dispatcher', outcome);
+    // The first attempt is in provenance. A replacement of that destination
+    // is now the oldest registry entry after subsequent imports moved its peers.
+    const [dropped, ...older] = importEntries(33);
+    const replacement = { ...dropped, importId: randomUUID() };
+    const again = replacement.importId;
+    writeMembership([replacement, ...importEntries(31, 'later')], [dropped, ...older]);
+    const outcome = (importId: string) => (importId === dropped.importId ? undefined : 'finished' as const);
+    await projectStore.reserveRepositoryImport(at('later-31'), randomUUID(), 'dispatcher', outcome);
     expect(onDisk(provenance())).toContain(again);
-    expect(onDisk(provenance())).not.toContain(ids[0]);
+    expect(onDisk(provenance())).not.toContain(dropped.importId);
     await expect(projectStore.reserveRepositoryImport(at('done-0'), randomUUID(), 'dispatcher', outcome)).rejects.toThrow(/already belongs/);
   });
 
   it('a missing provenance file means no provenance for those imports; projects.json is unaffected', async () => {
-    const ids = await reserveFinished(40);
+    const ids = seedFinished(40);
     fs.rmSync(provenance());
     await expect(projectStore.list()).resolves.toEqual([]);
     expect(onDisk(registry())).toEqual(ids.slice(8));
@@ -548,7 +565,7 @@ describe('repository import provenance beside projects.json (#4523)', () => {
   });
 
   it('an unreadable provenance file is never overwritten: a move is refused, projects.json still loads', async () => {
-    const ids = await reserveFinished(32);
+    const ids = seedFinished(32);
     fs.writeFileSync(provenance(), '{ not json');
     await expect(projectStore.reserveRepositoryImport(at('extra'), randomUUID(), 'dispatcher', finished)).rejects.toThrow(/membership is full/);
     expect(fs.readFileSync(provenance(), 'utf8')).toBe('{ not json');
@@ -557,7 +574,7 @@ describe('repository import provenance beside projects.json (#4523)', () => {
   });
 
   it('a crash between the two writes leaves a copy in both, read once, and the retry completes', async () => {
-    const ids = await reserveFinished(32);
+    const ids = seedFinished(32);
     const rename = fsp.rename;
     const failRegistry = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
       if (to === registry()) throw Object.assign(new Error('crash'), { code: 'EIO' });

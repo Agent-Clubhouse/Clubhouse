@@ -33,10 +33,22 @@ async function prepared() {
   return { snapshot, handoffId, worktreeRoot: repo, bounds: HANDOFF_TRANSFER_DEFAULTS };
 }
 it('reads hundreds of distinct sender blobs with bounded Git batches', async () => {
-  for (let i = 0; i < 260; i++) fs.writeFileSync(path.join(repo, 'item-' + i), 'Line ' + i + '\n');
-  fs.writeFileSync(path.join(repo, 'empty'), '');
-  fs.writeFileSync(path.join(repo, 'binary'), Buffer.from([10, 0, 255, 13, 10]));
-  await commit();
+  // The scan reads Git objects only. Import them straight into a pack without
+  // materializing hundreds of worktree files or staging hundreds of loose blobs.
+  const { stdout: base } = await git('rev-parse', 'HEAD');
+  const { stdout: ref } = await git('symbolic-ref', 'HEAD');
+  const files = Array.from({ length: 260 }, (_, i) => ({
+    name: `item-${i}`, contents: Buffer.from(`Line ${i}\n`),
+  }));
+  files.push({ name: 'empty', contents: Buffer.alloc(0) }, { name: 'binary', contents: Buffer.from([10, 0, 255, 13, 10]) });
+  const input = [Buffer.from(`commit ${ref.trim()}\ncommitter Fixture <test@example.invalid> 1700000000 +0000\ndata 7\nFixture\nfrom ${base.trim()}\n`)];
+  for (const { name, contents } of files) {
+    input.push(Buffer.from(`M 100644 inline ${name}\ndata ${contents.length}\n`), contents, Buffer.from('\n'));
+  }
+  input.push(Buffer.from('\ndone\n'));
+  const imported = git('fast-import', '--quiet');
+  imported.child.stdin!.end(Buffer.concat(input));
+  await imported;
   const repository = await openHandoffRepository(repo);
   const children: ChildProcess[] = [];
   const launches = channel('child_process');

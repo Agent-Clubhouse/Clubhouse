@@ -18,6 +18,8 @@ function sourceFiles(dir: string): string[] {
   });
 }
 function directSends(text: string): number {
+  // Escaped identifiers and property strings can decode to the watched name.
+  if (!/sendMessage|\\/.test(text)) return 0;
   const source = ts.createSourceFile('source.ts', text, ts.ScriptTarget.Latest, true);
   let calls = 0;
   function unwrap(expression: ts.Expression): ts.Expression {
@@ -57,5 +59,6 @@ describe('shared agent delivery guard (#5466)', () => {
       // runtime['sendMessage']('comment');
       const elementProse = "runtime?.['sendMessage']('string')";
     `)).toBe(7);
+    expect(directSends(String.raw`runtime['se\u006edMessage']('a');`)).toBe(1);
   });
 });
