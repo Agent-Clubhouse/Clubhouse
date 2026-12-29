@@ -7,7 +7,7 @@
  * pdf.js falls back to system fonts and skips what needs them.
  */
 
-import { GlobalWorkerOptions, getDocument, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
+import { PDFWorker, getDocument, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
 import { createPdfWorker } from './pdf-loader';
 import { PdfPreviewFailure } from './pdf-errors';
 
@@ -17,22 +17,33 @@ const MAX_CANVAS_PIXELS = 4096 * 4096;
 /** Opening a PDF gives up after this long: a worker that never starts would otherwise leave it loading. */
 const OPEN_TIMEOUT_MS = 20_000;
 
-let worker: Worker | undefined;
+interface SharedWorker {
+  port: Worker;
+  pdf: PDFWorker;
+}
+
+let worker: SharedWorker | undefined;
 const failedWorkers = new WeakSet<Worker>();
 
-/** One worker for every preview: starting one costs more than parsing a small PDF. One that fails is replaced next time. */
-function ensureWorker(): Worker {
+/**
+ * One worker for every preview: starting one costs more than parsing a small PDF. One that fails is replaced next time.
+ *
+ * The PDFWorker is handed to each getDocument, so destroying one document leaves it alone. Through
+ * GlobalWorkerOptions.workerPort, each document tore it down on close, and a document opened before
+ * that finished was refused (#4181).
+ */
+function ensureWorker(): SharedWorker {
   if (worker) return worker;
-  const started = createPdfWorker();
-  started.addEventListener('error', () => {
-    failedWorkers.add(started);
+  const port = createPdfWorker();
+  const started = { port, pdf: PDFWorker.create({ port }) };
+  port.addEventListener('error', () => {
+    failedWorkers.add(port);
     if (worker !== started) return;
     worker = undefined;
-    GlobalWorkerOptions.workerPort = null;
-    started.terminate();
+    started.pdf.destroy();
+    port.terminate();
   });
   worker = started;
-  GlobalWorkerOptions.workerPort = started;
   return started;
 }
 
@@ -45,20 +56,20 @@ export interface OpenedPdf {
 
 /** Open PDF bytes. Rejects with an Error whose message is 'password' or 'invalid'. */
 export async function openPdf(data: Uint8Array): Promise<OpenedPdf> {
-  let activeWorker: Worker;
-  try { activeWorker = ensureWorker(); }
+  let active: SharedWorker;
+  try { active = ensureWorker(); }
   catch { throw new PdfPreviewFailure('worker'); } // Bounded class is shown in the preview attribute.
   let task: ReturnType<typeof getDocument>;
   let doc: PDFDocumentProxy;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     // pdf.js moves the buffer to its worker: give it a copy, the caller keeps theirs.
-    task = getDocument({ data: data.slice(), isOffscreenCanvasSupported: false, enableXfa: false, stopAtErrors: false });
+    task = getDocument({ worker: active.pdf, data: data.slice(), isOffscreenCanvasSupported: false, enableXfa: false, stopAtErrors: false });
     doc = await Promise.race([task.promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new PdfPreviewFailure('timeout')), OPEN_TIMEOUT_MS); })]);
   } catch (err) {
     void task?.destroy();
     // With no onPassword handler pdf.js rejects a protected file: a prompt would need a UI of its own.
-    const errorClass = failedWorkers.has(activeWorker) ? 'worker' : err instanceof PdfPreviewFailure ? err.errorClass : 'parse';
+    const errorClass = failedWorkers.has(active.port) ? 'worker' : err instanceof PdfPreviewFailure ? err.errorClass : 'parse';
     throw new PdfPreviewFailure(errorClass, err instanceof Error && err.name === 'PasswordException');
   } finally {
     clearTimeout(timer);

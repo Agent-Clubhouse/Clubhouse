@@ -1,13 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const pdfjs = vi.hoisted(() => ({ getDocument: vi.fn(), createPdfWorker: vi.fn(), options: { workerPort: null } }));
-vi.mock('pdfjs-dist', () => ({ getDocument: pdfjs.getDocument, GlobalWorkerOptions: pdfjs.options }));
+const pdfjs = vi.hoisted(() => ({ getDocument: vi.fn(), createPdfWorker: vi.fn(), destroyWorker: vi.fn() }));
+vi.mock('pdfjs-dist', () => ({
+  getDocument: pdfjs.getDocument,
+  PDFWorker: { create: () => ({ destroy: pdfjs.destroyWorker }) },
+}));
 vi.mock('./pdf-loader', () => ({ createPdfWorker: pdfjs.createPdfWorker }));
 
 let worker: EventTarget & { terminate: ReturnType<typeof vi.fn> };
 const bytes = new Uint8Array([37, 80, 68, 70]);
 beforeEach(() => {
   vi.resetModules();
+  vi.clearAllMocks();
   worker = Object.assign(new EventTarget(), { terminate: vi.fn() });
   pdfjs.createPdfWorker.mockReturnValue(worker);
 });
@@ -37,7 +41,7 @@ describe('PDF open diagnostics (#4181)', () => {
     await vi.advanceTimersByTimeAsync(20_000);
     await assertion;
     expect(worker.terminate).toHaveBeenCalledOnce();
-    expect(pdfjs.options.workerPort).toBeNull();
+    expect(pdfjs.destroyWorker).toHaveBeenCalledOnce();
   });
 
   it('identifies worker construction failure without retaining its message', async () => {
