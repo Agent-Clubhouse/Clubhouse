@@ -1,3 +1,4 @@
+import { copyGitFixture } from '../../../test/git-fixture';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'child_process';
@@ -57,7 +58,6 @@ const IDENTITY_ENV = ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME
 const ISOLATION_ENV = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'XDG_CONFIG_HOME', ...IDENTITY_ENV];
 
 let base: string;
-let seed: string;
 let root: string;
 let project: string;
 let wt: string;
@@ -131,19 +131,6 @@ beforeAll(() => {
   process.env.GIT_CONFIG_NOSYSTEM = '1';
   process.env.XDG_CONFIG_HOME = base;
   for (const key of IDENTITY_ENV) delete process.env[key];
-
-  seed = path.join(base, 'seed');
-  fs.mkdirSync(seed);
-  git(['init', '-q'], seed);
-  git(['checkout', '-q', '-b', 'main'], seed);
-  git(['config', 'core.autocrlf', 'false'], seed);
-  git(['config', 'commit.gpgsign', 'false'], seed);
-  git(['config', 'user.name', 'Clubhouse Test'], seed);
-  git(['config', 'user.email', 'test@example.com'], seed);
-  fs.writeFileSync(path.join(seed, 'README.md'), 'readme\n');
-  fs.writeFileSync(path.join(seed, '.gitignore'), '.clubhouse/\n');
-  git(['add', '-A'], seed);
-  git(['commit', '-q', '-m', 'init'], seed);
 });
 
 afterAll(() => {
@@ -154,11 +141,14 @@ afterAll(() => {
   removeTestTempDirSync(base);
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   clearAgentConfigCache();
   root = fs.mkdtempSync(path.join(base, 'case-'));
   project = path.join(root, 'project');
-  fs.cpSync(seed, project, { recursive: true });
+  await copyGitFixture(project, {
+    message: 'init',
+    files: { 'README.md': 'readme\n', '.gitignore': '.clubhouse/\n' },
+  });
   wt = path.join(project, '.clubhouse', 'agents', NAME);
   git(['worktree', 'add', '-q', '-b', `${NAME}/standby`, wt, 'main']);
   const agent: DurableAgentConfig = {

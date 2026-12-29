@@ -1,3 +1,4 @@
+import { copyGitFixture } from '../../../test/git-fixture';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'child_process';
@@ -77,7 +78,7 @@ function agentRow(id = HELPER_ID): DurableAgentConfig | undefined {
   return rows.find((r) => r.id === id);
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   clearAgentConfigCache();
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-hidden-git-'));
   base.dir = path.join(root, 'base');
@@ -90,20 +91,16 @@ beforeEach(() => {
   for (const key of IDENTITY_ENV_KEYS) delete process.env[key];
 
   project = path.join(root, 'project');
-  fs.mkdirSync(project);
-  git(['init', '-q']);
-  git(['checkout', '-q', '-b', 'main']);
-  git(['config', 'core.autocrlf', 'false']);
-  git(['config', 'commit.gpgsign', 'false']);
-  git(['config', 'user.name', 'Clubhouse Test']);
-  git(['config', 'user.email', 'test@example.com']);
-  writeFile(project, '.gitignore', '.clubhouse/\n');
-  writeFile(project, 'README.md', 'readme\n');
-  writeFile(project, 'src/config.ts', 'export const env = "prod";\n');
-  writeFile(project, 'src/other.ts', 'export const other = 1;\n');
-  writeFile(project, 'sparse/only.txt', 'sparse content\n');
-  git(['add', '-A']);
-  git(['commit', '-q', '-m', 'init']);
+  await copyGitFixture(project, {
+    message: 'init',
+    files: {
+      '.gitignore': '.clubhouse/\n',
+      'README.md': 'readme\n',
+      'src/config.ts': 'export const env = "prod";\n',
+      'src/other.ts': 'export const other = 1;\n',
+      'sparse/only.txt': 'sparse content\n',
+    },
+  });
 
   const orchWt = path.join(project, '.clubhouse', 'agents', 'orch');
   wt = path.join(project, '.clubhouse', 'agents', 'helper');

@@ -4,6 +4,8 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+import { copyGitFixture } from '../../../../test/git-fixture';
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import {
   checkpointRef,
   createCheckpoint,
@@ -27,6 +29,7 @@ vi.mock('fs/promises', async (importOriginal) => {
 
 const posixOnly = process.platform === 'win32' ? it.skip : it;
 
+let tempRoot: string;
 let repo: string;
 
 function git(...args: string[]): string {
@@ -41,22 +44,17 @@ function read(file: string): string | null {
   return fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : null;
 }
 
-beforeEach(() => {
-  repo = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-checkpoints-'));
-  git('init', '-q', '-b', 'main');
-  // Windows runners default to core.autocrlf=true; these tests compare exact bytes.
-  git('config', 'core.autocrlf', 'false');
-  git('config', 'user.email', 'dev@example.com');
-  git('config', 'user.name', 'Dev');
-  write('src/app.ts', 'export const a = 1;\n');
-  write('README.md', '# demo\n');
-  write('.gitignore', 'node_modules/\n');
-  git('add', '-A');
-  git('commit', '-q', '-m', 'init');
+beforeEach(async () => {
+  tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-checkpoints-'));
+  repo = path.join(tempRoot, 'repo');
+  await copyGitFixture(repo, {
+    message: 'init',
+    files: { 'src/app.ts': 'export const a = 1;\n', 'README.md': '# demo\n', '.gitignore': 'node_modules/\n' },
+  });
 });
 
 afterEach(() => {
-  fs.rmSync(repo, { recursive: true, force: true });
+  removeTestTempDirSync(tempRoot);
 });
 
 describe('git checkpoints', { timeout: 30_000 }, () => {

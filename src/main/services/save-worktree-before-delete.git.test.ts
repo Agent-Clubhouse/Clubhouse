@@ -4,6 +4,7 @@ import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { copyGitFixture } from '../../../test/git-fixture';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
@@ -49,10 +50,10 @@ beforeAll(() => {
   for (const [key, value] of Object.entries({ ...ENV, GIT_CONFIG_GLOBAL: config, XDG_CONFIG_HOME: base })) vi.stubEnv(key, value);
 });
 afterAll(() => { vi.unstubAllEnvs(); removeTestTempDirSync(base); });
-beforeEach(() => {
-  wt = fs.mkdtempSync(path.join(base, 'case-'));
-  git('init', '-q'); git('checkout', '-q', '-b', 'work');
-  write('README.md', 'readme\n'); commit('Start');
+beforeEach(async () => {
+  wt = path.join(fs.mkdtempSync(path.join(base, 'case-')), 'repo');
+  await copyGitFixture(wt, { files: { 'README.md': 'readme\n' }, message: 'Start' });
+  git('branch', '-m', 'work');
 });
 
 describe('session config the save can not vouch for', () => {

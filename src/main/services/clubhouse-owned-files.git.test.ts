@@ -1,3 +1,4 @@
+import { copyGitFixture } from '../../../test/git-fixture';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'child_process';
@@ -74,12 +75,11 @@ async function remaining(): Promise<string[]> {
   return (await uncommittedPorcelain(repo)).map((line) => line.slice(3));
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-owned-'));
   repo = path.join(root, 'repo');
   base.dir = path.join(root, 'base');
   publish.fail = false;
-  fs.mkdirSync(repo);
   fs.writeFileSync(path.join(root, 'no-global-ignores'), '');
   // The code under test runs its own git: keep the machine's global config and
   // ignores (Claude Code adds settings.local.json there) out of it.
@@ -87,9 +87,7 @@ beforeEach(() => {
   process.env.GIT_CONFIG_GLOBAL = path.join(root, 'no-global-ignores');
   process.env.GIT_CONFIG_NOSYSTEM = '1';
   process.env.XDG_CONFIG_HOME = root;
-  git(['init', '-q']);
-  write('README.md', 'hi\n');
-  commitAll();
+  await copyGitFixture(repo, { files: { 'README.md': 'hi\n' }, message: 'commit' });
 });
 
 afterEach(() => {

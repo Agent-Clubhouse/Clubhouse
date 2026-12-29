@@ -1,3 +1,4 @@
+import { copyGitFixture } from '../../../test/git-fixture';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'child_process';
@@ -59,7 +60,7 @@ const real = (dir: string) => fs.realpathSync.native(dir);
 const listed = () => git(['worktree', 'list', '--porcelain']).split(/\r?\n/)
   .filter((line) => line.startsWith('worktree ')).map((line) => path.basename(line.slice('worktree '.length)));
 
-beforeEach(() => {
+beforeEach(async () => {
   clearAgentConfigCache();
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-scratch-')));
   vi.stubEnv('HOME', root);
@@ -67,10 +68,7 @@ beforeEach(() => {
   base.dir = path.join(root, 'base');
   base.locked = '';
   project = path.join(root, 'project');
-  fs.mkdirSync(project);
-  git(['init', '-q']);
-  git(['checkout', '-q', '-b', 'main']);
-  commit(project, 'README.md');
+  await copyGitFixture(project, { files: { 'README.md': 'README.md\n' }, message: 'add README.md' });
   const remote = path.join(root, 'remote.git');
   git(['init', '-q', '--bare', remote]);
   git(['remote', 'add', 'origin', remote]);
@@ -159,6 +157,7 @@ describe('disposing a helper with temporary worktrees', () => {
 
   it('never removes a locked worktree through its clean enclosing worktree', async () => {
     const outer = scratch('outer');
+    fs.mkdirSync(path.join(project, '.git', 'info'), { recursive: true });
     fs.appendFileSync(path.join(project, '.git', 'info', 'exclude'), '\ninner/\n');
     const inner = scratch(path.join('outer', 'inner'));
     git(['worktree', 'lock', inner]);
