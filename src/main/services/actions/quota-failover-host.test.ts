@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Action, FailoverProviderStep } from '../../../shared/actions';
 import type { PreservedQueuedMessage, RuntimePendingSnapshot } from '../../../shared/chat';
-import type { QuotaView } from '../../../shared/helper-routing';
+import { classifyQuota, type QuotaView, type QuotaWindow } from '../../../shared/helper-routing';
 import type { DurableAgentConfig, DurableConfigUpdates, OrchestratorId } from '../../../shared/types';
 import type { SpawnAgentParams } from '../agent-spawn-request';
 import type { KillAgentOptions } from '../agent-stop';
@@ -21,6 +21,7 @@ const h = vi.hoisted(() => ({
   agents: new Map<string, FakeAgent>(),
   queues: new Map<string, PreservedQueuedMessage[]>(),
   quota: {} as Record<string, Partial<QuotaView>>,
+  windows: {} as Record<string, QuotaWindow[]>,
   getConfig: vi.fn<(path: string, id: string) => Promise<DurableAgentConfig | null>>(),
   stop: vi.fn<(id: string, path: string, provider: OrchestratorId, trigger: string, options: KillAgentOptions) => Promise<void>>(),
   spawn: vi.fn<(params: SpawnAgentParams) => Promise<void>>(),
@@ -87,7 +88,9 @@ vi.mock('../provider-move-bootstrap', () => ({
 }));
 vi.mock('../provider-quota', () => ({
   isProviderCoolingDownNow: () => false,
-  peekProviderQuota: (provider: string) => h.quota[provider] ?? { state: 'known', weekly: { usedPercent: 20 } },
+  peekProviderQuota: (provider: string, options: { model?: string; now?: number }) => h.windows[provider]
+    ? classifyQuota(h.windows[provider], options.now ?? Date.now(), options)
+    : h.quota[provider] ?? { state: 'known', weekly: { usedPercent: 20 } },
 }));
 vi.mock('../settings-audit', () => ({
   appendSettingsAudit: h.audit, withSettingsSurface: (_surface: unknown, _actor: unknown, run: () => unknown) => run(),
@@ -128,6 +131,7 @@ beforeEach(() => {
   h.agents.clear();
   h.queues.clear();
   h.quota = {};
+  h.windows = {};
   h.byHand = false;
   addAgent(durableId, 'Release lead');
   addAgent(work, 'Dispatcher');
@@ -230,6 +234,28 @@ describe('when a running agent may be stopped', () => {
     h.quota['claude-code'] = { state: 'near_limit' };
     expect(await run({ hasActiveTurn: true }, dryRun)).toMatchObject({ outcome: 'failed', detail: expect.stringContaining('claude-code has not reached its limit') });
     expect(h.stop).not.toHaveBeenCalled();
+  });
+
+  const reached = (name: string): QuotaWindow => ({ name, usedPercent: 100, limitReached: true, asOf: Date.now() });
+
+  it.each([
+    ['claude-opus-5-5', 'week_opus', 'opus'],
+    ['claude-opus-5-5[1m]', 'week_opus', undefined],
+    ['opus[1m]', 'week_opus', 'opus[1m]'],
+    ['claude-sonnet-5-5', 'week_sonnet', 'sonnet'],
+    ['claude-3-5-sonnet-20241022', 'week_sonnet', 'default'],
+    ['claude-fable-5-2', 'week:Fable', undefined],
+  ])('mid-turn finds the per-model limit of live Claude model %s', async (activeModel, window, saved) => {
+    agent(durableId).config.model = saved;
+    h.windows['claude-code'] = [reached(window)];
+    expect(await run({ hasActiveTurn: true, activeModel }, true)).toMatchObject({ outcome: 'done' });
+  });
+
+  it('mid-turn ignores another Claude model’s limit', async () => {
+    h.windows['claude-code'] = [reached('week_opus')];
+    expect(await run({ hasActiveTurn: true, activeModel: 'claude-sonnet-5-5' }, true)).toMatchObject({
+      outcome: 'failed', detail: expect.stringContaining('claude-code has not reached its limit'),
+    });
   });
 
   it('mid-turn on a grouped limit only when its own model group is out', async () => {

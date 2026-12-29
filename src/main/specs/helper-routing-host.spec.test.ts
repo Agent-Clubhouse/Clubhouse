@@ -35,12 +35,14 @@ interface RequestInput {
 
 interface DecisionExpected {
   provider: string | null;
+  key?: string | null;
   reason: string | null;
   ruleId?: string | null;
   unmeasuredKeys?: string[];
   excluded?: Record<string, string>;
   blockingWindow?: string;
   ceilingBp?: number;
+  demotedNoSteerableHeadroom?: boolean;
 }
 
 const presets = JSON.parse(readFileSync('specs/fixtures/helper-presets-and-auto-rules.json', 'utf8')) as {
@@ -106,6 +108,7 @@ it.each(presets.requests)('$scenario', async ({ inputs, expected }) => {
 it.each([...presets.scheduledSelection, ...quota.selection, ...quota.budgetSelection])('$scenario (%#)', ({ inputs, expected }) => {
   const result = decideAutoProvider(inputs);
   expect(result.ok ? result.provider : null).toBe(expected.provider);
+  if (expected.key !== undefined) expect(result.ok ? result.key : null).toBe(expected.key);
   expect(result.ok ? result.reason : null).toBe(expected.reason);
   if (expected.ruleId !== undefined) expect(result.ok ? result.appliedRule?.id ?? null : null).toBe(expected.ruleId);
   if (expected.unmeasuredKeys) {
@@ -120,6 +123,13 @@ it.each([...presets.scheduledSelection, ...quota.selection, ...quota.budgetSelec
   if (expected.ceilingBp) {
     expect(result.evaluations.find(entry => entry.provider === (expected.provider ?? inputs.candidates[0].provider))?.budget?.ceilingBp)
       .toBe(expected.ceilingBp);
+  }
+  if (expected.demotedNoSteerableHeadroom !== undefined) {
+    const targetEval = result.evaluations.find(entry => entry.key === (expected.key ?? inputs.candidates[0].key));
+    expect(Boolean(targetEval?.burnPacing?.demotedNoSteerableHeadroom)).toBe(expected.demotedNoSteerableHeadroom);
+    if (!expected.demotedNoSteerableHeadroom) {
+      expect(targetEval?.burnPacing?.steerableHeadroomBp).toBeGreaterThan(0);
+    }
   }
 });
 

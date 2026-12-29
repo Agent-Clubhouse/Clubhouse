@@ -149,5 +149,23 @@
       "refusal": "epoch_mismatch",
       "executions": 1
     }
+  },
+  "retriedAfterRestart": {
+    "scenario": "A retried command is not silently resubmitted after a host restart",
+    "inputs": {
+      "peer": "desktop-a",
+      "oldEpoch": "epoch-old",
+      "newEpoch": "epoch-new",
+      "explicitCommandId": "send-retry-1",
+      "retryText": "Retry the draft.",
+      "freshText": "Start a new message."
+    },
+    "expected": {
+      "refusal": "epoch_mismatch",
+      "explicitPosts": 1,
+      "freshPosts": 2,
+      "freshDisposition": "completed",
+      "freshResultEpoch": "epoch-new"
+    }
   }
 }

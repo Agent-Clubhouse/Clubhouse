@@ -59,3 +59,11 @@ Feature: Quota pacing and reserves
     And the weekly window resets in 12 hours
     When Desktop assesses its quota pacing
     Then the assessment identifies the approaching weekly reset without a short-window ratio
+
+  Scenario: A low-usage pool with days remaining is not falsely demoted by a brief fixed burst
+    Given reset-aware routing is enabled with a 10% reserve
+    And one provider has used 1% of its weekly limit with five days remaining and a brief fixed burst
+    And another provider has used 55% of its weekly limit with five days remaining
+    When an Auto helper is requested
+    Then it chooses the low-usage provider with positive steerable headroom
+    And it does not mark that provider as having no steerable headroom

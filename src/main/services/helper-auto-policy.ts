@@ -80,6 +80,8 @@ export interface AutoBurnInput extends Pick<AutoBurnPacingReceipt,
   activeFixedCount?: number;
   /** True when fixed activity occurred without a fixed-only baseline; prevents substituting 0 for unknown fixed burn. */
   unknownFixedBaseline?: boolean;
+  /** Fraction (0, 1] of recency-weighted tagged interval time with active fixed work (local-only). */
+  fixedDutyCycle?: number;
 }
 
 export interface AutoCandidate {
@@ -341,8 +343,29 @@ function buildBurnPacingReceipt(
   if (!isQualified) return base;
 
   const hoursLeft = leftMs! / 3_600_000;
-  const fixedRate = bf.combinedFixedRateBpPerHr;
-  const projectedFixedRaw = fixedRate !== null ? Math.max(0, Math.round(fixedRate * hoursLeft)) : 0;
+  const fixedRate = bf.activeFixedCount === 0 ? 0 : bf.combinedFixedRateBpPerHr;
+  let projectedFixedRaw = 0;
+  if (fixedRate !== null && fixedRate > 0) {
+    const dutyCycle = typeof bf.fixedDutyCycle === 'number' && Number.isFinite(bf.fixedDutyCycle) && bf.fixedDutyCycle > 0
+      ? Math.min(1, bf.fixedDutyCycle)
+      : 1;
+    const activeFixedRate = fixedRate * dutyCycle;
+    const autoWeekHours = AUTO_WEEK_MS / 3_600_000;
+    const fixedActiveHorizonHours = 24;
+    const fixedEvidenceHours = 4;
+    const nearHours = Math.min(hoursLeft, fixedActiveHorizonHours);
+    const farHours = Math.max(0, hoursLeft - fixedActiveHorizonHours);
+    const elapsedHours = Math.max(0, autoWeekHours - hoursLeft);
+    // Multi-day tails cannot extrapolate an active-only burst faster than the
+    // observed wall-clock epoch average; near-term active projection ramps smoothly
+    // with how many active-rate hours of actual usage exist in this epoch.
+    const observedWallRate = effectiveWeeklyUsedBp / Math.max(elapsedHours, fixedActiveHorizonHours);
+    const farRate = Math.min(activeFixedRate, observedWallRate);
+    const evidenceHours = activeFixedRate > 0 ? effectiveWeeklyUsedBp / activeFixedRate : 0;
+    const evidenceWeight = Math.min(1, evidenceHours / fixedEvidenceHours);
+    const nearRate = farRate + evidenceWeight * (activeFixedRate - farRate);
+    projectedFixedRaw = Math.max(0, Math.round(nearRate * nearHours + farRate * farHours));
+  }
   const projectedFixedToResetBp = Math.min(usableWeeklyBp, projectedFixedRaw);
   const steerableHeadroomBp = Math.max(0, usableWeeklyBp - projectedFixedToResetBp);
   const demotedNoSteerableHeadroom = steerableHeadroomBp <= 0;

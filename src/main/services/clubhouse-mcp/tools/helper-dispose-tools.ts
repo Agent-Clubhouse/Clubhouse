@@ -411,7 +411,7 @@ export function registerHelperDisposeTools(): void {
         'Record how you took one of your helpers\' work: "pushed" (it pushed a branch or PR), ' +
         '"merged" (you merged its branch) or "copied" (you copied its changes). ' +
         'A helper in another project can\'t be "merged": hand it off as "pushed" or "copied". ' +
-        'This does not dispose the helper; call dispose_helper afterwards.',
+        'This does not dispose the helper; call dispose_helper immediately afterwards so the completed one-and-done helper does not linger or get reused for unrelated tasks.',
       inputSchema: objectSchema({
         helper: stringField('The helper\'s agent id or name. Only your own direct helpers.'),
         how: enumField([...HELPER_HANDOFF_HOWS], 'How you took the work.'),
@@ -429,7 +429,7 @@ export function registerHelperDisposeTools(): void {
     'dispose_helper',
     {
       description:
-        'Dispose one of your helpers: stop it and remove its worktree folder and local branch. ' +
+        'Dispose one of your helpers immediately after hand_off (helpers are one-and-done per task): stop it and remove its worktree folder and local branch. ' +
         'A pushed remote branch is never deleted. Clubhouse checks first for uncommitted files, ' +
         'unpushed commits and unmerged commits. If work would be lost, nothing changes and the result ' +
         'has status "held" with the facts; decide whether to save the work, ask the user, or call ' +

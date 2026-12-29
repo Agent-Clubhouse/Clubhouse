@@ -668,6 +668,47 @@ describe('burn-rate-aware coast-to-reset pacing (#5935 Phase 2)', () => {
     });
     expect(decide([nanFixedRate], { usePacing: true }).evaluations[0].burnPacing?.confidence).toBe('insufficient');
   });
+
+  it('does not project historical fixed burn when activeFixedCount is 0 and does not falsely demote a low-usage pool with days left', () => {
+    // 1. activeFixedCount === 0 with historical fixedRate=110 bp/hr -> 0 projected fixed burn, full steerable headroom.
+    const noActiveFixed = withBurn(candidate('antigravity-cli', 1, 120), {
+      activeFixedCount: 0,
+      localFixedRateBpPerHr: 110,
+      combinedFixedRateBpPerHr: 110,
+      localTotalRateBpPerHr: 10,
+      combinedTotalRateBpPerHr: 10,
+    });
+    const noFixedDecision = decide([noActiveFixed], { usePacing: true });
+    expect(noFixedDecision.evaluations[0].burnPacing).toMatchObject({
+      confidence: 'qualified',
+      projectedFixedToResetBp: 0,
+      steerableHeadroomBp: 8900,
+    });
+    expect(noFixedDecision.evaluations[0].burnPacing?.demotedNoSteerableHeadroom).toBeUndefined();
+
+    // 2. Low-usage pool (0% or 1% used) with 5 days (120h) left and activeFixedCount=1 with brief 110-500 bp/hr burst
+    // must NOT be falsely demoted to steerableHeadroomBp=0 / demotedNoSteerableHeadroom=true.
+    for (const [used, rate] of [[0, 110], [1, 110], [1, 500]] as const) {
+      const lowUsagePool = withBurn(candidate('antigravity-cli', used, 120), {
+        activeFixedCount: 1,
+        localFixedRateBpPerHr: rate,
+        combinedFixedRateBpPerHr: rate,
+        localTotalRateBpPerHr: 20,
+        combinedTotalRateBpPerHr: 20,
+      });
+      const busyPeer = withBurn(candidate(B, 55, 120), {
+        activeFixedCount: 0,
+        localFixedRateBpPerHr: 0,
+        combinedFixedRateBpPerHr: 0,
+        localTotalRateBpPerHr: 50,
+        combinedTotalRateBpPerHr: 50,
+      });
+      const result = decide([lowUsagePool, busyPeer], { usePacing: true });
+      expect(result).toMatchObject({ ok: true, key: 'antigravity-cli' });
+      expect(result.evaluations[0].burnPacing?.demotedNoSteerableHeadroom).toBeUndefined();
+      expect(result.evaluations[0].burnPacing?.steerableHeadroomBp).toBeGreaterThan(7000);
+    }
+  });
 });
 
 it('provider rules cannot bypass reserves', () => {

@@ -4,6 +4,7 @@ import type { DispatcherRole } from '../../../shared/dispatcher-behavior';
 import { errorText } from '../../../shared/error-text';
 import { hasExecutionPolicy, executionPolicyReason } from '../../../shared/execution-policy';
 import { antigravityGroupForModel } from '../../../shared/helper-routing';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { quotaBars } from '../../../shared/quota-pace';
 import type { AgentRuntime, PreservedQueuedMessage, QueueStopFreezeHandle, RuntimePendingSnapshot } from '../../../shared/chat';
 import type { DurableAgentConfig, OrchestratorId, ProviderMoveProvenance } from '../../../shared/types';
@@ -86,9 +87,18 @@ function activeRunningModel(
   return provider === savedProvider ? normalizeActiveModel(savedModel) : undefined;
 }
 
+/**
+ * The name Claude's per-model quota windows use (`opus`) for a model a chat may
+ * report as a full ID (`claude-opus-5-5[1m]`). Other providers' ids are kept.
+ */
+function quotaModel(provider: OrchestratorId, model: string): string {
+  if (!providerDescriptor(provider)?.acceptsModelFamilyAliases) return model;
+  return /^(?:claude-(?:\d+-)*)?(opus|sonnet|fable)(?=$|-|\[)/i.exec(model)?.[1] ?? model;
+}
+
 /** Whether the provider reports the limit this agent runs under as reached, so its turn can't go on. */
 function providerCapped(provider: OrchestratorId, model: string | undefined): boolean {
-  const quota = peekProviderQuota(provider, { now: Date.now(), ...(model && { model }) });
+  const quota = peekProviderQuota(provider, { now: Date.now(), ...(model && { model: quotaModel(provider, model) }) });
   if (quota.state !== 'exhausted') return false;
   // False means only some model groups are out, which stops this agent only when its own group is one of them.
   if (quota.unscopedLimitReached !== false) return true;
