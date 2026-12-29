@@ -82,7 +82,7 @@ describe('plugin-discovery', () => {
       expect(await discoverCommunityPlugins({ failOnUnreadable: true })).toEqual([]);
     });
 
-    it.each([
+    const cases = [
       {
         test: 'discovers plugins with valid manifest.json', folder: 'my-plugin', api: 0.1,
         fields: { id: 'my-plugin', name: 'My Plugin' },
@@ -103,18 +103,21 @@ describe('plugin-discovery', () => {
         test: 'does not register manifest without an id', folder: 'no-id-plugin', api: 0.9,
         fields: { name: 'No ID' },
       },
-    ])('$test', async ({ folder, api, fields, marketplace = false }) => {
-      const manifest = { ...fields, version: '1.0.0', engine: { api }, scope: 'project' };
-      const pluginPath = path.join(PLUGINS_DIR, folder);
-      const files = [PLUGINS_DIR, path.join(pluginPath, 'manifest.json')];
-      if (marketplace) files.push(path.join(pluginPath, '.marketplace'));
-      vi.mocked(pathExists).mockImplementation(async p => files.includes(String(p)));
-      readDirectory.mockResolvedValue([entry(folder)]);
-      vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify(manifest));
+    ];
+    for (const { test, folder, api, fields, marketplace = false } of cases) {
+      it(test, async () => {
+        const manifest = { ...fields, version: '1.0.0', engine: { api }, scope: 'project' };
+        const pluginPath = path.join(PLUGINS_DIR, folder);
+        const files = [PLUGINS_DIR, path.join(pluginPath, 'manifest.json')];
+        if (marketplace) files.push(path.join(pluginPath, '.marketplace'));
+        vi.mocked(pathExists).mockImplementation(async p => files.includes(String(p)));
+        readDirectory.mockResolvedValue([entry(folder)]);
+        vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify(manifest));
 
-      expect(await discoverCommunityPlugins()).toEqual([{ manifest, pluginPath, fromMarketplace: marketplace }]);
-      expect(registerTrustedManifest).not.toHaveBeenCalled();
-    });
+        expect(await discoverCommunityPlugins()).toEqual([{ manifest, pluginPath, fromMarketplace: marketplace }]);
+        expect(registerTrustedManifest).not.toHaveBeenCalled();
+      });
+    }
 
     it('skips non-directory entries', async () => {
       vi.mocked(pathExists).mockResolvedValue(true);

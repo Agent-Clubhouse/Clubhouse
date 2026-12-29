@@ -1128,7 +1128,7 @@ describe('manifest-validator', () => {
   });
 
   describe('v0.8 contributes.tab.title / railItem.title', () => {
-    it.each([
+    const cases = [
       {
         test: 'accepts tab.title on v0.8 manifest', id: 'title-test', name: 'Title Test', api: 0.8,
         tab: { label: 'My Tab', title: 'Custom Window Title' },
@@ -1157,13 +1157,16 @@ describe('manifest-validator', () => {
         test: 'allows tab without title on v0.8 (title is optional)', id: 'no-title', name: 'No Title', api: 0.8,
         tab: { label: 'Tab' },
       },
-    ])('$test', ({ id, name, api, tab, railItem, error }) => {
-      const result = validateManifest({
-        ...validManifest, id, name, engine: { api }, scope: railItem ? 'app' : 'project',
-        contributes: railItem ? { help: {}, railItem } : { help: {}, tab },
+    ];
+    for (const { test, id, name, api, tab, railItem, error } of cases) {
+      it(test, () => {
+        const result = validateManifest({
+          ...validManifest, id, name, engine: { api }, scope: railItem ? 'app' : 'project',
+          contributes: railItem ? { help: {}, railItem } : { help: {}, tab },
+        });
+        expect(result.valid).toBe(!error);
+        if (error) expect(result.errors.some(e => e.includes(error))).toBe(true);
       });
-      expect(result.valid).toBe(!error);
-      if (error) expect(result.errors.some(e => e.includes(error))).toBe(true);
-    });
+    }
   });
 });
