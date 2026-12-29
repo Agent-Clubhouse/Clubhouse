@@ -81,14 +81,14 @@ Feature: Antigravity Smart routing pool selection
     And exhaustion in Claude and GPT models does not disqualify Antigravity
     And it switches the durable agent to Antigravity's Gemini model
 
-  Scenario: A durable agent running on an exhausted Antigravity group switches away even when the preset targets a healthy group
+  Scenario: A durable agent running on an exhausted Antigravity group switches to its healthy sibling group first
     Given a durable agent is currently running a Claude model on Antigravity with automatic routing enabled
     And Antigravity's configured durable preset resolves to a healthy Gemini model
     And Antigravity's Claude and GPT models group is exhausted while Gemini Models reports 5% weekly usage
     And Codex reports healthy weekly quota
     When automatic routing evaluates the durable agent
-    Then it checks Antigravity quota and cooldown against the agent's running Claude model rather than the Gemini preset
-    And it switches the durable agent to Codex because its running group is exhausted
+    Then it checks Antigravity quota and cooldown against the agent's running Claude model rather than staying on the exhausted group
+    And it switches the durable agent to Antigravity's healthy Gemini model before leaving Antigravity for Codex
 
   Scenario: A durable agent running on a healthy Antigravity group stays even when the preset targets an exhausted group
     Given a durable agent is currently running a Gemini model on Antigravity with automatic routing enabled

@@ -324,7 +324,11 @@ export class AgentLaunch {
         ...(this.params.model !== undefined && { runningModel: this.params.model }),
       });
       if (autoDecision.action === 'switch') {
-        this.params = withAutoWakeReroute(this.params, { ...autoDecision, cliChanged: true });
+        const cliChanged = autoDecision.provider !== currentResolved;
+        this.params = withAutoWakeReroute(this.params, { ...autoDecision, cliChanged });
+        if (!cliChanged) {
+          this.params = { ...this.params, resume: false, sessionId: undefined };
+        }
         this.durableAutoSwitched = true;
         this.freshAutoDecision = autoDecision;
         this.freshAutoFromProvider = currentResolved;
@@ -338,6 +342,8 @@ export class AgentLaunch {
               reason: autoDecision.reason,
               safePoint: 'fresh_wake',
               bootstrapped: false,
+              ...(autoDecision.pool && { toPool: autoDecision.pool }),
+              ...(!cliChanged && autoDecision.model && autoDecision.model !== 'default' && { toModel: autoDecision.model }),
             }),
           });
         }
@@ -346,6 +352,7 @@ export class AgentLaunch {
             agentId: this.params.agentId,
             fromProvider: currentResolved,
             toProvider: autoDecision.provider,
+            ...(autoDecision.pool && { toPool: autoDecision.pool }),
             level: autoDecision.level,
             reason: autoDecision.reason,
             policyVersion: autoDecision.policyVersion,
