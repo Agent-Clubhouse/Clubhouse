@@ -60,6 +60,8 @@ function sourceFiles(dir: string): string[] {
 
 /** AST calls exclude declarations, comments and string literals, including IO interfaces. */
 function bareRenames(text: string): string[] {
+  // Escaped identifiers and property strings can decode to the watched name.
+  if (!/rename|\\/.test(text)) return [];
   const source = ts.createSourceFile('source.ts', text, ts.ScriptTarget.ES2020, true);
   const calls: string[] = [];
   const walk = (node: ts.Node): void => {
@@ -101,5 +103,6 @@ describe('main-process bare rename inventory (#4401)', () => {
       fs.rename('a', 'b'); fs.renameSync('a', 'b'); rename('a', 'b');
       fs.promises.rename\n('a', 'b'); fs['renameSync']('a', 'b');
     `)).toHaveLength(5);
+    expect(bareRenames(String.raw`fs['re\x6eame']('a', 'b');`)).toHaveLength(1);
   });
 });

@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { deferredVoid } from '../../../test/deferred';
 import { HandoffCoordinator } from './handoff-coordinator';
 import * as logging from './log-service';
 import { HandoffService } from './handoff-service';
@@ -424,20 +425,31 @@ describe('a handoff notice that was not sent is sent later (#4429)', () => {
   it('warns only once while a notice keeps failing across sweeps (#5573)', async () => {
     state.running = false;
     await handoffHost().coordinator.offer(offer(), localHandoffAgent('sender'));
-    const log = vi.spyOn(logging, 'appLog').mockImplementation(() => {});
+    const firstWarning = deferredVoid();
+    const secondSend = deferredVoid();
+    const warning = ['core:handoff', 'warn', 'Handoff notice failed and will be retried'] as const;
+    const log = vi.spyOn(logging, 'appLog').mockImplementation((area, level, message) => {
+      if (area === warning[0] && level === warning[1] && message === warning[2]) firstWarning.resolve();
+    });
     state.running = true;
-    state.send.mockRejectedValueOnce(new Error('runtime closing')).mockRejectedValueOnce(new Error('runtime closing'));
+    state.send.mockImplementation(async () => {
+      if (state.send.mock.calls.length === 2) secondSend.resolve();
+      throw new Error('runtime closing');
+    });
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
     try {
       startHandoffs();
-      await vi.waitFor(async () => {
-        await vi.advanceTimersByTimeAsync(120_000);
-        expect(state.send.mock.calls.length).toBeGreaterThanOrEqual(2);
-      });
+      await firstWarning.promise;
+      expect(state.send).toHaveBeenCalledTimes(1);
+
+      // The claim clock starts after the disk write. Wait for the first sweep
+      // before aging its claim, then fire just one interval.
+      vi.setSystemTime(Date.now() + 120_000);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await secondSend.promise;
       await stopHandoffs();
-      expect(log.mock.calls.filter(([area]) => area === 'core:handoff')).toEqual([
-        ['core:handoff', 'warn', 'Handoff notice failed and will be retried'],
-      ]);
+      expect(state.send).toHaveBeenCalledTimes(2);
+      expect(log.mock.calls.filter(([area]) => area === 'core:handoff')).toEqual([warning]);
     } finally { vi.useRealTimers(); }
   });
 

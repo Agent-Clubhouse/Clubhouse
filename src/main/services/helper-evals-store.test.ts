@@ -409,6 +409,16 @@ describe('FIFO retention', () => {
 
 describe('bounded routing, segments and restart replay', () => {
   it('retains the first start and latest 16 reroutes with monotonic counters and compacts redundant updates', async () => {
+    // Keep real file identities, writes and renames. This long loop checks the
+    // routing and compaction rules, so its many per-record flushes need no device sync.
+    const open = fs.promises.open;
+    const openWithoutSync = vi.spyOn(fs.promises, 'open').mockImplementation(async (file, flags, mode) => {
+      const handle = await open(file, flags, mode);
+      if (typeof file === 'string' && path.dirname(file) === store.root) {
+        vi.spyOn(handle, 'sync').mockResolvedValue(undefined);
+      }
+      return handle;
+    });
     await start();
     const file = path.join(store.root, segment(now));
     let previousSize = (await fsp.stat(file)).size;
@@ -423,6 +433,7 @@ describe('bounded routing, segments and restart replay', () => {
       expect(current.routing.length).toBeLessThanOrEqual(1 + HELPER_EVAL_MAX_REROUTES);
       expect(current).toMatchObject({ totalReroutes: i, routingTruncated: Math.max(0, i - HELPER_EVAL_MAX_REROUTES) });
     }
+    openWithoutSync.mockRestore();
     const record = (await store.read('helper'))!;
     expect(compacted).toBe(true);
     expect(record.routing.map((snapshot) => snapshot.decisionId)).toEqual([
