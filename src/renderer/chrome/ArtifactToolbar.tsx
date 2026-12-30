@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react';
+import { sortArtifactsByRecent, sortVersionsNewestFirst } from '../../shared/agent-artifact-ordering';
 import { artifactPanelTitle } from '../../shared/agent-panel-mcp';
 import { AGENT_ARTIFACT_REMOTE_DISCLOSURE, type AgentArtifactMetadata, type AgentArtifactPin } from '../../shared/agent-artifact-types';
 import { Toggle } from '../components/Toggle';
@@ -19,6 +20,7 @@ interface Props {
   ready: boolean;
   busy: boolean;
   pins: AgentArtifactPin[];
+  openPin(id: string): void;
   commentMode: boolean;
   toggleComment(): void;
   hasRemoteUrls: boolean;
@@ -55,16 +57,20 @@ function versionDetails(item: AgentArtifactMetadata, version: number): string {
 }
 
 export function ArtifactToolbar(props: Props) {
-  const { artifacts, selected, version, menu, setMenu, panel, patch, busy, ready, pending, consent, pins } = props;
+  const { selected, version, menu, setMenu, panel, patch, busy, ready, pending, consent, pins } = props;
+  const artifacts = sortArtifactsByRecent(props.artifacts);
   const header = useRef<HTMLElement>(null);
   const popup = useRef<HTMLDivElement>(null);
   const title = selected ? artifactPanelTitle(selected.title) : 'Artifacts';
-  const versions = selected?.versions ?? [];
+  const versions = sortVersionsNewestFirst(selected?.versions ?? []);
   const showSecurity = props.hasRemoteUrls || props.blocked > 0 || consent || !!pending;
   useEffect(() => {
     if ((menu === 'security' && !showSecurity) || (menu === 'switcher' && artifacts.length < 2)) setMenu(null);
   }, [menu, showSecurity, artifacts.length, setMenu]);
+  // Newest first: the older neighbour follows, the newer one precedes.
   const index = versions.indexOf(version ?? 0);
+  const older = index < 0 ? undefined : versions[index + 1];
+  const newer = index < 0 ? undefined : versions[index - 1];
   const expandLabel = panel.expanded ? 'Restore chat and panel' : 'Expand panel';
   const expand = () => { setMenu(null); patch({ expanded: !panel.expanded }); };
   const toggle = (value: ArtifactMenu) => setMenu(menu === value ? null : value);
@@ -127,10 +133,10 @@ export function ArtifactToolbar(props: Props) {
       {menu === 'versions' && selected && <>
         <div className="flex items-center pl-2 pb-1 mb-1 border-b border-surface-0">
           <span className="font-medium mr-auto">Versions</span>
-          <button type="button" className={control + ' w-7'} aria-label="Previous version" disabled={index <= 0 || busy} onClick={() => choose(selected.artifactId, versions[index - 1])}><Icon name="back" /></button>
-          <button type="button" className={control + ' w-7'} aria-label="Next version" disabled={index >= versions.length - 1 || busy} onClick={() => choose(selected.artifactId, versions[index + 1])}><Icon name="next" /></button>
+          <button type="button" className={control + ' w-7'} aria-label="Previous version" disabled={older === undefined || busy} onClick={() => choose(selected.artifactId, older!)}><Icon name="back" /></button>
+          <button type="button" className={control + ' w-7'} aria-label="Next version" disabled={newer === undefined || busy} onClick={() => choose(selected.artifactId, newer!)}><Icon name="next" /></button>
         </div>
-        {[...versions].reverse().map(v => {
+        {versions.map(v => {
           const detail = versionDetails(selected, v);
           return <button key={v} type="button" className={rowStyle} aria-current={version === v} disabled={busy} onClick={() => choose(selected.artifactId, v)}>
             <span className="font-medium tabular-nums">v{v}</span>
@@ -152,9 +158,19 @@ export function ArtifactToolbar(props: Props) {
         <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={consent || pending === 'enable'} disabled={!ready || pending === 'revoke' || (busy && !consent && pending !== 'enable')} onChange={event => props.changeConsent(event.target.checked)} /> Allow remote content for this version</label>
         {pending && <p role="status">{pending === 'enable' ? 'Enabling remote content… Uncheck to revoke immediately.' : 'Revoking remote content…'}</p>}
       </div>}
-      {menu === 'pins' && <aside aria-label="Artifact pins" className="p-2 break-words">
-        {!pins.length && <p>No comments yet.</p>}
-        <ul className="space-y-3">{pins.map(pin => <li key={pin.id}><strong>{pin.detached ? `Detached · made on version ${pin.version}` : `Anchored · made on version ${pin.version}`}</strong><code className="block text-ctp-subtext0">{pin.anchor.selector}</code><p>{pin.comment}</p></li>)}</ul>
+      {menu === 'pins' && <aside aria-label="Artifact pins">
+        {!pins.length && <p className="p-2">No comments yet.</p>}
+        <ul>{pins.map(pin => {
+          const replies = pin.replies?.length ?? 0;
+          return <li key={pin.id}><button type="button" className={rowStyle + ' disabled:opacity-50'} disabled={!ready || busy || !!pending}
+            onClick={() => { setMenu(null); props.openPin(pin.id); }}>
+            <span className="min-w-0 break-words">
+              <span className="block text-ctp-subtext0">{pin.detached ? 'Detached' : 'Pinned'} · v{pin.version}</span>
+              <span className="line-clamp-3 whitespace-pre-wrap">{pin.comment}</span>
+            </span>
+            {replies > 0 && <span className="shrink-0 text-ctp-subtext0">{replies} {replies === 1 ? 'reply' : 'replies'}</span>}
+          </button></li>;
+        })}</ul>
       </aside>}
     </div>}
   </header>;

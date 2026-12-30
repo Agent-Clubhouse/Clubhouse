@@ -1,0 +1,224 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import type { AgentArtifactDeliveryStatus, AgentArtifactMentionTarget, AgentArtifactPin } from '../../shared/agent-artifact-types';
+import {
+  ArtifactCommentCard, ArtifactPinMarkers, cardPosition, deliveryNotice, frameScale, livePicks, mentionQuery, movePicks, recipientLine,
+  type ArtifactCommentCardProps,
+} from './ArtifactCommentCard';
+
+const rect = { x: 100, y: 100, width: 50, height: 20 };
+const anchor = { selector: 'body > div:nth-child(2)', textQuote: 'Revenue <b>chart</b>', offset: 0, rect };
+const targets: AgentArtifactMentionTarget[] = [
+  { agentId: 'chat', name: 'Navi', kind: 'dispatcher', running: true },
+  { agentId: 'scout-a', name: 'Scout', kind: 'agent', projectName: 'Alpha', running: true },
+  { agentId: 'scout-b', name: 'Scout', kind: 'agent', projectName: 'Beta', running: false },
+];
+const pin: AgentArtifactPin = { id: 'pin', version: 3, anchor, detached: false, comment: 'Root', createdAt: 1000, replies: [
+  { id: 'late', authorKind: 'agent', authorId: 'scout-a', authorName: 'Scout', body: '<img src=x> done', createdAt: 3000 },
+  { id: 'early', authorKind: 'user', authorName: 'User', body: 'Any news?', createdAt: 2000 },
+] };
+function show(change: Partial<ArtifactCommentCardProps> = {}) {
+  const props: ArtifactCommentCardProps = { anchor, frame: { width: 800, height: 600 }, targets, preview: null, busy: false,
+    onReview: vi.fn(), onConfirm: vi.fn(), onBack: vi.fn(), onClose: vi.fn(), ...change };
+  const view = render(<ArtifactCommentCard {...props} />);
+  return { ...props, update: (next: Partial<ArtifactCommentCardProps>) => view.rerender(<ArtifactCommentCard {...props} {...next} />) };
+}
+function type(value: string, caret = value.length) {
+  const field = screen.getByRole<HTMLTextAreaElement>('textbox');
+  fireEvent.change(field, { target: { value, selectionStart: caret, selectionEnd: caret } });
+  return field;
+}
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+describe('card position', () => {
+  const card = { width: 288, height: 200 };
+  it('sits below the element, or above it near the bottom', () => {
+    expect(cardPosition(rect, { width: 800, height: 600 }, card, 1)).toEqual({ left: 100, top: 126 });
+    expect(cardPosition({ ...rect, y: 500 }, { width: 800, height: 600 }, card, 1)).toEqual({ left: 100, top: 294 });
+  });
+  it.each([
+    [{ x: 780, y: 590, width: 20, height: 10 }, { width: 800, height: 600 }],
+    [{ x: 0, y: 0, width: 800, height: 600 }, { width: 800, height: 600 }],
+    [{ x: 5000, y: 5000, width: 1, height: 1 }, { width: 310, height: 220 }],
+  ])('keeps %o inside %o', (target, container) => {
+    const { left, top } = cardPosition(target, container, card, 1);
+    expect(left).toBeGreaterThanOrEqual(8); expect(top).toBeGreaterThanOrEqual(8);
+    expect(left + card.width).toBeLessThanOrEqual(container.width - 8);
+    expect(top + card.height).toBeLessThanOrEqual(container.height - 8);
+  });
+  it('never goes past the top left, even when the panel is smaller than the card', () => {
+    expect(cardPosition(rect, { width: 200, height: 100 }, card, 1)).toEqual({ left: 8, top: 8 });
+  });
+  it('projects through the same object-cover scale as the frame', () => {
+    const scale = frameScale({ width: 400, height: 600 }, { width: 800, height: 300 });
+    expect(scale).toBe(2);
+    expect(cardPosition({ x: 10, y: 20, width: 5, height: 5 }, { width: 400, height: 600 }, card, scale)).toEqual({ left: 20, top: 56 });
+  });
+});
+
+describe('mentions', () => {
+  it('opens only for an @ that starts a word', () => {
+    expect(mentionQuery('hi @Sc', 6)).toEqual({ start: 3, query: 'sc' });
+    expect(mentionQuery('me@Sc', 5)).toBeNull();
+    expect(mentionQuery('@Sc\nnext', 8)).toBeNull();
+    expect(mentionQuery('', 0)).toBeNull();
+  });
+  it('moves picks with edits and drops the one that was deleted, even between equal names', () => {
+    const picks = [{ agentId: 'a', name: 'Scout', start: 0 }, { agentId: 'b', name: 'Scout', start: 7 }];
+    expect(movePicks(picks, '@Scout @Scout ', '@Scout ', 0)).toEqual([{ agentId: 'b', name: 'Scout', start: 0 }]);
+    expect(movePicks(picks, '@Scout @Scout ', '@Scout ', 7)).toEqual([picks[0]]);
+    expect(movePicks(picks, '@Scout @Scout ', 'Hi @Scout @Scout ', 3).map(pick => pick.start)).toEqual([3, 10]);
+  });
+  it('ignores a pick whose name was extended into another word', () => {
+    const picks = [{ agentId: 'a', name: 'Scout', start: 0 }];
+    expect(livePicks(picks, '@Scout.')).toEqual(picks);
+    expect(livePicks(picks, '@Scouting')).toEqual([]);
+    expect(livePicks(picks, '@Scout-bot')).toEqual([]);
+  });
+  it('picks one of two same-named agents by keyboard and sends its id', () => {
+    const props = show();
+    const field = type('Ask @sco');
+    const options = within(screen.getByRole('listbox')).getAllByRole('option');
+    expect(options.map(option => option.textContent)).toEqual(['ScoutAlpha', 'ScoutBeta']);
+    fireEvent.keyDown(field, { key: 'ArrowDown' });
+    expect(field).toHaveAttribute('aria-activedescendant', options[1].id);
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(field).toHaveValue('Ask @Scout ');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Review comment' }));
+    expect(props.onReview).toHaveBeenCalledExactlyOnceWith('Ask @Scout ', { mentions: ['scout-b'] });
+  });
+  it('picks by click, wraps with ArrowUp, and does not notify a name that was deleted', () => {
+    const props = show();
+    const field = type('@');
+    expect(screen.getAllByRole('option')).toHaveLength(3);
+    fireEvent.keyDown(field, { key: 'ArrowUp' });
+    expect(screen.getAllByRole('option')[2]).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(screen.getAllByRole('option')[1]);
+    expect(field).toHaveValue('@Scout ');
+    type('Never mind');
+    fireEvent.click(screen.getByRole('button', { name: 'Review comment' }));
+    expect(props.onReview).toHaveBeenCalledWith('Never mind', undefined);
+  });
+  it('closes the list on Escape before the card', () => {
+    const props = show();
+    const field = type('@s');
+    fireEvent.keyDown(field, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull(); expect(props.onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(field, { key: 'Escape' });
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Dispatcher checkbox', () => {
+  it('uses the configured name and assigns only when checked', () => {
+    const props = show();
+    type('Look');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Assign to Navi' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Review comment' }));
+    expect(props.onReview).toHaveBeenCalledWith('Look', { assignToDispatcher: true });
+  });
+  it('falls back to the store name, then to Dispatcher, and hides without a Dispatcher', () => {
+    const unnamed = [{ ...targets[0], name: '' }];
+    const { update } = show({ targets: unnamed, dispatcherName: 'Hub' });
+    expect(screen.getByRole('checkbox', { name: 'Assign to Hub' })).toBeInTheDocument();
+    update({ targets: unnamed, dispatcherName: undefined });
+    expect(screen.getByRole('checkbox', { name: 'Assign to Dispatcher' })).toBeInTheDocument();
+    update({ targets: targets.slice(1) });
+    expect(screen.queryByRole('checkbox')).toBeNull();
+  });
+});
+
+describe('thread and review', () => {
+  it('shows replies oldest first, marks agents, and renders page and reply text as plain text without a selector', () => {
+    show({ pin });
+    expect(screen.getByRole('dialog', { name: 'Comment · v3' })).toHaveClass('w-72', 'max-w-[calc(100%-16px)]');
+    const items = within(screen.getByRole('list', { name: 'Comment thread' })).getAllByRole('listitem');
+    expect(items.map(item => item.querySelector('p')!.textContent)).toEqual(['Root', 'Any news?', '<img src=x> done']);
+    expect(items.map(item => !!within(item).queryByText('Agent'))).toEqual([false, false, true]);
+    expect(items[1]).toHaveTextContent('You');
+    expect(screen.getByText('Revenue <b>chart</b>')).toBeInTheDocument();
+    expect(document.body.innerHTML).not.toContain('nth-child');
+    expect(document.querySelector('code, img')).toBeNull();
+    expect(document.body.innerHTML).not.toMatch(/border-[ls]-\d/);
+    expect(screen.getByRole('textbox', { name: 'Reply text' })).toBeInTheDocument();
+  });
+  it('closes the composer on a full thread', () => {
+    show({ pin: { ...pin, replies: Array.from({ length: 64 }, (_, i) => ({ ...pin.replies![0], id: String(i) })) } });
+    expect(screen.getByText(/This thread is full/)).toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+  it('names the recipients, needs Confirm, keeps focus off it, and returns to the same draft', () => {
+    const props = show();
+    type('Fix @Navi');
+    fireEvent.click(screen.getByRole('button', { name: 'Review comment' }));
+    props.update({ preview: { token: 't', kind: 'comment', payload: 'exact', expiresAt: 1 } });
+    expect(screen.getByText('To Navi')).toBeInTheDocument();
+    expect(screen.getByText('Exact message payload').closest('details')).not.toHaveAttribute('open');
+    expect(document.activeElement).toBe(screen.getByRole('dialog'));
+    expect(props.onConfirm).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    expect(props.onBack).toHaveBeenCalledTimes(1); expect(props.onClose).not.toHaveBeenCalled();
+    props.update({ preview: null });
+    expect(screen.getByRole('textbox')).toHaveValue('Fix @Navi');
+  });
+  it('reviews data changes with the payload open and no composer', () => {
+    const props = show({ anchor: undefined, preview: { token: 't', kind: 'send-changes', payload: 'diff', expiresAt: 1 } });
+    expect(screen.getByText('diff').closest('details')).toHaveAttribute('open');
+    expect(screen.queryByRole('textbox')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('recipient line', () => {
+  it('names an unresolved duplicate instead of dropping it, unless a pick settles it', () => {
+    expect(recipientLine('@Navi @Scout', targets, [], false)).toBe('To Navi. Not sent to @Scout: more than one agent has that name.');
+    expect(recipientLine('@Scout', targets, [], false)).toMatch(/^To nobody yet\. Not sent to @Scout/);
+    expect(recipientLine('@Scout', targets, ['scout-b'], false)).toBe('To Scout (Beta)');
+    expect(recipientLine('Look', targets, [], true)).toBe('To Navi');
+  });
+  it('claims the artifact agent only when that is certain', () => {
+    expect(recipientLine('Look', targets, [], false)).toBe('To this artifact’s agent');
+    expect(recipientLine('Look', null, [], false)).toBe('To this artifact’s agent');
+    expect(recipientLine('Ask @Navi', null, [], false)).not.toContain('this artifact’s agent');
+  });
+  it('is shown in the review', () => {
+    const props = show({ targets: null });
+    type('Ask @Navi');
+    fireEvent.click(screen.getByRole('button', { name: 'Review comment' }));
+    props.update({ targets: null, preview: { token: 't', kind: 'comment', payload: 'exact', expiresAt: 1 } });
+    expect(screen.getByText(/recipients aren’t known/)).toBeInTheDocument();
+    expect(screen.queryByText(/this artifact’s agent/)).toBeNull();
+  });
+});
+
+describe('delivery notice', () => {
+  const outcome = (status: AgentArtifactDeliveryStatus, name = 'Scout') => ({ agentId: 'durable_1', name, status, reason: '/Users/private/path' });
+  it('is empty when everyone got it', () => {
+    expect(deliveryNotice(undefined)).toBe('');
+    expect(deliveryNotice([outcome('delivered'), outcome('woken_and_delivered')])).toBe('');
+  });
+  it.each(['waiting', 'refused', 'ambiguous', 'unconfirmed', 'unavailable'] as const)('explains %s without a reason or id', status => {
+    expect(deliveryNotice([outcome('delivered', 'Navi'), outcome(status)])).toMatch(/^Comment saved\. .*Scout/);
+    expect(deliveryNotice([outcome(status, 'durable_1')])).not.toMatch(/private|durable_1/);
+  });
+  it('is bounded', () => {
+    const text = deliveryNotice(Array.from({ length: 16 }, () => outcome('refused', 'x'.repeat(5000))));
+    expect(text.length).toBeLessThan(500); expect(text).toContain('12 more');
+  });
+});
+
+describe('pin markers', () => {
+  it('places scaled markers and leaves out ones with no meaningful place', () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 600));
+    const onOpen = vi.fn();
+    render(<ArtifactPinMarkers version={3} frame={{ width: 800, height: 300 }} activeId={null} disabled={false} onOpen={onOpen} pins={[
+      pin, { ...pin, id: 'old', version: 1, detached: true }, { ...pin, id: 'below', anchor: { ...anchor, rect: { ...rect, y: 900 } } }, { ...pin, id: 'same', detached: true },
+    ]} />);
+    expect(screen.getAllByRole('button').map(button => button.textContent)).toEqual(['1', '4']);
+    expect(screen.getByRole('button', { name: 'Open comment 1' })).toHaveStyle({ left: '200px', top: '200px' });
+    fireEvent.click(screen.getByRole('button', { name: 'Open comment 4' }));
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith('same');
+  });
+});
