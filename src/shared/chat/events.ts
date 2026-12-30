@@ -21,6 +21,7 @@
  * See docs/structured-chat-research.md §7 for the design.
  */
 
+import type { SentArtifactComment } from '../agent-artifact-types';
 import type { ChatCapabilities, ChatDriverId, PermissionLevel } from './capabilities';
 import type { ActionChatSummary } from '../actions/types';
 
@@ -98,8 +99,9 @@ export interface MessageSender {
   name: string;
 }
 
-/** One message from someone other than the user, as chat shows it: no routing text. */
+/** Host-supplied display metadata for one routed message. */
 export interface RoutedMessagePart {
+  artifactComment?: SentArtifactComment;
   sender?: MessageSender;
   /** Clubhouse wrote it itself (a helper notice). */
   fromClubhouse?: boolean;

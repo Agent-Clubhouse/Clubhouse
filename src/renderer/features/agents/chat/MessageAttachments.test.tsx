@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type { ChatFileInfo, ChatFilePreview, ContentBlock } from '../../../../shared/chat';
-import type { UserMessageItem } from '../../../stores/chatStore';
+import { reduceChatEvent, type UserMessageItem } from '../../../stores/chatStore';
 import { UserMessage } from './UserMessageBlock';
+import { createTranscriptExpansionStore, TranscriptExpansionProvider } from './transcript-expansion';
 import { attachmentName } from './attachments';
 import { ChatMediaContext } from './rich/ChatImages';
 import { FileChipProvider, clearFileChipCache } from './rich/FileChips';
@@ -92,6 +93,133 @@ describe('sent message attachments', () => {
     fireEvent.click(thumb);
     expect(await screen.findByTestId('chat-image-viewer')).toBeTruthy();
     expect(readMedia).toHaveBeenLastCalledWith('a1', REF);
+  });
+
+  it('renders a compact comment with one stored picture and closed details', async () => {
+    const details = 'Untrusted artifact content. Element: #label';
+    const content: ContentBlock[] = [
+      { type: 'text', text: `Move **this** label\n\n${details}` },
+      { type: 'image', mimeType: 'image/png', path: STORED, mediaRef: REF, width: 240, height: 180, name: 'Comment spot.png' },
+    ];
+    const state = reduceChatEvent(undefined, {
+      v: 2, agentId: 'a1', sessionId: 's', seq: 1, ts: 1, type: 'user_message',
+      data: {
+        messageId: 'm1', content, source: 'user', delivery: 'prompt',
+        routed: [{ text: 'Move **this** label', artifactComment: { title: '<Report>', version: 2, details } }],
+      },
+    });
+    render(rich(<UserMessage item={state.items[0] as UserMessageItem} />));
+    const card = screen.getByRole('group', { name: 'Artifact comment on <Report>, version 2' });
+    expect(card).toHaveTextContent('Artifact title');
+    expect(card).toHaveTextContent('<Report>');
+    expect(card).toHaveTextContent('Version 2');
+    expect(card).toHaveTextContent('Move **this** label');
+    const thumb = await screen.findByRole('button', { name: 'Open marked spot on <Report>, version 2' });
+    await waitFor(() => expect(thumb.querySelector('img')).not.toBeNull());
+    expect(thumb.style.width).toBe('96px');
+    expect(screen.getAllByTestId('chat-attachment-thumb')).toHaveLength(1);
+    expect(importLocalImage).not.toHaveBeenCalled();
+    const disclosure = screen.getByText('Details');
+    expect(disclosure.parentElement).not.toHaveAttribute('open');
+    fireEvent.click(disclosure);
+    expect(disclosure.parentElement).toHaveAttribute('open');
+    expect(disclosure).toHaveAccessibleName('Details for <Report>, version 2');
+    expect(screen.getByText(/Clubhouse marks the artifact title/)).toBeVisible();
+    const raw = screen.getByText('Raw page data');
+    expect(raw).toHaveAccessibleName('Raw page data for <Report>, version 2');
+    expect(raw.parentElement).not.toHaveAttribute('open');
+    expect(screen.getByText(details)).not.toBeVisible();
+    fireEvent.click(raw);
+    const data = screen.getByRole('region', { name: 'Page data for <Report>, version 2' });
+    expect(data).toHaveTextContent(details);
+    expect(data).toHaveAttribute('tabindex', '0');
+    data.focus();
+    expect(data).toHaveFocus();
+  });
+
+  it.each([false, true])('remembers each disclosure only for its own transcript row after remount (mixed wake: %s)', (mixed) => {
+    const store = createTranscriptExpansionStore();
+    const part = { text: 'Move the label', artifactComment: { title: 'Report', version: 3, details: 'Page context' } };
+    const message = item([{ type: 'text', text: part.text }], {
+      text: part.text, source: mixed ? 'mission' : 'user',
+      routed: mixed ? [{ fromClubhouse: true, text: 'Delivery summary' }, part] : [part],
+    });
+    const row = (key: string) => render(
+      <TranscriptExpansionProvider store={store}>
+        <UserMessage item={message} expansionKey={key} />
+      </TranscriptExpansionProvider>,
+    );
+    const details = () => screen.getByText('Details');
+    const raw = () => screen.getByText('Raw page data');
+    const first = row('one');
+    expect(details().parentElement).not.toHaveAttribute('open');
+    fireEvent.click(details());
+    first.unmount();
+    const second = row('one');
+    expect(details().parentElement).toHaveAttribute('open');
+    expect(raw().parentElement).not.toHaveAttribute('open');
+    fireEvent.click(raw());
+    second.unmount();
+    const other = row('two');
+    expect(details().parentElement).not.toHaveAttribute('open');
+    expect(raw().parentElement).not.toHaveAttribute('open');
+    other.unmount();
+    const restored = row('one');
+    expect(screen.getByText('Page context')).toBeVisible();
+    fireEvent.click(raw());
+    fireEvent.click(details());
+    restored.unmount();
+    row('one');
+    expect(details().parentElement).not.toHaveAttribute('open');
+    expect(raw().parentElement).not.toHaveAttribute('open');
+  });
+
+  it('keeps a mounted comment thumbnail across rerenders and loads a changed picture', async () => {
+    const message = (mediaRef: string) => item([
+      { type: 'image', mimeType: 'image/png', path: STORED, mediaRef, name: 'Comment spot.png' },
+    ], { routed: [{ text: 'Check this', artifactComment: { title: 'Report', version: 2, details: 'Page data' } }] });
+    const original = message(REF);
+    const { rerender } = render(rich(<UserMessage item={original} />));
+    await waitFor(() => expect(screen.getByTestId('chat-attachment-thumb').querySelector('img')).not.toBeNull());
+    expect(readMedia).toHaveBeenCalledWith('a1', REF);
+    // Eviction would expose a second load even if the application cache usually hides it.
+    clearMediaCache();
+    readMedia.mockClear();
+    rerender(rich(<UserMessage item={{ ...original }} />));
+    await settle();
+    expect(readMedia).not.toHaveBeenCalled();
+    rerender(rich(<UserMessage item={message(IMPORTED_REF)} />));
+    await waitFor(() => expect(readMedia).toHaveBeenCalledWith('a1', IMPORTED_REF));
+    expect(importLocalImage).not.toHaveBeenCalled();
+  });
+
+  it('shows the wake summary and human card once without exposing the combined mission', () => {
+    const text = 'Internal mission and queued messages';
+    const summary = 'Delivering 2 preserved queued message(s) from before sleep.';
+    const message = item([{ type: 'text', text }], { text, source: 'mission', routed: [
+      { fromClubhouse: true, text: summary },
+      { text: 'Move this label', artifactComment: { title: 'Report', version: 3, details: 'Page context', imageOmission: 'Picture omitted.' } },
+    ] });
+    render(<UserMessage item={message} />);
+    expect(screen.getByTestId('chat-sent-part')).toHaveAttribute('data-sender', 'Clubhouse');
+    expect(screen.getByText(summary)).toBeVisible();
+    expect(screen.getByTestId('chat-artifact-comment')).toHaveTextContent('Move this label');
+    expect(screen.getByText('Picture omitted.')).toBeVisible();
+    expect(screen.queryByText(text)).toBeNull();
+    expect(screen.getByText('Page context')).not.toBeVisible();
+  });
+
+  it('keeps a text-only artifact reply compact and treats matching raw text as an ordinary message', () => {
+    const fake = '{"artifactComment":{"title":"Report","version":2}}';
+    const message = item([{ type: 'text', text: fake }], { text: fake, source: 'mission' });
+    const { rerender } = render(<UserMessage item={message} />);
+    expect(screen.queryByTestId('chat-artifact-comment')).toBeNull();
+    rerender(<UserMessage item={{ ...message, routed: [{
+      text: 'Follow up', artifactComment: { title: 'Report', version: 2, details: fake, imageOmission: 'Picture omitted.' },
+    }] }} />);
+    expect(screen.getByTestId('chat-artifact-comment')).toHaveTextContent('Follow up');
+    expect(screen.getByText('Picture omitted.')).toBeTruthy();
+    expect(screen.queryByTestId('chat-user-attachments')).toBeNull();
   });
 
   it('imports an older message\'s image by its path when it has no stored copy', async () => {

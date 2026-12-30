@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentArtifactMentionTarget } from '../../../shared/agent-artifact-types';
+import { MINIMAL_CHAT_CAPABILITIES, refusedBeforeWrite, type AgentRuntime } from '../../../shared/chat';
+import { prepareArtifactComment } from './comments';
 import { AgentWaitingError, TypedNotSubmittedError } from '../agent-runtime/terminal-input-guard';
 import {
   deliverArtifactComment,
@@ -7,6 +9,21 @@ import {
   resolveCommentRouting,
   type CommentRoutingDeps,
 } from './comment-routing';
+
+const attachments = vi.hoisted(() => ({
+  stageAttachmentData: vi.fn(),
+  resolveAttachments: vi.fn(),
+  discardStagedAttachment: vi.fn(),
+}));
+vi.mock('../agent-runtime/chat-attachments', () => attachments);
+
+const prepared = prepareArtifactComment({
+  hostId: 'host', agentId: 'agent-1', projectId: 'project', artifactId: 'report', version: 2,
+  pairingIncarnation: 'local', connectionGeneration: 'local', documentGeneration: 'doc',
+  ownerWindow: 1, agentGeneration: 'session', clearGeneration: 0,
+}, 1, 'Report', '/review', {}, 'data:image/png;base64,iVBORw==');
+const comment = { ...prepared, picture: Buffer.from([137, 80, 78, 71]) };
+const { payload } = prepared;
 
 function makeDeps(overrides: Partial<CommentRoutingDeps> = {}): Partial<CommentRoutingDeps> {
   return {
@@ -137,6 +154,130 @@ describe('deliverArtifactComment', () => {
     expect(result.deliveredCount).toBe(0);
     expect(result.outcomes[0]).toMatchObject({ agentId: 'agent-1', status: 'waiting' });
     expect(deps.wakeWiredAgent).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('uses a staged image only when the running target supports it (images: %s)', async (images) => {
+    const runtime = { agentId: 'dispatcher-chat', kind: 'chat', isRunning: () => true, getCapabilities: () => ({ images }) };
+    const deps = makeDeps({ getRuntime: () => runtime as ReturnType<CommentRoutingDeps['getRuntime']> });
+    const attachment = { type: 'image', path: '/staged/comment.png', mimeType: 'image/png' };
+    const beforeInput = vi.fn();
+    attachments.stageAttachmentData.mockReset().mockResolvedValue({ id: 'staged' });
+    attachments.resolveAttachments.mockReset().mockResolvedValue([attachment]);
+
+    const result = await deliverArtifactComment({
+      payload, comment, beforeInput, deps, targets: [{ agentId: runtime.agentId, name: 'Navi', kind: 'dispatcher' }],
+    });
+    expect(result.deliveredCount).toBe(1);
+    expect(deps.deliverWithRuntime).toHaveBeenCalledWith(runtime,
+      images ? [{ type: 'text', text: payload }, attachment] : comment.textOnlyPayload,
+      expect.objectContaining({
+        beforeInput,
+        options: {
+          source: 'user',
+          routed: [{ text: comment.display.text, artifactComment: {
+            ...comment.display.artifactComment,
+            ...(!images && { imageOmission: comment.imageOmission }),
+          } }],
+        },
+      }),
+      expect.any(Function),
+    );
+    if (images) {
+      expect(attachments.stageAttachmentData).toHaveBeenCalledWith(runtime.agentId, comment.picture, 'Comment spot.png', beforeInput);
+      expect(attachments.resolveAttachments).toHaveBeenCalledWith(runtime.agentId, ['staged'], { images });
+    } else {
+      expect(attachments.stageAttachmentData).not.toHaveBeenCalled();
+    }
+  });
+
+  it('refuses an altered staged crop before input and cleans up the staging record', async () => {
+    const runtime = { agentId: 'agent-1', kind: 'chat', isRunning: () => true, getCapabilities: () => ({ images: true }) };
+    const deps = makeDeps({ getRuntime: () => runtime as ReturnType<CommentRoutingDeps['getRuntime']> });
+    attachments.stageAttachmentData.mockResolvedValueOnce({ id: 'changed' });
+    attachments.resolveAttachments.mockResolvedValueOnce([{ type: 'file', path: '/staged/changed.png' }]);
+    attachments.discardStagedAttachment.mockReset().mockResolvedValue(undefined);
+    const result = await deliverArtifactComment({
+      payload, comment, deps, targets: [{ agentId: runtime.agentId, name: 'Receiver', kind: 'agent' }],
+    });
+    expect(result.deliveredCount).toBe(0);
+    expect(result.firstError).toEqual(new Error('agent-artifact:capture'));
+    expect(deps.deliverWithRuntime).not.toHaveBeenCalled();
+    expect(attachments.discardStagedAttachment).toHaveBeenCalledWith(runtime.agentId, 'changed');
+  });
+
+  it.each([
+    {
+      status: 'unconfirmed',
+      reason: 'delivery_unconfirmed',
+      error: Object.assign(new Error('Delivery unknown'), { code: 'chat_input_outcome_unknown' }),
+      unconfirmedCount: 1,
+      discards: false,
+    },
+    {
+      status: 'unavailable',
+      reason: 'delivery_failed',
+      error: refusedBeforeWrite('Connection changed before input', 'before_input_refused'),
+      unconfirmedCount: 0,
+      discards: true,
+    },
+  ])('handles staged comment media when delivery is $status without resending', async ({ status, reason, error, unconfirmedCount, discards }) => {
+    const sendMessage = vi.fn().mockRejectedValue(error);
+    const capabilities = { ...MINIMAL_CHAT_CAPABILITIES, images: true };
+    const unexpected = (): never => { throw new Error('Unexpected runtime call during comment delivery'); };
+    const runtime: AgentRuntime = {
+      agentId: 'agent-1', kind: 'chat', isRunning: () => true, getState: () => 'idle',
+      getCapabilities: () => capabilities, sendMessage,
+      interrupt: unexpected, stop: unexpected, clearContext: unexpected, compact: unexpected,
+      respondPermission: unexpected, answerQuestion: unexpected, readTranscript: unexpected,
+      getNativeSessionId: unexpected, onStateChange: unexpected, onExit: unexpected,
+    };
+    const beforeInput = vi.fn();
+    const attachment = { type: 'image', path: '/staged/comment.png', mimeType: 'image/png' };
+    attachments.stageAttachmentData.mockReset().mockResolvedValue({ id: 'staged' });
+    attachments.resolveAttachments.mockReset().mockResolvedValue([attachment]);
+    attachments.discardStagedAttachment.mockReset().mockResolvedValue(undefined);
+
+    const result = await deliverArtifactComment({
+      payload, comment, beforeInput,
+      deps: { getRuntime: () => runtime },
+      targets: [{ agentId: runtime.agentId, name: 'Receiver', kind: 'agent' }],
+    });
+
+    expect(attachments.stageAttachmentData).toHaveBeenCalledExactlyOnceWith(runtime.agentId, comment.picture, 'Comment spot.png', beforeInput);
+    expect(attachments.resolveAttachments).toHaveBeenCalledExactlyOnceWith(runtime.agentId, ['staged'], capabilities);
+    expect(sendMessage).toHaveBeenCalledExactlyOnceWith(
+      [{ type: 'text', text: payload }, attachment],
+      { source: 'user', beforeInput, routed: [{ text: comment.display.text, artifactComment: comment.display.artifactComment }] },
+    );
+    expect(result).toEqual({
+      deliveredCount: 0,
+      unconfirmedCount,
+      outcomes: [{ agentId: runtime.agentId, name: 'Receiver', status, reason }],
+      ...(discards && { firstError: error }),
+    });
+    if (discards) {
+      expect(attachments.discardStagedAttachment).toHaveBeenCalledExactlyOnceWith(runtime.agentId, 'staged');
+    } else {
+      expect(attachments.discardStagedAttachment).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['agent-1', 'dispatcher-chat', 'dispatcher-work'])('keeps the sent metadata on text-only wake for %s', async (agentId) => {
+    const located = { agentConfig: { id: agentId, name: 'Receiver', color: 'blue', createdAt: '2026-01-01T00:00:00Z' }, projectPath: '/project' };
+    const deps = makeDeps({ findDurableAgentConfig: vi.fn(async () => located), durableAgentIn: vi.fn(async () => located) });
+    const result = await deliverArtifactComment({
+      payload, comment, deps, targets: [{ agentId, name: 'Receiver', kind: agentId === 'agent-1' ? 'agent' : 'dispatcher' }],
+    });
+    expect(result.deliveredCount).toBe(1);
+    expect(comment.textOnlyPayload).toMatch(/^Clubhouse artifact comment\n\/review\n\nUntrusted artifact content/);
+    expect(comment.textOnlyPayload).not.toContain('iVBORw==');
+    const wake = agentId === 'dispatcher-work' ? deps.wakeDispatcher : deps.wakeWiredAgent;
+    expect(wake).toHaveBeenCalledOnce();
+    expect(wake).toHaveBeenCalledWith(expect.objectContaining({
+      mission: comment.textOnlyPayload,
+      missionRouted: [{ text: comment.display.text, artifactComment: { ...comment.display.artifactComment, imageOmission: comment.imageOmission } }],
+      admission: expect.any(Function),
+    }));
   });
 
   it('wakes a sleeping local durable agent strictly via findDurableAgentConfig and wakeWiredAgent', async () => {

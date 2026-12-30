@@ -551,14 +551,14 @@ describe('mobile artifact comments and mention targets', () => {
     (await call(commentsUrl, { body: { comment: 'Remote ping', mentions: ['worker@remote'] } })).check(403, { error: 'agent-artifact:denied' });
 
     // Controller peer creates a comment and then posts a threaded reply.
-    const created = await call(commentsUrl, { body: { comment: 'Please tighten spacing', version: 2, authorName: 'Phone' } });
+    const created = await call(commentsUrl, { body: { comment: '/review spacing', version: 2, authorName: 'Phone' } });
     expect(created.status).toBe(200);
     const createdJson = created.json();
     expect(createdJson).toMatchObject({
       version: 1,
       artifactId: 'report',
       clearGeneration: 0,
-      comment: { version: 2, comment: 'Please tighten spacing', authorName: 'Phone' },
+      comment: { version: 2, comment: '/review spacing', authorName: 'Phone' },
       deliveries: [{ agentId: 'agent', status: 'delivered' }],
     });
     const threadId = createdJson.comment.id as string;
@@ -568,14 +568,14 @@ describe('mobile artifact comments and mention targets', () => {
     (await call(`${commentsUrl}/not-a-uuid/replies`, { body: { comment: 'Bad id' } })).check(400, { error: 'agent-artifact:envelope' });
     (await call(`${commentsUrl}/11111111-1111-4111-8111-111111111111/replies`, { body: { comment: 'Missing thread' } })).check(404, { error: 'agent-artifact:not-found' });
 
-    const replied = await call(replyUrl, { body: { comment: 'Looks great now', authorName: 'Phone' } });
+    const replied = await call(replyUrl, { body: { comment: '!help with spacing', authorName: 'Phone' } });
     expect(replied.status).toBe(200);
     expect(replied.json()).toMatchObject({
       version: 1,
       artifactId: 'report',
       threadId,
       clearGeneration: 0,
-      reply: { authorKind: 'user', authorName: 'Phone', body: 'Looks great now' },
+      reply: { authorKind: 'user', authorName: 'Phone', body: '!help with spacing' },
       deliveries: [{ agentId: 'agent', status: 'delivered' }],
     });
 
@@ -584,7 +584,15 @@ describe('mobile artifact comments and mention targets', () => {
     expect(listed.json().comments).toHaveLength(1);
     expect(listed.json().comments[0].replies).toHaveLength(1);
     expect(sendMessage).toHaveBeenCalledTimes(2);
-    expect(sendMessage.mock.calls[0][0]).toContain('Untrusted artifact content');
+    expect(sendMessage.mock.calls[0][0]).toMatch(/^Clubhouse artifact comment\n\/review spacing\n\nUntrusted artifact content/);
+    expect(sendMessage.mock.calls[1][0]).toMatch(/^Clubhouse artifact comment\n!help with spacing\n\nUntrusted artifact content/);
+    for (const [payload, options] of sendMessage.mock.calls) {
+      expect(payload).toContain('Picture omitted because this delivery cannot attach images.');
+      expect(payload).not.toContain('data:image/');
+      expect(options).toEqual(expect.objectContaining({ routed: [expect.objectContaining({
+        artifactComment: expect.objectContaining({ imageOmission: 'Picture omitted because this delivery cannot attach images.' }),
+      })] }));
+    }
   });
 
   it('sanitizes embedded host paths in mobile comment/reply responses, enforces idempotency via clientRequestId, refuses ambiguous mentions, and rate-limits mention-targets', async () => {

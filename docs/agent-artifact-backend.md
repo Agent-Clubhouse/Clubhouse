@@ -28,6 +28,28 @@ Raster capture accepts only native guest capture and re-encodes PNG pixels;
 there is no page image input. Comment pins have bounded persistent storage and
 explicit detached state after re-anchoring.
 
+Confirmed comments and replies appear as cards in structured chat for
+the owning agent, mentioned agents and the Dispatcher. A fixed Clubhouse label
+introduces the user's plain comment before the escaped page context and its
+provenance. The card uses metadata that the host adds to the sent event.
+**Details** explains how the agent receives the marked spot. Open **Raw page
+data** inside it to inspect the escaped context. Both sections start closed.
+Older messages retain their original presentation.
+
+The reviewed crop travels as a PNG attachment when the running chat supports
+images. Wake missions and text-only runtimes receive an explicit omission
+notice. A reply includes a picture only when the selector and saved text
+identify one live element. If several rows share an ID or data attribute,
+only a complete, nonblank quote unique among those rows can distinguish them.
+A positional selector must match exactly one element. If the lookup exceeds
+its scan limit, Clubhouse leaves the picture out.
+Detached or unverified spots and unavailable crops produce a text-only reply
+with an omission notice. Terminals receive the text
+in their terminal stream. With rich chat content off, the card shows the
+standard attachment chip. Clearing an artifact removes its stored comments and
+snapshots. Copies of pictures already sent in chat remain subject to ordinary
+chat media retention.
+
 ## Desktop Annex wire v1
 
 All operations are POST requests under

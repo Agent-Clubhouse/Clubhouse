@@ -154,7 +154,7 @@ describe('thread and review', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Review comment' }));
     props.update({ preview: { token: 't', kind: 'comment', payload: 'exact', expiresAt: 1 } });
     expect(screen.getByText('To Navi')).toBeInTheDocument();
-    expect(screen.getByText('Exact message payload').closest('details')).not.toHaveAttribute('open');
+    expect(screen.getByText('Message text').closest('details')).not.toHaveAttribute('open');
     expect(document.activeElement).toBe(screen.getByRole('dialog'));
     expect(props.onConfirm).not.toHaveBeenCalled();
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
@@ -162,6 +162,23 @@ describe('thread and review', () => {
     props.update({ preview: null });
     expect(screen.getByRole('textbox')).toHaveValue('Fix @Navi');
   });
+  it('includes the picture and conditional omission wording in the exact review', () => {
+    show({ preview: {
+      token: 't', kind: 'comment', payload: 'Reviewed comment', expiresAt: 1,
+      image: 'data:image/png;base64,AAAA', imageOmission: 'Picture omitted.',
+    } });
+    expect(screen.getByText(/This picture comes from the artifact/)).toHaveTextContent('untrusted content');
+    expect(screen.getByRole('img', { name: 'Native cropped preview of comment anchor' })).toBeInTheDocument();
+    const details = screen.getByText('Message for recipients who can receive pictures').closest('details');
+    expect(details).toHaveTextContent('Reviewed comment');
+    expect(details).not.toHaveAttribute('open');
+    const omission = screen.getByText(/Recipients who cannot receive the picture will see/);
+    expect(omission).toBeVisible();
+    expect(omission).toHaveTextContent('Picture omitted.');
+    expect(omission.closest('details')).toBeNull();
+    expect(details).not.toHaveTextContent('base64');
+  });
+
   it('reviews data changes with the payload open and no composer', () => {
     const props = show({ anchor: undefined, preview: { token: 't', kind: 'send-changes', payload: 'diff', expiresAt: 1 } });
     expect(screen.getByText('diff').closest('details')).toHaveAttribute('open');

@@ -10,10 +10,13 @@ import { parseArtifactMentionsDetailed } from '../../../shared/agent-artifact-or
 import { parseAgentAddress } from '../../../shared/agent-address';
 import { isDisposedAgent } from '../../../shared/agent-helpers';
 import { DEFAULT_DISPATCHER_NAME } from '../../../shared/dispatcher-name';
+import type { ContentBlock, RoutedMessagePart } from '../../../shared/chat';
 import * as agentRuntime from '../agent-runtime';
+import { discardStagedAttachment, resolveAttachments, stageAttachmentData } from '../agent-runtime/chat-attachments';
 import { isAgentWaitingError, mayHaveLanded } from '../agent-runtime/terminal-input-guard';
 import * as deliverRuntime from '../deliver-with-runtime';
 import * as projectStore from '../project-store';
+import type { prepareArtifactComment } from './comments';
 
 const LOCAL_AGENT_ID_PATTERN = /^[a-zA-Z0-9_-]{1,256}$/;
 
@@ -337,9 +340,16 @@ function parseWakeToolResult(result: { isError?: boolean; content: Array<{ type:
 
 export interface ArtifactCommentDeliveryRequest {
   payload: string;
+  comment?: Pick<ReturnType<typeof prepareArtifactComment>, 'display' | 'textOnlyPayload' | 'imageOmission'> & { picture?: Buffer };
   targets: readonly ResolvedCommentTarget[];
   beforeInput?: () => void;
   deps?: Partial<CommentRoutingDeps>;
+}
+
+function commentDisplay(comment: ArtifactCommentDeliveryRequest['comment'], withPicture: boolean): RoutedMessagePart[] | undefined {
+  if (!comment) return undefined;
+  const { text, artifactComment } = comment.display;
+  return [{ text, artifactComment: { ...artifactComment, ...(!withPicture && { imageOmission: comment.imageOmission }) } }];
 }
 
 export interface ArtifactCommentDeliveryResult {
@@ -367,6 +377,8 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
   let deliveredCount = 0;
   let unconfirmedCount = 0;
   let firstError: unknown;
+  const textOnlyPayload = request.comment?.textOnlyPayload ?? request.payload;
+  const textOnlyDisplay = commentDisplay(request.comment, false);
 
   for (const target of request.targets) {
     if (target.refusalReason === 'ambiguous_mention') {
@@ -392,14 +404,30 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
     if (runtime?.isRunning()) {
       // The person confirmed a message, not an answer: a terminal agent takes it as text Clubhouse types.
       const source = runtime.kind === 'pty' ? 'system' : 'user';
+      let stagedId: string | undefined;
+      let deliveryStarted = false;
       try {
+        let content: string | ContentBlock[] = textOnlyPayload;
+        let routed = textOnlyDisplay;
+        const picture = request.comment?.picture;
+        const caps = runtime.kind === 'chat' ? runtime.getCapabilities?.() : undefined;
+        if (picture && caps?.images === true) {
+          const staged = await stageAttachmentData(target.agentId, picture, 'Comment spot.png', request.beforeInput);
+          stagedId = staged.id;
+          const [attachment] = await resolveAttachments(target.agentId, [stagedId], caps);
+          if (attachment?.type !== 'image' || attachment.mimeType !== 'image/png') throw new Error('agent-artifact:capture');
+          request.beforeInput?.();
+          content = [{ type: 'text', text: request.payload }, attachment];
+          routed = commentDisplay(request.comment, true);
+        }
+        deliveryStarted = true;
         await deliver(
           runtime,
-          request.payload,
+          content,
           {
             asleep: 'refuse',
             busy: 'send',
-            options: { source },
+            options: { source, ...(routed && { routed }) },
             ...(request.beforeInput ? { beforeInput: request.beforeInput } : {}),
           },
           () => new Error('agent-artifact:unavailable'),
@@ -408,6 +436,9 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
         outcomes.push({ agentId: target.agentId, name: target.name, status: 'delivered' });
       } catch (error) {
         // telemetry-exempt: delivery error is preserved in firstError and bounded outcome.
+        if (stagedId && (!deliveryStarted || !mayHaveLanded(error))) {
+          await discardStagedAttachment(target.agentId, stagedId).catch(() => {}); // telemetry-exempt: staged file TTL handles cleanup failure.
+        }
         if (mayHaveLanded(error)) {
           unconfirmedCount++;
           outcomes.push({ agentId: target.agentId, name: target.name, status: 'unconfirmed', reason: 'delivery_unconfirmed' });
@@ -487,7 +518,8 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
             callerId: target.agentId,
             targetId: target.agentId,
             targetName: target.name,
-            mission: request.payload,
+            mission: textOnlyPayload,
+            ...(textOnlyDisplay && { missionRouted: textOnlyDisplay }),
             locate: async () => located,
             admission,
           });
@@ -498,7 +530,8 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
             callerId: target.agentId,
             targetId: target.agentId,
             targetName: target.name,
-            mission: request.payload,
+            mission: textOnlyPayload,
+            ...(textOnlyDisplay && { missionRouted: textOnlyDisplay }),
             admission,
           });
           recordWakeOutcome(parseWakeToolResult(wakeResult));
@@ -518,7 +551,8 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
         callerId: target.agentId,
         targetId: target.agentId,
         targetName: target.name,
-        mission: request.payload,
+        mission: textOnlyPayload,
+        ...(textOnlyDisplay && { missionRouted: textOnlyDisplay }),
         locate: async () => located,
         admission,
       });

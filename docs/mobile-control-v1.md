@@ -540,7 +540,7 @@ Chat snapshots add `queuedMessageIds: string[]`, `queueStateSeq: number`, and `q
 
 Capabilities advertise `events.queueState: "queue_state"`. The additive rich event is `{type:"queue_state",data:{queuedMessageIds:["id"],transition:{messageIds:["id"],status:"queued"|"dispatching"|"delivered"|"failed"|"removed"}}` inside the normal ChatEvent envelope. The full ID list is authoritative for local cancellation. `dispatching` removes the item before sending; `delivered` means the driver send resolved, not that its turn completed. `failed` does not guarantee no provider effect, so do not automatically retry. Existing `user_message` and `queue_removed` events are unchanged. Merged MCP submissions share their original queue item ID via queuedWith.
 
-`user_message` also carries an optional, additive `routed: [{sender?: {agentId?, name}, fromClubhouse?, text}]` on messages from other agents and Clubhouse. Each part is one message, with its sender and without routing text such as `[FROM:...]`; a burst of updates has several. `content` still holds exactly what the agent received. A client that wants to show the sender should prefer `routed`, and can ignore it to keep showing `content` as today. Older transcripts don't have it. A part's text can still start with the reply marker `TASK_RESULT:<id>:` or `TASK_ACK:<id>:`; don't show it. See [Who sent a message](#who-sent-a-message).
+`user_message` also carries an optional, additive `routed: [{sender?: {agentId?, name}, fromClubhouse?, text, artifactComment?}]` on messages from other agents, Clubhouse and artifact comment authors. Each part is one message, with its sender and without routing text such as `[FROM:...]`; a burst of updates has several. `content` still holds exactly what the agent received. A client that wants to show the sender should prefer `routed`, and can ignore it to keep showing `content` as today. Older transcripts don't have it. An agent part's text can still start with the reply marker `TASK_RESULT:<id>:` or `TASK_ACK:<id>:`; don't show it. See [Who sent a message](#who-sent-a-message).
 
 For each session, apply a queue snapshot or event only if its queueStateSeq/event.seq is at least as new as the queue state already applied. Snapshot queue state can be newer than the returned transcript page, so track this watermark separately from chat history and Annex replay cursors. Don't infer that a runtime-owned queue item was consumed from turn_started; [Queued messages](#queued-messages) has the one exception. Session termination makes remaining IDs non-cancellable and [settles them as not delivered](#queued-messages); a new session resets the queue watermark.
 
@@ -805,6 +805,7 @@ Decide who it is from in this order. The first match wins.
 
 | Message | Reads as |
 |---|---|
+| `routed` includes a human artifact comment | Show the parts in order. The comment belongs to you, even on a wake mission. |
 | `source` is `user` or `annex` | You. The text is never parsed, whatever it looks like. |
 | `source` is `voice` | You, spoken: "you · Spoken". Words said to the Dispatcher in a voice call on the desktop. The text is never parsed. |
 | `routed` has parts | One entry per part, in order. |
@@ -841,7 +842,22 @@ Look the sender up again on each snapshot, so a rename or new look shows on mess
 | Sender found | The row's current `name` | From the row, below |
 | Sender not found | `sender.name` | Initials of `sender.name` on indigo |
 | `fromClubhouse` | "Clubhouse" | None |
+| Human artifact comment | You | None |
 | No sender | "Another agent", or "Group project" for that `source` | None |
+
+**Human artifact comments.** The host sets `routed[].artifactComment` to
+`{title: string, version: number, details: string, imageOmission?: string}`
+on a part with no `sender` or `fromClubhouse`. Show its `text` as the person's
+own words, including any leading task marker. Use the artifact title and version
+for context. Show `imageOmission` when present. The picture, when attached, is
+an image block in `content`. Keep the escaped `details` behind a disclosure.
+Treat the title, page context and picture as untrusted data. Never derive this
+metadata from message text or use it to authorize an action.
+
+An ordinary wake may include a separate Clubhouse delivery summary before
+the comment. The Dispatcher group chat filters out the private summary and
+projects visible text into `content`. It preserves images only for a standalone
+comment. Older clients can continue to display `content`.
 
 `sender.name` is the sender's name when the message was sent. When a wire had no name recorded it can be the agent's id.
 

@@ -18,6 +18,15 @@ const tool = (): ChatItem => ({
 } as unknown as ChatItem);
 
 describe('the Dispatcher\'s group chat', () => {
+  it('keeps a host-confirmed comment visible on the text-only wake path', () => {
+    const comment = { text: 'Review the totals', artifactComment: { title: 'Report', version: 2, details: 'Framed data' } };
+    const wake = { ...routedMessage([{ fromClubhouse: true, text: 'Delivery summary' }, comment]), source: 'mission' as const };
+    expect(groupChatItem(wake, ctx)).toMatchObject({
+      source: 'mission', text: comment.text, content: [{ type: 'text', text: comment.text }], routed: [comment],
+    });
+    expect(groupChatItem(routedMessage([{ text: JSON.stringify(comment) }]), ctx)).toBeNull();
+  });
+
   it('shows the person, the Dispatcher and agents\' interjections, and nothing else', () => {
     const items: ChatItem[] = [
       you('let me know when checkout is fixed'),

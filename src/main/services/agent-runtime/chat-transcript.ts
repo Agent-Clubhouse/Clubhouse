@@ -9,7 +9,7 @@ import { randomUUID } from 'crypto';
 import { app } from 'electron';
 import { appLog } from '../log-service';
 import { logFailure } from '../log-failure';
-import { isChatEvent, messageDisplay, type ChatEvent, type ChatSessionSummary } from '../../../shared/chat';
+import { isChatEvent, isHumanArtifactPart, messageDisplay, type ChatEvent, type ChatSessionSummary } from '../../../shared/chat';
 import type { RuntimeTranscriptPage, RuntimeTranscriptPageOptions } from '../../../shared/chat/runtime';
 import { SESSION_FOLD_TYPES, chatSessionFold, cloneChatSessionFold, foldChatSession, type ChatSessionFold } from '../../../shared/chat/session-folds';
 
@@ -231,7 +231,8 @@ function record(index: SessionIndex, event: ChatEvent, previous?: SessionEntry):
     // The history list shows this: the message, not its routing text.
     const text = event.data.content.filter((b) => b.type === 'text').map((b) => b.text).join(' ');
     const display = messageDisplay({ source: event.data.source, text, routed: event.data.routed });
-    entry.title = (display.from === 'you' ? display.text : display.parts[0].text).slice(0, 120);
+    const title = display.from === 'you' ? display.text : (display.parts.find(isHumanArtifactPart) ?? display.parts[0]).text;
+    entry.title = title.slice(0, 120);
   }
   return entry;
 }
