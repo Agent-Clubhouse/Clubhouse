@@ -527,9 +527,9 @@ describe('BrowserTools', () => {
 
     it.each([
       ['https://user:pw@example.com/a?q=shoes', 'https://example.com/a?q=shoes'],
-      ['https://example.com/cb?code=abc&access_token=xyz&q=1', 'https://example.com/cb?code=redacted&access_token=redacted&q=1'],
-      ['https://example.com/#access_token=xyz&page=2', 'https://example.com/#access_token=redacted&page=2'],
-      ['https://example.com/#/cb?id_token=xyz', 'https://example.com/#/cb?id_token=redacted'],
+      ['https://example.com/cb?code=abc&access_token=xyz&q=1', 'https://example.com/cb?code=redacted&access_token=<redacted>&q=1'],
+      ['https://example.com/#access_token=xyz&page=2', 'https://example.com/#access_token=<redacted>&page=2'],
+      ['https://example.com/#/cb?id_token=xyz', 'https://example.com/#/cb?id_token=<redacted>'],
       ['https://example.com/#section=2', 'https://example.com/#section=2'],
       ['javascript:alert(document.cookie)', 'javascript:'],
       ['not a url', ''],
@@ -1070,8 +1070,8 @@ describe('BrowserTools', () => {
       bindingManager.bind('agent-1', { targetId: 'widget-2', targetKind: 'browser', label: 'Browser 2' });
 
       const tools = getScopedToolList('agent-1');
-      // 8 tools per widget × 2 widgets = 16
-      expect(tools).toHaveLength(16);
+      // 10 tools per widget × 2 widgets = 20
+      expect(tools).toHaveLength(20);
 
       // Can call tools on both widgets
       const r1 = await callTool('agent-1', 'browser__widget_1__navigate', { url: 'https://a.com' });
