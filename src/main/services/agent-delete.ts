@@ -36,7 +36,7 @@ import {
   noteDeleteReviewEffect, noteDeleteReviewProgress, reviewedDeleteMessage,
 } from './delete-review-guard';
 import * as agentConfig from './agent-config';
-import { FolderInspectionRefusal } from './agent-errors';
+import { FolderInspectionRefusal, hasUnverifiedHelperTarget, INTERRUPTED_HELPER_TARGET } from './agent-errors';
 import { agentRegistry, type AgentRegistration } from './agent-registry';
 import { isAgentRunning, killAgent } from './agent-system';
 import { getBaseDirPath } from './base-dir';
@@ -167,7 +167,7 @@ const MODE_ATTR: Record<AgentDeleteMode, Parameters<typeof ATTR.deleteMode>[0]> 
 export function isDeleteRefusal(result: AgentDeleteResult): boolean {
   if (result.ok || result.stopFailed) return false;
   if (result.needsHelperChoice || result.worktree
-    || [QUICK_AGENT_IN_WORKTREE, QUICK_AGENT_LOCATION_UNVERIFIED, QUICK_STOP_UNVERIFIED, QUICK_STOP_CHANGED].includes(result.message)) return true;
+    || [QUICK_AGENT_IN_WORKTREE, QUICK_AGENT_LOCATION_UNVERIFIED, QUICK_STOP_UNVERIFIED, QUICK_STOP_CHANGED, INTERRUPTED_HELPER_TARGET].includes(result.message)) return true;
   return !!result.helpers && !result.helpers.ok && !result.helpers.failed?.length;
 }
 
@@ -215,6 +215,7 @@ async function deleteLocked(projectPath: string, agentId: string, request: Agent
   // there is nothing left to delete, so the row a window still shows can go (#3246).
   if (!agent) return { ok: true, deleted: true, message: 'It was already removed.' };
   const removesWorktree = request.mode !== 'unregister';
+  if (removesWorktree && hasUnverifiedHelperTarget(agent)) return { ok: false, message: INTERRUPTED_HELPER_TARGET };
   const reviewedWorktree = reviewed && removesWorktree ? agent.worktreePath : undefined;
   let reopenGate: (() => void) | undefined;
   let deleted = false;

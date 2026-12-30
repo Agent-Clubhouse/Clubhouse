@@ -5,7 +5,7 @@ import { agentFolderIdentity, agentFolderKind, pinAgentStorage, reviewPlainAgent
  * Import these from `agent-config.ts`.
  */
 import { shell } from 'electron';
-import { FolderInspectionRefusal, GIT_REMOVAL_RECOVERY, TRASH_RECOVERY } from './agent-errors';
+import { FolderInspectionRefusal, GIT_REMOVAL_RECOVERY, hasUnverifiedHelperTarget, INTERRUPTED_HELPER_TARGET, TRASH_RECOVERY } from './agent-errors';
 import { assertHandoffControlAuthority } from './handoff-control-authority';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
@@ -788,7 +788,7 @@ export async function removeAgentWorktree(
     }
     throw error;
   });
-  // Only a present checkout is held: once it is gone, the missing-folder checks decide.
+  // For other interrupted creations the missing-folder checks still apply.
   if (kind === 'git' && agent.creation?.cleanupPending) {
     throw new FolderInspectionRefusal(interruptedCheckoutReview);
   }
@@ -1026,6 +1026,10 @@ async function missingWorktreeStatus(
 export async function getWorktreeStatus(projectPath: string, agentId: string, alsoDeletedBranches: string[] = []): Promise<WorktreeStatus> {
   const agentsById = new Map((await peekDurableConfigs(projectPath)).map((agent) => [agent.id, agent]));
   const agent = agentsById.get(agentId);
+  if (agent && hasUnverifiedHelperTarget(agent)) {
+    return { isValid: !!agent.worktreePath, branch: agent.branch || '', uncommittedFiles: [], unpushedCommits: [],
+      hasRemote: false, checkError: INTERRUPTED_HELPER_TARGET };
+  }
   // Non-worktree agents have no worktree to inspect
   if (!agent?.worktreePath) {
     return { isValid: false, branch: '', uncommittedFiles: [], unpushedCommits: [], hasRemote: false };

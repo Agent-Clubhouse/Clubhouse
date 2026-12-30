@@ -10,7 +10,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { errorText } from '../../shared/error-text';
 import type { DurableAgentConfig, GitLogEntry, HelperDisposeChecks, HelperDisposeCommit, ScratchWorktreeAtRisk } from '../../shared/types';
-import { FolderInspectionRefusal } from './agent-errors';
+import { FolderInspectionRefusal, hasUnverifiedHelperTarget, INTERRUPTED_HELPER_TARGET } from './agent-errors';
 import { execGitFileAsync } from './agent-git';
 import { agentScratchDir, existingScratchDirectory, sameScratchDirectory, type ScratchDirectory } from './agent-scratch';
 import { scratchInUse } from './agent-scratch-cleanup';
@@ -511,6 +511,8 @@ async function scratchWorkAtRisk(worktree: ScratchWorktree, gitRoot: string, doo
 export async function removeScratchWorktrees(
   projectPath: string, agent: DurableAgentConfig,
 ): Promise<ScratchDirectory | undefined> {
+  // Disposal can re-read a different row after its earlier folder checks.
+  if (hasUnverifiedHelperTarget(agent)) throw new FolderInspectionRefusal(INTERRUPTED_HELPER_TARGET);
   const gitRoot = agentGitRoot(projectPath, agent);
   const dir = agentScratchDir(agent.id);
   if (!dir) return;

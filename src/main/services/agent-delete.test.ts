@@ -140,6 +140,24 @@ describe('deleteAgent (#3182)', () => {
     expect(result).toEqual({ ok: false, message });
   });
 
+  it('blocks a force delete of an interrupted controller target before stopping anything but allows Leave files', async () => {
+    const held = { ...orchestrator, controllerHelper: true, targetProjectPath: OTHER, branchOwned: true,
+      creation: { state: 'failed', startedAt: 'x', cleanupPending: true } } as const;
+    vi.mocked(agentConfig.getDurableConfig).mockResolvedValue(held);
+    mockRunningAgents('orch');
+    const result = await deleteAgent(PROJECT, 'orch', { mode: 'force', forceWorktree: true, helpers: 'dispose', forceHelpers: true });
+    expect(result).toEqual({ ok: false, message: 'Clubhouse could not verify the original repository for this interrupted helper. Review its folder and branch, or choose Leave files.' });
+    expect(isDeleteRefusal(result)).toBe(true);
+    expect(calls).toEqual(['lock:orch']);
+    expect(listHelpersEverywhere).not.toHaveBeenCalled();
+    expect(settleHelpers).not.toHaveBeenCalled();
+    expect(killAgent).not.toHaveBeenCalled();
+    expect(agentConfig.deleteForce).not.toHaveBeenCalled();
+
+    await expect(deleteAgent(PROJECT, 'orch', { mode: 'unregister' })).resolves.toMatchObject({ ok: true, deleted: true });
+    expect(agentConfig.deleteUnregister).toHaveBeenCalledOnce();
+  });
+
   it('deletes an agent with no helpers in the chosen mode, under its lock', async () => {
     const result = await deleteAgent(PROJECT, 'orch', { mode: 'force' });
     expect(result).toEqual({ ok: true, message: 'Deleted the agent and its worktree', deleted: true });

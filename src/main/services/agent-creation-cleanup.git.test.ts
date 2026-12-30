@@ -7,11 +7,12 @@ import { removeTestTempDir } from '../../../test/temp-dir';
 import type { DurableAgentConfig, DurableCreationEvent } from '../../shared/types';
 import { cancelDurableCreation, onDurableCreationEvent, startDurableCreation } from './agent-creation';
 import {
-  clearAgentConfigCache, deleteDurable, deleteUnregister, flushAgentConfig, initializeDurableProject, INTERRUPTED_CREATION_REASON,
-  recoverInterruptedCreations,
+  clearAgentConfigCache, deleteDurable, deleteForce, deleteUnregister, disposeHelper, flushAgentConfig, getWorktreeStatus,
+  initializeDurableProject, INTERRUPTED_CREATION_REASON, recoverInterruptedCreations,
 } from './agent-config';
 import { captureCreatedCheckout, captureCreationBranch, pinCreationRepository, removeCreatedCheckout } from './agent-durable-creation-cleanup';
 import { agentFolderIdentity, pinAgentStorage } from './agent-folder-review';
+import { agentScratchDir } from './agent-scratch';
 import { getControllerHelperWorktreePath, getDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
 import { projectGitEnv } from './project-git-env';
 import * as gitRepo from './git-repo';
@@ -339,10 +340,41 @@ describe('startup recovery of interrupted creation', () => {
     expect(execCalls.slice(gitCallCount)).toEqual([]);
     expect(events).toHaveLength(1);
     expect(diskAgents(configDir)).toStrictEqual([failed]);
-    expect(fs.existsSync(worktreePath)).toBe(folderOwned);
-    if (folderOwned) expect(agentFolderIdentity(worktreePath)).toBe(folderIdentity);
-    expect(branchState(original)).toEqual(originalBranch);
-    expect(branchState(project)).toEqual(replacementBranch);
+    const expectClaimsPreserved = () => {
+      expect(fs.existsSync(worktreePath)).toBe(folderOwned);
+      if (folderOwned) expect(agentFolderIdentity(worktreePath)).toBe(folderIdentity);
+      expect(branchState(original)).toEqual(originalBranch);
+      expect(branchState(project)).toEqual(replacementBranch);
+    };
+    expectClaimsPreserved();
+
+    const scratch = path.join(agentScratchDir(id)!, 'temporary');
+    git('worktree', 'add', '-q', '--detach', '--', scratch, start);
+    const replacementRegistrations = registrations();
+    expect(replacementRegistrations).toContain(`worktree ${scratch.split(path.sep).join('/')}\0`);
+
+    const expectOnDiskState = async (rows = [failed]) => {
+      await flushAgentConfig(helpers);
+      expect(diskAgents(configDir)).toStrictEqual(rows);
+      expectClaimsPreserved();
+      expect(registrations()).toBe(replacementRegistrations);
+      expect(fs.readFileSync(path.join(scratch, 'tracked.txt'), 'utf8')).toBe('initial content\n');
+    };
+
+    const review = 'Clubhouse could not verify the original repository for this interrupted helper. Review its folder and branch, or choose Leave files.';
+    await expect(getWorktreeStatus(helpers, id)).resolves.toMatchObject({ branch, checkError: review });
+    await expectOnDiskState();
+
+    await expect(deleteForce(helpers, id)).resolves.toMatchObject({ ok: false, message: review });
+    await expectOnDiskState();
+
+    await expect(disposeHelper(helpers, id, { force: true })).resolves.toMatchObject({
+      ok: false, message: expect.stringContaining(review),
+    });
+    await expectOnDiskState();
+
+    await expect(deleteUnregister(helpers, id)).resolves.toMatchObject({ ok: true, branch: { status: 'kept' } });
+    await expectOnDiskState([]);
   });
 
   // Seed the record with a real file. Drive its native notification explicitly:

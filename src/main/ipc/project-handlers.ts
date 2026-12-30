@@ -143,8 +143,11 @@ export function registerProjectHandlers(): void {
       const tracked = new Set(reservedAgentFolders(project.path));
       for (const agent of agents) {
         if (agent.worktreePath === undefined) continue;
-        if (typeof agent.worktreePath !== 'string' || !path.isAbsolute(agent.worktreePath)) return null;
-        tracked.add(path.resolve(agent.worktreePath));
+        const folder = agent.worktreePath;
+        // Collapsing a parent component across a link can identify a different
+        // directory. An uncertain spelling makes the inventory incomplete.
+        if (typeof folder !== 'string' || !path.isAbsolute(folder) || folder !== path.resolve(folder)) return null;
+        tracked.add(folder);
       }
       return tracked;
     });

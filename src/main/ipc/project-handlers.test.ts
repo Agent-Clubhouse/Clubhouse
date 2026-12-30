@@ -528,6 +528,30 @@ describe('project-handlers', () => {
     expect(assertAllowedPath).toHaveBeenCalledWith(project.path, { redactPath: true });
   });
 
+  it.each(['saved', 'cached'])('refuses to simplify a %s folder across a possible link during review', async source => {
+    const project = { id: 'proj-1', path: path.resolve('synthetic', 'project') };
+    const root = path.join(project.path, '.clubhouse', 'agents');
+    const clean = path.join(root, 'tracked');
+    const uncertain = [root, 'alias', '..', 'tracked'].join(path.sep);
+    expect(path.resolve(uncertain)).toBe(clean);
+    const row = { worktreePath: uncertain };
+    folderInventory.projects.mockResolvedValue({ readable: true, projects: [project] });
+    folderInventory.saved.mockResolvedValue({ readable: true, agents: source === 'saved' ? [row] : [] });
+    folderInventory.cached.mockReturnValue({ state: 'loaded', agents: source === 'cached' ? [row] : [], current: () => true });
+    folderInventory.reserved.mockReturnValue([clean]);
+    folderInventory.review.mockImplementation(async (_path: string, tracked: () => Promise<Set<string> | null>) => {
+      // A real scan treats a null snapshot as incomplete, even if another
+      // row or reservation already contains the normalized spelling.
+      return { rows: [], complete: (await tracked()) !== null };
+    });
+
+    const handler = handlers.get(IPC.PROJECT.REVIEW_AGENT_FOLDERS)!;
+    await expect(handler({}, project.id)).resolves.toEqual({ rows: [], complete: false });
+    folderInventory.saved.mockResolvedValue({ readable: true, agents: [{ worktreePath: clean }] });
+    folderInventory.cached.mockReturnValue({ state: 'unloaded', current: () => true });
+    await expect(handler({}, project.id)).resolves.toEqual({ rows: [], complete: true });
+  });
+
   // --- LIST_CLUBHOUSE_FILES ---
 
   it('LIST_CLUBHOUSE_FILES returns empty array when .clubhouse does not exist', async () => {

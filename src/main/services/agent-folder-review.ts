@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { orIfMissing } from '../util/missing-file';
 import { sameExactFileIdentity } from '../util/exact-file-identity';
 import type { AgentFolderInventory, DurableAgentConfig } from '../../shared/types';
-import { FolderInspectionRefusal } from './agent-errors';
+import { FolderInspectionRefusal, hasUnverifiedHelperTarget, INTERRUPTED_HELPER_TARGET } from './agent-errors';
 import { getBaseDirPath } from './base-dir';
 import { agentsDir } from './agent-worktree-plan';
 import { getControllerHelperDir, getControllerHelperWorktreePath } from './dispatcher/dispatcher-paths';
@@ -215,6 +215,7 @@ export async function agentFolderKind(
   projectPath: string, agent: DurableAgentConfig, purpose: 'managed' | 'inspect-linked' = 'managed',
   captureGit?: (witness: LinkedWorktreeWitness) => void,
 ): Promise<'missing' | 'plain' | 'git'> {
+  if (hasUnverifiedHelperTarget(agent)) throw new FolderInspectionRefusal(INTERRUPTED_HELPER_TARGET);
   try {
     return await inspectFolderKind(projectPath, agent, purpose, captureGit);
   } catch (error) {

@@ -847,6 +847,29 @@ describe('agent-loss-checks', () => {
       expect(fs.existsSync(chWt)).toBe(true);
     });
 
+    it('keeps scratch registered when disposal re-reads an interrupted controller target', async () => {
+      const root = mkTempDir('alc-interrupted-');
+      const { repo } = cloneSeedWithOrigin(root);
+      const agent = makeAgent({
+        id: 'helper_held_target', controllerHelper: true, targetProjectPath: repo, branch: 'agent/held', branchOwned: true,
+        creation: { state: 'failed', startedAt: '2026-01-01T00:00:00.000Z', cleanupPending: true },
+      });
+      const scratchRoot = agentScratchDir(agent.id)!;
+      fs.mkdirSync(scratchRoot, { recursive: true });
+      const clean = path.join(scratchRoot, 'clean');
+      git(repo, 'worktree', 'add', '-q', '--detach', clean, 'HEAD');
+      const before = git(repo, 'worktree', 'list', '--porcelain');
+      const probe = vi.spyOn(agentGit, 'execGitFileAsync');
+      try {
+        await expect(removeScratchWorktrees(root, agent)).rejects.toThrow('original repository for this interrupted helper');
+        expect(probe).not.toHaveBeenCalled();
+      } finally {
+        probe.mockRestore();
+      }
+      expect(fs.existsSync(clean)).toBe(true);
+      expect(git(repo, 'worktree', 'list', '--porcelain')).toBe(before);
+    });
+
     it('refuses scratch removal when delete review or remote management authority rejects', async () => {
       const root = mkTempDir('alc-auth-');
       const { repo } = cloneSeedWithOrigin(root);
