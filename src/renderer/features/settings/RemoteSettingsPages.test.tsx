@@ -105,6 +105,33 @@ describe('a paired computer that still lists an official pack (#2755)', () => {
   });
 });
 
+describe('theme pairs on a paired computer', () => {
+  it('sends pair identity and appearance as separate revisioned writes', async () => {
+    const first = {
+      settings: { themeId: 'seattle' },
+      paired: { pairId: 'daffodil', appearance: 'system', side: 'dark' } as const,
+      revision: 'pair-rev',
+      availableThemes: [],
+    };
+    host().appGetTheme = vi.fn(async () => first);
+    host().appSaveTheme = vi.fn().mockResolvedValueOnce({
+      ...first, settings: { themeId: 'moonrise' }, paired: { ...first.paired, pairId: 'horizon' }, revision: 'appearance-rev',
+    }).mockResolvedValueOnce({
+      ...first, settings: { themeId: 'bluebell' }, paired: { pairId: 'horizon', appearance: 'light', side: 'light' }, revision: 'last-rev',
+    });
+    render(<RemoteDisplaySettingsView {...PAGE} />);
+    expect(await screen.findByLabelText('Theme')).toHaveValue('pair:daffodil');
+    expect(screen.getByLabelText('Appearance')).toHaveValue('system');
+    fireEvent.change(screen.getByLabelText('Theme'), { target: { value: 'pair:horizon' } });
+    await waitFor(() => expect(screen.getByLabelText('Theme')).toHaveValue('pair:horizon'));
+    expect(host().appSaveTheme).toHaveBeenLastCalledWith('fp', { expectedRevision: 'pair-rev', pairId: 'horizon' });
+    expect(screen.getByLabelText('Appearance')).toHaveValue('system');
+    fireEvent.change(screen.getByLabelText('Appearance'), { target: { value: 'light' } });
+    await waitFor(() => expect(screen.getByLabelText('Appearance')).toHaveValue('light'));
+    expect(host().appSaveTheme).toHaveBeenLastCalledWith('fp', { expectedRevision: 'appearance-rev', appearance: 'light' });
+  });
+});
+
 describe('a change on a paired computer that fails', () => {
   it('keeps the theme and says to refresh', async () => {
     host().appGetTheme = vi.fn(async () => ({ settings: { themeId: 'a' }, revision: 'r', availableThemes: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B', source: 'plugin' }] }));

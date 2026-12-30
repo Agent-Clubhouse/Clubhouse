@@ -1,5 +1,6 @@
 /** Another computer's app settings, feedback and usage (#4140, #4674). */
 import type { FeedbackConnectResult, FeedbackDisconnectResult, FeedbackHeldClearResult, FeedbackHeldReleaseResult, FeedbackStatus } from '../../shared/feedback-types';
+import { THEME_APPEARANCES } from '../../shared/theme-pairs';
 import * as app from '../../shared/remote-app-parity';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays, type UsageSummaryOptions } from '../../shared/usage-summary';
 import {
@@ -10,6 +11,7 @@ import {
 const logging = answer('logging settings', checked<app.RemoteLoggingSettingsResponse>({ revision: text, settings: anyRecord }));
 const theme = answer('theme', record({
   settings: checked<app.RemoteThemeResponse['settings']>({ themeId: text }),
+  paired: optional(record({ pairId: optional(text), appearance: oneOf(...THEME_APPEARANCES), side: oneOf('light', 'dark') })),
   availableThemes: anyList as Read<app.RemoteThemeResponse['availableThemes']>, revision: text, truncated: onlyTrue,
 }));
 const orchestrators = answer('orchestrator settings', checked<app.RemoteOrchestratorSettingsResponse>({ revision: text, settings: checked({ enabled: anyList }), registeredProviders: anyList }));

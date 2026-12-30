@@ -51,6 +51,12 @@ If your saved theme isn't installed, the picker says so and shows Catppuccin Lat
 
 Every theme includes terminal colors: the 16 ANSI colors, the cursor and the selection. Open terminals update when you switch.
 
+## Experimental paired themes
+
+In Preview, turn on **Paired themes** in **Settings → Experimental**. Stable uses your saved single theme. Back in **Display & UI**, choose a theme by mood and set **Light**, **Dark**, or **Match my computer**. The last option follows your system appearance as it changes. A theme with a stand-in names the existing palette it uses for that side. Search by either original name, such as Polar Night for Frost.
+
+Plugin and custom themes keep their own palettes. Canvas zones follow the chosen appearance using each zone’s own theme. Turning paired themes off restores the single app theme you were using before you enabled it.
+
 ## Idle projects
 
 **Idle projects** sets how long an unpinned project can go without activity before it folds into the idle row at the bottom of the sidebar. Activity means an agent ran or woke, a quick agent started, or you opened one of the project's views. Choose **Never** to keep every project in the list.

@@ -5,10 +5,12 @@ import { execSync } from 'child_process';
 import { ACCESS_LEVELS, isAccessLevel } from '../../shared/agent-access';
 import { app, BrowserWindow, clipboard, ipcMain, nativeImage, shell } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
-import { ArchInfo, BadgeSettings, LoggingSettings, NotificationSettings, ThemeId } from '../../shared/types';
+import { ArchInfo, BadgeSettings, LoggingSettings, NotificationSettings } from '../../shared/types';
 import { getCliInstallStatus, installCli, uninstallCli } from '../services/cli-install';
 import * as notificationService from '../services/notification-service';
+import { currentBootTheme } from '../services/theme-migration';
 import * as themeService from '../services/theme-service';
+import { THEME_APPEARANCES, type ThemeSelectionChange } from '../../shared/theme-pairs';
 import { resolveThemeReplacement } from '../../shared/theme-replacements';
 import * as orchestratorSettings from '../services/orchestrator-settings';
 import { getProvider } from '../orchestrators';
@@ -34,7 +36,7 @@ import * as experimentalSettings from '../services/experimental-settings';
 import * as chatRuntimeSettings from '../services/chat-runtime-settings';
 import * as projectStore from '../services/project-store';
 import * as agentConfig from '../services/agent-config';
-import { stringArg, objectArg, numberArg, booleanArg, arrayArg, withHostSender } from './validation';
+import { stringArg, objectArg, numberArg, booleanArg, arrayArg, withHostListener, withHostSender } from './validation';
 import { handle, handleNoArgs, handleWithEvent } from './handle';
 import { captureAwakeDispatchersForRestart, getLiveAgentsForUpdate, loadPendingResume, clearPendingResume } from '../services/restart-session-service';
 import { applyUpdateRestart, captureAndShutDown, resolveAgentForUpdate } from '../services/update-restart-service';
@@ -174,24 +176,51 @@ export function registerAppHandlers(): void {
     notificationService.closeNotification(agentId, projectId);
   });
 
+  // Reply exactly once, including when the sending frame is refused.
+  const replyBootTheme = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent, allowed: boolean) => {
+    let palette: ReturnType<typeof currentBootTheme> | null = null;
+    try {
+      if (allowed) palette = currentBootTheme();
+    } catch {
+      // telemetry-exempt: the document can still use its launch palette or cache.
+    }
+    (event as Electron.IpcMainEvent).returnValue = palette;
+  };
+  ipcMain.on(IPC.APP.BOOT_THEME, withHostListener(
+    (event) => replyBootTheme(event, true),
+    IPC.APP.BOOT_THEME,
+    (event) => replyBootTheme(event, false),
+  ));
+
   handleNoArgs(IPC.APP.GET_THEME, () => {
     // Only the ID is persisted. Never resurrect a saved palette in a pop-out
     // after the selected plugin has been removed or replaced.
-    const { themeId, themeType } = themeService.getSettings();
+    const { themeId, themeType, paired } = themeService.getSettings();
     // Plugin and custom themes live only in the main window's registry, so a
     // pop-out can't look them up: it gets the full theme the main window synced (#5635).
     const activeTheme = getActiveThemeDefinition(themeId);
-    const settings = themeType ? { themeId, themeType } : { themeId };
+    const settings = { themeId, ...(themeType ? { themeType } : {}), ...(paired ? { paired } : {}) };
     return activeTheme ? { ...settings, activeTheme } : settings;
   });
 
-  handle(IPC.APP.SAVE_THEME, [objectArg<{ themeId: ThemeId }>({
+  handle(IPC.APP.SAVE_THEME, [objectArg<ThemeSelectionChange>({
     validate: (v, name) => {
-      if (typeof v.themeId !== 'string' || !v.themeId) throw new Error(`${name}.themeId must be a non-empty string`);
+      const valid = Object.keys(v).length === 1 && (
+        ('themeId' in v && typeof v.themeId === 'string' && v.themeId.length > 0) ||
+        ('pairedThemes' in v && typeof v.pairedThemes === 'boolean') ||
+        ('pairId' in v && typeof v.pairId === 'string' && v.pairId.length > 0) ||
+        ('appearance' in v && THEME_APPEARANCES.includes(v.appearance))
+      );
+      if (!valid) throw new Error(`${name} must specify one valid theme change`);
     },
   })], async (settings) => {
-    await themeService.saveSettings(settings);
-    themeChanged(resolveThemeReplacement(settings.themeId));
+    if ('themeId' in settings) {
+      await themeService.saveSettings(settings);
+      themeChanged(resolveThemeReplacement(settings.themeId));
+    } else {
+      await themeService.changeSelection(settings);
+      themeChanged(themeService.getSettings().themeId);
+    }
     // Pop-outs re-read the theme on this, as they do after set_theme (#1662).
     broadcastToAllWindows(IPC.APP.THEME_CHANGED);
     annexServer.broadcastThemeChanged();
@@ -449,6 +478,7 @@ export function registerAppHandlers(): void {
     // "Theme gradients & fonts". Sent after the save commits, so none reads the old value (#5635).
     if (isGraduatedFlagOn(experimentalSettings.getSettings(), THEME_GRADIENTS_FLAG) !== gradientsWereOn) {
       broadcastToAllWindows(IPC.APP.THEME_CHANGED);
+      annexServer.broadcastThemeChanged();
     }
     // The save is committed: a follow-up that fails is logged, not thrown.
     await runExperimentalSettingsFollowUps();

@@ -1253,6 +1253,7 @@ export function createBridgeMock() {
     // Windows only, from the launch arguments; undefined elsewhere, as in the real bridge.
     windowsPty: undefined,
     bootTheme: null,
+    currentBootTheme: null,
   } satisfies BridgeShape<ClubhouseAPI>;
 }
 

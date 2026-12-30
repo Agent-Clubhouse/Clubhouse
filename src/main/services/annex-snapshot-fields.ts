@@ -21,12 +21,22 @@ import { mobileProjectLinks } from './mobile-project-links';
 import { resolveOrchestrationPolicies } from './orchestration-policy';
 import { getProjectState, isProjectStateReady } from './project-state-store';
 import { getProviderRecovery } from './provider-recovery';
+import { resolveThemeSide, themeSidePalette } from '../../shared/theme-pairs';
+import { isGraduatedFlagOn } from '../../shared/graduated-flags';
+import { getSettings as getExperimentalSettings } from './experimental-settings';
 import * as themeService from './theme-service';
 
 /** The selected theme, with the renderer's synced colors for plugin and custom themes. */
 function getAnnexTheme(): AnnexTheme {
-  const { themeId, themeType } = themeService.getSettings();
-  return resolveAnnexTheme(themeId, getActiveTheme(), THEMES, themeType);
+  const { themeId, themeType, paired } = themeService.getSettings();
+  const reference = paired?.pairId ? resolveThemeSide(paired.pairId, paired.side) : undefined;
+  const builtin = reference && THEMES[reference.id];
+  const palette = builtin && reference?.colorOverrides ? themeSidePalette(reference, builtin) : undefined;
+  const synced = palette ?? (paired && Object.prototype.hasOwnProperty.call(THEMES, themeId) ? null : getActiveTheme());
+  if (!isGraduatedFlagOn(getExperimentalSettings(), 'themeGradients')) {
+    return resolveAnnexTheme(themeId, synced, THEMES, themeType, false);
+  }
+  return resolveAnnexTheme(themeId, synced, THEMES, themeType);
 }
 
 /** The snapshot's `theme`: the colors plus, additively, `gradients` when the theme has any. */

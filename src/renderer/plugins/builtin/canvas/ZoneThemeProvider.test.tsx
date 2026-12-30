@@ -5,9 +5,36 @@ import { PlanDocumentCard } from '../../../features/agents/chat/MessageBlocks';
 import { loadRichChatContentFlag, resetRichChatContentFlag } from '../../../features/agents/chat/rich/rich-flag';
 import { BUILTIN_THEMES, registerTheme, unregisterTheme } from '../../../themes';
 import { hexToRgbChannels, themeToStyleVars } from '../../../themes/apply-theme';
+import { useThemeStore } from '../../../stores/themeStore';
 import { ZoneThemeProvider } from './ZoneThemeProvider';
 
 describe('zone chat colours', () => {
+  it('switches two zones through a shared stand-in without remounting their contents', () => {
+    const view = render(
+      <>
+        <ZoneThemeProvider themeId="daffodil"><input aria-label="Daffodil draft" defaultValue="one" /></ZoneThemeProvider>
+        <ZoneThemeProvider themeId="golden-hour"><input aria-label="Golden Hour draft" defaultValue="two" /></ZoneThemeProvider>
+      </>,
+    );
+    const first = view.getByLabelText('Daffodil draft');
+    const second = view.getByLabelText('Golden Hour draft');
+    const background = (input: HTMLElement) => input.parentElement?.style.getPropertyValue('--ctp-base');
+    try {
+      fireEvent.change(first, { target: { value: 'edited' } });
+      act(() => useThemeStore.setState({ paired: { appearance: 'dark', side: 'dark' } }));
+      expect(background(first)).toBe(hexToRgbChannels(BUILTIN_THEMES.seattle.colors.base));
+      expect(background(second)).toBe(background(first));
+      act(() => useThemeStore.setState({ paired: { appearance: 'light', side: 'light' } }));
+      expect(background(first)).toBe(hexToRgbChannels(BUILTIN_THEMES.daffodil.colors.base));
+      expect(background(second)).toBe(hexToRgbChannels(BUILTIN_THEMES['golden-hour'].colors.base));
+      expect(view.getByLabelText('Daffodil draft')).toBe(first);
+      expect(first).toHaveValue('edited');
+    } finally {
+      view.unmount();
+      useThemeStore.setState({ paired: undefined });
+    }
+  });
+
   it.each([undefined, '', 'invalid'])('completes missing zone text (%s) locally and releases it on removal', text => {
     const id = 'plugin:zone:partial';
     const light = BUILTIN_THEMES['catppuccin-latte'];

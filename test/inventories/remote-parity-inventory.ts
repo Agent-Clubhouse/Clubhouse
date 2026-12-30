@@ -341,6 +341,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "app:agent-attention": {"kind":"host-only","reason":"Main-to-renderer attention event for desktop notification handling; not a request."},
   "app:notice": {"kind":"host-only","reason":"Unified host-to-toast event; action notices retain their legacy Annex wire representation."},
   "app:take-pending-notices": {"kind":"host-only","reason":"Consumes queued desktop notices and this window's recovery notice."},
+  "app:boot-theme": { kind: 'host-only', reason: 'Trusted host-window first-paint palette, resolved before the local document renders.' },
   "app:get-theme": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/app/theme' } }, reason: 'Reads the persisted host themeId, available built-in and synced plugin themes, and revision over Annex (#4140, #4674).' },
   "app:save-theme": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/app/theme' } }, reason: 'Revision-fenced host theme selection through themeService.updateSettings (installed built-in or synced plugin themes only), emitting audit, themeChanged, window IPC and Annex theme broadcasts (#4140, #4674).' },
   "app:theme-changed": {"kind": "host-only", "reason": "Main-to-renderer notification to refresh this desktop UI; remote subscribers use the Annex snapshot and event stream."},

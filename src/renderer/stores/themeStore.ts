@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { ThemeId, ThemeDefinition } from '../../shared/types';
 import { emphasisSourceForSync, withCompletePalette, type SyncedEmphasis } from '../../shared/theme-colors';
+import { resolveThemeSide, themeSidePalette, type PairedAppearance, type ThemeSelectionChange } from '../../shared/theme-pairs';
 import { resolveThemeReplacement } from '../../shared/theme-replacements';
 import { getTheme, getAllThemeIds, getAllThemes, BUILTIN_THEMES, onRegistryChange } from '../themes';
 import { applyTheme } from '../themes/apply-theme';
@@ -93,9 +94,16 @@ function syncedThemeFor(id: ThemeId, value: unknown): ThemeDefinition | undefine
   return withCompletePalette(t as ThemeDefinition);
 }
 
+function pairedPalette(theme: ThemeDefinition, paired?: PairedAppearance): ThemeDefinition {
+  const reference = paired?.pairId ? resolveThemeSide(paired.pairId, paired.side) : undefined;
+  return reference?.id === theme.id ? themeSidePalette(reference, theme) : theme;
+}
+
 interface ThemeState {
   themeId: ThemeId;
   theme: ThemeDefinition;
+  paired?: PairedAppearance;
+  changeSelection: (change: ThemeSelectionChange) => Promise<void>;
   /** All available theme IDs (builtins + plugin-contributed). */
   availableThemeIds: ThemeId[];
   /** Whether themes may use their fonts and gradients: the themeGradients flag, on unless saved off. */
@@ -129,7 +137,7 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
       const popout = isPopoutWindow();
       // A pop-out has no plugin themes: it applies the one main synced (#5635).
       const fromMain = popout && !getTheme(id) ? syncedThemeFor(id, settings?.activeTheme) : undefined;
-      const theme = fromMain ?? getTheme(id) ?? fallbackTheme(settings?.themeType);
+      const theme = pairedPalette(fromMain ?? getTheme(id) ?? fallbackTheme(settings?.themeType), settings?.paired);
       const experimentalGradients = isGraduatedFlagOn(experimental, 'themeGradients');
       // localStorage is shared with the main window: a pop-out never rewrites the
       // caches the next launch's first paint reads, least of all with a fallback.
@@ -139,8 +147,9 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
       // phones. The theme main sent is already what main has: only this window's
       // title bar needs it, and pushing it back would start a sync loop.
       if (fromMain) syncTitleBarOverlay(theme);
+      else if (popout && settings?.paired) syncTitleBarOverlay(theme);
       else if (theme.id === id || !popout) syncAppliedTheme(theme, experimentalGradients, id);
-      set({ themeId: id, theme, experimentalGradients, availableThemeIds: getAllThemeIds() });
+      set({ themeId: id, theme, paired: settings?.paired, experimentalGradients, availableThemeIds: getAllThemeIds() });
     } catch {
       if (version !== themeLoadVersion) return;
       // Use default on error. A pop-out leaves the shared flash-prevention cache alone.
@@ -149,7 +158,13 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
     }
   },
 
+  changeSelection: async (change) => {
+    await window.clubhouse.app.saveTheme(change);
+    await get().loadTheme();
+  },
+
   setTheme: async (id) => {
+    if (get().paired) return get().changeSelection({ themeId: id });
     const theme = getTheme(id);
     if (!theme) return;
     ++themeLoadVersion;
@@ -164,7 +179,7 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
   setThemeGradients: async (on) => {
     const previous = get().experimentalGradients;
     const show = (value: boolean) => {
-      applyTheme(get().theme, { experimentalGradients: value });
+      applyTheme(get().theme, isPopoutWindow() ? { experimentalGradients: value, persistCache: false } : { experimentalGradients: value });
       syncActiveThemeToMain(get().theme, value, get().themeId);
       set({ experimentalGradients: value });
     };
@@ -206,7 +221,8 @@ onRegistryChange(() => {
   const store = useThemeStore.getState();
   store.refreshAvailable();
 
-  const currentTheme = getTheme(store.themeId);
+  const registered = getTheme(store.themeId);
+  const currentTheme = registered && pairedPalette(registered, store.paired);
   if (!currentTheme) {
     // Active theme was unregistered — clear stale flash-prevention cache and fall back.
     // The cache is only removed here, atomically with applying the fallback that replaces it,

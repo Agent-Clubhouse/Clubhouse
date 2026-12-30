@@ -4,17 +4,17 @@ import * as os from 'os';
 import * as path from 'path';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 
-const data = vi.hoisted(() => ({ dir: '', postNotice: vi.fn() }));
-vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => data.dir }, BrowserWindow: { getAllWindows: () => [] } }));
+const data = vi.hoisted(() => ({ dir: '', nativeTheme: { shouldUseDarkColors: false }, postNotice: vi.fn() }));
+vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => data.dir }, BrowserWindow: { getAllWindows: () => [] }, nativeTheme: data.nativeTheme }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./one-time-notices', () => ({ postNotice: data.postNotice }));
 
 import { resetAllSettingsStoresForTests } from './settings-store';
-import { bootThemeArgs, migrateStoredTheme } from './theme-migration';
+import { bootThemeArgs, currentBootTheme, migrateStoredTheme } from './theme-migration';
 import { parseBootThemeArg } from '../../shared/boot-theme';
 import { BUILTIN_THEMES } from '../../renderer/themes';
 import { bootThemeVars } from '../../renderer/themes/apply-theme';
-import { getSettings, rememberThemeType, saveSettings, updateSettings } from './theme-service';
+import { changeSelection, getSettings, rememberThemeType, saveSettings, updateSettings } from './theme-service';
 import { _reset, syncPluginThemes } from './plugin-theme-store';
 
 const file = () => path.join(data.dir, 'theme-settings.json');
@@ -27,7 +27,10 @@ beforeEach(() => {
   resetAllSettingsStoresForTests();
   _reset();
 });
-afterEach(() => removeTestTempDirSync(data.dir));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  removeTestTempDirSync(data.dir);
+});
 
 describe('saved pack themes (#2755)', () => {
   it('reads as the built-in, and startup writes it and says so once', async () => {
@@ -130,5 +133,62 @@ describe('light or dark for a plugin theme saved without it (#2755)', () => {
     const newer = saveSettings({ themeId: 'dracula' });
     await Promise.all([remembering, newer]);
     expect(onDisk()).toEqual({ themeId: 'dracula' });
+  });
+});
+
+
+describe('paired selection', () => {
+  it('restores the original plugin and its side after restart and intervening legacy writes', async () => {
+    const plugin = { id: 'plugin:acme:dawn', name: 'Dawn', type: 'light' } as const;
+    await saveSettings({ themeId: plugin.id });
+    await changeSelection({ pairedThemes: true });
+    await changeSelection({ pairId: 'frost' });
+    syncPluginThemes([plugin]);
+    await rememberThemeType();
+    await saveSettings({ themeId: 'plugin:fall-themes:maple' });
+    expect(getSettings()).toMatchObject({ themeId: 'maple', paired: { pairId: 'maple', appearance: 'light' } });
+    _reset();
+    resetAllSettingsStoresForTests();
+    await changeSelection({ pairedThemes: false });
+    expect(getSettings()).toEqual({ themeId: plugin.id, themeType: 'light' });
+    expect(currentBootTheme().vars).toEqual(bootThemeVars(BUILTIN_THEMES['catppuccin-latte'], true));
+  });
+
+  it('uses an editable single theme in ineligible stable builds and resumes the saved pair on Preview', async () => {
+    await saveSettings({ themeId: 'frost' });
+    await changeSelection({ pairedThemes: true });
+    await changeSelection({ pairId: 'horizon' });
+    await changeSelection({ appearance: 'dark' });
+    expect(getSettings().themeId).toBe('moonrise');
+
+    vi.stubEnv('CLUBHOUSE_TEST_STABLE_BUILD', '1');
+    resetAllSettingsStoresForTests();
+    expect(getSettings()).toEqual({ themeId: 'frost' });
+    await expect(changeSelection({ pairedThemes: true })).rejects.toThrow('Preview');
+    await expect(changeSelection({ pairId: 'graphite' })).rejects.toThrow('disabled');
+    await saveSettings({ themeId: 'dracula' });
+    expect(getSettings()).toEqual({ themeId: 'dracula' });
+    expect(onDisk().paired).toMatchObject({ pairId: 'horizon', restore: { themeId: 'dracula' } });
+
+    fs.writeFileSync(path.join(data.dir, 'update-settings.json'), JSON.stringify({ previewChannel: true }));
+    resetAllSettingsStoresForTests();
+    expect(getSettings()).toMatchObject({ themeId: 'moonrise', paired: { pairId: 'horizon', side: 'dark' } });
+    await changeSelection({ pairedThemes: false });
+    expect(getSettings()).toEqual({ themeId: 'dracula' });
+  });
+
+  it('serializes writes and keeps distinct Seattle stand-ins through restart and OS changes', async () => {
+    await saveSettings({ themeId: 'daffodil' });
+    await changeSelection({ pairedThemes: true });
+    expect(getSettings()).toMatchObject({ themeId: 'daffodil', paired: { pairId: 'daffodil', side: 'light' } });
+    await Promise.all([changeSelection({ pairId: 'golden-hour' }), changeSelection({ appearance: 'system' })]);
+    data.nativeTheme.shouldUseDarkColors = true;
+    expect(getSettings()).toMatchObject({ themeId: 'seattle', paired: { pairId: 'golden-hour', appearance: 'system', side: 'dark' } });
+    resetAllSettingsStoresForTests();
+    expect(currentBootTheme().vars).toEqual(bootThemeVars(BUILTIN_THEMES.seattle, true));
+    data.nativeTheme.shouldUseDarkColors = false;
+    expect(currentBootTheme().vars).toEqual(bootThemeVars(BUILTIN_THEMES['golden-hour'], true));
+    await changeSelection({ pairedThemes: false });
+    expect(getSettings()).toEqual({ themeId: 'daffodil' });
   });
 });

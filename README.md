@@ -12,6 +12,12 @@ Three ideas shape how Clubhouse is built and how contributions are evaluated.
 
 **Opinions belong in plugins, not core.** The core host provides capabilities without assuming how you use them. Opinionated workflows such as review flows and visual canvases live in plugins that users choose to enable. The plugin API is versioned so new features land in the latest version while older versions stay supported or are cleanly removed. See [PRINCIPLES.md](PRINCIPLES.md) for the full extensibility contract.
 
+## Experimental paired themes
+
+In Preview, turn on **Paired themes** in **Settings → Experimental**. Stable uses your saved single theme until Preview is available again. In **Display & UI**, choose one of 39 built-in themes grouped by mood, then select **Light**, **Dark**, or **Match my computer**. Search still finds original names such as Polar Night, which is the Dark side of Frost. A card names the palette it borrows when a side uses a stand-in. Plugin and custom themes keep their own palettes. Turning the experiment off restores the single theme you had when you enabled it.
+
+Canvas zones keep their own theme and follow the app’s appearance in paired mode. Paired computers and phones receive the host’s active palette through Annex. Current paired desktops can choose the host’s pair and appearance after you enable the experiment on the host. Older clients use the concrete theme. MCP `set_theme` accepts `pair_id` on opted-in hosts and keeps their appearance setting.
+
 ## Building and Testing Locally
 
 ### Prerequisites

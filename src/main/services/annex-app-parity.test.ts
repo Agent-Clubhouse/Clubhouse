@@ -1,3 +1,8 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { app } from 'electron';
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { createHash } from 'crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { AccessLevel } from '../../shared/agent-access';
@@ -18,7 +23,9 @@ import type { UsageSummary } from '../../shared/usage-summary';
 import { createAnnexAppParityHost, type AnnexAppParityDeps } from './annex-app-parity';
 import type { ParityReply } from './annex-parity-routes';
 import { LastAvailableCliError } from './orchestrator-settings';
-import type { PeekedSettings, SettingsCommitPrecondition } from './settings-store';
+import { peekStoredSettingsSync, resetAllSettingsStoresForTests, type PeekedSettings, type SettingsCommitPrecondition } from './settings-store';
+import { appParityCalls } from './annex-app-parity-client';
+import * as themeService from './theme-service';
 
 const rev = (raw: unknown) => createHash('sha256').update(canonical(raw)).digest('hex');
 
@@ -95,6 +102,7 @@ function makeDeps(overrides: Partial<AnnexAppParityDeps> = {}): AnnexAppParityDe
       files['theme-settings.json'] = { ...(files['theme-settings.json'] as Record<string, unknown>), ...themeState };
       return themeState;
     }),
+    changeThemeSelection: vi.fn(async () => {}),
     recordThemeChanged: vi.fn(),
     broadcastThemeChangedToWindows: vi.fn(),
     broadcastThemeChangedToAnnex: vi.fn(),
@@ -688,6 +696,53 @@ describe('annex-app-parity host handlers', () => {
     expect(deps.recordThemeChanged).toHaveBeenCalledWith('dracula');
     expect(deps.broadcastThemeChangedToWindows).toHaveBeenCalledOnce();
     expect(deps.broadcastThemeChangedToAnnex).toHaveBeenCalledOnce();
+  });
+
+  it('serves legacy desktop clients a concrete side and fences writes after pair changes with the same palette', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-theme-pairs-'));
+    const userData = vi.spyOn(app, 'getPath').mockReturnValue(directory);
+    resetAllSettingsStoresForTests();
+    try {
+      await themeService.saveSettings({ themeId: 'daffodil' });
+      await themeService.changeSelection({ pairedThemes: true });
+      await themeService.changeSelection({ appearance: 'dark' });
+      const host = createAnnexAppParityHost(makeDeps({
+        peekSettings: peekStoredSettingsSync,
+        getThemeSettings: themeService.getSettings,
+        updateThemeSettings: themeService.updateSettings,
+        changeThemeSelection: themeService.changeSelection,
+      }));
+      let allowed = true;
+      const client = appParityCalls(async (_machine, method, route, body) => {
+        expect(route).toBe('/api/v1/app/theme');
+        const reply = method === 'GET' ? await host.readTheme(() => allowed) : await host.saveTheme(body, () => allowed);
+        if (reply.status !== 200) throw new Error(String((reply.body as { error: string }).error));
+        return reply.body;
+      });
+      const initial = await client.requestAppTheme('paired-host');
+      expect(initial.settings).toEqual({ themeId: 'seattle' });
+      await themeService.changeSelection({ pairId: 'golden-hour' });
+      await expect(client.requestSaveAppTheme('paired-host', { expectedRevision: initial.revision, themeId: 'dracula' }))
+        .rejects.toThrow('settings_changed');
+      expect(themeService.getSettings().paired?.pairId).toBe('golden-hour');
+
+      const latest = await client.requestAppTheme('paired-host');
+      expect(latest.settings).toEqual(initial.settings);
+      const paired = await client.requestSaveAppTheme('paired-host', { expectedRevision: latest.revision, pairId: 'horizon' });
+      expect(paired).toMatchObject({ settings: { themeId: 'moonrise' }, paired: { pairId: 'horizon', appearance: 'dark' } });
+      const change = { expectedRevision: paired.revision, themeId: 'dracula' };
+      allowed = false;
+      await expect(client.requestSaveAppTheme('paired-host', change)).rejects.toThrow();
+      expect(themeService.getSettings().paired?.pairId).toBe('horizon');
+      allowed = true;
+      await expect(client.requestSaveAppTheme('paired-host', change)).resolves.toMatchObject({ settings: { themeId: 'dracula' } });
+      await themeService.changeSelection({ pairedThemes: false });
+      expect((await client.requestAppTheme('paired-host')).settings).toEqual({ themeId: 'daffodil' });
+    } finally {
+      userData.mockRestore();
+      resetAllSettingsStoresForTests();
+      removeTestTempDirSync(directory);
+    }
   });
 
   it('saves an old pack id as the built-in (#2755)', async () => {

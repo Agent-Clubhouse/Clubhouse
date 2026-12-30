@@ -9,6 +9,9 @@ import type { ZoneCanvasView } from './canvas-types';
 import { ZONE_CARD_HEIGHT, ZONE_CARD_WIDTH } from './canvas-types';
 import { InlineRename } from './InlineRename';
 import { getAllThemeIds, getTheme } from '../../../themes';
+import { useZoneTheme } from './ZoneThemeProvider';
+import { useThemeAppearanceSide } from '../../../themes/use-theme-appearance';
+import { canvasPairSelection, originalThemePair, THEME_PAIRS, themePairStandIn, themeSidePalette } from '../../../../shared/theme-pairs';
 import { resolveThemeReplacement } from '../../../../shared/theme-replacements';
 import { CANVAS_Z } from './canvas-chrome';
 import { WireIcon } from './canvas-buttons';
@@ -29,7 +32,7 @@ export const ZoneCard = React.memo(function ZoneCard({ zone, dragOffset, onRenam
   const [themePickerOpen, setThemePickerOpen] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
-  const currentTheme = getTheme(zone.themeId);
+  const currentTheme = useZoneTheme(zone.themeId);
 
   // Close theme picker on outside click
   useEffect(() => {
@@ -153,7 +156,22 @@ interface ZoneThemePickerProps {
 
 const ZoneThemePicker = React.forwardRef<HTMLDivElement, ZoneThemePickerProps>(
   function ZoneThemePicker({ currentThemeId, onSelect, anchorRef }, ref) {
+    const side = useThemeAppearanceSide();
     const themeIds = getAllThemeIds();
+    const singles = side ? themeIds.filter((id) => !originalThemePair(id)) : themeIds;
+    const choices = [...(side ? THEME_PAIRS.map((pair) => {
+      const source = getTheme(pair[side].id);
+      const borrowed = themePairStandIn(pair);
+      const standIn = borrowed && getTheme(borrowed.id);
+      return {
+        key: `pair:${pair.id}`, id: canvasPairSelection(pair, side), theme: source && themeSidePalette(pair[side], source),
+        name: pair.name,
+        detail: borrowed && standIn ? `${borrowed.side === 'light' ? 'Light' : 'Dark'} stand-in: ${standIn.name}` : undefined,
+        selected: originalThemePair(currentThemeId)?.pairId === pair.id,
+      };
+    }) : []), ...singles.map((id) => ({
+      key: id, id, theme: getTheme(id), name: getTheme(id)?.name, detail: undefined as string | undefined, selected: id === resolveThemeReplacement(currentThemeId),
+    }))];
     const rect = anchorRef.current?.getBoundingClientRect();
     if (!rect) return null;
 
@@ -172,13 +190,11 @@ const ZoneThemePicker = React.forwardRef<HTMLDivElement, ZoneThemePickerProps>(
         data-testid="zone-theme-picker"
       >
         <div className="grid grid-cols-2 gap-1.5 max-h-[300px] overflow-y-auto">
-          {themeIds.map((id) => {
-            const theme = getTheme(id);
+          {choices.map(({ key, id, theme, name, detail, selected }) => {
             if (!theme) return null;
-            const selected = id === resolveThemeReplacement(currentThemeId);
             return (
               <button
-                key={id}
+                key={key}
                 onClick={(e) => { e.stopPropagation(); onSelect(id); }}
                 className={`flex flex-col rounded-md border-2 p-2 transition-all cursor-pointer ${
                   selected
@@ -186,6 +202,8 @@ const ZoneThemePicker = React.forwardRef<HTMLDivElement, ZoneThemePickerProps>(
                     : 'border-transparent hover:border-surface-2'
                 }`}
                 style={{ backgroundColor: theme.colors.base }}
+                title={detail}
+                aria-label={detail ? `${name}. ${detail}` : undefined}
               >
                 <div className="flex gap-1 mb-1">
                   <div className="w-3 h-3 rounded-full" style={{ backgroundColor: theme.colors.mantle }} />
@@ -193,7 +211,7 @@ const ZoneThemePicker = React.forwardRef<HTMLDivElement, ZoneThemePickerProps>(
                   <div className="w-3 h-3 rounded-full" style={{ backgroundColor: theme.colors.accent }} />
                 </div>
                 <span className="text-xs font-medium text-left truncate w-full" style={{ color: theme.colors.text }}>
-                  {theme.name}
+                  {name}
                 </span>
               </button>
             );

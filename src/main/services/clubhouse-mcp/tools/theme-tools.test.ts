@@ -4,8 +4,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-const data = vi.hoisted(() => ({ dir: '', windowSends: [vi.fn(), vi.fn()], annexBroadcast: vi.fn() }));
-vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => data.dir }, BrowserWindow: { getAllWindows: () => data.windowSends.map((send) => ({ isDestroyed: () => false, webContents: { send } })) } }));
+const data = vi.hoisted(() => ({ dir: '', nativeTheme: { shouldUseDarkColors: true }, windowSends: [vi.fn(), vi.fn()], annexBroadcast: vi.fn() }));
+vi.mock('electron', () => ({ nativeTheme: data.nativeTheme, app: { isPackaged: false, getPath: () => data.dir }, BrowserWindow: { getAllWindows: () => data.windowSends.map((send) => ({ isDestroyed: () => false, webContents: { send } })) } }));
 vi.mock('../mcp-call-gate', async (original) => ({ ...await original<typeof import('../mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
 vi.mock('../dispatcher-gate', async (original) => ({ ...await original<typeof import('../dispatcher-gate')>(), isDispatcherAgent: (id: string) => id === 'dispatcher' }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
@@ -16,7 +16,8 @@ vi.mock('../../annex-server', () => ({ broadcastThemeChanged: data.annexBroadcas
 import { registerThemeTools } from './theme-tools';
 import { callTool, getScopedToolList, _resetForTesting } from '../tool-registry';
 import { agentRegistry } from '../../agent-registry';
-import { getSettings, saveSettings } from '../../theme-service';
+import * as themeService from '../../theme-service';
+const { changeSelection, getSettings, saveSettings } = themeService;
 import { resetAllSettingsStoresForTests } from '../../settings-store';
 import { syncPluginThemes } from '../../plugin-theme-store';
 import { _resetGrantRequestsForTesting, callKey, dropCallApprovalsFor, hasCallApproval, listGrantRequests, takeGrantRequest } from '../../grant-requests';
@@ -74,10 +75,42 @@ describe('set_theme', () => {
     expect(JSON.stringify(await invoke())).toContain('Needs you');
   });
 
+  it('uses the chosen original side in pair mode only after approval, then restores the previous single', async () => {
+    await saveSettings({ themeId: 'daffodil' });
+    await changeSelection({ pairedThemes: true });
+    await changeSelection({ appearance: 'dark' });
+    const oldId = 'plugin:winter-themes:polar-night';
+    expect(JSON.stringify(await invoke('dispatcher', oldId))).toContain('Needs you');
+    expect(getSettings()).toMatchObject({ themeId: 'seattle', paired: { pairId: 'daffodil' } });
+    takeGrantRequest(listGrantRequests()[0].requestId, true);
+    expect((await invoke('dispatcher', oldId)).isError).toBeFalsy();
+    expect(getSettings()).toMatchObject({ themeId: 'polar-night', paired: { pairId: 'frost', appearance: 'dark' } });
+    expect(data.annexBroadcast).toHaveBeenCalledOnce();
+    await changeSelection({ pairedThemes: false });
+    expect(getSettings()).toEqual({ themeId: 'daffodil' });
+  });
+
+  it('preserves Match my computer for an approved pair_id and returns a concrete theme ID', async () => {
+    await changeSelection({ pairedThemes: true });
+    await changeSelection({ appearance: 'system' });
+    const invokePair = () => callTool('dispatcher', 'set_theme', { pair_id: 'graphite' });
+    expect(JSON.stringify(await invokePair())).toContain('Needs you');
+    expect(getSettings().paired?.pairId).toBe('catppuccin');
+    takeGrantRequest(listGrantRequests()[0].requestId, true);
+    expect(JSON.stringify(await invokePair())).toContain('redmond');
+    expect(getSettings()).toMatchObject({ themeId: 'redmond', paired: { pairId: 'graphite', appearance: 'system' } });
+  });
+
   it('rejects unknown ids before asking, listing built-in, plugin and custom ids', async () => {
     const result = await invoke('dispatcher', 'missing');
     expect(result.isError).toBe(true);
     for (const id of ['nord', 'plugin:test:ocean', 'custom:mine']) expect(JSON.stringify(result)).toContain(id);
+    expect(JSON.stringify(result)).not.toContain('Valid pair_ids');
+    await changeSelection({ pairedThemes: true });
+    const paired = JSON.stringify(await callTool('dispatcher', 'set_theme', { pair_id: 'missing' }));
+    expect(paired).toContain('Valid pair_ids: catppuccin');
+    expect(paired).toContain('horizon, frost');
+    expect(paired).toContain('graphite');
     expect(listGrantRequests()).toEqual([]);
     expect(getSettings().themeId).toBe('catppuccin-mocha');
   });
@@ -124,13 +157,19 @@ async function behindHeldSave(change: () => Promise<unknown> | void, agent = 'pl
   let release: () => void = () => undefined;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const blocker = saveSettings({ themeId: 'dracula' }, { prepare: () => gate, check: () => undefined });
-  const call = invoke(agent, theme);
-  // The call has passed its entry checks and is waiting in the queue.
-  await vi.waitFor(() => expect(getSettings().themeId).toBe(theme));
-  await change();
-  release();
-  await blocker;
-  return call;
+  const enqueue = vi.spyOn(themeService, 'saveSettings');
+  try {
+    const call = invoke(agent, theme);
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledWith({ themeId: theme }, expect.anything()));
+    expect(getSettings().themeId).not.toBe(theme);
+    await change();
+    release();
+    await blocker;
+    return await call;
+  } finally {
+    release();
+    enqueue.mockRestore();
+  }
 }
 
 async function approveWaiting(agent = 'plain', theme = 'nord') {
@@ -211,23 +250,30 @@ describe('set_theme when the grant changes while the save waits', () => {
     const hold = () => { let release: () => void = () => undefined; const gate = new Promise<void>((resolve) => { release = resolve; }); return { gate, release: () => release() }; };
     const first = hold(), second = hold();
     const blocker1 = saveSettings({ themeId: 'dracula' }, { prepare: () => first.gate, check: () => undefined });
+    const enqueue = vi.spyOn(themeService, 'saveSettings');
+    const attempts = () => enqueue.mock.calls.filter(([settings]) => settings.themeId === 'nord').length;
     const call = invoke('plain');
-    await vi.waitFor(() => expect(getSettings().themeId).toBe('nord'));
-    // A second held save, so the call's retry waits behind it.
-    const blocker2 = saveSettings({ themeId: 'dracula' }, { prepare: () => second.gate, check: () => undefined });
-    await setWrite('ask');
-    // The person approves this exact call (raised by an identical call) while the first one waits.
-    expect(asksPerson(await invoke('plain'))).toBe(true);
-    takeGrantRequest(listGrantRequests()[0].requestId, true);
-    first.release();
-    await blocker1;
-    // The waiting call used that approval and queued its retry behind the second save.
-    await vi.waitFor(() => expect(getSettings().themeId).toBe('nord'));
-    expect(hasCallApproval(callKey('plain', 'set_theme', { theme_id: 'nord' }))).toBe(false);
-    // The permission changes again before the retry writes.
-    await setWrite('ask');
-    second.release();
-    await blocker2;
+    try {
+      await vi.waitFor(() => expect(attempts()).toBe(1));
+      // A second held save, so the call's retry waits behind it.
+      const blocker2 = saveSettings({ themeId: 'dracula' }, { prepare: () => second.gate, check: () => undefined });
+      await setWrite('ask');
+      // The person approves this exact call while the first attempt waits.
+      expect(asksPerson(await invoke('plain'))).toBe(true);
+      takeGrantRequest(listGrantRequests()[0].requestId, true);
+      first.release();
+      await blocker1;
+      await vi.waitFor(() => expect(attempts()).toBe(2));
+      expect(hasCallApproval(callKey('plain', 'set_theme', { theme_id: 'nord' }))).toBe(false);
+      // The permission changes again before the retry writes.
+      await setWrite('ask');
+      second.release();
+      await blocker2;
+    } finally {
+      first.release();
+      second.release();
+      enqueue.mockRestore();
+    }
     const result = await call;
     expect(asksPerson(result)).toBe(true);
     expect(onDisk()).toBe('dracula');

@@ -360,6 +360,7 @@ export const IPC = {
     NOTICE: 'app:notice',
     TAKE_PENDING_NOTICES: 'app:take-pending-notices',
     GET_THEME: 'app:get-theme',
+    BOOT_THEME: 'app:boot-theme',
     SAVE_THEME: 'app:save-theme',
     THEME_CHANGED: 'app:theme-changed',
     SYNC_PLUGIN_THEMES: 'app:sync-plugin-themes',

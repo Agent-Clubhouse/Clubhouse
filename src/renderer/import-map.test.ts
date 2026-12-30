@@ -210,3 +210,34 @@ describe('renderer index.html import map', () => {
     }
   });
 });
+
+const firstPaintScript = html.match(/<script nonce="%%NONCE%%">([\s\S]*?)<\/script>/)![1];
+
+function paint(id: 'frost' | 'polar-night', allowCache = false, gradients = true) {
+  const active = bootThemeVars(BUILTIN_THEMES[id], gradients);
+  const stale = bootThemeVars(BUILTIN_THEMES.seattle, true);
+  const cache = { ...stale, themeSelection: 'seattle', themeExtras: '1' };
+  const styles = new Map<string, string>();
+  runInNewContext(firstPaintScript, {
+    window: { clubhouse: { bootTheme: stale, currentBootTheme: { vars: active, themeId: id, allowCache, gradients } } },
+    localStorage: { getItem: () => JSON.stringify(cache) },
+    sessionStorage: { getItem: () => '1' },
+    document: { documentElement: { style: { setProperty: styles.set.bind(styles) }, classList: { add: () => {} } } },
+    CSS: { supports: () => true },
+  });
+  return { active, styles };
+}
+
+describe('theme first paint', () => {
+  it.each(['frost', 'polar-night'] as const)('paints current %s over stale launch arguments and cache on reload', (id) => {
+    const { active, styles } = paint(id);
+    expect(styles.get('--ctp-base')).toBe(active['--ctp-base']);
+    expect(styles.get('color-scheme')).toBe(BUILTIN_THEMES[id].type);
+  });
+
+  it('does not reuse a cache for another selection', () => {
+    const { active, styles } = paint('frost', true, false);
+    expect(styles.get('--ctp-base')).toBe(active['--ctp-base']);
+    expect(styles.has('--theme-gradient-bg')).toBe(false);
+  });
+});

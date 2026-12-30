@@ -8,7 +8,7 @@
 import React from 'react';
 import type { ZoneCanvasView, Size, Position } from './canvas-types';
 import { GRID_SIZE } from './canvas-types';
-import { getTheme } from '../../../themes';
+import { useZoneTheme } from './ZoneThemeProvider';
 import { ResizeHandles, type ResizeDirection } from './ResizeHandles';
 
 /**
@@ -36,7 +36,7 @@ interface ZoneBackgroundProps {
 }
 
 export function ZoneBackground({ zone, dragOffset, resizeOverride, onResizeStart }: ZoneBackgroundProps) {
-  const theme = getTheme(zone.themeId);
+  const theme = useZoneTheme(zone.themeId);
   if (!theme) return null;
 
   const bgColor = theme.colors.crust;

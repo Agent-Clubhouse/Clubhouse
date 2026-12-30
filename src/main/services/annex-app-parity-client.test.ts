@@ -55,6 +55,14 @@ describe('app settings', () => {
     }
   });
 
+  it('accepts optional paired theme metadata and keeps the concrete legacy selection', async () => {
+    const paired = { pairId: 'horizon', appearance: 'system', side: 'dark' } as const;
+    const { client, send } = setup({ ...theme, settings: { themeId: 'moonrise' }, paired });
+    await expect(client.requestAppTheme(host)).resolves.toMatchObject({ settings: { themeId: 'moonrise' }, paired });
+    await client.requestSaveAppTheme(host, { expectedRevision: revision, pairId: 'horizon' });
+    expect(send).toHaveBeenLastCalledWith(host, 'POST', '/api/v1/app/theme', { expectedRevision: revision, pairId: 'horizon' });
+  });
+
   it.each([
     saveCase('PATCH', 'logging/settings', { enabled: true }, logging, (c, change) => c.requestSaveAppLoggingSettings(host, change)),
     saveCase('POST', 'theme', { themeId: 'night' }, theme, (c, change) => c.requestSaveAppTheme(host, change)),

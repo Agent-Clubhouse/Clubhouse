@@ -4,6 +4,7 @@ import type { AnnexTheme } from './active-theme-store';
 
 const mocks = vi.hoisted(() => ({
   themeGetSettings: vi.fn(),
+  getExperimentalSettings: vi.fn((): Record<string, boolean> => ({})),
   getActiveTheme: vi.fn(),
   resolveAnnexTheme: vi.fn(),
   getAvailableOrchestrators: vi.fn(),
@@ -30,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   annexGetSettings: vi.fn(),
 }));
 
+vi.mock('./experimental-settings', () => ({ getSettings: mocks.getExperimentalSettings }));
 vi.mock('./theme-service', () => ({ getSettings: mocks.themeGetSettings }));
 vi.mock('./active-theme-store', () => ({
   getActiveTheme: mocks.getActiveTheme,
@@ -99,6 +101,7 @@ function makeDurable(overrides: Partial<DurableAgentConfig> = {}): DurableAgentC
 
 describe('annex-snapshot-fields', () => {
   beforeEach(() => {
+    mocks.getExperimentalSettings.mockReturnValue({});
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-02-01T00:00:00.000Z'));
 
@@ -143,6 +146,13 @@ describe('annex-snapshot-fields', () => {
   });
 
   describe('theme & orchestrator fields', () => {
+    it('uses the current host side before renderer sync and honors gradient-off settings', () => {
+      mocks.themeGetSettings.mockReturnValue({ themeId: 'seattle', paired: { pairId: 'daffodil', side: 'dark' } });
+      mocks.getExperimentalSettings.mockReturnValueOnce({ themeGradients: false });
+      getThemeColors();
+      expect(mocks.resolveAnnexTheme).toHaveBeenCalledWith('seattle', null, expect.anything(), undefined, false);
+    });
+
     it('returns theme colors without gradients when absent and with gradients when present', () => {
       const withoutGradients = getThemeColors();
       expect(withoutGradients).toEqual(sampleColors);

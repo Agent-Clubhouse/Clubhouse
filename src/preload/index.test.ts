@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { invoke, send, exposeInMainWorld, exposedApi } = vi.hoisted(() => {
+const { invoke, send, sendSync, exposeInMainWorld, exposedApi } = vi.hoisted(() => {
   Object.defineProperty(process, 'isMainFrame', { value: true, configurable: true });
   const exposedApi = { value: undefined as unknown };
 
   return {
     invoke: vi.fn(),
     send: vi.fn(),
+    sendSync: vi.fn(() => null),
     exposeInMainWorld: vi.fn((_name: string, value: unknown) => {
       exposedApi.value = value;
     }),
@@ -16,7 +17,7 @@ const { invoke, send, exposeInMainWorld, exposedApi } = vi.hoisted(() => {
 
 vi.mock('electron', () => ({
   contextBridge: { exposeInMainWorld },
-  ipcRenderer: { invoke, send, on: vi.fn(), removeListener: vi.fn() },
+  ipcRenderer: { invoke, send, sendSync, on: vi.fn(), removeListener: vi.fn() },
   webUtils: { getPathForFile: vi.fn() },
 }));
 
@@ -150,6 +151,7 @@ describe('preload IPC bridge', () => {
       newChromeLayout: api.newChromeLayout,
       windowsPty: api.windowsPty,
       bootTheme: api.bootTheme,
+      currentBootTheme: api.currentBootTheme,
       getPathForFile: api.getPathForFile,
       settings: api.settings,
       htmlPreview: api.htmlPreview,

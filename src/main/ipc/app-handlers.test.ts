@@ -189,7 +189,7 @@ vi.mock('../services/agent-config', () => ({
 import { app, BrowserWindow, clipboard, ipcMain, nativeImage, shell } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { registerAppHandlers } from './app-handlers';
-import { installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
+import { createMockHostEvent, installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
 import { applyUpdateRestart } from '../services/update-restart-service';
 import { resetAppShutdownForTests } from '../services/app-shutdown';
 import { agentWorkOpen, launchesOpen } from '../services/launch-gate';
@@ -216,6 +216,7 @@ import { KNOWN_LOG_NAMESPACES, listLogNamespaces } from '../../shared/log-namesp
 import * as logSettings from '../services/log-settings';
 import * as annexServer from '../services/annex-server';
 import { _reset as resetActiveTheme, getActiveTheme } from '../services/active-theme-store';
+import { bootThemeVars } from '../../renderer/themes/apply-theme';
 import { THEMES } from '../../renderer/themes';
 import { NEON_CYBERPUNK_THEME } from '../../shared/__fixtures__/neon-cyberpunk-theme';
 
@@ -586,6 +587,24 @@ describe('app-handlers', () => {
   });
 
   // --- Theme ---
+
+  it('returns a first-paint palette to a host window and refuses a subframe with one reply', () => {
+    const handler = onHandlers.get(IPC.APP.BOOT_THEME)!;
+    const reply = vi.fn();
+    vi.mocked(themeService.getSettings).mockReturnValueOnce({ themeId: 'frost' });
+    const host = createMockHostEvent();
+    Object.defineProperty(host, 'returnValue', { set: reply });
+    handler(host);
+    expect(reply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      themeId: 'frost',
+      vars: bootThemeVars(THEMES.frost, true),
+    }));
+    reply.mockClear();
+    const subframe = createMockHostEvent({ subframeUrl: 'https://frame.example/' });
+    Object.defineProperty(subframe, 'returnValue', { set: reply });
+    handler(subframe);
+    expect(reply).toHaveBeenCalledExactlyOnceWith(null);
+  });
 
   it('GET_THEME delegates to themeService', async () => {
     const handler = handleHandlers.get(IPC.APP.GET_THEME)!;

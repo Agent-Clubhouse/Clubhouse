@@ -1,15 +1,17 @@
+import { IPC } from '../shared/ipc-channels';
 import { setChatFileExpiryCheck } from './services/agent-runtime/chat-files';
 import { isExpiredMessageFile } from './services/clubhouse-mcp/tools/message-file-store';
 import { nativeFileSaveRuntime } from './services/native-file-save-binding';
 import { initializeDurableProjects, setDeletionCleanup } from './services/agent-config';
 import * as path from 'path';
 import * as fs from 'fs';
-import { app, BrowserWindow, ipcMain, powerMonitor, session, net, protocol } from 'electron';
+import { app, BrowserWindow, ipcMain, powerMonitor, session, net, protocol, nativeTheme } from 'electron';
 import { cleanupTranscriptStaging } from './services/agent-runtime/chat-transcript';
 import { scheduleChatMediaPrune } from './services/agent-runtime/chat-media-retention';
 import { scheduleOrphanScratchSweep } from './services/agent-scratch-orphans';
 import { scheduleOrphanTranscriptSweep } from './services/agent-runtime/chat-transcript-orphans';
 import { registerAllHandlers } from './ipc';
+import { getSettings as getThemeSelection } from './services/theme-service';
 import { bootThemeArgs, migrateStoredTheme } from './services/theme-migration';
 import { setHostEntryUrl } from './ipc/host-sender';
 import { stopPeerNetworks } from './ipc/mcp-binding-handlers';
@@ -29,7 +31,7 @@ import * as annexServer from './services/annex-server';
 import { startDevicePresence, stopDevicePresence } from './services/annex-device-presence';
 import { bridgeServer as mcpBridgeServer } from './services/clubhouse-mcp';
 import { unpublishCliEndpoint } from './services/cli-endpoint';
-import { flushAllPending as flushPendingBroadcasts } from './util/ipc-broadcast';
+import { broadcastToAllWindows, flushAllPending as flushPendingBroadcasts } from './util/ipc-broadcast';
 import { preWarmShellEnvironment } from './util/shell';
 import { loadPendingResume } from './services/restart-session-service';
 import { openStartupDevTools } from './startup-devtools';
@@ -321,6 +323,11 @@ app.on('ready', async () => {
   setHostEntryUrl(MAIN_WINDOW_WEBPACK_ENTRY);
   markStartup('register_ipc_start');
   registerAllHandlers();
+  nativeTheme.on('updated', () => {
+    if (getThemeSelection().paired?.appearance !== 'system') return;
+    broadcastToAllWindows(IPC.APP.THEME_CHANGED);
+    annexServer.broadcastThemeChanged();
+  });
   markStartup('register_ipc_end');
   // Before any window, so a saved pack theme is written as its built-in (#2755).
   void migrateStoredTheme();

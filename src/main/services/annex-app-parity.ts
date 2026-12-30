@@ -40,6 +40,7 @@ import {
   type RemoteOrchestrationSettingsResponse,
   type RemoteOrchestratorSettingsResponse,
   type RemoteSessionSettingsResponse,
+  type RemoteThemeChange,
   type RemoteThemeResponse,
   type RemoteThemeSummary,
   type RemoteUpdateStatusResponse,
@@ -79,6 +80,7 @@ import { isPreviewEligible } from './preview-eligible';
 import { maskSyntheticQuotaView } from './provider-quota';
 import * as sessionSettings from './session-settings';
 import { peekStoredSettingsSync, type PeekedSettings, type SettingsCommitPrecondition } from './settings-store';
+import { getThemePair, THEME_APPEARANCES, type PairedAppearance, type ThemeAppearance } from '../../shared/theme-pairs';
 import * as themeService from './theme-service';
 import { providerQuotaProjections, readUsageSummary } from './usage-summary';
 import { pathKey } from '../util/same-path';
@@ -94,8 +96,9 @@ function getDefaultDeps() {
     updateLoggingSettings: (fn: (current: LoggingSettings) => LoggingSettings, precondition?: SettingsCommitPrecondition) => logSettings.updateSettings(fn, precondition),
     syncLocalRecording: () => syncLocalRecording(),
     getLogNamespaces: () => listLogNamespaces(getDiagNamespaces()),
-    getThemeSettings: () => themeService.getSettings(),
+    getThemeSettings: (): { themeId: ThemeId; paired?: PairedAppearance } => themeService.getSettings(),
     updateThemeSettings: (fn: (current: { themeId: ThemeId }) => { themeId: ThemeId }, precondition?: SettingsCommitPrecondition) => themeService.updateSettings(fn, precondition),
+    changeThemeSelection: (change: RemoteThemeChange, precondition?: SettingsCommitPrecondition) => themeService.changeSelection(change, precondition),
     recordThemeChanged: (themeId: ThemeId) => themeChanged(themeId),
     broadcastThemeChangedToWindows: () => broadcastToAllWindows(IPC.APP.THEME_CHANGED),
     broadcastThemeChangedToAnnex: () => {},
@@ -262,7 +265,7 @@ const safeHttpUrl = (url: string | null | undefined): string | null => (
 );
 
 /** A settings file a paired computer can read. */
-interface SettingsFile { name: string; view: () => object | Promise<object> }
+interface SettingsFile { name: string; view: () => object | Promise<object>; runtimeRevision?: () => string | undefined }
 
 export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDeps()) {
   type Step = ParityAccess['step'];
@@ -291,11 +294,15 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
   };
   const THEME: SettingsFile = {
     name: 'theme-settings.json',
+    runtimeRevision: () => {
+      const { paired } = deps.getThemeSettings();
+      return paired?.appearance === 'system' ? paired.side : undefined;
+    },
     view: (): Omit<RemoteThemeResponse, 'revision'> => {
-      const { themeId } = deps.getThemeSettings();
+      const { themeId, paired } = deps.getThemeSettings();
       const { take, wasCut } = roomIn([], MAX_AVAILABLE_THEMES_RESPONSE_BYTES);
       const themes = take(availableThemes(), MAX_AVAILABLE_THEMES_RESPONSE);
-      return { settings: { themeId }, availableThemes: themes, ...(wasCut() && { truncated: true as const }) };
+      return { settings: { themeId }, ...(paired ? { paired } : {}), availableThemes: themes, ...(wasCut() && { truncated: true as const }) };
     },
   };
   const ORCHESTRATORS: SettingsFile = {
@@ -345,7 +352,11 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
     },
   };
 
-  const revisionOf = (file: SettingsFile): string | null => settingsFileRevision(deps.peekSettings(file.name));
+  const revisionOf = (file: SettingsFile): string | null => {
+    const stored = settingsFileRevision(deps.peekSettings(file.name));
+    const runtime = file.runtimeRevision?.();
+    return stored && runtime ? hashValue([stored, runtime]) : stored;
+  };
 
   const readSettings = (file: SettingsFile) => read(async (step) => {
     const revision = revisionOf(file);
@@ -442,15 +453,25 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
   });
 
   const saveTheme = saveSettings(THEME, {
-    fields: ['themeId'],
-    parse: ({ themeId }): ThemeId => {
-      if (!isValidThemeIdInput(themeId)) return invalidBody();
-      const id = resolveThemeReplacement(themeId);
-      return availableThemes().some((t) => t.id === id) ? id : answerWith(refuse(400, 'invalid_theme', 'Theme is not installed on this computer.'));
+    fields: ['themeId', 'pairId', 'appearance'],
+    parse: (body): RemoteThemeChange => {
+      if (Object.keys(body).length !== 1) return invalidBody();
+      if ('themeId' in body) {
+        if (!isValidThemeIdInput(body.themeId)) return invalidBody();
+        const themeId = resolveThemeReplacement(body.themeId);
+        return availableThemes().some((t) => t.id === themeId) ? { themeId }
+          : answerWith(refuse(400, 'invalid_theme', 'Theme is not installed on this computer.'));
+      }
+      if (!deps.getThemeSettings().paired) return answerWith(refuse(409, 'paired_themes_disabled'));
+      if (typeof body.pairId === 'string' && getThemePair(body.pairId)) return { pairId: body.pairId };
+      if (THEME_APPEARANCES.includes(body.appearance as ThemeAppearance)) return { appearance: body.appearance as ThemeAppearance };
+      return invalidBody();
     },
-    save: (themeId, precondition) => deps.updateThemeSettings((current) => ({ ...current, themeId }), precondition),
-    apply: (themeId) => {
-      deps.recordThemeChanged(themeId);
+    save: (change, precondition) => 'themeId' in change
+      ? deps.updateThemeSettings((current) => ({ ...current, themeId: change.themeId }), precondition)
+      : deps.changeThemeSelection(change, precondition),
+    apply: (change) => {
+      deps.recordThemeChanged('themeId' in change ? change.themeId : deps.getThemeSettings().themeId);
       deps.broadcastThemeChangedToWindows();
       deps.broadcastThemeChangedToAnnex();
     },

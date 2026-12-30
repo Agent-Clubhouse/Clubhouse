@@ -1,3 +1,4 @@
+import { useThemeStore } from '../../stores/themeStore';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { EXPERIMENTAL_FEATURES, ExperimentalSettingsView } from './ExperimentalSettingsView';
 import { PREVIEW_ONLY_EXPERIMENTAL_FLAGS } from '../../../shared/types';
@@ -34,6 +35,28 @@ describe('ExperimentalSettingsView', () => {
   it('lists only preview-only flags, so a new one has to join the gate or say why not', () => {
     const offered = EXPERIMENTAL_FEATURES.map((f) => f.id);
     expect([...offered].sort()).toEqual(PREVIEW_ONLY_EXPERIMENTAL_FLAGS.filter((id) => id !== 'copilotSdk' && id !== 'goobers' && id !== 'voiceGroupCalls').sort());
+  });
+
+  it('toggles paired themes without writing the other Experimental flags', async () => {
+    const previous = useThemeStore.getState().changeSelection;
+    const changeSelection = vi.fn(async (change) => {
+      useThemeStore.setState({ paired: change.pairedThemes ? { pairId: 'frost', appearance: 'light', side: 'light' } : undefined });
+    });
+    useThemeStore.setState({ paired: undefined, changeSelection });
+    try {
+      render(<ExperimentalSettingsView />);
+      const toggle = await screen.findByRole('switch', { name: 'Paired themes' });
+      expect(toggle).not.toBeChecked();
+      fireEvent.click(toggle);
+      await waitFor(() => expect(toggle).toBeChecked());
+      expect(changeSelection).toHaveBeenCalledWith({ pairedThemes: true });
+      fireEvent.click(toggle);
+      await waitFor(() => expect(toggle).not.toBeChecked());
+      expect(changeSelection).toHaveBeenLastCalledWith({ pairedThemes: false });
+      expect(mockSaveExperimentalSettings).not.toHaveBeenCalled();
+    } finally {
+      useThemeStore.setState({ paired: undefined, changeSelection: previous });
+    }
   });
 
   it('no longer offers voice, Azure Voice Live, paired-device calls or Antigravity: they left Experimental', async () => {

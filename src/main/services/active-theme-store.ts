@@ -76,11 +76,12 @@ export function resolveAnnexTheme(
   synced: ActiveThemeSnapshot | null,
   builtins: Record<string, ThemeDefinition>,
   selectedType?: string,
+  gradientsOn = true,
 ): AnnexTheme {
   const fallbackId = selectedType === 'light' ? 'catppuccin-latte' : FALLBACK_THEME_ID;
   const theme = synced && synced.id === selectedId ? synced : builtins[selectedId] ?? builtins[fallbackId];
-  const { colors, terminal } = completeThemePalette(theme);
-  const gradients = checkedGradients(nonEmptyGradients(theme.gradients), colors.base);
+  const { colors, terminal } = completeThemePalette(gradientsOn ? theme : { ...theme, gradients: undefined });
+  const gradients = gradientsOn ? checkedGradients(nonEmptyGradients(theme.gradients), colors.base) : undefined;
   return { colors, terminal, ...(gradients ? { gradients } : {}) };
 }
 

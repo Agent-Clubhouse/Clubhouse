@@ -1,3 +1,4 @@
+import type { PairedAppearance, ThemeAppearance } from './theme-pairs';
 /**
  * Shared route paths, types and strict validators for remote app settings and
  * logging parity (#4140, #4674).
@@ -122,6 +123,7 @@ export interface RemoteThemeSummary {
 
 export interface RemoteThemeResponse {
   settings: { themeId: ThemeId };
+  paired?: PairedAppearance;
   availableThemes: RemoteThemeSummary[];
   revision: string;
   truncated?: true;
@@ -194,10 +196,8 @@ export interface RemoteUpdateStatusResponse {
   unsupportedReason: string | null;
 }
 
-export interface RemoteThemeSaveRequest {
-  expectedRevision: string;
-  themeId: ThemeId;
-}
+export type RemoteThemeChange = { themeId: ThemeId } | { pairId: string } | { appearance: ThemeAppearance };
+export type RemoteThemeSaveRequest = { expectedRevision: string } & RemoteThemeChange;
 
 export interface RemoteOrchestratorSettingsPatch {
   expectedRevision: string;

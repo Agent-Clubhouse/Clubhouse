@@ -11,6 +11,7 @@
 import { useEffect, useMemo, useRef, useState, type DependencyList, type RefObject } from 'react';
 import type { Terminal, ITerminalOptions } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
+import { resolveCanvasThemeId } from '../../../shared/theme-pairs';
 import { useThemeStore } from '../../stores/themeStore';
 import { getTheme } from '../../themes';
 import { rendererLog } from '../../plugins/renderer-logger';
@@ -121,15 +122,16 @@ export function useXtermHost(
   const fitAddonRef = useRef<FitAddon | null>(null);
   const [hostVersion, setHostVersion] = useState(0);
 
+  const zoneSide = useThemeStore((s) => s.paired?.side);
   const globalTerminalColors = useThemeStore((s) => s.theme.terminal);
   const hasGradientBg = useThemeStore((s) => s.experimentalGradients && !!s.theme.gradients?.background);
   const terminalColors = useMemo(() => {
     if (zoneThemeId) {
-      const zoneTheme = getTheme(zoneThemeId);
+      const zoneTheme = getTheme(resolveCanvasThemeId(zoneThemeId, zoneSide));
       if (zoneTheme) return zoneTheme.terminal;
     }
     return globalTerminalColors;
-  }, [zoneThemeId, globalTerminalColors]);
+  }, [zoneThemeId, zoneSide, globalTerminalColors]);
   // A zone theme keeps its own background over a gradient.
   const theme = useMemo(
     () => hasGradientBg && !zoneThemeId ? { ...terminalColors, background: clearBackground(terminalColors.background) } : terminalColors,

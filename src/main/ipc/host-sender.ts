@@ -145,9 +145,13 @@ export function withHostSender<Args extends unknown[], Result>(
 export function withHostListener<Args extends unknown[]>(
   listener: (event: IpcEvent, ...args: Args) => void,
   channel?: string,
+  onRefused?: (event: IpcEvent) => void,
 ): (event: IpcEvent, ...args: Args) => void {
   const wrapped = (event: IpcEvent, ...args: Args): void => {
-    if (!isHostSender(event, channel)) return;
+    if (!isHostSender(event, channel)) {
+      onRefused?.(event);
+      return;
+    }
     listener(event, ...args);
   };
   Object.defineProperty(wrapped, HOST_SENDER_GUARDED, { value: true, enumerable: false });

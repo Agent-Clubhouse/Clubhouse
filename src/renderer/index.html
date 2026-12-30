@@ -38,7 +38,18 @@
           var boot = typeof window !== 'undefined' && window.clubhouse && window.clubhouse.bootTheme;
           if (boot && sessionStorage.getItem('clubhouse-theme-booted')) boot = null;
           if (boot) sessionStorage.setItem('clubhouse-theme-booted', '1');
-          var cached = boot ? JSON.stringify(boot) : localStorage.getItem('clubhouse-theme-vars');
+          var current = typeof window !== 'undefined' && window.clubhouse && window.clubhouse.currentBootTheme;
+          var saved, savedVars;
+          try {
+            saved = localStorage.getItem('clubhouse-theme-vars');
+            savedVars = JSON.parse(saved);
+          } catch (e) {}
+          if (current) {
+            var matches = savedVars && savedVars.themeSelection === current.themeId &&
+                savedVars.themeExtras === (current.gradients ? '1' : '0');
+            boot = current.allowCache && matches ? null : current.vars;
+          }
+          var cached = boot ? JSON.stringify(boot) : saved;
           if (cached) {
             var vars = JSON.parse(cached);
             var s = document.documentElement.style;
@@ -53,6 +64,8 @@
               delete vars['--ctp-tool-link'];
             }
             delete vars.gradientVersion;
+            delete vars.themeSelection;
+            delete vars.themeExtras;
             // Only main's palette says whether its theme is monospaced.
             var bootMono = !!boot && vars.themeMono === '1';
             delete vars.themeMono;
