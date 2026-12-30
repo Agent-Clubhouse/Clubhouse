@@ -4,7 +4,7 @@
  * A save is one whole read-then-write job, run through {@link withMemoryWork}.
  * Any number run at once. A reset runs alone, through {@link withMemoryReset}:
  * it waits for the jobs under way, holds the ones that come after it, and lets
- * them go when it ends, whether it worked or not.
+ * them go when it ends, whether it worked or failed after starting.
  *
  * A held job was usually composed from memory as it was before the reset, so
  * by default it is dropped with {@link MemoryWasResetError}. One that builds
@@ -59,27 +59,31 @@ export function memoryMark(): number {
  */
 export async function withMemoryWork<T>(job: () => Promise<T>, options: { afterReset?: 'drop' | 'run'; since?: number } = {}): Promise<T> {
   if (!currentJob.getStore()?.open && reset) {
+    const mark = ended;
     while (reset) await reset;
-    if (options.afterReset !== 'run') throw new MemoryWasResetError();
+    if (ended !== mark && options.afterReset !== 'run') throw new MemoryWasResetError();
   }
   if (options.since !== undefined && options.since !== ended) throw new MemoryWasResetError();
   return runJob(job);
 }
 
-/** Run alone: after the jobs under way, with every later one held until this ends. */
-export async function withMemoryReset<T>(work: () => Promise<T>): Promise<T> {
+/** Run alone after active saves finish. Deferred resets call begin after their final checks.
+ * If the checks refuse, waiting saves resume with their original memory mark.
+ */
+export async function withMemoryReset<T>(work: (begin: () => void) => Promise<T>, options: { deferReset?: boolean } = {}): Promise<T> {
   if (currentJob.getStore()?.open) throw new Error('Memory can\'t be reset from inside a save.');
   while (reset) await reset;
   let release!: () => void;
   reset = new Promise<void>((resolve) => { release = resolve; });
+  let started = !options.deferReset;
   try {
     while (underWay > 0) await new Promise<void>((resolve) => { onIdle = resolve; });
     onIdle = null;
-    return await runJob(work);
+    return await runJob(() => work(() => { started = true; }));
   } finally {
     onIdle = null;
     reset = null;
-    ended++;
+    if (started) ended++;
     release();
   }
 }

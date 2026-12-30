@@ -648,9 +648,10 @@ describe('Forget everything and the save files a crash left', () => {
       leave();
       const before = await forgetScopeFingerprint();
       h.denied.add(denied());
-      // The confirmation still reads, knows something is there it can't see, and stays the same until that changes.
+      // A failed base listing also prevents a complete damaged-copy scan.
       const present = await forgetScopeFingerprint();
       expect(present).not.toBe(before);
+      if (denied() === h.base) expect(present).toBeNull();
       expect(await forgetScopeFingerprint()).toBe(present);
 
       await expect(forgetEverything()).rejects.toThrow('EPERM');
@@ -671,7 +672,9 @@ describe('Forget everything and the save files a crash left', () => {
       leave();
       fs.chmodSync(folder(), 0o300);
       try {
-        await expect(forgetScopeFingerprint()).resolves.toMatch(/^[0-9a-f]{64}$/);
+        const fingerprint = await forgetScopeFingerprint();
+        if (folder() === h.base) expect(fingerprint).toBeNull();
+        else expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);
         await expect(forgetEverything()).rejects.toThrow('EACCES');
       } finally { fs.chmodSync(folder(), 0o700); }
       startedOver();

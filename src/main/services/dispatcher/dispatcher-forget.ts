@@ -29,7 +29,7 @@ import { createHash } from 'crypto';
 import type { Stats } from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { removeCleanupFile, removeStrandedTempFile, strandedTempFiles, verifyCleanupParent } from '../../util/atomic-file';
+import { cleanupFileIdentity, removeCleanupFile, removeStrandedTempFile, strandedTempFiles, verifyCleanupParent } from '../../util/atomic-file';
 import { DEFAULT_SET_ASIDE_ATTEMPTS } from '../../util/state-file-backup';
 import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
@@ -39,7 +39,7 @@ import { withMemoryReset } from './dispatcher-memory-gate';
 import { listNotesArchives } from './dispatcher-memory-migration';
 import { cachedHeldNews, forgetHeldNews, getNewsStatePath, heldNews } from './dispatcher-news';
 import { refreshDispatcherInstructions } from './dispatcher-service';
-import { callJournalPath, forgetCallJournal } from './dispatcher-voice-call-log';
+import { callJournalPath, drainCallJournal, forgetCallJournal, prepareForgetCallJournal } from './dispatcher-voice-call-log';
 import type { ForgetEverythingResult } from '../../../shared/dispatcher-settings-page';
 
 async function exists(p: string): Promise<boolean> {
@@ -66,7 +66,19 @@ export function getForgetGeneration(): number {
   return forgetGeneration;
 }
 
-interface DamagedNewsCopy { file: string; parent: Stats; stat: Stats }
+interface DamagedNewsCopy {
+  readonly file: string;
+  readonly parent: Readonly<Stats>;
+  readonly identity: string;
+}
+
+interface ForgetPlan {
+  readonly fingerprint: string;
+  readonly targets: readonly string[];
+  readonly stranded: readonly string[];
+  readonly copies: readonly DamagedNewsCopy[];
+  readonly errors: readonly unknown[];
+}
 
 async function damagedNewsCopies(note: (where: string, error: unknown) => void): Promise<DamagedNewsCopy[]> {
   const directory = path.dirname(getNewsStatePath());
@@ -91,7 +103,9 @@ async function damagedNewsCopies(note: (where: string, error: unknown) => void):
     const file = path.join(directory, name);
     try {
       const stat = await fsp.lstat(file);
-      if (stat.isFile() && stat.nlink === 1) copies.push({ file, parent, stat });
+      if (stat.isFile() && stat.nlink === 1) {
+        copies.push(Object.freeze({ file, parent: Object.freeze(parent), identity: cleanupFileIdentity(stat) }));
+      }
     } catch (err) {
       // telemetry-exempt: a missing copy is gone, and the reset reports other errors.
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') note(file, err);
@@ -112,8 +126,8 @@ async function damagedNewsCopies(note: (where: string, error: unknown) => void):
  * Everything Forget everything removes from disk, in the order it removes it:
  * memory, its access record, the live call journal, the old notes, every notes
  * archive, the save files a crash left (`stranded`), and damaged news copies.
- * The erase and a phone's confirmation both read this one list, so the scope
- * can't drift from what it erases (#4663).
+ * The phone keeps the targets it confirmed. Desktop resets discover them after
+ * loading and clearing held news (#4663).
  *
  * Never rejects: a place that couldn't be looked in is in `unreadable`, and
  * everything else is still listed, so it doesn't keep the rest from being erased.
@@ -137,7 +151,7 @@ async function forgetTargets() {
     note(getDispatcherPath(), err);
   }
   stranded.push(...await strandedTempFiles(getNewsStatePath(), note));
-  return { targets, stranded, listCopies: () => damagedNewsCopies(note), unreadable };
+  return { targets, stranded, unreadable };
 }
 
 /**
@@ -147,13 +161,12 @@ async function forgetTargets() {
  * check-in. A phone's Forget everything confirmation is bound to it, so one
  * read before any of that changed (memory, notes, an archive, held news) no
  * longer confirms erasing it. A missing target reads as absent. Return null
- * while news is still unreadable, since a later read could recover held news
- * or set aside a damaged copy outside the confirmed scope.
+ * while news is unreadable or the damaged-copy scan is incomplete.
  */
-export async function forgetScopeFingerprint(): Promise<string | null> {
+async function sampleForgetPlan<T>(accept: (plan: ForgetPlan | null) => T): Promise<T> {
   // Start loading news now so a transient read failure can be retried after the walk.
   heldNews();
-  const { targets, stranded, listCopies, unreadable } = await forgetTargets();
+  const { targets, stranded, unreadable } = await forgetTargets();
   const hash = createHash('sha256');
   const add = (...parts: unknown[]) => hash.update(JSON.stringify(parts)).update('\n');
   const walk = async (target: string, full: string): Promise<void> => {
@@ -181,34 +194,100 @@ export async function forgetScopeFingerprint(): Promise<string | null> {
   // Finish all reads that can set damaged news aside before listing copies.
   heldNews();
   const wasLoaded = cachedHeldNews().loaded;
+  let scanFailed = false;
+  const listCopies = () => {
+    scanFailed = false;
+    return damagedNewsCopies(() => { scanFailed = true; });
+  };
   let copies = await listCopies();
   // A report can itself recover the file after readdir. Once loaded, news
   // stays in memory, so at most one more scan is needed. Don't yield again
   // between sampling the latest reports and finishing the digest.
   if (!wasLoaded && cachedHeldNews().loaded) copies = await listCopies();
   const { loaded, held } = cachedHeldNews();
-  if (!loaded) return null;
-  for (const { file, stat } of copies) add('file', file, '', stat.size, stat.mtimeMs, stat.ctimeMs);
+  if (!loaded || scanFailed) return accept(null);
+  for (const { file, parent, identity } of copies) add('damaged', file, parent.dev, parent.ino, identity);
   for (const { path: where, error } of unreadable) add('unreadable', where, (error as NodeJS.ErrnoException)?.code ?? null);
   add('held', held);
-  return hash.digest('hex');
+  return accept(Object.freeze({
+    fingerprint: hash.digest('hex'),
+    targets: Object.freeze(targets),
+    stranded: Object.freeze(stranded),
+    copies: Object.freeze(copies),
+    errors: Object.freeze(unreadable.map(({ error }) => error)),
+  }));
 }
 
+export function readForgetPlan(): Promise<ForgetPlan | null> {
+  return sampleForgetPlan((plan) => plan);
+}
+
+export async function forgetScopeFingerprint(): Promise<string | null> {
+  return (await readForgetPlan())?.fingerprint ?? null;
+}
+
+interface ConfirmedForget {
+  readonly plan: ForgetPlan;
+  assertCurrent(fingerprint: string | null): void;
+  rejectBusy(): never;
+  assertAuthorized(): void;
+}
+
+let desktopResets = 0;
+let phoneReset: Promise<void> | undefined;
+
 /** Remove the Dispatcher's memory and held news. Agents, connections and Actions are not touched. */
-export async function forgetEverything(refreshInstructions: () => Promise<void> = refreshDispatcherInstructions): Promise<ForgetEverythingResult> {
-  // Before anything goes, so a second request confirmed for the same memory can't run it again.
-  forgetGeneration++;
+export async function forgetEverything(
+  refreshInstructions: () => Promise<void> = refreshDispatcherInstructions,
+  confirmed?: ConfirmedForget,
+): Promise<ForgetEverythingResult> {
   const memory = getDispatcherMemoryPath();
   const failures: unknown[] = [];
-  // Before the reset starts: it waits for the journal's own queue, whose saves the reset holds.
-  try {
-    await forgetCallJournal(callJournalPath(memory));
-  } catch (err) {
-    // telemetry-exempt: report the original failure after completing the reset.
-    failures.push(err);
+  let result: ForgetEverythingResult;
+  if (confirmed) {
+    if (phoneReset || desktopResets > 0) confirmed.rejectBusy();
+    // Reserve and consume the confirmation before yielding. The final check
+    // compares the other token fields using the generation the phone confirmed.
+    forgetGeneration++;
+    const cutoff = Date.now();
+    let release!: () => void;
+    phoneReset = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      await drainCallJournal();
+      result = await withMemoryReset(async (begin) => {
+        const forgetJournal = await prepareForgetCallJournal(callJournalPath(memory), failures);
+        // Begin in the same turn as the final held-news sample.
+        return sampleForgetPlan((current) => {
+          confirmed.assertCurrent(current?.fingerprint ?? null);
+          confirmed.assertAuthorized();
+          begin();
+          forgetJournal(cutoff);
+          return eraseAll(memory, failures, confirmed.plan);
+        });
+      }, { deferReset: true });
+    } finally {
+      phoneReset = undefined;
+      release();
+    }
+  } else {
+    desktopResets++;
+    try {
+      if (phoneReset) await phoneReset;
+      forgetGeneration++;
+      // The journal queue can hold a save that needs the memory gate.
+      try {
+        await forgetCallJournal(callJournalPath(memory));
+      } catch (err) {
+        // telemetry-exempt: report the original failure after completing the reset.
+        failures.push(err);
+      }
+      result = await withMemoryReset(() => eraseAll(memory, failures));
+    } finally {
+      desktopResets--;
+    }
   }
-  const { removed, heldNews } = await withMemoryReset(() => eraseAll(memory, failures));
 
+  const { removed, heldNews } = result;
   // After the reset lets go: this waits for the service's queue, which can hold a save the reset was holding.
   try {
     await refreshInstructions();
@@ -220,8 +299,14 @@ export async function forgetEverything(refreshInstructions: () => Promise<void> 
   return { removed, heldNews };
 }
 
+async function collectForgetTargets() {
+  const { targets, stranded, unreadable } = await forgetTargets();
+  const copies = await damagedNewsCopies((where, error) => { unreadable.push({ path: where, error }); });
+  return { targets, stranded, copies, errors: unreadable.map(({ error }) => error) };
+}
+
 /** Every target, then the fresh layout. Tries all of it, then throws the first failure. */
-async function eraseAll(memory: string, failures: unknown[]): Promise<ForgetEverythingResult> {
+async function eraseAll(memory: string, failures: unknown[], plan?: ForgetPlan): Promise<ForgetEverythingResult> {
   const dispatcher = getDispatcherPath();
   const canInspect = async (target: string) => path.dirname(target) !== dispatcher || await dispatcherDirectoryExists();
   const attempt = async (step: () => Promise<void>): Promise<void> => {
@@ -234,13 +319,11 @@ async function eraseAll(memory: string, failures: unknown[]): Promise<ForgetEver
   };
   let removed = 0;
   let heldNews = 0;
-  // Finish loading and saving news before listing copies. Success means
-  // later reports use the cache and cannot set another copy aside. If the
-  // file stays unreadable, the reset fails even if both scans are empty.
+  // Phones already confirmed a loaded news state. On desktop, finish loading
+  // and saving news before listing copies so any file set aside is included.
   await attempt(async () => { heldNews = await forgetHeldNews(); });
   await attempt(async () => {
-    const { targets, stranded, listCopies, unreadable } = await forgetTargets();
-    const copies = await listCopies();
+    const { targets, stranded, copies, errors } = plan ?? await collectForgetTargets();
     for (const target of targets) {
       await attempt(async () => {
         if (!await canInspect(target) || !await exists(target)) return;
@@ -255,19 +338,18 @@ async function eraseAll(memory: string, failures: unknown[]): Promise<ForgetEver
         removed++;
       });
     }
-    for (const { file, parent } of copies) {
+    for (const { file, parent, identity } of copies) {
       await attempt(async () => {
-        if (await removeCleanupFile(file, parent, { requireSingleLink: true })) removed++;
+        if (await removeCleanupFile(file, parent, { requireSingleLink: true, expected: identity })) removed++;
       });
     }
     // What couldn't be looked at may still be there, so the reset fails, once the rest is gone.
-    failures.push(...unreadable.map(({ error }) => error));
+    failures.push(...errors);
   });
   // Read again, from disk: only what is really gone counts as forgotten.
   await attempt(async () => {
-    const { targets, stranded, listCopies, unreadable } = await forgetTargets();
-    const copies = await listCopies();
-    failures.push(...unreadable.map(({ error }) => error));
+    const { targets, stranded, copies, errors } = await collectForgetTargets();
+    failures.push(...errors);
     for (const target of [...targets, ...stranded, ...copies.map(({ file }) => file)]) {
       if (await canInspect(target) && await exists(target)) throw new Error(`Some of the Dispatcher's memory is still there: ${path.basename(target)}`);
     }

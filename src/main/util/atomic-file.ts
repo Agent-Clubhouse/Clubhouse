@@ -72,10 +72,11 @@ export async function strandedTempFiles(filePath: string, unreadable: (path: str
   return found;
 }
 
-async function isOrdinaryFile(file: string, requireSingleLink = false): Promise<boolean> {
+async function isOrdinaryFile(file: string, requireSingleLink = false, expected?: CleanupFileIdentity): Promise<boolean> {
   try {
     const stat = await fs.promises.lstat(file);
-    return stat.isFile() && (!requireSingleLink || stat.nlink === 1);
+    return stat.isFile() && (!requireSingleLink || stat.nlink === 1)
+      && (!expected || cleanupFileIdentity(stat) === expected);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw err;
@@ -106,18 +107,28 @@ export async function verifyCleanupParent(directory: string, parent: fs.Stats): 
   }
 }
 
+// An opaque snapshot for comparing a cleanup candidate on every unlink attempt.
+type CleanupFileIdentity = string;
+
+export function cleanupFileIdentity(stat: fs.Stats): CleanupFileIdentity {
+  return JSON.stringify([stat.dev, stat.ino, stat.mode, stat.nlink, stat.size, stat.mtimeMs, stat.ctimeMs, stat.birthtimeMs]);
+}
+
 /** Apply the same cleanup checks to a file found in a previously verified directory. */
-export async function removeCleanupFile(file: string, parent: fs.Stats, options: { requireSingleLink?: boolean } = {}): Promise<boolean> {
+export async function removeCleanupFile(file: string, parent: fs.Stats, options: { requireSingleLink?: boolean; expected?: CleanupFileIdentity } = {}): Promise<boolean> {
   const directory = path.dirname(file);
   if (!parent.isDirectory()) throw new Error('Cleanup file parent must be a directory.');
   for (let attempt = 0; ; attempt++) {
     let checkingParent = false;
     try {
-      const ordinary = await isOrdinaryFile(file, options.requireSingleLink);
+      const ordinary = await isOrdinaryFile(file, options.requireSingleLink, options.expected);
       checkingParent = true;
       await verifyCleanupParent(directory, parent);
       checkingParent = false;
-      if (!ordinary || liveTempFiles.has(file)) return false;
+      if (!ordinary) return false;
+      // The leaf can change while the parent is being checked.
+      if (options.expected !== undefined && !await isOrdinaryFile(file, options.requireSingleLink, options.expected)) return false;
+      if (liveTempFiles.has(file)) return false;
       await fs.promises.unlink(file);
       return true;
     } catch (err) {

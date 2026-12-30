@@ -41,6 +41,7 @@ vi.mock('./dispatcher/dispatcher-forget', () => ({
   forgetEverything: vi.fn(() => { S.forgets++; return Promise.resolve({ removed: 1, heldNews: 2 }); }),
   getForgetGeneration: () => S.forgets,
   forgetScopeFingerprint: async () => JSON.stringify(S.memory),
+  readForgetPlan: async () => ({ fingerprint: JSON.stringify(S.memory) }),
 }));
 const USAGE = vi.hoisted(() => ({ day: '2027-01-15', conversations: { turns: 3 }, background: { turns: 1 } }));
 vi.mock('./dispatcher/dispatcher-usage', () => ({ getDispatcherUsageSplit: () => USAGE }));
@@ -298,10 +299,11 @@ describe('Clear chat and Forget everything, each confirmed (#3206)', () => {
     await expect(forgetDispatcherFromPhone(confirm.expectedState!, PHONE, revoked)).rejects.toThrow('authorization_revoked');
     expect(forgetEverything).not.toHaveBeenCalled();
   });
-  it('erases exactly what the desktop\'s Forget everything erases: the same call, with nothing added', async () => {
+  it('passes the validated scope into the shared reset', async () => {
     await forgetDispatcherFromPhone((await settings()).forgetEverything.expectedState!, PHONE, allow);
-    // The desktop's IPC handler calls forgetEverything() with no arguments; so does the phone's.
-    expect(vi.mocked(forgetEverything).mock.calls).toEqual([[]]);
+    expect(forgetEverything).toHaveBeenCalledWith(undefined, expect.objectContaining({
+      plan: { fingerprint: JSON.stringify(S.memory) },
+    }));
   });
 });
 
@@ -322,7 +324,9 @@ describe('Forget everything while the Dispatcher is off, as Settings > Dispatche
     turnOff();
     const { expectedState } = (await buildForgetConfirmation(PHONE))!;
     expect(await forgetDispatcherFromPhone(expectedState!, PHONE, allow)).toEqual({ removed: 1, heldNews: 2 });
-    expect(vi.mocked(forgetEverything).mock.calls).toEqual([[]]);
+    expect(forgetEverything).toHaveBeenCalledWith(undefined, expect.objectContaining({
+      plan: { fingerprint: JSON.stringify(S.memory) },
+    }));
     // Used: a second command with it is stale.
     expect(await refusal(forgetDispatcherFromPhone(expectedState!, PHONE, allow))).toMatchObject({ code: 'stale_state', statusCode: 409 });
     expect(forgetEverything).toHaveBeenCalledTimes(1);

@@ -26,7 +26,7 @@ import { isAgentRunning } from './agent-system';
 import { getProvider } from '../orchestrators';
 import * as dispatcher from './dispatcher/dispatcher-service';
 import { clearDispatcherChat, getClearChatGeneration } from './dispatcher/dispatcher-clear-chat';
-import { forgetEverything, forgetScopeFingerprint, getForgetGeneration } from './dispatcher/dispatcher-forget';
+import { forgetEverything, forgetScopeFingerprint, getForgetGeneration, readForgetPlan } from './dispatcher/dispatcher-forget';
 import { getDispatcherUsageSplit } from './dispatcher/dispatcher-usage';
 import { MobileControlError } from './mobile-control';
 import { dispatcherProject } from './mobile-dispatcher';
@@ -74,7 +74,7 @@ function forgetTarget() {
  * and every clear so far, Forget everything to all it would erase as it is now and
  * every forget so far. Both to each time its switch turned it off or on.
  */
-function confirmationToken(action: ConfirmedAction, principal: string, scope: string | null): string | null {
+function confirmationToken(action: ConfirmedAction, principal: string, scope: string | null, forgetGeneration?: number): string | null {
   // Synchronous on purpose: what Forget everything erases is read before, so the counters are read with nothing awaited
   // between them and the action, which bumps its counter before it awaits anything. Two commands
   // with one token can't both run.
@@ -85,7 +85,7 @@ function confirmationToken(action: ConfirmedAction, principal: string, scope: st
   }
   // Nothing here needs the chat or the switch to be on: only what Forget everything erases.
   const { agentId } = forgetTarget();
-  return scope === null ? null : token(action, principal, [switched, getForgetGeneration(), agentId, scope]);
+  return scope === null ? null : token(action, principal, [switched, forgetGeneration ?? getForgetGeneration(), agentId, scope]);
 }
 
 /**
@@ -245,11 +245,13 @@ export async function setDispatcherModelsFromPhone(command: Extract<MobileComman
  * just read; a different one is 409 stale_state and nothing happens. Callers
  * run the action with nothing awaited after this, so its counter moves first.
  */
-function assertConfirmed(action: ConfirmedAction, principal: string, expectedState: string, scope: string | null): void {
-  const current = confirmationToken(action, principal, scope);
-  if (current === null || current !== expectedState) {
-    throw new MobileControlError('stale_state', 409, 'rejected', 'This changed since you were asked. Check again and confirm.');
-  }
+function assertConfirmed(action: ConfirmedAction, principal: string, expectedState: string, scope: string | null, forgetGeneration?: number): void {
+  const current = confirmationToken(action, principal, scope, forgetGeneration);
+  if (current === null || current !== expectedState) staleConfirmation();
+}
+
+function staleConfirmation(): never {
+  throw new MobileControlError('stale_state', 409, 'rejected', 'This changed since you were asked. Check again and confirm.');
 }
 
 /**
@@ -275,10 +277,20 @@ export async function clearDispatcherChatFromPhone(expectedState: string, princi
  * Dispatcher is off, as on the desktop (#4663).
  */
 export async function forgetDispatcherFromPhone(expectedState: string, principal: string, assertAuthorized: () => void) {
-  const scope = await forgetScopeFingerprint();
-  assertConfirmed('forgetEverything', principal, expectedState, scope);
+  const plan = await readForgetPlan();
+  const generation = getForgetGeneration();
+  assertConfirmed('forgetEverything', principal, expectedState, plan?.fingerprint ?? null, generation);
+  if (!plan) staleConfirmation();
   assertAuthorized();
-  return forgetEverything();
+  return forgetEverything(undefined, {
+    plan,
+    assertCurrent: (fingerprint) => {
+      if (fingerprint === null || !dispatcher.getDispatcherState().agentId) staleConfirmation();
+      assertConfirmed('forgetEverything', principal, expectedState, fingerprint, generation);
+    },
+    rejectBusy: staleConfirmation,
+    assertAuthorized,
+  });
 }
 
 /** For the contract fixtures, whose tokens must not change between runs. */
