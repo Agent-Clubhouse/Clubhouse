@@ -209,6 +209,14 @@ describe('IPC Channel Sync', () => {
   });
 
   describe('typed project channel contract', () => {
+    it('passes through the Git overview snapshot and manual refresh flag', async () => {
+      const snapshot = { repository: null, pullRequests: { status: 'not_git_repo', items: [] } };
+      invoke.mockResolvedValueOnce(snapshot);
+
+      await expect(api.git.projectOverview('/tmp/project', true)).resolves.toEqual(snapshot);
+      expect(invoke).toHaveBeenCalledWith(IPC.GIT.PROJECT_OVERVIEW, '/tmp/project', true);
+    });
+
     it('preserves selected and canceled responses through the preload wrapper', async () => {
       invoke.mockResolvedValueOnce('/tmp/project').mockResolvedValueOnce(null);
 

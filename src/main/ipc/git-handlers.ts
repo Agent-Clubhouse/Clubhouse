@@ -2,6 +2,7 @@ import { shell } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import * as gitService from '../services/git-service';
 import { getGithubRef } from '../services/github-ref-service';
+import { getProjectOverview } from '../services/project-overview-service';
 import type { GithubRefKind } from '../../shared/github-ref';
 import { booleanArg, stringArg } from './validation';
 import { handle } from './handle';
@@ -65,6 +66,8 @@ export function registerGitHandlers(): void {
     (dirPath, filePath, base) => deferInvocation(() => gitService.getBranchFilePatch(dirPath, filePath, base)));
 
   handle(IPC.GIT.PULL_REQUEST_INFO, [stringArg()], (dirPath) => deferInvocation(() => gitService.getPullRequestInfo(dirPath)));
+  handle(IPC.GIT.PROJECT_OVERVIEW, [stringArg(), booleanArg({ optional: true })],
+    (dirPath, forceRefresh) => deferInvocation(() => getProjectOverview(dirPath, forceRefresh)));
   handle(IPC.GIT.PUSH_BRANCH, [stringArg()], gitService.pushUpstream);
 
   // Opens only this repo's GitHub pull request or compare page (checked in openPullRequest).

@@ -2,15 +2,13 @@ import { AgentConfigRecoveryNotice } from '../../features/agents/AgentConfigReco
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAgentStore } from '../../stores/agentStore';
 import { useQuickAgentStore } from '../../stores/quickAgentStore';
-import { useUIStore } from '../../stores/uiStore';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useModelOptions } from '../../hooks/useModelOptions';
 import { useChromeStore } from '../chromeStore';
-import { openNewAgent } from '../startPage';
 import { reportChromeActionFailed, reportChromeFeature } from '../telemetry';
 import type { Agent, CompletedQuickAgent, Project } from '../../../shared/types';
-import { openGroupProjectsForProject } from '../../features/group-projects/groupProjectsNav';
 import { markdownToPlainText } from '../../utils/safe-markdown';
+import { ProjectOverviewDashboard } from './ProjectOverviewDashboard';
 
 /**
  * The project start page (docs/chrome-redesign-spec.md §2): the pane for a
@@ -107,7 +105,7 @@ function Composer({ project }: { project: Project }) {
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void start(); }
         }}
         placeholder={`What should an agent do in ${project.displayName || project.name}?`}
-        rows={4}
+        rows={2}
         className="w-full bg-ctp-mantle border border-surface-1 rounded-lg px-3 py-2.5 text-sm text-ctp-text placeholder:text-ctp-placeholder focus-ring resize-none"
       />
       {failed && (
@@ -207,32 +205,19 @@ function FinishedList({ projectId }: { projectId: string }) {
   );
 }
 
-export function ProjectStartPage({ project }: { project: Project }) {
-  const openProjectSettings = useUIStore((s) => s.openProjectSettings);
-
+export function ProjectStartPage({ project, onOpenChanges }: { project: Project; onOpenChanges?: () => void }) {
   return (
     <div className="h-full overflow-y-auto bg-ctp-base" data-testid="start-page">
       <AgentConfigRecoveryNotice projectId={project.id} projectPath={project.path} />
-      <div className="max-w-2xl mx-auto px-6 pt-16 pb-10 flex flex-col gap-8">
+      <div className="mx-auto flex max-w-6xl flex-col gap-5 px-4 pt-6 pb-8 sm:px-6">
         <div className="flex flex-col gap-3">
-          <div className="flex items-baseline gap-3">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
             <h1 className="text-lg font-semibold text-ctp-text truncate">{project.displayName || project.name}</h1>
             <span className="text-xs text-ctp-overlay1 truncate font-mono">{project.path}</span>
           </div>
           <Composer project={project} />
-          <div className="flex gap-4">
-            <button type="button" onClick={() => { openNewAgent('durable', project.id); reportChromeFeature('new_agent_open'); }} className={linkClass}>
-              New durable agent…
-            </button>
-            <button type="button" data-testid="start-page-settings" onClick={() => openProjectSettings(project.id)} className={linkClass}>
-              Project settings
-            </button>
-            {/* This project's view of Group Projects: groups verified to cover it, plus app-wide groups (#3544). */}
-            <button type="button" data-testid="start-page-group-projects" onClick={() => { openGroupProjectsForProject(project.id); }} className={linkClass}>
-              Group projects
-            </button>
-          </div>
         </div>
+        <ProjectOverviewDashboard project={project} onOpenChanges={onOpenChanges} />
         <FinishedList projectId={project.id} />
       </div>
     </div>
