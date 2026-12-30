@@ -33,20 +33,27 @@ const HLJS_KEYS = [
 ] as const satisfies readonly (keyof HljsColors)[];
 
 /**
- * The chat turn footer's own color, set for paired sides only (`.turn-footer`
- * in index.css). Unset, the footer keeps the muted text color.
+ * The chat turn footer's own colors, set for paired sides only (`.turn-footer`,
+ * `.turn-stop` and `.turn-error` in index.css). Unset, each keeps its usual color.
  */
-const TURN_FOOTER_VAR = '--turn-footer-text';
+const TURN_FOOTER_VARS = ['--turn-footer-text', '--turn-stop-text', '--turn-error-text'] as const;
 
 function mutedTextColor(colors: ThemeColors, authoredPair: boolean): string {
   return authoredPair ? colors.subtext0 : colors.overlay0;
 }
 
-/** Channels for TURN_FOOTER_VAR on a paired side, or undefined when its muted text already reads. */
-function turnFooterChannels(colors: ThemeColors, authoredPair: boolean, stops: readonly string[] = []): string | undefined {
+/** Channels for TURN_FOOTER_VARS on a paired side; one is undefined when its usual color already reads. */
+function turnFooterChannels(
+  colors: ThemeColors, authoredPair: boolean, stops: readonly string[] = [],
+): Record<(typeof TURN_FOOTER_VARS)[number], string | undefined> {
   // Every paired side is a built-in or authored palette, so no role is missing.
-  const hex = turnFooterColor(colors, mutedTextColor(colors, authoredPair), stops);
-  return hex === undefined ? undefined : hexToRgbChannels(hex);
+  const channels = (hex: string | undefined) => (hex === undefined ? undefined : hexToRgbChannels(hex));
+  const label = (color: string) => channels(turnFooterColor(colors, color, stops, color));
+  return {
+    '--turn-footer-text': channels(turnFooterColor(colors, mutedTextColor(colors, authoredPair), stops)),
+    '--turn-stop-text': label(colors.subtext0),
+    '--turn-error-text': label(colors.error),
+  };
 }
 
 /** RGB channels shared by the root and scoped themes. Only the mascot tints are optional. */
@@ -157,8 +164,11 @@ export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions):
     ? turnFooterChannels(theme.colors, isAuthoredPairPalette(theme),
       options?.experimentalGradients ? gradientBackdrops(theme.gradients?.background, theme.colors.base) : [])
     : undefined;
-  if (footer === undefined) el.style.removeProperty(TURN_FOOTER_VAR);
-  else el.style.setProperty(TURN_FOOTER_VAR, footer);
+  for (const name of TURN_FOOTER_VARS) {
+    const value = footer?.[name];
+    if (value === undefined) el.style.removeProperty(name);
+    else el.style.setProperty(name, value);
+  }
   // Classes on <html> to avoid the Windows compositing bug caused by always setting background-image: none on body.
   for (const name of ['theme-font-ui', 'theme-font-mono', 'theme-gradient-bg']) el.classList.toggle(name, vars[`--${name}`] !== undefined);
   el.classList.toggle('theme-mono', !!theme.fontOverride);
@@ -177,6 +187,7 @@ export function themeToStyleVars(theme: ThemeDefinition, options?: { pairedSide?
   const authored = isAuthoredPairPalette(theme);
   const zone = authored ? { ...theme, gradients: undefined } : withCompletePalette(theme, false);
   const { colors } = zone;
+  const footer = options?.pairedSide ? turnFooterChannels(colors, authored) : undefined;
   // React expects camelCase style properties (`colorScheme`, `accentColor`), whereas
   // custom properties (`--*`) keep their hyphenated names. Defaults that follow text
   // use the zone's own text color rather than inheriting the app theme's.
@@ -186,8 +197,8 @@ export function themeToStyleVars(theme: ThemeDefinition, options?: { pairedSide?
     ...colorVars(zone, authored),
     ...(authored ? Object.fromEntries(HLJS_KEYS.map((key) => [`--hljs-${key}`, zone.hljs[key]])) : {}),
     '--brand-codex': hexToRgbChannels(colors.brandCodex ?? colors.text),
-    // Always set: `initial` stops a zone inheriting the window's footer color.
-    [TURN_FOOTER_VAR]: (options?.pairedSide ? turnFooterChannels(colors, authored) : undefined) ?? 'initial',
+    // Always set: `initial` stops a zone inheriting the window's footer colors.
+    ...Object.fromEntries(TURN_FOOTER_VARS.map((name) => [name, footer?.[name] ?? 'initial'])),
   };
   return Object.fromEntries(Object.entries(vars).filter((entry): entry is [string, string] => entry[1] !== undefined));
 }

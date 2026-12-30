@@ -94,30 +94,33 @@ describe('zone chat colours', () => {
     }
   });
 
-  it('keeps the window footer colour out of zones, through paired mode going off and on', () => {
+  it('keeps the window footer colours out of zones, through paired mode going off and on', () => {
     const id = 'plugin:zone:footer';
     const previous = useThemeStore.getState().paired;
     const paired = { appearance: 'light' as const, side: 'light' as const };
     useThemeStore.setState({ paired });
     registerTheme({ ...BUILTIN_THEMES['catppuccin-latte'], id });
     const view = render(
-      <div style={{ '--turn-footer-text': '1 2 3' } as React.CSSProperties}>
+      <div style={{ '--turn-footer-text': '1 2 3', '--turn-stop-text': '1 2 3', '--turn-error-text': '1 2 3' } as React.CSSProperties}>
         <ZoneThemeProvider themeId="mist"><span>Paired</span></ZoneThemeProvider>
         <ZoneThemeProvider themeId={id}><span>Plugin</span></ZoneThemeProvider>
       </div>,
     );
     const zone = view.getByText('Paired').parentElement!;
     const plugin = view.getByText('Plugin').parentElement!;
-    const footer = (node: HTMLElement) => node.style.getPropertyValue('--turn-footer-text');
-    const own = hexToRgbChannels(BUILTIN_THEMES.mist.colors.subtext1);
+    const footer = (node: HTMLElement) => ['--turn-footer-text', '--turn-stop-text', '--turn-error-text']
+      .map((name) => node.style.getPropertyValue(name));
+    const reset = ['initial', 'initial', 'initial'];
+    const mist = themeToStyleVars(BUILTIN_THEMES.mist, { pairedSide: true });
+    const own = [hexToRgbChannels(BUILTIN_THEMES.mist.colors.subtext1), mist['--turn-stop-text'], mist['--turn-error-text']];
     try {
-      expect(footer(zone)).toBe(own);
-      expect(footer(plugin)).toBe('initial');
+      expect(footer(zone)).toEqual(own);
+      expect(footer(plugin)).toEqual(reset);
       act(() => useThemeStore.setState({ paired: undefined }));
-      expect(footer(zone)).toBe('initial');
-      expect(footer(plugin)).toBe('initial');
+      expect(footer(zone)).toEqual(reset);
+      expect(footer(plugin)).toEqual(reset);
       act(() => useThemeStore.setState({ paired }));
-      expect(footer(zone)).toBe(own);
+      expect(footer(zone)).toEqual(own);
       expect(view.getByText('Paired').parentElement).toBe(zone);
     } finally {
       view.unmount();

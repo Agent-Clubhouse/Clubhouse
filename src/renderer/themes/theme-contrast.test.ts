@@ -44,6 +44,21 @@ describe('turnFooterColor', () => {
     expect(turnFooterColor(changed, '#999999')).toBe('#000000');
   });
 
+  it.each(['#ff8080', '#80a0ff'])('steps a failing label from its own colour %s, not from subtext1', (role) => {
+    const dark = '#dddddd';
+    const changed = { ...colors, crust: dark };
+    const result = turnFooterColor(changed, role, [], role)!;
+    const shades = Array.from({ length: 256 }, (_, i) => mixColors(role, colors.text, i / 255));
+    const step = shades.indexOf(result);
+    expect(step).toBeGreaterThan(0);
+    expect(lowest(result, [white, dark])).toBeGreaterThanOrEqual(TURN_FOOTER_CONTRAST_FLOOR);
+    expect(lowest(shades[step - 1], [white, dark])).toBeLessThan(TURN_FOOTER_CONTRAST_FLOOR);
+  });
+
+  it('leaves a label colour that already reads alone', () => {
+    expect(turnFooterColor(colors, '#b00000', [], '#b00000')).toBeUndefined();
+  });
+
   const originals = THEME_PAIRS.flatMap((pair) => [pair.light, pair.dark])
     .filter((reference) => !reference.standIn && !reference.palette);
 
@@ -52,9 +67,13 @@ describe('turnFooterColor', () => {
     for (const { id } of originals) {
       const { colors: palette, gradients } = BUILTIN_THEMES[id];
       const stops = gradientsOn ? gradientBackdrops(gradients?.background, palette.base) : [];
-      const result = turnFooterColor(palette, palette.overlay0, stops) ?? palette.overlay0;
-      expect(lowest(result, [palette.base, palette.mantle, palette.crust, ...stops]), id)
-        .toBeGreaterThanOrEqual(TURN_FOOTER_CONTRAST_FLOOR);
+      const bgs = [palette.base, palette.mantle, palette.crust, ...stops];
+      const footer = turnFooterColor(palette, palette.overlay0, stops) ?? palette.overlay0;
+      expect(lowest(footer, bgs), id).toBeGreaterThanOrEqual(TURN_FOOTER_CONTRAST_FLOOR);
+      for (const role of [palette.subtext0, palette.error]) {
+        const label = turnFooterColor(palette, role, stops, role) ?? role;
+        expect(lowest(label, bgs), `${id} ${role}`).toBeGreaterThanOrEqual(TURN_FOOTER_CONTRAST_FLOOR);
+      }
     }
   });
 });

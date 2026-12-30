@@ -47,19 +47,21 @@ export function toolLinkColor(colors: { link: string; text: string; crust: strin
 export const TURN_FOOTER_CONTRAST_FLOOR = 4.55;
 
 /**
- * A replacement for the chat turn footer's `current` color, or undefined when
- * that already reads on what sits behind the footer: `base`, or `mantle`,
+ * A replacement for a chat turn footer text's `current` color, or undefined
+ * when that already reads on what sits behind the footer: `base`, or `mantle`,
  * `crust` and the background stops a gradient window shows through. Steps from
- * `subtext1` toward `text` just far enough; `text` itself is the limit.
+ * `start` toward `text` just far enough; `text` itself is the limit. A stop or
+ * error label starts at its current color, to keep its hue.
  */
 export function turnFooterColor(
   colors: { base: string; mantle: string; crust: string; subtext1: string; text: string },
   current: string,
   stops: readonly string[] = [],
+  start: string = colors.subtext1,
 ): string | undefined {
   const bgs = [colors.base, colors.mantle, colors.crust, ...stops];
   if (bgs.every((bg) => contrastRatio(current, bg) >= TURN_FOOTER_CONTRAST_FLOOR)) return undefined;
-  return readableShade(colors.subtext1, colors.text, bgs, TURN_FOOTER_CONTRAST_FLOOR);
+  return readableShade(start, colors.text, bgs, TURN_FOOTER_CONTRAST_FLOOR);
 }
 
 function readableShade(start: string, text: string, bgs: readonly string[], floor: number): string {

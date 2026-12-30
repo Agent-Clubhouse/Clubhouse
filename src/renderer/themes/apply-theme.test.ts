@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ThemeDefinition } from '../../shared/types';
-import { contrastRatio, gradientBackdrops, withCompletePalette } from '../../shared/theme-colors';
+import { contrastRatio, gradientBackdrops, mixColors, withCompletePalette } from '../../shared/theme-colors';
 import { THEME_PAIRS, getThemePair, themeSidePalette, type PairedAppearance, type ThemeSide } from '../../shared/theme-pairs';
 import { PAIRED_DARK_PALETTES } from '../../shared/theme-palettes/paired-dark-palettes';
 import { toolLinkColor } from './theme-contrast';
@@ -647,10 +647,13 @@ it.each(THEME_PAIRS.filter((pair) => pair.dark.palette))('keeps $name chat foreg
 
 describe('chat turn footer colour', () => {
   const FOOTER = '--turn-footer-text';
-  // Named, so that pairs added later don't change what these cases cover.
-  const authoredIds = ['sunset-beach', 'golden-hour', 'mist', 'tropical', 'harvest', 'spring-meadow', 'amber-forest',
-    'daffodil', 'pumpkin-spice'] as const;
-  const authoredPairs = authoredIds.map((id) => getThemePair(id)!);
+  const STOP = '--turn-stop-text';
+  const ERROR = '--turn-error-text';
+  const TURN_VARS = [FOOTER, STOP, ERROR];
+  // From the palettes, so that an added one is covered too.
+  const darkIds = Object.keys(PAIRED_DARK_PALETTES) as (keyof typeof PAIRED_DARK_PALETTES)[];
+  // Either side can be authored.
+  const authoredPairs = THEME_PAIRS.filter((pair) => pair.light.palette || pair.dark.palette);
   const sideOf = (pairId: string, side: ThemeSide) => {
     const reference = getThemePair(pairId)![side];
     const paired: PairedAppearance = { pairId, appearance: side, side };
@@ -669,7 +672,29 @@ describe('chat turn footer colour', () => {
   };
   const toHex = (channels: string) => '#' + channels.split(' ').map((c) => Number(c).toString(16).padStart(2, '0')).join('');
 
-  it.each(authoredIds)('resolves %s to its own authored dark palette', (id) => {
+  // White surfaces and one grey gradient stop: all three usual colors read until the stop counts.
+  const gradientOnly = () => {
+    const { theme, paired } = sideOf('mist', 'light');
+    const white = '#ffffff';
+    const grey = '#707070';
+    return {
+      paired,
+      theme: {
+        ...theme,
+        colors: {
+          ...theme.colors, base: white, mantle: white, crust: white, text: '#000000',
+          overlay0: grey, subtext0: grey, subtext1: grey, error: '#d00000',
+        },
+        gradients: { background: 'linear-gradient(#ffffff, #dddddd)' },
+      } as ThemeDefinition,
+    };
+  };
+
+  it('covers every pair that has an authored dark palette', () => {
+    expect(THEME_PAIRS.filter((pair) => pair.dark.palette).map((pair) => pair.id).sort()).toEqual([...darkIds].sort());
+  });
+
+  it.each(darkIds)('resolves %s to its own authored dark palette', (id) => {
     expect(getThemePair(id)?.dark.palette).toBe(PAIRED_DARK_PALETTES[id]);
   });
 
@@ -692,24 +717,54 @@ describe('chat turn footer colour', () => {
       const palette = JSON.stringify(theme);
       const single = apply(theme, { experimentalGradients });
       const result = apply(theme, { experimentalGradients, paired });
-      const { [FOOTER]: footer, ...others } = result.vars;
-      expect(single.removed).toContain(FOOTER);
+      const { [FOOTER]: footer, [STOP]: stop, [ERROR]: error, ...others } = result.vars;
+      expect(single.removed).toEqual(expect.arrayContaining(TURN_VARS));
       expect(others).toEqual(single.vars);
       expect(result.cache).toBe(single.cache);
       expect(JSON.stringify(theme)).toBe(palette);
 
-      // The authored dark sides already pass, so they keep their muted text.
-      expect(footer === undefined).toBe(side === 'dark');
       const { colors } = theme;
       const stops = experimentalGradients ? gradientBackdrops(theme.gradients?.background, colors.base) : [];
-      for (const bg of [colors.base, colors.mantle, colors.crust, ...stops]) {
-        expect(contrastRatio(toHex(footer ?? result.vars['--ctp-muted-text']), bg)).toBeGreaterThanOrEqual(4.55);
+      const backdrops = [colors.base, colors.mantle, colors.crust, ...stops];
+      const reads = (color: string) => backdrops.every((bg) => contrastRatio(color, bg) >= 4.55);
+      const muted = toHex(result.vars['--ctp-muted-text']);
+      expect(footer === undefined).toBe(reads(muted));
+      expect(reads(footer === undefined ? muted : toHex(footer))).toBe(true);
+      // An authored dark side already reads, and the original light side beside it
+      // needs the change. An authored light side goes by its own contrast alone.
+      if (pair.dark.palette && !(side === 'light' && pair.light.palette)) {
+        expect(footer === undefined).toBe(side === 'dark');
+      }
+      for (const [label, token] of [[stop, '--ctp-subtext0'], [error, '--ctp-error']]) {
+        const usual = toHex(result.vars[token]);
+        // Set only where the usual color fails, and then a shade between it and text.
+        expect(label === undefined, token).toBe(reads(usual));
+        expect(reads(label === undefined ? usual : toHex(label)), token).toBe(true);
+        if (label !== undefined) {
+          expect(Array.from({ length: 256 }, (_, i) => mixColors(usual, colors.text, i / 255)), token).toContain(toHex(label));
+        }
       }
     });
   });
 
-  it('clears the colour for every unpaired state, and sets it again on reactivation', () => {
-    const { theme, paired } = sideOf('mist', 'light');
+  it('counts the enabled background gradient stops for all three colors', () => {
+    const { theme, paired } = gradientOnly();
+    const off = apply(theme, { paired });
+    const on = apply(theme, { paired, experimentalGradients: true });
+    for (const name of TURN_VARS) {
+      expect(off.vars[name], name).toBeUndefined();
+      expect(off.removed, name).toContain(name);
+      expect(on.vars[name], name).toBeDefined();
+      expect(contrastRatio(toHex(on.vars[name]), '#dddddd'), name).toBeGreaterThanOrEqual(4.55);
+    }
+    expect(on.cache).toBeDefined();
+    expect(on.cache).not.toContain('--turn-');
+  });
+
+  it('clears the colours for every unpaired state, and sets them again on reactivation', () => {
+    const { theme, paired } = gradientOnly();
+    const show = (shown: ThemeDefinition, selection?: PairedAppearance) =>
+      apply(shown, { paired: selection, experimentalGradients: true });
     const plugin = { ...theme, id: 'plugin:local:palette' } as ThemeDefinition;
     const off: [string, ThemeDefinition, PairedAppearance | undefined][] = [
       ['single or paused', theme, undefined],
@@ -718,12 +773,16 @@ describe('chat turn footer colour', () => {
       ['a plugin theme', plugin, paired],
     ];
     for (const [state, shown, selection] of off) {
-      expect(apply(theme, { paired }).vars[FOOTER], state).toBeDefined();
-      const result = apply(shown, { paired: selection });
-      expect(result.vars[FOOTER], state).toBeUndefined();
-      expect(result.removed, state).toContain(FOOTER);
+      const active = show(theme, paired).vars;
+      const result = show(shown, selection);
+      for (const name of TURN_VARS) {
+        expect(active[name], `${state} ${name}`).toBeDefined();
+        expect(result.vars[name], `${state} ${name}`).toBeUndefined();
+        expect(result.removed, `${state} ${name}`).toContain(name);
+      }
     }
-    expect(apply(theme, { paired }).vars[FOOTER]).toBeDefined();
+    const again = show(theme, paired).vars;
+    for (const name of TURN_VARS) expect(again[name], name).toBeDefined();
   });
 
   it('gives a paired zone its own colour and resets every other zone', () => {
@@ -732,5 +791,14 @@ describe('chat turn footer colour', () => {
     expect(themeToStyleVars(theme)[FOOTER]).toBe('initial');
     expect(themeToStyleVars(theme, { pairedSide: false })[FOOTER]).toBe('initial');
     expect(themeToStyleVars(sideOf('mist', 'dark').theme, { pairedSide: true })[FOOTER]).toBe('initial');
+
+    // Zones paint no gradient, so its stop doesn't count; a dim surface does.
+    const flat = gradientOnly().theme;
+    const dim = { ...flat, colors: { ...flat.colors, crust: '#dddddd' } };
+    for (const name of TURN_VARS) {
+      expect(themeToStyleVars(flat, { pairedSide: true })[name], name).toBe('initial');
+      expect(themeToStyleVars(dim, { pairedSide: true })[name], name).toMatch(/^\d+ \d+ \d+$/);
+      expect(themeToStyleVars(dim)[name], name).toBe('initial');
+    }
   });
 });

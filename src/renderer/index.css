@@ -156,12 +156,19 @@ select:not([multiple]):not([size]):not(.select-native) {
 }
 
 /*
- * The chat turn footer's small text. Paired sides set --turn-footer-text where
- * muted text reads too faintly; otherwise this is the muted text color. Outside
- * any layer so it wins over the text-ctp-muted-text utility.
+ * The chat turn footer's small text and its stop or error label. Paired sides
+ * set a variable where the usual color reads too faintly; otherwise these are
+ * the muted text, subtext0 and error colors. Outside any layer so they win over
+ * the text-ctp-* utilities.
  */
 .turn-footer {
   color: rgb(var(--turn-footer-text, var(--ctp-muted-text, var(--ctp-overlay0))));
+}
+.turn-stop {
+  color: rgb(var(--turn-stop-text, var(--ctp-subtext0)));
+}
+.turn-error {
+  color: rgb(var(--turn-error-text, var(--ctp-error)));
 }
 
 /*
