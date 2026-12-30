@@ -63,7 +63,8 @@ describe('theme picker with 56 built-ins and plugin themes (#2754)', () => {
       expect(cards()).toHaveLength(39 + pluginIds.length);
       const goldenHour = screen.getByTestId('theme-card-pair:golden-hour');
       expect(goldenHour).not.toHaveTextContent('stand-in');
-      expect(screen.getByTestId('theme-card-pair:terminal')).toHaveTextContent('Light uses Spring Meadow as a stand-in');
+      expect(screen.getByTestId('theme-card-pair:terminal')).not.toHaveTextContent('stand-in');
+      expect(screen.getByTestId('theme-card-pair:seattle')).toHaveTextContent('Light uses Golden Hour as a stand-in');
       expect(goldenHour).toHaveAttribute('aria-pressed', 'true');
       expect(screen.getByTestId('theme-card-pair:daffodil')).toHaveAttribute('aria-pressed', 'false');
       fireEvent.change(search(), { target: { value: 'Polar Night' } });
