@@ -167,6 +167,7 @@ vi.mock('./dispatcher/dispatcher-forget', () => {
         forgetEverything: async () => { forgets++; return { removed: 1, heldNews: 0 }; },
         getForgetGeneration: () => forgets,
         forgetScopeFingerprint: async () => (forgets ? 'scope-after-forget' : 'scope-before-forget'),
+        readForgetPlan: async () => ({ fingerprint: forgets ? 'scope-after-forget' : 'scope-before-forget' }),
     };
 });
 vi.mock('./dispatcher/dispatcher-usage', () => ({

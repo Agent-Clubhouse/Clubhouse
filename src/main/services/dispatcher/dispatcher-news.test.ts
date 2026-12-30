@@ -6,8 +6,22 @@ import * as path from 'path';
 
 const h = vi.hoisted(() => ({
   base: '',
+  /** How many of the next looks at the data folder fail, for a reason other than it being missing. */
+  statFailures: 0,
   delivery: null as null | ((report: unknown) => unknown),
 }));
+
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  const statSync = ((...args: Parameters<typeof actual.statSync>) => {
+    if (args[0] === h.base && h.statFailures > 0) {
+      h.statFailures--;
+      throw Object.assign(new Error('Folder temporarily unavailable'), { code: 'EIO' });
+    }
+    return actual.statSync(...args);
+  }) as typeof actual.statSync;
+  return { ...actual, statSync, default: { ...actual, statSync } };
+});
 
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => h.base }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
@@ -21,7 +35,7 @@ vi.mock('./dispatcher-channel', () => ({
 }));
 
 import {
-  _resetDispatcherNewsForTesting, _whenNewsSavedForTesting, createGroupChatDelivery, getNewsStatePath, forgetHeldNews, heldNews, installGroupChat,
+  _resetDispatcherNewsForTesting, _whenNewsSavedForTesting, assertHeldNewsFolder, createGroupChatDelivery, getNewsStatePath, forgetHeldNews, heldNews, installGroupChat,
   type ChatDecision, type ChatHold, type ChatMessage, type GroupChatDeps,
 } from './dispatcher-news';
 import { recordAgentMessage } from './dispatcher-news-inbox';
@@ -33,6 +47,9 @@ import { groupChatMessage } from '../../../shared/dispatcher-group-chat';
 import { captureEvents, type EventCapture } from '../../telemetry/__test-utils__/event-capture';
 
 const T0 = 1_700_000_000_000;
+/** The refusal for a folder known to be another one, and for one that can't be checked. */
+const CHANGED = /^The Clubhouse folder changed while Dispatcher news was unsaved\./;
+const UNVERIFIED = 'Clubhouse can’t check the data folder. Restore access and try again before restarting so you don’t lose unsaved news.';
 let now = T0;
 
 h.base = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-news-test-'));
@@ -76,6 +93,7 @@ function shown(decision: ChatDecision): ChatMessage {
 }
 
 beforeEach(async () => {
+  h.statFailures = 0;
   await _resetDispatcherNewsForTesting();
   await _resetDispatcherRequestsForTesting();
   fs.rmSync(getNewsStatePath(), { force: true });
@@ -454,6 +472,298 @@ describe('state', () => {
     expect(h.delivery).toBeTypeOf('function');
     await _resetDispatcherNewsForTesting();
     expect(h.delivery).toBeNull();
+  });
+});
+
+describe('the data folder changes under the news in memory', () => {
+  const root = h.base;
+  afterEach(() => { h.base = root; });
+  const held = () => heldNews().map((n) => n.text);
+  const file = (dir: string) => path.join(dir, 'dispatcher-news.json');
+  let n = 0;
+
+  /** The configured path is an alias of `first`; `second` has news of its own. */
+  function folders() {
+    const first = fs.mkdtempSync(path.join(root, 'first-'));
+    const second = fs.mkdtempSync(path.join(root, 'second-'));
+    const alias = path.join(root, `alias-${++n}`);
+    fs.writeFileSync(file(second), JSON.stringify({ held: [{ text: 'B held.', at: T0 }], shown: [] }));
+    fs.symlinkSync(first, alias, 'junction');
+    h.base = alias;
+    const pointTo = (target: string) => {
+      fs.unlinkSync(alias);
+      fs.symlinkSync(target, alias, 'junction');
+    };
+    return { first, second, swap: () => pointTo(second), restore: () => pointTo(first) };
+  }
+
+  it('takes no report or check-in while it holds another folder\'s unsaved news', async () => {
+    const { first, second, swap, restore } = folders();
+    const deliver = createGroupChatDelivery(deps().deps);
+    const saved = (dir: string) => (JSON.parse(fs.readFileSync(file(dir), 'utf8')) as { held: Array<{ text: string }> }).held.map((n) => n.text);
+    const rename = fs.promises.rename;
+    const spy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (path.basename(String(to)) === 'dispatcher-news.json') throw new Error('disk full');
+      await rename(from, to);
+    });
+    try {
+      await deliver({ message: 'A held.', from: 'api-lead', kind: 'routine' });
+      await _whenNewsSavedForTesting();
+    } finally {
+      spy.mockRestore();
+    }
+    const before = fs.readFileSync(file(second), 'utf8');
+    swap();
+
+    await expect(deliver({ message: 'For the second folder.', from: 'api-lead', kind: 'routine' })).rejects.toThrow('folder changed');
+    await expect(deliver({ message: 'What changed.', kind: 'check_in' })).rejects.toThrow('folder changed');
+    await expect(assertHeldNewsFolder()).rejects.toThrow(CHANGED);
+    await expect(forgetHeldNews()).rejects.toThrow(CHANGED);
+    // While it can't be checked, nothing says it changed.
+    h.statFailures = Infinity;
+    await expect(assertHeldNewsFolder()).rejects.toThrow(UNVERIFIED);
+    await expect(forgetHeldNews()).rejects.toThrow(UNVERIFIED);
+    h.statFailures = 0;
+    await _whenNewsSavedForTesting();
+    expect(held()).toEqual(['A held.']);
+    expect(fs.readFileSync(file(second), 'utf8')).toBe(before);
+    expect(fs.existsSync(file(first))).toBe(false);
+
+    // Restored, the next report saves the first folder's own news and nothing else.
+    restore();
+    await deliver({ message: 'Back.', from: 'api-lead', kind: 'routine' });
+    await _whenNewsSavedForTesting();
+    expect(saved(first)).toEqual(['A held.', 'Back.']);
+    expect(fs.readFileSync(file(second), 'utf8')).toBe(before);
+  });
+
+  it('reads the new folder and writes only there', async () => {
+    const { first, second, swap } = folders();
+    const deliver = createGroupChatDelivery(deps().deps);
+    await deliver({ message: 'A held.', from: 'api-lead', kind: 'routine' });
+    await _whenNewsSavedForTesting();
+    const before = fs.readFileSync(file(first), 'utf8');
+    swap();
+
+    await deliver({ message: 'New report.', from: 'api-lead', kind: 'routine' });
+    await _whenNewsSavedForTesting();
+    expect(held()).toEqual(['B held.', 'New report.']);
+    expect(JSON.parse(fs.readFileSync(file(second), 'utf8')).held).toHaveLength(2);
+    expect(fs.readFileSync(file(first), 'utf8')).toBe(before);
+  });
+
+  it('doesn\'t put back into the new folder what a check-in took from the old one', async () => {
+    const { second, swap } = folders();
+    const deliver = createGroupChatDelivery(deps().deps);
+    await deliver({ message: 'A held.', from: 'api-lead', kind: 'routine' });
+    const checkIn = shown(await deliver({ message: 'One thing changed.', kind: 'check_in' }));
+    await _whenNewsSavedForTesting();
+    const before = fs.readFileSync(file(second), 'utf8');
+    swap();
+
+    checkIn.notDelivered!();
+    await _whenNewsSavedForTesting();
+    expect(held()).toEqual(['B held.']);
+    expect(fs.readFileSync(file(second), 'utf8')).toBe(before);
+  });
+
+  const inFile = (dir: string) => (JSON.parse(fs.readFileSync(file(dir), 'utf8')) as { held: Array<{ text: string }> }).held.map((n) => n.text);
+
+  /** A check-in takes 'A held.', and the path leads to the second folder and back before delivery fails. */
+  async function checkInThenAway() {
+    const paths = folders();
+    const deliver = createGroupChatDelivery(deps().deps);
+    await deliver({ message: 'A held.', from: 'api-lead', kind: 'routine' });
+    const checkIn = shown(await deliver({ message: 'One thing changed.', kind: 'check_in' }));
+    await _whenNewsSavedForTesting();
+    const away = () => { paths.swap(); expect(held()).toEqual(['B held.']); };
+    const back = () => { paths.restore(); expect(held()).toEqual([]); };
+    return { ...paths, deliver, checkIn, away, back };
+  }
+
+  it('holds again what a check-in took once the path leads back to its folder', async () => {
+    const { first, second, checkIn, away, back } = await checkInThenAway();
+    const before = fs.readFileSync(file(second), 'utf8');
+    away();
+    back();
+
+    checkIn.notDelivered!();
+    checkIn.notDelivered!();
+    await _whenNewsSavedForTesting();
+    expect(held()).toEqual(['A held.']);
+    expect(inFile(first)).toEqual(['A held.']);
+    expect(fs.readFileSync(file(second), 'utf8')).toBe(before);
+  });
+
+  it.each([false, true])('holds news once when it was reported again meanwhile (path moved: %s)', async (moved) => {
+    const { first, deliver, checkIn, away, back } = await checkInThenAway();
+    if (moved) { away(); back(); }
+    await deliver({ message: 'A held.', from: 'api-lead', kind: 'routine' });
+    await deliver({ message: 'Docs merged.', from: 'api-lead', kind: 'routine' });
+
+    checkIn.notDelivered!();
+    await _whenNewsSavedForTesting();
+    expect(held()).toEqual(['A held.', 'Docs merged.']);
+    expect(inFile(first)).toEqual(['A held.', 'Docs merged.']);
+  });
+
+  it.each(['before leaving', 'in the other folder', 'after returning'])('doesn\'t hold again after news was forgotten %s', async (when) => {
+    const { first, checkIn, away, back } = await checkInThenAway();
+    if (when === 'before leaving') await forgetHeldNews();
+    away();
+    if (when === 'in the other folder') expect(await forgetHeldNews()).toBe(1);
+    back();
+    if (when === 'after returning') await forgetHeldNews();
+
+    checkIn.notDelivered!();
+    await _whenNewsSavedForTesting();
+    expect(held()).toEqual([]);
+    expect(inFile(first)).toEqual([]);
+  });
+
+  it('doesn\'t hold again into the same folder once its file no longer records the check-in', async () => {
+    const { first, checkIn, away, back } = await checkInThenAway();
+    away();
+    fs.writeFileSync(file(first), JSON.stringify({ held: [], shown: [] }));
+    back();
+    const before = fs.readFileSync(file(first), 'utf8');
+
+    checkIn.notDelivered!();
+    await _whenNewsSavedForTesting();
+    expect(held()).toEqual([]);
+    expect(fs.readFileSync(file(first), 'utf8')).toBe(before);
+  });
+
+  it('never holds it in another folder, even one with a copy of the file', async () => {
+    const { first, second, checkIn, away } = await checkInThenAway();
+    // The second folder's file records the same check-in, so only the folder tells them apart.
+    const copied = JSON.stringify({ ...JSON.parse(fs.readFileSync(file(first), 'utf8')), held: [{ text: 'B held.', at: T0 }] });
+    fs.writeFileSync(file(second), copied);
+    away();
+
+    checkIn.notDelivered!();
+    await _whenNewsSavedForTesting();
+    expect(held()).toEqual(['B held.']);
+    expect(fs.readFileSync(file(second), 'utf8')).toBe(copied);
+  });
+
+  it('lets news shown right away be sent again once the path leads back', async () => {
+    const { swap, restore } = folders();
+    const deliver = createGroupChatDelivery(deps().deps);
+    const report = { message: 'Can I merge?', from: 'api-lead', kind: 'needs_user' } as const;
+    const message = shown(await deliver(report));
+    await _whenNewsSavedForTesting();
+    swap();
+    expect(held()).toEqual(['B held.']);
+    restore();
+    expect(held()).toEqual([]);
+
+    message.notDelivered!();
+    expect(isChatHold(await deliver(report))).toBe(false);
+  });
+
+  it('binds a folder it made on the next save when it couldn\'t be checked at first', async () => {
+    h.base = path.join(root, 'checked-later');
+    const deliver = createGroupChatDelivery(deps().deps);
+    const mkdir = fs.promises.mkdir;
+    const spy = vi.spyOn(fs.promises, 'mkdir').mockImplementation(async (target, options) => {
+      const made = await mkdir(target, options);
+      h.statFailures = 1;
+      return made;
+    });
+    try {
+      await deliver({ message: 'First.', from: 'api-lead', kind: 'routine' });
+      await _whenNewsSavedForTesting();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(h.statFailures).toBe(0);
+    expect(fs.existsSync(file(h.base))).toBe(false);
+    await expect(forgetHeldNews()).rejects.toThrow(UNVERIFIED);
+
+    await deliver({ message: 'Second.', from: 'api-lead', kind: 'routine' });
+    await _whenNewsSavedForTesting();
+    expect(inFile(h.base)).toEqual(['First.', 'Second.']);
+    expect(await forgetHeldNews()).toBe(2);
+  });
+
+  it('says the folder changed when one with news of its own is made before the first save', async () => {
+    h.base = path.join(root, 'made-with-news');
+    const deliver = createGroupChatDelivery(deps().deps);
+    const theirs = JSON.stringify({ held: [], shown: [] });
+    const mkdir = fs.promises.mkdir;
+    const spy = vi.spyOn(fs.promises, 'mkdir').mockImplementation(async (target, options) => {
+      await mkdir(target, options);
+      fs.writeFileSync(file(h.base), theirs);
+      return undefined;
+    });
+    try {
+      await deliver({ message: 'First.', from: 'api-lead', kind: 'routine' });
+      await _whenNewsSavedForTesting();
+    } finally {
+      spy.mockRestore();
+    }
+    await expect(deliver({ message: 'Second.', from: 'api-lead', kind: 'routine' })).rejects.toThrow(CHANGED);
+    await expect(forgetHeldNews()).rejects.toThrow(CHANGED);
+    expect(fs.readFileSync(file(h.base), 'utf8')).toBe(theirs);
+  });
+
+  it('makes a folder that isn\'t there yet', async () => {
+    h.base = path.join(root, 'not-yet');
+    expect(held()).toEqual([]);
+    await createGroupChatDelivery(deps().deps)({ message: 'Lint is green.', from: 'api-lead', kind: 'routine' });
+    await _whenNewsSavedForTesting();
+    expect(JSON.parse(fs.readFileSync(file(h.base), 'utf8')).held).toHaveLength(1);
+    expect(held()).toEqual(['Lint is green.']);
+  });
+});
+
+describe('the data folder can\'t be checked when the news is first read', () => {
+  const onDisk = JSON.stringify({ held: [{ text: 'Saved held.', at: T0 }], shown: [{ text: 'Saved shown.', at: T0 }] });
+  const bytes = () => fs.readFileSync(getNewsStatePath(), 'utf8');
+  const texts = () => {
+    const state = JSON.parse(bytes()) as { held: Array<{ text: string }>; shown: Array<{ text: string }> };
+    return { held: state.held.map((n) => n.text), shown: state.shown.map((n) => n.text) };
+  };
+  beforeEach(() => fs.writeFileSync(getNewsStatePath(), onDisk));
+
+  it.each([['once', 1], ['until it recovers', Infinity]])('keeps the saved news and adds what came in meanwhile (fails %s)', async (_, failures) => {
+    const deliver = createGroupChatDelivery(deps().deps);
+    h.statFailures = failures;
+    await deliver({ message: 'First.', from: 'api-lead', kind: 'routine' });
+    if (failures === Infinity) await deliver({ message: 'Second.', from: 'api-lead', kind: 'routine' });
+    await _whenNewsSavedForTesting();
+    expect(bytes()).toBe(onDisk);
+
+    h.statFailures = 0;
+    if (failures !== Infinity) await deliver({ message: 'Second.', from: 'api-lead', kind: 'routine' });
+    expect(heldNews().map((n) => n.text)).toEqual(['Saved held.', 'First.', 'Second.']);
+    await _whenNewsSavedForTesting();
+    expect(texts()).toEqual({ held: ['Saved held.', 'First.', 'Second.'], shown: ['Saved shown.'] });
+    expect(await deliver({ message: 'Saved shown.', kind: 'needs_user' })).toMatchObject({ hold: 'never' });
+  });
+
+  it('neither clears nor writes over the file while it still can\'t be checked, then clears it all', async () => {
+    const deliver = createGroupChatDelivery(deps().deps);
+    // Earlier cases leave a damaged copy here, so compare with what is there now.
+    const newsFiles = () => fs.readdirSync(h.base).filter((name) => name.includes('dispatcher-news.json'));
+    const files = newsFiles();
+    h.statFailures = Infinity;
+    await expect(assertHeldNewsFolder()).rejects.toThrow(UNVERIFIED);
+    await deliver({ message: 'First.', from: 'api-lead', kind: 'routine' });
+    await expect(assertHeldNewsFolder()).rejects.toThrow(UNVERIFIED);
+    await expect(forgetHeldNews()).rejects.toThrow(UNVERIFIED);
+    await _whenNewsSavedForTesting();
+    expect(bytes()).toBe(onDisk);
+    expect(newsFiles()).toEqual(files);
+
+    h.statFailures = 0;
+    expect(await forgetHeldNews()).toBe(2);
+    expect(texts()).toEqual({ held: [], shown: ['Saved shown.'] });
+    // Nothing forgotten comes back with a later report.
+    await deliver({ message: 'After.', from: 'api-lead', kind: 'routine' });
+    await _whenNewsSavedForTesting();
+    expect(texts()).toEqual({ held: ['After.'], shown: ['Saved shown.'] });
   });
 });
 

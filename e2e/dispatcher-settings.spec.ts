@@ -190,21 +190,32 @@ test('Settings > Dispatcher: identity, behavior, connected agents, and Forget ev
   await fs.promises.writeFile(path.join(memoryDir(), 'topics', 'release.md'), 'Status: confirmed\n\nShip 1.0 on Friday.\n');
   await fs.promises.writeFile(path.join(memoryDir(), 'agents', 'conductor.md'), '## Card\nOwns releases.\n');
   await fs.promises.appendFile(path.join(memoryDir(), 'index.md'), '\n- topics/release.md: ship 1.0 on Friday\n');
+  const damagedCopy = path.join(baseDir(), 'dispatcher-news.json.corrupt-4242-0');
+  const unrelated = damagedCopy + '.txt';
+  await fs.promises.writeFile(damagedCopy, 'synthetic damaged news', { flag: 'wx' });
+  await fs.promises.writeFile(unrelated, 'unrelated notes', { flag: 'wx' });
   const actionsBefore = await w.evaluate(() => window.clubhouse.actions.list()) as unknown[];
   const coordinatorRecord = await fs.promises.readFile(path.join(dispatcherDir(), '.clubhouse', 'agents.json'), 'utf8');
 
   await w.locator('[data-testid="dispatcher-forget"]').click();
   const dialog = w.getByRole('dialog');
   await expect(dialog).toContainText('Forget everything?');
-  await expect(dialog).toContainText('Your agents, connections, Actions and its chat stay.');
+  await expect(dialog).toContainText('any news waiting for the next check-in.');
+  await expect(dialog).toContainText('Clubhouse removes old damaged copies when it’s safe and tells you if any remain.');
+  await expect(dialog).toContainText('Your agents, connections, Actions, settings and its chat stay.');
+  await expect(dialog).toContainText('To start the chat over too, use Start new chat in its menu.');
+  await expect(dialog).not.toContainText('single link');
   // Cancel forgets nothing.
   await w.locator('[data-testid="confirm-destructive-cancel"]').click();
   expect(fs.existsSync(path.join(memoryDir(), 'topics', 'release.md'))).toBe(true);
+  expect(await fs.promises.readFile(damagedCopy, 'utf8')).toBe('synthetic damaged news');
 
   await w.locator('[data-testid="dispatcher-forget"]').click();
   await w.locator('[data-testid="confirm-destructive-confirm"]').click();
   await expect(w.locator('[data-testid="dispatcher-forget-done"]')).toHaveText('Rosie starts over with an empty memory.');
   expect(fs.existsSync(path.join(memoryDir(), 'topics', 'release.md'))).toBe(false);
+  await expect(fs.promises.lstat(damagedCopy)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await fs.promises.readFile(unrelated, 'utf8')).toBe('unrelated notes');
   expect(fs.existsSync(path.join(memoryDir(), 'agents', 'conductor.md'))).toBe(false);
   expect(fs.existsSync(path.join(memoryDir(), 'index.md'))).toBe(true);
   await expect.poll(async () => (await readJson<{ held: unknown[] }>(path.join(baseDir(), 'dispatcher-news.json'))).held).toEqual([]);

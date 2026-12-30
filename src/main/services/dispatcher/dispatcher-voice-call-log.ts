@@ -366,14 +366,37 @@ export function clearCallJournal(callId: string): Promise<void> {
   });
 }
 
+/** Wait before acquiring the memory gate since queued journal saves use that gate. */
+export function drainCallJournal(): Promise<void> {
+  return enqueueJournal.settled();
+}
+
+/** Inspect the journal under the reset gate without marking any calls forgotten yet. */
+export async function prepareForgetCallJournal(file: string, failures: unknown[]): Promise<(cutoff: number) => void> {
+  let call: VoiceCallLog | null | undefined;
+  try {
+    call = await journalCallToForget(file);
+  } catch (err) {
+    // telemetry-exempt: an authorized reset reports this after attempting the remaining cleanup.
+    failures.push(err);
+  }
+  return (cutoff) => {
+    forgottenAt = cutoff;
+    if (call) journalDone.add(call.callId);
+  };
+}
+
+async function journalCallToForget(file: string): Promise<VoiceCallLog | null | undefined> {
+  if (!await dispatcherDirectoryExists()) return;
+  const stat = await orIfMissing(fsp.lstat(file), null);
+  if (stat?.isFile()) return readJournal(await readIfExists(file));
+}
+
 /** Drain queued saves and stop this call from restoring memory after Forget everything. */
 export function forgetCallJournal(file: string = callJournalPath()): Promise<void> {
   forgottenAt = Date.now();
   return enqueueJournal(async () => {
-    if (!await dispatcherDirectoryExists()) return;
-    const stat = await orIfMissing(fsp.lstat(file), null);
-    if (!stat?.isFile()) return;
-    const call = readJournal(await readIfExists(file));
+    const call = await journalCallToForget(file);
     if (call) journalDone.add(call.callId);
   });
 }

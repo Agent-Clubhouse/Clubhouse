@@ -144,6 +144,8 @@ export async function writeStateFileWithBackup(file: string, body: string, optio
   await replaceFile(file, body, options.mode, options.precondition, options.options);
 }
 
+export const DEFAULT_SET_ASIDE_ATTEMPTS = 100;
+
 export interface StateFileSetAsideOptions {
   /** Attempt 0 is the exact legacy name; subsequent attempts must choose other names. */
   setAsidePath(attempt: number): string;
@@ -157,7 +159,7 @@ export interface StateFileSetAsideOptions {
  * A failed move removes only this operation's reservation and propagates.
  */
 export function setAsideStateFileSync(file: string, options: StateFileSetAsideOptions): string {
-  for (let attempt = 0; attempt < (options.maxAttempts ?? 100); attempt++) {
+  for (let attempt = 0; attempt < (options.maxAttempts ?? DEFAULT_SET_ASIDE_ATTEMPTS); attempt++) {
     const target = options.setAsidePath(attempt);
     if (target === file) throw new Error('Set-aside path must differ from the primary');
     let handle: number;
@@ -181,7 +183,7 @@ export function setAsideStateFileSync(file: string, options: StateFileSetAsideOp
 }
 
 export async function setAsideStateFile(file: string, options: StateFileSetAsideOptions): Promise<string> {
-  for (let attempt = 0; attempt < (options.maxAttempts ?? 100); attempt++) {
+  for (let attempt = 0; attempt < (options.maxAttempts ?? DEFAULT_SET_ASIDE_ATTEMPTS); attempt++) {
     const target = options.setAsidePath(attempt);
     if (target === file) throw new Error('Set-aside path must differ from the primary');
     let handle: fs.promises.FileHandle;

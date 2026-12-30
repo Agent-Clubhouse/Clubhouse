@@ -7,6 +7,7 @@ import type { MobileGrantRequest } from '../../../shared/mobile-control';
 import type { RemoteAppSetting, RemoteAppSettings } from '../../../shared/remote-app-settings';
 import { RemoteUsageSettingsView } from './RemoteSettingsPages';
 import type { UsageSummary } from '../../../shared/usage-summary';
+import { RemoteDispatcherSettingsView } from './RemoteDispatcherSettingsView';
 import { MainContentView, SettingsPage } from '../../panels/MainContentView';
 import { SettingsNav } from '../../chrome/sidebar/SettingsNav';
 import { useUIStore } from '../../stores/uiStore';
@@ -424,6 +425,69 @@ describe('Remote Dispatcher page inside regular Settings (#4700)', () => {
     expect(remoteCommand).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByTestId('confirm-destructive-confirm'));
     await waitFor(() => expect(remoteCommand).toHaveBeenLastCalledWith('mini', { type: 'dispatcher.forgetEverything', expectedState: 'forget-token' }));
+  });
+
+  it.each([
+    { label: 'Forget everything', action: 'forgetEverything' as const, token: 'forget-token' },
+    { label: 'Clear chat', action: 'clearChat' as const, token: 'clear-token' },
+  ])('keeps the reviewed token for $label across a settings refresh', async ({ label, action, token }) => {
+    render(<MainContentView />);
+    fireEvent.click(await screen.findByRole('button', { name: label }));
+    fireEvent.click(screen.getByTestId('confirm-destructive-cancel'));
+    expect(remoteCommand).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: label }));
+    if (action === 'forgetEverything') {
+      expect(screen.getByText(/This removes the Dispatcher’s memory and any news waiting for the next check-in from that computer\. If that computer supports it, Clubhouse removes old damaged copies when it’s safe and tells you if any remain\. This cannot be undone/)).toBeInTheDocument();
+    }
+    const refreshed = dispatcherData();
+    refreshed.identity.name.value = 'Refreshed host name';
+    refreshed[action].expectedState = 'refreshed-token';
+    vi.mocked(remoteRead).mockResolvedValue(refreshed as never);
+    fireEvent.click(screen.getByText('Refresh host settings'));
+    await waitFor(() => expect(screen.getByDisplayValue('Refreshed host name')).toBeInTheDocument());
+
+    vi.mocked(remoteCommand).mockRejectedValueOnce(Object.assign(new Error('This changed since you were asked. Check again and confirm.'), { code: 'stale_state' }));
+    fireEvent.click(screen.getByTestId('confirm-destructive-confirm'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('This changed since you were asked.');
+    expect(remoteCommand).toHaveBeenCalledTimes(1);
+    expect(remoteCommand).toHaveBeenCalledWith('mini', { type: `dispatcher.${action}`, expectedState: token });
+  });
+
+  it('refuses the open confirmation when another host takes its place', async () => {
+    const { rerender } = render(<RemoteDispatcherSettingsView satelliteId="mini" hostName="Mac Mini" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Forget everything' }));
+    const next = dispatcherData();
+    next.identity.name.value = 'Second host';
+    vi.mocked(remoteRead).mockResolvedValue(next as never);
+    rerender(<RemoteDispatcherSettingsView satelliteId="studio" hostName="Mac Studio" />);
+    await screen.findByDisplayValue('Second host');
+    fireEvent.click(screen.getByTestId('confirm-destructive-confirm'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Reload the host settings before confirming this action.');
+    expect(remoteCommand).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('explains a null Forget everything token with Dispatcher enabled: %s', async (enabled) => {
+    vi.mocked(remoteRead).mockResolvedValueOnce((enabled
+      ? { ...dispatcherData(), forgetEverything: { expectedState: null } }
+      : { error: 'dispatcher_off', forgetEverything: { expectedState: null } }) as never);
+    render(<MainContentView />);
+
+    expect(await screen.findByRole('button', { name: 'Forget everything' })).toBeDisabled();
+    expect(screen.getByText('Forget everything is currently unavailable. Refresh host settings to check again.')).toBeInTheDocument();
+    if (enabled) expect(screen.getByRole('button', { name: 'Clear chat' })).toBeEnabled();
+  });
+
+  it('shows a host warning about retained copies only for a confirmed memory reset', async () => {
+    render(<MainContentView />);
+    const button = await screen.findByRole('button', { name: 'Forget everything' });
+    expect(screen.getByText(/Clears the Dispatcher’s memory on that computer and any news waiting for its next check-in\. If that computer supports it, Clubhouse removes old damaged copies when it’s safe and tells you if any remain\./)).toBeVisible();
+    vi.mocked(remoteCommand).mockResolvedValueOnce({ removed: 1, heldNews: 0, damagedCopiesKept: true });
+    fireEvent.click(button);
+    expect(screen.queryByText(/left some old copies/)).toBeNull();
+    fireEvent.click(screen.getByTestId('confirm-destructive-confirm'));
+    expect(await screen.findByText(/memory was reset on that computer/)).toHaveTextContent('Clubhouse left some old copies in place because it couldn’t remove them safely.');
+    expect(remoteCommand).toHaveBeenCalledWith('mini', { type: 'dispatcher.forgetEverything', expectedState: 'forget-token' });
   });
 
   it('reads a new confirmation after a reset that failed, so the next try works (#6754)', async () => {

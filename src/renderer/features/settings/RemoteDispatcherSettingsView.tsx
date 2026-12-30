@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useBusy } from '../../hooks/useSaving';
+import { remoteDamagedCopyNotice } from '../../../shared/dispatcher-settings-page';
 import type { MobileDispatcherSettings } from '../../../main/services/mobile-dispatcher-settings';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { remoteCommand, remoteRead } from '../../services/remote-commands';
@@ -75,7 +76,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
   const { busy, error, setError, run } = useBusy();
   const [notice, setNotice] = useState<string | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<'clearChat' | 'forgetEverything' | null>(null);
+  const [confirm, setConfirm] = useState<{ action: 'clearChat' | 'forgetEverything'; expectedState: string; host: string } | null>(null);
 
   const pickRole = (value: MobileDispatcherSettings, id: string) => {
     const pick = value.models.roles.find((item) => item.id === id)?.pick;
@@ -185,26 +186,34 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
     pickRole(value, role);
   });
 
+  const forgetToken = settings ? settings.forgetEverything.expectedState : offForget?.expectedState;
+  const openConfirmation = (action: 'clearChat' | 'forgetEverything', expectedState: string | null | undefined) => {
+    if (expectedState) setConfirm({ action, expectedState, host: satelliteId });
+  };
+
   const runConfirmed = () => {
-    const selected = confirm;
     setConfirm(null);
-    if (!selected) return;
-    const expectedState = settings ? settings[selected].expectedState : selected === 'forgetEverything' ? offForget?.expectedState : null;
-    if (!expectedState) {
+    if (!confirm) return;
+    if (confirm.host !== satelliteId) {
       setError('Reload the host settings before confirming this action.');
       return;
     }
-    void act(
-      selected === 'clearChat' ? 'Host confirmed the chat was cleared.' : 'Host confirmed its memory was forgotten.',
-      async () => {
-        try {
-          await remoteCommand(satelliteId, { type: `dispatcher.${selected}`, expectedState });
-        } finally {
-          // A confirmation works once, even when the action failed, so the next try needs a new one.
-          await load();
+    const { action: selected, expectedState } = confirm;
+    void run(async () => {
+      setNotice(null);
+      let message = selected === 'clearChat' ? 'Host confirmed the chat was cleared.' : 'Host confirmed its memory was forgotten.';
+      try {
+        const result = await remoteCommand(satelliteId, { type: `dispatcher.${selected}`, expectedState });
+        if (selected === 'forgetEverything' && result && typeof result === 'object'
+          && 'damagedCopiesKept' in result && result.damagedCopiesKept === true) {
+          message = 'The Dispatcher’s memory was reset on that computer. Clubhouse left some old copies in place because it couldn’t remove them safely.';
         }
-      },
-    );
+      } finally {
+        // A confirmation works once, even when the action failed, so the next try needs a new one.
+        await load();
+      }
+      setNotice(message);
+    });
   };
 
   const edit = (field: keyof DispatcherDraft, value: string) => {
@@ -374,7 +383,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
             label="Clear chat"
             help="Starts a fresh Dispatcher conversation while keeping its memory and agents."
           >
-            <Button disabled={locked || !settings.clearChat.expectedState} onClick={() => setConfirm('clearChat')}>
+            <Button disabled={locked || !settings.clearChat.expectedState} onClick={() => openConfirmation('clearChat', settings.clearChat.expectedState)}>
               Clear chat
             </Button>
           </SettingsField>
@@ -382,12 +391,14 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
         {(enabled && settings) || (!enabled && !settings && offForget) ? (
           <SettingsField
             label="Forget everything"
-            help="Removes remembered Dispatcher notes and memory on this computer. This cannot be undone."
+            help={forgetToken
+              ? `Clears the Dispatcher’s memory on that computer and any news waiting for its next check-in. ${remoteDamagedCopyNotice}`
+              : 'Forget everything is currently unavailable. Refresh host settings to check again.'}
           >
             <Button
               kind="danger"
-              disabled={locked || !(settings ? settings.forgetEverything.expectedState : offForget?.expectedState)}
-              onClick={() => setConfirm('forgetEverything')}
+              disabled={locked || !forgetToken}
+              onClick={() => openConfirmation('forgetEverything', forgetToken)}
             >
               Forget everything
             </Button>
@@ -397,11 +408,11 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
 
       <ConfirmDestructiveAction
         open={confirm !== null}
-        title={confirm === 'clearChat' ? 'Clear this Dispatcher chat?' : 'Forget this Dispatcher memory?'}
-        description={confirm === 'clearChat'
+        title={confirm?.action === 'clearChat' ? 'Clear this Dispatcher chat?' : 'Forget this Dispatcher memory?'}
+        description={confirm?.action === 'clearChat'
           ? 'The host starts a new chat. Its memory and agents stay.'
-          : 'The host removes its remembered Dispatcher information. This cannot be undone.'}
-        confirmLabel={confirm === 'clearChat' ? 'Clear chat' : 'Forget everything'}
+          : `This removes the Dispatcher’s memory and any news waiting for the next check-in from that computer. ${remoteDamagedCopyNotice} This cannot be undone. Agents, connections, Actions, settings and chat stay.`}
+        confirmLabel={confirm?.action === 'clearChat' ? 'Clear chat' : 'Forget everything'}
         onCancel={() => setConfirm(null)}
         onConfirm={runConfirmed}
       />

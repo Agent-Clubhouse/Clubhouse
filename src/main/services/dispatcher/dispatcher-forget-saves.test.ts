@@ -17,9 +17,10 @@ const h = vi.hoisted(() => ({
   onRm: null as null | ((target: string, run: () => Promise<void>) => Promise<void>),
   onRename: null as null | ((to: string) => void),
   onMkdir: null as null | ((dir: string) => Promise<void>),
+  afterList: null as null | ((dir: string) => Promise<void>),
   onRead: null as null | ((file: string) => void),
-  /** Folders that can't be listed, and paths that can't be looked at. */
-  denied: new Set<string>(),
+  deniedListings: new Set<string>(),
+  deniedStats: new Set<string>(),
 }));
 
 vi.mock('fs/promises', async (importOriginal) => {
@@ -32,15 +33,24 @@ vi.mock('fs/promises', async (importOriginal) => {
     await h.onMkdir?.(String(dir));
     return actual.mkdir(dir, options);
   }) as typeof actual.mkdir;
-  const refuse = (target: unknown) => {
-    if (h.denied.has(String(target))) throw Object.assign(new Error(`EPERM: operation not permitted, '${String(target)}'`), { code: 'EPERM' });
+  const refuse = (target: unknown, denied: Set<string>) => {
+    if (denied.has(String(target))) throw Object.assign(new Error(`EPERM: operation not permitted, '${String(target)}'`), { code: 'EPERM' });
   };
-  const readdir = (async (dir: string, options?: object) => { refuse(dir); return actual.readdir(dir, options as never); }) as unknown as typeof actual.readdir;
+  const lstat = (async (...args: Parameters<typeof actual.lstat>) => {
+    refuse(args[0], h.deniedStats);
+    return actual.lstat(...args);
+  }) as typeof actual.lstat;
+  const readdir = (async (dir: string, options?: object) => {
+    refuse(dir, h.deniedListings);
+    const entries = await actual.readdir(dir, options as never);
+    await h.afterList?.(dir);
+    return entries;
+  }) as unknown as typeof actual.readdir;
   const readFile = (async (file: unknown, options?: unknown) => {
     h.onRead?.(String(file));
     return actual.readFile(file as never, options as never);
   }) as typeof actual.readFile;
-  return { ...actual, rm, mkdir, readdir, readFile, default: { ...actual, rm, mkdir, readdir, readFile } };
+  return { ...actual, rm, mkdir, lstat, readdir, readFile, default: { ...actual, rm, mkdir, lstat, readdir, readFile } };
 });
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => h.base }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
@@ -68,7 +78,7 @@ import { migrateNotesToMemory } from './dispatcher-memory-migration';
 import { readDispatcherMemory } from './dispatcher-memory-reader';
 import { appendTimeline } from './dispatcher-memory-timeline';
 import { writeDispatcherMemory } from './dispatcher-memory-writer';
-import { _resetDispatcherNewsForTesting, getNewsStatePath, heldNews } from './dispatcher-news';
+import { _resetDispatcherNewsForTesting, createGroupChatDelivery, getNewsStatePath, heldNews } from './dispatcher-news';
 import { getDispatcherMemoryPath } from './dispatcher-paths';
 import { searchDispatcher } from './dispatcher-search';
 import { runMemoryUpkeep } from './dispatcher-upkeep';
@@ -78,7 +88,8 @@ import { _setCallLogDepsForTesting, callJournalPath, storeCallLog } from './disp
 const elsewhere = AsyncLocalStorage.snapshot();
 
 const realRename = fs.promises.rename;
-const top = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-forget-saves-'));
+// Match fs.promises.realpath in the reset. On Windows, TEMP can contain an 8.3 alias.
+const top = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-forget-saves-')));
 afterAll(() => removeTestTempDirSync(top));
 
 const OLD = 'said before the reset';
@@ -143,7 +154,9 @@ afterEach(() => {
   h.onRename = null;
   h.onMkdir = null;
   h.onRead = null;
-  h.denied.clear();
+  h.afterList = null;
+  h.deniedListings.clear();
+  h.deniedStats.clear();
   vi.restoreAllMocks();
   _setCallLogDepsForTesting(null);
 });
@@ -387,6 +400,23 @@ describe('Forget everything when part of it can\'t be erased', () => {
     expect(failure).toBeInstanceOf(Error);
   });
 
+  it('checks the Dispatcher and fresh memory identities again before removing history', async () => {
+    const dispatcher = inBase('dispatcher');
+    const relocated = inBase('previous-dispatcher');
+    const history = path.join(memory(), 'history', 'keep.txt');
+    vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      await realRename(from, to);
+      if (to !== memoryAccessPath(memory())) return;
+      // The layout save is finishing. Keep a distinct history in the replacement.
+      fs.renameSync(dispatcher, relocated);
+      write(history, 'keep');
+    });
+
+    await expect(forgetEverything()).rejects.toThrow('Dispatcher folder changed');
+    expect(fs.readFileSync(history, 'utf8')).toBe('keep');
+    expect(fs.existsSync(path.join(relocated, 'memory', 'index.md'))).toBe(true);
+  });
+
   it('skips layout when the prior access record survives and still erases other targets', async () => {
     const access = memoryAccessPath(memory());
     const read = vi.fn();
@@ -459,7 +489,7 @@ describe('Forget everything and the save files a crash left', () => {
         path.join(dir, `.${base}.bak.tmp-4242-7`),
         path.join(dir, `.${base}.temp-4242-7`),
         path.join(dir, 'deeper', `.${base}.tmp-4242-7`),
-        path.join(dir, `${base}.corrupt-4242-7`),
+        path.join(dir, `${base}.corrupt-4242-7${file === getNewsStatePath() ? '.bak' : ''}`),
       ]);
     }
     for (const dir of [h.base, inBase('dispatcher')]) {
@@ -483,9 +513,12 @@ describe('Forget everything and the save files a crash left', () => {
     for (const link of links) expect(fs.lstatSync(link).isSymbolicLink(), link).toBe(true);
   });
 
-  it('leaves a save that is still under way, which then lands', async () => {
+  it.each(['configured', 'resolved'] as const)('clears stranded saves through an alias while a %s save lands', async (spelling) => {
+    const actual = h.base;
+    h.base += '-alias';
+    fs.symlinkSync(actual, h.base, 'junction');
     const left = leave();
-    const news = getNewsStatePath();
+    const news = spelling === 'configured' ? getNewsStatePath() : path.join(actual, path.basename(getNewsStatePath()));
     let arrived!: () => void;
     let release!: () => void;
     const staged = new Promise<void>((resolve) => { arrived = resolve; });
@@ -498,11 +531,15 @@ describe('Forget everything and the save files a crash left', () => {
     await staged;
     const mine = () => fs.readdirSync(h.base).filter((name) => name.startsWith('.dispatcher-news.json.tmp-'));
     expect(mine()).toHaveLength(3);
-    await forgetEverything();
-    expect(left.filter((file) => fs.existsSync(file))).toEqual([]);
-    expect(mine()).toHaveLength(1);
-    release();
-    await save;
+    try {
+      await forgetEverything();
+      expect(left.filter((file) => fs.existsSync(file))).toEqual([]);
+      expect(mine()).toHaveLength(1);
+      startedOver();
+    } finally {
+      release();
+      await save;
+    }
     expect(mine()).toEqual([]);
     expect(JSON.parse(fs.readFileSync(news, 'utf8'))).toEqual({ held: [], shown: [] });
   });
@@ -622,35 +659,58 @@ describe('Forget everything and the save files a crash left', () => {
   describe('when it can\'t look for them', () => {
     beforeEach(async () => {
       const { lstat, readdir } = fs.promises;
-      const refuse = (target: unknown) => {
-        if (h.denied.has(String(target))) throw Object.assign(new Error(`EPERM: operation not permitted, '${String(target)}'`), { code: 'EPERM' });
+      const refuse = (target: unknown, denied: Set<string>) => {
+        if (denied.has(String(target))) throw Object.assign(new Error(`EPERM: operation not permitted, '${String(target)}'`), { code: 'EPERM' });
       };
-      vi.spyOn(fs.promises, 'lstat').mockImplementation((async (file: fs.PathLike) => { refuse(file); return lstat(file); }) as typeof lstat);
-      vi.spyOn(fs.promises, 'readdir').mockImplementation((async (dir: fs.PathLike) => { refuse(dir); return readdir(dir); }) as unknown as typeof readdir);
+      vi.spyOn(fs.promises, 'lstat').mockImplementation((async (...args: Parameters<typeof lstat>) => {
+        refuse(args[0], h.deniedStats);
+        return lstat(...args);
+      }) as typeof lstat);
+      vi.spyOn(fs.promises, 'readdir').mockImplementation((async (...args: Parameters<typeof readdir>) => {
+        refuse(args[0], h.deniedListings);
+        return readdir(...args);
+      }) as typeof readdir);
       await memoryWrite('topics/t.md', topic(OLD), 'seed');
       for (const dir of ['notes', 'notes-archive', 'notes-archive-2']) write(inBase('dispatcher', dir, 'n.md'), OLD);
       write(callJournalPath(memory()), OLD);
       write(getNewsStatePath(), JSON.stringify({ held: [{ text: OLD, at: 1 }], shown: [] }));
     });
 
-    it.each<[string, () => string, () => string[]]>([
-      ['the base folder can\'t be listed', () => h.base, () => suffixes.map((suffix) => temp(getNewsStatePath(), suffix))],
-      ['the Dispatcher folder can\'t be listed', () => inBase('dispatcher'), () => files().slice(0, 2).flatMap((file) => suffixes.map((suffix) => temp(file, suffix)))],
-      ['one of them can\'t be looked at', () => temp(files()[0], suffixes[0]), () => [temp(files()[0], suffixes[0])]],
-    ])('fails when %s, still erases everything else, and a retry finishes it', async (_name, denied, unseen) => {
+    it.each<[string, 'list' | 'stat', () => string, () => string[]]>([
+      ['the base folder can\'t be listed', 'list', () => h.base, () => suffixes.map((suffix) => temp(getNewsStatePath(), suffix))],
+      ['the Dispatcher folder can\'t be listed', 'list', () => inBase('dispatcher'), () => files().slice(0, 2).flatMap((file) => suffixes.map((suffix) => temp(file, suffix)))],
+      ['one of them can\'t be looked at', 'stat', () => temp(files()[0], suffixes[0]), () => [temp(files()[0], suffixes[0])]],
+    ])('fails when %s, still erases everything else, and a retry finishes it', async (_name, operation, denied, unseen) => {
       leave();
       const before = await forgetScopeFingerprint();
-      h.denied.add(denied());
-      // The confirmation still reads, knows something is there it can't see, and stays the same until that changes.
+      const faults = operation === 'list' ? h.deniedListings : h.deniedStats;
+      faults.add(denied());
+      // A failed base listing also prevents a complete damaged-copy scan.
       const present = await forgetScopeFingerprint();
       expect(present).not.toBe(before);
+      if (denied() === h.base) expect(present).toBeNull();
       expect(await forgetScopeFingerprint()).toBe(present);
 
       await expect(forgetEverything()).rejects.toThrow('EPERM');
       expect(oldText().sort()).toEqual(unseen().map((file) => path.relative(h.base, file)).sort());
       startedOver();
 
-      h.denied.clear();
+      faults.clear();
+      await forgetEverything();
+      expect(oldText()).toEqual([]);
+      startedOver();
+    });
+
+    it('refuses to erase anything while the base folder identity cannot be inspected', async () => {
+      leave();
+      const before = oldText().sort();
+      expect(await forgetScopeFingerprint()).toMatch(/^[0-9a-f]{64}$/);
+      // Keep the listing readable while the reset cannot witness the root entry.
+      h.deniedStats.add(h.base);
+      expect(await forgetScopeFingerprint()).toBeNull();
+      await expect(forgetEverything()).rejects.toThrow('EPERM');
+      expect(oldText().sort()).toEqual(before);
+      h.deniedStats.clear();
       await forgetEverything();
       expect(oldText()).toEqual([]);
       startedOver();
@@ -664,7 +724,9 @@ describe('Forget everything and the save files a crash left', () => {
       leave();
       fs.chmodSync(folder(), 0o300);
       try {
-        await expect(forgetScopeFingerprint()).resolves.toMatch(/^[0-9a-f]{64}$/);
+        const fingerprint = await forgetScopeFingerprint();
+        if (folder() === h.base) expect(fingerprint).toBeNull();
+        else expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);
         await expect(forgetEverything()).rejects.toThrow('EACCES');
       } finally { fs.chmodSync(folder(), 0o700); }
       startedOver();
@@ -672,5 +734,329 @@ describe('Forget everything and the save files a crash left', () => {
       await forgetEverything();
       expect(oldText()).toEqual([]);
     });
+  });
+});
+
+describe('Forget everything and damaged news copies', () => {
+  const copy = (suffix: string) => `${newsFile()}.corrupt-${suffix}`;
+
+  it('deletes copies through the configured data-directory alias', async () => {
+    const original = h.base;
+    const alias = original + '-alias';
+    fs.symlinkSync(original, alias, 'junction');
+    h.base = alias;
+    write(copy('4242-0'), OLD);
+    const folder = copy('4242-1');
+    fs.mkdirSync(folder);
+
+    await forgetEverything();
+    expect(fs.lstatSync(alias).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(copy('4242-0'))).toBe(false);
+    expect(fs.lstatSync(folder).isDirectory()).toBe(true);
+    startedOver();
+  });
+
+  it('refuses a dangling data-directory alias and allows a genuinely absent root', async () => {
+    const target = h.base + '-missing';
+    const alias = h.base + '-alias';
+    fs.symlinkSync(target, alias, 'junction');
+    h.base = alias;
+    await expect(forgetEverything()).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(fs.lstatSync(alias).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(target)).toBe(false);
+
+    fs.unlinkSync(alias);
+    await forgetEverything();
+    startedOver();
+  });
+
+  it('refuses an alias switch during an empty damaged-copy scan', async () => {
+    const original = h.base;
+    const alias = original + '-alias';
+    const replacement = original + '-replacement';
+    const keep = path.join(replacement, 'dispatcher', 'notes', 'keep.md');
+    write(keep, 'keep');
+    fs.symlinkSync(original, alias, 'junction');
+    h.base = alias;
+    h.afterList = async (dir) => {
+      if (dir !== original) return;
+      h.afterList = null;
+      fs.unlinkSync(alias);
+      fs.symlinkSync(replacement, alias, 'junction');
+    };
+
+    await expect(forgetEverything()).rejects.toThrow('parent changed');
+    expect(fs.readFileSync(keep, 'utf8')).toBe('keep');
+    expect(fs.existsSync(path.join(original, 'dispatcher', 'memory', 'index.md'))).toBe(true);
+    await forgetEverything();
+    expect(fs.existsSync(keep)).toBe(false);
+  });
+
+  it.each(['dispatcher-news.json.corrupt-4242-0', '.dispatcher-news.json.tmp-4242-7'])('checks the alias again on unlink retry for %s', async (name) => {
+    const original = h.base;
+    const alias = original + '-alias';
+    const replacement = original + '-replacement';
+    const first = path.join(original, name);
+    const second = path.join(replacement, name);
+    write(first, OLD);
+    write(second, 'other copy');
+    fs.symlinkSync(original, alias, 'junction');
+    h.base = alias;
+    const unlink = fs.promises.unlink;
+    const spy = vi.spyOn(fs.promises, 'unlink').mockImplementation(async (file) => {
+      if (file === first) {
+        fs.unlinkSync(alias);
+        fs.symlinkSync(replacement, alias, 'junction');
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      await unlink(file);
+    });
+
+    await expect(forgetEverything()).rejects.toThrow('parent changed');
+    expect(spy.mock.calls.filter(([file]) => file === first)).toHaveLength(1);
+    expect(fs.readFileSync(first, 'utf8')).toBe(OLD);
+    expect(fs.readFileSync(second, 'utf8')).toBe('other copy');
+    await forgetEverything();
+    expect(fs.existsSync(second)).toBe(false);
+    expect(fs.readFileSync(first, 'utf8')).toBe(OLD);
+  });
+
+  it.each(['memory walk', 'copy scan'])('includes news set aside during the %s in the same confirmation', async (stage) => {
+    // Reading a directory fails. The next read can recover the damaged file.
+    fs.mkdirSync(newsFile());
+    h.afterList = async (dir) => {
+      if (dir !== (stage === 'memory walk' ? memory() : h.base)) return;
+      h.afterList = null;
+      fs.rmdirSync(newsFile());
+      write(newsFile(), `{${OLD}`);
+      if (stage === 'copy scan') {
+        await createGroupChatDelivery()({ message: 'Build passed.', from: 'api', kind: 'routine' });
+      }
+    };
+    const during = await forgetScopeFingerprint();
+    const copies = fs.readdirSync(h.base).filter((name) => name.startsWith('dispatcher-news.json.corrupt-'));
+    expect(copies).toHaveLength(1);
+    expect(heldNews()).toHaveLength(stage === 'copy scan' ? 1 : 0);
+    expect(during).toBe(await forgetScopeFingerprint());
+    fs.unlinkSync(inBase(copies[0]));
+    expect(await forgetScopeFingerprint()).not.toBe(during);
+  });
+
+  it.each(['memory walk', 'copy scan'])('includes a report held during the %s in the confirmation scope', async (stage) => {
+    const before = await forgetScopeFingerprint();
+    h.afterList = async (dir) => {
+      if (dir !== (stage === 'memory walk' ? memory() : h.base)) return;
+      h.afterList = null;
+      await createGroupChatDelivery()({ message: 'Build passed.', from: 'api', kind: 'routine' });
+    };
+    const during = await forgetScopeFingerprint();
+    expect(heldNews()).toHaveLength(1);
+    expect(during).not.toBe(before);
+    expect(during).toBe(await forgetScopeFingerprint());
+  });
+
+  it.each(['4242-100', '8640000000000001-0', '9999999999999999999999-1'])('ignores impossible suffix %s', async (suffix) => {
+    const before = await forgetScopeFingerprint();
+    write(copy(suffix), 'keep');
+    expect.soft(await forgetScopeFingerprint()).toBe(before);
+    write(copy('8640000000000000-99'), OLD);
+    expect(await forgetEverything()).toStrictEqual({ removed: 3, heldNews: 0 });
+    expect(fs.existsSync(copy('8640000000000000-99'))).toBe(false);
+    expect(fs.existsSync(copy(suffix))).toBe(true);
+  });
+
+  it.each(['discovery', 'first unlink', 'retry'])('keeps a hard link present at %s', async (stage) => {
+    const file = copy('4242-0');
+    const link = () => fs.linkSync(file, inBase('other'));
+    const before = await forgetScopeFingerprint();
+    write(file, 'keep');
+    if (stage === 'discovery') {
+      link();
+      expect.soft(await forgetScopeFingerprint()).toBe(before);
+    }
+    if (stage === 'first unlink') whileErasing(link);
+    const unlink = fs.promises.unlink;
+    let attempts = 0;
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (target) => {
+      if (target === file && ++attempts === 1 && stage === 'retry') {
+        link();
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      await unlink(target);
+    });
+    expect(await forgetEverything()).toStrictEqual({ removed: 2, heldNews: 0, damagedCopiesKept: true });
+    expect(attempts).toBe(stage === 'retry' ? 1 : 0);
+    expect(fs.lstatSync(file).nlink).toBe(2);
+  });
+
+  it('reports a base folder swapped between listing and inspecting the first copy', async () => {
+    const file = copy('4242-0');
+    const moved = h.base + '-previous';
+    write(file, OLD);
+    h.afterList = async (dir) => {
+      if (dir !== h.base) return;
+      h.afterList = null;
+      fs.renameSync(dir, moved);
+      fs.mkdirSync(dir);
+    };
+    await expect(forgetEverything()).rejects.toThrow('parent changed');
+    expect(fs.readFileSync(path.join(moved, path.basename(file)), 'utf8')).toBe(OLD);
+  });
+
+  it('removes existing copies and the copy made during the reset', async () => {
+    const before = await forgetScopeFingerprint();
+    const existing = copy('4242-0');
+    write(existing, OLD);
+    expect.soft(await forgetScopeFingerprint()).not.toBe(before);
+    await _resetDispatcherNewsForTesting();
+    write(newsFile(), `{${OLD}`);
+
+    expect(await forgetEverything()).not.toHaveProperty('damagedCopiesKept');
+    expect(fs.existsSync(newsFile())).toBe(false);
+    expect(fs.readdirSync(h.base).filter((name) => name.startsWith('dispatcher-news.json.corrupt-'))).toEqual([]);
+  });
+
+  it('keeps similar names, nested copies, folders and links', async () => {
+    const removed = copy('4242-1');
+    const target = inBase('outside', path.basename(removed));
+    const kept = [target, path.join(copy('4242-2'), 'inside.txt'),
+      ...['4242', '4242-03', '04242-3', '4242-3.bak', '4242-3-4', '4242-x'].map(copy),
+      inBase('other.json.corrupt-4242-3')];
+    write(removed, OLD);
+    for (const file of kept) write(file, 'keep');
+    const directoryLink = copy('4242-4');
+    const fileLink = copy('4242-5');
+    fs.symlinkSync(path.dirname(target), directoryLink, 'junction');
+    fs.symlinkSync(target, fileLink, 'file');
+
+    expect(await forgetEverything()).toStrictEqual({ removed: 3, heldNews: 0, damagedCopiesKept: true });
+    expect.soft(fs.existsSync(removed)).toBe(false);
+    for (const file of kept) expect(fs.readFileSync(file, 'utf8'), file).toBe('keep');
+    for (const link of [directoryLink, fileLink]) expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+  });
+
+  /** The unsafe kinds of entry that can carry a damaged copy's name. What a link points at is `outside`. */
+  const unsafe: Array<[string, (file: string, outside: string) => void]> = [
+    ['a file link', (file, outside) => fs.symlinkSync(outside, file, 'file')],
+    ['a directory link', (file, outside) => fs.symlinkSync(path.dirname(outside), file, 'junction')],
+    ['a dangling link', (file, outside) => fs.symlinkSync(`${outside}-missing`, file, 'file')],
+    ['a hard link', (file, outside) => fs.linkSync(outside, file)],
+    ['a directory', (file) => fs.mkdirSync(file)],
+  ];
+
+  it.each(unsafe)('says %s was kept, without following or removing it', async (_kind, make) => {
+    const outside = inBase('outside', 'target.txt');
+    write(outside, 'keep');
+    const before = await forgetScopeFingerprint();
+    const file = copy('4242-0');
+    make(file, outside);
+    const entry = fs.lstatSync(file);
+    expect(await forgetScopeFingerprint()).toBe(before);
+    const read = vi.fn();
+    h.onRead = read;
+    const unlink = vi.spyOn(fs.promises, 'unlink');
+
+    expect(await forgetEverything()).toStrictEqual({ removed: 2, heldNews: 0, damagedCopiesKept: true });
+    expect(fs.lstatSync(file).ino).toBe(entry.ino);
+    expect(fs.readFileSync(outside, 'utf8')).toBe('keep');
+    for (const touched of [file, outside]) {
+      expect(read).not.toHaveBeenCalledWith(touched);
+      expect(unlink).not.toHaveBeenCalledWith(touched);
+    }
+  });
+
+  it.each(unsafe)('says so when %s arrives after the copies were listed', async (_kind, make) => {
+    const outside = inBase('outside', 'target.txt');
+    write(outside, 'keep');
+    const file = copy('4242-0');
+    whileErasing(() => make(file, outside));
+
+    expect(await forgetEverything()).toStrictEqual({ removed: 2, heldNews: 0, damagedCopiesKept: true });
+    expect(fs.lstatSync(file)).toBeDefined();
+    expect(fs.readFileSync(outside, 'utf8')).toBe('keep');
+  });
+
+  it.each(['first unlink', 'retry'])('says so when a copy becomes a link at the %s', async (stage) => {
+    const file = copy('4242-0');
+    const outside = inBase('outside', 'target.txt');
+    write(file, OLD);
+    write(outside, 'keep');
+    const swap = () => {
+      fs.rmSync(file);
+      fs.symlinkSync(outside, file, 'file');
+    };
+    if (stage === 'first unlink') whileErasing(swap);
+    const unlink = fs.promises.unlink;
+    let attempts = 0;
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (target) => {
+      if (target === file && ++attempts === 1 && stage === 'retry') {
+        swap();
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      await unlink(target);
+    });
+
+    expect(await forgetEverything()).toStrictEqual({ removed: 2, heldNews: 0, damagedCopiesKept: true });
+    expect(attempts).toBe(stage === 'retry' ? 1 : 0);
+    expect(fs.lstatSync(file).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(outside, 'utf8')).toBe('keep');
+  });
+
+  it('says nothing about an entry that is gone by the last look', async () => {
+    const file = copy('4242-0');
+    fs.mkdirSync(file);
+    whileErasing(() => fs.rmdirSync(file));
+    expect(await forgetEverything()).toStrictEqual({ removed: 2, heldNews: 0 });
+  });
+
+  it('still fails on a copy it could not delete while another is kept', async () => {
+    const stuck = copy('4242-0');
+    write(stuck, OLD);
+    fs.mkdirSync(copy('4242-1'));
+    const unlink = fs.promises.unlink;
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (file) => {
+      if (file === stuck) throw new Error('Delete refused');
+      await unlink(file);
+    });
+    await expect(forgetEverything()).rejects.toThrow('Delete refused');
+  });
+
+  it.each(['refused', 'left behind'] as const)('reports a copy that is %s and erases the rest', async (mode) => {
+    const stuck = copy('4242-0');
+    const other = copy('4242-1');
+    write(stuck, OLD);
+    write(other, OLD);
+    const unlink = fs.promises.unlink;
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (file) => {
+      if (file !== stuck) await unlink(file);
+      else if (mode === 'refused') throw new Error('Delete refused');
+    });
+
+    await expect(forgetEverything()).rejects.toThrow(mode === 'refused' ? 'Delete refused' : 'still there');
+    expect(fs.readFileSync(stuck, 'utf8')).toBe(OLD);
+    expect(fs.existsSync(other)).toBe(false);
+    startedOver();
+  });
+
+  it('checks the base folder again before the next deletion', async () => {
+    const first = copy('4242-0');
+    const second = copy('4242-1');
+    const moved = `${h.base}-previous`;
+    const replacement = `${h.base}-replacement`;
+    write(first, OLD);
+    write(second, OLD);
+    write(path.join(replacement, path.basename(second)), 'keep');
+    const unlink = fs.promises.unlink;
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (file) => {
+      await unlink(file);
+      if (file === first) {
+        fs.renameSync(h.base, moved);
+        fs.renameSync(replacement, h.base);
+      }
+    });
+
+    await expect(forgetEverything()).rejects.toThrow('parent changed');
+    expect(fs.readFileSync(second, 'utf8')).toBe('keep');
+    expect(fs.readFileSync(path.join(moved, path.basename(second)), 'utf8')).toBe(OLD);
   });
 });

@@ -133,7 +133,8 @@ describe('DispatcherSettingsView Dispatcher-specific action telemetry (#4729)', 
 
     await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-forget')); });
     await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-confirm')); });
-    await waitFor(() => expect(screen.getByTestId('dispatcher-forget-error')).toHaveTextContent('Forget failed: secret-forget-canary'));
+    await waitFor(() => expect(screen.getByTestId('dispatcher-forget-error')).toHaveTextContent('Couldn’t finish the reset. Choose Forget everything again to retry.'));
+    expect(screen.getByTestId('dispatcher-forget-error')).not.toHaveTextContent('secret-forget-canary');
     expectActionFailed(flushEmitted(telemetryBridge), 'dispatcher_forget', 'secret-forget-canary');
   });
 

@@ -26,7 +26,7 @@ import { isAgentRunning } from './agent-system';
 import { getProvider } from '../orchestrators';
 import * as dispatcher from './dispatcher/dispatcher-service';
 import { clearDispatcherChat, getClearChatGeneration } from './dispatcher/dispatcher-clear-chat';
-import { forgetEverything, forgetScopeFingerprint, getForgetGeneration } from './dispatcher/dispatcher-forget';
+import { forgetEverything, forgetScopeFingerprint, getForgetGeneration, readForgetPlan } from './dispatcher/dispatcher-forget';
 import { getDispatcherUsageSplit } from './dispatcher/dispatcher-usage';
 import { MobileControlError } from './mobile-control';
 import { dispatcherProject } from './mobile-dispatcher';
@@ -74,23 +74,24 @@ function forgetTarget() {
  * and every clear so far, Forget everything to all it would erase as it is now and
  * every forget so far. Both to each time its switch turned it off or on.
  */
-function confirmationParts(action: ConfirmedAction, scope: string | null): unknown[] {
+function confirmationToken(action: ConfirmedAction, principal: string, scope: string | null, forgetGeneration?: number): string | null {
   // Synchronous on purpose: what Forget everything erases is read before, so the counters are read with nothing awaited
   // between them and the action, which bumps its counter before it awaits anything. Two commands
   // with one token can't both run.
   const switched = dispatcher.getDispatcherSwitchGeneration();
   if (action === 'clearChat') {
     const { chat } = activeChat();
-    return [switched, getClearChatGeneration(), chat.id, chat.lastSessionId ?? null, isAgentRunning(chat.id)];
+    return token(action, principal, [switched, getClearChatGeneration(), chat.id, chat.lastSessionId ?? null, isAgentRunning(chat.id)]);
   }
   // Nothing here needs the chat or the switch to be on: only what Forget everything erases.
-  return [switched, getForgetGeneration(), forgetTarget().agentId, scope];
+  const { agentId } = forgetTarget();
+  return scope === null ? null : token(action, principal, [switched, forgetGeneration ?? getForgetGeneration(), agentId, scope]);
 }
 
 /**
  * Forget everything's confirmation alone, for the settings route while the
  * Dispatcher is off (#4663). Null when its agent was never created. Without
- * a pinned client certificate `expectedState` is null, as in the full settings.
+ * a pinned client certificate or with unreadable news, `expectedState` is null.
  */
 export async function buildForgetConfirmation(principal: string | undefined): Promise<{ expectedState: string | null } | null> {
   if (!dispatcher.getDispatcherState().agentId) return null;
@@ -98,7 +99,7 @@ export async function buildForgetConfirmation(principal: string | undefined): Pr
   const scope = await forgetScopeFingerprint();
   // Read after the await, as buildDispatcherSettings does. It may have been removed meanwhile.
   if (!dispatcher.getDispatcherState().agentId) return null;
-  return { expectedState: token('forgetEverything', principal, confirmationParts('forgetEverything', scope)) };
+  return { expectedState: confirmationToken('forgetEverything', principal, scope) };
 }
 
 const displayName = (provider: string): string => getProvider(provider)?.displayName ?? provider;
@@ -118,9 +119,8 @@ export async function buildDispatcherSettings(principal: string | undefined) {
   const running = isAgentRunning(chat.id);
   const scope = principal ? await forgetScopeFingerprint() : null;
   // Read after the await: the Dispatcher may have changed while what Forget everything erases was read.
-  const expected = (action: ConfirmedAction) => (principal && scope ? token(action, principal, confirmationParts(action, scope)) : null);
-  const clearToken = expected('clearChat');
-  const forgetToken = expected('forgetEverything');
+  const clearToken = principal ? confirmationToken('clearChat', principal, null) : null;
+  const forgetToken = principal ? confirmationToken('forgetEverything', principal, scope) : null;
   return {
     agentId: chat.id,
     behavior: {
@@ -245,10 +245,13 @@ export async function setDispatcherModelsFromPhone(command: Extract<MobileComman
  * just read; a different one is 409 stale_state and nothing happens. Callers
  * run the action with nothing awaited after this, so its counter moves first.
  */
-function assertConfirmed(action: ConfirmedAction, principal: string, expectedState: string, parts: unknown[]): void {
-  if (token(action, principal, parts) !== expectedState) {
-    throw new MobileControlError('stale_state', 409, 'rejected', 'This changed since you were asked. Check again and confirm.');
-  }
+function assertConfirmed(action: ConfirmedAction, principal: string, expectedState: string, scope: string | null, forgetGeneration?: number): void {
+  const current = confirmationToken(action, principal, scope, forgetGeneration);
+  if (current === null || current !== expectedState) staleConfirmation();
+}
+
+function staleConfirmation(): never {
+  throw new MobileControlError('stale_state', 409, 'rejected', 'This changed since you were asked. Check again and confirm.');
 }
 
 /**
@@ -257,7 +260,7 @@ function assertConfirmed(action: ConfirmedAction, principal: string, expectedSta
  * `now` for a running chat and `next_start` for a sleeping one.
  */
 export async function clearDispatcherChatFromPhone(expectedState: string, principal: string, assertAuthorized: () => void) {
-  assertConfirmed('clearChat', principal, expectedState, confirmationParts('clearChat', null));
+  assertConfirmed('clearChat', principal, expectedState, null);
   assertAuthorized();
   try {
     return await clearDispatcherChat();
@@ -274,10 +277,20 @@ export async function clearDispatcherChatFromPhone(expectedState: string, princi
  * Dispatcher is off, as on the desktop (#4663).
  */
 export async function forgetDispatcherFromPhone(expectedState: string, principal: string, assertAuthorized: () => void) {
-  const scope = await forgetScopeFingerprint();
-  assertConfirmed('forgetEverything', principal, expectedState, confirmationParts('forgetEverything', scope));
+  const plan = await readForgetPlan();
+  const generation = getForgetGeneration();
+  assertConfirmed('forgetEverything', principal, expectedState, plan?.fingerprint ?? null, generation);
+  if (!plan) staleConfirmation();
   assertAuthorized();
-  return forgetEverything();
+  return forgetEverything(undefined, {
+    plan,
+    assertCurrent: (fingerprint) => {
+      if (fingerprint === null || !dispatcher.getDispatcherState().agentId) staleConfirmation();
+      assertConfirmed('forgetEverything', principal, expectedState, fingerprint, generation);
+    },
+    rejectBusy: staleConfirmation,
+    assertAuthorized,
+  });
 }
 
 /** For the contract fixtures, whose tokens must not change between runs. */
