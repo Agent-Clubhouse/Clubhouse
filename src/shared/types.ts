@@ -61,7 +61,8 @@ export interface OrchestratorInfo {
 
 export interface AgentFolderInventory {
   /** A partial total counts only the files observed before a measurement limit. */
-  rows: Array<{ name: string; bytes: number | null; partial?: true }>;
+  /** `changed` is the newest change found, in ms; `changedPartial` when not all of the folder was looked at. */
+  rows: Array<{ name: string; bytes: number | null; partial?: true; changed?: number; changedPartial?: true }>;
   complete: boolean;
 }
 

@@ -122,6 +122,7 @@ export const IPC = {
     PICK_IMAGE: 'project:pick-image',
     SAVE_CROPPED_ICON: 'project:save-cropped-icon',
     REVIEW_AGENT_FOLDERS: 'project:review-agent-folders',
+    DELETE_AGENT_FOLDER: 'project:delete-agent-folder',
     LIST_CLUBHOUSE_FILES: 'project:list-clubhouse-files',
     RESET_PROJECT: 'project:reset-project',
     READ_LAUNCH_WRAPPER: 'project:read-launch-wrapper',

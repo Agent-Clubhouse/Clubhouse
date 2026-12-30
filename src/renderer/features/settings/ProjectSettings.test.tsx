@@ -91,7 +91,7 @@ describe('ProjectSettings', () => {
     expect(window.clubhouse.project.reviewAgentFolders).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Review folders' }));
     expect(window.clubhouse.project.reviewAgentFolders).toHaveBeenCalledWith(baseProject.id);
-    expect(await screen.findByRole('list', { name: 'Untracked agent folders' })).toHaveTextContent(folder);
+    expect(await screen.findByRole('list', { name: 'Leftover agent folders' })).toHaveTextContent(folder);
     expect(screen.getByText('17 bytes')).toBeInTheDocument();
     expect(screen.getByText('show\uFFFDhidden\uFFFD\uFFFDfolder').tagName).toBe('BDI');
     expect(screen.getByText('プロジェクト-🌱')).toBeInTheDocument();
@@ -112,10 +112,47 @@ describe('ProjectSettings', () => {
     expect(button).toBeDisabled();
     expect(screen.getByText('Checking agent folders…')).toHaveAttribute('role', 'status');
     await act(async () => finish({ rows: [], complete: true }));
-    expect(screen.getByText('No untracked agent folders found.')).toBeInTheDocument();
+    expect(screen.getByText('No leftover agent folders found.')).toBeInTheDocument();
     fireEvent.click(button);
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not review agent folders');
     expect(screen.queryByText('private failure details')).toBeNull();
+  });
+
+  const leftover = { rows: [{ name: 'old-agent', bytes: 9, changed: Date.UTC(2026, 11, 1), changedPartial: true as const }], complete: true };
+
+  async function askToDelete(deleteAgentFolder: ReturnType<typeof vi.fn>) {
+    resetStores();
+    window.clubhouse.project.reviewAgentFolders = vi.fn().mockResolvedValueOnce(leftover).mockResolvedValue({ rows: [], complete: true });
+    window.clubhouse.project.deleteAgentFolder = deleteAgentFolder as never;
+    await renderSettled(<ProjectSettings />);
+    fireEvent.click(screen.getByRole('button', { name: 'Review folders' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete old-agent…' }));
+    expect(screen.getByText(/Last changed .* or later/)).toBeInTheDocument();
+    expect(deleteAgentFolder).not.toHaveBeenCalled();
+  }
+
+  it('deletes a leftover folder to the Trash only after confirmation, then reviews again', async () => {
+    const remove = vi.fn().mockResolvedValue({ ok: true, message: 'The folder is in the Trash.' });
+    await askToDelete(remove);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Delete everything, including unsaved work' })); });
+    expect(remove).toHaveBeenCalledWith(baseProject.id, 'old-agent', false);
+    expect(screen.getByText('The folder is in the Trash.')).toBeInTheDocument();
+    expect(screen.getByText('No leftover agent folders found.')).toBeInTheDocument();
+  });
+
+  it('erases a leftover folder only after the Trash refuses and a second confirmation', async () => {
+    const remove = vi.fn()
+      .mockResolvedValueOnce({ ok: false, message: 'Not moved to the Trash.', trashFailed: true })
+      .mockResolvedValueOnce({ ok: true, message: 'The folder was permanently deleted.' });
+    await askToDelete(remove);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Delete everything, including unsaved work' })); });
+    expect(screen.getByRole('alert')).toHaveTextContent('Not moved to the Trash.');
+    fireEvent.click(screen.getByRole('button', { name: 'Delete permanently…' }));
+    expect(screen.getByText(/This can't be undone/)).toBeInTheDocument();
+    expect(remove).toHaveBeenCalledTimes(1);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' })); });
+    expect(remove).toHaveBeenLastCalledWith(baseProject.id, 'old-agent', true);
+    expect(screen.getByText('The folder was permanently deleted.')).toBeInTheDocument();
   });
 
   describe('no project selected', () => {

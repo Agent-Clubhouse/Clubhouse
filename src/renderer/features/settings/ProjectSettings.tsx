@@ -369,9 +369,17 @@ function RefreshIcon() {
   );
 }
 
+const printable = (name: string) => name.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '\uFFFD');
+
+/** How far the delete of one leftover folder has been confirmed. */
+type FolderDelete = { name: string; step: 'confirm' | 'failed' | 'erase'; message?: string };
+
 function AgentFolderReview({ projectId }: { projectId: string }) {
   const [state, setState] = useState<AgentFolderInventory | 'loading' | 'error' | null>(null);
-  async function review() {
+  const [asking, setAsking] = useState<FolderDelete | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<string | null>(null);
+  async function load() {
     setState('loading');
     try {
       setState(await window.clubhouse.project.reviewAgentFolders(projectId));
@@ -379,23 +387,67 @@ function AgentFolderReview({ projectId }: { projectId: string }) {
       setState('error');
     }
   }
+  function review() {
+    setAsking(null);
+    setOutcome(null);
+    void load();
+  }
+  async function remove(name: string, permanent: boolean) {
+    setBusy(true);
+    setOutcome(null);
+    try {
+      const result = await window.clubhouse.project.deleteAgentFolder(projectId, name, permanent);
+      if (result.trashFailed) {
+        setAsking({ name, step: 'failed', message: result.message });
+        return;
+      }
+      setAsking(null);
+      setOutcome(result.message);
+      if (result.ok) await load();
+    } catch {
+      // telemetry-exempt: the panel shows fixed words; raw IPC errors can name paths.
+      setAsking(null);
+      setOutcome('Could not delete that folder. Try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <SettingsSection title="Agent folders">
-      <SettingsField label="Untracked agent folders" help="Check this project's local agent storage for folders without an agent record.">
-        <Button onClick={() => void review()} disabled={state === 'loading'}>Review folders</Button>
+      <SettingsField label="Leftover agent folders" help="Folders in this project's agent storage that no agent uses, for example ones kept with Leave files.">
+        <Button onClick={review} disabled={state === 'loading' || busy}>Review folders</Button>
       </SettingsField>
+      {outcome && <p role="status" className={settingsHelp}>{outcome}</p>}
       {state === 'loading' && <p role="status" className={settingsHelp}>Checking agent folders…</p>}
       {state === 'error' && <p role="alert" className={settingsHelp}>Could not review agent folders. Try again when the project is available.</p>}
       {state && typeof state === 'object' && <>
         {!state.complete && <p role="status" className={settingsHelp}>Review incomplete. Some folders could not be verified or measured in full.</p>}
-        {state.complete && !state.rows.length && <p role="status" className={settingsHelp}>No untracked agent folders found.</p>}
-        {state.rows.length > 0 && <ul aria-label="Untracked agent folders" className="space-y-2">
-          {state.rows.map(({ name, bytes, partial }) => (
+        {state.complete && !state.rows.length && <p role="status" className={settingsHelp}>No leftover agent folders found.</p>}
+        {state.rows.length > 0 && <ul aria-label="Leftover agent folders" className="space-y-2">
+          {state.rows.map(({ name, bytes, partial, changed, changedPartial }) => (
             <li key={name} className={textRole.body}>
-              <bdi className="block [overflow-wrap:anywhere]">{name.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '\uFFFD')}</bdi>
+              <bdi className="block [overflow-wrap:anywhere]">{printable(name)}</bdi>
               <span className={settingsHelp}>
                 {bytes === null ? 'Size unavailable' : `${new Intl.NumberFormat().format(bytes)} bytes${partial ? ' (partial)' : ''}`}
               </span>
+              {changed !== undefined && <span className={`${settingsHelp} block`}>
+                {`Last changed ${new Date(changed).toLocaleString()}${changedPartial ? ' or later' : ''}`}
+              </span>}
+              {asking?.name !== name && <Button kind="quiet" disabled={busy} aria-label={`Delete ${printable(name)}…`}
+                onClick={() => { setOutcome(null); setAsking({ name, step: 'confirm' }); }}>Delete…</Button>}
+              {asking?.name === name && <div role="group" aria-label={`Delete ${printable(name)}`} className="mt-1 space-y-2">
+                <p role={asking.step === 'failed' ? 'alert' : undefined} className={settingsHelp}>
+                  {asking.step === 'confirm' && 'Everything in this folder, including unsaved work, will be moved to the Trash, where you can restore it. A Git branch it used is kept.'}
+                  {asking.step === 'failed' && asking.message}
+                  {asking.step === 'erase' && "Permanently delete this folder? Everything in it is erased, including unsaved work. This can't be undone."}
+                </p>
+                <div className="flex gap-2">
+                  {asking.step === 'confirm' && <Button kind="danger" disabled={busy} onClick={() => void remove(name, false)}>Delete everything, including unsaved work</Button>}
+                  {asking.step === 'failed' && <Button kind="danger" disabled={busy} onClick={() => setAsking({ name, step: 'erase' })}>Delete permanently…</Button>}
+                  {asking.step === 'erase' && <Button kind="danger" disabled={busy} onClick={() => void remove(name, true)}>Delete permanently</Button>}
+                  <Button kind="ghost" disabled={busy} onClick={() => setAsking(null)}>Cancel</Button>
+                </div>
+              </div>}
             </li>
           ))}
         </ul>}

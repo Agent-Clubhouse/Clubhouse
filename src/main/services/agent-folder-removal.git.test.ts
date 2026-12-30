@@ -29,7 +29,7 @@ vi.mock('./agent-system', () => ({ resolveOrchestrator: vi.fn() }));
 vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
 
 import { clearAgentConfigCache, deleteForce, flushAllAgentConfigs, getWorktreeStatus } from './agent-config';
-import { folderRemoval, LINK_ONLY, TRASH_FAILED } from './agent-folder-removal';
+import { deleteLeftoverFolder, folderRemoval, lastChanged, LINK_ONLY, TRASH_FAILED } from './agent-folder-removal';
 import type { DurableAgentConfig } from '../../shared/types';
 
 const ID = 'durable_1_trashme';
@@ -184,6 +184,57 @@ describe('a folder swapped for a link', () => {
       expect(branchExists()).toBe(true);
       expect(await agentRow()).toBeUndefined();
     });
+});
+
+describe('a leftover folder', () => {
+  const nothingInUse = async () => new Set<string>();
+  const remove = (name = NAME, permanent = false, inUse: () => Promise<Set<string> | null> = nothingInUse) =>
+    deleteLeftoverFolder(project, name, permanent, inUse);
+
+  it('goes to the Trash with its Git record cleared and its branch kept', async () => {
+    write('draft.txt', 'draft\n');
+
+    expect(await remove()).toEqual({ ok: true, message: 'The folder is in the Trash.' });
+    expect(fs.readFileSync(path.join(trashed()!, 'draft.txt'), 'utf-8')).toBe('draft\n');
+    expect(registered()).toBe(false);
+    expect(branchExists()).toBe(true);
+  });
+
+  it('is erased only when asked after the Trash refuses', async () => {
+    trash.works = false;
+    expect(await remove()).toEqual({ ok: false, message: TRASH_FAILED, trashFailed: true });
+    expect(fs.existsSync(wt)).toBe(true);
+    expect(await remove(NAME, true)).toMatchObject({ ok: true });
+    expect(fs.existsSync(wt)).toBe(false);
+  });
+
+  it.each([
+    ['an agent uses it', async () => new Set([wt])],
+    ['an agent works inside it', async () => new Set([path.join(wt, 'sub')])],
+    ['an agent reaches it by another path', async () => {
+      const alias = path.join(root, 'alias');
+      fs.symlinkSync(wt, alias, 'junction');
+      return new Set([alias]);
+    }],
+    ['the agent records can\'t be read', async () => null],
+  ])('stays when %s', async (_why, inUse) => {
+    expect(await remove(NAME, true, inUse)).toMatchObject({ ok: false });
+    expect(fs.existsSync(wt)).toBe(true);
+  });
+
+  it.each(['', '.', '..', `..${path.sep}agents`, `${NAME}${path.sep}sub`])('is never named by %j', async name => {
+    expect(await remove(name, true)).toMatchObject({ ok: false });
+    expect(fs.existsSync(wt)).toBe(true);
+  });
+
+  it('dates its last change from the newest item inside', async () => {
+    write('deep/er/late.txt', 'late\n');
+    const when = new Date('2030-01-02T03:04:05Z');
+    fs.utimesSync(path.join(wt, 'deep', 'er', 'late.txt'), when, when);
+
+    expect(await lastChanged(wt)).toEqual({ changed: when.getTime() });
+    expect(await lastChanged(wt, 1)).toMatchObject({ more: true });
+  });
 });
 
 describe('a delete no person confirmed', () => {

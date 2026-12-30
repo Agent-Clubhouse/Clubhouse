@@ -11,6 +11,8 @@ import { IPC } from '../../shared/ipc-channels';
 import { ICON_DATA_URL_MAX_LENGTH } from '../../shared/icon-limits';
 import { reservedAgentFolders } from '../services/agent-durable-creation';
 import { reviewUntrackedAgentFolders } from '../services/agent-folder-review';
+import { deleteLeftoverFolder, lastChanged } from '../services/agent-folder-removal';
+import { agentsDir } from '../services/agent-worktree-plan';
 import { peekDurableConfigsChecked, peekCachedDurableConfigs } from '../services/agent-config-queries';
 import * as projectStore from '../services/project-store';
 import { repoKeysFor } from '../services/project-repo-keys';
@@ -19,7 +21,7 @@ import { readLaunchWrapper, writeLaunchWrapper, readMcpCatalog, writeMcpCatalog,
 import { appLog } from '../services/log-service';
 import { isInsideGitRepo } from '../services/git-service';
 import { tel } from '../telemetry/facade';
-import { arrayArg, numberArg, objectArg, stringArg } from './validation';
+import { arrayArg, booleanArg, numberArg, objectArg, stringArg } from './validation';
 import { handle, handleNoArgs } from './handle';
 import { pickImageDataUrl } from './pick-image';
 import { assertAllowedPath } from '../services/path-sandbox';
@@ -125,33 +127,52 @@ export function registerProjectHandlers(): void {
 
   handle(IPC.PROJECT.SAVE_CROPPED_ICON, [stringArg(), stringArg({ maxLength: ICON_DATA_URL_MAX_LENGTH })], projectStore.saveCroppedIcon);
 
-  handle(IPC.PROJECT.REVIEW_AGENT_FOLDERS, [stringArg({ maxLength: 128 })], async (projectId): Promise<IpcResponse<typeof IPC.PROJECT.REVIEW_AGENT_FOLDERS>> => {
+  const localProject = async (projectId: string) => {
     const registry = await projectStore.peekProjectsChecked({ strict: true });
     const project = registry.readable && registry.projects.find(item => item.id === projectId);
     if (!project) throw new Error('The local project could not be verified.');
     await assertAllowedPath(project.path, { redactPath: true });
-    return reviewUntrackedAgentFolders(project.path, async () => {
-      const current = await projectStore.peekProjectsChecked({ strict: true });
-      if (!current.readable || !current.projects.some(item => item.id === project.id && item.path === project.path)) return null;
-      // The worktree belongs to the store of the project it runs in, including
-      // helpers whose parent is in another project. Dispatcher helper storage
-      // is separate. Keep paths from every row, including failed and disposed.
-      const saved = await peekDurableConfigsChecked(project.path, { strict: true, confined: true });
-      const loaded = peekCachedDurableConfigs(project.path);
-      if (!saved.readable || loaded.state === 'too_large' || !loaded.current()) return null;
-      const agents = loaded.state === 'loaded' ? [...saved.agents, ...loaded.agents] : saved.agents;
-      const tracked = new Set(reservedAgentFolders(project.path));
-      for (const agent of agents) {
-        if (agent.worktreePath === undefined) continue;
-        const folder = agent.worktreePath;
-        // Collapsing a parent component across a link can identify a different
-        // directory. An uncertain spelling makes the inventory incomplete.
-        if (typeof folder !== 'string' || !path.isAbsolute(folder) || folder !== path.resolve(folder)) return null;
-        tracked.add(folder);
-      }
-      return tracked;
-    });
+    return project;
+  };
+
+  /** Every folder a saved, loaded or in-progress agent of this project uses, or null when that isn't certain. */
+  const agentFoldersInUse = (project: { id: string; path: string }) => async () => {
+    const current = await projectStore.peekProjectsChecked({ strict: true });
+    if (!current.readable || !current.projects.some(item => item.id === project.id && item.path === project.path)) return null;
+    // The worktree belongs to the store of the project it runs in, including
+    // helpers whose parent is in another project. Dispatcher helper storage
+    // is separate. Keep paths from every row, including failed and disposed.
+    const saved = await peekDurableConfigsChecked(project.path, { strict: true, confined: true });
+    const loaded = peekCachedDurableConfigs(project.path);
+    if (!saved.readable || loaded.state === 'too_large' || !loaded.current()) return null;
+    const agents = loaded.state === 'loaded' ? [...saved.agents, ...loaded.agents] : saved.agents;
+    const tracked = new Set(reservedAgentFolders(project.path));
+    for (const agent of agents) {
+      if (agent.worktreePath === undefined) continue;
+      const folder = agent.worktreePath;
+      // Collapsing a parent component across a link can identify a different
+      // directory. An uncertain spelling makes the inventory incomplete.
+      if (typeof folder !== 'string' || !path.isAbsolute(folder) || folder !== path.resolve(folder)) return null;
+      tracked.add(folder);
+    }
+    return tracked;
+  };
+
+  handle(IPC.PROJECT.REVIEW_AGENT_FOLDERS, [stringArg({ maxLength: 128 })], async (projectId): Promise<IpcResponse<typeof IPC.PROJECT.REVIEW_AGENT_FOLDERS>> => {
+    const project = await localProject(projectId);
+    const inventory = await reviewUntrackedAgentFolders(project.path, agentFoldersInUse(project));
+    for (const row of inventory.rows) {
+      const { changed, more } = await lastChanged(path.join(agentsDir(project.path), row.name));
+      Object.assign(row, { changed }, more && { changedPartial: true });
+    }
+    return inventory;
   });
+
+  handle(IPC.PROJECT.DELETE_AGENT_FOLDER, [stringArg({ maxLength: 128 }), stringArg({ maxLength: 1024 }), booleanArg()],
+    async (projectId, name, permanent): Promise<IpcResponse<typeof IPC.PROJECT.DELETE_AGENT_FOLDER>> => {
+      const project = await localProject(projectId);
+      return deleteLeftoverFolder(project.path, name, permanent, agentFoldersInUse(project));
+    });
 
   handle(IPC.PROJECT.LIST_CLUBHOUSE_FILES, [stringArg()], async (projectPath) => {
     await assertAllowedPath(projectPath);

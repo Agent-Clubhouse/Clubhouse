@@ -7,6 +7,7 @@ import { lstatSync, realpathSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { shell } from 'electron';
+import type { DeleteResult } from '../../shared/types';
 import { FolderInspectionRefusal } from './agent-errors';
 import { execGitFileAsync } from './agent-git';
 import { agentsDir } from './agent-worktree-plan';
@@ -133,4 +134,60 @@ export async function removeAgentFolder(
   if (lstatSync(target, { throwIfNoEntry: false })) throw failed();
   if (record) await clearGitRecord(gitRoot, record, permanent);
   return { link: false, worktree: !!record };
+}
+
+/** The newest change anywhere in a folder, without following links. `more` when not all of it was looked at. */
+export async function lastChanged(folder: string, limit = 20_000, until = Date.now() + 2000): Promise<{ changed?: number; more?: true }> {
+  let changed: number | undefined;
+  let seen = 0;
+  const waiting = [folder];
+  for (let next = waiting.pop(); next !== undefined; next = waiting.pop()) {
+    if (++seen > limit || Date.now() > until) return { changed, more: true };
+    try {
+      const stat = await fsp.lstat(next);
+      changed = Math.max(changed ?? 0, stat.mtimeMs);
+      if (stat.isDirectory()) waiting.push(...(await fsp.readdir(next)).map(name => path.join(next, name)));
+    } catch {
+      // telemetry-exempt: an unreadable item only leaves the date incomplete.
+      return { changed, more: true };
+    }
+  }
+  return { changed };
+}
+
+const UNCHECKED = "Clubhouse couldn't check which folders belong to agents, so nothing was deleted. Try again.";
+const IN_USE = 'This folder belongs to an agent, so it was not deleted. Delete the agent instead.';
+
+const fileIdentity = async (file: string) => {
+  const stat = await fsp.stat(file, { bigint: true }).catch((): null => null);
+  return stat && `${stat.dev}:${stat.ino}`;
+};
+
+/** Delete, for a person, a folder in the project's agent storage that no agent uses. Its branch is kept. */
+export async function deleteLeftoverFolder(
+  projectPath: string, name: string, permanent: boolean, trackedPaths: () => Promise<ReadonlySet<string> | null>,
+): Promise<DeleteResult> {
+  if (!name || name === '.' || name === '..' || name !== path.basename(name)) return { ok: false, message: OUTSIDE };
+  const home = projectFolderHome(projectPath);
+  const folder = path.join(home.within, name);
+  const found = lstatSync(folder, { throwIfNoEntry: false });
+  if (!found) return { ok: true, message: 'That folder is already gone.' };
+  if (!found.isDirectory() && !found.isSymbolicLink()) return { ok: false, message: OUTSIDE };
+  const tracked = await trackedPaths();
+  if (!tracked) return { ok: false, message: UNCHECKED };
+  // Compared by identity too: another spelling of the same folder must not pass.
+  const identity = found.isSymbolicLink() ? null : await fileIdentity(folder);
+  for (const other of tracked) {
+    if (other === folder || other.startsWith(folder + path.sep) || (identity && await fileIdentity(other) === identity)) {
+      return { ok: false, message: IN_USE };
+    }
+  }
+  try {
+    const { link } = await removeAgentFolder(projectPath, folder, { home, permanent, authorize: () => {} });
+    if (link) return { ok: true, message: 'That was a link, so only the link was removed. What it pointed to was not touched.' };
+    return { ok: true, message: permanent ? 'The folder was permanently deleted.' : 'The folder is in the Trash.' };
+  } catch (error) {
+    if (!(error instanceof FolderInspectionRefusal)) throw error;
+    return { ok: false, message: error.message, ...(error instanceof TrashFailedError && { trashFailed: true as const }) };
+  }
 }
