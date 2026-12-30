@@ -14,6 +14,7 @@ import { createRunGit } from '../../features/agents/states/run-git';
 import { tel } from '../../telemetry';
 import { joinNames } from '../../../shared/join-names';
 import { plural } from '../../../shared/helper-request-copy';
+import { warnAboutCommit } from '../commit-warning';
 
 // Exit completion owns the quick row while its summary/transcript read is pending.
 const pendingQuickDeleteFallbacks = new Map<string, ReturnType<typeof setTimeout>>();
@@ -373,6 +374,7 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
         if (result.helpers && !result.helpers.ok) return { ok: false, message: describeHelperBlock(result.helpers) };
         return { ok: false, message: result.message, ...(result.trashFailed && { trashFailed: true as const }) };
       }
+      warnAboutCommit(agent?.name ?? 'The agent', result.commitWarning);
       const failedStops: string[] = [];
       if (agent?.kind === 'durable') {
         // Main already stops quick runs inside the worktree. Only after it

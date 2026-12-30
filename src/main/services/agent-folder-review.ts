@@ -122,6 +122,20 @@ function readGitPointer(file: string, expected: FolderStat): Buffer {
 }
 
 const gitLinkTarget = (text: string) => /^gitdir: ([^\r\n]+)\r?\n?$/.exec(text)?.[1] ?? '';
+
+/** The Git directory a folder's `.git` file names, read without following a link. It is only a claim: verify it before use. */
+export function claimedGitDir(folder: string): string | undefined {
+  const marker = path.join(folder, '.git');
+  try {
+    const stat = directoryStat(marker);
+    const target = stat?.isFile() && gitLinkTarget(readGitPointer(marker, stat).toString('utf8'));
+    return target ? path.resolve(folder, target) : undefined;
+  } catch {
+    // telemetry-exempt: an unreadable link names nothing.
+    return undefined;
+  }
+}
+
 const gitPointerDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const directoryIdentity = (stat: FolderStat) => `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
 

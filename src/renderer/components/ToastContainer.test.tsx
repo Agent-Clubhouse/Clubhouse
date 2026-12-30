@@ -40,6 +40,23 @@ describe('ToastContainer', () => {
     expect(info.className).toContain('rounded-lg');
   });
 
+  it('keeps a sticky toast until it is dismissed, and closes others by themselves', () => {
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        useToastStore.getState().addToast('Saved', 'info');
+        useToastStore.getState().addToast('Keep this commit', 'error', undefined, undefined, true);
+      });
+      render(<ToastContainer />);
+      act(() => { vi.advanceTimersByTime(60_000); });
+      expect(screen.getAllByTestId('toast-message').map(toast => toast.textContent)).toEqual(['Keep this commit']);
+    } finally {
+      vi.useRealTimers();
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss notification' }));
+    expect(useToastStore.getState().toasts).toHaveLength(0);
+  });
+
   it('dismisses from the close button', () => {
     act(() => { useToastStore.getState().addToast('Saved', 'info'); });
     render(<ToastContainer />);

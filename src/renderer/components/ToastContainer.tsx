@@ -9,9 +9,10 @@ function ToastItem({ toast }: { toast: Toast }) {
   const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   useEffect(() => {
+    if (toast.sticky) return;
     timerRef.current = setTimeout(() => removeToast(toast.id), AUTO_DISMISS_MS);
     return () => clearTimeout(timerRef.current);
-  }, [toast.id, removeToast]);
+  }, [toast.id, toast.sticky, removeToast]);
 
   return (
     <div

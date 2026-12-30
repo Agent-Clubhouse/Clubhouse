@@ -844,16 +844,18 @@ async function removeForPerson(projectPath: string, agent: DurableAgentConfig, r
   // Only to drop what was recorded about the files once the folder is gone.
   const witness = await witnessWorktree(agent.worktreePath!).catch((): null => null);
   const permanent = !!removal.person!.erase;
-  const { worktree, keptBranch } = await removeAgentFolder(projectPath, agent.worktreePath!, {
+  const { worktree, keptNote, commitWarning } = await removeAgentFolder(projectPath, agent.worktreePath!, {
     home: projectFolderHome(projectPath),
     permanent,
     authorize: () => {
       assertHandoffControlAuthority();
+      assertRemoteManagementAuthority();
       noteDeleteReviewEffect();
     },
   });
   noteDeleteReviewProgress('checkout');
-  noteFolder(`${permanent ? 'Its folder was permanently deleted.' : 'Its folder is in the Trash.'}${keptCommitsNote(keptBranch)}`);
+  noteFolder(`${permanent ? 'Its folder was permanently deleted.' : 'Its folder is in the Trash.'}${keptNote}${commitWarning ? ` ${commitWarning}` : ''}`,
+    commitWarning ? { commitWarning } : {});
   await forgetDeliveredFiles(witness);
   if (!agent.branch) return;
   if (!worktree) return { status: 'kept', reason: 'its folder was not a Git worktree' };
@@ -987,7 +989,7 @@ async function removeAgentWorktreeFiles(
       // gone. A controller helper's folder is in no list, so its record stays too.
       if (error instanceof TrashFailedError) {
         if (agent.controllerHelper) throw error;
-        noteFolder(LEFT_IN_PLACE, true);
+        noteFolder(LEFT_IN_PLACE, { kept: true });
         return agent.branch ? { status: 'kept', reason: 'its folder was kept' } : undefined;
       }
       // Git may already have removed files by the time authority lapses.

@@ -3,6 +3,7 @@ import * as path from 'path';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Agent, HelperDisposeChecks } from '../../../../shared/types';
 import { useAgentStore } from '../../../stores/agentStore';
+import { useToastStore } from '../../../stores/toastStore';
 import { DisposeHelperDialog, type DisposeHelperTarget } from './DisposeHelperDialog';
 
 const PROJECT = path.join('/work', 'proj');
@@ -147,6 +148,16 @@ describe('Delete helper dialog (#2232)', () => {
     fireEvent.click(final);
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(window.clubhouse.agent.disposeHelper).toHaveBeenLastCalledWith(PROJECT, 'h1', undefined, { dirty: 0, unpushed: 0, unmerged: 0 }, true);
+  });
+
+  it('tells the person about a commit the delete could not keep', async () => {
+    useToastStore.setState({ toasts: [] });
+    window.clubhouse.agent.disposeHelper = vi.fn(async () => ({ ok: true, message: 'Deleted', commitWarning: 'Its commit abc is on no branch.' }));
+    const { onClose } = renderDialog();
+    await screen.findByTestId('dispose-checks');
+    fireEvent.click(screen.getByTestId('dispose-confirm'));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(useToastStore.getState().toasts).toMatchObject([{ message: 'impl-ipc was deleted. Its commit abc is on no branch.', sticky: true }]);
   });
 
   it('keeps git\'s output out of the dialog text and in the tooltip', async () => {

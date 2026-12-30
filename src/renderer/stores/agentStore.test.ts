@@ -32,6 +32,7 @@ vi.stubGlobal('window', {
   },
 });
 
+import { useToastStore } from './toastStore';
 import { useAgentStore } from './agentStore';
 import { Agent, AgentHookEvent, DurableAgentConfig } from '../../shared/types';
 
@@ -1651,6 +1652,18 @@ describe('agentStore', () => {
         expect(result).toEqual({ ok: false, message: 'git error' });
         expect(getState().agents['target']).toBeDefined();
       });
+    });
+
+    it('tells the person about a commit the delete could not keep, and nothing otherwise', async () => {
+      useToastStore.setState({ toasts: [] });
+      const { name } = getState().agents.target;
+      seedAgent({ id: 'other', projectId: 'proj_1', status: 'sleeping', kind: 'durable' });
+      await getState().executeDelete('other', 'trash', projectPath);
+      expect(useToastStore.getState().toasts).toEqual([]);
+
+      vi.mocked(window.clubhouse.agent.deleteAgent).mockResolvedValueOnce({ ok: true, message: '', commitWarning: 'Its commit abc is on no branch.' });
+      await getState().executeDelete('target', 'trash', projectPath);
+      expect(useToastStore.getState().toasts).toMatchObject([{ message: `${name} was deleted. Its commit abc is on no branch.`, type: 'error', sticky: true }]);
     });
 
     it('leaves stopping the agent itself to main', async () => {

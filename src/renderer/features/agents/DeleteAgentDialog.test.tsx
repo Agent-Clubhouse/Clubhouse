@@ -578,6 +578,25 @@ describe('DeleteAgentDialog', () => {
       await waitFor(() => expect(screen.getByTestId('delete-check-note')).toHaveTextContent('Some files may already be gone.'));
     });
 
+    it('tells the person about a commit a satellite could not keep', async () => {
+      const { useRemoteProjectStore, namespacedAgentId, namespacedProjectId } = await import('../../stores/remoteProjectStore');
+      const { useAnnexClientStore } = await import('../../stores/annexClientStore');
+      const { useToastStore } = await import('../../stores/toastStore');
+      useToastStore.setState({ toasts: [] });
+      const ra = namespacedAgentId('sat-1', 'bold-owl');
+      const requestWorktreeStatus = vi.fn().mockResolvedValue({ isValid: true, uncommittedFiles: [], unpushedCommits: [], hasRemote: true, trashOnDelete: true });
+      const sendAgentDeleteDurable = vi.fn().mockResolvedValue({ ok: true, message: '', commitWarning: 'Its commit abc is on no branch.' });
+      useAnnexClientStore.setState({ requestWorktreeStatus, sendAgentDeleteDurable, satellites: [{ id: 'sat-1', alias: 'Studio' }] } as never);
+      useRemoteProjectStore.setState({
+        remoteAgents: { [ra]: { id: ra, projectId: namespacedProjectId('sat-1', 'site'), name: 'bold-owl', kind: 'durable', status: 'sleeping', color: 'blue', worktreePath: '/srv/site/wt' } as never },
+      });
+      useProjectStore.setState({ activeProjectId: null });
+      useAgentStore.setState({ deleteDialogAgent: ra });
+      render(<DeleteAgentDialog />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+      await waitFor(() => expect(useToastStore.getState().toasts).toMatchObject([{ message: 'bold-owl was deleted. Its commit abc is on no branch.', sticky: true }]));
+    });
+
     it('lets the user leave after a remote delete outcome stays unknown, without sending again', async () => {
       const { useRemoteProjectStore, namespacedAgentId, namespacedProjectId } = await import('../../stores/remoteProjectStore');
       const { useAnnexClientStore } = await import('../../stores/annexClientStore');

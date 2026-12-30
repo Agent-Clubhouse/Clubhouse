@@ -96,7 +96,7 @@ async function disposeForUser(
       captureHelperUsage(helperId, { final: true });
     }
     return { ok: result.ok, message: result.message, ...(result.checks ? { checks: result.checks } : {}), ...(stopped ? { stopped } : {}),
-      ...(result.trashFailed && { trashFailed: true as const }) };
+      ...(result.trashFailed && { trashFailed: true as const }), ...(result.commitWarning && { commitWarning: result.commitWarning }) };
   });
 }
 

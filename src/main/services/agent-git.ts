@@ -115,14 +115,16 @@ export async function creationInsideGitRepo(projectPath: string, expectGit = fal
 /**
  * Non-blocking git command execution. Prevents UI freezes in large repos.
  * Always an argument list, never a shell string: names that reach git here
- * can come from another agent (#2221).
+ * can come from another agent (#2221). `env` adds to the environment.
  */
-export function execGitFileAsync(args: string[], cwd: string, maxBuffer?: number, signal?: AbortSignal): Promise<string> {
+export function execGitFileAsync(
+  args: string[], cwd: string, maxBuffer?: number, signal?: AbortSignal, env?: NodeJS.ProcessEnv,
+): Promise<string> {
   assertAgentMutationAuthority();
   const git = currentCreationGit();
   if (git) return git.run(args, cwd, signal);
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd, env: projectGitEnv(), encoding: 'utf-8', maxBuffer, ...(signal ? { signal } : {}) }, (error, stdout, stderr) => {
+    execFile('git', args, { cwd, env: { ...projectGitEnv(), ...env }, encoding: 'utf-8', maxBuffer, ...(signal ? { signal } : {}) }, (error, stdout, stderr) => {
       if (error) reject(Object.assign(error, { stderr }));
       else resolve(stdout);
     });

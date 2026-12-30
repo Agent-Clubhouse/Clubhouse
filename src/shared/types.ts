@@ -649,6 +649,8 @@ export interface HelperDisposeResult {
   stopped?: boolean;
   /** The Trash would not take the folder. A permanent delete can be offered. */
   trashFailed?: true;
+  /** A commit the delete could not make sure of, to show the person who confirmed it. */
+  commitWarning?: string;
 }
 
 /** What the user decided about an orchestrator's dispose request (#2232). */
@@ -2075,6 +2077,8 @@ export interface DeleteResult {
   folderNote?: string;
   /** The folder is still on disk, for the leftover folders list. */
   folderKept?: true;
+  /** A commit the delete could not make sure of, to show the person who confirmed it. Already part of `message`. */
+  commitWarning?: string;
 }
 
 /**

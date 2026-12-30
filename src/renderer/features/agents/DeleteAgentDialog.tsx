@@ -5,6 +5,7 @@ import { useAgentStore, DeleteMode } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useRemoteProjectStore, isRemoteAgentId, parseNamespacedId, isRemoteProjectId } from '../../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { warnAboutCommit } from '../../stores/commit-warning';
 import { LOOSE_COMMIT_KEPT, STAGED_NOT_RESTORED } from '../../../shared/types';
 import { useArmed } from '../../hooks/useArmed';
 import type { AgentDeleteResult, HelperDeleteChoice, HelperInProject, WorktreeStatus } from '../../../shared/types';
@@ -254,6 +255,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
           choice ?? undefined,
         ), (result: AgentDeleteResult) => {
           if (result.ok) {
+            warnAboutCommit(agent.name, result.commitWarning);
             // Remove from local remote agents store and close dialog
             useRemoteProjectStore.getState().removeRemoteAgent(remoteParts.satelliteId, remoteParts.agentId);
             closeDeleteDialog();

@@ -24,6 +24,18 @@ vi.mock('electron', async importOriginal => {
   };
 });
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+/** Every Git command these services run, as asked. */
+const asked = vi.hoisted(() => [] as { args: string[]; cwd: string; env?: NodeJS.ProcessEnv }[]);
+vi.mock('./agent-git', async importOriginal => {
+  const actual = await importOriginal<typeof import('./agent-git')>();
+  return {
+    ...actual,
+    execGitFileAsync: (...params: Parameters<typeof actual.execGitFileAsync>) => {
+      asked.push({ args: params[0], cwd: params[1], env: params[4] });
+      return actual.execGitFileAsync(...params);
+    },
+  };
+});
 vi.mock('./agent-settings-service', () => ({ readProjectAgentDefaults: vi.fn(async () => ({})) }));
 vi.mock('./agent-system', () => ({ resolveOrchestrator: vi.fn() }));
 vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
@@ -80,6 +92,7 @@ afterAll(() => {
 
 beforeEach(async () => {
   clearAgentConfigCache();
+  asked.length = 0;
   root = fs.mkdtempSync(path.join(base, 'case-'));
   trash.dir = path.join(root, 'trash');
   trash.works = true;
@@ -293,14 +306,16 @@ describe('a delete no person confirmed', () => {
   });
 });
 
-/** Commit with no branch checked out, so only this worktree's HEAD holds it. */
-function commitOnNoBranch(): string {
-  git(['checkout', '-q', '--detach'], wt);
-  write('loose.txt', 'loose\n');
-  git(['add', 'loose.txt'], wt);
-  git(['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'loose'], wt);
-  return git(['rev-parse', 'HEAD'], wt);
+/** Commit with no branch checked out, so only that worktree's HEAD holds it. */
+function commitOnNoBranch(folder = wt, name = 'loose'): string {
+  git(['checkout', '-q', '--detach'], folder);
+  fs.writeFileSync(path.join(folder, `${name}.txt`), `${name}\n`);
+  git(['add', `${name}.txt`], folder);
+  git(['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', name], folder);
+  return git(['rev-parse', 'HEAD'], folder);
 }
+const recordOf = (folder: string) => git(['rev-parse', '--absolute-git-dir'], folder);
+const headIn = (record: string) => fs.readFileSync(path.join(record, 'HEAD'), 'utf-8').trim();
 
 describe('commits on no branch', () => {
   it.each([
@@ -412,6 +427,185 @@ describe('keeping the checked-out commit', () => {
     const result = await person(true);
 
     expect(result.message).toContain(`kept on the branch ${keptName(head)}`);
+  });
+});
+
+const leftover = () => deleteLeftoverFolder(project, NAME, false, async () => new Set());
+const helper = () => folderRemoval.run({ person: { agentId: ID } }, () => disposeHelper(project, ID, { force: true }));
+
+describe('when another agent\'s folder was replaced by a link to the folder being deleted', () => {
+  /** The other agent, with a commit of its own on no branch. Its name decides whether its record is listed first. */
+  function linkedAgent(name: string, relative: boolean) {
+    const folder = path.join(project, '.clubhouse', 'agents', name);
+    git(['worktree', 'add', '-q', '-b', `${name}/standby`, folder, 'main']);
+    const head = commitOnNoBranch(folder, name);
+    const record = recordOf(folder);
+    if (relative) {
+      for (const [dir, of] of [[record, folder], [recordOf(wt), wt]]) {
+        fs.writeFileSync(path.join(dir, 'gitdir'), `${path.relative(dir, path.join(of, '.git'))}\n`);
+      }
+    }
+    fs.renameSync(folder, path.join(root, `moved-${name}`));
+    fs.symlinkSync(wt, folder, 'junction');
+    return { record, head };
+  }
+
+  it.each([
+    ['an agent deletes', () => deleteForce(project, ID), false],
+    ['a person deletes', () => person(), false],
+    ['a leftover folder is deleted', leftover, false],
+    ['a person deletes and Git records relative paths', () => person(), true],
+    ['a leftover folder is deleted and Git records relative paths', leftover, true],
+  ] as const)('keeps this folder\'s commit and leaves the other record alone, when %s', async (_when, run, relative) => {
+    const head = commitOnNoBranch();
+    const own = recordOf(wt);
+    const others = ['aaa-first', 'zzz-last'].map(name => linkedAgent(name, relative));
+
+    const result = await run();
+
+    expect(result).toMatchObject({ ok: true, message: expect.stringContaining(`kept on the branch ${keptName(head)}`) });
+    expect(git(['rev-parse', keptName(head)])).toBe(head);
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(fs.existsSync(own)).toBe(false);
+    expect(others.map(other => headIn(other.record))).toEqual(others.map(other => other.head));
+    expect(git(['branch', '--list', 'clubhouse-kept/*']).split('\n')).toHaveLength(1);
+  });
+});
+
+describe('when Git has two records of the folder', () => {
+  let heads: string[];
+  let records: string[];
+  beforeEach(() => {
+    const first = commitOnNoBranch();
+    const record = recordOf(wt);
+    const copy = `${record}-copy`;
+    fs.cpSync(record, copy, { recursive: true });
+    git(['checkout', '-q', '--detach', 'main'], wt);
+    const second = commitOnNoBranch(wt, 'later');
+    heads = [first, second];
+    records = [record, copy];
+  });
+
+  it('refuses a delete no person confirmed', async () => {
+    expect(await deleteForce(project, ID)).toMatchObject({ ok: false, message: expect.stringContaining('more than one record') });
+    expect(fs.existsSync(wt)).toBe(true);
+    expect(records.every(fs.existsSync)).toBe(true);
+  });
+
+  it.each([['an agent', () => person()], ['a leftover folder', leftover]] as const)('keeps both commits when a person deletes %s', async (_what, run) => {
+    expect(await run()).toMatchObject({ ok: true });
+    expect(heads.map(head => git(['rev-parse', keptName(head)]))).toEqual(heads);
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(records.some(fs.existsSync)).toBe(false);
+  });
+});
+
+describe('a folder that belongs to another repository', () => {
+  let other: string;
+  let before: string;
+  const state = () => [git(['for-each-ref'], other), git(['worktree', 'list', '--porcelain'], other)].join('\n');
+  beforeEach(async () => {
+    other = path.join(root, 'other');
+    await copyGitFixture(other, { message: 'other', files: { 'o.txt': 'o\n' } });
+    const checkout = path.join(root, 'other-checkout');
+    git(['worktree', 'add', '-q', '--detach', checkout, 'main'], other);
+    commitOnNoBranch(checkout);
+    before = state();
+    fs.rmSync(recordOf(wt), { recursive: true });
+    fs.copyFileSync(path.join(checkout, '.git'), path.join(wt, '.git'));
+  });
+
+  it.each([
+    ['an agent', 'directly', () => person()],
+    ['a leftover folder', 'directly', leftover],
+    ['a helper', 'directly', helper],
+    ['an agent', 'through a link in this project', () => person()],
+    ['a leftover folder', 'through a link in this project', leftover],
+  ] as const)('is deleted with a warning, leaving that repository alone, when a person deletes %s that names it %s', async (_what, how, run) => {
+    if (how !== 'directly') {
+      const link = path.join(project, '.git', 'worktrees', 'linked');
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+      fs.symlinkSync(path.join(other, '.git', 'worktrees', 'other-checkout'), link, 'junction');
+      fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${link}\n`);
+    }
+
+    const result = await run();
+
+    expect(result).toMatchObject({ ok: true });
+    expect('commitWarning' in result ? result.commitWarning : result.message).toContain('doesn\'t lead to a record in this project');
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(trashed()).toBeDefined();
+    expect(asked.filter(({ args, cwd }) => [...args, cwd].some(part => part.includes(other)))).toEqual([]);
+    expect(asked.filter(({ cwd }) => cwd === wt)).toEqual([]);
+    expect(state()).toBe(before);
+    expect(git(['branch', '--list', 'clubhouse-kept/*'])).toBe('');
+  });
+
+  it('stays when no person confirmed', async () => {
+    expect(await deleteForce(project, ID)).toMatchObject({ ok: false });
+    expect(fs.existsSync(wt)).toBe(true);
+  });
+});
+
+describe('a checked-out commit that can\'t be kept', () => {
+  const takeEveryName = (head: string) => {
+    const id = head.slice(0, 12);
+    for (const name of [`clubhouse-kept/${id}`, `clubhouse-kept/${id}-2`, `clubhouse-kept-${id}`, `clubhouse-kept-${id}-2`]) git(['branch', name, 'main']);
+  };
+
+  it.each([['an agent', () => person()], ['a leftover folder', leftover], ['a helper', helper]] as const)(
+    'does not stop a person deleting %s, who is told which commit it is', async (_what, run) => {
+      const head = commitOnNoBranch();
+      const record = recordOf(wt);
+      takeEveryName(head);
+
+      const result = await run();
+
+      expect(result).toMatchObject({ ok: true });
+      expect('commitWarning' in result ? result.commitWarning : result.message).toContain(`commit ${head.slice(0, 12)} is on no branch`);
+      expect(fs.existsSync(wt)).toBe(false);
+      // Git's record stays, so Git still has the commit.
+      expect(headIn(record)).toBe(head);
+    });
+
+  it('does not stop a person when it can\'t even be read', async () => {
+    const record = recordOf(wt);
+    fs.writeFileSync(path.join(record, 'HEAD'), 'damaged\n');
+
+    expect(await person()).toMatchObject({ ok: true, commitWarning: expect.stringContaining('couldn\'t read which commit') });
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(fs.existsSync(record)).toBe(true);
+  });
+
+  it('stops a delete no person confirmed', async () => {
+    takeEveryName(commitOnNoBranch());
+
+    expect(await deleteForce(project, ID)).toMatchObject({ ok: false, message: expect.stringContaining('couldn\'t make sure') });
+    expect(fs.existsSync(wt)).toBe(true);
+    expect(await agentRow()).toBeDefined();
+  });
+});
+
+describe('reading the checked-out commit', () => {
+  it('asks only the project\'s repository, with nothing fetched', async () => {
+    commitOnNoBranch();
+    await person();
+    const reads = asked.filter(({ args }) => ['symbolic-ref', 'rev-parse', 'for-each-ref', 'update-ref'].includes(args[1]) && args[0] === '--no-replace-objects');
+    expect(reads.map(({ args }) => args[1])).toEqual(['symbolic-ref', 'rev-parse', 'for-each-ref', 'update-ref']);
+    for (const { args, cwd, env } of reads) {
+      expect(cwd).toBe(project);
+      expect(args.some(arg => arg.startsWith('--git-dir'))).toBe(false);
+      expect(env).toEqual({ GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' });
+    }
+  });
+
+  it('finds the record a folder names by another path to the project', async () => {
+    const head = commitOnNoBranch();
+    const linked = openThroughLink();
+    fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(linked, '.git', 'worktrees', path.basename(recordOf(wt)))}\n`);
+    detachRecordFromFolder();
+
+    expect((await leftover()).message).toBe(`The folder is in the Trash. The checked-out commit was on no branch. It and its history are kept on the branch ${keptName(head)}.`);
   });
 });
 

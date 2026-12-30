@@ -251,8 +251,10 @@ export async function disposeHelper(
     };
   }
   let folderNote: string | undefined;
+  let commitWarning: string | undefined;
   try {
-    ({ note: folderNote } = await withFolderNote(() => disposeAgent(projectPath, agentId, { expectedParentId: options.expectedParentId, admitted })));
+    ({ note: folderNote, commitWarning } = await withFolderNote(
+      () => disposeAgent(projectPath, agentId, { expectedParentId: options.expectedParentId, admitted })));
   } catch (err) {
     // telemetry-exempt: returned to the caller as a failed result
     const worktreeRemoved = (err as { worktreeRemoved?: unknown } | null)?.worktreeRemoved === true;
@@ -262,7 +264,8 @@ export async function disposeHelper(
   const forced = options.force === true && hasWorkAtRisk(checks);
   captureHelperEval((store) => store.dispose(agentId, forced, checks));
   captureHelperUsage(agentId, { final: true });
-  return { ok: true, message: folderNote ? `Deleted. ${folderNote}` : 'Deleted', checks, ...(folderNote && { folderNote }) };
+  return { ok: true, message: folderNote ? `Deleted. ${folderNote}` : 'Deleted', checks, ...(folderNote && { folderNote }),
+    ...(commitWarning && { commitWarning }) };
 }
 
 /** Every live helper below an agent, nearest first. */

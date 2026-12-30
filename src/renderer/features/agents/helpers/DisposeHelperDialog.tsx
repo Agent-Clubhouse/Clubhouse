@@ -23,6 +23,7 @@ import { textRole } from '../../../components/typography';
 import { Modal } from '../../../components/Modal';
 import { Button } from '../../../components/Button';
 import { useAgentStore } from '../../../stores/agentStore';
+import { warnAboutCommit } from '../../../stores/commit-warning';
 import { checkLines, checksFailed, hasWorkAtRisk, plainFailure } from './helper-model';
 import { CheckList } from './CheckList';
 import { relativeFolder } from '../details/agentDetailsHelpers';
@@ -100,6 +101,7 @@ export function DisposeHelperDialog({ helper, projectPath, requestedBy, onClose,
         ? await window.clubhouse.agent.disposeHelper(projectPath, helper.id, force, checks, true)
         : await window.clubhouse.agent.disposeHelper(projectPath, helper.id, force, checks);
       if (result.ok) {
+        warnAboutCommit(helper.name, result.commitWarning);
         removeAgent(helper.id);
         onDisposed?.();
         onClose();

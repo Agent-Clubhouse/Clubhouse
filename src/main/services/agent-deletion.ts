@@ -269,9 +269,10 @@ async function deleteForceGuardedInner(projectPath: string, agentId: string): Pr
   try {
     const agent = await getDurableConfig(projectPath, agentId);
     let branch: DeleteResult['branch'];
-    const { note, kept } = await withFolderNote(() => deleteDurable(projectPath, agentId, (value) => { branch = value; }, true));
+    const { note, kept, commitWarning } = await withFolderNote(() => deleteDurable(projectPath, agentId, (value) => { branch = value; }, true));
     const done = note ? `Deleted the agent. ${note}` : agent?.worktreePath ? 'Deleted the agent and its worktree' : 'Deleted the agent';
-    return { ok: true, message: done, ...(branch && { branch }), ...(note && { folderNote: note }), ...(kept && { folderKept: true as const }) };
+    return { ok: true, message: done, ...(branch && { branch }), ...(note && { folderNote: note }), ...(kept && { folderKept: true as const }),
+      ...(commitWarning && { commitWarning }) };
   } catch (err: any) {
     // telemetry-exempt: the caller receives a refusal, never raw diagnostics on a reviewed delete.
     return { ok: false, message: hasDeleteReview() ? reviewedDeleteMessage(err) : err.message || 'Failed to force delete',
