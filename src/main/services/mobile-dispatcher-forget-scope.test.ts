@@ -81,7 +81,8 @@ import { _setRenameSleepForTesting, replaceFile } from '../util/atomic-file';
 import { MobileControlError } from './mobile-control';
 import { getDispatcherMemoryPath } from './dispatcher/dispatcher-paths';
 
-const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mobile-forget-scope-')));
+// Match fs.promises.realpath in the reset. On Windows, TEMP can contain an 8.3 alias.
+const top = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'mobile-forget-scope-')));
 afterAll(() => removeTestTempDirSync(top));
 const base = path.join(top, 'data');
 h.base = base;

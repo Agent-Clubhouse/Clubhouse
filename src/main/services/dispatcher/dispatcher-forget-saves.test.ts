@@ -88,7 +88,8 @@ import { _setCallLogDepsForTesting, callJournalPath, storeCallLog } from './disp
 const elsewhere = AsyncLocalStorage.snapshot();
 
 const realRename = fs.promises.rename;
-const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-forget-saves-')));
+// Match fs.promises.realpath in the reset. On Windows, TEMP can contain an 8.3 alias.
+const top = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-forget-saves-')));
 afterAll(() => removeTestTempDirSync(top));
 
 const OLD = 'said before the reset';
