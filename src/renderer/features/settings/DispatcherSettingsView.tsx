@@ -635,7 +635,7 @@ function ResetSection({ state }: { state: DispatcherState }) {
     <SettingsSection title="Reset">
       <SettingsField
         label="Forget everything"
-        help="Clears its notes on your agents and your work, and its timeline. Your agents, connections and Actions stay."
+        help="Clears its notes, timeline, news waiting for the next check-in and damaged copies of held news. Your agents, connections, Actions, settings and chat stay."
       >
         <Button kind="danger" disabled={busy} onClick={() => { setDone(false); setConfirming(true); }} data-testid="dispatcher-forget">
           Forget everything…

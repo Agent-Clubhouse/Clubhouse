@@ -71,7 +71,8 @@ vi.mock('./dispatcher/dispatcher-service', () => ({
 }));
 
 import { buildDispatcherSettings, buildForgetConfirmation, clearDispatcherChatFromPhone, forgetDispatcherFromPhone } from './mobile-dispatcher-settings';
-import { forgetEverything } from './dispatcher/dispatcher-forget';
+import { forgetEverything, getForgetGeneration } from './dispatcher/dispatcher-forget';
+import { _setCallLogDepsForTesting, callJournalPath, saveCallJournal } from './dispatcher/dispatcher-voice-call-log';
 import { clearDispatcherChat } from './dispatcher/dispatcher-clear-chat';
 import { _resetDispatcherNewsForTesting, _whenNewsSavedForTesting, heldNews } from './dispatcher/dispatcher-news';
 import { DEFAULT_INDEX, writeRemoteDispatcherCard } from './dispatcher/dispatcher-memory';
@@ -253,6 +254,87 @@ describe('a phone\'s Forget everything that overlaps a save or fails partway (#6
   /** Starts work as the rest of the app would, not as part of the reset it interrupts. */
   const elsewhere = AsyncLocalStorage.snapshot();
   const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+
+  it('applies the journal cutoff only after final phone authorization, using the time the reset began', async () => {
+    // Keep the injected clock ahead of resets from other cases in this module.
+    const start = Date.now() + 60_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const journal = callJournalPath(memory());
+    const save = (callId: string, offset: number) => {
+      const at = new Date(start + offset).toISOString();
+      return saveCallJournal({
+        callId, startedAt: at, endedAt: at, endReason: 'in_progress',
+        turns: [{ speaker: 'person', at, text: 'Synthetic update' }],
+      });
+    };
+    const savedId = () => JSON.parse(fs.readFileSync(journal, 'utf8')).call.callId;
+    _setCallLogDepsForTesting({ enabled: () => true, memoryRoot: memory });
+    try {
+      // A known ID must be forgotten even if its timestamp is ahead of the host.
+      await save('known', 20_000);
+      expect(savedId()).toBe('known');
+      const original = fs.readFileSync(journal);
+      const authorize = vi.fn().mockImplementationOnce(allow).mockImplementation(() => {
+        throw new MobileControlError('authorization_revoked', 403);
+      });
+      await expect(forgetDispatcherFromPhone(await offToken(), PHONE, authorize))
+        .rejects.toMatchObject({ code: 'authorization_revoked', statusCode: 403 });
+      expect(authorize).toHaveBeenCalledTimes(2);
+      expect(fs.readFileSync(journal)).toEqual(original);
+      // Refusal must remember neither the cutoff nor the ID. Prove both can still save.
+      await save('before', -1);
+      expect(savedId()).toBe('before');
+      await save('known', 20_000);
+      expect(savedId()).toBe('known');
+
+      const confirm = vi.fn().mockImplementationOnce(allow).mockImplementation(() => {
+        clock.mockReturnValue(start + 10_000);
+      });
+      await forgetDispatcherFromPhone(await offToken(), PHONE, confirm);
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(fs.existsSync(journal)).toBe(false);
+      await save('known', 20_000);
+      await save('before', -1);
+      await save('at-cutoff', 0);
+      expect(fs.existsSync(journal)).toBe(false);
+      await save('after-start', 1);
+      expect(savedId()).toBe('after-start');
+    } finally {
+      _setCallLogDepsForTesting(null);
+      clock.mockRestore();
+    }
+  });
+
+  it('waits to start the desktop reset until the running phone reset releases its reservation', async () => {
+    const initial = getForgetGeneration();
+    let entered!: () => void;
+    let release!: () => void;
+    const removing = new Promise<void>((resolve) => { entered = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const generations: number[] = [];
+    h.onRm = async (target) => {
+      if (target !== memory()) return;
+      generations.push(getForgetGeneration());
+      entered();
+      await held;
+    };
+    const phone = forgetDispatcherFromPhone(await offToken(), PHONE, allow);
+    let desktop: ReturnType<typeof forgetEverything> | undefined;
+    try {
+      await Promise.race([removing, phone.then(() => { throw new Error('Phone reset skipped memory'); })]);
+      desktop = forgetEverything();
+      // Desktop increments synchronously once it is allowed to begin, before its first I/O.
+      expect(getForgetGeneration()).toBe(initial + 1);
+      expect(generations).toEqual([initial + 1]);
+    } finally {
+      release();
+      await Promise.all([phone, desktop]);
+    }
+    expect(await phone).toEqual({ removed: 3, heldNews: 1 });
+    expect((await desktop)!.heldNews).toBe(0);
+    expect(generations).toEqual([initial + 1, initial + 2]);
+    expect(fs.readFileSync(path.join(memory(), 'index.md'), 'utf8')).toBe(DEFAULT_INDEX);
+  });
 
   it('holds a save made during it, and succeeds', async () => {
     const token = await offToken();

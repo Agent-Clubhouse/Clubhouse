@@ -7,6 +7,7 @@ import type { MobileGrantRequest } from '../../../shared/mobile-control';
 import type { RemoteAppSetting, RemoteAppSettings } from '../../../shared/remote-app-settings';
 import { RemoteUsageSettingsView } from './RemoteSettingsPages';
 import type { UsageSummary } from '../../../shared/usage-summary';
+import { RemoteDispatcherSettingsView } from './RemoteDispatcherSettingsView';
 import { MainContentView, SettingsPage } from '../../panels/MainContentView';
 import { SettingsNav } from '../../chrome/sidebar/SettingsNav';
 import { useUIStore } from '../../stores/uiStore';
@@ -451,6 +452,19 @@ describe('Remote Dispatcher page inside regular Settings (#4700)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('This changed since you were asked.');
     expect(remoteCommand).toHaveBeenCalledTimes(1);
     expect(remoteCommand).toHaveBeenCalledWith('mini', { type: `dispatcher.${action}`, expectedState: token });
+  });
+
+  it('refuses the open confirmation when another host takes its place', async () => {
+    const { rerender } = render(<RemoteDispatcherSettingsView satelliteId="mini" hostName="Mac Mini" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Forget everything' }));
+    const next = dispatcherData();
+    next.identity.name.value = 'Second host';
+    vi.mocked(remoteRead).mockResolvedValue(next as never);
+    rerender(<RemoteDispatcherSettingsView satelliteId="studio" hostName="Mac Studio" />);
+    await screen.findByDisplayValue('Second host');
+    fireEvent.click(screen.getByTestId('confirm-destructive-confirm'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Reload the host settings before confirming this action.');
+    expect(remoteCommand).not.toHaveBeenCalled();
   });
 
   it.each([false, true])('explains a null Forget everything token with Dispatcher enabled: %s', async (enabled) => {
