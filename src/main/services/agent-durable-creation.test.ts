@@ -836,6 +836,7 @@ describe('Git fallbacks', () => {
           runGit(['add', '--', 'notes']);
         }
         importDisk.lstatSync.mockImplementation(diskFs.lstatSync);
+        importDisk.mkdirSync.mockImplementation(diskFs.mkdirSync);
         importDisk.realpathSync.native.mockImplementation(diskFs.realpathSync.native);
         disk.stat.mockImplementation(diskPromises.stat);
         disk.lstat.mockImplementation(diskPromises.lstat);
@@ -945,6 +946,32 @@ describe('in-flight changes and recovery boundaries', () => {
     await expect(handle.done).rejects.toBeInstanceOf(DurableCreationCancelledError);
     expect(entry().agents).toEqual([]);
     expect(events.at(-1)?.stage).toBe('cancelled');
+  });
+
+  it('reports the original failure when the record was removed mid-create, keeping what was made', async () => {
+    const handle = await beginDurableCreation(project, request, {
+      injectRequired: true, inject: async () => { seed(project); throw new Error('setup stopped'); },
+    });
+    await expect(handle.done).rejects.toThrow('setup stopped');
+    expect(entry().agents).toEqual([]);
+    expect(removeEmptyAgentFolder).not.toHaveBeenCalled();
+    expect(deleteAgentBranch).not.toHaveBeenCalled();
+    expect(events.at(-1)).toMatchObject({ stage: 'failed', agentId: handle.config.id });
+    expect(events.at(-1)).not.toHaveProperty('config');
+  });
+
+  it('saves the failure without removing anything once the write precondition is revoked', async () => {
+    let revoked = false;
+    const handle = await beginDurableCreation(project, request, {
+      writePrecondition: { check: () => { if (revoked) throw new Error('revoked'); } },
+      injectRequired: true, inject: async () => { revoked = true; throw new Error('setup stopped'); },
+    });
+    await expect(handle.done).rejects.toThrow(/Cleanup was incomplete/);
+    expect(removeEmptyAgentFolder).not.toHaveBeenCalled();
+    expect(deleteAgentBranch).not.toHaveBeenCalled();
+    expect(flushed.at(-1)![0]).toMatchObject({
+      branch: 'Pilot/standby', worktreePath: worktree('Pilot'), creation: { state: 'failed', cleanupPending: true },
+    });
   });
 
   it('leaves live owners alone and rechecks interrupted state after asynchronous cleanup', async () => {

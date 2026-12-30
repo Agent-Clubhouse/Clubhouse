@@ -49,7 +49,7 @@ import * as path from 'path';
 import { appLog } from './log-service';
 import {
   DELIVERED_FILES, assertSameWorktree, readDeliveredFiles, saveDeliveredFiles, sha256, witnessWorktree,
-  type DeliveredFile, type WholeFileDelivery,
+  type DeliveredFile, type DeliveryUpdate, type WholeFileDelivery,
 } from './clubhouse-delivered-files';
 import { sameExactFileIdentity } from '../util/exact-file-identity';
 import { orIfMissing } from '../util/missing-file';
@@ -396,7 +396,7 @@ export async function beginClubhouseDelivery(worktree: string, rels: string[]): 
   const attempt = plainConfigs.length ? randomUUID() : undefined;
   const ownedBefore = new Map<string, WholeFileDelivery | 'missing'>();
   if (delivered.length) {
-    const previous = await saveDeliveredFiles(bound, delivered.map(rel => [rel, null,
+    const previous = await saveDeliveredFiles(bound, delivered.map((rel): DeliveryUpdate => [rel, null,
       attempt && plainConfigs.includes(rel) ? { begin: attempt } : undefined,
     ]));
     for (const rel of plainConfigs) {

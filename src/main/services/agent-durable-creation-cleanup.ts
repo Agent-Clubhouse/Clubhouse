@@ -13,6 +13,7 @@ const MAX_GIT_OUTPUT = 8 * 1024 * 1024;
 const MAX_FILES = 16_000;
 const MAX_FILE_BYTES = 32 * 1024 * 1024;
 const MAX_CONTENT_BYTES = 256 * 1024 * 1024;
+const MAX_CONFIG_BYTES = 1024 * 1024;
 const refuse = () => new Error('The newly created checkout could not be verified for cleanup.');
 const stat = (file: string) => fs.lstatSync(file, { bigint: true });
 const exists = (file: string) => !!fs.lstatSync(file, { throwIfNoEntry: false });
@@ -28,23 +29,31 @@ function regularFile(evidence: Stat): boolean {
   return evidence.isFile() && evidence.nlink === 1n && sameExactFileIdentity(evidence, evidence);
 }
 
-function readGitMetadata(file: string): string {
+function readStableFile(file: string, limit: number): Buffer {
   const before = stat(file);
-  if (!regularFile(before) || before.size > 4096n) throw refuse();
+  if (!regularFile(before) || before.size > BigInt(limit)) throw refuse();
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
     if (!sameSnapshot(before, fs.fstatSync(fd, { bigint: true }))) throw refuse();
-    const bytes = Buffer.alloc(4097);
+    const bytes = Buffer.alloc(Number(before.size) + 1);
     const size = fs.readSync(fd, bytes);
     if (BigInt(size) !== before.size || !sameSnapshot(before, stat(file))
       || !sameSnapshot(before, fs.fstatSync(fd, { bigint: true }))) throw refuse();
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size)).replace(/\r?\n$/, '');
+    return bytes.subarray(0, size);
   } finally {
     fs.closeSync(fd);
   }
 }
 
-type Repository = { root: string; common: string; storage: ReturnType<typeof pinAgentStorage>; check(): void };
+function readGitMetadata(file: string): string {
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readStableFile(file, 4096)).replace(/\r?\n$/, '');
+}
+
+type Repository = {
+  root: string; common: string; storage: ReturnType<typeof pinAgentStorage>; check(): void;
+  /** Call only after Clubhouse's own branch deletion succeeded. */
+  acceptBranchDeletion(): void;
+};
 
 /** Pin the actual Git directory before making the branch. Other layouts still have the empty-folder rollback. */
 export function pinCreationRepository(root: string, storage: ReturnType<typeof pinAgentStorage>): Repository | undefined {
@@ -52,12 +61,21 @@ export function pinCreationRepository(root: string, storage: ReturnType<typeof p
     const common = path.join(root, '.git');
     if (!storage.read(common)) return;
     const config = path.join(common, 'config');
-    const original = stat(config);
-    if (!regularFile(original)) return;
+    let pinned = stat(config);
+    const content = readStableFile(config, MAX_CONFIG_BYTES);
+    const check = () => {
+      if (!storage.read(common) || !sameSnapshot(pinned, stat(config))) throw refuse();
+    };
+    check();
     return {
-      root, common, storage,
-      check: () => {
-        if (!storage.read(common) || !sameSnapshot(original, stat(config))) throw refuse();
+      root, common, storage, check,
+      // `git branch -D` can replace the config file with no section to remove.
+      // Accept that replacement only with the original bytes and mode.
+      acceptBranchDeletion: () => {
+        const next = stat(config);
+        if (!storage.read(common) || next.mode !== pinned.mode || !readStableFile(config, MAX_CONFIG_BYTES).equals(content)) throw refuse();
+        pinned = next;
+        check();
       },
     };
   } catch {
@@ -70,7 +88,7 @@ type Branch = { ref: string; start: string; check(): void };
 type Checkout = Branch & { repo: Repository; dir: string; admin: string; checkFolder(): void; checkBranch(): void };
 
 function gitPathName(value: string): string {
-  return process.platform === 'win32' ? value.replaceAll('/', path.sep) : value;
+  return process.platform === 'win32' ? value.split('/').join(path.sep) : value;
 }
 
 export function captureCreationBranch(repo: Repository, branch: string, start: string): Branch {
@@ -119,6 +137,9 @@ export function captureCreatedCheckout(repo: Repository, dir: string, folderIden
         return (old !== zero && old !== start) || next !== start;
       })) throw refuse();
       expected.set(log, logEvidence);
+    } else if (entry === 'refs') {
+      // Git can leave an empty refs folder here. Anything inside is this checkout's own work.
+      if (!evidence.isDirectory() || fs.readdirSync(file).length !== 0) throw refuse();
     } else if (!['HEAD', 'ORIG_HEAD', 'commondir', 'gitdir', 'index'].includes(entry) || !regularFile(evidence)) {
       throw refuse();
     }

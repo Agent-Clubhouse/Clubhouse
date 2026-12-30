@@ -126,6 +126,10 @@ function hasShape(value: unknown, keys: string[]): value is Record<string, unkno
 
 const isDigest = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
+function isDeliveredDigest(value: unknown): value is string | null {
+  return value === null || isDigest(value);
+}
+
 function isWholeFileDelivery(value: unknown): value is WholeFileDelivery {
   return hasShape(value, ['mode', 'sha256']) && isDigest(value.sha256)
     && typeof value.mode === 'number' && Number.isInteger(value.mode)
@@ -149,7 +153,7 @@ function parseReceipt(bytes: Buffer, file: string): Receipt {
   const plain = parsed.worktree.endsWith(':none');
   for (const [rel, value] of Object.entries(parsed.files)) {
     const kind = DELIVERED_FILES.get(rel);
-    if (kind && hasShape(value, ['kind', 'sha256']) && value.kind === kind && (value.sha256 === null || isDigest(value.sha256))) {
+    if (kind && hasShape(value, ['kind', 'sha256']) && value.kind === kind && isDeliveredDigest(value.sha256)) {
       files.set(rel, { kind, sha256: value.sha256 });
     } else if (kind === 'config' && plain && hasShape(value, ['kind', 'sha256', 'wholeFile'])
       && value.kind === kind && isDigest(value.sha256) && isWholeFileDelivery(value.wholeFile)) {
@@ -245,7 +249,7 @@ export async function readDeliveredFiles(worktree: string): Promise<Map<string, 
 }
 
 type DeliveryAttempt = { begin: string } | { finish: string; wholeFile?: WholeFileDelivery };
-type DeliveryUpdate = [rel: string, sha256: string | null, attempt?: DeliveryAttempt];
+export type DeliveryUpdate = [rel: string, sha256: string | null, attempt?: DeliveryAttempt];
 
 /**
  * Set the hashes of `entries` (null: unverified) in the witnessed worktree's

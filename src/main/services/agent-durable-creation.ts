@@ -320,6 +320,7 @@ async function cleanupPartialWorktree(
     wtPath?: string; ownsFolder: boolean; folderIdentity?: string;
     checkout?: ReturnType<typeof captureCreatedCheckout> | null;
     checkBranch?: () => void;
+    branchDeleted?: () => void;
   },
   stillCurrent: () => void,
 ): Promise<boolean> {
@@ -353,6 +354,7 @@ async function cleanupPartialWorktree(
       const branch = { id: part.id, branch: part.branch, branchOwned: true, branchStartSha: part.branchStartSha };
       const checkBranch = checkRemoved ?? (() => { authorize(); part.checkBranch?.(); });
       const removed = await deleteAgentBranch(projectPath, branch, undefined, checkBranch);
+      if (removed) part.branchDeleted?.();
       authorize();
       if (!removed) return false;
     }
@@ -806,10 +808,11 @@ async function runDurableCreation(
     }
     return record;
   };
+  // Retracting or failing our own record does not need the forward-progress
+  // writePrecondition: a creation it refused must still be able to settle.
   const checkRecordWrite = () => {
     assertAgentMutationAuthority();
     handoff?.check();
-    options.writePrecondition?.check();
     storage?.read(clubhouseDir(projectPath));
     sameRecord();
   };
@@ -876,6 +879,8 @@ async function runDurableCreation(
     }
   };
   const checkCleanup = () => { checkCreationRecord(); checkStorage(); repository?.check(); };
+  // Removing folders or branches additionally needs the creation's own precondition.
+  const authorizeRemoval = () => { options.writePrecondition?.check(); checkCleanup(); };
   emit('config_created', cloneAgent(initial));
 
   try {
@@ -1066,8 +1071,8 @@ async function runDurableCreation(
       } : undefined);
       cleaned = await cleanupPartialWorktree(targetStorage?.canonical ?? plan.gitRepoPath ?? storage?.canonical ?? projectPath, {
         id, wtPath: plan.wtPath, ownsFolder, folderIdentity, branch: plan.branch, branchOwned, branchStartSha, checkout,
-        checkBranch,
-      }, checkCleanup);
+        checkBranch, branchDeleted: repository?.acceptBranchDeletion,
+      }, authorizeRemoval);
       try {
         checkCleanup();
       } catch {
@@ -1076,7 +1081,7 @@ async function runDurableCreation(
       }
       if (cleaned && plan.controllerHelperDir && plan.controllerHelperDir !== plan.wtPath && isInsideDispatcherHelpersDir(plan.controllerHelperDir)) {
         try {
-          removeEmptyAgentFolder(plan.controllerHelperDir, checkCleanup);
+          removeEmptyAgentFolder(plan.controllerHelperDir, authorizeRemoval);
         } catch {
           cleaned = false;
         }
@@ -1092,6 +1097,15 @@ async function runDurableCreation(
         agent.branch = plan.branch;
         agent.branchOwned = true;
         agent.branchStartSha = branchStartSha;
+      }
+    };
+    const recordStoreTrusted = () => {
+      try {
+        storage?.read(clubhouseDir(projectPath));
+        return true;
+      } catch {
+        // telemetry-exempt: the caller reports a fixed recovery message.
+        return false;
       }
     };
     const saveFailure = async (reason: string, pending: boolean) => {
@@ -1118,9 +1132,32 @@ async function runDurableCreation(
           markPending(failed, recovery);
           emitCreationEvent(projectPath, id, 'failed', startMs, failed, recovery);
         }
+        if (!recordStoreTrusted()) {
+          throw new Error('Agent storage changed during creation. Restore the original folder and reopen the project to review the interrupted creation.');
+        }
+        if (!cancelled) {
+          try {
+            assertAgentMutationAuthority();
+            handoff?.check();
+          } catch {
+            // telemetry-exempt: revoked authority wrote nothing; report the original failure.
+            throw err;
+          }
+        }
         throw new Error(recovery);
       }
     };
+    // Someone else removed the record from the original store. There is nothing
+    // to save, and cleanup could not verify its claim without it.
+    const cache = configCache.get(projectPath);
+    if (recordStoreTrusted() && cache && !cache.agentsById.has(id)) {
+      if (cancelled) {
+        emitCreationEvent(projectPath, id, 'cancelled', startMs);
+        throw new DurableCreationCancelledError();
+      }
+      emitCreationEvent(projectPath, id, 'failed', startMs, undefined, errorText(err));
+      throw err;
+    }
     if (!cleaned) {
       const reason = `${cancelled ? 'Agent creation was cancelled.' : 'Agent creation failed.'} Cleanup was incomplete. The agent record was kept so you can review its folder and branch.`;
       const failed = await saveFailure(reason, true);

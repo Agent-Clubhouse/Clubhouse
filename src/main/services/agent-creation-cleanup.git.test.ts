@@ -84,6 +84,7 @@ async function failAfterAdd(change: () => void = () => {}) {
 
 function expectCheckoutRemoved() {
   expect(fs.existsSync(checkout)).toBe(false);
+  expect(fs.existsSync(path.join(project, '.git', 'worktrees', params.name))).toBe(false);
   expect(registrations()).toBe(originalRegistrations);
   expect(git('rev-parse', 'HEAD').trim()).toBe(start);
 }
@@ -201,6 +202,20 @@ describe('creation rollback of a real linked checkout', () => {
     expect(diskAgents()).toEqual([]);
     expect(registrations()).toContain(registeredCheckout());
     verify!();
+  });
+
+  it.each([
+    ['a ref only this checkout has', () => git('-C', checkout, 'update-ref', 'refs/worktree/keep', start),
+      () => expect(git('-C', checkout, 'rev-parse', 'refs/worktree/keep').trim()).toBe(start)],
+    ['a changed repository config', () => git('config', 'fixture.changed', 'true'),
+      () => expect(git('config', '--get', 'fixture.changed').trim()).toBe('true')],
+  ] as const)('does not roll back with %s', async (_description, change, verify) => {
+    await failAfterAdd(() => { change(); });
+    verify();
+    expect(registrations()).toContain(registeredCheckout());
+    expect(fs.readFileSync(tracked(), 'utf8')).toBe('initial content\n');
+    expect(git('rev-parse', ref).trim()).toBe(start);
+    expect(diskAgents()[0].creation).toMatchObject({ state: 'failed', cleanupPending: true });
   });
 
   it('saves a failed state when the checkout parent moves but record storage is still safe', async () => {

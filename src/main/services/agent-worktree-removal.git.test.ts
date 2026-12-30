@@ -392,7 +392,7 @@ describe('missing worktrees of projects below the Git top', () => {
     const keep = path.join(path.dirname(helperCheckout), 'keep.txt');
     fs.writeFileSync(keep, 'keep');
     removeTestTempDirSync(helperCheckout);
-    const record = { ...agent, controllerHelper: true, targetProjectPath: target, worktreePath: helperCheckout };
+    const record: DurableAgentConfig = { ...agent, controllerHelper: true, targetProjectPath: target, worktreePath: helperCheckout };
     const before = registrations();
 
     expect(await statusOf(record, store)).toEqual({ ...nothingLost, isValid: true, worktreeMissing: true });
@@ -460,7 +460,6 @@ describe('missing worktrees of projects below the Git top', () => {
   it.each(['just before an effect', 'during branch verification'])('refuses a redirected Git common directory %s', async when => {
     const selected = openSubproject();
     git('worktree', 'remove', '--', checkout);
-    const before = registrations();
     const gitFile = path.join(project, '.git');
     const savedCommon = path.join(root, 'saved-common');
     const otherCommon = path.join(root, 'other-common');
@@ -468,6 +467,9 @@ describe('missing worktrees of projects below the Git top', () => {
     fs.renameSync(gitFile, savedCommon);
     const originalLink = `gitdir: ${gitPath(savedCommon)}\n`;
     fs.writeFileSync(gitFile, originalLink);
+    // Git can report the separate gitdir as the main row. Compare the
+    // same layout on both sides of the refused operation.
+    const before = registrations();
 
     await expect(assertAgentFolderRemovalReady(selected, agent)).resolves.toBeUndefined();
     const redirect = vi.fn(() => fs.writeFileSync(gitFile, `gitdir: ${gitPath(otherCommon)}\n`));

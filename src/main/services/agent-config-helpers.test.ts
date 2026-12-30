@@ -119,7 +119,7 @@ function gitOutput(args: string[], cwd: string): string {
   }
   if (cmd === 'rev-parse --git-common-dir') return '.git\n';
   if (cmd === 'rev-parse --show-toplevel') return cwd + '\n';
-  if (cmd === 'rev-parse --path-format=absolute --git-common-dir') return path.join(cwd, '.git') + '\n';
+  if (cmd === 'rev-parse --absolute-git-dir' || cmd === 'rev-parse --path-format=absolute --git-common-dir') return path.join(cwd, '.git') + '\n';
   if (cmd === 'worktree list --porcelain -z') {
     const record = (dir: string, branch: string) => `worktree ${dir}\0HEAD ${START_SHA}\0branch refs/heads/${branch}\0\0`;
     let output = record(cwd, 'main');
