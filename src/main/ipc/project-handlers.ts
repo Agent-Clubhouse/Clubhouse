@@ -161,8 +161,10 @@ export function registerProjectHandlers(): void {
   handle(IPC.PROJECT.REVIEW_AGENT_FOLDERS, [stringArg({ maxLength: 128 })], async (projectId): Promise<IpcResponse<typeof IPC.PROJECT.REVIEW_AGENT_FOLDERS>> => {
     const project = await localProject(projectId);
     const inventory = await reviewUntrackedAgentFolders(project.path, agentFoldersInUse(project));
+    // One allowance for the whole list; a folder reached too late is shown without a date.
+    const until = Date.now() + 4000;
     for (const row of inventory.rows) {
-      const { changed, more } = await lastChanged(path.join(agentsDir(project.path), row.name));
+      const { changed, more } = await lastChanged(path.join(agentsDir(project.path), row.name), 20_000, until);
       Object.assign(row, { changed }, more && { changedPartial: true });
     }
     return inventory;

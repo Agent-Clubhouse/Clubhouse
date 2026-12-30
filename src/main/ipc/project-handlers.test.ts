@@ -35,6 +35,8 @@ const folderInventory = vi.hoisted(() => ({
   saved: vi.fn(),
   cached: vi.fn(),
 }));
+const leftovers = vi.hoisted(() => ({ remove: vi.fn(), changed: vi.fn(async () => ({})) }));
+vi.mock('../services/agent-folder-removal', () => ({ deleteLeftoverFolder: leftovers.remove, lastChanged: leftovers.changed }));
 vi.mock('../services/agent-folder-review', () => ({ reviewUntrackedAgentFolders: folderInventory.review }));
 vi.mock('../services/agent-durable-creation', () => ({ reservedAgentFolders: folderInventory.reserved }));
 vi.mock('../services/agent-config-queries', () => ({
@@ -551,6 +553,25 @@ describe('project-handlers', () => {
     folderInventory.saved.mockResolvedValue({ readable: true, agents: [{ worktreePath: clean }] });
     folderInventory.cached.mockReturnValue({ state: 'unloaded', current: () => true });
     await expect(handler({}, project.id)).resolves.toEqual({ rows: [], complete: true });
+  });
+
+  it('deletes a leftover folder only for a registered project, checked against the folders agents use', async () => {
+    const project = { id: 'proj-1', path: path.resolve('synthetic', 'project') };
+    const used = path.join(project.path, '.clubhouse', 'agents', 'used');
+    folderInventory.projects.mockResolvedValue({ readable: true, projects: [project] });
+    folderInventory.saved.mockResolvedValue({ readable: true, agents: [{ worktreePath: used }] });
+    folderInventory.cached.mockReturnValue({ state: 'unloaded', current: () => true });
+    folderInventory.reserved.mockReturnValue([]);
+    leftovers.remove.mockImplementation(async (_path: string, _name: string, _permanent: boolean, tracked: () => Promise<Set<string> | null>) => {
+      expect(await tracked()).toEqual(new Set([used]));
+      return { ok: true, message: 'done' };
+    });
+
+    const handler = handlers.get(IPC.PROJECT.DELETE_AGENT_FOLDER)!;
+    await expect(handler({}, '/synthetic/unregistered', 'old', false)).rejects.toThrow('local project could not be verified');
+    expect(leftovers.remove).not.toHaveBeenCalled();
+    await expect(handler({}, project.id, 'old', false)).resolves.toEqual({ ok: true, message: 'done' });
+    expect(leftovers.remove).toHaveBeenCalledWith(project.path, 'old', false, expect.any(Function));
   });
 
   // --- LIST_CLUBHOUSE_FILES ---
