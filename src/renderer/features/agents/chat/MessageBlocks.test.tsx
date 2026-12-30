@@ -310,13 +310,39 @@ it('shows a refusal as a failed turn that names no cause (#3797)', () => {
   expect(label.className).toContain('text-ctp-error');
 });
 
+const TURN_LABELS = {
+  end_turn: undefined,
+  cancelled: ['Stopped', 'turn-stop text-ctp-subtext0'],
+  max_tokens: ['Stopped at the output limit', 'turn-stop text-ctp-subtext0'],
+  max_turns: ['Stopped at the turn limit', 'turn-stop text-ctp-subtext0'],
+  refusal: ['Refused by the provider', 'turn-error text-ctp-error'],
+  timeout: ['Timed out', 'turn-error text-ctp-error'],
+  error: ['Turn failed', 'turn-error text-ctp-error'],
+} satisfies Record<TurnEndItem['stopReason'], [string, string] | undefined>;
+
+// .turn-stop and .turn-error let a paired side strengthen the label (index.css).
+it.each(Object.keys(TURN_LABELS) as TurnEndItem['stopReason'][])('styles the footer of a %s turn', (stopReason) => {
+  const end: TurnEndItem = { id: 'end:s:2', sessionId: 's', seq: 2, ts: 2, kind: 'turn_end', stopReason };
+  render(<TurnFooter item={end} turnNumber={1} capabilities={null} />);
+  const footer = screen.getByTestId('chat-turn-footer');
+  expect(footer).toHaveClass('text-ctp-muted-text', 'turn-footer');
+  const label = TURN_LABELS[stopReason];
+  if (!label) {
+    expect(footer.textContent).toBe('Turn 1');
+    expect(footer.querySelector('.turn-stop, .turn-error')).toBeNull();
+    return;
+  }
+  expect(screen.getByText(label[0])).toHaveAttribute('class', label[1]);
+});
+
 it('shows an empty response as a quiet notice rather than a failed turn (#3284)', () => {
   const notice: NoticeItem = { id: 'notice:s:1', sessionId: 's', seq: 1, ts: 1, kind: 'notice', level: 'info', code: 'empty_response', message: 'No response' };
   const end: TurnEndItem = { id: 'end:s:2', sessionId: 's', seq: 2, ts: 2, kind: 'turn_end', stopReason: 'end_turn' };
   render(<><NoticeRow item={notice} /><TurnFooter item={end} turnNumber={1} capabilities={null} /></>);
   expect(screen.getByTestId('chat-notice').textContent).toBe('No response');
   expect(screen.getByText('No response')).toHaveClass('text-ctp-secondary-text');
-  expect(screen.getByTestId('chat-turn-footer')).toHaveClass('text-ctp-muted-text');
+  // .turn-footer lets a paired side strengthen this text (index.css).
+  expect(screen.getByTestId('chat-turn-footer')).toHaveClass('text-ctp-muted-text', 'turn-footer');
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.queryByText('Turn failed')).toBeNull();
 });

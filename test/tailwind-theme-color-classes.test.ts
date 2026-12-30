@@ -112,6 +112,25 @@ describe('Tailwind theme color classes', () => {
     }
   });
 
+  it.each([
+    ['.turn-stop', '--turn-stop-text', '--ctp-subtext0'],
+    ['.turn-error', '--turn-error-text', '--ctp-error'],
+  ])('keeps the original label colour for %s outside paired mode', (selector, paired, original) => {
+    const colours: string[] = [];
+    postcss.parse(indexCss).walkRules(selector, rule => {
+      rule.walkDecls('color', decl => { colours.push(decl.value); });
+    });
+    expect(colours).toEqual(['rgb(var(' + paired + ', var(' + original + ')))']);
+  });
+
+  it('uses the paired turn footer colour with the muted and first-paint overlay fallbacks', () => {
+    const colours: string[] = [];
+    postcss.parse(indexCss).walkRules('.turn-footer', rule => {
+      rule.walkDecls('color', decl => { colours.push(decl.value); });
+    });
+    expect(colours).toEqual(['rgb(var(--turn-footer-text, var(--ctp-muted-text, var(--ctp-overlay0))))']);
+  });
+
   it('finds the theme tokens', () => {
     expect(definedColors.has('ctp-base')).toBe(true);
     expect(definedColors.has('surface-0')).toBe(true);

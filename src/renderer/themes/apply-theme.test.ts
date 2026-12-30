@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ThemeDefinition } from '../../shared/types';
-import { contrastRatio, gradientBackdrops, withCompletePalette } from '../../shared/theme-colors';
-import { THEME_PAIRS, themeSidePalette } from '../../shared/theme-pairs';
+import { contrastRatio, gradientBackdrops, mixColors, withCompletePalette } from '../../shared/theme-colors';
+import { THEME_PAIRS, getThemePair, themeSidePalette, type PairedAppearance, type ThemeSide } from '../../shared/theme-pairs';
+import { PAIRED_DARK_PALETTES } from '../../shared/theme-palettes/paired-dark-palettes';
 import { toolLinkColor } from './theme-contrast';
 
 // Mock DOM environment
@@ -642,4 +643,162 @@ it.each(THEME_PAIRS.filter((pair) => pair.dark.palette))('keeps $name chat foreg
       expect(mockSetProperty.mock.calls.filter(([name]) => name === token).at(-1)).toEqual([token, legacy]);
     }
   }
+});
+
+describe('chat turn footer colour', () => {
+  const FOOTER = '--turn-footer-text';
+  const STOP = '--turn-stop-text';
+  const ERROR = '--turn-error-text';
+  const TURN_VARS = [FOOTER, STOP, ERROR];
+  // From the palettes, so that an added one is covered too.
+  const darkIds = Object.keys(PAIRED_DARK_PALETTES) as (keyof typeof PAIRED_DARK_PALETTES)[];
+  // Either side can be authored.
+  const authoredPairs = THEME_PAIRS.filter((pair) => pair.light.palette || pair.dark.palette);
+  const sideOf = (pairId: string, side: ThemeSide) => {
+    const reference = getThemePair(pairId)![side];
+    const paired: PairedAppearance = { pairId, appearance: side, side };
+    return { paired, theme: themeSidePalette(reference, BUILTIN_THEMES[reference.id]) };
+  };
+  const apply = (theme: ThemeDefinition, options?: Parameters<typeof applyTheme>[1]) => {
+    mockSetProperty.mockClear();
+    mockRemoveProperty.mockClear();
+    mockLocalStorage.clear();
+    applyTheme(theme, options);
+    return {
+      vars: Object.fromEntries(mockSetProperty.mock.calls) as Record<string, string>,
+      removed: mockRemoveProperty.mock.calls.map(([name]) => name as string),
+      cache: mockLocalStorage.get('clubhouse-theme-vars'),
+    };
+  };
+  const toHex = (channels: string) => '#' + channels.split(' ').map((c) => Number(c).toString(16).padStart(2, '0')).join('');
+
+  // White surfaces and one grey gradient stop: all three usual colors read until the stop counts.
+  const gradientOnly = () => {
+    const { theme, paired } = sideOf('mist', 'light');
+    const white = '#ffffff';
+    const grey = '#707070';
+    return {
+      paired,
+      theme: {
+        ...theme,
+        colors: {
+          ...theme.colors, base: white, mantle: white, crust: white, text: '#000000',
+          overlay0: grey, subtext0: grey, subtext1: grey, error: '#d00000',
+        },
+        gradients: { background: 'linear-gradient(#ffffff, #dddddd)' },
+      } as ThemeDefinition,
+    };
+  };
+
+  it('covers every pair that has an authored dark palette', () => {
+    expect(THEME_PAIRS.filter((pair) => pair.dark.palette).map((pair) => pair.id).sort()).toEqual([...darkIds].sort());
+  });
+
+  it.each(darkIds)('resolves %s to its own authored dark palette', (id) => {
+    expect(getThemePair(id)?.dark.palette).toBe(PAIRED_DARK_PALETTES[id]);
+  });
+
+  it.each([
+    ['daffodil', '#c5bfb3', '#cbc4b8'],
+    ['pumpkin-spice', '#cbaf9b', '#d3b7a3'],
+  ] as const)('preserves both reviewed %s overlay colours', (id, overlay0, overlay1) => {
+    const { theme, paired } = sideOf(id, 'dark');
+    expect(theme.colors).toMatchObject({ overlay0, overlay1 });
+    const { vars } = apply(theme, { paired });
+    expect(toHex(vars['--ctp-overlay0'])).toBe(overlay0);
+    expect(toHex(vars['--ctp-overlay1'])).toBe(overlay1);
+  });
+
+  describe.each(authoredPairs)('$name', (pair) => {
+    it.each([
+      ['light', false], ['light', true], ['dark', false], ['dark', true],
+    ] as const)('reads on the %s side and changes nothing else (gradients=%s)', (side, experimentalGradients) => {
+      const { theme, paired } = sideOf(pair.id, side);
+      const palette = JSON.stringify(theme);
+      const single = apply(theme, { experimentalGradients });
+      const result = apply(theme, { experimentalGradients, paired });
+      const { [FOOTER]: footer, [STOP]: stop, [ERROR]: error, ...others } = result.vars;
+      expect(single.removed).toEqual(expect.arrayContaining(TURN_VARS));
+      expect(others).toEqual(single.vars);
+      expect(result.cache).toBe(single.cache);
+      expect(JSON.stringify(theme)).toBe(palette);
+
+      const { colors } = theme;
+      const stops = experimentalGradients ? gradientBackdrops(theme.gradients?.background, colors.base) : [];
+      const backdrops = [colors.base, colors.mantle, colors.crust, ...stops];
+      const reads = (color: string) => backdrops.every((bg) => contrastRatio(color, bg) >= 4.55);
+      const muted = toHex(result.vars['--ctp-muted-text']);
+      expect(footer === undefined).toBe(reads(muted));
+      expect(reads(footer === undefined ? muted : toHex(footer))).toBe(true);
+      // An authored dark side already reads, and the original light side beside it
+      // needs the change. An authored light side goes by its own contrast alone.
+      if (pair.dark.palette && !(side === 'light' && pair.light.palette)) {
+        expect(footer === undefined).toBe(side === 'dark');
+      }
+      for (const [label, token] of [[stop, '--ctp-subtext0'], [error, '--ctp-error']]) {
+        const usual = toHex(result.vars[token]);
+        // Set only where the usual color fails, and then a shade between it and text.
+        expect(label === undefined, token).toBe(reads(usual));
+        expect(reads(label === undefined ? usual : toHex(label)), token).toBe(true);
+        if (label !== undefined) {
+          expect(Array.from({ length: 256 }, (_, i) => mixColors(usual, colors.text, i / 255)), token).toContain(toHex(label));
+        }
+      }
+    });
+  });
+
+  it('counts the enabled background gradient stops for all three colors', () => {
+    const { theme, paired } = gradientOnly();
+    const off = apply(theme, { paired });
+    const on = apply(theme, { paired, experimentalGradients: true });
+    for (const name of TURN_VARS) {
+      expect(off.vars[name], name).toBeUndefined();
+      expect(off.removed, name).toContain(name);
+      expect(on.vars[name], name).toBeDefined();
+      expect(contrastRatio(toHex(on.vars[name]), '#dddddd'), name).toBeGreaterThanOrEqual(4.55);
+    }
+    expect(on.cache).toBeDefined();
+    expect(on.cache).not.toContain('--turn-');
+  });
+
+  it('clears the colours for every unpaired state, and sets them again on reactivation', () => {
+    const { theme, paired } = gradientOnly();
+    const show = (shown: ThemeDefinition, selection?: PairedAppearance) =>
+      apply(shown, { paired: selection, experimentalGradients: true });
+    const plugin = { ...theme, id: 'plugin:local:palette' } as ThemeDefinition;
+    const off: [string, ThemeDefinition, PairedAppearance | undefined][] = [
+      ['single or paused', theme, undefined],
+      ['paired mode with no pair selected', theme, { appearance: 'light', side: 'light' }],
+      ['a fallback that is not the selected side', BUILTIN_THEMES['catppuccin-latte'], paired],
+      ['a plugin theme', plugin, paired],
+    ];
+    for (const [state, shown, selection] of off) {
+      const active = show(theme, paired).vars;
+      const result = show(shown, selection);
+      for (const name of TURN_VARS) {
+        expect(active[name], `${state} ${name}`).toBeDefined();
+        expect(result.vars[name], `${state} ${name}`).toBeUndefined();
+        expect(result.removed, `${state} ${name}`).toContain(name);
+      }
+    }
+    const again = show(theme, paired).vars;
+    for (const name of TURN_VARS) expect(again[name], name).toBeDefined();
+  });
+
+  it('gives a paired zone its own colour and resets every other zone', () => {
+    const { theme } = sideOf('mist', 'light');
+    expect(themeToStyleVars(theme, { pairedSide: true })[FOOTER]).toBe(hexToRgbChannels(theme.colors.subtext1));
+    expect(themeToStyleVars(theme)[FOOTER]).toBe('initial');
+    expect(themeToStyleVars(theme, { pairedSide: false })[FOOTER]).toBe('initial');
+    expect(themeToStyleVars(sideOf('mist', 'dark').theme, { pairedSide: true })[FOOTER]).toBe('initial');
+
+    // Zones paint no gradient, so its stop doesn't count; a dim surface does.
+    const flat = gradientOnly().theme;
+    const dim = { ...flat, colors: { ...flat.colors, crust: '#dddddd' } };
+    for (const name of TURN_VARS) {
+      expect(themeToStyleVars(flat, { pairedSide: true })[name], name).toBe('initial');
+      expect(themeToStyleVars(dim, { pairedSide: true })[name], name).toMatch(/^\d+ \d+ \d+$/);
+      expect(themeToStyleVars(dim)[name], name).toBe('initial');
+    }
+  });
 });

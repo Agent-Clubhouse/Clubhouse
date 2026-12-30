@@ -1,7 +1,7 @@
 import type { HljsColors, ThemeColors, ThemeDefinition } from '../../shared/types';
 import { checkedGradients, gradientBackdrops, withCompletePalette } from '../../shared/theme-colors';
-import { isAuthoredPairPalette } from '../../shared/theme-pairs';
-import { caretColor, onAccentColor, placeholderColor, selectionColors, toolLinkColor } from './theme-contrast';
+import { isAuthoredPairPalette, selectedThemeSide, type PairedAppearance } from '../../shared/theme-pairs';
+import { caretColor, onAccentColor, placeholderColor, selectionColors, toolLinkColor, turnFooterColor } from './theme-contrast';
 
 export function hexToRgbChannels(hex: string): string {
   if (!hex) return '0 0 0';
@@ -32,6 +32,30 @@ const HLJS_KEYS = [
   'tag', 'attribute', 'symbol', 'meta', 'addition', 'deletion', 'property', 'punctuation',
 ] as const satisfies readonly (keyof HljsColors)[];
 
+/**
+ * The chat turn footer's own colors, set for paired sides only (`.turn-footer`,
+ * `.turn-stop` and `.turn-error` in index.css). Unset, each keeps its usual color.
+ */
+const TURN_FOOTER_VARS = ['--turn-footer-text', '--turn-stop-text', '--turn-error-text'] as const;
+
+function mutedTextColor(colors: ThemeColors, authoredPair: boolean): string {
+  return authoredPair ? colors.subtext0 : colors.overlay0;
+}
+
+/** Channels for TURN_FOOTER_VARS on a paired side; one is undefined when its usual color already reads. */
+function turnFooterChannels(
+  colors: ThemeColors, authoredPair: boolean, stops: readonly string[] = [],
+): Record<(typeof TURN_FOOTER_VARS)[number], string | undefined> {
+  // Every paired side is a built-in or authored palette, so no role is missing.
+  const channels = (hex: string | undefined) => (hex === undefined ? undefined : hexToRgbChannels(hex));
+  const label = (color: string) => channels(turnFooterColor(colors, color, stops, color));
+  return {
+    '--turn-footer-text': channels(turnFooterColor(colors, mutedTextColor(colors, authoredPair), stops)),
+    '--turn-stop-text': label(colors.subtext0),
+    '--turn-error-text': label(colors.error),
+  };
+}
+
 /** RGB channels shared by the root and scoped themes. Only the mascot tints are optional. */
 function colorVars(theme: ThemeDefinition, authoredPair: boolean): Record<string, string | undefined> {
   const { colors, type, gradients } = theme;
@@ -42,7 +66,7 @@ function colorVars(theme: ThemeDefinition, authoredPair: boolean): Record<string
     // Text on accent-filled buttons and tiles (#3086).
     '--ctp-on-accent': onAccentColor(colors),
     '--ctp-tool-link': toolLinkColor(colors, stops),
-    '--ctp-muted-text': authoredPair ? colors.subtext0 : colors.overlay0,
+    '--ctp-muted-text': mutedTextColor(colors, authoredPair),
     '--ctp-secondary-text': authoredPair ? colors.subtext1 : colors.overlay1,
     // Derived renderer-only tokens guaranteed to clear WCAG contrast floors on every input backdrop.
     '--ctp-placeholder': placeholderColor(colors, stops),
@@ -83,6 +107,8 @@ export interface ApplyThemeOptions {
    * to itself without replacing the main window's cache, e.g. with the Mocha fallback (#5635).
    */
   persistCache?: boolean;
+  /** The paired selection, while paired mode is on; absent for single or paused themes. */
+  paired?: PairedAppearance;
 }
 
 /** The root CSS variables for `theme`; an undefined one is to be cleared. */
@@ -133,6 +159,16 @@ export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions):
       cache[name] = value;
     }
   }
+  // Outside rootVars, so the first-paint cache and launch palette never carry it.
+  const footer = selectedThemeSide(theme.id, options?.paired)
+    ? turnFooterChannels(theme.colors, isAuthoredPairPalette(theme),
+      options?.experimentalGradients ? gradientBackdrops(theme.gradients?.background, theme.colors.base) : [])
+    : undefined;
+  for (const name of TURN_FOOTER_VARS) {
+    const value = footer?.[name];
+    if (value === undefined) el.style.removeProperty(name);
+    else el.style.setProperty(name, value);
+  }
   // Classes on <html> to avoid the Windows compositing bug caused by always setting background-image: none on body.
   for (const name of ['theme-font-ui', 'theme-font-mono', 'theme-gradient-bg']) el.classList.toggle(name, vars[`--${name}`] !== undefined);
   el.classList.toggle('theme-mono', !!theme.fontOverride);
@@ -147,10 +183,11 @@ export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions):
 }
 
 /** Generate CSS variable overrides as a React style object for scoped theme application (zones). */
-export function themeToStyleVars(theme: ThemeDefinition): Record<string, string> {
+export function themeToStyleVars(theme: ThemeDefinition, options?: { pairedSide?: boolean }): Record<string, string> {
   const authored = isAuthoredPairPalette(theme);
   const zone = authored ? { ...theme, gradients: undefined } : withCompletePalette(theme, false);
   const { colors } = zone;
+  const footer = options?.pairedSide ? turnFooterChannels(colors, authored) : undefined;
   // React expects camelCase style properties (`colorScheme`, `accentColor`), whereas
   // custom properties (`--*`) keep their hyphenated names. Defaults that follow text
   // use the zone's own text color rather than inheriting the app theme's.
@@ -160,6 +197,8 @@ export function themeToStyleVars(theme: ThemeDefinition): Record<string, string>
     ...colorVars(zone, authored),
     ...(authored ? Object.fromEntries(HLJS_KEYS.map((key) => [`--hljs-${key}`, zone.hljs[key]])) : {}),
     '--brand-codex': hexToRgbChannels(colors.brandCodex ?? colors.text),
+    // Always set: `initial` stops a zone inheriting the window's footer colors.
+    ...Object.fromEntries(TURN_FOOTER_VARS.map((name) => [name, footer?.[name] ?? 'initial'])),
   };
   return Object.fromEntries(Object.entries(vars).filter((entry): entry is [string, string] => entry[1] !== undefined));
 }

@@ -215,11 +215,11 @@ export function TurnFooter({ item, turnNumber, capabilities }: { item: TurnEndIt
   const failed = item.stopReason === 'error' || item.stopReason === 'refusal' || item.stopReason === 'timeout';
   return (
     <div
-      className="flex flex-wrap gap-x-3.5 gap-y-1 items-center pt-1 border-t border-dashed border-surface-0 text-[11.5px] text-ctp-muted-text tabular-nums"
+      className="turn-footer flex flex-wrap gap-x-3.5 gap-y-1 items-center pt-1 border-t border-dashed border-surface-0 text-[11.5px] text-ctp-muted-text tabular-nums"
       data-testid="chat-turn-footer"
       data-stop-reason={item.stopReason}
     >
-      {stop && <span className={failed ? 'text-ctp-error' : 'text-ctp-subtext0'}>{stop}</span>}
+      {stop && <span className={failed ? 'turn-error text-ctp-error' : 'turn-stop text-ctp-subtext0'}>{stop}</span>}
       {parts.map((p) => <span key={p}>{p}</span>)}
     </div>
   );
