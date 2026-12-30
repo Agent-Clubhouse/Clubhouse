@@ -116,8 +116,8 @@ vi.mock('../services/theme-service', () => ({
   getSettings: () => ({ themeId: 'catppuccin-mocha' }),
 }));
 
-const bootPack = vi.hoisted(() => vi.fn());
-vi.mock('../services/theme-migration', () => ({ bootThemePackForSelection: bootPack }));
+const startupTheme = vi.hoisted(() => vi.fn());
+vi.mock('../services/theme-migration', () => ({ resolveStartupTheme: startupTheme }));
 
 vi.mock('../title-bar-colors', () => ({
   getThemeColorsForTitleBar: () => ({ bg: '#000', mantle: '#111', text: '#fff' }),
@@ -137,8 +137,8 @@ import { HOST_SENDER_REFUSED_ERROR } from './validation';
 import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 import { IPC } from '../../shared/ipc-channels';
 
-it('uses the admitted pack for native window background and title bar before renderer startup', () => {
-  bootPack.mockReturnValueOnce({ colors: { base: '#aabbcc', mantle: '#224466', text: '#ffffff' } });
+it('uses the shared startup palette for native window background and title bar', () => {
+  startupTheme.mockReturnValueOnce({ colors: { base: '#aabbcc', mantle: '#224466', text: '#ffffff' } });
   expect(getThemeColors()).toEqual({ bg: '#aabbcc', mantle: '#224466', text: '#ffffff' });
   expect(getThemeColors()).toEqual({ bg: '#000', mantle: '#111', text: '#fff' });
 });

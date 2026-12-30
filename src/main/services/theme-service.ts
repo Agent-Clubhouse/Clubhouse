@@ -87,6 +87,8 @@ function selectOriginal(themeId: string, current: StoredThemeSettings, eligible:
   const single = normalize(themeId, current);
   if (!current.paired) return single;
   if (!eligible) {
+    // The top-level selection belongs to the dormant pair and also serves readers
+    // that predate paired settings. The current off-mode selection lives in restore.
     return { ...current, paired: { ...current.paired, restore: normalize(themeId, current.paired.restore) } };
   }
   const original = originalThemePair(single.themeId);
@@ -98,6 +100,12 @@ function selectOriginal(themeId: string, current: StoredThemeSettings, eligible:
       appearance: original?.side ?? current.paired.appearance,
     },
   };
+}
+
+export class ThemePairsDisabledError extends Error {
+  constructor() {
+    super('Paired themes are disabled. Use a Preview build or enable the Preview channel, then enable Paired themes in Settings > Experimental.');
+  }
 }
 
 export class ThemePreviewChangedError extends Error {
@@ -136,7 +144,7 @@ export async function changeSelection(change: ThemeSelectionChange, precondition
       const original = originalThemePair(restore.themeId);
       return { ...restore, paired: { restore, pairId: original?.pairId, appearance: original?.side ?? restore.themeType ?? 'dark' } };
     }
-    if (!current.paired || !eligible) throw new Error('Paired themes are disabled');
+    if (!current.paired || !eligible) throw new ThemePairsDisabledError();
     if ('pairId' in change && !getThemePair(change.pairId)) throw new Error('Unknown theme pair');
     if ('appearance' in change && !THEME_APPEARANCES.includes(change.appearance)) throw new Error('Unknown theme appearance');
     const next = { ...current, paired: { ...current.paired, ...change } };

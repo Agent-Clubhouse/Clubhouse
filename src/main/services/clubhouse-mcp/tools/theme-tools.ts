@@ -34,7 +34,7 @@ export function registerThemeTools(): void {
       type: 'object',
       properties: {
         theme_id: { type: 'string', description: 'Installed built-in, plugin or custom theme id.' },
-        pair_id: { type: 'string', description: 'Built-in pair id, such as horizon or graphite. Requires the paired themes experiment.' },
+        pair_id: { type: 'string', description: 'Built-in pair id, such as horizon or graphite. Requires Preview and Paired themes in Settings > Experimental.' },
       },
     },
   }, async (agentId, args) => {
@@ -46,7 +46,7 @@ export function registerThemeTools(): void {
         const keys = Object.keys(args);
         const field = keys.length === 1 ? keys[0] : undefined;
         if (field === 'pair_id' && pairId && getThemePair(pairId)) {
-          if (!themeService.getSettings().paired) throw new Error('Enable Paired themes in Settings > Experimental first.');
+          if (!themeService.getSettings().paired) throw new themeService.ThemePairsDisabledError();
           return;
         }
         const ids = installedIds();
@@ -86,7 +86,9 @@ export function registerThemeTools(): void {
           if (pairId) await themeService.changeSelection({ pairId }, precondition);
           else await themeService.saveSettings({ themeId: themeId as string }, precondition);
         } catch (err) {
-          if (err instanceof themeService.ThemePreviewChangedError) throw new Refused(err.message);
+          if (err instanceof themeService.ThemePreviewChangedError || err instanceof themeService.ThemePairsDisabledError) {
+            throw new Refused(err.message);
+          }
           if (err instanceof Refused || err instanceof ApprovalNeeded) throw err;
           throw new SaveOutcomeUnknown(`The theme change may or may not have been saved: ${err instanceof Error ? err.message : String(err)}`);
         }

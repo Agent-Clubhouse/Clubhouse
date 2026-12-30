@@ -18,11 +18,11 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./one-time-notices', () => ({ postNotice: data.postNotice, notices: { isKnown: () => false } }));
 
 import { resetAllSettingsStoresForTests } from './settings-store';
-import { bootThemeArgs, currentBootTheme, migrateStoredTheme, waitForBootThemePack } from './theme-migration';
+import { bootThemeArgs, currentBootTheme, migrateStoredTheme, resolveStartupTheme, waitForBootThemePack } from './theme-migration';
 import { parseBootThemeArg } from '../../shared/boot-theme';
 import { BUILTIN_THEMES } from '../../renderer/themes';
 import { bootThemeVars } from '../../renderer/themes/apply-theme';
-import { changeSelection, getSettings, rememberThemeType, saveSettings, updateSettings } from './theme-service';
+import { changeSelection, getSettings, rememberThemeType, saveSettings, ThemePairsDisabledError, updateSettings } from './theme-service';
 import { _reset, syncPluginThemes } from './plugin-theme-store';
 import { clear, initializeTrustedManifests, refreshManifest } from './plugin-manifest-registry';
 import { _reset as resetActive, syncActiveTheme } from './active-theme-store';
@@ -199,7 +199,7 @@ describe('paused pair settings audit', () => {
 
   it('records nothing for unchanged, refused or failed writes', async () => {
     await saveSettings({ themeId: 'frost' });
-    await expect(changeSelection({ pairId: 'graphite' })).rejects.toThrow('disabled');
+    await expect(changeSelection({ pairId: 'graphite' })).rejects.toThrow(ThemePairsDisabledError);
     vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(new Error('write failed'));
     await expect(saveSettings({ themeId: 'nord' })).rejects.toThrow('write failed');
     expect(getSettings().themeId).toBe('frost');
@@ -264,6 +264,23 @@ describe('paired selection', () => {
     expect(getSettings()).toMatchObject({ themeId: 'moonrise', paired: { pairId: 'horizon', side: 'dark' } });
     await changeSelection({ pairedThemes: false });
     expect(getSettings()).toEqual({ themeId: 'dracula' });
+  });
+
+  it('preserves the dormant one-sided plugin and its type while editing the paused selection', async () => {
+    const active = { themeId: 'plugin:acme:dawn', themeType: 'light' };
+    const restore = { themeId: 'plugin:acme:dusk', themeType: 'dark' };
+    syncPluginThemes([{ id: restore.themeId, name: 'Dusk', type: 'dark' }]);
+    write({ ...active, paired: { appearance: 'system', restore: { themeId: 'nord' } } });
+
+    vi.stubEnv('CLUBHOUSE_TEST_STABLE_BUILD', '1');
+    await saveSettings({ themeId: restore.themeId });
+    expect(getSettings()).toEqual(restore);
+    expect(onDisk()).toEqual({ ...active, paired: { restore, appearance: 'system' } });
+
+    await saveUpdatePreferences({ previewChannel: true });
+    expect(getSettings()).toEqual({ ...active, paired: { appearance: 'system', side: 'light' } });
+    await changeSelection({ pairedThemes: false });
+    expect(onDisk()).toEqual(restore);
   });
 
   it('serializes writes and keeps distinct Seattle stand-ins through restart and OS changes', async () => {
@@ -336,10 +353,10 @@ describe('cold theme-pack palette', () => {
     expect(currentBootTheme().vars).toEqual(fallback());
   });
 
-  it('falls back for a disabled, changed or removed owner even with an active cache of the same ID', async () => {
+  it('revalidates a provisional same-ID palette when its owner is disabled, changed or removed', async () => {
     const { declare, manifest, key, plugins } = install();
     await initializeTrustedManifests();
-    syncActiveTheme({ ...stock, id: themeId, definition: { ...stock, id: themeId, type: 'dark' } });
+    syncActiveTheme({ ...stock, id: themeId, provisional: true, definition: { ...stock, id: themeId, type: 'dark' } });
     key('app-enabled', []);
     expect(currentBootTheme().vars).toEqual(fallback());
     key('app-enabled', ['acme']);
@@ -374,7 +391,7 @@ describe('cold theme-pack palette', () => {
     expect(currentBootTheme().vars).toEqual(fallback());
   });
 
-  it('falls back for a mismatched declaration and a code-registered custom theme', async () => {
+  it('falls back for a mismatched declaration and accepts an exact registered custom theme', async () => {
     install();
     await initializeTrustedManifests();
     await saveSettings({ themeId: 'plugin:acme:unknown' });
@@ -382,7 +399,65 @@ describe('cold theme-pack palette', () => {
     expect(currentBootTheme().vars).toEqual(bootThemeVars(dark, true));
     await saveSettings({ themeId: 'arbitrary' });
     syncActiveTheme({ ...stock, id: 'arbitrary', definition: { ...stock, id: 'arbitrary' } });
-    expect(currentBootTheme().vars).toEqual(bootThemeVars(dark, true));
+    expect(currentBootTheme().vars).toEqual(fallback());
+  });
+
+  it.each(['linked', 'project'])('uses the registered %s pack for launch and reload without cold admission', (owner) => {
+    const id = `plugin:${owner}:dawn`;
+    write({ themeId: id, themeType: 'light' });
+    expect(currentBootTheme().vars).toEqual(fallback());
+
+    const definition = {
+      ...stock, id,
+      colors: { ...stock.colors, base: '#123456', mantle: '#234567', text: ' '.repeat(1024) + '#abcdef' },
+      hljs: { ...stock.hljs, string: 'url(invalid)' },
+      fonts: { ui: 'Test Sans', mono: 'var(--invalid)' },
+      fontOverride: '123; invalid',
+      gradients: { background: 'linear-gradient(#fff, #eee)', surface: 'url(invalid)', accent: 'linear-gradient(#fff, #eee)'.repeat(400) },
+    };
+    syncActiveTheme({ ...stock, id, definition });
+    expect(resolveStartupTheme(getSettings()).colors).toMatchObject({ base: '#123456', mantle: '#234567' });
+    const opening = currentBootTheme();
+    expect(opening).toMatchObject({
+      themeId: id,
+      vars: { '--ctp-base': '18 52 86', '--ctp-mantle': '35 69 103', '--theme-font-ui': 'Test Sans', '--theme-gradient-bg': 'linear-gradient(#fff, #eee)' },
+    });
+    expect(opening.vars['--ctp-text']).toBe(fallback()['--ctp-text']);
+    expect(opening.vars['--hljs-string']).toMatch(/^#[0-9a-f]{6}$/i);
+    for (const extra of ['--theme-font-mono', '--theme-gradient-surface', '--theme-gradient-accent', 'themeMono']) {
+      expect(opening.vars).not.toHaveProperty(extra);
+    }
+
+    fs.writeFileSync(path.join(data.dir, 'experimental-settings.json'), '{"themeGradients":false}');
+    resetAllSettingsStoresForTests();
+    const reload = currentBootTheme();
+    expect(reload.vars['--ctp-base']).toBe(opening.vars['--ctp-base']);
+    expect(reload.vars).not.toHaveProperty('--theme-gradient-bg');
+    expect(reload.vars).not.toHaveProperty('--theme-font-ui');
+
+    syncActiveTheme({ ...stock, id });
+    expect(currentBootTheme().vars).toEqual(bootThemeVars(stock, false));
+  });
+
+  it('prefers the exact registered palette over an admitted manifest and checks both synced IDs', async () => {
+    install();
+    await initializeTrustedManifests();
+    const definition = { ...stock, id: themeId, colors: { ...stock.colors, base: '#112233' } };
+    syncActiveTheme({ ...stock, id: themeId, definition });
+    expect(currentBootTheme().vars['--ctp-base']).toBe('17 34 51');
+    syncActiveTheme({ ...stock, id: themeId, definition: { ...definition, id: 'plugin:acme:old' } });
+    expect(currentBootTheme().vars['--ctp-base']).toBe('170 187 204');
+    syncActiveTheme({ ...stock, id: 'plugin:acme:old', definition });
+    expect(currentBootTheme().vars['--ctp-base']).toBe('170 187 204');
+    syncActiveTheme({ ...stock, id: themeId });
+    expect(currentBootTheme().vars).toEqual(fallback());
+  });
+
+  it('keeps the selected built-in ahead of a same-ID snapshot', () => {
+    write({ themeId: stock.id });
+    const moonrise = BUILTIN_THEMES.moonrise;
+    syncActiveTheme({ ...moonrise, id: stock.id, definition: { ...moonrise, id: stock.id } });
+    expect(currentBootTheme().vars).toEqual(fallback());
   });
 
   it.each(['single', 'paired'])('waits at most 150 ms for the effective %s plugin selection', async (mode) => {

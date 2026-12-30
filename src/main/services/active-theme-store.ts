@@ -6,7 +6,8 @@
  * here whenever it applies one, and Annex sends phones those colors instead
  * of falling back to Catppuccin Mocha (the same pattern as plugin-theme-store).
  */
-import type { TerminalColors, ThemeColors, ThemeDefinition, ThemeGradients } from '../../shared/types';
+import { isRecord } from '../../shared/records';
+import { BUILTIN_THEME_IDS, type TerminalColors, type ThemeColors, type ThemeDefinition, type ThemeGradients } from '../../shared/types';
 import { checkedGradients, completeThemePalette, type ColorsInput, type SyncedEmphasis } from '../../shared/theme-colors';
 
 export interface ActiveThemeSnapshot extends SyncedEmphasis {
@@ -53,8 +54,13 @@ export function getActiveTheme(): ActiveThemeSnapshot | null {
 }
 
 /** The registered full definition for a pop-out. Pending manifests are verified separately. */
-export function getActiveThemeDefinition(themeId: string): ThemeDefinition | undefined {
-  return activeTheme?.id === themeId && !activeTheme.provisional ? activeTheme.definition : undefined;
+export function getActiveThemeDefinition(themeId: string): ActiveThemeSnapshot['definition'] {
+  if (activeTheme?.id !== themeId || activeTheme.provisional) return undefined;
+  const definition = activeTheme.definition;
+  if (definition?.id !== themeId || (BUILTIN_THEME_IDS as readonly string[]).includes(themeId)) return undefined;
+  if (definition.type !== 'light' && definition.type !== 'dark') return undefined;
+  if (!isRecord(definition.colors) || !isRecord(definition.terminal) || !isRecord(definition.hljs)) return undefined;
+  return definition;
 }
 
 const GRADIENT_KEYS: ReadonlyArray<keyof ThemeGradients> = ['background', 'surface', 'accent'];

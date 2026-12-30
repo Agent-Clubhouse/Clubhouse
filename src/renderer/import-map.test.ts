@@ -123,6 +123,8 @@ describe('first paint from the saved palette in index.html', () => {
       '--ctp-base': '30 30 46', '--ctp-text': '300 0 1', '--hljs-string': 'url(test)',
       '--theme-font-ui': 'var(--unsafe)', '--theme-gradient-surface': 'linear-gradient(var(--unsafe), #fff)',
       background: 'url(test)', '--anything': 'anything',
+      '--select-chevron': 'url(test)', '--shadow-depth': '0 4px 24px rgba(0, 0, 0, 0.1)',
+      '--shadow-elevation': '0 12px 40px rgba(0, 0, 0, 0.08)', '--grid-dot-color': 'rgba(0, 0, 0, 0.08)',
     };
     expect(restore(vars)).toEqual({ vars: { '--ctp-base': '30 30 46' }, classes: [], checked: [] });
   });

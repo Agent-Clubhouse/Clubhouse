@@ -12,6 +12,7 @@ import { scheduleOrphanScratchSweep } from './services/agent-scratch-orphans';
 import { scheduleOrphanTranscriptSweep } from './services/agent-runtime/chat-transcript-orphans';
 import { registerAllHandlers } from './ipc';
 import { getSettings as getThemeSelection } from './services/theme-service';
+import { installSystemThemeListener } from './services/theme-system-listener';
 import { bootThemeArgs, migrateStoredTheme, waitForBootThemePack } from './services/theme-migration';
 import { setHostEntryUrl } from './ipc/host-sender';
 import { stopPeerNetworks } from './ipc/mcp-binding-handlers';
@@ -323,11 +324,12 @@ app.on('ready', async () => {
   setHostEntryUrl(MAIN_WINDOW_WEBPACK_ENTRY);
   markStartup('register_ipc_start');
   const manifestsReady = registerAllHandlers();
-  nativeTheme.on('updated', () => {
-    if (getThemeSelection().paired?.appearance !== 'system') return;
-    broadcastToAllWindows(IPC.APP.THEME_CHANGED);
-    annexServer.broadcastThemeChanged();
-  });
+  installSystemThemeListener(
+    nativeTheme,
+    getThemeSelection,
+    () => broadcastToAllWindows(IPC.APP.THEME_CHANGED),
+    annexServer.broadcastThemeChanged,
+  );
   markStartup('register_ipc_end');
   // Before any window, so a saved pack theme is written as its built-in (#2755).
   void migrateStoredTheme();

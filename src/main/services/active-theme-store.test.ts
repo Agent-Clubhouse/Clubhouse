@@ -41,6 +41,20 @@ describe('the pop-out definition (#5635)', () => {
     expect(getActiveThemeDefinition('catppuccin-mocha')).toBeUndefined();
   });
 
+  it('rejects mismatched inner IDs, provisional definitions and built-in IDs', () => {
+    syncActiveTheme({ ...withDefinition, definition: { ...definition, id: 'plugin:old:forge' } });
+    expect(getActiveThemeDefinition(workshop.id)).toBeUndefined();
+    syncActiveTheme({ ...withDefinition, provisional: true });
+    expect(getActiveThemeDefinition(workshop.id)).toBeUndefined();
+    syncActiveTheme({ ...withDefinition, id: mocha.id, definition: { ...definition, id: mocha.id } });
+    expect(getActiveThemeDefinition(mocha.id)).toBeUndefined();
+  });
+
+  it('does not use an id-only definition as the registered palette', () => {
+    syncActiveTheme({ ...withDefinition, definition: { id: workshop.id } as ThemeDefinition });
+    expect(getActiveThemeDefinition(workshop.id)).toBeUndefined();
+  });
+
   it('has none for a synced theme without one, or before anything is synced', () => {
     expect(getActiveThemeDefinition(workshop.id)).toBeUndefined();
     syncActiveTheme(workshop);

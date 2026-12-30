@@ -163,6 +163,55 @@ describe('set_theme', () => {
     expect(getSettings()).toMatchObject({ themeId: 'redmond', paired: { pairId: 'graphite', appearance: 'system' } });
   });
 
+  it('reports a known refusal when Paired themes is disabled ahead of an approved pair write', async () => {
+    await changeSelection({ pairedThemes: true });
+    const invokePair = () => callTool('dispatcher', 'set_theme', { pair_id: 'graphite' });
+    expect(asksPerson(await invokePair())).toBe(true);
+    takeGrantRequest(listGrantRequests()[0].requestId, true);
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const disable = changeSelection({ pairedThemes: false }, { prepare: () => gate, check: () => undefined });
+    const enqueue = vi.spyOn(themeService, 'changeSelection');
+    try {
+      const call = invokePair();
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledWith({ pairId: 'graphite' }, expect.anything()));
+      release();
+      await disable;
+      const refused = await call;
+      expect(refused.isError).toBe(true);
+      expect(JSON.stringify(refused)).toContain('Paired themes are disabled');
+      expect(JSON.stringify(refused)).toContain('Preview');
+      expect(JSON.stringify(refused)).not.toContain('may or may not');
+      expect(getSettings()).toEqual({ themeId: 'catppuccin-mocha' });
+      expect(onDisk()).toBe('catppuccin-mocha');
+      expect(broadcasts()).toBe(0);
+      expect(asksPerson(await invokePair())).toBe(false);
+
+      await changeSelection({ pairedThemes: true });
+      expect(asksPerson(await invokePair())).toBe(true);
+    } finally {
+      release();
+      enqueue.mockRestore();
+    }
+  });
+
+  it('still reports uncertainty when storage fails during an approved pair write', async () => {
+    await changeSelection({ pairedThemes: true });
+    const invokePair = () => callTool('dispatcher', 'set_theme', { pair_id: 'graphite' });
+    expect(asksPerson(await invokePair())).toBe(true);
+    takeGrantRequest(listGrantRequests()[0].requestId, true);
+    const rename = vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(new Error('write failed'));
+    try {
+      const result = await invokePair();
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result)).toContain('may or may not have been saved');
+      expect(broadcasts()).toBe(0);
+    } finally {
+      rename.mockRestore();
+    }
+  });
+
   it('refuses missing, unknown and combined operands without consuming an exact approval', async () => {
     await changeSelection({ pairedThemes: true });
     expect(JSON.stringify(await invoke())).toContain('Needs you');

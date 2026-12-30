@@ -217,6 +217,7 @@ import { KNOWN_LOG_NAMESPACES, listLogNamespaces } from '../../shared/log-namesp
 import * as logSettings from '../services/log-settings';
 import * as annexServer from '../services/annex-server';
 import { _reset as resetActiveTheme, getActiveTheme } from '../services/active-theme-store';
+import * as manifests from '../services/plugin-manifest-registry';
 import { bootThemeVars } from '../../renderer/themes/apply-theme';
 import { THEMES } from '../../renderer/themes';
 import * as windowHandlers from './window-handlers';
@@ -695,6 +696,30 @@ describe('app-handlers', () => {
       it('hands the synced theme to GET_THEME when it is the selected one, so a pop-out can apply it', async () => {
         await handleHandlers.get(IPC.APP.SYNC_ACTIVE_THEME)!({}, forge);
         expect(await handleHandlers.get(IPC.APP.GET_THEME)!({})).toEqual({ themeId: 'dark', activeTheme: forge.definition });
+      });
+
+      it('serves the registered palette for a host reload without labeling it as a pending manifest', async () => {
+        const id = 'plugin:acme:forge';
+        const definition = { ...THEMES['catppuccin-latte'], id, colors: { ...THEMES['catppuccin-latte'].colors, base: '#123456' } };
+        const readManifest = vi.spyOn(manifests, 'getBootThemePack').mockReturnValue(undefined);
+        vi.mocked(themeService.getSettings)
+          .mockReturnValueOnce({ themeId: id, themeType: 'light' }) // Sync
+          .mockReturnValueOnce({ themeId: id, themeType: 'light' }) // Get
+          .mockReturnValueOnce({ themeId: id, themeType: 'light' }); // Boot
+        try {
+          await handleHandlers.get(IPC.APP.SYNC_ACTIVE_THEME)!({}, { ...definition, definition });
+          expect(await handleHandlers.get(IPC.APP.GET_THEME)!({})).toEqual({ themeId: id, themeType: 'light', activeTheme: definition });
+          const host = createMockHostEvent();
+          const reply = vi.fn();
+          Object.defineProperty(host, 'returnValue', { set: reply });
+          onHandlers.get(IPC.APP.BOOT_THEME)!(host);
+          expect(reply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            themeId: id, vars: expect.objectContaining({ '--ctp-base': '18 52 86' }),
+          }));
+          expect(readManifest).not.toHaveBeenCalled();
+        } finally {
+          readManifest.mockRestore();
+        }
       });
 
       it('ignores a stale saved palette when a selected pack is unavailable', async () => {

@@ -3,11 +3,11 @@ import { bootThemeVars } from '../../renderer/themes/apply-theme';
 import { bootThemeArg, type BootThemePalette } from '../../shared/boot-theme';
 import { isGraduatedFlagOn } from '../../shared/graduated-flags';
 import type { BuiltinThemeId, ThemeDefinition } from '../../shared/types';
-import { checkedGradients } from '../../shared/theme-colors';
+import { checkedGradients, type SyncedEmphasis } from '../../shared/theme-colors';
 import { isValidPluginId } from '../../shared/manifest-validator';
 import { resolveThemeSide, themeSidePalette } from '../../shared/theme-pairs';
 import { resolveThemeReplacement } from '../../shared/theme-replacements';
-import { getActiveTheme } from './active-theme-store';
+import { getActiveTheme, getActiveThemeDefinition } from './active-theme-store';
 import * as experimentalSettings from './experimental-settings';
 import { appLog } from './log-service';
 import { postNotice } from './one-time-notices';
@@ -62,16 +62,43 @@ export function bootThemePack(themeId: string): ThemeDefinition | undefined {
   const declarations = getBootThemePack(match[1])?.contributes?.themes;
   const matches = declarations?.filter((theme) => theme.id === match[2]);
   if (matches?.length !== 1) return undefined;
-  const theme = matches[0];
-  const font = (value: string | undefined) => value && /^[\w "' ,.-]{1,256}$/.test(value) ? value : undefined;
+  return filterStartupTheme({ ...matches[0], id: themeId });
+}
+
+const startupDefaults = BUILTIN_THEMES['catppuccin-mocha'];
+const extraColorKeys = ['brandClaude', 'brandClaudeInk', 'brandCopilot', 'brandCodex'];
+
+function startupColor(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 32) return undefined;
+  const hex = value.trim();
+  return /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(hex) ? hex : undefined;
+}
+
+/** The palette completion step fills missing roles from their normal defaults. */
+function startupColors<T extends object>(input: T, defaults: T, extra: readonly string[] = []): T {
+  const colors = input as Record<string, unknown> | undefined;
+  return Object.fromEntries([...Object.keys(defaults), ...extra].flatMap((key) => {
+    const color = startupColor(colors?.[key]);
+    return color ? [[key, color]] : [];
+  })) as T;
+}
+
+function filterStartupTheme(theme: ThemeDefinition & SyncedEmphasis): ThemeDefinition & SyncedEmphasis {
+  const font = (value: unknown) => typeof value === 'string' && /^[\w "' ,.-]{1,256}$/.test(value) ? value : undefined;
   const gradient = (value: string | undefined) => checkedGradients({ background: value }, '#000000')?.background;
+  const colors = startupColors(theme.colors, startupDefaults.colors, extraColorKeys);
+  const source = theme.emphasisSource;
   return {
-    id: themeId,
+    id: theme.id,
     name: theme.name,
-    type: theme.type,
-    colors: theme.colors,
-    terminal: theme.terminal,
-    hljs: theme.hljs,
+    type: theme.type === 'light' ? 'light' : 'dark',
+    colors,
+    terminal: startupColors(theme.terminal, startupDefaults.terminal),
+    hljs: startupColors(theme.hljs, startupDefaults.hljs),
+    ...(source && source.resolved === colors.emphasis && colors.emphasis
+      ? { emphasisSource: { role: source.role, resolved: colors.emphasis, authored: startupColor(source.authored) } }
+      : {}),
+    fontOverride: font(theme.fontOverride),
     fonts: { ui: font(theme.fonts?.ui), mono: font(theme.fonts?.mono) },
     gradients: {
       background: gradient(theme.gradients?.background),
@@ -88,15 +115,24 @@ export function bootThemePackForSelection(themeId: string): ThemeDefinition | un
   return bootThemePack(themeId);
 }
 
+/** Both native windows and document first paint start from this palette. */
+export function resolveStartupTheme({ themeId, themeType, paired }: ReturnType<typeof getSettings>): ThemeDefinition {
+  const builtin = Object.prototype.hasOwnProperty.call(BUILTIN_THEMES, themeId) ? BUILTIN_THEMES[themeId as BuiltinThemeId] : undefined;
+  if (builtin) {
+    const reference = paired?.pairId ? resolveThemeSide(paired.pairId, paired.side) : undefined;
+    return reference?.id === themeId ? themeSidePalette(reference, builtin) : builtin;
+  }
+  const registered = getActiveThemeDefinition(themeId);
+  if (registered) return filterStartupTheme(registered);
+  return bootThemePackForSelection(themeId)
+    ?? BUILTIN_THEMES[themeType === 'light' ? 'catppuccin-latte' : 'catppuccin-mocha'];
+}
+
 /** Read on each document load, even when the window's launch arguments are stale. */
 export function currentBootTheme(): BootThemePalette {
-  const { themeId, themeType, paired } = getSettings();
-  const builtin = Object.prototype.hasOwnProperty.call(BUILTIN_THEMES, themeId) ? BUILTIN_THEMES[themeId as BuiltinThemeId] : undefined;
-  const reference = paired?.pairId ? resolveThemeSide(paired.pairId, paired.side) : undefined;
-  const available = builtin && reference ? themeSidePalette(reference, builtin) : builtin ?? bootThemePackForSelection(themeId);
-  const fallback = BUILTIN_THEMES[themeType === 'light' ? 'catppuccin-latte' : 'catppuccin-mocha'];
+  const settings = getSettings();
   const gradients = isGraduatedFlagOn(experimentalSettings.getSettings(), 'themeGradients');
-  return { themeId, vars: bootThemeVars(available ?? fallback, gradients) };
+  return { themeId: settings.themeId, vars: bootThemeVars(resolveStartupTheme(settings), gradients) };
 }
 
 /**

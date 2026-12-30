@@ -194,14 +194,12 @@ export function registerAppHandlers(): void {
   ));
 
   handleNoArgs(IPC.APP.GET_THEME, () => {
-    // The saved selection contains identifiers and polarity. The startup
-    // definition comes from the currently verified pack.
     const { themeId, themeType, paired } = themeService.getSettings();
     // Plugin and custom themes live only in the main window's registry, so a
     // pop-out can't look them up: it gets the full theme the main window synced (#5635).
     const activeTheme = getActiveThemeDefinition(themeId);
     const settings = { themeId, ...(themeType ? { themeType } : {}), ...(paired ? { paired } : {}) };
-    const manifestTheme = bootThemePackForSelection(themeId);
+    const manifestTheme = activeTheme ? undefined : bootThemePackForSelection(themeId);
     return { ...settings, ...(activeTheme && { activeTheme }), ...(manifestTheme && { manifestTheme }) };
   });
 

@@ -78,6 +78,8 @@
               if (/^--(?:ctp|brand)-[a-z0-9-]+$/.test(k) && (
                   !/^\d{1,3} \d{1,3} \d{1,3}$/.test(vars[k]) ||
                   vars[k].split(' ').some(function(channel) { return Number(channel) > 255; }))) continue;
+              // Cache-only paint uses CSS defaults for the chevron, shadows and grid.
+              // applyTheme restores these derived values once the document loads.
               if (!boot) {
                 var value = vars[k];
                 if (/^--theme-font-(?:ui|mono)$/.test(k)) {
