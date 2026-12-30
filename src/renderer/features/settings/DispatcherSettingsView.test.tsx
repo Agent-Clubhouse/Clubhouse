@@ -711,8 +711,8 @@ describe('DispatcherSettingsView', () => {
       await screen.findByRole('list', { name: 'Connected agents' });
       fireEvent.click(screen.getByTestId('dispatcher-forget'));
       expect(screen.getByRole('heading', { name: 'Forget everything?' })).toBeInTheDocument();
-      expect(screen.getByText(/damaged copies of its held-news file/)).toBeInTheDocument();
-      expect(screen.getByText(/This can’t be undone\. Your agents, connections, Actions and its chat stay\./)).toBeInTheDocument();
+      expect(screen.getByText(/damaged copies of its held-news file that are ordinary files with a single link/)).toBeInTheDocument();
+      expect(screen.getByText(/This can’t be undone\. Your agents, connections, Actions, settings and its chat stay\./)).toBeInTheDocument();
       expect(window.clubhouse.dispatcher.forgetEverything).not.toHaveBeenCalled();
 
       await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-confirm')); });
