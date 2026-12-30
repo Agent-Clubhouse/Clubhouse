@@ -16,6 +16,8 @@ interface DarkPalette {
   blue: string;
   magenta: string;
   cyan: string;
+  /** The second UI accent, where it isn't the terminal cyan. */
+  accent2?: string;
   fonts?: BuiltinTheme['fonts'];
   gradients?: ThemeGradients;
 }
@@ -43,7 +45,7 @@ function darkPalette(id: string, name: string, palette: DarkPalette): BuiltinThe
       overlay0: palette.overlay0 ?? mixColors(surface, muted, 0.43),
       overlay1: palette.overlay1 ?? mixColors(surface, muted, 0.78),
       accent,
-      accent2: cyan,
+      accent2: palette.accent2 ?? cyan,
       link: bright(blue),
       emphasis,
       warning: yellow,
@@ -171,5 +173,27 @@ export const PAIRED_DARK_PALETTES = {
       background: 'linear-gradient(180deg, #391d41, #302043 40%, #202846)',
       accent: 'linear-gradient(135deg, #ffb7a0, #ec9bd3)',
     },
+  }),
+  // Coral against deep teal water.
+  'coral-reef': darkPalette('coral-reef-dark', 'Coral Reef Dark', {
+    base: '#031c22', surface: '#0e2e35', text: '#dbebef', muted: '#9bb5bc',
+    accent: '#fd9889', emphasis: '#ffc0b5',
+    red: '#ff8fa0', green: '#6bcf9d', yellow: '#e0b866',
+    blue: '#82bdf0', magenta: '#d8a9e0', cyan: '#64c7df',
+  }),
+  // The light side's blue and green on navy.
+  'mountain-view': darkPalette('mountain-view-dark', 'Mountain View Dark', {
+    base: '#101827', surface: '#1e293c', text: '#e1e8f4', muted: '#a3aec3',
+    accent: '#8bb9fe', accent2: '#6bd27e', emphasis: '#bdd6ff',
+    red: '#fd9789', green: '#6ed180', yellow: '#e0ad62',
+    blue: '#8bb9fe', magenta: '#cda9f7', cyan: '#70d0dd',
+    gradients: { accent: 'linear-gradient(135deg, #8bb9fe, #a8c7fa)' },
+  }),
+  // Clay and blue on warm-neutral charcoal.
+  'ai-lab': darkPalette('ai-lab-dark', 'AI Lab Dark', {
+    base: '#181816', surface: '#292925', text: '#e8e8e6', muted: '#adada8',
+    accent: '#fb9a7c', accent2: '#89bafd', emphasis: '#ffc2ad',
+    red: '#fd949e', green: '#95c792', yellow: '#e2ad5d',
+    blue: '#89bafd', magenta: '#ceabdc', cyan: '#7fc9bd',
   }),
 };

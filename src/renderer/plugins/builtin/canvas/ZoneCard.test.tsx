@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, fireEvent, within } from '@testing-library/react';
 import { CLASSIC_LIGHT_SIDES } from '../../../../shared/theme-palettes/classic-light-sides';
+import { PAIRED_LIGHT_SIDES } from '../../../../shared/theme-palettes/paired-light-sides';
 import { useThemeStore } from '../../../stores/themeStore';
 import { BUILTIN_THEMES, registerTheme, unregisterTheme } from '../../../themes';
 import { ZoneCard } from './ZoneCard';
@@ -155,10 +156,10 @@ describe('ZoneCard', () => {
         fireEvent.click(gruvbox);
         expect(view.onThemeChange).toHaveBeenLastCalledWith('gruvbox-dark');
 
-        const seattle = open().getByRole('button', { name: 'Seattle. Light stand-in: Golden Hour' });
+        const seattle = open().getByRole('button', { name: 'Seattle' });
         expect(seattle).toHaveAttribute('aria-pressed', 'false');
-        expect(within(seattle).getByText('Light stand-in: Golden Hour')).toBeVisible();
-        expect(seattle).toHaveStyle({ backgroundColor: BUILTIN_THEMES['golden-hour'].colors.base });
+        expect(within(seattle).queryByText(/stand-in/i)).toBeNull();
+        expect(seattle).toHaveStyle({ backgroundColor: PAIRED_LIGHT_SIDES.seattle.palette.colors.base });
         fireEvent.click(seattle);
         // Storing Golden Hour here would switch to a different pair when the system changes.
         expect(view.onThemeChange).toHaveBeenLastCalledWith('seattle');
