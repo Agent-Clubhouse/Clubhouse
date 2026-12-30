@@ -6,7 +6,7 @@ import {
   type OverviewCommit, type OverviewPullRequest, type OverviewPullRequests, type ProjectOverview,
 } from '../../shared/project-overview';
 import { tryGitExec } from './git-exec';
-import { getGithubRepo, ghExec, isPullRequestUrlFor } from './git-service';
+import { getGithubRepo, ghExec, isPullRequestUrlFor } from './git-pull-request';
 
 const PR_CACHE_LIMIT = 128;
 export const OVERVIEW_MAX_GH_IN_FLIGHT = 3;
