@@ -1,4 +1,4 @@
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { DeleteAgentDialog } from './DeleteAgentDialog';
 import { useAgentStore } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
@@ -127,6 +127,32 @@ describe('DeleteAgentDialog', () => {
     expect(mockExecuteDelete).not.toHaveBeenCalled();
   });
 
+  it('says it is a quick agent that is running, not its parent', () => {
+    useAgentStore.setState({ agents: { ...useAgentStore.getState().agents,
+      quick: { id: 'quick', name: 'helper-run', kind: 'quick', status: 'running', parentAgentId: 'agent-1' } as never } });
+    render(<DeleteAgentDialog />);
+    expect(screen.getByTestId('delete-agent-stop-step')).toHaveTextContent('A quick agent of bold-falcon is still running. Stop it first to see what is unsaved.');
+  });
+
+  it('asks about helpers before the stop step, so Leave files sends a choice', async () => {
+    window.clubhouse.agent.listHelpers = vi.fn().mockResolvedValue([{ id: 'h1', name: 'scout', color: 'blue', createdAt: 'x', parentAgentId: 'agent-1' }]);
+    useAgentStore.setState({ agents: { 'agent-1': { ...useAgentStore.getState().agents['agent-1'], status: 'running' } } });
+    render(<DeleteAgentDialog />);
+    fireEvent.click(await screen.findByTestId('delete-agent-helpers-keep'));
+    fireEvent.click(within(screen.getByTestId('delete-agent-stop-step')).getByRole('button', { name: 'Leave files' }));
+    await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'unregister', '/home/user/project', 'keep'));
+    window.clubhouse.agent.listHelpers = vi.fn().mockResolvedValue([]);
+  });
+
+  it('offers only Leave files when the delete would be refused', async () => {
+    window.clubhouse.agent.getWorktreeStatus = vi.fn().mockResolvedValue({
+      isValid: true, uncommittedFiles: [], unpushedCommits: [], hasRemote: false, checkError: 'Its target needs review.', blocked: true,
+    });
+    render(<DeleteAgentDialog />);
+    expect(await screen.findByRole('button', { name: 'Leave files' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Delete/ })).not.toBeInTheDocument();
+  });
+
   it('offers a permanent delete, confirmed a second time, when the Trash will not take the folder', async () => {
     mockExecuteDelete.mockResolvedValueOnce({ ok: false, trashFailed: true, message: "Clubhouse couldn't move this folder to the Trash, so it was not deleted." }).mockResolvedValueOnce({ ok: true });
     render(<DeleteAgentDialog />);
@@ -135,7 +161,12 @@ describe('DeleteAgentDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete permanently\u2026' }));
     expect(mockExecuteDelete).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('delete-check-note')).toHaveTextContent("Permanently delete /worktrees/bold-falcon? Everything in it is erased, including unsaved work. This can't be undone.");
-    fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }));
+    const final = screen.getByRole('button', { name: 'Delete permanently' });
+    fireEvent.click(final);
+    expect(final).toBeDisabled();
+    expect(mockExecuteDelete).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(final).toBeEnabled(), { timeout: 3000 });
+    fireEvent.click(final);
     await waitFor(() => expect(mockExecuteDelete).toHaveBeenLastCalledWith('agent-1', 'erase', '/home/user/project'));
     await waitFor(() => expect(mockCloseDeleteDialog).toHaveBeenCalledOnce());
   });
@@ -522,6 +553,29 @@ describe('DeleteAgentDialog', () => {
       fireEvent.click(screen.getByText('Leave files'));
       await waitFor(() => expect(sendAgentDeleteDurable).toHaveBeenCalledWith('sat-1', 'site', 'bold-owl', 'unregister', undefined));
       expect(mockExecuteDelete).not.toHaveBeenCalled();
+    });
+
+    it('shows why a satellite’s permanent delete failed too', async () => {
+      const { useRemoteProjectStore, namespacedAgentId, namespacedProjectId } = await import('../../stores/remoteProjectStore');
+      const { useAnnexClientStore } = await import('../../stores/annexClientStore');
+      const ra = namespacedAgentId('sat-1', 'bold-owl');
+      const requestWorktreeStatus = vi.fn().mockResolvedValue({ isValid: true, uncommittedFiles: [], unpushedCommits: [], hasRemote: true, trashOnDelete: true });
+      const sendAgentDeleteDurable = vi.fn()
+        .mockResolvedValueOnce({ ok: false, message: 'Not moved to the Trash.', trashFailed: true })
+        .mockResolvedValueOnce({ ok: false, message: 'Some files may already be gone.', trashFailed: true });
+      useAnnexClientStore.setState({ requestWorktreeStatus, sendAgentDeleteDurable, satellites: [{ id: 'sat-1', alias: 'Studio' }] } as never);
+      useRemoteProjectStore.setState({
+        remoteAgents: { [ra]: { id: ra, projectId: namespacedProjectId('sat-1', 'site'), name: 'bold-owl', kind: 'durable', status: 'sleeping', color: 'blue', worktreePath: '/srv/site/wt' } as never },
+      });
+      useProjectStore.setState({ activeProjectId: null });
+      useAgentStore.setState({ deleteDialogAgent: ra });
+      render(<DeleteAgentDialog />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete permanently\u2026' }));
+      const final = screen.getByRole('button', { name: 'Delete permanently' });
+      await waitFor(() => expect(final).toBeEnabled(), { timeout: 3000 });
+      fireEvent.click(final);
+      await waitFor(() => expect(screen.getByTestId('delete-check-note')).toHaveTextContent('Some files may already be gone.'));
     });
 
     it('lets the user leave after a remote delete outcome stays unknown, without sending again', async () => {

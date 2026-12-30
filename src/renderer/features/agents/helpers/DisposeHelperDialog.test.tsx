@@ -91,7 +91,7 @@ describe('Delete helper dialog (#2232)', () => {
     await waitFor(() => expect(window.clubhouse.agent.disposeHelper).toHaveBeenLastCalledWith(PROJECT, 'h1', true, { dirty: 1, unpushed: 3, unmerged: 3 }));
   });
 
-  it('lists work at risk and forces only with Delete anyway', async () => {
+  it('lists work at risk and forces only with Delete everything', async () => {
     checks = { dirty: 3, unpushed: 2, unmerged: 4 };
     renderDialog();
     const list = await screen.findByTestId('dispose-checks');
@@ -100,9 +100,9 @@ describe('Delete helper dialog (#2232)', () => {
     expect(lines[0]).toHaveAttribute('data-check', 'risk');
     expect(lines[1]).toHaveTextContent('2 commits not pushed');
     expect(list).toHaveTextContent('4 commits not merged into the base branch');
-    expect(screen.getByTestId('dispose-risk-note')).toHaveTextContent('Delete anyway deletes this work');
+    expect(screen.getByTestId('dispose-risk-note')).toHaveTextContent('to the Trash, where you can restore files. Changes that were only staged');
     const confirm = screen.getByTestId('dispose-confirm');
-    expect(confirm).toHaveTextContent('Delete anyway');
+    expect(confirm).toHaveTextContent('Delete everything, including unsaved work');
     fireEvent.click(confirm);
     await waitFor(() => expect(window.clubhouse.agent.disposeHelper).toHaveBeenCalledWith(PROJECT, 'h1', true, { dirty: 3, unpushed: 2, unmerged: 4 }));
   });
@@ -120,6 +120,33 @@ describe('Delete helper dialog (#2232)', () => {
     fireEvent.click(screen.getByTestId('dispose-recheck'));
     await waitFor(() => expect(screen.getByTestId('dispose-confirm')).toHaveTextContent(/^Delete$/));
     expect(window.clubhouse.agent.getDisposeChecks).toHaveBeenCalledTimes(2);
+  });
+
+  it('still offers to delete everything when a check couldn\'t run but the folder can be moved', async () => {
+    checks = { dirty: 0, unpushed: 0, unmerged: null, error: 'couldn\'t check, git failed', canDeleteAll: true };
+    renderDialog();
+    await screen.findByTestId('dispose-checks');
+    expect(screen.getByTestId('dispose-blocked-note')).toHaveTextContent('Some files could not be listed. Everything in this folder will be deleted.');
+    fireEvent.click(screen.getByRole('button', { name: 'Delete everything, including unsaved work' }));
+    await waitFor(() => expect(window.clubhouse.agent.disposeHelper).toHaveBeenCalledWith(PROJECT, 'h1', true, checks));
+  });
+
+  it('erases only after the Trash refuses and a second, delayed confirmation', async () => {
+    window.clubhouse.agent.disposeHelper = vi.fn()
+      .mockResolvedValueOnce({ ok: false, message: 'Not moved to the Trash.', trashFailed: true })
+      .mockResolvedValueOnce({ ok: true, message: 'Deleted' }) as never;
+    const { onClose } = renderDialog();
+    await screen.findByTestId('dispose-checks');
+    fireEvent.click(screen.getByTestId('dispose-confirm'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not moved to the Trash.');
+    fireEvent.click(screen.getByRole('button', { name: 'Delete permanently\u2026' }));
+    const final = screen.getByRole('button', { name: 'Delete permanently' });
+    fireEvent.click(final);
+    expect(window.clubhouse.agent.disposeHelper).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(final).toBeEnabled(), { timeout: 3000 });
+    fireEvent.click(final);
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(window.clubhouse.agent.disposeHelper).toHaveBeenLastCalledWith(PROJECT, 'h1', undefined, { dirty: 0, unpushed: 0, unmerged: 0 }, true);
   });
 
   it('keeps git\'s output out of the dialog text and in the tooltip', async () => {
@@ -154,7 +181,7 @@ describe('Delete helper dialog (#2232)', () => {
     fireEvent.click(screen.getByTestId('dispose-confirm'));
     expect(await screen.findByTestId('dispose-error')).toHaveTextContent('impl-ipc has work that deleting would lose. Nothing was deleted.');
     expect(screen.getByTestId('dispose-checks')).toHaveTextContent('1 file not committed');
-    expect(screen.getByTestId('dispose-confirm')).toHaveTextContent('Delete anyway');
+    expect(screen.getByTestId('dispose-confirm')).toHaveTextContent('Delete everything, including unsaved work');
     expect(onClose).not.toHaveBeenCalled();
   });
 

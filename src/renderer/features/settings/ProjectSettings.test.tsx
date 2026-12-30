@@ -150,7 +150,12 @@ describe('ProjectSettings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete permanently…' }));
     expect(screen.getByText(/This can't be undone/)).toBeInTheDocument();
     expect(remove).toHaveBeenCalledTimes(1);
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' })); });
+    const final = screen.getByRole('button', { name: 'Delete permanently' });
+    fireEvent.click(final);
+    expect(final).toBeDisabled();
+    expect(remove).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(final).toBeEnabled(), { timeout: 3000 });
+    await act(async () => { fireEvent.click(final); });
     expect(remove).toHaveBeenLastCalledWith(baseProject.id, 'old-agent', true);
     expect(screen.getByText('The folder was permanently deleted.')).toBeInTheDocument();
   });

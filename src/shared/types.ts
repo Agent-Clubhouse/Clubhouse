@@ -2233,3 +2233,5 @@ export type UpdateAgentActionResult =
   | { status: 'resolved'; isWorking: boolean }
   | { status: 'timeout' | 'error'; isWorking: boolean; message: string };
 
+/** Said wherever a delete moves a folder to the Trash: Git's index is not part of the folder. */
+export const STAGED_NOT_RESTORED = "Changes that were only staged in Git can't be restored from the Trash.";

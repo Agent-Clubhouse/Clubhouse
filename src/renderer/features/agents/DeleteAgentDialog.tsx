@@ -5,6 +5,8 @@ import { useAgentStore, DeleteMode } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useRemoteProjectStore, isRemoteAgentId, parseNamespacedId, isRemoteProjectId } from '../../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { STAGED_NOT_RESTORED } from '../../../shared/types';
+import { useArmed } from '../../hooks/useArmed';
 import type { AgentDeleteResult, HelperDeleteChoice, HelperInProject, WorktreeStatus } from '../../../shared/types';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { glyphText, textRole } from '../../components/typography';
@@ -92,7 +94,7 @@ export function DeleteAgentDialog() {
 const DELETE_EVERYTHING: OptionCard = {
   mode: 'trash',
   label: 'Delete everything, including unsaved work',
-  description: 'Moves the whole folder to the Trash, where you can restore files. Commits already on a branch stay in your project.',
+  description: `Moves the whole folder to the Trash, where you can restore files. ${STAGED_NOT_RESTORED} Commits stay in your project; any on no branch get a clubhouse-kept/ branch.`,
   icon: '\u2717',
   destructive: true,
 };
@@ -137,6 +139,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
   // The Trash would not take the folder: offer a permanent delete, confirmed a second time.
   const [trashFailed, setTrashFailed] = useState<string | null>(null);
   const [confirmingErase, setConfirmingErase] = useState(false);
+  const eraseArmed = useArmed(confirmingErase);
   const localSelection = useMemo(() => ({ path: activeProject?.path, agent: deleteDialogAgent }), [activeProject?.path, deleteDialogAgent]);
   const [checkedSelection, setCheckedSelection] = useState<typeof localSelection>();
   // Ordinary status may refresh Git's index. Capture the preservation witness
@@ -261,6 +264,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
             setHelperChoice(null);
           } else if (result.trashFailed) {
             setTrashFailed(result.message);
+            setConfirmingErase(false);
           } else if (result.message !== 'cancelled') {
             setError(result.message);
             // Helpers that blocked it get the choice again, for the same mode.
@@ -339,7 +343,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
         footer={(dismiss) => (
           <>
             {cancelButton(dismiss)}
-            <Button kind="danger-solid" onClick={() => confirmingErase ? handleExecute('erase') : setConfirmingErase(true)} disabled={isBusy}>
+            <Button kind="danger-solid" onClick={() => confirmingErase ? handleExecute('erase') : setConfirmingErase(true)} disabled={isBusy || confirmingErase && !eraseArmed}>
               {executing && <Spinner size="xs" />}
               {confirmingErase ? 'Delete permanently' : 'Delete permanently\u2026'}
             </Button>
@@ -350,36 +354,6 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
           {confirmingErase
             ? `Permanently delete ${agent.worktreePath}? Everything in it is erased, including unsaved work. This can't be undone.`
             : trashFailed}
-        </p>
-        {outcome('mt-3')}
-      </Modal>
-    );
-  }
-
-  if (agent.worktreePath && running.length > 0) {
-    return (
-      <Modal
-        open
-        onClose={closeDeleteDialog}
-        busy={dismissBusy}
-        title={dialogTitle}
-        width="w-[440px]"
-        testId="delete-agent-stop-step"
-        footer={(dismiss) => (
-          <>
-            {cancelButton(dismiss)}
-            <Button kind="ghost" onClick={() => handleExecute('unregister')} disabled={isBusy}>
-              Leave files
-            </Button>
-            <Button kind="primary" onClick={() => void stopAndContinue()} disabled={isBusy}>
-              {executing && <Spinner size="xs" />}
-              Stop and continue
-            </Button>
-          </>
-        )}
-      >
-        <p className={`${textRole.body} text-ctp-subtext0`}>
-          {agent.name} is still running. Stop it first to see what is unsaved.
         </p>
         {outcome('mt-3')}
       </Modal>
@@ -421,6 +395,40 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
     );
   }
 
+  if (agent.worktreePath && running.length > 0) {
+    return (
+      <Modal
+        open
+        onClose={closeDeleteDialog}
+        busy={dismissBusy}
+        title={dialogTitle}
+        width="w-[440px]"
+        testId="delete-agent-stop-step"
+        footer={(dismiss) => (
+          <>
+            {cancelButton(dismiss)}
+            <Button kind="ghost" onClick={() => handleExecute('unregister')} disabled={isBusy || loading}>
+              Leave files
+            </Button>
+            <Button kind="primary" onClick={() => void stopAndContinue()} disabled={isBusy}>
+              {executing && <Spinner size="xs" />}
+              Stop and continue
+            </Button>
+          </>
+        )}
+      >
+        <p className={`${textRole.body} text-ctp-subtext0`}>
+          {running[0] === agent
+            ? `${agent.name} is still running. Stop it first to see what is unsaved.`
+            : running.length === 1
+              ? `A quick agent of ${agent.name} is still running. Stop it first to see what is unsaved.`
+              : `${running.length} quick agents of ${agent.name} are still running. Stop them first to see what is unsaved.`}
+        </p>
+        {outcome('mt-3')}
+      </Modal>
+    );
+  }
+
   // Non-worktree agents get a simple unregister dialog
   if (!agent.worktreePath) {
     return (
@@ -456,9 +464,9 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
   const trashes = !isRemote || !!status?.trashOnDelete;
   const folderIsLink = trashes && !!status?.folderIsLink;
   // Some of the folder couldn't be listed. It can still be deleted, after saying so.
-  const unlisted = trashes && !worktreeMissing && !folderIsLink && (status?.plainFolder ? !!status.unlisted : checkFailed);
+  const unlisted = trashes && !status?.blocked && !worktreeMissing && !folderIsLink && (status?.plainFolder ? !!status.unlisted : checkFailed);
   // A plain folder's files are its unsaved work, listed beside the reason agents may not delete it.
-  const listed = !checkFailed || (trashes && !!status?.plainFolder);
+  const listed = !checkFailed || (trashes && !status?.blocked && !!status?.plainFolder);
   const isDirty = !unlisted && !folderIsLink && listed && !!status?.isValid &&
     (status.uncommittedFiles.length > 0 || status.unpushedCommits.length > 0);
   const deleteMode: DeleteMode = trashes ? 'trash' : 'force';
@@ -473,8 +481,8 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
 
   const note = () => {
     if (folderIsLink) return `${agent.name}'s folder has been replaced by a link. Deleting removes only the link. What it points to is not touched, and the branch is kept.`;
-    if (unlisted) return 'Some files could not be listed. Everything in this folder will be deleted. It is moved to the Trash, where you can restore it.';
-    if (status?.plainFolder && trashes) return 'The agent folder will be moved to the Trash.';
+    if (unlisted) return `Some files could not be listed. Everything in this folder will be deleted. It is moved to the Trash, where you can restore it. ${STAGED_NOT_RESTORED}`;
+    if (status?.plainFolder && trashes && !status.blocked) return 'The agent folder will be moved to the Trash.';
     if (status?.plainFolder) return status.checkError ?? 'This will remove the agent folder. Any verified Clubhouse deliveries will move to Trash.';
     if (checkFailed && worktreeMissing) return 'Its worktree folder is missing. Check the branch and worktree registration in Git before deleting. Choose Leave files to keep them.';
     if (checkFailed) return `Couldn't check ${agent.name}'s worktree for unsaved work, because git couldn't read it. It can't be deleted until the check runs. Leave files keeps everything on disk.`;

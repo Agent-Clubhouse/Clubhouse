@@ -15,6 +15,8 @@ import { ImageCropDialog } from '../../components/ImageCropDialog';
 import { EmojiPicker } from '../../components/EmojiPicker';
 import { computeCatalogDiff } from '../../../shared/wrapper-diff';
 import { pluginCommandRegistry } from '../../plugins/plugin-commands';
+import { STAGED_NOT_RESTORED } from '../../../shared/types';
+import { useArmed } from '../../hooks/useArmed';
 import type { AgentFolderInventory, LaunchWrapperConfig, McpCatalogEntry, WrapperCatalogSnapshot } from '../../../shared/types';
 import { requestCloseProject, unregisterProject } from '../projects/close-project';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
@@ -379,6 +381,7 @@ function AgentFolderReview({ projectId }: { projectId: string }) {
   const [asking, setAsking] = useState<FolderDelete | null>(null);
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<string | null>(null);
+  const eraseArmed = useArmed(asking?.step === 'erase');
   async function load() {
     setState('loading');
     try {
@@ -437,14 +440,14 @@ function AgentFolderReview({ projectId }: { projectId: string }) {
                 onClick={() => { setOutcome(null); setAsking({ name, step: 'confirm' }); }}>Delete…</Button>}
               {asking?.name === name && <div role="group" aria-label={`Delete ${printable(name)}`} className="mt-1 space-y-2">
                 <p role={asking.step === 'failed' ? 'alert' : undefined} className={settingsHelp}>
-                  {asking.step === 'confirm' && 'Everything in this folder, including unsaved work, will be moved to the Trash, where you can restore it. A Git branch it used is kept.'}
+                  {asking.step === 'confirm' && `Everything in this folder, including unsaved work, will be moved to the Trash, where you can restore it. ${STAGED_NOT_RESTORED} A Git branch it used is kept, and commits on no branch get a clubhouse-kept/ branch.`}
                   {asking.step === 'failed' && asking.message}
                   {asking.step === 'erase' && "Permanently delete this folder? Everything in it is erased, including unsaved work. This can't be undone."}
                 </p>
                 <div className="flex gap-2">
                   {asking.step === 'confirm' && <Button kind="danger" disabled={busy} onClick={() => void remove(name, false)}>Delete everything, including unsaved work</Button>}
                   {asking.step === 'failed' && <Button kind="danger" disabled={busy} onClick={() => setAsking({ name, step: 'erase' })}>Delete permanently…</Button>}
-                  {asking.step === 'erase' && <Button kind="danger" disabled={busy} onClick={() => void remove(name, true)}>Delete permanently</Button>}
+                  {asking.step === 'erase' && <Button kind="danger" disabled={busy || !eraseArmed} onClick={() => void remove(name, true)}>Delete permanently</Button>}
                   <Button kind="ghost" disabled={busy} onClick={() => setAsking(null)}>Cancel</Button>
                 </div>
               </div>}
