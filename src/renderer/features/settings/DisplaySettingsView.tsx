@@ -261,7 +261,7 @@ export function DisplaySettingsView() {
           help="Let themes use their own font families and background gradients. Themes that don't define any look the same either way."
           testId="theme-gradients-row"
           checked={gradientsEnabled}
-          disabled={gradientsSaving}
+          busy={gradientsSaving}
           onChange={(on) => { void changeGradients(on); }}
         />
         {gradientsSaveFailed && (

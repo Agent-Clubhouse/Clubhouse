@@ -96,7 +96,7 @@ export function ExperimentalSettingsView() {
         <SettingsToggleField label="Paired themes"
           help="Group built-in themes by mood and choose Light, Dark, or Match my computer in Display & UI. Turn this off to restore your previous theme. Turning off Preview pauses paired themes."
           checked={pairedThemes}
-          disabled={saving}
+          busy={saving}
           onChange={togglePairs}
         />
         {EXPERIMENTAL_FEATURES.map(({ id, label, description }) => (

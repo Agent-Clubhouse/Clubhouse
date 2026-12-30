@@ -47,8 +47,12 @@ describe('ExperimentalSettingsView', () => {
       render(<ExperimentalSettingsView />);
       const toggle = await screen.findByRole('switch', { name: 'Paired themes' });
       expect(toggle).not.toBeChecked();
+      toggle.focus();
       fireEvent.click(toggle);
+      expect(toggle).toHaveFocus();
       await waitFor(() => expect(toggle).toBeChecked());
+      await waitFor(() => expect(toggle).not.toHaveAttribute('aria-busy'));
+      expect(toggle).toHaveFocus();
       expect(changeSelection).toHaveBeenCalledWith({ pairedThemes: true });
       fireEvent.click(toggle);
       await waitFor(() => expect(toggle).not.toBeChecked());

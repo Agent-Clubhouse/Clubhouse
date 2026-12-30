@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, fireEvent, within } from '@testing-library/react';
+import { useThemeStore } from '../../../stores/themeStore';
+import { BUILTIN_THEMES, registerTheme, unregisterTheme } from '../../../themes';
 import { ZoneCard } from './ZoneCard';
 import type { ZoneCanvasView } from './canvas-types';
 
@@ -127,6 +129,42 @@ describe('ZoneCard', () => {
   });
 
   describe('theme selection', () => {
+    it('selects a pair by its original, explains a borrowed side and keeps plugin choices', () => {
+      const previous = useThemeStore.getState().paired;
+      const pluginId = 'plugin:zone:paper';
+      registerTheme({ ...BUILTIN_THEMES.frost, id: pluginId, name: 'Studio Paper' });
+      useThemeStore.setState({ paired: { appearance: 'light', side: 'light' } });
+      const view = renderZoneCard({ themeId: 'polar-night' });
+      try {
+        const open = () => {
+          fireEvent.click(view.getByRole('button', { name: 'Zone theme' }));
+          return within(view.getByTestId('zone-theme-picker'));
+        };
+        const picker = open();
+        expect(picker.getAllByRole('button')).toHaveLength(40);
+        const frost = picker.getByRole('button', { name: 'Frost' });
+        expect(picker.getByRole('button', { pressed: true })).toBe(frost);
+        expect(frost).toHaveClass('border-ctp-accent');
+        expect(picker.queryByRole('button', { name: 'Polar Night' })).toBeNull();
+
+        const gruvbox = picker.getByRole('button', { name: 'Gruvbox. Light stand-in: Harvest' });
+        expect(gruvbox).toHaveAttribute('aria-pressed', 'false');
+        expect(within(gruvbox).getByText('Light stand-in: Harvest')).toBeVisible();
+        expect(gruvbox).toHaveStyle({ backgroundColor: BUILTIN_THEMES.harvest.colors.base });
+        fireEvent.click(gruvbox);
+        // Storing Harvest here would switch to a different pair when the system changes.
+        expect(view.onThemeChange).toHaveBeenLastCalledWith('gruvbox-dark');
+        fireEvent.click(open().getByRole('button', { name: 'Studio Paper' }));
+        expect(view.onThemeChange).toHaveBeenLastCalledWith(pluginId);
+        fireEvent.click(open().getByRole('button', { name: 'Frost' }));
+        expect(view.onThemeChange).toHaveBeenLastCalledWith('frost');
+      } finally {
+        view.unmount();
+        unregisterTheme(pluginId);
+        useThemeStore.setState({ paired: previous });
+      }
+    });
+
     it('calls onThemeChange when a theme is selected', () => {
       const { getByRole, onThemeChange } = renderZoneCard();
       fireEvent.click(getByRole('button', { name: 'Zone theme' }));

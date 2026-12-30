@@ -196,12 +196,13 @@ const ZoneThemePicker = React.forwardRef<HTMLDivElement, ZoneThemePickerProps>(
               <button
                 key={key}
                 onClick={(e) => { e.stopPropagation(); onSelect(id); }}
-                className={`flex flex-col rounded-md border-2 p-2 transition-all cursor-pointer ${
+                className={`flex min-w-0 flex-col rounded-md border-2 p-2 transition-all cursor-pointer ${
                   selected
                     ? 'border-ctp-accent'
                     : 'border-transparent hover:border-surface-2'
                 }`}
                 style={{ backgroundColor: theme.colors.base }}
+                aria-pressed={selected}
                 title={detail}
                 aria-label={detail ? `${name}. ${detail}` : undefined}
               >
@@ -213,6 +214,11 @@ const ZoneThemePicker = React.forwardRef<HTMLDivElement, ZoneThemePickerProps>(
                 <span className="text-xs font-medium text-left truncate w-full" style={{ color: theme.colors.text }}>
                   {name}
                 </span>
+                {detail && (
+                  <span className="text-xs text-left wrap-anywhere" style={{ color: theme.colors.text }}>
+                    {detail}
+                  </span>
+                )}
               </button>
             );
           })}

@@ -100,6 +100,7 @@ export interface XtermHost {
   xtermHostRef: RefObject<HTMLDivElement | null>;
   terminalRef: RefObject<Terminal | null>;
   fitAddonRef: RefObject<FitAddon | null>;
+  initialFontFamilyRef: RefObject<string>;
   theme: NonNullable<ITerminalOptions['theme']>;
   /** Set only while the experimental mono font applies. */
   monoFont: string | undefined;
@@ -120,6 +121,7 @@ export function useXtermHost(
   const xtermHostRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
+  const initialFontFamilyRef = useRef(DEFAULT_TERMINAL_FONT_FAMILY);
   const [hostVersion, setHostVersion] = useState(0);
 
   const zoneSide = useThemeStore((s) => s.paired?.side);
@@ -172,6 +174,7 @@ export function useXtermHost(
       });
 
       const fitAddon = new mods.FitAddon();
+      initialFontFamilyRef.current = created.options.fontFamily ?? DEFAULT_TERMINAL_FONT_FAMILY;
       try {
         created.loadAddon(fitAddon);
         created.open(xtermHostRef.current);
@@ -210,7 +213,7 @@ export function useXtermHost(
     };
   }, identity);
 
-  return { containerRef, xtermHostRef, terminalRef, fitAddonRef, theme, monoFont, hostVersion };
+  return { containerRef, xtermHostRef, terminalRef, fitAddonRef, initialFontFamilyRef, theme, monoFont, hostVersion };
 }
 
 export interface XtermAppearanceOptions {
@@ -222,9 +225,11 @@ export interface XtermAppearanceOptions {
 
 /** Applies theme and font changes to the live terminal without recreating it. */
 export function useXtermAppearance(
-  { terminalRef, theme, monoFont, hostVersion }: XtermHost,
+  { terminalRef, initialFontFamilyRef, theme, monoFont, hostVersion }: XtermHost,
   { onApplied, reapplyFontKey }: XtermAppearanceOptions = {},
 ): void {
+  const themedTerminalRef = useRef<Terminal | null>(null);
+
   useEffect(() => {
     const term = terminalRef.current;
     if (!term) return;
@@ -234,8 +239,10 @@ export function useXtermAppearance(
 
   useEffect(() => {
     const term = terminalRef.current;
-    if (!term || !monoFont) return;
-    term.options.fontFamily = monoFont;
+    const wasThemed = themedTerminalRef.current === term;
+    themedTerminalRef.current = monoFont ? term : null;
+    if (!term || (!monoFont && !wasThemed)) return;
+    term.options.fontFamily = monoFont || initialFontFamilyRef.current;
     onApplied?.(term);
   }, [monoFont, reapplyFontKey, hostVersion]);
 }

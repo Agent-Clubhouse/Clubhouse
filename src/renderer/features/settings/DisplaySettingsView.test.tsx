@@ -59,6 +59,31 @@ describe('DisplaySettingsView', () => {
     expect(setThemeGradients).toHaveBeenCalledWith(false);
   });
 
+  it('keeps keyboard focus and prevents duplicate gradient changes during a save', async () => {
+    let finish!: (saved: boolean) => void;
+    const save = vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve; }));
+    useThemeStore.setState({ experimentalGradients: true, setThemeGradients: save });
+    const view = render(<DisplaySettingsView />);
+    try {
+      const toggle = screen.getByRole('switch', { name: 'Theme gradients & fonts' });
+      toggle.focus();
+      fireEvent.click(toggle);
+      expect(toggle).toHaveFocus();
+      expect(toggle).not.toBeDisabled();
+      expect(toggle).toHaveAttribute('aria-disabled', 'true');
+      expect(toggle).toHaveAttribute('aria-busy', 'true');
+      fireEvent.click(toggle);
+      expect(save).toHaveBeenCalledTimes(1);
+      finish(true);
+      await waitFor(() => expect(toggle).not.toHaveAttribute('aria-disabled'));
+      expect(toggle).not.toHaveAttribute('aria-busy');
+      expect(toggle).toHaveFocus();
+    } finally {
+      view.unmount();
+      useThemeStore.setState({ setThemeGradients: realSetThemeGradients });
+    }
+  });
+
   it('reverts Theme gradients & fonts and says so when the save is refused, and a retry works', async () => {
     const save = vi.fn().mockRejectedValueOnce(new Error('refused')).mockResolvedValue(undefined);
     vi.spyOn(window.clubhouse.app, 'getExperimentalSettings').mockResolvedValue({});
