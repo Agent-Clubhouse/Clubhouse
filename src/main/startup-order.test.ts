@@ -16,7 +16,7 @@ describe('main startup ordering', () => {
     const safeModeCall = ready.indexOf('chosen = await coordinateStartupDecision(');
     const normalChoice = ready.indexOf('else chosen = safeMode.handleSafeModeStartup();');
     const decisionRecorded = ready.indexOf('recordStartupChoice(chosen);');
-    const registerCall = ready.search(/^\s*registerAllHandlers\(\);/m);
+    const registerCall = ready.search(/^\s*const manifestsReady = registerAllHandlers\(\);/m);
 
     expect(safeModeCall).toBeGreaterThan(-1);
     expect(normalChoice).toBeGreaterThan(safeModeCall);
@@ -36,7 +36,11 @@ describe('main startup ordering', () => {
     expect(activation).toContain('if (!startupCanCreateWindow) return;');
     expect(source.match(/startupCanCreateWindow = true;/g)).toHaveLength(1);
     const ready = source.slice(source.indexOf("app.on('ready'"), source.indexOf("app.on('window-all-closed'"));
-    expect(ready.indexOf('startupCanCreateWindow = true;')).toBeGreaterThan(ready.indexOf('registerAllHandlers();'));
+    const registration = ready.indexOf('const manifestsReady = registerAllHandlers();');
+    const themeReady = ready.indexOf('await waitForBootThemePack(manifestsReady);');
+    expect(registration).toBeGreaterThan(-1);
+    expect(themeReady).toBeGreaterThan(registration);
+    expect(ready.indexOf('startupCanCreateWindow = true;')).toBeGreaterThan(themeReady);
     // Every project is registered before the window can ask for it, and the window doesn't wait for the pass (#4460).
     const pass = ready.indexOf('void initializeDurableProjects(projects);');
     expect(pass).toBeGreaterThan(-1);

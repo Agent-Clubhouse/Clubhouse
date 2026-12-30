@@ -747,6 +747,60 @@ describe('annex-app-parity host handlers', () => {
     }
   });
 
+  it('refuses a paired theme change when access ends with the theme file staged', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-theme-staged-'));
+    const userData = vi.spyOn(app, 'getPath').mockReturnValue(directory);
+    resetAllSettingsStoresForTests();
+    try {
+      await themeService.saveSettings({ themeId: 'daffodil' });
+      await themeService.changeSelection({ pairedThemes: true });
+      const deps = makeDeps({
+        peekSettings: peekStoredSettingsSync,
+        getThemeSettings: themeService.getSettings,
+        updateThemeSettings: themeService.updateSettings,
+        changeThemeSelection: themeService.changeSelection,
+      });
+      const host = createAnnexAppParityHost(deps);
+      const initial = await host.readTheme(() => true);
+      const expectedRevision = (initial.body as { revision: string }).revision;
+      const file = path.join(directory, 'theme-settings.json');
+      const before = fs.readFileSync(file, 'utf8');
+      const selected = themeService.getSettings();
+      const prefix = path.join(directory, '.theme-settings.json.tmp-');
+      let live = true;
+      const allowed = vi.fn(() => live);
+      const open = fs.promises.open.bind(fs.promises);
+      const openSpy = vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+        const handle = await open(...args);
+        if (String(args[0]).startsWith(prefix)) {
+          const sync = handle.sync.bind(handle);
+          vi.spyOn(handle, 'sync').mockImplementationOnce(async () => { await sync(); live = false; });
+        }
+        return handle;
+      });
+      const rename = vi.spyOn(fs.promises, 'rename');
+      try {
+        const change = { expectedRevision, pairId: 'horizon' };
+        expect(await host.saveTheme(change, allowed)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+        expect(allowed).toHaveLastReturnedWith(false);
+        expect(rename).not.toHaveBeenCalledWith(expect.anything(), file);
+        expect(fs.readFileSync(file, 'utf8')).toBe(before);
+        expect(themeService.getSettings()).toEqual(selected);
+        expect(deps.recordThemeChanged).not.toHaveBeenCalled();
+        expect(deps.broadcastThemeChangedToWindows).not.toHaveBeenCalled();
+        expect(deps.broadcastThemeChangedToAnnex).not.toHaveBeenCalled();
+      } finally {
+        rename.mockRestore();
+        openSpy.mockRestore();
+      }
+      expect((await host.saveTheme({ expectedRevision, pairId: 'horizon' }, () => true)).status).toBe(200);
+    } finally {
+      userData.mockRestore();
+      resetAllSettingsStoresForTests();
+      removeTestTempDirSync(directory);
+    }
+  });
+
   it.each([false, true])('fences an in-flight legacy write when Preview becomes %s with a fixed side', async (eligible) => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-preview-theme-'));
     const userData = vi.spyOn(app, 'getPath').mockReturnValue(directory);
