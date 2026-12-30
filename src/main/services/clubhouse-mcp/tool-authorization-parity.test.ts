@@ -662,8 +662,8 @@ function remoteExpected(tool: string, recipient: Recipient, state: RemoteState):
     // always-successful stand-in, reaches these real registry/control refusals.
     const missingControlArgs: Record<string, string> = {
       sleep_remote_agent: 'Give agent and force only.',
-      preview_remote_agent_provider: 'Give agent and provider, contractVersion, model, effort, requireHandoff, handoffId only.',
-      change_remote_agent_provider: 'Give agent and provider, expectedState, contractVersion, model, effort, requireHandoff, handoffId, reason, resetsAt, bootstrap only.',
+      preview_remote_agent_provider: 'Give agent and provider, contractVersion, model, effort, withoutContext, requireHandoff, handoffId only.',
+      change_remote_agent_provider: 'Give agent and provider, expectedState, contractVersion, model, effort, withoutContext, requireHandoff, handoffId, reason, resetsAt, bootstrap only.',
       close_project: 'Missing required argument: projectId',
     };
     if (missingControlArgs[tool]) return { layer: 'production recipient argument check',

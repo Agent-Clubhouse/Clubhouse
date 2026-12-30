@@ -3,11 +3,13 @@ import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { existsSync } from 'node:fs';
+import { app } from 'electron';
 import { managedProviderPlatformCapability } from './managed-provider-platform';
 import { ClaudeCodeProvider } from '../orchestrators/claude-code-provider';
 import { CodexCliProvider } from '../orchestrators/codex-cli-provider';
 import type { DurableAgentConfig } from '../../shared/types';
 import { resolveOrchestrationPolicy } from '../../shared/orchestration-policy';
+import { TERMINAL_CONTEXT_MESSAGE, TERMINAL_HELD_MESSAGE, TERMINAL_PENDING_MESSAGE } from '../../shared/provider-move-guidance';
 
 const state = vi.hoisted(() => ({
   project: '',
@@ -51,6 +53,7 @@ vi.mock('./agent-config', () => ({
       delete state.config.effort;
       delete state.config.routing;
       delete state.config.contextWindow;
+      if (update.providerMove === undefined) delete state.config.providerMove;
     }
     if (update.model !== undefined) {
       if ((update.model === 'default' ? undefined : update.model) !== state.config.model) {
@@ -145,9 +148,12 @@ import { dispatcherProviderControl } from './dispatcher-provider-control';
 describe.skipIf(!managedProviderPlatformCapability().supported)('Dispatcher v2 managed provider transition end-to-end (#4765)', () => {
   let root: string;
   let cwd: string;
+  let restoreUserData: () => void;
 
   beforeEach(async () => {
     root = await fsp.mkdtemp(path.join(os.tmpdir(), 'dispatcher-provider-v2-'));
+    const userData = vi.spyOn(app, 'getPath').mockReturnValue(root);
+    restoreUserData = () => userData.mockRestore();
     state.project = path.join(root, 'project');
     cwd = path.join(root, 'work');
     state.disabled = [];
@@ -173,16 +179,32 @@ describe.skipIf(!managedProviderPlatformCapability().supported)('Dispatcher v2 m
   });
 
   afterEach(async () => {
+    restoreUserData();
     await fsp.rm(root, { recursive: true, force: true });
   });
 
   it.each([false, true])('prepares missing AGENTS.md and saves model/effort for a non-orchestrator managed agent (remote=%s)', async (remote) => {
     const recipient = remote ? { key: 'own:peer:worker-1', assertAuthorized: () => {}, ownDispatcher: true as const } : undefined;
+    const request = { provider: 'codex-cli', contractVersion: 2, model: 'gpt-5.4', effort: 'high' };
+    const before = structuredClone(state.config);
+    const configFile = path.join(state.project, '.clubhouse', 'agents.json');
+    const initial = await fsp.readFile(configFile);
+    const blocked = await dispatcherProviderControl('dispatcher', 'worker-1', false, request, recipient);
+    expect(blocked).toMatchObject({
+      canSave: false, blocked: 'terminal_context_unverified', canMoveWithoutContext: true,
+      message: 'Not moved. In Terminal view, Clubhouse can’t confirm the agent gets its saved context. If Chat is available, switch the agent’s View to Chat in its settings and try again. Or ask the Dispatcher to move it without saved context.',
+    });
+    await expect(dispatcherProviderControl('dispatcher', 'worker-1', true,
+      { ...request, expectedState: blocked.expectedState }, recipient)).rejects.toMatchObject({ code: 'terminal_context_unverified' });
+    expect(state.config).toEqual(before);
+    expect(await fsp.readFile(configFile)).toEqual(initial);
+    expect(existsSync(path.join(cwd, 'AGENTS.md'))).toBe(false);
+
     const preview = await dispatcherProviderControl(
       'dispatcher',
       'worker-1',
       false,
-      { provider: 'codex-cli', contractVersion: 2, model: 'gpt-5.4', effort: 'high' },
+      { ...request, withoutContext: true },
       recipient,
     );
     expect(preview).toMatchObject({
@@ -208,6 +230,7 @@ describe.skipIf(!managedProviderPlatformCapability().supported)('Dispatcher v2 m
       {
         provider: 'codex-cli',
         expectedState: preview.expectedState,
+        withoutContext: true,
         contractVersion: 2,
         model: 'gpt-5.4',
         effort: 'high',
@@ -225,8 +248,6 @@ describe.skipIf(!managedProviderPlatformCapability().supported)('Dispatcher v2 m
         targetProvider: 'codex-cli',
         reason: 'quota_exhausted',
         resetsAt: '2026-12-06T05:00:00Z',
-        transcriptSessionId: 'sess-before-move',
-        bootstrapPending: true,
       },
       contract: {
         saved: {
@@ -249,16 +270,19 @@ describe.skipIf(!managedProviderPlatformCapability().supported)('Dispatcher v2 m
       targetProvider: 'codex-cli',
       reason: 'quota_exhausted',
       resetsAt: '2026-12-06T05:00:00Z',
-      transcriptSessionId: 'sess-before-move',
-      bootstrapPending: true,
     });
+
+    for (const field of ['transcriptSessionId', 'handoffId', 'bootstrapPending']) {
+      expect(state.config.providerMove).not.toHaveProperty(field);
+      expect(changed).not.toHaveProperty(['providerMove', field]);
+    }
 
     // Optional move-back once quota resets: preview surfaces existing provenance, change records move_back provenance.
     const backPreview = await dispatcherProviderControl(
       'dispatcher',
       'worker-1',
       false,
-      { provider: 'claude-code' },
+      { provider: 'claude-code', withoutContext: true },
       recipient,
     );
     expect(backPreview).toMatchObject({
@@ -269,14 +293,128 @@ describe.skipIf(!managedProviderPlatformCapability().supported)('Dispatcher v2 m
       'dispatcher',
       'worker-1',
       true,
-      { provider: 'claude-code', expectedState: backPreview.expectedState, reason: 'move_back' },
+      { provider: 'claude-code', withoutContext: true, expectedState: backPreview.expectedState, reason: 'move_back' },
       recipient,
     );
     expect(movedBack).toMatchObject({
       status: 'changed',
       savedProvider: 'claude-code',
-      providerMove: { previousProvider: 'codex-cli', targetProvider: 'claude-code', reason: 'move_back', previousModel: 'gpt-5.4', previousEffort: 'high', bootstrapPending: true },
+      providerMove: { previousProvider: 'codex-cli', targetProvider: 'claude-code', reason: 'move_back', previousModel: 'gpt-5.4', previousEffort: 'high' },
     });
+    expect(state.config.providerMove).not.toHaveProperty('bootstrapPending');
+  });
+
+  const look = (args: Record<string, unknown>) => dispatcherProviderControl('dispatcher', 'worker-1', false, args);
+  const apply = (args: Record<string, unknown>) => dispatcherProviderControl('dispatcher', 'worker-1', true, args);
+  const save = () => fsp.writeFile(path.join(state.project, '.clubhouse', 'agents.json'), JSON.stringify([state.config]));
+  /** An unmanaged agent whose instructions read the same from either CLI. */
+  const unmanaged = async () => {
+    delete state.config.managed;
+    await fsp.writeFile(path.join(cwd, 'AGENTS.md'), 'managed body');
+  };
+
+  it('holds a Terminal move while a flag from a Chat move outlives a later Chat start, without consuming it', async () => {
+    await unmanaged();
+    state.runtime = 'chat';
+    state.config.runtimeMode = 'chat';
+    await save();
+    const toChat = await look({ provider: 'codex-cli' });
+    await apply({ provider: 'codex-cli', expectedState: toChat.expectedState, reason: 'manual' });
+    expect(state.config.providerMove).toMatchObject({ targetProvider: 'codex-cli', bootstrapPending: true });
+
+    // A start from the app records a session and leaves the flag as it was.
+    state.config.lastSessionId = 'codex-sess-1';
+    state.config.sessionHistory!.push({ sessionId: 'codex-sess-1', startedAt: '2026-12-02T00:00:00Z', lastActiveAt: '2026-12-02T00:00:00Z', orchestrator: 'codex-cli' });
+    state.runtime = 'terminal';
+    state.config.runtimeMode = 'terminal';
+    await save();
+    const before = structuredClone(state.config);
+
+    for (const options of [{}, { withoutContext: true }]) {
+      const preview = await look({ provider: 'claude-code', ...options });
+      expect(preview).toMatchObject({ canSave: false, blocked: 'terminal_context_pending', canMoveWithoutContext: false, message: TERMINAL_PENDING_MESSAGE });
+      await expect(apply({ provider: 'claude-code', expectedState: preview.expectedState, ...options }))
+        .rejects.toMatchObject({ code: 'terminal_context_pending', detail: TERMINAL_PENDING_MESSAGE });
+    }
+    expect(state.config).toEqual(before);
+  });
+
+  it('records a bare opt-out over an earlier delivered move and never reports the earlier one as this change', async () => {
+    const telemetry = await import('../telemetry/dispatcher-telemetry');
+    const audit = () => vi.mocked(telemetry.recordDispatcherControl).mock.lastCall![0];
+    await unmanaged();
+    const earlier = {
+      previousProvider: 'codex-cli' as const, targetProvider: 'claude-code' as const, reason: 'quota_exhausted', movedAt: '2026-12-01T00:00:00.000Z',
+      resetsAt: '2026-12-02T00:00:00.000Z', handoffId: 'old-handoff', transcriptSessionId: 'old-session', bootstrapPending: false,
+    };
+    Object.assign(state.config, { model: 'old-model', effort: 'high', providerMove: structuredClone(earlier) });
+    await save();
+
+    const preview = await look({ provider: 'codex-cli', withoutContext: true });
+    expect(preview).toMatchObject({ canSave: true, providerMove: earlier });
+    const changed = await apply({ provider: 'codex-cli', expectedState: preview.expectedState, withoutContext: true });
+    const recorded = { previousProvider: 'claude-code', targetProvider: 'codex-cli', reason: 'dispatcher_move', movedAt: expect.any(String), previousModel: 'old-model', previousEffort: 'high' };
+    expect(changed.providerMove).toStrictEqual(recorded);
+    expect(state.config.providerMove).toStrictEqual(recorded);
+    expect(audit()).toMatchObject({ tool: 'change_provider', outcome: 'ok', before: { provider: 'claude-code' }, after: { provider: 'codex-cli' }, requested: { provider: 'codex-cli', withoutContext: true } });
+    const saved = structuredClone(state.config.providerMove);
+
+    // Already selected: the answer still shows the move on file, but this call moved nothing.
+    const again = await look({ provider: 'codex-cli' });
+    const unchanged = await apply({ provider: 'codex-cli', expectedState: again.expectedState });
+    expect(unchanged).toMatchObject({ status: 'already_selected', providerMove: saved });
+    expect(audit()).toMatchObject({ tool: 'change_provider', outcome: 'ok' });
+    expect(audit()).not.toHaveProperty('before');
+    expect(audit()).not.toHaveProperty('after');
+
+    // A settings-only change records no move, so neither the answer nor the audit borrows the one on file.
+    const tune = { provider: 'codex-cli', contractVersion: 2, effort: 'low' };
+    const tuned = await look(tune);
+    const applied = await apply({ ...tune, expectedState: tuned.expectedState });
+    expect(applied).toMatchObject({ status: 'changed' });
+    expect(applied.providerMove).toBeUndefined();
+    expect(audit()).toMatchObject({ tool: 'change_provider', outcome: 'ok' });
+    expect(audit()).not.toHaveProperty('before');
+    expect(audit()).not.toHaveProperty('after');
+    expect(state.config.providerMove).toStrictEqual(saved);
+  });
+
+  it('keeps the Dispatcher context default for a request from the controller computer', async () => {
+    const recipient = { key: 'peer:controller:worker-1', assertAuthorized: vi.fn() };
+    const request = { provider: 'codex-cli', contractVersion: 2 };
+    const before = structuredClone(state.config);
+    const preview = await dispatcherProviderControl('controller', 'worker-1', false, request, recipient);
+    expect(preview).toMatchObject({ canSave: false, blocked: 'terminal_context_unverified',
+      message: TERMINAL_CONTEXT_MESSAGE, canMoveWithoutContext: true });
+    await expect(dispatcherProviderControl('controller', 'worker-1', true,
+      { ...request, expectedState: preview.expectedState }, recipient))
+      .rejects.toMatchObject({ code: 'terminal_context_unverified', detail: TERMINAL_CONTEXT_MESSAGE });
+    expect(recipient.assertAuthorized).toHaveBeenCalled();
+    expect(state.config).toEqual(before);
+    expect(existsSync(path.join(cwd, 'AGENTS.md'))).toBe(false);
+  });
+
+  it('holds a Terminal move on a queue only a strict read refuses, leaving the file as it was', async () => {
+    const { preserveQueuedMessagesForMove, readPreservedQueue } = await import('./provider-move-bootstrap');
+    await preserveQueuedMessagesForMove('worker-1', [{ messageId: 'q1', source: 'user', queuedAt: 1, text: 'still waiting' }]);
+    const found = (await fsp.readdir(root, { recursive: true })).filter((entry) => path.basename(entry) === 'preserved-queue.json');
+    expect(found).toHaveLength(1);
+    const file = path.join(root, found[0]);
+    const corrupt = '{"version":1,"messages":[],"unexpected":true}';
+    await fsp.writeFile(file, corrupt);
+    expect(await readPreservedQueue('worker-1')).toEqual([]);
+    const before = structuredClone(state.config);
+
+    for (const options of [{}, { withoutContext: true }]) {
+      const request = { provider: 'codex-cli', contractVersion: 2, ...options };
+      const preview = await look(request);
+      expect(preview).toMatchObject({ canSave: false, blocked: 'terminal_context_held', canMoveWithoutContext: false, message: TERMINAL_HELD_MESSAGE });
+      await expect(apply({ ...request, expectedState: preview.expectedState }))
+        .rejects.toMatchObject({ code: 'terminal_context_held', detail: TERMINAL_HELD_MESSAGE });
+    }
+    expect(await fsp.readFile(file, 'utf8')).toBe(corrupt);
+    expect(state.config).toEqual(before);
+    expect(existsSync(path.join(cwd, 'AGENTS.md'))).toBe(false);
   });
 
   it('moves a managed chat orchestrator with skills across claude-code -> codex-cli -> antigravity-cli -> copilot-cli with v2 model/effort selection (#5886)', async () => {

@@ -31,6 +31,7 @@ const previewFields = {
   contractVersion: optional(oneOf(2)),
   model: optional(nullable(isModelId)),
   effort: optional(nullable(line(64))),
+  withoutContext: optional(isBoolean),
   requireHandoff: optional(isBoolean),
   handoffId: optional(line(128)),
 };
@@ -44,7 +45,9 @@ const isChangeArgs = closedRecord({
 });
 
 export const isValidDispatcherProviderArgs = (change: boolean, args: Record<string, unknown>): boolean =>
-  (change ? isChangeArgs : isPreviewArgs)(args);
+  (change ? isChangeArgs : isPreviewArgs)(args)
+  && !(args.withoutContext === true && (args.requireHandoff === true || args.handoffId !== undefined
+    || ('bootstrap' in args && args.bootstrap === true)));
 
 function selectionFromArgs(args: Record<string, unknown>): ProviderSelection | undefined {
   if (args.contractVersion === undefined && args.model === undefined && args.effort === undefined) return undefined;
@@ -103,6 +106,7 @@ export async function dispatcherProviderControl(callerId: string, targetId: stri
       key: recipient?.key ?? `dispatcher:${callerId}:${targetId}:${signature}`,
       assertAuthorized,
       assertCommitAuthorized: syncCheck,
+      defaultMoveContext: true,
       ...(recipient && {
         assertLegacyCommitAuthorized: (agent: DurableAgentConfig | null) => {
           recipient.assertAuthorized();
@@ -114,8 +118,9 @@ export async function dispatcherProviderControl(callerId: string, targetId: stri
       }),
     };
     const handoffOptions: ProviderMoveHandoffOptions | undefined =
-      typeof args.requireHandoff === 'boolean' || typeof args.handoffId === 'string'
+      args.withoutContext === true || typeof args.requireHandoff === 'boolean' || typeof args.handoffId === 'string'
         ? {
+            ...(args.withoutContext === true && { withoutContext: true }),
             ...(typeof args.requireHandoff === 'boolean' && { requireHandoff: args.requireHandoff }),
             ...(typeof args.handoffId === 'string' && { handoffId: args.handoffId }),
           }
@@ -123,12 +128,14 @@ export async function dispatcherProviderControl(callerId: string, targetId: stri
     let moveOptions: ProviderMoveCommitOptions | undefined;
     if (change) {
       let transcriptSessionId: string | undefined;
-      try { transcriptSessionId = (await chatTranscriptHead(targetId)).sessionId ?? undefined; }
-      catch { /* telemetry-exempt: missing transcript index does not block provider change. */ }
+      if (!args.withoutContext) {
+        try { transcriptSessionId = (await chatTranscriptHead(targetId)).sessionId ?? undefined; }
+        catch { /* telemetry-exempt: missing transcript index does not block provider change. */ }
+      }
       moveOptions = {
         ...(typeof args.reason === 'string' && { reason: args.reason }),
         ...(typeof args.resetsAt === 'string' && { resetsAt: args.resetsAt }),
-        bootstrap: args.bootstrap !== false,
+        ...(!args.withoutContext && { bootstrap: args.bootstrap !== false }),
         ...(transcriptSessionId && { transcriptSessionId }),
         ...handoffOptions,
       };
@@ -148,6 +155,7 @@ export async function dispatcherProviderControl(callerId: string, targetId: stri
       ...(typeof args.reason === 'string' && { reason: auditString(args.reason) }),
       ...(typeof args.resetsAt === 'string' && { resetsAt: auditString(args.resetsAt) }),
       ...(typeof args.bootstrap === 'boolean' && { bootstrap: args.bootstrap }),
+      ...(args.withoutContext === true && { withoutContext: true }),
     };
     const move = 'providerMove' in result && result.providerMove ? result.providerMove : undefined;
     const audited = recordDispatcherControl({
@@ -155,7 +163,9 @@ export async function dispatcherProviderControl(callerId: string, targetId: stri
       actorId: callerId,
       targets: [targetId],
       requested,
-      ...(change && move && { before: { provider: move.previousProvider }, after: { provider: move.targetProvider } }),
+      // An already-selected answer still carries the earlier move; this call made none.
+      ...(change && move && 'status' in result && result.status === 'changed'
+        && { before: { provider: move.previousProvider }, after: { provider: move.targetProvider } }),
       outcome: 'ok',
     });
     if (change) {

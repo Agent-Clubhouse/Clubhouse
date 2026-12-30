@@ -1,6 +1,7 @@
 import { activateLocalCausalInput, localOutputInputs } from '../../dispatcher-federation-local-work';
 import { captureKnownFederationTurnInputs, prepareFederationInputs } from '../../dispatcher-federation-context';
 import { errorText } from '../../../../shared/error-text';
+import { TERMINAL_REFUSALS, isTerminalRefusal } from '../../../../shared/provider-move-guidance';
 import { LogRedactor } from '../../../../shared/log-redaction';
 import { federationMessageDirection } from '../../dispatcher-federation-policy';
 import { dispatcherProviderControl } from '../../dispatcher-provider-control';
@@ -273,7 +274,7 @@ export function registerAgentTools(): void {
   for (const change of [false, true]) {
     registerToolTemplate('agent', change ? 'change_provider' : 'preview_provider', {
       description: change
-        ? 'Save the previewed provider (and optional v2 model/effort) for this sleeping connected agent. Requires expectedState from preview_provider with the same options. With contractVersion: 2 (or model/effort), supports all managed durable agents (terminal or chat, with or without managed skills) across all supported CLI providers on supported platforms: prepares a missing managed target instruction file for the read-only Codex terminal lane and delivers managed instructions, skills, and MCPs on wake otherwise. Pass requireHandoff: true (or a specific handoffId) to refuse the switch unless the agent wrote a verified move handoff to disk via write_move_handoff. Records move provenance (previousProvider, reason, optional resetsAt, optional handoffId) and queues the move handoff and deterministic transcript bootstrap for the next wake by default. Never stops, wakes, or resumes across providers. Old sessions remain in history.'
+        ? 'Save the previewed provider (and optional v2 model/effort) for this sleeping connected agent. Requires expectedState from preview_provider with the same options. With contractVersion: 2 (or model/effort), supports all managed durable agents (terminal or chat, with or without managed skills) across all supported CLI providers on supported platforms: prepares a missing managed target instruction file for the read-only Codex terminal lane and delivers managed instructions, skills, and MCPs on wake otherwise. Pass requireHandoff: true (or a specific handoffId) to refuse the switch unless the agent wrote a verified move handoff to disk via write_move_handoff. Records move provenance (previousProvider, reason, optional resetsAt, optional handoffId) and queues the move handoff and transcript for the next Chat wake by default. When the preview allows a move without context, ask the person to set View to Chat in the agent’s settings or explicitly choose to move without saved context. Never skip pending work. Never stops, wakes, or resumes across providers. Old sessions remain in history.'
         : 'Preview a provider change for this connected agent: active versus saved provider, local CLI availability, instruction compatibility, reset settings, any existing move provenance, moveHandoff status on disk, and an expectedState token. Pass contractVersion: 2 (or optional target model/effort) for v2 managed transitions across all supported CLI providers (terminal or chat, with or without managed skills) and catalog-validated model/effort selection. Pass requireHandoff: true (or a specific handoffId) to block with move_handoff_missing until the agent writes a verified handoff via write_move_handoff. Sleep separately first; unavailable or incompatible targets are blocked.',
       inputSchema: { type: 'object', additionalProperties: false,
         properties: {
@@ -282,11 +283,12 @@ export function registerAgentTools(): void {
             expectedState: stringField('From preview_provider for the same target and options.'),
             reason: stringField('Optional short reason for the move (for example quota_exhausted, manual, move_back). Stored in move provenance and audit.', { minLength: 1, maxLength: 128 }),
             resetsAt: { type: 'string', format: 'date-time', maxLength: 64, description: 'Optional ISO-8601 timestamp when the previous provider quota resets, enabling optional move-back.' },
-            bootstrap: booleanField('Whether to deliver a bounded, deterministic transcript bootstrap on the next wake under the new provider. Defaults to true on cross-provider moves.'),
+            bootstrap: booleanField('Include a bounded transcript on the next Chat wake. Defaults to true for Chat moves. For Terminal, use withoutContext on preview and change.'),
           } : {}),
           contractVersion: numberField('Pass 2 to opt into v2 provider control (managed instruction preparation on macOS/Linux and v2 receipt). Automatically enabled when model or effort is provided.', { minimum: 2, maximum: 2 }),
           model: { anyOf: [{ type: 'string', minLength: 1, maxLength: 256 }, { type: 'null' }], description: 'Optional target model id from list_models (not "default"), or null for provider default. Enables v2 provider control.' },
           effort: { anyOf: [{ type: 'string', minLength: 1, maxLength: 64 }, { type: 'null' }], description: 'Optional target reasoning effort from list_models, or null for provider default. Enables v2 provider control.' },
+          withoutContext: booleanField('For a Terminal destination only, set this to true on both preview and change after the person chooses to move without saved context. Do not combine with a required handoff or bootstrap: true. Never retry a blocked move automatically.'),
           requireHandoff: booleanField('When true, blocks with move_handoff_missing unless the agent has a verified move handoff on disk written via write_move_handoff.'),
           handoffId: stringField('Optional specific handoffId from write_move_handoff to require and bind into expectedState.', { minLength: 1, maxLength: 128 }),
         },
@@ -303,6 +305,7 @@ export function registerAgentTools(): void {
         return compactResult({
           status: 'blocked',
           code: (err as { code?: string }).code ?? 'provider_control_failed',
+          ...(err instanceof MobileControlError && isTerminalRefusal(err.code) && TERMINAL_REFUSALS[err.code]),
           ...(extra?.transition !== undefined && { transition: extra.transition }),
           ...(extra?.managedPlatform !== undefined && { managedPlatform: extra.managedPlatform }),
         }, true);

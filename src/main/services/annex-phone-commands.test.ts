@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC } from '../../shared/ipc-channels';
+import { TERMINAL_REFUSALS } from '../../shared/provider-move-guidance';
 import type { MobileCommand } from '../../shared/mobile-control';
 import { createPhoneCommands, type PhoneCommandDeps } from './annex-phone-commands';
 
@@ -345,6 +346,21 @@ describe('provider and settings writes', () => {
     agents.mobileExecutionPolicies.take.mockReturnValue(policy);
     agents.updateMobileAgent.mockResolvedValue({ agentId: 'a', settings });
   });
+
+  it.each(['terminal_context_phone', 'terminal_context_held', 'terminal_context_pending', 'terminal_context_unreadable'] as const)(
+    'passes %s through the phone command without a context opt-out or a write', async blocked => {
+      const preview = { canSave: false, blocked, ...TERMINAL_REFUSALS[blocked] };
+      agents.previewAgentProvider.mockResolvedValueOnce(preview);
+      await expect(run({ type: 'agent.providerPreview', agentId: 'a', provider: 'cli', contractVersion: 2 }))
+        .resolves.toEqual({ ...preview, canMoveWithoutContext: false });
+      const call = agents.previewAgentProvider.mock.calls[0];
+      expect(call[3]).not.toHaveProperty('defaultMoveContext');
+      expect(call[4]).toBeUndefined();
+      expect(call[5]).not.toHaveProperty('withoutContext');
+      expect(agents.changeAgentProvider).not.toHaveBeenCalled();
+      expect(deps.broadcastAgentChange).not.toHaveBeenCalled();
+    },
+  );
 
   it('separates legacy preview from a v2 commit and only publishes a successful change', async () => {
     const target = { agentId: 'a', provider: 'cli' };
