@@ -119,6 +119,7 @@ export function ArtifactToolbar(props: Props) {
           title={tooltip} aria-label={`Switch artifact, ${title}${owner && `, ${owner}`}`} aria-expanded={menu === 'switcher'} onClick={() => toggle('switcher')}>
           <span className="truncate text-[13px] font-medium">{title}</span><Icon name="down" /></button>
         : <span className="pl-1 truncate text-[13px] font-medium" title={tooltip}>{title}</span>}
+      {owner && <span className="min-w-0 truncate text-xs text-ctp-subtext0" title={owner}>From {selected?.ownerName}</span>}
       {selected && <button type="button" className={control + ' px-[5px] gap-[2px] tabular-nums'} aria-label={`Version ${version}`}
         aria-expanded={menu === 'versions'} onClick={() => toggle('versions')}>v{version}<Icon name="down" />
         {selected.latestVersion !== version && <span className="w-1.5 h-1.5 rounded-full bg-ctp-accent" aria-label="Newer version available" />}</button>}

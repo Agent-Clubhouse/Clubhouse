@@ -76,7 +76,8 @@ describe('trusted artifact surface', () => {
     expect(api.list).toHaveBeenCalledWith('dispatcher');
     expect(api.open).toHaveBeenLastCalledWith('report', 2);
     fireEvent.click(screen.getByRole('button', { name: 'Switch artifact, Report, From webapp-lead' })); await settle();
-    expect(screen.getByText('From webapp-lead')).toBeVisible();
+    // Beside the title, and on its row in the switcher.
+    expect(screen.getAllByText('From webapp-lead')).toHaveLength(2);
     expect(document.body.textContent).not.toContain('Secret');
     vi.mocked(api.list).mockResolvedValue([own]);
     await act(async () => { await vi.advanceTimersByTimeAsync(1600); }); await settle();
