@@ -1116,16 +1116,34 @@ describe('with a Git that cannot list worktrees with NUL fields', () => {
     const calls: string[] = [];
     gitSeam.intercept = async (command, run) => {
       calls.push(command);
-      if (command === nulListing) throw Object.assign(new Error(name), failure);
+      if (command === nulListing) throw Object.assign(new Error(`${name} in ${root}`), failure);
       return run();
     };
 
     expect((await statusOf(agent)).checkError).toContain('could not be checked');
-    await expect(removeAgentWorktree(project, agent, null)).rejects.toThrow(name);
+    await expect(removeAgentWorktree(project, agent, null)).rejects.toHaveProperty('message',
+      'The missing worktree could not be checked. Review it in the project repository, or choose Leave files.');
 
     expect(calls).toContain(nulListing);
     expect(calls).not.toContain(lineListing);
     expect(registrations()).toBe(before);
+    expectBranch();
+  });
+
+  it('keeps the branch and reports a fixed refusal if the listing fails after Git removed the registration', async () => {
+    removeTestTempDirSync(checkout);
+    let removed = false;
+    gitSeam.intercept = async (command, run) => {
+      if (removed && command === nulListing) throw new Error(`fatal: cannot read ${root}`);
+      const answer = await run();
+      if (command.startsWith('worktree remove ')) removed = true;
+      return answer;
+    };
+
+    await expect(removeAgentWorktree(project, agent, null)).rejects.toHaveProperty('message',
+      'The missing worktree could not be checked. Review it in the project repository, or choose Leave files.');
+    expect(removed).toBe(true);
+    expect(registrations()).not.toContain(registrationPath(checkout));
     expectBranch();
   });
 

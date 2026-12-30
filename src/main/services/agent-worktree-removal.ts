@@ -136,10 +136,15 @@ class MissingWorktreeRefusal extends Error {}
 /** Any other failure is logged and replaced, since its text can name paths or quote Git. */
 function missingReviewMessage(agentId: string, error: unknown): string {
   if (error instanceof MissingWorktreeRefusal) return error.message;
-  appLog('core:agent-config', 'warn', 'Could not check a missing worktree before delete', {
-    meta: { agentId, error: errorText(error) },
-  });
+  appLog('core:agent-config', 'warn', 'Could not check a missing worktree before delete', { meta: { agentId } });
   return uncheckedMissingReview;
+}
+
+/** Git and filesystem failures can name the host's folders even after preflight passed. */
+function missingRemovalFailure(agentId: string, error: unknown): never {
+  assertHandoffControlAuthority();
+  assertRemoteManagementAuthority();
+  throw new MissingWorktreeRefusal(missingReviewMessage(agentId, error));
 }
 
 const recordsStartCommit = (agent: DurableAgentConfig) => agent.branchStartSha !== undefined || agent.createdFromCommit !== undefined;
@@ -603,42 +608,60 @@ async function inspectMissingWorktree(
 async function removeMissingWorktree(
   projectPath: string, selectedProject: string, agent: DurableAgentConfig, worktreePath: string, branch: string,
 ): Promise<NonNullable<DeleteResult['branch']> | undefined> {
-  const {
-    unproven, gitRoot, loss, registration, snapshot, checkIndex, checkHistory, adminSnapshot, readRegistration, assertNoAdmin,
-    assertCurrent, assertRepository,
-  } = await inspectMissingWorktree(selectedProject, agent, worktreePath, branch, () => assertDeleteReview(projectPath, agent.id));
-  if (registration) {
-    noteDeleteReviewEffect();
-    await assertRepository();
-    await checkHistory(snapshot);
-    if (snapshot !== await checkIndex() || snapshot !== adminSnapshot()) throw new MissingWorktreeRefusal(missingRegistrationReview);
-    assertCurrent();
-    try {
-      // Submit Git's exact spelling directly after the absence check. Git
-      // has no atomic absent-only option for concurrent external changes.
-      await execGitFileAsync(['worktree', 'remove', '--', registration.gitPath], gitRoot);
-    } catch {
-      throw new MissingWorktreeRefusal(missingRegistrationReview);
-    }
+  // Preserve refusals from the active approval itself. Git, the repository
+  // and the registration are re-read at several points after that approval.
+  let checkingApproval = false;
+  const review = async () => {
+    checkingApproval = true;
     await assertDeleteReview(projectPath, agent.id);
-    await assertRepository();
-    if (await readRegistration()) throw new MissingWorktreeRefusal(missingRegistrationReview);
-  }
-  const kept = unproven && await localBranchExists(branch, gitRoot) ? { status: 'kept' as const, reason: unproven } : undefined;
-  if (loss && !registration) {
-    assertNoAdmin();
-    assertCurrent();
+    checkingApproval = false;
+  };
+  const effect = () => {
+    checkingApproval = true;
     noteDeleteReviewEffect();
-  }
-  await assertRepository();
-  assertNoAdmin();
-  if (!loss) return kept;
-  let outcome: DeleteResult['branch'];
-  await deleteAgentBranch(gitRoot, agent, value => { outcome = value; }, () => {
+    checkingApproval = false;
+  };
+  try {
+    const {
+      unproven, gitRoot, loss, registration, snapshot, checkIndex, checkHistory, adminSnapshot, readRegistration, assertNoAdmin,
+      assertCurrent, assertRepository,
+    } = await inspectMissingWorktree(selectedProject, agent, worktreePath, branch, review);
+    if (registration) {
+      effect();
+      await assertRepository();
+      await checkHistory(snapshot);
+      if (snapshot !== await checkIndex() || snapshot !== adminSnapshot()) throw new MissingWorktreeRefusal(missingRegistrationReview);
+      assertCurrent();
+      try {
+        // Submit Git's exact spelling directly after the absence check. Git
+        // has no atomic absent-only option for concurrent external changes.
+        await execGitFileAsync(['worktree', 'remove', '--', registration.gitPath], gitRoot);
+      } catch {
+        throw new MissingWorktreeRefusal(missingRegistrationReview);
+      }
+      await review();
+      await assertRepository();
+      if (await readRegistration()) throw new MissingWorktreeRefusal(missingRegistrationReview);
+    }
+    const kept = unproven && await localBranchExists(branch, gitRoot) ? { status: 'kept' as const, reason: unproven } : undefined;
+    if (loss && !registration) {
+      assertNoAdmin();
+      assertCurrent();
+      effect();
+    }
+    await assertRepository();
     assertNoAdmin();
-    assertCurrent();
-  });
-  return outcome;
+    if (!loss) return kept;
+    let outcome: DeleteResult['branch'];
+    await deleteAgentBranch(gitRoot, agent, value => { outcome = value; }, () => {
+      assertNoAdmin();
+      assertCurrent();
+    });
+    return outcome;
+  } catch (error) {
+    if (checkingApproval) throw error;
+    missingRemovalFailure(agent.id, error);
+  }
 }
 
 /**
@@ -711,8 +734,12 @@ async function removeAgentWorktreeFiles(
   const worktreePath = agent.worktreePath;
   if (!worktreePath) return;
   const agentId = agent.id;
+  const stillHere = () => orIfMissing(fsp.lstat(worktreePath), null).catch((error: unknown) => {
+    if (kind === 'missing') missingRemovalFailure(agentId, error);
+    throw error;
+  });
   if (kind === 'missing' && !agent.branch) {
-    if (await orIfMissing(fsp.lstat(worktreePath), null)) throw new Error('The agent folder appeared during removal. Review it again.');
+    if (await stillHere()) throw new Error('The agent folder appeared during removal. Review it again.');
     return;
   }
   if (kind === 'plain') {
@@ -763,11 +790,12 @@ async function removeAgentWorktreeFiles(
   const patch = savePatchScope.getStore();
   patch?.check(projectPath, agentId, agent);
   // Without a start commit or a repository there is nothing in Git to check or remove.
-  if (kind === 'missing' && agent.branch && (recordsStartCommit(agent) || await probeGitWorkTree(gitRoot))) {
+  const probeMissing = () => probeGitWorkTree(gitRoot).catch((error: unknown) => missingRemovalFailure(agentId, error));
+  if (kind === 'missing' && agent.branch && (recordsStartCommit(agent) || await probeMissing())) {
     if (patch || witness) throw new MissingWorktreeRefusal(missingRegistrationReview);
     return removeMissingWorktree(projectPath, gitRoot, agent, worktreePath, agent.branch);
   }
-  const hasGit = kind === 'git' ? await isInsideGitRepo(gitRoot, true) : await probeGitWorkTree(gitRoot);
+  const hasGit = kind === 'git' ? await isInsideGitRepo(gitRoot, true) : await probeMissing();
   if (!hasGit && (kind === 'git' || agent.branchStartSha || agent.createdFromCommit)) {
     throw new MissingWorktreeRefusal(unavailableRepositoryReview);
   }
@@ -797,7 +825,7 @@ async function removeAgentWorktreeFiles(
   }
 
   // A linked checkout is never deleted by hand: what is still here, left behind or put there since, needs review.
-  if (await orIfMissing(fsp.lstat(worktreePath), null)) {
+  if (await stillHere()) {
     throw new Error(kind === 'missing'
       ? 'The agent folder appeared during removal. Review it again.'
       : 'The worktree still exists after removal. Review its contents before retrying, or choose Leave files.');
@@ -894,9 +922,10 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
   let wtExists = true;
   const nothing = { branch, uncommittedFiles: [] as GitStatusFile[], unpushedCommits: [] as GitLogEntry[], hasRemote: false };
   const couldNotCheck = (why: string, err: unknown): WorktreeStatus => {
+    if (!wtExists) return { isValid: false, ...nothing, worktreeMissing: true, checkError: missingReviewMessage(agentId, err) };
     const error = errorText(err);
     appLog('core:agent-config', 'warn', 'Could not check worktree before delete', { meta: { agentId, error } });
-    return { isValid: wtExists, ...nothing, ...(!wtExists && { worktreeMissing: true }), checkError: `${why}: ${error}` };
+    return { isValid: true, ...nothing, checkError: `${why}: ${error}` };
   };
   const gitRoot = agent.controllerHelper && agent.targetProjectPath ? agent.targetProjectPath : projectPath;
   try {

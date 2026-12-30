@@ -1374,7 +1374,7 @@ describe('getWorktreeStatus', () => {
     mockGitBy({ 'rev-parse': new Error('spawn git ENOENT') });
 
     const status = await getWorktreeStatus(PROJECT_PATH, 'durable_probefail');
-    expect(status).toMatchObject({ worktreeMissing: true, checkError: "couldn't read the project's repository: spawn git ENOENT" });
+    expect(status).toMatchObject({ worktreeMissing: true, checkError: 'The missing worktree could not be checked. Review it in the project repository, or choose Leave files.' });
   });
 
   it('reports a failed branch check as not checked when the folder is missing', async () => {
@@ -1382,7 +1382,7 @@ describe('getWorktreeStatus', () => {
     mockGitBy({ 'rev-parse': 'true\n', 'show-ref': Object.assign(new Error('fatal: bad ref'), { code: 128 }) });
 
     const status = await getWorktreeStatus(PROJECT_PATH, 'durable_refsfail');
-    expect(status).toMatchObject({ worktreeMissing: true, checkError: "couldn't list the commits deleting it would lose: fatal: bad ref" });
+    expect(status).toMatchObject({ worktreeMissing: true, checkError: 'The missing worktree could not be checked. Review it in the project repository, or choose Leave files.' });
   });
 });
 

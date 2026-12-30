@@ -474,9 +474,35 @@ describe('removeAgentWorktree', () => {
   it('holds a missing folder without checkout provenance when its storage cannot be verified', async () => {
     folderReviewMocks.agentFolderKind.mockResolvedValueOnce('missing');
     await expect(removeAgentWorktree(PROJECT, makeAgent({ branchStartSha: undefined }), null))
-      .rejects.toThrow('not a trusted directory');
+      .rejects.toThrow('The missing worktree could not be checked.');
     expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
     expect(fspMocks.rm).not.toHaveBeenCalled();
+  });
+
+  it.each(['absent folder', 'repository probe', 'agent storage'])('keeps a host path out of the delete result on an unreadable %s', async step => {
+    folderReviewMocks.agentFolderKind.mockResolvedValueOnce('missing');
+    const failure = Object.assign(new Error('EACCES /private/host/path'), { code: 'EACCES' });
+    if (step === 'absent folder') fspMocks.lstat.mockRejectedValueOnce(failure);
+    if (step === 'repository probe') mocks.probeGitWorkTree.mockRejectedValueOnce(failure);
+    if (step === 'agent storage') folderReviewMocks.pinAgentStorage.mockImplementationOnce(() => { throw failure; });
+    const record = makeAgent({ branchStartSha: undefined, ...(step === 'absent folder' && { branch: undefined }) });
+
+    await expect(removeAgentWorktree(PROJECT, record, null)).rejects.toHaveProperty('message',
+      'The missing worktree could not be checked. Review it in the project repository, or choose Leave files.');
+    expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
+    expect(mocks.noteDeleteReviewEffect).not.toHaveBeenCalled();
+    expect(JSON.stringify(mocks.appLog.mock.calls)).not.toContain('/private/host/path');
+  });
+
+  it('reports the original authority refusal if it retired during a missing folder check', async () => {
+    folderReviewMocks.agentFolderKind.mockResolvedValueOnce('missing');
+    const expired = new Error('authority retired');
+    mocks.probeGitWorkTree.mockImplementationOnce(async () => {
+      mocks.assertRemoteManagementAuthority.mockImplementationOnce(() => { throw expired; });
+      throw new Error('Git failed in /private/host/path');
+    });
+    await expect(removeAgentWorktree(PROJECT, makeAgent({ branchStartSha: undefined }), null)).rejects.toBe(expired);
+    expect(mocks.noteDeleteReviewEffect).not.toHaveBeenCalled();
   });
 
   it('refuses a missing checkout in a similarly named directory outside the selected agent storage', async () => {
@@ -990,7 +1016,7 @@ describe('getWorktreeStatus', () => {
       uncommittedFiles: [],
       unpushedCommits: [],
       hasRemote: false,
-      checkError: "couldn't read the project's repository: git binary missing",
+      checkError: unchecked,
     });
   });
 
