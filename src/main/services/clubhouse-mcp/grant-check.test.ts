@@ -1219,6 +1219,7 @@ describe('a person\'s changes reach the next call (#2971)', () => {
 
   it('a change to the Dispatcher\'s Browser rows reaches its chat, and tells the chat to list again', async () => {
     registerAll();
+    agentRegistry.register('chat', { projectPath: PROJECT, orchestrator: 'claude-code', runtime: 'chat' });
     setMcpCaller('chat', PROJECT, {});
     setDispatcherChatAgent('chat', true);
     setDispatcherIdLookup((id) => id === 'dispatcher');
@@ -1241,6 +1242,7 @@ describe('a person\'s changes reach the next call (#2971)', () => {
       stop();
       setDispatcherIdLookup(null);
       bindingManager.unbind('chat', 'panel-browser:chat:tab-1');
+      agentRegistry.untrack('chat');
     }
   });
 
