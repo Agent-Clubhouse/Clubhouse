@@ -588,8 +588,9 @@ export interface ChatDriverSendOptions {
    */
   onHandoffEntered?: () => void;
   /**
-   * Invoked once the provider answered for this very input. Never for a local write alone. A driver
-   * that lists consumed inputs instead (onTurnInputReceipt) doesn't call it.
+   * Invoked once the provider showed that the agent read this very input. Never for a local write, or for
+   * the provider taking or queueing it. A driver that lists consumed inputs instead (onTurnInputReceipt)
+   * doesn't call it.
    */
   onAcknowledged?: () => void;
   /**

@@ -264,14 +264,14 @@ export class CodexAppServerClient {
 
   /**
    * Add input to the thread's in-progress turn. Codex rejects the steer when
-   * `expectedTurnId` is no longer the active turn.
+   * `expectedTurnId` is no longer the active turn. Its user message item repeats `clientUserMessageId`.
    */
-  turnSteer(threadId: string, input: UserInput[], options?: RpcRequestOptions) {
+  turnSteer(threadId: string, input: UserInput[], options?: RpcRequestOptions, clientUserMessageId?: string) {
     const expectedTurnId = this.activeTurns.get(threadId);
     if (!expectedTurnId) {
       return Promise.reject(new NoActiveCodexTurnError(threadId));
     }
-    return this.request('turn/steer', { threadId, input, expectedTurnId }, options);
+    return this.request('turn/steer', { threadId, ...(clientUserMessageId && { clientUserMessageId }), input, expectedTurnId }, options);
   }
 
   /** Interrupt the thread's active turn. */

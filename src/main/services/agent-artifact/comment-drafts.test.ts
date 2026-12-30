@@ -120,9 +120,46 @@ describe('a set of drafts', () => {
     expect(drafts.list()[0]).not.toHaveProperty('awaiting');
     // New words go to everyone, as the same comment, and an answer about the old ones no longer removes them.
     const edited = drafts.update(waiting.id, waiting.revision, 1, body('Reworded'));
-    expect(edited.sent).toEqual(AS);
-    settle('sent');
+    expect(edited.sent).toMatchObject(AS);
+    expect(edited.sent).not.toHaveProperty('confirmed');
+    expect(edited.edited).toBe(true);
+    expect(settle('sent')).toBe(false);
     expect(drafts.list()).toEqual([edited]);
+  });
+
+  it('says when the words are not the ones that may have arrived, also after a failed resend of an edit', () => {
+    const drafts = store();
+    const added = drafts.add(1, anchor, body('First words'));
+    expect(drafts.claim(added.id, added.revision, 1, AS)('uncertain')).toBe(true);
+    const [doubted] = drafts.list();
+    expect(doubted).not.toHaveProperty('edited');
+    const edited = drafts.update(doubted.id, doubted.revision, 1, body('Other words'));
+    expect(edited.edited).toBe(true);
+    // The other words never went out, so it is still only the first ones that may have arrived.
+    drafts.claim(edited.id, edited.revision, 1, AS)('refused');
+    const [refused] = drafts.list();
+    expect(refused).toMatchObject({ notSent: true, deliveryUncertain: true, edited: true });
+    const back = drafts.update(refused.id, refused.revision, 1, body('First words'));
+    expect(back).not.toHaveProperty('edited');
+    const again = drafts.update(back.id, back.revision, 1, body('Other words'));
+    drafts.claim(again.id, again.revision, 1, AS)('uncertain');
+    expect(drafts.list()[0]).not.toHaveProperty('edited');
+  });
+
+  it('saves who confirmed while others are still awaited, so a restart remembers', () => {
+    let file: unknown, writes = 0;
+    const drafts = store(value => { file = value; writes += 1; });
+    const added = drafts.add(1, anchor, body('Send'));
+    const settle = drafts.claim(added.id, added.revision, 1, AS);
+    settle('awaiting', ['scout']);
+    expect(file).toMatchObject({ drafts: [{ deliveryUncertain: true, sent: { ...AS, confirmed: ['scout'] } }] });
+    expect(JSON.stringify(file)).not.toContain('awaiting');
+    const before = writes;
+    settle('awaiting', ['scout']);
+    expect(writes).toBe(before);
+    expect(drafts.list()[0].awaiting).toBe(true);
+    expect(settle('sent', ['scout', 'agent'])).toBe(true);
+    expect(drafts.list()).toEqual([]);
   });
 
   it('can be removed while it waits, and a late answer brings nothing back', () => {
@@ -134,7 +171,7 @@ describe('a set of drafts', () => {
     expect(() => drafts.remove(waiting.id, added.revision, 1)).toThrow('stale');
     expect(drafts.list()[0].awaiting).toBe(true);
     drafts.remove(waiting.id, waiting.revision, 1);
-    settle('refused');
+    expect(settle('refused')).toBe(false);
     expect(drafts.list()).toEqual([]);
   });
 
@@ -195,6 +232,12 @@ describe('the private drafts file', () => {
     expect(open().list()).toEqual([added]);
   });
 
+  it('does not claim the words of a draft marked before digests were kept', () => {
+    const saved = record();
+    write({ ...saved, drafts: [{ ...saved.drafts[0], deliveryUncertain: true }] });
+    expect(open().list()).toEqual([expect.objectContaining({ deliveryUncertain: true, edited: true })]);
+  });
+
   it('reads drafts written before a Clear as gone, and refuses ones from the future', () => {
     record();
     expect(open(1).list()).toEqual([]);
@@ -209,6 +252,7 @@ describe('the private drafts file', () => {
     { state: 'an unknown draft field', damage: (saved: ReturnType<typeof record>) => ({ ...saved, drafts: [{ ...saved.drafts[0], image: 'data:' }] }) },
     { state: 'a missing draft field', damage: (saved: ReturnType<typeof record>) => ({ ...saved, drafts: [{ ...saved.drafts[0], revision: undefined }] }) },
     { state: 'a bad sent comment', damage: (saved: ReturnType<typeof record>) => ({ ...saved, drafts: [{ ...saved.drafts[0], sent: { threadId: '../x' } }] }) },
+    { state: 'a bad digest', damage: (saved: ReturnType<typeof record>) => ({ ...saved, drafts: [{ ...saved.drafts[0], sent: { ...AS, body: 'words' } }] }) },
     { state: 'a bad mark', damage: (saved: ReturnType<typeof record>) => ({ ...saved, drafts: [{ ...saved.drafts[0], deliveryUncertain: false }] }) },
     { state: 'a repeated id', damage: (saved: ReturnType<typeof record>) => ({ ...saved, drafts: [saved.drafts[0], saved.drafts[0]] }) },
   ])('refuses $state and leaves the file alone', ({ damage }) => {

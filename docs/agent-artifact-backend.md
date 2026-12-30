@@ -69,21 +69,39 @@ Handing the message over, or queueing it, is not enough:
 
 | Draft says | Meaning |
 |---|---|
-| **Waiting for confirmation** | Sent or queued. You can't edit it or send it again yet. |
+| **Waiting for confirmation** | Sent or queued. You can't edit it or send it again yet. Removing the draft doesn't cancel the message. |
 | **Not confirmed** | It may have arrived. Check the agent's chat, then choose **It arrived** to remove the draft or **Send again**. A late confirmation still removes it. |
+| **Edited, not sent** | An earlier version may have arrived, but not this text. **It arrived** isn't offered, so new text is never removed as if it had been sent. |
 | **Not sent** | The message never went out, for example because it was dropped from the queue. Choose **Send again**. |
+| **Not sent to everyone** | Some recipients confirmed it. **Send again** leaves them out. |
 
 **Send again** opens the same review and keeps the comment or reply already in
 the thread, updating its text if you edited it. It leaves out recipients who
 confirmed the same words. An agent that got an unconfirmed message can get it
-twice. Restarting Clubhouse turns a waiting draft into **Not confirmed**.
-Clubhouse never resends a draft automatically.
+twice. Restarting Clubhouse turns a waiting draft into **Not confirmed**, but
+remembers who confirmed. Clubhouse never resends a draft automatically. A new
+comment's pin also shows when its send isn't settled.
 
-Chat agents confirm each message: Codex and Copilot when they accept it,
-Claude with its first reply, and ACP agents when their turn ends. A Claude
-version that doesn't report which messages it read stays **Not confirmed**. In a
-terminal, only Copilot can confirm, when it was idle and its hooks report the
-prompt. Every other terminal send stays **Not confirmed**.
+If you remove a waiting draft and its message is then dropped, the comment stays
+in the thread, because it is the only copy left.
+
+A provider taking a message is not confirmation. Each one confirms like this:
+
+| Agent | Confirms when |
+|---|---|
+| Codex chat | It shows the message in its conversation with the id Clubhouse gave it. This covers new turns and messages sent during a turn. |
+| Copilot chat | Its `user.message` event carries the id of that send. |
+| Claude chat | Its reply lists the message among the ones it read. |
+| ACP chat | It answers the prompt with `end_turn`, `max_tokens` or `max_turn_requests`. Cancelled, refused, failed, missing or unknown results don't count. |
+| Copilot in a terminal | It was idle and its hooks then report a prompt. |
+
+A version that doesn't report ids stays **Not confirmed**, and so does every other
+terminal send. A message still queued when a turn ends keeps waiting. It becomes
+**Not confirmed** if no turn follows within a minute.
+
+**Known limitation:** Copilot's terminal hooks say that a prompt was submitted, not
+which one. If another prompt is submitted at the same moment, such as one you type
+yourself, it can confirm the comment by mistake.
 
 The desktop stores up to 256 drafts per artifact in a local file of up to
 2 MiB. Each note allows 2,000 UTF-16 code units, 8,192 UTF-8 bytes and

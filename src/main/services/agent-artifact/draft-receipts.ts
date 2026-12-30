@@ -11,10 +11,11 @@ export class DraftReceipts {
   private finished = false;
   private undo: () => void = () => {};
 
-  /** `confirmed`: who confirmed the same words in an earlier send and is left out of this one. */
+  /** `confirmed`: who confirmed the same words in an earlier send and is left out of this one.
+   * `settle`: false when the draft is no longer this send's. */
   constructor(
     private readonly confirmed: readonly string[],
-    private readonly settle: (outcome: ArtifactDraftOutcome, confirmed: readonly string[]) => void,
+    private readonly settle: (outcome: ArtifactDraftOutcome, confirmed: readonly string[]) => boolean,
   ) {}
 
   /** From here on a missing answer is doubt. `undo` takes back the comment if it turns out nobody got it. */
@@ -59,8 +60,8 @@ export class DraftReceipts {
     if (states.includes('awaiting')) this.settle('awaiting', confirmed);
     else if (states.includes('unconfirmed')) this.settle('uncertain', confirmed);
     else if (states.includes('not_sent')) {
-      if (late && !confirmed.length) this.undo();
-      this.settle('refused', confirmed);
+      // Without the draft, the comment is the only copy left of these words: it stays.
+      if (this.settle('refused', confirmed) && late && !confirmed.length) this.undo();
     } else this.settle('sent', confirmed);
   }
 }

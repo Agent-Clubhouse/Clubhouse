@@ -148,7 +148,8 @@ export async function waitForBufferQuiescence(
  * render time — a fixed 1200ms delay races against network jitter and
  * causes the `\r` to be folded into the paste payload (then ignored).
  *
- * Resolves true only when the CLI reported the prompt as submitted; false when nothing was checked.
+ * Resolves true only when the CLI reported a prompt as submitted; false when nothing was checked. Its hook
+ * doesn't say which prompt, so one submitted by someone else at that moment counts too.
  */
 export async function submitAfterPaste(
   agentId: string,

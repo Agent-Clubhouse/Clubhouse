@@ -6,7 +6,7 @@ import { artifactPanelTitle } from '../../shared/agent-panel-mcp';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { ArtifactToolbar, type ArtifactMenu } from './ArtifactToolbar';
 import { ArtifactCommentCard, ArtifactPinMarkers, deliveryNotice, type ArtifactDraftEditor } from './ArtifactCommentCard';
-import { artifactDraftStore, draftStatusLabel, reviewedDraft, useArtifactDrafts, type ArtifactDraftItem, type ArtifactDraftStore, type ReviewedArtifactDraft } from './useArtifactDrafts';
+import { artifactDraftStore, draftStatusLabel, reviewedDraft, unsettledPins, useArtifactDrafts, type ArtifactDraftItem, type ArtifactDraftStore, type ReviewedArtifactDraft } from './useArtifactDrafts';
 import { useDispatcherStore } from '../features/dispatcher/dispatcherStore';
 import { useArtifactViewport } from './useArtifactViewport';
 import { tel } from '../telemetry';
@@ -407,6 +407,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
   const cardPin = activePin ?? (heldDraft?.threadId ? pins.find(pin => pin.id === heldDraft.threadId) : undefined);
   const cardAnchor = observation?.anchor ?? cardPin?.anchor ?? entry?.anchor;
   const orphaned = !!entry?.threadId && !cardPin;
+  const pinStates = unsettledPins(drafts), pinState = activePinId && pinStates.get(activePinId);
   const editor: ArtifactDraftEditor | undefined = store && opened && editorKey ? {
     key: `${editorKey}:${entry?.epoch ?? 0}:${store.sends(editorKey)}`,
     body: entry?.body,
@@ -418,6 +419,8 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     uncertain: entry?.uncertain,
     awaiting: entry?.awaiting,
     notSent: entry?.notSent,
+    partly: entry?.partly,
+    edited: entry?.edited,
     removeFailed: entry?.removeFailed,
     blocked: store.retired ? 'This artifact’s saved data was cleared. Reopen the artifact.'
       : entry?.afterSend ? 'Your earlier text was sent. This later text wasn’t. Copy it, then remove this draft.' : !orphaned ? undefined : pinsRead ? 'This thread is no longer available. Copy your text or remove the draft.' : 'Loading the thread…',
@@ -479,10 +482,10 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
         }}>
         {frame && <img src={frame.image} alt="Artifact rendered in an isolated sandbox" draggable={false} className="w-full h-full object-cover object-left-top pointer-events-none" />}
         {!view && !error && <p className="p-4">Opening isolated artifact…</p>}
-        {frame && (commentMode || activePinId) && <ArtifactPinMarkers pins={pins} version={selection?.version} frame={frame} activeId={activePinId}
+        {frame && (commentMode || activePinId) && <ArtifactPinMarkers pins={pins} unsettled={pinStates} version={selection?.version} frame={frame} activeId={activePinId}
           disabled={busy || !!observation || !!preview} onOpen={openPin} />}
         {(observation || activePin || draftCard || preview) && <ArtifactCommentCard key={observation?.token ?? activePinId ?? draftKey ?? 'changes'} anchor={cardAnchor}
-          pin={cardPin} frame={frame} targets={targets} dispatcherName={dispatcherName} preview={preview} busy={busy} notice={notice} draft={draft} editor={editor}
+          pin={cardPin} frame={frame} targets={targets} dispatcherName={dispatcherName} preview={preview} busy={busy} notice={notice || (pinState ? `${pinState}. Open this comment from Drafts.` : '')} draft={draft} editor={editor}
           onReview={() => { void review(); }} onConfirm={() => { void confirm(); }} onBack={() => setPreview(null)} onClose={closeCard} />}
       </div>
     </>}

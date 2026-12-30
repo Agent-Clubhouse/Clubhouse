@@ -4,7 +4,7 @@ import { DraftReceipts } from './draft-receipts';
 
 const to = (agentId: string, status: 'delivered' | 'unconfirmed' | 'unavailable' = 'delivered') => ({ agentId, name: agentId, status });
 function follow(confirmed: string[] = []) {
-  const settle = vi.fn<(outcome: ArtifactDraftOutcome, confirmed: readonly string[]) => void>();
+  const settle = vi.fn<(outcome: ArtifactDraftOutcome, confirmed: readonly string[]) => boolean>(() => true);
   return { settle, receipts: new DraftReceipts(confirmed, settle), undo: vi.fn() };
 }
 
@@ -48,5 +48,14 @@ describe('DraftReceipts', () => {
     none.receipts.report('b', 'not_sent');
     expect(none.settle).toHaveBeenLastCalledWith('refused', []);
     expect(none.undo).toHaveBeenCalledOnce();
+  });
+
+  it('leaves the comment when the draft no longer belongs to the send', () => {
+    const { settle, receipts, undo } = follow();
+    receipts.sending(undo); receipts.delivered([to('a')]); receipts.finish();
+    settle.mockReturnValue(false);
+    receipts.report('a', 'not_sent');
+    expect(settle).toHaveBeenLastCalledWith('refused', []);
+    expect(undo).not.toHaveBeenCalled();
   });
 });

@@ -9816,6 +9816,38 @@ describe('message receipts', () => {
     expect(second).toHaveBeenCalledExactlyOnceWith('unconfirmed');
   });
 
+  it('does not doubt a message Claude still has queued when the running turn ends', async () => {
+    const transport = new ScriptedClaudeTransport();
+    const driver = new ClaudeChatDriver({ createTransport: () => transport });
+    const { runtime } = makeRuntime(new FakeChatDriver(), { driverId: driver.id,
+      startSession: () => driver.start({ agentId: 'agent-1', provider: 'claude-code', cwd: '/synthetic', binaryPath: 'synthetic-claude', level: 'ask' }) });
+    const first = vi.fn(), queued = vi.fn();
+    await runtime.start();
+    await runtime.sendMessage('one', { source: 'user', onReceipt: first });
+    await flush();
+    expect(await runtime.sendMessage('two', { source: 'user', delivery: 'queued', onReceipt: queued })).toMatchObject({ delivery: 'queued' });
+    const end = async () => { transport.emit({ kind: 'turn_ended', subtype: 'success', isError: false }); await flush(); };
+    await end();
+    expect(first).toHaveBeenCalledExactlyOnceWith('unconfirmed');
+    expect(queued).not.toHaveBeenCalled();
+    transport.emit({ kind: 'input_receipt', inputIds: [transport.sent[1].uuid] }); await flush();
+    expect(queued).toHaveBeenCalledExactlyOnceWith('confirmed');
+    await runtime.stop();
+  });
+
+  it('reports doubt for queued messages a stopped runtime gave to a saved copy', async () => {
+    const { runtime, turn } = await acknowledging(); const onReceipt = vi.fn();
+    await runtime.start();
+    await runtime.sendMessage('running', { source: 'user' }); await turn('start', 't1');
+    await runtime.sendMessage('held', { source: 'user', onReceipt });
+    const hold = runtime.freezeQueueForStop({ preserve: true });
+    expect(onReceipt).not.toHaveBeenCalled();
+    hold.release(true);
+    expect(onReceipt).toHaveBeenCalledExactlyOnceWith('unconfirmed');
+    await runtime.stop();
+    expect(onReceipt).toHaveBeenCalledTimes(1);
+  });
+
   it('lets the sender that woke it follow its own message', async () => {
     const { runtime, acks } = await acknowledging(); const early = vi.fn(), late = vi.fn();
     await runtime.start('Handoff notes\n\nthe comment');

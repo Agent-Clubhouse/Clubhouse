@@ -145,6 +145,11 @@ export class HeldQueue {
     }
   }
 
+  /** A saved copy of these has them now and may still send them, which this queue won't hear about. */
+  handedOver(items: readonly QueuedMessage[]): void {
+    for (const item of items) for (const part of item.parts) reportReceipt(part.onReceipt, 'unconfirmed');
+  }
+
   /** Settle messages that were held and will not be sent. */
   settleUnsent(parts: readonly QueuedPart[]): void {
     for (const part of parts) this.settleParts([part], part.source === 'group_project' ? 'expired' : 'dropped');

@@ -676,6 +676,33 @@ describe('trusted artifact surface', () => {
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(api.confirm).toHaveBeenCalledTimes(1);
     });
+    it('takes "It arrived" away as soon as a doubted draft is changed, so new text is never removed with it', async () => {
+      await compose(); await close();
+      stored = stored.map(item => ({ ...item, revision: 'doubted', deliveryUncertain: true }));
+      await openDraft(/v2 · Comment · /);
+      expect(screen.getByRole('button', { name: 'It arrived' })).toBeEnabled();
+      fireEvent.change(field(), { target: { value: 'Never sent' } });
+      expect(screen.queryByRole('button', { name: 'It arrived' })).toBeNull();
+      vi.mocked(api.saveDraft).mockImplementationOnce(async () => {
+        stored = stored.map(item => ({ ...item, text: 'Never sent', revision: 'edited', edited: true }));
+        return stored[0];
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+      expect(screen.queryByRole('button', { name: 'It arrived' })).toBeNull();
+      expect(screen.getByText(/Changes since then weren’t sent/)).toBeInTheDocument();
+      expect(api.removeDraft).not.toHaveBeenCalled();
+      expect(stored).toEqual([expect.objectContaining({ text: 'Never sent' })]);
+    });
+    it('shows on its pin that a new comment is not settled', async () => {
+      vi.mocked(api.pins).mockResolvedValue([{ id: 'pin', version: 2, anchor, detached: false, comment: 'Root comment', createdAt: 1 }]);
+      await compose(); await close();
+      stored = stored.map(item => ({ ...item, revision: 'sent', deliveryUncertain: true, awaiting: true, sent: { threadId: 'pin' } }));
+      fireEvent.click(screen.getByRole('button', { name: /^Drafts/ })); await settle();
+      fireEvent.click(screen.getByRole('button', { name: 'Pins / Comments' })); await settle();
+      fireEvent.click(screen.getByRole('button', { name: /Root comment/ })); await settle(); await capture();
+      expect(screen.getByRole('status')).toHaveTextContent('Waiting for confirmation. Open this comment from Drafts.');
+      expect(screen.getByRole('button', { name: 'Open comment 1: Waiting for confirmation' })).toBeInTheDocument();
+    });
     it('does not let typing recreate a draft that a failed confirm had already removed', async () => {
       vi.mocked(api.confirm).mockImplementation(async () => { stored = []; throw new Error('lost'); });
       await compose(); await reviewAndConfirm();

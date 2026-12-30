@@ -877,6 +877,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.pendingTrace = undefined;
         this.turnId = draft.turnId ?? this.newId();
         this.inputs.turnStarted(start, draft.data.trigger, this.turnId);
+        if (this.session) this.receipts.turnStarted(this.session);
         this.turnStartedAt = this.now();
         this.inFlightTools.clear();
         this.queue.armWarning();
@@ -1348,7 +1349,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (preserve) {
           // A failed close can leave a session pointer without a live pump.
           // Only the saved copy may own transferred messages in that case.
-          if (discard) this.queue.empty();
+          if (discard) { this.queue.handedOver(this.queue.held()); this.queue.empty(); }
           this.preservingQueue = false;
         }
         this.queueFreezeCount = Math.max(0, this.queueFreezeCount - 1);
@@ -1638,6 +1639,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         const result = await Promise.race([sending, restarted.promise]);
         if (result === unknown) throw new ChatInputOutcomeUnknownError();
         delivered = result;
+        if (delivered === 'prompt') this.receipts.startsTurn(inputId);
         if (!pending && delivered === 'prompt' && preparedDuringTurn) {
           // The targeted turn ended on the driver before the pump observed turn_ended,
           // so the driver started a new turn instead of steering (#5940).
@@ -1967,6 +1969,7 @@ export class ChatAgentRuntime implements AgentRuntime {
           return this.session === session && !this.recordOf(session).retired ? 'next' : undefined;
         }
         const delivered = outcome.delivery;
+        if (delivered === 'prompt') this.receipts.startsTurn(inputId);
         this.inputs.confirmReceiptDelivery(session, inputId, delivered);
         this.inputs.confirmQueuedStart(session, owner, pending, delivered);
         while (this.turnPublication?.session === session && this.turnPublication.owner === owner) await this.turnPublication.done;
@@ -2136,8 +2139,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         throw err;
       }
     }
-    // A saved copy of these may still be sent later.
-    for (const item of transferred) for (const part of item.parts) reportReceipt(part.onReceipt, 'unconfirmed');
+    this.queue.handedOver(transferred);
     await this.end('stopped', 0, undefined, session?.hasExited?.() === true);
   }
 

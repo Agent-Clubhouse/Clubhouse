@@ -984,6 +984,44 @@ describe('unsent comment drafts', () => {
     expect(saved()).toEqual([]);
   });
 
+  it.each(['before', 'after'] as const)('keeps a copy of a dropped message when its draft is removed %s the drop, unless told otherwise', async order => {
+    const sent = handOver();
+    await confirm((await review(await draft('Only copy'))).token);
+    const remove = () => { const [{ id, revision }] = saved(); f.manager.removeDraft(f.owner, 'view', id, revision); };
+    if (order === 'before') {
+      remove();
+      sent.report('not_sent');
+      expect(pins()).toEqual([expect.objectContaining({ comment: 'Only copy' })]);
+    } else {
+      sent.report('not_sent');
+      // The draft holds the words now, and removing it is the person's own choice.
+      expect(pins()).toEqual([]);
+      expect(saved()).toEqual([expect.objectContaining({ text: 'Only copy', notSent: true })]);
+      remove();
+    }
+    expect(saved()).toEqual([]);
+  });
+
+  it('remembers through a restart who confirmed, and sends it again only to the others', async () => {
+    const waiting = vi.fn(async () => ({ delivery: 'queued' as const }));
+    const route = (scoutSend: unknown) => mocks.runtime.mockImplementation((id: string) => ({ agentId: id, kind: 'chat', getState: () => 'idle', isRunning: () => true, sendMessage: id === 'scout' ? scoutSend : f.send }));
+    route(waiting);
+    await confirm((await review(await draft('@Scout @Owner please', { picks: [scout] }))).token);
+    expect(f.send).toHaveBeenCalledOnce();
+    host();
+    const later = vi.fn(f.send.getMockImplementation()!);
+    route(later);
+    const [kept] = saved();
+    expect(kept).toMatchObject({ deliveryUncertain: true, sent: { confirmed: ['agent'] } });
+    const again = await review(kept);
+    expect(again.draftRecipients).toEqual(['Scout (Web)']);
+    await confirm(again.token);
+    expect(later).toHaveBeenCalledOnce();
+    expect(f.send).not.toHaveBeenCalled();
+    expect(saved()).toEqual([]);
+    expect(pins()).toHaveLength(1);
+  });
+
   it('never confirms a terminal that cannot answer, and sending again adds no second reply', async () => {
     await confirm((await review(await draft('Original'))).token);
     const [thread] = pins();

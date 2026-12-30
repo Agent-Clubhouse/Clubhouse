@@ -22,6 +22,12 @@ export interface ArtifactDraftItem {
   awaiting?: boolean;
   /** The last send reached nobody new. */
   notSent?: boolean;
+  /** Some recipients confirmed these very words. Sending again leaves them out. */
+  partly?: boolean;
+  /** These are not known to be the words that may have arrived. */
+  edited?: boolean;
+  /** The comment a new-comment draft was sent as. */
+  sentAs?: string;
   removeFailed: boolean;
   saveHint?: string;
   /** Changes when the body is replaced from outside the editor. */
@@ -84,7 +90,8 @@ interface Attempt { written: string; known: ReadonlySet<string | undefined>; anc
 const bodyOf = ({ text, picks, assignToDispatcher }: AgentArtifactDraftBody): AgentArtifactDraftBody =>
   ({ text, picks: picks.map(({ agentId, name, start }) => ({ agentId, name, start })), assignToDispatcher });
 /** What the host says about the last send. */
-const sendState = (row: AgentArtifactDraft) => ({ uncertain: !!row.deliveryUncertain, awaiting: !!row.awaiting, notSent: !!row.notSent });
+const sendState = (row: AgentArtifactDraft) => ({ uncertain: !!row.deliveryUncertain, awaiting: !!row.awaiting, notSent: !!row.notSent,
+  partly: !!row.sent?.confirmed?.length, edited: !!row.edited, sentAs: row.threadId ? undefined : row.sent?.threadId });
 const serialize = (body: AgentArtifactDraftBody) => JSON.stringify(bodyOf(body));
 
 /** Take this before a preview. Null for a draft that was never saved. */
@@ -92,14 +99,20 @@ export function reviewedDraft({ id, revision, body }: ArtifactDraftItem): Review
   return id && revision ? { id, revision, body: bodyOf(body) } : null;
 }
 
-export function draftStatusLabel({ state, uncertain, awaiting, notSent, afterSend }: Pick<ArtifactDraftItem, 'state' | 'uncertain' | 'awaiting' | 'notSent' | 'afterSend'>): string {
+/** New comments whose send is not settled, by the pin they were sent as. */
+export function unsettledPins(drafts: readonly ArtifactDraftItem[]): ReadonlyMap<string, string> {
+  return new Map(drafts.flatMap(item => item.sentAs && (item.awaiting || item.uncertain || item.notSent) ? [[item.sentAs, draftStatusLabel(item)] as const] : []));
+}
+
+export function draftStatusLabel({ state, uncertain, awaiting, notSent, partly, edited, afterSend }: Pick<ArtifactDraftItem, 'state' | 'uncertain' | 'awaiting' | 'notSent' | 'partly' | 'edited' | 'afterSend'>): string {
   if (state === 'conflict') return 'Changed elsewhere';
   if (state === 'gone') return afterSend ? 'Not saved' : 'Removed elsewhere';
   if (state === 'failed') return 'Not saved';
   if (state === 'unclear') return 'Not confirmed, check Drafts';
   if (awaiting) return 'Waiting for confirmation';
-  if (uncertain) return 'Not confirmed';
-  if (notSent) return 'Not sent';
+  if (uncertain && !edited) return 'Not confirmed';
+  if (notSent) return partly ? 'Not sent to everyone' : 'Not sent';
+  if (uncertain) return 'Edited, not sent';
   return state === 'saving' ? 'Saving' : 'Unsent';
 }
 
