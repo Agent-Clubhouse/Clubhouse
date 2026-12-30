@@ -23,18 +23,23 @@ vi.mock('../services/git-service', () => ({
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { registerGitHandlers } from './git-handlers';
-import { installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
+import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 import * as gitService from '../services/git-service';
+import { getProjectOverview } from '../services/project-overview-service';
+
+vi.mock('../services/project-overview-service', () => ({
+  getProjectOverview: vi.fn(async () => ({ repository: null, pullRequests: { status: 'not_git_repo', items: [] } })),
+}));
 
 describe('git-handlers', () => {
-  let handlers: Map<string, (...args: any[]) => any>;
+  let handlers: Map<string, (...args: unknown[]) => unknown>;
 
   beforeEach(() => {
     vi.clearAllMocks();
     installTestHostEntryUrl();
     handlers = new Map();
-    vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: any) => {
-      handlers.set(channel, wrapTestHostHandler(handler));
+    vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
+      handlers.set(channel, (_event, ...args) => handler(createMockHostEvent(), ...args));
     });
     registerGitHandlers();
   });
@@ -46,10 +51,21 @@ describe('git-handlers', () => {
       IPC.GIT.COMMIT,
       IPC.GIT.DIFF,
       IPC.GIT.HEAD_SHA, IPC.GIT.DIFF_NUMSTAT,
+      IPC.GIT.PROJECT_OVERVIEW,
     ];
     for (const channel of expectedChannels) {
       expect(handlers.has(channel)).toBe(true);
     }
+  });
+
+  it('validates the optional manual refresh before reading Overview', async () => {
+    const overview = handlers.get(IPC.GIT.PROJECT_OVERVIEW)!;
+    await expect(overview({}, '/p')).resolves.toMatchObject({ pullRequests: { status: 'not_git_repo' } });
+    await expect(overview({}, '/p', true)).resolves.toMatchObject({ pullRequests: { status: 'not_git_repo' } });
+    expect(() => overview({}, '/p', 'yes')).toThrow('must be a boolean');
+    expect(getProjectOverview).toHaveBeenNthCalledWith(1, '/p', undefined);
+    expect(getProjectOverview).toHaveBeenNthCalledWith(2, '/p', true);
+    expect(getProjectOverview).toHaveBeenCalledTimes(2);
   });
 
   it('INFO delegates to gitService.getGitInfo', async () => {

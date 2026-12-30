@@ -342,6 +342,7 @@ export const IPC = {
     BRANCH_FILE_PATCH: 'git:branch-file-patch',
     BRANCH_LOG: 'git:branch-log',
     PULL_REQUEST_INFO: 'git:pull-request-info',
+    PROJECT_OVERVIEW: 'git:project-overview',
     PUSH_BRANCH: 'git:push-branch',
     OPEN_PULL_REQUEST: 'git:open-pull-request',
     /** "owner/repo" of a directory's GitHub remote, or null (#2351). */

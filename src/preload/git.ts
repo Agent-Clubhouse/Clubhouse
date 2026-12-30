@@ -3,6 +3,7 @@ import { IPC } from '../shared/ipc-channels';
 import { request } from './request';
 import type { BranchChanges, BranchFilePatch, PullRequestInfo } from '../shared/git-branch';
 import type { GithubRefKind, GithubRefResult } from '../shared/github-ref';
+import type { ProjectOverview } from '../shared/project-overview';
 import type { GitLogEntry, GitNumstatEntry, GitOpResult } from '../shared/types';
 
 export const git = {
@@ -31,6 +32,7 @@ export const git = {
   branchFilePatch: request<[dirPath: string, filePath: string, base?: string], BranchFilePatch>(IPC.GIT.BRANCH_FILE_PATCH, 3),
   branchLog: request<[dirPath: string, base?: string], GitLogEntry[]>(IPC.GIT.BRANCH_LOG, 2),
   pullRequestInfo: request<[dirPath: string], PullRequestInfo>(IPC.GIT.PULL_REQUEST_INFO, 1),
+  projectOverview: request<[dirPath: string, forceRefresh?: boolean], ProjectOverview>(IPC.GIT.PROJECT_OVERVIEW, 2),
   /** Push HEAD to origin and set its upstream. */
   pushBranch: request<[dirPath: string], GitOpResult>(IPC.GIT.PUSH_BRANCH, 1),
   /** Open the branch's pull request or compare page; refused unless it's this repo's on GitHub. */

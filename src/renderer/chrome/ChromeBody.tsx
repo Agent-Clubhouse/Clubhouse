@@ -240,7 +240,8 @@ export function ChromeBody() {
       if (listUnreadable) return <ProjectListUnreadable />;
       return firstRun ? <FirstRun /> : null;
     }
-    if (startPage && activeProject) return <ProjectHome project={activeProject} overview={<ProjectStartPage project={activeProject} />} />;
+    if (startPage && activeProject) return <ProjectHome project={activeProject}
+      overview={(onOpenChanges) => <ProjectStartPage project={activeProject} onOpenChanges={onOpenChanges} />} />;
     return <MainContentView />;
   }, [retiredTitleTab, explorerTab, tourOpen, showNewAgent, newAgent, isSettings, isHelp, pluginRoute, showDispatcher, activeProjectId, activeHostId, firstRun, listUnreadable, startPage, activeProject]);
 

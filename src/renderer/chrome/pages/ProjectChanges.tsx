@@ -164,7 +164,7 @@ export function AgentBranches({ project, refreshKey }: { project: Project; refre
  * The project page in the new layout: a 32px bar that switches between the
  * start page (Overview) and the project's Changes.
  */
-export function ProjectHome({ project, overview }: { project: Project; overview: ReactNode }) {
+export function ProjectHome({ project, overview }: { project: Project; overview: (onOpenChanges: () => void) => ReactNode }) {
   const [view, setView] = useState<'overview' | 'changes'>('overview');
   useEffect(() => { setView('overview'); }, [project.id]);
   return (
@@ -190,7 +190,7 @@ export function ProjectHome({ project, overview }: { project: Project; overview:
           </span>
         )}
       </div>
-      <div className="flex-1 min-h-0 flex flex-col">{view === 'changes' ? <ProjectChanges project={project} /> : overview}</div>
+      <div className="flex-1 min-h-0 flex flex-col">{view === 'changes' ? <ProjectChanges project={project} /> : overview(() => setView('changes'))}</div>
     </div>
   );
 }

@@ -202,6 +202,7 @@ export function createBridgeMock() {
       branchFilePatch: async () => undefined,
       branchLog: async () => undefined,
       pullRequestInfo: async () => undefined,
+      projectOverview: async () => ({ repository: null, pullRequests: { status: 'not_git_repo', items: [] } }),
       pushBranch: async () => undefined,
       openPullRequest: async () => undefined,
     },
