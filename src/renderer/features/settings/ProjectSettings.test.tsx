@@ -8,6 +8,7 @@ import { useAgentStore } from '../../stores/agentStore';
 import { useToastStore } from '../../stores/toastStore';
 import { pluginCommandRegistry } from '../../plugins/plugin-commands';
 import type {
+  AgentFolderInventory,
   Project,
   LaunchWrapperConfig,
   McpCatalogEntry,
@@ -72,6 +73,45 @@ describe('ProjectSettings', () => {
     mockPickProjectImage.mockResolvedValue(null);
     mockSaveCroppedProjectIcon.mockResolvedValue(undefined);
     window.clubhouse.project.resetProject = vi.fn().mockResolvedValue(true);
+  });
+
+  it('reviews agent folders on demand using only the selected project id', async () => {
+    resetStores();
+    const folder = 'long-folder-name-'.repeat(10);
+    window.clubhouse.project.reviewAgentFolders = vi.fn().mockResolvedValue({
+      rows: [
+        { name: folder, bytes: 17 },
+        { name: 'large-clone', bytes: 42, partial: true },
+        { name: 'unknown-size', bytes: null },
+      ], complete: false,
+    });
+    await renderSettled(<ProjectSettings />);
+    expect(window.clubhouse.project.reviewAgentFolders).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Review folders' }));
+    expect(window.clubhouse.project.reviewAgentFolders).toHaveBeenCalledWith(baseProject.id);
+    expect(await screen.findByRole('list', { name: 'Untracked agent folders' })).toHaveTextContent(folder);
+    expect(screen.getByText('17 bytes')).toBeInTheDocument();
+    expect(screen.getByText('42 bytes (partial)')).toBeInTheDocument();
+    expect(screen.getByText('Size unavailable')).toBeInTheDocument();
+    expect(screen.getByText(/Review incomplete/)).toHaveAttribute('role', 'status');
+  });
+
+  it('shows loading, empty and retryable error messages for folder review', async () => {
+    resetStores();
+    let finish!: (result: AgentFolderInventory) => void;
+    const pending = new Promise<AgentFolderInventory>(resolve => { finish = resolve; });
+    window.clubhouse.project.reviewAgentFolders = vi.fn()
+      .mockReturnValueOnce(pending).mockRejectedValueOnce(new Error('private failure details'));
+    await renderSettled(<ProjectSettings />);
+    const button = screen.getByRole('button', { name: 'Review folders' });
+    fireEvent.click(button);
+    expect(button).toBeDisabled();
+    expect(screen.getByText('Checking agent folders…')).toHaveAttribute('role', 'status');
+    await act(async () => finish({ rows: [], complete: true }));
+    expect(screen.getByText('No untracked agent folders found.')).toBeInTheDocument();
+    fireEvent.click(button);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not review agent folders');
+    expect(screen.queryByText('private failure details')).toBeNull();
   });
 
   describe('no project selected', () => {

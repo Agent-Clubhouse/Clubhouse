@@ -23,6 +23,8 @@ import {
   writeAgentsToDisk,
 } from './agent-config-store';
 
+import { readOnlyWorktreeFile } from './read-only-worktree-file';
+
 export async function listDurable(projectPath: string): Promise<DurableAgentConfig[]> {
   await projectInitializations.get(projectPath)?.catch(() => {});
   // Lists feed renderer, Annex and lifecycle discovery. Never recover or
@@ -379,7 +381,7 @@ export async function peekDurableConfigs(projectPath: string): Promise<readonly 
  * them. Changes nothing.
  */
 export async function peekDurableConfigsChecked(
-  projectPath: string, options: { strict?: boolean } = {},
+  projectPath: string, options: { strict?: boolean; confined?: boolean } = {},
 ): Promise<{ agents: readonly DurableAgentConfig[]; readable: boolean }> {
   const { agents, readable } = await inspectDurableConfigs(projectPath, options);
   return { agents, readable };
@@ -416,10 +418,10 @@ export async function peekDurableConfigsComplete(projectPath: string): Promise<{
 export type DurableSource = 'cache' | 'primary' | 'none' | 'uncertain';
 
 async function inspectDurableConfigs(
-  projectPath: string, options: { strict?: boolean } = {},
+  projectPath: string, options: { strict?: boolean; confined?: boolean } = {},
 ): Promise<{ agents: readonly DurableAgentConfig[]; readable: boolean; source: DurableSource }> {
   const entry = configCache.get(projectPath);
-  if (entry && !options.strict) {
+  if (entry && !options.strict && !options.confined) {
     return { agents: entry.agents, readable: true, source: entry.unfiled && entry.revision === 0 ? 'none' : 'cache' };
   }
   try {
@@ -433,7 +435,15 @@ async function inspectDurableConfigs(
   for (const file of [primary, agentsBackupPath(projectPath)]) {
     let raw: string;
     try {
-      raw = await fsp.readFile(file, 'utf-8');
+      if (options.confined) {
+        const relative = path.relative(projectPath, file).split(path.sep).join('/');
+        const read = await readOnlyWorktreeFile(projectPath, relative, CACHED_DURABLE_CONFIGS_MAX_BYTES, { strictMissing: true });
+        if (read.state === 'missing') continue;
+        if (read.state !== 'ok') return { agents: [], readable: false, source: 'uncertain' };
+        raw = read.bytes.toString('utf8');
+      } else {
+        raw = await fsp.readFile(file, 'utf-8');
+      }
     } catch (err) {
       // telemetry-exempt: no file is no agents; any other error means it couldn't be read, which the caller is told
       const missing = options.strict ? (err as NodeJS.ErrnoException)?.code === 'ENOENT' : isMissingFileError(err);
@@ -452,6 +462,7 @@ async function inspectDurableConfigs(
         continue;
       }
       const valid = parsed.filter(isAgentRecord);
+      if (options.confined && parsed.length > CACHED_DURABLE_CONFIGS_MAX_AGENTS) return { agents: [], readable: false, source: 'uncertain' };
       if (options.strict && (valid.length !== parsed.length
         || valid.some((agent) => typeof agent.name !== 'string')
         || validateAgentConfigs(valid).some((issue) => issue.severity === 'error')

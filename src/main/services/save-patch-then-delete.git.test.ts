@@ -121,18 +121,33 @@ beforeEach(async () => {
   process.env.GIT_CONFIG_NOSYSTEM = '1';
   fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, '');
   project = path.join(m.root, 'project');
-  wt = path.join(m.root, 'worktree');
+  // Exercise the real storage layout used by planDurableWorktree.
+  wt = path.join(project, '.clubhouse', 'agents', 'worktree');
   patch = path.join(m.root, 'chosen.patch');
   agents = path.join(project, '.clubhouse', 'agents.json');
   await copyGitFixture(project, {
     message: 'base',
     files: { 'tracked.txt': 'base\n', 'other.txt': 'other\n', '.gitignore': '.env\n.clubhouse/\n' },
   });
-  fs.mkdirSync(path.dirname(agents), { recursive: true });
+  fs.mkdirSync(path.dirname(wt), { recursive: true });
   base = git(project, 'rev-parse', 'HEAD');
   git(project, 'worktree', 'add', '-q', '-b', 'agent', wt);
   register(project);
   await saveAgent();
+});
+
+it('refuses to prepare or delete a linked sibling outside the project agent folders', async () => {
+  const sibling = path.join(m.root, 'sibling');
+  git(project, 'worktree', 'move', wt, sibling);
+  wt = sibling;
+  await saveAgent();
+  const note = path.join(sibling, 'notes.txt');
+  fs.writeFileSync(note, 'keep this');
+  await expect(captureSavePatchPreview(project, 'agent')).rejects.toThrow();
+  expect(fs.readFileSync(note, 'utf8')).toBe('keep this');
+  expect(fs.existsSync(patch)).toBe(false);
+  expect(git(project, 'rev-parse', 'refs/heads/agent')).toBe(base);
+  expect(JSON.parse(fs.readFileSync(agents, 'utf8'))).toMatchObject([{ id: 'agent', worktreePath: sibling }]);
 });
 
 afterEach(async () => {

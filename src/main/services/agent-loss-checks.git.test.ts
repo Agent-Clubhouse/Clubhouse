@@ -205,7 +205,7 @@ describe('agent-loss-checks', () => {
 
       const bare = path.join(root, 'bare.git');
       fs.cpSync(seedOriginBare, bare, { recursive: true });
-      expect(await probeGitWorkTree(bare)).toBe(false);
+      await expect(probeGitWorkTree(bare)).rejects.toThrow('outside its worktree');
 
       // Missing directory fails closed (throws rather than reading as false)
       await expect(probeGitWorkTree(path.join(root, 'does-not-exist'))).rejects.toThrow();
@@ -313,20 +313,19 @@ describe('agent-loss-checks', () => {
       // Corrupt worktree (folder exists without .git) fails closed
       const corruptWt = path.join(root, 'corrupt-wt');
       fs.mkdirSync(corruptWt);
-      await expect(workLostWith(plain, makeAgent({ worktreePath: corruptWt }), undefined, [])).rejects.toThrow('is not a git worktree');
+      await expect(workLostWith(plain, makeAgent({ worktreePath: corruptWt }), undefined, [])).rejects.toThrow('outside its expected storage');
 
-      // Valid worktree with a non-git projectPath still checks the worktree
+      // A checkout belonging to another repository cannot be reviewed under a plain project
       const validWt = path.join(root, 'valid-wt');
       git(targetRepo, 'worktree', 'add', '-q', '-b', 'wt/non-git-root', validWt);
       fs.writeFileSync(path.join(validWt, 'wip.txt'), 'wip\n');
-      expect((await workLostWith(plain, makeAgent({ branch: 'wt/non-git-root', worktreePath: validWt }), undefined, [])).dirty).toBe(1);
+      await expect(workLostWith(plain, makeAgent({ branch: 'wt/non-git-root', worktreePath: validWt }), undefined, [])).rejects.toThrow('does not match');
 
       // Controller helper with targetProjectPath checks targetRepo; missing worktreePath ignores root-dirty.txt and main's HEAD
       const checks = await workLostWith(plain, makeAgent({
         controllerHelper: true,
         targetProjectPath: targetRepo,
         branch: 'helper/ch',
-        worktreePath: path.join(root, 'deleted-wt'),
       }), undefined, []);
       expect(checks.dirty).toBe(0);
       expect(checks.unpushed).toBe(1);

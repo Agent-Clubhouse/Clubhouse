@@ -117,6 +117,7 @@ import * as grantCheck from '../clubhouse-mcp/grant-check';
 import { withStartLock } from '../clubhouse-mcp/tools/helper-tools';
 import { commitAutoDecision, settleAutoDecision } from '../helper-auto-state';
 import { decideAutoPlan, planControllerHelperStart } from '../helper-routing';
+import { appLog } from '../log-service';
 import { checkControllerHelperLimitFor } from '../orchestration-policy';
 import {
   CALL_SUMMARY_SPAWN_SETTLE_MS,
@@ -141,6 +142,21 @@ function end(id: string): void {
 }
 
 const run = () => runCallSummaryHelper({ callId: 'one-shot', prompt: 'Summarize.' });
+
+/** Stands for what a disposal's own message can carry: folders, file names, agent names. */
+const SENSITIVE = '/private-folder/secret-name/.mcp.json';
+/** The two ways a disposal fails. Neither mock removes the helper's record. */
+const DISPOSAL_FAILURES: Array<[string, 'refused' | 'rejected', () => void]> = [
+  ['is refused', 'refused', () => { vi.mocked(agentConfig.disposeHelper).mockResolvedValueOnce({ ok: false, message: SENSITIVE }); }],
+  ['rejects', 'rejected', () => {
+    vi.mocked(agentConfig.disposeHelper).mockRejectedValueOnce(Object.assign(new Error(SENSITIVE), { name: SENSITIVE }));
+  }],
+];
+const dispatcherLogs = () => vi.mocked(appLog).mock.calls.filter(([namespace]) => namespace === 'core:dispatcher');
+function expectOneDisposalWarning(result: 'refused' | 'rejected'): void {
+  expect(dispatcherLogs()).toEqual([['core:dispatcher', 'warn', expect.stringContaining('could not be deleted'), { meta: { result } }]]);
+  expect(JSON.stringify(dispatcherLogs())).not.toMatch(/private-folder|secret-name|mcp\.json|helper-1|call-summary/);
+}
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -184,6 +200,7 @@ describe('the one-turn helper behind a voice call summary', () => {
     expect(settleAutoDecision).toHaveBeenCalledWith('summary-decision', 'started');
     expect(agentConfig.disposeHelper).toHaveBeenCalledWith('/dispatcher-helpers', 'helper-1', { force: true });
     expect(state.listeners.size).toBe(0);
+    expect(dispatcherLogs()).toEqual([]);
   });
 
   it.each<[string, typeof state.grants]>([
@@ -274,5 +291,42 @@ describe('the one-turn helper behind a voice call summary', () => {
     release();
     await vi.waitFor(() => expect(state.order).toEqual(['dispose', 'spawn', 'kill']));
     expect(settleAutoDecision).toHaveBeenCalledWith('summary-decision', 'cancelled');
+  });
+
+  it.each(DISPOSAL_FAILURES)('keeps the reply, warns once and leaves the helper counted when its disposal %s', async (_label, result, fail) => {
+    state.cap = 1;
+    fail();
+    expect(await run()).toEqual({ ok: true, text: 'Summary.' });
+    expectOneDisposalWarning(result);
+    expect(agentConfig.disposeHelper).toHaveBeenCalledTimes(1);
+    // The one stop before disposal; a failure adds none.
+    expect(agentSystem.killAgent).toHaveBeenCalledTimes(1);
+    expect(await run()).toEqual({ ok: false, reason: 'controller_helper_cap', ran: false });
+    expect(agentConfig.disposeHelper).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(DISPOSAL_FAILURES)('keeps a spawn failure as the outcome when the disposal %s too', async (_label, result, fail) => {
+    vi.mocked(agentSystem.spawnAgent).mockRejectedValueOnce(new TypeError('failed to spawn'));
+    fail();
+    expect(await run()).toEqual({ ok: false, reason: 'TypeError', ran: false });
+    expectOneDisposalWarning(result);
+    expect(agentConfig.disposeHelper).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(DISPOSAL_FAILURES)('still times out, and stops a late spawn, when the disposal %s', async (_label, result, fail) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    state.script = null;
+    let release!: () => void;
+    state.spawnGate = new Promise<void>((resolve) => { release = resolve; });
+    fail();
+    const summary = run();
+    await vi.waitFor(() => expect(agentSystem.spawnAgent).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(CALL_SUMMARY_TIMEOUT_MS + CALL_SUMMARY_SPAWN_SETTLE_MS + 1);
+    expect(await summary).toEqual({ ok: false, reason: 'timeout', ran: true });
+    expectOneDisposalWarning(result);
+    release();
+    await vi.waitFor(() => expect(state.order).toEqual(['spawn', 'kill']));
+    expect(agentConfig.disposeHelper).toHaveBeenCalledTimes(1);
+    expectOneDisposalWarning(result);
   });
 });

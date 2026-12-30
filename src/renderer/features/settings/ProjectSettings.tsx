@@ -15,7 +15,7 @@ import { ImageCropDialog } from '../../components/ImageCropDialog';
 import { EmojiPicker } from '../../components/EmojiPicker';
 import { computeCatalogDiff } from '../../../shared/wrapper-diff';
 import { pluginCommandRegistry } from '../../plugins/plugin-commands';
-import type { LaunchWrapperConfig, McpCatalogEntry, WrapperCatalogSnapshot } from '../../../shared/types';
+import type { AgentFolderInventory, LaunchWrapperConfig, McpCatalogEntry, WrapperCatalogSnapshot } from '../../../shared/types';
 import { requestCloseProject, unregisterProject } from '../projects/close-project';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { Spinner } from '../../components/Spinner';
@@ -369,6 +369,41 @@ function RefreshIcon() {
   );
 }
 
+function AgentFolderReview({ projectId }: { projectId: string }) {
+  const [state, setState] = useState<AgentFolderInventory | 'loading' | 'error' | null>(null);
+  async function review() {
+    setState('loading');
+    try {
+      setState(await window.clubhouse.project.reviewAgentFolders(projectId));
+    } catch {
+      setState('error');
+    }
+  }
+  return (
+    <SettingsSection title="Agent folders">
+      <SettingsField label="Untracked agent folders" help="Check this project's local agent storage for folders without an agent record.">
+        <Button onClick={() => void review()} disabled={state === 'loading'}>Review folders</Button>
+      </SettingsField>
+      {state === 'loading' && <p role="status" className={settingsHelp}>Checking agent folders…</p>}
+      {state === 'error' && <p role="alert" className={settingsHelp}>Could not review agent folders. Try again when the project is available.</p>}
+      {state && typeof state === 'object' && <>
+        {!state.complete && <p role="status" className={settingsHelp}>Review incomplete. Some folders could not be verified or measured in full.</p>}
+        {state.complete && !state.rows.length && <p role="status" className={settingsHelp}>No untracked agent folders found.</p>}
+        {state.rows.length > 0 && <ul aria-label="Untracked agent folders" className="space-y-2">
+          {state.rows.map(({ name, bytes, partial }) => (
+            <li key={name} className={textRole.body}>
+              <span className="block [overflow-wrap:anywhere]">{name}</span>
+              <span className={settingsHelp}>
+                {bytes === null ? 'Size unavailable' : `${new Intl.NumberFormat().format(bytes)} bytes${partial ? ' (partial)' : ''}`}
+              </span>
+            </li>
+          ))}
+        </ul>}
+      </>}
+    </SettingsSection>
+  );
+}
+
 function RemoveProjectSection({ projectId, projectPath, projectName }: { projectId: string; projectPath: string; projectName: string }) {
   const toggleSettings = useUIStore((s) => s.toggleSettings);
   const [showResetDialog, setShowResetDialog] = useState(false);
@@ -452,6 +487,7 @@ export function ProjectSettings({ projectId }: { projectId?: string }) {
       <LinkedProjectsSection projectId={project.id} />
       <HandoffTransferSettingsSection key={`transfer-${project.id}`} projectId={project.id} />
       <HandoffSecretSettingsSection key={`secrets-${project.id}`} projectId={project.id} />
+      <AgentFolderReview key={project.id} projectId={project.id} />
       <RemoveProjectSection projectId={project.id} projectPath={project.path} projectName={name} />
     </SettingsPage>
   );

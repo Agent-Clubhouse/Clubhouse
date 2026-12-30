@@ -1,3 +1,4 @@
+import { agentFolderIdentity, agentFolderKind } from './agent-folder-review';
 /** Disposing of helpers: what is checked first, and what happens to a deleted agent's helpers. */
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { errorText } from '../../shared/error-text';
@@ -7,10 +8,11 @@ import { cloneAgents, flushAgentConfig, readAgents, readAgentsEntry, writeAgents
 import { isDurableCreationActive, stopDurableCreation } from './agent-durable-creation';
 import { afterDeletion, helpersEnded, isLocalHelperOf, releaseForeignHelpersOf, releaseHelpersOf } from './agent-ending';
 import { AgentNotFoundError } from './agent-errors';
+import { ownsAgentBranch } from './agent-git';
 import { branchesDisposedWith, hasWorkAtRisk, removeScratchWorktrees, workLostWith } from './agent-loss-checks';
 import { cleanAgentScratch } from './agent-scratch-cleanup';
-import { removeAgentWorktree } from './agent-worktree-removal';
-import { witnessWorktree, type WorktreeWitness } from './clubhouse-delivered-files';
+import { assertAgentFolderRemovalReady, removeAgentWorktree, type AgentFolderWitness } from './agent-worktree-removal';
+import { witnessWorktree } from './clubhouse-delivered-files';
 import { assertDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
 import { dropGrantRequestsFor } from './grant-requests';
 import { captureHelperUsage } from './helper-evals-capture';
@@ -79,13 +81,14 @@ export function helperCreationBlock(agent: DurableAgentConfig): string | null {
 /**
  * The delete status checks for an agent before its worktree and branch go:
  * uncommitted files, commits deleting the branch would destroy, and commits
- * not merged into the base branch. Fails closed: if any check can't run, the
- * result carries `error` and disposal is blocked.
+ * not merged into the base branch. Fails closed: if any check can't run, or a
+ * missing folder could not be removed, the result carries `error` and disposal
+ * is blocked. `alsoDeleted`: the branches a cascade deletes.
  */
 export async function getDisposeChecks(
   projectPath: string,
   agentId: string,
-  options: { alsoDisposed?: string[] } = {},
+  options: { alsoDisposed?: string[]; alsoDeleted?: string[] } = {},
 ): Promise<HelperDisposeChecks> {
   const agentsById = new Map((await peekDurableConfigs(projectPath)).map((agent) => [agent.id, agent]));
   const agent = agentsById.get(agentId);
@@ -98,7 +101,16 @@ export async function getDisposeChecks(
   try {
     // A parent in another project (#2511) has its branch in another repository.
     const parentBranch = agent.parentAgentId && !agent.parentProjectPath ? agentsById.get(agent.parentAgentId)?.branch : undefined;
-    return await workLostWith(projectPath, agent, parentBranch, options.alsoDisposed ?? []);
+    const checks = await workLostWith(projectPath, agent, parentBranch, options.alsoDisposed ?? []);
+    if (checks.error || !agent.worktreePath || await agentFolderKind(projectPath, agent) !== 'missing') return checks;
+    // Removal can still refuse a missing folder. Say so now, before scratch cleanup or a sibling goes.
+    try {
+      await assertAgentFolderRemovalReady(projectPath, agent, options.alsoDeleted);
+    } catch (err) {
+      // telemetry-exempt: the failure blocks disposal and reaches the user in the result
+      return { ...checks, error: errorText(err) };
+    }
+    return checks;
   } catch (err) {
     // telemetry-exempt: the failure blocks disposal and reaches the user in the result
     return { dirty: 0, unpushed: 0, unmerged: null, error: `couldn't check, ${errorText(err)}` };
@@ -113,7 +125,7 @@ export async function getDisposeChecks(
  * not marked disposed: its `worktreePath` is cleared (the folder is gone), it
  * stays an ordinary agent, and the error carries `worktreeRemoved: true`.
  */
-async function disposeAgent(projectPath: string, agentId: string, options: { expectedParentId?: string; admitted?: WorktreeWitness | null } = {}): Promise<void> {
+async function disposeAgent(projectPath: string, agentId: string, options: { expectedParentId?: string; admitted?: AgentFolderWitness | null } = {}): Promise<void> {
   await assertDeleteReview(projectPath, agentId);
   const checkParent = (row: DurableAgentConfig) => {
     if (options.expectedParentId !== undefined && row.parentAgentId !== options.expectedParentId) {
@@ -166,10 +178,15 @@ async function disposeAgent(projectPath: string, agentId: string, options: { exp
  * it is still that one. Throws when that can't be read: looking again later
  * could take a replacement for the folder that was checked.
  */
-async function witnessForDispose(agent: DurableAgentConfig): Promise<WorktreeWitness | null | undefined> {
+async function witnessForDispose(agent: DurableAgentConfig, projectPath: string): Promise<AgentFolderWitness | null | undefined> {
   // A creation still running is cancelled by the disposal itself; its folder isn't settled yet.
   if (!agent.worktreePath || agent.creation?.state === 'creating') return undefined;
-  return witnessWorktree(agent.worktreePath);
+  const kind = await agentFolderKind(projectPath, agent);
+  if (kind === 'missing') return null;
+  if (kind === 'git') return witnessWorktree(agent.worktreePath);
+  const plainIdentity = agentFolderIdentity(agent.worktreePath);
+  if (!plainIdentity) throw new Error('The agent folder could not be pinned for disposal.');
+  return { plainIdentity };
 }
 
 /**
@@ -190,9 +207,9 @@ export async function disposeHelper(
     return { ok: false, message: `${agent.name} is no longer a helper of this agent` };
   }
   if (isDisposedAgent(agent)) return { ok: true, message: 'Already deleted' };
-  let admitted: WorktreeWitness | null | undefined;
+  let admitted: AgentFolderWitness | null | undefined;
   try {
-    admitted = await witnessForDispose(agent);
+    admitted = await witnessForDispose(agent, projectPath);
   } catch (err) {
     // telemetry-exempt: returned to the caller as a failed check
     const error = `couldn't check, ${errorText(err)}`;
@@ -291,18 +308,18 @@ export async function resolveHelpersForDelete(
   for (const { projectPath: helperPath, config: helper } of helpers) {
     try {
       const names = disposedBranches.get(helperPath) ?? new Set<string>();
-      for (const name of await branchesDisposedWith(helper)) names.add(name);
+      for (const name of await branchesDisposedWith(helper, helperPath)) names.add(name);
       disposedBranches.set(helperPath, names);
     } catch (err) {
       // telemetry-exempt: blocks this helper below and reaches the user in the result
       branchErrors.set(helper.id, `couldn't check, ${errorText(err)}`);
     }
   }
-  const admitted = new Map<string, WorktreeWitness | null | undefined>();
+  const admitted = new Map<string, AgentFolderWitness | null | undefined>();
   const checked = await Promise.all(helpers.map(async ({ projectPath: helperPath, config: helper }) => {
     let branchError = branchErrors.get(helper.id);
     try {
-      admitted.set(helper.id, await witnessForDispose(helper));
+      admitted.set(helper.id, await witnessForDispose(helper, helperPath));
     } catch (err) {
       // telemetry-exempt: blocks this helper below and reaches the user in the result
       branchError = `couldn't check, ${errorText(err)}`;
@@ -311,7 +328,12 @@ export async function resolveHelpersForDelete(
       helper,
       checks: branchError
         ? { dirty: 0, unpushed: 0, unmerged: null, error: branchError }
-        : await getDisposeChecks(helperPath, helper.id, { alsoDisposed: [...(disposedBranches.get(helperPath) ?? [])] }),
+        : await getDisposeChecks(helperPath, helper.id, {
+          alsoDisposed: [...(disposedBranches.get(helperPath) ?? [])],
+          // Only a helper's own recorded branch is ever deleted.
+          alsoDeleted: helpers.filter((other) => other.projectPath === helperPath && ownsAgentBranch(other.config))
+            .map((other) => other.config.branch!),
+        }),
     };
   }));
   const blocked: HelperDisposeBlock[] = checked

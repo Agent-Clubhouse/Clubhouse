@@ -1,3 +1,4 @@
+vi.mock('./agent-folder-review', () => ({ agentFolderKind: vi.fn(async () => 'git') }));
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DurableAgentConfig } from '../../shared/types';
 import {
@@ -12,7 +13,7 @@ import { execGitFileAsync } from './agent-git';
 import * as save from './save-worktree-before-delete';
 
 const store = vi.hoisted(() => ({
-  readAgentsEntry: vi.fn(), readAgents: vi.fn(), writeAgents: vi.fn(), getDurableConfig: vi.fn(),
+  settleCreationRecovery: vi.fn(), readAgentsEntry: vi.fn(), readAgents: vi.fn(), writeAgents: vi.fn(), getDurableConfig: vi.fn(),
   clearHelperLink: (row: DurableAgentConfig) => { delete row.parentAgentId; },
 }));
 const creation = vi.hoisted(() => ({
@@ -21,6 +22,7 @@ const creation = vi.hoisted(() => ({
   creationInProgressResult: vi.fn(), isDurableCreationActive: vi.fn(),
 }));
 const effects = vi.hoisted(() => ({
+  assertAgentFolderRemovalReady: vi.fn(), removeScratchWorktrees: vi.fn(),
   removeAgentWorktree: vi.fn(), helpersEnded: vi.fn(), releaseForeignHelpersOf: vi.fn(),
   dropGrantRequestsFor: vi.fn(), forgetDelivery: vi.fn(), removeAgentChatMedia: vi.fn(),
   removeAgentTranscripts: vi.fn(), afterDeletion: vi.fn(), captureHelperUsage: vi.fn(), dispose: vi.fn(),
@@ -34,9 +36,14 @@ vi.mock('./agent-ending', async (original) => ({
 }));
 vi.mock('./helper-auto-state', () => ({}));
 vi.mock('./agent-ids', () => ({}));
+vi.mock('./agent-loss-checks', () => ({ removeScratchWorktrees: effects.removeScratchWorktrees }));
 vi.mock('./agent-worktree-removal', async () => {
   const { AsyncLocalStorage } = await import('node:async_hooks');
-  return { savePatchScope: new AsyncLocalStorage<SavePatchScope>(), removeAgentWorktree: effects.removeAgentWorktree };
+  return {
+    savePatchScope: new AsyncLocalStorage<SavePatchScope>(),
+    assertAgentFolderRemovalReady: effects.assertAgentFolderRemovalReady,
+    removeAgentWorktree: effects.removeAgentWorktree,
+  };
 });
 vi.mock('./agent-runtime/chat-media-retention', () => effects);
 vi.mock('./agent-runtime/chat-transcript', () => effects);
@@ -96,11 +103,46 @@ describe('durable deletion', () => {
     expect(store.writeAgents).not.toHaveBeenCalled();
   });
 
+  it('never uses the old review for a new agent registered while creation recovery finishes', async () => {
+    agent.creation = { state: 'creating', startedAt: agent.createdAt };
+    creation.isCreationOwnedElsewhere.mockReturnValue(false);
+    store.settleCreationRecovery.mockImplementationOnce(async () => {
+      rows({ ...agent, createdAt: '2026-02-01', creation: undefined });
+    });
+    expect(await deleteForce(project, id)).toMatchObject({ ok: false, message: expect.stringContaining('changed') });
+    expect(store.settleCreationRecovery).toHaveBeenCalledWith(project);
+    expect(effects.removeScratchWorktrees).not.toHaveBeenCalled();
+    expect(effects.removeAgentWorktree).not.toHaveBeenCalled();
+    expect(store.writeAgents).not.toHaveBeenCalled();
+  });
+
   it('rechecks review after stopping creation and before removing the worktree', async () => {
     const guard = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('stale'));
     const result = await withDeleteReview(guard, () => deleteForce(project, id));
     expect(result).toEqual({ ok: false, message: 'stale' });
     expect(creation.stopDurableCreation).toHaveBeenCalledWith(project, id);
+    expect(effects.removeAgentWorktree).not.toHaveBeenCalled();
+    expect(store.writeAgents).not.toHaveBeenCalled();
+  });
+
+  it('retains scratch worktrees and membership when folder review refuses even a forced delete', async () => {
+    effects.assertAgentFolderRemovalReady.mockRejectedValueOnce(new Error('review this folder'));
+    expect(await deleteForce(project, id)).toEqual({ ok: false, message: 'review this folder' });
+    expect(effects.assertAgentFolderRemovalReady).toHaveBeenCalledWith(project, agent);
+    expect(effects.removeScratchWorktrees).not.toHaveBeenCalled();
+    expect(effects.removeAgentWorktree).not.toHaveBeenCalled();
+    expect(store.writeAgents).not.toHaveBeenCalled();
+    expect(effects.forgetDelivery).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the deletion review after inspecting the folder and before scratch cleanup', async () => {
+    let valid = true;
+    effects.assertAgentFolderRemovalReady.mockImplementationOnce(async () => { valid = false; });
+    const result = await withDeleteReview(async () => {
+      if (!valid) throw new Error('stale');
+    }, () => deleteForce(project, id));
+    expect(result).toEqual({ ok: false, message: 'stale' });
+    expect(effects.removeScratchWorktrees).not.toHaveBeenCalled();
     expect(effects.removeAgentWorktree).not.toHaveBeenCalled();
     expect(store.writeAgents).not.toHaveBeenCalled();
   });
@@ -113,6 +155,8 @@ describe('durable deletion', () => {
     const effect = vi.fn();
     const result = await withDeleteReview(vi.fn(), () => deleteForce(project, id), effect);
     expect(result).toMatchObject({ ok: true, branch });
+    expect(effects.assertAgentFolderRemovalReady).toHaveBeenCalledBefore(effects.removeScratchWorktrees);
+    expect(effects.removeScratchWorktrees).toHaveBeenCalledBefore(effects.removeAgentWorktree);
     expect(effects.removeAgentWorktree).toHaveBeenCalledWith(project, agent, undefined);
     expect(effects.removeAgentWorktree).toHaveBeenCalledBefore(store.readAgents);
     expect(effect).toHaveBeenCalledBefore(store.writeAgents);

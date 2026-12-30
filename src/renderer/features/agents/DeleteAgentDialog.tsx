@@ -127,7 +127,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
   const [checkedSelection, setCheckedSelection] = useState<typeof localSelection>();
   // Ordinary status may refresh Git's index. Capture the preservation witness
   // after that read finishes, never concurrently against an older selection.
-  const localPreview = useLegacyPatchPreview(!isRemote ? activeProject?.path : undefined, !isRemote ? deleteDialogAgent ?? undefined : undefined, !!agent?.worktreePath && !loading && checkedSelection === localSelection && !!status?.isValid && !status.checkError);
+  const localPreview = useLegacyPatchPreview(!isRemote ? activeProject?.path : undefined, !isRemote ? deleteDialogAgent ?? undefined : undefined, !!agent?.worktreePath && !loading && checkedSelection === localSelection && !!status?.isValid && !status.checkError && !status.plainFolder);
 
   const fetchStatus = useCallback(async () => {
     if (!deleteDialogAgent) return;
@@ -400,10 +400,14 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
         <>
           {/* Git's own output stays in the tooltip. */}
           <p className={`${textRole.body} text-ctp-subtext0`} title={checkFailed ? status!.checkError : undefined} data-testid="delete-check-note">
-            {checkFailed
-              ? `Couldn't check ${agent.name}'s ${worktreeMissing ? 'branch' : 'worktree'} for unsaved work, because ${worktreeMissing ? 'its worktree folder is missing and git couldn\'t read the branch' : 'git couldn\'t read it'}. It can't be deleted until the check runs. Leave files keeps everything on disk.`
+            {status?.plainFolder
+              ? status.checkError ?? 'This will remove the agent folder. Any verified Clubhouse deliveries will move to Trash.'
+              : checkFailed && worktreeMissing
+              ? 'Its worktree folder is missing. Check the branch and worktree registration in Git before deleting. Choose Leave files to keep them.'
+              : checkFailed
+              ? `Couldn't check ${agent.name}'s worktree for unsaved work, because git couldn't read it. It can't be deleted until the check runs. Leave files keeps everything on disk.`
               : worktreeMissing
-              ? 'Its worktree folder is already gone. This will remove its branch. No unpushed commits detected.'
+              ? 'Its worktree folder is already gone. Clubhouse removes the branch only if it can verify that it created the branch and no work would be lost.'
               : status?.isValid
               ? 'This will remove the worktree and branch. No uncommitted changes detected.'
               : 'This agent\'s worktree could not be inspected. It may have already been removed.'}

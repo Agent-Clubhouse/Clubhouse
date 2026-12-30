@@ -2,6 +2,7 @@ import { execFile } from 'child_process';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { appLog } from './log-service';
+import { projectGitEnv } from './project-git-env';
 
 const EXCLUDE_HEADER = '# Clubhouse agent manager';
 const MAX_EXCLUDE_BYTES = 1024 * 1024;
@@ -24,12 +25,6 @@ export const CLUBHOUSE_LOCAL_PATTERNS = [
 ];
 
 const GIT_TIMEOUT_MS = 10_000;
-
-/** The environment without the variables that would point git at a repository other than the project's. */
-function projectGitEnv(): NodeJS.ProcessEnv {
-  const { GIT_DIR: _dir, GIT_WORK_TREE: _tree, GIT_COMMON_DIR: _common, ...env } = process.env;
-  return env;
-}
 
 /** Escape what a gitignore pattern would read as syntax, so a folder name matches only itself. */
 function escapePatternText(text: string): string {

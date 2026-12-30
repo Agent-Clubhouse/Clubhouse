@@ -8,7 +8,7 @@ import {
   creationInsideGitRepo, currentCreationGit, durableCreationPrecondition, ensureCreationDirectory,
   execGitFileAsync, ownsAgentBranch, withDurableCreationGit,
 } from './agent-git';
-import { isInsideGitRepo } from './git-service';
+import { probeGitRepo } from './git-repo';
 import { withHandoffControlAuthority } from './handoff-control-authority';
 import { withRemoteManagementAuthority } from './remote-management-authority';
 
@@ -18,7 +18,7 @@ const { execFile } = vi.hoisted(() => ({
   }),
 }));
 vi.mock('child_process', () => ({ execFile }));
-vi.mock('./git-service', () => ({ isInsideGitRepo: vi.fn() }));
+vi.mock('./git-repo', () => ({ probeGitRepo: vi.fn() }));
 
 function importGit() {
   return {
@@ -71,13 +71,32 @@ describe('durable creation', () => {
         await expect(creationInsideGitRepo('project')).rejects.toThrow(/verified Git checkout/);
       }
     });
-    expect(isInsideGitRepo).not.toHaveBeenCalled();
+    expect(probeGitRepo).not.toHaveBeenCalled();
   });
 
   it('delegates ordinary checkout detection to the local git service', async () => {
-    vi.mocked(isInsideGitRepo).mockResolvedValue(false);
-    await expect(creationInsideGitRepo('local')).resolves.toBe(false);
-    expect(isInsideGitRepo).toHaveBeenCalledWith('local');
+    const folder = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 'agent-git-probe-')));
+    try {
+      vi.mocked(probeGitRepo).mockResolvedValue({ inside: false });
+      await expect(creationInsideGitRepo(folder)).resolves.toBe(false);
+      expect(probeGitRepo).toHaveBeenCalledExactlyOnceWith(folder, false, true);
+    } finally {
+      removeTestTempDirSync(folder);
+    }
+  });
+
+  it('does not fall back to a plain folder if a repository disappears on the retry', async () => {
+    const folder = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 'agent-git-probe-')));
+    try {
+      vi.mocked(probeGitRepo)
+        .mockResolvedValueOnce({ inside: false, outsideWorktree: true })
+        .mockResolvedValueOnce({ inside: false });
+      await expect(creationInsideGitRepo(folder)).rejects.toThrow('could not find the expected checkout');
+      expect(probeGitRepo).toHaveBeenCalledTimes(2);
+      expect(probeGitRepo).toHaveBeenLastCalledWith(folder, false, true);
+    } finally {
+      removeTestTempDirSync(folder);
+    }
   });
 
   it('passes the command and cancellation to the import runner without spawning Git', async () => {
@@ -147,9 +166,9 @@ describe('local Git invocation', () => {
     const args = ['branch', 'a b'];
     const { signal } = new AbortController();
     await expect(execGitFileAsync(args, 'project', 1024, signal)).resolves.toBe('output\n');
-    expect(execFile).toHaveBeenCalledWith('git', args, {
+    expect(execFile).toHaveBeenCalledWith('git', args, expect.objectContaining({
       cwd: 'project', encoding: 'utf-8', maxBuffer: 1024, signal,
-    }, expect.any(Function));
+    }), expect.any(Function));
   });
 
   it('rejects with the command error', async () => {

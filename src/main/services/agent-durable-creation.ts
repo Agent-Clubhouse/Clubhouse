@@ -19,6 +19,7 @@
  * next launch (once per project) and cleaned up, unless another live Clubhouse
  * instance owns it.
  */
+import { orIfMissing } from '../util/missing-file';
 import { sameExactFileIdentity } from '../util/exact-file-identity';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
 import { assertHandoffControlAuthority } from './handoff-control-authority';
@@ -40,10 +41,11 @@ import { tagError } from '../telemetry/types';
 import { contextWindowCheck } from './context-window';
 import { pathExists } from './fs-utils';
 import { ensureLocalExcludes } from './local-excludes';
-import { isInsideGitRepo } from './git-service';
+import { gitCreationFailureDetail, probeGitRepo } from './git-repo';
+import { getBaseDirPath } from './base-dir';
+import { agentFolderIdentity, pinAgentStorage, removeEmptyAgentFolder } from './agent-folder-review';
 import { stepUnderFlow } from '../telemetry/workspace';
 import { validateAgentGitName } from '../../shared/agent-name';
-import { forgetDeliveredFiles, witnessWorktree } from './clubhouse-delivered-files';
 import { SHA_PATTERN } from './agent-loss-checks';
 import { isDispatcherHelpersPath, isDispatcherPath } from './dispatcher/dispatcher-paths';
 import { forgetDelivery } from './managed-agents/delivery-records';
@@ -121,6 +123,11 @@ export const activeCreations = new Map<string, ActiveCreation>();
 
 /** Agent folders (resolved paths) claimed by creations in progress. */
 const reservedFolders = new Set<string>();
+
+export function reservedAgentFolders(projectPath: string): string[] {
+  const root = path.resolve(agentsDir(projectPath));
+  return [...reservedFolders].filter(folder => path.dirname(folder) === root);
+}
 
 /** Branches claimed by creations in progress, as `<resolved project>\0<branch>`. */
 const reservedBranches = new Set<string>();
@@ -300,35 +307,48 @@ async function removeAgentRecord(projectPath: string, agentId: string): Promise<
 }
 
 /**
- * Remove what a creation made: the worktree registration and folder (only
- * when `ownsFolder`), and the branch (only when owned). Best effort; failures
- * are logged. Never runs a repository-wide prune.
+ * Remove the empty claimed folder and an unchanged owned branch. A partial
+ * checkout with content stays attached to a failed record for review.
  */
 async function cleanupPartialWorktree(
   projectPath: string,
-  part: Pick<DurableAgentConfig, 'id' | 'branch' | 'branchOwned' | 'branchStartSha'> & { wtPath?: string; ownsFolder: boolean },
-): Promise<void> {
-  const hasGit = await isInsideGitRepo(projectPath).catch(() => false);
-  if (part.wtPath && part.ownsFolder) {
-    const delivery = await witnessWorktree(part.wtPath).catch((): null => null);
-    if (hasGit) {
-      try {
-        await execGitFileAsync(['worktree', 'remove', '--force', '--', part.wtPath], projectPath);
-      } catch {
-        // telemetry-exempt: usually not registered yet; the folder removal below covers it.
-      }
+  part: Pick<DurableAgentConfig, 'id' | 'branch' | 'branchOwned' | 'branchStartSha'> & { wtPath?: string; ownsFolder: boolean; folderIdentity?: string },
+  stillCurrent?: () => void,
+  checkStorage?: () => void,
+): Promise<boolean> {
+  const authorize = () => {
+    assertAgentMutationAuthority();
+    stillCurrent?.();
+    checkStorage?.();
+  };
+  try {
+    if (!part.ownsFolder && !part.branchOwned) return true;
+    authorize();
+    if (part.wtPath && part.ownsFolder) {
+      // A failed checkout can contain user edits, or even refer to another
+      // repository. Preserve it unless the claimed directory is empty.
+      const current = agentFolderIdentity(part.wtPath);
+      if (current && current !== part.folderIdentity) return false;
+      removeEmptyAgentFolder(part.wtPath, () => {
+        authorize();
+        if (agentFolderIdentity(part.wtPath!) !== current) throw new Error('Claimed folder changed.');
+      });
     }
-    try {
-      assertAgentMutationAuthority();
-      assertRemoteManagementAuthority();
-    await fsp.rm(part.wtPath, { recursive: true, force: true });
-    await forgetDeliveredFiles(delivery);
-    } catch {
-      // telemetry-exempt: best-effort cleanup; the creation's own failure is what gets reported.
+    if (part.branchOwned) {
+      if (!part.branchStartSha || !SHA_PATTERN.test(part.branchStartSha)) return false;
+      const probe = await probeGitRepo(projectPath, false, true);
+      if (!('inside' in probe) || !probe.inside) return false;
+      authorize();
+      const branch = { id: part.id, branch: part.branch, branchOwned: true, branchStartSha: part.branchStartSha };
+      const removed = stillCurrent || checkStorage
+        ? await deleteAgentBranch(projectPath, branch, undefined, authorize)
+        : await deleteAgentBranch(projectPath, branch);
+      if (!removed) return false;
     }
-  }
-  if (hasGit && part.branchOwned && part.branchStartSha && SHA_PATTERN.test(part.branchStartSha)) {
-    await deleteAgentBranch(projectPath, { id: part.id, branch: part.branch, branchOwned: true, branchStartSha: part.branchStartSha });
+    return true;
+  } catch {
+    appLog('core:agent-config', 'warn', 'Partial agent creation was preserved for review', { meta: { agentId: part.id } });
+    return false;
   }
 }
 
@@ -475,14 +495,33 @@ export async function beginDurableCreation(
 
   await currentCreationGit()?.assertCurrent();
   assertAgentMutationAuthority();
-  if (isControllerHelper) await fsp.mkdir(projectPath, { recursive: true, mode: 0o700 });
-  await ensureCreationDirectory(clubhouseDir(projectPath));
+  const storage = !currentCreationGit() && (plan || isControllerHelper)
+    ? isControllerHelper
+      ? pinAgentStorage(getBaseDirPath(), () => fs.mkdirSync(getBaseDirPath(), { recursive: true, mode: 0o700 }))
+      : pinAgentStorage(projectPath)
+    : undefined;
+  const targetStorage = plan?.gitRepoPath && storage ? pinAgentStorage(plan.gitRepoPath) : undefined;
+  const checkStorage = () => {
+    storage?.read(clubhouseDir(projectPath));
+    if (plan) storage?.read(path.dirname(plan.wtPath));
+    if (plan?.gitRepoPath) targetStorage?.read(path.resolve(plan.gitRepoPath));
+  };
+  checkStorage();
+  if (isControllerHelper) await fsp.mkdir(storage?.resolve(projectPath) ?? projectPath, { recursive: true, mode: 0o700 });
+  checkStorage();
+  await ensureCreationDirectory(storage?.resolve(clubhouseDir(projectPath)) ?? clubhouseDir(projectPath));
+  checkStorage();
   assertAgentMutationAuthority();
   // The Dispatcher's folder and controller-helper store are no repos, so they need no exclude (#2535, #4749). An imported checkout
   // got the managed .gitignore block when it was registered, and its Git runs under the importer's
   // pin, so it is left alone. Anywhere else the repository's own exclude file protects Clubhouse's
   // local files; agent creation never edits a tracked .gitignore (#3623).
-  if (!isDispatcherPath(projectPath) && !isDispatcherHelpersPath(projectPath) && !currentCreationGit()) await ensureLocalExcludes(projectPath, assertAgentMutationAuthority);
+  if (!isDispatcherPath(projectPath) && !isDispatcherHelpersPath(projectPath) && !currentCreationGit()) {
+    await ensureLocalExcludes(storage?.canonical ?? projectPath, () => {
+      assertAgentMutationAuthority();
+      checkStorage();
+    });
+  }
 
   // Access (#2761): the caller's level, else the app's Default access.
   const access = accessForNewAgent(params, projectPath);
@@ -504,6 +543,7 @@ export async function beginDurableCreation(
   // save it. Check here, with nothing reserved or pushed yet and no await
   // between this check and the record's acceptance in writeAgents.
   options.writePrecondition?.check();
+  checkStorage();
   let folderKey: string | undefined;
   let branchReservation: string | undefined;
   if (plan) {
@@ -523,9 +563,7 @@ export async function beginDurableCreation(
     ...(currentCreationGit() && { repositoryImportCreation: { ...currentCreationGit()!.operation } }),
     name,
     color,
-    ...(plan?.scratchDir
-      ? { worktreePath: plan.wtPath }
-      : plan ? { branch: plan.branch, worktreePath: plan.wtPath, branchOwned: false } : {}),
+    ...(plan && { worktreePath: plan.wtPath }),
     createdAt: startedAt,
     ...(options.connectToDispatcher === false && { orchestration: { connectToDispatcher: false } }),
     ...(model && model !== 'default' ? { model } : {}),
@@ -574,20 +612,29 @@ export async function beginDurableCreation(
   agents.push(config);
   try {
     const { writePrecondition } = options;
-    await writeAgents(projectPath, agents, false, undefined, undefined, undefined, writePrecondition && { check: () => writePrecondition.check() });
+    await writeAgents(projectPath, agents, false, undefined, undefined, undefined, (writePrecondition || storage) && {
+      check: () => {
+        writePrecondition?.check();
+        checkStorage();
+      },
+    });
     // With a worktree to make, the record must be on disk before git starts,
     // so a quit mid-create is found on the next launch. Without one there is
     // nothing to clean up, so the usual debounced write is enough.
     if (plan) await flushAgentConfig(projectPath);
   } catch (err) {
-    await removeAgentRecord(projectPath, id).catch(() => { /* telemetry-exempt: the original error is rethrown */ });
+    try {
+      checkStorage();
+      await removeAgentRecord(projectPath, id);
+    } catch { /* telemetry-exempt: the original error is rethrown */ }
     release();
     throw err;
   }
 
   const snapshot = cloneAgent(config);
   // Started here, never left to the caller, so a reservation cannot leak.
-  const done = runDurableCreation(projectPath, snapshot, plan, active, options).finally(release);
+  const done = runDurableCreation(projectPath, snapshot, plan, active, options,
+    !!plan?.gitRepoPath || agents.some(agent => !!(agent.branchStartSha || agent.createdFromCommit)), storage, targetStorage, checkStorage).finally(release);
   // A caller that only wants the id need not handle `done`; failures are logged and reported as events.
   done.catch(() => { /* telemetry-exempt: reported by the creation itself */ });
   return { config: snapshot, done };
@@ -599,9 +646,14 @@ export async function beginDurableCreation(
  * made is never ours (and never cleaned up). `git worktree add` accepts the
  * empty folder. Returns true, or throws when the folder is taken.
  */
-async function claimAgentFolder(wtPath: string, folder: string, mode?: number): Promise<true> {
+async function claimAgentFolder(
+  wtPath: string, folder: string, mode: number | undefined,
+  storage: ReturnType<typeof pinAgentStorage> | undefined, check: () => void,
+): Promise<true> {
   const scope = currentCreationGit();
-  const parent = path.dirname(wtPath);
+  const physical = storage?.resolve(wtPath) ?? wtPath;
+  const parent = path.dirname(physical);
+  check();
   if (mode !== undefined) {
     assertAgentMutationAuthority();
     await fsp.mkdir(parent, { recursive: true, mode });
@@ -620,7 +672,10 @@ async function claimAgentFolder(wtPath: string, folder: string, mode?: number): 
       if (!current.isDirectory() || current.isSymbolicLink() || !sameExactFileIdentity(current, identity)
         || fs.realpathSync.native(parent) !== path.resolve(parent)) throw new Error('Imported worktree parent changed; no folder was created.');
       fs.mkdirSync(wtPath);
-    } else await fsp.mkdir(wtPath, mode !== undefined ? { mode } : undefined);
+    } else {
+      check();
+      await fsp.mkdir(physical, mode !== undefined ? { mode } : undefined);
+    }
   } catch (err) {
     // telemetry-exempt: rethrown below, typed for telemetry.
     if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
@@ -631,12 +686,96 @@ async function claimAgentFolder(wtPath: string, folder: string, mode?: number): 
   return true;
 }
 
+function gitLookupMissing(error: unknown): boolean {
+  const failure = error as { code?: unknown; stderr?: unknown };
+  return failure.code === 1 && !failure.stderr;
+}
+
+/** Only bootstrap a symbolic branch whose files-backend ref is demonstrably absent. */
+async function bootstrapUnbornHead(gitRoot: string, signal: AbortSignal, checkCancelled: () => void): Promise<void> {
+  const run = (args: string[]) => execGitFileAsync(args, gitRoot, undefined, signal);
+  const symbolicHead = ['symbolic-ref', '--quiet', '--no-recurse', 'HEAD'];
+  const ref = (await run(symbolicHead)).trim();
+  if (!ref.startsWith('refs/heads/')) throw new Error('HEAD is not an unborn branch.');
+  await run(['check-ref-format', ref]);
+
+  const backend = await run(['config', '--get', 'extensions.refStorage']).catch(error => {
+    if (!gitLookupMissing(error)) throw error;
+    return 'files';
+  });
+  if (backend.trim() !== 'files') throw new Error('The Git ref storage format could not be verified.');
+  const common = (await run(['rev-parse', '--git-common-dir'])).trimEnd();
+  if (!common || /[\r\n]/.test(common)) throw new Error('Git did not identify its ref directory.');
+  const commonDir = path.resolve(gitRoot, common);
+
+  // Older show-ref --verify conflates missing and broken loose refs. Walk
+  // the files backend without following links, including a dangling leaf.
+  const looseRefAbsent = async () => {
+    if (!(await fsp.stat(commonDir)).isDirectory()) throw new Error('Git ref storage is unavailable.');
+    let current = commonDir;
+    const segments = ref.split('/');
+    for (const name of segments.slice(0, -1)) {
+      current = path.join(current, name);
+      const stat = await orIfMissing(fsp.lstat(current), undefined);
+      if (!stat) return;
+      if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Git ref storage is unavailable.');
+    }
+    if (await orIfMissing(fsp.lstat(path.join(current, segments[segments.length - 1])), undefined)) throw new Error('The HEAD ref exists.');
+  };
+  const assertUnborn = async () => {
+    const packed = path.join(commonDir, 'packed-refs');
+    const packedStat = await orIfMissing(fsp.lstat(packed), undefined);
+    if (packedStat) {
+      if (!packedStat.isFile() || packedStat.isSymbolicLink()) throw new Error('Git packed refs could not be verified.');
+      await fsp.access(packed, fs.constants.R_OK);
+    }
+    // Enumerating all refs distinguishes an empty list (exit 1, no diagnostic)
+    // from a Git lookup failure and includes refs stored only in packed-refs.
+    const refs = await run(['show-ref']).then(output => {
+      if (!output.trim() || output.trimEnd().split(/\r?\n/).some(line => !/^[0-9a-f]{40}(?:[0-9a-f]{24})? refs\/[^ ]+$/.test(line))) {
+        throw new Error('Git returned an unrecognized ref listing.');
+      }
+      return output;
+    }).catch(error => {
+      if (!gitLookupMissing(error)) throw error;
+      return '';
+    });
+    if (refs.split(/\r?\n/).some(line => line.endsWith(` ${ref}`))) throw new Error('The HEAD ref exists.');
+    if ((await run(symbolicHead)).trim() !== ref) throw new Error('HEAD changed during initialization.');
+    await looseRefAbsent();
+  };
+
+  const gitignore = await orIfMissing(fsp.lstat(path.join(gitRoot, '.gitignore')), undefined);
+  if (gitignore && !gitignore.isFile() && !gitignore.isSymbolicLink()) throw new Error('The Git ignore path is not a file.');
+  const prefix = gitignore ? (await run(['rev-parse', '--show-prefix'])).replace(/\r?\n$/, '') : '';
+  const readIndex = () => run(['ls-files', '--stage', '--full-name', '-z', '--', ':/']);
+  await assertUnborn();
+  if (await readIndex()) throw new Error('The index already has staged files.');
+  if (gitignore) {
+    checkCancelled();
+    await run(['add', '--', '.gitignore']);
+    await assertUnborn();
+    const staged = await readIndex();
+    const [entry, ending, unexpected] = staged.split('\0');
+    const separator = entry.indexOf('\t');
+    if (separator < 0 || ending !== '' || unexpected !== undefined
+      || !/^(?:100644|100755|120000) [0-9a-f]+ 0$/.test(entry.slice(0, separator))
+      || entry.slice(separator + 1) !== prefix + '.gitignore') throw new Error('The index changed during initialization.');
+  }
+  checkCancelled();
+  await run(['commit', '--allow-empty', '-m', 'Clubhouse - Initial Commit']);
+}
+
 async function runDurableCreation(
   projectPath: string,
   initial: DurableAgentConfig,
   plan: WorktreePlan | undefined,
   active: ActiveCreation,
   options: DurableCreationRunOptions,
+  expectGit: boolean,
+  storage: ReturnType<typeof pinAgentStorage> | undefined,
+  targetStorage: ReturnType<typeof pinAgentStorage> | undefined,
+  checkStorage: () => void,
 ): Promise<DurableAgentConfig> {
   const id = initial.id;
   const startMs = Date.parse(initial.createdAt) || Date.now();
@@ -648,6 +787,8 @@ async function runDurableCreation(
     assertAgentMutationAuthority();
     options.writePrecondition?.check();
     if (signal.aborted) throw new DurableCreationCancelledError();
+    checkStorage();
+    if (ownsFolder && plan) storage?.read(plan.wtPath);
   };
   /** Update the record; a missing record means it was removed mid-create. */
   const update = async (fn: (agent: DurableAgentConfig) => void, flush = false, writePrecondition?: AgentConfigWritePrecondition) => {
@@ -661,6 +802,7 @@ async function runDurableCreation(
 
   // Heartbeat, so another Clubhouse instance can tell this creation is alive.
   const heartbeat = setInterval(() => {
+    try { checkStorage(); } catch { return; } // A stale root cannot receive a heartbeat.
     void mutateAgentRecord(projectPath, id, (agent) => {
       if (agent.creation?.state === 'creating') agent.creation.heartbeatAt = new Date().toISOString();
     }, { flush: true }).catch(() => { /* telemetry-exempt: a missed beat only shortens the lease */ });
@@ -668,6 +810,20 @@ async function runDurableCreation(
   heartbeat.unref?.();
 
   let ownsFolder = false;
+  let folderIdentity: string | undefined;
+  let injectionConfig = initial;
+  const recordFolderClaim = async () => {
+    checkStorage();
+    if (plan) storage?.read(plan.wtPath);
+    folderIdentity = currentCreationGit() || !plan ? undefined : agentFolderIdentity(plan.wtPath);
+    if (!currentCreationGit() && !folderIdentity) throw new Error('The claimed agent folder could not be verified.');
+    await update((agent) => {
+      if (agent.creation) {
+        agent.creation.folderOwned = true;
+        if (folderIdentity) agent.creation.folderIdentity = folderIdentity;
+      }
+    }, true);
+  };
   let branchOwned = false;
   let branchStartSha: string | undefined;
   emit('config_created', cloneAgent(initial));
@@ -676,34 +832,36 @@ async function runDurableCreation(
     if (plan) {
       checkCancelled();
       if (plan.scratchDir) {
-        ownsFolder = await claimAgentFolder(plan.wtPath, plan.folder, 0o700);
-        await update((agent) => { if (agent.creation) agent.creation.folderOwned = true; }, true);
+        ownsFolder = await claimAgentFolder(plan.wtPath, plan.folder, 0o700, storage, checkCancelled);
+        await recordFolderClaim();
       } else {
         const { wtPath, branch, branchFrom } = plan;
-        const gitRoot = plan.gitRepoPath ?? projectPath;
-        const hasGit = await creationInsideGitRepo(gitRoot);
+        const gitRoot = targetStorage?.canonical ?? plan.gitRepoPath ?? storage?.canonical ?? projectPath;
+        const hasGit = await creationInsideGitRepo(gitRoot, expectGit, signal);
+        checkCancelled();
         if (plan.gitRepoPath && !hasGit) {
           throw tagError(new Error('Target project is not a git repository, so a helper cannot get a worktree there.'), 'validation');
         }
         if (hasGit) {
           // Ensure repo has at least one commit (required for branching/worktrees)
           try {
-            await execGitFileAsync(['rev-parse', 'HEAD'], gitRoot);
+            await execGitFileAsync(currentCreationGit() ? ['rev-parse', 'HEAD'] : ['rev-parse', '--verify', '--quiet', 'HEAD'], gitRoot, undefined, signal);
           } catch (error) {
             if (currentCreationGit()) throw error;
-            // Empty repo with no commits — bootstrap with an initial commit
-            // Include a .gitignore that is already there
-            appLog('core:agent-config', 'info', 'Empty repository detected, creating initial commit for worktree support', {
-              meta: { agentName: initial.name, projectPath: gitRoot },
-            });
+            checkCancelled();
+            const fail = (cause: unknown) => {
+              const reason = gitCreationFailureDetail(cause) ?? 'Git could not verify HEAD or initialize an unborn branch.';
+              appLog('core:agent-config', 'warn', 'Agent creation could not establish a base commit', { meta: { reason } });
+              return tagError(new Error(`${reason} Check the checkout and try again.`), 'worktree_failed');
+            };
+            if (!gitLookupMissing(error)) {
+              throw fail(error);
+            }
             try {
-              const gitignorePath = path.join(gitRoot, '.gitignore');
-              if (await pathExists(gitignorePath)) {
-                await execGitFileAsync(['add', '--', '.gitignore'], gitRoot);
-              }
-              await execGitFileAsync(['commit', '--allow-empty', '-m', 'Clubhouse - Initial Commit'], gitRoot);
-            } catch (commitErr) {
-              logFailure('core:agent-config', 'Failed to create initial commit in empty repository', commitErr, { agentName: initial.name, projectPath: gitRoot });
+              await bootstrapUnbornHead(gitRoot, signal, checkCancelled);
+            } catch (cause) {
+              checkCancelled();
+              throw fail(gitCreationFailureDetail(cause) ? cause : error);
             }
           }
           checkCancelled();
@@ -723,6 +881,7 @@ async function runDurableCreation(
               : 'Could not find the current commit to start the branch from.'), branchFrom !== undefined ? 'validation' : 'worktree_failed');
           }
 
+          checkCancelled();
           let createdFromCommit: string | undefined = sha;
           try {
             await execGitFileAsync(['branch', '--no-track', '--', branch, sha], gitRoot, undefined, signal);
@@ -733,7 +892,7 @@ async function runDurableCreation(
             if (currentCreationGit()) throw err;
             if (plan.branchNamed || branchFrom !== undefined) {
               // Until there is an explicit adopt mode, a named or based branch must be new.
-              throw tagError(new Error(`Could not create the branch "${branch}": ${errorText(err).trim()}. Choose a branch name that does not exist yet.`), 'validation');
+              throw tagError(new Error(`Could not create the branch "${branch}": ${gitCreationFailureDetail(err) ?? 'Git refused the branch request'}. Check the repository and choose an available branch name.`), 'validation');
             }
             // The default <folder>/standby branch may already exist; the worktree reuses it, but it is not ours to delete.
             // Record the existing branch's tip as the starting commit for dispose checks (#5883).
@@ -747,36 +906,42 @@ async function runDurableCreation(
             }
           }
           // Record ownership for good before the slow step, so cleanup after a quit (and any later delete) knows.
-          await update((agent) => {
+          const branchConfig = await update((agent) => {
+            agent.branch = branch;
             agent.branchOwned = branchOwned;
             if (branchStartSha) agent.branchStartSha = branchStartSha;
             else delete agent.branchStartSha;
             if (createdFromCommit) agent.createdFromCommit = createdFromCommit;
             else delete agent.createdFromCommit;
           }, true);
+          injectionConfig = { ...initial, branch: branchConfig.branch, branchOwned: branchConfig.branchOwned };
           checkCancelled();
 
-          ownsFolder = await claimAgentFolder(wtPath, plan.folder, plan.controllerHelperDir ? 0o700 : undefined);
+          ownsFolder = await claimAgentFolder(wtPath, plan.folder, plan.controllerHelperDir ? 0o700 : undefined, storage, checkCancelled);
           // Saved before the slow step, so recovery after a quit removes only a folder this creation made.
-          await update((agent) => { if (agent.creation) agent.creation.folderOwned = true; }, true);
+          await recordFolderClaim();
           checkCancelled();
           try {
+            storage?.read(wtPath);
             // Only spanned under an active agent create flow (Phase 4), never orphaned.
-            await stepUnderFlow('clubhouse.git.worktree_add', () => trackOperation('git worktree add', () => execGitFileAsync(['worktree', 'add', '--', wtPath, branch], gitRoot, undefined, signal)));
+            await stepUnderFlow('clubhouse.git.worktree_add', () => trackOperation('git worktree add', () => execGitFileAsync(['worktree', 'add', '--', storage?.resolve(wtPath) ?? wtPath, branch], gitRoot, undefined, signal)));
           } catch (err) {
             checkCancelled();
-            const errMsg = errorText(err);
+            const errMsg = gitCreationFailureDetail(err) ?? 'Git refused to add the worktree.';
             appLog('core:agent-config', 'error', 'Git worktree creation failed', {
-              meta: { agentName: initial.name, branch, worktreePath: wtPath, error: errMsg },
+              meta: { agentId: id, reason: errMsg },
             });
             throw tagError(new Error(
               `Failed to create git worktree for "${plan.folder}": ${errMsg}. ` +
               `The branch "${branch}" may already be checked out elsewhere, or the path may conflict with an existing worktree. ` +
-              'Run `git worktree list` and `git worktree prune` to investigate.'
+              'Run `git worktree list` to investigate.'
             ), 'worktree_failed');
           }
         } else {
-          ownsFolder = await claimAgentFolder(wtPath, plan.folder);
+          if (plan.branchNamed || branchFrom !== undefined) throw new Error('Branch options require a Git checkout.');
+          checkCancelled();
+          ownsFolder = await claimAgentFolder(wtPath, plan.folder, undefined, storage, checkCancelled);
+          await recordFolderClaim();
         }
       }
       checkCancelled();
@@ -791,7 +956,7 @@ async function runDurableCreation(
     if (options.inject) {
       checkCancelled();
       try {
-        await options.inject(cloneAgent(initial));
+        await options.inject(cloneAgent(injectionConfig));
       } catch (err) {
         // telemetry-exempt: injection is best effort, like the project defaults above; logged. A required one fails the creation below.
         appLog('core:agent-config', 'warn', 'Failed to inject config into the new agent', {
@@ -809,6 +974,17 @@ async function runDurableCreation(
     emit('ready', ready);
     return ready;
   } catch (err) {
+    // A different root must not receive even a failure-record write. The
+    // original record is retained for interrupted-creation recovery.
+    const checkRecoveryStorage = () => {
+      try {
+        checkStorage();
+      } catch {
+        // telemetry-exempt: a path-free recovery message is returned to the caller
+        throw new Error('Agent storage changed during creation. Restore the original folder and reopen the project to review the interrupted creation.');
+      }
+    };
+    checkRecoveryStorage();
     const cancelled = signal.aborted || err instanceof DurableCreationCancelledError;
     if (currentCreationGit()?.preserveOnFailure) {
       const reason = 'Imported agent creation did not finish. Its record, partial worktree and branch are preserved for inspection. Do not repeat creation or delete user-modified content as recovery.';
@@ -816,11 +992,41 @@ async function runDurableCreation(
       emit('failed', failed ?? undefined, reason);
       throw err;
     }
+    let cleaned = true;
     if (plan) {
-      await cleanupPartialWorktree(plan.gitRepoPath ?? projectPath, { id, wtPath: plan.wtPath, ownsFolder, branch: plan.branch, branchOwned, branchStartSha });
+      cleaned = await cleanupPartialWorktree(targetStorage?.canonical ?? plan.gitRepoPath ?? storage?.canonical ?? projectPath, { id, wtPath: plan.wtPath, ownsFolder, folderIdentity, branch: plan.branch, branchOwned, branchStartSha }, options.writePrecondition && (() => options.writePrecondition?.check()), storage && checkStorage);
+      checkRecoveryStorage();
       if (plan.controllerHelperDir && plan.controllerHelperDir !== plan.wtPath && isInsideDispatcherHelpersDir(plan.controllerHelperDir)) {
-        await fsp.rm(plan.controllerHelperDir, { recursive: true, force: true }).catch(() => { /* telemetry-exempt: best-effort cleanup */ });
+        try {
+          removeEmptyAgentFolder(plan.controllerHelperDir, () => {
+            assertAgentMutationAuthority();
+            options.writePrecondition?.check();
+            checkStorage();
+          });
+        } catch {
+          cleaned = false;
+        }
       }
+    }
+    if (!cleaned) {
+      checkRecoveryStorage();
+      const reason = `${cancelled ? 'Agent creation was cancelled.' : 'Agent creation failed.'} Cleanup was incomplete. The agent record was kept so you can review its folder and branch.`;
+      const failed = await mutateAgentRecord(projectPath, id, (agent) => {
+        markCreationFailed(agent, reason, true);
+        if (agent.creation) {
+          if (ownsFolder) {
+            agent.creation.folderOwned = true;
+            if (folderIdentity) agent.creation.folderIdentity = folderIdentity;
+          }
+        }
+        if (branchOwned && plan) {
+          agent.branch = plan.branch;
+          agent.branchOwned = true;
+          agent.branchStartSha = branchStartSha;
+        }
+      }, { flush: true });
+      emitCreationEvent(projectPath, id, 'failed', startMs, failed ?? undefined, reason);
+      throw new Error(reason);
     }
     // A record that is removed is always announced, even for a creation that
     // sends no other stages: a window that saw it through a config change
@@ -847,13 +1053,18 @@ async function runDurableCreation(
 }
 
 /** The worktree and any branch Clubhouse made are gone; a later delete must not touch anything. */
-function markCreationFailed(agent: DurableAgentConfig, reason: string): void {
+function markCreationFailed(agent: DurableAgentConfig, reason: string, preserve = false): void {
+  if (preserve && agent.creation) {
+    const { owner: _owner, heartbeatAt: _beat, ...rest } = agent.creation;
+    agent.creation = { ...rest, state: 'failed', stage: 'failed', reason, cleanupPending: true };
+    return;
+  }
   delete agent.worktreePath;
   delete agent.branch;
   delete agent.branchOwned;
   delete agent.branchStartSha;
   delete agent.createdFromCommit;
-  const { owner: _owner, heartbeatAt: _beat, folderOwned: _folder, ...rest } = agent.creation ?? { startedAt: agent.createdAt, state: 'failed' as const };
+  const { owner: _owner, heartbeatAt: _beat, folderOwned: _folder, folderIdentity: _identity, ...rest } = agent.creation ?? { startedAt: agent.createdAt, state: 'failed' as const };
   agent.creation = { ...rest, state: 'failed', stage: 'failed', reason };
 }
 
@@ -926,20 +1137,29 @@ export async function recoverInterruptedCreations(projectPath: string): Promise<
     appLog('core:agent-config', 'warn', 'Cleaning up an agent creation interrupted by a quit', {
       meta: { projectPath, agentId: id, worktreePath, branch },
     });
-    await cleanupPartialWorktree(projectPath, {
+    const ownsFolder = agent.creation?.folderOwned === true && !!worktreePath && isOwnAgentFolder(projectPath, worktreePath);
+    const stillCurrent = () => {
+      const record = configCache.get(projectPath)?.agentsById.get(id);
+      if (record !== agent || !isInterruptedCreation(record)) throw new Error('The interrupted creation changed.');
+    };
+    const cleaned = (agent.creation?.folderOwned !== true || ownsFolder) && await cleanupPartialWorktree(
+      agent.controllerHelper && agent.targetProjectPath ? agent.targetProjectPath : projectPath, {
       id,
       wtPath: worktreePath,
-      ownsFolder: agent.creation?.folderOwned === true && !!worktreePath && isOwnAgentFolder(projectPath, worktreePath),
+      ownsFolder,
+      folderIdentity: agent.creation?.folderIdentity,
       branch,
       branchOwned: agent.branchOwned === true,
       branchStartSha: agent.branchStartSha,
-    });
+    }, stillCurrent);
+    const reason = cleaned ? INTERRUPTED_CREATION_REASON
+      : 'Agent creation was interrupted. Cleanup was incomplete. Review the retained folder and branch before trying again.';
     const updated = await mutateAgentRecord(projectPath, id, (record) => {
-      if (isInterruptedCreation(record) && record.creation) markCreationFailed(record, INTERRUPTED_CREATION_REASON);
+      if (isInterruptedCreation(record) && record.creation) markCreationFailed(record, reason, !cleaned);
     }, { flush: true });
-    if (updated?.creation?.state === 'failed' && updated.creation.reason === INTERRUPTED_CREATION_REASON) {
+    if (updated?.creation?.state === 'failed' && updated.creation.reason === reason) {
       recovered.push(id);
-      emitCreationEvent(projectPath, id, 'failed', Date.parse(updated.createdAt) || Date.now(), updated, INTERRUPTED_CREATION_REASON);
+      emitCreationEvent(projectPath, id, 'failed', Date.parse(updated.createdAt) || Date.now(), updated, reason);
     }
   }
   return recovered;

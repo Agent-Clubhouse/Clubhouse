@@ -28,8 +28,21 @@ vi.mock('electron', () => {
   };
 });
 
+const folderInventory = vi.hoisted(() => ({
+  projects: vi.fn(),
+  review: vi.fn(),
+  reserved: vi.fn(),
+  saved: vi.fn(),
+  cached: vi.fn(),
+}));
+vi.mock('../services/agent-folder-review', () => ({ reviewUntrackedAgentFolders: folderInventory.review }));
+vi.mock('../services/agent-durable-creation', () => ({ reservedAgentFolders: folderInventory.reserved }));
+vi.mock('../services/agent-config-queries', () => ({
+  peekDurableConfigsChecked: folderInventory.saved, peekCachedDurableConfigs: folderInventory.cached,
+}));
 vi.mock('../services/project-store', () => ({
   list: vi.fn(() => []),
+  peekProjectsChecked: folderInventory.projects,
   add: vi.fn((dirPath: string) => ({ id: 'proj_1', name: 'test', path: dirPath })),
   addProject: vi.fn((dirPath: string) => ({ project: { id: 'proj_1', name: 'test', path: dirPath }, created: true })),
   canonicalProjectPath: vi.fn((dirPath: string) => dirPath),
@@ -159,6 +172,7 @@ describe('project-handlers', () => {
       IPC.PROJECT.READ_ICON,
       IPC.PROJECT.PICK_IMAGE,
       IPC.PROJECT.SAVE_CROPPED_ICON,
+      IPC.PROJECT.REVIEW_AGENT_FOLDERS,
       IPC.PROJECT.LIST_CLUBHOUSE_FILES,
       IPC.PROJECT.RESET_PROJECT,
       IPC.PROJECT.READ_LAUNCH_WRAPPER,
@@ -495,6 +509,23 @@ describe('project-handlers', () => {
 
     expect(projectStore.saveCroppedIcon).toHaveBeenCalledWith('proj_1', dataUrl);
     expect(result).toBe('icon_proj_1.png');
+  });
+
+  it('reviews folders only under the registered project selected by id', async () => {
+    const project = { id: 'proj-1', path: '/synthetic/project' };
+    folderInventory.projects.mockResolvedValue({ readable: true, projects: [project] });
+    folderInventory.saved.mockResolvedValue({ readable: true, agents: [] });
+    folderInventory.cached.mockReturnValue({ state: 'unloaded', current: () => true });
+    folderInventory.reserved.mockReturnValue([]);
+    folderInventory.review.mockImplementation(async (_path: string, tracked: () => Promise<Set<string> | null>) => {
+      expect(await tracked()).toEqual(new Set());
+      return { rows: [], complete: true };
+    });
+    const handler = handlers.get(IPC.PROJECT.REVIEW_AGENT_FOLDERS)!;
+    await expect(handler({}, '/synthetic/unregistered')).rejects.toThrow('local project could not be verified');
+    expect(folderInventory.review).not.toHaveBeenCalled();
+    await expect(handler({}, project.id)).resolves.toEqual({ rows: [], complete: true });
+    expect(assertAllowedPath).toHaveBeenCalledWith(project.path, { redactPath: true });
   });
 
   // --- LIST_CLUBHOUSE_FILES ---

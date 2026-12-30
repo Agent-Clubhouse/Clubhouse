@@ -1,3 +1,4 @@
+import { agentFolderKind, reviewPlainAgentFolder, plainFolderReviewMessage } from './agent-folder-review';
 /**
  * What deleting an agent would lose: uncommitted files and commits that are
  * saved nowhere else, in its worktree, on its branch and in the temporary
@@ -84,7 +85,9 @@ async function commitSha(rev: string, cwd: string): Promise<string | null> {
  */
 export async function probeGitWorkTree(dir: string): Promise<boolean> {
   try {
-    return (await execGitFileAsync(['rev-parse', '--is-inside-work-tree'], dir)).trim() === 'true';
+    const status = (await execGitFileAsync(['rev-parse', '--is-inside-work-tree'], dir)).trim();
+    if (status === 'true') return true;
+    throw new Error(status === 'false' ? 'Git found a repository outside its worktree.' : 'Git returned an unexpected worktree status.');
   } catch (err) {
     if (/not a git repository/i.test(errorText(err))) return false;
     throw err;
@@ -101,10 +104,13 @@ function agentGitRoot(projectPath: string, agent: DurableAgentConfig): string | 
  * The local branches deleting an agent deletes or leaves without a worktree:
  * its recorded branch and the branch its worktree has checked out.
  */
-export async function branchesDisposedWith(agent: DurableAgentConfig): Promise<string[]> {
+export async function branchesDisposedWith(agent: DurableAgentConfig, projectPath?: string): Promise<string[]> {
   const names = agent.branch ? [agent.branch] : [];
   const wt = agent.worktreePath;
-  const checkedOut = wt && await pathExists(path.join(wt, '.git')) ? await checkedOutBranch(wt) : undefined;
+  const kind = projectPath ? await agentFolderKind(projectPath, agent, 'inspect-linked') : undefined;
+  if (kind === 'plain') return [];
+  const checkout = kind === 'git' || kind === undefined && wt && await pathExists(path.join(wt, '.git'));
+  const checkedOut = wt && checkout ? await checkedOutBranch(wt) : undefined;
   return checkedOut === undefined ? names : [...names, checkedOut];
 }
 
@@ -348,10 +354,12 @@ async function mergeBase(remoteDefault: RemoteDefaultBranch | null, parentBranch
   return name === null ? null : { ref: `refs/heads/${name}`, name };
 }
 
-async function ownWork(gitRoot: string, agent: DurableAgentConfig, parentBranch: string | undefined, alsoDisposed: string[]): Promise<HelperDisposeChecks> {
+async function ownWork(gitRoot: string, agent: DurableAgentConfig, wtExists: boolean, parentBranch: string | undefined, alsoDisposed: string[]): Promise<HelperDisposeChecks> {
   const wt = agent.worktreePath;
-  const wtExists = !!wt && await pathExists(wt);
-  if (wtExists && !(await pathExists(path.join(wt, '.git')))) throw new Error(`${wt} is not a git worktree`);
+
+  // With neither a worktree nor a recorded branch there is no own Git work
+  // to check. The caller still checks for worktrees in the agent's scratch.
+  if (!wtExists && !agent.branch) return nothingLost();
   // No worktree and no repository: nothing on disk to lose.
   if (!wtExists && !(await probeGitWorkTree(gitRoot))) return nothingLost();
   const cwd = wtExists ? wt : gitRoot;
@@ -383,11 +391,18 @@ export async function workLostWith(
   projectPath: string, agent: DurableAgentConfig, parentBranch: string | undefined, alsoDisposed: string[],
 ): Promise<HelperDisposeChecks> {
   const gitRoot = agentGitRoot(projectPath, agent);
+  const kind = await agentFolderKind(projectPath, agent, 'inspect-linked');
+  if (kind === 'git' && agent.creation?.cleanupPending) {
+    return { ...nothingLost(), error: agent.creation.reason ?? 'This interrupted checkout requires manual review.' };
+  }
+  const plain = kind === 'plain' && agent.worktreePath ? await reviewPlainAgentFolder(agent.worktreePath) : undefined;
+  const blocked = plain && plainFolderReviewMessage(plain);
+  if (blocked) return { dirty: plain!.entries.length, unpushed: 0, unmerged: null, error: blocked };
   if (!gitRoot) return nothingLost();
-  const checks = await ownWork(gitRoot, agent, parentBranch, alsoDisposed);
+  const checks = kind === 'plain' ? nothingLost() : await ownWork(gitRoot, agent, kind === 'git', parentBranch, alsoDisposed);
   const worktrees = await listScratchWorktrees(gitRoot, agent.id);
   if (worktrees.length === 0) return checks;
-  const doomed = [...await branchesDisposedWith(agent), ...alsoDisposed];
+  const doomed = [...await branchesDisposedWith(agent, projectPath), ...alsoDisposed];
   const scratch: ScratchWorktreeAtRisk[] = [];
   for (const worktree of worktrees) {
     const found = await scratchWorkAtRisk(worktree, gitRoot, doomed);
@@ -508,7 +523,7 @@ export async function removeScratchWorktrees(
     if (!gitRoot) return scratch;
     worktrees = await listScratchWorktrees(gitRoot, agent.id);
     if (worktrees.length === 0) return scratch;
-    doomed = await branchesDisposedWith(agent);
+    doomed = await branchesDisposedWith(agent, projectPath);
   } catch (err) {
     // telemetry-exempt: logged; nothing is removed
     kept(dir, errorText(err));

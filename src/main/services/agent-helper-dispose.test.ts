@@ -1,5 +1,8 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import type { DurableAgentConfig, HelperDisposeChecks } from '../../shared/types';
 import type { ScratchDirectory } from './agent-scratch';
 import type { WorktreeWitness } from './clubhouse-delivered-files';
@@ -24,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   cleanAgentScratch: vi.fn<(scratch: ScratchDirectory) => Promise<void>>(),
   workLostWith: vi.fn<(projectPath: string, agent: DurableAgentConfig, parentBranch: string | undefined, alsoDisposed: string[]) => Promise<HelperDisposeChecks>>(),
   removeAgentWorktree: vi.fn<(projectPath: string, agent: DurableAgentConfig, admitted?: WorktreeWitness | null) => Promise<unknown>>(),
+  assertAgentFolderRemovalReady: vi.fn<(projectPath: string, agent: DurableAgentConfig, alsoDeletedBranches?: string[]) => Promise<void>>(),
   witnessWorktree: vi.fn<(wt: string) => Promise<WorktreeWitness | null>>(),
   assertDeleteReview: vi.fn<(projectPath: string, agentId: string) => Promise<void>>(),
   noteDeleteReviewEffect: vi.fn<() => void>(),
@@ -36,6 +40,10 @@ const mocks = vi.hoisted(() => ({
   listHelpersEverywhere: vi.fn<(projectPath: string, agentId: string, opts?: { recursive?: boolean }) => Promise<Array<{ projectPath: string; config: DurableAgentConfig }>>>(),
 }));
 
+vi.mock('./agent-folder-review', async original => ({
+  ...await original<typeof import('./agent-folder-review')>(),
+  agentFolderKind: vi.fn(async (): Promise<'git' | 'missing' | 'plain'> => 'git'),
+}));
 vi.mock('./agent-config-queries', () => ({
   getDurableConfig: mocks.getDurableConfig,
   peekDurableConfigs: mocks.peekDurableConfigs,
@@ -68,8 +76,10 @@ vi.mock('./agent-loss-checks', () => ({
 vi.mock('./agent-scratch-cleanup', () => ({ cleanAgentScratch: mocks.cleanAgentScratch }));
 vi.mock('./agent-worktree-removal', () => ({
   removeAgentWorktree: mocks.removeAgentWorktree,
+  assertAgentFolderRemovalReady: mocks.assertAgentFolderRemovalReady,
 }));
 vi.mock('./clubhouse-delivered-files', () => ({
+  readDeliveredFiles: vi.fn(async () => new Map()),
   witnessWorktree: mocks.witnessWorktree,
 }));
 vi.mock('./delete-review-guard', () => ({
@@ -96,6 +106,7 @@ vi.mock('./helper-index', () => ({
 }));
 
 import { AgentNotFoundError } from './agent-errors';
+import { agentFolderKind } from './agent-folder-review';
 import {
   disposeHelper,
   getDisposeChecks,
@@ -163,6 +174,7 @@ beforeEach(() => {
   mocks.removeScratchWorktrees.mockResolvedValue(undefined);
   mocks.workLostWith.mockResolvedValue(CLEAN_CHECKS);
   mocks.removeAgentWorktree.mockResolvedValue({ status: 'removed' });
+  mocks.assertAgentFolderRemovalReady.mockResolvedValue(undefined);
   mocks.witnessWorktree.mockImplementation(async (wt) => makeWitness(wt));
   mocks.assertDeleteReview.mockResolvedValue(undefined);
   mocks.noteDeleteReviewEffect.mockImplementation(() => undefined);
@@ -387,6 +399,28 @@ describe('getDisposeChecks', () => {
     expect(mocks.workLostWith).toHaveBeenCalledWith(PROJECT, rootAgent, undefined, []);
   });
 
+  it('asks whether a missing folder can be removed, keeping the counts when it cannot', async () => {
+    const agent = makeAgent();
+    const counts: HelperDisposeChecks = { dirty: 1, unpushed: 2, unmerged: 3 };
+    mocks.peekDurableConfigs.mockResolvedValue([agent]);
+    mocks.workLostWith.mockResolvedValue(counts);
+    vi.mocked(agentFolderKind).mockResolvedValueOnce('missing');
+    mocks.assertAgentFolderRemovalReady.mockRejectedValueOnce(new Error('Fixed refusal.'));
+
+    expect(await getDisposeChecks(PROJECT, 'h1', { alsoDeleted: ['sibling/standby'] }))
+      .toEqual({ ...counts, error: 'Fixed refusal.' });
+    expect(mocks.assertAgentFolderRemovalReady).toHaveBeenCalledWith(PROJECT, agent, ['sibling/standby']);
+  });
+
+  it('leaves present folders and checks that already failed to the loss checks', async () => {
+    mocks.peekDurableConfigs.mockResolvedValue([makeAgent()]);
+    expect(await getDisposeChecks(PROJECT, 'h1')).toEqual(CLEAN_CHECKS);
+
+    mocks.workLostWith.mockResolvedValue({ ...CLEAN_CHECKS, error: 'interrupted' });
+    expect(await getDisposeChecks(PROJECT, 'h1')).toEqual({ ...CLEAN_CHECKS, error: 'interrupted' });
+    expect(mocks.assertAgentFolderRemovalReady).not.toHaveBeenCalled();
+  });
+
   it('fails closed when workLostWith throws', async () => {
     mocks.peekDurableConfigs.mockResolvedValue([makeAgent()]);
     mocks.workLostWith.mockRejectedValue(new Error('git status failed'));
@@ -394,6 +428,29 @@ describe('getDisposeChecks', () => {
     expect(await getDisposeChecks(PROJECT, 'h1')).toEqual({
       dirty: 0, unpushed: 0, unmerged: null, error: "couldn't check, git status failed",
     });
+  });
+});
+
+describe('cascade over a missing folder that cannot be removed', () => {
+  it.each([false, true])('blocks every helper before any effect (force: %s)', async force => {
+    const parent = makeAgent({ id: 'parent-1', parentAgentId: undefined, worktreePath: undefined });
+    const clean = makeAgent({ id: 'h1', name: 'Clean' });
+    const stale = makeAgent({ id: 'h2', name: 'Stale', branch: 'h2/standby', worktreePath: WT_2 });
+    const reused = makeAgent({ id: 'h3', name: 'Reused', branch: 'shared/work', branchOwned: false });
+    mocks.peekDurableConfigs.mockResolvedValue([parent, clean, stale, reused]);
+    mocks.listHelpersEverywhere.mockResolvedValue([clean, stale, reused].map((config) => ({ projectPath: PROJECT, config })));
+    vi.mocked(agentFolderKind).mockImplementation(async (_project, agent) => (agent.id === 'h2' ? 'missing' : 'git'));
+    mocks.assertAgentFolderRemovalReady.mockRejectedValue(new Error('Fixed refusal.'));
+
+    const result = await resolveHelpersForDelete(PROJECT, 'parent-1', 'dispose', { force });
+
+    expect(result).toMatchObject({ ok: false, blocked: [{ agentId: 'h2', checks: { error: 'Fixed refusal.' } }] });
+    // A reused branch is never deleted, so it is not treated as gone.
+    expect(mocks.assertAgentFolderRemovalReady).toHaveBeenCalledWith(PROJECT, stale, ['h1/standby', 'h2/standby']);
+    expect(mocks.stopDurableCreation).not.toHaveBeenCalled();
+    expect(mocks.removeScratchWorktrees).not.toHaveBeenCalled();
+    expect(mocks.removeAgentWorktree).not.toHaveBeenCalled();
+    expect(mocks.writeAgents).not.toHaveBeenCalled();
   });
 });
 
@@ -443,6 +500,44 @@ describe('disposeHelper', () => {
     });
     expect(mocks.removeAgentWorktree).not.toHaveBeenCalled();
     expect(mocks.evalStoreDispose).not.toHaveBeenCalled();
+  });
+
+  it('holds a plain helper with unverified files when either it or its parent is force-disposed', async () => {
+    const project = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'plain-helper-dispose-')));
+    try {
+      const worktreePath = path.join(project, '.clubhouse', 'agents', 'h1');
+      fs.mkdirSync(worktreePath, { recursive: true });
+      const files = { '.mcp.json': '{"custom":true}', 'user.txt': 'Keep this work' };
+      for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(worktreePath, name), content);
+      const agent = makeAgent({ branch: undefined, worktreePath });
+      const parent = makeAgent({ id: 'parent-1', parentAgentId: undefined, worktreePath: undefined });
+      mocks.readAgents.mockResolvedValue([parent, agent]);
+      mocks.peekDurableConfigs.mockResolvedValue([parent, agent]);
+      mocks.listHelpersEverywhere.mockResolvedValue([{ projectPath: project, config: agent }]);
+      const actualFolderReview = await vi.importActual<typeof import('./agent-folder-review')>('./agent-folder-review');
+      const actualLossChecks = await vi.importActual<typeof import('./agent-loss-checks')>('./agent-loss-checks');
+      vi.mocked(agentFolderKind).mockImplementationOnce(actualFolderReview.agentFolderKind)
+        .mockImplementationOnce(actualFolderReview.agentFolderKind)
+        .mockImplementationOnce(actualFolderReview.agentFolderKind)
+        .mockImplementationOnce(actualFolderReview.agentFolderKind);
+      mocks.workLostWith.mockImplementation(actualLossChecks.workLostWith);
+
+      const result = await disposeHelper(project, agent.id, { force: true });
+      expect(result).toMatchObject({ ok: false, checks: { dirty: 2, unmerged: null } });
+      const recovery = result.checks?.error;
+      expect(recovery).toContain('".mcp.json"');
+      expect(recovery).toContain('"user.txt"');
+      expect(recovery).toContain('Move or back up');
+      const cascade = await resolveHelpersForDelete(project, parent.id, 'dispose', { force: true });
+      expect(cascade).toMatchObject({ ok: false, blocked: [{ agentId: agent.id, name: agent.name, checks: { error: recovery } }] });
+      expect(mocks.stopDurableCreation).not.toHaveBeenCalled();
+      expect(mocks.removeScratchWorktrees).not.toHaveBeenCalled();
+      expect(mocks.removeAgentWorktree).not.toHaveBeenCalled();
+      expect(mocks.writeAgents).not.toHaveBeenCalled();
+      for (const [name, content] of Object.entries(files)) expect(fs.readFileSync(path.join(worktreePath, name), 'utf8')).toBe(content);
+    } finally {
+      removeTestTempDirSync(project);
+    }
   });
 
   it('blocks disposal on work at risk without force and lists scratch worktree paths when present', async () => {

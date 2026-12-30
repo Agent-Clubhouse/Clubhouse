@@ -1,5 +1,6 @@
 /** What a repository is and where it stands: its folders, worktrees, branches, commits and remote. */
 import * as fs from 'fs';
+import { projectGitEnv } from './project-git-env';
 import * as path from 'path';
 import type { GitOp } from '../../shared/telemetry/attributes';
 import { GitWorktreeEntry } from '../../shared/types';
@@ -23,19 +24,39 @@ export async function resolveRepoTopRoot(dirPath: string, op: GitOp): Promise<st
  * Uses `git rev-parse --is-inside-work-tree` which naturally walks up parent
  * directories, so a project that is a subfolder of a repo is correctly detected.
  */
-export async function isInsideGitRepo(dirPath: string): Promise<boolean> {
-  return (await tryGitExec(['rev-parse', '--is-inside-work-tree'], dirPath, 'other')) === 'true';
+export async function isInsideGitRepo(dirPath: string, discoverFromDirectory = false): Promise<boolean> {
+  return (await tryGitExec(['rev-parse', '--is-inside-work-tree'], dirPath, 'other', false, false, discoverFromDirectory ? projectGitEnv() : undefined)) === 'true';
 }
 
 /** Status reads must distinguish a missing repository from an unavailable probe. */
-export async function probeGitRepo(dirPath: string, coalesceReads = false): Promise<{ inside: boolean } | { error: GitFailure }> {
+export async function probeGitRepo(dirPath: string, coalesceReads = false, discoverFromDirectory = false): Promise<
+  { inside: boolean; outsideWorktree?: true } | { error: GitFailure; detail?: string }
+> {
   try {
-    const out = await gitExec(['rev-parse', '--is-inside-work-tree'], dirPath, undefined, 'other', undefined, false, coalesceReads);
-    return { inside: out.trim() === 'true' };
+    const out = await gitExec(['rev-parse', '--is-inside-work-tree'], dirPath, undefined, 'other', undefined, false, coalesceReads, discoverFromDirectory ? projectGitEnv() : undefined);
+    if (out.trim() === 'true') return { inside: true };
+    if (out.trim() === 'false') return { inside: false, outsideWorktree: true };
+    return { error: { errorType: 'nonzero_exit', timedOut: false }, detail: 'Git returned an unexpected worktree status.' };
   } catch (error) {
     const failure = classifyGitFailure(error);
-    return failure.errorType === 'not_a_repo' ? { inside: false } : { error: failure };
+    if (failure.errorType === 'not_a_repo' && typeof (error as { code?: unknown } | null)?.code !== 'string') return { inside: false };
+    const detail = gitCreationFailureDetail(error);
+    return { error: failure, ...(detail && { detail }) };
   }
+}
+
+/** Closed diagnostic strings. Raw Git output can include paths, config contents, and credentials. */
+export function gitCreationFailureDetail(error: unknown): string | undefined {
+  const { code, stderr } = (error ?? {}) as { code?: string | number; stderr?: string };
+  if (code === 'ENOENT') return 'Git could not start because the executable or working directory is missing.';
+  if (code === 'EACCES' || code === 'EPERM') return 'Permission to run Git or read the repository was denied.';
+  if (/dubious ownership/i.test(stderr ?? '')) return 'Git refused the repository because of its ownership.';
+  if (/bad config|bad line|invalid gitfile|invalid ref|corrupt|unable to resolve reference/i.test(stderr ?? '')) return 'Git reported invalid repository configuration or metadata.';
+  if (/\.lock\b|unable to lock/i.test(stderr ?? '')) return 'Git reported a lock conflict.';
+  if (/already (checked out|used by worktree)/i.test(stderr ?? '')) return 'Git reported that the branch is already checked out.';
+  if (/branch .*already exists/i.test(stderr ?? '')) return 'Git reported that the branch already exists.';
+  if (/permission denied|operation not permitted/i.test(stderr ?? '')) return 'Git reported a repository permission error.';
+  return undefined;
 }
 
 /**
@@ -58,8 +79,8 @@ export async function probeRepoTopLevel(dirPath: string): Promise<{ top: string 
  * work tree. Every worktree of one repository gives the same answer, so two
  * projects with the same common dir are the same repository (#2511).
  */
-export async function findGitCommonDir(dirPath: string): Promise<string | null> {
-  const out = await tryGitExec(['rev-parse', '--git-common-dir'], dirPath, 'other');
+export async function findGitCommonDir(dirPath: string, discoverFromDirectory = false): Promise<string | null> {
+  const out = await tryGitExec(['rev-parse', '--git-common-dir'], dirPath, 'other', false, false, discoverFromDirectory ? projectGitEnv() : undefined);
   if (!out) return null;
   const resolved = path.resolve(dirPath, out);
   try {

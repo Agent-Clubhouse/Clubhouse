@@ -9,6 +9,9 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { IPC } from '../../shared/ipc-channels';
 import { ICON_DATA_URL_MAX_LENGTH } from '../../shared/icon-limits';
+import { reservedAgentFolders } from '../services/agent-durable-creation';
+import { reviewUntrackedAgentFolders } from '../services/agent-folder-review';
+import { peekDurableConfigsChecked, peekCachedDurableConfigs } from '../services/agent-config-queries';
 import * as projectStore from '../services/project-store';
 import { repoKeysFor } from '../services/project-repo-keys';
 import { registerProjectFolder } from '../services/project-add';
@@ -121,6 +124,31 @@ export function registerProjectHandlers(): void {
   handleNoArgs(IPC.PROJECT.PICK_IMAGE, () => pickImageDataUrl('Choose Image'));
 
   handle(IPC.PROJECT.SAVE_CROPPED_ICON, [stringArg(), stringArg({ maxLength: ICON_DATA_URL_MAX_LENGTH })], projectStore.saveCroppedIcon);
+
+  handle(IPC.PROJECT.REVIEW_AGENT_FOLDERS, [stringArg({ maxLength: 128 })], async (projectId): Promise<IpcResponse<typeof IPC.PROJECT.REVIEW_AGENT_FOLDERS>> => {
+    const registry = await projectStore.peekProjectsChecked({ strict: true });
+    const project = registry.readable && registry.projects.find(item => item.id === projectId);
+    if (!project) throw new Error('The local project could not be verified.');
+    await assertAllowedPath(project.path, { redactPath: true });
+    return reviewUntrackedAgentFolders(project.path, async () => {
+      const current = await projectStore.peekProjectsChecked({ strict: true });
+      if (!current.readable || !current.projects.some(item => item.id === project.id && item.path === project.path)) return null;
+      // The worktree belongs to the store of the project it runs in, including
+      // helpers whose parent is in another project. Dispatcher helper storage
+      // is separate. Keep paths from every row, including failed and disposed.
+      const saved = await peekDurableConfigsChecked(project.path, { strict: true, confined: true });
+      const loaded = peekCachedDurableConfigs(project.path);
+      if (!saved.readable || loaded.state === 'too_large' || !loaded.current()) return null;
+      const agents = loaded.state === 'loaded' ? [...saved.agents, ...loaded.agents] : saved.agents;
+      const tracked = new Set(reservedAgentFolders(project.path));
+      for (const agent of agents) {
+        if (agent.worktreePath === undefined) continue;
+        if (typeof agent.worktreePath !== 'string' || !path.isAbsolute(agent.worktreePath)) return null;
+        tracked.add(path.resolve(agent.worktreePath));
+      }
+      return tracked;
+    });
+  });
 
   handle(IPC.PROJECT.LIST_CLUBHOUSE_FILES, [stringArg()], async (projectPath) => {
     await assertAllowedPath(projectPath);

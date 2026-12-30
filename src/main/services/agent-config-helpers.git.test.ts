@@ -161,14 +161,14 @@ describe('dispose checks and Clubhouse\'s own config', () => {
 describe('worktree status when git fails', () => {
   it('reports that it could not check, never a clean worktree', async () => {
     fs.writeFileSync(path.join(worktree('helper-b'), 'notes.txt'), 'draft\n');
-    // Point the worktree at a git dir that isn't there, so git status fails.
+    // A missing Git link target must block before reading worktree status.
     // Remove the .git file first: git marks it hidden on Windows, and
     // overwriting a hidden file there fails with EPERM.
     const gitFile = path.join(worktree('helper-b'), '.git');
     fs.rmSync(gitFile, { force: true });
     fs.writeFileSync(gitFile, `gitdir: ${path.join(root, 'missing')}\n`);
     const status = await getWorktreeStatus(project, 'durable_3_b');
-    expect(status.checkError).toMatch(/couldn't read its uncommitted files/);
+    expect(status.checkError).toContain('The folder’s Git link does not match a worktree of the project');
     expect(status.uncommittedFiles).toEqual([]);
     expect((await getDisposeChecks(project, 'durable_3_b')).error).toBeTruthy();
   });
@@ -195,7 +195,8 @@ describe('worktree status before delete (#2245)', () => {
     const status = await getWorktreeStatus(project, 'durable_3_b');
     expect(status).toMatchObject({ isValid: true, worktreeMissing: true, uncommittedFiles: [] });
     expect(status.unpushedCommits.map((c) => c.subject)).toEqual(['add x.txt']);
-    expect(status.checkError).toBeUndefined();
+    // The registration is still present and this old record cannot prove ownership.
+    expect(status.checkError).toContain('remove the worktree with Git');
   });
 
   it('reports a missing folder whose branch is saved elsewhere as having nothing to lose', async () => {

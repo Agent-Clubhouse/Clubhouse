@@ -31,9 +31,24 @@ const mocks = vi.hoisted(() => ({
   peekDurableConfigs: vi.fn<(projectPath: string) => Promise<DurableAgentConfig[]>>(),
 }));
 
+const folderReviewMocks = vi.hoisted(() => ({
+  agentFolderIdentity: vi.fn((): string | undefined => '1:2:3'),
+  agentFolderKind: vi.fn(),
+  removeReviewedPlainAgentFolder: vi.fn(),
+  pinAgentStorage: vi.fn(),
+}));
+const trashItem = vi.hoisted(() => vi.fn<(file: string) => Promise<void>>());
+vi.mock('electron', async importOriginal => ({ ...await importOriginal<typeof import('electron')>(), shell: { trashItem } }));
+vi.mock('./agent-folder-review', () => ({
+  ...folderReviewMocks,
+  reviewPlainAgentFolder: vi.fn(async () => ({ entries: [], complete: true, exists: true })),
+  plainFolderReviewMessage: vi.fn(),
+}));
 vi.mock('fs/promises', () => fspMocks);
 vi.mock('./remote-management-authority', () => ({ assertRemoteManagementAuthority: mocks.assertRemoteManagementAuthority }));
 vi.mock('./log-service', () => ({ appLog: mocks.appLog }));
+vi.mock('./agent-scratch', () => ({ existingScratchDirectory: vi.fn() }));
+vi.mock('./agent-scratch-cleanup', () => ({ scratchInUse: vi.fn() }));
 vi.mock('./log-failure', () => ({ logFailure: mocks.logFailure }));
 vi.mock('./fs-utils', () => ({ pathExists: mocks.pathExists }));
 vi.mock('./git-service', () => ({ isInsideGitRepo: mocks.isInsideGitRepo }));
@@ -139,6 +154,9 @@ beforeEach(() => {
   mocks.execGitFileAsync.mockResolvedValue('');
   mocks.isInsideDispatcherHelpersDir.mockReturnValue(false);
   mocks.peekDurableConfigs.mockResolvedValue([]);
+  trashItem.mockResolvedValue(undefined);
+  // These paths are not real. Real-Git suites cover what a verified missing folder allows.
+  folderReviewMocks.pinAgentStorage.mockImplementation(() => { throw new Error('Agent storage is not a trusted directory.'); });
 });
 
 afterEach(() => {
@@ -407,6 +425,12 @@ describe('deleteAgentBranch', () => {
 });
 
 describe('removeAgentWorktree', () => {
+  beforeEach(() => {
+    folderReviewMocks.agentFolderKind.mockImplementation(async (_root, agent: DurableAgentConfig) =>
+      !agent.worktreePath ? 'missing' : agent.controllerHelper && !agent.targetProjectPath && !agent.branch
+        ? 'plain' : 'git');
+    folderReviewMocks.removeReviewedPlainAgentFolder.mockImplementation(async (_dir, _review, check) => check());
+  });
   it('returns undefined and skips witnessWorktree when agent has no worktreePath', async () => {
     const result = await removeAgentWorktree(PROJECT, makeAgent({ worktreePath: undefined }));
     expect(result).toBeUndefined();
@@ -426,9 +450,10 @@ describe('removeAgentWorktree', () => {
     expect(mocks.forgetDeliveredFiles).toHaveBeenCalledWith(admitted);
 
     vi.clearAllMocks();
-    mocks.isInsideGitRepo.mockResolvedValue(false);
+    mocks.probeGitWorkTree.mockResolvedValue(false);
     mocks.pathExists.mockResolvedValue(false);
-    await removeAgentWorktree(PROJECT, makeAgent(), null);
+    folderReviewMocks.agentFolderKind.mockResolvedValueOnce('missing');
+    await removeAgentWorktree(PROJECT, makeAgent({ branchStartSha: undefined }), null);
     expect(mocks.witnessWorktree).not.toHaveBeenCalled();
     expect(mocks.assertSameWorktree).toHaveBeenCalledWith(null, WORKTREE, { goneIsFine: true });
     expect(mocks.forgetDeliveredFiles).toHaveBeenCalledWith(null);
@@ -444,86 +469,142 @@ describe('removeAgentWorktree', () => {
     expect(mocks.forgetDeliveredFiles).toHaveBeenCalledWith(witnessed);
   });
 
-  describe('non-project controller helper scratch dir removal', () => {
-    const scratchAgent = () => makeAgent({
-      controllerHelper: true,
-      targetProjectPath: undefined,
-      branch: '',
-      worktreePath: SCRATCH_DIR,
-    });
+  it('holds a missing folder without checkout provenance when its storage cannot be verified', async () => {
+    folderReviewMocks.agentFolderKind.mockResolvedValueOnce('missing');
+    await expect(removeAgentWorktree(PROJECT, makeAgent({ branchStartSha: undefined }), null))
+      .rejects.toThrow('not a trusted directory');
+    expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
+    expect(fspMocks.rm).not.toHaveBeenCalled();
+  });
 
-    it('removes scratch dir inside dispatcher-helpers after delete-review, authority, and witness checks in order', async () => {
-      const order: string[] = [];
-      mocks.isInsideDispatcherHelpersDir.mockImplementation((dir) => dir === SCRATCH_DIR);
-      mocks.pathExists.mockImplementation(async (p) => p === SCRATCH_DIR);
-      mocks.assertDeleteReview.mockImplementation(async () => { order.push('assertDeleteReview'); });
-      mocks.noteDeleteReviewEffect.mockImplementation(() => { order.push('noteDeleteReviewEffect'); });
-      mocks.assertRemoteManagementAuthority.mockImplementation(() => { order.push('assertRemoteManagementAuthority'); });
-      mocks.assertSameWorktree.mockImplementation(async () => { order.push('assertSameWorktree'); });
-      fspMocks.rm.mockImplementation(async () => { order.push('fsp.rm'); });
+  it('holds a present interrupted checkout', async () => {
+    const agent = makeAgent({ creation: { state: 'failed', startedAt: '', cleanupPending: true } });
+    await expect(removeAgentWorktree(PROJECT, agent, makeWitness())).rejects.toThrow('interrupted checkout was preserved');
+    expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
+    expect(fspMocks.rm).not.toHaveBeenCalled();
+  });
 
-      const witness = makeWitness(SCRATCH_DIR);
-      const result = await removeAgentWorktree(PROJECT, scratchAgent(), witness);
+  it('stops at the content a failed Git removal leaves behind', async () => {
+    folderReviewMocks.agentFolderKind.mockResolvedValueOnce('git').mockResolvedValueOnce('git').mockResolvedValueOnce('plain');
+    mocks.pathExists.mockResolvedValue(true);
+    mocks.execGitFileAsync.mockRejectedValue(new Error('could not remove'));
 
-      expect(result).toBeUndefined();
-      expect(order).toEqual([
-        'assertDeleteReview',
-        'noteDeleteReviewEffect',
-        'assertRemoteManagementAuthority',
-        'assertSameWorktree',
-        'fsp.rm',
-      ]);
-      expect(mocks.isInsideDispatcherHelpersDir).toHaveBeenCalledWith(SCRATCH_DIR);
-      expect(mocks.assertDeleteReview).toHaveBeenCalledWith(PROJECT, 'agent-1');
-      expect(mocks.assertSameWorktree).toHaveBeenCalledWith(witness, SCRATCH_DIR, { goneIsFine: true });
-      expect(fspMocks.rm).toHaveBeenCalledWith(SCRATCH_DIR, { recursive: true, force: true });
-      expect(mocks.isInsideGitRepo).not.toHaveBeenCalled();
-      expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
-    });
+    await expect(removeAgentWorktree(PROJECT, makeAgent(), makeWitness())).rejects.toThrow('Git left a residual agent folder');
 
-    it('refuses to remove scratch dir outside dispatcher-helpers dir', async () => {
-      const outsideDir = path.resolve('/outside/not-a-dispatcher-helper');
-      // Return true for PROJECT to prove containment checks worktreePath, never projectPath.
-      mocks.isInsideDispatcherHelpersDir.mockImplementation((dir) => dir === PROJECT);
-      mocks.pathExists.mockResolvedValue(true);
+    expect(fspMocks.rm).not.toHaveBeenCalled();
+    expect(mocks.execGitFileAsync).toHaveBeenCalledTimes(1);
+  });
 
-      const outsideAgent = makeAgent({
-        controllerHelper: true,
-        targetProjectPath: undefined,
-        branch: '',
-        worktreePath: outsideDir,
+  describe('a plain folder removal that stops part way', () => {
+    const trashFailed = 'A verified delivery could not be moved to Trash. Review the remaining files and try again, or choose Leave files.';
+    const gainedItems = 'The agent folder gained new items during removal. Review it again or choose Leave files.';
+    const alreadyMoved = ' Earlier deliveries were already moved to Trash and can be restored from there.';
+
+    /** Trashes two deliveries, then ends as the final directory removal would. */
+    function removePlain(after?: Error): Promise<unknown> {
+      folderReviewMocks.agentFolderKind.mockResolvedValueOnce('plain');
+      folderReviewMocks.removeReviewedPlainAgentFolder.mockImplementationOnce(async (_dir, _review, _authorize, trash) => {
+        await trash('first');
+        await trash('second');
+        if (after) throw after;
       });
-      const result = await removeAgentWorktree(PROJECT, outsideAgent, makeWitness(outsideDir));
-      expect(result).toBeUndefined();
-      expect(mocks.isInsideDispatcherHelpersDir).toHaveBeenCalledWith(outsideDir);
-      expect(fspMocks.rm).not.toHaveBeenCalled();
-      expect(mocks.assertDeleteReview).not.toHaveBeenCalled();
-      expect(mocks.isInsideGitRepo).not.toHaveBeenCalled();
-    });
-
-    it('skips removal when scratch dir does not exist on disk', async () => {
-      mocks.isInsideDispatcherHelpersDir.mockReturnValue(true);
-      mocks.pathExists.mockResolvedValue(false);
-
-      const result = await removeAgentWorktree(PROJECT, scratchAgent(), makeWitness(SCRATCH_DIR));
-      expect(result).toBeUndefined();
-      expect(fspMocks.rm).not.toHaveBeenCalled();
-      expect(mocks.assertDeleteReview).not.toHaveBeenCalled();
-    });
-
-    it('does not use scratch-dir shortcut when branch is set on a controllerHelper without targetProjectPath', async () => {
-      mocks.isInsideGitRepo.mockResolvedValue(true);
-      mocks.pathExists.mockResolvedValue(false);
-      mocks.execGitFileAsync.mockResolvedValue(`${SHA_A}\n`);
-
-      const result = await removeAgentWorktree(
-        PROJECT,
-        makeAgent({ controllerHelper: true, targetProjectPath: undefined, branch: 'helper-1/standby', worktreePath: SCRATCH_DIR }),
-        makeWitness(SCRATCH_DIR),
+      return removeAgentWorktree(PROJECT, makeAgent(), { plainIdentity: '1:2:3' }).then(
+        () => { throw new Error('expected a refusal'); },
+        (error: Error) => error.message,
       );
-      expect(mocks.isInsideGitRepo).toHaveBeenCalledWith(PROJECT);
-      expect(result).toEqual({ status: 'removed' });
+    }
+
+    afterEach(() => {
+      expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
+      expect(fspMocks.rm).not.toHaveBeenCalled();
+      expect(fspMocks.rmdir).not.toHaveBeenCalled();
     });
+
+    it('claims nothing moved when the first Trash call fails', async () => {
+      trashItem.mockRejectedValue(new Error('EPERM /private/first'));
+      expect(await removePlain()).toBe(trashFailed);
+      expect(trashItem).toHaveBeenCalledTimes(1);
+    });
+
+    it('says earlier deliveries moved when a later Trash call fails', async () => {
+      trashItem.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('EPERM /private/second'));
+      expect(await removePlain()).toBe(trashFailed + alreadyMoved);
+      expect(trashItem).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['ENOTEMPTY', 'EEXIST'])('says deliveries moved when %s follows them', async code => {
+      expect(await removePlain(Object.assign(new Error(`${code} /private/folder`), { code }))).toBe(gainedItems + alreadyMoved);
+      expect(trashItem).toHaveBeenCalledTimes(2);
+    });
+
+    it('claims nothing moved when new items appear before any delivery', async () => {
+      folderReviewMocks.agentFolderKind.mockResolvedValueOnce('plain');
+      folderReviewMocks.removeReviewedPlainAgentFolder.mockRejectedValueOnce(Object.assign(new Error('ENOTEMPTY'), { code: 'ENOTEMPTY' }));
+      await expect(removeAgentWorktree(PROJECT, makeAgent(), { plainIdentity: '1:2:3' })).rejects.toHaveProperty('message', gainedItems);
+      expect(trashItem).not.toHaveBeenCalled();
+    });
+  });
+
+  it('removes an empty scratch folder through the same guarded operation as a plain helper', async () => {
+    const scratch = makeAgent({ controllerHelper: true, branch: '', worktreePath: SCRATCH_DIR });
+    const order: string[] = [];
+    mocks.assertDeleteReview.mockImplementation(async () => { order.push('review'); });
+    mocks.assertSameWorktree.mockImplementation(async () => { order.push('witness'); });
+    mocks.noteDeleteReviewEffect.mockImplementation(() => { order.push('effect'); });
+    mocks.assertRemoteManagementAuthority.mockImplementation(() => { order.push('authority'); });
+    folderReviewMocks.removeReviewedPlainAgentFolder.mockImplementationOnce(async (_dir, _review, authorize) => {
+      authorize();
+      order.push('empty removal');
+    });
+    const witness = makeWitness(SCRATCH_DIR);
+    await expect(removeAgentWorktree(PROJECT, scratch, witness)).resolves.toBeUndefined();
+    expect(order).toEqual(['review', 'witness', 'review', 'effect', 'authority', 'empty removal']);
+    expect(mocks.assertDeleteReview).toHaveBeenCalledWith(PROJECT, scratch.id);
+    expect(folderReviewMocks.removeReviewedPlainAgentFolder).toHaveBeenCalledWith(SCRATCH_DIR, expect.anything(), expect.any(Function), expect.any(Function));
+    expect(fspMocks.rm).not.toHaveBeenCalled();
+    expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
+  });
+
+  it('does not attempt removal when the controller folder fails scope admission', async () => {
+    const outsideDir = path.resolve('/outside/not-a-dispatcher-helper');
+    const scratch = makeAgent({ controllerHelper: true, branch: '', worktreePath: outsideDir });
+    folderReviewMocks.agentFolderKind.mockRejectedValueOnce(new Error('outside expected storage'));
+    await expect(removeAgentWorktree(PROJECT, scratch, makeWitness(outsideDir))).rejects.toThrow('outside expected storage');
+    expect(folderReviewMocks.removeReviewedPlainAgentFolder).not.toHaveBeenCalled();
+    expect(mocks.assertDeleteReview).not.toHaveBeenCalled();
+    expect(fspMocks.rm).not.toHaveBeenCalled();
+    expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
+  });
+
+  it('refuses a plain folder replaced after admission and before removal', async () => {
+    const agent = makeAgent({ branch: undefined });
+    folderReviewMocks.agentFolderKind.mockResolvedValueOnce('plain');
+    folderReviewMocks.agentFolderIdentity
+      .mockReturnValueOnce('1:2:3')
+      .mockReturnValueOnce('1:4:5');
+
+    await expect(removeAgentWorktree(PROJECT, agent, { plainIdentity: '1:2:3' }))
+      .rejects.toThrow('folder was replaced during review');
+    expect(mocks.noteDeleteReviewEffect).not.toHaveBeenCalled();
+    expect(fspMocks.rm).not.toHaveBeenCalled();
+    expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
+  });
+
+  it('skips a missing scratch folder without Git or filesystem removal', async () => {
+    folderReviewMocks.agentFolderKind.mockResolvedValueOnce('missing');
+    const scratch = makeAgent({ controllerHelper: true, branch: '', worktreePath: SCRATCH_DIR });
+    await expect(removeAgentWorktree(PROJECT, scratch, makeWitness(SCRATCH_DIR))).resolves.toBeUndefined();
+    expect(fspMocks.rm).not.toHaveBeenCalled();
+    expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
+    expect(folderReviewMocks.removeReviewedPlainAgentFolder).not.toHaveBeenCalled();
+  });
+
+  it('checks the project repository for a controller helper with a verified Git worktree and no target', async () => {
+    mocks.execGitFileAsync.mockResolvedValue(`${SHA_A}\n`);
+    const scratch = makeAgent({ controllerHelper: true, branch: 'helper-1/standby', worktreePath: SCRATCH_DIR });
+    await expect(removeAgentWorktree(PROJECT, scratch, makeWitness(SCRATCH_DIR))).resolves.toEqual({ status: 'removed' });
+    expect(mocks.isInsideGitRepo).toHaveBeenCalledWith(PROJECT, true);
+    expect(folderReviewMocks.removeReviewedPlainAgentFolder).not.toHaveBeenCalled();
   });
 
   describe('git worktree removal, manual fallback, and branch cleanup', () => {
@@ -545,6 +626,7 @@ describe('removeAgentWorktree', () => {
       expect(result).toEqual({ status: 'removed' });
       expect(order).toEqual([
         'assertDeleteReview',
+        'assertSameWorktree',
         'assertSameWorktree',
         'noteDeleteReviewEffect',
         'git:worktree',
@@ -586,15 +668,16 @@ describe('removeAgentWorktree', () => {
       expect(order).toEqual([
         'assertDeleteReview',
         'assertSameWorktree:full:true',
+        'assertSameWorktree:full:undefined',
         'noteDeleteReviewEffect',
         'assertDeleteReview',
-        'assertSameWorktree:folderOnly:true',
+        'assertSameWorktree:folderOnly:undefined',
         'noteDeleteReviewEffect',
         'assertRemoteManagementAuthority',
         'fsp.rm',
       ]);
       expect(mocks.assertSameWorktree).toHaveBeenNthCalledWith(1, witness, WORKTREE, { goneIsFine: true });
-      expect(mocks.assertSameWorktree).toHaveBeenNthCalledWith(2, witness, WORKTREE, { goneIsFine: true, folderOnly: true });
+      expect(mocks.assertSameWorktree).toHaveBeenNthCalledWith(3, witness, WORKTREE, { folderOnly: true });
       expect(fspMocks.rm).toHaveBeenCalledWith(WORKTREE, { recursive: true, force: true });
     });
 
@@ -614,20 +697,12 @@ describe('removeAgentWorktree', () => {
       expect(mocks.forgetDeliveredFiles).toHaveBeenCalledWith(witness);
     });
 
-    it('skips git commands and branch deletion when gitRoot is not a git repo, but removes leftover folder', async () => {
+    it('preserves a Git checkout when its repository becomes unavailable', async () => {
       mocks.isInsideGitRepo.mockResolvedValue(false);
       mocks.pathExists.mockResolvedValue(true);
-      const patch = makePatchScope();
-
-      const result = await savePatchScope.run(patch, () => removeAgentWorktree(PROJECT, makeAgent(), makeWitness()));
-
-      expect(result).toBeUndefined();
+      await expect(removeAgentWorktree(PROJECT, makeAgent(), makeWitness())).rejects.toThrow('repository is unavailable');
       expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
-      expect(fspMocks.rm).toHaveBeenCalledWith(WORKTREE, { recursive: true, force: true });
-      // beforeRemoval runs only in the manual removal path, not the skipped git path.
-      expect(patch.beforeRemoval).toHaveBeenCalledTimes(1);
-      expect(patch.removalAttempted).toBe(true);
-      expect(patch.worktreeRemoved).toBe(true);
+      expect(fspMocks.rm).not.toHaveBeenCalled();
     });
 
     it('does not delete branch when agent has no branch even in a git repo', async () => {
@@ -658,7 +733,7 @@ describe('removeAgentWorktree', () => {
       const result = await removeAgentWorktree(PROJECT, agent, makeWitness(CONTROLLER_WT));
 
       expect(result).toEqual({ status: 'removed' });
-      expect(mocks.isInsideGitRepo).toHaveBeenCalledWith(TARGET_PROJECT);
+      expect(mocks.isInsideGitRepo).toHaveBeenCalledWith(TARGET_PROJECT, true);
       expect(mocks.execGitFileAsync).toHaveBeenCalledWith(['worktree', 'remove', '--force', '--', CONTROLLER_WT], TARGET_PROJECT);
       expect(mocks.execGitFileAsync).toHaveBeenCalledWith(['branch', '-D', '--', 'helper-1/standby'], TARGET_PROJECT);
       expect(fspMocks.rmdir).toHaveBeenCalledWith(SCRATCH_DIR);
@@ -666,11 +741,12 @@ describe('removeAgentWorktree', () => {
 
     it('ignores non-empty enclosing dir rmdir error and never rmdirs outside dispatcher-helpers or for regular agents', async () => {
       const agent = makeAgent({
+        branch: undefined,
         controllerHelper: true,
         targetProjectPath: TARGET_PROJECT,
         worktreePath: CONTROLLER_WT,
       });
-      mocks.isInsideGitRepo.mockResolvedValue(false);
+      mocks.isInsideGitRepo.mockResolvedValue(true);
       mocks.isInsideDispatcherHelpersDir.mockReturnValue(true);
       mocks.pathExists.mockImplementation(async (p) => p === SCRATCH_DIR);
       fspMocks.rmdir.mockRejectedValue(Object.assign(new Error('ENOTEMPTY'), { code: 'ENOTEMPTY' }));
@@ -680,7 +756,7 @@ describe('removeAgentWorktree', () => {
 
       // Enclosing dir outside dispatcher-helpers must not be rmdir'd.
       vi.clearAllMocks();
-      mocks.isInsideGitRepo.mockResolvedValue(false);
+      mocks.isInsideGitRepo.mockResolvedValue(true);
       mocks.isInsideDispatcherHelpersDir.mockReturnValue(false);
       mocks.pathExists.mockImplementation(async (p) => p === SCRATCH_DIR);
       await removeAgentWorktree(PROJECT, agent, makeWitness(CONTROLLER_WT));
@@ -688,20 +764,21 @@ describe('removeAgentWorktree', () => {
 
       // Non-controller agent must never rmdir its parent directory.
       vi.clearAllMocks();
-      mocks.isInsideGitRepo.mockResolvedValue(false);
+      mocks.isInsideGitRepo.mockResolvedValue(true);
       mocks.isInsideDispatcherHelpersDir.mockReturnValue(true);
       mocks.pathExists.mockImplementation(async (p) => p === path.dirname(WORKTREE));
-      await removeAgentWorktree(PROJECT, makeAgent({ controllerHelper: undefined }), makeWitness());
+      await removeAgentWorktree(PROJECT, makeAgent({ controllerHelper: undefined, branch: undefined }), makeWitness());
       expect(fspMocks.rmdir).not.toHaveBeenCalled();
     });
 
     it('skips rmdir when enclosing dispatcher-helpers dir does not exist', async () => {
       const agent = makeAgent({
+        branch: undefined,
         controllerHelper: true,
         targetProjectPath: TARGET_PROJECT,
         worktreePath: CONTROLLER_WT,
       });
-      mocks.isInsideGitRepo.mockResolvedValue(false);
+      mocks.isInsideGitRepo.mockResolvedValue(true);
       mocks.isInsideDispatcherHelpersDir.mockReturnValue(true);
       mocks.pathExists.mockResolvedValue(false);
 
@@ -795,13 +872,15 @@ describe('removeAgentWorktree', () => {
 
     it('records worktreeRemoved=false when lstat still sees the worktree path', async () => {
       const patch = makePatchScope();
-      mocks.isInsideGitRepo.mockResolvedValue(false);
+      mocks.isInsideGitRepo.mockResolvedValue(true);
       mocks.pathExists.mockResolvedValue(false);
       fspMocks.lstat.mockResolvedValue({ isDirectory: () => true });
 
-      await savePatchScope.run(patch, () => removeAgentWorktree(PROJECT, makeAgent(), makeWitness()));
+      await expect(savePatchScope.run(patch, () => removeAgentWorktree(PROJECT, makeAgent(), makeWitness())))
+        .rejects.toThrow('The worktree still exists after removal');
       expect(patch.worktreeRemoved).toBe(false);
-      expect(patch.removalAttempted).toBe(false);
+      expect(patch.removalAttempted).toBe(true);
+      expect(mocks.execGitFileAsync).not.toHaveBeenCalledWith(expect.arrayContaining(['branch']), expect.anything());
     });
 
     it('aborts before git worktree remove if patch.beforeRemoval throws', async () => {
@@ -853,6 +932,15 @@ describe('removeAgentWorktree', () => {
 });
 
 describe('getWorktreeStatus', () => {
+  const unchecked = 'The missing worktree could not be checked. Review it in the project repository, or choose Leave files.';
+
+  beforeEach(() => {
+    folderReviewMocks.agentFolderKind.mockImplementation(async (_root, agent: DurableAgentConfig) => {
+      const wt = agent.worktreePath;
+      if (!wt || !await mocks.pathExists(wt)) return 'missing';
+      return await mocks.pathExists(path.join(wt, '.git')) ? 'git' : 'plain';
+    });
+  });
   it('returns invalid empty status when agent is not found or has no worktreePath', async () => {
     mocks.peekDurableConfigs.mockResolvedValue([makeAgent({ id: 'other' })]);
     expect(await getWorktreeStatus(PROJECT, 'agent-1')).toEqual({
@@ -865,32 +953,34 @@ describe('getWorktreeStatus', () => {
     });
   });
 
-  it('fails closed when worktree folder exists without a .git entry', async () => {
+  it('reviews an empty folder independently of the project repository', async () => {
     mocks.peekDurableConfigs.mockResolvedValue([makeAgent()]);
     mocks.pathExists.mockImplementation(async (p) => p === WORKTREE);
 
     const status = await getWorktreeStatus(PROJECT, 'agent-1');
     expect(status).toEqual({
       isValid: true,
-      branch: 'helper-1/standby',
+      branch: '',
       uncommittedFiles: [],
       unpushedCommits: [],
       hasRemote: false,
-      checkError: `its folder is not a git worktree: ${WORKTREE} has no .git`,
+      plainFolder: true,
     });
     expect(status.worktreeMissing).toBeUndefined();
+    expect(mocks.probeGitWorkTree).not.toHaveBeenCalled();
+    expect(mocks.commitsLostWith).not.toHaveBeenCalled();
   });
 
-  it('returns invalid without error when worktree is missing and project is not a git repo', async () => {
+  it('returns invalid without probing Git when a branchless folder is missing', async () => {
     mocks.peekDurableConfigs.mockResolvedValue([makeAgent({ branch: undefined })]);
     mocks.pathExists.mockResolvedValue(false);
-    mocks.probeGitWorkTree.mockResolvedValue(false);
 
     const status = await getWorktreeStatus(PROJECT, 'agent-1');
     expect(status).toEqual({
       isValid: false, branch: '', uncommittedFiles: [], unpushedCommits: [], hasRemote: false,
     });
     expect(mocks.commitsLostWith).not.toHaveBeenCalled();
+    expect(mocks.probeGitWorkTree).not.toHaveBeenCalled();
   });
 
   it('fails closed with worktreeMissing when worktree is missing and probeGitWorkTree throws', async () => {
@@ -928,23 +1018,43 @@ describe('getWorktreeStatus', () => {
       uncommittedFiles: [],
       unpushedCommits: [commit],
       hasRemote: true,
+      checkError: unchecked,
     });
   });
 
-  it('returns invalid when both worktree folder and branch are gone (commitsLostWith returns null)', async () => {
+  it('keeps an unverifiable missing folder blocked even when its branch is gone', async () => {
     mocks.peekDurableConfigs.mockResolvedValue([makeAgent()]);
     mocks.pathExists.mockResolvedValue(false);
-    mocks.probeGitWorkTree.mockResolvedValue(true);
     mocks.commitsLostWith.mockResolvedValue(null);
 
     const status = await getWorktreeStatus(PROJECT, 'agent-1');
     expect(status).toEqual({
-      isValid: false,
+      isValid: true,
+      worktreeMissing: true,
       branch: 'helper-1/standby',
       uncommittedFiles: [],
       unpushedCommits: [],
       hasRemote: false,
+      checkError: unchecked,
     });
+  });
+
+  it('only lists the branch commits of an agent whose creation a delete would cancel', async () => {
+    mocks.peekDurableConfigs.mockResolvedValue([makeAgent({ creation: { state: 'creating', startedAt: '' } })]);
+    mocks.pathExists.mockResolvedValue(false);
+
+    const status = await getWorktreeStatus(PROJECT, 'agent-1');
+    expect(status.checkError).toBeUndefined();
+    expect(status).toMatchObject({ isValid: true, worktreeMissing: true });
+    expect(folderReviewMocks.pinAgentStorage).not.toHaveBeenCalled();
+  });
+
+  it('reports a present interrupted checkout as needing review', async () => {
+    mocks.peekDurableConfigs.mockResolvedValue([makeAgent({ creation: { state: 'failed', startedAt: '', cleanupPending: true, reason: 'Cleanup was incomplete.' } })]);
+    mocks.pathExists.mockResolvedValue(true);
+
+    expect(await getWorktreeStatus(PROJECT, 'agent-1')).toMatchObject({ isValid: true, checkError: 'Cleanup was incomplete.' });
+    expect(mocks.commitsLostWith).not.toHaveBeenCalled();
   });
 
   it('maps uncommitted files (with and without hiddenByGit) and unpushed commits for an existing worktree', async () => {

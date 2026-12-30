@@ -42,6 +42,7 @@
  * write. A wrong "ours" here would let a dispose delete work.
  */
 import { execFile } from 'child_process';
+import { projectGitEnv } from './project-git-env';
 import * as fsp from 'fs/promises';
 import { appLog } from './log-service';
 import {
@@ -100,7 +101,7 @@ const STATUS_MAX_BUFFER = 64 * 1024 * 1024;
 
 function git(args: string[], cwd: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd, encoding: 'utf-8', maxBuffer: STATUS_MAX_BUFFER }, (error, stdout) => {
+    execFile('git', args, { cwd, env: projectGitEnv(), encoding: 'utf-8', maxBuffer: STATUS_MAX_BUFFER }, (error, stdout) => {
       if (error) reject(error);
       else resolve(stdout);
     });
@@ -452,7 +453,7 @@ export function isWrittenStatus(status: string): boolean {
 /** The blob's bytes, or null when it is too large to compare. */
 function blob(cwd: string, oid: string): Promise<Buffer | null> {
   return new Promise((resolve, reject) => {
-    execFile('git', ['cat-file', 'blob', oid], { cwd, encoding: 'buffer', maxBuffer: MAX_OWNED_FILE_BYTES }, (error, stdout) => {
+    execFile('git', ['cat-file', 'blob', oid], { cwd, env: projectGitEnv(), encoding: 'buffer', maxBuffer: MAX_OWNED_FILE_BYTES }, (error, stdout) => {
       if (!error) resolve(stdout);
       else if ((error as { code?: unknown }).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') resolve(null);
       else reject(error);

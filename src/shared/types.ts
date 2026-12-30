@@ -59,6 +59,12 @@ export interface OrchestratorInfo {
   };
 }
 
+export interface AgentFolderInventory {
+  /** A partial total counts only the files observed before a measurement limit. */
+  rows: Array<{ name: string; bytes: number | null; partial?: true }>;
+  complete: boolean;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -750,6 +756,10 @@ export interface DurableAgentCreation {
   reason?: string;
   /** True once this creation made the agent's folder itself, so cleanup after a quit may delete it. */
   folderOwned?: boolean;
+  /** Identity captured when claiming the directory, used by failed-creation cleanup. */
+  folderIdentity?: string;
+  /** A failed cleanup kept a folder or branch for explicit review. */
+  cleanupPending?: true;
   /** The Clubhouse process running the creation, so another instance leaves it alone. */
   owner?: { pid: number; instanceId: string };
   /** Refreshed while the creation runs; a creation whose owner stopped beating is treated as interrupted. */
@@ -2017,6 +2027,8 @@ export interface AgentDetailedStatus {
 }
 
 export interface WorktreeStatus {
+  /** The folder is reviewed independently of the project repository. */
+  plainFolder?: boolean;
   isValid: boolean;
   branch: string;
   uncommittedFiles: GitStatusFile[];

@@ -99,7 +99,7 @@ describe('DeleteAgentDialog', () => {
     });
     render(<DeleteAgentDialog />);
     await waitFor(() => {
-      expect(screen.getByText(/Couldn't check bold-falcon's branch for unsaved work, because its worktree folder is missing/)).toBeInTheDocument();
+      expect(screen.getByText(/Its worktree folder is missing\. Check the branch and worktree registration in Git/)).toBeInTheDocument();
     });
     expect(screen.queryByText(/may have already been removed/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Delete/ })).not.toBeInTheDocument();
@@ -152,7 +152,7 @@ describe('DeleteAgentDialog', () => {
     });
     render(<DeleteAgentDialog />);
     await waitFor(() => {
-      expect(screen.getByText(/Its worktree folder is already gone. This will remove its branch/)).toBeInTheDocument();
+      expect(screen.getByText(/Its worktree folder is already gone\. Clubhouse removes the branch only if it can verify/)).toBeInTheDocument();
     });
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'force', '/home/user/project'));
