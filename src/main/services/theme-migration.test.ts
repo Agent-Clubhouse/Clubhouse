@@ -154,6 +154,25 @@ describe('paired selection', () => {
     expect(currentBootTheme().vars).toEqual(bootThemeVars(BUILTIN_THEMES['catppuccin-latte'], true));
   });
 
+  it('keeps a future pair’s concrete palette and restore selection', async () => {
+    write({ themeId: 'polar-night', paired: { pairId: 'future-pair', appearance: 'dark', restore: { themeId: 'maple' } } });
+    expect(getSettings()).toEqual({ themeId: 'polar-night', paired: { appearance: 'dark', side: 'dark' } });
+    expect(currentBootTheme().vars).toEqual(bootThemeVars(BUILTIN_THEMES['polar-night'], true));
+    await changeSelection({ appearance: 'light' });
+    expect(getSettings().themeId).toBe('polar-night');
+    await changeSelection({ pairedThemes: false });
+    expect(getSettings()).toEqual({ themeId: 'maple' });
+  });
+
+  it('uses a valid saved plugin side and treats malformed values as unknown', () => {
+    write({ themeId: 'plugin:acme:palette', themeType: 'light' });
+    expect(currentBootTheme().vars).toEqual(bootThemeVars(BUILTIN_THEMES['catppuccin-latte'], true));
+    write({ themeId: 'plugin:acme:palette', themeType: { unknown: 'light' } });
+    resetAllSettingsStoresForTests();
+    expect(getSettings()).toEqual({ themeId: 'plugin:acme:palette' });
+    expect(currentBootTheme().vars).toEqual(bootThemeVars(BUILTIN_THEMES['catppuccin-mocha'], true));
+  });
+
   it('uses an editable single theme in ineligible stable builds and resumes the saved pair on Preview', async () => {
     await saveSettings({ themeId: 'frost' });
     await changeSelection({ pairedThemes: true });

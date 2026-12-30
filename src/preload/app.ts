@@ -164,6 +164,8 @@ export const app = {
     ipcRenderer.invoke(IPC.APP.IS_EXPERIMENTAL_SETTINGS_UNREADABLE),
   isChatTipReadUncertain: (): Promise<boolean> =>
     ipcRenderer.invoke(IPC.APP.IS_CHAT_TIP_READ_UNCERTAIN),
+  setThemeGradients: (on: boolean): Promise<void> =>
+    ipcRenderer.invoke(IPC.APP.SET_THEME_GRADIENTS, on),
   saveExperimentalSettings: (settings: Record<string, boolean>) =>
     ipcRenderer.invoke(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS, settings),
   },

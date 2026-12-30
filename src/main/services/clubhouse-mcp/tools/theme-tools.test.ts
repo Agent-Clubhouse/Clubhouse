@@ -179,6 +179,29 @@ async function approveWaiting(agent = 'plain', theme = 'nord') {
 }
 
 describe('set_theme when the grant changes while the save waits', () => {
+  it('refuses a pair_id queued before the agent’s write grant is revoked', async () => {
+    await changeSelection({ pairedThemes: true });
+    await setWrite('allow');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const blocker = saveSettings({ themeId: 'dracula' }, { prepare: () => gate, check: () => undefined });
+    const enqueue = vi.spyOn(themeService, 'changeSelection');
+    try {
+      const call = callTool('plain', 'set_theme', { pair_id: 'frost' });
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledWith({ pairId: 'frost' }, expect.anything()));
+      await setWrite('off');
+      release();
+      await blocker;
+      expect((await call).isError).toBe(true);
+      expect(onDisk()).toBe('dracula');
+      expect(getSettings().paired?.pairId).toBe('dracula');
+      expect(broadcasts()).toBe(0);
+    } finally {
+      release();
+      enqueue.mockRestore();
+    }
+  });
+
   it('Allow then Ask first: writes nothing and asks in Needs you', async () => {
     await setWrite('allow');
     const result = await behindHeldSave(() => setWrite('ask'));

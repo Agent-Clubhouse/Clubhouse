@@ -42,7 +42,7 @@ export function currentBootTheme(): BootThemePalette {
   const available = builtin && reference ? themeSidePalette(reference, builtin) : builtin ?? getActiveThemeDefinition(themeId);
   const fallback = BUILTIN_THEMES[themeType === 'light' ? 'catppuccin-latte' : 'catppuccin-mocha'];
   const gradients = isGraduatedFlagOn(experimentalSettings.getSettings(), 'themeGradients');
-  return { themeId, gradients, allowCache: !available, vars: bootThemeVars(available ?? fallback, gradients) };
+  return { themeId, vars: bootThemeVars(available ?? fallback, gradients) };
 }
 
 /**

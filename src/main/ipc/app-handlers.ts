@@ -56,6 +56,7 @@ import { listLogNamespaces } from '../../shared/log-namespaces';
 import { settingsChanged, themeChanged } from '../telemetry/feature-events';
 import * as helperRouting from '../services/helper-routing';
 import type { HelperRoutingReadOptions, HelperRoutingUpdate, HelperRoutingUpdateResult } from '../../shared/helper-routing';
+import { listPopoutWindows } from './window-handlers';
 import { usesTitleBarOverlay } from '../window-chrome';
 import { OPEN_EXTERNAL_ALLOWED_PROTOCOLS } from '../navigation-guard';
 import { getWelcomeTourState, saveWelcomeTourState } from '../services/welcome-tour-state';
@@ -263,16 +264,17 @@ export function registerAppHandlers(): void {
     }
   });
 
-  // Update the title bar overlay colors on ALL windows when the theme changes
+  // A pop-out can apply its fallback while main is still loading the chosen plugin.
   // (Windows and Linux: window-chrome.ts)
-  handle(IPC.APP.UPDATE_TITLE_BAR_OVERLAY, [objectArg<{ color: string; symbolColor: string }>({
+  handleWithEvent(IPC.APP.UPDATE_TITLE_BAR_OVERLAY, [objectArg<{ color: string; symbolColor: string }>({
     validate: (v, name) => {
       if (typeof v.color !== 'string') throw new Error(`${name}.color must be a string`);
       if (typeof v.symbolColor !== 'string') throw new Error(`${name}.symbolColor must be a string`);
     },
-  })], (colors) => {
+  })], (event, colors) => {
     if (!usesTitleBarOverlay(process.platform)) return;
-    for (const win of BrowserWindow.getAllWindows()) {
+    const popout = listPopoutWindows().find(({ window }) => window.webContents.id === event.sender.id);
+    for (const win of popout ? [popout.window] : BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) {
         win.setTitleBarOverlay({ color: colors.color, symbolColor: colors.symbolColor });
       }
@@ -469,6 +471,13 @@ export function registerAppHandlers(): void {
     agentConfig.isChatTipAgentReadUncertain() || chatRuntimeSettings.isChatTipRuntimeReadUncertain());
 
   handleNoArgs(IPC.APP.IS_EXPERIMENTAL_SETTINGS_UNREADABLE, () => experimentalSettings.savedSettingsUnreadable());
+
+  handle(IPC.APP.SET_THEME_GRADIENTS, [booleanArg()], async (on) => {
+    await experimentalSettings.setStoredFlag(THEME_GRADIENTS_FLAG, on);
+    settingsChanged('experimental');
+    broadcastToAllWindows(IPC.APP.THEME_CHANGED);
+    annexServer.broadcastThemeChanged();
+  });
 
   handle(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS, [objectArg<ExperimentalSettings>()], async (settings) => {
     const gradientsWereOn = isGraduatedFlagOn(experimentalSettings.getSettings(), THEME_GRADIENTS_FLAG);

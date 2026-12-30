@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { VALID_LOG_LEVELS, VALID_LOG_RETENTIONS, type RemoteLoggingSettingsPatch } from '../../../shared/remote-app-parity';
 import type { RemoteTelemetryStatus } from '../../../shared/remote-telemetry-parity';
 import type { LogLevel, LogRetention } from '../../../shared/types';
-import { originalThemePair, THEME_PAIRS, themePairStandIn, type ThemeAppearance } from '../../../shared/theme-pairs';
+import { getThemePair, originalThemePair, THEME_PAIRS, themePairStandIn, type ThemeAppearance } from '../../../shared/theme-pairs';
 import type { RemoteThemeChange, RemoteThemeResponse } from '../../../shared/remote-app-parity';
 import { resolveThemeReplacement } from '../../../shared/theme-replacements';
 import { getTheme } from '../../themes';
@@ -123,6 +123,7 @@ export function RemoteDisplaySettingsView(page: RemotePageProps) {
 
   const paired = theme.value?.paired;
   const current = theme.value && remoteTheme(theme.value);
+  const currentPair = paired?.pairId ? getThemePair(paired.pairId) : undefined;
   const choices = [
     ...(paired ? THEME_PAIRS.map((pair) => {
       const borrowed = themePairStandIn(pair);
@@ -130,7 +131,7 @@ export function RemoteDisplaySettingsView(page: RemotePageProps) {
       const detail = borrowed && standIn ? ` (${borrowed.side === 'light' ? 'Light' : 'Dark'} stand-in: ${standIn.name})` : '';
       return { value: `pair:${pair.id}`, label: `${pair.group} · ${pair.name}${detail}`, change: { pairId: pair.id } };
     }) : []),
-    ...(current?.themes ?? []).filter((item) => !paired || !originalThemePair(item.id)).map((item) => ({
+    ...(current?.themes ?? []).filter((item) => !paired || !originalThemePair(item.id) || (!currentPair && item.id === current?.selected)).map((item) => ({
       value: item.id, label: `${item.name}${item.source === 'plugin' ? ' (plugin)' : ''}`, change: { themeId: item.id },
     })),
   ];
@@ -148,7 +149,7 @@ export function RemoteDisplaySettingsView(page: RemotePageProps) {
         {theme.error && <p role="alert" className={`${settingsError} mb-3`}>{theme.error}</p>}
         {current && (
           <SettingsSelectField label="Theme" help={`Color theme on ${hostName}.`}
-            value={paired?.pairId ? `pair:${paired.pairId}` : current.selected}
+            value={currentPair ? `pair:${currentPair.id}` : current.selected}
             disabled={!connected || theme.saving}
             onChange={(value) => {
               const choice = choices.find((item) => item.value === value);

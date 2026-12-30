@@ -3,7 +3,8 @@ import { render, fireEvent } from '@testing-library/react';
 import { ZoneCard } from './ZoneCard';
 import type { ZoneCanvasView } from './canvas-types';
 
-vi.mock('../../../themes', () => ({
+vi.mock('../../../themes', async (original) => ({
+  ...await original<typeof import('../../../themes')>(),
   getTheme: (id: string) =>
     id === 'catppuccin-mocha'
       ? { name: 'Mocha', colors: { base: '#1e1e2e', mantle: '#181825', text: '#cdd6f4', accent: '#89b4fa' } }

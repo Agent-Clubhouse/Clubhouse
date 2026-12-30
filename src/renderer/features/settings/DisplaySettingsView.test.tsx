@@ -62,7 +62,7 @@ describe('DisplaySettingsView', () => {
   it('reverts Theme gradients & fonts and says so when the save is refused, and a retry works', async () => {
     const save = vi.fn().mockRejectedValueOnce(new Error('refused')).mockResolvedValue(undefined);
     vi.spyOn(window.clubhouse.app, 'getExperimentalSettings').mockResolvedValue({});
-    vi.spyOn(window.clubhouse.app, 'saveExperimentalSettings').mockImplementation(save);
+    vi.spyOn(window.clubhouse.app, 'setThemeGradients').mockImplementation(save);
     useThemeStore.setState({ experimentalGradients: true, setThemeGradients: realSetThemeGradients });
     render(<DisplaySettingsView />);
     const toggle = screen.getByRole('switch', { name: 'Theme gradients & fonts' });
@@ -74,7 +74,7 @@ describe('DisplaySettingsView', () => {
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
-    expect(save).toHaveBeenLastCalledWith({ themeGradients: false });
+    expect(save).toHaveBeenLastCalledWith(false);
     expect(save).toHaveBeenCalledTimes(2);
   });
 

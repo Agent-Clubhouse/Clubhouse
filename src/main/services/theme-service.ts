@@ -20,12 +20,17 @@ interface StoredThemeSettings extends ThemeSettings {
   };
 }
 
+function savedSide(type: unknown): ThemeSettings['themeType'] {
+  return type === 'light' || type === 'dark' ? type : undefined;
+}
+
 const store = createSettingsStore<StoredThemeSettings>('theme-settings.json', {
   themeId: 'catppuccin-mocha',
 }, (raw) => {
   const settings = raw as unknown as StoredThemeSettings;
   if (typeof settings.themeId !== 'string') return { themeId: 'catppuccin-mocha' };
   const selected = { ...settings, themeId: resolveThemeReplacement(settings.themeId) };
+  if (!savedSide(selected.themeType)) delete selected.themeType;
   const paired = selected.paired;
   if (!paired || !THEME_APPEARANCES.includes(paired.appearance) || typeof paired.restore?.themeId !== 'string') {
     delete selected.paired;
@@ -40,7 +45,7 @@ function normalize(themeId: ThemeId, current: ThemeSettings): ThemeSettings {
   themeId = resolveThemeReplacement(themeId);
   if ((BUILTIN_THEME_IDS as readonly string[]).includes(themeId)) return { themeId };
   const themeType = getPluginThemes().find((theme) => theme.id === themeId)?.type
-    ?? (current.themeId === themeId ? current.themeType : undefined);
+    ?? (current.themeId === themeId ? savedSide(current.themeType) : undefined);
   return { themeId, ...(themeType ? { themeType } : {}) };
 }
 

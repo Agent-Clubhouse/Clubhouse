@@ -107,6 +107,21 @@ describe('human remote app settings, temporary settings only', () => {
     release(); await local; await rejected;
     expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ richChatContent: true, other: false });
   });
+  it('keeps a concurrent unrelated flag when gradients are saved or refused', async () => {
+    fs.writeFileSync(file(), '{"themeGradients":true,"other":true}');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const other = setStoredFlag('other', false, { prepare: () => gate, check: () => {} });
+    const gradients = setStoredFlag('themeGradients', false);
+    release();
+    await Promise.all([other, gradients]);
+    expect(getStoredSettings()).toEqual({ themeGradients: false, other: false });
+
+    vi.spyOn(fs.promises, 'open').mockRejectedValueOnce(new Error('disk full'));
+    await expect(setStoredFlag('themeGradients', true)).rejects.toThrow('disk full');
+    expect(getStoredSettings()).toEqual({ themeGradients: false, other: false });
+    expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ themeGradients: false, other: false });
+  });
   it('does not commit when the original pairing/request retires during file IO', async () => {
     fs.writeFileSync(file(), '{"richChatContent":true}');
     const revision = readRemoteAppSettings().revision;

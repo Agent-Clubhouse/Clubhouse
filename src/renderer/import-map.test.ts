@@ -213,13 +213,13 @@ describe('renderer index.html import map', () => {
 
 const firstPaintScript = html.match(/<script nonce="%%NONCE%%">([\s\S]*?)<\/script>/)![1];
 
-function paint(id: 'frost' | 'polar-night', allowCache = false, gradients = true) {
+function paint(id: keyof typeof BUILTIN_THEMES, themeId: string = id, gradients = true) {
   const active = bootThemeVars(BUILTIN_THEMES[id], gradients);
   const stale = bootThemeVars(BUILTIN_THEMES.seattle, true);
-  const cache = { ...stale, themeSelection: 'seattle', themeExtras: '1' };
+  const cache = { ...stale, themeSelection: themeId, themeExtras: gradients ? '1' : '0' };
   const styles = new Map<string, string>();
   runInNewContext(firstPaintScript, {
-    window: { clubhouse: { bootTheme: stale, currentBootTheme: { vars: active, themeId: id, allowCache, gradients } } },
+    window: { clubhouse: { bootTheme: stale, currentBootTheme: { vars: active, themeId } } },
     localStorage: { getItem: () => JSON.stringify(cache) },
     sessionStorage: { getItem: () => '1' },
     document: { documentElement: { style: { setProperty: styles.set.bind(styles) }, classList: { add: () => {} } } },
@@ -235,9 +235,13 @@ describe('theme first paint', () => {
     expect(styles.get('color-scheme')).toBe(BUILTIN_THEMES[id].type);
   });
 
-  it('does not reuse a cache for another selection', () => {
-    const { active, styles } = paint('frost', true, false);
-    expect(styles.get('--ctp-base')).toBe(active['--ctp-base']);
-    expect(styles.has('--theme-gradient-bg')).toBe(false);
-  });
+  it.each(['catppuccin-latte', 'catppuccin-mocha'] as const)(
+    'paints the host fallback %s even if the cached plugin ID and gradient flag match',
+    (id) => {
+      const { active, styles } = paint(id, 'plugin:local:palette', false);
+      expect(styles.get('--ctp-base')).toBe(active['--ctp-base']);
+      expect(styles.get('color-scheme')).toBe(BUILTIN_THEMES[id].type);
+      expect(styles.has('--theme-gradient-bg')).toBe(false);
+    },
+  );
 });

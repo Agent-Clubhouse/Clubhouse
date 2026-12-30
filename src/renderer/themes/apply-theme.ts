@@ -137,8 +137,6 @@ export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions):
   // index.html can restore a background only after the whole gradient has
   // passed the shared parser. Keep this version out of the CSS properties.
   if (cache['--theme-gradient-bg']) cache.gradientVersion = '1';
-  cache.themeSelection = theme.id;
-  cache.themeExtras = options?.experimentalGradients ? '1' : '0';
   localStorage.setItem('clubhouse-theme-vars', JSON.stringify(cache));
 }
 

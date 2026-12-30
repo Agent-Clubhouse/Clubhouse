@@ -348,6 +348,7 @@ export function createBridgeMock() {
       restart: asyncNoop,
       getExperimentalSettings: async () => ({}),
       isExperimentalSettingsUnreadable: async () => false,
+      setThemeGradients: asyncNoop,
       saveExperimentalSettings: asyncNoop,
       getOrchestrationSettings: async () => ({ globalHelperCap: 20 }),
       saveOrchestrationSettings: asyncNoop,

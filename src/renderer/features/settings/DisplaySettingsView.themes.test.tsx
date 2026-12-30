@@ -79,6 +79,20 @@ describe('theme picker with 56 built-ins and plugin themes (#2754)', () => {
     }
   });
 
+  it('marks the concrete card when the saved pair is unavailable', async () => {
+    useThemeStore.setState({ paired: { appearance: 'dark', side: 'dark' } });
+    try {
+      await show(builtinIds, 'polar-night');
+      expect(screen.getByTestId('theme-card-polar-night')).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByTestId('theme-card-pair:frost')).toHaveAttribute('aria-pressed', 'false');
+      expect(screen.getByTestId('current-theme')).toHaveTextContent('Using Polar Night');
+      expect(screen.getByTestId('current-theme')).not.toHaveTextContent('hidden');
+    } finally {
+      cleanup();
+      useThemeStore.setState({ paired: undefined });
+    }
+  });
+
   afterEach(() => {
 
     cleanup();

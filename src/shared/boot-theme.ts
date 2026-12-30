@@ -25,7 +25,5 @@ export function parseBootThemeArg(argv: readonly string[]): Record<string, strin
 /** The theme resolved for the document being loaded, including reloads. */
 export interface BootThemePalette {
   themeId: string;
-  gradients: boolean;
-  allowCache: boolean;
   vars: Record<string, string>;
 }

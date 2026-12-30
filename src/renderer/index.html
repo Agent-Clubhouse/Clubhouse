@@ -39,17 +39,10 @@
           if (boot && sessionStorage.getItem('clubhouse-theme-booted')) boot = null;
           if (boot) sessionStorage.setItem('clubhouse-theme-booted', '1');
           var current = typeof window !== 'undefined' && window.clubhouse && window.clubhouse.currentBootTheme;
-          var saved, savedVars;
-          try {
-            saved = localStorage.getItem('clubhouse-theme-vars');
-            savedVars = JSON.parse(saved);
-          } catch (e) {}
-          if (current) {
-            var matches = savedVars && savedVars.themeSelection === current.themeId &&
-                savedVars.themeExtras === (current.gradients ? '1' : '0');
-            boot = current.allowCache && matches ? null : current.vars;
-          }
-          var cached = boot ? JSON.stringify(boot) : saved;
+          // The host supplies the current palette or a fallback of the saved
+          // polarity. A stale plugin cache may still carry the same theme ID.
+          if (current) boot = current.vars;
+          var cached = boot ? JSON.stringify(boot) : localStorage.getItem('clubhouse-theme-vars');
           if (cached) {
             var vars = JSON.parse(cached);
             var s = document.documentElement.style;

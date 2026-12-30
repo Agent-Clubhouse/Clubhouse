@@ -146,9 +146,8 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
       // would replace the main window's colors in every title bar and on paired
       // phones. The theme main sent is already what main has: only this window's
       // title bar needs it, and pushing it back would start a sync loop.
-      if (fromMain) syncTitleBarOverlay(theme);
-      else if (popout && settings?.paired) syncTitleBarOverlay(theme);
-      else if (theme.id === id || !popout) syncAppliedTheme(theme, experimentalGradients, id);
+      if (popout) syncTitleBarOverlay(theme);
+      else syncAppliedTheme(theme, experimentalGradients, id);
       set({ themeId: id, theme, paired: settings?.paired, experimentalGradients, availableThemeIds: getAllThemeIds() });
     } catch {
       if (version !== themeLoadVersion) return;
@@ -167,30 +166,36 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
     if (get().paired) return get().changeSelection({ themeId: id });
     const theme = getTheme(id);
     if (!theme) return;
-    ++themeLoadVersion;
+    const version = ++themeLoadVersion;
+    const themeId = resolveThemeReplacement(id);
+    await window.clubhouse.app.saveTheme({ themeId });
+    if (version !== themeLoadVersion) {
+      // A concurrent load or selection can supersede this write. Ask the host
+      // which choice actually committed before repainting.
+      await get().loadTheme();
+      return;
+    }
     const { experimentalGradients } = get();
     applyTheme(theme, { experimentalGradients });
     syncAppliedTheme(theme, experimentalGradients);
-    const themeId = resolveThemeReplacement(id);
     set({ themeId, theme });
-    await window.clubhouse.app.saveTheme({ themeId });
   },
 
   setThemeGradients: async (on) => {
     const previous = get().experimentalGradients;
+    const loadVersion = themeLoadVersion;
     const show = (value: boolean) => {
       applyTheme(get().theme, isPopoutWindow() ? { experimentalGradients: value, persistCache: false } : { experimentalGradients: value });
-      syncActiveThemeToMain(get().theme, value, get().themeId);
       set({ experimentalGradients: value });
     };
     show(on);
     try {
-      const current = await window.clubhouse.app.getExperimentalSettings();
-      await window.clubhouse.app.saveExperimentalSettings({ ...current, themeGradients: on });
+      await window.clubhouse.app.setThemeGradients(on);
+      if (loadVersion === themeLoadVersion && !isPopoutWindow()) syncActiveThemeToMain(get().theme, on, get().themeId);
       return true;
     } catch {
       // telemetry-exempt: the settings page says so, and the theme goes back to what's saved.
-      show(previous);
+      if (loadVersion === themeLoadVersion) show(previous);
       return false;
     }
   },
@@ -220,6 +225,7 @@ function syncPluginThemesToMain(): void {
 onRegistryChange(() => {
   const store = useThemeStore.getState();
   store.refreshAvailable();
+  if (isPopoutWindow()) return;
 
   const registered = getTheme(store.themeId);
   const currentTheme = registered && pairedPalette(registered, store.paired);

@@ -112,11 +112,11 @@ function ThemePicker({ themeId, applied, availableThemeIds, gradientsEnabled, on
     () => availableThemeIds.map((id) => getTheme(id)).filter((t): t is ThemeDefinition => !!t),
     [availableThemeIds],
   );
+  const currentPair = paired?.pairId ? getThemePair(paired.pairId) : undefined;
   const activeKind = paired ? 'all' : kind;
   const groups = paired
-    ? [...groupThemePairs(themes, query, paired.side), ...groupThemes(themes.filter((theme) => !originalThemePair(theme.id)), { query, kind: activeKind, pluginName })]
+    ? [...groupThemePairs(themes, query, paired.side), ...groupThemes(themes.filter((theme) => !originalThemePair(theme.id) || (!currentPair && theme.id === themeId)), { query, kind: activeKind, pluginName })]
     : groupThemes(themes, { query, kind: activeKind, pluginName });
-  const currentPair = paired?.pairId ? getThemePair(paired.pairId) : undefined;
   const selectedId = currentPair ? `pair:${currentPair.id}` : themeId;
   const current = themes.find((t) => t.id === themeId);
   const currentShown = groups.some((g) => g.themes.some((t) => t.id === selectedId));

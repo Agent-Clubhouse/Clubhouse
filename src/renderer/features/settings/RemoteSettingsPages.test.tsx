@@ -106,6 +106,18 @@ describe('a paired computer that still lists an official pack (#2755)', () => {
 });
 
 describe('theme pairs on a paired computer', () => {
+  it('selects the concrete host palette when the host names a future pair', async () => {
+    host().appGetTheme = vi.fn(async () => ({
+      settings: { themeId: 'polar-night' },
+      paired: { pairId: 'future-pair', appearance: 'dark' as const, side: 'dark' as const },
+      revision: 'r',
+      availableThemes: [{ id: 'polar-night', name: 'Polar Night', type: 'dark' as const, source: 'builtin' as const }],
+    }));
+    render(<RemoteDisplaySettingsView {...PAGE} />);
+    expect(await screen.findByLabelText('Theme')).toHaveValue('polar-night');
+    expect(screen.getByRole('option', { name: 'Polar Night' })).toBeInTheDocument();
+  });
+
   it('sends pair identity and appearance as separate revisioned writes', async () => {
     const first = {
       settings: { themeId: 'seattle' },

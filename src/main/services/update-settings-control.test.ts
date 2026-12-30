@@ -1,12 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { IPC } from '../../shared/ipc-channels';
 import type { UpdateSettings } from '../../shared/types';
 vi.mock('./auto-update-service', () => ({ saveSettings: vi.fn(), updateSettings: vi.fn(), startPeriodicChecks: vi.fn(), stopPeriodicChecks: vi.fn() }));
+const themeEvents = vi.hoisted(() => ({
+  eligible: false, windows: vi.fn(), annex: vi.fn(),
+}));
+vi.mock('./preview-eligible', () => ({ isPreviewEligible: () => themeEvents.eligible }));
+vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: themeEvents.windows }));
+vi.mock('./annex-app-events', () => ({ broadcastThemeChanged: themeEvents.annex }));
 vi.mock('../telemetry/feature-events', () => ({ settingsChanged: vi.fn() }));
 import * as updater from './auto-update-service';
 import { settingsChanged } from '../telemetry/feature-events';
 import { saveUpdatePreferences, saveUpdateSettings } from './update-settings-control';
 import { DEFAULT_UPDATE_SETTINGS } from './update-settings';
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => { vi.clearAllMocks(); themeEvents.eligible = false; });
 it.each([true, false])('preserves local save/event/periodic-check behavior for autoUpdate=%s', async autoUpdate => {
   const settings = { ...DEFAULT_UPDATE_SETTINGS, autoUpdate };
   await saveUpdateSettings(settings);
@@ -24,6 +31,8 @@ it('forwards the exact commit precondition and performs no runtime effects when 
   expect(settingsChanged).not.toHaveBeenCalled();
   expect(updater.startPeriodicChecks).not.toHaveBeenCalled();
   expect(updater.stopPeriodicChecks).not.toHaveBeenCalled();
+  expect(themeEvents.windows).not.toHaveBeenCalled();
+  expect(themeEvents.annex).not.toHaveBeenCalled();
 });
 describe('saveUpdatePreferences (#4140)', () => {
   let saved: UpdateSettings;
@@ -71,4 +80,35 @@ describe('saveUpdatePreferences (#4140)', () => {
     expect(settingsChanged).not.toHaveBeenCalled();
     expect(saved.dismissedVersion).toBe('2.0.0');
   });
+});
+
+
+it.each(['local', 'paired'] as const)('refreshes windows and Annex only after a committed %s Preview transition in either direction', async (surface) => {
+  let saved = DEFAULT_UPDATE_SETTINGS;
+  const install = (next: UpdateSettings) => {
+    saved = next;
+    themeEvents.eligible = next.previewChannel;
+  };
+  vi.mocked(updater.updateSettings).mockImplementation(async (change) => {
+    const next = change(saved);
+    expect(themeEvents.annex.mock.calls.length).toBe(Number(saved.previewChannel));
+    install(next);
+    return next;
+  });
+  vi.mocked(updater.saveSettings).mockImplementation(async (next, condition) => {
+    await condition?.prepare();
+    condition?.check();
+    expect(themeEvents.annex.mock.calls.length).toBe(Number(saved.previewChannel));
+    install(next);
+  });
+  const save = (previewChannel: boolean) => surface === 'local'
+    ? saveUpdatePreferences({ previewChannel })
+    : saveUpdateSettings({ ...saved, previewChannel }, { prepare: async () => {}, check: () => {} });
+
+  await save(true);
+  expect(themeEvents.windows).toHaveBeenCalledExactlyOnceWith(IPC.APP.THEME_CHANGED);
+  expect(themeEvents.annex).toHaveBeenCalledOnce();
+  await save(false);
+  expect(themeEvents.windows.mock.calls).toEqual([[IPC.APP.THEME_CHANGED], [IPC.APP.THEME_CHANGED]]);
+  expect(themeEvents.annex).toHaveBeenCalledTimes(2);
 });

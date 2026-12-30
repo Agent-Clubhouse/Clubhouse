@@ -16,7 +16,7 @@ const mockApp = {
   saveTheme: vi.fn().mockResolvedValue(undefined),
   updateTitleBarOverlay: vi.fn().mockResolvedValue(undefined),
   getExperimentalSettings: vi.fn().mockResolvedValue({} as Record<string, boolean>),
-  saveExperimentalSettings: vi.fn().mockResolvedValue(undefined),
+  setThemeGradients: vi.fn().mockResolvedValue(undefined),
   syncPluginThemes: vi.fn().mockResolvedValue(undefined),
   syncActiveTheme: vi.fn(),
 };
@@ -63,16 +63,15 @@ describe('themeStore', () => {
   // ---- the setting ----
   describe('setThemeGradients', () => {
     it('applies to the current theme at once and saves, keeping other flags', async () => {
-      mockApp.getExperimentalSettings.mockResolvedValueOnce({ goobers: true });
-      mockApp.saveExperimentalSettings = vi.fn().mockResolvedValue(undefined);
+      mockApp.setThemeGradients = vi.fn().mockResolvedValue(undefined);
       await getState().setThemeGradients(false);
       expect(applyTheme).toHaveBeenLastCalledWith(getState().theme, { experimentalGradients: false });
       expect(getState().experimentalGradients).toBe(false);
-      expect(mockApp.saveExperimentalSettings).toHaveBeenCalledWith({ goobers: true, themeGradients: false });
+      expect(mockApp.setThemeGradients).toHaveBeenCalledWith(false);
     });
 
     it('goes back to what is saved when the save is refused, and a retry works', async () => {
-      mockApp.saveExperimentalSettings = vi.fn().mockRejectedValueOnce(new Error('refused')).mockResolvedValue(undefined);
+      mockApp.setThemeGradients = vi.fn().mockRejectedValueOnce(new Error('refused')).mockResolvedValue(undefined);
       expect(await getState().setThemeGradients(false)).toBe(false);
       expect(getState().experimentalGradients).toBe(true);
       expect(applyTheme).toHaveBeenLastCalledWith(getState().theme, { experimentalGradients: true });
@@ -80,15 +79,14 @@ describe('themeStore', () => {
       expect(await getState().setThemeGradients(false)).toBe(true);
       expect(getState().experimentalGradients).toBe(false);
       expect(applyTheme).toHaveBeenLastCalledWith(getState().theme, { experimentalGradients: false });
-      expect(mockApp.saveExperimentalSettings).toHaveBeenCalledTimes(2);
+      expect(mockApp.setThemeGradients).toHaveBeenCalledTimes(2);
     });
 
-    it('goes back when the settings can\'t be read before the save', async () => {
-      mockApp.saveExperimentalSettings = vi.fn().mockResolvedValue(undefined);
-      mockApp.getExperimentalSettings.mockRejectedValueOnce(new Error('unreadable'));
-      expect(await getState().setThemeGradients(false)).toBe(false);
-      expect(getState().experimentalGradients).toBe(true);
-      expect(mockApp.saveExperimentalSettings).not.toHaveBeenCalled();
+    it('does not read unrelated flags before submitting a single gradient change', async () => {
+      mockApp.setThemeGradients = vi.fn().mockResolvedValue(undefined);
+      expect(await getState().setThemeGradients(false)).toBe(true);
+      expect(mockApp.getExperimentalSettings).not.toHaveBeenCalled();
+      expect(mockApp.setThemeGradients).toHaveBeenCalledExactlyOnceWith(false);
     });
   });
 
@@ -231,15 +229,15 @@ describe('themeStore', () => {
 
         expect(getState().theme).toBe(THEMES['catppuccin-mocha']);
         expect(mockApp.syncActiveTheme).not.toHaveBeenCalled();
-        expect(mockApp.updateTitleBarOverlay).not.toHaveBeenCalled();
+        expect(mockApp.updateTitleBarOverlay).toHaveBeenCalled();
       });
 
-      it('still pushes a theme it does have', async () => {
+      it('updates its own title bar for a known theme', async () => {
         mockApp.getTheme.mockResolvedValueOnce({ themeId: 'nord' });
 
         await getState().loadTheme();
 
-        expect(mockApp.syncActiveTheme).toHaveBeenCalledWith(expect.objectContaining({ id: 'nord' }));
+        expect(mockApp.syncActiveTheme).not.toHaveBeenCalled();
         expect(mockApp.updateTitleBarOverlay).toHaveBeenCalled();
       });
     });
@@ -344,7 +342,7 @@ describe('themeStore', () => {
       expect(getState().theme).toBe(mocha);
       expect(applyTheme).toHaveBeenCalledExactlyOnceWith(mocha, { experimentalGradients: true, persistCache: false });
       expect(mockApp.syncActiveTheme).not.toHaveBeenCalled();
-      expect(mockApp.updateTitleBarOverlay).not.toHaveBeenCalled();
+      expect(mockApp.updateTitleBarOverlay).toHaveBeenCalled();
     });
 
     it('prefers its own copy of a built-in theme over anything main sent', async () => {
@@ -388,6 +386,27 @@ describe('themeStore', () => {
         symbolColor: THEMES['nord'].colors.text,
       });
       expect(mockApp.saveTheme).toHaveBeenCalledWith({ themeId: 'nord' });
+    });
+
+    it('keeps the committed document and title bar when a single selection fails', async () => {
+      mockApp.saveTheme.mockRejectedValueOnce(new Error('disk full'));
+      await expect(getState().setTheme('nord')).rejects.toThrow('disk full');
+      expect(getState().themeId).toBe('catppuccin-mocha');
+      expect(applyTheme).not.toHaveBeenCalled();
+      expect(mockApp.updateTitleBarOverlay).not.toHaveBeenCalled();
+      expect(mockApp.syncActiveTheme).not.toHaveBeenCalled();
+    });
+
+    it('does not repaint over a newer successful selection when an earlier request fails', async () => {
+      let rejectOlder!: (err: Error) => void;
+      mockApp.saveTheme.mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectOlder = reject; }));
+      const older = getState().setTheme('nord');
+      const refused = expect(older).rejects.toThrow('disk full');
+      await getState().setTheme('dracula');
+      rejectOlder(new Error('disk full'));
+      await refused;
+      expect(getState().themeId).toBe('dracula');
+      expect(applyTheme).toHaveBeenCalledExactlyOnceWith(THEMES.dracula, { experimentalGradients: true });
     });
 
     it('does nothing for an unknown theme ID', async () => {
@@ -611,7 +630,7 @@ describe('themeStore', () => {
         id: workshop.id, type: 'dark', colors: workshop.colors, terminal: workshop.terminal, definition: forgeDefinition,
       });
 
-      mockApp.saveExperimentalSettings = vi.fn().mockResolvedValue(undefined);
+      mockApp.setThemeGradients = vi.fn().mockResolvedValue(undefined);
       await getState().setThemeGradients(true);
       expect(mockApp.syncActiveTheme).toHaveBeenLastCalledWith(expect.objectContaining({ gradients: workshop.gradients }));
       await getState().setThemeGradients(false);
@@ -636,7 +655,7 @@ describe('themeStore', () => {
       await getState().setTheme(workshop.id);
       const on = mockApp.syncActiveTheme.mock.lastCall![0].colors.emphasis;
       expect(on).not.toBe(light.colors.emphasis);
-      mockApp.saveExperimentalSettings = vi.fn().mockResolvedValue(undefined);
+      mockApp.setThemeGradients = vi.fn().mockResolvedValue(undefined);
       await getState().setThemeGradients(false);
       const sent = structuredClone(mockApp.syncActiveTheme.mock.lastCall![0]);
       expect(sent.colors.emphasis).toBe(light.colors.emphasis);
@@ -662,12 +681,14 @@ describe('themeStore', () => {
       expect(sent.definition.colors.emphasis).not.toBe(sent.colors.emphasis);
     });
 
-    it('pushes the old state back to phones when the save is refused', async () => {
+    it('keeps the failed gradient preview out of the phone palette', async () => {
       registerTheme(workshop);
       useThemeStore.setState({ themeId: workshop.id as ThemeId, theme: workshop, experimentalGradients: true });
-      mockApp.saveExperimentalSettings = vi.fn().mockRejectedValue(new Error('refused'));
-      await getState().setThemeGradients(false);
-      expect(mockApp.syncActiveTheme).toHaveBeenLastCalledWith(expect.objectContaining({ gradients: workshop.gradients }));
+      mockApp.setThemeGradients = vi.fn().mockRejectedValue(new Error('refused'));
+      mockApp.syncActiveTheme.mockClear();
+      expect(await getState().setThemeGradients(false)).toBe(false);
+      expect(mockApp.syncActiveTheme).not.toHaveBeenCalled();
+      expect(getState().experimentalGradients).toBe(true);
     });
 
     it('pushes a selected plugin theme once it registers after a fallback load', () => {

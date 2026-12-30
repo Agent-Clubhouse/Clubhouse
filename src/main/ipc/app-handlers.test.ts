@@ -162,6 +162,7 @@ vi.mock('../services/experimental-settings', () => ({
   getSettings: vi.fn(() => ({})),
   getSettingsForRenderer: vi.fn(() => ({})),
   saveSettings: vi.fn(),
+  setStoredFlag: vi.fn(),
 }));
 
 vi.mock('../services/dispatcher/dispatcher-service', () => ({
@@ -218,6 +219,7 @@ import * as annexServer from '../services/annex-server';
 import { _reset as resetActiveTheme, getActiveTheme } from '../services/active-theme-store';
 import { bootThemeVars } from '../../renderer/themes/apply-theme';
 import { THEMES } from '../../renderer/themes';
+import * as windowHandlers from './window-handlers';
 import { NEON_CYBERPUNK_THEME } from '../../shared/__fixtures__/neon-cyberpunk-theme';
 
 describe('app-handlers', () => {
@@ -558,6 +560,21 @@ describe('app-handlers', () => {
     expect(dispatcher.onExperimentalSettingsChanged).not.toHaveBeenCalled();
   });
 
+  it('sets only the gradient flag and refreshes each consumer after a successful IPC save', async () => {
+    const experimental = await import('../services/experimental-settings');
+    const handler = handleHandlers.get(IPC.APP.SET_THEME_GRADIENTS)!;
+    vi.mocked(experimental.setStoredFlag).mockRejectedValueOnce(new Error('write refused'));
+    await expect(handler({}, false)).rejects.toThrow('write refused');
+    expect(orchestrationBroadcast).not.toHaveBeenCalled();
+    expect(annexServer.broadcastThemeChanged).not.toHaveBeenCalled();
+    expect(() => handler({}, { themeGradients: true, telemetry: false })).toThrow('must be a boolean');
+    await handler({}, false);
+    expect(vi.mocked(experimental.setStoredFlag).mock.calls).toEqual([['themeGradients', false], ['themeGradients', false]]);
+    expect(experimental.saveSettings).not.toHaveBeenCalled();
+    expect(orchestrationBroadcast).toHaveBeenCalledExactlyOnceWith(IPC.APP.THEME_CHANGED);
+    expect(annexServer.broadcastThemeChanged).toHaveBeenCalledOnce();
+  });
+
   it('SAVE_THEME reports the theme change', async () => {
     await handleHandlers.get(IPC.APP.SAVE_THEME)!({}, { themeId: 'nord' });
     expect(themeChanged).toHaveBeenCalledWith('nord');
@@ -796,6 +813,28 @@ describe('app-handlers', () => {
     expect(mockSetOverlay2).toHaveBeenCalledWith({ color: '#000', symbolColor: '#fff' });
 
     Object.defineProperty(process, 'platform', { value: originalPlatform });
+  });
+
+  it('limits a pop-out title bar update to the sending window', async () => {
+    const oldPlatform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const overlay = vi.fn();
+    const mainOverlay = vi.fn();
+    const popout = { webContents: { id: 12 }, isDestroyed: () => false, setTitleBarOverlay: overlay } as unknown as BrowserWindow;
+    const list = vi.spyOn(windowHandlers, 'listPopoutWindows').mockReturnValue([{ window: popout, label: 'Canvas' }]);
+    vi.mocked(BrowserWindow.getAllWindows).mockReturnValueOnce([
+      { isDestroyed: () => false, setTitleBarOverlay: mainOverlay } as unknown as BrowserWindow,
+      popout,
+    ]);
+    try {
+      await handleHandlers.get(IPC.APP.UPDATE_TITLE_BAR_OVERLAY)!(createMockHostEvent({ id: 12 }), { color: '#000', symbolColor: '#fff' });
+      expect(overlay).toHaveBeenCalledExactlyOnceWith({ color: '#000', symbolColor: '#fff' });
+      expect(mainOverlay).not.toHaveBeenCalled();
+    } finally {
+      list.mockRestore();
+      vi.mocked(BrowserWindow.getAllWindows).mockReset().mockReturnValue([]);
+      Object.defineProperty(process, 'platform', { value: oldPlatform });
+    }
   });
 
   it('UPDATE_TITLE_BAR_OVERLAY recolors Linux windows, whatever layout is saved (#3983)', async () => {

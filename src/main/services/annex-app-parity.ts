@@ -96,7 +96,7 @@ function getDefaultDeps() {
     updateLoggingSettings: (fn: (current: LoggingSettings) => LoggingSettings, precondition?: SettingsCommitPrecondition) => logSettings.updateSettings(fn, precondition),
     syncLocalRecording: () => syncLocalRecording(),
     getLogNamespaces: () => listLogNamespaces(getDiagNamespaces()),
-    getThemeSettings: (): { themeId: ThemeId; paired?: PairedAppearance } => themeService.getSettings(),
+    getThemeSettings: (): themeService.ThemeSettings & { paired?: PairedAppearance } => themeService.getSettings(),
     updateThemeSettings: (fn: (current: { themeId: ThemeId }) => { themeId: ThemeId }, precondition?: SettingsCommitPrecondition) => themeService.updateSettings(fn, precondition),
     changeThemeSelection: (change: RemoteThemeChange, precondition?: SettingsCommitPrecondition) => themeService.changeSelection(change, precondition),
     recordThemeChanged: (themeId: ThemeId) => themeChanged(themeId),
@@ -295,8 +295,10 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
   const THEME: SettingsFile = {
     name: 'theme-settings.json',
     runtimeRevision: () => {
-      const { paired } = deps.getThemeSettings();
-      return paired?.appearance === 'system' ? paired.side : undefined;
+      const { themeId, themeType, paired } = deps.getThemeSettings();
+      // A fixed side can become inactive when the host leaves Preview, even
+      // though theme-settings.json still contains the very same pair.
+      return paired ? canonical(['paired', paired, themeId, themeType ?? null]) : undefined;
     },
     view: (): Omit<RemoteThemeResponse, 'revision'> => {
       const { themeId, paired } = deps.getThemeSettings();

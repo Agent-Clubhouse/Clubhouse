@@ -1,13 +1,31 @@
 /** The human update-preference save and its existing updater effects, shared by local and paired Settings. */
+import { IPC } from '../../shared/ipc-channels';
+import { broadcastToAllWindows } from '../util/ipc-broadcast';
+import { logFailure } from './log-failure';
+import { isPreviewEligible } from './preview-eligible';
 import type { UpdateSettings } from '../../shared/types';
 import type { SettingsCommitPrecondition } from './settings-store';
 import * as updater from './auto-update-service';
 import { settingsChanged } from '../telemetry/feature-events';
 
+async function refreshThemeAfterPreviewChange(wasEligible: boolean | undefined): Promise<void> {
+  if (wasEligible === undefined || wasEligible === isPreviewEligible()) return;
+  try {
+    broadcastToAllWindows(IPC.APP.THEME_CHANGED);
+    const { broadcastThemeChanged } = await import('./annex-app-events');
+    broadcastThemeChanged();
+  } catch (err) {
+    // telemetry-exempt: log the failed notification without turning the committed save into a refusal.
+    logFailure('core:theme', 'Could not refresh appearance after Preview changed', err);
+  }
+}
+
 export async function saveUpdateSettings(settings: UpdateSettings, precondition?: SettingsCommitPrecondition): Promise<void> {
+  const wasEligible = isPreviewEligible();
   if (precondition) await updater.saveSettings(settings, precondition);
   else await updater.saveSettings(settings);
   settingsChanged('update');
+  await refreshThemeAfterPreviewChange(wasEligible);
   if (settings.autoUpdate) await updater.startPeriodicChecks();
   else updater.stopPeriodicChecks();
 }
@@ -40,8 +58,14 @@ export async function saveUpdatePreferences(input: Record<string, unknown>): Pro
   if (Object.keys(patch).length === 0) return;
   // Read the previous value inside the serialized update, so only a real change starts or stops checks.
   let previousAutoUpdate: boolean | undefined;
-  const next = await updater.updateSettings((current) => { previousAutoUpdate = current.autoUpdate; return { ...current, ...patch }; });
+  let wasEligible: boolean | undefined;
+  const next = await updater.updateSettings((current) => {
+    previousAutoUpdate = current.autoUpdate;
+    if (patch.previewChannel !== undefined) wasEligible = isPreviewEligible();
+    return { ...current, ...patch };
+  });
   settingsChanged('update');
+  await refreshThemeAfterPreviewChange(wasEligible);
   if (patch.autoUpdate === undefined || previousAutoUpdate === next.autoUpdate) return;
   if (next.autoUpdate) await updater.startPeriodicChecks();
   else updater.stopPeriodicChecks();
