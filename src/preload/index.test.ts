@@ -64,6 +64,15 @@ describe('preload IPC bridge', () => {
   it('keeps artifact human authorization separate from the minimal guest data bridge', async () => {
     await api.agentArtifact.open('artifact', 2);
     expect(invoke).toHaveBeenLastCalledWith('agent-artifact:open', 'artifact', 2);
+    const note = { observationToken: 'spot', text: 'draft', picks: [], assignToDispatcher: false };
+    await api.agentArtifact.drafts('view');
+    expect(invoke).toHaveBeenLastCalledWith('agent-artifact:drafts', 'view');
+    await api.agentArtifact.saveDraft('view', note);
+    expect(invoke).toHaveBeenLastCalledWith('agent-artifact:save-draft', 'view', note);
+    await api.agentArtifact.previewDraft('view', 'note', 'revision');
+    expect(invoke).toHaveBeenLastCalledWith('agent-artifact:preview-draft', 'view', 'note', 'revision');
+    await api.agentArtifact.removeDraft('view', 'note', 'revision');
+    expect(invoke).toHaveBeenLastCalledWith('agent-artifact:remove-draft', 'view', 'note', 'revision');
     await api.agentArtifact.previewComment('view', 'observation', 'reviewed');
     expect(invoke).toHaveBeenLastCalledWith('agent-artifact:preview-comment', 'view', 'observation', 'reviewed');
     await api.agentArtifact.setBounds('view', null);

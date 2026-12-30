@@ -5,7 +5,8 @@ import { AGENT_ARTIFACT_REMOTE_DISCLOSURE, type AgentArtifactMetadata, type Agen
 import { Toggle } from '../components/Toggle';
 import type { AgentPanelState } from './agentPanelStore';
 
-export type ArtifactMenu = 'switcher' | 'versions' | 'pins' | 'security' | 'more';
+export type ArtifactMenu = 'switcher' | 'versions' | 'pins' | 'drafts' | 'security' | 'more';
+export interface ArtifactDraftRow { key: string; version: number; reply: boolean; text: string; status: string; available: boolean }
 interface Props {
   artifacts: AgentArtifactMetadata[];
   selected?: AgentArtifactMetadata;
@@ -21,6 +22,9 @@ interface Props {
   busy: boolean;
   pins: AgentArtifactPin[];
   openPin(id: string): void;
+  /** Unsent comments of the selected artifact, on every version. */
+  drafts?: readonly ArtifactDraftRow[];
+  openDraft?(key: string): void;
   commentMode: boolean;
   toggleComment(): void;
   hasRemoteUrls: boolean;
@@ -57,7 +61,7 @@ function versionDetails(item: AgentArtifactMetadata, version: number): string {
 }
 
 export function ArtifactToolbar(props: Props) {
-  const { selected, version, menu, setMenu, panel, patch, busy, ready, pending, consent, pins } = props;
+  const { selected, version, menu, setMenu, panel, patch, busy, ready, pending, consent, pins, drafts = [] } = props;
   const artifacts = sortArtifactsByRecent(props.artifacts);
   const header = useRef<HTMLElement>(null);
   const popup = useRef<HTMLDivElement>(null);
@@ -65,8 +69,8 @@ export function ArtifactToolbar(props: Props) {
   const versions = sortVersionsNewestFirst(selected?.versions ?? []);
   const showSecurity = props.hasRemoteUrls || props.blocked > 0 || consent || !!pending;
   useEffect(() => {
-    if ((menu === 'security' && !showSecurity) || (menu === 'switcher' && artifacts.length < 2)) setMenu(null);
-  }, [menu, showSecurity, artifacts.length, setMenu]);
+    if ((menu === 'security' && !showSecurity) || (menu === 'switcher' && artifacts.length < 2) || (menu === 'drafts' && !drafts.length)) setMenu(null);
+  }, [menu, showSecurity, artifacts.length, drafts.length, setMenu]);
   // Newest first: the older neighbour follows, the newer one precedes.
   const index = versions.indexOf(version ?? 0);
   const older = index < 0 ? undefined : versions[index + 1];
@@ -115,6 +119,8 @@ export function ArtifactToolbar(props: Props) {
         <button type="button" title="Comment" aria-label="Comment" aria-pressed={props.commentMode} disabled={!ready || busy || !!pending}
           className={control + ' w-7'} onClick={() => { setMenu(null); props.toggleComment(); }}><Icon name="comment" /></button>
         {menuButton('pins', 'pins', 'Pins / Comments', pins.length > 0 && <span className="absolute -top-0.5 -right-0.5 rounded-full px-1 text-xs leading-4 bg-surface-1 text-ctp-text">{pins.length}</span>)}
+        {drafts.length > 0 && <button type="button" className={control + ' px-1.5 tabular-nums'} aria-expanded={menu === 'drafts'}
+          onClick={() => toggle('drafts')}>Drafts ({drafts.length})</button>}
         {showSecurity && menuButton('security', 'security', 'Remote content',
           (consent || pending === 'enable') && <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-ctp-warning" aria-label="Remote content allowed" />)}
       </>}
@@ -158,6 +164,15 @@ export function ArtifactToolbar(props: Props) {
         <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={consent || pending === 'enable'} disabled={!ready || pending === 'revoke' || (busy && !consent && pending !== 'enable')} onChange={event => props.changeConsent(event.target.checked)} /> Allow remote content for this version</label>
         {pending && <p role="status">{pending === 'enable' ? 'Enabling remote content… Uncheck to revoke immediately.' : 'Revoking remote content…'}</p>}
       </div>}
+      {menu === 'drafts' && <ul aria-label="Unsent drafts">{drafts.map(row => <li key={row.key}>
+        <button type="button" className={rowStyle + ' disabled:opacity-50'} disabled={!ready || busy || !!pending || !row.available}
+          onClick={() => { setMenu(null); props.openDraft?.(row.key); }}>
+          <span className="min-w-0 break-words">
+            <span className="block text-ctp-subtext0">v{row.version} · {row.reply ? 'Reply' : 'Comment'} · {row.status}{row.available ? '' : ' · Version unavailable'}</span>
+            <span className="line-clamp-3 whitespace-pre-wrap">{row.text || 'Empty draft'}</span>
+          </span>
+        </button>
+      </li>)}</ul>}
       {menu === 'pins' && <aside aria-label="Artifact pins">
         {!pins.length && <p className="p-2">No comments yet.</p>}
         <ul>{pins.map(pin => {

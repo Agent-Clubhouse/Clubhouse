@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { AgentArtifactDeliveryStatus, AgentArtifactMentionTarget, AgentArtifactPin } from '../../shared/agent-artifact-types';
 import {
-  ArtifactCommentCard, ArtifactPinMarkers, cardPosition, deliveryNotice, frameScale, livePicks, mentionQuery, movePicks, recipientLine,
-  type ArtifactCommentCardProps,
+  ArtifactCommentCard, ArtifactPinMarkers, cardPosition, deliveryNotice, draftPicks, frameScale, livePicks, mentionQuery, movePicks, recipientLine,
+  type ArtifactCommentCardProps, type ArtifactDraftEditor,
 } from './ArtifactCommentCard';
 
 const rect = { x: 100, y: 100, width: 50, height: 20 };
@@ -223,6 +223,87 @@ describe('delivery notice', () => {
   it('is bounded', () => {
     const text = deliveryNotice(Array.from({ length: 16 }, () => outcome('refused', 'x'.repeat(5000))));
     expect(text.length).toBeLessThan(500); expect(text).toContain('12 more');
+  });
+});
+
+describe('saved draft', () => {
+  const editor = (change: Partial<ArtifactDraftEditor> = {}): ArtifactDraftEditor =>
+    ({ key: 'one', body: { text: 'Look @Scout ', picks: [{ agentId: 'scout-b', name: 'Scout', start: 5 }], assignToDispatcher: true },
+      status: 'saved', onChange: vi.fn(), onRemove: vi.fn(), ...change });
+  const review = () => screen.getByRole('button', { name: 'Review comment' });
+  it('continues where it stopped, reports every change and removes only on request', () => {
+    const draft = editor();
+    const props = show({ editor: draft });
+    expect(screen.getByRole('textbox')).toHaveValue('Look @Scout ');
+    expect(screen.getByRole('checkbox', { name: 'Assign to Navi' })).toBeChecked();
+    expect(screen.getByText('Unsent draft')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+    type('Look @Scout now');
+    expect(draft.onChange).toHaveBeenLastCalledWith({ text: 'Look @Scout now', picks: [{ agentId: 'scout-b', name: 'Scout', start: 5 }], assignToDispatcher: true });
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(draft.onChange).toHaveBeenLastCalledWith(expect.objectContaining({ assignToDispatcher: false }));
+    type('');
+    expect(draft.onChange).toHaveBeenLastCalledWith({ text: '', picks: [], assignToDispatcher: false });
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    expect(props.onClose).toHaveBeenCalledTimes(1); expect(draft.onRemove).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove draft' }));
+    expect(draft.onRemove).toHaveBeenCalledTimes(1);
+  });
+  it('keeps Review and Send outside the part that scrolls', () => {
+    const props = show({ pin, editor: editor() });
+    const body = screen.getByTestId('artifact-card-body'), footer = screen.getByTestId('artifact-card-footer');
+    expect(screen.getByRole('dialog')).toHaveClass('flex', 'flex-col', 'overflow-hidden');
+    expect(body).toHaveClass('min-h-0', 'overflow-y-auto'); expect(footer).toHaveClass('shrink-0');
+    expect(body).toContainElement(screen.getByRole('list', { name: 'Comment thread' }));
+    expect(body).toContainElement(screen.getByRole('textbox'));
+    expect(footer).toContainElement(screen.getByRole('button', { name: 'Review reply' }));
+    props.update({ pin, editor: editor(), preview: { token: 't', kind: 'comment', payload: 'exact', expiresAt: 1 } });
+    expect(footer).toContainElement(screen.getByRole('button', { name: 'Confirm & Send' }));
+    expect(screen.queryByRole('button', { name: 'Review reply' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove draft' })).toBeNull();
+  });
+  it('shows the recipients the host resolved, doubt about an earlier send, and the whole picture on request', () => {
+    show({ editor: editor({ uncertain: true }), preview: { token: 't', kind: 'comment', payload: 'exact', expiresAt: 1,
+      image: 'data:image/png;base64,AAAA', draftRecipients: ['Scout <b>', 'Navi'] } });
+    expect(screen.getByText('To Scout <b>, Navi')).toBeInTheDocument();
+    expect(screen.getAllByText(/sending again goes to everyone/).length).toBeGreaterThan(0);
+    const picture = screen.getByRole('img');
+    expect(picture).toHaveClass('max-h-24');
+    fireEvent.click(screen.getByRole('button', { name: 'Show full picture' }));
+    expect(picture).not.toHaveClass('max-h-24');
+  });
+  it.each([
+    ['failed', 'Retry save', 'onRetry'],
+    ['failed', 'Choose spot again', 'onPlace'],
+    ['conflict', 'Keep my text', 'onKeepMine'],
+    ['conflict', 'Use saved text', 'onUseSaved'],
+  ] as const)('offers %s: %s', (status, label, action) => {
+    const run = vi.fn();
+    show({ editor: editor({ status, [action]: run }) });
+    fireEvent.click(screen.getByRole('button', { name: label }));
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+  it.each(['conflict', 'gone', 'unclear'] as const)('cannot be reviewed while %s', status => {
+    show({ editor: editor({ status }) });
+    expect(review()).toBeDisabled();
+  });
+  it('cannot be typed in while loading, and says why it is blocked', () => {
+    show({ editor: editor({ loading: true, blocked: 'This thread is no longer available.' }) });
+    expect(screen.getByRole('textbox')).toBeDisabled(); expect(review()).toBeDisabled();
+    expect(screen.getByText('This thread is no longer available.')).toBeInTheDocument();
+  });
+  it('still shows text written for a thread that filled up', () => {
+    show({ pin: { ...pin, replies: Array.from({ length: 64 }, (_, i) => ({ ...pin.replies![0], id: String(i) })) }, editor: editor() });
+    expect(screen.getByRole('textbox')).toHaveValue('Look @Scout ');
+    expect(screen.getByRole('button', { name: 'Review reply' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Remove draft' })).toBeEnabled();
+  });
+  it('keeps only names still written, within the host limit', () => {
+    expect(draftPicks([{ agentId: 'a', name: 'Scout', start: 0 }], '@Scouting')).toEqual([]);
+    const text = '@Scout '.repeat(20);
+    const many = Array.from({ length: 20 }, (_, i) => ({ agentId: i % 2 ? 'a' : 'b', name: 'Scout', start: i * 7 }));
+    expect(draftPicks(many, text).map(pick => pick.agentId)).toEqual(['b', 'a']);
+    expect(draftPicks(many.slice(0, 16), text)).toHaveLength(16);
   });
 });
 

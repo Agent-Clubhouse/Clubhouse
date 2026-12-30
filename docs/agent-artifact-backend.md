@@ -46,9 +46,32 @@ its scan limit, Clubhouse leaves the picture out.
 Detached or unverified spots and unavailable crops produce a text-only reply
 with an omission notice. Terminals receive the text
 in their terminal stream. With rich chat content off, the card shows the
-standard attachment chip. Clearing an artifact removes its stored comments and
-snapshots. Copies of pictures already sent in chat remain subject to ordinary
-chat media retention.
+standard attachment chip. Copies of pictures already sent in chat remain
+subject to ordinary chat media retention.
+
+## Unsent notes on this computer
+
+Closing a note or reply keeps the saved draft. **Drafts** lists unsent notes
+across versions and opens the version where you left each one. **Remove draft**
+discards it. If saving fails, keep the window open and retry or copy the text
+before quitting. The latest edits may exist only in that window.
+
+Review shows the recipients and message. The host checks the draft revision,
+recipients and original spot again. If it cannot verify a picture, the review
+explains the omission. Sending removes the draft on confirmed success.
+After partial or uncertain delivery, check the conversations before sending
+again. Retrying sends to everyone listed, including anyone who received it
+the first time. Clubhouse never resends a draft automatically.
+
+The desktop stores up to 256 drafts per artifact in a local file of up to
+2 MiB. Each note allows 2,000 UTF-16 code units, 8,192 UTF-8 bytes and
+16 picked mentions. No draft API is available to the page, agents, mobile
+clients or paired computers. Draft files are ordinary app data. Programs
+running as your operating-system user may be able to read them.
+
+**Clear** removes data, comments and drafts for all versions and keeps
+the snapshots. Deleting snapshots also clears this data. Reopening after
+a clear or deletion starts a fresh draft list.
 
 ## Desktop Annex wire v1
 

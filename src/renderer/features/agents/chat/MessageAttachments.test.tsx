@@ -110,7 +110,7 @@ describe('sent message attachments', () => {
     });
     render(rich(<UserMessage item={state.items[0] as UserMessageItem} />));
     const card = screen.getByRole('group', { name: 'Artifact comment on <Report>, version 2' });
-    expect(card).toHaveTextContent('Artifact title');
+    expect(screen.queryByText('Artifact title')).not.toBeInTheDocument();
     expect(card).toHaveTextContent('<Report>');
     expect(card).toHaveTextContent('Version 2');
     expect(card).toHaveTextContent('Move **this** label');

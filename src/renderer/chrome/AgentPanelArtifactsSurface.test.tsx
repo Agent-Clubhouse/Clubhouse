@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import type { AgentArtifactApi, AgentArtifactConfirmResult, AgentArtifactConsent, AgentArtifactPin, AgentArtifactFrame, AgentArtifactMetadata } from '../../shared/agent-artifact-types';
+import type { AgentArtifactApi, AgentArtifactConfirmResult, AgentArtifactConsent, AgentArtifactDraft, AgentArtifactDraftWrite, AgentArtifactPin, AgentArtifactFrame, AgentArtifactMetadata } from '../../shared/agent-artifact-types';
 import { AGENT_ARTIFACT_AGENT_WAITING } from '../../shared/agent-artifact-types';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { AgentPanelArtifactsSurface } from './AgentPanelArtifactsSurface';
@@ -12,15 +12,40 @@ const pixels: AgentArtifactFrame = { image: 'data:image/png;base64,aGVsbG8=', wi
 const anchor = { selector: '#chart', textQuote: '<chart>Untrusted quote', offset: 0, rect: { x: 10, y: 20, width: 40, height: 60 } };
 let original: AgentArtifactApi;
 let api: AgentArtifactApi;
-async function settle() { await act(async () => { await Promise.resolve(); }); }
+/** What the host holds: drafts, the version that is open and the draft under review. */
+let stored: AgentArtifactDraft[];
+let openVersion: number;
+let reviewed: string;
+let serial: number;
+function write(input: AgentArtifactDraftWrite): AgentArtifactDraft {
+  const old = 'id' in input ? stored.find(item => item.id === input.id && item.revision === input.revision) : undefined;
+  if ('id' in input && !old) throw new Error('agent-artifact:stale');
+  const { text, picks, assignToDispatcher } = input;
+  const base = old ?? { id: `draft-${++serial}`, version: openVersion, anchor, ...('threadId' in input ? { threadId: input.threadId } : {}) };
+  const next: AgentArtifactDraft = { ...base, text, picks, assignToDispatcher, revision: `r${++serial}`, updatedAt: Date.now() };
+  stored = [...stored.filter(item => item.id !== next.id), next];
+  return { ...next };
+}
+/** Drains promise chains. Deferred host answers stay deferred. */
+async function settle() { await act(async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); }); }
 async function capture() { await act(async () => { await vi.advanceTimersByTimeAsync(250); }); }
 beforeEach(() => {
   vi.useFakeTimers();
   original = window.clubhouse.agentArtifact;
+  stored = []; openVersion = 0; reviewed = ''; serial = 0;
   api = {
     ...original,
+    drafts: vi.fn<AgentArtifactApi['drafts']>().mockImplementation(async () => stored.map(item => ({ ...item }))),
+    saveDraft: vi.fn<AgentArtifactApi['saveDraft']>().mockImplementation(async (_view, input) => write(input)),
+    removeDraft: vi.fn<AgentArtifactApi['removeDraft']>().mockImplementation(async (_view, id) => { stored = stored.filter(item => item.id !== id); }),
+    previewDraft: vi.fn<AgentArtifactApi['previewDraft']>().mockImplementation(async (_view, id) => {
+      reviewed = id;
+      const reply = !!stored.find(item => item.id === id)?.threadId;
+      return reply ? { token: 'reply-review', kind: 'comment', payload: 'exact reviewed reply', expiresAt: 60000 }
+        : { token: 'comment-review', kind: 'comment', payload: 'exact reviewed comment', image: pixels.image, expiresAt: 60000, draftRecipients: ['Scout'] };
+    }),
     list: vi.fn<AgentArtifactApi['list']>().mockResolvedValue([artifact]),
-    open: vi.fn<AgentArtifactApi['open']>().mockResolvedValue({ view: 'owned-view', documentGeneration: 'document' }),
+    open: vi.fn<AgentArtifactApi['open']>().mockImplementation(async (_id, version) => { openVersion = version; return { view: 'owned-view', documentGeneration: 'document' }; }),
     close: vi.fn<AgentArtifactApi['close']>().mockResolvedValue(undefined),
     setBounds: vi.fn<AgentArtifactApi['setBounds']>().mockResolvedValue(undefined),
     status: vi.fn<AgentArtifactApi['status']>().mockResolvedValue(status),
@@ -28,11 +53,11 @@ beforeEach(() => {
     input: vi.fn<AgentArtifactApi['input']>().mockResolvedValue(undefined),
     consent: vi.fn<AgentArtifactApi['consent']>().mockImplementation(async (_id, enabled) => ({ enabled, version: 2, disclosure: 'External scripts can access shared data.' })),
     observe: vi.fn<AgentArtifactApi['observe']>().mockResolvedValue({ token: 'observed', anchor, documentGeneration: 'document' }),
-    previewComment: vi.fn<AgentArtifactApi['previewComment']>().mockResolvedValue({ token: 'comment-review', kind: 'comment', payload: 'exact reviewed comment', image: pixels.image, expiresAt: 60000 }),
+    previewComment: vi.fn<AgentArtifactApi['previewComment']>(),
     previewChanges: vi.fn<AgentArtifactApi['previewChanges']>().mockResolvedValue({ token: 'changes-review', kind: 'send-changes', payload: 'exact bounded diff', expiresAt: 60000 }),
     pins: vi.fn<AgentArtifactApi['pins']>().mockResolvedValue([]),
-    confirm: vi.fn<AgentArtifactApi['confirm']>().mockResolvedValue(undefined),
-    previewReply: vi.fn<AgentArtifactApi['previewReply']>().mockResolvedValue({ token: 'reply-review', kind: 'comment', payload: 'exact reviewed reply', expiresAt: 60000 }),
+    confirm: vi.fn<AgentArtifactApi['confirm']>().mockImplementation(async () => { stored = stored.filter(item => item.id !== reviewed); }),
+    previewReply: vi.fn<AgentArtifactApi['previewReply']>(),
     mentionTargets: vi.fn<AgentArtifactApi['mentionTargets']>().mockResolvedValue([{ agentId: 'chat', name: 'Navi', kind: 'dispatcher', running: true }]),
   };
   window.clubhouse.agentArtifact = api;
@@ -176,7 +201,9 @@ describe('trusted artifact surface', () => {
     expect(document.querySelector('chart')).toBeNull();
     fireEvent.change(screen.getByRole('textbox', { name: 'Comment text' }), { target: { value: 'Change this' } });
     fireEvent.click(screen.getByRole('button', { name: 'Review comment' })); await settle();
-    expect(api.previewComment).toHaveBeenCalledWith('owned-view', 'observed', 'Change this');
+    expect(api.saveDraft).toHaveBeenCalledExactlyOnceWith('owned-view', { text: 'Change this', picks: [], assignToDispatcher: false, observationToken: 'observed' });
+    expect(api.previewDraft).toHaveBeenCalledExactlyOnceWith('owned-view', 'draft-1', 'r2');
+    expect(api.previewComment).not.toHaveBeenCalled();
     expect(screen.getByRole('img', { name: 'Native cropped preview of comment anchor' })).toHaveAttribute('src', pixels.image);
     expect(api.confirm).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & Send' })); await settle();
@@ -381,7 +408,9 @@ describe('trusted artifact surface', () => {
       await openFromMenu();
       fireEvent.click(screen.getByRole('checkbox', { name: 'Assign to Navi' }));
       await reviewReply('Thanks');
-      expect(api.previewReply).toHaveBeenCalledExactlyOnceWith('owned-view', 'pin', 'Thanks', { assignToDispatcher: true });
+      expect(api.saveDraft).toHaveBeenCalledExactlyOnceWith('owned-view', { text: 'Thanks', picks: [], assignToDispatcher: true, threadId: 'pin' });
+      expect(api.previewDraft).toHaveBeenCalledExactlyOnceWith('owned-view', 'draft-1', 'r2');
+      expect(api.previewReply).not.toHaveBeenCalled();
       expect(screen.getByText('exact reviewed reply')).toBeInTheDocument(); expect(api.confirm).not.toHaveBeenCalled();
       vi.mocked(api.pins).mockResolvedValue([{ ...pin, replies: [{ ...reply, authorKind: 'user', authorName: 'User', body: 'Thanks' }] }]);
       fireEvent.click(screen.getByRole('button', { name: 'Confirm & Send' })); await settle(); await settle();
@@ -427,22 +456,23 @@ describe('trusted artifact surface', () => {
       expect(surface).toHaveClass('relative', 'isolate', 'z-0'); expect(surface).not.toContainElement(header);
       expect(header).toHaveClass('relative', 'z-raised');
     });
-    it.each(['previewComment', 'previewReply', 'observe'] as const)('ignores a %s that resolves after consent is revoked', async method => {
+    it.each(['comment', 'reply', 'observe'] as const)('ignores a late %s answer after consent is revoked', async flow => {
       vi.mocked(api.status).mockResolvedValue({ ...status, hasRemoteUrls: true });
       vi.mocked(api.pins).mockResolvedValue([pin]);
       let release!: () => void;
       const hold = <T,>(value: T) => new Promise<T>(done => { release = () => done(value); });
       const late = { token: 'late', kind: 'comment' as const, payload: 'late payload', expiresAt: 60000 };
-      if (method === 'observe') vi.mocked(api.observe).mockImplementation(() => hold({ token: 'late', anchor, documentGeneration: 'document' }));
-      else vi.mocked(api[method]).mockImplementation(() => hold(late));
+      const method = flow === 'observe' ? 'observe' : 'previewDraft';
+      if (flow === 'observe') vi.mocked(api.observe).mockImplementation(() => hold({ token: 'late', anchor, documentGeneration: 'document' }));
+      else vi.mocked(api.previewDraft).mockImplementation(() => hold(late));
       render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
       fireEvent.click(screen.getByRole('button', { name: 'Remote content' }));
       fireEvent.click(screen.getByRole('checkbox', { name: /Allow remote/ })); await settle();
       fireEvent.click(screen.getByRole('button', { name: 'Comment' })); await settle(); await capture();
-      if (method === 'previewReply') { fireEvent.click(screen.getByRole('button', { name: 'Open comment 1' })); await settle(); await reviewReply('Hi'); }
+      if (flow === 'reply') { fireEvent.click(screen.getByRole('button', { name: 'Open comment 1' })); await settle(); await reviewReply('Hi'); }
       else {
         fireEvent.click(screen.getByRole('group', { name: 'Artifact surface' }), { clientX: 50, clientY: 60 }); await settle();
-        if (method === 'previewComment') {
+        if (flow === 'comment') {
           fireEvent.change(screen.getByRole('textbox', { name: 'Comment text' }), { target: { value: 'Hi' } });
           fireEvent.click(screen.getByRole('button', { name: 'Review comment' })); await settle();
         }
@@ -456,7 +486,7 @@ describe('trusted artifact surface', () => {
     });
     it('explains an ambiguous name and keeps the draft', async () => {
       vi.mocked(api.pins).mockResolvedValue([pin]);
-      vi.mocked(api.previewReply).mockRejectedValue(new Error("Error invoking remote method 'x': Error: agent-artifact:ambiguous"));
+      vi.mocked(api.previewDraft).mockRejectedValue(new Error("Error invoking remote method 'x': Error: agent-artifact:ambiguous"));
       await openFromMenu(); await reviewReply('@Scout look');
       expect(screen.getByRole('alert')).toHaveTextContent('Pick one from the @ list');
       expect(screen.getByRole('textbox', { name: 'Reply text' })).toHaveValue('@Scout look');
@@ -468,6 +498,201 @@ describe('trusted artifact surface', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(api.setBounds).toHaveBeenLastCalledWith('owned-view', { x: 0, y: 0, width: 800, height: 600 });
+    });
+  });
+
+  describe('unsent drafts', () => {
+    const surface = () => screen.getByRole('group', { name: 'Artifact surface' });
+    const field = () => screen.getByRole('textbox', { name: 'Comment text' });
+    const type = async (value: string) => { fireEvent.change(field(), { target: { value } }); await settle(); };
+    async function compose(text = 'Change this') {
+      const mounted = render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
+      fireEvent.click(screen.getByRole('button', { name: 'Comment' })); await settle(); await capture();
+      fireEvent.click(surface(), { clientX: 50, clientY: 60 }); await settle();
+      await type(text);
+      return mounted;
+    }
+    const close = async () => { fireEvent.click(screen.getByRole('button', { name: 'Close' })); await settle(); };
+    async function openDraft(name: RegExp) {
+      fireEvent.click(screen.getByRole('button', { name: /^Drafts \(/ })); await settle();
+      fireEvent.click(screen.getByRole('button', { name })); await settle(); await settle(); await capture();
+    }
+    async function previousVersion() {
+      fireEvent.click(screen.getByRole('button', { name: 'Version 2' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Previous version' })); await settle(); await capture();
+    }
+    async function reviewAndConfirm() {
+      fireEvent.click(screen.getByRole('button', { name: 'Review comment' })); await settle();
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm & Send' })); await settle(); await settle();
+    }
+    const stuckSave = () => {
+      let release!: () => void;
+      vi.mocked(api.saveDraft).mockImplementationOnce((_view, input) => new Promise(done => { release = () => done(write(input)); }));
+      return () => release();
+    };
+
+    it('keeps a note through closing the card, remounting and a restart, without sending it', async () => {
+      const mounted = await compose(); await close();
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Drafts (1)' })).toBeInTheDocument();
+      mounted.unmount(); await settle();
+      // A new bridge object has no memory of the old one, as after a restart.
+      window.clubhouse.agentArtifact = { ...api };
+      render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
+      await openDraft(/v2 · Comment · Unsent.*Change this/);
+      expect(screen.getByRole('dialog', { name: 'Draft comment · v2' })).toBeInTheDocument();
+      expect(field()).toHaveValue('Change this');
+      expect(api.setBounds).toHaveBeenLastCalledWith('owned-view', null);
+      expect(api.previewDraft).not.toHaveBeenCalled(); expect(api.confirm).not.toHaveBeenCalled();
+      expect(api.saveDraft).toHaveBeenCalledTimes(1);
+    });
+    it('reviews the saved revision, shows its recipients and removes it only after delivery', async () => {
+      await compose(); await close(); await openDraft(/v2 · Comment/);
+      await type('Change this soon');
+      fireEvent.click(screen.getByRole('button', { name: 'Review comment' })); await settle();
+      expect(api.previewDraft).toHaveBeenCalledExactlyOnceWith('owned-view', 'draft-1', 'r3');
+      expect(screen.getByText('To Scout')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Drafts (1)' })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm & Send' })); await settle(); await settle();
+      expect(api.confirm).toHaveBeenCalledExactlyOnceWith('comment-review');
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.queryByRole('button', { name: /^Drafts/ })).toBeNull();
+      expect(api.previewComment).not.toHaveBeenCalled();
+    });
+    it('reopens a draft on its own version and keeps the artifact tab', async () => {
+      await compose(); await previousVersion();
+      expect(screen.queryByRole('dialog')).toBeNull();
+      await openDraft(/v2 · Comment/);
+      expect(api.open).toHaveBeenLastCalledWith('report', 2);
+      expect(field()).toHaveValue('Change this');
+      expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)].innerTabs.artifacts).toMatchObject({ activeTab: 'report', tabs: [{ id: 'report', version: 2 }] });
+    });
+    it('finishes the write before closing the view it uses', async () => {
+      const release = stuckSave();
+      await compose(); await previousVersion();
+      expect(api.close).not.toHaveBeenCalled();
+      await act(async () => { release(); }); await settle();
+      expect(api.close).toHaveBeenCalledExactlyOnceWith('owned-view');
+      expect(stored.map(item => item.text)).toEqual(['Change this']);
+    });
+    it('does not let a stuck write keep the view open', async () => {
+      stuckSave();
+      await compose(); await previousVersion();
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(api.close).toHaveBeenCalledExactlyOnceWith('owned-view');
+      expect(api.open).toHaveBeenLastCalledWith('report', 1);
+    });
+    it('revokes remote content while a write is stuck', async () => {
+      vi.mocked(api.status).mockResolvedValue({ ...status, hasRemoteUrls: true });
+      stuckSave();
+      render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
+      const toggle = async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Remote content' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: /Allow remote/ })); await settle();
+      };
+      await toggle();
+      fireEvent.click(screen.getByRole('button', { name: 'Comment' })); await settle(); await capture();
+      fireEvent.click(surface(), { clientX: 50, clientY: 60 }); await settle();
+      await type('Held');
+      await toggle();
+      expect(api.consent).toHaveBeenLastCalledWith('owned-view', false);
+      expect(screen.getByRole('button', { name: 'Drafts (1)' })).toBeInTheDocument();
+    });
+    it('removes a draft only when asked', async () => {
+      await compose(); await close(); await openDraft(/v2 · Comment/);
+      fireEvent.click(screen.getByRole('button', { name: 'Remove draft' })); await settle(); await settle();
+      expect(api.removeDraft).toHaveBeenCalledExactlyOnceWith('owned-view', 'draft-1', 'r2');
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.queryByRole('button', { name: /^Drafts/ })).toBeNull();
+    });
+    it('keeps a reply draft with its thread', async () => {
+      vi.mocked(api.pins).mockResolvedValue([{ id: 'pin', version: 2, anchor, detached: false, comment: 'Root comment', createdAt: 1 }]);
+      render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
+      const openThread = async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Pins / Comments' })); await settle();
+        fireEvent.click(screen.getByRole('button', { name: /Root comment/ })); await settle(); await capture();
+      };
+      await openThread();
+      fireEvent.change(screen.getByRole('textbox', { name: 'Reply text' }), { target: { value: 'Later' } }); await settle();
+      await close(); await openThread();
+      expect(screen.getByRole('textbox', { name: 'Reply text' })).toHaveValue('Later');
+      await close(); await openDraft(/v2 · Reply · Unsent.*Later/);
+      expect(screen.getByRole('dialog', { name: 'Comment · v2' })).toHaveTextContent('Root comment');
+      expect(screen.getByRole('textbox', { name: 'Reply text' })).toHaveValue('Later');
+      expect(api.saveDraft).toHaveBeenCalledTimes(1);
+    });
+    it('keeps a draft in doubt, says to check, and never sends it again by itself', async () => {
+      vi.mocked(api.confirm).mockImplementation(async () => {
+        stored = stored.map(item => ({ ...item, deliveryUncertain: true }));
+        return { deliveries: [{ agentId: 'scout', name: 'Scout', status: 'unconfirmed' }] };
+      });
+      await compose(); await reviewAndConfirm();
+      expect(screen.getByRole('status')).toHaveTextContent('Check first: sending it again goes to everyone.');
+      await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+      await openDraft(/v2 · Comment · Check before sending/);
+      expect(screen.getByText(/sending again goes to everyone/)).toBeInTheDocument();
+      expect(api.confirm).toHaveBeenCalledTimes(1); expect(api.previewDraft).toHaveBeenCalledTimes(1);
+    });
+    it('does not let typing recreate a draft that a failed confirm had already removed', async () => {
+      vi.mocked(api.confirm).mockImplementation(async () => { stored = []; throw new Error('lost'); });
+      await compose(); await reviewAndConfirm();
+      expect(screen.getByRole('alert')).toHaveTextContent('Check the thread before sending again');
+      await type('Change this again');
+      expect(screen.getByText('This draft was removed or sent elsewhere.')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Review comment' })).toBeDisabled();
+      expect(api.saveDraft).toHaveBeenCalledTimes(1); expect(stored).toEqual([]);
+    });
+    it('asks for another review when the recipients changed', async () => {
+      vi.mocked(api.confirm).mockRejectedValue(new Error("Error invoking remote method 'agent-artifact:confirm': Error: agent-artifact:recipients"));
+      await compose(); await reviewAndConfirm();
+      expect(screen.getByRole('alert')).toHaveTextContent('The recipients changed. Review again');
+      expect(screen.queryByRole('button', { name: 'Confirm & Send' })).toBeNull();
+      expect(field()).toHaveValue('Change this');
+    });
+    it('keeps text whose save failed through a remount and saves it on request', async () => {
+      vi.mocked(api.saveDraft).mockRejectedValueOnce(new Error('disk'));
+      const mounted = await compose(); await settle();
+      expect(screen.getByText(/Draft not saved/)).toBeInTheDocument();
+      mounted.unmount(); await settle();
+      render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
+      await openDraft(/v2 · Comment · Not saved.*Change this/);
+      fireEvent.click(screen.getByRole('button', { name: 'Retry save' })); await settle(); await settle();
+      expect(screen.getByText('Unsent draft')).toBeInTheDocument();
+      expect(stored.map(item => item.text)).toEqual(['Change this']);
+    });
+    it.each(['saved', 'failed'])('shows no %s text again after its data was cleared, even while loading', async kind => {
+      let draftScope = 'first';
+      vi.mocked(api.open).mockImplementation(async (_id, version) => { openVersion = version; return { view: 'owned-view', documentGeneration: 'document', draftScope }; });
+      if (kind === 'failed') vi.mocked(api.saveDraft).mockRejectedValueOnce(new Error('disk'));
+      const first = await compose('Cleared words'); first.unmount(); await settle();
+      // The same scope keeps the draft.
+      const second = render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
+      expect(screen.getByRole('button', { name: 'Drafts (1)' })).toBeInTheDocument();
+      second.unmount(); await settle();
+      // Cleared from Settings.
+      draftScope = 'second'; stored = [];
+      vi.mocked(api.drafts).mockImplementation(() => new Promise(() => {}));
+      render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
+      expect(screen.queryByRole('button', { name: /^Drafts/ })).toBeNull();
+      expect(document.body.textContent).not.toContain('Cleared words');
+    });
+    it('drops a draft removed in another window once its editor closes', async () => {
+      await compose();
+      stored = [];
+      fireEvent.click(screen.getByRole('button', { name: 'Drafts (1)' })); await settle();
+      fireEvent.keyDown(document, { key: 'Escape' }); await settle();
+      expect(screen.getByText('This draft was removed or sent elsewhere.')).toBeInTheDocument();
+      expect(field()).toHaveValue('Change this');
+      await close();
+      expect(screen.queryByRole('button', { name: /^Drafts/ })).toBeNull();
+      expect(api.saveDraft).toHaveBeenCalledTimes(1);
+    });
+    it('lists a draft of a missing version without offering a substitute', async () => {
+      stored = [{ id: 'old', revision: 'r', version: 9, anchor, text: 'From a removed version', picks: [], assignToDispatcher: false, updatedAt: 1 }];
+      render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
+      fireEvent.click(screen.getByRole('button', { name: 'Drafts (1)' })); await settle();
+      expect(screen.getByRole('button', { name: /v9 · Comment · Unsent · Version unavailable/ })).toBeDisabled();
+      expect(api.open).toHaveBeenCalledExactlyOnceWith('report', 2);
     });
   });
 });

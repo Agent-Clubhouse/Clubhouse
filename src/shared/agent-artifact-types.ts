@@ -103,14 +103,35 @@ export interface SentArtifactComment {
   imageOmission?: string;
 }
 
-export interface AgentArtifactConfirmation { image?: string; imageOmission?: string; token: string; kind: 'comment' | 'send-changes'; payload: string; expiresAt: number }
+/** Private to the trusted desktop. The host resolves the anchor and recipients, never the artifact. */
+export interface AgentArtifactDraftPick { agentId: string; name: string; start: number }
+export interface AgentArtifactDraftBody {
+  text: string;
+  picks: readonly AgentArtifactDraftPick[];
+  assignToDispatcher: boolean;
+}
+export interface AgentArtifactDraft extends AgentArtifactDraftBody {
+  id: string;
+  revision: string;
+  version: number;
+  anchor: AgentArtifactAnchor;
+  threadId?: string;
+  updatedAt: number;
+  deliveryUncertain?: true;
+}
+export type AgentArtifactDraftWrite = AgentArtifactDraftBody & (
+  { observationToken: string } | { threadId: string } | { id: string; revision: string }
+);
+
+export interface AgentArtifactConfirmation { draftRecipients?: readonly string[]; image?: string; imageOmission?: string; token: string; kind: 'comment' | 'send-changes'; payload: string; expiresAt: number }
 export interface AgentArtifactConsent { enabled: boolean; version: number; disclosure: string }
-export interface AgentArtifactStorageRow extends AgentArtifactIdentity { snapshotBytes: number; dataBytes: number; commentBytes: number; versions: number[]; clearGeneration: number }
+export interface AgentArtifactStorageRow extends AgentArtifactIdentity { snapshotBytes: number; dataBytes: number; commentBytes: number; draftBytes?: number; versions: number[]; clearGeneration: number }
 export interface AgentArtifactsCapability { version: 1; snapshot: boolean; data: boolean; subscribe: boolean; caps: typeof AGENT_ARTIFACT_CAPS }
 export interface AgentArtifactChunk { version: 1; transfer: string; entry: number; offset: number; bytes: string; done: boolean }
 export interface AgentArtifactApi {
   list(): Promise<AgentArtifactMetadata[]>;
-  open(artifactId: string, version: number): Promise<{ view: string; documentGeneration: string }>;
+  /** The opaque draft scope changes on Clear or recreation, even with the same artifact ID. */
+  open(artifactId: string, version: number): Promise<{ view: string; documentGeneration: string; draftScope?: string }>;
   close(view: string): Promise<void>;
   setBounds(view: string, bounds: AgentArtifactRect | null): Promise<void>;
   status(view: string): Promise<AgentArtifactStatus>;
@@ -118,6 +139,10 @@ export interface AgentArtifactApi {
   input(view: string, input: AgentArtifactInput): Promise<void>;
   consent(view: string, enabled: boolean): Promise<AgentArtifactConsent>;
   observe(view: string, x: number, y: number): Promise<AgentArtifactObservation | null>;
+  drafts(view: string): Promise<AgentArtifactDraft[]>;
+  saveDraft(view: string, input: AgentArtifactDraftWrite): Promise<AgentArtifactDraft>;
+  removeDraft(view: string, id: string, revision: string): Promise<void>;
+  previewDraft(view: string, id: string, revision: string): Promise<AgentArtifactConfirmation>;
   previewComment(view: string, observationToken: string, comment: string, options?: AgentArtifactCommentOptions): Promise<AgentArtifactConfirmation>;
   previewReply(view: string, threadId: string, comment: string, options?: AgentArtifactCommentOptions): Promise<AgentArtifactConfirmation>;
   previewChanges(view: string): Promise<AgentArtifactConfirmation>;
