@@ -7,12 +7,15 @@
  * every exported item against this file and drops anything not declared here.
  * See docs/telemetry-otel-spec.md §5.
  *
- * Its only import is the IPC channel constants (themselves dependency-free),
- * so the renderer can share it.
+ * The registry can be shared with the renderer.
  */
 
 import { EXACT_MODELS, EFFORTS } from './model-values';
 import { IPC } from '../ipc-channels';
+import {
+  CONTEXT_AGENT_ROLES, CONTEXT_AGENT_STATES, CONTEXT_COMPACTION_TRIGGERS,
+  CONTEXT_EVENT_KINDS, CONTEXT_SNAPSHOT_EVENT,
+} from '../context-telemetry';
 
 /** Bump on breaking attribute changes; exported as `clubhouse.telemetry.schema`. */
 import { SUPPORTED_PLUGIN_API_VERSIONS } from '../marketplace-types';
@@ -755,6 +758,23 @@ export const ATTR = {
   modelExact: enumAttr('clubhouse.model.exact', EXACT_MODELS),
   turnEffort: enumAttr('clubhouse.turn.effort', EFFORTS),
   contextTokens: intAttr('clubhouse.turn.context_tokens'),
+  contextEventKind: enumAttr('clubhouse.context.event_kind', CONTEXT_EVENT_KINDS),
+  contextAgentRole: enumAttr('clubhouse.context.agent_role', CONTEXT_AGENT_ROLES),
+  contextAgentState: enumAttr('clubhouse.context.agent_state', CONTEXT_AGENT_STATES),
+  contextSessionAgeMs: intAttr('clubhouse.context.session_age_ms'),
+  contextWindowTokens: intAttr('clubhouse.context.window_tokens'),
+  contextUsedTokens: intAttr('clubhouse.context.used_tokens'),
+  contextFillRatioBp: intAttr('clubhouse.context.fill_ratio_bp'),
+  contextInputTokens: intAttr('clubhouse.context.input_tokens'),
+  contextCachedInputTokens: intAttr('clubhouse.context.cached_input_tokens'),
+  contextOutputTokens: intAttr('clubhouse.context.output_tokens'),
+  contextCacheWriteTokens: intAttr('clubhouse.context.cache_write_tokens'),
+  contextCompactAtTokens: intAttr('clubhouse.context.compact_at_tokens'),
+  contextCompactionTrigger: enumAttr('clubhouse.context.compaction_trigger', CONTEXT_COMPACTION_TRIGGERS),
+  contextCompactionBeforeTokens: intAttr('clubhouse.context.compaction_before_tokens'),
+  contextCompactionAfterTokens: intAttr('clubhouse.context.compaction_after_tokens'),
+  contextSessionIdHash: hashAttr('clubhouse.context.session.id_hash'),
+  contextProjectIdHash: hashAttr('clubhouse.context.project.id_hash'),
   contextLimit: intAttr('clubhouse.turn.context_limit'),
   modelFamily: enumAttr('clubhouse.model.family', ['opus', 'sonnet', 'haiku', 'gpt-5', 'gpt-6', 'default', 'other']),
   /**
@@ -1338,6 +1358,7 @@ export interface EventDef {
 }
 
 export const EVENTS = {
+  [CONTEXT_SNAPSHOT_EVENT]: { level: 'standard' },
   /** A person confirmed deletion of a group project; no project content or identifier. */
   'clubhouse.group_project.deleted': { level: 'standard' },
   /** Failed chat handshake; only driver and bounded error.type, never stderr or env. */

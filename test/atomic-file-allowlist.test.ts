@@ -27,6 +27,7 @@ const ALLOWLIST: Record<string, { calls: number; reason: string }> = {
   'src/main/services/agent-provider-skills-files.ts': { calls: 1, reason: 'Witnessed skills-file edits retain original-byte and directory identity checks.' },
   'src/main/services/agent-runtime/chat-transcript-retention.ts': { calls: 2, reason: 'Publishes a complete compressed chat folder, and sets one aside before its deletion; never replaces one.' },
   'src/main/services/agent-runtime/chat-transcript.ts': { calls: 1, reason: 'Publishes a complete staged transcript directory.' },
+  'src/main/services/agent-runtime/context-telemetry-log.ts': { calls: 2, reason: 'Rotates the bounded local append-only context telemetry JSONL file across numbered archives after plain-file checks; no saved-state replacement.' },
   'src/main/services/agent-runtime/delivery-unknown-ledger.ts': { calls: 2, reason: 'Injected durable-ledger IO and publication distinguish write/rename/directory-flush failures for replay claims.' },
   'src/main/services/agent-settings-service.ts': { calls: 1, reason: '#5485: provider-owned leaf replacement checks ancestor and leaf witnesses; not a simple .bak-store write.' },
   'src/main/services/annex-staged-file-saves.ts': { calls: 4, reason: 'Async/sync adapters and witnessed remote staged-file/metadata publications with explicit commit receipts.' },

@@ -71,6 +71,7 @@ import { configuredRecordingLevel } from './telemetry/bootstrap';
 import { installAgentTelemetry } from './telemetry/agent-telemetry';
 import { installChatTelemetry } from './telemetry/chat-telemetry';
 import { usageAgentInfo } from './services/agent-runtime/usage-agent-info';
+import { startContextTelemetryLog, stopContextTelemetryLog } from './services/agent-runtime/context-telemetry-log';
 import { startUsageAttributionLog } from './services/agent-runtime/usage-attribution-log';
 import { startUsageStore, usageRecordingAllowed, usageStoreDir } from './services/usage-attribution-store';
 import { installHelperUsageTelemetry } from './telemetry/helper-usage';
@@ -145,6 +146,7 @@ installHelperUsageTelemetry({ ledgerFile: path.join(getBaseDirPath(), 'helper-de
 // Not telemetry: local usage records and log lines, written only as the logging settings allow.
 startUsageStore({ dir: usageStoreDir(getLogDir()), recording: () => usageRecordingAllowed(getLoggingSettings()), redact: redactDiagText });
 startUsageAttributionLog({ agentInfo: usageAgentInfo });
+startContextTelemetryLog();
 // Before registerAllHandlers, so every app invoke handler is timed at the
 // Detailed level. Telemetry's own handlers (registered above) stay untimed.
 installIpcTelemetry(ipcMain);
@@ -627,7 +629,7 @@ app.on('before-quit', createBeforeQuitHandler({
   // Reached only once the quit is confirmed.
   shutdown: (after) => {
     markAppQuitting();
-    return runAppShutdown('quit', after);
+    return runAppShutdown('quit', after).finally(stopContextTelemetryLog);
   },
   flushTelemetry: () => flushBeforeExit(),
   applyUpdateOnQuit,
