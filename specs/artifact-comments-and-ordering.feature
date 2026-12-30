@@ -11,10 +11,10 @@ Feature: Artifact comments, mentions, and ordering
     And versions appear newest first in numeric descending order
 
   Scenario: Comment cards hide raw page selectors
-    Given comment anchors with quoted page text and raw CSS selectors
+    Given comment anchors with quoted page text and raw page markup locators
     When a user-facing anchor summary is formatted for a comment card
     Then clean bounded quote text is shown
-    And raw CSS selectors such as IDs, attributes, and nth-child paths are never shown
+    And raw page markup locators such as element IDs, attributes, and nested tag paths are never shown
 
   Scenario: Quick assignment uses the configured Dispatcher name or falls back to Dispatcher
     Given a user-configured Dispatcher display name or a blank name
@@ -25,7 +25,7 @@ Feature: Artifact comments, mentions, and ordering
   Scenario: Mentioned agents and artifact owners reply inside the comment thread
     Given a human-confirmed artifact comment thread mentioning a local collaborator
     When the artifact owner and the human-mentioned collaborator read threads and post replies
-    Then both receive untrusted-framed thread content and can reply inside the thread
+    Then both receive quoted artifact context marked as untrusted data and can reply inside the thread
     And an unmentioned foreign agent is refused from listing or replying to the thread
 
   Scenario: Human mentions wake local durable agents under host gates and refuse remote targets
@@ -35,11 +35,11 @@ Feature: Artifact comments, mentions, and ordering
     And assigning the Dispatcher on its own artifact delivers once
     And sleeping local durable agents wake only through guarded local wake checks
     And remote targets fail closed without waking or delivering
-    And delivered messages wrap artifact details in untrusted content framing
+    And delivered messages mark artifact details as untrusted data rather than instructions
 
   Scenario: Paired mobile clients use additive artifact comments and mention routes
     Given a paired phone inspects mobile capabilities and published artifacts
     When it reads capabilities, lists artifacts, fetches mention targets, and posts a comment
-    Then version 1 capabilities advertise additive comments, reply, and mention-target paths
-    And published artifact rows include additive versionDetails alongside existing fields
+    Then mobile capabilities advertise additive comment, reply, and mention-target paths
+    And published artifact listings include per-version timestamp and size details alongside existing fields
     And read-only peers are refused from writing comments while paired controllers succeed

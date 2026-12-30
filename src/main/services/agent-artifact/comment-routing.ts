@@ -2,9 +2,11 @@ import {
   AGENT_ARTIFACT_AGENT_WAITING,
   AGENT_ARTIFACT_COMMENT_CAPS as COMMENT_CAPS,
   type AgentArtifactCommentOptions,
+  type AgentArtifactDeliveryOutcome,
+  type AgentArtifactDeliveryStatus,
   type AgentArtifactMentionTarget,
 } from '../../../shared/agent-artifact-types';
-import { parseArtifactMentions } from '../../../shared/agent-artifact-ordering';
+import { parseArtifactMentionsDetailed } from '../../../shared/agent-artifact-ordering';
 import { parseAgentAddress } from '../../../shared/agent-address';
 import { isDisposedAgent } from '../../../shared/agent-helpers';
 import { DEFAULT_DISPATCHER_NAME } from '../../../shared/dispatcher-name';
@@ -23,20 +25,16 @@ export interface ResolvedCommentTarget {
   refusalReason?: string;
 }
 
-export type ArtifactDeliveryStatus = 'delivered' | 'woken_and_delivered' | 'waiting' | 'refused' | 'unavailable';
-
-export interface ArtifactDeliveryOutcome {
-  agentId: string;
-  name: string;
-  status: ArtifactDeliveryStatus;
-  reason?: string;
-}
+export type ArtifactDeliveryStatus = AgentArtifactDeliveryStatus;
+export type ArtifactDeliveryOutcome = AgentArtifactDeliveryOutcome;
 
 export interface ResolvedCommentRouting {
   /** Unique delivery targets (deduplicated by agentId). Falls back to owner if no mentions/assign. */
   targets: ResolvedCommentTarget[];
   /** Valid local human-mentioned agentIds to persist on the comment/reply for bot thread authorization. */
   recordedMentions: string[];
+  /** Duplicate normalized names found in text that were not explicitly disambiguated by an ID. */
+  ambiguousNames: string[];
 }
 
 export interface CommentRoutingDeps {
@@ -178,6 +176,10 @@ export async function resolveAgentDisplayName(agentId: string, deps: Partial<Com
  * Resolve comment/reply routing targets strictly from human-submitted text and explicit
  * human options (`mentions`, `assignToDispatcher`). NEVER accepts or inspects untrusted
  * artifact DOM fields (`anchor.selector`, `anchor.textQuote`).
+ *
+ * Duplicate normalized names across targets are NEVER guessed: `@Name` is reported as
+ * ambiguous unless an explicit `options.mentions` ID (or `assignToDispatcher`) selects a
+ * matching target, in which case only that explicitly selected target is routed.
  */
 export function resolveCommentRouting(
   humanText: string,
@@ -192,16 +194,28 @@ export function resolveCommentRouting(
   }
   const isDispatcherId = (id: string) => byId.get(id)?.kind === 'dispatcher' || !!deps.isDispatcherIdentityAgentId?.(id);
 
-  const parsedIds = parseArtifactMentions(humanText, availableTargets);
-  const rawRequestedIds: string[] = [...parsedIds];
+  const parsed = parseArtifactMentionsDetailed(humanText, availableTargets);
+  const explicitIds: string[] = [];
+  const disambiguatedLowerNames = new Set<string>();
   if (options?.mentions) {
     for (const id of options.mentions) {
-      if (typeof id === 'string' && id.trim()) rawRequestedIds.push(id.trim());
+      if (typeof id === 'string' && id.trim()) {
+        const trimmed = id.trim();
+        explicitIds.push(trimmed);
+        const target = byId.get(trimmed);
+        if (target?.name?.trim()) disambiguatedLowerNames.add(target.name.trim().toLowerCase());
+      }
     }
+  }
+
+  const dispatcherTarget = availableTargets.find((item) => item.kind === 'dispatcher');
+  if (options?.assignToDispatcher && dispatcherTarget?.name?.trim()) {
+    disambiguatedLowerNames.add(dispatcherTarget.name.trim().toLowerCase());
   }
 
   const targets: ResolvedCommentTarget[] = [];
   const recordedMentions: string[] = [];
+  const unresolvedAmbiguousNames: string[] = [];
   const seen = new Set<string>();
 
   const pushMention = (agentId: string) => {
@@ -238,12 +252,31 @@ export function resolveCommentRouting(
     recordedMentions.push(agentId);
   };
 
-  for (const id of rawRequestedIds) {
+  for (const id of parsed.agentIds) {
     pushMention(id);
+  }
+  for (const id of explicitIds) {
+    pushMention(id);
+  }
+  for (const ambiguousName of parsed.ambiguousNames) {
+    const lower = ambiguousName.toLowerCase();
+    if (disambiguatedLowerNames.has(lower)) continue;
+    const key = `ambiguous:${lower}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (targets.length >= COMMENT_CAPS.mentionsPerMessage) {
+      throw new Error('agent-artifact:comment-budget');
+    }
+    unresolvedAmbiguousNames.push(ambiguousName);
+    targets.push({
+      agentId: key,
+      name: ambiguousName,
+      kind: 'agent',
+      refusalReason: 'ambiguous_mention',
+    });
   }
 
   if (options?.assignToDispatcher) {
-    const dispatcherTarget = availableTargets.find((item) => item.kind === 'dispatcher');
     const dispatcherId = dispatcherTarget?.agentId
       ?? (deps.isDispatcherEnabled?.() ? (deps.getDispatcherChatAgentId?.() ?? deps.getDispatcherAgentId?.()) : null);
     if (dispatcherId) {
@@ -260,7 +293,7 @@ export function resolveCommentRouting(
   }
 
   if (targets.length > 0) {
-    return { targets, recordedMentions };
+    return { targets, recordedMentions, ambiguousNames: unresolvedAmbiguousNames };
   }
 
   // Default behavior: route to the artifact's owning agent without recording explicit collaborator mentions.
@@ -273,12 +306,23 @@ export function resolveCommentRouting(
       ...(owner?.remote || isRemoteTargetId(ownerAgentId) ? { remote: true, refusalReason: 'remote_target_refused' } : {}),
     }],
     recordedMentions: [],
+    ambiguousNames: [],
   };
 }
 
-function parseWakeToolResult(result: { isError?: boolean; content: Array<{ type: string; text?: string }> }): { ok: boolean; woke: boolean; reason?: string } {
-  if (result.isError) return { ok: false, woke: false, reason: 'wake_refused' };
+/** True when at least one resolved target is a local non-refused agent eligible for delivery. */
+export function hasDeliverableTarget(routing: ResolvedCommentRouting): boolean {
+  return routing.targets.some((target) => !target.remote && !target.refusalReason && !isRemoteTargetId(target.agentId));
+}
+
+function parseWakeToolResult(result: { isError?: boolean; content: Array<{ type: string; text?: string }> }): { ok: boolean; woke: boolean; waiting?: boolean; reason?: string } {
   const text = result.content[0]?.type === 'text' ? result.content[0].text ?? '' : '';
+  if (result.isError) {
+    if (text.includes(AGENT_ARTIFACT_AGENT_WAITING) || text.toLowerCase().includes('waiting for an answer')) {
+      return { ok: false, woke: false, waiting: true, reason: AGENT_ARTIFACT_AGENT_WAITING };
+    }
+    return { ok: false, woke: false, reason: 'wake_refused' };
+  }
   try {
     const parsed = JSON.parse(text) as { status?: unknown; messageDelivered?: unknown };
     if ((parsed.status === 'running' || parsed.status === 'already_running') && parsed.messageDelivered === true) {
@@ -307,11 +351,12 @@ export interface ArtifactCommentDeliveryResult {
 
 /**
  * Deliver an untrusted-framed artifact comment/reply to one or more resolved targets.
- * - Remote targets always fail closed (`refused`).
+ * - Ambiguous mentions fail closed with `status: 'ambiguous'`.
+ * - Remote targets always fail closed (`status: 'refused'`).
  * - Awake targets receive via `deliverWithRuntime` respecting `isAgentWaitingError`.
  * - Sleeping local durable targets wake ONLY via the guarded durable wake paths
  *   (`wakeWiredAgent` / `wakeDispatcher` / `findDurableAgentConfig`), preserving all
- *   existing access, execution-policy, and approval gates.
+ *   existing access, execution-policy, waiting, and approval gates.
  */
 export async function deliverArtifactComment(request: ArtifactCommentDeliveryRequest): Promise<ArtifactCommentDeliveryResult> {
   const deps = request.deps ?? {};
@@ -322,6 +367,15 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
   let firstError: unknown;
 
   for (const target of request.targets) {
+    if (target.refusalReason === 'ambiguous_mention') {
+      outcomes.push({
+        agentId: target.agentId,
+        name: target.name,
+        status: 'ambiguous',
+        reason: 'ambiguous_mention',
+      });
+      continue;
+    }
     if (target.remote || target.refusalReason || isRemoteTargetId(target.agentId)) {
       outcomes.push({
         agentId: target.agentId,
@@ -376,6 +430,18 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
       }
     }
 
+    const recordWakeOutcome = (parsed: ReturnType<typeof parseWakeToolResult>) => {
+      if (parsed.ok) {
+        deliveredCount++;
+        outcomes.push({ agentId: target.agentId, name: target.name, status: parsed.woke ? 'woken_and_delivered' : 'delivered' });
+      } else if (parsed.waiting) {
+        if (firstError === undefined) firstError = new Error(AGENT_ARTIFACT_AGENT_WAITING);
+        outcomes.push({ agentId: target.agentId, name: target.name, status: 'waiting', reason: AGENT_ARTIFACT_AGENT_WAITING });
+      } else {
+        outcomes.push({ agentId: target.agentId, name: target.name, status: parsed.reason === 'wake_refused' ? 'refused' : 'unavailable', reason: parsed.reason });
+      }
+    };
+
     try {
       const needsDispatcher = target.kind === 'dispatcher' || deps.isDispatcherIdentityAgentId?.(target.agentId);
       const dispatcher = (needsDispatcher && (!deps.isDispatcherEnabled || !deps.isDispatcherChatAgentId || !deps.isDispatcherIdentityAgentId || !deps.getDispatcherChatPath))
@@ -420,13 +486,7 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
             locate: async () => located,
             admission,
           });
-          const parsed = parseWakeToolResult(wakeResult);
-          if (parsed.ok) {
-            deliveredCount++;
-            outcomes.push({ agentId: target.agentId, name: target.name, status: parsed.woke ? 'woken_and_delivered' : 'delivered' });
-          } else {
-            outcomes.push({ agentId: target.agentId, name: target.name, status: parsed.reason === 'wake_refused' ? 'refused' : 'unavailable', reason: parsed.reason });
-          }
+          recordWakeOutcome(parseWakeToolResult(wakeResult));
         } else {
           const wakeDisp = deps.wakeDispatcher ?? (await loadDispatcherDeliveryModule()).wakeDispatcher;
           const wakeResult = await wakeDisp({
@@ -436,13 +496,7 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
             mission: request.payload,
             admission,
           });
-          const parsed = parseWakeToolResult(wakeResult);
-          if (parsed.ok) {
-            deliveredCount++;
-            outcomes.push({ agentId: target.agentId, name: target.name, status: parsed.woke ? 'woken_and_delivered' : 'delivered' });
-          } else {
-            outcomes.push({ agentId: target.agentId, name: target.name, status: parsed.reason === 'wake_refused' ? 'refused' : 'unavailable', reason: parsed.reason });
-          }
+          recordWakeOutcome(parseWakeToolResult(wakeResult));
         }
         continue;
       }
@@ -463,17 +517,17 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
         locate: async () => located,
         admission,
       });
-      const parsed = parseWakeToolResult(wakeResult);
-      if (parsed.ok) {
-        deliveredCount++;
-        outcomes.push({ agentId: target.agentId, name: target.name, status: parsed.woke ? 'woken_and_delivered' : 'delivered' });
-      } else {
-        outcomes.push({ agentId: target.agentId, name: target.name, status: parsed.reason === 'wake_refused' ? 'refused' : 'unavailable', reason: parsed.reason });
-      }
+      recordWakeOutcome(parseWakeToolResult(wakeResult));
     } catch (error) {
-      // telemetry-exempt: guarded wake failure is captured in bounded refusal outcome without leaking host paths.
-      if (firstError === undefined) firstError = error;
-      outcomes.push({ agentId: target.agentId, name: target.name, status: 'refused', reason: 'wake_failed' });
+      // telemetry-exempt: guarded wake failure is captured in bounded outcome without leaking host paths.
+      if (isAgentWaitingError(error)) {
+        const waitingError = new Error(AGENT_ARTIFACT_AGENT_WAITING);
+        if (firstError === undefined) firstError = waitingError;
+        outcomes.push({ agentId: target.agentId, name: target.name, status: 'waiting', reason: AGENT_ARTIFACT_AGENT_WAITING });
+      } else {
+        if (firstError === undefined) firstError = error;
+        outcomes.push({ agentId: target.agentId, name: target.name, status: 'refused', reason: 'wake_failed' });
+      }
     }
   }
 

@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { nativeImage, nativeTheme, type WebContents } from 'electron';
-import { AGENT_ARTIFACT_AGENT_WAITING, AGENT_ARTIFACT_CAPTURE_INTERVAL_MS, AGENT_ARTIFACT_COMMENT_CAPS, AGENT_ARTIFACT_REMOTE_DISCLOSURE, AGENT_ARTIFACT_CAPS as CAPS, type AgentArtifactFrame, type AgentArtifactStatus, type AgentArtifactVersion, type AgentArtifactInput, type AgentArtifactIdentity, type AgentArtifactMetadata, type AgentArtifactFence, type AgentArtifactAnchor, type AgentArtifactObservation, type AgentArtifactConsent, type AgentArtifactStorageRow, type AgentArtifactDataOperation, type AgentArtifactPin, type AgentArtifactCommentOptions, type AgentArtifactCommentReply, type AgentArtifactMentionTarget } from '../../../shared/agent-artifact-types';
+import { AGENT_ARTIFACT_AGENT_WAITING, AGENT_ARTIFACT_CAPTURE_INTERVAL_MS, AGENT_ARTIFACT_COMMENT_CAPS, AGENT_ARTIFACT_REMOTE_DISCLOSURE, AGENT_ARTIFACT_CAPS as CAPS, type AgentArtifactFrame, type AgentArtifactStatus, type AgentArtifactVersion, type AgentArtifactInput, type AgentArtifactIdentity, type AgentArtifactMetadata, type AgentArtifactFence, type AgentArtifactAnchor, type AgentArtifactObservation, type AgentArtifactConsent, type AgentArtifactStorageRow, type AgentArtifactDataOperation, type AgentArtifactPin, type AgentArtifactCommentOptions, type AgentArtifactCommentReply, type AgentArtifactConfirmResult, type AgentArtifactMentionTarget } from '../../../shared/agent-artifact-types';
 import { sortArtifactsByRecent } from '../../../shared/agent-artifact-ordering';
 import { agentRegistry } from '../agent-registry';
 import { getAgentRuntime } from '../agent-runtime';
@@ -20,7 +20,7 @@ import { AgentArtifactSnapshotStore, artifactIdentityKey } from './snapshot-stor
 import { AgentArtifactDataStore, agentArtifactRateBudget, type ArtifactDataCheckpoint } from './data-store';
 import { artifactOperation } from './validation';
 import { AgentArtifactComments, AgentArtifactConfirmations, captureArtifactComment, artifactAnchor, frameArtifactContent, AGENT_ARTIFACT_ANCHOR_SCRIPT, AGENT_ARTIFACT_COMMENT_WORLD } from './comments';
-import { deliverArtifactComment, listArtifactMentionTargets, resolveAgentDisplayName, resolveCommentRouting, type ArtifactDeliveryOutcome } from './comment-routing';
+import { deliverArtifactComment, hasDeliverableTarget, listArtifactMentionTargets, resolveAgentDisplayName, resolveCommentRouting, type ArtifactDeliveryOutcome, type ResolvedCommentRouting } from './comment-routing';
 import { openAgentArtifactSandbox, type AgentArtifactSandbox } from '../agent-artifact-sandbox';
 
 export { AGENT_ARTIFACT_REMOTE_DISCLOSURE } from '../../../shared/agent-artifact-types';
@@ -43,6 +43,7 @@ export class AgentArtifactManager {
   private readonly comments = new Map<string, AgentArtifactComments>();
   private readonly views = new Map<string, View>();
   private readonly clearing = new Set<string>();
+  private mobileCommentIdempotency?: Map<string, { artifactKey: string; expiresAt: number; promise: Promise<unknown> }>;
   private readonly host: string;
   constructor(private readonly baseDir: string, private readonly preload: string) {
     this.snapshots = new AgentArtifactSnapshotStore(baseDir);
@@ -191,22 +192,137 @@ export class AgentArtifactManager {
   listComments(identity: AgentArtifactIdentity): AgentArtifactPin[] {
     return this.commentStore(identity).list();
   }
-  agentCommentsList(agentId: string, nonce: string, artifactId: string): { untrusted: true; content: string } {
+  private assertDeliverableTargets(routing: ResolvedCommentRouting): void {
+    if (hasDeliverableTarget(routing)) return;
+    if (routing.ambiguousNames.length > 0 || routing.targets.some(target => target.refusalReason === 'ambiguous_mention')) {
+      throw new Error('agent-artifact:ambiguous');
+    }
+    throw new Error('agent-artifact:denied');
+  }
+  private deliveryFailureError(delivery: Awaited<ReturnType<typeof deliverArtifactComment>>): unknown {
+    if (delivery.firstError !== undefined) return delivery.firstError;
+    if (delivery.outcomes.some(outcome => outcome.status === 'waiting')) return new Error(AGENT_ARTIFACT_AGENT_WAITING);
+    if (delivery.outcomes.some(outcome => outcome.status === 'ambiguous')) return new Error('agent-artifact:ambiguous');
+    if (delivery.outcomes.some(outcome => outcome.status === 'refused')) return new Error('agent-artifact:denied');
+    return new Error('agent-artifact:unavailable');
+  }
+  private withMobileIdempotency<T>(
+    identity: AgentArtifactIdentity,
+    clearGeneration: number,
+    kind: 'comment' | 'reply',
+    threadId: string,
+    clientRequestId: string | undefined,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    if (!clientRequestId) return run();
+    const now = Date.now();
+    const cache = this.mobileCommentIdempotency ??= new Map();
+    for (const [k, entry] of cache) {
+      if (entry.expiresAt <= now) cache.delete(k);
+    }
+    const artifactKey = artifactIdentityKey(identity);
+    const key = JSON.stringify([artifactKey, clearGeneration, kind, threadId, clientRequestId]);
+    const existing = cache.get(key);
+    if (existing) return existing.promise as Promise<T>;
+    if (cache.size >= 256) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey !== undefined) cache.delete(oldestKey);
+    }
+    const promise = run().catch((error: unknown) => {
+      if (cache.get(key)?.promise === promise) cache.delete(key);
+      throw error;
+    });
+    cache.set(key, { artifactKey, expiresAt: now + 10 * 60_000, promise });
+    return promise;
+  }
+  private clearMobileIdempotency(identity: AgentArtifactIdentity): void {
+    const cache = this.mobileCommentIdempotency;
+    if (!cache) return;
+    const artifactKey = artifactIdentityKey(identity);
+    for (const [key, entry] of cache) {
+      if (entry.artifactKey === artifactKey) cache.delete(key);
+    }
+  }
+  agentCommentsList(
+    agentId: string,
+    nonce: string,
+    artifactId: string,
+    options?: { threadId?: string; limit?: number; cursor?: string },
+  ): { untrusted: true; content: string } {
     const identity = this.identity(artifactId), registration = agentRegistry.get(agentId);
     if (!registration || !nonce || registration.nonce !== nonce) throw new Error('agent-artifact:denied');
     const release = agentArtifactRateBudget.enter(artifactIdentityKey(identity), `agent:${agentId}:${nonce}`);
     try {
       const isOwner = identity.agentId === agentId;
-      const threads = this.commentStore(identity).threadsForAgent(agentId, isOwner);
-      if (!isOwner && threads.length === 0) throw new Error('agent-artifact:denied');
+      const comments = this.commentStore(identity);
+      const visible = comments.threadsForAgent(agentId, isOwner);
+      if (!isOwner && visible.length === 0) throw new Error('agent-artifact:denied');
+
+      const requestedThreadId = options?.threadId;
+      let filtered = visible;
+      if (requestedThreadId !== undefined) {
+        if (typeof requestedThreadId !== 'string' || !/^[a-f0-9-]{36}$/.test(requestedThreadId)) throw new Error('agent-artifact:comment');
+        const single = visible.find(pin => pin.id === requestedThreadId);
+        if (!single) throw new Error(isOwner ? 'agent-artifact:not-found' : 'agent-artifact:denied');
+        filtered = [single];
+      }
+
+      const limit = options?.limit ?? 20;
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new Error('agent-artifact:bounds');
+
+      let startIndex = 0;
+      if (options?.cursor !== undefined) {
+        if (typeof options.cursor !== 'string' || !/^[a-f0-9-]{36}$/.test(options.cursor)) throw new Error('agent-artifact:bounds');
+        const idx = filtered.findIndex(pin => pin.id === options.cursor);
+        if (idx < 0) throw new Error('agent-artifact:bounds');
+        startIndex = idx + 1;
+      }
+
       const store = this.store(identity);
       const versions = this.snapshots.versions(identity);
       const version = versions[versions.length - 1]?.version ?? 1;
-      const content = frameArtifactContent(
-        { ...identity, version, ownerWindow: 0, documentGeneration: 'agent-read', clearGeneration: store.clearGeneration, connectionGeneration: 'local', agentGeneration: nonce },
-        store.dataRevision,
-        { artifactId, threads },
-      );
+      const fence: AgentArtifactFence = {
+        ...identity,
+        version,
+        ownerWindow: 0,
+        documentGeneration: 'agent-read',
+        clearGeneration: store.clearGeneration,
+        connectionGeneration: 'local',
+        agentGeneration: nonce,
+      };
+      const framePage = (page: AgentArtifactPin[], hasMore: boolean, truncatedReplies = false): string => {
+        const nextCursor = hasMore && page.length > 0 ? page[page.length - 1].id : null;
+        return frameArtifactContent(fence, store.dataRevision, {
+          artifactId,
+          threads: page,
+          nextCursor,
+          hasMore,
+          totalCount: filtered.length,
+          ...(truncatedReplies ? { truncatedReplies: true } : {}),
+        });
+      };
+
+      let page = filtered.slice(startIndex, startIndex + limit);
+      let hasMore = startIndex + page.length < filtered.length;
+      let content = framePage(page, hasMore);
+
+      // Shrink page count while keeping progress if combined threads exceed the envelope budget.
+      while (Buffer.byteLength(content) > CAPS.envelopeBytes && page.length > 1) {
+        page = page.slice(0, Math.max(1, Math.floor(page.length / 2)));
+        hasMore = startIndex + page.length < filtered.length;
+        content = framePage(page, hasMore);
+      }
+
+      // If a single thread's reply history alone exceeds the envelope budget, keep the newest replies that fit.
+      if (Buffer.byteLength(content) > CAPS.envelopeBytes && page.length === 1 && page[0].replies && page[0].replies.length > 0) {
+        let replies = [...page[0].replies];
+        while (replies.length > 0 && Buffer.byteLength(content) > CAPS.envelopeBytes) {
+          replies = replies.slice(Math.max(1, Math.ceil(replies.length / 2)));
+          page = [{ ...page[0], replies }];
+          content = framePage(page, hasMore, true);
+        }
+      }
+
       if (Buffer.byteLength(content) > CAPS.envelopeBytes) throw new Error('agent-artifact:bounds');
       return { untrusted: true, content };
     } finally { release(); }
@@ -406,6 +522,7 @@ export class AgentArtifactManager {
     const routing = comment
       ? resolveCommentRouting(reviewedComment!, view.identity.agentId, reviewedOptions, availableTargets)
       : undefined;
+    if (routing) this.assertDeliverableTargets(routing);
     const threadId = comment ? randomUUID() : undefined;
     let image: string | undefined;
     if (comment) {
@@ -427,7 +544,7 @@ export class AgentArtifactManager {
         }
       : view.data.diff();
     const current = () => ({ fence: this.fence(view), revision: view.data.dataRevision });
-    const confirmation = this.confirmations.preview(comment ? 'comment' : 'send-changes', fence, revision, content, current, async payload => {
+    const confirmation = this.confirmations.preview(comment ? 'comment' : 'send-changes', fence, revision, content, current, async (payload): Promise<AgentArtifactConfirmResult | void> => {
       const beforeInput = () => {
         const live = current(); if (JSON.stringify(live.fence) !== JSON.stringify(fence) || live.revision !== revision) throw new Error('agent-artifact:stale');
       };
@@ -441,20 +558,24 @@ export class AgentArtifactManager {
         });
         return;
       }
+      // Save-before-deliver: validate fence/clearGeneration and persist synchronously BEFORE messaging/waking agents.
+      this.assertDeliverableTargets(routing!);
+      beforeInput();
+      const savedClearGeneration = view.data.clearGeneration;
+      const comments = this.commentStore(view.identity);
+      comments.add(view.version, reviewedAnchor!, reviewedComment!, {
+        id: threadId,
+        authorName: reviewedOptions?.authorName?.trim() || undefined,
+        mentions: routing!.recordedMentions,
+      });
       const delivery = await deliverArtifactComment({ payload, targets: routing!.targets, beforeInput });
       if (delivery.deliveredCount === 0) {
-        if (delivery.firstError !== undefined) throw delivery.firstError;
-        if (delivery.outcomes.some(outcome => outcome.status === 'waiting')) throw new Error(AGENT_ARTIFACT_AGENT_WAITING);
-        if (delivery.outcomes.some(outcome => outcome.status === 'refused')) throw new Error('agent-artifact:denied');
-        throw new Error('agent-artifact:unavailable');
+        if (view.data.clearGeneration === savedClearGeneration) {
+          comments.removePinIfUnmodified(threadId!);
+        }
+        throw this.deliveryFailureError(delivery);
       }
-      if (reviewedComment !== undefined && reviewedAnchor) {
-        this.commentStore(view.identity).add(view.version, reviewedAnchor, reviewedComment, {
-          id: threadId,
-          authorName: reviewedOptions?.authorName?.trim() || undefined,
-          mentions: routing!.recordedMentions,
-        });
-      }
+      return { threadId: threadId!, deliveries: delivery.outcomes };
     });
     return { ...confirmation, ...(image ? { image } : {}) };
   }
@@ -470,6 +591,7 @@ export class AgentArtifactManager {
     }
     const availableTargets = await this.mentionTargets().catch((): AgentArtifactMentionTarget[] => []); // telemetry-exempt: unavailable mention list safely falls back to owner routing.
     const routing = resolveCommentRouting(comment, view.identity.agentId, options, availableTargets);
+    this.assertDeliverableTargets(routing);
     const replyId = randomUUID();
     const content = {
       artifactId: view.identity.artifactId,
@@ -481,115 +603,135 @@ export class AgentArtifactManager {
       mentions: routing.recordedMentions,
     };
     const current = () => ({ fence: this.fence(view), revision: view.data.dataRevision });
-    return this.confirmations.preview('comment', fence, revision, content, current, async payload => {
+    return this.confirmations.preview('comment', fence, revision, content, current, async (payload): Promise<AgentArtifactConfirmResult> => {
       const beforeInput = () => {
         const live = current(); if (JSON.stringify(live.fence) !== JSON.stringify(fence) || live.revision !== revision) throw new Error('agent-artifact:stale');
       };
-      const delivery = await deliverArtifactComment({ payload, targets: routing.targets, beforeInput });
-      if (delivery.deliveredCount === 0) {
-        if (delivery.firstError !== undefined) throw delivery.firstError;
-        if (delivery.outcomes.some(outcome => outcome.status === 'waiting')) throw new Error(AGENT_ARTIFACT_AGENT_WAITING);
-        if (delivery.outcomes.some(outcome => outcome.status === 'refused')) throw new Error('agent-artifact:denied');
-        throw new Error('agent-artifact:unavailable');
-      }
-      this.commentStore(view.identity).addReply(existing.id, {
+      this.assertDeliverableTargets(routing);
+      beforeInput();
+      const savedClearGeneration = view.data.clearGeneration;
+      const comments = this.commentStore(view.identity);
+      comments.addReply(existing.id, {
         id: replyId,
         authorKind: 'user',
         authorName: options?.authorName?.trim() || 'User',
         body: comment,
         mentions: routing.recordedMentions,
       });
+      const delivery = await deliverArtifactComment({ payload, targets: routing.targets, beforeInput });
+      if (delivery.deliveredCount === 0) {
+        if (view.data.clearGeneration === savedClearGeneration) {
+          comments.removeReply(existing.id, replyId);
+        }
+        throw this.deliveryFailureError(delivery);
+      }
+      return { threadId: existing.id, replyId, deliveries: delivery.outcomes };
     });
   }
   async submitMobileComment(
     identity: AgentArtifactIdentity,
-    input: { version: number; anchor: AgentArtifactAnchor; comment: string; options?: AgentArtifactCommentOptions },
+    input: { version: number; anchor: AgentArtifactAnchor; comment: string; options?: AgentArtifactCommentOptions; clientRequestId?: string },
     authorized: () => void,
   ): Promise<{ comment: AgentArtifactPin; deliveries: ArtifactDeliveryOutcome[] }> {
     authorized();
-    if (typeof input.comment !== 'string' || !input.comment.trim() || Buffer.byteLength(input.comment, 'utf8') > AGENT_ARTIFACT_COMMENT_CAPS.bodyBytes) {
-      throw new Error('agent-artifact:comment');
-    }
-    const safeAnchor = artifactAnchor(input.anchor);
-    const availableTargets = await this.mentionTargets().catch((): AgentArtifactMentionTarget[] => []); // telemetry-exempt: unavailable mention list safely falls back to owner routing.
-    authorized();
-    const routing = resolveCommentRouting(input.comment, identity.agentId, input.options, availableTargets);
-    const threadId = randomUUID();
     const store = this.store(identity);
-    const payload = frameArtifactContent(
-      { ...identity, version: input.version, ownerWindow: 0, documentGeneration: 'mobile-comment', clearGeneration: store.clearGeneration, connectionGeneration: 'mobile', agentGeneration: '' },
-      store.dataRevision,
-      {
-        artifactId: identity.artifactId,
-        version: input.version,
-        threadId,
-        anchor: safeAnchor,
-        comment: input.comment,
+    const savedClearGeneration = store.clearGeneration;
+    return this.withMobileIdempotency(identity, savedClearGeneration, 'comment', '', input.clientRequestId, async () => {
+      authorized();
+      if (typeof input.comment !== 'string' || !input.comment.trim() || Buffer.byteLength(input.comment, 'utf8') > AGENT_ARTIFACT_COMMENT_CAPS.bodyBytes) {
+        throw new Error('agent-artifact:comment');
+      }
+      const safeAnchor = artifactAnchor(input.anchor);
+      const availableTargets = await this.mentionTargets().catch((): AgentArtifactMentionTarget[] => []); // telemetry-exempt: unavailable mention list safely falls back to owner routing.
+      authorized();
+      const routing = resolveCommentRouting(input.comment, identity.agentId, input.options, availableTargets);
+      this.assertDeliverableTargets(routing);
+      const threadId = randomUUID();
+      const payload = frameArtifactContent(
+        { ...identity, version: input.version, ownerWindow: 0, documentGeneration: 'mobile-comment', clearGeneration: store.clearGeneration, connectionGeneration: 'mobile', agentGeneration: '' },
+        store.dataRevision,
+        {
+          artifactId: identity.artifactId,
+          version: input.version,
+          threadId,
+          anchor: safeAnchor,
+          comment: input.comment,
+          mentions: routing.recordedMentions,
+        },
+      );
+      // Save-before-deliver: enforce caps, disk budget, and clearGeneration synchronously before messaging/waking agents.
+      authorized();
+      const comments = this.commentStore(identity);
+      const pin = comments.add(input.version, safeAnchor, input.comment, {
+        id: threadId,
+        authorName: input.options?.authorName?.trim() || 'Mobile',
         mentions: routing.recordedMentions,
-      },
-    );
-    const delivery = await deliverArtifactComment({ payload, targets: routing.targets, beforeInput: authorized });
-    if (delivery.deliveredCount === 0) {
-      if (delivery.outcomes.some(outcome => outcome.status === 'waiting')) throw new Error(AGENT_ARTIFACT_AGENT_WAITING);
-      if (delivery.outcomes.some(outcome => outcome.status === 'refused')) throw new Error('agent-artifact:denied');
-      throw new Error('agent-artifact:unavailable');
-    }
-    authorized();
-    const pin = this.commentStore(identity).add(input.version, safeAnchor, input.comment, {
-      id: threadId,
-      authorName: input.options?.authorName?.trim() || 'Mobile',
-      mentions: routing.recordedMentions,
+      });
+      const delivery = await deliverArtifactComment({ payload, targets: routing.targets, beforeInput: authorized });
+      if (delivery.deliveredCount === 0) {
+        if (store.clearGeneration === savedClearGeneration) {
+          comments.removePinIfUnmodified(threadId);
+        }
+        throw this.deliveryFailureError(delivery);
+      }
+      return { comment: pin, deliveries: delivery.outcomes };
     });
-    return { comment: pin, deliveries: delivery.outcomes };
   }
   async submitMobileReply(
     identity: AgentArtifactIdentity,
     threadId: string,
-    input: { comment: string; options?: AgentArtifactCommentOptions },
+    input: { comment: string; options?: AgentArtifactCommentOptions; clientRequestId?: string },
     authorized: () => void,
   ): Promise<{ reply: AgentArtifactCommentReply; deliveries: ArtifactDeliveryOutcome[] }> {
     authorized();
-    const existing = this.commentStore(identity).get(threadId);
-    if (!existing) throw new Error('agent-artifact:not-found');
-    if (typeof input.comment !== 'string' || !input.comment.trim() || Buffer.byteLength(input.comment, 'utf8') > AGENT_ARTIFACT_COMMENT_CAPS.bodyBytes) {
-      throw new Error('agent-artifact:comment');
-    }
-    if ((existing.replies?.length ?? 0) >= AGENT_ARTIFACT_COMMENT_CAPS.repliesPerThread) {
-      throw new Error('agent-artifact:comment-budget');
-    }
-    const availableTargets = await this.mentionTargets().catch((): AgentArtifactMentionTarget[] => []); // telemetry-exempt: unavailable mention list safely falls back to owner routing.
-    authorized();
-    const routing = resolveCommentRouting(input.comment, identity.agentId, input.options, availableTargets);
-    const replyId = randomUUID();
     const store = this.store(identity);
-    const payload = frameArtifactContent(
-      { ...identity, version: existing.version, ownerWindow: 0, documentGeneration: 'mobile-reply', clearGeneration: store.clearGeneration, connectionGeneration: 'mobile', agentGeneration: '' },
-      store.dataRevision,
-      {
-        artifactId: identity.artifactId,
-        version: existing.version,
-        threadId: existing.id,
-        replyId,
-        anchor: existing.anchor,
-        reply: input.comment,
+    const savedClearGeneration = store.clearGeneration;
+    return this.withMobileIdempotency(identity, savedClearGeneration, 'reply', threadId, input.clientRequestId, async () => {
+      authorized();
+      const comments = this.commentStore(identity);
+      const existing = comments.get(threadId);
+      if (!existing) throw new Error('agent-artifact:not-found');
+      if (typeof input.comment !== 'string' || !input.comment.trim() || Buffer.byteLength(input.comment, 'utf8') > AGENT_ARTIFACT_COMMENT_CAPS.bodyBytes) {
+        throw new Error('agent-artifact:comment');
+      }
+      if ((existing.replies?.length ?? 0) >= AGENT_ARTIFACT_COMMENT_CAPS.repliesPerThread) {
+        throw new Error('agent-artifact:comment-budget');
+      }
+      const availableTargets = await this.mentionTargets().catch((): AgentArtifactMentionTarget[] => []); // telemetry-exempt: unavailable mention list safely falls back to owner routing.
+      authorized();
+      const routing = resolveCommentRouting(input.comment, identity.agentId, input.options, availableTargets);
+      this.assertDeliverableTargets(routing);
+      const replyId = randomUUID();
+      const payload = frameArtifactContent(
+        { ...identity, version: existing.version, ownerWindow: 0, documentGeneration: 'mobile-reply', clearGeneration: store.clearGeneration, connectionGeneration: 'mobile', agentGeneration: '' },
+        store.dataRevision,
+        {
+          artifactId: identity.artifactId,
+          version: existing.version,
+          threadId: existing.id,
+          replyId,
+          anchor: existing.anchor,
+          reply: input.comment,
+          mentions: routing.recordedMentions,
+        },
+      );
+      authorized();
+      const reply = comments.addReply(existing.id, {
+        id: replyId,
+        authorKind: 'user',
+        authorName: input.options?.authorName?.trim() || 'Mobile',
+        body: input.comment,
         mentions: routing.recordedMentions,
-      },
-    );
-    const delivery = await deliverArtifactComment({ payload, targets: routing.targets, beforeInput: authorized });
-    if (delivery.deliveredCount === 0) {
-      if (delivery.outcomes.some(outcome => outcome.status === 'waiting')) throw new Error(AGENT_ARTIFACT_AGENT_WAITING);
-      if (delivery.outcomes.some(outcome => outcome.status === 'refused')) throw new Error('agent-artifact:denied');
-      throw new Error('agent-artifact:unavailable');
-    }
-    authorized();
-    const reply = this.commentStore(identity).addReply(existing.id, {
-      id: replyId,
-      authorKind: 'user',
-      authorName: input.options?.authorName?.trim() || 'Mobile',
-      body: input.comment,
-      mentions: routing.recordedMentions,
+      });
+      const delivery = await deliverArtifactComment({ payload, targets: routing.targets, beforeInput: authorized });
+      if (delivery.deliveredCount === 0) {
+        if (store.clearGeneration === savedClearGeneration) {
+          comments.removeReply(existing.id, replyId);
+        }
+        throw this.deliveryFailureError(delivery);
+      }
+      return { reply, deliveries: delivery.outcomes };
     });
-    return { reply, deliveries: delivery.outcomes };
   }
   async pins(owner: WebContents, id: string): Promise<AgentArtifactPin[]> {
     const view = this.view(owner, id), generation = view.sandbox.documentGeneration;
@@ -607,6 +749,7 @@ export class AgentArtifactManager {
     this.clearing.add(artifactId);
     try {
       this.confirmations.invalidate(artifactId);
+      this.clearMobileIdempotency(identity);
       // Publish Clear before awaited native teardown; every mounted data closure and Annex lease
       // immediately sees the new generation, including guests whose opening load is in flight.
       this.store(identity).clear();

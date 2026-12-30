@@ -586,4 +586,86 @@ describe('mobile artifact comments and mention targets', () => {
     expect(sendMessage).toHaveBeenCalledTimes(2);
     expect(sendMessage.mock.calls[0][0]).toContain('Untrusted artifact content');
   });
+
+  it('sanitizes embedded host paths in mobile comment/reply responses, enforces idempotency via clientRequestId, refuses ambiguous mentions, and rate-limits mention-targets', async () => {
+    const sendMessage = vi.fn(async (_payload: string, opts?: { beforeInput?: () => void }) => {
+      opts?.beforeInput?.();
+      return { delivery: 'prompt' as const };
+    });
+    vi.spyOn(agentRuntime, 'getAgentRuntime').mockImplementation((id: string) => (
+      id === 'agent'
+        ? { agentId: 'agent', kind: 'chat', getState: () => 'idle', isRunning: () => true, sendMessage } as unknown as ReturnType<typeof agentRuntime.getAgentRuntime>
+        : undefined
+    ));
+    vi.spyOn(commentRouting, 'listArtifactMentionTargets').mockResolvedValue([
+      { agentId: 'agent', name: 'Builder /Users/alice/secret/repo', kind: 'agent', projectId: 'project', projectName: 'Clubhouse', running: true },
+      { agentId: 'dup-1', name: 'Twin', kind: 'agent', projectId: 'p1', running: true },
+      { agentId: 'dup-2', name: 'Twin', kind: 'agent', projectId: 'p2', running: true },
+    ]);
+
+    // Ambiguous duplicate @mention fails closed before saving or delivering.
+    (await call(commentsUrl, { body: { comment: 'Ask @Twin to inspect' } })).check(400, { error: 'agent-artifact:ambiguous' });
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    // Idempotent retry with clientRequestId does not double-save or double-deliver, and sanitizes host paths on wire.
+    const hostPath = '/Users/alice/private/worktree/secret.ts';
+    const first = await call(commentsUrl, {
+      body: {
+        comment: `Check ${hostPath} please`,
+        anchor: { selector: '#card', textQuote: `Quoted ${hostPath}`, offset: 0, rect: { x: 0, y: 0, width: 10, height: 10 } },
+        authorName: `Phone ${hostPath}`,
+        clientRequestId: 'req-comment-1',
+      },
+    });
+    expect(first.status).toBe(200);
+    expect(first.body.toString()).not.toContain('/Users/alice');
+
+    const retry = await call(commentsUrl, {
+      body: {
+        comment: `Check ${hostPath} please`,
+        clientRequestId: 'req-comment-1',
+      },
+    });
+    expect(retry.status).toBe(200);
+    expect(retry.json().comment.id).toBe(first.json().comment.id);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+
+    // Agent reply containing a host path is sanitized on GET /comments, and mobile reply clientRequestId is idempotent.
+    const threadId = first.json().comment.id as string;
+    const reg = { projectPath: root, cwd: root, nonce: 'agent-nonce', orchestrator: 'codex-cli', runtime: 'chat' } as const;
+    vi.spyOn(agentRegistry, 'get').mockReturnValue(reg);
+    await manager.agentCommentReply('agent', 'agent-nonce', 'report', threadId, `Edited ${hostPath} and rebuilt.`);
+
+    const replyFirst = await call(`${commentsUrl}/${threadId}/replies`, {
+      body: { comment: `Verified ${hostPath}`, authorName: `User ${hostPath}`, clientRequestId: 'req-reply-1' },
+    });
+    expect(replyFirst.status).toBe(200);
+    expect(replyFirst.body.toString()).not.toContain('/Users/alice');
+
+    const replyRetry = await call(`${commentsUrl}/${threadId}/replies`, {
+      body: { comment: `Verified ${hostPath}`, clientRequestId: 'req-reply-1' },
+    });
+    expect(replyRetry.status).toBe(200);
+    expect(replyRetry.json().reply.id).toBe(replyFirst.json().reply.id);
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+
+    const listed = await call(commentsUrl, { readOnly: true });
+    expect(listed.status).toBe(200);
+    expect(listed.body.toString()).not.toContain('/Users/alice');
+    expect(listed.json().comments).toHaveLength(1);
+    expect(listed.json().comments[0].replies).toHaveLength(2);
+
+    // GET /mention-targets enforces the shared per-peer rate budget (returns 429 once burst is exhausted).
+    let rateLimited = false;
+    for (let i = 0; i < 65; i++) {
+      const answer = await call(targetsUrl, { readOnly: true });
+      if (answer.status === 429) {
+        expect(answer.json()).toEqual({ error: 'agent-artifact:rate' });
+        rateLimited = true;
+        break;
+      }
+      expect(answer.status).toBe(200);
+    }
+    expect(rateLimited).toBe(true);
+  });
 });

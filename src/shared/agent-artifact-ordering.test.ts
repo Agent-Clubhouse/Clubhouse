@@ -4,6 +4,7 @@ import {
   assignToDispatcherLabel,
   assignToDispatcherMention,
   parseArtifactMentions,
+  parseArtifactMentionsDetailed,
   sortArtifactsByRecent,
   sortVersionsNewestFirst,
 } from './agent-artifact-ordering';
@@ -76,6 +77,19 @@ describe('parseArtifactMentions', () => {
   it('ignores email addresses and domain/handle suffixes', () => {
     expect(parseArtifactMentions('Email foo@Navi.com or @Navi.com or @Navi-bot or @Navi_2', targets)).toEqual([]);
     expect(parseArtifactMentions('Contact foo@Navi.com, cc @Navi', targets)).toEqual(['navi']);
+  });
+
+  it('treats duplicate agent names across projects as ambiguous rather than picking the first match', () => {
+    const duplicateTargets = [
+      { agentId: 'proj-a-navi', name: 'Navi' },
+      { agentId: 'proj-b-navi', name: 'navi' },
+      { agentId: 'qa', name: 'QA' },
+    ];
+    expect(parseArtifactMentions('Hey @Navi and @QA', duplicateTargets)).toEqual(['qa']);
+    expect(parseArtifactMentionsDetailed('Hey @Navi and @QA', duplicateTargets)).toEqual({
+      agentIds: ['qa'],
+      ambiguousNames: ['Navi'],
+    });
   });
 
   it('runs in strictly linear time on adversarial input (no ReDoS)', () => {

@@ -92,32 +92,51 @@ function hasCleanTrailingBoundary(lowerText: string, end: number): boolean {
 
 export type ArtifactMentionCandidate = Pick<AgentArtifactMentionTarget, 'agentId' | 'name'>;
 
+export interface ParsedArtifactMentions {
+  /** Unambiguously matched agent IDs, deduplicated in order of appearance. */
+  agentIds: string[];
+  /** Display names that matched two or more distinct targets and were NOT auto-picked. */
+  ambiguousNames: string[];
+}
+
 /**
- * Strictly linear-time O(n * targets) case-insensitive `@<name>` mention parser.
+ * Strictly linear-time O(n * uniqueNames) case-insensitive `@<name>` mention parser.
  * Never uses superlinear regexes. Enforces clean token boundaries (rejecting emails
  * like `foo@Navi.com`), matches longest names first so prefixes do not shadow longer
- * names, and deduplicates returned `agentId`s in order of appearance.
+ * names, treats duplicate normalized names across targets as ambiguous (never picking
+ * the first match), and deduplicates returned IDs/names in order of appearance.
  */
-export function parseArtifactMentions(
+export function parseArtifactMentionsDetailed(
   text: string,
   targets: readonly ArtifactMentionCandidate[],
-): string[] {
-  if (!text || targets.length === 0) return [];
-  const candidates: Array<{ agentId: string; lowerName: string }> = [];
+): ParsedArtifactMentions {
+  if (!text || targets.length === 0) return { agentIds: [], ambiguousNames: [] };
+
+  const byLowerName = new Map<string, { displayName: string; agentIds: Set<string> }>();
   for (const target of targets) {
     if (!target || typeof target.agentId !== 'string' || !target.agentId || typeof target.name !== 'string') continue;
     const trimmed = target.name.trim();
     if (!trimmed) continue;
-    candidates.push({ agentId: target.agentId, lowerName: trimmed.toLowerCase() });
+    const lowerName = trimmed.toLowerCase();
+    const existing = byLowerName.get(lowerName);
+    if (existing) {
+      existing.agentIds.add(target.agentId);
+    } else {
+      byLowerName.set(lowerName, { displayName: trimmed, agentIds: new Set([target.agentId]) });
+    }
   }
-  if (candidates.length === 0) return [];
+  if (byLowerName.size === 0) return { agentIds: [], ambiguousNames: [] };
 
   // Longest name first so `@Navi Pro` is never shadowed by `@Navi`.
-  candidates.sort((a, b) => b.lowerName.length - a.lowerName.length);
+  const candidates = [...byLowerName.entries()]
+    .map(([lowerName, group]) => ({ lowerName, displayName: group.displayName, agentIds: [...group.agentIds] }))
+    .sort((a, b) => b.lowerName.length - a.lowerName.length);
 
   const lowerText = text.toLowerCase();
-  const seen = new Set<string>();
-  const matched: string[] = [];
+  const seenIds = new Set<string>();
+  const seenAmbiguous = new Set<string>();
+  const agentIds: string[] = [];
+  const ambiguousNames: string[] = [];
 
   for (let i = 0; i < lowerText.length; i++) {
     if (lowerText.charCodeAt(i) !== 64) continue; // '@'
@@ -130,16 +149,34 @@ export function parseArtifactMentions(
       if (!lowerText.startsWith(candidate.lowerName, start)) continue;
       if (!hasCleanTrailingBoundary(lowerText, end)) continue;
 
-      if (!seen.has(candidate.agentId)) {
-        seen.add(candidate.agentId);
-        matched.push(candidate.agentId);
+      if (candidate.agentIds.length === 1) {
+        const id = candidate.agentIds[0];
+        if (!seenIds.has(id)) {
+          seenIds.add(id);
+          agentIds.push(id);
+        }
+      } else if (!seenAmbiguous.has(candidate.lowerName)) {
+        seenAmbiguous.add(candidate.lowerName);
+        ambiguousNames.push(candidate.displayName);
       }
       i = end - 1;
       break;
     }
   }
 
-  return matched;
+  return { agentIds, ambiguousNames };
+}
+
+/**
+ * Strictly linear-time O(n * targets) case-insensitive `@<name>` mention parser.
+ * Returns only unambiguously matched `agentId`s (duplicate names across targets are
+ * never guessed; use `parseArtifactMentionsDetailed` to inspect `ambiguousNames`).
+ */
+export function parseArtifactMentions(
+  text: string,
+  targets: readonly ArtifactMentionCandidate[],
+): string[] {
+  return parseArtifactMentionsDetailed(text, targets).agentIds;
 }
 
 function stripControlAndBidiChars(text: string): string {

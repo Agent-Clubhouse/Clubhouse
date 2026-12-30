@@ -123,11 +123,32 @@ describe('own-agent artifact tools', () => {
     expect((await handler('artifact_data_set')('caller', { artifactId: 'own', key: 'one', value: NaN })).isError).toBe(true);
     expect(mocks.data).not.toHaveBeenCalled();
   });
-  it('lists framed comments and posts bounded replies through authenticated manager methods', async () => {
+  it('lists framed comments with optional pagination and posts bounded replies through authenticated manager methods', async () => {
     const listed = await handler('artifact_comments_list')('caller', { artifactId: 'own' });
     expect(listed.isError).toBeFalsy();
     expect(mocks.commentsList).toHaveBeenCalledWith('caller', 'live', 'own');
     expect(JSON.parse(listed.content[0].text!)).toEqual({ untrusted: true, content: 'framed threads' });
+
+    const paged = await handler('artifact_comments_list')('caller', {
+      artifactId: 'own',
+      threadId: '11111111-1111-4111-8111-111111111111',
+      cursor: '11111111-1111-4111-8111-111111111111',
+      limit: 10,
+    });
+    expect(paged.isError).toBeFalsy();
+    expect(mocks.commentsList).toHaveBeenLastCalledWith('caller', 'live', 'own', {
+      threadId: '11111111-1111-4111-8111-111111111111',
+      cursor: '11111111-1111-4111-8111-111111111111',
+      limit: 10,
+    });
+    expect((await handler('artifact_comments_list')('caller', { artifactId: 'own', limit: 51 })).isError).toBe(true);
+
+    // Comment tool descriptions accurately reflect both owner and human-mentioned collaborator access.
+    for (const commentTool of ['artifact_comments_list', 'artifact_comment_reply']) {
+      const desc = mocks.register.mock.calls.find(call => call[0] === commentTool)![1].description as string;
+      expect(desc).toContain('@mentioned');
+      expect(desc).not.toContain('ONLY on the calling agent');
+    }
 
     const replied = await handler('artifact_comment_reply')('caller', {
       artifactId: 'own',

@@ -76,6 +76,24 @@ export const AGENT_ARTIFACT_CAPTURE_INTERVAL_MS = 200;
 export const AGENT_ARTIFACT_REMOTE_DISCLOSURE = 'External scripts can read and change this artifact’s saved clubhouse.data, including data shared across versions. Consent applies only to this artifact and version on this viewing desktop.';
 export interface AgentArtifactFrame { image: string; width: number; height: number; dirty: boolean; dataRevision: number; clearGeneration: number; documentGeneration: string }
 export type AgentArtifactInput = { type: 'click'; x: number; y: number } | { type: 'wheel'; x: number; y: number; deltaX: number; deltaY: number } | { type: 'keyDown' | 'keyUp' | 'char'; keyCode: string; modifiers: Array<'shift' | 'control' | 'alt' | 'meta'> };
+export type AgentArtifactDeliveryStatus =
+  | 'delivered'
+  | 'woken_and_delivered'
+  | 'waiting'
+  | 'refused'
+  | 'unavailable'
+  | 'ambiguous';
+export interface AgentArtifactDeliveryOutcome {
+  agentId: string;
+  name: string;
+  status: AgentArtifactDeliveryStatus;
+  reason?: string;
+}
+export interface AgentArtifactConfirmResult {
+  threadId?: string;
+  replyId?: string;
+  deliveries?: readonly AgentArtifactDeliveryOutcome[];
+}
 export interface AgentArtifactConfirmation { image?: string; token: string; kind: 'comment' | 'send-changes'; payload: string; expiresAt: number }
 export interface AgentArtifactConsent { enabled: boolean; version: number; disclosure: string }
 export interface AgentArtifactStorageRow extends AgentArtifactIdentity { snapshotBytes: number; dataBytes: number; commentBytes: number; versions: number[]; clearGeneration: number }
@@ -96,7 +114,7 @@ export interface AgentArtifactApi {
   previewChanges(view: string): Promise<AgentArtifactConfirmation>;
   mentionTargets(): Promise<AgentArtifactMentionTarget[]>;
   pins(view: string): Promise<AgentArtifactPin[]>;
-  confirm(token: string): Promise<void>;
+  confirm(token: string): Promise<AgentArtifactConfirmResult | void>;
   storage(): Promise<AgentArtifactStorageRow[]>;
   clear(artifactId: string): Promise<void>;
   deleteSnapshots(artifactId: string): Promise<void>;

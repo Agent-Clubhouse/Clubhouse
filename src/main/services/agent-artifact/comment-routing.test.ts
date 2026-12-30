@@ -79,6 +79,34 @@ describe('resolveCommentRouting', () => {
     const many = Array.from({ length: 17 }, (_, i) => `agent-${i}`);
     expect(() => resolveCommentRouting('hi', 'agent-0', { mentions: many }, targets, makeDeps())).toThrow('agent-artifact:comment-budget');
   });
+
+  it('refuses ambiguous duplicate agent names across projects unless an explicit options.mentions ID disambiguates them', async () => {
+    const duplicateTargets: AgentArtifactMentionTarget[] = [
+      { agentId: 'proj-a-navi', name: 'Navi', kind: 'agent', projectId: 'a', running: true },
+      { agentId: 'proj-b-navi', name: 'Navi', kind: 'agent', projectId: 'b', running: true },
+      { agentId: 'qa', name: 'QA', kind: 'agent', projectId: 'a', running: true },
+    ];
+
+    // Unresolved @Navi is surfaced as ambiguous and never picks proj-a-navi.
+    const ambiguous = resolveCommentRouting('Please check @Navi', 'qa', undefined, duplicateTargets, makeDeps());
+    expect(ambiguous.ambiguousNames).toEqual(['Navi']);
+    expect(ambiguous.recordedMentions).toEqual([]);
+    expect(ambiguous.targets).toEqual([
+      expect.objectContaining({ name: 'Navi', refusalReason: 'ambiguous_mention' }),
+    ]);
+
+    const deliveredAmbiguous = await deliverArtifactComment({ payload: 'framed', targets: ambiguous.targets, deps: makeDeps() });
+    expect(deliveredAmbiguous.deliveredCount).toBe(0);
+    expect(deliveredAmbiguous.outcomes).toEqual([
+      expect.objectContaining({ name: 'Navi', status: 'ambiguous', reason: 'ambiguous_mention' }),
+    ]);
+
+    // Explicitly selecting proj-b-navi via options.mentions routes ONLY to proj-b-navi (never proj-a-navi).
+    const disambiguated = resolveCommentRouting('Please check @Navi', 'qa', { mentions: ['proj-b-navi'] }, duplicateTargets, makeDeps());
+    expect(disambiguated.ambiguousNames).toEqual([]);
+    expect(disambiguated.targets.map((t) => t.agentId)).toEqual(['proj-b-navi']);
+    expect(disambiguated.recordedMentions).toEqual(['proj-b-navi']);
+  });
 });
 
 describe('deliverArtifactComment', () => {
@@ -168,5 +196,20 @@ describe('deliverArtifactComment', () => {
     expect(refused.deliveredCount).toBe(0);
     expect(refused.outcomes[0]).toEqual({ agentId: 'dispatcher-chat', name: 'Navi', status: 'refused', reason: 'dispatcher_disabled' });
     expect(disabledDeps.wakeWiredAgent).not.toHaveBeenCalled();
+  });
+
+  it('preserves waiting status when a wake attempt encounters AgentWaitingError', async () => {
+    const located = { agentConfig: { id: 'agent-1', name: 'Builder', color: 'blue', createdAt: '2026-01-01T00:00:00Z' }, projectPath: '/work/clubhouse' };
+    const deps = makeDeps({
+      findDurableAgentConfig: vi.fn(async () => located),
+      wakeWiredAgent: vi.fn(async () => { throw new AgentWaitingError('agent-1'); }),
+    });
+    const result = await deliverArtifactComment({
+      payload: 'framed',
+      targets: [{ agentId: 'agent-1', name: 'Builder', kind: 'agent' }],
+      deps,
+    });
+    expect(result.deliveredCount).toBe(0);
+    expect(result.outcomes).toEqual([{ agentId: 'agent-1', name: 'Builder', status: 'waiting', reason: 'agent-artifact:agent-waiting' }]);
   });
 });

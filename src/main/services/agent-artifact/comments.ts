@@ -5,6 +5,7 @@ import {
   type AgentArtifactAnchor,
   type AgentArtifactCommentReply,
   type AgentArtifactConfirmation,
+  type AgentArtifactConfirmResult,
   type AgentArtifactFence,
   type AgentArtifactPin,
   type AgentArtifactRect,
@@ -312,6 +313,26 @@ export class AgentArtifactComments {
     if (JSON.stringify(next) !== JSON.stringify(this.pins)) this.commit(next, false);
     return JSON.parse(JSON.stringify(this.pins)) as AgentArtifactPin[];
   }
+  /** Guarded rollback for a comment whose delivery failed completely before any replies arrived. */
+  removePinIfUnmodified(threadId: string): boolean {
+    const index = this.pins.findIndex((pin) => pin.id === threadId);
+    if (index < 0 || (this.pins[index].replies?.length ?? 0) > 0) return false;
+    this.commit(this.pins.filter((pin) => pin.id !== threadId), false);
+    return true;
+  }
+  /** Guarded rollback for a reply whose delivery failed completely. */
+  removeReply(threadId: string, replyId: string): boolean {
+    const index = this.pins.findIndex((pin) => pin.id === threadId);
+    if (index < 0) return false;
+    const replies = this.pins[index].replies ?? [];
+    const filtered = replies.filter((reply) => reply.id !== replyId);
+    if (filtered.length === replies.length) return false;
+    const nextPin: AgentArtifactPin = filtered.length > 0
+      ? { ...this.pins[index], replies: filtered }
+      : (({ replies: _removed, ...rest }) => rest)(this.pins[index]);
+    this.commit(this.pins.map((pin, idx) => (idx === index ? nextPin : pin)), false);
+    return true;
+  }
   clear(): void { this.commit([], false); }
 }
 
@@ -329,7 +350,7 @@ export function frameArtifactContent(fence: AgentArtifactFence, revision: number
 
 interface Pending {
   fence: string; owner: number; revision: number; confirmation: AgentArtifactConfirmation;
-  current(): { fence: AgentArtifactFence; revision: number }; enqueue(payload: string): Promise<void>;
+  current(): { fence: AgentArtifactFence; revision: number }; enqueue(payload: string): Promise<AgentArtifactConfirmResult | void>;
 }
 
 /** Only trusted host UI can obtain this object. The guest bridge has no reference or token route. */
@@ -346,14 +367,14 @@ export class AgentArtifactConfirmations {
     this.pending.set(confirmation.token, { fence: JSON.stringify(fence), owner: fence.ownerWindow, revision, confirmation: Object.freeze({ ...confirmation }), current, enqueue });
     return { ...confirmation };
   }
-  async consume(owner: number, token: string): Promise<void> {
+  async consume(owner: number, token: string): Promise<AgentArtifactConfirmResult | void> {
     const pending = this.pending.get(token);
     if (!pending || pending.owner !== owner) throw new Error('agent-artifact:confirmation');
     // Delete synchronously before any authority check or enqueue await; uncertain delivery is final.
     this.pending.delete(token);
     const live = pending.current();
     if (pending.confirmation.expiresAt <= this.now() || pending.fence !== JSON.stringify(live.fence) || pending.revision !== live.revision) throw new Error('agent-artifact:stale');
-    await pending.enqueue(pending.confirmation.payload);
+    return await pending.enqueue(pending.confirmation.payload);
   }
   invalidate(artifactId: string): void {
     for (const [token, pending] of this.pending) if (JSON.parse(pending.fence).artifactId === artifactId) this.pending.delete(token);

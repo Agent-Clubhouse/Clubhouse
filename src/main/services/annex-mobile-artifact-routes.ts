@@ -5,8 +5,11 @@ import {
   AGENT_ARTIFACT_COMMENT_CAPS as COMMENT_CAPS,
   type AgentArtifactAnchor,
   type AgentArtifactCommentOptions,
+  type AgentArtifactCommentReply,
   type AgentArtifactDataOperation,
+  type AgentArtifactDeliveryOutcome,
   type AgentArtifactIdentity,
+  type AgentArtifactPin,
 } from '../../shared/agent-artifact-types';
 import { assignToDispatcherLabel } from '../../shared/agent-artifact-ordering';
 import { agentArtifactCsp, agentArtifactMimeTypes } from './agent-artifact-sandbox';
@@ -149,14 +152,52 @@ function parseCommentOptions(raw: Record<string, unknown>): AgentArtifactComment
   return options;
 }
 
-const CREATE_COMMENT_KEYS = new Set(['comment', 'version', 'anchor', 'mentions', 'assignToDispatcher', 'authorName']);
-const CREATE_REPLY_KEYS = new Set(['comment', 'mentions', 'assignToDispatcher', 'authorName']);
+const CREATE_COMMENT_KEYS = new Set(['comment', 'version', 'anchor', 'mentions', 'assignToDispatcher', 'authorName', 'clientRequestId']);
+const CREATE_REPLY_KEYS = new Set(['comment', 'mentions', 'assignToDispatcher', 'authorName', 'clientRequestId']);
+
+function parseClientRequestId(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !value.trim() || value.length > 128 || Buffer.byteLength(value, 'utf8') > 128) {
+    throw invalid();
+  }
+  return value.trim();
+}
+
+function sanitizeMobileReply(reply: AgentArtifactCommentReply): AgentArtifactCommentReply {
+  return {
+    ...reply,
+    authorName: sanitizeEmbeddedPaths(reply.authorName),
+    body: sanitizeEmbeddedPaths(reply.body),
+  };
+}
+
+function sanitizeMobilePin(pin: AgentArtifactPin): AgentArtifactPin {
+  return {
+    ...pin,
+    comment: sanitizeEmbeddedPaths(pin.comment),
+    anchor: {
+      ...pin.anchor,
+      selector: sanitizeEmbeddedPaths(pin.anchor.selector),
+      textQuote: sanitizeEmbeddedPaths(pin.anchor.textQuote),
+    },
+    ...(pin.authorName !== undefined ? { authorName: sanitizeEmbeddedPaths(pin.authorName) } : {}),
+    ...(pin.replies !== undefined ? { replies: pin.replies.map(sanitizeMobileReply) } : {}),
+  };
+}
+
+function sanitizeMobileDeliveries(deliveries: readonly AgentArtifactDeliveryOutcome[]): AgentArtifactDeliveryOutcome[] {
+  return deliveries.map((item) => ({
+    ...item,
+    name: sanitizeEmbeddedPaths(item.name),
+  }));
+}
 
 function commentCreateOf(bytes: Buffer, validVersions: readonly number[], latestVersion: number): {
   comment: string;
   version: number;
   anchor: AgentArtifactAnchor;
   options: AgentArtifactCommentOptions;
+  clientRequestId?: string;
 } {
   const raw = parseStrictJsonBody(bytes);
   for (const key of Object.keys(raw)) {
@@ -173,10 +214,11 @@ function commentCreateOf(bytes: Buffer, validVersions: readonly number[], latest
   }
   const anchor = raw.anchor === undefined ? DEFAULT_MOBILE_ANCHOR : artifactAnchor(raw.anchor as AgentArtifactAnchor);
   const options = parseCommentOptions(raw);
-  return { comment: raw.comment, version, anchor, options };
+  const clientRequestId = parseClientRequestId(raw.clientRequestId);
+  return { comment: raw.comment, version, anchor, options, ...(clientRequestId ? { clientRequestId } : {}) };
 }
 
-function commentReplyOf(bytes: Buffer): { comment: string; options: AgentArtifactCommentOptions } {
+function commentReplyOf(bytes: Buffer): { comment: string; options: AgentArtifactCommentOptions; clientRequestId?: string } {
   const raw = parseStrictJsonBody(bytes);
   for (const key of Object.keys(raw)) {
     if (!CREATE_REPLY_KEYS.has(key)) throw invalid();
@@ -185,7 +227,8 @@ function commentReplyOf(bytes: Buffer): { comment: string; options: AgentArtifac
     throw new Error('agent-artifact:comment');
   }
   const options = parseCommentOptions(raw);
-  return { comment: raw.comment, options };
+  const clientRequestId = parseClientRequestId(raw.clientRequestId);
+  return { comment: raw.comment, options, ...(clientRequestId ? { clientRequestId } : {}) };
 }
 
 function assertMobileWriteAuthorized(
@@ -225,24 +268,29 @@ async function data(ctx: AnnexRouteContext, caller: AnnexCaller, manager: AgentA
   } finally { release(); }
 }
 
-async function mentionTargets(ctx: AnnexRouteContext, current: () => void): Promise<void> {
-  const rawTargets = await listArtifactMentionTargets();
-  const dispatcherName = sanitizeEmbeddedPaths(await getDispatcherDisplayName());
-  current();
-  const targets = rawTargets.map((target) => ({
-    agentId: target.agentId,
-    name: sanitizeEmbeddedPaths(target.name),
-    kind: target.kind,
-    ...(target.projectId ? { projectId: target.projectId } : {}),
-    ...(target.projectName ? { projectName: sanitizeEmbeddedPaths(target.projectName) } : {}),
-    running: target.running,
-  }));
-  sendPrivateJson(ctx.res, 200, {
-    version: 1,
-    dispatcherName,
-    assignToDispatcherLabel: assignToDispatcherLabel(dispatcherName),
-    targets,
-  }, current);
+async function mentionTargets(ctx: AnnexRouteContext, caller: AnnexCaller, current: () => void): Promise<void> {
+  const { fingerprint } = caller.principal;
+  const release = agentArtifactRateBudget.enter('mention-targets', `peer:${JSON.stringify([fingerprint, caller.pairingKey])}`);
+  try {
+    current();
+    const rawTargets = await listArtifactMentionTargets();
+    const dispatcherName = sanitizeEmbeddedPaths(await getDispatcherDisplayName());
+    current();
+    const targets = rawTargets.map((target) => ({
+      agentId: target.agentId,
+      name: sanitizeEmbeddedPaths(target.name),
+      kind: target.kind,
+      ...(target.projectId ? { projectId: target.projectId } : {}),
+      ...(target.projectName ? { projectName: sanitizeEmbeddedPaths(target.projectName) } : {}),
+      running: target.running,
+    }));
+    sendPrivateJson(ctx.res, 200, {
+      version: 1,
+      dispatcherName,
+      assignToDispatcherLabel: assignToDispatcherLabel(dispatcherName),
+      targets,
+    }, current);
+  } finally { release(); }
 }
 
 async function commentsList(
@@ -262,7 +310,7 @@ async function commentsList(
     };
     ctx.assertRecoveryCurrent = authorized;
     authorized();
-    const comments = manager.listComments(identity);
+    const comments = manager.listComments(identity).map(sanitizeMobilePin);
     authorized();
     sendPrivateJson(ctx.res, 200, {
       version: 1,
@@ -302,14 +350,15 @@ async function commentsCreate(
       anchor: parsed.anchor,
       comment: parsed.comment,
       options: parsed.options,
+      ...(parsed.clientRequestId ? { clientRequestId: parsed.clientRequestId } : {}),
     }, authorized);
     authorized();
     sendPrivateJson(ctx.res, 200, {
       version: 1,
       artifactId: identity.artifactId,
       clearGeneration: generation,
-      comment: result.comment,
-      deliveries: result.deliveries,
+      comment: sanitizeMobilePin(result.comment),
+      deliveries: sanitizeMobileDeliveries(result.deliveries),
     }, authorized);
   } finally { release(); }
 }
@@ -341,6 +390,7 @@ async function commentsReply(
     const result = await manager.submitMobileReply(identity, threadId, {
       comment: parsed.comment,
       options: parsed.options,
+      ...(parsed.clientRequestId ? { clientRequestId: parsed.clientRequestId } : {}),
     }, authorized);
     authorized();
     sendPrivateJson(ctx.res, 200, {
@@ -348,8 +398,8 @@ async function commentsReply(
       artifactId: identity.artifactId,
       threadId,
       clearGeneration: generation,
-      reply: result.reply,
-      deliveries: result.deliveries,
+      reply: sanitizeMobileReply(result.reply),
+      deliveries: sanitizeMobileDeliveries(result.deliveries),
     }, authorized);
   } finally { release(); }
 }
@@ -365,7 +415,8 @@ function refusal(error: unknown, action: MobileArtifactAction): [number, string]
     case 'agent-artifact:bounds': case 'agent-artifact:key': case 'agent-artifact:value':
     case 'agent-artifact:envelope': case 'agent-artifact:path': case 'agent-artifact:quota':
     case 'agent-artifact:disk-budget': case 'agent-artifact:comment':
-    case 'agent-artifact:comment-budget': case 'agent-artifact:anchor': return [400, code];
+    case 'agent-artifact:comment-budget': case 'agent-artifact:anchor':
+    case 'agent-artifact:ambiguous': return [400, code];
     case 'agent-artifact:not-found': return [404, code];
     default: return action === 'asset' ? [404, 'agent-artifact:not-found'] : [500, 'agent-artifact:unavailable'];
   }
@@ -379,7 +430,7 @@ export async function handleMobileAgentArtifact(ctx: AnnexRouteContext, match: R
     current();
     const query = queryFor(ctx.url, action);
     if (action === 'mention-targets') {
-      await mentionTargets(ctx, current);
+      await mentionTargets(ctx, caller, current);
       return;
     }
     if (action !== 'list' && !idPattern.test(match[1])) throw invalid();

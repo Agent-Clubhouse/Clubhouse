@@ -1,6 +1,10 @@
+import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
+import type { Server } from 'node:https';
 import { describe, expect, it, vi } from 'vitest';
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import fixture from '../../../specs/fixtures/artifact-comments-and-ordering.json';
 import {
   anchorDisplaySummary,
@@ -11,13 +15,16 @@ import {
   sortVersionsNewestFirst,
 } from '../../shared/agent-artifact-ordering';
 import type { AgentArtifactAnchor, AgentArtifactFence, AgentArtifactMentionTarget } from '../../shared/agent-artifact-types';
+import * as agentRuntime from '../services/agent-runtime';
+import { agentRegistry } from '../services/agent-registry';
 import { AgentArtifactComments, frameArtifactContent } from '../services/agent-artifact/comments';
 import {
   deliverArtifactComment,
   resolveCommentRouting,
   type CommentRoutingDeps,
 } from '../services/agent-artifact/comment-routing';
-import type { Server } from 'node:https';
+import * as commentRouting from '../services/agent-artifact/comment-routing';
+import * as artifacts from '../services/agent-artifact/manager';
 import { resolveAnnexHttpRoute } from '../services/annex-server';
 import { handleMobileCapabilitiesRoute } from '../services/annex-phone-sync';
 import type { AnnexRouteContext } from '../services/annex-route';
@@ -230,9 +237,51 @@ describe('specs/artifact-comments-and-ordering.feature executable contract', () 
       kind: 'phone',
       tlsCertificateFingerprint: principal.pin,
     }));
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'spec-artifact-mobile-')));
+    const storage = path.join(root, 'agent-artifacts');
+    fs.mkdirSync(storage, { mode: 0o700 });
+    const hostId = randomUUID();
+    fs.writeFileSync(path.join(storage, 'host.json'), JSON.stringify(hostId));
+    const snapDir = path.join(storage, `snapshot-${randomUUID()}`);
+    fs.mkdirSync(snapDir);
+    const html = Buffer.from('<h1>Report</h1>');
+    const blob = `${randomUUID()}.blob`;
+    fs.writeFileSync(path.join(snapDir, blob), html);
+    const digest = createHash('sha256').update(html).digest('hex');
+    const entries = [{ name: 'index.html', blob, bytes: html.length, digest }];
+    const owner = { hostId, pairingIncarnation: 'local', projectId: 'project', agentId: 'agent', artifactId: 'report' };
+    fs.writeFileSync(path.join(snapDir, 'owner.json'), JSON.stringify(owner));
+    fs.writeFileSync(path.join(snapDir, 'sealed.json'), JSON.stringify({
+      ...owner,
+      version: 1,
+      createdAt: 1000,
+      title: 'Report',
+      entries,
+      bytes: html.length,
+      digest: createHash('sha256').update(JSON.stringify(entries.map((e) => [e.name, e.bytes, e.digest]))).digest('hex'),
+    }));
+    const authSpy = vi.spyOn(agentRegistry, 'onAuthChange').mockReturnValue(() => {});
+    const manager = new artifacts.AgentArtifactManager(root, 'unused');
+    const managerSpy = vi.spyOn(artifacts, 'agentArtifactManager').mockReturnValue(manager);
+    const sendMessage = vi.fn(async (_payload: string, opts?: { beforeInput?: () => void }) => {
+      opts?.beforeInput?.();
+      return { delivery: 'prompt' as const };
+    });
+    const runtimeSpy = vi.spyOn(agentRuntime, 'getAgentRuntime').mockImplementation((id: string) => (
+      id === 'agent'
+        ? { agentId: 'agent', kind: 'chat', getState: () => 'idle', isRunning: () => true, sendMessage } as unknown as ReturnType<typeof agentRuntime.getAgentRuntime>
+        : undefined
+    ));
+    const targetsSpy = vi.spyOn(commentRouting, 'listArtifactMentionTargets').mockResolvedValue([
+      { agentId: 'agent', name: 'Builder', kind: 'agent', projectId: 'project', projectName: 'Clubhouse', running: true },
+    ]);
     setTlsServer({} as Server);
-    try {
-      const req = reverseIncomingMessage({ method: 'GET', path: '/api/v1/mobile/capabilities' }, Buffer.alloc(0), {
+
+    const callRoute = async (method: 'GET' | 'POST', url: string, body?: unknown, readOnly = false) => {
+      const route = resolveAnnexHttpRoute(method, url)!;
+      expect(route).toBeDefined();
+      const bytes = body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body));
+      const req = reverseIncomingMessage({ method, path: url }, bytes, {
         remoteAddress: '127.0.0.1',
         linkOpen: () => true,
         signal: new AbortController().signal,
@@ -242,32 +291,77 @@ describe('specs/artifact-comments-and-ordering.feature executable contract', () 
       const ctx: AnnexRouteContext = {
         req,
         res: res as unknown as AnnexRouteContext['res'],
+        url,
+        method,
+        principal,
+        requireMtls: () => false,
+        reauthorize: () => authorize(principal, authorizerDeps),
+        mobilePrincipal: readOnly ? undefined : principal.fingerprint,
+      };
+      await route.handler(ctx, url.match(route.pattern)!);
+      const result = res.result();
+      return { status: result.status, json: () => JSON.parse(result.body.toString()) };
+    };
+
+    try {
+      // 1. Capabilities advertise additive comments, reply, and mention-target paths.
+      const capsReq = reverseIncomingMessage({ method: 'GET', path: '/api/v1/mobile/capabilities' }, Buffer.alloc(0), {
+        remoteAddress: '127.0.0.1',
+        linkOpen: () => true,
+        signal: new AbortController().signal,
+        deadline: new AbortController().signal,
+      });
+      const capsRes = new ReverseResponse();
+      await handleMobileCapabilitiesRoute({
+        req: capsReq,
+        res: capsRes as unknown as AnnexRouteContext['res'],
         url: '/api/v1/mobile/capabilities',
         method: 'GET',
         principal,
         requireMtls: () => false,
         reauthorize: () => authorize(principal, authorizerDeps),
         mobilePrincipal: principal.fingerprint,
-      };
-      await handleMobileCapabilitiesRoute(ctx);
-      const { status, body } = res.result();
-      expect(status).toBe(200);
-      const caps = JSON.parse(body.toString()) as { agentArtifacts: Record<string, unknown> };
+      });
+      expect(capsRes.result().status).toBe(200);
+      const caps = JSON.parse(capsRes.result().body.toString()) as { agentArtifacts: Record<string, unknown> };
       expect(caps.agentArtifacts).toMatchObject({
         version: fixture.mobileContract.capabilityVersion,
         commentsPath: fixture.mobileContract.expectedCommentsPath,
         commentReplyPath: fixture.mobileContract.expectedCommentReplyPath,
         mentionTargetsPath: fixture.mobileContract.expectedMentionTargetsPath,
       });
+
+      // 2. GET /agent-artifacts returns additive versionDetails alongside existing fields.
+      const listed = await callRoute('GET', '/api/v1/mobile/agent-artifacts', undefined, true);
+      expect(listed.status).toBe(200);
+      expect(listed.json().artifacts[0]).toMatchObject({
+        artifactId: 'report',
+        versions: [1],
+        versionDetails: [{ version: 1, createdAt: 1000, bytes: html.length }],
+      });
+
+      // 3. Read-only peer is refused from writing comments while paired controller succeeds.
+      const refused = await callRoute('POST', '/api/v1/mobile/agent-artifacts/report/comments', { comment: fixture.mobileContract.commentText }, true);
+      expect(refused.status).toBe(403);
+      expect(refused.json()).toEqual({ error: 'agent-artifact:denied' });
+
+      const created = await callRoute('POST', '/api/v1/mobile/agent-artifacts/report/comments', { comment: fixture.mobileContract.commentText });
+      expect(created.status).toBe(200);
+      expect(created.json().comment).toMatchObject({ comment: fixture.mobileContract.commentText, version: 1 });
+
+      // 4. GET /comments returns the persisted comment.
+      const fetched = await callRoute('GET', '/api/v1/mobile/agent-artifacts/report/comments', undefined, true);
+      expect(fetched.status).toBe(200);
+      expect(fetched.json().comments).toHaveLength(1);
+      expect(fetched.json().comments[0].comment).toBe(fixture.mobileContract.commentText);
     } finally {
       setTlsServer(null);
       peerSpy.mockRestore();
+      authSpy.mockRestore();
+      managerSpy.mockRestore();
+      runtimeSpy.mockRestore();
+      targetsSpy.mockRestore();
+      removeTestTempDirSync(root);
     }
-
-    // Verify every additive mobile artifact route resolves on the real Annex HTTP router with privateRead.
-    expect(resolveAnnexHttpRoute('GET', '/api/v1/mobile/agent-artifacts/mention-targets')?.handler.privateRead).toBe(true);
-    expect(resolveAnnexHttpRoute('GET', '/api/v1/mobile/agent-artifacts/report/comments')?.handler.privateRead).toBe(true);
-    expect(resolveAnnexHttpRoute('POST', '/api/v1/mobile/agent-artifacts/report/comments')?.handler.privateRead).toBe(true);
-    expect(resolveAnnexHttpRoute('POST', '/api/v1/mobile/agent-artifacts/report/comments/11111111-1111-4111-8111-111111111111/replies')?.handler.privateRead).toBe(true);
   });
 });

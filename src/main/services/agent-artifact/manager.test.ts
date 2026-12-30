@@ -206,6 +206,82 @@ describe('artifact host presentation and confirmation boundary', () => {
     expect(() => f.manager.agentCommentsList('foreign', 'nonce-foreign', 'report')).toThrow('denied');
     await expect(f.manager.agentCommentReply('foreign', 'nonce-foreign', 'report', threadId, 'Sneaky')).rejects.toThrow('denied');
   });
+
+  it('saves before delivering (so instantaneous replies succeed and concurrent Clear is never overwritten) and returns partial delivery outcomes', async () => {
+    const registrations: Record<string, { nonce: string; cwd: string; projectPath: string }> = {
+      agent: f.view.registration,
+      collab: { nonce: 'nonce-collab', cwd: '/w', projectPath: '/project' },
+    };
+    mocks.get.mockImplementation((id: string) => registrations[id]);
+    Object.assign(f.manager, {
+      host: 'host',
+      snapshots: {
+        identities: () => [f.view.identity],
+        versions: (): Array<import('../../../shared/agent-artifact-types').AgentArtifactVersion> => [{ ...f.view.identity, version: 1, title: 'Report', createdAt: 100, digest: 'a'.repeat(64), bytes: 10, entries: [] }],
+      },
+      store: () => f.data,
+    });
+    const sendAgent = vi.fn(async (payload: string, options: { beforeInput(): void }) => {
+      options.beforeInput();
+      // Thread is ALREADY persisted on disk before sendMessage resolves, so an instantaneous reply succeeds!
+      const savedPins = f.comments.list();
+      expect(savedPins).toHaveLength(1);
+      expect(payload).toContain(savedPins[0].id);
+      await f.manager.agentCommentReply('agent', 'nonce', 'report', savedPins[0].id, 'Instant reply');
+      return { delivery: 'prompt' as const };
+    });
+    mocks.runtime.mockImplementation((id: string) => (
+      id === 'agent' ? { agentId: 'agent', kind: 'chat', getState: () => 'idle', isRunning: () => true, sendMessage: sendAgent } : undefined
+    ));
+
+    const observation = await f.manager.observe(f.owner, 'view', 15, 25);
+    const preview = await f.manager.preview(f.owner, 'view', {
+      observationToken: observation!.token,
+      comment: 'Fix chart and ping remote',
+      options: { mentions: ['agent', 'worker@remote'] },
+    });
+    const result = await f.manager.confirmations.consume(f.owner.id, preview.token);
+    expect(result).toMatchObject({
+      threadId: f.comments.list()[0].id,
+      deliveries: [
+        { agentId: 'agent', status: 'delivered' },
+        { agentId: 'worker@remote', status: 'refused', reason: 'remote_target_refused' },
+      ],
+    });
+    expect(f.comments.list()[0].replies).toHaveLength(1);
+
+    // Pagination on agentCommentsList returns bounded pages with nextCursor and hasMore.
+    const secondPin = f.comments.add(1, anchor, 'Second thread');
+    const page1 = f.manager.agentCommentsList('agent', 'nonce', 'report', { limit: 1 });
+    expect(page1.content).toContain(f.comments.list()[0].id);
+    expect(page1.content).not.toContain(secondPin.id);
+    const page2 = f.manager.agentCommentsList('agent', 'nonce', 'report', { limit: 1, cursor: f.comments.list()[0].id });
+    expect(page2.content).toContain(secondPin.id);
+
+    // Budget cap refusal occurs BEFORE any message is sent to the agent.
+    const overflow = new AgentArtifactComments();
+    for (let i = 0; i < 256; i++) overflow.add(1, anchor, `Pin ${i}`);
+    Object.assign(f.manager, { commentStore: () => overflow });
+    sendAgent.mockClear();
+    const obs2 = await f.manager.observe(f.owner, 'view', 15, 25);
+    const preview2 = await f.manager.preview(f.owner, 'view', { observationToken: obs2!.token, comment: 'Over cap' });
+    await expect(f.manager.confirmations.consume(f.owner.id, preview2.token)).rejects.toThrow('comment-budget');
+    expect(sendAgent).not.toHaveBeenCalled();
+
+    // Concurrent Clear during slow delivery is NEVER overwritten by a late save or rollback.
+    const clearedComments = new AgentArtifactComments();
+    Object.assign(f.manager, { commentStore: () => clearedComments });
+    const sendWithClear = vi.fn(async () => {
+      f.data.clear();
+      clearedComments.clear();
+      throw new Error('delivery_failed');
+    });
+    mocks.runtime.mockReturnValue({ agentId: 'agent', kind: 'chat', getState: () => 'idle', isRunning: () => true, sendMessage: sendWithClear });
+    const obs3 = await f.manager.observe(f.owner, 'view', 15, 25);
+    const preview3 = await f.manager.preview(f.owner, 'view', { observationToken: obs3!.token, comment: 'During clear' });
+    await expect(f.manager.confirmations.consume(f.owner.id, preview3.token)).rejects.toThrow('delivery_failed');
+    expect(clearedComments.list()).toEqual([]);
+  });
 });
 
 
