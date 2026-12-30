@@ -14,6 +14,7 @@ vi.mock('./agent-runtime/chat-transcript', async (original) => {
 });
 import { agentOwnedFile, isSafeAgentId } from './agent-owned-file';
 import * as chatTranscript from './agent-runtime/chat-transcript';
+import * as journalFlush from './windows-journal-flush';
 
 const file = agentOwnedFile('note.json', 'test note', 64);
 let root: string, due = false;
@@ -24,6 +25,14 @@ beforeEach(() => {
   // The full name: Windows can give its temp folder as RUNNER~1, and the paths below are compared.
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-owned-file-')));
   vi.spyOn(app, 'getPath').mockReturnValue(root);
+  // Unit tests supply a witness-only adapter. The Windows native suite tests actual flushing.
+  if (process.platform === 'win32') {
+    vi.spyOn(journalFlush, 'windowsJournalAccess').mockReturnValue(undefined);
+    vi.spyOn(journalFlush, 'windowsJournalFlush').mockReturnValue((target, expected) => {
+      const actual = fs.lstatSync(target, { bigint: true });
+      expect([actual.dev, actual.ino]).toEqual([expected.dev, expected.ino]);
+    });
+  }
 });
 afterEach(() => { vi.restoreAllMocks(); removeTestTempDirSync(root); const missed = due; due = false; expect(missed, 'the planned change never happened').toBe(false); });
 
@@ -87,6 +96,101 @@ describe('a private file per agent', () => {
     await file.remove('agent-1', contents => contents === 'other'); expect(await file.read('agent-1')).toBe('mine');
     await file.remove('agent-1', () => { throw new Error('unreadable'); }); expect(await file.read('agent-1')).toBe('mine');
     await file.remove('agent-1', contents => contents === 'mine'); expect(await file.read('agent-1')).toBeNull();
+  });
+
+  it('distinguishes strict absence from a file that disappears before open', async () => {
+    const strict = { strict: true };
+    await expect(file.read('agent-1', strict)).resolves.toBeNull();
+    await expect(file.remove('agent-1', undefined, strict)).resolves.toBeUndefined();
+    await file.write('agent-1', 'one');
+    const open = fsp.open;
+    vi.spyOn(fsp, 'open').mockImplementationOnce(async (target, ...args) => {
+      await fsp.unlink(at());
+      return open(target, ...args);
+    });
+    await expect(file.read('agent-1', strict)).rejects.toThrow();
+    await expect(file.read('agent-1', strict)).resolves.toBeNull();
+    await expect(file.remove('agent-1', undefined, strict)).resolves.toBeUndefined();
+    await file.write('agent-1', 'two');
+    await file.remove('agent-1', contents => contents === 'two', strict);
+    await expect(file.read('agent-1', strict)).resolves.toBeNull();
+  });
+
+  it('refuses a replacement that arrived between the strict leaf check and open', async () => {
+    await file.write('agent-1', 'one');
+    const open = fsp.open;
+    vi.spyOn(fsp, 'open').mockImplementationOnce(async (target, ...args) => {
+      await fsp.rename(at(), `${at()}.old`);
+      await fsp.writeFile(at(), 'two');
+      return open(target, ...args);
+    });
+    await expect(file.read('agent-1', { strict: true })).rejects.toThrow('changed during the check');
+  });
+
+  it.runIf(process.platform !== 'win32')('keeps ordinary writes best-effort when directory open fails', async () => {
+    const open = fsp.open;
+    const failure = vi.fn();
+    vi.spyOn(fsp, 'open').mockImplementation(async (target, flags, mode) => {
+      if (target === folder() && (Number(flags) & fs.constants.O_DIRECTORY) !== 0) {
+        failure();
+        throw new Error('Directory unavailable');
+      }
+      return open(target, flags, mode);
+    });
+    await expect(file.write('agent-1', 'one')).resolves.toBeUndefined();
+    expect(failure).toHaveBeenCalledTimes(1);
+    await expect(file.read('agent-1', { strict: true })).resolves.toBe('one');
+  });
+
+  it('refuses in-place changes between the strict leaf check and open', async () => {
+    await file.write('agent-1', 'one');
+    const open = fsp.open;
+    vi.spyOn(fsp, 'open').mockImplementationOnce(async (target, ...args) => {
+      await fsp.writeFile(at(), 'two');
+      await fsp.utimes(at(), 1, 1);
+      return open(target, ...args);
+    });
+    await expect(file.read('agent-1', { strict: true })).rejects.toThrow('changed during the check');
+    await expect(file.read('agent-1', { strict: true })).resolves.toBe('two');
+  });
+
+  it('refuses in-place changes after reading strict journal bytes', async () => {
+    const journal = agentOwnedFile('note.json', 'test journal', 64, { privateJournal: true });
+    await journal.write('agent-1', 'one');
+    const open = fsp.open;
+    vi.spyOn(fsp, 'open').mockImplementationOnce(async (target, ...args) => {
+      const handle = await open(target, ...args);
+      const read = handle.read.bind(handle);
+      vi.spyOn(handle, 'read').mockImplementationOnce((async (buffer: Buffer, offset: number, length: number, position: number) => {
+        const bytes = await read(buffer, offset, length, position);
+        await fsp.writeFile(at(), 'two');
+        await fsp.utimes(at(), 1, 1);
+        return bytes;
+      }) as typeof handle.read);
+      return handle;
+    });
+    await expect(journal.read('agent-1', { strict: true })).rejects.toThrow('changed while reading');
+    await expect(journal.read('agent-1', { strict: true })).resolves.toBe('two');
+  });
+
+  it.each(['root', 'ancestor'])('rejects a dangling configured %s for strict reads', async which => {
+    const link = path.join(root, 'dangling');
+    await fsp.symlink(path.join(root, 'missing'), link, 'junction');
+    vi.mocked(app.getPath).mockReturnValue(which === 'root' ? link : path.join(link, 'profile'));
+    await expect(file.read('agent-1', { strict: true })).rejects.toThrow();
+    await expect(file.read('agent-1')).resolves.toBeNull();
+  });
+
+  it('accepts a valid canonical root alias and genuine absence beneath it', async () => {
+    const canonical = path.join(root, 'canonical');
+    const alias = path.join(root, 'alias');
+    await fsp.mkdir(canonical);
+    await fsp.symlink(canonical, alias, 'junction');
+    vi.mocked(app.getPath).mockReturnValue(path.join(alias, 'missing', 'profile'));
+    await expect(file.read('agent-1', { strict: true })).resolves.toBeNull();
+    vi.mocked(app.getPath).mockReturnValue(alias);
+    await file.write('agent-1', 'one');
+    await expect(file.read('agent-1', { strict: true })).resolves.toBe('one');
   });
 
   it.each(['', '.', '..', 'a/b', 'a\\b', 'a\0b'])('refuses the agent id %j', async id => {

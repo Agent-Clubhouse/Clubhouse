@@ -1,15 +1,18 @@
 /** Real Windows proof. The package job sets a required flag, so missing functions fail collection. */
 import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fs from 'fs/promises';
-import { constants } from 'fs';
+import { constants, readFileSync } from 'fs';
+import { app } from 'electron';
 import * as os from 'os';
 import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StagedFileSaves } from './annex-staged-file-saves';
 import { WindowsStagedFileIO, nativeWindowsSyscalls, type NativeWindowsStat, type NativeWindowsSyscalls } from './windows-staged-file-io';
+import * as windowsIO from './windows-staged-file-io';
+import { PreservedInputStore, preservedInputFiles } from './preserved-input-store';
 import { PinnedWindowsPath, type WindowsSaveSecurity } from './windows-staged-save-metadata';
 import { fileVersion } from './annex-file-identity';
 import type { RemoteFileRequest, RemoteSaveDisposition } from '../../shared/annex-files';
@@ -262,5 +265,116 @@ describe.skipIf(process.platform !== 'win32' || !native)('real Windows native la
       changed_after_commit: statChanges(originalStat, publishedStat), changed_during_status: statChanges(publishedStat, reconciledStat) });
     expect(status, diagnostics).toMatchObject({ state: 'committed' });
     expect(publications === 1).toBe(true); expect(reconciledStat.identity === publishedStat.identity).toBe(true); expect(savedBytes).toEqual(draft);
+  });
+});
+
+describe.skipIf(process.platform !== 'win32' || !native)('real Windows v2 saved-input durability', () => {
+  const inputOwner = { projectId: 'project', agentId: 'agent', incarnation: 'incarnation' };
+  const message = { messageId: 'message', text: 'test input', queuedAt: 1, source: 'user' } as const;
+  let profile: string, journal: string, quarantine: string, legacy: string;
+
+  beforeEach(async () => {
+    profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'input-journal-native-')));
+    vi.spyOn(app, 'getPath').mockReturnValue(profile);
+    const agent = path.join(profile, 'agent-logs', 'chat', inputOwner.agentId);
+    journal = path.join(agent, 'preserved-input-v2.json');
+    quarantine = path.join(agent, 'preserved-queue.v1.quarantine');
+    legacy = path.join(agent, 'preserved-queue.json');
+  });
+  afterEach(async () => { vi.restoreAllMocks(); await removeTestTempDir(profile); });
+
+  function privateBytes(name: string): string {
+    const sys = native!;
+    const pinned = new PinnedWindowsPath(sys, name, 'read');
+    try {
+      const stat = sys.stat(pinned.handle);
+      expect(stat.kind).toBe('file');
+      expect(stat.owned).toBe(true);
+      expect(stat.privateAccess).toBe(true);
+      expect(stat.links).toBe(1);
+      return sys.read(pinned.handle, 0, stat.size).toString('utf8');
+    } finally { pinned.close(); }
+  }
+
+  it('publishes and settles through the normal path with a private journal', async () => {
+    const store = new PreservedInputStore();
+    const move = { moveId: 'move', source: 'auto', target: 'provider' } as const;
+    const staged = await store.change(inputOwner, null, { type: 'stage', move, messages: [message] });
+    expect(JSON.parse(privateBytes(journal)).generation).toBe(staged.generation);
+    const ready = await store.change(inputOwner, staged.generation, { type: 'promote', moveId: move.moveId });
+    const intent = { attemptId: 'attempt', kind: 'fresh', savedIds: [message.messageId], bootstrapId: 'boot', missionId: 'mission' } as const;
+    const pending = await store.change(inputOwner, ready.generation, { type: 'attempt', intent });
+    const settled = await store.change(inputOwner, pending.generation, {
+      type: 'settle', result: { ...intent, status: 'confirmed', start: 'cancelled' },
+    });
+    expect(settled.disposition).toBe('project');
+    expect(JSON.parse(privateBytes(journal)).generation).toBe(settled.generation);
+    await expect(new PreservedInputStore().recover(inputOwner)).resolves.toEqual(settled);
+  });
+
+  it('requires a real file and directory flush before acknowledging a visible settlement on retry', async () => {
+    const store = new PreservedInputStore();
+    const move = { moveId: 'move', source: 'auto', target: 'provider' } as const;
+    const staged = await store.change(inputOwner, null, { type: 'stage', move, messages: [message] });
+    const ready = await store.change(inputOwner, staged.generation, { type: 'promote', moveId: move.moveId });
+    const intent = { attemptId: 'attempt', kind: 'fresh', savedIds: [message.messageId], bootstrapId: 'boot', missionId: 'mission' } as const;
+    const attempt = await store.change(inputOwner, ready.generation, { type: 'attempt', intent });
+    const settle = { type: 'settle', result: { ...intent, status: 'unsent', start: 'cancelled' } } as const;
+
+    const sys = native!;
+    const flushDirectory = vi.fn((handle: number) => {
+      if (JSON.parse(readFileSync(journal, 'utf8')).state.phase === 'unsent') throw new Error('test directory flush failure');
+      sys.flushDirectory(handle);
+    });
+    const flushFile = vi.fn((handle: number) => sys.flushFile(handle));
+    vi.spyOn(windowsIO, 'nativeWindowsSyscalls').mockReturnValue({ ...sys, flushDirectory, flushFile });
+    await expect(store.change(inputOwner, attempt.generation, settle)).rejects.toThrow();
+    const bytes = await fs.readFile(journal, 'utf8');
+    expect(JSON.parse(bytes).state.phase).toBe('unsent');
+    await expect(store.change(inputOwner, attempt.generation, settle)).rejects.toThrow();
+
+    flushDirectory.mockImplementation(handle => sys.flushDirectory(handle));
+    flushDirectory.mockClear();
+    flushFile.mockClear();
+    const acknowledged = await store.change(inputOwner, attempt.generation, settle);
+    expect(acknowledged.disposition).toBe('ready');
+    expect(flushFile).toHaveBeenCalledTimes(1);
+    expect(flushDirectory).toHaveBeenCalledTimes(4);
+    expect(await fs.readFile(journal, 'utf8')).toBe(bytes);
+  });
+
+  it('confirms the quarantine with a real write-capable handle before acknowledging legacy custody', async () => {
+    const store = new PreservedInputStore();
+    const files = preservedInputFiles();
+    await fs.mkdir(path.dirname(legacy), { recursive: true });
+    const raw = JSON.stringify({ version: 1, messages: [message] });
+    await fs.writeFile(legacy, raw);
+
+    const sys = native!;
+    const flushFile = vi.fn((handle: number) => sys.flushFile(handle));
+    vi.spyOn(windowsIO, 'nativeWindowsSyscalls').mockReturnValue({ ...sys, flushFile });
+    const imported = await store.importLegacy(inputOwner);
+    expect(imported.disposition).toBe('held');
+    expect(flushFile).toHaveBeenCalledTimes(4);
+    expect(privateBytes(quarantine)).toBe(raw);
+    expect(JSON.parse(privateBytes(journal)).generation).toBe(imported.generation);
+    await expect(fs.stat(legacy)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const pinned = new PinnedWindowsPath(sys, quarantine);
+    let quarantineId: string;
+    try { quarantineId = sys.stat(pinned.handle).identity; } finally { pinned.close(); }
+    flushFile.mockImplementation(handle => {
+      if (sys.stat(handle).identity === quarantineId) throw new Error('test quarantine flush failure');
+      sys.flushFile(handle);
+    });
+    await expect(store.recover(inputOwner)).rejects.toThrow();
+    await expect(store.retireLegacy(inputOwner, imported.generation)).rejects.toThrow();
+    expect(await files.quarantine.read(inputOwner.agentId)).toBe(raw);
+
+    flushFile.mockImplementation(handle => sys.flushFile(handle));
+    await expect(store.recover(inputOwner)).resolves.toEqual(imported);
+    const idle = await store.retireLegacy(inputOwner, imported.generation);
+    expect(JSON.parse(privateBytes(journal)).generation).toBe(idle.generation);
+    await expect(fs.stat(quarantine)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });
