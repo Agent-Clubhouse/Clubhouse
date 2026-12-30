@@ -4,11 +4,13 @@ import { AGENT_ARTIFACT_CAPS } from '../../../../shared/agent-artifact-types';
 import type { McpToolDefinition } from '../types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { McpToolResult } from '../types';
-const mocks = vi.hoisted(() => ({ register: vi.fn(), get: vi.fn(), publish: vi.fn(), list: vi.fn(), data: vi.fn(), commentsList: vi.fn(), commentReply: vi.fn(), command: vi.fn() }));
+const mocks = vi.hoisted(() => ({ register: vi.fn(), get: vi.fn(), publish: vi.fn(), list: vi.fn(), data: vi.fn(), commentsList: vi.fn(), commentReply: vi.fn(), command: vi.fn(), shared: vi.fn(), chat: vi.fn() }));
 vi.mock('../tool-registry', () => ({ registerGlobalTool: mocks.register }));
 vi.mock('../../agent-registry', () => ({ agentRegistry: { get: mocks.get } }));
 vi.mock('../../agent-artifact/manager', () => ({ agentArtifactManager: () => ({ publish: mocks.publish, list: mocks.list, agentData: mocks.data, agentCommentsList: mocks.commentsList, agentCommentReply: mocks.commentReply }) }));
 vi.mock('../../agent-panel-mcp-bridge', () => ({ commandPane: mocks.command }));
+vi.mock('../../agent-artifact/dispatcher-visibility', () => ({ listDispatcherArtifacts: mocks.shared }));
+vi.mock('../dispatcher-gate', () => ({ isTrackedDispatcherChat: mocks.chat }));
 import { registerArtifactTools } from './artifact-tools';
 type Handler = (agentId: string, args: Record<string, unknown>) => Promise<McpToolResult>;
 function handler(name: string): Handler { return mocks.register.mock.calls.find(call => call[0] === name)![2] as Handler; }
@@ -51,6 +53,17 @@ describe('own-agent artifact tools', () => {
   it('lists only caller artifacts', async () => {
     const result = await handler('artifact_list')('caller', {});
     expect(JSON.parse(result.content[0].text!)).toEqual([{ agentId: 'caller', artifactId: 'own' }]);
+  });
+  it('lists what the Dispatcher may open for its chat only, and nothing once its session changed', async () => {
+    const rows = [{ agentId: 'caller', artifactId: 'own' }, { agentId: 'worker', artifactId: 'report', shared: true, ownerName: 'webapp-lead' }];
+    mocks.shared.mockResolvedValue(rows);
+    await handler('artifact_list')('caller', {});
+    expect(mocks.shared).not.toHaveBeenCalled();
+    mocks.chat.mockImplementation((id: string) => id === 'caller');
+    expect(JSON.parse((await handler('artifact_list')('caller', {})).content[0].text!)).toEqual(rows);
+    expect(mocks.shared).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'caller');
+    mocks.shared.mockImplementation(async () => { mocks.get.mockReturnValue({ nonce: 'new' }); return rows; });
+    expect((await handler('artifact_list')('caller', {})).isError).toBe(true);
   });
   it.each(names)('rejects foreign targeting arguments before touching artifacts: %s', async name => {
     expect((await handler(name)('caller', { agentId: 'victim', target: 'secret' })).isError).toBe(true);

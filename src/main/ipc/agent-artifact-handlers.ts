@@ -25,6 +25,11 @@ const coordinate: ArgValidator<number> = value => {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 8192) throw new Error('agent-artifact:anchor');
   return value;
 };
+const optionalAudience: ArgValidator<'dispatcher' | undefined> = value => {
+  if (value === undefined) return undefined;
+  if (value === 'dispatcher') return 'dispatcher';
+  throw new Error('agent-artifact:envelope');
+};
 const ALLOWED_COMMENT_OPTION_KEYS = new Set(['mentions', 'assignToDispatcher', 'authorName']);
 const optionalCommentOptions: ArgValidator<AgentArtifactCommentOptions | undefined> = value => {
   if (value === undefined) return undefined;
@@ -78,6 +83,13 @@ const draftWrite: ArgValidator<AgentArtifactDraftWrite> = value => {
 
 const loadManager = lazyService(() => import(/* webpackChunkName: "agent-artifact-manager" */ '../services/agent-artifact/manager'));
 
+async function dispatcherArtifacts(manager: AgentArtifactManager) {
+  const [{ listDispatcherArtifacts }, { getDispatcherChatAgentId }] = await Promise.all([
+    import('../services/agent-artifact/dispatcher-visibility'), import('../services/dispatcher/dispatcher-service'),
+  ]);
+  return listDispatcherArtifacts(manager, getDispatcherChatAgentId());
+}
+
 function handleArtifact<Args extends unknown[]>(
   channel: string,
   args: { [K in keyof Args]: ArgValidator<Args[K]> },
@@ -96,7 +108,7 @@ function handleArtifact<Args extends unknown[]>(
 }
 
 export function registerAgentArtifactHandlers(): void {
-  handleArtifact(IPC.AGENT_ARTIFACT.LIST, [], manager => manager.list());
+  handleArtifact(IPC.AGENT_ARTIFACT.LIST, [optionalAudience], (manager, _owner, audience) => audience ? dispatcherArtifacts(manager) : manager.list());
   handleArtifact(IPC.AGENT_ARTIFACT.OPEN, [id, numberArg({ integer: true, min: 1 })], (manager, owner, artifact, version) => manager.open(owner, artifact, version));
   handleArtifact(IPC.AGENT_ARTIFACT.SET_BOUNDS, [id, viewport], (manager, owner, view, bounds) => manager.setBounds(owner, view, bounds));
   handleArtifact(IPC.AGENT_ARTIFACT.STATUS, [id], (manager, owner, view) => manager.status(owner, view));

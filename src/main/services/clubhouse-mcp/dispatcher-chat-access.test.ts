@@ -24,7 +24,7 @@ vi.mock('../agent-config', async (original) => ({
   isSameProject: async (a: string, b: string) => a === b,
 }));
 // start_work's one effect: filing the request with the Dispatcher (#3578).
-const panelArtifacts = vi.hoisted(() => ({ publish: vi.fn(), list: vi.fn(), agentData: vi.fn(), agentCommentsList: vi.fn(), agentCommentReply: vi.fn(), present: vi.fn(), report: vi.fn() }));
+const panelArtifacts = vi.hoisted(() => ({ publish: vi.fn(), list: vi.fn(), published: vi.fn((): unknown[] => []), agentData: vi.fn(), agentCommentsList: vi.fn(), agentCommentReply: vi.fn(), present: vi.fn(), report: vi.fn() }));
 vi.mock('../agent-artifact/manager', () => ({ agentArtifactManager: () => panelArtifacts }));
 const handOff = vi.hoisted(() => vi.fn(async (): Promise<unknown> => ({ outcome: 'delivered', requestId: 'req_1' })));
 vi.mock('../dispatcher/dispatcher-channel', async (original) => ({
@@ -106,8 +106,8 @@ beforeEach(() => {
 
 describe('the Dispatcher\'s chat', () => {
   it('teaches artifact creation and the Dispatcher decision on controller presentation messages', () => {
-    for (const phrase of ['cross-project summary', 'interactive planning worksheet', 'artifact_show', 'pane_open', 'Browser and Artifacts only', 'mention it, or drop it']) expect(DISPATCHER_CHAT_INSTRUCTIONS).toContain(phrase);
-    for (const phrase of ['controller has no view', 'tell_user', 'present_url', 'present_artifact_path', '`message` (what to show and why)', 'It sends a message', 'mention it, or drop it']) expect(DISPATCHER_INSTRUCTIONS).toContain(phrase);
+    for (const phrase of ['cross-project summary', 'interactive planning worksheet', 'artifact_show', 'pane_open', 'Browser and Artifacts only', 'mention it, or drop it', 'marked `shared`', 'A foreign folder path grants no access']) expect(DISPATCHER_CHAT_INSTRUCTIONS).toContain(phrase);
+    for (const phrase of ['controller has no view', 'tell_user', 'present_url', 'present_artifact_path', 'present_artifact_id', '`message` (what to show and why)', 'It sends a message', 'mention it, or drop it']) expect(DISPATCHER_INSTRUCTIONS).toContain(phrase);
   });
   it('cannot cancel delivery through a stale tool list', async () => {
     const result = await callTool('chat', 'cancel_delivery', { delivery_id: 'another-delivery' });
@@ -420,6 +420,14 @@ describe('own-panel authority for Dispatcher Chat, controller, scribes and helpe
       expect((await callTool('dispatcher', 'tell_user', args)).isError).toBe(true);
       expect(panelArtifacts.present).toHaveBeenCalledTimes(1);
     } finally { stop(); }
+  });
+  it('passes a sealed artifact reference on, and refuses one that names an owner', async () => {
+    const args = { present_artifact_id: 'report', present_artifact_version: 2, message: 'Ready to review' };
+    expect((await callTool('dispatcher', 'tell_user', args)).isError).not.toBe(true);
+    expect(panelArtifacts.present).toHaveBeenCalledExactlyOnceWith('dispatcher', { artifactId: 'report', artifactVersion: 2, reason: 'Ready to review' });
+    expect((await callTool('dispatcher', 'tell_user', { ...args, owner: 'foreign' })).isError).toBe(true);
+    expect((await callTool('chat', 'tell_user', args)).isError).toBe(true);
+    expect(panelArtifacts.present).toHaveBeenCalledTimes(1);
   });
   it('keeps ordinary tell_user reports on the existing news channel', async () => {
     expect((await callTool('dispatcher', 'tell_user', { message: 'The plan is complete.', kind: 'answer', from: 'worker' })).isError).not.toBe(true);

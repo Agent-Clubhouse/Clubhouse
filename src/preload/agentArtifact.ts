@@ -3,7 +3,9 @@ import { IPC } from '../shared/ipc-channels';
 import type { AgentArtifactApi } from '../shared/agent-artifact-types';
 /** Trusted app preload only. Never imported by agent-artifact-data.ts. */
 export const agentArtifact: AgentArtifactApi = {
-  list: () => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.LIST),
+  list: audience => audience === undefined
+    ? ipcRenderer.invoke(IPC.AGENT_ARTIFACT.LIST)
+    : ipcRenderer.invoke(IPC.AGENT_ARTIFACT.LIST, audience),
   open: (id, version) => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.OPEN, id, version),
   setBounds: (view, bounds) => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.SET_BOUNDS, view, bounds),
   status: view => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.STATUS, view),

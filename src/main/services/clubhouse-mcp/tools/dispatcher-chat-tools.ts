@@ -38,6 +38,8 @@ import { guardedAnswer } from '../guarded-answer';
 import { jsonResult, textResult } from '../tool-result';
 import { enumField, objectSchema, stringField, stringListField } from '../input-schema';
 
+const PRESENT_ARGS = ['present_url', 'present_artifact_id', 'present_artifact_version', 'present_artifact_path', 'present_title'];
+
 /** One request or report: long enough for a plan, short enough to stay a message. */
 export const MAX_CHANNEL_TEXT = 8_000;
 
@@ -169,12 +171,14 @@ export function registerDispatcherChatTools(): void {
         'Tell the user something in one or two plain sentences, without tool output, JSON or task ids. ' +
         '`kind`: needs_user now; answer now for their request; routine at the next check-in; check_in only when news is waiting. ' +
         'For an agent\'s news, set `from` and name the agent in your own voice. Skip low-value news and keep agent discussions private. ' +
-        'With present_url or present_artifact_path, message explains why; the Dispatcher chat decides whether to show it in its panel, mention it, or drop it.',
+        'With present_artifact_id, present_url or present_artifact_path, message explains why; the Dispatcher chat decides whether to show it in its panel, mention it, or drop it.',
       inputSchema: objectSchema({
         message: stringField('One or two plain sentences. With `from`, the facts from that agent the user needs. For a check-in, what changed overall.'),
         present_url: stringField('Optional HTTP(S) URL to ask the Dispatcher chat to present in its panel (no credentials).'),
-        present_artifact_path: stringField('Optional normalized absolute artifact folder path to ask the Dispatcher chat to present in its panel.'),
-        present_title: stringField('Optional short title for the presentation request (requires present_url or present_artifact_path).'),
+        present_artifact_id: stringField('Optional id of a published artifact to ask the Dispatcher chat to present: its own or a connected agent\'s. Use this for another agent\'s work. Not with present_artifact_path.'),
+        present_artifact_version: { type: 'integer', minimum: 1, description: 'Optional version of present_artifact_id. Default: the latest.' },
+        present_artifact_path: stringField('Optional normalized absolute artifact folder path to ask the Dispatcher chat to present in its panel. It can publish only folders in its own workspace.'),
+        present_title: stringField('Optional short title for the presentation request (requires present_artifact_id, present_url or present_artifact_path).'),
         kind: enumField([...NEWS_KINDS], 'needs_user: theirs to answer or decide, or a problem that needs them. answer: the outcome of their request. ' +
           'routine: can wait for a check-in. check_in: your check-in summary. Default needs_user.'),
         from: stringField('The agent whose news this is, by id or name. Leave it out for your own words and check-ins.'),
@@ -186,10 +190,11 @@ export function registerDispatcherChatTools(): void {
     async (agentId, args) => {
       const message = readText(args, 'message');
       if (typeof message !== 'string') return message;
-      if (['present_url', 'present_artifact_path', 'present_title'].some(key => Object.prototype.hasOwnProperty.call(args, key))) {
-        if (Object.keys(args).some(key => !['message', 'kind', 'from', 'request_id', 'done', 'present_url', 'present_artifact_path', 'present_title'].includes(key))) return textResult('Unknown presentation argument.', true);
+      if (PRESENT_ARGS.some(key => Object.prototype.hasOwnProperty.call(args, key))) {
+        if (Object.keys(args).some(key => !['message', 'kind', 'from', 'request_id', 'done', ...PRESENT_ARGS].includes(key))) return textResult('Unknown presentation argument.', true);
         try {
-          const result = await presentToDispatcherChat(agentId, { url: args.present_url, artifactPath: args.present_artifact_path, title: args.present_title, reason: message });
+          const result = await presentToDispatcherChat(agentId, { url: args.present_url, artifactId: args.present_artifact_id, artifactVersion: args.present_artifact_version,
+            artifactPath: args.present_artifact_path, title: args.present_title, reason: message });
           return failure(result) ?? textResult('Presentation request sent to the Dispatcher chat for its decision.');
         } catch (err) {
           // telemetry-exempt: validation/delivery failure returned directly; no presentation target is logged.

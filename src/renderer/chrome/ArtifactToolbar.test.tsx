@@ -28,6 +28,26 @@ describe('ArtifactToolbar', () => {
     const names = screen.getAllByRole('button').map(button => button.textContent!).filter(text => /^(Oldest|Newest|Middle).+v1$/.test(text));
     expect(names.map(name => name.slice(0, 6))).toEqual(['Newest', 'Middle', 'Oldest']);
   });
+  it('names who published a shared artifact in the switcher and the title, and no one on its own', () => {
+    const own = row('Mine', 1000), theirs: AgentArtifactMetadata = { ...row('Theirs', 2000), agentId: 'worker', shared: true, ownerName: 'webapp-lead', projectName: 'Web' };
+    show({ artifacts: [own, theirs], selected: theirs, version: 1, menu: 'switcher' });
+    const title = screen.getByRole('button', { name: 'Switch artifact, Theirs, From webapp-lead · Web' });
+    expect(title).toHaveAttribute('title', 'Theirs\nFrom webapp-lead · Web');
+    expect(screen.getAllByText(/^From /).map(item => item.textContent)).toEqual(['From webapp-lead', 'From webapp-lead · Web']);
+    cleanup();
+    show({ artifacts: [own, theirs], selected: own, version: 1 });
+    expect(screen.getByRole('button', { name: 'Switch artifact, Mine' })).toHaveAttribute('title', 'Mine');
+  });
+  it('shows who published the only artifact without opening a menu, and nothing for its own', () => {
+    const theirs: AgentArtifactMetadata = { ...row('Theirs', 1), agentId: 'worker', shared: true, ownerName: 'webapp-lead', projectName: 'Web' };
+    show({ artifacts: [theirs], selected: theirs, version: 1 });
+    expect(screen.queryByRole('button', { name: /Switch artifact/ })).toBeNull();
+    expect(screen.getByText('From webapp-lead')).toBeVisible();
+    cleanup();
+    const own = row('Mine', 1);
+    show({ artifacts: [own], selected: own, version: 1 });
+    expect(screen.queryByText(/^From /)).toBeNull();
+  });
   it('lists versions newest first and steps older and newer whatever order they arrive in', () => {
     const selected = row('Report', 1, [2, 10, 1]);
     const props = show({ artifacts: [selected], selected, version: 2, menu: 'versions' });
