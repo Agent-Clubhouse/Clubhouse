@@ -170,6 +170,7 @@ const branchDeletes = () => gitArgv().filter((a) => a[0] === 'branch' && (a[1] =
 function defaultGit(args: string[], _opts: { signal?: AbortSignal }, cb: GitCallback): void {
   if (isResolve(args)) return cb(null, `${SHA}\n`);
   if (isWorktreeAdd(args)) dirs.add(args[3]);
+  if (args.length === 5 && args.slice(0, 4).join(' ') === 'worktree remove --force --') dirs.delete(args[4]);
   cb(null, '');
 }
 
@@ -604,6 +605,7 @@ describe('startDurableCreation (#2226)', () => {
     expect(await cancelled).toBe(true);
     off();
     expect(await listDurable(PROJECT_PATH)).toEqual([]);
+    expect(gitArgv()).toContainEqual(['worktree', 'remove', '--force', '--', agentPath('late')]);
     expect(dirs.has(agentPath('late'))).toBe(false);
     expect(branchDeletes()).toEqual([['branch', '-D', '--', 'late/standby']]);
   });
