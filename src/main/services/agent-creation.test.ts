@@ -106,6 +106,10 @@ vi.mock('./agent-folder-review', () => ({
     dirs.delete(folder);
   },
 }));
+// Git is mocked here, so there is no worktree record to find; agent-folder-removal.git.test.ts covers it.
+vi.mock('./agent-folder-removal', async importOriginal => ({
+  ...await importOriginal<typeof import('./agent-folder-removal')>(), keepCommitsIn: async () => undefined,
+}));
 vi.mock('./agent-settings-service', async (importOriginal) => ({
   readProjectAgentDefaults: vi.fn(async () => ({})),
   // The real check, so a CLI without permission rules refuses them as it does in the app.

@@ -370,6 +370,20 @@ describe('keeping the checked-out commit', () => {
     await expect(keepCommitsIn(project, wt)).rejects.toThrow('couldn\'t find Git\'s record');
   });
 
+  it('uses the project\'s repository when Clubhouse was started with another in its environment', async () => {
+    const head = commitOnNoBranch();
+    const other = path.join(root, 'other');
+    await copyGitFixture(other, { message: 'other', files: { 'o.txt': 'o\n' } });
+    vi.stubEnv('GIT_DIR', path.join(other, '.git'));
+    try {
+      expect(await person()).toMatchObject({ ok: true });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(git(['rev-parse', keptName(head)])).toBe(head);
+    expect(registered()).toBe(false);
+  });
+
   it('still keeps it when a leftover folder\'s record points elsewhere', async () => {
     const head = commitOnNoBranch();
     detachRecordFromFolder();

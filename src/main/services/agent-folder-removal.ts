@@ -148,7 +148,8 @@ interface GitRecord { dir: string; checkout: string }
 
 /** Git's record of the worktree at one of `folders`, matched by where it points, not by the folder's `.git` file. */
 async function gitRecordOf(gitRoot: string, folders: string[]): Promise<GitRecord | undefined> {
-  const common = await findGitCommonDir(gitRoot);
+  // From the folder itself: a GIT_DIR Clubhouse was started with must not pick the repository.
+  const common = await findGitCommonDir(gitRoot, true);
   if (!common) return;
   const records = path.join(common, 'worktrees');
   // Git records real paths, and a project can be opened through a link.
