@@ -22,7 +22,7 @@ import { existingScratchDirectory } from './agent-scratch';
 import { scratchInUse } from './agent-scratch-cleanup';
 import { isWithin } from './managed-agents/worktree-paths';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { assertDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
+import { assertDeleteReview, assertDeleteReviewCurrent, noteDeleteReviewEffect } from './delete-review-guard';
 import { errorText } from '../../shared/error-text';
 import { ownsAgentBranch, execGitFileAsync } from './agent-git';
 import { agentsDir, isInsideDispatcherHelpersDir } from './agent-worktree-plan';
@@ -42,17 +42,20 @@ import { getControllerHelperWorktreePath } from './dispatcher/dispatcher-paths';
  * commit that is not a full SHA is not trusted. Returns true when the branch
  * was deleted. Without an opt-in current fence this never throws; a retired
  * opt-in fence propagates so later membership writes cannot proceed.
+ * A missing checkout also requires an explicit outcome for each Git operation.
+ * If Git itself fails, leave the record in place so the user can retry.
  */
 export async function deleteAgentBranch(
   projectPath: string,
   agent: Pick<DurableAgentConfig, 'id' | 'branch' | 'branchOwned' | 'branchStartSha' | 'worktreePath'>,
   report?: (outcome: NonNullable<DeleteResult['branch']>) => void,
   stillCurrent?: () => void,
+  removal?: { missing: boolean; beforeDelete(): void },
 ): Promise<boolean> {
   const branch = agent.branch;
   const keep = (why: string, error?: unknown) => {
     appLog('core:agent-config', error ? 'warn' : 'info', `Kept the agent branch: ${why}`, {
-      meta: { agentId: agent.id, branch, ...(error ? { error: errorText(error) } : {}) },
+      meta: { agentId: agent.id },
     });
     report?.({ status: 'kept', reason: why });
     return false;
@@ -61,7 +64,15 @@ export async function deleteAgentBranch(
   if (!ownsAgentBranch(agent)) return keep('Clubhouse did not create it');
   if (agent.branchStartSha !== undefined && !SHA_PATTERN.test(agent.branchStartSha)) return keep('its recorded start commit is not a commit id');
   let guardFailure: unknown, guardFailed = false;
-  const check = () => { try { stillCurrent?.(); } catch (error) { guardFailure = error; guardFailed = true; report?.({ status: 'kept', reason: 'original authority changed before branch deletion' }); throw error; } };
+  const check = (guard = stillCurrent) => {
+    try { guard?.(); }
+    catch (error) {
+      guardFailure = error;
+      guardFailed = true;
+      report?.({ status: 'kept', reason: 'original authority changed before branch deletion' });
+      throw error;
+    }
+  };
   try {
     if (agent.branchStartSha) {
       let tip = '';
@@ -69,6 +80,7 @@ export async function deleteAgentBranch(
         tip = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], projectPath)).trim();
       } catch {
         check();
+        if (removal?.missing) throw new MissingWorktreeRefusal(missingBranchReview);
         if (stillCurrent) return keep('its recorded start commit could not be verified');
         // telemetry-exempt: a branch that no longer exists has nothing to delete.
         report?.({ status: 'removed' });
@@ -84,29 +96,60 @@ export async function deleteAgentBranch(
           }
         };
         try {
-          if (!SHA_PATTERN.test(tip)) return keep('its branch tip is not a commit id');
-          const upstream = await read(['rev-parse', '--symbolic-full-name', '--verify', '--quiet', '--end-of-options', `${branch}@{upstream}`]);
+          if (!SHA_PATTERN.test(tip)) {
+            if (removal?.missing) throw new MissingWorktreeRefusal(missingBranchReview);
+            return keep('its branch tip is not a commit id');
+          }
+          // Unlike rev-parse @{upstream}, for-each-ref distinguishes a successful
+          // lookup without an upstream from a command that failed.
+          let upstream: string;
+          if (removal?.missing) {
+            const ref = `refs/heads/${branch}`;
+            const line = await read(['for-each-ref', '--format=%(refname)%00%(upstream)', ref]);
+            const [found, value, extra] = line.split('\0');
+            if (found !== ref || value === undefined || extra !== undefined || /[\r\n]/.test(line)) {
+              throw new MissingWorktreeRefusal(missingBranchReview);
+            }
+            upstream = value;
+          } else {
+            upstream = await read(['rev-parse', '--symbolic-full-name', '--verify', '--quiet', '--end-of-options', `${branch}@{upstream}`]);
+          }
           // Local (including self) upstreams do not prove the work was pushed.
           if (!upstream.startsWith('refs/remotes/')) return keep('it has moved since the agent was created');
           const remoteTip = await read(['rev-parse', '--verify', '--quiet', `${upstream}^{commit}`]);
-          if (!SHA_PATTERN.test(remoteTip)) return keep('its upstream commit could not be verified');
-          await read(['merge-base', '--is-ancestor', tip, remoteTip]);
+          if (!SHA_PATTERN.test(remoteTip)) {
+            if (removal?.missing) throw new MissingWorktreeRefusal(missingBranchReview);
+            return keep('its upstream commit could not be verified');
+          }
+          try {
+            await read(['merge-base', '--is-ancestor', tip, remoteTip]);
+          } catch (error) {
+            // telemetry-exempt: exit 1 answers the ancestry question. Other failures are not evidence.
+            if (!guardFailed && (error as { code?: unknown } | null)?.code === 1) return keep('it has moved since the agent was created');
+            throw error;
+          }
           // Do not delete a different tip from the one whose preservation we proved.
-          if (await read(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]) !== tip) return keep('its branch tip changed before deletion');
+          if (await read(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]) !== tip) {
+            if (removal?.missing) throw new MissingWorktreeRefusal(missingBranchReview);
+            return keep('its branch tip changed before deletion');
+          }
         } catch (error) {
           if (guardFailed) throw guardFailure;
+          if (removal?.missing) throw new MissingWorktreeRefusal(missingBranchReview);
           // telemetry-exempt: no verified remote copy means the branch is kept.
           return keep('it has moved since the agent was created', error);
         }
       }
     }
     check();
+    if (removal) check(removal.beforeDelete);
     await execGitFileAsync(['branch', agent.branchStartSha ? '-D' : '-d', '--', branch], projectPath);
     report?.({ status: 'removed' });
     return true;
   } catch (err) {
     if (guardFailed) throw guardFailure;
-    // telemetry-exempt: a kept branch is the safe outcome; logged for diagnosis.
+    // telemetry-exempt: Git errors can contain host paths or user text.
+    if (removal?.missing) throw new MissingWorktreeRefusal(missingBranchReview);
     return keep('git refused (checked out, or unmerged)', err);
   }
 }
@@ -123,6 +166,7 @@ const unprovenRegistrationReview = 'The missing worktree registration could not 
 const invalidStartReview = 'The recorded start commit is not a commit id, so the missing worktree registration and branch cannot be verified. Choose Leave files to keep them.';
 const unavailableRepositoryReview = 'The worktree repository is unavailable. Restore access and review again, or choose Leave files.';
 const missingCommitsReview = 'The missing worktree branch needs review. Preserve its commits or choose Leave files.';
+const missingBranchReview = 'Git could not verify or remove the branch. The agent record was kept. Review the branch and retry, or choose Leave files.';
 const missingIndexReview = 'The missing worktree index could not be verified as clean. Review and back up its staged work, or choose Leave files.';
 const reappearedReview = 'The agent folder appeared during removal. Review it again.';
 const uncheckedMissingReview = 'The missing worktree could not be checked. Review it in the project repository, or choose Leave files.';
@@ -557,8 +601,11 @@ async function inspectMissingWorktree(
         throw new MissingWorktreeRefusal(missingRegistrationReview);
       }
       // Missing checkout files do not establish that its index is clean.
-      await execGitFileAsync(['-c', 'core.fsmonitor=false', gitDir, 'diff', '--cached', '--quiet', '--no-ext-diff', '--ignore-submodules=none',
-        '--ita-visible-in-index', 'HEAD', '--'], gitRoot);
+      // A placeholder for an empty tracked file can match the stored blob in one mode.
+      for (const ita of ['--ita-visible-in-index', '--ita-invisible-in-index']) {
+        await execGitFileAsync(['-c', 'core.fsmonitor=false', gitDir, 'diff', '--cached', '--quiet', '--no-ext-diff', '--no-textconv',
+          '--ignore-submodules=none', ita, 'HEAD', '--'], gitRoot);
+      }
       if (before !== adminSnapshot()) throw new MissingWorktreeRefusal(missingRegistrationReview);
       return before;
     } catch {
@@ -616,9 +663,15 @@ async function removeMissingWorktree(
     await assertDeleteReview(projectPath, agent.id);
     checkingApproval = false;
   };
-  const effect = () => {
+  const effect = (verify: () => void) => {
     checkingApproval = true;
     noteDeleteReviewEffect();
+    checkingApproval = false;
+    // The observer itself can change the checkout. Recheck it synchronously,
+    // then check expiry one last time without counting a second effect.
+    verify();
+    checkingApproval = true;
+    assertDeleteReviewCurrent();
     checkingApproval = false;
   };
   try {
@@ -627,11 +680,15 @@ async function removeMissingWorktree(
       assertCurrent, assertRepository,
     } = await inspectMissingWorktree(selectedProject, agent, worktreePath, branch, review);
     if (registration) {
-      effect();
       await assertRepository();
       await checkHistory(snapshot);
       if (snapshot !== await checkIndex() || snapshot !== adminSnapshot()) throw new MissingWorktreeRefusal(missingRegistrationReview);
       assertCurrent();
+      // No wait between the final approval, the synchronous path checks and Git.
+      effect(() => {
+        assertCurrent();
+        if (snapshot !== adminSnapshot()) throw new MissingWorktreeRefusal(missingRegistrationReview);
+      });
       try {
         // Submit Git's exact spelling directly after the absence check. Git
         // has no atomic absent-only option for concurrent external changes.
@@ -644,18 +701,17 @@ async function removeMissingWorktree(
       if (await readRegistration()) throw new MissingWorktreeRefusal(missingRegistrationReview);
     }
     const kept = unproven && await localBranchExists(branch, gitRoot) ? { status: 'kept' as const, reason: unproven } : undefined;
-    if (loss && !registration) {
-      assertNoAdmin();
-      assertCurrent();
-      effect();
-    }
     await assertRepository();
     assertNoAdmin();
     if (!loss) return kept;
-    let outcome: DeleteResult['branch'];
-    await deleteAgentBranch(gitRoot, agent, value => { outcome = value; }, () => {
+    const stillMissing = () => {
       assertNoAdmin();
       assertCurrent();
+    };
+    let outcome: DeleteResult['branch'];
+    await deleteAgentBranch(gitRoot, agent, value => { outcome = value; }, stillMissing, {
+      missing: true,
+      beforeDelete: () => effect(stillMissing),
     });
     return outcome;
   } catch (error) {
@@ -808,12 +864,17 @@ async function removeAgentWorktreeFiles(
   if (hasGit && kind === 'git') {
     if (await agentFolderKind(projectPath, agent) !== 'git') throw new Error('The worktree changed during review.');
     await assertSameWorktree(witness, worktreePath);
-    noteDeleteReviewEffect();
-    if (patch) patch.removalAttempted = true;
+    let submitted = false;
     try {
       // One --force: Git still refuses a locked worktree.
-      await stepUnderFlow('clubhouse.git.worktree_remove', () => execGitFileAsync(['worktree', 'remove', '--force', '--', worktreePath], gitRoot));
+      await stepUnderFlow('clubhouse.git.worktree_remove', () => {
+        noteDeleteReviewEffect();
+        if (patch) patch.removalAttempted = true;
+        submitted = true;
+        return execGitFileAsync(['worktree', 'remove', '--force', '--', worktreePath], gitRoot);
+      });
     } catch (error) {
+      if (!submitted) throw error;
       // A retired authority is reported as itself.
       assertHandoffControlAuthority();
       assertRemoteManagementAuthority();
@@ -837,18 +898,23 @@ async function removeAgentWorktreeFiles(
     const enclosing = path.dirname(worktreePath);
     if (isInsideDispatcherHelpersDir(enclosing) && await pathExists(enclosing)) {
       // Only an empty folder goes: anything in it now was not part of the worktree just removed.
+      assertHandoffControlAuthority();
+      assertDeleteReviewCurrent();
       await fsp.rmdir(enclosing).catch(() => { /* telemetry-exempt: it still holds something */ });
     }
   }
 
   // Delete the branch only if Clubhouse created it, it has not moved and it is
-  // not checked out anywhere (#2226). Never throws; a kept branch is logged.
+  // not checked out anywhere (#2226). A retired approval stops the deletion.
   if (hasGit && agent.branch) {
     let outcome: DeleteResult['branch'];
     await deleteAgentBranch(gitRoot, agent, (value) => {
       outcome = value;
       if (patch) patch.branch = value;
-    }, patch && (() => patch.check(projectPath, agentId, agent)));
+    }, patch && (() => patch.check(projectPath, agentId, agent)), {
+      missing: false,
+      beforeDelete: assertDeleteReviewCurrent,
+    });
     return outcome;
   }
 }

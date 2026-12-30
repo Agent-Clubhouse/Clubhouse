@@ -1299,9 +1299,9 @@ describe('delete cascade', () => {
   it('any other failure of the repository probe blocks', async () => {
     seedFamily({ durable_2_h: {} });
     dirs.delete(worktree('durable_2_h'));
-    probeError = 'fatal: detected dubious ownership in repository';
+    probeError = 'fatal: detected dubious ownership in repository /private/host/path';
     const checks = await getDisposeChecks(PROJECT_PATH, 'durable_2_h');
-    expect(checks.error).toMatch(/couldn't check, fatal: detected dubious ownership/);
+    expect(checks.error).toBe("Clubhouse couldn't check the helper folder or its Git history");
     expect((await resolveHelpersForDelete(PROJECT_PATH, 'durable_1_orch', 'dispose')).ok).toBe(false);
   });
 
@@ -1362,7 +1362,7 @@ describe('delete cascade', () => {
     const result = await resolveHelpersForDelete(PROJECT_PATH, 'durable_1_orch', 'dispose');
 
     expect(result.ok).toBe(false);
-    expect(result.blocked?.[0].checks.error).toMatch(new RegExp(`couldn't check, fatal: simulated failure of git ${failOn}`));
+    expect(result.blocked?.[0].checks.error).toBe("Clubhouse couldn't check the helper folder or its Git history");
     expect(worktreeRemovals()).toEqual([]);
     expect(branchDeletions()).toEqual([]);
   });
@@ -1389,7 +1389,7 @@ describe('delete cascade', () => {
     seedFamily({ durable_2_h: {} });
     showRefBroken = true;
     const checks = await getDisposeChecks(PROJECT_PATH, 'durable_2_h');
-    expect(checks.error).toMatch(/couldn't check, fatal: not a git repository/);
+    expect(checks.error).toBe("Clubhouse couldn't check the helper folder or its Git history");
   });
 
   it('B4: a helper another Clubhouse instance is still creating is never deleted, even forced', async () => {

@@ -290,6 +290,23 @@ describe('missing linked worktree registration', () => {
     expectBranch();
   });
 
+  it('keeps an intent-to-add placeholder for an empty tracked file in a missing checkout', async () => {
+    fs.writeFileSync(path.join(checkout, 'empty.txt'), '');
+    git('-C', checkout, 'add', 'empty.txt');
+    git('-C', checkout, 'commit', '-qm', 'Empty file');
+    git('merge', '-q', '--ff-only', branch);
+    git('-C', checkout, 'rm', '--cached', 'empty.txt');
+    git('-C', checkout, 'add', '-N', 'empty.txt');
+    const tip = git('rev-parse', branch).trim();
+    const record = { ...agent, branchStartSha: tip, createdFromCommit: tip };
+    removeTestTempDirSync(checkout);
+    const before = registrations();
+    expect((await statusOf(record)).checkError).toContain('index could not be verified as clean');
+    await expect(removeAgentWorktree(project, record, null)).rejects.toThrow('index could not be verified as clean');
+    expect(registrations()).toBe(before);
+    expect(git('rev-parse', branch).trim()).toBe(tip);
+  });
+
   it('holds an interrupted checkout whose Git registration remains', async () => {
     const interrupted: DurableAgentConfig = {
       ...agent, creation: { state: 'failed', stage: 'worktree_added', startedAt: '', cleanupPending: true },
@@ -334,6 +351,111 @@ describe('missing linked worktree registration', () => {
     await expect(withDeleteReview(guard, () => removeAgentWorktree(project, agent, null))).rejects.toThrow('Review expired');
     expect(registrations()).toBe(before);
     expectBranch();
+  });
+});
+
+describe('approval at the point of removal', () => {
+  it('stops between plain folder removals when the same approval expires', async () => {
+    git('worktree', 'remove', '--', checkout);
+    const plain = { ...legacyRecord(), branch: undefined };
+    const nested = path.join(checkout, 'empty');
+    fs.mkdirSync(nested, { recursive: true });
+    const effect = vi.fn();
+    await expect(withDeleteReview(async () => {}, () => removeAgentWorktree(project, plain), effect, () => {
+      if (!fs.existsSync(nested)) throw new Error('Approval expired');
+    })).rejects.toThrow('Approval expired');
+    expect(effect).toHaveBeenCalledTimes(1);
+    expect(fs.existsSync(nested)).toBe(false);
+    expect(fs.existsSync(checkout)).toBe(true);
+    expectBranch();
+    await expect(removeAgentWorktree(project, plain)).resolves.toBeUndefined();
+    expect(fs.existsSync(checkout)).toBe(false);
+    expectBranch();
+  });
+
+  it('refuses after the last index read, without reporting an effect or submitting Git', async () => {
+    removeTestTempDirSync(checkout);
+    const before = registrations();
+    const effect = vi.fn();
+    let reviews = 0;
+    let expired = false;
+    const writes: string[] = [];
+    gitSeam.intercept = async (command, run) => {
+      if (/^(worktree remove|branch -)/.test(command)) writes.push(command);
+      const value = await run();
+      if (reviews >= 2 && command.includes('--ita-invisible-in-index')) expired = true;
+      return value;
+    };
+    await expect(withDeleteReview(async () => { reviews++; }, () => removeAgentWorktree(project, agent, null), effect, () => {
+      if (expired) throw new Error('Approval expired');
+    })).rejects.toThrow('Approval expired');
+    expect(expired).toBe(true);
+    expect(effect).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+    expect(registrations()).toBe(before);
+    expectBranch();
+    gitSeam.intercept = undefined;
+    await expect(removeAgentWorktree(project, agent, null)).resolves.toEqual({ status: 'removed' });
+  });
+
+  it.each(['missing', 'removed by Git', 'present'])('refuses while checking the branch after the folder was %s', async layout => {
+    if (layout === 'missing') removeTestTempDirSync(checkout);
+    if (layout === 'removed by Git') git('worktree', 'remove', '--', checkout);
+    const effect = vi.fn();
+    let active = true;
+    let branchMutation = false;
+    gitSeam.intercept = async (command, run) => {
+      if (command.startsWith('branch -')) branchMutation = true;
+      const value = await run();
+      if (command === `rev-parse --verify --quiet refs/heads/${branch}`) active = false;
+      return value;
+    };
+    await expect(withDeleteReview(async () => {}, () => removeAgentWorktree(project, agent), effect, () => {
+      if (!active) throw new Error('Authorization changed');
+    })).rejects.toThrow('Authorization changed');
+    expect(active).toBe(false);
+    expect(effect).toHaveBeenCalledTimes(layout === 'removed by Git' ? 0 : 1);
+    expect(branchMutation).toBe(false);
+    expect(registrations()).not.toContain(registrationPath(checkout));
+    expectBranch();
+    gitSeam.intercept = undefined;
+    await expect(removeAgentWorktree(project, agent, null)).resolves.toEqual({ status: 'removed' });
+  });
+
+  it.each(['tip', 'branch deletion'])('does not report success after an unexpected %s failure', async failure => {
+    removeTestTempDirSync(checkout);
+    const failedCommand = failure === 'tip' ? `rev-parse --verify --quiet refs/heads/${branch}` : `branch -D -- ${branch}`;
+    const effect = vi.fn();
+    gitSeam.intercept = async (command, run) => {
+      if (command === failedCommand) throw Object.assign(new Error(`fatal: internal Git error in ${root}`), { code: 128 });
+      return run();
+    };
+
+    await expect(withDeleteReview(async () => {}, () => removeAgentWorktree(project, agent, null), effect))
+      .rejects.toHaveProperty('message', 'Git could not verify or remove the branch. The agent record was kept. Review the branch and retry, or choose Leave files.');
+    expect(effect).toHaveBeenCalledTimes(failure === 'tip' ? 1 : 2);
+    expect(registrations()).not.toContain(registrationPath(checkout));
+    expectBranch();
+    gitSeam.intercept = undefined;
+    await expect(removeAgentWorktree(project, agent, null)).resolves.toEqual({ status: 'removed' });
+  });
+
+  it('distinguishes an upstream lookup failure from a branch with no upstream', async () => {
+    const tip = commitInCheckout('Preserved on local main');
+    git('merge', '-q', '--ff-only', branch);
+    git('worktree', 'remove', '--', checkout);
+    const effect = vi.fn();
+    gitSeam.intercept = async (command, run) => {
+      if (command.includes('%(upstream)')) throw new Error(`Git failed inside ${root}`);
+      return run();
+    };
+    await expect(withDeleteReview(async () => {}, () => removeAgentWorktree(project, agent, null), effect))
+      .rejects.toThrow('Git could not verify or remove the branch');
+    expect(effect).not.toHaveBeenCalled();
+    expect(git('rev-parse', branch).trim()).toBe(tip);
+    gitSeam.intercept = undefined;
+    await expect(removeAgentWorktree(project, agent, null)).resolves.toMatchObject({ status: 'kept' });
+    expect(git('rev-parse', branch).trim()).toBe(tip);
   });
 });
 

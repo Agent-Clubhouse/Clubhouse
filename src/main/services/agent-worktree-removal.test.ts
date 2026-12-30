@@ -66,6 +66,7 @@ vi.mock('./agent-loss-checks', () => ({
 }));
 vi.mock('./delete-review-guard', () => ({
   assertDeleteReview: mocks.assertDeleteReview,
+  assertDeleteReviewCurrent: vi.fn(),
   noteDeleteReviewEffect: mocks.noteDeleteReviewEffect,
 }));
 vi.mock('./agent-git', () => ({
@@ -416,13 +417,14 @@ describe('deleteAgentBranch', () => {
   it('keeps branch without throwing when git branch -D/-d refuses (checked out or unmerged)', async () => {
     mocks.execGitFileAsync.mockImplementation(async (args) => {
       if (args[0] === 'rev-parse') return `${SHA_A}\n`;
-      if (args[0] === 'branch') throw new Error('cannot delete checked out branch');
+      if (args[0] === 'branch') throw new Error('cannot delete checked out branch in /private/other-user/project');
       return '';
     });
     const report = vi.fn();
     const deleted = await deleteAgentBranch(PROJECT, makeAgent(), report);
     expect(deleted).toBe(false);
     expect(report).toHaveBeenCalledWith({ status: 'kept', reason: 'git refused (checked out, or unmerged)' });
+    expect(JSON.stringify(mocks.appLog.mock.calls)).not.toContain('/private/other-user');
   });
 });
 
@@ -584,6 +586,21 @@ describe('removeAgentWorktree', () => {
         'The agent folder could not be removed. Review the remaining files and try again, or choose Leave files.' + alreadyMoved,
       );
       expect(trashItem).toHaveBeenCalledTimes(2);
+    });
+
+    it('checks approval again after each Trash call', async () => {
+      folderReviewMocks.agentFolderKind.mockResolvedValueOnce('plain');
+      folderReviewMocks.removeReviewedPlainAgentFolder.mockImplementationOnce(async (_dir, _review, authorize, trash) => {
+        authorize();
+        await trash('first');
+        authorize();
+        await trash('second');
+      });
+      trashItem.mockImplementationOnce(async () => {
+        mocks.noteDeleteReviewEffect.mockImplementation(() => { throw new Error('Approval expired'); });
+      });
+      await expect(removeAgentWorktree(PROJECT, makeAgent(), { plainIdentity: '1:2:3' })).rejects.toThrow('Approval expired');
+      expect(trashItem).toHaveBeenCalledExactlyOnceWith('first');
     });
 
     it('preserves an authority refusal during plain removal', async () => {

@@ -7,6 +7,7 @@ import { agentRegistry } from '../../agent-registry';
 import { deleteAgent, isDeleteRefusal } from '../../agent-delete';
 import { deleteReviewFingerprint } from '../../delete-review-state';
 import { withDeleteReview } from '../../delete-review-guard';
+import { assertRemoteManagementAuthority, RemoteManagementAuthorityError } from '../../remote-management-authority';
 import { listHelpersEverywhere } from '../../helper-index';
 import * as projects from '../../project-store';
 import { callApprovalVersion, callKey, consumeCallApprovalScope, recordGrantRequest, listGrantRequests, grantRequestKey } from '../../grant-requests';
@@ -134,6 +135,9 @@ async function prepare(caller: string, values: unknown[]): Promise<PlanItem[]> {
 
 async function execute(caller: string, args: Record<string, unknown>, plan: Plan): Promise<McpToolResult> {
   const receipts: Record<string, unknown>[] = [];
+  // The Dispatcher session that used the approval. A restart under the same id is not it.
+  const session = agentRegistry.get(caller);
+  const nonce = session?.nonce;
   for (const row of plan.items) {
     const base = { index: row.review.index, project: row.review.target?.project ?? row.review.requestedProject, agent: row.review.target?.agentId ?? row.review.requestedAgent };
     if (!row.target || row.review.status === 'refused') {
@@ -142,6 +146,43 @@ async function execute(caller: string, args: Record<string, unknown>, plan: Plan
     }
     let refusal: string | undefined;
     let effects = false;
+    /** The registry generation the last passing guard saw; unset after a failing one. */
+    let checkedGeneration: number | undefined;
+    /** A refusal at an effect stays for this item, even if the condition comes back. */
+    let lapsed: string | undefined;
+    // The authority that can be read without waiting, again at each effect. It only refuses, and never
+    // rereads worktrees or helpers: this item's own earlier effects may already have changed those.
+    const currentRefusal = (): string | undefined => {
+      if (checkedGeneration === undefined) return refusal ?? 'This target has not passed its check.';
+      if (!isDispatcherAgent(caller) || !session || agentRegistry.get(caller) !== session || session.nonce !== nonce) return 'The originating Dispatcher is no longer active.';
+      if (callApprovalVersion(caller) !== plan.version || context(caller, args, plan.items) !== plan.context) return 'Permissions or policy changed after review. Request approval again.';
+      const registry = projects.projectRegistryMutationState();
+      if (registry.pending || registry.generation !== checkedGeneration) return 'The project registry changed after this target was checked.';
+      for (const pinned of [row.target!, ...row.helpers]) {
+        const protectedTarget = checkDeleteAgentsTarget(caller, pinned.review.agentId);
+        if (protectedTarget) return protectedTarget;
+      }
+      const check = checkToolGrant(caller, GRANT, args, undefined, new Map([[GRANT, [row.target!.grant]]]));
+      if (check.ok === false && check.reason !== 'ask_first') return check.message;
+      return Date.now() >= plan.until ? 'This batch approval expired.' : undefined;
+    };
+    const checkCurrent = () => {
+      let reason = lapsed;
+      try {
+        assertRemoteManagementAuthority();
+        reason ??= currentRefusal();
+      } catch (error) {
+        // telemetry-exempt: retained in the individual receipt; unexpected details are not.
+        if (error instanceof RemoteManagementAuthorityError) {
+          refusal = error.message;
+          throw error;
+        }
+        reason = 'Authorization could not be rechecked.';
+      }
+      if (reason === undefined) return;
+      lapsed = refusal = reason;
+      throw new Error(reason);
+    };
     const guard = async (project: string, id: string) => {
       try {
         if (Date.now() >= plan.until) throw new Error('This batch approval expired.');
@@ -164,8 +205,10 @@ async function execute(caller: string, args: Record<string, unknown>, plan: Plan
         if (check.ok === false && check.reason !== 'ask_first') throw new Error(check.message);
         const after = projects.projectRegistryMutationState();
         if (after.pending || after.generation !== registry.generation || Date.now() >= plan.until || callApprovalVersion(caller) !== plan.version || context(caller, args, plan.items) !== plan.context) throw new Error('Authorization changed while checking this target.');
+        checkedGeneration = after.generation;
       } catch (error) {
         // telemetry-exempt: retained in the individual receipt, including any earlier effects.
+        checkedGeneration = undefined;
         refusal = errorText(error);
         throw error;
       }
@@ -181,7 +224,7 @@ async function execute(caller: string, args: Record<string, unknown>, plan: Plan
       const deleted = await withDeleteReview(guard, () => deleteAgent(target.project, target.agentId, {
         mode: row.review.worktree === 'keep' ? 'unregister' : 'force', helpers: row.review.helpers,
         checkWorktree: true, forceWorktree: row.review.force, forceHelpers: row.review.force,
-      }), () => { effects = true; });
+      }), () => { effects = true; }, checkCurrent);
       effects ||= !!deleted.helpers?.helperIds?.length || !!deleted.stoppedQuickAgents?.length;
       receipts.push({ ...base, status: deleted.ok ? 'done' : effects ? 'failed' : refusal || isDeleteRefusal(deleted) ? 'refused' : 'failed', reason: refusal ?? deleted.message, ...(effects && { effectsStarted: true }), result: deleted });
     } catch (error) {
