@@ -5,6 +5,9 @@ import { agentFolderIdentity, agentFolderKind, pinAgentStorage, reviewPlainAgent
  * Import these from `agent-config.ts`.
  */
 import { shell } from 'electron';
+import {
+  folderRemoval, isFolderLink, LINK_ONLY, noteFolder, projectFolderHome, removeAgentFolder, type FolderHome, type FolderRemoval,
+} from './agent-folder-removal';
 import { FolderInspectionRefusal, GIT_REMOVAL_RECOVERY, hasUnverifiedHelperTarget, INTERRUPTED_HELPER_TARGET, TRASH_RECOVERY } from './agent-errors';
 import { assertHandoffControlAuthority } from './handoff-control-authority';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
@@ -753,7 +756,7 @@ export async function assertAgentFolderRemovalReady(
   projectPath: string, agent: DurableAgentConfig, alsoDeletedBranches: string[] = [],
 ): Promise<void> {
   const worktreePath = agent.worktreePath;
-  if (!worktreePath) return;
+  if (!worktreePath || isFolderLink(worktreePath) || personMovesFolder(agent)) return;
   const kind = await agentFolderKind(projectPath, agent);
   if (kind === 'git') {
     if (agent.creation?.cleanupPending) throw new FolderInspectionRefusal(interruptedCheckoutReview);
@@ -780,6 +783,10 @@ export async function assertAgentFolderRemovalReady(
 export async function removeAgentWorktree(
   projectPath: string, agent: DurableAgentConfig, admitted?: AgentFolderWitness | null,
 ): Promise<DeleteResult['branch']> {
+  // A link put in the folder's place is all that goes, whoever asked: nothing behind it is touched.
+  if (!admitted && agent.worktreePath && isFolderLink(agent.worktreePath)) return removeLink(projectPath, agent);
+  const removal = personMovesFolder(agent);
+  if (removal) return removeForPerson(projectPath, agent, removal);
   const kind = await agentFolderKind(projectPath, agent).catch(async (error: unknown) => {
     // An invalid Git link may be the first symptom of a replaced folder.
     // Keep the earlier witness authoritative when reporting the refusal.
@@ -805,6 +812,54 @@ export async function removeAgentWorktree(
     // Only drops it when that worktree is really gone.
     await forgetDeliveredFiles(witness);
   }
+}
+
+const agentGit = (projectPath: string, agent: DurableAgentConfig) =>
+  agent.controllerHelper && agent.targetProjectPath ? agent.targetProjectPath : projectPath;
+
+const folderHome = (projectPath: string, agent: DurableAgentConfig): FolderHome => agent.controllerHelper
+  ? { root: getBaseDirPath(), within: path.dirname(getControllerHelperWorktreePath(agent.id)) }
+  : projectFolderHome(projectPath);
+
+async function removeLink(projectPath: string, agent: DurableAgentConfig): Promise<DeleteResult['branch']> {
+  await assertDeleteReview(projectPath, agent.id);
+  await removeAgentFolder(agentGit(projectPath, agent), agent.worktreePath!, {
+    home: folderHome(projectPath, agent), permanent: false, authorize: noteDeleteReviewEffect,
+  });
+  noteDeleteReviewProgress('checkout');
+  noteFolder(LINK_ONLY);
+  return agent.branch ? { status: 'kept', reason: 'only a link was removed' } : undefined;
+}
+
+/** The delete a person confirmed, when this agent's folder is there to remove. */
+function personMovesFolder(agent: DurableAgentConfig): FolderRemoval | undefined {
+  const removal = folderRemoval.getStore();
+  if (!removal?.person || !agent.worktreePath || agent.controllerHelper) return;
+  return lstatSync(agent.worktreePath, { throwIfNoEntry: false }) ? removal : undefined;
+}
+
+async function removeForPerson(projectPath: string, agent: DurableAgentConfig, removal: FolderRemoval): Promise<DeleteResult['branch']> {
+  await assertDeleteReview(projectPath, agent.id);
+  // Only to drop what was recorded about the files once the folder is gone.
+  const witness = await witnessWorktree(agent.worktreePath!).catch((): null => null);
+  const permanent = removal.person!.eraseAgentId === agent.id;
+  const { worktree } = await removeAgentFolder(projectPath, agent.worktreePath!, {
+    home: projectFolderHome(projectPath),
+    permanent,
+    authorize: () => {
+      assertHandoffControlAuthority();
+      noteDeleteReviewEffect();
+    },
+  });
+  noteDeleteReviewProgress('checkout');
+  noteFolder(permanent ? 'Its folder was permanently deleted.' : 'Its folder is in the Trash.');
+  await forgetDeliveredFiles(witness);
+  if (!agent.branch) return;
+  if (!worktree) return { status: 'kept', reason: 'its folder was not a Git worktree' };
+  let outcome: DeleteResult['branch'];
+  await deleteAgentBranch(projectPath, agent, value => { outcome = value; }, undefined,
+    { missing: false, beforeDelete: assertDeleteReviewCurrent });
+  return outcome;
 }
 
 async function removeAgentWorktreeFiles(
@@ -897,23 +952,17 @@ async function removeAgentWorktreeFiles(
     let submitted = false;
     try {
       await stepUnderFlow('clubhouse.git.worktree_remove', async () => {
-        const force = deleteReviewForceAllowed();
-        // Git checks nothing under --force, so a reviewed forced removal holds the files its approval read.
-        const files = reviewed
-          ? await checkDeleteReviewCheckout(projectPath, agentId, pinned, force, () => assertDeleteReview(projectPath, agentId))
-          : undefined;
+        if (reviewed) {
+          await checkDeleteReviewCheckout(projectPath, agentId, pinned, () => assertDeleteReview(projectPath, agentId));
+        }
         // One --force still honors locks. Otherwise Git checks for changes, including untracked files.
-        const args = force
+        const args = deleteReviewForceAllowed()
           ? ['worktree', 'remove', '--force', '--', worktreePath]
           : ['-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', '--', worktreePath];
-        const assertUnchanged = () => {
-          pinned.assertCurrent();
-          files?.assertCurrent();
-        };
-        assertUnchanged();
+        pinned.assertCurrent();
         noteDeleteReviewEffect();
         // The synchronous observer can run code before Git sees the path.
-        assertUnchanged();
+        pinned.assertCurrent();
         if (patch) patch.removalAttempted = true;
         submitted = true;
         await execGitFileAsync(args, gitRoot);
@@ -1055,6 +1104,8 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
     return { isValid: true, ...nothing, checkError };
   };
   const gitRoot = agent.controllerHelper && agent.targetProjectPath ? agent.targetProjectPath : projectPath;
+  // Removing a link loses nothing behind it.
+  if (isFolderLink(wt)) return { ...nothing, isValid: true, folderIsLink: true };
   try {
     const kind = await agentFolderKind(projectPath, agent);
     if (kind === 'plain') {
@@ -1066,6 +1117,7 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
           path: plainFolderDisplayName(name), status: '??', staged: false,
         })),
         ...(problem && { checkError: problem }),
+        ...(!review.complete && { unlisted: true as const }),
       };
     }
     if (kind === 'git' && agent.creation?.cleanupPending) {

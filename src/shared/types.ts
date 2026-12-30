@@ -2039,6 +2039,12 @@ export interface WorktreeStatus {
    * and the delete dialog blocks deleting it (#2245).
    */
   checkError?: string;
+  /** A plain folder held more than could be listed. */
+  unlisted?: true;
+  /** The agent's folder has been replaced by a link. Deleting removes only the link. */
+  folderIsLink?: true;
+  /** Set for a paired computer: deleting there moves the folder to the Trash. An older one erases it. */
+  trashOnDelete?: true;
   /**
    * The worktree folder is gone. The agent's branch was checked from the
    * project instead, so `unpushedCommits` are the ones deleting it would lose.
@@ -2056,10 +2062,17 @@ export interface DeleteResult {
   branch?: { status: 'removed' | 'kept'; reason?: string };
   ok: boolean;
   message: string;
+  /** The agent's folder could not be moved to the Trash. It is still there, and a permanent delete can be offered. */
+  trashFailed?: true;
+  /** What happened to the folder when it was not simply erased. Already part of `message`. */
+  folderNote?: string;
 }
 
-/** How a durable agent is deleted: what happens to its worktree and branch. */
-export type AgentDeleteMode = 'commit-push' | 'cleanup-branch' | 'save-patch' | 'force' | 'unregister';
+/**
+ * How a durable agent is deleted: what happens to its worktree and branch. `trash` and `erase` mean a person saw
+ * the unsaved work and confirmed deleting it all.
+ */
+export type AgentDeleteMode = 'commit-push' | 'cleanup-branch' | 'save-patch' | 'force' | 'unregister' | 'trash' | 'erase';
 
 /** The result of deleting a durable agent with its helpers (#3182). */
 export interface AgentDeleteResult extends DeleteResult {

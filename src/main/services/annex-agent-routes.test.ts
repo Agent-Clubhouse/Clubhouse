@@ -142,7 +142,7 @@ describe('paired agent reads and creation', () => {
     host.getWorktreeStatus.mockResolvedValue({ dirty: true });
     await routes.handleWorktreeStatusRoute(r.ctx, target);
     expect(host.getWorktreeStatus).toHaveBeenCalledWith('/repo', 'a1');
-    r.reply(200, { dirty: true });
+    r.reply(200, { dirty: true, trashOnDelete: true });
   });
 
   it.each([{}, { name: 'a' }, { color: 'red' }, { name: '../bad', color: 'red' }])('rejects unsafe creation %j', async body => {

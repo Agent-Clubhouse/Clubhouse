@@ -1,0 +1,197 @@
+import { copyGitFixture } from '../../../test/git-fixture';
+import { removeTestTempDirSync } from '../../../test/temp-dir';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
+import { execFileSync } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+const trash = vi.hoisted(() => ({ dir: '', works: true }));
+vi.mock('electron', async importOriginal => {
+  const original = await importOriginal<typeof import('electron')>();
+  const nodeFs = await import('node:fs');
+  const nodePath = await import('node:path');
+  return {
+    ...original,
+    shell: {
+      ...original.shell,
+      // Moves into a throwaway folder, as the real call moves to the Trash.
+      trashItem: async (file: string) => {
+        if (!trash.works) throw new Error('no Trash here');
+        nodeFs.renameSync(file, nodePath.join(nodeFs.mkdtempSync(`${trash.dir}/item-`), nodePath.basename(file)));
+      },
+    },
+  };
+});
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+vi.mock('./agent-settings-service', () => ({ readProjectAgentDefaults: vi.fn(async () => ({})) }));
+vi.mock('./agent-system', () => ({ resolveOrchestrator: vi.fn() }));
+vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
+
+import { clearAgentConfigCache, deleteForce, flushAllAgentConfigs, getWorktreeStatus } from './agent-config';
+import { folderRemoval, LINK_ONLY, TRASH_FAILED } from './agent-folder-removal';
+import type { DurableAgentConfig } from '../../shared/types';
+
+const ID = 'durable_1_trashme';
+const NAME = 'trashme';
+const ENV = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'XDG_CONFIG_HOME'];
+
+let base: string;
+let root: string;
+let project: string;
+let wt: string;
+const saved: Record<string, string | undefined> = {};
+
+const git = (args: string[], cwd = project) => execFileSync('git', args, { cwd, encoding: 'utf-8', stdio: 'pipe' }).trim();
+const write = (rel: string, content: string) => {
+  const full = path.join(wt, rel);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content);
+};
+async function agentRow() {
+  await flushAllAgentConfigs();
+  const rows = JSON.parse(fs.readFileSync(path.join(project, '.clubhouse', 'agents.json'), 'utf-8')) as DurableAgentConfig[];
+  return rows.find(row => row.id === ID);
+}
+const registered = () => git(['worktree', 'list', '--porcelain']).includes(`.clubhouse/agents/${NAME}`);
+const branchExists = () => git(['branch', '--list', `${NAME}/standby`]) !== '';
+/** The folder as it sits in the Trash. */
+const trashed = () => fs.readdirSync(trash.dir).map(item => path.join(trash.dir, item, NAME)).find(fs.existsSync);
+
+const person = (erase = false) => folderRemoval.run({ person: erase ? { eraseAgentId: ID } : {} }, () => deleteForce(project, ID));
+
+beforeAll(() => {
+  for (const key of ENV) saved[key] = process.env[key];
+  base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-folder-removal-')));
+  fs.writeFileSync(path.join(base, 'empty.gitconfig'), '');
+  process.env.GIT_CONFIG_GLOBAL = path.join(base, 'empty.gitconfig');
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+  process.env.XDG_CONFIG_HOME = base;
+});
+
+afterAll(() => {
+  for (const key of ENV) {
+    if (saved[key] === undefined) delete process.env[key];
+    else process.env[key] = saved[key];
+  }
+  removeTestTempDirSync(base);
+});
+
+beforeEach(async () => {
+  clearAgentConfigCache();
+  root = fs.mkdtempSync(path.join(base, 'case-'));
+  trash.dir = path.join(root, 'trash');
+  trash.works = true;
+  fs.mkdirSync(trash.dir);
+  project = path.join(root, 'project');
+  await copyGitFixture(project, { message: 'init', files: { 'README.md': 'readme\n', '.gitignore': '.clubhouse/\n' } });
+  wt = path.join(project, '.clubhouse', 'agents', NAME);
+  git(['worktree', 'add', '-q', '-b', `${NAME}/standby`, wt, 'main']);
+  const agent: DurableAgentConfig = {
+    id: ID, name: NAME, color: 'blue', createdAt: '2026-12-05T00:00:00.000Z', worktreePath: wt,
+    branch: `${NAME}/standby`, branchOwned: true, branchStartSha: git(['rev-parse', 'main']),
+    parentAgentId: 'durable_parent',
+  };
+  fs.writeFileSync(path.join(project, '.clubhouse', 'agents.json'), JSON.stringify([agent], null, 2));
+});
+
+afterEach(async () => {
+  await flushAllAgentConfigs();
+  clearAgentConfigCache();
+});
+
+describe('a delete a person confirmed', () => {
+  it('moves a folder with large and oddly named unsaved files to the Trash and clears the Git record', async () => {
+    write('big.bin', '');
+    fs.truncateSync(path.join(wt, 'big.bin'), 70 * 1024 * 1024);
+    // A backslash is part of a file name everywhere but Windows.
+    const odd = process.platform === 'win32' ? 'odd name.txt' : 'odd\\name.txt';
+    write(odd, 'draft\n');
+
+    const result = await person();
+
+    expect(result).toMatchObject({ ok: true, folderNote: 'Its folder is in the Trash.' });
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(fs.statSync(path.join(trashed()!, 'big.bin')).size).toBe(70 * 1024 * 1024);
+    expect(fs.readFileSync(path.join(trashed()!, odd), 'utf-8')).toBe('draft\n');
+    expect(registered()).toBe(false);
+    expect(await agentRow()).toBeUndefined();
+    expect(branchExists()).toBe(false);
+  });
+
+  it('keeps the branch that has commits found nowhere else', async () => {
+    write('work.txt', 'committed\n');
+    git(['add', 'work.txt'], wt);
+    git(['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'work'], wt);
+
+    const result = await person();
+
+    expect(result).toMatchObject({ ok: true, branch: { status: 'kept' } });
+    expect(git(['show', `${NAME}/standby:work.txt`])).toBe('committed');
+  });
+
+  it('clears the record of a locked worktree', async () => {
+    git(['worktree', 'lock', wt]);
+    expect(await person()).toMatchObject({ ok: true });
+    expect(registered()).toBe(false);
+  });
+
+  it('deletes nothing when the Trash refuses, then erases on the second confirmation', async () => {
+    write('draft.txt', 'draft\n');
+    trash.works = false;
+
+    expect(await person()).toEqual({ ok: false, message: TRASH_FAILED, trashFailed: true });
+    expect(fs.readFileSync(path.join(wt, 'draft.txt'), 'utf-8')).toBe('draft\n');
+    expect(await agentRow()).toBeDefined();
+
+    expect(await person(true)).toMatchObject({ ok: true, folderNote: 'Its folder was permanently deleted.' });
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(registered()).toBe(false);
+    expect(await agentRow()).toBeUndefined();
+  });
+
+  it('does not erase what a link inside the folder points to', async () => {
+    const outside = path.join(root, 'outside');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'keep.txt'), 'keep\n');
+    fs.symlinkSync(outside, path.join(wt, 'link'), 'junction');
+    trash.works = false;
+    await person();
+
+    expect(await person(true)).toMatchObject({ ok: true });
+    expect(fs.readFileSync(path.join(outside, 'keep.txt'), 'utf-8')).toBe('keep\n');
+  });
+});
+
+describe('a folder swapped for a link', () => {
+  let target: string;
+  beforeEach(() => {
+    target = path.join(root, 'elsewhere');
+    fs.renameSync(wt, target);
+    fs.writeFileSync(path.join(target, 'mine.txt'), 'mine\n');
+    fs.symlinkSync(target, wt, 'junction');
+  });
+
+  it('is reported as a link, with nothing at risk', async () => {
+    expect(await getWorktreeStatus(project, ID)).toMatchObject({ isValid: true, folderIsLink: true, uncommittedFiles: [] });
+  });
+
+  it.each([['a person', () => person()], ['an agent', () => deleteForce(project, ID)]] as const)(
+    'loses only the link when %s deletes', async (_who, run) => {
+      expect(await run()).toMatchObject({ ok: true, folderNote: LINK_ONLY, branch: { status: 'kept' } });
+      expect(fs.lstatSync(wt, { throwIfNoEntry: false })).toBeUndefined();
+      expect(fs.readFileSync(path.join(target, 'mine.txt'), 'utf-8')).toBe('mine\n');
+      expect(branchExists()).toBe(true);
+      expect(await agentRow()).toBeUndefined();
+    });
+});
+
+describe('a delete no person confirmed', () => {
+  it('leaves a clean folder to Git', async () => {
+    const result = await deleteForce(project, ID);
+
+    expect(result).toEqual({ ok: true, message: 'Deleted the agent and its worktree', branch: { status: 'removed' } });
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(fs.readdirSync(trash.dir)).toEqual([]);
+  });
+});

@@ -106,7 +106,7 @@ Agents can run in a structured chat view (streaming turns, tool calls, permissio
 
 The Dispatcher is an app-level agent that coordinates work across your projects. You can ask it for status across agents, delegate Tasks to connected agents, set up scheduled or event-driven Actions, and keep persistent notes. The Dispatcher only reaches agents that you explicitly connect to it.
 
-The Dispatcher can also ask to delete several agents in one reviewed batch. If an item uses `force`, Clubhouse checks the reviewed folder's files again immediately before Git removes it, including helper folders, and keeps a folder whose files changed. This check has limits and is not atomic. See [forced deletion](docs/agent-folder-review.md#forced-deletion-in-a-reviewed-batch).
+When you delete an agent and choose to remove everything, Clubhouse moves its folder to the system Trash, including unsaved work, so files can be restored. See [deleting an agent and its folder](docs/agent-folder-review.md#deleting-an-agent-and-its-folder).
 
 ### Managed agents
 

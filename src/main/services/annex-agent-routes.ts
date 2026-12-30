@@ -260,7 +260,7 @@ export async function handleWorktreeStatusRoute(ctx: AnnexRouteContext, match: R
   await answerFailure(ctx, 'status_failed', async () => {
     const status = await agentConfig.getWorktreeStatus(project.path, agentId);
     if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    sendJson(ctx.res, 200, status);
+    sendJson(ctx.res, 200, { ...status, trashOnDelete: true });
   });
 }
 

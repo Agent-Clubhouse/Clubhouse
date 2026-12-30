@@ -6,6 +6,7 @@ import { agentFolderKind, reviewPlainAgentFolder, plainFolderReviewMessage } fro
  * answer, it throws, and the caller doesn't delete.
  */
 
+import { isFolderLink } from './agent-folder-removal';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { errorText } from '../../shared/error-text';
@@ -395,7 +396,9 @@ export async function workLostWith(
   projectPath: string, agent: DurableAgentConfig, parentBranch: string | undefined, alsoDisposed: string[],
 ): Promise<HelperDisposeChecks> {
   const gitRoot = agentGitRoot(projectPath, agent);
-  const kind = await agentFolderKind(projectPath, agent, 'inspect-linked');
+  // Only a link would be removed, so nothing behind it is at risk.
+  const link = !!agent.worktreePath && isFolderLink(agent.worktreePath);
+  const kind = link ? 'link' : await agentFolderKind(projectPath, agent, 'inspect-linked');
   if (kind === 'git' && agent.creation?.cleanupPending) {
     return { ...nothingLost(), error: agent.creation.reason ?? 'This interrupted checkout requires manual review.' };
   }
@@ -403,7 +406,7 @@ export async function workLostWith(
   const blocked = plain && plainFolderReviewMessage(plain);
   if (blocked) return { dirty: plain!.entries.length, unpushed: 0, unmerged: null, error: blocked };
   if (!gitRoot) return nothingLost();
-  const checks = kind === 'plain' ? nothingLost() : await ownWork(gitRoot, agent, kind === 'git', parentBranch, alsoDisposed);
+  const checks = kind === 'plain' || kind === 'link' ? nothingLost() : await ownWork(gitRoot, agent, kind === 'git', parentBranch, alsoDisposed);
   const worktrees = await listScratchWorktrees(gitRoot, agent.id);
   if (worktrees.length === 0) return checks;
   const doomed = [...await branchesDisposedWith(agent, projectPath), ...alsoDisposed];

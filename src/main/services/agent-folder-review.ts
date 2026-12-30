@@ -128,8 +128,6 @@ const directoryIdentity = (stat: FolderStat) => `${stat.dev}:${stat.ino}:${stat.
 export interface LinkedWorktreeWitness {
   /** A digest of the physical checkout and the metadata which connects it to the project. */
   readonly evidence: string;
-  /** This checkout's own index, inside the registration pinned by `evidence`. */
-  readonly indexPath: string;
   assertCurrent(): void;
   assertRepositoryCurrent(): void;
 }
@@ -312,7 +310,6 @@ async function inspectFolderKind(
       projectPin, pinGitDirectory(metadata, gitDir), ...pointers];
     const witness: LinkedWorktreeWitness = {
       evidence: sha256(JSON.stringify(pins.map(pin => pin.facts))),
-      indexPath: path.join(gitDir, 'index'),
       assertCurrent() {
         try {
           for (const pin of pins) pin.assertCurrent();

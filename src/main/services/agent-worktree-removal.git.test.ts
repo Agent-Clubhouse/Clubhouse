@@ -9,7 +9,6 @@ import { clearAgentConfigCache } from './agent-config-store';
 import { FolderInspectionRefusal } from './agent-errors';
 import { agentScratchDir } from './agent-scratch';
 import { removeScratchWorktrees } from './agent-loss-checks';
-import { beginClubhouseDelivery } from './clubhouse-owned-files';
 import { assertAgentFolderRemovalReady, getWorktreeStatus, removeAgentWorktree } from './agent-worktree-removal';
 import { withDeleteReview, type DeleteReviewProgress } from './delete-review-guard';
 import { deleteReviewFingerprint } from './delete-review-state';
@@ -30,32 +29,6 @@ vi.mock('./agent-git', async importOriginal => {
     execGitFileAsync: (...params: Parameters<typeof actual.execGitFileAsync>) => {
       const run = () => actual.execGitFileAsync(...params);
       return gitSeam.intercept ? gitSeam.intercept(params[0].join(' '), run) : run();
-    },
-  };
-});
-
-/** Acts around the real forced-removal witness, so a test can change files while the checkout is being read. */
-const witnessSeam = vi.hoisted(() => ({
-  captures: 0,
-  listed: undefined as undefined | (() => void),
-  pinned: undefined as undefined | (() => void),
-  sampled: undefined as undefined | ((name: string) => void),
-}));
-vi.mock('./forced-removal-files', async importOriginal => {
-  const actual = await importOriginal<typeof import('./forced-removal-files')>();
-  return {
-    captureForcedRemovalFiles: async (...params: Parameters<typeof actual.captureForcedRemovalFiles>) => {
-      witnessSeam.listed?.();
-      const files = await actual.captureForcedRemovalFiles(...params);
-      witnessSeam.captures += 1;
-      witnessSeam.pinned?.();
-      return {
-        assertCurrent: () => files.assertCurrent(),
-        sampled: (name: string, content: Buffer | string | null) => {
-          files.sampled(name, content);
-          witnessSeam.sampled?.(name);
-        },
-      };
     },
   };
 });
@@ -178,7 +151,6 @@ function useGitWithoutNulListing(rewrite: (output: string) => string = output =>
 
 afterEach(() => {
   gitSeam.intercept = undefined;
-  Object.assign(witnessSeam, { captures: 0, listed: undefined, pinned: undefined, sampled: undefined });
   // Another test's project must not look like a second owner of this agent's scratch folder.
   clearAgentConfigCache();
   vi.unstubAllEnvs();
@@ -1608,259 +1580,16 @@ describe('reviewed removal of a present checkout', () => {
   it('keeps a checkout locked just before an approved force removal', async () => {
     const tracked = path.join(checkout, 'tracked.txt');
     fs.writeFileSync(tracked, 'Approved work');
-    const approved = await fingerprint();
-    const guard = vi.fn(async () => { expect(await fingerprint()).toBe(approved); });
-    const effect = vi.fn(() => { git('worktree', 'lock', '--reason', 'Fixture lock', '--', checkout); });
+    const effect = () => { git('worktree', 'lock', '--reason', 'Fixture lock', '--', checkout); };
     const commands = watchRemoval();
 
-    await expect(withDeleteReview(guard, () => removeAgentWorktree(project, agent), effect, undefined, { force: true }))
+    await expect(withDeleteReview(async () => {}, () => removeAgentWorktree(project, agent), effect, undefined, { force: true }))
       .rejects.toThrow(changed);
 
-    expect(guard).toHaveBeenCalledTimes(2);
-    expect(effect).toHaveBeenCalledTimes(1);
     expect(commands).toEqual([]);
     expect(fs.readFileSync(tracked, 'utf8')).toBe('Approved work');
     expect(registrations()).toContain(registrationPath(checkout));
     expectBranch();
-  });
-
-  function writeInCheckout(name: string, content: string) {
-    const file = path.join(checkout, name);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, content);
-  }
-
-  const readInCheckout = (name: string) => fs.readFileSync(path.join(checkout, name), 'utf8');
-
-  /** Sets up what gets approved, then returns the later change and the check that it was kept. */
-  type LateChange = () => { change: () => void; expectKept: () => void };
-
-  const editOf = (name: string, approvedContent?: string): LateChange => () => {
-    if (approvedContent !== undefined) writeInCheckout(name, approvedContent);
-    return {
-      change: () => writeInCheckout(name, 'Late work'),
-      expectKept: () => expect(readInCheckout(name)).toBe('Late work'),
-    };
-  };
-
-  const hiddenEdit = (flag: '--skip-worktree' | '--assume-unchanged'): LateChange => () => {
-    git('-C', checkout, 'update-index', flag, '--', 'tracked.txt');
-    return {
-      change: () => writeInCheckout('tracked.txt', 'Late work'),
-      expectKept: () => {
-        expect(readInCheckout('tracked.txt')).toBe('Late work');
-        expect(git('-C', checkout, 'status', '--porcelain')).toBe('');
-      },
-    };
-  };
-
-  const lateChanges: [string, LateChange][] = [
-    ['an equal-length edit to a dirty file with its time restored', () => {
-      const file = path.join(checkout, 'tracked.txt');
-      const time = new Date('2020-01-01T00:00:00Z');
-      const write = (content: string) => {
-        fs.writeFileSync(file, content);
-        fs.utimesSync(file, time, time);
-      };
-      write('Approved');
-      return {
-        change: () => write('LateWork'),
-        expectKept: () => {
-          expect(fs.readFileSync(file, 'utf8')).toBe('LateWork');
-          expect(fs.statSync(file).mtimeMs).toBe(time.getTime());
-        },
-      };
-    }],
-    ['an edit to a clean tracked file', editOf('tracked.txt')],
-    ['an edit to an untracked file in a subfolder', editOf(path.join('notes', 'draft.txt'), 'Approved draft')],
-    ['a file created late in a new subfolder', editOf(path.join('later', 'new.txt'))],
-    ['a file added to a folder that was empty', () => {
-      fs.mkdirSync(path.join(checkout, 'empty', 'nested'), { recursive: true });
-      return editOf(path.join('empty', 'nested', 'late.txt'))();
-    }],
-    ['a file added to an empty folder beside tracked files', () => {
-      writeInCheckout(path.join('src', 'kept.txt'), 'Approved');
-      git('-C', checkout, 'add', '--', 'src/kept.txt');
-      fs.mkdirSync(path.join(checkout, 'src', 'empty'));
-      return editOf(path.join('src', 'empty', 'late.txt'))();
-    }],
-    ['an edit hidden by skip-worktree', hiddenEdit('--skip-worktree')],
-    ['an edit hidden by assume-unchanged', hiddenEdit('--assume-unchanged')],
-    ['a staged change whose working file was put back', () => ({
-      change: () => {
-        writeInCheckout('tracked.txt', 'Staged work');
-        git('-C', checkout, 'add', '--', 'tracked.txt');
-        writeInCheckout('tracked.txt', 'original');
-      },
-      expectKept: () => {
-        expect(git('-C', checkout, 'show', ':tracked.txt')).toBe('Staged work');
-        expect(readInCheckout('tracked.txt')).toBe('original');
-      },
-    })],
-  ];
-
-  describe.each(['as the final approval finishes', 'in the effect observer'])('with a change made %s', moment => {
-    const inObserver = moment === 'in the effect observer';
-
-    it.each(lateChanges)('keeps %s until it is approved again', async (_name, arrange) => {
-      const { change, expectKept } = arrange();
-      const approved = await fingerprint();
-      const before = registrations();
-      const guard = vi.fn(async () => {
-        expect(await fingerprint()).toBe(approved);
-        if (!inObserver && guard.mock.calls.length === 2) change();
-      });
-      const effect = vi.fn(() => { if (inObserver) change(); });
-      const progress = new Set<DeleteReviewProgress>();
-      const commands = watchRemoval();
-
-      const result = withDeleteReview(guard, () => removeAgentWorktree(project, agent), effect, undefined, { force: true, progress });
-      await expect(result).rejects.toBeInstanceOf(FolderInspectionRefusal);
-      await expect(result).rejects.toHaveProperty('message', changed);
-
-      expect(guard).toHaveBeenCalledTimes(2);
-      expect(effect).toHaveBeenCalledTimes(inObserver ? 1 : 0);
-      expect(commands).toEqual([]);
-      expect([...progress]).toEqual([]);
-      expect(registrations()).toBe(before);
-      expectBranch();
-      expectKept();
-
-      const reapproved = await fingerprint();
-      expect(reapproved).not.toBe(approved);
-      const review = async () => { expect(await fingerprint()).toBe(reapproved); };
-      await expect(withDeleteReview(review, () => removeAgentWorktree(project, agent), undefined, undefined, { force: true }))
-        .resolves.toEqual({ status: 'removed' });
-      expect(fs.existsSync(checkout)).toBe(false);
-    });
-  });
-
-  const unverified = 'The agent worktree could not be verified. Check its folder and Git state, then review it again.';
-  const forced = (guard: () => Promise<void>) =>
-    withDeleteReview(guard, () => removeAgentWorktree(project, agent), undefined, undefined, { force: true });
-  const adminFile = (name: string) => path.join(path.resolve(git('-C', checkout, 'rev-parse', '--absolute-git-dir').trim()), name);
-
-  async function expectKeptWith(result: Promise<unknown>, message: string) {
-    await expect(result).rejects.toBeInstanceOf(FolderInspectionRefusal);
-    await expect(result).rejects.toHaveProperty('message', message);
-    expect(registrations()).toContain(registrationPath(checkout));
-    expectBranch();
-  }
-
-  it.each(['pinned', 'sampled'] as const)('keeps an edit made after the files were %s, while the approval was still reading', async moment => {
-    writeInCheckout('tracked.txt', 'Approved');
-    const change = () => writeInCheckout('tracked.txt', 'LateWork');
-    const commands = watchRemoval();
-    witnessSeam[moment] = change;
-
-    // The guard compares nothing, so only the held files can refuse.
-    await expectKeptWith(forced(async () => { await fingerprint(); }), changed);
-
-    expect(commands).toEqual([]);
-    expect(readInCheckout('tracked.txt')).toBe('LateWork');
-  });
-
-  it('keeps a folder made between the listing of the checkout and the pinning of its parent', async () => {
-    witnessSeam.listed = () => {
-      witnessSeam.listed = undefined;
-      fs.mkdirSync(path.join(checkout, 'late-folder'));
-    };
-    const commands = watchRemoval();
-
-    await expectKeptWith(forced(async () => { await fingerprint(); }), unverified);
-
-    expect(commands).toEqual([]);
-    expect(fs.existsSync(path.join(checkout, 'late-folder'))).toBe(true);
-  });
-
-  it.each(['a new index lock', 'a rewritten index'])('refuses %s, then accepts the same approval once the checkout is still', async change => {
-    const approved = await fingerprint();
-    const lock = adminFile('index.lock');
-    const index = adminFile('index');
-    let pending = true;
-    const effect = () => {
-      if (!pending) return;
-      pending = false;
-      if (change === 'a new index lock') return fs.writeFileSync(lock, '');
-      fs.writeFileSync(`${index}.next`, fs.readFileSync(index));
-      fs.renameSync(`${index}.next`, index);
-    };
-    const review = async () => { expect(await fingerprint()).toBe(approved); };
-    const attempt = () => withDeleteReview(review, () => removeAgentWorktree(project, agent), effect, undefined, { force: true });
-    const commands = watchRemoval();
-
-    await expectKeptWith(attempt(), changed);
-    expect(commands).toEqual([]);
-    fs.rmSync(lock, { force: true });
-
-    await expect(attempt()).resolves.toEqual({ status: 'removed' });
-    expect(fs.existsSync(checkout)).toBe(false);
-  });
-
-  it('removes a checkout holding every kind of unchanged work on the first forced attempt', async () => {
-    for (const name of ['clean.txt', 'removed.txt', 'unstaged-only.txt', 'dir/old.txt', 'whole/deep/file.txt']) {
-      writeInCheckout(name, `${name} content`);
-    }
-    git('-C', checkout, 'add', '-A');
-    git('-C', checkout, 'commit', '-qm', 'Fixture files');
-    agent = { ...agent, branchStartSha: git('rev-parse', `refs/heads/${branch}`).trim() };
-    fs.appendFileSync(path.join(project, '.git', 'info', 'exclude'), 'CLAUDE.md\n*.log\n');
-    const delivery = await beginClubhouseDelivery(checkout, ['CLAUDE.md']);
-    writeInCheckout('CLAUDE.md', 'Delivered');
-    await delivery.record('CLAUDE.md', 'Delivered');
-    writeInCheckout('CLAUDE.md', 'Edited by the agent');
-
-    git('-C', checkout, 'rm', '-q', '--', 'removed.txt');
-    git('-C', checkout, 'rm', '-q', '--cached', '--', 'unstaged-only.txt');
-    git('-C', checkout, 'mv', '--', 'dir/old.txt', 'dir/new.txt');
-    fs.rmSync(path.join(checkout, 'whole'), { recursive: true });
-    writeInCheckout('tracked.txt', 'Staged work');
-    git('-C', checkout, 'add', '--', 'tracked.txt');
-    writeInCheckout('tracked.txt', 'original');
-    writeInCheckout('untracked/deep/draft.txt', 'Draft');
-    writeInCheckout('ignored-only/trace.log', 'Trace');
-    fs.mkdirSync(path.join(checkout, 'empty', 'nested'), { recursive: true });
-    fs.mkdirSync(path.join(checkout, 'dir', 'empty'));
-    if (process.platform !== 'win32') fs.symlinkSync('nowhere', path.join(checkout, 'dangling'));
-
-    const approved = await fingerprint();
-    // Same bytes, stale stat data: a diff that refreshed the index here would rewrite what is held.
-    fs.utimesSync(path.join(checkout, 'clean.txt'), new Date(0), new Date(0));
-
-    await expect(forced(async () => { expect(await fingerprint()).toBe(approved); })).resolves.toEqual({ status: 'removed' });
-
-    expect(witnessSeam.captures).toBe(1);
-    expect(fs.existsSync(checkout)).toBe(false);
-  });
-
-  it('keeps a checkout with more changed content than a forced removal can hold', async () => {
-    const large = path.join(checkout, 'large.bin');
-    fs.writeFileSync(large, '');
-    fs.truncateSync(large, 65 * 1024 * 1024);
-    const commands = watchRemoval();
-
-    await expectKeptWith(forced(async () => { await fingerprint(); }), unverified);
-
-    expect(commands).toEqual([]);
-    expect(fs.statSync(large).size).toBe(65 * 1024 * 1024);
-  });
-
-  it('refuses a forced removal whose approval never read the checkout', async () => {
-    const commands = watchRemoval();
-
-    await expectKeptWith(forced(async () => {}), changed);
-
-    expect(commands).toEqual([]);
-  });
-
-  it('holds no files for a reviewed removal without force', async () => {
-    const approved = await fingerprint();
-    const review = async () => { expect(await fingerprint()).toBe(approved); };
-
-    await expect(withDeleteReview(review, () => removeAgentWorktree(project, agent), undefined, undefined, { force: false }))
-      .resolves.toEqual({ status: 'removed' });
-
-    expect(witnessSeam.captures).toBe(0);
   });
 });
 

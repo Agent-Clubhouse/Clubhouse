@@ -36,6 +36,7 @@ import {
   noteDeleteReviewEffect, noteDeleteReviewProgress, reviewedDeleteMessage,
 } from './delete-review-guard';
 import * as agentConfig from './agent-config';
+import { folderRemoval, type FolderRemoval } from './agent-folder-removal';
 import { FolderInspectionRefusal, hasUnverifiedHelperTarget, INTERRUPTED_HELPER_TARGET } from './agent-errors';
 import { agentRegistry, type AgentRegistration } from './agent-registry';
 import { isAgentRunning, killAgent } from './agent-system';
@@ -53,7 +54,7 @@ import { pathKey, samePath } from '../util/same-path';
 
 export type { AgentDeleteMode, AgentDeleteResult };
 
-export const AGENT_DELETE_MODES: readonly AgentDeleteMode[] = ['commit-push', 'cleanup-branch', 'save-patch', 'force', 'unregister'];
+export const AGENT_DELETE_MODES: readonly AgentDeleteMode[] = ['commit-push', 'cleanup-branch', 'save-patch', 'force', 'unregister', 'trash', 'erase'];
 
 export function isAgentDeleteMode(value: unknown): value is AgentDeleteMode {
   return (AGENT_DELETE_MODES as readonly unknown[]).includes(value);
@@ -157,6 +158,8 @@ const MODE_ATTR: Record<AgentDeleteMode, Parameters<typeof ATTR.deleteMode>[0]> 
   'save-patch': 'save_patch',
   force: 'force',
   unregister: 'unregister',
+  trash: 'force',
+  erase: 'force',
 };
 
 /**
@@ -173,7 +176,13 @@ export function isDeleteRefusal(result: AgentDeleteResult): boolean {
 
 /** Modes that remove the worktree with whatever is in it. */
 function losesWorktree(mode: AgentDeleteMode): boolean {
-  return mode === 'force';
+  return mode === 'force' || mode === 'trash' || mode === 'erase';
+}
+
+/** A delete a person confirmed: the folder is moved to the Trash, or erased after the Trash would not take it. */
+function removalFor(agentId: string, mode: AgentDeleteMode): FolderRemoval | undefined {
+  if (mode === 'trash') return { person: {} };
+  if (mode === 'erase') return { person: { eraseAgentId: agentId } };
 }
 
 function worktreeHasWork(status: WorktreeStatus): boolean {
@@ -186,9 +195,11 @@ export async function deleteAgent(projectPath: string, agentId: string, request:
   if (dispatcher.isDispatcherPath(projectPath) || dispatcher.isDispatcherIdentityAgentId(agentId)) {
     return { ok: false, message: 'The Dispatcher can\'t be deleted.' };
   }
-  return tel.flow('clubhouse.agent.delete', { attrs: [ATTR.deleteMode(MODE_ATTR[request.mode])] },
+  const run = () => tel.flow('clubhouse.agent.delete', { attrs: [ATTR.deleteMode(MODE_ATTR[request.mode])] },
     () => withErrorType('delete_failed', () => withAgentLock(projectPath, agentId, () => deleteLocked(projectPath, agentId, request))),
     { classify: (r) => (r.ok ? 'ok' : isDeleteRefusal(r) ? { outcome: 'skipped' } : { error: 'delete_failed' }) });
+  const removal = removalFor(agentId, request.mode);
+  return removal ? folderRemoval.run(removal, run) : run();
 }
 
 /** Its orchestration gate as it is, to close while helpers settle and open again if the agent stays. */
@@ -433,7 +444,9 @@ async function deleteInMode(projectPath: string, agentId: string, request: Agent
     case 'cleanup-branch': result = await agentConfig.deleteWithCleanupBranch(projectPath, agentId); break;
     case 'save-patch': result = patch ? await patch.run(() => agentConfig.deleteSaveAsPatch(projectPath, agentId, request.savePath!))
       : await agentConfig.deleteSaveAsPatch(projectPath, agentId, request.savePath!); break;
-    case 'force': result = await agentConfig.deleteForce(projectPath, agentId); break;
+    case 'force':
+    case 'trash':
+    case 'erase': result = await agentConfig.deleteForce(projectPath, agentId); break;
     case 'unregister': result = await agentConfig.deleteUnregister(projectPath, agentId); break;
   }
   return result;

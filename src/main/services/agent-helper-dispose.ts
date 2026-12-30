@@ -11,6 +11,7 @@ import { AgentNotFoundError, FolderInspectionRefusal } from './agent-errors';
 import { ownsAgentBranch } from './agent-git';
 import { branchesDisposedWith, hasWorkAtRisk, removeScratchWorktrees, workLostWith } from './agent-loss-checks';
 import { cleanAgentScratch } from './agent-scratch-cleanup';
+import { isFolderLink, withFolderNote } from './agent-folder-removal';
 import { assertAgentFolderRemovalReady, removeAgentWorktree, type AgentFolderWitness } from './agent-worktree-removal';
 import { witnessWorktree } from './clubhouse-delivered-files';
 import {
@@ -110,7 +111,7 @@ export async function getDisposeChecks(
     // A parent in another project (#2511) has its branch in another repository.
     const parentBranch = agent.parentAgentId && !agent.parentProjectPath ? agentsById.get(agent.parentAgentId)?.branch : undefined;
     const checks = await workLostWith(projectPath, agent, parentBranch, options.alsoDisposed ?? []);
-    if (checks.error || !agent.worktreePath || await agentFolderKind(projectPath, agent) !== 'missing') return checks;
+    if (checks.error || !agent.worktreePath || isFolderLink(agent.worktreePath) || await agentFolderKind(projectPath, agent) !== 'missing') return checks;
     // Removal can still refuse a missing folder. Say so now, before scratch cleanup or a sibling goes.
     try {
       await assertAgentFolderRemovalReady(projectPath, agent, options.alsoDeleted);
@@ -194,7 +195,7 @@ async function disposeAgent(projectPath: string, agentId: string, options: { exp
  */
 async function witnessForDispose(agent: DurableAgentConfig, projectPath: string): Promise<AgentFolderWitness | null | undefined> {
   // A creation still running is cancelled by the disposal itself; its folder isn't settled yet.
-  if (!agent.worktreePath || agent.creation?.state === 'creating') return undefined;
+  if (!agent.worktreePath || agent.creation?.state === 'creating' || isFolderLink(agent.worktreePath)) return undefined;
   const kind = await agentFolderKind(projectPath, agent);
   if (kind === 'missing') return null;
   if (kind === 'git') return witnessWorktree(agent.worktreePath);
@@ -238,8 +239,9 @@ export async function disposeHelper(
       checks,
     };
   }
+  let folderNote: string | undefined;
   try {
-    await disposeAgent(projectPath, agentId, { expectedParentId: options.expectedParentId, admitted });
+    ({ note: folderNote } = await withFolderNote(() => disposeAgent(projectPath, agentId, { expectedParentId: options.expectedParentId, admitted })));
   } catch (err) {
     // telemetry-exempt: returned to the caller as a failed result
     const worktreeRemoved = (err as { worktreeRemoved?: unknown } | null)?.worktreeRemoved === true;
@@ -248,7 +250,7 @@ export async function disposeHelper(
   const forced = options.force === true && hasWorkAtRisk(checks);
   captureHelperEval((store) => store.dispose(agentId, forced, checks));
   captureHelperUsage(agentId, { final: true });
-  return { ok: true, message: 'Deleted', checks };
+  return { ok: true, message: folderNote ? `Deleted. ${folderNote}` : 'Deleted', checks, ...(folderNote && { folderNote }) };
 }
 
 /** Every live helper below an agent, nearest first. */

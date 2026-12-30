@@ -392,7 +392,7 @@ async function disposeLocked(homePath: string, callerId: string, ref: string, fo
       helper: who,
       forced,
       ...(await factsFor(helperPath, helper.id, final, false)),
-      message: `${helper.name} was ${wasRunning ? 'stopped and ' : ''}disposed. Its worktree folder and local branch are gone; any pushed remote branch was kept.`
+      message: `${helper.name} was ${wasRunning ? 'stopped and ' : ''}disposed. ${result.folderNote ?? 'Its worktree folder and local branch are gone; any pushed remote branch was kept.'}`
         + (final.landedProof ? ` ${formatLandedProofNote(final.landedProof)}` : '')
         + (final.scratch ? ` Temporary worktrees with work were kept: ${final.scratch.map((entry) => entry.path).join(', ')}.` : ''),
     });

@@ -22,7 +22,6 @@ import {
   flushAllAgentConfigs,
   getDisposeChecks,
   getWorktreeStatus,
-  peekDurableConfigs,
   resolveHelpersForDelete,
 } from './agent-config';
 import { HelperEvalsStore, _setHelperEvalsStoreForTesting } from './helper-evals-store';
@@ -270,40 +269,6 @@ it('reports only the completed disposal when review refuses the second helper', 
   expect(fs.existsSync(worktree('helper-a'))).toBe(false);
   expect(branchExists('helper-a/standby')).toBe(false);
   expect(fs.existsSync(worktree('helper-b'))).toBe(true);
-  expect(branchExists('helper-b/standby')).toBe(true);
-});
-
-it.each([false, true])('holds each helper\'s files through a forced review (edited late=%s)', async late => {
-  const { withDeleteReview } = await import('./delete-review-guard');
-  const { deleteReviewFingerprint } = await import('./delete-review-state');
-  const agents = await peekDurableConfigs(project);
-  const fingerprint = (id: string) => {
-    const agent = agents.find((entry) => entry.id === id)!;
-    const work = { isValid: true, branch: agent.branch!, uncommittedFiles: [], unpushedCommits: [], hasRemote: false };
-    return deleteReviewFingerprint(agent, work, project);
-  };
-  const draft = path.join(worktree('helper-b'), 'draft.txt');
-  fs.writeFileSync(draft, 'Approved');
-  const approved = new Map([['durable_2_a', await fingerprint('durable_2_a')], ['durable_3_b', await fingerprint('durable_3_b')]]);
-  let checks = 0;
-
-  const result = await withDeleteReview(async (_project, id) => {
-    expect(await fingerprint(id)).toBe(approved.get(id));
-    // The fourth check of a disposal is the one made just before Git removes the folder.
-    if (late && id === 'durable_3_b' && ++checks === 4) fs.writeFileSync(draft, 'LateWork');
-  }, () => resolveHelpersForDelete(project, 'durable_1_orch', 'dispose', { force: true }), undefined, undefined, { force: true });
-
-  expect(fs.existsSync(worktree('helper-a'))).toBe(false);
-  if (!late) {
-    expect(result).toMatchObject({ ok: true });
-    expect(fs.existsSync(worktree('helper-b'))).toBe(false);
-    return;
-  }
-  expect(result).toMatchObject({
-    ok: false, failed: [{ agentId: 'durable_3_b', reason: 'The worktree changed during review.' }],
-    helperIds: ['durable_2_a'],
-  });
-  expect(fs.readFileSync(draft, 'utf8')).toBe('LateWork');
   expect(branchExists('helper-b/standby')).toBe(true);
 });
 

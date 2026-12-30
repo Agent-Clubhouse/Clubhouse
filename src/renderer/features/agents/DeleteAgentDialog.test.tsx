@@ -60,10 +60,10 @@ describe('DeleteAgentDialog', () => {
     await waitFor(() => {
       expect(screen.getByText(/Delete bold-falcon/)).toBeInTheDocument();
     });
-    expect(screen.getByText(/No uncommitted changes detected/)).toBeInTheDocument();
+    expect(screen.getByText(/No unsaved changes were found/)).toBeInTheDocument();
   });
 
-  it('says it could not check, and blocks deleting, when git failed', async () => {
+  it('says some files could not be listed and still allows deleting everything', async () => {
     window.clubhouse.agent.getWorktreeStatus = vi.fn().mockResolvedValue({
       isValid: true,
       uncommittedFiles: [],
@@ -73,18 +73,15 @@ describe('DeleteAgentDialog', () => {
     });
     render(<DeleteAgentDialog />);
     await waitFor(() => {
-      expect(screen.getByText(/Couldn't check bold-falcon's worktree for unsaved work/)).toBeInTheDocument();
+      expect(screen.getByTestId('delete-check-note')).toHaveTextContent('Some files could not be listed. Everything in this folder will be deleted.');
     });
-    expect(screen.queryByText(/No uncommitted changes detected/)).not.toBeInTheDocument();
-    // Force is never offered over an unknown (#2245); Leave files keeps everything.
-    expect(screen.queryByRole('button', { name: /Delete/ })).not.toBeInTheDocument();
-    expect(screen.queryByText('Force delete')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Leave files' }));
-    await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'unregister', '/home/user/project'));
+    expect(screen.queryByText(/No unsaved changes were found/)).not.toBeInTheDocument();
     // Git's own output is in the tooltip, not the sentence.
     const note = screen.getByTestId('delete-check-note');
     expect(note).not.toHaveTextContent('fatal');
     expect(note).toHaveAttribute('title', "couldn't read its uncommitted files: fatal: not a git repository");
+    fireEvent.click(screen.getByRole('button', { name: 'Delete everything, including unsaved work' }));
+    await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'trash', '/home/user/project'));
   });
 
   it('blocks deleting when the branch of a missing worktree folder could not be checked', async () => {
@@ -106,14 +103,65 @@ describe('DeleteAgentDialog', () => {
     expect(screen.getByTestId('delete-check-note')).toHaveAttribute('title', "couldn't list the commits deleting it would lose: fatal: bad ref");
   });
 
-  it('blocks deleting when the status could not be fetched', async () => {
+  it('allows deleting everything when the status could not be fetched', async () => {
     window.clubhouse.agent.getWorktreeStatus = vi.fn().mockRejectedValue(new Error('IPC timed out'));
     render(<DeleteAgentDialog />);
-    await waitFor(() => {
-      expect(screen.getByText(/Couldn't check bold-falcon's worktree for unsaved work/)).toBeInTheDocument();
+    expect(await screen.findByText(/Some files could not be listed/)).toHaveAttribute('title', "couldn't get its status: IPC timed out");
+    expect(screen.getByRole('button', { name: 'Delete everything, including unsaved work' })).toBeEnabled();
+  });
+
+  it('stops a running agent before listing anything', async () => {
+    const killAgent = vi.fn().mockImplementation(async (id: string) => {
+      const agents = useAgentStore.getState().agents;
+      useAgentStore.setState({ agents: { ...agents, [id]: { ...agents[id], status: 'sleeping' } } });
     });
-    expect(screen.queryByRole('button', { name: /Delete/ })).not.toBeInTheDocument();
-    expect(screen.getByTestId('delete-check-note')).toHaveAttribute('title', "couldn't get its status: IPC timed out");
+    resetStores({ killAgent });
+    useAgentStore.setState({ agents: { 'agent-1': { ...useAgentStore.getState().agents['agent-1'], status: 'running' } } });
+    render(<DeleteAgentDialog />);
+    expect(screen.getByTestId('delete-agent-stop-step')).toHaveTextContent('bold-falcon is still running. Stop it first to see what is unsaved.');
+    expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop and continue' }));
+    expect(await screen.findByRole('button', { name: 'Delete' })).toBeInTheDocument();
+    expect(killAgent).toHaveBeenCalledWith('agent-1', '/home/user/project', { waitForExit: true });
+    expect(window.clubhouse.agent.getWorktreeStatus).toHaveBeenCalledTimes(2);
+    expect(mockExecuteDelete).not.toHaveBeenCalled();
+  });
+
+  it('offers a permanent delete, confirmed a second time, when the Trash will not take the folder', async () => {
+    mockExecuteDelete.mockResolvedValueOnce({ ok: false, trashFailed: true, message: "Clubhouse couldn't move this folder to the Trash, so it was not deleted." }).mockResolvedValueOnce({ ok: true });
+    render(<DeleteAgentDialog />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    expect(await screen.findByText(/couldn't move this folder to the Trash/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete permanently\u2026' }));
+    expect(mockExecuteDelete).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('delete-check-note')).toHaveTextContent("Permanently delete /worktrees/bold-falcon? Everything in it is erased, including unsaved work. This can't be undone.");
+    fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }));
+    await waitFor(() => expect(mockExecuteDelete).toHaveBeenLastCalledWith('agent-1', 'erase', '/home/user/project'));
+    await waitFor(() => expect(mockCloseDeleteDialog).toHaveBeenCalledOnce());
+  });
+
+  it('says that only the link is removed when the folder was replaced by one', async () => {
+    window.clubhouse.agent.getWorktreeStatus = vi.fn().mockResolvedValue({
+      isValid: true, uncommittedFiles: [], unpushedCommits: [], hasRemote: false,
+      folderIsLink: true,
+    });
+    render(<DeleteAgentDialog />);
+    expect(await screen.findByText(/Deleting removes only the link\. What it points to is not touched/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'trash', '/home/user/project'));
+  });
+
+  it('lists a plain folder’s files and offers to delete them, without the Git saving choices', async () => {
+    window.clubhouse.agent.getWorktreeStatus = vi.fn().mockResolvedValue({
+      isValid: true, plainFolder: true, hasRemote: false, unpushedCommits: [],
+      uncommittedFiles: [{ path: 'notes.md', status: '??' }],
+      checkError: 'The agent folder contains items that would be lost.',
+    });
+    render(<DeleteAgentDialog />);
+    expect(await screen.findByText('notes.md')).toBeInTheDocument();
+    expect(screen.queryByText('Commit & push')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('Delete everything, including unsaved work'));
+    await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'trash', '/home/user/project'));
   });
 
   it('offers only Leave files when a missing worktree folder leaves unpushed commits on the branch', async () => {
@@ -132,13 +180,13 @@ describe('DeleteAgentDialog', () => {
       );
     });
     expect(screen.getByText('Add feature')).toBeInTheDocument();
-    expect(screen.queryByText('Force delete')).not.toBeInTheDocument();
+    expect(screen.queryByText('Delete everything, including unsaved work')).not.toBeInTheDocument();
     expect(screen.queryByText('Commit & push')).not.toBeInTheDocument();
     expect(screen.queryByText('Cleanup branch')).not.toBeInTheDocument();
     expect(screen.queryByText('Save as patch')).not.toBeInTheDocument();
     fireEvent.click(screen.getByText('Leave files'));
     await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'unregister', '/home/user/project'));
-    expect(mockExecuteDelete).not.toHaveBeenCalledWith('agent-1', 'force', expect.anything());
+    expect(mockExecuteDelete).not.toHaveBeenCalledWith('agent-1', 'trash', expect.anything());
   });
 
   it('offers a plain delete when a missing worktree folder leaves nothing at risk', async () => {
@@ -155,7 +203,7 @@ describe('DeleteAgentDialog', () => {
       expect(screen.getByText(/Its worktree folder is already gone\. Clubhouse removes the branch only if it can verify/)).toBeInTheDocument();
     });
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-    await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'force', '/home/user/project'));
+    await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'trash', '/home/user/project'));
   });
 
   it('closes the local dialog only after deletion succeeds', async () => {
@@ -163,7 +211,7 @@ describe('DeleteAgentDialog', () => {
     mockExecuteDelete.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     render(<DeleteAgentDialog />);
     fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
-    expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'force', '/home/user/project');
+    expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'trash', '/home/user/project');
     expect(mockCloseDeleteDialog).not.toHaveBeenCalled();
     await act(async () => { finish({ ok: true }); });
     expect(mockCloseDeleteDialog).toHaveBeenCalledOnce();
@@ -207,14 +255,14 @@ describe('DeleteAgentDialog', () => {
 
     render(<DeleteAgentDialog />);
     await waitFor(() => {
-      expect(screen.getByText(/unsaved work/)).toBeInTheDocument();
+      expect(screen.getByTestId('delete-dirty-note')).toHaveTextContent('This agent has unsaved work.');
     });
     expect(screen.getByText('Commit & push')).toBeInTheDocument();
     expect(screen.getByText('Cleanup branch')).toBeInTheDocument();
     expect(screen.getByText('Save as patch')).toBeInTheDocument();
     expect(screen.getByText('Save working file contents to a .patch file, then delete. Commit history and staging are not preserved.')).toBeInTheDocument();
     expect(screen.queryByText('Export all changes to a .patch file, then delete.')).not.toBeInTheDocument();
-    expect(screen.getByText('Force delete')).toBeInTheDocument();
+    expect(screen.getByText('Delete everything, including unsaved work')).toBeInTheDocument();
     expect(screen.getByText('Leave files')).toBeInTheDocument();
   });
 
@@ -248,7 +296,7 @@ describe('DeleteAgentDialog', () => {
     await waitFor(() => {
       expect(screen.getByText('config/local.json')).toBeInTheDocument();
     });
-    expect(screen.queryByText(/No uncommitted changes detected/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/No unsaved changes were found/)).not.toBeInTheDocument();
     expect(screen.getByText('scripts/dev.sh')).toBeInTheDocument();
     expect(screen.getByText('skip-worktree')).toBeInTheDocument();
     expect(screen.getByText('assume-unchanged')).toBeInTheDocument();
@@ -352,16 +400,16 @@ describe('DeleteAgentDialog', () => {
       // The count is of direct helpers, the ones Keep releases.
       expect(window.clubhouse.agent.listHelpers).toHaveBeenCalledWith('/home/user/project', 'agent-1', false);
       expect(screen.getByText(/bold-falcon has 2 helpers/)).toBeInTheDocument();
-      expect(screen.queryByText(/No uncommitted changes detected/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/No unsaved changes were found/)).not.toBeInTheDocument();
     });
 
     it.each(['keep', 'dispose'] as const)('passes the %s choice to the delete', async (choice) => {
       render(<DeleteAgentDialog />);
       await waitFor(() => screen.getByTestId('delete-agent-helpers-step'));
       fireEvent.click(screen.getByTestId(`delete-agent-helpers-${choice}`));
-      await waitFor(() => screen.getByText(/No uncommitted changes detected/));
+      await waitFor(() => screen.getByText(/No unsaved changes were found/));
       fireEvent.click(screen.getByText('Delete'));
-      await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'force', '/home/user/project', choice));
+      await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'trash', '/home/user/project', choice));
     });
 
     it('returns to the helper choice with the error when helpers block the delete', async () => {
@@ -369,7 +417,7 @@ describe('DeleteAgentDialog', () => {
       render(<DeleteAgentDialog />);
       await waitFor(() => screen.getByTestId('delete-agent-helpers-step'));
       fireEvent.click(screen.getByTestId('delete-agent-helpers-dispose'));
-      await waitFor(() => screen.getByText(/No uncommitted changes detected/));
+      await waitFor(() => screen.getByText(/No unsaved changes were found/));
       fireEvent.click(screen.getByText('Delete'));
       await waitFor(() => screen.getByTestId('delete-agent-helpers-step'));
       expect(screen.getByText(/scout \(1 uncommitted file\) has unsaved work/)).toBeInTheDocument();
@@ -390,13 +438,13 @@ describe('DeleteAgentDialog', () => {
       render(<DeleteAgentDialog />);
       await waitFor(() => screen.getByTestId('delete-agent-helpers-step'));
       fireEvent.click(screen.getByTestId('delete-agent-helpers-dispose'));
-      await waitFor(() => screen.getByText(/No uncommitted changes detected/));
+      await waitFor(() => screen.getByText(/No unsaved changes were found/));
       fireEvent.click(screen.getByText('Delete'));
       await waitFor(() => screen.getByText(/The agent is changing state/));
       expect(screen.queryByTestId('delete-agent-helpers-step')).not.toBeInTheDocument();
       // Deleting again needs no helper choice.
       fireEvent.click(screen.getByText('Delete'));
-      await waitFor(() => expect(mockExecuteDelete).toHaveBeenLastCalledWith('agent-1', 'force', '/home/user/project'));
+      await waitFor(() => expect(mockExecuteDelete).toHaveBeenLastCalledWith('agent-1', 'trash', '/home/user/project'));
     });
   });
 
@@ -416,14 +464,14 @@ describe('DeleteAgentDialog', () => {
         return { ok: false, message: 'Choose what happens to bold-falcon\'s helpers' };
       });
       render(<DeleteAgentDialog />);
-      await waitFor(() => screen.getByText(/No uncommitted changes detected/));
+      await waitFor(() => screen.getByText(/No unsaved changes were found/));
       fireEvent.click(screen.getByText('Delete'));
       await waitFor(() => screen.getByTestId('delete-agent-helpers-step'));
       expect(screen.getByText(/bold-falcon has 1 helper\./)).toBeInTheDocument();
       fireEvent.click(screen.getByTestId('delete-agent-helpers-dispose'));
-      await waitFor(() => screen.getByText(/No uncommitted changes detected/));
+      await waitFor(() => screen.getByText(/No unsaved changes were found/));
       fireEvent.click(screen.getByText('Delete'));
-      await waitFor(() => expect(mockExecuteDelete).toHaveBeenLastCalledWith('agent-1', 'force', '/home/user/project', 'dispose'));
+      await waitFor(() => expect(mockExecuteDelete).toHaveBeenLastCalledWith('agent-1', 'trash', '/home/user/project', 'dispose'));
     });
 
     it('asks about a live helper below a disposed one, which main counts too', async () => {

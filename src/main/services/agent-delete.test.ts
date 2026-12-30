@@ -410,6 +410,13 @@ describe('deleteAgent (#3182)', () => {
       expect(agentConfig.deleteForce).toHaveBeenCalled();
     });
 
+    it.each(['trash', 'erase'] as const)('a person\'s %s delete goes through with unsaved work', async (mode) => {
+      vi.mocked(agentConfig.getWorktreeStatus).mockResolvedValue(dirty);
+      const result = await deleteAgent(PROJECT, 'orch', { mode, checkWorktree: true, forceWorktree: true });
+      expect(result.ok).toBe(true);
+      expect(agentConfig.deleteForce).toHaveBeenCalled();
+    });
+
     it('a check that couldn\'t run refuses even with forceWorktree', async () => {
       vi.mocked(agentConfig.getWorktreeStatus).mockResolvedValue({ ...clean, checkError: 'git couldn\'t read it: fatal: bad object' });
       const result = await deleteAgent(PROJECT, 'orch', { mode: 'force', checkWorktree: true, forceWorktree: true });

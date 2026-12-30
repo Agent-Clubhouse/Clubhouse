@@ -8,6 +8,7 @@ import { readAgents, readAgentsEntry, settleCreationRecovery, writeAgents } from
 import { activeCreations, creationInProgressResult, isCreationOwnedElsewhere, isDurableCreationActive, stopDurableCreation } from './agent-durable-creation';
 import { afterDeletion, helpersEnded, releaseForeignHelpersOf, releaseHelpersOf } from './agent-ending';
 import { execGitFileAsync } from './agent-git';
+import { TrashFailedError, withFolderNote } from './agent-folder-removal';
 import { removeScratchWorktrees } from './agent-loss-checks';
 import { cleanAgentScratch } from './agent-scratch-cleanup';
 import { assertNotReviewed, prepareSaveAsPatch, savePatchFailure } from './agent-patch-delete';
@@ -265,11 +266,13 @@ async function deleteForceGuardedInner(projectPath: string, agentId: string): Pr
   try {
     const agent = await getDurableConfig(projectPath, agentId);
     let branch: DeleteResult['branch'];
-    await deleteDurable(projectPath, agentId, (value) => { branch = value; }, true);
-    return { ok: true, message: agent?.worktreePath ? 'Deleted the agent and its worktree' : 'Deleted the agent', ...(branch && { branch }) };
+    const { note } = await withFolderNote(() => deleteDurable(projectPath, agentId, (value) => { branch = value; }, true));
+    const done = note ? `Deleted the agent. ${note}` : agent?.worktreePath ? 'Deleted the agent and its worktree' : 'Deleted the agent';
+    return { ok: true, message: done, ...(branch && { branch }), ...(note && { folderNote: note }) };
   } catch (err: any) {
     // telemetry-exempt: the caller receives a refusal, never raw diagnostics on a reviewed delete.
-    return { ok: false, message: hasDeleteReview() ? reviewedDeleteMessage(err) : err.message || 'Failed to force delete' };
+    return { ok: false, message: hasDeleteReview() ? reviewedDeleteMessage(err) : err.message || 'Failed to force delete',
+      ...(err instanceof TrashFailedError && { trashFailed: true as const }) };
   }
 }
 

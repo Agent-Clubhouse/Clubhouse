@@ -371,7 +371,7 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
       if (!result.ok) {
         // The orchestrator stays unless every helper was settled.
         if (result.helpers && !result.helpers.ok) return { ok: false, message: describeHelperBlock(result.helpers) };
-        return { ok: false, message: result.message };
+        return { ok: false, message: result.message, ...(result.trashFailed && { trashFailed: true as const }) };
       }
       const failedStops: string[] = [];
       if (agent?.kind === 'durable') {
