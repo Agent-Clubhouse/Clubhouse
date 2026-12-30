@@ -5,31 +5,6 @@ import { selectedThemeSide } from '../../../../shared/theme-pairs';
 
 export const EDITOR_FONT = 'SF Mono, Fira Code, JetBrains Mono, monospace';
 
-function checkedMonoFont(value: unknown): string | undefined {
-  // Match the bounded font-family characters accepted by bootThemePack.
-  if (typeof value === 'string' && value.length <= 256 && value.trim() && !/[^\w "' ,.-]/.test(value)) return value;
-  return undefined;
-}
-
-function bindEditorFont(editor: any): (font: string | undefined) => void {
-  const panes = editor.getOriginalEditor
-    ? [editor.getOriginalEditor(), editor.getModifiedEditor()]
-    : [editor];
-  const appliedFonts: Array<string | undefined> = [];
-  return (font) => {
-    for (const [index, pane] of panes.entries()) {
-      const previous = appliedFonts[index];
-      if (!font && !previous) continue;
-      const current = pane.getRawOptions().fontFamily ?? EDITOR_FONT;
-      // A caller can choose its own font at creation or while the editor is open.
-      if (current !== (previous ?? EDITOR_FONT)) continue;
-      const next = font ?? EDITOR_FONT;
-      if (next !== current) pane.updateOptions({ fontFamily: next });
-      appliedFonts[index] = font;
-    }
-  };
-}
-
 /** What the file editor and the file viewer have in common. */
 export const FILE_EDITOR_OPTIONS = {
   fontFamily: EDITOR_FONT,
@@ -68,16 +43,13 @@ export function useMonacoSurface(surface: MonacoSurface, recreateOn: React.Depen
   const containerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<any>(null);
   const monacoRef = useRef<any>(null);
-  const updateFontRef = useRef<((font: string | undefined) => void) | undefined>(undefined);
   const theme = useThemeStore((s) => s.theme);
   const paired = useThemeStore((s) => s.paired);
-  const experimentalGradients = useThemeStore((s) => s.experimentalGradients);
-  const font = experimentalGradients ? checkedMonoFont(theme.fonts?.mono) : undefined;
   const reference = selectedThemeSide(theme.id, paired);
   const pairId = reference?.palette || reference?.colorOverrides ? paired?.pairId : undefined;
   const side = pairId ? paired?.side : undefined;
-  const appearanceRef = useRef({ theme, pairId, side, font });
-  appearanceRef.current = { theme, pairId, side, font };
+  const paletteRef = useRef({ theme, pairId, side });
+  paletteRef.current = { theme, pairId, side };
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -92,14 +64,12 @@ export function useMonacoSurface(surface: MonacoSurface, recreateOn: React.Depen
       await ensureThemes(m);
 
       if (disposed || !containerRef.current) return;
-      const current = appearanceRef.current;
+      const current = paletteRef.current;
       const name = current.pairId && current.side
         ? definePairedMonacoTheme(m, current.pairId, current.side, current.theme)
         : monacoThemeName(current.theme.id);
       const editor = surface.create(m, containerRef.current, name);
       editorRef.current = editor;
-      updateFontRef.current = bindEditorFont(editor);
-      updateFontRef.current(current.font);
       const end = surface.onReady?.(editor, m);
       if (typeof end === 'function') endListeners = end;
       setLoading(false);
@@ -112,7 +82,6 @@ export function useMonacoSurface(surface: MonacoSurface, recreateOn: React.Depen
 
     return () => {
       disposed = true;
-      updateFontRef.current = undefined;
       endListeners?.();
       const editor = editorRef.current;
       if (!editor) return;
@@ -129,10 +98,6 @@ export function useMonacoSurface(surface: MonacoSurface, recreateOn: React.Depen
     if (pairId && side) m.editor.setTheme(definePairedMonacoTheme(m, pairId, side, theme));
     else applyMonacoTheme(m, theme.id, theme);
   }, [theme, pairId, side]);
-
-  useEffect(() => {
-    updateFontRef.current?.(font);
-  }, [font]);
 
   return { containerRef, editorRef, monacoRef, loading, loadError };
 }
