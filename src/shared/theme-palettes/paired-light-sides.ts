@@ -1,5 +1,5 @@
 import { completeTheme, mixColors } from '../theme-colors';
-import type { BuiltinTheme, BuiltinThemeId, ThemeGradients } from '../types';
+import type { BuiltinThemeId, ThemeGradients } from '../types';
 
 interface LightPalette {
   base: string;
@@ -18,13 +18,12 @@ interface LightPalette {
   blue: string;
   magenta: string;
   cyan: string;
-  fonts?: BuiltinTheme['fonts'];
   gradients?: ThemeGradients;
 }
 
 /** A light side. `id` is the existing compatibility ID that older clients render. */
 function lightSide(id: BuiltinThemeId, name: string, palette: LightPalette) {
-  const { base, mantle, crust, surfaces, text, muted, accent, accent2, emphasis, red, green, yellow, blue, magenta, cyan, fonts, gradients } = palette;
+  const { base, mantle, crust, surfaces, text, muted, accent, accent2, emphasis, red, green, yellow, blue, magenta, cyan, gradients } = palette;
   const [surface0, surface1, surface2] = surfaces;
   // On a pale terminal the bright codes go deeper, not lighter.
   const bright = (color: string) => mixColors(color, text, 0.18);
@@ -35,7 +34,6 @@ function lightSide(id: BuiltinThemeId, name: string, palette: LightPalette) {
       id,
       name,
       type: 'light',
-      fonts,
       gradients,
       colors: {
         base, mantle, crust, surface0, surface1, surface2, text,
@@ -99,26 +97,6 @@ function lightSide(id: BuiltinThemeId, name: string, palette: LightPalette) {
   } as const;
 }
 
-/** Hot pink and cyan on pale violet. Both Cyberpunk pairs use this one side. */
-const cyberpunk = lightSide('tropical', 'Cyberpunk Light', {
-  base: '#f8f5ff',
-  mantle: '#efeafc',
-  crust: '#f3effe',
-  surfaces: ['#ebe5fa', '#e3dcf5', '#dad1f0'],
-  text: '#231d3d',
-  muted: '#565070',
-  accent: '#ad1464',
-  emphasis: '#8c1c78',
-  accent2: '#0b6670',
-  red: '#a8183c',
-  green: '#106a00',
-  yellow: '#6b5a00',
-  blue: '#0a5f86',
-  magenta: '#8a2a9e',
-  cyan: '#0b6670',
-  fonts: { mono: "'Fira Code', 'Cascadia Code', 'JetBrains Mono', monospace" },
-});
-
 /** Light palettes keyed by pair. */
 export const PAIRED_LIGHT_SIDES = {
   // Amber and blue on pale slate.
@@ -143,47 +121,4 @@ export const PAIRED_LIGHT_SIDES = {
       accent: 'linear-gradient(135deg, #854f0b, #a35c08)',
     },
   }),
-  // Bright blue and green in daylight.
-  electric: lightSide('mountain-view', 'Electric Light', {
-    base: '#f2fbff',
-    mantle: '#e6f4fc',
-    crust: '#ecf8fe',
-    surfaces: ['#e1f1fa', '#d7ebf7', '#cbe4f3'],
-    text: '#102538',
-    muted: '#43596d',
-    accent: '#005f94',
-    emphasis: '#004f86',
-    accent2: '#006b2e',
-    red: '#ad1838',
-    green: '#006b2e',
-    yellow: '#655800',
-    blue: '#005f94',
-    magenta: '#6c32ad',
-    cyan: '#00655c',
-    gradients: {
-      background: 'linear-gradient(135deg, #f2fbff, #eaf6ff 50%, #effcf6)',
-      accent: 'linear-gradient(135deg, #005f94, #00752f)',
-    },
-  }),
-  // Red and mint on warm paper-white.
-  'neon-tokyo': lightSide('coral-reef', 'Neon Tokyo Light', {
-    base: '#fdf7f8',
-    mantle: '#f7ecef',
-    crust: '#faf2f4',
-    surfaces: ['#f4e7eb', '#eedfe4', '#e8d5dc'],
-    text: '#2d2028',
-    muted: '#66525c',
-    accent: '#a92324',
-    emphasis: '#911b2c',
-    accent2: '#096749',
-    red: '#a92324',
-    green: '#096749',
-    yellow: '#6f5504',
-    blue: '#135e86',
-    magenta: '#80308f',
-    cyan: '#096462',
-    gradients: { accent: 'linear-gradient(135deg, #a92324, #80308f)' },
-  }),
-  cyberpunk,
-  'neon-cyberpunk': cyberpunk,
 };

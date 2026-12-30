@@ -67,10 +67,10 @@ export const THEME_PAIRS: readonly ThemePair[] = [
   { id: 'retrowave', name: 'Retrowave', group: 'Neon',
     // Vaporwave's pink and second color lean toward Synthwave's magenta and mint.
     light: { id: 'vaporwave', standIn: false, colorOverrides: { accent: '#a82d84', accent2: '#0a6b57', link: '#0a6b57' } }, dark: { id: 'synthwave', standIn: false } },
-  { id: 'electric', name: 'Electric', group: 'Neon', light: PAIRED_LIGHT_SIDES.electric, dark: { id: 'electric', standIn: false } },
-  { id: 'neon-tokyo', name: 'Neon Tokyo', group: 'Neon', light: PAIRED_LIGHT_SIDES['neon-tokyo'], dark: { id: 'neon-tokyo', standIn: false } },
-  { id: 'cyberpunk', name: 'Cyberpunk', group: 'Neon', light: PAIRED_LIGHT_SIDES.cyberpunk, dark: { id: 'cyberpunk', standIn: false } },
-  { id: 'neon-cyberpunk', name: 'Neon Cyberpunk', group: 'Neon', light: PAIRED_LIGHT_SIDES['neon-cyberpunk'], dark: { id: 'neon-cyberpunk', standIn: false } },
+  { id: 'electric', name: 'Electric', group: 'Neon', light: { id: 'mountain-view', standIn: true }, dark: { id: 'electric', standIn: false } },
+  { id: 'neon-tokyo', name: 'Neon Tokyo', group: 'Neon', light: { id: 'coral-reef', standIn: true }, dark: { id: 'neon-tokyo', standIn: false } },
+  { id: 'cyberpunk', name: 'Cyberpunk', group: 'Neon', light: { id: 'tropical', standIn: true }, dark: { id: 'cyberpunk', standIn: false } },
+  { id: 'neon-cyberpunk', name: 'Neon Cyberpunk', group: 'Neon', light: { id: 'tropical', standIn: true }, dark: { id: 'neon-cyberpunk', standIn: false } },
 ];
 
 const pairsById = new Map(THEME_PAIRS.map((pair) => [pair.id, pair]));

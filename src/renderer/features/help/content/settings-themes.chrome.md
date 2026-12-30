@@ -53,7 +53,7 @@ Every theme includes terminal colors: the 16 ANSI colors, the cursor and the sel
 
 ## Experimental paired themes
 
-In Preview, turn on **Paired themes** in **Settings → Experimental**. Stable uses your saved single theme. Back in **Display & UI**, choose a theme by mood and set **Light**, **Dark**, or **Match my computer**. The last option follows your system appearance as it changes. Every pair has its own palette for both sides. Search by a pair’s name or one of its palette names, such as Polar Night for Frost.
+In Preview, turn on **Paired themes** in **Settings → Experimental**. Stable uses your saved single theme. Back in **Display & UI**, choose a theme by mood and set **Light**, **Dark**, or **Match my computer**. The last option follows your system appearance as it changes. A theme with a stand-in names the existing palette it uses for that side. Search by a pair’s name or one of its palette names, such as Polar Night for Frost.
 
 Sunset Beach, Golden Hour, Mist, Tropical, Harvest, Spring Meadow, and Amber Forest have their own dark palettes. **Theme gradients & fonts** controls the optional gradients and fonts on both sides.
 

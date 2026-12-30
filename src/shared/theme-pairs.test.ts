@@ -6,11 +6,11 @@ import { BUILTIN_THEME_IDS, type BuiltinThemeId } from './types';
 import { canvasPairSelection, getThemePair, resolveCanvasThemeId, THEME_MOOD_GROUPS, THEME_PAIRS, originalThemePair, resolveThemeSide, themeSidePalette } from './theme-pairs';
 
 describe('experimental theme catalog', () => {
-  it('covers every original exactly once with seven ordered moods and no stand-ins left', () => {
+  it('covers every original exactly once with seven ordered moods and 4 explicit stand-ins', () => {
     expect(THEME_MOOD_GROUPS).toEqual(['Classics', 'Garden', 'Firelight', 'Sky', 'Water', 'Workspace', 'Neon']);
     expect(THEME_PAIRS).toHaveLength(39);
     const sides = THEME_PAIRS.flatMap((pair) => [pair.light, pair.dark]);
-    expect(sides.filter((side) => side.standIn)).toHaveLength(0);
+    expect(sides.filter((side) => side.standIn)).toHaveLength(4);
     expect(sides.filter((side) => !side.standIn && !side.palette).map((side) => side.id).sort()).toEqual([...BUILTIN_THEME_IDS].sort());
   });
 
@@ -122,10 +122,6 @@ describe('authored light palettes', () => {
     ['tokyo-night', 'bluebell', 'horizon', 'tokyo-night'],
     ['terminal', 'spring-meadow', 'spring-meadow', 'terminal'],
     ['seattle', 'golden-hour', 'golden-hour', 'seattle'],
-    ['electric', 'mountain-view', 'mountain-view', 'electric'],
-    ['neon-tokyo', 'coral-reef', 'coral-reef', 'neon-tokyo'],
-    ['cyberpunk', 'tropical', 'tropical', 'cyberpunk'],
-    ['neon-cyberpunk', 'tropical', 'tropical', 'neon-cyberpunk'],
   ] satisfies [string, BuiltinThemeId, string, BuiltinThemeId][])(
     '%s supplies a light palette and preserves the legacy ID and Canvas anchor',
     (pairId, legacyId, originalPairId, darkId) => {
@@ -143,9 +139,7 @@ describe('authored light palettes', () => {
       expect(colors).not.toEqual(legacy.colors);
       expect(hljs).not.toEqual(legacy.hljs);
       expect(terminal).not.toEqual(legacy.terminal);
-      // The two Cyberpunk pairs share one side, so it stays flat although Neon Cyberpunk's dark side has gradients.
-      const gradientKeys = pairId === 'neon-cyberpunk' ? [] : Object.keys(BUILTIN_THEMES[darkId].gradients ?? {});
-      expect(Object.keys(gradients ?? {}).sort()).toEqual(gradientKeys.sort());
+      expect(Object.keys(gradients ?? {}).sort()).toEqual(Object.keys(BUILTIN_THEMES[darkId].gradients ?? {}).sort());
       const stops = gradientBackdrops(gradients?.background, colors.base);
 
       const surfaces = ['base', 'mantle', 'crust', 'surface0', 'surface1', 'surface2'] as const;
@@ -179,16 +173,12 @@ describe('authored light palettes', () => {
     },
   );
 
-  it('gives both Cyberpunk pairs the same light side', () => {
-    expect(getThemePair('neon-cyberpunk')!.light).toBe(getThemePair('cyberpunk')!.light);
-  });
-
   it('keeps the new light palettes distinct from the other authored light sides', () => {
     const authored = THEME_PAIRS.filter(({ light }) => !light.standIn);
     const roles = ['base', 'surface0', 'text', 'accent', 'accent2', 'success'] as const;
     for (const pair of authored.filter(({ light }) => light.palette)) {
       const { colors } = themeSidePalette(pair.light, BUILTIN_THEMES[pair.light.id]);
-      for (const other of authored.filter(({ light }) => light !== pair.light)) {
+      for (const other of authored.filter(({ id }) => id !== pair.id)) {
         const { colors: compare } = themeSidePalette(other.light, BUILTIN_THEMES[other.light.id]);
         const meanDistance = roles.reduce((sum, role) => sum + rgbDistance(colors[role], compare[role]), 0) / roles.length;
         expect(meanDistance, `${pair.name} and ${other.name}`).toBeGreaterThanOrEqual(30);
