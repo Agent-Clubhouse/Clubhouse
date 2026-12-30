@@ -545,6 +545,7 @@ describe('turning it on', () => {
     }
     for (const phrase of [
       'Default to an artifact for visible updates',
+      '`present_artifact_id`',
       '`present_artifact_path`',
       '`present_title`',
       '`tell_user`',

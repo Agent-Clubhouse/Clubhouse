@@ -3,6 +3,7 @@ import { AGENT_ARTIFACT_AGENT_WAITING, type AgentArtifactConfirmation, type Agen
 import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore, type AgentPanelScope, type SurfaceTabs } from './agentPanelStore';
 import { sortArtifactsByRecent } from '../../shared/agent-artifact-ordering';
 import { artifactPanelTitle } from '../../shared/agent-panel-mcp';
+import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { ArtifactToolbar, type ArtifactMenu } from './ArtifactToolbar';
 import { ArtifactCommentCard, ArtifactPinMarkers, deliveryNotice, type ArtifactDraftEditor } from './ArtifactCommentCard';
 import { artifactDraftStore, draftStatusLabel, reviewedDraft, useArtifactDrafts, type ArtifactDraftItem, type ArtifactDraftStore, type ReviewedArtifactDraft } from './useArtifactDrafts';
@@ -86,11 +87,14 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     if (!active || scope.hostId !== 'local') return;
     let cancelled = false;
     let pending = false;
+    // The host decides which connected agents' artifacts the Dispatcher's panel may show.
+    const dispatcher = scope.projectId === DISPATCHER_PROJECT_ID;
     const refresh = async (): Promise<void> => {
       if (pending) return;
       pending = true;
       try {
-        const rows = sortArtifactsByRecent((await api.list()).filter(row => row.agentId === scope.agentId && row.projectId === scope.projectId && row.versions.length > 0));
+        const rows = sortArtifactsByRecent((await (dispatcher ? api.list('dispatcher') : api.list())).filter(row => row.versions.length > 0
+          && (row.agentId === scope.agentId && row.projectId === scope.projectId || dispatcher && row.shared)));
         if (cancelled) return;
         setArtifacts(rows);
         // Reconcile pre-title persisted tabs without overwriting newer queued commands.

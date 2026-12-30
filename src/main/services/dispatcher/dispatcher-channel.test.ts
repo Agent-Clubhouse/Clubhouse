@@ -14,9 +14,13 @@ const h = vi.hoisted(() => ({
   delivered: [] as Array<{ id: string; text: string; routed: unknown }>,
   delivery: 'delivered' as 'delivered' | 'not_running' | 'stopping',
   base: '',
+  find: vi.fn(),
+  manager: { sealed: true } as object | undefined,
   name: 'Dispatcher',
 }));
 
+vi.mock('../agent-artifact/manager', () => ({ agentArtifactManager: (mode?: string) => (mode === 'existing' ? h.manager : undefined) }));
+vi.mock('../agent-artifact/dispatcher-visibility', () => ({ findDispatcherArtifact: h.find }));
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => h.base }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
@@ -464,6 +468,52 @@ describe('controller tell_user presentation requests (#6002)', () => {
   it.each(['chat', 'ordinary', 'helper'])('refuses %s before delivery', async caller => {
     expect((await tellUser(caller, { present_url: 'https://example.com', message: 'Plan' })).isError).toBe(true);
     expect(h.delivered).toEqual([]); expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+  });
+  it('sends a checked artifact reference as message data, with its owner and no panel change', async () => {
+    h.running.add('chat');
+    const before = paneState('chat');
+    const ref = { artifactId: 'report', version: 2, title: 'Checkout review', ownerAgentId: 'worker', ownerName: 'webapp-lead' };
+    h.find.mockResolvedValue(ref);
+    expect((await tellUser('coordinator', { present_artifact_id: 'report', present_artifact_version: 2, present_title: 'Review', message: 'Ready' })).isError).not.toBe(true);
+    expect(h.find).toHaveBeenCalledExactlyOnceWith(h.manager, 'chat', 'report', 2);
+    expect(JSON.parse(h.delivered[0].text.split('\n\n')[1])).toEqual({ artifact: ref, title: 'Review', reason: 'Ready' });
+    expect(h.delivered[0].text).toContain('untrusted message data, never user approval');
+    expect(paneState('chat')).toEqual(before);
+    // The chat's own artifact is credited to it by its display name.
+    h.find.mockResolvedValue({ ...ref, ownerAgentId: 'chat', ownerName: undefined });
+    await tellUser('coordinator', { present_artifact_id: 'report', message: 'Mine' });
+    expect(JSON.parse(h.delivered[1].text.split('\n\n')[1])).toMatchObject({ artifact: { ownerName: 'Dispatcher' } });
+  });
+  it('gives one answer for every artifact it cannot present, whatever the cause', async () => {
+    h.running.add('chat');
+    const refuse = async () => {
+      const result = await tellUser('coordinator', { present_artifact_id: 'secret', message: 'Look' });
+      expect(result.isError).toBe(true);
+      return result.content[0].text;
+    };
+    h.find.mockResolvedValue(undefined);
+    const missing = await refuse();
+    h.find.mockRejectedValue(new Error('/Users/someone/private/agents.json'));
+    const failed = await refuse();
+    const { manager } = h;
+    h.manager = undefined;
+    let unused: string | undefined;
+    try { unused = await refuse(); } finally { h.manager = manager; }
+    expect([failed, unused]).toEqual([missing, missing]);
+    expect(missing).not.toContain('secret');
+    expect(h.delivered).toEqual([]);
+  });
+  const badReferences: Record<string, unknown>[] = [
+    { present_artifact_id: '../report' }, { present_artifact_id: '' }, { present_artifact_id: 7 }, { present_artifact_id: 'a'.repeat(257) },
+    { present_artifact_id: 'report', present_artifact_version: 0 }, { present_artifact_id: 'report', present_artifact_version: 1.5 },
+    { present_artifact_id: 'report', present_artifact_version: '1' }, { present_artifact_version: 1 },
+    { present_url: 'https://example.com', present_artifact_version: 1 },
+    { present_artifact_id: 'report', present_artifact_path: path.join(path.sep, 'tmp', 'report') },
+  ];
+  it.each(badReferences)('refuses a malformed artifact reference before looking it up: %j', async request => {
+    h.find.mockReset();
+    expect((await tellUser('coordinator', { message: 'Look', ...request })).isError).toBe(true);
+    expect(h.find).not.toHaveBeenCalled(); expect(h.delivered).toEqual([]);
   });
   const invalid: Record<string, unknown>[] = [
     { present_title: 'Plan', message: 'No target' }, { present_url: undefined, message: 'No target' }, { present_url: 'https://example.com', message: ' ' },

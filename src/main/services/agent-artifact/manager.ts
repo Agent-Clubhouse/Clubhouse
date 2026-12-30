@@ -31,7 +31,8 @@ export function agentArtifactThemeCss(dark: boolean): string {
 interface View {
   id: string; owner: WebContents; ownerFrame: Electron.WebFrameMain; sandbox: AgentArtifactSandbox;
   identity: AgentArtifactIdentity; version: number; title: string; data: AgentArtifactDataStore;
-  registration: NonNullable<ReturnType<typeof agentRegistry.get>>; nonce: string | undefined; remote: boolean;
+  /** The running agent this view is tied to. Unset while its agent has been asleep since the view opened. */
+  registration: ReturnType<typeof agentRegistry.get>; nonce: string | undefined; openedAsleep?: boolean; remote: boolean;
   positioned?: boolean; capturing?: boolean; capturedAt?: number; width?: number; height?: number;
   ready: boolean; observation?: AgentArtifactObservation; mountedClear: number;
   stop(): void; css?: string; theme(): void;
@@ -61,6 +62,8 @@ export class AgentArtifactManager {
     if (typeof this.host !== 'string' || !/^[a-f0-9-]{36}$/.test(this.host)) throw new Error('agent-artifact:private-storage');
     agentRegistry.onAuthChange(agentId => {
       for (const view of [...this.views.values()]) if (view.identity.agentId === agentId) {
+        // Waking isn't a change of authority: a comment sent from this view may be what woke it.
+        if (!view.registration) { this.tieToRunningAgent(view); continue; }
         void this.close(view.owner, view.id).catch(() => {}); // telemetry-exempt: the bridge fence precedes teardown; a failed scrub permanently retires the native slot.
       }
     });
@@ -426,21 +429,30 @@ export class AgentArtifactManager {
       return { untrusted: true, content };
     } finally { release(); }
   }
+  /** From here on, a view opened while its agent slept closes when that agent's session ends or changes. */
+  private tieToRunningAgent(view: View): void {
+    const registration = agentRegistry.get(view.identity.agentId);
+    if (registration?.nonce) { view.registration = registration; view.nonce = registration.nonce; }
+  }
+  private sameAgentSession(view: View): boolean {
+    return !view.registration || agentRegistry.get(view.identity.agentId) === view.registration && view.registration.nonce === view.nonce;
+  }
   private view(owner: WebContents, id: string): View {
     const view = this.views.get(id);
-    if (!view || !view.ready || view.owner !== owner || owner.isDestroyed() || owner.mainFrame !== view.ownerFrame || view.sandbox.guest.isDestroyed() || agentRegistry.get(view.identity.agentId) !== view.registration || view.registration.nonce !== view.nonce) throw new Error('agent-artifact:denied');
+    if (!view || !view.ready || view.owner !== owner || owner.isDestroyed() || owner.mainFrame !== view.ownerFrame || view.sandbox.guest.isDestroyed() || !this.sameAgentSession(view)) throw new Error('agent-artifact:denied');
     return view;
   }
   private fence(view: View): AgentArtifactFence {
     this.view(view.owner, view.id);
-    return { ...view.identity, ownerWindow: view.owner.id, version: view.version, documentGeneration: view.sandbox.documentGeneration, clearGeneration: view.data.clearGeneration, connectionGeneration: 'local', agentGeneration: view.registration.nonce ?? '' };
+    return { ...view.identity, ownerWindow: view.owner.id, version: view.version, documentGeneration: view.sandbox.documentGeneration, clearGeneration: view.data.clearGeneration, connectionGeneration: 'local', agentGeneration: view.openedAsleep ? '' : view.registration?.nonce ?? '' };
   }
+  /** Opens a sealed version, whether or not the agent that published it is running. */
   async open(owner: WebContents, artifactId: string, version: number): Promise<{ view: string; documentGeneration: string; draftScope: string }> {
     if (this.clearing.has(artifactId)) throw new Error('agent-artifact:busy');
-    const identity = this.identity(artifactId), registration = agentRegistry.get(identity.agentId);
-    const nonce = registration?.nonce;
+    const identity = this.identity(artifactId), live = agentRegistry.get(identity.agentId);
+    const registration = live?.nonce ? live : undefined, nonce = registration?.nonce;
     const manifest = this.snapshots.versions(identity).find(row => row.version === version);
-    if (!manifest || !registration) throw new Error('agent-artifact:unavailable');
+    if (!manifest) throw new Error('agent-artifact:unavailable');
     for (const old of [...this.views.values()]) if (old.owner === owner && old.identity.artifactId === artifactId) await this.close(owner, old.id);
     const store = this.store(identity), mountedClear = store.clearGeneration, id = randomUUID(), entries: Array<{ name: string; bytes: Uint8Array }> = [];
     for (const entry of manifest.entries) {
@@ -451,14 +463,14 @@ export class AgentArtifactManager {
     const sandbox = await openAgentArtifactSandbox({ owner, binding: { ...identity, immutableVersion: String(version), clearGeneration: store.clearGeneration }, entries, preload: this.preload,
       operate: async operation => {
         const live = this.views.get(id);
-        if (!live || live.owner !== owner || owner.isDestroyed() || owner.mainFrame !== live.ownerFrame || agentRegistry.get(identity.agentId) !== registration || registration.nonce !== nonce || store.clearGeneration !== mountedClear) throw new Error('agent-artifact:stale');
+        if (!live || live.owner !== owner || owner.isDestroyed() || owner.mainFrame !== live.ownerFrame || !this.sameAgentSession(live) || store.clearGeneration !== mountedClear) throw new Error('agent-artifact:stale');
         const release = agentArtifactRateBudget.enter(artifactIdentityKey(identity), `guest:${sandbox.guest.webContents.id}`);
         try {
           if (operation.op === 'subscribe' || operation.op === 'unsubscribe') return null;
           return store.operate(operation as AgentArtifactDataOperation, false, () => { if (this.views.get(id) !== live || store.clearGeneration !== mountedClear) throw new Error('agent-artifact:stale'); });
         } finally { release(); }
       } });
-    const view: View = { id, owner, ownerFrame: owner.mainFrame, sandbox, identity, version, title: sanitizeEmbeddedPaths(manifest.title), data: store, registration, nonce, remote: false, ready: false, mountedClear,
+    const view: View = { id, owner, ownerFrame: owner.mainFrame, sandbox, identity, version, title: sanitizeEmbeddedPaths(manifest.title), data: store, registration, nonce, openedAsleep: !registration, remote: false, ready: false, mountedClear,
       stop: store.subscribe(delta => { if (this.views.get(id) === view) sandbox.notify(delta.dataRevision); }),
       theme: () => {
         if (sandbox.guest.isDestroyed()) return;
@@ -468,13 +480,14 @@ export class AgentArtifactManager {
           const old = view.css; view.css = key; if (old) await sandbox.guest.webContents.removeInsertedCSS(old);
         }).catch(() => {}); // telemetry-exempt: a retired document cannot accept theme bytes; no content is logged.
       } };
+    if (!registration) this.tieToRunningAgent(view); // It may have woken while the sandbox was being made.
     this.views.set(id, view);
     nativeTheme.on('updated', view.theme);
     sandbox.guest.webContents.on('did-finish-load', view.theme);
     sandbox.guest.webContents.once('destroyed', () => { view.stop(); nativeTheme.off('updated', view.theme); this.views.delete(id); this.confirmations.invalidate(artifactId); });
     const checkOpening = () => {
       if (this.views.get(id) !== view || this.clearing.has(artifactId) || store.clearGeneration !== mountedClear ||
-          registration.nonce !== nonce || agentRegistry.get(identity.agentId) !== registration) throw new Error('agent-artifact:stale');
+          !this.sameAgentSession(view)) throw new Error('agent-artifact:stale');
     };
     try {
       await sandbox.load();

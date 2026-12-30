@@ -62,12 +62,19 @@ function versionDetails(item: AgentArtifactMetadata, version: number): string {
   return `${timestamp} · ${Math.ceil(detail.bytes / 1024)} KB`;
 }
 
+/** Who published an artifact that isn't the panel's own. */
+function ownerLabel(item?: AgentArtifactMetadata): string {
+  return item?.shared && item.ownerName ? `From ${item.ownerName}${item.projectName ? ` · ${item.projectName}` : ''}` : '';
+}
+
 export function ArtifactToolbar(props: Props) {
   const { selected, version, menu, setMenu, panel, patch, busy, ready, pending, consent, pins, drafts = [] } = props;
   const artifacts = sortArtifactsByRecent(props.artifacts);
   const header = useRef<HTMLElement>(null);
   const popup = useRef<HTMLDivElement>(null);
   const title = selected ? artifactPanelTitle(selected.title) : 'Artifacts';
+  const owner = ownerLabel(selected);
+  const tooltip = owner ? `${title}\n${owner}` : title;
   const versions = sortVersionsNewestFirst(selected?.versions ?? []);
   const showSecurity = props.hasRemoteUrls || props.blocked > 0 || consent || !!pending;
   useEffect(() => {
@@ -109,9 +116,9 @@ export function ArtifactToolbar(props: Props) {
     <div className="mr-auto min-w-0 flex items-center gap-[4px]">
       {artifacts.length > 1
         ? <button type="button" className="flex h-[28px] items-center gap-[4px] min-w-[24px] pl-[4px] pr-[2px] rounded-md hover:bg-surface-0 aria-expanded:bg-surface-0 focus-ring"
-          title={title} aria-label={`Switch artifact, ${title}`} aria-expanded={menu === 'switcher'} onClick={() => toggle('switcher')}>
+          title={tooltip} aria-label={`Switch artifact, ${title}${owner && `, ${owner}`}`} aria-expanded={menu === 'switcher'} onClick={() => toggle('switcher')}>
           <span className="truncate text-[13px] font-medium">{title}</span><Icon name="down" /></button>
-        : <span className="pl-1 truncate text-[13px] font-medium" title={title}>{title}</span>}
+        : <span className="pl-1 truncate text-[13px] font-medium" title={tooltip}>{title}</span>}
       {selected && <button type="button" className={control + ' px-[5px] gap-[2px] tabular-nums'} aria-label={`Version ${version}`}
         aria-expanded={menu === 'versions'} onClick={() => toggle('versions')}>v{version}<Icon name="down" />
         {selected.latestVersion !== version && <span className="w-1.5 h-1.5 rounded-full bg-ctp-accent" aria-label="Newer version available" />}</button>}
@@ -138,6 +145,7 @@ export function ArtifactToolbar(props: Props) {
       {menu === 'switcher' && artifacts.map(item => <button key={item.artifactId} type="button" aria-current={item === selected}
         className={rowStyle} onClick={() => choose(item.artifactId, item.latestVersion)}>
         <span className="break-words min-w-0">{artifactPanelTitle(item.title)}
+          {ownerLabel(item) && <span className="block text-ctp-subtext0">{ownerLabel(item)}</span>}
           <span className="block text-ctp-subtext0">{versionDetails(item, item.latestVersion)}</span>
         </span>
         <span className="text-ctp-subtext0 shrink-0">v{item.latestVersion}</span></button>)}

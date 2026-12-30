@@ -257,6 +257,74 @@ describe.skipIf(process.platform === 'win32')('an artifact from publishing to de
     });
   });
 
+  describe('a view opened while its agent sleeps', () => {
+    let owner: WebContents;
+    const sleep = () => { mocks.agents.delete('agent'); for (const listener of mocks.authChange) listener('agent'); };
+    beforeEach(async () => { await publish(); sleep(); owner = windowOwner(); });
+
+    it('shows the sealed files in the same offline sandbox, and saves what the page writes', async () => {
+      const { view } = await manager.open(owner, 'report', 1);
+      const [{ options, load }] = sandboxes;
+      expect(options.entries.map(({ name, bytes }) => [name, Buffer.from(bytes).toString()])).toEqual([['index.html', '<h1>One</h1>']]);
+      expect(options.binding).toMatchObject({ artifactId: 'report', agentId: 'agent', immutableVersion: '1' });
+      expect(load.mock.calls).toEqual([[]]);
+      await expect(options.operate({ op: 'set', key: 'choice', value: 'b' })).resolves.toMatchObject({ value: 'b' });
+      expect(manager.drafts(owner, view)).toEqual([]);
+      expect(() => manager.drafts(windowOwner(8), view)).toThrow('denied');
+      // Opening gives the sleeping agent's identity to nobody.
+      expect(() => manager.agentData('agent', 'nonce', 'report', { op: 'list' })).toThrow('denied');
+      expect(() => manager.remoteAdmission('agent', 'report')).toThrow('denied');
+    });
+
+    it('stays open with its review valid when the agent wakes, then closes when that session ends', async () => {
+      const { view } = await manager.open(owner, 'report', 1);
+      const [{ options, close }] = sandboxes;
+      await options.operate({ op: 'set', key: 'choice', value: 'b' });
+      const review = await manager.preview(owner, view);
+      // Registered first and given its nonce after, as a real start does.
+      const waking = { cwd: worktree, projectPath: '/project' } as Registration;
+      mocks.agents.set('agent', waking);
+      await expect(options.operate({ op: 'set', key: 'other', value: 1 })).resolves.toBeDefined();
+      mocks.agents.delete('agent');
+      register('agent', 'awake');
+      expect(close).not.toHaveBeenCalled();
+      expect((await manager.preview(owner, view)).kind).toBe(review.kind);
+
+      sleep();
+      expect(close).toHaveBeenCalledOnce();
+      expect(() => manager.drafts(owner, view)).toThrow('denied');
+      await expect(options.operate({ op: 'set', key: 'late', value: 1 })).rejects.toThrow('stale');
+      await expect(manager.open(owner, 'report', 1)).resolves.toBeDefined();
+    });
+
+    it('keeps a confirmation reviewed while asleep usable after the wake, and voids it on a restart', async () => {
+      const { view } = await manager.open(owner, 'report', 1);
+      await sandboxes[0].options.operate({ op: 'set', key: 'choice', value: 'b' });
+      const consume = async (token: string) => manager.confirmations.consume(owner.id, token);
+      const first = await manager.preview(owner, view);
+      register('agent', 'awake');
+      // Past the fence: the only thing missing in this test is a runtime to deliver to.
+      await expect(consume(first.token)).rejects.toThrow('unavailable');
+      const second = await manager.preview(owner, view);
+      register('agent', 'restarted');
+      await expect(consume(second.token)).rejects.not.toThrow('unavailable');
+    });
+
+    it('is tied to an agent that wakes while the sandbox is being made', async () => {
+      mocks.open.mockImplementationOnce(async (options: SandboxOptions) => { register('agent', 'awake'); return opened(options); });
+      await manager.open(owner, 'report', 1);
+      sleep();
+      expect(sandboxes[0].close).toHaveBeenCalledOnce();
+    });
+
+    it('still closes on Clear and still refuses a version that was never published', async () => {
+      await manager.open(owner, 'report', 1);
+      await manager.clear('report');
+      expect(sandboxes[0].close).toHaveBeenCalledOnce();
+      await expect(manager.open(owner, 'report', 2)).rejects.toThrow('unavailable');
+    });
+  });
+
   it('can be opened again however often its window went away', async () => {
     await publish();
     // One artifact's data takes only so many listeners, so one left behind each time would soon refuse the next.

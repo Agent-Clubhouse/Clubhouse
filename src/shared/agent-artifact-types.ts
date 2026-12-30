@@ -13,7 +13,9 @@ export interface AgentArtifactVersion extends AgentArtifactIdentity {
   entries: readonly AgentArtifactManifestEntry[];
 }
 export interface AgentArtifactStatus { dirty: boolean; hasRemoteUrls: boolean; blockedRemoteRequests: number; documentGeneration: string }
-export interface AgentArtifactMetadata extends AgentArtifactIdentity { versionDetails?: readonly Pick<AgentArtifactVersion, 'version' | 'createdAt' | 'bytes'>[]; title: string; versions: readonly number[]; latestVersion: number }
+export interface AgentArtifactMetadata extends AgentArtifactIdentity { versionDetails?: readonly Pick<AgentArtifactVersion, 'version' | 'createdAt' | 'bytes'>[]; title: string; versions: readonly number[]; latestVersion: number;
+  /** Only in the Dispatcher's list: published by a connected agent, to view and never to change. */
+  shared?: true; ownerName?: string; projectName?: string }
 export interface AgentArtifactFence extends AgentArtifactIdentity {
   ownerWindow: number; version: number; documentGeneration: string; clearGeneration: number;
   connectionGeneration: string; agentGeneration: string;
@@ -129,7 +131,8 @@ export interface AgentArtifactStorageRow extends AgentArtifactIdentity { snapsho
 export interface AgentArtifactsCapability { version: 1; snapshot: boolean; data: boolean; subscribe: boolean; caps: typeof AGENT_ARTIFACT_CAPS }
 export interface AgentArtifactChunk { version: 1; transfer: string; entry: number; offset: number; bytes: string; done: boolean }
 export interface AgentArtifactApi {
-  list(): Promise<AgentArtifactMetadata[]>;
+  /** With 'dispatcher', only what the Dispatcher's chat may open: its own and connected agents' artifacts. */
+  list(audience?: 'dispatcher'): Promise<AgentArtifactMetadata[]>;
   /** The opaque draft scope changes on Clear or recreation, even with the same artifact ID. */
   open(artifactId: string, version: number): Promise<{ view: string; documentGeneration: string; draftScope?: string }>;
   close(view: string): Promise<void>;

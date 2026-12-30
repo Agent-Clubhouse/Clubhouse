@@ -67,6 +67,29 @@ beforeEach(() => {
 });
 afterEach(async () => { cleanup(); await settle(); vi.useRealTimers(); vi.restoreAllMocks(); window.clubhouse.agentArtifact = original; });
 describe('trusted artifact surface', () => {
+  it('shows connected agents\' artifacts in the Dispatcher panel, opens them by id, and drops one that is disconnected', async () => {
+    const chat = { hostId: 'local', projectId: DISPATCHER_PROJECT_ID, agentId: 'chat' };
+    const own: AgentArtifactMetadata = { ...artifact, projectId: DISPATCHER_PROJECT_ID, agentId: 'chat', artifactId: 'plan', title: 'Plan', versionDetails: [{ version: 2, createdAt: 1, bytes: 1 }] };
+    const theirs: AgentArtifactMetadata = { ...artifact, agentId: 'worker', versionDetails: [{ version: 2, createdAt: 9, bytes: 1 }], shared: true, ownerName: 'webapp-lead' };
+    vi.mocked(api.list).mockResolvedValue([own, theirs, { ...artifact, agentId: 'stranger', artifactId: 'secret', title: 'Secret' }]);
+    render(<AgentPanelArtifactsSurface scope={chat} />); await settle();
+    expect(api.list).toHaveBeenCalledWith('dispatcher');
+    expect(api.open).toHaveBeenLastCalledWith('report', 2);
+    fireEvent.click(screen.getByRole('button', { name: 'Switch artifact, Report, From webapp-lead' })); await settle();
+    expect(screen.getByText('From webapp-lead')).toBeVisible();
+    expect(document.body.textContent).not.toContain('Secret');
+    vi.mocked(api.list).mockResolvedValue([own]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1600); }); await settle();
+    expect(api.close).toHaveBeenCalledWith('owned-view');
+    expect(api.open).toHaveBeenLastCalledWith('plan', 2);
+  });
+  it('asks only for its own artifacts in any other panel, and ignores a shared row there', async () => {
+    vi.mocked(api.list).mockResolvedValue([{ ...artifact, agentId: 'worker', shared: true, ownerName: 'webapp-lead' }]);
+    render(<AgentPanelArtifactsSurface scope={scope} />); await settle();
+    expect(api.list).toHaveBeenCalledWith();
+    expect(api.open).not.toHaveBeenCalled();
+    expect(screen.getByText('No artifacts yet')).toBeVisible();
+  });
   it('reconciles legacy tabs, hides irrelevant disclosure and gives the only header the shell actions', async () => {
     const id = '3beeabae-c842-44db-bbbd-e1fe094cf2fd';
     vi.mocked(api.list).mockResolvedValue([{ ...artifact, artifactId: id, versionDetails: [{ version: 2, createdAt: 1, bytes: 2048 }] }]);

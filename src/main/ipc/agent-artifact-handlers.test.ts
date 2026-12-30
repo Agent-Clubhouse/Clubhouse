@@ -15,12 +15,15 @@ const calls = {
   setBounds: vi.fn(), status: vi.fn(), clear: vi.fn(), frame: vi.fn(), input: vi.fn(), confirmations: { consume: vi.fn() },
   close: vi.fn(), consent: vi.fn(), observe: vi.fn(), preview: vi.fn(), previewReply: vi.fn(), mentionTargets: vi.fn(), pins: vi.fn(), storage: vi.fn(), deleteSnapshots: vi.fn(),
 };
+const shared = vi.fn(async () => [{ artifactId: 'shared' }]);
 const load = vi.fn(() => ({ agentArtifactManager: () => calls }));
 
 beforeEach(async () => {
   handles.clear();
   vi.resetModules();
   vi.doMock('../services/agent-artifact/manager', load);
+  vi.doMock('../services/agent-artifact/dispatcher-visibility', () => ({ listDispatcherArtifacts: shared }));
+  vi.doMock('../services/dispatcher/dispatcher-service', () => ({ getDispatcherChatAgentId: () => 'chat' }));
   const { registerAgentArtifactHandlers } = await import('./agent-artifact-handlers');
   const { setHostEntryUrl } = await import('./host-sender');
   setHostEntryUrl(TEST_HOST_ENTRY_URL);
@@ -68,6 +71,15 @@ describe('artifact human IPC', () => {
     expect(calls.confirmations.consume).not.toHaveBeenCalled();
   });
 
+  it('lists for the Dispatcher only when asked, for its own chat, and refuses any other audience', async () => {
+    const event = createMockHostEvent(), list = handles.get(channels.LIST)!;
+    expect(() => list(event, 'worker')).toThrow('agent-artifact:envelope');
+    expect(() => list(createMockHostEvent({ type: 'webview' }), 'dispatcher')).toThrow(HOST_SENDER_REFUSED_ERROR);
+    expect(await list(event)).toEqual([]);
+    expect(shared).not.toHaveBeenCalled();
+    expect(await list(event, 'dispatcher')).toEqual([{ artifactId: 'shared' }]);
+    expect(shared).toHaveBeenCalledExactlyOnceWith(calls, 'chat');
+  });
   it('rejects both callers on a missing chunk and never replays the failed operation on retry', async () => {
     const event = createMockHostEvent();
     load.mockImplementationOnce(() => { throw new Error('missing chunk'); });
