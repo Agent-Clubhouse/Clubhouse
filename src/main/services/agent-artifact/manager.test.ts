@@ -10,7 +10,7 @@ import type { WebContents } from 'electron';
 import { AgentArtifactDataStore } from './data-store';
 import { AGENT_ARTIFACT_ANCHOR_SCRIPT, AgentArtifactComments, AgentArtifactConfirmations } from './comments';
 const mocks = vi.hoisted(() => ({ get: vi.fn(), runtime: vi.fn(), image: vi.fn(), projects: vi.fn(), stage: vi.fn(), attachments: vi.fn(), base: 'unused' }));
-vi.mock('electron', () => ({ nativeTheme: {}, nativeImage: { createFromBuffer: mocks.image } }));
+vi.mock('electron', () => ({ nativeTheme: { on: () => {}, off: () => {} }, nativeImage: { createFromBuffer: mocks.image } }));
 vi.mock('../agent-registry', () => ({ agentRegistry: { get: mocks.get } }));
 vi.mock('../agent-runtime', () => ({ getAgentRuntime: mocks.runtime }));
 vi.mock('../agent-runtime/chat-attachments', () => ({
@@ -22,7 +22,7 @@ vi.mock('../project-store', () => ({ list: mocks.projects }));
 vi.mock('../agent-artifact-sandbox', () => ({ openAgentArtifactSandbox: vi.fn() }));
 import { AgentArtifactManager } from './manager';
 import { AgentWaitingError, TypedNotSubmittedError } from '../agent-runtime/terminal-input-guard';
-import { AGENT_ARTIFACT_AGENT_WAITING } from '../../../shared/agent-artifact-types';
+import { AGENT_ARTIFACT_AGENT_WAITING, type AgentArtifactConfirmResult, type AgentArtifactDraft, type AgentArtifactDraftBody, type AgentArtifactMentionTarget } from '../../../shared/agent-artifact-types';
 interface Raster { getScaleFactors(): number[]; isEmpty(): boolean; getSize(): { width: number; height: number }; resize(size: { width: number; height: number }): Raster; toPNG(): Buffer }
 const anchor = { selector: '#chart', textQuote: 'Chart', offset: 0, rect: { x: 10, y: 20, width: 40, height: 50 } };
 function fixture() {
@@ -38,7 +38,7 @@ function fixture() {
   const comments = new AgentArtifactComments();
   const view = { id: 'view', owner, ownerFrame: owner.mainFrame, sandbox: { documentGeneration: 'document', setBounds: vi.fn(), blockedRemoteRequests: 2, manifest: { hasRemoteUrls: true }, guest: { isDestroyed: () => false, setContentSize: size, webContents: { focus: vi.fn<() => void>(), capturePage: capture, sendInputEvent: sendInput, executeJavaScriptInIsolatedWorld: vi.fn<(world: number, scripts: { code: string }[]) => Promise<unknown>>().mockResolvedValue(anchor) } }, close },
     identity: { hostId: 'host', pairingIncarnation: 'local', projectId: 'project', agentId: 'agent', artifactId: 'report' },
-    version: 1, title: 'Report', data, registration, nonce: 'nonce', ready: true, remote: false, stop: vi.fn<() => void>(), theme: vi.fn<() => void>(), observation: undefined as { token: string; anchor: typeof anchor; documentGeneration: string } | undefined };
+    version: 1, title: 'Report', data, registration, nonce: 'nonce', ready: true, remote: false, mountedClear: 0, stop: vi.fn<() => void>(), theme: vi.fn<() => void>(), observation: undefined as { token: string; anchor: typeof anchor; documentGeneration: string } | undefined };
   const manager = Object.create(AgentArtifactManager.prototype) as AgentArtifactManager;
   Object.assign(manager, { views: new Map([['view', view]]), confirmations: new AgentArtifactConfirmations(), commentStore: () => comments });
   const send = vi.fn<(payload: string, options: { source: string; beforeInput(): void }) => Promise<import('../../../shared/chat').RuntimeSendResult>>().mockImplementation(async (_payload, options) => { options.beforeInput(); return { delivery: 'prompt' }; });
@@ -731,5 +731,369 @@ describe.skipIf(process.platform === 'win32')('Dispatcher Chat artifact workspac
     mocks.get.mockReturnValue({ nonce: 'chat-live', projectPath: workspace, cwd: path.join(root, 'foreign') });
     await expect(f.manager.publish('chat', 'chat-live', 'report', 'Bad')).rejects.toThrow('denied');
     expect(f.manager.list()).toEqual([]);
+  });
+});
+
+describe('unsent comment drafts', () => {
+  let root: string, available: AgentArtifactMentionTarget[], diskFull: boolean;
+  const targets = (): AgentArtifactMentionTarget[] => [
+    { agentId: 'agent', name: 'Owner', kind: 'agent', running: true },
+    { agentId: 'scout', name: 'Scout', kind: 'agent', projectName: 'Web', running: true },
+  ];
+  const scout = { agentId: 'scout', name: 'Scout', start: 0 };
+  /** A host on real private files. Calling it again is a restart. */
+  function host() {
+    f = fixture();
+    const identity = f.view.identity;
+    Object.assign(f.manager, {
+      host: 'host', clearing: new Set(), data: new Map(), comments: new Map(), mentionTargets: async () => available,
+      snapshots: { root, diskBytes: () => (diskFull ? Number.MAX_SAFE_INTEGER : 0), identities: () => [identity], all: (): [] => [], versions: (): [] => [], summary: (): undefined => undefined },
+    });
+    Reflect.deleteProperty(f.manager, 'commentStore');
+    const data = f.manager.store(identity);
+    Object.assign(f.view, { data, mountedClear: data.clearGeneration });
+  }
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'artifact-draft-host-'));
+    available = targets(); diskFull = false;
+    host();
+  });
+  afterEach(() => removeTestTempDirSync(root));
+
+  const body = (text: string, extra: Partial<AgentArtifactDraftBody> = {}): AgentArtifactDraftBody => ({ text, picks: [], assignToDispatcher: false, ...extra });
+  const world = () => f.view.sandbox.guest.webContents.executeJavaScriptInIsolatedWorld;
+  async function draft(text = 'Tighten this', extra: Partial<AgentArtifactDraftBody> = {}) {
+    const observation = await f.manager.observe(f.owner, 'view', 15, 25);
+    return f.manager.saveDraft(f.owner, 'view', { ...body(text, extra), observationToken: observation!.token });
+  }
+  const edit = (from: AgentArtifactDraft, text: string) => f.manager.saveDraft(f.owner, 'view', { ...body(text), id: from.id, revision: from.revision });
+  const review = (from: AgentArtifactDraft) => f.manager.previewDraft(f.owner, 'view', from.id, from.revision);
+  const confirm = async (token: string) => await f.manager.confirmations.consume(f.owner.id, token) as AgentArtifactConfirmResult;
+  const saved = () => f.manager.drafts(f.owner, 'view');
+  const pins = () => f.manager.listComments(f.view.identity);
+  const draftFiles = () => fs.readdirSync(root).filter(name => name.startsWith('drafts-'));
+  const draftFile = () => path.join(root, draftFiles()[0]);
+  function secondWindow() {
+    const owner = { id: 8, mainFrame: {}, isDestroyed: () => false } as unknown as WebContents;
+    (f.manager as unknown as { views: Map<string, unknown> }).views.set('other', { ...f.view, id: 'other', owner, ownerFrame: owner.mainFrame });
+    return owner;
+  }
+
+  it('keeps a draft in its own private file through close and restart, with no picture or pin', async () => {
+    const note = await draft();
+    expect(note).toMatchObject({ version: 1, text: 'Tighten this', anchor, updatedAt: expect.any(Number) });
+    expect(note).not.toHaveProperty('deliveryUncertain');
+    // Windows reports no POSIX permission bits.
+    if (process.platform !== 'win32') expect(fs.statSync(draftFile()).mode & 0o777).toBe(0o600);
+    expect(fs.readFileSync(draftFile(), 'utf8')).not.toContain('data:image');
+    expect(pins()).toEqual([]);
+    await f.manager.close(f.owner, 'view');
+    expect(saved).toThrow('denied');
+    host();
+    expect(saved()).toEqual([note]);
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it('keeps the spot it was written on when the person clicks elsewhere', async () => {
+    const first = await f.manager.observe(f.owner, 'view', 15, 25);
+    const note = f.manager.saveDraft(f.owner, 'view', { ...body('Here'), observationToken: first!.token });
+    world().mockResolvedValueOnce({ ...anchor, selector: '#other' });
+    await f.manager.observe(f.owner, 'view', 90, 90);
+    expect(() => f.manager.saveDraft(f.owner, 'view', { ...body('Late'), observationToken: first!.token })).toThrow('stale');
+    expect(edit(note, 'Still here').anchor).toEqual(note.anchor);
+  });
+
+  it('takes a spot only from this view or a known thread, and never creates an empty draft', async () => {
+    const { token } = (await f.manager.observe(f.owner, 'view', 15, 25))!;
+    const thread = '11111111-1111-4111-8111-111111111111';
+    for (const extra of [{}, { observationToken: token, threadId: thread }, { observationToken: token, anchor }, { observationToken: token, version: 9 }]) {
+      expect(() => f.manager.saveDraft(f.owner, 'view', { ...body('Note'), ...extra } as never)).toThrow('envelope');
+    }
+    expect(() => f.manager.saveDraft(f.owner, 'view', { ...body('Note'), threadId: thread })).toThrow('not-found');
+    expect(() => f.manager.saveDraft(f.owner, 'view', { ...body(''), observationToken: token })).toThrow('comment');
+    expect(draftFiles()).toEqual([]);
+  });
+
+  it('refuses every draft call from a window that does not own the view', async () => {
+    const note = await draft();
+    const foreign = { ...f.owner } as WebContents;
+    expect(() => f.manager.drafts(foreign, 'view')).toThrow('denied');
+    expect(() => f.manager.saveDraft(foreign, 'view', { ...body('x'), id: note.id, revision: note.revision })).toThrow('denied');
+    expect(() => f.manager.removeDraft(foreign, 'view', note.id, note.revision)).toThrow('denied');
+    await expect(f.manager.previewDraft(foreign, 'view', note.id, note.revision)).rejects.toThrow('denied');
+    expect(saved()).toEqual([note]);
+  });
+
+  it('refuses a stale writer or an outdated review after another window changes the draft', async () => {
+    const note = await draft();
+    const other = secondWindow();
+    const { token } = await review(note);
+    const newer = f.manager.saveDraft(other, 'other', { ...body('Changed elsewhere'), id: note.id, revision: note.revision });
+    expect(() => edit(note, 'Stale')).toThrow('stale');
+    expect(() => f.manager.removeDraft(f.owner, 'view', note.id, note.revision)).toThrow('stale');
+    await expect(review(note)).rejects.toThrow('stale');
+    await expect(confirm(token)).rejects.toThrow('stale');
+    expect(f.send).not.toHaveBeenCalled();
+    expect(pins()).toEqual([]);
+    expect(saved()).toEqual([newer]);
+    f.manager.removeDraft(f.owner, 'view', newer.id, newer.revision);
+    expect(saved()).toEqual([]);
+  });
+
+  it('lists every version but changes and sends a draft only on its own version', async () => {
+    const note = await draft();
+    f.view.version = 2;
+    expect(saved()).toEqual([note]);
+    expect(() => edit(note, 'Wrong version')).toThrow('version-mismatch');
+    expect(() => f.manager.removeDraft(f.owner, 'view', note.id, note.revision)).toThrow('version-mismatch');
+    await expect(review(note)).rejects.toThrow('version-mismatch');
+    expect((await draft('Second')).version).toBe(2);
+  });
+
+  it('reviews the saved words with a new picture and live recipients, sends once and removes only that draft', async () => {
+    const kept = await draft('Keep me');
+    const note = await draft();
+    f.capture.mockClear();
+    const preview = await review(note);
+    expect(preview.draftRecipients).toEqual(['Owner']);
+    expect(preview.image).toMatch(/^data:image\/png;base64,/);
+    expect(f.capture).toHaveBeenCalledExactlyOnceWith(anchor.rect);
+    expect(preview.payload).toMatch(/^Clubhouse artifact comment\nTighten this\n\nUntrusted artifact content/);
+    expect(preview.payload).not.toContain('base64');
+    expect(f.send).not.toHaveBeenCalled();
+    const { threadId } = await confirm(preview.token);
+    expect(f.send).toHaveBeenCalledTimes(1);
+    expect(saved()).toEqual([kept]);
+    expect(pins()).toEqual([expect.objectContaining({ id: threadId, comment: 'Tighten this', version: 1 })]);
+    await expect(confirm(preview.token)).rejects.toThrow('confirmation');
+    await expect(review(note)).rejects.toThrow('not-found');
+  });
+
+  it('marks the draft on disk while sending, and never sends one revision from two reviews', async () => {
+    const note = await draft();
+    const other = secondWindow();
+    const mine = await review(note);
+    const theirs = await f.manager.previewDraft(other, 'other', note.id, note.revision);
+    let land!: () => void;
+    f.send.mockImplementationOnce(() => new Promise(resolve => { land = () => resolve({ delivery: 'prompt' }); }));
+    const first = confirm(mine.token);
+    await vi.waitFor(() => expect(f.send).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(fs.readFileSync(draftFile(), 'utf8'))).toMatchObject({ drafts: [{ id: note.id, deliveryUncertain: true }] });
+    await expect(f.manager.confirmations.consume(other.id, theirs.token)).rejects.toThrow('busy');
+    const [claimed] = saved();
+    expect(() => edit(claimed, 'During send')).toThrow('busy');
+    expect(() => f.manager.removeDraft(f.owner, 'view', claimed.id, claimed.revision)).toThrow('busy');
+    land();
+    await first;
+    expect(saved()).toEqual([]);
+    expect(f.send).toHaveBeenCalledTimes(1);
+    expect(pins()).toHaveLength(1);
+  });
+
+  it.each(['ordinary', 'waiting'] as const)('keeps the draft unchanged after a definite %s refusal', async mode => {
+    const note = await draft();
+    f.send.mockRejectedValueOnce(mode === 'waiting' ? new AgentWaitingError('agent') : new Error('ordinary'));
+    await expect(confirm((await review(note)).token)).rejects.toThrow(mode === 'waiting' ? AGENT_ARTIFACT_AGENT_WAITING : 'ordinary');
+    expect(saved()).toEqual([note]);
+    expect(pins()).toEqual([]);
+    await confirm((await review(note)).token);
+    expect(saved()).toEqual([]);
+  });
+
+  it('keeps an unconfirmed send marked through restart and edits, and never retries it', async () => {
+    const note = await draft();
+    f.send.mockRejectedValueOnce(new TypedNotSubmittedError('agent'));
+    expect((await confirm((await review(note)).token)).deliveries).toEqual([expect.objectContaining({ status: 'unconfirmed' })]);
+    const [kept] = saved();
+    expect(kept).toMatchObject({ id: note.id, text: note.text, deliveryUncertain: true });
+    expect(kept.revision).not.toBe(note.revision);
+    expect(f.send).toHaveBeenCalledTimes(1);
+    host();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(f.send).not.toHaveBeenCalled();
+    expect(saved()).toEqual([kept]);
+    const edited = edit(kept, 'Checked and reworded');
+    expect(edited.deliveryUncertain).toBe(true);
+    // A later definite refusal does not clear the earlier doubt.
+    f.send.mockRejectedValueOnce(new Error('ordinary'));
+    await expect(confirm((await review(edited)).token)).rejects.toThrow('ordinary');
+    expect(saved()).toEqual([edited]);
+    await confirm((await review(edited)).token);
+    expect(saved()).toEqual([]);
+  });
+
+  it('keeps and marks a draft that reached only some recipients', async () => {
+    const note = await draft('@Scout @Owner please', { picks: [scout] });
+    const failing = vi.fn().mockRejectedValue(new Error('gone'));
+    mocks.runtime.mockImplementation((id: string) => ({ agentId: id, kind: 'chat', getState: () => 'idle', isRunning: () => true, sendMessage: id === 'scout' ? failing : f.send }));
+    const preview = await review(note);
+    expect(preview.draftRecipients).toEqual(['Scout (Web)', 'Owner']);
+    const { deliveries } = await confirm(preview.token);
+    expect(deliveries?.map(item => item.status)).toEqual(['unavailable', 'delivered']);
+    expect(saved()).toEqual([expect.objectContaining({ id: note.id, deliveryUncertain: true })]);
+  });
+
+  it('reports a completed send even if removing the draft fails, leaving it marked', async () => {
+    const note = await draft();
+    const { token } = await review(note);
+    f.send.mockImplementationOnce(async () => { diskFull = true; return { delivery: 'prompt' }; });
+    await expect(confirm(token)).resolves.toMatchObject({ deliveries: [{ status: 'delivered' }] });
+    diskFull = false;
+    host();
+    expect(saved()).toEqual([expect.objectContaining({ id: note.id, deliveryUncertain: true })]);
+  });
+
+  it.each([
+    { state: 'a picked agent was renamed', text: '@Scout look', picks: [scout], code: 'recipients',
+      change: () => targets().map(item => (item.agentId === 'scout' ? { ...item, name: 'Ranger' } : item)) },
+    { state: 'a picked agent is gone', text: '@Scout look', picks: [scout], code: 'recipients', change: () => targets().slice(0, 1) },
+    { state: 'a typed name gained a namesake', text: '@Scout look', picks: [], code: 'ambiguous',
+      change: () => [...targets(), { agentId: 'scout-2', name: 'Scout', kind: 'agent' as const, running: true }] },
+    { state: 'a typed name started to match', text: '@Later look', picks: [], code: 'recipients',
+      change: () => [...targets(), { agentId: 'later', name: 'Later', kind: 'agent' as const, running: true }] },
+  ])('sends nothing when $state after review', async ({ text, picks, change, code }) => {
+    const note = await draft(text, { picks });
+    const { token } = await review(note);
+    available = change();
+    await expect(confirm(token)).rejects.toThrow(code);
+    expect(f.send).not.toHaveBeenCalled();
+    expect(pins()).toEqual([]);
+    expect(saved()).toEqual([note]);
+  });
+
+  it('asks for a disambiguation or a Dispatcher before it will review', async () => {
+    const note = await draft('@Scout look');
+    const assigned = await draft('For triage', { assignToDispatcher: true });
+    await expect(review(assigned)).rejects.toThrow('recipients');
+    available = [...targets(), { agentId: 'scout-2', name: 'Scout', kind: 'agent', running: true }];
+    await expect(review(note)).rejects.toThrow('ambiguous');
+    const picked = f.manager.saveDraft(f.owner, 'view', { ...body('@Scout look', { picks: [scout] }), id: note.id, revision: note.revision });
+    expect((await review(picked)).draftRecipients).toEqual(['Scout (Web)']);
+  });
+
+  it('keeps a reply on its own thread, and keeps the draft if that thread is gone', async () => {
+    await confirm((await review(await draft('Original'))).token);
+    const [thread] = pins();
+    const reply = f.manager.saveDraft(f.owner, 'view', { ...body('Follow-up'), threadId: thread.id });
+    expect(reply).toMatchObject({ threadId: thread.id, anchor: thread.anchor });
+    const preview = await review(reply);
+    expect(preview.payload).toMatch(/^Clubhouse artifact comment\nFollow-up\n/);
+    expect(preview.payload).toContain(thread.id);
+    expect(preview.image).toMatch(/^data:image/);
+    await confirm(preview.token);
+    expect(pins()).toHaveLength(1);
+    expect(pins()[0].replies).toEqual([expect.objectContaining({ body: 'Follow-up' })]);
+    expect(saved()).toEqual([]);
+
+    const orphan = f.manager.saveDraft(f.owner, 'view', { ...body('Too late'), threadId: thread.id });
+    (f.manager as unknown as { commentStore(identity: unknown): AgentArtifactComments }).commentStore(f.view.identity).clear();
+    await expect(review(orphan)).rejects.toThrow('not-found');
+    expect(saved()).toEqual([orphan]);
+  });
+
+  it.each(['missing', 'changed', 'moving'] as const)('reviews text only, and says so, when the spot is %s', async state => {
+    const note = await draft();
+    f.capture.mockClear();
+    if (state === 'moving') {
+      f.capture.mockImplementationOnce(async () => {
+        world().mockResolvedValue({ ...anchor, rect: { ...anchor.rect, y: 75 } });
+        return f.raster;
+      });
+    } else world().mockResolvedValue(state === 'missing' ? null : { ...anchor, textQuote: 'Edited' });
+    const preview = await review(note);
+    expect(preview.image).toBeUndefined();
+    expect(preview.imageOmission).toBe('Picture omitted because the comment spot is unavailable.');
+    expect(f.capture).toHaveBeenCalledTimes(state === 'moving' ? 1 : 0);
+    await confirm(preview.token);
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(preview.payload, expect.anything());
+  });
+
+  it('refuses a review whose document was replaced while finding the spot', async () => {
+    const note = await draft();
+    world().mockImplementationOnce(async () => { f.view.sandbox.documentGeneration = 'replacement'; return anchor; });
+    await expect(review(note)).rejects.toThrow('stale');
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it('removes drafts on Clear, voids reviews and denies the old view', async () => {
+    const note = await draft();
+    const { token } = await review(note);
+    await f.manager.clear('report');
+    expect(draftFiles()).toEqual([]);
+    expect(saved).toThrow('denied');
+    await expect(confirm(token)).rejects.toThrow('confirmation');
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it('cleans up only stranded saves of this artifact after a draft write was interrupted', async () => {
+    await draft();
+    const prefix = path.join(root, `.${path.basename(draftFile())}.tmp-`);
+    const copy = prefix + '987-2';
+    const sibling = path.join(root, '.drafts-another.json.tmp-987-2');
+    for (const file of [copy, sibling, prefix + '987-2.extra', prefix + '0-2']) fs.writeFileSync(file, 'keep separate');
+    // One valid name belongs to a directory, and another to a multiply linked file.
+    fs.mkdirSync(prefix + '987-3');
+    fs.linkSync(sibling, prefix + '987-4');
+    if (process.platform !== 'win32') fs.symlinkSync(sibling, prefix + '987-5');
+    fs.unlinkSync(draftFile()); // The temp may be the only copy left.
+    await f.manager.clear('report');
+    expect(fs.existsSync(copy)).toBe(false);
+    for (const file of [sibling, prefix + '987-2.extra', prefix + '0-2', prefix + '987-4']) {
+      expect(fs.readFileSync(file, 'utf8')).toBe('keep separate');
+    }
+    expect(fs.lstatSync(prefix + '987-3').isDirectory()).toBe(true);
+    if (process.platform !== 'win32') expect(fs.lstatSync(prefix + '987-5').isSymbolicLink()).toBe(true);
+  });
+  it('refuses another window writing words back while Clear closes views', async () => {
+    const note = await draft();
+    const other = secondWindow();
+    let closed!: () => void;
+    f.view.sandbox.close.mockImplementationOnce(() => new Promise<void>(resolve => { closed = resolve; }));
+    const clearing = f.manager.clear('report');
+    expect(() => f.manager.saveDraft(other, 'other', { ...body(note.text), id: note.id, revision: note.revision })).toThrow('busy');
+    expect(() => f.manager.drafts(other, 'other')).toThrow('busy');
+    closed();
+    await clearing;
+    expect(draftFiles()).toEqual([]);
+  });
+
+  it('writes nothing back when Clear runs during a send', async () => {
+    const note = await draft();
+    const { token } = await review(note);
+    f.send.mockImplementationOnce(async (_payload, options) => {
+      await f.manager.clear('report');
+      options.beforeInput();
+      return { delivery: 'prompt' };
+    });
+    await expect(confirm(token)).rejects.toThrow('denied');
+    expect(draftFiles()).toEqual([]);
+    expect(pins()).toEqual([]);
+  });
+
+  it('refuses a view opened before the last Clear, and reads a leftover file from before it as empty', async () => {
+    await draft();
+    const file = draftFile(), before = fs.readFileSync(file);
+    f.manager.store(f.view.identity).clear();
+    expect(saved).toThrow('stale');
+    fs.writeFileSync(file, before, { mode: 0o600 });
+    host();
+    expect(saved()).toEqual([]);
+  });
+
+  it('leaves comments alone when the drafts file cannot be read, and Clear still removes it', async () => {
+    await confirm((await review(await draft('Sent'))).token);
+    await draft('Unsent');
+    fs.writeFileSync(draftFile(), 'not json');
+    host();
+    expect(saved).toThrow('private-storage');
+    expect(pins()).toHaveLength(1);
+    await f.manager.clear('report');
+    expect(draftFiles()).toEqual([]);
+  });
+
+  it('counts draft bytes on the local storage row only', async () => {
+    expect(f.manager.storage()).toEqual([expect.objectContaining({ draftBytes: 0, commentBytes: 2 })]);
+    await draft();
+    expect(f.manager.storage()).toEqual([expect.objectContaining({ draftBytes: fs.statSync(draftFile()).size, commentBytes: 2 })]);
   });
 });

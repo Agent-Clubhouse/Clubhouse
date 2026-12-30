@@ -108,7 +108,6 @@ function ArtifactCommentMessage({ comment, text, content, expansionKey }: {
   return (
     <div className="max-w-full min-w-0 rounded-lg border border-surface-1 bg-ctp-mantle px-3 py-2 space-y-1.5 text-[13px]" data-testid="chat-artifact-comment" role="group" aria-label={`Artifact comment on ${reference}`}>
       <div className="flex flex-wrap items-baseline gap-x-2">
-        <span className="text-xs text-ctp-subtext0">Artifact title</span>
         <bdi className="font-medium text-ctp-text wrap-anywhere">{title}</bdi>
         <span className="text-xs text-ctp-subtext0">Version {comment.version}</span>
       </div>

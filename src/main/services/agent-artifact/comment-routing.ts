@@ -10,7 +10,7 @@ import { parseArtifactMentionsDetailed } from '../../../shared/agent-artifact-or
 import { parseAgentAddress } from '../../../shared/agent-address';
 import { isDisposedAgent } from '../../../shared/agent-helpers';
 import { DEFAULT_DISPATCHER_NAME } from '../../../shared/dispatcher-name';
-import type { ContentBlock, RoutedMessagePart } from '../../../shared/chat';
+import { isChatNonAdmissionError, type ContentBlock, type RoutedMessagePart } from '../../../shared/chat';
 import * as agentRuntime from '../agent-runtime';
 import { discardStagedAttachment, resolveAttachments, stageAttachmentData } from '../agent-runtime/chat-attachments';
 import { isAgentWaitingError, mayHaveLanded } from '../agent-runtime/terminal-input-guard';
@@ -466,10 +466,19 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
       }
     }
 
+    // A wake can still fail while recording or announcing input it already sent.
+    // Only a successful input gate creates this doubt, never the earlier launch checks.
+    let inputAdmitted = false;
+    const uncertainWake = () => {
+      unconfirmedCount++;
+      outcomes.push({ agentId: target.agentId, name: target.name, status: 'unconfirmed', reason: 'delivery_unconfirmed' });
+    };
     const recordWakeOutcome = (parsed: ReturnType<typeof parseWakeToolResult>) => {
       if (parsed.ok) {
         deliveredCount++;
         outcomes.push({ agentId: target.agentId, name: target.name, status: parsed.woke ? 'woken_and_delivered' : 'delivered' });
+      } else if (inputAdmitted) {
+        uncertainWake();
       } else if (parsed.waiting) {
         if (firstError === undefined) firstError = new Error(AGENT_ARTIFACT_AGENT_WAITING);
         outcomes.push({ agentId: target.agentId, name: target.name, status: 'waiting', reason: AGENT_ARTIFACT_AGENT_WAITING });
@@ -489,7 +498,7 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
       const getDispatcherChatPath = deps.getDispatcherChatPath ?? dispatcher?.getDispatcherChatPath;
 
       const targetIsDispatcher = target.kind === 'dispatcher' || !!isDispatcherIdentity?.(target.agentId);
-      const admission = () => {
+      const admission: NonNullable<Parameters<CommentRoutingDeps['wakeWiredAgent']>[0]['admission']> = (_location, context) => {
         if (targetIsDispatcher && isDispatcherEnabled && !isDispatcherEnabled()) return false;
         if (request.beforeInput) {
           try { request.beforeInput(); } catch {
@@ -497,6 +506,7 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
             return false;
           }
         }
+        if (context?.stage === 'input') inputAdmitted = true;
         return true;
       };
 
@@ -559,9 +569,8 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
       recordWakeOutcome(parseWakeToolResult(wakeResult));
     } catch (error) {
       // telemetry-exempt: guarded wake failure is captured in bounded outcome without leaking host paths.
-      if (mayHaveLanded(error)) {
-        unconfirmedCount++;
-        outcomes.push({ agentId: target.agentId, name: target.name, status: 'unconfirmed', reason: 'delivery_unconfirmed' });
+      if (mayHaveLanded(error) || (inputAdmitted && !isChatNonAdmissionError(error) && !isAgentWaitingError(error))) {
+        uncertainWake();
       } else if (isAgentWaitingError(error)) {
         const waitingError = new Error(AGENT_ARTIFACT_AGENT_WAITING);
         if (firstError === undefined) firstError = waitingError;

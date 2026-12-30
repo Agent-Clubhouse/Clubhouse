@@ -1,5 +1,6 @@
 import type { Rectangle, WebContents } from 'electron';
-import { AGENT_ARTIFACT_COMMENT_CAPS, type AgentArtifactCommentOptions } from '../../shared/agent-artifact-types';
+import { AGENT_ARTIFACT_COMMENT_CAPS, type AgentArtifactCommentOptions, type AgentArtifactDraftWrite } from '../../shared/agent-artifact-types';
+import { closedRecord, either, isBoolean, line, listOf, text, whole } from '../../shared/shapes';
 import { IPC } from '../../shared/ipc-channels';
 import { artifactHostInput } from '../services/agent-artifact/host-input';
 import type { AgentArtifactManager } from '../services/agent-artifact/manager';
@@ -57,6 +58,24 @@ const optionalCommentOptions: ArgValidator<AgentArtifactCommentOptions | undefin
   return out;
 };
 
+// Keep draft text out of diagnostics. No page data, sender, recipient list or delivery state
+// crosses this boundary from a caller. The manager verifies mention spans and view ownership.
+const isPick = closedRecord({ agentId: line(256), name: text(256, 1), start: whole(0, 1999) });
+const draftFields = {
+  text: text(2000),
+  picks: listOf(isPick, AGENT_ARTIFACT_COMMENT_CAPS.mentionsPerMessage),
+  assignToDispatcher: isBoolean,
+};
+const isDraftWrite = either(
+  closedRecord({ ...draftFields, id: line(256), revision: line(256) }),
+  either(closedRecord({ ...draftFields, observationToken: line(256) }), closedRecord({ ...draftFields, threadId: line(256) })),
+);
+const draftWrite: ArgValidator<AgentArtifactDraftWrite> = value => {
+  if (!isDraftWrite(value) || (!('id' in value) && !value.text.length)
+    || Object.keys(value.picks).length !== value.picks.length) throw new Error('agent-artifact:comment');
+  return value;
+};
+
 const loadManager = lazyService(() => import(/* webpackChunkName: "agent-artifact-manager" */ '../services/agent-artifact/manager'));
 
 function handleArtifact<Args extends unknown[]>(
@@ -86,6 +105,10 @@ export function registerAgentArtifactHandlers(): void {
   handleArtifact(IPC.AGENT_ARTIFACT.CLOSE, [id], (manager, owner, view) => manager.close(owner, view));
   handleArtifact(IPC.AGENT_ARTIFACT.CONSENT, [id, booleanArg()], (manager, owner, view, enabled) => manager.consent(owner, view, enabled));
   handleArtifact(IPC.AGENT_ARTIFACT.OBSERVE, [id, coordinate, coordinate], (manager, owner, view, x, y) => manager.observe(owner, view, x, y));
+  handleArtifact(IPC.AGENT_ARTIFACT.DRAFTS, [id], (manager, owner, view) => manager.drafts(owner, view));
+  handleArtifact(IPC.AGENT_ARTIFACT.SAVE_DRAFT, [id, draftWrite], (manager, owner, view, input) => manager.saveDraft(owner, view, input));
+  handleArtifact(IPC.AGENT_ARTIFACT.REMOVE_DRAFT, [id, id, id], (manager, owner, view, draftId, revision) => manager.removeDraft(owner, view, draftId, revision));
+  handleArtifact(IPC.AGENT_ARTIFACT.PREVIEW_DRAFT, [id, id, id], (manager, owner, view, draftId, revision) => manager.previewDraft(owner, view, draftId, revision));
   handleArtifact(IPC.AGENT_ARTIFACT.PREVIEW_COMMENT, [id, id, stringArg({ maxLength: 8192 }), optionalCommentOptions], (manager, owner, view, observationToken, comment, options) =>
     manager.preview(owner, view, options === undefined ? { observationToken, comment } : { observationToken, comment, options }));
   handleArtifact(IPC.AGENT_ARTIFACT.PREVIEW_REPLY, [id, id, stringArg({ maxLength: 8192 }), optionalCommentOptions], (manager, owner, view, threadId, comment, options) =>

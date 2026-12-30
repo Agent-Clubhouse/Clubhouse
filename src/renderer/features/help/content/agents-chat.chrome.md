@@ -73,6 +73,12 @@ A file path in a message becomes a chip. Click it to preview the file. Markdown 
 
 Right-click for **Copy link address**, **Copy file path** or **Copy image**.
 
+## Sending feedback on an artifact
+
+When a comment or reply says **Not sent yet**, Clubhouse has saved it on this computer. Choose **Review & send** to see what will go to each recipient. Check the message and any picture, then choose **Confirm & Send** to send it.
+
+You can close the card and find the note later in **Drafts**, even if you switch versions. If Clubhouse warns that a send may have reached someone, check their chat before trying again.
+
 ## Where media goes
 
 Clubhouse keeps chat images on this computer. When they pass 1 GiB in all, it removes the ones used least recently, but never one from the last 10 minutes. Deleting an agent removes its media, and an image that's gone shows as unavailable.

@@ -287,6 +287,29 @@ describe.skipIf(process.platform === 'win32')('an artifact from publishing to de
     });
     const answer = (artifactId: string) => manager.store(manager.list().find((row) => row.artifactId === artifactId)!).get('answer');
 
+    it('shares a draft scope across versions and windows until Clear or recreation', async () => {
+      const first = windowOwner(7), second = windowOwner(8);
+      const { draftScope, view } = await manager.open(first, 'report', 1);
+      expect(draftScope).toEqual(expect.any(String));
+      const other = await manager.open(first, 'other', 1);
+      expect(other.draftScope).not.toBe(draftScope);
+      write('<h1>Two</h1>');
+      await publish();
+      expect((await manager.open(second, 'report', 2)).draftScope).toBe(draftScope);
+
+      await manager.clear('report');
+      expect(() => manager.drafts(first, view)).toThrow('denied');
+      const cleared = await manager.open(first, 'report', 1);
+      expect(cleared.draftScope).not.toBe(draftScope);
+      expect((await manager.open(second, 'other', 1)).draftScope).toBe(other.draftScope);
+
+      await manager.deleteSnapshots('report');
+      await publish();
+      const replacement = await manager.open(first, 'report', 1);
+      expect([draftScope, cleared.draftScope]).not.toContain(replacement.draftScope);
+      expect(manager.drafts(first, replacement.view)).toEqual([]);
+    });
+
     it('clears one artifact: its data goes, its pages close, its versions stay', async () => {
       const windows = [windowOwner(7), windowOwner(8)];
       for (const owner of windows) await manager.open(owner, 'report', 1);

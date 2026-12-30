@@ -3,6 +3,8 @@ export const AGENT_ARTIFACT_IPC = {
   DOCUMENT: 'agent-artifact:document', DATA: 'agent-artifact:data', DELTA: 'agent-artifact:delta',
   LIST: 'agent-artifact:list', OPEN: 'agent-artifact:open', CLOSE: 'agent-artifact:close',
   CONSENT: 'agent-artifact:consent', OBSERVE: 'agent-artifact:observe',
+  DRAFTS: 'agent-artifact:drafts', SAVE_DRAFT: 'agent-artifact:save-draft',
+  REMOVE_DRAFT: 'agent-artifact:remove-draft', PREVIEW_DRAFT: 'agent-artifact:preview-draft',
   PREVIEW_COMMENT: 'agent-artifact:preview-comment', PREVIEW_REPLY: 'agent-artifact:preview-reply',
   PREVIEW_CHANGES: 'agent-artifact:preview-changes', MENTION_TARGETS: 'agent-artifact:mention-targets',
   SET_BOUNDS: 'agent-artifact:set-bounds', STATUS: 'agent-artifact:status',

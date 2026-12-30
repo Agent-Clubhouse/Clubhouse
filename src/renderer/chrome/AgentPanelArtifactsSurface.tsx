@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
-import { AGENT_ARTIFACT_AGENT_WAITING, type AgentArtifactCommentOptions, type AgentArtifactConfirmation, type AgentArtifactConfirmResult, type AgentArtifactMentionTarget, type AgentArtifactStatus, type AgentArtifactMetadata, type AgentArtifactObservation, type AgentArtifactPin } from '../../shared/agent-artifact-types';
+import { AGENT_ARTIFACT_AGENT_WAITING, type AgentArtifactConfirmation, type AgentArtifactConfirmResult, type AgentArtifactMentionTarget, type AgentArtifactStatus, type AgentArtifactMetadata, type AgentArtifactObservation, type AgentArtifactPin } from '../../shared/agent-artifact-types';
 import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore, type AgentPanelScope, type SurfaceTabs } from './agentPanelStore';
 import { sortArtifactsByRecent } from '../../shared/agent-artifact-ordering';
 import { artifactPanelTitle } from '../../shared/agent-panel-mcp';
 import { ArtifactToolbar, type ArtifactMenu } from './ArtifactToolbar';
-import { ArtifactCommentCard, ArtifactPinMarkers, deliveryNotice } from './ArtifactCommentCard';
+import { ArtifactCommentCard, ArtifactPinMarkers, deliveryNotice, type ArtifactDraftEditor } from './ArtifactCommentCard';
+import { artifactDraftStore, draftStatusLabel, reviewedDraft, useArtifactDrafts, type ArtifactDraftItem, type ArtifactDraftStore, type ReviewedArtifactDraft } from './useArtifactDrafts';
 import { useDispatcherStore } from '../features/dispatcher/dispatcherStore';
 import { useArtifactViewport } from './useArtifactViewport';
 import { tel } from '../telemetry';
@@ -13,17 +14,23 @@ import { EmptyState } from '../components/EmptyState';
 import { ipcErrorMessage } from '../utils/ipc-error';
 
 const report = (error: unknown) => tel.exception(error, { handled: true });
+const draftKeyFor = (scopeKey: string, artifactId: string) => `${scopeKey}\n${artifactId}`;
+/** A stuck draft write must not keep a view open for good. */
+const DRAFT_CLOSE_WAIT_MS = 5000;
+const failedAction = 'This action could not complete. Review again; the artifact may have changed or its agent may be unavailable.';
 
 /** Host chrome renders trusted native pixels; the artifact never enters the app DOM. */
 export function AgentPanelArtifactsSurface({ scope, active = true, overlay = false, canSplit = true }: { scope: AgentPanelScope; active?: boolean; overlay?: boolean; canSplit?: boolean }) {
   const api = window.clubhouse.agentArtifact;
-  const panel = useAgentPanelStore(s => s.panels[panelScopeKey(scope)] ?? DEFAULT_PANEL);
+  const scopeKey = panelScopeKey(scope);
+  const panel = useAgentPanelStore(s => s.panels[scopeKey] ?? DEFAULT_PANEL);
   const tabs = panel.innerTabs.artifacts;
   const requested = tabs?.tabs.find(tab => tab.id === tabs.activeTab);
   const [artifacts, setArtifacts] = useState<AgentArtifactMetadata[]>([]);
   const [selection, setSelection] = useState<{ id: string; version: number } | null>(null);
   const [reload, setReload] = useState(0);
-  const [view, setView] = useState<string | null>(null);
+  const [opened, setOpened] = useState<{ view: string; id: string; version: number; store: ArtifactDraftStore } | null>(null);
+  const view = opened?.view ?? null;
   const [status, setStatus] = useState<AgentArtifactStatus | null>(null);
   const [pins, setPins] = useState<AgentArtifactPin[]>([]);
   const [menu, setMenu] = useState<ArtifactMenu | null>(null);
@@ -33,6 +40,13 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
   const [targets, setTargets] = useState<AgentArtifactMentionTarget[] | null>(null);
   const [draft, setDraft] = useState(0);
   const [notice, setNotice] = useState('');
+  /** The draft being edited, once typed in or opened from the list. */
+  const [draftKey, setDraftKey] = useState<string | null>(null);
+  const [draftsFor, setDraftsFor] = useState<typeof opened>(null);
+  const [pinsRead, setPinsRead] = useState(false);
+  const pendingDraft = useRef<{ id: string; version: number; key: string } | null>(null);
+  const placing = useRef<string | null>(null);
+  const reviewed = useRef<{ key: string; draft: ReviewedArtifactDraft } | null>(null);
   // Bumped whenever open cards are dismissed, so a late preview cannot bring one back.
   const cardSession = useRef(0);
   const pinRequest = useRef(0);
@@ -51,9 +65,22 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
   const showPins = menu === 'pins';
   const activePin = pins.find(pin => pin.id === activePinId);
   const selected = artifacts.find(row => row.artifactId === selection?.id);
+  const store = opened?.store ?? null;
+  const drafts = useArtifactDrafts(store);
+  const heldDraft = drafts.find(item => item.key === draftKey);
+  // The draft card stays open even when its live spot or thread is gone.
+  const draftCard = !!heldDraft;
+  const threadDraft = activePinId ? drafts.find(item => item.threadId === activePinId && item.version === opened?.version) : undefined;
+  const editorKey = heldDraft?.key ?? (activePinId ? threadDraft?.key ?? `thread:${activePinId}:${opened?.version}`
+    : observation ? `observation:${observation.token}` : null);
+  const entry = drafts.find(item => item.key === editorKey);
+  // Replies are saved per version, so one written earlier is only named here.
+  const olderReply = activePinId && opened
+    ? drafts.find(item => item.threadId === activePinId && item.version < opened.version && selected?.versions.includes(item.version)) : undefined;
+  useEffect(() => store && editorKey ? store.hold(editorKey) : undefined, [store, editorKey]);
   const unavailable = useCallback(() => setError('Artifact view is unavailable. Reopen its version to retry.'), []);
   const frame = useArtifactViewport(viewport, view, active,
-    !!(menu || commentMode || observation || preview || activePinId || consentPending || busy), unavailable);
+    !!(menu || commentMode || observation || preview || activePinId || draftCard || consentPending || busy), unavailable);
 
   useEffect(() => {
     if (!active || scope.hostId !== 'local') return;
@@ -98,23 +125,36 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
 
   useEffect(() => {
     consentRequest.current += 1; setConsentPending(null);
-    setMenu(null); setCommentMode(false); setBusy(false); setView(null); currentView.current = null; setStatus(null); setPins([]); setPreview(null); setObservation(null); setActivePinId(null); setNotice(''); setConsent(false); setError('');
+    setMenu(null); setCommentMode(false); setBusy(false); setOpened(null); currentView.current = null; setStatus(null); setPins([]); setPreview(null); setObservation(null); setActivePinId(null); setNotice(''); setConsent(false); setError('');
+    setDraftKey(null); setPinsRead(false); placing.current = null;
     if (!selection || scope.hostId !== 'local') return;
     let cancelled = false;
     let owned: string | null = null;
+    let writer: ArtifactDraftStore | null = null;
     lifecycle.current = lifecycle.current.then(async () => {
       if (cancelled) return;
-      const opened = await api.open(selection.id, selection.version); owned = opened.view;
-      if (!cancelled) { generation.current = opened.documentGeneration; currentView.current = opened.view; setView(opened.view); }
+      const shown = await api.open(selection.id, selection.version); owned = shown.view;
+      if (!cancelled) {
+        // Only a current open binds the drafts: a late answer may carry data that was since cleared.
+        writer = artifactDraftStore(api, draftKeyFor(scopeKey, selection.id), shown.draftScope);
+        generation.current = shown.documentGeneration; currentView.current = shown.view;
+        setOpened({ view: shown.view, id: selection.id, version: selection.version, store: writer });
+      }
     }).catch(() => {
       // telemetry-exempt: bounded host-view failure; private source is never logged.
       if (!cancelled) setError('Unable to open this artifact version.');
     });
     return () => {
       cancelled = true; consentRequest.current += 1;
-      lifecycle.current = lifecycle.current.then(async () => { if (owned) await api.close(owned); }).catch(report);
+      lifecycle.current = lifecycle.current.then(async () => {
+        if (!owned) return;
+        // Draft writes need their view, so they finish before it closes.
+        const writes = writer?.pending(owned);
+        if (writes) await Promise.race([writes, new Promise(done => window.setTimeout(done, DRAFT_CLOSE_WAIT_MS))]);
+        await api.close(owned);
+      }).catch(report);
     };
-  }, [api, scope.hostId, scope.projectId, scope.agentId, selection?.id, selection?.version, reload]);
+  }, [api, scopeKey, scope.hostId, scope.projectId, scope.agentId, selection?.id, selection?.version, reload]);
 
   // Poll only the small owner-bound status. Native composition needs no pixel or input loop.
   useEffect(() => {
@@ -148,7 +188,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     const value = await api.pins(id);
     if (currentView.current !== id || request < appliedPins.current) return null;
     appliedPins.current = request;
-    setPins(value);
+    setPins(value); setPinsRead(true);
     setActivePinId(open => open && value.some(pin => pin.id === open) ? open : null);
     return value;
   }, [api]);
@@ -171,7 +211,33 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [loadPins, view, active, showPins, activePinId, commentMode, consentPending]);
 
-  const composing = !!(observation || activePinId);
+  // Read on opening the view, on returning to the panel and around the drafts list.
+  const listingDrafts = menu === 'drafts';
+  useEffect(() => {
+    if (!opened || !store || !active || consentPending) return;
+    let cancelled = false;
+    void store.load(opened.view).then(read => {
+      if (cancelled) return;
+      setDraftsFor(opened);
+      if (!read) setError('Clubhouse can’t read drafts. Copy any unsaved text and check folder access before reopening.');
+    });
+    return () => { cancelled = true; };
+  }, [opened, store, active, listingDrafts, consentPending]);
+
+  const showDraft = useCallback((item: ArtifactDraftItem) => {
+    setDraftKey(item.key);
+    if (item.threadId) setActivePinId(item.threadId);
+  }, []);
+  // A draft from another version is shown once that version and its drafts are open.
+  useEffect(() => {
+    const wanted = pendingDraft.current;
+    if (!wanted || !opened || draftsFor !== opened || opened.id !== wanted.id || opened.version !== wanted.version) return;
+    pendingDraft.current = null;
+    const item = drafts.find(draftItem => draftItem.key === wanted.key);
+    if (item) showDraft(item);
+  }, [opened, draftsFor, drafts, showDraft]);
+
+  const composing = !!(observation || activePinId || draftCard);
   useEffect(() => {
     if (!composing || !active) return;
     let cancelled = false;
@@ -182,10 +248,16 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     return () => { cancelled = true; };
   }, [api, active, composing]);
 
-  const run = async (action: (id: string, live: () => boolean) => Promise<void>) => {
+  const run = async (action: (id: string, live: () => boolean) => Promise<void>, fallback = failedAction) => {
     if (!view || busy || consentPending) return;
     const id = view, session = cardSession.current; setBusy(true); setError('');
-    try { await action(id, () => currentView.current === id && cardSession.current === session); }
+    const live = () => currentView.current === id && cardSession.current === session;
+    try {
+      // Observing and approving replace host state that a draft write may still need.
+      const writes = store?.pending(id);
+      if (writes) { await writes; if (!live()) return; }
+      await action(id, live);
+    }
     catch (failure) {
       // telemetry-exempt: confirmation can fail closed on stale data or stopped runtime. The error's own text is never shown.
       if (currentView.current === id) {
@@ -195,33 +267,83 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
           ? 'The agent is waiting for an answer in its terminal, so nothing was sent. Answer it there first, then send again.'
           : reason === 'agent-artifact:ambiguous'
             ? 'More than one agent has that name, so nothing was sent. Pick one from the @ list, then review again.'
-            : 'This action could not complete. Review again; the artifact may have changed or its agent may be unavailable.');
+            : reason === 'agent-artifact:recipients'
+              ? 'The recipients changed. Pick the @mentions again or untick Assign to Dispatcher if it’s unavailable, then review.'
+              : fallback);
       }
     } finally { if (currentView.current === id) setBusy(false); }
   };
-  const closeCard = () => { cardSession.current += 1; setPreview(null); setObservation(null); setActivePinId(null); setNotice(''); };
+  const closeCard = () => {
+    cardSession.current += 1; pendingDraft.current = null; placing.current = null;
+    setPreview(null); setObservation(null); setActivePinId(null); setDraftKey(null); setNotice('');
+  };
   const openPin = (id: string) => { closeCard(); setError(''); setActivePinId(id); };
-  const review = (text: string, options?: AgentArtifactCommentOptions): Promise<void> => run(async (id, live) => {
+  // Nothing is sent from here: the host previews the saved revision, and only Confirm sends it.
+  const review = (): Promise<void> => run(async (id, live) => {
     setNotice('');
-    const extra: [AgentArtifactCommentOptions?] = options ? [options] : [];
-    const value = activePinId ? await api.previewReply(id, activePinId, text, ...extra)
-      : observation ? await api.previewComment(id, observation.token, text, ...extra) : null;
-    if (value && live()) setPreview(value);
+    if (!store || !editorKey) return;
+    const item = await store.settle(editorKey, id);
+    // Copied before the preview: the draft can be edited while a slow send is under way.
+    const snapshot = item && reviewedDraft(item);
+    if (!item || !snapshot || !live()) return;
+    try {
+      const value = await api.previewDraft(id, snapshot.id, snapshot.revision);
+      if (value && live()) { reviewed.current = { key: item.key, draft: snapshot }; setPreview(value); }
+    } catch (failure) {
+      await store.load(id);
+      throw failure;
+    }
   });
-  const confirm = (): Promise<void> => run(async (id, live) => {
-    if (!preview) return;
-    const result = await api.confirm(preview.token) as AgentArtifactConfirmResult | undefined;
-    if (currentView.current !== id) return;
-    // It is sent. A failed refresh below must never ask the person to send it again.
-    const problems = deliveryNotice(result?.deliveries);
-    const updated = await loadPins(id).catch((): null => null); // telemetry-exempt: pins are read again when next shown.
-    if (currentView.current !== id) return;
-    setPreview(null); setObservation(null); setNotice(problems); setDraft(value => value + 1);
-    if (activePinId || !live()) return;
-    setCommentMode(false);
-    const saved = result?.threadId;
-    if (problems && saved && updated?.some(pin => pin.id === saved)) setActivePinId(saved);
+  const confirm = (): Promise<void> => {
+    const shown = preview?.kind === 'comment' ? reviewed.current : null;
+    return run(async (id, live) => {
+      if (!preview) return;
+      let result: AgentArtifactConfirmResult | undefined;
+      try { result = await api.confirm(preview.token) as AgentArtifactConfirmResult | undefined; }
+      catch (failure) {
+        // The host says whether the draft survived and whether delivery is in doubt.
+        await store?.reload(id);
+        throw failure;
+      }
+      // It is sent. A failed refresh below must never ask the person to send it again.
+      const problems = deliveryNotice(result?.deliveries);
+      let kept = '';
+      if (store) {
+        if (shown && !problems) store.sent(shown.key, shown.draft);
+        const read = await store.reload(id);
+        if (shown && problems) {
+          if (!read) store.markUncertain(shown.key);
+          const item = store.get(shown.key);
+          if (item) kept = ` Your draft is kept. ${item.uncertain ? 'Check first: sending' : 'Sending'} it again goes to everyone.`;
+        }
+      }
+      if (currentView.current !== id) return;
+      const updated = await loadPins(id).catch((): null => null); // telemetry-exempt: pins are read again when next shown.
+      if (currentView.current !== id) return;
+      setPreview(null); setObservation(null); setDraftKey(null); setNotice(problems + kept); setDraft(value => value + 1);
+      if (activePinId || !live()) return;
+      setCommentMode(false);
+      const saved = result?.threadId;
+      if (problems && saved && updated?.some(pin => pin.id === saved)) setActivePinId(saved);
+    }, shown ? 'This action could not complete. Check the thread before sending again: it would go to everyone.' : failedAction);
+  };
+  // Explicit removal only. An open thread stays open with an empty reply.
+  const removeDraft = (): Promise<void> => run(async (id, live) => {
+    if (!store || !editorKey) return;
+    if (!await store.remove(editorKey, id) || !live()) return;
+    setDraft(value => value + 1);
+    if (activePinId) setDraftKey(null); else closeCard();
   });
+  const openDraft = (key: string) => {
+    const item = drafts.find(draftItem => draftItem.key === key);
+    if (!item || !opened) return;
+    closeCard(); setCommentMode(false); setError('');
+    if (item.version === opened.version) showDraft(item);
+    else {
+      pendingDraft.current = { id: opened.id, version: item.version, key };
+      choose(opened.id, item.version);
+    }
+  };
   // Revocation bypasses the general action lock and supersedes any pending enable.
   const changeConsent = async (enabled: boolean) => {
     if (!view || (enabled && (busy || consentPending))) return;
@@ -230,6 +352,13 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     if (!enabled) setConsent(false);
     closeCard(); setCommentMode(false); setError('');
     try {
+      // Enabling waits for draft writes. Revoking never does: it only starts what can go first.
+      if (!enabled) store?.saveNow(id);
+      else {
+        const writes = store?.pending(id);
+        if (writes) await writes;
+        if (consentRequest.current !== request) return;
+      }
       const result = await api.consent(id, enabled);
       if (currentView.current === id && consentRequest.current === request) {
         setConsent(result.enabled);
@@ -261,8 +390,42 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
       : [...existing.tabs, { id, title: artifactPanelTitle(artifacts.find(row => row.artifactId === id)?.title), artifactId: id, version, changed: false }];
     useAgentPanelStore.getState().update(scope, { changed: { ...panel.changed, artifacts: nextTabs.some(tab => tab.changed) }, innerTabs: { ...panel.innerTabs, artifacts: { tabs: nextTabs, activeTab: id } } });
   };
+  const cardPin = activePin ?? (heldDraft?.threadId ? pins.find(pin => pin.id === heldDraft.threadId) : undefined);
+  const cardAnchor = observation?.anchor ?? cardPin?.anchor ?? entry?.anchor;
+  const orphaned = !!entry?.threadId && !cardPin;
+  const editor: ArtifactDraftEditor | undefined = store && opened && editorKey ? {
+    key: `${editorKey}:${entry?.epoch ?? 0}:${store.sends(editorKey)}`,
+    body: entry?.body,
+    heading: draftCard && !observation && !cardPin ? `Draft ${entry?.threadId ? 'reply' : 'comment'} · v${entry?.version}` : undefined,
+    reply: !!(activePinId || entry?.threadId),
+    loading: draftsFor !== opened,
+    status: entry?.state,
+    saveHint: entry?.saveHint,
+    uncertain: entry?.uncertain,
+    removeFailed: entry?.removeFailed,
+    blocked: store.retired ? 'This artifact’s saved data was cleared. Reopen the artifact.'
+      : entry?.afterSend ? 'Your earlier text was sent. This later text wasn’t. Copy it, then remove this draft.' : !orphaned ? undefined : pinsRead ? 'This thread is no longer available. Copy your text or remove the draft.' : 'Loading the thread…',
+    onChange: body => {
+      const anchor = observation?.anchor ?? cardPin?.anchor ?? entry?.anchor;
+      if (!anchor) return;
+      store.edit(editorKey, body, { view: opened.view, version: opened.version, anchor,
+        threadId: entry?.threadId ?? activePinId ?? undefined, observationToken: observation?.token });
+      setDraftKey(editorKey);
+    },
+    onRemove: entry ? () => { void removeDraft(); } : undefined,
+    onRetry: () => { void store.settle(editorKey, opened.view); },
+    onKeepMine: () => store.keepMine(editorKey, opened.view),
+    onUseSaved: () => store.useSaved(editorKey),
+    onPlace: entry && !entry.id && !entry.threadId ? () => {
+      const key = entry.key;
+      closeCard(); setCommentMode(true); placing.current = key;
+    } : undefined,
+  } : undefined;
+  const draftRows = drafts.map(item => ({ key: item.key, version: item.version, reply: !!item.threadId, text: item.body.text,
+    status: draftStatusLabel(item), available: !!selected?.versions.includes(item.version) }));
   return <div className="h-full flex flex-col min-h-0 min-w-0 text-sm">
-    <ArtifactToolbar artifacts={artifacts} selected={selected} version={selection?.version} choose={choose}
+    <ArtifactToolbar artifacts={artifacts} selected={selected} version={selection?.version}
+      choose={(id, version) => { pendingDraft.current = null; choose(id, version); }} drafts={draftRows} openDraft={openDraft}
       panel={panel} patch={patch => useAgentPanelStore.getState().update(scope, patch)} overlay={overlay} canSplit={canSplit}
       menu={active ? menu : null} setMenu={setMenu} ready={!!view} busy={busy} pins={pins} openPin={openPin} commentMode={commentMode}
       toggleComment={() => { setCommentMode(!commentMode); closeCard(); }}
@@ -278,8 +441,9 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     </div>}
     {scope.hostId !== 'local' ? <p className="p-4 text-sm text-ctp-subtext0">Artifacts are unavailable on this remote panel.</p>
       : !artifacts.length ? <div className="flex-1 flex items-center justify-center p-4"><EmptyState title="No artifacts yet" description="Your agent can publish a folder with artifact_show." /></div> : <>
-      {(status?.dirty || commentMode) && <div className="flex items-center gap-2 px-3 py-1 text-xs border-b border-surface-0 text-ctp-subtext0">
+      {(status?.dirty || commentMode || olderReply) && <div className="flex items-center gap-2 px-3 py-1 text-xs border-b border-surface-0 text-ctp-subtext0">
         {commentMode && <span>{pins.length ? 'Click the artifact to add a comment, or a number to open one.' : 'Click the artifact to add a comment.'}</span>}
+        {olderReply && <span className="min-w-0 break-words">A reply draft for this thread is on v{olderReply.version}. Open it from Drafts.</span>}
         {status?.dirty && <button type="button" className={panelButton + ' ml-auto'} disabled={busy || !!consentPending || composing || !!preview} onClick={() => void run(async (id, live) => { const value = await api.previewChanges(id); if (live()) setPreview(value); })}>Send changes</button>}
       </div>}
       {/* Its own stacking context, so cards and markers stay under the toolbar's menus. */}
@@ -288,15 +452,22 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
           if (!frame || !commentMode || menu || composing || preview || (event.target as Element).closest('[data-artifact-overlay]')) return;
           const coordinates = point(event);
           if (!coordinates) return;
-          void run(async (id, live) => { const value = await api.observe(id, coordinates.x, coordinates.y); if (live()) setObservation(value); });
+          void run(async (id, live) => {
+            const value = await api.observe(id, coordinates.x, coordinates.y);
+            if (!live()) return;
+            const key = placing.current;
+            placing.current = null;
+            if (value && key && store?.get(key)) { store.place(key, id, value.token, value.anchor); setDraftKey(key); }
+            else setObservation(value);
+          });
         }}>
         {frame && <img src={frame.image} alt="Artifact rendered in an isolated sandbox" draggable={false} className="w-full h-full object-cover object-left-top pointer-events-none" />}
         {!view && !error && <p className="p-4">Opening isolated artifact…</p>}
         {frame && (commentMode || activePinId) && <ArtifactPinMarkers pins={pins} version={selection?.version} frame={frame} activeId={activePinId}
           disabled={busy || !!observation || !!preview} onOpen={openPin} />}
-        {(observation || activePin || preview) && <ArtifactCommentCard key={observation?.token ?? activePinId ?? 'changes'} anchor={observation?.anchor ?? activePin?.anchor}
-          pin={activePin} frame={frame} targets={targets} dispatcherName={dispatcherName} preview={preview} busy={busy} notice={notice} draft={draft}
-          onReview={(text, options) => { void review(text, options); }} onConfirm={() => { void confirm(); }} onBack={() => setPreview(null)} onClose={closeCard} />}
+        {(observation || activePin || draftCard || preview) && <ArtifactCommentCard key={observation?.token ?? activePinId ?? draftKey ?? 'changes'} anchor={cardAnchor}
+          pin={cardPin} frame={frame} targets={targets} dispatcherName={dispatcherName} preview={preview} busy={busy} notice={notice} draft={draft} editor={editor}
+          onReview={() => { void review(); }} onConfirm={() => { void confirm(); }} onBack={() => setPreview(null)} onClose={closeCard} />}
       </div>
     </>}
   </div>;

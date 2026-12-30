@@ -10,6 +10,7 @@ vi.mock('electron', () => ({
 }));
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 const calls = {
+  drafts: vi.fn(), saveDraft: vi.fn(), removeDraft: vi.fn(), previewDraft: vi.fn(),
   list: vi.fn(() => []), open: vi.fn(async () => ({ view: 'v', documentGeneration: 'd' })),
   setBounds: vi.fn(), status: vi.fn(), clear: vi.fn(), frame: vi.fn(), input: vi.fn(), confirmations: { consume: vi.fn() },
   close: vi.fn(), consent: vi.fn(), observe: vi.fn(), preview: vi.fn(), previewReply: vi.fn(), mentionTargets: vi.fn(), pins: vi.fn(), storage: vi.fn(), deleteSnapshots: vi.fn(),
@@ -43,6 +44,23 @@ describe('artifact human IPC', () => {
     const guest = createMockHostEvent({ type: 'webview' });
     expect(() => handles.get(channels.SET_BOUNDS)!(guest, 'view', null)).toThrow(HOST_SENDER_REFUSED_ERROR);
     expect(() => handles.get(channels.STATUS)!(guest, 'view')).toThrow(HOST_SENDER_REFUSED_ERROR);
+    const draft = { observationToken: 'spot', text: 'unsent', picks: [], assignToDispatcher: false };
+    expect(() => handles.get(channels.DRAFTS)!(guest, 'view')).toThrow(HOST_SENDER_REFUSED_ERROR);
+    expect(() => handles.get(channels.SAVE_DRAFT)!(guest, 'view', draft)).toThrow(HOST_SENDER_REFUSED_ERROR);
+    for (const channel of [channels.REMOVE_DRAFT, channels.PREVIEW_DRAFT]) {
+      expect(() => handles.get(channel)!(guest, 'view', 'note', 'rev')).toThrow(HOST_SENDER_REFUSED_ERROR);
+      expect(() => handles.get(channel)!(event, 'view', 'note')).toThrow();
+      expect(() => handles.get(channel)!(event, 'view', 'note', '')).toThrow();
+    }
+    for (const extra of [
+      { text: '' }, { text: 'a'.repeat(2001) }, { observationToken: undefined }, { threadId: 'thread' },
+      { id: 'note', revision: 'rev' }, { anchor: {} }, { recipients: [] }, { authorName: 'fake' },
+      { assignToDispatcher: 1 }, { deliveryUncertain: false }, { image: 'pixels' }, { picks: Array(2) },
+      { picks: [{ agentId: 'a', name: 'a', start: -1 }] }, { picks: [{ agentId: 'a', name: 'a', start: 0, remote: true }] },
+      { picks: Array(17).fill({ agentId: 'a', name: 'a', start: 0 }) },
+    ]) expect(() => handles.get(channels.SAVE_DRAFT)!(event, 'view', { ...draft, ...extra })).toThrow('agent-artifact:comment');
+    expect(() => handles.get(channels.SAVE_DRAFT)!(event, 'view', { text: 'private', picks: [], assignToDispatcher: false, id: 'note' }))
+      .toThrow('agent-artifact:comment');
     expect(() => handles.get(channels.CLEAR)!(guest, 'artifact')).toThrow(HOST_SENDER_REFUSED_ERROR);
     expect(() => handles.get(channels.CONFIRM)!(guest, 'token')).toThrow(HOST_SENDER_REFUSED_ERROR);
     expect(load).not.toHaveBeenCalled();
@@ -99,6 +117,18 @@ describe('artifact human IPC', () => {
     await handles.get(channels.PREVIEW_COMMENT)!(event, 'view', 'token', 'comment @Navi', { mentions: ['navi'], assignToDispatcher: true, authorName: 'Mason' });
     await handles.get(channels.PREVIEW_REPLY)!(event, 'view', 'thread-1', 'follow-up', { assignToDispatcher: true });
     await handles.get(channels.MENTION_TARGETS)!(event);
+    const body = { text: ' @Navi ', picks: [{ agentId: 'navi', name: 'Navi', start: 1 }], assignToDispatcher: true };
+    await handles.get(channels.DRAFTS)!(event, 'view');
+    expect(calls.drafts).toHaveBeenCalledWith(event.sender, 'view');
+    for (const note of [{ ...body, observationToken: 'spot' }, { ...body, threadId: 'thread' },
+      { ...body, id: 'note', revision: 'rev', text: '', picks: [] }]) {
+      await handles.get(channels.SAVE_DRAFT)!(event, 'view', note);
+      expect(calls.saveDraft).toHaveBeenLastCalledWith(event.sender, 'view', note);
+    }
+    await handles.get(channels.PREVIEW_DRAFT)!(event, 'view', 'note', 'rev');
+    await handles.get(channels.REMOVE_DRAFT)!(event, 'view', 'note', 'rev');
+    expect(calls.previewDraft).toHaveBeenCalledWith(event.sender, 'view', 'note', 'rev');
+    expect(calls.removeDraft).toHaveBeenCalledWith(event.sender, 'view', 'note', 'rev');
     await handles.get(channels.PREVIEW_CHANGES)!(event, 'view');
     await handles.get(channels.PINS)!(event, 'view');
     await handles.get(channels.CONFIRM)!(event, 'token');

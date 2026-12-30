@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { AgentArtifactApi, AgentArtifactStorageRow } from '../../../shared/agent-artifact-types';
 import { ArtifactStorageSection } from './ArtifactStorageSection';
-const row: AgentArtifactStorageRow = { hostId: 'host', pairingIncarnation: 'local', projectId: 'project', agentId: 'agent', artifactId: 'report', snapshotBytes: 200, dataBytes: 30, commentBytes: 10, versions: [1, 2], clearGeneration: 0 };
+const row: AgentArtifactStorageRow = { hostId: 'host', pairingIncarnation: 'local', projectId: 'project', agentId: 'agent', artifactId: 'report', snapshotBytes: 200, dataBytes: 30, commentBytes: 10, draftBytes: 18, versions: [1, 2], clearGeneration: 0 };
 let api: AgentArtifactApi;
 let original: AgentArtifactApi;
 beforeEach(() => {
@@ -14,9 +14,10 @@ afterEach(() => { cleanup(); window.clubhouse.agentArtifact = original; });
 describe('artifact retention controls', () => {
   it('lists all byte categories and never clears without explicit confirmation', async () => {
     render(<ArtifactStorageSection />);
-    expect(await screen.findByText('Data: 30 bytes · Snapshots: 200 bytes · Comments: 10 bytes')).toBeInTheDocument();
+    expect(await screen.findByText('Data: 30 bytes · Snapshots: 200 bytes · Comments: 10 bytes · Drafts: 18 bytes')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
     expect(api.clear).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toHaveTextContent('comments and unsent drafts');
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(api.clear).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
@@ -32,11 +33,17 @@ describe('artifact retention controls', () => {
     render(<ArtifactStorageSection />); await screen.findByRole('button', { name: 'Delete snapshots' });
     fireEvent.click(screen.getByRole('button', { name: 'Delete snapshots' }));
     expect(api.deleteSnapshots).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toHaveTextContent('snapshots, saved data, comments and unsent drafts');
     fireEvent.click(screen.getByRole('button', { name: 'Confirm removal' }));
     expect(screen.getByRole('button', { name: 'Removing…' })).toBeDisabled();
     finish!();
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(api.deleteSnapshots).toHaveBeenCalledExactlyOnceWith('report'); expect(api.clear).not.toHaveBeenCalled();
+  });
+  it('still lists storage from a host with no draft size', async () => {
+    vi.mocked(api.storage).mockResolvedValue([{ ...row, draftBytes: undefined }]);
+    render(<ArtifactStorageSection />);
+    expect(await screen.findByText('Data: 30 bytes · Snapshots: 200 bytes · Comments: 10 bytes')).toBeInTheDocument();
   });
   it('reports refusal without losing storage rows or retrying the mutation', async () => {
     vi.mocked(api.clear).mockRejectedValue(new Error('stale'));

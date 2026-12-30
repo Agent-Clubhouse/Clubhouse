@@ -1,10 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AGENT_ARTIFACT_COMMENT_CAPS, type AgentArtifactAnchor, type AgentArtifactCommentOptions, type AgentArtifactConfirmation,
-  type AgentArtifactDeliveryOutcome, type AgentArtifactMentionTarget, type AgentArtifactPin, type AgentArtifactRect,
+  type AgentArtifactDeliveryOutcome, type AgentArtifactDraftBody, type AgentArtifactMentionTarget, type AgentArtifactPin, type AgentArtifactRect,
 } from '../../shared/agent-artifact-types';
 import { anchorDisplaySummary, assignToDispatcherLabel, parseArtifactMentionsDetailed } from '../../shared/agent-artifact-ordering';
 import { panelButton, panelField } from './agentPanelStyles';
+import type { ArtifactDraftState } from './useArtifactDrafts';
 
 interface Size { width: number; height: number }
 const EDGE = 8;
@@ -72,6 +74,13 @@ export function livePicks(picks: readonly PickedMention[], text: string): Picked
   return picks.filter(pick => parseArtifactMentionsDetailed(text.slice(pick.start, pick.start + pick.name.length + 3), [pick]).agentIds.length > 0);
 }
 
+/** The picks to keep with a draft: only names still written in full, within the host's limit. */
+export function draftPicks(picks: readonly PickedMention[], text: string): PickedMention[] {
+  const live = livePicks(picks, text).filter(pick => text.slice(pick.start, pick.start + pick.name.length + 1) === `@${pick.name}`);
+  const limit = AGENT_ARTIFACT_COMMENT_CAPS.mentionsPerMessage;
+  return (live.length > limit ? live.filter((pick, i) => live.findIndex(other => other.agentId === pick.agentId) === i) : live).slice(0, limit);
+}
+
 /** The `@…` being typed at the caret, if any. */
 export function mentionQuery(text: string, caret: number): { start: number; query: string } | null {
   const start = text.lastIndexOf('@', caret - 1);
@@ -121,49 +130,119 @@ export function recipientLine(text: string, targets: readonly AgentArtifactMenti
 
 const primary = 'px-2 py-1 rounded bg-ctp-accent text-ctp-on-accent hover:opacity-90 disabled:opacity-50 focus-ring';
 
-function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, onReview, onCancel }: {
+/** Saved-draft controls for the composer. Absent for a card that keeps its text only while open. */
+export interface ArtifactDraftEditor {
+  /** A new key starts the composer again from `body`. */
+  key: string;
+  body?: AgentArtifactDraftBody;
+  /** Title of a card opened from the drafts list, with no live spot or thread. */
+  heading?: string;
+  reply?: boolean;
+  loading?: boolean;
+  status?: ArtifactDraftState;
+  saveHint?: string;
+  uncertain?: boolean;
+  removeFailed?: boolean;
+  /** Why this draft cannot be reviewed now. */
+  blocked?: string;
+  onChange(body: AgentArtifactDraftBody): void;
+  onRemove?(): void;
+  onRetry?(): void;
+  onKeepMine?(): void;
+  onUseSaved?(): void;
+  /** Choose a new spot for a new comment that was never saved. */
+  onPlace?(): void;
+}
+
+const uncertainText = 'An earlier send may have reached some recipients. Check first: sending again goes to everyone.';
+
+function DraftRecovery({ editor, busy }: { editor: ArtifactDraftEditor; busy: boolean }) {
+  const action = (label: string, run?: () => void) => run && <button type="button" className={panelButton} disabled={busy} onClick={run}>{label}</button>;
+  if (editor.status !== 'failed' && editor.status !== 'conflict') return null;
+  return <div className="flex flex-wrap gap-1.5">
+    {editor.status === 'failed' && action('Retry save', editor.onRetry)}
+    {editor.status === 'failed' && action('Choose spot again', editor.onPlace)}
+    {editor.status === 'conflict' && action('Keep my text', editor.onKeepMine)}
+    {editor.status === 'conflict' && action('Use saved text', editor.onUseSaved)}
+  </div>;
+}
+
+function DraftStatus({ editor }: { editor: ArtifactDraftEditor }) {
+  const message = editor.removeFailed ? 'Couldn’t remove this draft.'
+    : editor.status === 'failed' ? `Draft not saved. ${editor.saveHint ?? 'Retry before reviewing.'} Copy your text before quitting.`
+      : editor.status === 'conflict' ? 'This draft changed elsewhere.'
+        : editor.status === 'gone' ? 'This draft was removed or sent elsewhere.'
+          : editor.status === 'unclear' ? 'Couldn’t confirm the save. Check Drafts: it may already be there.'
+          : editor.status === 'saving' ? 'Saving draft…' : editor.status === 'saved' && !editor.uncertain ? 'Not sent yet' : '';
+  const problem = editor.removeFailed || ['failed', 'conflict', 'gone', 'unclear'].includes(editor.status ?? '');
+  // Keep routine save progress out of the announcement stream while typing.
+  return <>
+    <div aria-live="polite" className="space-y-1">
+      {editor.uncertain && <p className="break-words text-ctp-warning">{uncertainText}</p>}
+      {editor.blocked && <p className="break-words text-ctp-warning">{editor.blocked}</p>}
+      {problem && message && <p className="break-words text-ctp-warning">{message}</p>}
+    </div>
+    {!problem && message && <p className="break-words text-ctp-subtext0">{message}</p>}
+  </>;
+}
+
+function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, editor, footer, onReview, onCancel }: {
   reply: boolean; targets: readonly AgentArtifactMentionTarget[] | null; dispatcherName?: string; busy: boolean; hidden: boolean;
+  editor?: ArtifactDraftEditor; footer: HTMLElement | null;
   onReview(text: string, options: AgentArtifactCommentOptions | undefined, recipients: string): void; onCancel(): void;
 }) {
-  const [text, setText] = useState('');
-  const [picks, setPicks] = useState<PickedMention[]>([]);
+  const [text, setText] = useState(editor?.body?.text ?? '');
+  const [picks, setPicks] = useState<PickedMention[]>(() => [...editor?.body?.picks ?? []]);
   const [caret, setCaret] = useState(0);
   const [dismissed, setDismissed] = useState(-1);
   const [highlighted, setHighlighted] = useState(0);
-  const [assign, setAssign] = useState(false);
+  const [assign, setAssign] = useState(editor?.body?.assignToDispatcher ?? false);
+  const [removing, setRemoving] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
-  const nextCaret = useRef<number | null>(null);
+  // A reopened draft continues at its end.
+  const nextCaret = useRef<number | null>(text ? text.length : null);
   const listId = useId();
   const targets = loaded ?? [];
   const dispatcher = targets.find(target => target.kind === 'dispatcher');
   const label = reply ? 'Reply text' : 'Comment text';
+  const disabled = busy || !!editor?.loading;
 
   const typing = mentionQuery(text, caret);
   const matches = typing && typing.start !== dismissed && !picks.some(pick => pick.start === typing.start) ? matchTargets(targets, typing.query) : [];
   const current = Math.min(highlighted, matches.length - 1);
+  const tooMany = new Set(livePicks(picks, text).map(pick => pick.agentId)).size > AGENT_ARTIFACT_COMMENT_CAPS.mentionsPerMessage;
+  const stuck = !!editor && (['failed', 'conflict', 'gone', 'unclear'].includes(editor.status ?? '') || !!editor.blocked);
 
   // Also returns focus here when a review is cancelled or refused.
-  useEffect(() => { if (!hidden) field.current?.focus({ preventScroll: true }); }, [hidden]);
+  useEffect(() => { if (!hidden && !editor?.loading) field.current?.focus({ preventScroll: true }); }, [hidden, editor?.loading]);
   useLayoutEffect(() => {
     if (nextCaret.current === null) return;
     field.current?.setSelectionRange(nextCaret.current, nextCaret.current);
     nextCaret.current = null;
   }, [text]);
 
+  const save = (value: string, mentions: readonly PickedMention[], toDispatcher: boolean) => {
+    setRemoving(false);
+    editor?.onChange({ text: value, picks: draftPicks(mentions, value), assignToDispatcher: toDispatcher });
+  };
   const edit = (value: string, position: number) => {
-    setPicks(movePicks(picks, text, value, position));
+    const moved = movePicks(picks, text, value, position);
+    setPicks(moved);
     setText(value); setCaret(position); setHighlighted(0);
     if (mentionQuery(value, position)?.start !== dismissed) setDismissed(-1);
+    save(value, moved, assign);
   };
   const insert = (target: AgentArtifactMentionTarget) => {
     if (!typing) return;
     const name = target.name.trim();
     const value = `${text.slice(0, typing.start)}@${name} ${text.slice(caret)}`;
     const position = typing.start + name.length + 2;
-    setPicks([...movePicks(picks, text, value, position), { agentId: target.agentId, name, start: typing.start }]);
+    const next = [...movePicks(picks, text, value, position), { agentId: target.agentId, name, start: typing.start }];
+    setPicks(next);
     setText(value); setCaret(position); setHighlighted(0);
     nextCaret.current = position;
     field.current?.focus({ preventScroll: true });
+    save(value, next, assign);
   };
   const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (!matches.length || event.nativeEvent.isComposing) return;
@@ -185,7 +264,7 @@ function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, onRevi
   return <div hidden={hidden} className="space-y-1.5">
     <textarea ref={field} aria-label={label} aria-autocomplete="list" aria-controls={matches.length ? listId : undefined}
       aria-activedescendant={matches.length ? `${listId}-${current}` : undefined}
-      placeholder={reply ? 'Reply…' : 'Add a comment…'} rows={reply ? 2 : 3} maxLength={2000} disabled={busy} value={text}
+      placeholder={reply ? 'Reply…' : 'Add a comment…'} rows={reply ? 2 : 3} maxLength={2000} disabled={disabled} value={text}
       className={`${panelField} block w-full resize-none`} onKeyDown={keyDown}
       onChange={event => edit(event.target.value, event.target.selectionStart)}
       onSelect={event => setCaret(event.currentTarget.selectionStart)} />
@@ -198,14 +277,31 @@ function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, onRevi
         <span className="ml-auto shrink-0 max-w-[50%] truncate text-ctp-subtext0">{target.kind === 'dispatcher' ? 'Dispatcher' : target.projectName}</span>
       </div>)}
     </div>}
-    {dispatcher && <label className="flex items-center gap-1.5 min-w-0">
-      <input type="checkbox" className="accent-ctp-accent" checked={assign} disabled={busy} onChange={event => setAssign(event.target.checked)} />
-      <span className="truncate">{assignToDispatcherLabel(dispatcher.name || dispatcherName)}</span>
+    {/* A saved choice stays visible, so it can be cleared, even when there is no Dispatcher to name. */}
+    {(dispatcher || (editor && assign)) && <label className="flex items-center gap-1.5 min-w-0">
+      <input type="checkbox" className="accent-ctp-accent" checked={assign} disabled={disabled}
+        onChange={event => { setAssign(event.target.checked); save(text, picks, event.target.checked); }} />
+      <span className="truncate">{assignToDispatcherLabel(dispatcher?.name || dispatcherName)}</span>
     </label>}
-    <div className="flex justify-end gap-1.5">
-      <button type="button" className={panelButton} disabled={busy} onClick={onCancel}>Cancel</button>
-      <button type="button" className={primary} disabled={busy || !text.trim()} onClick={review}>{reply ? 'Review reply' : 'Review comment'}</button>
-    </div>
+    {footer && !hidden && createPortal(<div className="space-y-1">
+      {/* Bounded, so long warnings or large text cannot push Review out of the card. */}
+      <div className="max-h-16 space-y-1 overflow-y-auto">
+        {editor && <DraftStatus editor={editor} />}
+        {tooMany && <p className="text-ctp-warning">Mention up to {AGENT_ARTIFACT_COMMENT_CAPS.mentionsPerMessage} agents.</p>}
+      </div>
+      {editor && !removing && <DraftRecovery editor={editor} busy={busy} />}
+      <div className="flex flex-wrap items-center justify-end gap-1.5">
+        {removing && editor?.onRemove ? <>
+          <button type="button" className={panelButton + ' mr-auto'} disabled={busy} onClick={() => setRemoving(false)}>Keep draft</button>
+          <button type="button" className={panelButton + ' text-ctp-error'} disabled={disabled || editor.status === 'conflict'}
+            onClick={() => { setRemoving(false); editor.onRemove?.(); }}>Confirm removal</button>
+        </> : <>
+          {editor?.onRemove && <button type="button" className={panelButton + ' mr-auto'} disabled={disabled || editor.status === 'conflict'} onClick={() => setRemoving(true)}>Remove draft</button>}
+          {!editor && <button type="button" className={panelButton} disabled={busy} onClick={onCancel}>Cancel</button>}
+          <button type="button" className={primary} disabled={disabled || stuck || tooMany || !text.trim()} onClick={review}>Review &amp; send</button>
+        </>}
+      </div>
+    </div>, footer)}
   </div>;
 }
 
@@ -247,6 +343,7 @@ export interface ArtifactCommentCardProps {
   notice?: string;
   /** Changes after a reply is sent, to start an empty draft. */
   draft?: number;
+  editor?: ArtifactDraftEditor;
   onReview(text: string, options: AgentArtifactCommentOptions | undefined): void;
   onConfirm(): void;
   onBack(): void;
@@ -254,54 +351,82 @@ export interface ArtifactCommentCardProps {
 }
 
 /** Host-owned card floating over the frozen artifact. Page text is only ever shown as plain text. */
-export function ArtifactCommentCard({ anchor, pin, frame, targets, dispatcherName, preview, busy, notice, draft, onReview, onConfirm, onBack, onClose }: ArtifactCommentCardProps) {
+export function ArtifactCommentCard({ anchor, pin, frame, targets, dispatcherName, preview, busy, notice, draft, editor, onReview, onConfirm, onBack, onClose }: ArtifactCommentCardProps) {
   const layer = useRef<HTMLDivElement>(null);
   const card = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const review = useRef<HTMLDivElement>(null);
+  const [footer, setFooter] = useState<HTMLDivElement | null>(null);
   const [container, size] = useSizes(layer, card);
   const [reviewed, setReviewed] = useState({ text: '', recipients: '' });
+  const [fullPicture, setFullPicture] = useState(false);
   const changes = preview?.kind === 'send-changes';
-  const title = changes ? 'Send changes' : pin ? `Comment · v${pin.version}` : 'New comment';
+  const title = changes ? 'Send changes' : pin ? `Comment · v${pin.version}` : editor?.heading ?? 'New comment';
   const excerpt = anchorDisplaySummary(anchor, 80);
   const full = (pin?.replies?.length ?? 0) >= AGENT_ARTIFACT_COMMENT_CAPS.repliesPerThread;
+  // A full thread still shows text already written for it, so it can be copied or removed.
+  const composer = !changes && (!full || !!editor?.body?.text);
+  const recipients = preview?.draftRecipients
+    ? (preview.draftRecipients.length ? `To ${preview.draftRecipients.join(', ')}` : 'To nobody') : reviewed.recipients;
   // Move focus to the card, not to Confirm, so a held Enter cannot send.
   useEffect(() => { if (preview) card.current?.focus({ preventScroll: true }); }, [preview]);
+  // Keep the focused reply or the start of its review in view after a long thread.
+  // Scroll this card only. focus() deliberately leaves the surrounding panel alone.
+  const replying = !!pin || !!editor?.reply;
+  useLayoutEffect(() => {
+    const region = body.current;
+    if (!region || changes) return;
+    const start = preview ? review.current : replying && region.querySelector('textarea');
+    if (start) region.scrollTop = start.offsetTop;
+  }, [preview, changes, replying, editor?.key, editor?.loading, footer, container.height, container.width]);
   return <div ref={layer} data-artifact-overlay className="absolute inset-0 pointer-events-none">
     <div ref={card} role="dialog" aria-label={title} tabIndex={-1} style={cardPosition(anchor?.rect, container, size, frameScale(container, frame))}
-      className="absolute z-raised w-72 max-w-[calc(100%-16px)] max-h-[calc(100%-16px)] overflow-auto pointer-events-auto cursor-auto rounded-lg border border-surface-1 bg-ctp-base shadow-lg p-2 space-y-1.5 text-xs text-ctp-text outline-none"
+      className="absolute z-raised flex w-72 max-w-[calc(100%-16px)] max-h-[calc(100%-16px)] flex-col gap-1.5 overflow-hidden pointer-events-auto cursor-auto rounded-lg border border-surface-1 bg-ctp-base shadow-lg p-2 text-xs text-ctp-text outline-none"
       onKeyDown={event => { if (event.key === 'Escape' && !busy) { event.stopPropagation(); if (preview && !changes) onBack(); else onClose(); } }}>
-      <div className="flex items-center gap-2">
-        <span className="font-medium">{title}</span>
+      <div className="flex shrink-0 items-center gap-2">
+        <span className="min-w-0 truncate font-medium">{title}</span>
         {pin?.detached && <span className="text-ctp-subtext0">Detached</span>}
         <button type="button" aria-label="Close" title="Close" disabled={busy} onClick={onClose}
-          className="ml-auto h-5 w-5 rounded text-ctp-subtext0 hover:text-ctp-text hover:bg-surface-0 disabled:opacity-50 focus-ring">×</button>
+          className="ml-auto h-5 w-5 shrink-0 rounded text-ctp-subtext0 hover:text-ctp-text hover:bg-surface-0 disabled:opacity-50 focus-ring">×</button>
       </div>
-      {excerpt && <p className="truncate text-ctp-subtext0" title={excerpt}>{excerpt}</p>}
-      {pin && <Thread pin={pin} />}
-      {notice && <p role="status" className="break-words rounded border border-surface-1 px-2 py-1 text-ctp-warning">{notice}</p>}
-      {full && !preview && <p className="text-ctp-subtext0">This thread is full. Add a new comment to continue.</p>}
-      {!changes && !full && <Composer key={draft} reply={!!pin} targets={targets} dispatcherName={dispatcherName} busy={busy} hidden={!!preview} onCancel={onClose}
-        onReview={(text, options, recipients) => { setReviewed({ text, recipients }); onReview(text, options); }} />}
-      {preview && <>
-        {!changes && <>
-          <p className="whitespace-pre-wrap break-words">{reviewed.text}</p>
-          <p className="break-words text-ctp-subtext0">{reviewed.recipients}</p>
-        </>}
-        <p className="text-ctp-subtext0">{preview.image
-          ? 'This picture comes from the artifact. Check it for untrusted content before sending.'
-          : 'The artifact may contain untrusted content. Review the message before sending.'}</p>
-        {preview.image && <img src={preview.image} alt="Native cropped preview of comment anchor" className="max-h-24 max-w-full rounded border border-surface-1" />}
-        {preview.imageOmission && <p className="break-words text-ctp-subtext0">
-          {preview.image ? <>Recipients who cannot receive the picture will see “{preview.imageOmission}”</> : preview.imageOmission}
-        </p>}
-        <details open={changes}>
-          <summary className="cursor-pointer focus-ring">{preview.image ? 'Message for recipients who can receive pictures' : 'Message text'}</summary>
-          <pre tabIndex={0} role="region" aria-label="Message preview" className="max-h-40 overflow-auto whitespace-pre-wrap break-words focus-ring">{preview.payload}</pre>
-        </details>
-        <div className="flex justify-end gap-1.5">
+      <div ref={body} data-testid="artifact-card-body" className="relative min-h-0 flex-1 space-y-1.5 overflow-y-auto">
+        {excerpt && <p className="truncate text-ctp-subtext0" title={excerpt}>{excerpt}</p>}
+        {pin && <Thread pin={pin} />}
+        {notice && <p role="status" className="break-words rounded border border-surface-1 px-2 py-1 text-ctp-warning">{notice}</p>}
+        {full && !preview && <p className="text-ctp-subtext0">This thread is full. Add a new comment to continue.</p>}
+        {composer && <Composer key={`${draft}:${editor?.key}`} reply={replying} targets={targets} dispatcherName={dispatcherName} busy={busy}
+          hidden={!!preview} editor={editor && full ? { ...editor, blocked: editor.blocked ?? 'This thread is full.' } : editor} footer={footer} onCancel={onClose}
+          onReview={(text, options, recipients) => { setReviewed({ text, recipients }); onReview(text, options); }} />}
+        {preview && <div ref={review} className="space-y-1.5">
+          {!changes && <>
+            <p className="whitespace-pre-wrap break-words">{editor?.body?.text ?? reviewed.text}</p>
+            <p className="break-words text-ctp-subtext0">{recipients}</p>
+            {editor?.uncertain && <p className="break-words text-ctp-warning">{uncertainText}</p>}
+          </>}
+          <p className="text-ctp-subtext0">{preview.image
+            ? 'This picture comes from the artifact. Check it for untrusted content before sending.'
+            : 'The artifact may contain untrusted content. Review the message before sending.'}</p>
+          {preview.image && <>
+            <img src={preview.image} alt="Native cropped preview of comment anchor" className={`${fullPicture ? '' : 'max-h-24'} max-w-full rounded border border-surface-1`} />
+            <button type="button" className={panelButton} aria-pressed={fullPicture} onClick={() => setFullPicture(value => !value)}>Show full picture</button>
+          </>}
+          {preview.imageOmission && <p className="break-words text-ctp-subtext0">
+            {preview.image ? <>Recipients who cannot receive the picture will see “{preview.imageOmission}”</> : preview.imageOmission}
+          </p>}
+          <details open={changes}>
+            <summary className="cursor-pointer focus-ring">{preview.image ? 'Message for recipients who can receive pictures' : 'Message text'}</summary>
+            <pre tabIndex={0} role="region" aria-label="Message preview" className="max-h-40 overflow-auto whitespace-pre-wrap break-words focus-ring">{preview.payload}</pre>
+          </details>
+        </div>}
+      </div>
+      {/* Outside the scrolling body: Review and Send stay in view. */}
+      <div data-testid="artifact-card-footer" className="shrink-0">
+        <div ref={setFooter} />
+        {preview && <div className="flex flex-wrap justify-end gap-1.5">
           <button type="button" className={panelButton} disabled={busy} onClick={changes ? onClose : onBack}>Cancel</button>
           <button type="button" className={primary} disabled={busy} onClick={onConfirm}>Confirm &amp; Send</button>
-        </div>
-      </>}
+        </div>}
+      </div>
     </div>
   </div>;
 }

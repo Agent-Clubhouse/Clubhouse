@@ -55,6 +55,26 @@ describe('ArtifactToolbar', () => {
     fireEvent.click(screen.getByRole('button', { name: /Second/ }));
     expect(props.setMenu).toHaveBeenCalledWith(null); expect(props.openPin).toHaveBeenCalledExactlyOnceWith('old');
   });
+  it('offers drafts of every version only when there are some', () => {
+    const selected = row('Report', 1, [1, 2]);
+    show({ artifacts: [selected], selected, version: 2 });
+    expect(screen.queryByRole('button', { name: /Drafts/ })).toBeNull();
+    cleanup();
+    const openDraft = vi.fn();
+    const props = show({ artifacts: [selected], selected, version: 2, menu: 'drafts', openDraft, drafts: [
+      { key: 'a', version: 1, reply: true, text: '<b>Later</b>', status: 'Unsent', available: true },
+      { key: 'b', version: 7, reply: false, text: '', status: 'Not saved', available: false },
+    ] });
+    const drafts = screen.getByRole('button', { name: 'Drafts (2)' });
+    expect(drafts).toHaveAttribute('aria-expanded', 'true');
+    expect(drafts).toHaveAttribute('title', 'Drafts (2)');
+    expect(drafts).toHaveAttribute('aria-label', 'Drafts (2)');
+    expect(screen.getByRole('button', { name: /v7 · Comment · Not saved · Version unavailable/ })).toBeDisabled();
+    expect(screen.getByText('Empty draft')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /v1 · Reply · Unsent/ }));
+    expect(props.setMenu).toHaveBeenCalledWith(null); expect(openDraft).toHaveBeenCalledExactlyOnceWith('a');
+    expect(document.querySelector('b')).toBeNull();
+  });
   it('says when there are no comments', () => {
     const selected = row('Report', 1);
     show({ artifacts: [selected], selected, version: 1, menu: 'pins' });

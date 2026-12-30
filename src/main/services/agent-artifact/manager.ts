@@ -1,10 +1,10 @@
 import { deliverWithRuntime } from '../deliver-with-runtime';
-import { replaceFileSync } from '../../util/atomic-file';
+import { cleanupFileIdentity, removeCleanupFile, replaceFileSync, strandedTempFiles, verifyCleanupParent } from '../../util/atomic-file';
 import * as fs from 'fs';
 import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { nativeImage, nativeTheme, type WebContents } from 'electron';
-import { AGENT_ARTIFACT_AGENT_WAITING, AGENT_ARTIFACT_CAPTURE_INTERVAL_MS, AGENT_ARTIFACT_COMMENT_CAPS, AGENT_ARTIFACT_REMOTE_DISCLOSURE, AGENT_ARTIFACT_CAPS as CAPS, type AgentArtifactFrame, type AgentArtifactStatus, type AgentArtifactVersion, type AgentArtifactInput, type AgentArtifactIdentity, type AgentArtifactMetadata, type AgentArtifactFence, type AgentArtifactAnchor, type AgentArtifactObservation, type AgentArtifactConsent, type AgentArtifactStorageRow, type AgentArtifactDataOperation, type AgentArtifactPin, type AgentArtifactCommentOptions, type AgentArtifactCommentReply, type AgentArtifactConfirmResult, type AgentArtifactMentionTarget } from '../../../shared/agent-artifact-types';
+import { AGENT_ARTIFACT_AGENT_WAITING, AGENT_ARTIFACT_CAPTURE_INTERVAL_MS, AGENT_ARTIFACT_COMMENT_CAPS, AGENT_ARTIFACT_REMOTE_DISCLOSURE, AGENT_ARTIFACT_CAPS as CAPS, type AgentArtifactFrame, type AgentArtifactStatus, type AgentArtifactVersion, type AgentArtifactInput, type AgentArtifactIdentity, type AgentArtifactMetadata, type AgentArtifactFence, type AgentArtifactAnchor, type AgentArtifactObservation, type AgentArtifactConsent, type AgentArtifactStorageRow, type AgentArtifactDataOperation, type AgentArtifactPin, type AgentArtifactCommentOptions, type AgentArtifactCommentReply, type AgentArtifactConfirmResult, type AgentArtifactMentionTarget, type AgentArtifactConfirmation, type AgentArtifactDraft, type AgentArtifactDraftBody, type AgentArtifactDraftWrite } from '../../../shared/agent-artifact-types';
 import { sortArtifactsByRecent } from '../../../shared/agent-artifact-ordering';
 import { agentRegistry } from '../agent-registry';
 import { getAgentRuntime } from '../agent-runtime';
@@ -22,6 +22,7 @@ import { artifactOperation } from './validation';
 import { AgentArtifactComments, AgentArtifactConfirmations, captureArtifactComment, prepareArtifactComment, artifactAnchor, artifactAnchorKey, artifactCodePoints, frameArtifactContent, COMMENT_IMAGE_OMITTED, ARTIFACT_ANCHOR_SCAN_CAP, AGENT_ARTIFACT_ANCHOR_SCRIPT, AGENT_ARTIFACT_COMMENT_WORLD } from './comments';
 import { deliverArtifactComment, hasDeliverableTarget, listArtifactMentionTargets, resolveAgentDisplayName, resolveCommentRouting, type ArtifactDeliveryOutcome, type ResolvedCommentRouting } from './comment-routing';
 import { openAgentArtifactSandbox, type AgentArtifactSandbox } from '../agent-artifact-sandbox';
+import { openArtifactDrafts, type AgentArtifactDrafts, type ArtifactDraftOutcome } from './comment-drafts';
 
 export { AGENT_ARTIFACT_REMOTE_DISCLOSURE } from '../../../shared/agent-artifact-types';
 export function agentArtifactThemeCss(dark: boolean): string {
@@ -32,15 +33,20 @@ interface View {
   identity: AgentArtifactIdentity; version: number; title: string; data: AgentArtifactDataStore;
   registration: NonNullable<ReturnType<typeof agentRegistry.get>>; nonce: string | undefined; remote: boolean;
   positioned?: boolean; capturing?: boolean; capturedAt?: number; width?: number; height?: number;
-  ready: boolean; observation?: AgentArtifactObservation;
+  ready: boolean; observation?: AgentArtifactObservation; mountedClear: number;
   stop(): void; css?: string; theme(): void;
 }
+/** Runs a confirmed comment's save and delivery, handing it the sender to deliver with. */
+type CommentSend = (run: (deliver: typeof deliverArtifactComment) => Promise<AgentArtifactConfirmResult>) => Promise<AgentArtifactConfirmResult>;
+const sendTyped: CommentSend = run => run(deliverArtifactComment);
 /** Host authority entry point. Neither the guest preload nor Annex exposes human methods. */
 export class AgentArtifactManager {
   readonly snapshots: AgentArtifactSnapshotStore;
   readonly confirmations = new AgentArtifactConfirmations();
   private readonly data = new Map<string, AgentArtifactDataStore>();
   private readonly comments = new Map<string, AgentArtifactComments>();
+  private draftStores?: Map<string, AgentArtifactDrafts>;
+  private readonly draftScopes = new WeakMap<AgentArtifactDataStore, { generation: number; id: string }>();
   private readonly views = new Map<string, View>();
   private readonly clearing = new Set<string>();
   private mobileCommentIdempotency?: Map<string, { artifactKey: string; payloadDigest: string; expiresAt: number; promise: Promise<unknown> }>;
@@ -185,6 +191,45 @@ export class AgentArtifactManager {
       pins = JSON.parse(fs.readFileSync(file, 'utf8')) as AgentArtifactPin[];
     }
     const store = new AgentArtifactComments(value => this.persist(file, value), pins, () => this.changed(identity, 'comments')); this.comments.set(key, store); return store;
+  }
+  private draftFile(key: string): string {
+    return path.join(this.snapshots.root, `drafts-${key}.json`);
+  }
+  private draftStore(identity: AgentArtifactIdentity): AgentArtifactDrafts {
+    const key = artifactIdentityKey(identity), generation = this.store(identity).clearGeneration;
+    const stores = this.draftStores ??= new Map<string, AgentArtifactDrafts>(), cached = stores.get(key);
+    if (cached?.clearGeneration === generation) return cached;
+    cached?.retire();
+    const file = this.draftFile(key);
+    const store = openArtifactDrafts(file, key, generation, value => this.persist(file, value));
+    stores.set(key, store); return store;
+  }
+  /** Removes the file without reading it, so even a refused one can be cleared. */
+  private dropDrafts(identity: AgentArtifactIdentity): void {
+    const key = artifactIdentityKey(identity);
+    this.draftStores?.get(key)?.retire();
+    this.draftStores?.delete(key);
+    fs.rmSync(this.draftFile(key), { force: true });
+  }
+  /** A crash before rename can leave another copy next to the private draft file.
+   * Only clean up this artifact's unchanged, ordinary, single-link temp files. */
+  private async clearDraftTemps(identity: AgentArtifactIdentity): Promise<void> {
+    const file = this.draftFile(artifactIdentityKey(identity));
+    const dir = path.dirname(file);
+    const parent = fs.lstatSync(dir, { throwIfNoEntry: false });
+    if (!parent) return;
+    if (!parent.isDirectory()) throw new Error('agent-artifact:private-storage');
+    const eligible = new Map<string, string>();
+    let unreadable = false;
+    await strandedTempFiles(file, () => { unreadable = true; }, {
+      capture: (name, stat) => { if (stat.nlink === 1) eligible.set(name, cleanupFileIdentity(stat)); },
+    });
+    await verifyCleanupParent(dir, parent);
+    for (const [name, expected] of eligible) {
+      const removed = await removeCleanupFile(name, parent, { expected, requireSingleLink: true });
+      if (!removed && fs.lstatSync(name, { throwIfNoEntry: false })) unreadable = true;
+    }
+    if (unreadable) throw new Error('agent-artifact:private-storage');
   }
   async mentionTargets(): Promise<AgentArtifactMentionTarget[]> {
     return listArtifactMentionTargets();
@@ -390,7 +435,7 @@ export class AgentArtifactManager {
     this.view(view.owner, view.id);
     return { ...view.identity, ownerWindow: view.owner.id, version: view.version, documentGeneration: view.sandbox.documentGeneration, clearGeneration: view.data.clearGeneration, connectionGeneration: 'local', agentGeneration: view.registration.nonce ?? '' };
   }
-  async open(owner: WebContents, artifactId: string, version: number): Promise<{ view: string; documentGeneration: string }> {
+  async open(owner: WebContents, artifactId: string, version: number): Promise<{ view: string; documentGeneration: string; draftScope: string }> {
     if (this.clearing.has(artifactId)) throw new Error('agent-artifact:busy');
     const identity = this.identity(artifactId), registration = agentRegistry.get(identity.agentId);
     const nonce = registration?.nonce;
@@ -413,7 +458,7 @@ export class AgentArtifactManager {
           return store.operate(operation as AgentArtifactDataOperation, false, () => { if (this.views.get(id) !== live || store.clearGeneration !== mountedClear) throw new Error('agent-artifact:stale'); });
         } finally { release(); }
       } });
-    const view: View = { id, owner, ownerFrame: owner.mainFrame, sandbox, identity, version, title: sanitizeEmbeddedPaths(manifest.title), data: store, registration, nonce, remote: false, ready: false,
+    const view: View = { id, owner, ownerFrame: owner.mainFrame, sandbox, identity, version, title: sanitizeEmbeddedPaths(manifest.title), data: store, registration, nonce, remote: false, ready: false, mountedClear,
       stop: store.subscribe(delta => { if (this.views.get(id) === view) sandbox.notify(delta.dataRevision); }),
       theme: () => {
         if (sandbox.guest.isDestroyed()) return;
@@ -427,13 +472,28 @@ export class AgentArtifactManager {
     nativeTheme.on('updated', view.theme);
     sandbox.guest.webContents.on('did-finish-load', view.theme);
     sandbox.guest.webContents.once('destroyed', () => { view.stop(); nativeTheme.off('updated', view.theme); this.views.delete(id); this.confirmations.invalidate(artifactId); });
+    const checkOpening = () => {
+      if (this.views.get(id) !== view || this.clearing.has(artifactId) || store.clearGeneration !== mountedClear ||
+          registration.nonce !== nonce || agentRegistry.get(identity.agentId) !== registration) throw new Error('agent-artifact:stale');
+    };
     try {
       await sandbox.load();
-      if (this.clearing.has(artifactId) || store.clearGeneration !== mountedClear || registration.nonce !== nonce || agentRegistry.get(identity.agentId) !== registration) throw new Error('agent-artifact:stale');
-      await sandbox.guest.webContents.executeJavaScriptInIsolatedWorld(AGENT_ARTIFACT_COMMENT_WORLD, [{ code: AGENT_ARTIFACT_ANCHOR_SCRIPT }]); view.ready = true;
+      checkOpening();
+      await sandbox.guest.webContents.executeJavaScriptInIsolatedWorld(AGENT_ARTIFACT_COMMENT_WORLD, [{ code: AGENT_ARTIFACT_ANCHOR_SCRIPT }]);
+      checkOpening();
+      view.ready = true;
+    } catch (error) {
+      if (this.views.get(id) === view) await this.close(owner, id);
+      throw error;
     }
-    catch (error) { await this.close(owner, id); throw error; }
-    return { view: id, documentGeneration: sandbox.documentGeneration };
+    // No artifact identity or grant is exposed. A replacement store starts a new scope,
+    // even if deleting and recreating the artifact reset its generation to zero.
+    let scope = this.draftScopes.get(store);
+    if (!scope || scope.generation !== mountedClear) {
+      scope = { generation: mountedClear, id: randomUUID() };
+      this.draftScopes.set(store, scope);
+    }
+    return { view: id, documentGeneration: sandbox.documentGeneration, draftScope: scope.id };
   }
   setBounds(owner: WebContents, id: string, bounds: Electron.Rectangle | null): void {
     const view = this.view(owner, id);
@@ -522,8 +582,17 @@ export class AgentArtifactManager {
     const observation = { token: randomUUID(), anchor, documentGeneration: generation };
     view.observation = observation; return JSON.parse(JSON.stringify(observation)) as AgentArtifactObservation;
   }
+  private reviewFence(view: View) {
+    const fence = this.fence(view), revision = view.data.dataRevision;
+    const current = () => ({ fence: this.fence(view), revision: view.data.dataRevision });
+    const beforeInput = () => {
+      const live = current();
+      if (JSON.stringify(live.fence) !== JSON.stringify(fence) || live.revision !== revision) throw new Error('agent-artifact:stale');
+    };
+    return { fence, revision, current, beforeInput };
+  }
   async preview(owner: WebContents, id: string, comment?: { observationToken: string; comment: string; options?: AgentArtifactCommentOptions }) {
-    const view = this.view(owner, id), fence = this.fence(view), revision = view.data.dataRevision;
+    const view = this.view(owner, id), review = this.reviewFence(view), { fence, revision, current, beforeInput } = review;
     if (comment) {
       if (!view.observation || view.observation.token !== comment.observationToken || view.observation.documentGeneration !== fence.documentGeneration) throw new Error('agent-artifact:stale');
       if (typeof comment.comment !== 'string' || Buffer.byteLength(comment.comment, 'utf8') > AGENT_ARTIFACT_COMMENT_CAPS.bodyBytes) throw new Error('agent-artifact:comment');
@@ -538,12 +607,6 @@ export class AgentArtifactManager {
       ? resolveCommentRouting(reviewedComment!, view.identity.agentId, reviewedOptions, availableTargets)
       : undefined;
     if (routing) this.assertDeliverableTargets(routing);
-    const threadId = comment ? randomUUID() : undefined;
-    const current = () => ({ fence: this.fence(view), revision: view.data.dataRevision });
-    const beforeInput = () => {
-      const live = current();
-      if (JSON.stringify(live.fence) !== JSON.stringify(fence) || live.revision !== revision) throw new Error('agent-artifact:stale');
-    };
     if (!comment) {
       return this.confirmations.preview('send-changes', fence, revision, view.data.diff(), current, async (payload) => {
         const runtime = getAgentRuntime(view.identity.agentId);
@@ -559,41 +622,83 @@ export class AgentArtifactManager {
       beforeInput();
       if (view.observation?.token !== comment.observationToken) throw new Error('agent-artifact:stale');
     });
-    const image = 'data:image/png;base64,' + picture.toString('base64');
-    const reviewed = prepareArtifactComment(fence, revision, view.title, reviewedComment!, {
+    return this.reviewNewComment(view, review, {
+      anchor: reviewedAnchor!, comment: reviewedComment!, routing: routing!, picture,
+      observationToken: comment.observationToken, authorName: reviewedOptions?.authorName,
+    }, sendTyped);
+  }
+  /** The one confirmation for a new comment, whether it was just typed or kept as a draft. */
+  private reviewNewComment(
+    view: View,
+    { fence, revision, current, beforeInput }: ReturnType<AgentArtifactManager['reviewFence']>,
+    { anchor, comment, routing, picture, observationToken, authorName }: { anchor: AgentArtifactAnchor; comment: string; routing: ResolvedCommentRouting; picture?: Buffer; observationToken?: string; authorName?: string },
+    send: CommentSend,
+  ) {
+    const threadId = randomUUID();
+    const image = picture && 'data:image/png;base64,' + picture.toString('base64');
+    const reviewed = prepareArtifactComment(fence, revision, view.title, comment, {
       artifactId: view.identity.artifactId,
       version: view.version,
       threadId,
-      observationToken: comment.observationToken,
-      anchor: reviewedAnchor,
-      mentions: routing!.recordedMentions,
+      ...(observationToken !== undefined && { observationToken }),
+      anchor,
+      mentions: routing.recordedMentions,
     }, image);
-    const confirmation = this.confirmations.review('comment', fence, revision, reviewed.payload, current, async (payload): Promise<AgentArtifactConfirmResult> => {
+    const confirmation = this.confirmations.review('comment', fence, revision, reviewed.payload, current, payload => send(async deliver => {
       // Save-before-deliver: validate fence/clearGeneration and persist synchronously BEFORE messaging/waking agents.
-      this.assertDeliverableTargets(routing!);
+      this.assertDeliverableTargets(routing);
       beforeInput();
       const savedClearGeneration = view.data.clearGeneration;
       const comments = this.commentStore(view.identity);
-      comments.add(view.version, reviewedAnchor!, reviewedComment!, {
+      comments.add(view.version, anchor, comment, {
         id: threadId,
-        authorName: reviewedOptions?.authorName?.trim() || undefined,
-        mentions: routing!.recordedMentions,
+        authorName: authorName?.trim() || undefined,
+        mentions: routing.recordedMentions,
       });
-      const delivery = await deliverArtifactComment({ payload, comment: { ...reviewed, picture }, targets: routing!.targets, beforeInput });
+      const delivery = await deliver({ payload, comment: { ...reviewed, picture }, targets: routing.targets, beforeInput });
       if (delivery.deliveredCount === 0 && delivery.unconfirmedCount === 0) {
         if (view.data.clearGeneration === savedClearGeneration) {
-          comments.removePinIfUnmodified(threadId!);
+          comments.removePinIfUnmodified(threadId);
         }
         throw this.deliveryFailureError(delivery);
       }
-      return { threadId: threadId!, deliveries: delivery.outcomes };
-    });
-    return { ...confirmation, image, imageOmission: reviewed.imageOmission };
+      return { threadId, deliveries: delivery.outcomes };
+    }));
+    return { ...confirmation, ...(image && { image }), imageOmission: reviewed.imageOmission };
+  }
+  /** Finds a stored spot in the live document, and pictures it only if it holds still. */
+  private async pictureSpot(view: View, stored: AgentArtifactAnchor, beforeInput: () => void, check: () => void): Promise<{ anchor: AgentArtifactAnchor; picture?: Buffer }> {
+    let picture: Buffer | undefined;
+    let anchor = stored;
+    try {
+      // Insert only bounded numeric data into the fixed isolated-world call.
+      const { selector, textQuote } = artifactAnchor(anchor);
+      const code = `globalThis.__chArtifactReplyAnchor(${JSON.stringify(artifactCodePoints(selector))},${JSON.stringify(artifactCodePoints(textQuote))})`;
+      const lookup = async () => {
+        const observed = await view.sandbox.guest.webContents.executeJavaScriptInIsolatedWorld(
+          AGENT_ARTIFACT_COMMENT_WORLD, [{ code }],
+        ) as AgentArtifactAnchor | null;
+        beforeInput();
+        check();
+        const match = observed && artifactAnchor(observed);
+        return match?.selector === selector && match.textQuote === stored.textQuote ? match : null;
+      };
+      const match = await lookup();
+      if (match?.rect.width && match.rect.height) {
+        const captured = await this.captureCommentPicture(view, match, beforeInput);
+        const after = await lookup();
+        if (after && JSON.stringify(after.rect) === JSON.stringify(match.rect)) picture = captured;
+        anchor = match;
+      }
+    } catch {
+      // telemetry-exempt: a comment can proceed without its optional crop if the review is still current.
+      beforeInput();
+    }
+    return { anchor, picture };
   }
   async previewReply(owner: WebContents, id: string, threadId: string, comment: string, options?: AgentArtifactCommentOptions) {
-    const view = this.view(owner, id), fence = this.fence(view), revision = view.data.dataRevision;
-    const comments = this.commentStore(view.identity);
-    const existing = comments.get(threadId);
+    const view = this.view(owner, id), review = this.reviewFence(view);
+    const existing = this.commentStore(view.identity).get(threadId);
     if (!existing) throw new Error('agent-artifact:not-found');
     if (typeof comment !== 'string' || !comment.trim() || Buffer.byteLength(comment, 'utf8') > AGENT_ARTIFACT_COMMENT_CAPS.bodyBytes) {
       throw new Error('agent-artifact:comment');
@@ -604,49 +709,32 @@ export class AgentArtifactManager {
     const availableTargets = await this.mentionTargets().catch((): AgentArtifactMentionTarget[] => []); // telemetry-exempt: unavailable mention list safely falls back to owner routing.
     const routing = resolveCommentRouting(comment, view.identity.agentId, options, availableTargets);
     this.assertDeliverableTargets(routing);
+    return this.reviewThreadReply(view, review, { existing, comment, routing, authorName: options?.authorName }, sendTyped);
+  }
+  /** The one confirmation for a reply, bound to the thread it was written on. */
+  private async reviewThreadReply(
+    view: View,
+    { fence, revision, current, beforeInput }: ReturnType<AgentArtifactManager['reviewFence']>,
+    { existing, comment, routing, authorName }: { existing: AgentArtifactPin; comment: string; routing: ResolvedCommentRouting; authorName?: string },
+    send: CommentSend,
+    check: () => void = () => {},
+  ) {
+    const comments = this.commentStore(view.identity);
     const replyId = randomUUID();
-    const current = () => ({ fence: this.fence(view), revision: view.data.dataRevision });
-    const beforeInput = () => {
-      const live = current();
-      if (JSON.stringify(live.fence) !== JSON.stringify(fence) || live.revision !== revision) throw new Error('agent-artifact:stale');
-    };
     const checkThread = () => {
-      const live = comments.get(threadId);
+      const live = comments.get(existing.id);
       if (!live || live.detached !== existing.detached || live.anchor.selector !== existing.anchor.selector ||
           live.anchor.textQuote !== existing.anchor.textQuote) {
         throw new Error('agent-artifact:stale');
       }
     };
-    let picture: Buffer | undefined;
-    let anchor = existing.anchor;
-    if (!existing.detached) {
-      try {
-        // Insert only bounded numeric data into the fixed isolated-world call.
-        const { selector, textQuote } = artifactAnchor(anchor);
-        const code = `globalThis.__chArtifactReplyAnchor(${JSON.stringify(artifactCodePoints(selector))},${JSON.stringify(artifactCodePoints(textQuote))})`;
-        const lookup = async () => {
-          const observed = await view.sandbox.guest.webContents.executeJavaScriptInIsolatedWorld(
-            AGENT_ARTIFACT_COMMENT_WORLD, [{ code }],
-          ) as AgentArtifactAnchor | null;
-          beforeInput();
-          checkThread();
-          const match = observed && artifactAnchor(observed);
-          return match?.selector === selector && match.textQuote === existing.anchor.textQuote ? match : null;
-        };
-        const match = await lookup();
-        if (match?.rect.width && match.rect.height) {
-          const captured = await this.captureCommentPicture(view, match, beforeInput);
-          const after = await lookup();
-          if (after && JSON.stringify(after.rect) === JSON.stringify(match.rect)) picture = captured;
-          anchor = match;
-        }
-      } catch {
-        // telemetry-exempt: a reply can proceed without its optional crop if the review is still current.
-        beforeInput();
-      }
-    }
+    const spot: { anchor: AgentArtifactAnchor; picture?: Buffer } = existing.detached
+      ? { anchor: existing.anchor }
+      : await this.pictureSpot(view, existing.anchor, beforeInput, () => { checkThread(); check(); });
+    const { anchor, picture } = spot;
     beforeInput();
     checkThread();
+    check();
     const image = picture && 'data:image/png;base64,' + picture.toString('base64');
     const reviewed = prepareArtifactComment(fence, revision, view.title, comment, {
       artifactId: view.identity.artifactId,
@@ -656,7 +744,7 @@ export class AgentArtifactManager {
       anchor,
       mentions: routing.recordedMentions,
     }, image);
-    const confirmation = this.confirmations.review('comment', fence, revision, reviewed.payload, current, async (payload): Promise<AgentArtifactConfirmResult> => {
+    const confirmation = this.confirmations.review('comment', fence, revision, reviewed.payload, current, payload => send(async deliver => {
       this.assertDeliverableTargets(routing);
       beforeInput();
       const savedClearGeneration = view.data.clearGeneration;
@@ -664,11 +752,11 @@ export class AgentArtifactManager {
       comments.addReply(existing.id, {
         id: replyId,
         authorKind: 'user',
-        authorName: options?.authorName?.trim() || 'User',
+        authorName: authorName?.trim() || 'User',
         body: comment,
         mentions: routing.recordedMentions,
       });
-      const delivery = await deliverArtifactComment({ payload, comment: { ...reviewed, picture }, targets: routing.targets, beforeInput });
+      const delivery = await deliver({ payload, comment: { ...reviewed, picture }, targets: routing.targets, beforeInput });
       if (delivery.deliveredCount === 0 && delivery.unconfirmedCount === 0) {
         if (view.data.clearGeneration === savedClearGeneration) {
           comments.removeReply(existing.id, replyId);
@@ -676,8 +764,99 @@ export class AgentArtifactManager {
         throw this.deliveryFailureError(delivery);
       }
       return { threadId: existing.id, replyId, deliveries: delivery.outcomes };
-    });
+    }));
     return { ...confirmation, ...(image && { image }), imageOmission: reviewed.imageOmission };
+  }
+  /** Drafts are the person's at this desktop: an owned view opened since the last Clear, and no other route. */
+  private draftView(owner: WebContents, id: string): View {
+    const view = this.view(owner, id);
+    if (this.clearing.has(view.identity.artifactId)) throw new Error('agent-artifact:busy');
+    if (view.data.clearGeneration !== view.mountedClear) throw new Error('agent-artifact:stale');
+    return view;
+  }
+  /** Every version's drafts for this artifact. */
+  drafts(owner: WebContents, id: string): AgentArtifactDraft[] {
+    return this.draftStore(this.draftView(owner, id).identity).list();
+  }
+  /** A new draft takes its spot from this view's observation or an existing thread, never from the caller. */
+  saveDraft(owner: WebContents, id: string, input: AgentArtifactDraftWrite): AgentArtifactDraft {
+    const view = this.draftView(owner, id), drafts = this.draftStore(view.identity);
+    if (!input || typeof input !== 'object') throw new Error('agent-artifact:envelope');
+    const { text, picks, assignToDispatcher, ...rest } = input as AgentArtifactDraftBody & Partial<Record<'observationToken' | 'threadId' | 'id' | 'revision', string>>;
+    const body = { text, picks, assignToDispatcher }, target = Object.keys(rest).sort().join(',');
+    if (target === 'id,revision') return drafts.update(rest.id!, rest.revision!, view.version, body);
+    if (target === 'observationToken') {
+      const observation = view.observation;
+      if (!observation || observation.token !== rest.observationToken || observation.documentGeneration !== view.sandbox.documentGeneration) throw new Error('agent-artifact:stale');
+      return drafts.add(view.version, artifactAnchor(observation.anchor), body);
+    }
+    if (target === 'threadId') {
+      const thread = this.commentStore(view.identity).get(rest.threadId!);
+      if (!thread) throw new Error('agent-artifact:not-found');
+      return drafts.add(view.version, thread.anchor, body, thread.id);
+    }
+    throw new Error('agent-artifact:envelope');
+  }
+  removeDraft(owner: WebContents, id: string, draftId: string, revision: string): void {
+    const view = this.draftView(owner, id);
+    this.draftStore(view.identity).remove(draftId, revision, view.version);
+  }
+  /** Live recipients for a draft. Refuses rather than sending to fewer or other agents than it names. */
+  private async draftRouting(ownerAgentId: string, draft: AgentArtifactDraft) {
+    const available = await this.mentionTargets();
+    const named = (agentId: string) => available.find(target => target.agentId === agentId);
+    if (draft.picks.some(pick => named(pick.agentId)?.name.trim().toLowerCase() !== pick.name.toLowerCase()) ||
+        draft.assignToDispatcher && !available.some(target => target.kind === 'dispatcher')) throw new Error('agent-artifact:recipients');
+    const routing = resolveCommentRouting(draft.text, ownerAgentId, {
+      mentions: [...new Set(draft.picks.map(pick => pick.agentId))], assignToDispatcher: draft.assignToDispatcher,
+    }, available);
+    if (routing.targets.some(target => target.refusalReason === 'ambiguous_mention')) throw new Error('agent-artifact:ambiguous');
+    if (routing.targets.some(target => target.remote || target.refusalReason)) throw new Error('agent-artifact:denied');
+    const labels = await Promise.all(routing.targets.map(async ({ agentId }) => {
+      const target = named(agentId);
+      if (!target) return resolveAgentDisplayName(agentId);
+      return target.projectName ? `${target.name} (${target.projectName})` : target.name;
+    }));
+    return { routing, labels, signature: JSON.stringify(routing.targets.map((target, i) => [target.agentId, target.kind, labels[i]])) };
+  }
+  /** Reviews one draft as it is saved now. Its picture is taken again; none is ever stored. */
+  async previewDraft(owner: WebContents, id: string, draftId: string, revision: string): Promise<AgentArtifactConfirmation> {
+    const view = this.draftView(owner, id), review = this.reviewFence(view);
+    const drafts = this.draftStore(view.identity);
+    const draft = drafts.exact(draftId, revision, view.version);
+    if (!draft.text.trim()) throw new Error('agent-artifact:comment');
+    const unchanged = () => { drafts.exact(draft.id, draft.revision, view.version); };
+    const thread = draft.threadId === undefined ? undefined : this.commentStore(view.identity).get(draft.threadId);
+    if (draft.threadId !== undefined && !thread) throw new Error('agent-artifact:not-found');
+    if ((thread?.replies?.length ?? 0) >= AGENT_ARTIFACT_COMMENT_CAPS.repliesPerThread) throw new Error('agent-artifact:comment-budget');
+    const reviewed = await this.draftRouting(view.identity.agentId, draft);
+    review.beforeInput();
+    unchanged();
+    const send: CommentSend = async run => {
+      // Resolved again: a rename, removal or new namesake since the review sends nothing.
+      if ((await this.draftRouting(view.identity.agentId, draft)).signature !== reviewed.signature) throw new Error('agent-artifact:recipients');
+      review.beforeInput();
+      const settle = drafts.claim(draft.id, draft.revision, view.version);
+      let outcome: ArtifactDraftOutcome = 'refused';
+      try {
+        return await run(async request => {
+          outcome = 'uncertain';
+          const delivery = await deliverArtifactComment(request);
+          if (delivery.deliveredCount === 0 && delivery.unconfirmedCount === 0) outcome = 'refused';
+          else if (delivery.outcomes.every(item => item.status === 'delivered' || item.status === 'woken_and_delivered')) outcome = 'sent';
+          return delivery;
+        });
+      } finally { settle(outcome); }
+    };
+    if (thread) {
+      const confirmation = await this.reviewThreadReply(view, review, { existing: thread, comment: draft.text, routing: reviewed.routing }, send, unchanged);
+      return { ...confirmation, draftRecipients: reviewed.labels };
+    }
+    const { anchor, picture } = await this.pictureSpot(view, draft.anchor, review.beforeInput, unchanged);
+    review.beforeInput();
+    unchanged();
+    const confirmation = this.reviewNewComment(view, review, { anchor, comment: draft.text, routing: reviewed.routing, picture }, send);
+    return { ...confirmation, draftRecipients: reviewed.labels };
   }
   private async observeAnchor(view: View, x: number, y: number): Promise<AgentArtifactAnchor | null> {
     const observed = await view.sandbox.guest.webContents.executeJavaScriptInIsolatedWorld(AGENT_ARTIFACT_COMMENT_WORLD, [{ code: `globalThis.__chArtifactObserve(${x},${y})` }]) as AgentArtifactAnchor | null;
@@ -850,7 +1029,7 @@ export class AgentArtifactManager {
     return comments.reanchor(view.version, candidates.general.map(candidate => artifactAnchor(candidate as AgentArtifactAnchor)), { exact, missing });
   }
   storage(): AgentArtifactStorageRow[] {
-    return this.list().map(row => ({ ...row, versions: [...row.versions], snapshotBytes: this.snapshots.versions(row).reduce((sum, version) => sum + version.bytes, 0), dataBytes: this.store(row).bytes, commentBytes: this.commentStore(row).bytes, clearGeneration: this.store(row).clearGeneration }));
+    return this.list().map(row => ({ ...row, versions: [...row.versions], snapshotBytes: this.snapshots.versions(row).reduce((sum, version) => sum + version.bytes, 0), dataBytes: this.store(row).bytes, commentBytes: this.commentStore(row).bytes, draftBytes: fs.lstatSync(this.draftFile(artifactIdentityKey(row)), { throwIfNoEntry: false })?.size ?? 0, clearGeneration: this.store(row).clearGeneration }));
   }
   async clear(artifactId: string): Promise<void> {
     const identity = this.identity(artifactId);
@@ -862,8 +1041,10 @@ export class AgentArtifactManager {
       // Publish Clear before awaited native teardown; every mounted data closure and Annex lease
       // immediately sees the new generation, including guests whose opening load is in flight.
       this.store(identity).clear();
-      this.commentStore(identity).clear();
+      try { this.commentStore(identity).clear(); }
+      finally { this.dropDrafts(identity); }
       for (const view of [...this.views.values()]) if (view.identity.artifactId === artifactId) await this.close(view.owner, view.id);
+      await this.clearDraftTemps(identity);
     } finally { this.clearing.delete(artifactId); }
   }
   async deleteSnapshots(artifactId: string): Promise<void> {

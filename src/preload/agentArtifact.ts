@@ -12,6 +12,10 @@ export const agentArtifact: AgentArtifactApi = {
   close: view => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.CLOSE, view),
   consent: (view, enabled) => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.CONSENT, view, enabled),
   observe: (view, x, y) => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.OBSERVE, view, x, y),
+  drafts: view => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.DRAFTS, view),
+  saveDraft: (view, input) => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.SAVE_DRAFT, view, input),
+  removeDraft: (view, id, revision) => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.REMOVE_DRAFT, view, id, revision),
+  previewDraft: (view, id, revision) => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.PREVIEW_DRAFT, view, id, revision),
   previewComment: (view, observationToken, comment, options) => options === undefined
     ? ipcRenderer.invoke(IPC.AGENT_ARTIFACT.PREVIEW_COMMENT, view, observationToken, comment)
     : ipcRenderer.invoke(IPC.AGENT_ARTIFACT.PREVIEW_COMMENT, view, observationToken, comment, options),

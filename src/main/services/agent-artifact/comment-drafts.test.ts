@@ -1,0 +1,205 @@
+import { randomUUID } from 'crypto';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
+import type { AgentArtifactDraftBody } from '../../../shared/agent-artifact-types';
+import { AGENT_ARTIFACT_DRAFT_CAPS as CAPS, AgentArtifactDrafts, artifactDraftBody, openArtifactDrafts } from './comment-drafts';
+
+const anchor = { selector: '#chart', textQuote: 'Chart', offset: 0, rect: { x: 10, y: 20, width: 40, height: 50 } };
+const body = (text: string, picks: AgentArtifactDraftBody['picks'] = []): AgentArtifactDraftBody => ({ text, picks, assignToDispatcher: false });
+const scout = { agentId: 'scout', name: 'Scout', start: 0 };
+
+describe('what a draft may hold', () => {
+  it('keeps the text exactly as typed, including line endings and surrounding space', () => {
+    const text = '  /review\r\nnext \t@Scout.  ';
+    expect(artifactDraftBody(body(text, [{ ...scout, start: text.indexOf('@') }])).text).toBe(text);
+  });
+
+  it('bounds the text in characters', () => {
+    expect(() => artifactDraftBody(body('a'.repeat(CAPS.textLength)))).not.toThrow();
+    expect(() => artifactDraftBody(body('a'.repeat(CAPS.textLength + 1)))).toThrow('comment');
+    expect(() => artifactDraftBody(body('€'.repeat(CAPS.textLength)))).not.toThrow();
+  });
+
+  it.each([
+    { state: 'a deleted name', text: 'Hi', picks: [scout] },
+    { state: 'a name grown into another', text: '@Scouting', picks: [scout] },
+    { state: 'a start that is not the @', text: ' @Scout', picks: [scout] },
+    { state: 'two picks on one name', text: '@Scout', picks: [scout, { ...scout, agentId: 'other' }] },
+    { state: 'an untrimmed name', text: '@Scout ', picks: [{ ...scout, name: 'Scout ' }] },
+    { state: 'a remote id', text: '@Scout', picks: [{ ...scout, agentId: 'scout@elsewhere' }] },
+    { state: 'an extra field', text: '@Scout', picks: [{ ...scout, selector: '#x' }] },
+  ])('refuses a pick with $state, so nothing routes to a name that is not written', ({ text, picks }) => {
+    expect(() => artifactDraftBody(body(text, picks))).toThrow('comment');
+  });
+
+  it('caps picked mentions', () => {
+    const picks = Array.from({ length: CAPS.picks + 1 }, (_, i) => ({ agentId: `a${i}`, name: 'Scout', start: i * 7 }));
+    const text = '@Scout '.repeat(picks.length);
+    expect(() => artifactDraftBody(body(text, picks.slice(0, CAPS.picks)))).not.toThrow();
+    expect(() => artifactDraftBody(body(text, picks))).toThrow('comment-budget');
+  });
+});
+
+describe('a set of drafts', () => {
+  const store = (persist: (value: unknown) => void = () => {}) => new AgentArtifactDrafts('key', 0, persist);
+
+  it('refuses an empty new draft but keeps one edited to empty until it is removed', () => {
+    const drafts = store();
+    expect(() => drafts.add(1, anchor, body(''))).toThrow('comment');
+    const added = drafts.add(1, anchor, body('Delete me'));
+    const emptied = drafts.update(added.id, added.revision, 1, body(''));
+    expect(emptied).toMatchObject({ id: added.id, text: '' });
+    expect(emptied.revision).not.toBe(added.revision);
+    expect(drafts.list()).toHaveLength(1);
+    drafts.remove(emptied.id, emptied.revision, 1);
+    expect(drafts.list()).toEqual([]);
+  });
+
+  it('changes a draft only for the revision and version the writer saw', () => {
+    const drafts = store();
+    const added = drafts.add(1, anchor, body('One'));
+    const next = drafts.update(added.id, added.revision, 1, body('Two'));
+    expect(() => drafts.update(added.id, added.revision, 1, body('Stale'))).toThrow('stale');
+    expect(() => drafts.remove(added.id, added.revision, 1)).toThrow('stale');
+    expect(() => drafts.update(next.id, next.revision, 2, body('Other'))).toThrow('version-mismatch');
+    expect(() => drafts.remove(next.id, next.revision, 2)).toThrow('version-mismatch');
+    expect(drafts.list()[0].text).toBe('Two');
+  });
+
+  it('changes nothing when the write fails', () => {
+    let full = false;
+    const drafts = store(() => { if (full) throw new Error('agent-artifact:disk-budget'); });
+    const added = drafts.add(1, anchor, body('Kept'));
+    full = true;
+    expect(() => drafts.update(added.id, added.revision, 1, body('Lost'))).toThrow('disk-budget');
+    expect(() => drafts.claim(added.id, added.revision, 1)).toThrow('disk-budget');
+    expect(() => drafts.remove(added.id, added.revision, 1)).toThrow('disk-budget');
+    expect(drafts.list()).toEqual([added]);
+    full = false;
+    // The failed claim did not leave the draft locked.
+    expect(() => drafts.claim(added.id, added.revision, 1)).not.toThrow();
+  });
+
+  it.each(['sent', 'refused', 'uncertain'] as const)('marks before sending and settles a %s delivery', outcome => {
+    const saved: Array<{ drafts: Array<{ deliveryUncertain?: true }> }> = [];
+    const drafts = store(value => saved.push(value as typeof saved[number]));
+    const added = drafts.add(1, anchor, body('Send'));
+    const settle = drafts.claim(added.id, added.revision, 1);
+    expect(saved[saved.length - 1].drafts[0].deliveryUncertain).toBe(true);
+    const [claimed] = drafts.list();
+    for (const revision of [added.revision, claimed.revision]) {
+      expect(() => drafts.claim(added.id, revision, 1)).toThrow('busy');
+      expect(() => drafts.update(added.id, revision, 1, body('Late'))).toThrow('busy');
+      expect(() => drafts.remove(added.id, revision, 1)).toThrow('busy');
+    }
+    settle(outcome);
+    if (outcome === 'sent') expect(drafts.list()).toEqual([]);
+    else if (outcome === 'refused') expect(drafts.list()).toEqual([added]);
+    else {
+      expect(drafts.list()).toEqual([claimed]);
+      // Editing does not resolve an unknown delivery.
+      expect(drafts.update(claimed.id, claimed.revision, 1, body('Edited'))).toMatchObject({ deliveryUncertain: true });
+    }
+  });
+
+  it('writes nothing once retired, even for a send already in flight', () => {
+    let writes = 0;
+    const drafts = store(() => { writes += 1; });
+    const added = drafts.add(1, anchor, body('Gone'));
+    const settle = drafts.claim(added.id, added.revision, 1);
+    drafts.retire();
+    writes = 0;
+    settle('refused');
+    expect(() => drafts.add(1, anchor, body('Back'))).toThrow('stale');
+    expect(writes).toBe(0);
+    expect(drafts.list()).toEqual([]);
+  });
+
+  it('holds a bounded number of drafts', () => {
+    const drafts = store();
+    for (let i = 0; i < CAPS.drafts; i++) drafts.add(1, anchor, body(`Note ${i}`));
+    expect(() => drafts.add(1, anchor, body('One more'))).toThrow('comment-budget');
+    expect(drafts.list()).toHaveLength(CAPS.drafts);
+  });
+
+  it('stays under its file size with room to mark any draft before sending', () => {
+    let largest = 0;
+    // Control characters cost six bytes each on disk, so fewer than the draft cap fill the file.
+    const text = '\u0001'.repeat(CAPS.textLength);
+    const records = Array.from({ length: 165 }, () => ({ id: randomUUID(), revision: randomUUID(), version: 1, anchor, updatedAt: 0, ...body(text) }));
+    const drafts = new AgentArtifactDrafts('key', 0, value => { largest = Buffer.byteLength(JSON.stringify(value)); }, records);
+    expect(() => { for (let i = records.length; i < CAPS.drafts; i++) drafts.add(1, anchor, body(text)); }).toThrow('comment-budget');
+    const [first] = drafts.list();
+    drafts.claim(first.id, first.revision, 1);
+    expect(largest).toBeGreaterThan(CAPS.fileBytes - 20_000);
+    expect(largest).toBeLessThanOrEqual(CAPS.fileBytes);
+  });
+});
+
+describe('the private drafts file', () => {
+  let root: string, file: string;
+  const write = (value: unknown) => fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value), { mode: 0o600 });
+  const persist = (value: unknown) => write(value);
+  const open = (generation = 0) => openArtifactDrafts(file, 'key', generation, persist);
+  const record = () => {
+    open().add(1, anchor, body('Saved'));
+    return JSON.parse(fs.readFileSync(file, 'utf8')) as { artifact: string; clearGeneration: number; drafts: Array<Record<string, unknown>> };
+  };
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'artifact-drafts-'));
+    file = path.join(root, 'drafts-key.json');
+  });
+  afterEach(() => removeTestTempDirSync(root));
+
+  it('is not created by reading, and reads back what was saved', () => {
+    expect(open().list()).toEqual([]);
+    expect(fs.existsSync(file)).toBe(false);
+    const added = open().add(3, anchor, body('@Scout hi', [scout]), '11111111-1111-4111-8111-111111111111');
+    expect(open().list()).toEqual([added]);
+  });
+
+  it('reads drafts written before a Clear as gone, and refuses ones from the future', () => {
+    record();
+    expect(open(1).list()).toEqual([]);
+    write({ ...record(), clearGeneration: 2 });
+    expect(() => open(1)).toThrow('private-storage');
+  });
+
+  it.each([
+    { state: 'broken JSON', damage: () => '{"artifact":' },
+    { state: 'another artifact', damage: (saved: ReturnType<typeof record>) => ({ ...saved, artifact: 'other' }) },
+    { state: 'an unknown field', damage: (saved: ReturnType<typeof record>) => ({ ...saved, note: 1 }) },
+    { state: 'an unknown draft field', damage: (saved: ReturnType<typeof record>) => ({ ...saved, drafts: [{ ...saved.drafts[0], image: 'data:' }] }) },
+    { state: 'a missing draft field', damage: (saved: ReturnType<typeof record>) => ({ ...saved, drafts: [{ ...saved.drafts[0], revision: undefined }] }) },
+    { state: 'a bad mark', damage: (saved: ReturnType<typeof record>) => ({ ...saved, drafts: [{ ...saved.drafts[0], deliveryUncertain: false }] }) },
+    { state: 'a repeated id', damage: (saved: ReturnType<typeof record>) => ({ ...saved, drafts: [saved.drafts[0], saved.drafts[0]] }) },
+  ])('refuses $state and leaves the file alone', ({ damage }) => {
+    write(damage(record()));
+    const before = fs.readFileSync(file, 'utf8');
+    expect(() => open()).toThrow('private-storage');
+    expect(fs.readFileSync(file, 'utf8')).toBe(before);
+  });
+
+  it('refuses a file over its size', () => {
+    write(' '.repeat(CAPS.fileBytes + 1));
+    expect(() => open()).toThrow('private-storage');
+  });
+
+  it.skipIf(process.platform === 'win32')('refuses a symlink, a dangling symlink and a shared file', () => {
+    record();
+    const elsewhere = path.join(root, 'elsewhere.json');
+    fs.renameSync(file, elsewhere);
+    fs.symlinkSync(elsewhere, file);
+    expect(() => open()).toThrow('private-storage');
+    fs.unlinkSync(file);
+    fs.symlinkSync(path.join(root, 'missing.json'), file);
+    expect(() => open()).toThrow('private-storage');
+    fs.unlinkSync(file);
+    fs.linkSync(elsewhere, file);
+    expect(() => open()).toThrow('private-storage');
+  });
+});
