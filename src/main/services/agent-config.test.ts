@@ -105,6 +105,10 @@ vi.mock('./agent-folder-review', () => ({
   },
 }));
 
+// Git is mocked here, so there is no worktree record to find; agent-folder-removal.git.test.ts covers it.
+vi.mock('./agent-folder-removal', async importOriginal => ({
+  ...await importOriginal<typeof import('./agent-folder-removal')>(), keepCommitsIn: async () => undefined,
+}));
 vi.mock('./chat-idle-settings', () => ({
   setAgentIdleSleep: vi.fn(),
 }));

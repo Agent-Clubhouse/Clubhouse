@@ -106,14 +106,18 @@ async function hasEntries(dir: string): Promise<boolean> {
   }
 }
 
-const KEEP_FAILED = "Clubhouse couldn't keep the commits in this folder that are on no branch, so it was not deleted.";
+const KEEP_FAILED = "Clubhouse couldn't keep this folder's checked-out commit, which is on no branch, so it was not deleted.";
+const NO_RECORD = "Clubhouse couldn't find Git's record of this folder, so it couldn't make sure its commits are kept. It was not deleted.";
 
 export const keptCommitsNote = (branch: string | undefined) =>
-  branch ? ` Commits that were on no branch are kept on the branch ${branch}.` : '';
+  branch ? ` The checked-out commit was on no branch. It and its history are kept on the branch ${branch}.` : '';
+
+const KEPT_REF = /^refs\/heads\/clubhouse-kept[/-]/;
 
 /**
- * Removing a worktree drops the only hold on commits made with no branch checked out. Put a branch on them
- * first, and return its name. Throws, so nothing is removed, when they can't be kept.
+ * Removing a worktree drops the only hold on a commit checked out with no branch. Put a branch on it first, and
+ * return the branch's name, also when an earlier try made it. Earlier commits that only the reflog remembers are
+ * not covered. Throws, so nothing is removed, when the commit can't be kept.
  */
 async function keepLooseCommits(gitRoot: string, recordDir: string): Promise<string | undefined> {
   const read = (...args: string[]) => execGitFileAsync(['--git-dir', recordDir, ...args], gitRoot)
@@ -121,15 +125,23 @@ async function keepLooseCommits(gitRoot: string, recordDir: string): Promise<str
   if (await read('symbolic-ref', '--quiet', 'HEAD')) return;
   const head = await read('rev-parse', '--quiet', '--verify', 'HEAD^{commit}');
   if (!head) return;
-  if (await read('for-each-ref', '--count=1', `--contains=${head}`, '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags')) return;
-  const branch = `clubhouse-kept/${head.slice(0, 12)}`;
-  try {
-    await execGitFileAsync(['update-ref', `refs/heads/${branch}`, head], gitRoot);
-  } catch {
-    // telemetry-exempt: Git's text names paths; the refusal says what happened.
-    throw new FolderInspectionRefusal(KEEP_FAILED);
+  const holders = await read('for-each-ref', `--contains=${head}`, '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags');
+  if (holders) {
+    const refs = holders.split('\n');
+    return refs.every(ref => KEPT_REF.test(ref)) ? refs[0].slice('refs/heads/'.length) : undefined;
   }
-  return branch;
+  const id = head.slice(0, 12);
+  // The second pair is for a repository with a branch named just `clubhouse-kept`.
+  for (const branch of [`clubhouse-kept/${id}`, `clubhouse-kept/${id}-2`, `clubhouse-kept-${id}`, `clubhouse-kept-${id}-2`]) {
+    try {
+      // The empty old value makes Git refuse a name that is taken.
+      await execGitFileAsync(['update-ref', `refs/heads/${branch}`, head, ''], gitRoot);
+      return branch;
+    } catch {
+      // telemetry-exempt: the next name is tried, and the refusal below says what happened.
+    }
+  }
+  throw new FolderInspectionRefusal(KEEP_FAILED);
 }
 
 interface GitRecord { dir: string; checkout: string }
@@ -139,12 +151,32 @@ async function gitRecordOf(gitRoot: string, folders: string[]): Promise<GitRecor
   const common = await findGitCommonDir(gitRoot);
   if (!common) return;
   const records = path.join(common, 'worktrees');
-  const wanted = new Set(folders.map(folder => path.join(folder, '.git')));
+  // Git records real paths, and a project can be opened through a link.
+  const wanted = new Set(folders.flatMap(folder => [folder, realPath(folder)]));
   for (const name of await fsp.readdir(records).catch(() => [] as string[])) {
     const dir = path.join(records, name);
     const back = (await fsp.readFile(path.join(dir, 'gitdir'), 'utf8').catch(() => '')).replace(/\r?\n$/, '');
-    if (back && wanted.has(path.resolve(dir, back))) return { dir, checkout: path.dirname(path.resolve(dir, back)) };
+    if (!back) continue;
+    const checkout = path.dirname(path.resolve(dir, back));
+    if (wanted.has(checkout) || wanted.has(realPath(checkout))) return { dir, checkout };
   }
+}
+
+function realPath(file: string): string {
+  try {
+    return realpathSync.native(file);
+  } catch {
+    // telemetry-exempt: a path that isn't there is compared as written.
+    return file;
+  }
+}
+
+/** The record a folder's `.git` file names, for one Git no longer ties to the folder. Only ever read. */
+async function namedRecord(folder: string): Promise<string | undefined> {
+  const pointer = /^gitdir: (.+?)\r?\n?$/.exec(await fsp.readFile(path.join(folder, '.git'), 'utf8').catch(() => ''))?.[1];
+  const dir = pointer && path.resolve(folder, pointer);
+  return dir && path.basename(path.dirname(dir)) === 'worktrees' && lstatSync(path.join(dir, 'HEAD'), { throwIfNoEntry: false })
+    ? dir : undefined;
 }
 
 /** Drop Git's record of a folder that is gone. A failure leaves it for `git worktree prune`, and the branch stays. */
@@ -168,10 +200,11 @@ async function clearGitRecord(gitRoot: string, record: GitRecord, permanent: boo
   }
 }
 
-/** `keepLooseCommits` for a folder Git is about to remove itself. */
+/** `keepLooseCommits` for a worktree Git is about to remove itself. */
 export async function keepCommitsIn(gitRoot: string, folder: string): Promise<string | undefined> {
   const record = await gitRecordOf(gitRoot, [folder]);
-  return record && keepLooseCommits(gitRoot, record.dir);
+  if (!record) throw new FolderInspectionRefusal(NO_RECORD);
+  return keepLooseCommits(gitRoot, record.dir);
 }
 
 /**
@@ -189,7 +222,8 @@ export async function removeAgentFolder(
     return { link: true, worktree: false };
   }
   const record = await gitRecordOf(gitRoot, [folder, target]);
-  const keptBranch = record && await keepLooseCommits(gitRoot, record.dir);
+  const holder = record?.dir ?? await namedRecord(target);
+  const keptBranch = holder && await keepLooseCommits(gitRoot, holder);
   authorize();
   const failed = () => new TrashFailedError(permanent ? ERASE_FAILED : TRASH_FAILED);
   try {

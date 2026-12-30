@@ -2235,3 +2235,5 @@ export type UpdateAgentActionResult =
 
 /** Said wherever a delete moves a folder to the Trash: Git's index is not part of the folder. */
 export const STAGED_NOT_RESTORED = "Changes that were only staged in Git can't be restored from the Trash.";
+/** What a delete keeps when the folder has no branch checked out. */
+export const LOOSE_COMMIT_KEPT = 'A checked-out commit that is on no branch gets a clubhouse-kept branch, along with its history.';

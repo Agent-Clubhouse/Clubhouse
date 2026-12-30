@@ -5,7 +5,7 @@ import { useAgentStore, DeleteMode } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useRemoteProjectStore, isRemoteAgentId, parseNamespacedId, isRemoteProjectId } from '../../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { STAGED_NOT_RESTORED } from '../../../shared/types';
+import { LOOSE_COMMIT_KEPT, STAGED_NOT_RESTORED } from '../../../shared/types';
 import { useArmed } from '../../hooks/useArmed';
 import type { AgentDeleteResult, HelperDeleteChoice, HelperInProject, WorktreeStatus } from '../../../shared/types';
 import { ipcErrorMessage } from '../../utils/ipc-error';
@@ -70,7 +70,7 @@ const HELPER_OPTIONS: Array<{ choice: HelperDeleteChoice; label: string; descrip
   {
     choice: 'dispose',
     label: 'Delete helpers',
-    description: 'Remove their worktrees and branches, and those of their own helpers. Stops if any has uncommitted or unpushed work.',
+    description: 'Remove their worktrees and branches, and those of their own helpers. Stops if any has uncommitted or unpushed work. Files that Git ignores in a clean helper\u2019s folder are erased.',
   },
   {
     choice: 'keep',
@@ -94,7 +94,7 @@ export function DeleteAgentDialog() {
 const DELETE_EVERYTHING: OptionCard = {
   mode: 'trash',
   label: 'Delete everything, including unsaved work',
-  description: `Moves the whole folder to the Trash, where you can restore files. ${STAGED_NOT_RESTORED} Commits stay in your project; any on no branch get a clubhouse-kept/ branch.`,
+  description: `Moves the whole folder to the Trash, where you can restore files. ${STAGED_NOT_RESTORED} Commits on branches stay in your project. ${LOOSE_COMMIT_KEPT}`,
   icon: '\u2717',
   destructive: true,
 };

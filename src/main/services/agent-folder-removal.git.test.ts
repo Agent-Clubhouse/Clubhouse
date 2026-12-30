@@ -29,7 +29,7 @@ vi.mock('./agent-system', () => ({ resolveOrchestrator: vi.fn() }));
 vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
 
 import { clearAgentConfigCache, deleteForce, flushAllAgentConfigs, getWorktreeStatus } from './agent-config';
-import { deleteLeftoverFolder, folderRemoval, lastChanged, LEFT_IN_PLACE, LINK_ONLY, TRASH_FAILED, TRASHED_UNSAVED } from './agent-folder-removal';
+import { deleteLeftoverFolder, folderRemoval, keepCommitsIn, lastChanged, LEFT_IN_PLACE, LINK_ONLY, TRASH_FAILED, TRASHED_UNSAVED } from './agent-folder-removal';
 import { disposeHelper, getDisposeChecks } from './agent-helper-dispose';
 import type { DurableAgentConfig } from '../../shared/types';
 
@@ -322,6 +322,82 @@ describe('commits on no branch', () => {
     git(['checkout', '-q', '--detach'], wt);
     expect((await deleteForce(project, ID)).message).not.toContain('clubhouse-kept');
     expect(git(['branch', '--list', 'clubhouse-kept/*'])).toBe('');
+  });
+});
+
+const keptName = (head: string) => `clubhouse-kept/${head.slice(0, 12)}`;
+
+/** Point the agent at its folder by way of a link to the project, as when the project was opened through one. */
+function openThroughLink(): string {
+  const linked = path.join(root, 'linked');
+  fs.symlinkSync(project, linked, 'junction');
+  const file = path.join(project, '.clubhouse', 'agents.json');
+  const rows = JSON.parse(fs.readFileSync(file, 'utf-8')) as DurableAgentConfig[];
+  rows[0].worktreePath = path.join(linked, '.clubhouse', 'agents', NAME);
+  fs.writeFileSync(file, JSON.stringify(rows, null, 2));
+  clearAgentConfigCache();
+  return linked;
+}
+
+/** Leave Git's record in place but no longer pointing at the folder. */
+function detachRecordFromFolder() {
+  const record = git(['rev-parse', '--absolute-git-dir'], wt);
+  fs.writeFileSync(path.join(record, 'gitdir'), `${path.join(root, 'moved-away', '.git')}\n`);
+}
+
+describe('commits on no branch in a project opened through a link', () => {
+  it.each([
+    ['an agent forces the delete', (linked: string) => deleteForce(linked, ID)],
+    ['a helper is forcibly disposed', (linked: string) => disposeHelper(linked, ID, { force: true })],
+  ] as const)('are kept, and said so, when %s', async (_when, run) => {
+    const head = commitOnNoBranch();
+
+    const result = await run(openThroughLink());
+
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain(`kept on the branch ${keptName(head)}`);
+    expect(git(['rev-parse', keptName(head)])).toBe(head);
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(registered()).toBe(false);
+  });
+});
+
+describe('keeping the checked-out commit', () => {
+  it('refuses when Git\'s record of the folder can\'t be found', async () => {
+    commitOnNoBranch();
+    detachRecordFromFolder();
+
+    await expect(keepCommitsIn(project, wt)).rejects.toThrow('couldn\'t find Git\'s record');
+  });
+
+  it('still keeps it when a leftover folder\'s record points elsewhere', async () => {
+    const head = commitOnNoBranch();
+    detachRecordFromFolder();
+
+    expect(await deleteLeftoverFolder(project, NAME, false, async () => new Set())).toMatchObject({ ok: true });
+    expect(git(['rev-parse', keptName(head)])).toBe(head);
+  });
+
+  it.each([
+    ['the usual name is taken', (head: string) => keptName(head), (head: string) => `${keptName(head)}-2`],
+    ['a branch is named clubhouse-kept', () => 'clubhouse-kept', (head: string) => `clubhouse-kept-${head.slice(0, 12)}`],
+  ] as const)('uses another name, leaving the existing branch alone, when %s', async (_why, taken, used) => {
+    const head = commitOnNoBranch();
+    git(['branch', taken(head), 'main']);
+
+    expect((await deleteForce(project, ID)).message).toContain(`kept on the branch ${used(head)}.`);
+    expect(git(['rev-parse', used(head)])).toBe(head);
+    expect(git(['rev-parse', taken(head)])).toBe(git(['rev-parse', 'main']));
+  });
+
+  it('names the branch again when the delete is retried after the Trash refused', async () => {
+    const head = commitOnNoBranch();
+    trash.works = false;
+    expect(await person()).toMatchObject({ ok: false, trashFailed: true });
+
+    const result = await person(true);
+
+    expect(result.message).toContain(`kept on the branch ${keptName(head)}`);
   });
 });
 

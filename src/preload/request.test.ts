@@ -18,10 +18,11 @@ it.each([
   { slots: 2, method: agent.agent.readQuickSummary, channel: 'agent:read-quick-summary' },
   { slots: 3, method: agent.agent.listSessions, channel: 'agent:list-sessions' },
   { slots: 4, method: agent.agent.listHelpers, channel: 'agent:list-helpers' },
+  { slots: 5, method: agent.agent.disposeHelper, channel: 'agent:dispose-helper' },
 ])('keeps the exact arguments to $channel', ({ slots, method, channel }) => {
   const reply = Promise.resolve('answer');
   const invoke = vi.mocked(ipcRenderer.invoke).mockClear().mockReturnValue(reply);
-  const args = ['first', 'second', true, false, 'extra'];
+  const args = ['first', 'second', true, false, 'fifth', 'extra'];
   expect(method).toHaveLength(slots);
   expect(Reflect.apply(method, undefined, args)).toBe(reply);
   expect(Reflect.apply(method, undefined, ['first'])).toBe(reply);

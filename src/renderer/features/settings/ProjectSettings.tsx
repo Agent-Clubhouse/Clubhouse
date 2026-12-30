@@ -15,7 +15,7 @@ import { ImageCropDialog } from '../../components/ImageCropDialog';
 import { EmojiPicker } from '../../components/EmojiPicker';
 import { computeCatalogDiff } from '../../../shared/wrapper-diff';
 import { pluginCommandRegistry } from '../../plugins/plugin-commands';
-import { STAGED_NOT_RESTORED } from '../../../shared/types';
+import { LOOSE_COMMIT_KEPT, STAGED_NOT_RESTORED } from '../../../shared/types';
 import { useArmed } from '../../hooks/useArmed';
 import type { AgentFolderInventory, LaunchWrapperConfig, McpCatalogEntry, WrapperCatalogSnapshot } from '../../../shared/types';
 import { requestCloseProject, unregisterProject } from '../projects/close-project';
@@ -440,7 +440,7 @@ function AgentFolderReview({ projectId }: { projectId: string }) {
                 onClick={() => { setOutcome(null); setAsking({ name, step: 'confirm' }); }}>Delete…</Button>}
               {asking?.name === name && <div role="group" aria-label={`Delete ${printable(name)}`} className="mt-1 space-y-2">
                 <p role={asking.step === 'failed' ? 'alert' : undefined} className={settingsHelp}>
-                  {asking.step === 'confirm' && `Everything in this folder, including unsaved work, will be moved to the Trash, where you can restore it. ${STAGED_NOT_RESTORED} A Git branch it used is kept, and commits on no branch get a clubhouse-kept/ branch.`}
+                  {asking.step === 'confirm' && `Everything in this folder, including unsaved work, will be moved to the Trash, where you can restore it. ${STAGED_NOT_RESTORED} A Git branch it used is kept. ${LOOSE_COMMIT_KEPT}`}
                   {asking.step === 'failed' && asking.message}
                   {asking.step === 'erase' && "Permanently delete this folder? Everything in it is erased, including unsaved work. This can't be undone."}
                 </p>
