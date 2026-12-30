@@ -993,8 +993,8 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
       limit('rejected', NOW + HOUR, 1);
       expect(await read(100, NOW + HOUR)).toBe('exceeded');
       vi.setSystemTime(NOW + HOUR);
-      // Said once, so the earlier "limit reached" isn't left on screen.
-      expect(await read(0, NOW + 6 * HOUR)).toBe('ok');
+      // No `ok`: another session may have reached the new window's limit.
+      expect(await read(0, NOW + 6 * HOUR)).toBeUndefined();
       expect(await read(20, NOW + 6 * HOUR)).toBeUndefined();
       limit('rejected', NOW + 6 * HOUR);
       expect(await read(99, NOW + 6 * HOUR)).toBe('exceeded');
@@ -1021,7 +1021,7 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
       transport.emit({ kind: 'rate_limit', status: 'rejected', rateLimitType: 'five_hour' });
       await drafts.waitFor('usage', (d) => !!d.data.limits?.some((l) => l.status === 'exceeded'));
       vi.setSystemTime(NOW + 2 * HOUR);
-      expect(await read(21, NOW + 7 * HOUR)).toBe('ok');
+      expect(await read(21, NOW + 7 * HOUR)).toBeUndefined();
     });
 
     it('drops it once the reset has passed, even if the reading still names it and shows no room', async () => {
@@ -1029,14 +1029,14 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
       limit('rejected', NOW + HOUR, 1);
       expect(await read(100, NOW + HOUR)).toBe('exceeded');
       vi.setSystemTime(NOW + HOUR);
-      expect(await read(100, NOW + HOUR)).toBe('ok');
+      expect(await read(100, NOW + HOUR)).toBeUndefined();
     });
 
     it('drops it when the window moves on early, whatever the percent', async () => {
       const { read, limit } = await session();
       limit('rejected', NOW + 3 * HOUR, 1);
       expect(await read(100, NOW + 3 * HOUR)).toBe('exceeded');
-      expect(await read(99, NOW + 8 * HOUR)).toBe('ok');
+      expect(await read(99, NOW + 8 * HOUR)).toBeUndefined();
     });
 
     it('takes the reset from the first reading when the limit came before any', async () => {
@@ -1045,7 +1045,7 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
       await drafts.waitFor('usage', (d) => !!d.data.limits?.some((l) => l.status === 'exceeded'));
       expect(await read(100, NOW + HOUR)).toBe('exceeded');
       vi.setSystemTime(NOW + HOUR);
-      expect(await read(100, NOW + HOUR)).toBe('ok');
+      expect(await read(100, NOW + HOUR)).toBeUndefined();
     });
 
     it('keeps a new window\'s limit through a late reading of the one before', async () => {

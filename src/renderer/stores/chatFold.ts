@@ -7,6 +7,7 @@ import { isContextRequest } from '../../shared/chat/context-request';
 import { VOICE_CALL_CARD_CODE } from '../../shared/chat/events';
 import { readProviderSkills } from '../../shared/chat/provider-skills';
 import { addTokenUsage } from '../../shared/provider-usage';
+import { sameReset } from '../../shared/quota-pace';
 import { appendItems, findItemIndex, foldDraft, mapLiveItems, setItem, someLiveItem, upsertItem, withFoldDraft, writableItems } from './chatItems';
 import {
   type AgentMessageItem, type ChatItem, type ChatItemBase, type ChatRun, type ChatUsage, type ChatViewState, createChatViewState, type ErrorItem,
@@ -81,10 +82,15 @@ function addTokens(a: TokenUsage | null, b: TokenUsage): TokenUsage {
   return out;
 }
 
-function mergeLimits(current: UsageLimit[], next: UsageLimit[]): UsageLimit[] {
+function mergeLimits(current: UsageLimit[], next: UsageLimit[], at: number): UsageLimit[] {
   const byWindow = new Map(current.map((l) => [l.window, l]));
   // Field by field: a status-only event keeps the utilization get_usage supplied.
-  for (const l of next) byWindow.set(l.window, { ...byWindow.get(l.window), ...l });
+  for (const l of next) {
+    const prev = { ...byWindow.get(l.window) };
+    // A status ends with its window: a reading names a later reset, or its own has passed (#6830).
+    if (prev.resetsAt !== undefined && (prev.resetsAt <= at || (l.resetsAt !== undefined && l.resetsAt > prev.resetsAt && !sameReset(prev.resetsAt, l.resetsAt)))) delete prev.status;
+    byWindow.set(l.window, { ...prev, ...l });
+  }
   return [...byWindow.values()];
 }
 
@@ -611,7 +617,7 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
         usage[d.scope] = usageSnapshot(d);
       }
       // A driver may report one window at a time (Claude's rate_limit_event): replace by window, keep the rest.
-      if (d.limits) usage.limits = mergeLimits(state.usage.limits, d.limits);
+      if (d.limits) usage.limits = mergeLimits(state.usage.limits, d.limits, event.ts);
       if (d.context) usage.context = d.context;
       return { ...state, usage };
     }

@@ -709,8 +709,8 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   /**
    * A get_usage window with the warning or limit rate_limit_event last gave it,
    * while that still holds. It ends with its window (the reset has passed or
-   * moved on), or when the percent it was set at shows room again, and says `ok`
-   * once so earlier readings aren't kept (#6830). The percent it was set at is
+   * moved on), or when the percent it was set at shows room again, which says
+   * `ok` once so earlier readings aren't kept (#6830). The percent it was set at is
    * the event's, or the first reading after it. A limit reached while that
    * already showed room has another cause and stays until the reset.
    */
@@ -723,13 +723,18 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     const passed = kept.resetsAt !== undefined && kept.resetsAt <= Date.now();
     // A late reply about the window before says nothing about this one.
     if (!passed && otherReset && limit.resetsAt! < kept.resetsAt!) return limit;
-    const rolledOver = passed || otherReset;
-    if (rolledOver || (kept.utilization !== undefined && !hasRoom(kept.utilization) && hasRoom(limit.utilization))) {
+    // No `ok` for a window that ended: it could clear a limit another session
+    // has since reached. The next window's reset says enough.
+    if (passed || otherReset) {
+      this.limitStatus.delete(limit.window);
+      return limit;
+    }
+    if (kept.utilization !== undefined && !hasRoom(kept.utilization) && hasRoom(limit.utilization)) {
       this.limitStatus.delete(limit.window);
       return { ...limit, status: 'ok' };
     }
     kept.utilization ??= limit.utilization;
-    kept.resetsAt ??= limit.resetsAt;
+    if (limit.resetsAt !== undefined && limit.resetsAt > Date.now()) kept.resetsAt ??= limit.resetsAt;
     return { ...limit, status: kept.status };
   }
 
