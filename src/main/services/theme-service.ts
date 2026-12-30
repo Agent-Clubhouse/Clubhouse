@@ -40,7 +40,28 @@ const store = createSettingsStore<StoredThemeSettings>('theme-settings.json', {
     selected.paired = { restore: paired.restore, appearance: paired.appearance };
   }
   return selected;
-}, { audit: { key: 'theme', keys: ['themeId'], ignore: ['themeType', 'paired'] }, publicationQueue: publishAppearanceSettings, rollBackFailedSaves: true, skipUnchangedUpdates: true });
+}, {
+  audit: { key: 'theme', project: projectThemeAudit },
+  publicationQueue: publishAppearanceSettings,
+  rollBackFailedSaves: true,
+  skipUnchangedUpdates: true,
+});
+
+function projectThemeAudit(before: StoredThemeSettings, after: StoredThemeSettings) {
+  // Compare both sides under the same Preview eligibility as the write.
+  const paused = !!(before.paired || after.paired) && !isPreviewEligible();
+  const project = ({ paired, themeType: _type, ...single }: StoredThemeSettings) => ({
+    ...single,
+    themeId: paused && paired ? resolveThemeReplacement(paired.restore.themeId) : single.themeId,
+  });
+  const previous = project(before);
+  const next = project(after);
+  // Keep the existing theme ID audit. IDs newly exposed by the restore path
+  // can be private, so only report a change when either choice is non-built-in.
+  const builtIns: readonly string[] = BUILTIN_THEME_IDS;
+  const keys = paused && !(builtIns.includes(previous.themeId) && builtIns.includes(next.themeId)) ? [] : ['themeId'];
+  return { before: previous, after: next, keys };
+}
 
 function normalize(themeId: ThemeId, current: ThemeSettings): ThemeSettings {
   themeId = resolveThemeReplacement(themeId);

@@ -29,6 +29,8 @@ import { _reset as resetActive, syncActiveTheme } from './active-theme-store';
 import { saveSettings as saveUpdateSettings, getSettings as getUpdateSettings } from './update-settings';
 import { saveUpdatePreferences } from './update-settings-control';
 import type { ThemeSelectionChange } from '../../shared/theme-pairs';
+import { _resetSettingsAuditForTesting, enableSettingsAudit, withSettingsSurface } from './settings-audit';
+import { captureAuditEvents } from '../telemetry/__test-utils__/audit-capture';
 
 const file = () => path.join(data.dir, 'theme-settings.json');
 const write = (settings: object) => fs.writeFileSync(file(), JSON.stringify(settings));
@@ -152,6 +154,58 @@ describe('light or dark for a plugin theme saved without it (#2755)', () => {
   });
 });
 
+
+describe('paused pair settings audit', () => {
+  const paired = { pairId: 'horizon', appearance: 'system', restore: { themeId: 'frost', details: { private: 'example' } } };
+  let capture: ReturnType<typeof captureAuditEvents>;
+
+  beforeEach(() => {
+    vi.stubEnv('CLUBHOUSE_TEST_STABLE_BUILD', '1');
+    write({ themeId: 'moonrise', paired });
+    capture = captureAuditEvents();
+    enableSettingsAudit();
+  });
+
+  afterEach(() => {
+    _resetSettingsAuditForTesting();
+    capture.stop();
+  });
+
+  it('audits each committed visible choice once with its caller, preserving the dormant pair', async () => {
+    await withSettingsSurface('ui', undefined, () => changeSelection({ themeId: 'dracula' }));
+    await withSettingsSurface('annex_desktop', 'paired-computer', () => updateSettings(() => ({ themeId: 'nord' })));
+    await withSettingsSurface('mcp', 'agent', () => saveSettings({ themeId: 'maple' }));
+    expect(capture.settings()).toEqual([
+      { key: 'theme.themeId', scope: 'app', outcome: 'ok', surface: 'ui', before: 'frost', after: 'dracula' },
+      { key: 'theme.themeId', scope: 'app', outcome: 'ok', surface: 'annex_desktop', actorId: 'paired-computer', before: 'dracula', after: 'nord' },
+      { key: 'theme.themeId', scope: 'app', outcome: 'ok', surface: 'mcp', actorId: 'agent', before: 'nord', after: 'maple' },
+    ]);
+    const committed = onDisk();
+    expect(committed).toEqual({ themeId: 'moonrise', paired: { ...paired, restore: { themeId: 'maple' } } });
+    fs.writeFileSync(path.join(data.dir, 'update-settings.json'), JSON.stringify({ previewChannel: true }));
+    expect(getSettings()).toMatchObject({ paired: { pairId: 'horizon', appearance: 'system' } });
+    expect(onDisk()).toEqual(committed);
+    expect(capture.settings()).toHaveLength(3);
+  });
+
+  it('records plugin restore choices as changed without any private values', async () => {
+    write({ themeId: 'moonrise', paired: { ...paired, restore: { ...paired.restore, themeId: 'plugin:example:private' } } });
+    await saveSettings({ themeId: 'plugin:other:private' });
+    await changeSelection({ pairedThemes: false });
+    expect(capture.settings()).toEqual([
+      { key: 'theme.themeId', scope: 'app', outcome: 'ok', surface: 'system', changed: true },
+    ]);
+  });
+
+  it('records nothing for unchanged, refused or failed writes', async () => {
+    await saveSettings({ themeId: 'frost' });
+    await expect(changeSelection({ pairId: 'graphite' })).rejects.toThrow('disabled');
+    vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(new Error('write failed'));
+    await expect(saveSettings({ themeId: 'nord' })).rejects.toThrow('write failed');
+    expect(getSettings().themeId).toBe('frost');
+    expect(capture.settings()).toEqual([]);
+  });
+});
 
 describe('paired selection', () => {
   it('restores the original plugin and its side after restart and intervening legacy writes', async () => {

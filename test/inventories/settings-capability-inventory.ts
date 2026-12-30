@@ -321,6 +321,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/usage-quota-cache.ts"},
     {"file":"src/renderer/features/settings/useAnnexStatusRead.ts"},
     {"file":"src/renderer/features/settings/useLeftoverCleanup.ts"},
+    {"file":"src/renderer/features/settings/usePreviewEligibility.ts"},
     {"file":"src/renderer/features/settings/useRemoteAppSettings.tsx"},
     {"file":"src/renderer/features/settings/voice-sample.ts"},
     {"file":"src/renderer/plugins/builtin/browser/manifest.ts"},

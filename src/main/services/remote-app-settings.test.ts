@@ -10,7 +10,12 @@ vi.mock('fs', async (original) => {
   const actual = await original<typeof import('fs')>();
   return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
 });
-vi.mock('electron', () => ({ app: { getPath: () => state.directory, isPackaged: false }, nativeTheme: { shouldUseDarkColors: true } }));
+vi.mock('electron', () => ({
+  app: { getPath: () => state.directory, isPackaged: false },
+  BrowserWindow: { getAllWindows: () => [] },
+  nativeTheme: { shouldUseDarkColors: true },
+}));
+vi.mock('./annex-app-events', () => ({ broadcastThemeChanged: vi.fn() }));
 vi.mock('./auto-update-service', () => ({
   saveSettings: vi.fn(async (...args: Parameters<typeof import('./update-settings')['saveSettings']>) => (await import('./update-settings')).saveSettings(...args)),
   startPeriodicChecks: vi.fn(), stopPeriodicChecks: vi.fn(),
@@ -149,11 +154,14 @@ describe('human remote app settings, temporary settings only', () => {
       return handle;
     });
     const gradient = writeGradient(false);
-    await staged;
-    expect(getStoredSettings().themeGradients).toBe(true);
+    await Promise.race([staged, gradient]);
+    const gradientsDuringWrite = getStoredSettings().themeGradients;
     const debug = saveExperimentalSettings({ ...debugSnapshot, dispatcherDebug: true }, { preserveThemeGradients: true });
     release();
-    await Promise.all([gradient, debug]);
+    // Drain both writes before the test can tear down their shared settings directory.
+    const results = await Promise.allSettled([gradient, debug]);
+    for (const result of results) if (result.status === 'rejected') throw result.reason;
+    expect(gradientsDuringWrite).toBe(true);
     expect(getStoredSettings()).toEqual({ themeGradients: false, dispatcherDebug: true, telemetry: false });
 
     vi.spyOn(fs.promises, 'open').mockRejectedValueOnce(new Error('disk full'));
@@ -164,20 +172,35 @@ describe('human remote app settings, temporary settings only', () => {
     await saveExperimentalSettings({ ...debugSnapshot, dispatcherDebug: false }, { preserveThemeGradients: true });
     expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ themeGradients: false, dispatcherDebug: false, telemetry: false });
   });
-  it('does not commit when the original pairing/request retires during file IO', async () => {
-    fs.writeFileSync(file(), '{"richChatContent":true}');
-    const revision = readRemoteAppSettings().revision;
+  it.each(['richChatContent', 'themeGradients'] as const)('does not commit %s when the original pairing/request retires during file IO', async (field) => {
+    const filename = file();
+    const original = JSON.stringify({ [field]: true });
+    fs.writeFileSync(filename, original);
+    const settings = readRemoteAppSettings();
+    const input = field === 'richChatContent' ? patch(settings.revision) : {
+      version: 1, key: 'experimental.themeGradients', value: false,
+      expectedRevision: settings.catalog!.find(row => row.key === 'experimental.themeGradients')!.revision,
+    };
     let live = true;
+    const isLive = vi.fn(() => live);
     const open = fs.promises.open.bind(fs.promises);
-    vi.spyOn(fs.promises, 'open').mockImplementationOnce(async (...args) => {
+    const stagePrefix = path.join(path.dirname(filename), `.${path.basename(filename)}.tmp-`);
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
       const handle = await open(...args);
-      const sync = handle.sync.bind(handle);
-      vi.spyOn(handle, 'sync').mockImplementationOnce(async () => { await sync(); live = false; });
+      if (String(args[0]).startsWith(stagePrefix)) {
+        const sync = handle.sync.bind(handle);
+        vi.spyOn(handle, 'sync').mockImplementationOnce(async () => { await sync(); live = false; });
+      }
       return handle;
     });
-    await expect(patchRemoteAppSettings(patch(revision), () => { if (!live) throw new RemoteAppSettingsError('authorization_changed'); })).rejects.toMatchObject({ code: 'authorization_changed' });
-    expect(fs.readFileSync(file(), 'utf8')).toBe('{"richChatContent":true}');
-    expect(getStoredSettings().richChatContent).toBe(true);
+    const rename = vi.spyOn(fs.promises, 'rename');
+    await expect(patchRemoteAppSettings(input, () => {
+      if (!isLive()) throw new RemoteAppSettingsError('authorization_changed');
+    })).rejects.toMatchObject({ code: 'authorization_changed' });
+    expect(isLive).toHaveLastReturnedWith(false);
+    expect(rename).not.toHaveBeenCalledWith(expect.anything(), filename);
+    expect(fs.readFileSync(filename, 'utf8')).toBe(original);
+    expect(getStoredSettings()[field]).toBe(true);
   });
   it('binds a temporary pairing generation even when identity/certificate remain the same', async () => {
     fs.writeFileSync(file(), '{"richChatContent":true}');

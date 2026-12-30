@@ -13,6 +13,7 @@ import { WhatsNewSettingsView } from './WhatsNewSettingsView';
 import { KeyboardShortcutsSettingsView } from './KeyboardShortcutsSettingsView';
 import { EditorSettingsView } from './EditorSettingsView';
 import { ExperimentalSettingsView } from './ExperimentalSettingsView';
+import { SettingsPage as SettingsPageLayout, settingsHelp } from './SettingsLayout';
 import { HelpersSettingsView } from './HelpersSettingsView';
 import { SmartSelectionSettingsView } from './SmartSelectionSettingsView';
 import { UsageSettingsView } from './UsageSettingsView';
@@ -146,7 +147,15 @@ export interface SettingsPageProps {
 }
 
 function HostExperimentalSettings() {
-  return usePreviewEligibility() ? <ExperimentalSettingsView /> : null;
+  const eligible = usePreviewEligibility();
+  if (eligible) return <ExperimentalSettingsView />;
+  return (
+    <SettingsPageLayout title="Experimental">
+      <p className={settingsHelp} role="status">
+        {eligible === undefined ? 'Checking Preview availability…' : 'Experimental settings require Preview on this computer.'}
+      </p>
+    </SettingsPageLayout>
+  );
 }
 
 /** The open Settings page. Loaded the first time Settings opens (#4515). */

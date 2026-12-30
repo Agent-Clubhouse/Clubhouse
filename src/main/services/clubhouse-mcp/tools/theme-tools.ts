@@ -29,7 +29,7 @@ function installedIds(): string[] {
 
 export function registerThemeTools(): void {
   registerGlobalTool('set_theme', {
-    description: 'Set an installed theme by theme_id, or choose an experimental pair by pair_id while keeping the current appearance. An Ask first settings.app.write grant records the exact call in Needs you; retry with the same arguments after approval.',
+    description: 'Set an installed theme by theme_id. When paired themes are active, a concrete built-in selects its matching Light or Dark side and can switch away from Match my computer. Use pair_id to choose a pair and keep the current appearance. An Ask first settings.app.write grant records the exact call in Needs you; retry with the same arguments after approval.',
     inputSchema: {
       type: 'object',
       properties: {

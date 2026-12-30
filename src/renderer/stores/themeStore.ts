@@ -136,7 +136,7 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
     try {
       const [settings, experimental] = await Promise.all([
         window.clubhouse.app.getTheme(),
-        window.clubhouse.app.getExperimentalSettings().catch(() => undefined),
+        window.clubhouse.app.getExperimentalSettings().catch((): undefined => undefined),
       ]);
       if (version !== themeLoadVersion) return;
       const id = resolveThemeReplacement(settings?.themeId || 'catppuccin-mocha') as ThemeId;
