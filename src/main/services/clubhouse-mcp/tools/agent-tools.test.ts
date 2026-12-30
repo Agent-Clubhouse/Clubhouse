@@ -1463,6 +1463,7 @@ describe('AgentTools', () => {
       for (const extra of [
         { contractVersion: 2, model: 'gpt-5.4', effort: 'high' },
         { contractVersion: 2, model: null, effort: null },
+        { contractVersion: 2, withoutContext: true },
       ]) {
         native.mockClear();
         const args = { provider: 'codex-cli', ...(change && { expectedState: 'reviewed' }), ...extra };
@@ -1512,6 +1513,25 @@ describe('AgentTools', () => {
       const changeRes = await callTool('dispatcher-1', agentToolName(toTarget, 'change_provider'), changeArgs);
       expect(changeRes.isError, JSON.stringify(changeRes)).toBeFalsy();
       expect(native).toHaveBeenCalledWith('dispatcher-1', 'orch-1', true, changeArgs);
+    });
+
+    it.each([
+      ['terminal_context_unverified', 'Clubhouse can’t confirm delivery of context in Terminal. In the agent’s settings, set View to Chat, or ask the Dispatcher to move without saved context.', true],
+      ['terminal_context_held', 'Clubhouse found queued messages or couldn’t check the queue. The move is paused to protect those messages. Check the queue on the agent’s computer before trying again.', false],
+      ['terminal_context_pending', 'An earlier move is waiting for delivery. Set View to Chat in the agent’s settings. A connected agent must wake it in a fresh session and deliver the context. Resuming won’t clear it.', false],
+      ['terminal_context_phone', 'This move has a saved handoff. The phone can’t skip it or confirm delivery in Terminal. On the agent’s computer, set View to Chat in the agent’s settings.', false],
+    ] as const)('shows the safe choice for %s without returning arbitrary error text', async (code, message, canMoveWithoutContext) => {
+      vi.spyOn(agentGrants, 'getAgentGrantChanges').mockReturnValue({ changes: [
+        { action: 'agent.configure', target: { kind: 'any' }, mode: 'allow' },
+      ] });
+      const { MobileControlError } = await import('../../mobile-control');
+      const control = await import('../../dispatcher-provider-control');
+      vi.spyOn(control, 'dispatcherProviderControl').mockRejectedValueOnce(
+        new MobileControlError(code, 409, 'rejected', 'private diagnostic'),
+      );
+      const result = await callTool('dispatcher-1', agentToolName(toTarget, 'change_provider'), { provider: 'codex-cli', expectedState: 'tok' });
+      expect(result.isError).toBe(true);
+      expect(JSON.parse(result.content[0].text!)).toEqual({ status: 'blocked', code, message, canMoveWithoutContext });
     });
 
     it('preserves structured transition diagnostics from v2 provider errors (#4765)', async () => {

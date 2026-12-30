@@ -1952,6 +1952,16 @@ returns `control_requires_user` for manual settings. Wake remains separately gat
 Preview and commit resolve the same target policy, with revocation rechecks and
 redacted audit records. These tools do not expose general model/settings control.
 
+A phone preview with `terminal_context_phone` means a saved handoff cannot
+be delivered reliably in Terminal. On the agent’s computer, choose **Chat**
+under **View** in the sleeping agent’s settings when available, then preview
+again. An earlier move (`terminal_context_pending`) needs confirmed delivery
+in a fresh connected Chat session. A queue that contains messages or could
+not be checked (`terminal_context_held`) needs attention on that computer.
+All three refusals report `canMoveWithoutContext: false`. The phone has no
+`withoutContext` option. The phone command fields and the rules for Chat
+destinations are unchanged.
+
 ## Linked projects
 
 This is an additive optional feature of mobile contract **v1**, which remains

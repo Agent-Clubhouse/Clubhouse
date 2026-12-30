@@ -33,6 +33,21 @@ Preview tokens bind actor/host epoch, target/project, lifecycle generation, norm
 
 Concrete selected model/effort values require the provider's current live handshake catalog within the existing cache TTL. Fallback, unavailable, future or expired evidence is explicit and refuses concrete selection. Exact reported IDs/resolved IDs are accepted without rewriting the requested model. Additional aliases currently support only Claude’s proven suffix/case mapping, require its existing `acceptsModel` predicate, and must bind one unique matching current entry for effort validation. Other/custom providers need a separately reviewed mapping and remain exact ID/resolved-ID only. Claude’s suffix/case policy is not granted to Codex or other providers. Unlisted/ambiguous family aliases and policy errors refuse; matched entry and policy resolution are bound through final commit/start checks. No helper presets or persistent catalog-notice baselines are changed by preview. The pure resolver and synchronous cached-evidence accessor are available for the #3730 catalog work.
 
+## Moving to a CLI that opens in Terminal
+
+Clubhouse can verify context delivery in Chat. It cannot verify it in Terminal. For a different CLI, check the preview’s `targetRuntime`, `canSave` and `blocked` fields. Leave the agent asleep when the move is blocked. To choose Chat where available, edit **View** in the sleeping agent’s settings, then preview again.
+
+| Preview result | What to do |
+| --- | --- |
+| `terminal_context_unverified` | The Dispatcher requested context, even if there may be no history. Only if the person explicitly chooses a move without it, repeat preview and change with `withoutContext: true` and the new `expectedState`. |
+| `terminal_context_phone` | A saved handoff needs Chat. The phone cannot opt out. |
+| `terminal_context_pending` | An earlier move still awaits delivery. A successful fresh connected Chat wake that delivers the pending context clears it. Starting from the app or resuming a previous session can leave it pending. |
+| `terminal_context_held` | The queue contains messages or could not be verified. Check it on the agent’s computer. A damaged queue may need repair. |
+
+Only the first case reports `canMoveWithoutContext: true`. Never skip pending input or retry automatically. Ordinary connected `wake_agent` resumes a saved session when one exists. Only the group wake tool offers an explicit `resume: false` choice. If no authorized fresh wake is available, leave the move pending. Never wake, change a setting or discard context without the person’s authority.
+
+The opt-out is a Dispatcher tool option. It cannot accompany `requireHandoff: true`, a `handoffId` or `bootstrap: true`. It records the provider change without queuing the handoff or transcript. The handoff stays on disk and a later Chat move can use it. Chat destinations and same-provider settings changes keep their existing behavior.
+
 ## Supported managed transition
 
 The admitted subset is a `darwin` or `linux` host and an isolated existing durable-agent workspace, a Codex terminal target, zero resolved skills (including grant-derived skills), verified-empty ambient skill directories, readable saved parts, no launch wrapper/command prefix/native-agent override, and no target context-window choice. Chat, other providers, nested instruction paths, skills, unknown inventories and unproven delivery layouts are refused before mutation. Settings are preserved; the backend never switches runtime or substitutes a provider to make admission pass.

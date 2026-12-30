@@ -123,6 +123,26 @@ it.each([
   expect(w.commits).toBe(0);
 });
 
+it('passes the explicit choice to both operations without attaching the default transcript', async () => {
+  const args = { provider: 'codex-cli', withoutContext: true };
+  await dispatcherProviderControl('dispatcher', 'target', false, args);
+  expect(w.lastActor.defaultMoveContext).toBe(true);
+  expect(w.lastHandoffOptions).toEqual({ withoutContext: true });
+  await dispatcherProviderControl('dispatcher', 'target', true, { ...args, expectedState: 'tok' });
+  expect(w.lastActor.defaultMoveContext).toBe(true);
+  expect(w.lastMoveOptions).toEqual({ withoutContext: true });
+});
+
+it.each([{ requireHandoff: true }, { handoffId: 'one' }, { bootstrap: true }, { withoutContext: 'yes' }])(
+  'refuses an ambiguous context choice %j', async (invalid) => {
+    const args = { provider: 'codex-cli', withoutContext: true, ...invalid };
+    await expect(dispatcherProviderControl('dispatcher', 'target', false, args)).rejects.toMatchObject({ code: 'invalid_args' });
+    await expect(dispatcherProviderControl('dispatcher', 'target', true, { ...args, expectedState: 'tok' }))
+      .rejects.toMatchObject({ code: 'invalid_args' });
+    expect(w.commits).toBe(0);
+  },
+);
+
 it('forwards optional requireHandoff and handoffId on preview and change (#5886)', async () => {
   const bare = await dispatcherProviderControl('dispatcher', 'target', false, { provider: 'codex-cli' });
   expect(bare).toMatchObject({ canSave: true, moveHandoff: { present: false } });

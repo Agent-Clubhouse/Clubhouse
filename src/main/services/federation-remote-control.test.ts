@@ -140,6 +140,7 @@ it.each(PROVIDER)('%s forwards optional v2 contractVersion, model and effort ins
     { contractVersion: 2 },
     { model: 'gpt-5.4', effort: 'high' },
     { contractVersion: 2, model: null, effort: null },
+    { contractVersion: 2, withoutContext: true },
   ]) {
     state.call.mockClear();
     const result = await receive(remote, { agent: 'Builder', ...args, ...extra, machine: 'third', idempotency_key: 'k' });
@@ -167,6 +168,8 @@ it('change_remote_agent_provider forwards optional move provenance (reason, rese
 
 it.each(PROVIDER)('%s takes exactly the local arguments plus agent', async (remote, _local, args) => {
   const bad: Array<Record<string, unknown>> = [
+    { agent: 'agent-1', ...args, withoutContext: true, requireHandoff: true },
+    { agent: 'agent-1', ...args, withoutContext: 'yes' },
     { ...args }, { agent: 'agent-1' }, { agent: 'agent-1', ...args, force: true }, { agent: 'agent-1', ...args, tool: 'wake_agent' },
     { agent: 'agent-1', ...args, provider: 7 }, { agent: 'agent-1', ...args, provider: '' }, { agent: ' ', ...args },
     { agent: 'agent-1', ...args, contractVersion: 1 }, { agent: 'agent-1', ...args, contractVersion: 3 }, { agent: 'agent-1', ...args, contractVersion: '2' },

@@ -1,4 +1,5 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
+import { TERMINAL_REFUSALS, isTerminalRefusal } from '../../../../shared/provider-move-guidance';
 import type { ChatMcpServer, ToolCallContent, ToolKind } from '../../../../shared/chat';
 import type { ChatItem, ToolCallItem } from '../../../stores/chatStore';
 import type { GroupBlock, SubagentBlock } from './view-model';
@@ -357,6 +358,26 @@ export function CommandCard({ tool, expansionKey }: { tool: ToolCallItem; expans
   );
 }
 
+/** Keep the decision visible with details closed. Never promote arbitrary tool output. */
+function terminalMoveNotice(mcp: ReturnType<typeof mcpTool>, args: ReturnType<typeof toolArgs>, result: string) {
+  if (mcp?.server !== 'clubhouse' || !result || result.length > 65_536) return;
+  const tool = mcp.tool === 'call_wire_tool' ? args?.tool : mcp.tool;
+  if (typeof tool !== 'string' || !/^(?:clubhouse__[A-Za-z0-9_]+__)?(?:preview|change)_provider$|^(?:preview|change)_remote_agent_provider$/.test(tool)) return;
+  let value: unknown;
+  try {
+    value = JSON.parse(result);
+  } catch {
+    // telemetry-exempt: plain tool output is normal. Keep it in the original details.
+    return;
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  const row = value as Record<string, unknown>;
+  const code = row.status === 'blocked' ? row.code : row.canSave === false ? row.blocked : null;
+  if (!isTerminalRefusal(code)) return;
+  const guidance = TERMINAL_REFUSALS[code];
+  if (row.message === guidance.message && row.canMoveWithoutContext === guidance.canMoveWithoutContext) return guidance.message;
+}
+
 /**
  * Any other tool call, MCP included: one row with the tool and a short summary;
  * open it for the arguments and what came back.
@@ -365,6 +386,7 @@ export function ToolCard({ tool, mcpServers, expansionKey }: { tool: ToolCallIte
   const mcp = useMemo(() => mcpTool(tool, mcpServers), [tool, mcpServers]);
   const args = useMemo(() => toolArgs(tool), [tool]);
   const result = useMemo(() => toolResultText(tool), [tool]);
+  const notice = useMemo(() => terminalMoveNotice(mcp, args, result), [mcp, args, result]);
   const [open, toggle] = useToolOpen(tool.status, expansionKey, result);
   const error = toolErrorText(tool, open ? result : undefined);
   // A call that only carries an image (a generated image): shown as an image, not a generic tool.
@@ -383,6 +405,7 @@ export function ToolCard({ tool, mcpServers, expansionKey }: { tool: ToolCallIte
         {summary && <span className="font-mono text-[11.5px] text-ctp-subtext0 truncate min-w-0" title={summary}>{summary}</span>}
         <span className="ml-auto flex items-center gap-1.5 text-[11.5px] text-ctp-muted-text whitespace-nowrap"><StatusMeta tool={tool} /></span>
       </CardHeader>
+      {notice && <p data-testid="provider-move-notice" className="px-3 py-2 text-[12.5px] text-ctp-text break-words border-t border-surface-0">{notice}</p>}
       {expandable && open && (
         <div className="flex flex-col">
           {showArgs && (
@@ -401,7 +424,7 @@ export function ToolCard({ tool, mcpServers, expansionKey }: { tool: ToolCallIte
       <ToolImages media={tool.media} className="px-3 border-t border-surface-0" />
       {/* The error stays visible on a collapsed card: it's the outcome, not detail. */}
       {error && <div className="px-3 py-1.5 text-[12px] text-ctp-error border-t border-surface-0 break-words" data-testid="chat-tool-error">{error}</div>}
-      {!error && !open && tool.status === 'failed' && result && <FailureLine output={result} />}
+      {!notice && !error && !open && tool.status === 'failed' && result && <FailureLine output={result} />}
     </div>
   );
 }

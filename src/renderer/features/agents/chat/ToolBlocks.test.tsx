@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
+import { TERMINAL_REFUSALS } from '../../../../shared/provider-move-guidance';
 import type { ChatItem, ToolCallItem } from '../../../stores/chatStore';
 import { ApprovalDiffPreview, AwaitingApprovalContext, ChatterGroup, CommandCard, DiffCard, LiveTurnContext, ToolCallView } from './ToolBlocks';
 
@@ -79,6 +80,44 @@ describe('tool calls in the transcript (#2110)', () => {
     expect(card.querySelector('[data-diff="add"]')).toHaveTextContent('const a = 2;');
     for (const kind of ['add', 'del']) {
       expect(card.querySelector(`[data-diff="${kind}"] > span:first-child`)).toHaveClass('text-ctp-emphasis');
+    }
+  });
+
+  it.each(Object.entries(TERMINAL_REFUSALS))('keeps the fixed guidance for %s visible after collapsing the provider tool', (code, guidance) => {
+    const raw = JSON.stringify({ status: 'blocked', code, ...guidance });
+    const view = render(<ToolCallView tool={mcp({ toolName: 'mcp__clubhouse__clubhouse__guide_42__change_provider',
+      status: 'failed', content: [{ type: 'text', text: raw }] })} />);
+    const card = screen.getByTestId('chat-tool-card');
+    expect(screen.getByTestId('provider-move-notice')).toHaveTextContent(guidance.message);
+    if (card.getAttribute('data-open') !== 'true') fireEvent.click(within(card).getByRole('button'));
+    expect(screen.getByTestId('chat-tool-result')).toHaveTextContent(raw);
+    fireEvent.click(within(card).getByRole('button'));
+    expect(screen.queryByTestId('chat-tool-result')).toBeNull();
+    expect(screen.getByTestId('provider-move-notice')).toHaveTextContent(guidance.message);
+    const preview = JSON.stringify({ blocked: code, canSave: false, ...guidance });
+    for (const name of ['preview_remote_agent_provider', 'call_wire_tool']) {
+      view.rerender(<ToolCallView tool={mcp({ toolName: 'mcp__clubhouse__' + name, rawInput: { tool: 'preview_provider' },
+        content: [{ type: 'text', text: preview }] })} />);
+      expect(screen.getByTestId('provider-move-notice')).toHaveTextContent(guidance.message);
+    }
+  });
+
+  it('never promotes free text, a mismatched response or another server’s tool output', () => {
+    const reply = { blocked: 'terminal_context_unverified', canSave: false, ...TERMINAL_REFUSALS.terminal_context_unverified };
+    const name = 'mcp__clubhouse__preview_provider';
+    const view = render(<ToolCallView tool={mcp()} />);
+    for (const [toolName, text] of [
+      ['mcp__other__preview_provider', JSON.stringify(reply)],
+      ['mcp__clubhouse__not_preview_provider', JSON.stringify(reply)],
+      ['mcp__clubhouse__call_wire_tool', JSON.stringify(reply)],
+      [name, 'invalid'], [name, JSON.stringify(reply).padEnd(65_537)],
+      [name, JSON.stringify({ ...reply, blocked: 'constructor' })],
+      [name, JSON.stringify({ ...reply, canSave: true })],
+      [name, JSON.stringify({ ...reply, canMoveWithoutContext: false })],
+      [name, JSON.stringify({ ...reply, message: 'Arbitrary text' })],
+    ]) {
+      view.rerender(<ToolCallView tool={mcp({ toolName, content: [{ type: 'text', text }] })} />);
+      expect(screen.queryByTestId('provider-move-notice')).toBeNull();
     }
   });
 

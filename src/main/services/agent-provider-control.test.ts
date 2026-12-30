@@ -13,10 +13,14 @@ import { RUNTIME_PREFERENCE_CASES } from './dispatcher/__fixtures__/runtime-pref
 import { agentRegistry } from './agent-registry';
 import { agentTransitionGeneration, withAgentActivity, withAgentTransition } from './agent-transition';
 import { changeAgentProvider, previewAgentProvider, verifyProviderStartPreview } from './agent-provider-control';
-const w = vi.hoisted(() => ({ defaults: {} as any, wrapper: undefined as any, config: {} as any, peers: [] as any[], missingPart: false, readFailed: false, aliasAllowed: true, syntheticCodexAlias: false, beforeAck: undefined as undefined | (() => void), afterWrite: undefined as undefined | (() => void), catalogEfforts: ['high', 'low'] as string[], inventoryReadable: true, available: true, instructions: 'same', blockContent: 'same', runtime: 'terminal', running: false, beforeEffect: undefined as undefined | (() => void), commitFailed: false, revision: 1, captureFailed: false, beforeCommit: undefined as undefined | (() => void), beforeAvailability: undefined as undefined | (() => void), handoff: null as import('./provider-move-handoff').ProviderMoveHandoff | null }));
+import { TERMINAL_CONTEXT_MESSAGE, TERMINAL_HELD_MESSAGE, TERMINAL_PENDING_MESSAGE, TERMINAL_PHONE_MESSAGE } from '../../shared/provider-move-guidance';
+const w = vi.hoisted(() => ({ defaults: {} as any, wrapper: undefined as any, config: {} as any, peers: [] as any[], missingPart: false, readFailed: false, aliasAllowed: true, syntheticCodexAlias: false, beforeAck: undefined as undefined | (() => void), afterWrite: undefined as undefined | (() => void), catalogEfforts: ['high', 'low'] as string[], inventoryReadable: true, available: true, instructions: 'same', blockContent: 'same', runtime: 'terminal', running: false, beforeEffect: undefined as undefined | (() => void), commitFailed: false, revision: 1, captureFailed: false, beforeCommit: undefined as undefined | (() => void), beforeAvailability: undefined as undefined | (() => void), handoff: null as import('./provider-move-handoff').ProviderMoveHandoff | null, onHandoffRead: undefined as undefined | (() => void), queue: [] as import('../../shared/chat').PreservedQueuedMessage[], queueUnreadable: false, onQueueRead: undefined as undefined | (() => void) }));
 vi.mock('./provider-move-handoff', async (original) => ({
   ...await original<typeof import('./provider-move-handoff')>(),
-  readMoveHandoff: vi.fn(async (agentId: string) => (w.handoff && w.handoff.agentId === agentId ? structuredClone(w.handoff) : null)),
+  readMoveHandoff: vi.fn(async (agentId: string) => { w.onHandoffRead?.(); return w.handoff && w.handoff.agentId === agentId ? structuredClone(w.handoff) : null; }),
+}));
+vi.mock('./provider-move-bootstrap', () => ({
+  readPreservedQueue: vi.fn(async () => { w.onQueueRead?.(); if (w.queueUnreadable) throw new Error('unreadable queue'); return structuredClone(w.queue); }),
 }));
 vi.mock('./managed-agents', () => ({ managedAgents: () => ({ headContent: async (id: string) => w.missingPart && id === 'missing-part' ? null : ({ entry: { name: id, source: { kind: 'library' }, headRevision: w.revision }, content: id === 'text' ? { kind: 'block', content: w.blockContent } : id === 'skill' ? { kind: 'skill', skillName: 'my-skill', files: [] } : { kind: 'mcp', serverKey: 'clubhouse' }, droppedEnvValues: [] }) }) }));
 vi.mock('./agent-config', () => ({
@@ -24,7 +28,7 @@ vi.mock('./agent-config', () => ({
   peekCachedDurableConfig: () => w.config,
   peekDurableConfigsChecked: async () => ({ readable: w.inventoryReadable, agents: [w.config, ...w.peers] }),
   flushAgentConfig: vi.fn(async () => {}),
-  updateDurableConfig: vi.fn(async (_p, _id, update, check, precondition, onPersisted) => { w.beforeCommit?.(); await check?.(); await precondition?.prepare(); w.beforeEffect?.(); precondition?.check(w.config); if (w.commitFailed) throw new Error('disk full'); const changed = (w.config.orchestrator || w.defaults.orchestrator || 'claude-code') !== update.orchestrator; if (changed) { for (const session of w.config.sessionHistory ?? []) session.orchestrator ??= w.config.orchestrator || 'claude-code'; delete w.config.lastSessionId; delete w.config.providerTransition; delete w.config.model; delete w.config.effort; delete w.config.routing; delete w.config.contextWindow; } if (update.model !== undefined) { if ((update.model === 'default' ? undefined : update.model) !== w.config.model) { delete w.config.effort; delete w.config.routing; } if (update.model === 'default') delete w.config.model; else w.config.model = update.model; } if (update.effort !== undefined) { if (update.effort === null) delete w.config.effort; else w.config.effort = update.effort; } if (update.providerTransition === null) delete w.config.providerTransition; else if (update.providerTransition) w.config.providerTransition = update.providerTransition; if (update.providerMove === null) delete w.config.providerMove; else if (update.providerMove !== undefined) w.config.providerMove = update.providerMove; w.config.orchestrator = update.orchestrator; w.beforeAck?.(); onPersisted?.(structuredClone(w.config)); w.afterWrite?.(); }),
+  updateDurableConfig: vi.fn(async (_p, _id, update, check, precondition, onPersisted) => { w.beforeCommit?.(); await check?.(); await precondition?.prepare(); w.beforeEffect?.(); precondition?.check(w.config); if (w.commitFailed) throw new Error('disk full'); const changed = (w.config.orchestrator || w.defaults.orchestrator || 'claude-code') !== update.orchestrator; if (changed) { for (const session of w.config.sessionHistory ?? []) session.orchestrator ??= w.config.orchestrator || 'claude-code'; delete w.config.lastSessionId; delete w.config.providerTransition; delete w.config.model; delete w.config.effort; delete w.config.routing; delete w.config.contextWindow; if (update.providerMove === undefined) delete w.config.providerMove; } if (update.model !== undefined) { if ((update.model === 'default' ? undefined : update.model) !== w.config.model) { delete w.config.effort; delete w.config.routing; } if (update.model === 'default') delete w.config.model; else w.config.model = update.model; } if (update.effort !== undefined) { if (update.effort === null) delete w.config.effort; else w.config.effort = update.effort; } if (update.providerTransition === null) delete w.config.providerTransition; else if (update.providerTransition) w.config.providerTransition = update.providerTransition; if (update.providerMove === null) delete w.config.providerMove; else if (update.providerMove !== undefined) w.config.providerMove = update.providerMove; w.config.orchestrator = update.orchestrator; w.beforeAck?.(); onPersisted?.(structuredClone(w.config)); w.afterWrite?.(); }),
 }));
 vi.mock('./agent-system', () => ({
   resolveOrchestrator: async (_p: string, id = w.defaults.orchestrator || 'claude-code') => ({ id, conventions: { configDir: id === 'copilot-cli' ? '.github' : id === 'antigravity-cli' ? '.agents' : id === 'codex-cli' ? '.codex' : '.claude', settingsFormat: id === 'codex-cli' ? 'toml' : 'json', legacyInstructionsFile: id === 'codex-cli' || id === 'antigravity-cli' ? 'AGENTS.md' : id === 'copilot-cli' ? 'copilot-instructions.md' : 'CLAUDE.md' }, buildMcpArgs: () => [], acceptsModel: (model: string, list: import('../orchestrators/types').ModelList) => w.aliasAllowed && (id === 'codex-cli' && !w.syntheticCodexAlias ? CodexCliProvider.prototype.acceptsModel(model, list) : ClaudeCodeProvider.prototype.acceptsModel(model, list)), peekModels: () => ({ source: 'live', via: 'handshake', fetchedAt: Date.now(), models: [{ id: 'fixture-model', label: 'Fixture', isDefault: true, efforts: w.catalogEfforts }, { id: 'externally-selected-model', label: 'Another valid model', efforts: w.catalogEfforts }] }), listModels: async () => ({ source: 'live', via: 'handshake', fetchedAt: Date.now(), models: [{ id: 'fixture-model', label: 'Fixture', isDefault: true, efforts: w.catalogEfforts }, { id: 'externally-selected-model', label: 'Another valid model', efforts: w.catalogEfforts }] }), getCapabilities: () => ({ permissions: true }), inspectInstructions: async () => id === 'codex-cli' || id === 'antigravity-cli' ? w.instructions : 'same' }),
@@ -49,12 +53,13 @@ const dispatcherModels = vi.hoisted(() => ({ byHand: false }));
 vi.mock('./dispatcher/dispatcher-paths', () => ({ isDispatcherPath: (p: string) => p === '/dispatcher' }));
 vi.mock('./dispatcher/dispatcher-models', () => ({ modelsChosenByHand: () => dispatcherModels.byHand }));
 import { flushAgentConfig, updateDurableConfig } from './agent-config';
+import { readPreservedQueue } from './provider-move-bootstrap';
 const actor = { key: 'phone:paired', assertAuthorized: () => {}, assertCommitAuthorized: () => {} };
 const preview = () => previewAgentProvider('/fixture', 'a', 'codex-cli', actor);
 beforeEach(() => {
   w.config = { id: 'a', name: 'Agent', orchestrator: 'claude-code', lastSessionId: 'claude-native', sessionHistory: [{ sessionId: 'claude-native', orchestrator: 'claude-code' }], worktreePath: '/fixture/work', orchestration: { control: 'hands-off' }, mcpIds: ['workiq'] };
-  w.readFailed = false; w.wrapper = undefined; w.peers = []; w.missingPart = false; w.aliasAllowed = true; w.syntheticCodexAlias = false; w.beforeAck = undefined; w.afterWrite = undefined; w.catalogEfforts = ['high', 'low']; w.inventoryReadable = true; w.beforeEffect = undefined; w.commitFailed = false; w.revision = 1; w.defaults = {}; w.beforeCommit = undefined; w.runtime = 'terminal'; w.captureFailed = false; w.available = true; w.instructions = 'same'; w.blockContent = 'same'; w.running = false; w.beforeAvailability = undefined; w.handoff = null;
-  vi.mocked(updateDurableConfig).mockClear(); vi.mocked(agentRegistry.get).mockReturnValue(undefined);
+  w.readFailed = false; w.wrapper = undefined; w.peers = []; w.missingPart = false; w.aliasAllowed = true; w.syntheticCodexAlias = false; w.beforeAck = undefined; w.afterWrite = undefined; w.catalogEfforts = ['high', 'low']; w.inventoryReadable = true; w.beforeEffect = undefined; w.commitFailed = false; w.revision = 1; w.defaults = {}; w.beforeCommit = undefined; w.runtime = 'terminal'; w.captureFailed = false; w.available = true; w.instructions = 'same'; w.blockContent = 'same'; w.running = false; w.beforeAvailability = undefined; w.handoff = null; w.onHandoffRead = undefined; w.queue = []; w.queueUnreadable = false; w.onQueueRead = undefined;
+  vi.mocked(updateDurableConfig).mockClear(); vi.mocked(readPreservedQueue).mockClear(); vi.mocked(agentRegistry.get).mockReturnValue(undefined);
   dispatcherModels.byHand = false;
   chat.enabled = true; chat.providerRuntime = undefined; chat.driver = true; chat.driverLookups = [];
 });
@@ -780,6 +785,7 @@ describe('handoff-gated provider moves (#5886)', () => {
   });
 
   it('omits moveHandoff when absent and unrequested, reports present:false when required, and reports metadata when written', async () => {
+    w.runtime = 'chat';
     const bare = await previewAgentProvider('/fixture', 'a', 'codex-cli', actor);
     expect(bare.canSave).toBe(true);
     expect('moveHandoff' in bare).toBe(false);
@@ -822,6 +828,7 @@ describe('handoff-gated provider moves (#5886)', () => {
   });
 
   it('binds handoffId and digest into expectedState and fails with stale_state when handoff disappears or changes between preview and apply', async () => {
+    w.runtime = 'chat';
     w.handoff = sampleHandoff({ handoffId: 'handoff-1', digest: 'a'.repeat(64) });
     const p = await previewAgentProvider('/fixture', 'a', 'codex-cli', actor, undefined, {}, undefined, { requireHandoff: true });
     expect(p).toMatchObject({
@@ -859,6 +866,7 @@ describe('handoff-gated provider moves (#5886)', () => {
   });
 
   it('persists handoffId and bootstrapPending on providerMove while preserving identity, history, and orchestration', async () => {
+    w.runtime = 'chat';
     w.handoff = sampleHandoff({ handoffId: 'handoff-ready', digest: 'c'.repeat(64) });
     const p = await previewAgentProvider('/fixture', 'a', 'codex-cli', actor, undefined, {}, undefined, { requireHandoff: true });
     expect(p.canSave).toBe(true);
@@ -887,6 +895,289 @@ describe('handoff-gated provider moves (#5886)', () => {
     expect(w.config.sessionHistory).toEqual([{ sessionId: 'claude-native', orchestrator: 'claude-code' }]);
     expect(w.config.orchestration).toEqual({ control: 'hands-off' });
     expect(w.config.mcpIds).toEqual(['workiq']);
+  });
+});
+
+describe('Terminal moves without verified saved context (#6815)', () => {
+  const handoff: import('./provider-move-handoff').ProviderMoveHandoff = {
+    version: 1, handoffId: 'handoff-1', agentId: 'a', projectPath: '/fixture', writtenAt: '2026-12-16T12:00:00.000Z',
+    fromProvider: 'claude-code', summary: 'In flight.', helpers: [], digest: '1'.repeat(64),
+  };
+  const queued = { messageId: 'q1', source: 'user' as const, queuedAt: 1, text: 'still waiting' };
+  const pending = { previousProvider: 'codex-cli' as const, targetProvider: 'claude-code' as const, reason: 'dispatcher_move', movedAt: '2026-12-01T00:00:00.000Z', bootstrapPending: true };
+  const dispatcher = { ...actor, key: 'dispatcher:d:a:[]', defaultMoveContext: true };
+  const optOut = { withoutContext: true };
+  const look = (who: Parameters<typeof previewAgentProvider>[3] = actor, options?: Parameters<typeof previewAgentProvider>[7], provider = 'codex-cli') =>
+    previewAgentProvider('/fixture', 'a', provider, who, undefined, {}, undefined, options);
+  const move = (token: string, who: Parameters<typeof previewAgentProvider>[3] = actor, options?: Parameters<typeof changeAgentProvider>[6], provider = 'codex-cli') =>
+    changeAgentProvider('/fixture', 'a', provider, token, who, {}, options);
+  const unverified = { canSave: false, blocked: 'terminal_context_unverified', message: TERMINAL_CONTEXT_MESSAGE, canMoveWithoutContext: true };
+  const held = { canSave: false, blocked: 'terminal_context_held', message: TERMINAL_HELD_MESSAGE, canMoveWithoutContext: false };
+  const unconfirmed = { canSave: false, blocked: 'terminal_context_pending', message: TERMINAL_PENDING_MESSAGE, canMoveWithoutContext: false };
+  const onPhone = { canSave: false, blocked: 'terminal_context_phone', message: TERMINAL_PHONE_MESSAGE, canMoveWithoutContext: false };
+  const delivered = { ...pending, reason: 'quota', resetsAt: '2026-12-02T00:00:00.000Z', handoffId: 'old-handoff', transcriptSessionId: 'old-session', bootstrapPending: false };
+
+  it.each([
+    { name: 'a phone with a handoff on disk', saved: handoff, who: actor, options: undefined, refused: onPhone },
+    { name: 'a phone with a required handoff', saved: handoff, who: actor, options: { requireHandoff: true }, refused: onPhone },
+    { name: 'a phone with a named handoff', saved: handoff, who: actor, options: { handoffId: 'handoff-1' }, refused: onPhone },
+    { name: 'the Dispatcher default', saved: null, who: dispatcher, options: undefined, refused: unverified },
+    { name: 'the Dispatcher with a handoff', saved: handoff, who: dispatcher, options: undefined, refused: unverified },
+  ])('refuses preview and change for $name, keeping everything saved', async ({ saved, who, options, refused }) => {
+    w.handoff = saved && structuredClone(saved);
+    const before = structuredClone(w.config);
+    const p = await look(who, options);
+    expect(p).toMatchObject(refused);
+    for (const extra of [undefined, { reason: 'quota' }, { bootstrap: false }, { bootstrap: true }]) {
+      await expect(move(p.expectedState, who, { ...options, ...extra })).rejects.toMatchObject({ code: refused.blocked, detail: refused.message });
+    }
+    expect(updateDurableConfig).not.toHaveBeenCalled();
+    expect(w.config).toEqual(before);
+    expect(w.handoff).toEqual(saved);
+  });
+
+  it('refuses a caller without the default whose change would still queue a bootstrap', async () => {
+    const p = await look();
+    expect(p).toMatchObject({ canSave: true, blocked: null });
+    expect(p).not.toHaveProperty('message');
+    for (const options of [{ reason: 'quota' }, { bootstrap: true }]) {
+      await expect(move(p.expectedState, actor, options)).rejects.toMatchObject({ code: 'terminal_context_unverified' });
+    }
+    expect(updateDurableConfig).not.toHaveBeenCalled();
+  });
+
+  it('keeps a direct bootstrap:false save with nothing saved or waiting as it was', async () => {
+    const p = await look();
+    const result = await move(p.expectedState, actor, { bootstrap: false, transcriptSessionId: 'sess-1' });
+    expect(result).toMatchObject({ status: 'changed', savedProvider: 'codex-cli' });
+    expect(w.config.providerMove).toMatchObject({ targetProvider: 'codex-cli', transcriptSessionId: 'sess-1' });
+    expect(w.config.providerMove).not.toHaveProperty('bootstrapPending');
+  });
+
+  it.each([
+    { name: 'phone', who: actor, saved: null },
+    { name: 'phone with a handoff', who: actor, saved: handoff },
+    { name: 'Dispatcher', who: dispatcher, saved: null },
+    { name: 'Dispatcher with a handoff', who: dispatcher, saved: handoff },
+  ])('saves an explicit $name opt-out without queuing or referencing context', async ({ who, saved }) => {
+    w.handoff = saved && structuredClone(saved);
+    const p = await look(who, optOut);
+    expect(p).toMatchObject({ canSave: true, blocked: null, targetRuntime: 'terminal', contextTransferred: false });
+    expect(p).not.toHaveProperty('message');
+    const result = await move(p.expectedState, who, { withoutContext: true, reason: 'quota', bootstrap: false, transcriptSessionId: 'sess-1' });
+    expect(result).toMatchObject({ status: 'changed', savedProvider: 'codex-cli' });
+    expect(w.config.providerMove).toEqual({ previousProvider: 'claude-code', targetProvider: 'codex-cli', reason: 'quota', movedAt: expect.any(String) });
+    expect(w.handoff).toEqual(saved);
+    expect(w.config.sessionHistory).toEqual([{ sessionId: 'claude-native', orchestrator: 'claude-code' }]);
+  });
+
+  it('records no move for a bare opt-out without the default, and answers with no earlier one', async () => {
+    w.handoff = structuredClone(handoff);
+    w.config.providerMove = structuredClone(delivered);
+    const p = await look(actor, optOut);
+    const result = await move(p.expectedState, actor, optOut);
+    expect(result).toMatchObject({ status: 'changed' });
+    expect(result.providerMove).toBeUndefined();
+    expect(updateDurableConfig).toHaveBeenCalledWith('/fixture', 'a', { orchestrator: 'codex-cli' }, expect.any(Function));
+    expect(w.config.providerMove).toBeUndefined();
+    expect(w.handoff).toEqual(handoff);
+  });
+
+  it('answers a plain phone move with no earlier move and no new one', async () => {
+    w.config.providerMove = structuredClone(delivered);
+    const p = await look();
+    expect(p).toMatchObject({ canSave: true, blocked: null, providerMove: delivered });
+    const result = await move(p.expectedState);
+    expect(result).toMatchObject({ status: 'changed' });
+    expect(result.providerMove).toBeUndefined();
+    expect(updateDurableConfig).toHaveBeenCalledWith('/fixture', 'a', { orchestrator: 'codex-cli' }, expect.any(Function));
+    expect(w.config.providerMove).toBeUndefined();
+  });
+
+  it('records a default caller’s bare opt-out in place of an earlier delivered move', async () => {
+    w.handoff = structuredClone(handoff);
+    Object.assign(w.config, { model: 'fixture-model', effort: 'high', providerMove: structuredClone(delivered) });
+    const p = await look(dispatcher, optOut);
+    const result = await move(p.expectedState, dispatcher, optOut);
+    const recorded = { previousProvider: 'claude-code', targetProvider: 'codex-cli', reason: 'dispatcher_move', movedAt: expect.any(String), previousModel: 'fixture-model', previousEffort: 'high' };
+    expect(result.providerMove).toStrictEqual(recorded);
+    expect(w.config.providerMove).toStrictEqual(recorded);
+    expect(w.config.providerMove!.movedAt).not.toBe(delivered.movedAt);
+    expect(w.handoff).toEqual(handoff);
+  });
+
+  it('gives each Terminal decision its own token', async () => {
+    const tokens: string[] = [];
+    const see = async (blocked: string | null, who = dispatcher, options?: typeof optOut) => {
+      const p = await look(who, options);
+      expect(p.blocked).toBe(blocked);
+      tokens.push(p.expectedState);
+    };
+    await see('terminal_context_unverified');
+    await see(null, dispatcher, optOut);
+    w.queue = [structuredClone(queued)];
+    await see('terminal_context_held', dispatcher, optOut);
+    w.config.providerMove = structuredClone(pending);
+    await see('terminal_context_pending', dispatcher, optOut);
+    w.queue = []; delete w.config.providerMove; w.handoff = structuredClone(handoff);
+    await see('terminal_context_phone', actor);
+    await see(null, actor, optOut);
+    expect(new Set(tokens).size).toBe(tokens.length);
+  });
+
+  it.each([actor, dispatcher])('binds the opt-out into the preview of $key', async (who) => {
+    const plain = await look(who);
+    const without = await look(who, optOut);
+    expect(without.expectedState).not.toBe(plain.expectedState);
+    await expect(move(plain.expectedState, who, optOut)).rejects.toMatchObject({ code: 'stale_state' });
+    await expect(move(without.expectedState, who)).rejects.toMatchObject({ code: 'stale_state' });
+    await expect(move(without.expectedState, who, { bootstrap: false })).rejects.toMatchObject({ code: 'stale_state' });
+    expect(updateDurableConfig).not.toHaveBeenCalled();
+  });
+
+  it('refuses a handoff that changed after an opt-out preview', async () => {
+    w.handoff = structuredClone(handoff);
+    const p = await look(actor, optOut);
+    w.handoff = { ...structuredClone(handoff), digest: '2'.repeat(64) };
+    await expect(move(p.expectedState, actor, optOut)).rejects.toMatchObject({ code: 'stale_state' });
+    expect(updateDurableConfig).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { requireHandoff: true }, { handoffId: 'handoff-1' }, { bootstrap: true },
+  ])('rejects opting out together with %o before any side effect', async (conflict) => {
+    w.handoff = structuredClone(handoff);
+    vi.mocked(flushAgentConfig).mockClear();
+    const options = { ...conflict, withoutContext: true };
+    if (!('bootstrap' in conflict)) await expect(look(actor, options)).rejects.toMatchObject({ code: 'invalid_args' });
+    await expect(move('any', actor, options)).rejects.toMatchObject({ code: 'invalid_args' });
+    expect(flushAgentConfig).not.toHaveBeenCalled();
+    expect(updateDurableConfig).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'the same provider', provider: 'claude-code', runtime: 'terminal' },
+    { name: 'a Chat target', provider: 'codex-cli', runtime: 'chat' },
+  ])('rejects the Terminal opt-out for $name', async ({ provider, runtime }) => {
+    w.runtime = runtime;
+    await expect(look(actor, optOut, provider)).rejects.toMatchObject({ code: 'terminal_context_option_unavailable' });
+    await expect(move('any', actor, optOut, provider)).rejects.toMatchObject({ code: 'terminal_context_option_unavailable' });
+    expect(updateDurableConfig).not.toHaveBeenCalled();
+  });
+
+  describe.each([
+    { name: 'a pending bootstrap flag', refused: unconfirmed, hold: () => { w.config.providerMove = structuredClone(pending); } },
+    { name: 'a pending bootstrap flag and a saved queue', refused: unconfirmed, hold: () => { w.config.providerMove = structuredClone(pending); w.queue = [structuredClone(queued)]; } },
+    { name: 'a saved queue', refused: held, hold: () => { w.queue = [structuredClone(queued)]; } },
+    { name: 'an unreadable queue', refused: held, hold: () => { w.queueUnreadable = true; } },
+  ])('with $name', ({ hold, refused }) => {
+    it.each([
+      { name: 'phone', who: actor, options: undefined },
+      { name: 'phone opt-out', who: actor, options: optOut },
+      { name: 'Dispatcher', who: dispatcher, options: undefined },
+      { name: 'Dispatcher opt-out', who: dispatcher, options: optOut },
+    ])('holds a $name Terminal move', async ({ who, options }) => {
+      hold(); w.handoff = structuredClone(handoff);
+      const before = structuredClone(w.config); const queue = structuredClone(w.queue);
+      const p = await look(who, options);
+      expect(p).toMatchObject(refused);
+      await expect(move(p.expectedState, who, options)).rejects.toMatchObject({ code: refused.blocked, detail: refused.message });
+      await expect(move(p.expectedState, who, { ...options, bootstrap: false })).rejects.toMatchObject({ code: refused.blocked });
+      expect(updateDurableConfig).not.toHaveBeenCalled();
+      expect(w.config).toEqual(before); expect(w.queue).toEqual(queue); expect(w.handoff).toEqual(handoff);
+    });
+
+    it('leaves Chat and same-provider moves alone and does not read the queue for them', async () => {
+      hold();
+      await expect(look(dispatcher, undefined, 'claude-code')).resolves.toMatchObject({ canSave: true, blocked: null });
+      w.runtime = 'chat';
+      await expect(look(dispatcher)).resolves.toMatchObject({ canSave: true, blocked: null });
+      expect(readPreservedQueue).not.toHaveBeenCalled();
+    });
+  });
+
+  it('keeps carrying a handoff on a Dispatcher Chat move', async () => {
+    w.runtime = 'chat'; w.handoff = structuredClone(handoff);
+    const p = await look(dispatcher);
+    await move(p.expectedState, dispatcher, { bootstrap: true, transcriptSessionId: 'sess-1' });
+    expect(w.config.providerMove).toMatchObject({ handoffId: 'handoff-1', transcriptSessionId: 'sess-1', bootstrapPending: true });
+  });
+
+  it('refuses a queue saved between preview and change', async () => {
+    const p = await look(actor, optOut);
+    w.queue = [structuredClone(queued)];
+    await expect(move(p.expectedState, actor, optOut)).rejects.toMatchObject({ code: 'stale_state' });
+    expect(updateDurableConfig).not.toHaveBeenCalled();
+  });
+
+  // The change reads the queue for its own preview, its last preview, and once more before writing.
+  it.each([2, 3])('refuses a queue saved by queue read %i of the change', async (read) => {
+    const p = await look();
+    let reads = 0;
+    w.onQueueRead = () => { if (++reads === read) w.queue = [structuredClone(queued)]; };
+    await expect(move(p.expectedState)).rejects.toMatchObject({ code: 'stale_state' });
+    expect(reads).toBe(read);
+    expect(w.config.orchestrator).toBe('claude-code');
+  });
+
+  it('refuses a handoff written after the last preview of the change', async () => {
+    const p = await look();
+    let reads = 0;
+    // Two reads in each of the change's previews; the fifth is the one before writing.
+    w.onHandoffRead = () => { if (++reads === 5) w.handoff = structuredClone(handoff); };
+    await expect(move(p.expectedState)).rejects.toMatchObject({ code: 'stale_state' });
+    expect(reads).toBe(5);
+    expect(w.config.orchestrator).toBe('claude-code');
+    expect(w.handoff).toEqual(handoff);
+  });
+
+  it('keeps every other refusal and authority check when opting out', async () => {
+    w.queue = [structuredClone(queued)];
+    await expect(look(actor, { requireHandoff: true })).resolves.toMatchObject({ blocked: 'move_handoff_missing' });
+    w.running = true;
+    const busy = await look(actor, optOut);
+    expect(busy).toMatchObject({ blocked: 'agent_running' });
+    expect(busy).not.toHaveProperty('message');
+    await expect(move(busy.expectedState, actor, optOut)).rejects.toMatchObject({ code: 'agent_running' });
+    w.running = false; w.queue = []; w.defaults = { permissions: { allow: ['Bash(git:*)'] } };
+    const rules = await look(actor, optOut);
+    await expect(move(rules.expectedState, actor, optOut)).rejects.toMatchObject({ code: 'incompatible_permissions' });
+    w.defaults = {};
+    const p = await look(actor, optOut);
+    await expect(move(p.expectedState, { ...actor, key: 'phone:other' }, optOut)).rejects.toMatchObject({ code: 'stale_state' });
+    await expect(move(p.expectedState, { ...actor, assertAuthorized: () => { throw new Error('revoked'); } }, optOut)).rejects.toThrow('revoked');
+    expect(updateDurableConfig).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(!managedProviderPlatformCapability().supported)('refuses a managed v2 Terminal move before preparing files, then saves the reviewed opt-out', async () => {
+    const cwd = await fsp.mkdtemp(path.join(os.tmpdir(), 'terminal-context-'));
+    const project = path.join(cwd, '.project');
+    await fsp.mkdir(path.join(project, '.clubhouse'), { recursive: true });
+    try {
+      await fsp.writeFile(path.join(cwd, 'CLAUDE.md'), 'same');
+      w.config.worktreePath = cwd; w.config.managed = { version: 1, blocks: ['text'], skills: [], mcps: [] };
+      await fsp.writeFile(path.join(project, '.clubhouse', 'agents.json'), JSON.stringify([w.config]));
+      w.handoff = structuredClone(handoff);
+      const selection = { contractVersion: 2 as const };
+      const before = structuredClone(w.config);
+      const refused = await previewAgentProvider(project, 'a', 'codex-cli', dispatcher, undefined, selection);
+      expect(refused).toMatchObject(unverified);
+      await expect(changeAgentProvider(project, 'a', 'codex-cli', refused.expectedState, dispatcher, selection, { reason: 'quota' })).rejects.toMatchObject({ code: 'terminal_context_unverified' });
+      w.queue = [structuredClone(queued)];
+      const waiting = await previewAgentProvider(project, 'a', 'codex-cli', dispatcher, undefined, selection, undefined, optOut);
+      expect(waiting).toMatchObject(held);
+      await expect(changeAgentProvider(project, 'a', 'codex-cli', waiting.expectedState, dispatcher, selection, optOut)).rejects.toMatchObject({ code: 'terminal_context_held' });
+      expect(existsSync(path.join(cwd, 'AGENTS.md'))).toBe(false);
+      expect(updateDurableConfig).not.toHaveBeenCalled(); expect(w.config).toEqual(before);
+      w.queue = [];
+      const p = await previewAgentProvider(project, 'a', 'codex-cli', dispatcher, undefined, selection, undefined, optOut);
+      expect(p).toMatchObject({ canSave: true, blocked: null });
+      const saved = await changeAgentProvider(project, 'a', 'codex-cli', p.expectedState, dispatcher, selection, optOut);
+      expect(saved).toMatchObject({ status: 'changed', savedProvider: 'codex-cli' });
+      expect(w.config.providerTransition).toMatchObject({ provider: 'codex-cli' });
+      expect(w.config.providerMove).toStrictEqual({ previousProvider: 'claude-code', targetProvider: 'codex-cli', reason: 'dispatcher_move', movedAt: expect.any(String) });
+      expect(w.handoff).toEqual(handoff);
+    } finally { await fsp.rm(cwd, { recursive: true, force: true }); }
   });
 });
 
