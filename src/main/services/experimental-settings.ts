@@ -47,7 +47,9 @@ const store = createSettingsStore<ExperimentalSettings>(FILENAME, {}, migrateExp
   audit: { key: 'experimental' },
   displaySnapshot: true,
   rollBackFailedSaves: true,
-  publishPendingSave: true,
+  // Other flag consumers rely on the pending runtime view. Appearance
+  // broadcasts and fresh windows must see only the committed gradient flag.
+  publishPendingSave: (current, next) => current.themeGradients === next.themeGradients,
   skipUnchangedUpdates: true,
   onLoad: (result) => {
     if ('error' in result) {
@@ -202,9 +204,13 @@ export function getSettingsForRenderer(): ExperimentalSettings {
  * and turning Preview on later finds them again. Main-owned flags are kept as
  * saved in every build.
  */
-export async function saveSettings(settings: ExperimentalSettings): Promise<void> {
+export async function saveSettings(
+  settings: ExperimentalSettings,
+  options?: { preserveThemeGradients: true },
+): Promise<void> {
   const eligible = isPreviewEligible();
-  const keepSaved = (key: string): boolean => MAIN_OWNED_FLAGS.includes(key) || (!eligible && isPreviewOnly(key));
+  const keepSaved = (key: string): boolean => MAIN_OWNED_FLAGS.includes(key) || (!eligible && isPreviewOnly(key))
+    || (options?.preserveThemeGradients === true && key === 'themeGradients');
   // Inside the update, so it runs after any save still being written: a file
   // part way through a write mustn't read as unreadable.
   await updateFlags((saved) => {

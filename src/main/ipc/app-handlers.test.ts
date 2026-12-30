@@ -162,6 +162,7 @@ vi.mock('../services/experimental-settings', () => ({
   getSettings: vi.fn(() => ({})),
   getSettingsForRenderer: vi.fn(() => ({})),
   saveSettings: vi.fn(),
+  setStoredFlag: vi.fn(),
 }));
 
 vi.mock('../services/dispatcher/dispatcher-service', () => ({
@@ -189,7 +190,7 @@ vi.mock('../services/agent-config', () => ({
 import { app, BrowserWindow, clipboard, ipcMain, nativeImage, shell } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { registerAppHandlers } from './app-handlers';
-import { installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
+import { createMockHostEvent, installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
 import { applyUpdateRestart } from '../services/update-restart-service';
 import { resetAppShutdownForTests } from '../services/app-shutdown';
 import { agentWorkOpen, launchesOpen } from '../services/launch-gate';
@@ -216,7 +217,10 @@ import { KNOWN_LOG_NAMESPACES, listLogNamespaces } from '../../shared/log-namesp
 import * as logSettings from '../services/log-settings';
 import * as annexServer from '../services/annex-server';
 import { _reset as resetActiveTheme, getActiveTheme } from '../services/active-theme-store';
+import * as manifests from '../services/plugin-manifest-registry';
+import { bootThemeVars } from '../../renderer/themes/apply-theme';
 import { THEMES } from '../../renderer/themes';
+import * as windowHandlers from './window-handlers';
 import { NEON_CYBERPUNK_THEME } from '../../shared/__fixtures__/neon-cyberpunk-theme';
 
 describe('app-handlers', () => {
@@ -464,50 +468,13 @@ describe('app-handlers', () => {
     await expect(handleHandlers.get(IPC.APP.SET_DEFAULT_ACCESS)!({}, 'bypass')).rejects.toThrow(/level must be one of/);
   });
 
-  describe('SAVE_EXPERIMENTAL_SETTINGS and "Theme gradients & fonts" (#5635)', () => {
-    // getSettings reads: before the save, after it, then the voice follow-up.
-    const saveWithFlag = async (before: Record<string, boolean>, after: Record<string, boolean>) => {
-      const experimental = await import('../services/experimental-settings');
-      vi.mocked(experimental.getSettings).mockReturnValueOnce(before as never).mockReturnValueOnce(after as never);
-      await handleHandlers.get(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS)!({}, after);
-    };
-    const themeBroadcasts = () => orchestrationBroadcast.mock.calls.filter(([channel]) => channel === IPC.APP.THEME_CHANGED);
-
-    it('tells every window, once, when the flag is turned off, so open pop-outs re-apply the theme', async () => {
-      await saveWithFlag({}, { themeGradients: false });
-      expect(themeBroadcasts()).toEqual([[IPC.APP.THEME_CHANGED]]);
-    });
-
-    it('tells every window when the flag is turned back on', async () => {
-      await saveWithFlag({ themeGradients: false }, { themeGradients: true });
-      expect(themeBroadcasts()).toHaveLength(1);
-    });
-
-    it('does not, when the flag is unchanged or an explicit on replaces a missing key', async () => {
-      await saveWithFlag({ themeGradients: false }, { themeGradients: false, chat: true });
-      await saveWithFlag({}, { themeGradients: true });
-      await saveWithFlag({}, { goobers: true });
-      expect(themeBroadcasts()).toHaveLength(0);
-    });
-
-    it('sends it only after the save commits, and not at all when the save fails', async () => {
-      const experimental = await import('../services/experimental-settings');
-      const order: string[] = [];
-      vi.mocked(experimental.saveSettings).mockImplementationOnce((async () => { order.push('save'); }) as never);
-      orchestrationBroadcast.mockImplementation((channel: string) => { if (channel === IPC.APP.THEME_CHANGED) order.push('broadcast'); });
-      try {
-        await saveWithFlag({}, { themeGradients: false });
-        expect(order).toEqual(['save', 'broadcast']);
-
-        orchestrationBroadcast.mockClear();
-        vi.mocked(experimental.getSettings).mockReturnValueOnce({} as never); // only the read before the save happens
-        vi.mocked(experimental.saveSettings).mockRejectedValueOnce(new Error('disk full'));
-        await expect(handleHandlers.get(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS)!({}, { themeGradients: false })).rejects.toThrow('disk full');
-        expect(themeBroadcasts()).toHaveLength(0);
-      } finally {
-        orchestrationBroadcast.mockReset();
-      }
-    });
+  it('preserves the graduated gradient flag for an old renderer sending a stale full map', async () => {
+    const experimental = await import('../services/experimental-settings');
+    const settings = { dispatcherDebug: true, themeGradients: true };
+    await handleHandlers.get(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS)!({}, settings);
+    expect(experimental.saveSettings).toHaveBeenCalledExactlyOnceWith(settings, { preserveThemeGradients: true });
+    expect(orchestrationBroadcast.mock.calls.filter(([channel]) => channel === IPC.APP.THEME_CHANGED)).toEqual([]);
+    expect(annexServer.broadcastThemeChanged).not.toHaveBeenCalled();
   });
 
   it('SAVE_EXPERIMENTAL_SETTINGS lets the Dispatcher follow its flag (#2535)', async () => {
@@ -557,6 +524,21 @@ describe('app-handlers', () => {
     expect(dispatcher.onExperimentalSettingsChanged).not.toHaveBeenCalled();
   });
 
+  it('sets only the gradient flag and refreshes each consumer after a successful IPC save', async () => {
+    const experimental = await import('../services/experimental-settings');
+    const handler = handleHandlers.get(IPC.APP.SET_THEME_GRADIENTS)!;
+    vi.mocked(experimental.setStoredFlag).mockRejectedValueOnce(new Error('write refused'));
+    await expect(handler({}, false)).rejects.toThrow('write refused');
+    expect(orchestrationBroadcast).not.toHaveBeenCalled();
+    expect(annexServer.broadcastThemeChanged).not.toHaveBeenCalled();
+    expect(() => handler({}, { themeGradients: true, telemetry: false })).toThrow('must be a boolean');
+    await handler({}, false);
+    expect(vi.mocked(experimental.setStoredFlag).mock.calls).toEqual([['themeGradients', false], ['themeGradients', false]]);
+    expect(experimental.saveSettings).not.toHaveBeenCalled();
+    expect(orchestrationBroadcast).toHaveBeenCalledExactlyOnceWith(IPC.APP.THEME_CHANGED);
+    expect(annexServer.broadcastThemeChanged).toHaveBeenCalledOnce();
+  });
+
   it('SAVE_THEME reports the theme change', async () => {
     await handleHandlers.get(IPC.APP.SAVE_THEME)!({}, { themeId: 'nord' });
     expect(themeChanged).toHaveBeenCalledWith('nord');
@@ -586,6 +568,24 @@ describe('app-handlers', () => {
   });
 
   // --- Theme ---
+
+  it('returns a first-paint palette to a host window and refuses a subframe with one reply', () => {
+    const handler = onHandlers.get(IPC.APP.BOOT_THEME)!;
+    const reply = vi.fn();
+    vi.mocked(themeService.getSettings).mockReturnValueOnce({ themeId: 'frost' });
+    const host = createMockHostEvent();
+    Object.defineProperty(host, 'returnValue', { set: reply });
+    handler(host);
+    expect(reply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      themeId: 'frost',
+      vars: bootThemeVars(THEMES.frost, true),
+    }));
+    reply.mockClear();
+    const subframe = createMockHostEvent({ subframeUrl: 'https://frame.example/' });
+    Object.defineProperty(subframe, 'returnValue', { set: reply });
+    handler(subframe);
+    expect(reply).toHaveBeenCalledExactlyOnceWith(null);
+  });
 
   it('GET_THEME delegates to themeService', async () => {
     const handler = handleHandlers.get(IPC.APP.GET_THEME)!;
@@ -698,6 +698,30 @@ describe('app-handlers', () => {
         expect(await handleHandlers.get(IPC.APP.GET_THEME)!({})).toEqual({ themeId: 'dark', activeTheme: forge.definition });
       });
 
+      it('serves the registered palette for a host reload without labeling it as a pending manifest', async () => {
+        const id = 'plugin:acme:forge';
+        const definition = { ...THEMES['catppuccin-latte'], id, colors: { ...THEMES['catppuccin-latte'].colors, base: '#123456' } };
+        const readManifest = vi.spyOn(manifests, 'getBootThemePack').mockReturnValue(undefined);
+        vi.mocked(themeService.getSettings)
+          .mockReturnValueOnce({ themeId: id, themeType: 'light' }) // Sync
+          .mockReturnValueOnce({ themeId: id, themeType: 'light' }) // Get
+          .mockReturnValueOnce({ themeId: id, themeType: 'light' }); // Boot
+        try {
+          await handleHandlers.get(IPC.APP.SYNC_ACTIVE_THEME)!({}, { ...definition, definition });
+          expect(await handleHandlers.get(IPC.APP.GET_THEME)!({})).toEqual({ themeId: id, themeType: 'light', activeTheme: definition });
+          const host = createMockHostEvent();
+          const reply = vi.fn();
+          Object.defineProperty(host, 'returnValue', { set: reply });
+          onHandlers.get(IPC.APP.BOOT_THEME)!(host);
+          expect(reply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            themeId: id, vars: expect.objectContaining({ '--ctp-base': '18 52 86' }),
+          }));
+          expect(readManifest).not.toHaveBeenCalled();
+        } finally {
+          readManifest.mockRestore();
+        }
+      });
+
       it('ignores a stale saved palette when a selected pack is unavailable', async () => {
         await handleHandlers.get(IPC.APP.SYNC_ACTIVE_THEME)!({}, { id: forge.id, colors: workshop.colors });
         vi.mocked(themeService.getSettings).mockReturnValueOnce({ themeId: forge.id, activeTheme: forge.definition } as never);
@@ -777,6 +801,28 @@ describe('app-handlers', () => {
     expect(mockSetOverlay2).toHaveBeenCalledWith({ color: '#000', symbolColor: '#fff' });
 
     Object.defineProperty(process, 'platform', { value: originalPlatform });
+  });
+
+  it('limits a pop-out title bar update to the sending window', async () => {
+    const oldPlatform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const overlay = vi.fn();
+    const mainOverlay = vi.fn();
+    const popout = { webContents: { id: 12 }, isDestroyed: () => false, setTitleBarOverlay: overlay } as unknown as BrowserWindow;
+    const list = vi.spyOn(windowHandlers, 'listPopoutWindows').mockReturnValue([{ window: popout, label: 'Canvas' }]);
+    vi.mocked(BrowserWindow.getAllWindows).mockReturnValueOnce([
+      { isDestroyed: () => false, setTitleBarOverlay: mainOverlay } as unknown as BrowserWindow,
+      popout,
+    ]);
+    try {
+      await handleHandlers.get(IPC.APP.UPDATE_TITLE_BAR_OVERLAY)!(createMockHostEvent({ id: 12 }), { color: '#000', symbolColor: '#fff' });
+      expect(overlay).toHaveBeenCalledExactlyOnceWith({ color: '#000', symbolColor: '#fff' });
+      expect(mainOverlay).not.toHaveBeenCalled();
+    } finally {
+      list.mockRestore();
+      vi.mocked(BrowserWindow.getAllWindows).mockReset().mockReturnValue([]);
+      Object.defineProperty(process, 'platform', { value: oldPlatform });
+    }
   });
 
   it('UPDATE_TITLE_BAR_OVERLAY recolors Linux windows, whatever layout is saved (#3983)', async () => {

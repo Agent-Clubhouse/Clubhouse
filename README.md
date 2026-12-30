@@ -12,6 +12,14 @@ Three ideas shape how Clubhouse is built and how contributions are evaluated.
 
 **Opinions belong in plugins, not core.** The core host provides capabilities without assuming how you use them. Opinionated workflows such as review flows and visual canvases live in plugins that users choose to enable. The plugin API is versioned so new features land in the latest version while older versions stay supported or are cleanly removed. See [PRINCIPLES.md](PRINCIPLES.md) for the full extensibility contract.
 
+## Experimental paired themes
+
+In Preview, turn on **Paired themes** in **Settings → Experimental**. Turning Preview off hides Experimental from navigation and restores your saved single theme until Preview is available again. A paused pair keeps its appearance choice. In **Display & UI**, choose from 39 built-in pairs grouped by mood, then select **Light**, **Dark**, or **Match my computer**. Search still finds original names such as Polar Night, which is the Dark side of Frost. A card names the palette it borrows when a side uses a stand-in. Plugin and custom themes keep their own palettes. Turning the experiment off restores the saved single theme.
+
+Canvas zones keep their own theme and follow the app’s appearance in paired mode. Paired computers and phones receive the host’s active palette through Annex. Current paired desktops can choose the host’s pair and appearance after you enable the experiment on the host. Older clients use the concrete theme. With paired themes active, setting a concrete built-in `theme_id` through MCP `set_theme` selects its matching Light or Dark side and can switch away from **Match my computer**. `pair_id` changes the pair and keeps the current appearance setting.
+
+Clubhouse can use a verified theme pack palette at startup. If Clubhouse cannot verify an installed plugin palette in time, including a scoped or linked pack, the matching light or dark fallback can appear briefly until the theme registers. This can happen with Paired themes turned off.
+
 ## Building and Testing Locally
 
 ### Prerequisites

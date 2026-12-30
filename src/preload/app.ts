@@ -7,6 +7,7 @@ import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import { subscription } from './subscription';
 import type { AppNotice } from '../shared/one-time-notices';
+import type { PairedAppearance, ThemeSelectionChange } from '../shared/theme-pairs';
 import type { SyncedEmphasis } from '../shared/theme-colors';
 import type { CliInstallStatus, NotificationSettings, BadgeSettings, ResolvedProtocolAction, TerminalColors, ThemeColors, ThemeDefinition, ThemeGradients, LiveAgentInfo, SoundSettings, UpdateAgentAction, UpdateAgentActionResult, UpdateStatus } from '../shared/types';
 
@@ -35,15 +36,16 @@ export const app = {
   onOpenAbout: subscription(IPC.APP.OPEN_ABOUT),
   onNotice: subscription<[notice: AppNotice]>(IPC.APP.NOTICE),
 
-  getTheme: () =>
+  getTheme: (): Promise<{ themeId: string; themeType?: string; paired?: PairedAppearance; activeTheme?: ThemeDefinition; manifestTheme?: ThemeDefinition }> =>
     ipcRenderer.invoke(IPC.APP.GET_THEME),
-  saveTheme: (settings: { themeId: string }) =>
+  saveTheme: (settings: ThemeSelectionChange) =>
     ipcRenderer.invoke(IPC.APP.SAVE_THEME, settings),
   onThemeChanged: subscription(IPC.APP.THEME_CHANGED),
   syncPluginThemes: (themes: Array<{ id: string; name: string; type: 'dark' | 'light' }>) =>
     ipcRenderer.invoke(IPC.APP.SYNC_PLUGIN_THEMES, themes),
   syncActiveTheme: (theme: SyncedEmphasis & {
     id: string;
+    provisional?: true;
     type: 'dark' | 'light';
     colors: ThemeColors;
     terminal?: TerminalColors;
@@ -163,6 +165,8 @@ export const app = {
     ipcRenderer.invoke(IPC.APP.IS_EXPERIMENTAL_SETTINGS_UNREADABLE),
   isChatTipReadUncertain: (): Promise<boolean> =>
     ipcRenderer.invoke(IPC.APP.IS_CHAT_TIP_READ_UNCERTAIN),
+  setThemeGradients: (on: boolean): Promise<void> =>
+    ipcRenderer.invoke(IPC.APP.SET_THEME_GRADIENTS, on),
   saveExperimentalSettings: (settings: Record<string, boolean>) =>
     ipcRenderer.invoke(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS, settings),
   },

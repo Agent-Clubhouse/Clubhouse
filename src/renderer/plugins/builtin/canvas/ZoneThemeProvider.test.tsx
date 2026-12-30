@@ -1,13 +1,95 @@
-import { act, fireEvent, render } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { act, fireEvent, render, renderHook } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import * as themePairs from '../../../../shared/theme-pairs';
 import { contrastRatio } from '../../../../shared/theme-colors';
 import { PlanDocumentCard } from '../../../features/agents/chat/MessageBlocks';
 import { loadRichChatContentFlag, resetRichChatContentFlag } from '../../../features/agents/chat/rich/rich-flag';
-import { BUILTIN_THEMES, registerTheme, unregisterTheme } from '../../../themes';
+import * as registry from '../../../themes';
 import { hexToRgbChannels, themeToStyleVars } from '../../../themes/apply-theme';
-import { ZoneThemeProvider } from './ZoneThemeProvider';
+import { useThemeStore } from '../../../stores/themeStore';
+import { useZoneTheme, ZoneThemeProvider } from './ZoneThemeProvider';
+
+const { BUILTIN_THEMES, registerTheme, unregisterTheme } = registry;
+
+describe('Canvas zone theme snapshots', () => {
+  it.each([false, true])('retains a stable stand-in and one registry subscription (side override: %s)', (overridden) => {
+    const seattle = BUILTIN_THEMES.seattle;
+    const originalAccent = seattle.colors.accent;
+    const resolveSide = themePairs.resolveThemeSide;
+    const palette = vi.spyOn(themePairs, 'resolveThemeSide').mockImplementation((pairId, side) => {
+      const reference = resolveSide(pairId, side);
+      return overridden && reference && pairId === 'daffodil' && side === 'dark'
+        ? { ...reference, colorOverrides: { accent: seattle.colors.text } }
+        : reference;
+    });
+    const subscribe = registry.onRegistryChange;
+    const dispose = vi.fn();
+    const subscription = vi.spyOn(registry, 'onRegistryChange').mockImplementation((listener) => {
+      const active = subscribe(listener);
+      return { dispose: () => { dispose(); active.dispose(); } };
+    });
+    const previous = useThemeStore.getState().paired;
+    useThemeStore.setState({ paired: { appearance: 'dark', side: 'dark' } });
+    const view = renderHook(({ id }) => useZoneTheme(id), {
+      initialProps: { id: 'daffodil', unrelatedUpdate: 0 },
+    });
+
+    try {
+      const original = view.result.current;
+      expect(original?.id).toBe('seattle');
+      expect(original?.colors.accent).toBe(overridden ? seattle.colors.text : originalAccent);
+      expect(seattle.colors.accent).toBe(originalAccent);
+      if (overridden) expect(original).not.toBe(seattle);
+      else expect(original).toBe(seattle);
+
+      view.rerender({ id: 'daffodil', unrelatedUpdate: 1 });
+      expect(view.result.current).toBe(original);
+      expect(subscription).toHaveBeenCalledOnce();
+      expect(dispose).not.toHaveBeenCalled();
+
+      view.rerender({ id: 'golden-hour', unrelatedUpdate: 2 });
+      expect(view.result.current).toBe(seattle);
+      act(() => useThemeStore.setState({ paired: { appearance: 'light', side: 'light' } }));
+      expect(view.result.current).toBe(BUILTIN_THEMES['golden-hour']);
+      expect(subscription).toHaveBeenCalledOnce();
+      expect(dispose).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      palette.mockRestore();
+      subscription.mockRestore();
+      useThemeStore.setState({ paired: previous });
+    }
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+});
 
 describe('zone chat colours', () => {
+  it('switches two zones through a shared stand-in without remounting their contents', () => {
+    const view = render(
+      <>
+        <ZoneThemeProvider themeId="daffodil"><input aria-label="Daffodil draft" defaultValue="one" /></ZoneThemeProvider>
+        <ZoneThemeProvider themeId="golden-hour"><input aria-label="Golden Hour draft" defaultValue="two" /></ZoneThemeProvider>
+      </>,
+    );
+    const first = view.getByLabelText('Daffodil draft');
+    const second = view.getByLabelText('Golden Hour draft');
+    const background = (input: HTMLElement) => input.parentElement?.style.getPropertyValue('--ctp-base');
+    try {
+      fireEvent.change(first, { target: { value: 'edited' } });
+      act(() => useThemeStore.setState({ paired: { appearance: 'dark', side: 'dark' } }));
+      expect(background(first)).toBe(hexToRgbChannels(BUILTIN_THEMES.seattle.colors.base));
+      expect(background(second)).toBe(background(first));
+      act(() => useThemeStore.setState({ paired: { appearance: 'light', side: 'light' } }));
+      expect(background(first)).toBe(hexToRgbChannels(BUILTIN_THEMES.daffodil.colors.base));
+      expect(background(second)).toBe(hexToRgbChannels(BUILTIN_THEMES['golden-hour'].colors.base));
+      expect(view.getByLabelText('Daffodil draft')).toBe(first);
+      expect(first).toHaveValue('edited');
+    } finally {
+      view.unmount();
+      useThemeStore.setState({ paired: undefined });
+    }
+  });
+
   it.each([undefined, '', 'invalid'])('completes missing zone text (%s) locally and releases it on removal', text => {
     const id = 'plugin:zone:partial';
     const light = BUILTIN_THEMES['catppuccin-latte'];

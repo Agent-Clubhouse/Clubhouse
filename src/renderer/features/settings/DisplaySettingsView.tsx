@@ -3,7 +3,8 @@ import { useThemeStore } from '../../stores/themeStore';
 import { getTheme } from '../../themes';
 import { usePluginStore } from '../../plugins/plugin-store';
 import type { ThemeDefinition, ThemeId } from '../../../shared/types';
-import { groupThemes, themeSource, type ThemeKindFilter } from './theme-picker';
+import { getThemePair, originalThemePair, themePairStandIn, type PairedAppearance, type ThemeAppearance, type ThemeSelectionChange } from '../../../shared/theme-pairs';
+import { groupThemePairs, groupThemes, themeSource, type ThemeKindFilter } from './theme-picker';
 import { useChromeStore, SIDEBAR_SORTS, type SidebarSort } from '../../chrome/chromeStore';
 import { IDLE_DAY_CHOICES } from '../../chrome/projectActivity';
 import { textRole } from '../../components/typography';
@@ -54,7 +55,7 @@ function SidebarSortSetting({ kind }: { kind: 'project' | 'agent' }) {
 const KIND_LABELS: Record<ThemeKindFilter, string> = { all: 'All themes', dark: 'Dark', light: 'Light' };
 
 /** One theme, drawn in its own colors. */
-function ThemeCard({ theme, selected, gradientsEnabled, onPick }: { theme: ThemeDefinition; selected: boolean; gradientsEnabled: boolean; onPick: () => void }) {
+function ThemeCard({ theme, selected, gradientsEnabled, onPick, detail }: { theme: ThemeDefinition; selected: boolean; gradientsEnabled: boolean; onPick: () => void; detail?: string }) {
   const hasGradient = gradientsEnabled && theme.gradients?.background;
   const cardStyle: React.CSSProperties = {
     backgroundColor: theme.colors.base,
@@ -81,6 +82,7 @@ function ThemeCard({ theme, selected, gradientsEnabled, onPick }: { theme: Theme
         ))}
       </div>
       <span className={`${textRole.compact} ${textRole.emphasis} text-left`} style={nameStyle}>{theme.name}</span>
+      {detail && <span className={`${textRole.help} text-left`} style={nameStyle}>{detail}</span>}
     </button>
   );
 }
@@ -90,13 +92,15 @@ function ThemeCard({ theme, selected, gradientsEnabled, onPick }: { theme: Theme
  * and grouped by where it comes from (#2754). The current theme is named
  * above the list, so it stays findable when a search hides its card.
  */
-function ThemePicker({ themeId, applied, availableThemeIds, gradientsEnabled, onPick }: {
+function ThemePicker({ themeId, applied, availableThemeIds, gradientsEnabled, onPick, paired, onChange }: {
   themeId: ThemeId;
   /** The theme showing, which is the fallback when the saved one isn't installed. */
   applied: ThemeDefinition;
   availableThemeIds: ThemeId[];
   gradientsEnabled: boolean;
   onPick: (id: ThemeId) => void;
+  paired?: PairedAppearance;
+  onChange: (change: ThemeSelectionChange) => void;
 }) {
   const [query, setQuery] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
@@ -108,16 +112,21 @@ function ThemePicker({ themeId, applied, availableThemeIds, gradientsEnabled, on
     () => availableThemeIds.map((id) => getTheme(id)).filter((t): t is ThemeDefinition => !!t),
     [availableThemeIds],
   );
-  const groups = groupThemes(themes, { query, kind, pluginName });
+  const currentPair = paired?.pairId ? getThemePair(paired.pairId) : undefined;
+  const activeKind = paired ? 'all' : kind;
+  const groups = paired
+    ? [...groupThemePairs(themes, query, paired.side), ...groupThemes(themes.filter((theme) => !originalThemePair(theme.id) || (!currentPair && theme.id === themeId)), { query, kind: activeKind, pluginName })]
+    : groupThemes(themes, { query, kind: activeKind, pluginName });
+  const selectedId = currentPair ? `pair:${currentPair.id}` : themeId;
   const current = themes.find((t) => t.id === themeId);
-  const currentShown = groups.some((g) => g.themes.some((t) => t.id === themeId));
-  const filtered = query.trim() !== '' || kind !== 'all';
+  const currentShown = groups.some((g) => g.themes.some((t) => t.id === selectedId));
+  const filtered = query.trim() !== '' || activeKind !== 'all';
   // The button pressed goes away, so focus goes back to the search.
   const clear = () => { setQuery(''); setKind('all'); searchRef.current?.focus(); };
   const shownCount = groups.reduce((n, g) => n + g.themes.length, 0);
   // A saved theme that isn't installed (a removed plugin, a pack theme from before #2753) shows the fallback.
   const missing = !current;
-  const markedId = missing ? applied.id : themeId;
+  const markedId = missing ? applied.id : selectedId;
 
   return (
     <div data-testid="theme-picker">
@@ -129,15 +138,25 @@ function ThemePicker({ themeId, applied, availableThemeIds, gradientsEnabled, on
           placeholder="Search themes"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          className={`${settingsInput} flex-1 min-w-[10rem]`}
+          className={`${settingsInput} flex-1 basis-40 min-w-0 max-w-full`}
         />
-        <SettingsSelect
+        {paired ? <SettingsSelect
+          aria-label="Appearance"
+          className="min-w-0 max-w-full"
+          value={paired.appearance}
+          onChange={(value) => onChange({ appearance: value as ThemeAppearance })}
+          options={[
+            { value: 'light', label: 'Light' },
+            { value: 'dark', label: 'Dark' },
+            { value: 'system', label: 'Match my computer' },
+          ]}
+        /> : <SettingsSelect
           aria-label="Show"
           value={kind}
           onChange={(value) => setKind(value as ThemeKindFilter)}
-          className="cursor-pointer"
+          className="cursor-pointer min-w-0 max-w-full"
           options={Object.entries(KIND_LABELS).map(([value, label]) => ({ value, label }))}
-        />
+        />}
       </div>
       <p role="status" className="sr-only" data-testid="theme-picker-status">
         {filtered ? (shownCount === 0 ? 'No themes match' : `${shownCount} ${shownCount === 1 ? 'theme' : 'themes'}`) : ''}
@@ -149,7 +168,7 @@ function ThemePicker({ themeId, applied, availableThemeIds, gradientsEnabled, on
       )}
       {current && (
         <p className={`${settingsHelp} mb-3`} data-testid="current-theme">
-          Using {current.name}, from {themeSource(current, pluginName, themes).label}.
+          Using {currentPair?.name ?? current.name}, from {currentPair?.group ?? themeSource(current, pluginName, themes).label}.
           {!currentShown && (
             <>
               {' '}It's hidden by the search or filter.{' '}
@@ -160,7 +179,7 @@ function ThemePicker({ themeId, applied, availableThemeIds, gradientsEnabled, on
       )}
       {groups.length === 0 ? (
         <div data-testid="theme-picker-empty">
-          <p className={settingsHelp}>No themes match{query.trim() ? ` "${query.trim()}"` : ''}{kind !== 'all' ? ` among ${kind} themes` : ''}.</p>
+          <p className={settingsHelp}>No themes match{query.trim() ? ` "${query.trim()}"` : ''}{activeKind !== 'all' ? ` among ${kind} themes` : ''}.</p>
           <Button kind="ghost" onClick={clear} className="mt-2">Clear search and filter</Button>
         </div>
       ) : (
@@ -171,16 +190,25 @@ function ThemePicker({ themeId, applied, availableThemeIds, gradientsEnabled, on
             return (
               <section key={group.key} aria-labelledby={headingId} data-testid={`theme-group-${group.key}`}>
                 <h4 id={headingId} className={`${textRole.subheading} text-ctp-subtext1 mb-1.5`}>{group.label}</h4>
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-2">
-                  {group.themes.map((theme) => (
-                    <ThemeCard
-                      key={theme.id}
-                      theme={theme}
-                      selected={theme.id === markedId}
-                      gradientsEnabled={gradientsEnabled}
-                      onPick={() => onPick(theme.id)}
-                    />
-                  ))}
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(min(8.5rem,100%),1fr))] gap-2">
+                  {group.themes.map((theme) => {
+                    const pair = group.key.startsWith('mood:') ? getThemePair(theme.id.slice('pair:'.length)) : undefined;
+                    const borrowed = pair && themePairStandIn(pair);
+                    const standIn = borrowed && getTheme(borrowed.id);
+                    const detail = standIn && borrowed
+                      ? `${borrowed.side === 'light' ? 'Light' : 'Dark'} uses ${standIn.name} as a stand-in.`
+                      : undefined;
+                    return (
+                      <ThemeCard
+                        key={theme.id}
+                        theme={theme}
+                        selected={theme.id === markedId}
+                        gradientsEnabled={gradientsEnabled}
+                        detail={detail}
+                        onPick={() => pair ? onChange({ pairId: pair.id }) : onPick(theme.id)}
+                      />
+                    );
+                  })}
                 </div>
               </section>
             );
@@ -197,11 +225,26 @@ export function DisplaySettingsView() {
   const appliedTheme = useThemeStore((s) => s.theme);
   const availableThemeIds = useThemeStore((s) => s.availableThemeIds);
   const gradientsEnabled = useThemeStore((s) => s.experimentalGradients);
+  const paired = useThemeStore((s) => s.paired);
+  const changeSelection = useThemeStore((s) => s.changeSelection);
+  const [themeSaveFailed, setThemeSaveFailed] = useState(false);
+  const saveTheme = async (change: () => Promise<void>) => {
+    setThemeSaveFailed(false);
+    try {
+      await change();
+    } catch {
+      // telemetry-exempt: the settings page displays the failed save.
+      setThemeSaveFailed(true);
+    }
+  };
   const setThemeGradients = useThemeStore((s) => s.setThemeGradients);
+  const [gradientsSaving, setGradientsSaving] = useState(false);
   const [gradientsSaveFailed, setGradientsSaveFailed] = useState(false);
   const changeGradients = async (on: boolean) => {
+    setGradientsSaving(true);
     setGradientsSaveFailed(false);
     setGradientsSaveFailed(!await setThemeGradients(on));
+    setGradientsSaving(false);
   };
 
   return (
@@ -218,6 +261,7 @@ export function DisplaySettingsView() {
           help="Let themes use their own font families and background gradients. Themes that don't define any look the same either way."
           testId="theme-gradients-row"
           checked={gradientsEnabled}
+          busy={gradientsSaving}
           onChange={(on) => { void changeGradients(on); }}
         />
         {gradientsSaveFailed && (
@@ -226,7 +270,10 @@ export function DisplaySettingsView() {
           </SettingsBlock>
         )}
         <SettingsBlock>
-          <ThemePicker themeId={themeId} applied={appliedTheme} availableThemeIds={availableThemeIds} gradientsEnabled={gradientsEnabled} onPick={setTheme} />
+          {themeSaveFailed && <p className={settingsError} role="alert">{SETTING_NOT_SAVED_TEXT}</p>}
+          <ThemePicker themeId={themeId} applied={appliedTheme} availableThemeIds={availableThemeIds} gradientsEnabled={gradientsEnabled}
+            paired={paired} onPick={(id) => { void saveTheme(() => setTheme(id)); }}
+            onChange={(change) => { void saveTheme(() => changeSelection(change)); }} />
         </SettingsBlock>
       </SettingsSection>
     </SettingsPage>

@@ -67,7 +67,7 @@ vi.mock('./stores/notificationStore', () => ({
 
 vi.mock('./stores/themeStore', () => ({
   useThemeStore: Object.assign(vi.fn(), {
-    getState: vi.fn(() => ({ loadTheme: mockLoadTheme })),
+    getState: vi.fn(() => ({ loadTheme: mockLoadTheme, finishManifestStartup: async () => {} })),
   }),
 }));
 

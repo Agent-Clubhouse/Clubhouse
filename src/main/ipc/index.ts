@@ -47,7 +47,7 @@ import { registerAnnexStatusHandlers } from './annex-status-handlers';
 import { registerHandoffPolicyHandlers } from './handoff-policy-handlers';
 import { registerLegacyPatchPreviewHandlers } from './legacy-patch-preview-handlers';
 
-export function registerAllHandlers(): void {
+export function registerAllHandlers(): Promise<void> {
   enableSettingsAudit();
   // Register orchestrator providers before anything else. Antigravity is always
   // listed (v1.0): a saved antigravityProvider came from a preview switch that no
@@ -93,7 +93,7 @@ export function registerAllHandlers(): void {
   registerManagedAgentsHandlers();
   registerAppHandlers();
   registerContentContextMenu();
-  registerPluginHandlers();
+  const manifestsReady = registerPluginHandlers();
   registerProcessHandlers();
   registerWindowHandlers();
   registerAnnexHandlers();
@@ -153,4 +153,5 @@ export function registerAllHandlers(): void {
 
   // The Clubhouse MCP bridge always runs: no setting turns it off.
   startMcpBridge();
+  return manifestsReady;
 }

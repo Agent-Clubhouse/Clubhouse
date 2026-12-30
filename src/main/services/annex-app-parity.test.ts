@@ -1,3 +1,10 @@
+import { holdSettingsPublication } from '../../../test/hold-settings-publication';
+import * as updates from './update-settings';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { app } from 'electron';
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { createHash } from 'crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { AccessLevel } from '../../shared/agent-access';
@@ -18,7 +25,9 @@ import type { UsageSummary } from '../../shared/usage-summary';
 import { createAnnexAppParityHost, type AnnexAppParityDeps } from './annex-app-parity';
 import type { ParityReply } from './annex-parity-routes';
 import { LastAvailableCliError } from './orchestrator-settings';
-import type { PeekedSettings, SettingsCommitPrecondition } from './settings-store';
+import { peekStoredSettingsSync, resetAllSettingsStoresForTests, type PeekedSettings, type SettingsCommitPrecondition } from './settings-store';
+import { appParityCalls } from './annex-app-parity-client';
+import * as themeService from './theme-service';
 
 const rev = (raw: unknown) => createHash('sha256').update(canonical(raw)).digest('hex');
 
@@ -95,6 +104,7 @@ function makeDeps(overrides: Partial<AnnexAppParityDeps> = {}): AnnexAppParityDe
       files['theme-settings.json'] = { ...(files['theme-settings.json'] as Record<string, unknown>), ...themeState };
       return themeState;
     }),
+    changeThemeSelection: vi.fn(async () => {}),
     recordThemeChanged: vi.fn(),
     broadcastThemeChangedToWindows: vi.fn(),
     broadcastThemeChangedToAnnex: vi.fn(),
@@ -688,6 +698,195 @@ describe('annex-app-parity host handlers', () => {
     expect(deps.recordThemeChanged).toHaveBeenCalledWith('dracula');
     expect(deps.broadcastThemeChangedToWindows).toHaveBeenCalledOnce();
     expect(deps.broadcastThemeChangedToAnnex).toHaveBeenCalledOnce();
+  });
+
+  it('serves legacy desktop clients a concrete side and fences writes after pair changes with the same palette', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-theme-pairs-'));
+    const userData = vi.spyOn(app, 'getPath').mockReturnValue(directory);
+    resetAllSettingsStoresForTests();
+    try {
+      await themeService.saveSettings({ themeId: 'daffodil' });
+      await themeService.changeSelection({ pairedThemes: true });
+      await themeService.changeSelection({ appearance: 'dark' });
+      const host = createAnnexAppParityHost(makeDeps({
+        peekSettings: peekStoredSettingsSync,
+        getThemeSettings: themeService.getSettings,
+        updateThemeSettings: themeService.updateSettings,
+        changeThemeSelection: themeService.changeSelection,
+      }));
+      let allowed = true;
+      const client = appParityCalls(async (_machine, method, route, body) => {
+        expect(route).toBe('/api/v1/app/theme');
+        const reply = method === 'GET' ? await host.readTheme(() => allowed) : await host.saveTheme(body, () => allowed);
+        if (reply.status !== 200) throw new Error(String((reply.body as { error: string }).error));
+        return reply.body;
+      });
+      const initial = await client.requestAppTheme('paired-host');
+      expect(initial.settings).toEqual({ themeId: 'seattle' });
+      await themeService.changeSelection({ pairId: 'golden-hour' });
+      await expect(client.requestSaveAppTheme('paired-host', { expectedRevision: initial.revision, themeId: 'dracula' }))
+        .rejects.toThrow('settings_changed');
+      expect(themeService.getSettings().paired?.pairId).toBe('golden-hour');
+
+      const latest = await client.requestAppTheme('paired-host');
+      expect(latest.settings).toEqual(initial.settings);
+      const paired = await client.requestSaveAppTheme('paired-host', { expectedRevision: latest.revision, pairId: 'horizon' });
+      expect(paired).toMatchObject({ settings: { themeId: 'moonrise' }, paired: { pairId: 'horizon', appearance: 'dark' } });
+      const change = { expectedRevision: paired.revision, themeId: 'dracula' };
+      allowed = false;
+      await expect(client.requestSaveAppTheme('paired-host', change)).rejects.toThrow();
+      expect(themeService.getSettings().paired?.pairId).toBe('horizon');
+      allowed = true;
+      await expect(client.requestSaveAppTheme('paired-host', change)).resolves.toMatchObject({ settings: { themeId: 'dracula' } });
+      await themeService.changeSelection({ pairedThemes: false });
+      expect((await client.requestAppTheme('paired-host')).settings).toEqual({ themeId: 'daffodil' });
+    } finally {
+      userData.mockRestore();
+      resetAllSettingsStoresForTests();
+      removeTestTempDirSync(directory);
+    }
+  });
+
+  it('refuses a paired theme change when access ends with the theme file staged', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-theme-staged-'));
+    const userData = vi.spyOn(app, 'getPath').mockReturnValue(directory);
+    resetAllSettingsStoresForTests();
+    try {
+      await themeService.saveSettings({ themeId: 'daffodil' });
+      await themeService.changeSelection({ pairedThemes: true });
+      const deps = makeDeps({
+        peekSettings: peekStoredSettingsSync,
+        getThemeSettings: themeService.getSettings,
+        updateThemeSettings: themeService.updateSettings,
+        changeThemeSelection: themeService.changeSelection,
+      });
+      const host = createAnnexAppParityHost(deps);
+      const initial = await host.readTheme(() => true);
+      const expectedRevision = (initial.body as { revision: string }).revision;
+      const file = path.join(directory, 'theme-settings.json');
+      const before = fs.readFileSync(file, 'utf8');
+      const selected = themeService.getSettings();
+      const prefix = path.join(directory, '.theme-settings.json.tmp-');
+      let live = true;
+      const allowed = vi.fn(() => live);
+      const open = fs.promises.open.bind(fs.promises);
+      const openSpy = vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+        const handle = await open(...args);
+        if (String(args[0]).startsWith(prefix)) {
+          const sync = handle.sync.bind(handle);
+          vi.spyOn(handle, 'sync').mockImplementationOnce(async () => { await sync(); live = false; });
+        }
+        return handle;
+      });
+      const rename = vi.spyOn(fs.promises, 'rename');
+      try {
+        const change = { expectedRevision, pairId: 'horizon' };
+        expect(await host.saveTheme(change, allowed)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+        expect(allowed).toHaveLastReturnedWith(false);
+        expect(rename).not.toHaveBeenCalledWith(expect.anything(), file);
+        expect(fs.readFileSync(file, 'utf8')).toBe(before);
+        expect(themeService.getSettings()).toEqual(selected);
+        expect(deps.recordThemeChanged).not.toHaveBeenCalled();
+        expect(deps.broadcastThemeChangedToWindows).not.toHaveBeenCalled();
+        expect(deps.broadcastThemeChangedToAnnex).not.toHaveBeenCalled();
+      } finally {
+        rename.mockRestore();
+        openSpy.mockRestore();
+      }
+      expect((await host.saveTheme({ expectedRevision, pairId: 'horizon' }, () => true)).status).toBe(200);
+    } finally {
+      userData.mockRestore();
+      resetAllSettingsStoresForTests();
+      removeTestTempDirSync(directory);
+    }
+  });
+
+  it.each([false, true])('fences an in-flight legacy write when Preview becomes %s with a fixed side', async (eligible) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-preview-theme-'));
+    const userData = vi.spyOn(app, 'getPath').mockReturnValue(directory);
+    const preview = (on: boolean) => fs.writeFileSync(path.join(directory, 'update-settings.json'), JSON.stringify({ previewChannel: on }));
+    const stored = () => fs.readFileSync(path.join(directory, 'theme-settings.json'), 'utf8');
+    resetAllSettingsStoresForTests();
+    vi.stubEnv('CLUBHOUSE_TEST_STABLE_BUILD', '1');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      preview(true);
+      await themeService.saveSettings({ themeId: 'daffodil' });
+      await themeService.changeSelection({ pairedThemes: true });
+      await themeService.changeSelection({ pairId: 'horizon' });
+      await themeService.changeSelection({ appearance: 'dark' });
+      preview(!eligible);
+      let atCommit!: () => void;
+      const started = new Promise<void>((resolve) => { atCommit = resolve; });
+      const host = createAnnexAppParityHost(makeDeps({
+        peekSettings: peekStoredSettingsSync,
+        getThemeSettings: themeService.getSettings,
+        updateThemeSettings: (update, precondition) => themeService.updateSettings(update, precondition && {
+          ...precondition,
+          prepare: async () => { atCommit(); await gate; await precondition.prepare(); },
+        }),
+      }));
+      const initial = await host.readTheme(() => true);
+      const expectedRevision = (initial.body as { revision: string }).revision;
+      const before = stored();
+      const pending = host.saveTheme({ expectedRevision, themeId: 'dracula' }, () => true);
+      await started;
+      preview(eligible);
+      const current = (await host.readTheme(() => true)).body as { revision: string; settings: { themeId: string } };
+      expect(current.revision).not.toBe(expectedRevision);
+      expect(current.settings.themeId).toBe(eligible ? 'moonrise' : 'daffodil');
+      release();
+      expect(await pending).toEqual({ status: 409, body: { error: 'settings_changed' } });
+      expect(stored()).toBe(before);
+      expect((await host.saveTheme({ expectedRevision: current.revision, themeId: 'dracula' }, () => true)).status).toBe(200);
+      expect(JSON.parse(stored()).paired).toMatchObject(eligible
+        ? { pairId: 'dracula', restore: { themeId: 'daffodil' } }
+        : { pairId: 'horizon', restore: { themeId: 'dracula' } });
+    } finally {
+      release();
+      vi.unstubAllEnvs();
+      userData.mockRestore();
+      resetAllSettingsStoresForTests();
+      removeTestTempDirSync(directory);
+    }
+  });
+
+  it.each(['theme', 'Preview'])('orders a paired theme save with %s rename held', async (first) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-preview-publication-'));
+    const userData = vi.spyOn(app, 'getPath').mockReturnValue(directory);
+    vi.stubEnv('CLUBHOUSE_TEST_STABLE_BUILD', '1');
+    resetAllSettingsStoresForTests();
+    try {
+      const preview = (previewChannel: boolean) => updates.updateSettings((current) => ({ ...current, previewChannel }));
+      await preview(true);
+      await themeService.saveSettings({ themeId: 'daffodil' });
+      await themeService.changeSelection({ pairedThemes: true });
+      const host = createAnnexAppParityHost(makeDeps({
+        peekSettings: peekStoredSettingsSync,
+        getThemeSettings: themeService.getSettings,
+        updateThemeSettings: themeService.updateSettings,
+      }));
+      const { revision: expectedRevision } = (await host.readTheme(() => true)).body as { revision: string };
+      const select = () => host.saveTheme({ expectedRevision, themeId: 'dracula' }, () => true);
+      const disable = () => preview(false);
+      const themeFile = 'theme-settings.json', previewFile = 'update-settings.json';
+      if (first === 'theme') {
+        const [theme, update] = await holdSettingsPublication(directory, themeFile, previewFile, select, disable);
+        expect(theme).toMatchObject({ status: 'fulfilled', value: { status: 200 } });
+        expect(update.status).toBe('fulfilled');
+      } else {
+        const [update, theme] = await holdSettingsPublication(directory, previewFile, themeFile, disable, select);
+        expect(update.status).toBe('fulfilled');
+        expect(theme).toMatchObject({ status: 'fulfilled', value: { status: 409, body: { error: 'settings_changed' } } });
+      }
+      expect(themeService.getSettings()).toEqual({ themeId: 'daffodil' });
+    } finally {
+      vi.unstubAllEnvs();
+      userData.mockRestore();
+      resetAllSettingsStoresForTests();
+      removeTestTempDirSync(directory);
+    }
   });
 
   it('saves an old pack id as the built-in (#2755)', async () => {

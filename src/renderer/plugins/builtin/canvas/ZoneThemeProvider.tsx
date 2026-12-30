@@ -5,6 +5,8 @@
 
 import React, { useMemo, useSyncExternalStore } from 'react';
 import { getTheme, onRegistryChange } from '../../../themes';
+import { useThemeAppearanceSide } from '../../../themes/use-theme-appearance';
+import { originalThemePair, resolveCanvasThemeId, resolveThemeSide, themeSidePalette } from '../../../../shared/theme-pairs';
 import { themeToStyleVars } from '../../../themes/apply-theme';
 
 interface ZoneThemeProviderProps {
@@ -16,9 +18,18 @@ function subscribe(refresh: () => void) {
   return onRegistryChange(refresh).dispose;
 }
 
+export function useZoneTheme(themeId: string | undefined) {
+  const side = useThemeAppearanceSide();
+  const theme = useSyncExternalStore(subscribe, () => themeId ? getTheme(resolveCanvasThemeId(themeId, side)) : undefined);
+  return useMemo(() => {
+    const original = themeId ? originalThemePair(themeId) : undefined;
+    const reference = original && side ? resolveThemeSide(original.pairId, side) : undefined;
+    return theme && reference ? themeSidePalette(reference, theme) : theme;
+  }, [themeId, side, theme]);
+}
+
 export function ZoneThemeProvider({ themeId, children }: ZoneThemeProviderProps) {
-  // A theme pack can replace its palette (or load late) without changing the zone's ID.
-  const theme = useSyncExternalStore(subscribe, () => themeId ? getTheme(themeId) : undefined);
+  const theme = useZoneTheme(themeId);
   const styleVars = useMemo(() => theme && themeToStyleVars(theme), [theme]);
 
   // Keep the host mounted while a pack loads or disappears. Replacing a

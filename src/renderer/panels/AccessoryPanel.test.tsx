@@ -83,6 +83,28 @@ describe('useSettingsCategories', () => {
     expect(labels(result.current.app)).toContain('Experimental');
   });
 
+  it('refreshes the Experimental entry when the host publishes a committed theme refresh', async () => {
+    const read = vi.mocked(window.clubhouse.app.isPreviewEligible).mockResolvedValue(true);
+    let refresh!: () => void;
+    const subscription = vi.spyOn(window.clubhouse.app, 'onThemeChanged').mockImplementation((listener) => {
+      refresh = listener;
+      return () => {};
+    });
+    const { result, unmount } = open();
+    try {
+      await waitFor(() => expect(labels(result.current.app)).toContain('Experimental'));
+      read.mockResolvedValue(false);
+      act(refresh);
+      await waitFor(() => expect(labels(result.current.app)).not.toContain('Experimental'));
+      read.mockResolvedValue(true);
+      act(refresh);
+      await waitFor(() => expect(labels(result.current.app)).toContain('Experimental'));
+    } finally {
+      unmount();
+      subscription.mockRestore();
+    }
+  });
+
   it('groups the managed pages after Agents & CLIs, in app settings only (#2750)', () => {
     const { result } = open();
     const app = labels(result.current.app);

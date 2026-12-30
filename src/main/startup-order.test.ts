@@ -1,6 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { EventEmitter } from 'node:events';
+import { describe, it, expect, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
+import type { PairedAppearance } from '../shared/theme-pairs';
+import { installSystemThemeListener } from './services/theme-system-listener';
 
 // index.ts runs Electron side effects at import time, so the ordering is
 // checked against the source rather than by importing it.
@@ -16,7 +19,7 @@ describe('main startup ordering', () => {
     const safeModeCall = ready.indexOf('chosen = await coordinateStartupDecision(');
     const normalChoice = ready.indexOf('else chosen = safeMode.handleSafeModeStartup();');
     const decisionRecorded = ready.indexOf('recordStartupChoice(chosen);');
-    const registerCall = ready.search(/^\s*registerAllHandlers\(\);/m);
+    const registerCall = ready.search(/^\s*const manifestsReady = registerAllHandlers\(\);/m);
 
     expect(safeModeCall).toBeGreaterThan(-1);
     expect(normalChoice).toBeGreaterThan(safeModeCall);
@@ -36,7 +39,15 @@ describe('main startup ordering', () => {
     expect(activation).toContain('if (!startupCanCreateWindow) return;');
     expect(source.match(/startupCanCreateWindow = true;/g)).toHaveLength(1);
     const ready = source.slice(source.indexOf("app.on('ready'"), source.indexOf("app.on('window-all-closed'"));
-    expect(ready.indexOf('startupCanCreateWindow = true;')).toBeGreaterThan(ready.indexOf('registerAllHandlers();'));
+    const registration = ready.indexOf('const manifestsReady = registerAllHandlers();');
+    const themeReady = ready.indexOf('await waitForBootThemePack(manifestsReady);');
+    expect(registration).toBeGreaterThan(-1);
+    expect(themeReady).toBeGreaterThan(registration);
+    const listener = ready.indexOf('installSystemThemeListener(');
+    expect(listener).toBeGreaterThan(registration);
+    expect(listener).toBeLessThan(themeReady);
+    expect(source.match(/installSystemThemeListener\(/g)).toHaveLength(1);
+    expect(ready.indexOf('startupCanCreateWindow = true;')).toBeGreaterThan(themeReady);
     // Every project is registered before the window can ask for it, and the window doesn't wait for the pass (#4460).
     const pass = ready.indexOf('void initializeDurableProjects(projects);');
     expect(pass).toBeGreaterThan(-1);
@@ -46,4 +57,38 @@ describe('main startup ordering', () => {
     expect(cleanup).toBeGreaterThan(-1);
     expect(ready.indexOf('startupCanCreateWindow = true;')).toBeGreaterThan(cleanup);
   });
+});
+
+it('notifies windows then Annex once per native update only for the current live system selection', () => {
+  const nativeTheme = new EventEmitter();
+  const notifyWindows = vi.fn();
+  const notifyAnnex = vi.fn();
+  let selection: { paired?: PairedAppearance } = {};
+  installSystemThemeListener(nativeTheme, () => selection, notifyWindows, notifyAnnex);
+  expect(nativeTheme.listenerCount('updated')).toBe(1);
+
+  nativeTheme.emit('updated');
+  expect(notifyWindows).not.toHaveBeenCalled();
+  expect(notifyAnnex).not.toHaveBeenCalled();
+
+  selection = { paired: { pairId: 'horizon', appearance: 'system', side: 'light' } };
+  nativeTheme.emit('updated');
+  expect(notifyWindows).toHaveBeenCalledTimes(1);
+  expect(notifyAnnex).toHaveBeenCalledTimes(1);
+  expect(notifyWindows.mock.invocationCallOrder[0]).toBeLessThan(notifyAnnex.mock.invocationCallOrder[0]);
+
+  selection.paired = { pairId: 'horizon', appearance: 'system', side: 'dark' };
+  nativeTheme.emit('updated');
+  expect(notifyWindows).toHaveBeenCalledTimes(2);
+  expect(notifyAnnex).toHaveBeenCalledTimes(2);
+
+  for (const appearance of ['dark', 'light'] as const) {
+    selection.paired = { pairId: 'horizon', appearance, side: appearance };
+    nativeTheme.emit('updated');
+  }
+  // Outside Preview the effective selection only exposes the single theme.
+  selection = {};
+  nativeTheme.emit('updated');
+  expect(notifyWindows).toHaveBeenCalledTimes(2);
+  expect(notifyAnnex).toHaveBeenCalledTimes(2);
 });

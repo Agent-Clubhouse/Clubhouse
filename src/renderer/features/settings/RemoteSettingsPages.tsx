@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react';
 import { VALID_LOG_LEVELS, VALID_LOG_RETENTIONS, type RemoteLoggingSettingsPatch } from '../../../shared/remote-app-parity';
 import type { RemoteTelemetryStatus } from '../../../shared/remote-telemetry-parity';
 import type { LogLevel, LogRetention } from '../../../shared/types';
-import type { RemoteThemeResponse } from '../../../shared/remote-app-parity';
+import { getThemePair, originalThemePair, THEME_PAIRS, themePairStandIn, type ThemeAppearance } from '../../../shared/theme-pairs';
+import type { RemoteThemeChange, RemoteThemeResponse } from '../../../shared/remote-app-parity';
 import { resolveThemeReplacement } from '../../../shared/theme-replacements';
+import { getTheme } from '../../themes';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useRemoteRead } from '../../hooks/useRemoteRead';
@@ -111,13 +113,28 @@ export function RemoteDisplaySettingsView(page: RemotePageProps) {
   const { fingerprint, hostName, connected } = page;
   const controller = useHostSettings(page);
   const theme = useRemoteRead(page, () => window.clubhouse.annexClient.appGetTheme(fingerprint), `Could not read theme settings on ${hostName}.`);
-  const saveTheme = (themeId: string) => theme.save(
+  const saveTheme = (change: RemoteThemeChange) => theme.save(
     async (now) => {
-      const saved = await window.clubhouse.annexClient.appSaveTheme(fingerprint, { expectedRevision: now.revision, themeId });
+      const saved = await window.clubhouse.annexClient.appSaveTheme(fingerprint, { expectedRevision: now.revision, ...change });
       return () => saved;
     },
     `Could not save theme on ${hostName}. Refresh and try again.`,
   );
+
+  const paired = theme.value?.paired;
+  const current = theme.value && remoteTheme(theme.value);
+  const currentPair = paired?.pairId ? getThemePair(paired.pairId) : undefined;
+  const choices = [
+    ...(paired ? THEME_PAIRS.map((pair) => {
+      const borrowed = themePairStandIn(pair);
+      const standIn = borrowed && getTheme(borrowed.id);
+      const detail = borrowed && standIn ? ` (${borrowed.side === 'light' ? 'Light' : 'Dark'} stand-in: ${standIn.name})` : '';
+      return { value: `pair:${pair.id}`, label: `${pair.group} · ${pair.name}${detail}`, change: { pairId: pair.id } };
+    }) : []),
+    ...(current?.themes ?? []).filter((item) => !paired || !originalThemePair(item.id) || (!currentPair && item.id === current?.selected)).map((item) => ({
+      value: item.id, label: `${item.name}${item.source === 'plugin' ? ' (plugin)' : ''}`, change: { themeId: item.id },
+    })),
+  ];
 
   return (
     <CatalogPage
@@ -130,15 +147,28 @@ export function RemoteDisplaySettingsView(page: RemotePageProps) {
     >
       <div className="mt-[22px]">
         {theme.error && <p role="alert" className={`${settingsError} mb-3`}>{theme.error}</p>}
-        {theme.value && (
+        {current && (
           <SettingsSelectField label="Theme" help={`Color theme on ${hostName}.`}
-            value={remoteTheme(theme.value).selected}
+            value={currentPair ? `pair:${currentPair.id}` : current.selected}
             disabled={!connected || theme.saving}
-            onChange={(value) => void saveTheme(value)}
+            onChange={(value) => {
+              const choice = choices.find((item) => item.value === value);
+              if (choice) void saveTheme(choice.change);
+            }}
             className="cursor-pointer"
-            options={remoteTheme(theme.value).themes.map((t) => ({ value: t.id, label: `${t.name}${t.source === 'plugin' ? ' (plugin)' : ''}` }))}
+            options={choices}
           />
         )}
+        {paired && <SettingsSelectField label="Appearance" help={`Light or dark appearance on ${hostName}.`}
+          value={paired.appearance}
+          disabled={!connected || theme.saving}
+          onChange={(value) => void saveTheme({ appearance: value as ThemeAppearance })}
+          options={[
+            { value: 'light', label: 'Light' },
+            { value: 'dark', label: 'Dark' },
+            { value: 'system', label: 'Match my computer' },
+          ]}
+        />}
         <CatalogFields page={page} controller={controller} keys={['experimental.newChrome', ['experimental.themeGradients', 'Theme gradients & fonts'], 'app.restart']} />
       </div>
 

@@ -21,3 +21,9 @@ export function parseBootThemeArg(argv: readonly string[]): Record<string, strin
     return null;
   }
 }
+
+/** The theme resolved for the document being loaded, including reloads. */
+export interface BootThemePalette {
+  themeId: string;
+  vars: Record<string, string>;
+}

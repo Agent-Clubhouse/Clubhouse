@@ -1,6 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import type { PluginManifest } from '../../shared/plugin-types';
+import { isDeepStrictEqual } from 'node:util';
+import { ACCEPTED_PERMISSIONS_KEY, permissionsNeedingApproval, type PluginManifest } from '../../shared/plugin-types';
+import { isRecord } from '../../shared/records';
 import { isValidPluginId, validateBuiltinManifest, validateManifest } from '../../shared/manifest-validator';
 import { manifest as filesManifest } from '../../renderer/plugins/builtin/files/manifest';
 import { manifest as terminalManifest } from '../../renderer/plugins/builtin/terminal/manifest';
@@ -10,11 +12,12 @@ import { manifest as canvasManifest } from '../../renderer/plugins/builtin/canva
 import { manifest as stickyNoteManifest } from '../../renderer/plugins/builtin/sticky-note/manifest';
 import { manifest as groupProjectManifest } from '../../renderer/plugins/builtin/group-project/manifest';
 import { appLog } from './log-service';
-import { discoverCommunityPlugins, type DiscoveredPlugin } from './plugin-discovery';
+import { discoverCommunityPlugins, getCommunityPluginsDir, type DiscoveredPlugin } from './plugin-discovery';
 import { getGlobalPluginDataDir } from './plugin-storage';
-import { REMOVED_PLUGIN_API_VERSIONS } from '../../shared/marketplace-types';
+import { isPermissionList, REMOVED_PLUGIN_API_VERSIONS } from '../../shared/marketplace-types';
 import { isRetiredPlugin } from '../../shared/retired-plugins';
 import { notices, postNotice } from './one-time-notices';
+import { fillBufferSync } from '../util/fill-buffer';
 
 /**
  * Server-side (main process) registry for plugin manifests.
@@ -206,6 +209,57 @@ export function getManifest(pluginId: string): PluginManifest | undefined {
   // persisted flag Settings writes, so stale registrations confer no access.
   if (!builtinManifestById.has(pluginId) && !readExternalPluginsEnabled()) return undefined;
   return manifest;
+}
+
+/** First-paint reads are bounded and confined to the admitted owner or host KV. */
+function readBootJson(root: string, file: string): unknown {
+  try {
+    const parent = fs.realpathSync(path.dirname(file));
+    const relative = path.relative(fs.realpathSync(root), parent);
+    if (path.isAbsolute(relative) || relative.split(path.sep)[0] === '..') return undefined;
+    const resolved = path.join(parent, path.basename(file));
+    const entry = fs.lstatSync(resolved, { bigint: true });
+    if (!entry.isFile() || entry.size > 1024n * 1024n) return undefined;
+    const handle = fs.openSync(resolved, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const before = fs.fstatSync(handle, { bigint: true });
+      if (!before.isFile() || before.dev !== entry.dev || before.ino !== entry.ino || before.size > 1024n * 1024n) return undefined;
+      const bytes = Buffer.alloc(Number(before.size));
+      if (fillBufferSync(handle, bytes) !== bytes.length) return undefined;
+      const after = fs.lstatSync(resolved, { bigint: true });
+      if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size
+        || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) return undefined;
+      return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    } finally {
+      fs.closeSync(handle);
+    }
+  } catch {
+    // telemetry-exempt: unavailable evidence leaves the selected palette unverified.
+    return undefined;
+  }
+}
+
+/** Only an unchanged, enabled theme pack owned by an admitted disk manifest. */
+export function getBootThemePack(pluginId: string): PluginManifest | undefined {
+  if (!manifestsEnabled || process.env.CLUBHOUSE_SAFE_MODE === '1') return undefined;
+  const owner = communityOwnerPaths.get(pluginId);
+  const admitted = trustedManifests.get(pluginId);
+  if (!owner || admitted?.kind !== 'pack' || admitted.scope === 'project') return undefined;
+  const dataDir = getGlobalPluginDataDir();
+  const readHostKey = (key: string) => readBootJson(dataDir, path.join(dataDir, '_system', 'kv', `${key}.json`));
+  if (readHostKey('external-plugins-enabled') !== true) return undefined;
+  const enabled = readHostKey('app-enabled');
+  if (!Array.isArray(enabled) || !enabled.every((id) => typeof id === 'string') || !enabled.includes(pluginId)) return undefined;
+  const current = validateTrustedManifest(readBootJson(getCommunityPluginsDir(), path.join(owner, 'manifest.json'))).manifest;
+  if (!current || !isDeepStrictEqual(current, admitted)) return undefined;
+  if (permissionsNeedingApproval(current.permissions, []).length) {
+    const stored = readHostKey(ACCEPTED_PERMISSIONS_KEY);
+    const answer = isRecord(stored) && isRecord(stored.plugins) && Object.prototype.hasOwnProperty.call(stored.plugins, pluginId)
+      ? stored.plugins[pluginId] : undefined;
+    const accepted = isRecord(answer) && isPermissionList(answer.accepted) ? answer.accepted : [];
+    if (permissionsNeedingApproval(current.permissions, accepted).length) return undefined;
+  }
+  return current;
 }
 
 /**

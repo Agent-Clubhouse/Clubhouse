@@ -65,7 +65,7 @@ describe('first paint from the saved palette in index.html', () => {
   });
 
   /** A window opening with what main sent, over what the last run left in localStorage. */
-  function openWindow(boot: object | null, saved: { vars?: object; font?: string } = {}) {
+  function openWindow(boot: object | null, saved: { vars?: object; font?: string; current?: object } = {}) {
     const script = html.match(/<script nonce="%%NONCE%%">([\s\S]*?)<\/script>/)![1];
     const vars: Record<string, string> = {};
     const classes: string[] = [];
@@ -74,7 +74,7 @@ describe('first paint from the saved palette in index.html', () => {
       'clubhouse-theme-font': saved.font,
     };
     runInNewContext(script, {
-      window: { clubhouse: { bootTheme: boot } },
+      window: { clubhouse: { bootTheme: boot, currentBootTheme: saved.current && { vars: saved.current } } },
       sessionStorage: { getItem: () => null, setItem() {} },
       localStorage: { getItem: (key: string) => stored[key] ?? null },
       document: { documentElement: {
@@ -105,6 +105,28 @@ describe('first paint from the saved palette in index.html', () => {
       expect(vars['--ctp-base']).toBe(hexToRgbChannels(BUILTIN_THEMES.maple.colors.base));
       expect(notCss(vars)).toEqual([]);
     });
+  });
+
+  it('paints the current host palette over stale OS-side launch arguments and plugin cache', () => {
+    const result = openWindow(sent('cyberpunk', true), {
+      vars: sent('cyberpunk', true),
+      font: 'mono',
+      current: sent('frost', false),
+    });
+    expect(result.vars['--ctp-base']).toBe(hexToRgbChannels(BUILTIN_THEMES.frost.colors.base));
+    expect(result.classes).toEqual([]);
+    expect(result.vars).not.toHaveProperty('--theme-gradient-bg');
+  });
+
+  it('filters invalid cached variables and CSS before painting', () => {
+    const vars = {
+      '--ctp-base': '30 30 46', '--ctp-text': '300 0 1', '--hljs-string': 'url(test)',
+      '--theme-font-ui': 'var(--unsafe)', '--theme-gradient-surface': 'linear-gradient(var(--unsafe), #fff)',
+      background: 'url(test)', '--anything': 'anything',
+      '--select-chevron': 'url(test)', '--shadow-depth': '0 4px 24px rgba(0, 0, 0, 0.1)',
+      '--shadow-elevation': '0 12px 40px rgba(0, 0, 0, 0.08)', '--grid-dot-color': 'rgba(0, 0, 0, 0.08)',
+    };
+    expect(restore(vars)).toEqual({ vars: { '--ctp-base': '30 30 46' }, classes: [], checked: [] });
   });
 
   it.each(['', '0', 'true', 1, true])('ignores a malformed monospace marker (%j)', (themeMono) => {
@@ -209,4 +231,39 @@ describe('renderer index.html import map', () => {
       expect(resolved.startsWith('/.webpack/renderer/shims/')).toBe(true);
     }
   });
+});
+
+const firstPaintScript = html.match(/<script nonce="%%NONCE%%">([\s\S]*?)<\/script>/)![1];
+
+function paint(id: keyof typeof BUILTIN_THEMES, themeId: string = id, gradients = true) {
+  const active = bootThemeVars(BUILTIN_THEMES[id], gradients);
+  const stale = bootThemeVars(BUILTIN_THEMES.seattle, true);
+  const cache = { ...stale, themeSelection: themeId, themeExtras: gradients ? '1' : '0' };
+  const styles = new Map<string, string>();
+  runInNewContext(firstPaintScript, {
+    window: { clubhouse: { bootTheme: stale, currentBootTheme: { vars: active, themeId } } },
+    localStorage: { getItem: () => JSON.stringify(cache) },
+    sessionStorage: { getItem: () => '1' },
+    document: { documentElement: { style: { setProperty: styles.set.bind(styles) }, classList: { add: () => {} } } },
+    CSS: { supports: () => true },
+  });
+  return { active, styles };
+}
+
+describe('theme first paint', () => {
+  it.each(['frost', 'polar-night'] as const)('paints current %s over stale launch arguments and cache on reload', (id) => {
+    const { active, styles } = paint(id);
+    expect(styles.get('--ctp-base')).toBe(active['--ctp-base']);
+    expect(styles.get('color-scheme')).toBe(BUILTIN_THEMES[id].type);
+  });
+
+  it.each(['catppuccin-latte', 'catppuccin-mocha'] as const)(
+    'paints the host fallback %s even if the cached plugin ID and gradient flag match',
+    (id) => {
+      const { active, styles } = paint(id, 'plugin:local:palette', false);
+      expect(styles.get('--ctp-base')).toBe(active['--ctp-base']);
+      expect(styles.get('color-scheme')).toBe(BUILTIN_THEMES[id].type);
+      expect(styles.has('--theme-gradient-bg')).toBe(false);
+    },
+  );
 });

@@ -105,6 +105,45 @@ describe('a paired computer that still lists an official pack (#2755)', () => {
   });
 });
 
+describe('theme pairs on a paired computer', () => {
+  it('selects the concrete host palette when the host names a future pair', async () => {
+    host().appGetTheme = vi.fn(async () => ({
+      settings: { themeId: 'polar-night' },
+      paired: { pairId: 'future-pair', appearance: 'dark' as const, side: 'dark' as const },
+      revision: 'r',
+      availableThemes: [{ id: 'polar-night', name: 'Polar Night', type: 'dark' as const, source: 'builtin' as const }],
+    }));
+    render(<RemoteDisplaySettingsView {...PAGE} />);
+    expect(await screen.findByLabelText('Theme')).toHaveValue('polar-night');
+    expect(screen.getByRole('option', { name: 'Polar Night' })).toBeInTheDocument();
+  });
+
+  it('sends pair identity and appearance as separate revisioned writes', async () => {
+    const first = {
+      settings: { themeId: 'seattle' },
+      paired: { pairId: 'daffodil', appearance: 'system', side: 'dark' } as const,
+      revision: 'pair-rev',
+      availableThemes: [],
+    };
+    host().appGetTheme = vi.fn(async () => first);
+    host().appSaveTheme = vi.fn().mockResolvedValueOnce({
+      ...first, settings: { themeId: 'moonrise' }, paired: { ...first.paired, pairId: 'horizon' }, revision: 'appearance-rev',
+    }).mockResolvedValueOnce({
+      ...first, settings: { themeId: 'bluebell' }, paired: { pairId: 'horizon', appearance: 'light', side: 'light' }, revision: 'last-rev',
+    });
+    render(<RemoteDisplaySettingsView {...PAGE} />);
+    expect(await screen.findByLabelText('Theme')).toHaveValue('pair:daffodil');
+    expect(screen.getByLabelText('Appearance')).toHaveValue('system');
+    fireEvent.change(screen.getByLabelText('Theme'), { target: { value: 'pair:horizon' } });
+    await waitFor(() => expect(screen.getByLabelText('Theme')).toHaveValue('pair:horizon'));
+    expect(host().appSaveTheme).toHaveBeenLastCalledWith('fp', { expectedRevision: 'pair-rev', pairId: 'horizon' });
+    expect(screen.getByLabelText('Appearance')).toHaveValue('system');
+    fireEvent.change(screen.getByLabelText('Appearance'), { target: { value: 'light' } });
+    await waitFor(() => expect(screen.getByLabelText('Appearance')).toHaveValue('light'));
+    expect(host().appSaveTheme).toHaveBeenLastCalledWith('fp', { expectedRevision: 'appearance-rev', appearance: 'light' });
+  });
+});
+
 describe('a change on a paired computer that fails', () => {
   it('keeps the theme and says to refresh', async () => {
     host().appGetTheme = vi.fn(async () => ({ settings: { themeId: 'a' }, revision: 'r', availableThemes: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B', source: 'plugin' }] }));

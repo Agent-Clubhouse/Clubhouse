@@ -24,7 +24,7 @@ afterEach(() => {
 
 describe('update settings', () => {
   it('rolls back failed saves and uses passive snapshots without auditing check metadata', async () => {
-    const { DEFAULT_UPDATE_SETTINGS } = await import('./update-settings');
+    const { DEFAULT_UPDATE_SETTINGS, publishAppearanceSettings } = await import('./update-settings');
     const defaults: UpdateSettings = {
       autoUpdate: true,
       previewChannel: false,
@@ -35,6 +35,7 @@ describe('update settings', () => {
     };
     expect(DEFAULT_UPDATE_SETTINGS).toStrictEqual(defaults);
     expect(createSettingsStore).toHaveBeenCalledExactlyOnceWith('update-settings.json', defaults, undefined, {
+      publicationQueue: publishAppearanceSettings,
       displaySnapshot: true,
       rollBackFailedSaves: true,
       skipUnchangedUpdates: true,

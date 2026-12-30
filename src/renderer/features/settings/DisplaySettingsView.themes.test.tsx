@@ -53,6 +53,54 @@ describe('theme picker with 56 built-ins and plugin themes (#2754)', () => {
     ];
   });
 
+  it('shows one mood card per pair, labels stand-ins and searches original names', async () => {
+    const originalChange = useThemeStore.getState().changeSelection;
+    const changeSelection = vi.fn(async () => {});
+    const previous = useThemeStore.getState().paired;
+    useThemeStore.setState({ paired: { pairId: 'golden-hour', appearance: 'dark', side: 'dark' }, changeSelection });
+    try {
+      await show([...builtinIds, ...pluginIds], 'seattle');
+      expect(cards()).toHaveLength(39 + pluginIds.length);
+      const goldenHour = screen.getByTestId('theme-card-pair:golden-hour');
+      expect(goldenHour).toHaveTextContent('Dark uses Seattle as a stand-in');
+      expect(goldenHour).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByTestId('theme-card-pair:daffodil')).toHaveAttribute('aria-pressed', 'false');
+      fireEvent.change(search(), { target: { value: 'Polar Night' } });
+      expect(cards()).toEqual([screen.getByTestId('theme-card-pair:frost')]);
+      const user = userEvent.setup();
+      await user.click(search());
+      await user.tab();
+      expect(screen.getByRole('combobox', { name: 'Appearance' })).toHaveFocus();
+      await user.tab();
+      expect(screen.getByRole('button', { name: 'Show all themes' })).toHaveFocus();
+      await user.tab();
+      expect(cards()[0]).toHaveFocus();
+      await user.keyboard('{Enter}');
+      expect(changeSelection).toHaveBeenCalledWith({ pairId: 'frost' });
+      fireEvent.change(search(), { target: { value: 'Seattle' } });
+      expect(cards()).toEqual([screen.getByTestId('theme-card-pair:seattle')]);
+      fireEvent.change(screen.getByRole('combobox', { name: 'Appearance' }), { target: { value: 'system' } });
+      expect(changeSelection).toHaveBeenCalledWith({ appearance: 'system' });
+    } finally {
+      cleanup();
+      useThemeStore.setState({ paired: previous, changeSelection: originalChange });
+    }
+  });
+
+  it('marks the concrete card when the saved pair is unavailable', async () => {
+    useThemeStore.setState({ paired: { appearance: 'dark', side: 'dark' } });
+    try {
+      await show(builtinIds, 'polar-night');
+      expect(screen.getByTestId('theme-card-polar-night')).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByTestId('theme-card-pair:frost')).toHaveAttribute('aria-pressed', 'false');
+      expect(screen.getByTestId('current-theme')).toHaveTextContent('Using Polar Night');
+      expect(screen.getByTestId('current-theme')).not.toHaveTextContent('hidden');
+    } finally {
+      cleanup();
+      useThemeStore.setState({ paired: undefined });
+    }
+  });
+
   afterEach(() => {
 
     cleanup();

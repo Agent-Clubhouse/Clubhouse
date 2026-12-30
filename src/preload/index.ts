@@ -31,7 +31,7 @@ import { feedback } from './feedback';
 import { telemetry } from './telemetry';
 import { NEW_CHROME_ARG } from '../shared/chrome-flag';
 import { parseWindowsPtyArg } from '../shared/windows-pty';
-import { parseBootThemeArg } from '../shared/boot-theme';
+import { parseBootThemeArg, type BootThemePalette } from '../shared/boot-theme';
 import { chat } from './chat';
 import { dispatcher } from './dispatcher';
 import { actions } from './actions';
@@ -48,6 +48,7 @@ export const api = {
   windowsPty: parseWindowsPtyArg(process.argv),
   /** A palette for the first paint, when main sent one (#2755). Read by index.html. */
   bootTheme: parseBootThemeArg(process.argv),
+  currentBootTheme: (process.isMainFrame ? ipcRenderer.sendSync(IPC.APP.BOOT_THEME) : null) as BootThemePalette | null,
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   /**
    * Generic settings bridge — routes get/save by definition key.

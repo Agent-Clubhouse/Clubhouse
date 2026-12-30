@@ -228,6 +228,59 @@ test.describe('Terminal Command Execution', () => {
     // Run a command whose stdout differs from its typed input and verify real output
     await runTerminalCommand(shellTerminal, 'CMD');
   });
+
+  test('keeps rendered terminal glyphs monospace under a themed UI font', async () => {
+    await navigateToTerminal();
+    const { shellTerminal, xterm } = await waitForTerminalReady();
+    const marker = await runTerminalCommand(shellTerminal, 'mmilli');
+
+    const fonts = await xterm.evaluate((terminal, output) => {
+      const row = Array.from(terminal.querySelectorAll('.xterm-rows > div'))
+        .find((line) => line.textContent?.includes(output));
+      const glyphs = Array.from(row?.querySelectorAll('span') ?? [])
+        .filter((span) => /[mil]/.test(span.textContent ?? ''));
+      const measure = terminal.querySelector('.xterm-char-measure-element');
+      if (!glyphs.length || !terminal.parentElement) {
+        throw new Error('Expected xterm glyph and host elements');
+      }
+
+      const textElements = measure ? [measure, ...glyphs] : glyphs;
+      const readTerminalFonts = () => textElements.map((el) => getComputedStyle(el).fontFamily);
+      const root = document.documentElement;
+      const classes = root.getAttribute('class');
+      const style = root.getAttribute('style');
+      const original = readTerminalFonts();
+      // Monaco mounts its font measurement container directly under body.
+      const editorMeasure = document.createElement('div');
+      editorMeasure.style.fontFamily = 'monospace';
+      const editorGlyph = document.createElement('span');
+      editorGlyph.textContent = 'mmilli';
+      editorMeasure.append(editorGlyph);
+      try {
+        root.classList.add('theme-font-ui', 'theme-font-mono');
+        root.style.setProperty('--theme-font-ui', 'serif');
+        root.style.setProperty('--theme-font-mono', 'monospace');
+        document.body.append(editorMeasure);
+        return {
+          original,
+          themed: readTerminalFonts(),
+          ui: getComputedStyle(terminal.parentElement).fontFamily,
+          editorMeasure: getComputedStyle(editorGlyph).fontFamily,
+        };
+      } finally {
+        editorMeasure.remove();
+        if (classes === null) root.removeAttribute('class');
+        else root.setAttribute('class', classes);
+        if (style === null) root.removeAttribute('style');
+        else root.setAttribute('style', style);
+      }
+    }, marker);
+
+    expect(fonts.ui).toBe('serif');
+    expect(fonts.editorMeasure).toBe('monospace');
+    for (const family of fonts.original) expect(family).toMatch(/\bmonospace$/);
+    expect(fonts.themed).toEqual(fonts.original);
+  });
 });
 
 test.describe('Chrome agent Terminal panel', () => {

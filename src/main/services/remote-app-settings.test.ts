@@ -1,19 +1,29 @@
+import { holdSettingsPublication } from '../../../test/hold-settings-publication';
+import * as themeService from './theme-service';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-const state = vi.hoisted(() => ({ directory: '', safeMode: false, preview: false as boolean | undefined, providers: ['claude-code', 'codex-cli', 'copilot-cli'] as string[] }));
+const state = vi.hoisted(() => ({ directory: '', safeMode: false, preview: false as boolean | undefined, useSavedPreview: false, providers: ['claude-code', 'codex-cli', 'copilot-cli'] as string[] }));
 vi.mock('../orchestrators', () => ({ getProvider: (id: string) => (state.providers.includes(id) ? { id } : undefined) }));
 vi.mock('fs', async (original) => {
   const actual = await original<typeof import('fs')>();
   return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
 });
-vi.mock('electron', () => ({ app: { getPath: () => state.directory, isPackaged: false } }));
+vi.mock('electron', () => ({
+  app: { getPath: () => state.directory, isPackaged: false },
+  BrowserWindow: { getAllWindows: () => [] },
+  nativeTheme: { shouldUseDarkColors: true },
+}));
+vi.mock('./annex-app-events', () => ({ broadcastThemeChanged: vi.fn() }));
 vi.mock('./auto-update-service', () => ({
   saveSettings: vi.fn(async (...args: Parameters<typeof import('./update-settings')['saveSettings']>) => (await import('./update-settings')).saveSettings(...args)),
   startPeriodicChecks: vi.fn(), stopPeriodicChecks: vi.fn(),
 }));
-vi.mock('./preview-eligible', () => ({ isPreviewEligible: () => state.preview, readPreviewEligibility: () => state.preview }));
+vi.mock('./preview-eligible', () => ({
+  isPreviewEligible: () => state.useSavedPreview ? updates.readPreviewChannelForEligibility() === true : state.preview,
+  readPreviewEligibility: () => state.useSavedPreview ? updates.readPreviewChannelForEligibility() : state.preview,
+}));
 vi.mock('../telemetry/settings', () => ({ getTelemetrySettings: () => ({ destinations: [], consentVersion: 0 }) }));
 vi.mock('../telemetry/control', () => ({ setEnabled: vi.fn() }));
 vi.mock('./safe-mode', () => ({ isSafeModeActive: () => state.safeMode }));
@@ -21,7 +31,7 @@ vi.mock('../telemetry/feature-events', () => ({ settingsChanged: vi.fn() }));
 vi.mock('../telemetry/facade', () => ({ tel: { count: vi.fn(), event: vi.fn() } }));
 vi.mock('../ipc/app-handlers', () => ({ runExperimentalSettingsFollowUps: vi.fn(async () => undefined) }));
 import { resetAllSettingsStoresForTests } from './settings-store';
-import { getStoredSettings, setStoredFlag } from './experimental-settings';
+import { getStoredSettings, saveSettings as saveExperimentalSettings, setStoredFlag } from './experimental-settings';
 import { patchRemoteAppSettings, readRemoteAppSettings, remoteAppSettingsFence, remoteAppSettingsReply, RemoteAppSettingsError } from './remote-app-settings';
 import * as annexSettings from './annex-settings';
 import * as settingsStore from './settings-store';
@@ -34,7 +44,7 @@ import { settingsChanged } from '../telemetry/feature-events';
 import type { RemoteAppSettingKey } from '../../shared/remote-app-settings';
 const file = () => path.join(state.directory, 'experimental-settings.json');
 const patch = (revision: string, enabled = false) => ({ version: 1, expectedRevision: revision, richChatContent: enabled });
-beforeEach(() => { state.directory = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-app-settings-')); state.safeMode = false; state.preview = false; state.providers = ['claude-code', 'codex-cli', 'copilot-cli']; resetAllSettingsStoresForTests(); vi.clearAllMocks(); vi.mocked(setEnabled).mockReset(); });
+beforeEach(() => { state.directory = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-app-settings-')); state.safeMode = false; state.preview = false; state.useSavedPreview = false; state.providers = ['claude-code', 'codex-cli', 'copilot-cli']; resetAllSettingsStoresForTests(); vi.clearAllMocks(); vi.mocked(setEnabled).mockReset(); });
 afterEach(() => { vi.restoreAllMocks(); fs.rmSync(state.directory, { recursive: true, force: true }); });
 
 describe('human remote app settings, temporary settings only', () => {
@@ -107,20 +117,90 @@ describe('human remote app settings, temporary settings only', () => {
     release(); await local; await rejected;
     expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ richChatContent: true, other: false });
   });
-  it('does not commit when the original pairing/request retires during file IO', async () => {
-    fs.writeFileSync(file(), '{"richChatContent":true}');
-    const revision = readRemoteAppSettings().revision;
-    let live = true;
+  it('keeps a concurrent unrelated flag when gradients are saved or refused', async () => {
+    fs.writeFileSync(file(), '{"themeGradients":true,"other":true}');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const other = setStoredFlag('other', false, { prepare: () => gate, check: () => {} });
+    const gradients = setStoredFlag('themeGradients', false);
+    release();
+    await Promise.all([other, gradients]);
+    expect(getStoredSettings()).toEqual({ themeGradients: false, other: false });
+
+    vi.spyOn(fs.promises, 'open').mockRejectedValueOnce(new Error('disk full'));
+    await expect(setStoredFlag('themeGradients', true)).rejects.toThrow('disk full');
+    expect(getStoredSettings()).toEqual({ themeGradients: false, other: false });
+    expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ themeGradients: false, other: false });
+  });
+  it.each(['Display', 'Annex'] as const)('keeps the %s gradient commit when a stale debug save queues behind it', async (source) => {
+    state.preview = true;
+    fs.writeFileSync(file(), '{"themeGradients":true,"dispatcherDebug":false,"telemetry":false}');
+    const writeGradient = (on: boolean) => source === 'Display'
+      ? setStoredFlag('themeGradients', on)
+      : patchRemoteAppSettings({
+        version: 1, key: 'experimental.themeGradients', value: on,
+        expectedRevision: readRemoteAppSettings().catalog!.find(row => row.key === 'experimental.themeGradients')!.revision,
+      }, () => {});
+    const debugSnapshot = getStoredSettings();
     const open = fs.promises.open.bind(fs.promises);
+    let release!: () => void;
+    let reached!: () => void;
+    const staged = new Promise<void>((resolve) => { reached = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
     vi.spyOn(fs.promises, 'open').mockImplementationOnce(async (...args) => {
       const handle = await open(...args);
       const sync = handle.sync.bind(handle);
-      vi.spyOn(handle, 'sync').mockImplementationOnce(async () => { await sync(); live = false; });
+      vi.spyOn(handle, 'sync').mockImplementationOnce(async () => { await sync(); reached(); await gate; });
       return handle;
     });
-    await expect(patchRemoteAppSettings(patch(revision), () => { if (!live) throw new RemoteAppSettingsError('authorization_changed'); })).rejects.toMatchObject({ code: 'authorization_changed' });
-    expect(fs.readFileSync(file(), 'utf8')).toBe('{"richChatContent":true}');
-    expect(getStoredSettings().richChatContent).toBe(true);
+    const gradient = writeGradient(false);
+    await Promise.race([staged, gradient]);
+    const gradientsDuringWrite = getStoredSettings().themeGradients;
+    const debug = saveExperimentalSettings({ ...debugSnapshot, dispatcherDebug: true }, { preserveThemeGradients: true });
+    release();
+    // Drain both writes before the test can tear down their shared settings directory.
+    const results = await Promise.allSettled([gradient, debug]);
+    for (const result of results) if (result.status === 'rejected') throw result.reason;
+    expect(gradientsDuringWrite).toBe(true);
+    expect(getStoredSettings()).toEqual({ themeGradients: false, dispatcherDebug: true, telemetry: false });
+
+    vi.spyOn(fs.promises, 'open').mockRejectedValueOnce(new Error('disk full'));
+    await expect(writeGradient(true)).rejects.toThrow();
+    vi.spyOn(fs.promises, 'open').mockRejectedValueOnce(new Error('disk full'));
+    await expect(saveExperimentalSettings({ ...debugSnapshot, dispatcherDebug: false }, { preserveThemeGradients: true })).rejects.toThrow('disk full');
+    expect(getStoredSettings()).toEqual({ themeGradients: false, dispatcherDebug: true, telemetry: false });
+    await saveExperimentalSettings({ ...debugSnapshot, dispatcherDebug: false }, { preserveThemeGradients: true });
+    expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ themeGradients: false, dispatcherDebug: false, telemetry: false });
+  });
+  it.each(['richChatContent', 'themeGradients'] as const)('does not commit %s when the original pairing/request retires during file IO', async (field) => {
+    const filename = file();
+    const original = JSON.stringify({ [field]: true });
+    fs.writeFileSync(filename, original);
+    const settings = readRemoteAppSettings();
+    const input = field === 'richChatContent' ? patch(settings.revision) : {
+      version: 1, key: 'experimental.themeGradients', value: false,
+      expectedRevision: settings.catalog!.find(row => row.key === 'experimental.themeGradients')!.revision,
+    };
+    let live = true;
+    const isLive = vi.fn(() => live);
+    const open = fs.promises.open.bind(fs.promises);
+    const stagePrefix = path.join(path.dirname(filename), `.${path.basename(filename)}.tmp-`);
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (String(args[0]).startsWith(stagePrefix)) {
+        const sync = handle.sync.bind(handle);
+        vi.spyOn(handle, 'sync').mockImplementationOnce(async () => { await sync(); live = false; });
+      }
+      return handle;
+    });
+    const rename = vi.spyOn(fs.promises, 'rename');
+    await expect(patchRemoteAppSettings(input, () => {
+      if (!isLive()) throw new RemoteAppSettingsError('authorization_changed');
+    })).rejects.toMatchObject({ code: 'authorization_changed' });
+    expect(isLive).toHaveLastReturnedWith(false);
+    expect(rename).not.toHaveBeenCalledWith(expect.anything(), filename);
+    expect(fs.readFileSync(filename, 'utf8')).toBe(original);
+    expect(getStoredSettings()[field]).toBe(true);
   });
   it('binds a temporary pairing generation even when identity/certificate remain the same', async () => {
     fs.writeFileSync(file(), '{"richChatContent":true}');
@@ -285,6 +365,27 @@ describe('reviewed update preference parity (#4269)', () => {
       expect(JSON.stringify(view)).not.toContain('PRIVATE_VALUE');
     }
   });
+  it.each(['theme', 'Preview'])('orders paired Preview preferences with %s rename held', async (first) => {
+    state.useSavedPreview = true;
+    await updates.saveSettings({ ...updates.DEFAULT_UPDATE_SETTINGS, autoUpdate: false, previewChannel: true });
+    await themeService.saveSettings({ themeId: 'daffodil' });
+    await themeService.changeSelection({ pairedThemes: true });
+    const request = edit('previewChannel', false);
+    const select = () => themeService.saveSettings({ themeId: 'dracula' });
+    const disable = () => patchRemoteAppSettings(request, () => {});
+    const themeFile = 'theme-settings.json', previewFile = 'update-settings.json';
+    if (first === 'theme') {
+      const [theme, update] = await holdSettingsPublication(state.directory, themeFile, previewFile, select, disable);
+      expect(theme.status).toBe('fulfilled');
+      expect(update).toMatchObject({ status: 'fulfilled', value: { result: { status: 'completed' } } });
+    } else {
+      const [update, theme] = await holdSettingsPublication(state.directory, previewFile, themeFile, disable, select);
+      expect(update).toMatchObject({ status: 'fulfilled', value: { result: { status: 'completed' } } });
+      expect(theme).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: expect.stringContaining('Preview changed') }) });
+    }
+    expect(themeService.getSettings()).toEqual({ themeId: 'daffodil' });
+  });
+
   it('preserves fresh primary fields and deletions even when the local cache was warmed earlier', async () => {
     fs.writeFileSync(file(), JSON.stringify({ autoUpdate: true, previewChannel: false, retained: 'old', removed: true }));
     updates.getSettings();

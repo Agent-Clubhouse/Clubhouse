@@ -234,6 +234,29 @@ describe('useXtermHost', () => {
     act(() => { setTheme({ fonts: { mono: 'Test Mono' } }, true); });
     expect(terminals()[0].initialOptions.fontFamily).toBe(DEFAULT_TERMINAL_FONT_FAMILY);
     expect(terminals()[0].options.fontFamily).toBe('Test Mono');
+
+    act(() => { setTheme({ fonts: { mono: 'Test Mono' } }, false); });
+    expect(terminals()[0].options.fontFamily).toBe(DEFAULT_TERMINAL_FONT_FAMILY);
+  });
+
+  it('restores the caller font on the same terminal when the theme only sets a UI font or gradients turn off', () => {
+    setTheme({ fonts: { mono: 'Theme Mono' } }, true);
+    const { getByTestId } = render(createElement(View, { terminalOptions: () => ({ fontFamily: 'Caller Mono' }) }));
+    const term = terminals()[0];
+    expect(term.options.fontFamily).toBe('Theme Mono');
+
+    act(() => { setTheme({ fonts: { ui: 'serif' } }, true); });
+    expect(term.options.fontFamily).toBe('Caller Mono');
+
+    act(() => { setTheme({ fontOverride: 'Legacy Mono' }, true); });
+    expect(term.options.fontFamily).toBe('Legacy Mono');
+    act(() => { setTheme({ fontOverride: 'Legacy Mono' }, false); });
+    expect(term.options.fontFamily).toBe('Caller Mono');
+
+    expect(terminals()).toEqual([term]);
+    expect(host.terminalRef.current).toBe(term);
+    expect(term.openedOn).toBe(getByTestId('xterm-host'));
+    expect(state.log).toEqual(['loadAddon', 'open', 'attach a']);
   });
 
   it('reports each theme and font application, and reapplies the font on a new key', () => {
@@ -250,6 +273,38 @@ describe('useXtermHost', () => {
     rerender(createElement(View, { onApplied, reapplyFontKey: 2 }));
     expect(terminals()[0].options.fontFamily).toBe('Test Mono');
     expect(onApplied).toHaveBeenCalledTimes(applied + 1);
+  });
+
+  it('tracks the paired system side for a Polar Night zone on the same terminal', () => {
+    const frost = getTheme('frost')!.terminal;
+    const polarNight = getTheme('polar-night')!.terminal;
+    const paired = { pairId: 'frost', appearance: 'system', side: 'light' } as const;
+    const previousPaired = useThemeStore.getState().paired;
+    setTheme({ gradients: GRADIENT }, true);
+    useThemeStore.setState({ paired });
+
+    try {
+      const { getByTestId } = render(createElement(View, { zoneThemeId: 'polar-night' }));
+      const term = terminals()[0];
+      expect(term.initialOptions.theme).toEqual(frost);
+      expect(term.options.theme).toEqual(frost);
+
+      act(() => { useThemeStore.setState({ paired: { ...paired, side: 'dark' } }); });
+      expect(term.options.theme).toEqual(polarNight);
+
+      act(() => { useThemeStore.setState({ paired }); });
+      expect(term.options.theme).toEqual(frost);
+
+      act(() => { useThemeStore.setState({ paired: undefined }); });
+      expect(term.options.theme).toEqual(polarNight);
+      expect(terminals()).toEqual([term]);
+      expect(host.terminalRef.current).toBe(term);
+      expect(term.openedOn).toBe(getByTestId('xterm-host'));
+      expect(term.openedOn?.isConnected).toBe(true);
+      expect(state.log).toEqual(['loadAddon', 'open', 'attach a']);
+    } finally {
+      act(() => { useThemeStore.setState({ paired: previousPaired }); });
+    }
   });
 
   describe('lazy xterm loading', () => {

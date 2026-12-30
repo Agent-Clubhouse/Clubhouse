@@ -1,3 +1,5 @@
+import { IPC } from '../../shared/ipc-channels';
+import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { isGraduatedFlagOn } from '../../shared/graduated-flags';
 import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs';
@@ -202,6 +204,11 @@ export async function patchRemoteAppSettings(input: unknown, assertCurrent: () =
     const field = key.split('.')[1];
     await experimental.setStoredFlag(field, value as boolean, precondition);
     settingsChanged('experimental');
+    if (field === 'themeGradients') {
+      broadcastToAllWindows(IPC.APP.THEME_CHANGED);
+      const { broadcastThemeChanged } = await import('./annex-app-events');
+      broadcastThemeChanged();
+    }
     // As a local save does: voice turned off ends its calls, and open windows show or hide voice.
     // Loaded on use: the handler module pulls in the whole IPC layer.
     if (field === VOICE_DISPATCHER_FLAG) await (await import('../ipc/app-handlers')).runExperimentalSettingsFollowUps();

@@ -58,7 +58,7 @@ async function externalPluginsOn(enabledIds: string[]): Promise<PluginManifest[]
   return [...found.values()];
 }
 
-export async function initializePluginSystem(): Promise<void> {
+export async function initializePluginSystem(onActivationSettled?: (owner: string) => Promise<void>): Promise<void> {
   initializeMarketplaceHostBridge();
   const store = usePluginStore.getState();
 
@@ -212,6 +212,7 @@ export async function initializePluginSystem(): Promise<void> {
     for (const pluginId of appEnabled) {
       const entry = currentState.plugins[pluginId];
       if (entry && runsInApp(entry.manifest)) await activatePlugin(pluginId);
+      if (onActivationSettled) await onActivationSettled(pluginId);
     }
 
     // Clear startup marker after successful init

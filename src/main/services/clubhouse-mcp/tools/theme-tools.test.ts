@@ -1,11 +1,12 @@
+import { holdSettingsPublication } from '../../../../../test/hold-settings-publication';
 import { removeTestTempDirSync } from '../../../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-const data = vi.hoisted(() => ({ dir: '', windowSends: [vi.fn(), vi.fn()], annexBroadcast: vi.fn() }));
-vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => data.dir }, BrowserWindow: { getAllWindows: () => data.windowSends.map((send) => ({ isDestroyed: () => false, webContents: { send } })) } }));
+const data = vi.hoisted(() => ({ dir: '', nativeTheme: { shouldUseDarkColors: true }, windowSends: [vi.fn(), vi.fn()], annexBroadcast: vi.fn() }));
+vi.mock('electron', () => ({ nativeTheme: data.nativeTheme, app: { isPackaged: false, getPath: () => data.dir }, BrowserWindow: { getAllWindows: () => data.windowSends.map((send) => ({ isDestroyed: () => false, webContents: { send } })) } }));
 vi.mock('../mcp-call-gate', async (original) => ({ ...await original<typeof import('../mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
 vi.mock('../dispatcher-gate', async (original) => ({ ...await original<typeof import('../dispatcher-gate')>(), isDispatcherAgent: (id: string) => id === 'dispatcher' }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
@@ -16,13 +17,15 @@ vi.mock('../../annex-server', () => ({ broadcastThemeChanged: data.annexBroadcas
 import { registerThemeTools } from './theme-tools';
 import { callTool, getScopedToolList, _resetForTesting } from '../tool-registry';
 import { agentRegistry } from '../../agent-registry';
-import { getSettings, saveSettings } from '../../theme-service';
+import * as themeService from '../../theme-service';
+const { changeSelection, getSettings, saveSettings } = themeService;
 import { resetAllSettingsStoresForTests } from '../../settings-store';
 import { syncPluginThemes } from '../../plugin-theme-store';
 import { _resetGrantRequestsForTesting, callKey, dropCallApprovalsFor, hasCallApproval, listGrantRequests, takeGrantRequest } from '../../grant-requests';
 import { GRANT_REQUEST_TTL_MS } from '../../../../shared/grant-requests';
 import { updateAgentGrantChanges } from '../../agent-grants-store';
 import { IPC } from '../../../../shared/ipc-channels';
+import * as updates from '../../update-settings';
 
 const invoke = (id = 'dispatcher', theme_id = 'nord') => callTool(id, 'set_theme', { theme_id });
 
@@ -38,6 +41,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   _resetGrantRequestsForTesting();
   await updateAgentGrantChanges('plain', () => undefined);
   for (const id of ['dispatcher', 'plain']) agentRegistry.untrack(id);
@@ -74,10 +78,171 @@ describe('set_theme', () => {
     expect(JSON.stringify(await invoke())).toContain('Needs you');
   });
 
+  it('reports a Preview flip during an approved concrete write as a refusal', async () => {
+    vi.stubEnv('CLUBHOUSE_TEST_STABLE_BUILD', '1');
+    const setPreview = (previewChannel: boolean) => updates.updateSettings((current) => ({ ...current, previewChannel }));
+    await setPreview(true);
+    await changeSelection({ pairedThemes: true });
+    expect(JSON.stringify(await invoke())).toContain('Needs you');
+    takeGrantRequest(listGrantRequests()[0].requestId, true);
+    const file = path.join(data.dir, 'theme-settings.json');
+    const before = fs.readFileSync(file, 'utf8');
+    const open = fs.promises.open.bind(fs.promises);
+    const spy = vi.spyOn(fs.promises, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await open(...args);
+      const sync = handle.sync.bind(handle);
+      vi.spyOn(handle, 'sync').mockImplementationOnce(async () => { await sync(); await setPreview(false); });
+      return handle;
+    });
+    try {
+      const refused = await invoke();
+      expect(refused.isError).toBe(true);
+      expect(JSON.stringify(refused)).toContain('Preview changed while saving');
+      expect(fs.readFileSync(file, 'utf8')).toBe(before);
+      expect(data.annexBroadcast).not.toHaveBeenCalled();
+      expect(JSON.stringify(await invoke())).toContain('Needs you');
+      takeGrantRequest(listGrantRequests()[0].requestId, true);
+      expect((await invoke()).isError).toBeFalsy();
+      expect(getSettings()).toEqual({ themeId: 'nord' });
+      await setPreview(true);
+      expect(getSettings()).toMatchObject({ themeId: 'catppuccin-mocha', paired: { pairId: 'catppuccin' } });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each(['theme', 'Preview'])('orders an approved MCP save with %s rename held', async (first) => {
+    vi.stubEnv('CLUBHOUSE_TEST_STABLE_BUILD', '1');
+    const preview = (previewChannel: boolean) => updates.updateSettings((current) => ({ ...current, previewChannel }));
+    await preview(true);
+    await saveSettings({ themeId: 'daffodil' });
+    await changeSelection({ pairedThemes: true });
+    expect(JSON.stringify(await invoke())).toContain('Needs you');
+    takeGrantRequest(listGrantRequests()[0].requestId, true);
+    const select = () => invoke();
+    const disable = () => preview(false);
+    const themeFile = 'theme-settings.json', previewFile = 'update-settings.json';
+    if (first === 'theme') {
+      const [theme, update] = await holdSettingsPublication(data.dir, themeFile, previewFile, select, disable);
+      expect(theme.status).toBe('fulfilled');
+      if (theme.status === 'fulfilled') expect(theme.value.isError).toBeFalsy();
+      expect(update.status).toBe('fulfilled');
+    } else {
+      const [update, theme] = await holdSettingsPublication(data.dir, previewFile, themeFile, disable, select);
+      expect(update.status).toBe('fulfilled');
+      expect(theme).toMatchObject({ status: 'fulfilled', value: { isError: true } });
+      expect(JSON.stringify(theme)).toContain('Preview changed while saving');
+      expect(data.annexBroadcast).not.toHaveBeenCalled();
+    }
+    expect(getSettings()).toEqual({ themeId: 'daffodil' });
+  });
+
+  it('uses the chosen original side in pair mode only after approval, then restores the previous single', async () => {
+    await saveSettings({ themeId: 'daffodil' });
+    await changeSelection({ pairedThemes: true });
+    await changeSelection({ appearance: 'dark' });
+    const oldId = 'plugin:winter-themes:polar-night';
+    expect(JSON.stringify(await invoke('dispatcher', oldId))).toContain('Needs you');
+    expect(getSettings()).toMatchObject({ themeId: 'seattle', paired: { pairId: 'daffodil' } });
+    takeGrantRequest(listGrantRequests()[0].requestId, true);
+    expect((await invoke('dispatcher', oldId)).isError).toBeFalsy();
+    expect(getSettings()).toMatchObject({ themeId: 'polar-night', paired: { pairId: 'frost', appearance: 'dark' } });
+    expect(data.annexBroadcast).toHaveBeenCalledOnce();
+    await changeSelection({ pairedThemes: false });
+    expect(getSettings()).toEqual({ themeId: 'daffodil' });
+  });
+
+  it('preserves Match my computer for an approved pair_id and returns a concrete theme ID', async () => {
+    await changeSelection({ pairedThemes: true });
+    await changeSelection({ appearance: 'system' });
+    const invokePair = () => callTool('dispatcher', 'set_theme', { pair_id: 'graphite' });
+    expect(JSON.stringify(await invokePair())).toContain('Needs you');
+    expect(getSettings().paired?.pairId).toBe('catppuccin');
+    takeGrantRequest(listGrantRequests()[0].requestId, true);
+    expect(JSON.stringify(await invokePair())).toContain('redmond');
+    expect(getSettings()).toMatchObject({ themeId: 'redmond', paired: { pairId: 'graphite', appearance: 'system' } });
+  });
+
+  it('reports a known refusal when Paired themes is disabled ahead of an approved pair write', async () => {
+    await changeSelection({ pairedThemes: true });
+    const invokePair = () => callTool('dispatcher', 'set_theme', { pair_id: 'graphite' });
+    expect(asksPerson(await invokePair())).toBe(true);
+    takeGrantRequest(listGrantRequests()[0].requestId, true);
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const disable = changeSelection({ pairedThemes: false }, { prepare: () => gate, check: () => undefined });
+    const enqueue = vi.spyOn(themeService, 'changeSelection');
+    try {
+      const call = invokePair();
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledWith({ pairId: 'graphite' }, expect.anything()));
+      release();
+      await disable;
+      const refused = await call;
+      expect(refused.isError).toBe(true);
+      expect(JSON.stringify(refused)).toContain('Paired themes are disabled');
+      expect(JSON.stringify(refused)).toContain('Preview');
+      expect(JSON.stringify(refused)).not.toContain('may or may not');
+      expect(getSettings()).toEqual({ themeId: 'catppuccin-mocha' });
+      expect(onDisk()).toBe('catppuccin-mocha');
+      expect(broadcasts()).toBe(0);
+      expect(asksPerson(await invokePair())).toBe(false);
+
+      await changeSelection({ pairedThemes: true });
+      expect(asksPerson(await invokePair())).toBe(true);
+    } finally {
+      release();
+      enqueue.mockRestore();
+    }
+  });
+
+  it('still reports uncertainty when storage fails during an approved pair write', async () => {
+    await changeSelection({ pairedThemes: true });
+    const invokePair = () => callTool('dispatcher', 'set_theme', { pair_id: 'graphite' });
+    expect(asksPerson(await invokePair())).toBe(true);
+    takeGrantRequest(listGrantRequests()[0].requestId, true);
+    const rename = vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(new Error('write failed'));
+    try {
+      const result = await invokePair();
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result)).toContain('may or may not have been saved');
+      expect(broadcasts()).toBe(0);
+    } finally {
+      rename.mockRestore();
+    }
+  });
+
+  it('refuses missing, unknown and combined operands without consuming an exact approval', async () => {
+    await changeSelection({ pairedThemes: true });
+    expect(JSON.stringify(await invoke())).toContain('Needs you');
+    takeGrantRequest(listGrantRequests()[0].requestId, true);
+    for (const args of [
+      {},
+      { theme_id: 'nord', extra: true },
+      { pair_id: 'graphite', extra: true },
+      { theme_id: 'nord', pair_id: 'graphite' },
+    ]) {
+      const result = await callTool('dispatcher', 'set_theme', args);
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result)).not.toContain('Needs you');
+    }
+    expect(listGrantRequests()).toEqual([]);
+    expect(data.annexBroadcast).not.toHaveBeenCalled();
+    expect(getSettings().themeId).toBe('catppuccin-mocha');
+    expect((await invoke()).isError).toBeFalsy();
+    expect(getSettings().themeId).toBe('nord');
+  });
+
   it('rejects unknown ids before asking, listing built-in, plugin and custom ids', async () => {
     const result = await invoke('dispatcher', 'missing');
     expect(result.isError).toBe(true);
     for (const id of ['nord', 'plugin:test:ocean', 'custom:mine']) expect(JSON.stringify(result)).toContain(id);
+    expect(JSON.stringify(result)).not.toContain('Valid pair_ids');
+    await changeSelection({ pairedThemes: true });
+    const paired = JSON.stringify(await callTool('dispatcher', 'set_theme', { pair_id: 'missing' }));
+    expect(paired).toContain('Valid pair_ids: catppuccin');
+    expect(paired).toContain('horizon, frost');
+    expect(paired).toContain('graphite');
     expect(listGrantRequests()).toEqual([]);
     expect(getSettings().themeId).toBe('catppuccin-mocha');
   });
@@ -124,13 +289,19 @@ async function behindHeldSave(change: () => Promise<unknown> | void, agent = 'pl
   let release: () => void = () => undefined;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const blocker = saveSettings({ themeId: 'dracula' }, { prepare: () => gate, check: () => undefined });
-  const call = invoke(agent, theme);
-  // The call has passed its entry checks and is waiting in the queue.
-  await vi.waitFor(() => expect(getSettings().themeId).toBe(theme));
-  await change();
-  release();
-  await blocker;
-  return call;
+  const enqueue = vi.spyOn(themeService, 'saveSettings');
+  try {
+    const call = invoke(agent, theme);
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledWith({ themeId: theme }, expect.anything()));
+    expect(getSettings().themeId).not.toBe(theme);
+    await change();
+    release();
+    await blocker;
+    return await call;
+  } finally {
+    release();
+    enqueue.mockRestore();
+  }
 }
 
 async function approveWaiting(agent = 'plain', theme = 'nord') {
@@ -140,6 +311,29 @@ async function approveWaiting(agent = 'plain', theme = 'nord') {
 }
 
 describe('set_theme when the grant changes while the save waits', () => {
+  it('refuses a pair_id queued before the agent’s write grant is revoked', async () => {
+    await changeSelection({ pairedThemes: true });
+    await setWrite('allow');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const blocker = saveSettings({ themeId: 'dracula' }, { prepare: () => gate, check: () => undefined });
+    const enqueue = vi.spyOn(themeService, 'changeSelection');
+    try {
+      const call = callTool('plain', 'set_theme', { pair_id: 'frost' });
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledWith({ pairId: 'frost' }, expect.anything()));
+      await setWrite('off');
+      release();
+      await blocker;
+      expect((await call).isError).toBe(true);
+      expect(onDisk()).toBe('dracula');
+      expect(getSettings().paired?.pairId).toBe('dracula');
+      expect(broadcasts()).toBe(0);
+    } finally {
+      release();
+      enqueue.mockRestore();
+    }
+  });
+
   it('Allow then Ask first: writes nothing and asks in Needs you', async () => {
     await setWrite('allow');
     const result = await behindHeldSave(() => setWrite('ask'));
@@ -211,23 +405,30 @@ describe('set_theme when the grant changes while the save waits', () => {
     const hold = () => { let release: () => void = () => undefined; const gate = new Promise<void>((resolve) => { release = resolve; }); return { gate, release: () => release() }; };
     const first = hold(), second = hold();
     const blocker1 = saveSettings({ themeId: 'dracula' }, { prepare: () => first.gate, check: () => undefined });
+    const enqueue = vi.spyOn(themeService, 'saveSettings');
+    const attempts = () => enqueue.mock.calls.filter(([settings]) => settings.themeId === 'nord').length;
     const call = invoke('plain');
-    await vi.waitFor(() => expect(getSettings().themeId).toBe('nord'));
-    // A second held save, so the call's retry waits behind it.
-    const blocker2 = saveSettings({ themeId: 'dracula' }, { prepare: () => second.gate, check: () => undefined });
-    await setWrite('ask');
-    // The person approves this exact call (raised by an identical call) while the first one waits.
-    expect(asksPerson(await invoke('plain'))).toBe(true);
-    takeGrantRequest(listGrantRequests()[0].requestId, true);
-    first.release();
-    await blocker1;
-    // The waiting call used that approval and queued its retry behind the second save.
-    await vi.waitFor(() => expect(getSettings().themeId).toBe('nord'));
-    expect(hasCallApproval(callKey('plain', 'set_theme', { theme_id: 'nord' }))).toBe(false);
-    // The permission changes again before the retry writes.
-    await setWrite('ask');
-    second.release();
-    await blocker2;
+    try {
+      await vi.waitFor(() => expect(attempts()).toBe(1));
+      // A second held save, so the call's retry waits behind it.
+      const blocker2 = saveSettings({ themeId: 'dracula' }, { prepare: () => second.gate, check: () => undefined });
+      await setWrite('ask');
+      // The person approves this exact call while the first attempt waits.
+      expect(asksPerson(await invoke('plain'))).toBe(true);
+      takeGrantRequest(listGrantRequests()[0].requestId, true);
+      first.release();
+      await blocker1;
+      await vi.waitFor(() => expect(attempts()).toBe(2));
+      expect(hasCallApproval(callKey('plain', 'set_theme', { theme_id: 'nord' }))).toBe(false);
+      // The permission changes again before the retry writes.
+      await setWrite('ask');
+      second.release();
+      await blocker2;
+    } finally {
+      first.release();
+      second.release();
+      enqueue.mockRestore();
+    }
     const result = await call;
     expect(asksPerson(result)).toBe(true);
     expect(onDisk()).toBe('dracula');

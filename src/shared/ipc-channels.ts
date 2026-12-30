@@ -361,6 +361,7 @@ export const IPC = {
     NOTICE: 'app:notice',
     TAKE_PENDING_NOTICES: 'app:take-pending-notices',
     GET_THEME: 'app:get-theme',
+    BOOT_THEME: 'app:boot-theme',
     SAVE_THEME: 'app:save-theme',
     THEME_CHANGED: 'app:theme-changed',
     SYNC_PLUGIN_THEMES: 'app:sync-plugin-themes',
@@ -415,6 +416,7 @@ export const IPC = {
     IS_EXPERIMENTAL_SETTINGS_UNREADABLE: 'app:is-experimental-settings-unreadable',
     IS_CHAT_TIP_READ_UNCERTAIN: 'app:is-chat-tip-read-uncertain',
     SAVE_EXPERIMENTAL_SETTINGS: 'app:save-experimental-settings',
+    SET_THEME_GRADIENTS: 'app:set-theme-gradients',
     // Session resume on update
     GET_PENDING_RESUMES: 'app:get-pending-resumes',
     GET_LIVE_AGENTS_FOR_UPDATE: 'app:get-live-agents-for-update',

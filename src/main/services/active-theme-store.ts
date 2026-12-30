@@ -6,13 +6,16 @@
  * here whenever it applies one, and Annex sends phones those colors instead
  * of falling back to Catppuccin Mocha (the same pattern as plugin-theme-store).
  */
-import type { TerminalColors, ThemeColors, ThemeDefinition, ThemeGradients } from '../../shared/types';
+import { isRecord } from '../../shared/records';
+import { BUILTIN_THEME_IDS, type TerminalColors, type ThemeColors, type ThemeDefinition, type ThemeGradients } from '../../shared/types';
 import { checkedGradients, completeThemePalette, type ColorsInput, type SyncedEmphasis } from '../../shared/theme-colors';
 
 export interface ActiveThemeSnapshot extends SyncedEmphasis {
   /** The selection these colours represent, even when its pack is temporarily unavailable. */
   id: string;
   /** Anything but 'light' (including missing) is treated as dark (#2472). */
+  /** Verified manifest palette while the renderer is waiting for the owner. */
+  provisional?: true;
   type?: 'dark' | 'light' | (string & {});
   /** Any key may be missing or malformed: resolveAnnexTheme completes them (#2472). */
   colors: ColorsInput;
@@ -50,9 +53,14 @@ export function getActiveTheme(): ActiveThemeSnapshot | null {
   return activeTheme;
 }
 
-/** The synced full definition when it is for `themeId` (the selected theme), for pop-outs (#5635). */
-export function getActiveThemeDefinition(themeId: string): ThemeDefinition | undefined {
-  return activeTheme?.id === themeId ? activeTheme.definition : undefined;
+/** The registered full definition for a pop-out. Pending manifests are verified separately. */
+export function getActiveThemeDefinition(themeId: string): ActiveThemeSnapshot['definition'] {
+  if (activeTheme?.id !== themeId || activeTheme.provisional) return undefined;
+  const definition = activeTheme.definition;
+  if (definition?.id !== themeId || (BUILTIN_THEME_IDS as readonly string[]).includes(themeId)) return undefined;
+  if (definition.type !== 'light' && definition.type !== 'dark') return undefined;
+  if (!isRecord(definition.colors) || !isRecord(definition.terminal) || !isRecord(definition.hljs)) return undefined;
+  return definition;
 }
 
 const GRADIENT_KEYS: ReadonlyArray<keyof ThemeGradients> = ['background', 'surface', 'accent'];
@@ -76,11 +84,12 @@ export function resolveAnnexTheme(
   synced: ActiveThemeSnapshot | null,
   builtins: Record<string, ThemeDefinition>,
   selectedType?: string,
+  gradientsOn = true,
 ): AnnexTheme {
   const fallbackId = selectedType === 'light' ? 'catppuccin-latte' : FALLBACK_THEME_ID;
   const theme = synced && synced.id === selectedId ? synced : builtins[selectedId] ?? builtins[fallbackId];
-  const { colors, terminal } = completeThemePalette(theme);
-  const gradients = checkedGradients(nonEmptyGradients(theme.gradients), colors.base);
+  const { colors, terminal } = completeThemePalette(gradientsOn ? theme : { ...theme, gradients: undefined });
+  const gradients = gradientsOn ? checkedGradients(nonEmptyGradients(theme.gradients), colors.base) : undefined;
   return { colors, terminal, ...(gradients ? { gradients } : {}) };
 }
 
@@ -97,6 +106,7 @@ function assertObject(value: unknown, name: string): void {
  */
 export function validateActiveThemeSnapshot(v: ActiveThemeSnapshot, name: string): void {
   if (typeof v.id !== 'string' || !v.id) throw new Error(`${name}.id must be a non-empty string`);
+  if (v.provisional !== undefined && v.provisional !== true) throw new Error(`${name}.provisional must be true`);
   assertObject(v.colors, `${name}.colors`);
   if (v.terminal !== undefined) assertObject(v.terminal, `${name}.terminal`);
   if (v.gradients !== undefined) assertObject(v.gradients, `${name}.gradients`);

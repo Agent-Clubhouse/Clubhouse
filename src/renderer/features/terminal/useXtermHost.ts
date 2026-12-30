@@ -11,6 +11,7 @@
 import { useEffect, useMemo, useRef, useState, type DependencyList, type RefObject } from 'react';
 import type { Terminal, ITerminalOptions } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
+import { resolveCanvasThemeId } from '../../../shared/theme-pairs';
 import { useThemeStore } from '../../stores/themeStore';
 import { getTheme } from '../../themes';
 import { rendererLog } from '../../plugins/renderer-logger';
@@ -99,6 +100,7 @@ export interface XtermHost {
   xtermHostRef: RefObject<HTMLDivElement | null>;
   terminalRef: RefObject<Terminal | null>;
   fitAddonRef: RefObject<FitAddon | null>;
+  initialFontFamilyRef: RefObject<string>;
   theme: NonNullable<ITerminalOptions['theme']>;
   /** Set only while the experimental mono font applies. */
   monoFont: string | undefined;
@@ -119,17 +121,19 @@ export function useXtermHost(
   const xtermHostRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
+  const initialFontFamilyRef = useRef(DEFAULT_TERMINAL_FONT_FAMILY);
   const [hostVersion, setHostVersion] = useState(0);
 
+  const zoneSide = useThemeStore((s) => s.paired?.side);
   const globalTerminalColors = useThemeStore((s) => s.theme.terminal);
   const hasGradientBg = useThemeStore((s) => s.experimentalGradients && !!s.theme.gradients?.background);
   const terminalColors = useMemo(() => {
     if (zoneThemeId) {
-      const zoneTheme = getTheme(zoneThemeId);
+      const zoneTheme = getTheme(resolveCanvasThemeId(zoneThemeId, zoneSide));
       if (zoneTheme) return zoneTheme.terminal;
     }
     return globalTerminalColors;
-  }, [zoneThemeId, globalTerminalColors]);
+  }, [zoneThemeId, zoneSide, globalTerminalColors]);
   // A zone theme keeps its own background over a gradient.
   const theme = useMemo(
     () => hasGradientBg && !zoneThemeId ? { ...terminalColors, background: clearBackground(terminalColors.background) } : terminalColors,
@@ -170,6 +174,7 @@ export function useXtermHost(
       });
 
       const fitAddon = new mods.FitAddon();
+      initialFontFamilyRef.current = created.options.fontFamily ?? DEFAULT_TERMINAL_FONT_FAMILY;
       try {
         created.loadAddon(fitAddon);
         created.open(xtermHostRef.current);
@@ -208,7 +213,7 @@ export function useXtermHost(
     };
   }, identity);
 
-  return { containerRef, xtermHostRef, terminalRef, fitAddonRef, theme, monoFont, hostVersion };
+  return { containerRef, xtermHostRef, terminalRef, fitAddonRef, initialFontFamilyRef, theme, monoFont, hostVersion };
 }
 
 export interface XtermAppearanceOptions {
@@ -220,9 +225,11 @@ export interface XtermAppearanceOptions {
 
 /** Applies theme and font changes to the live terminal without recreating it. */
 export function useXtermAppearance(
-  { terminalRef, theme, monoFont, hostVersion }: XtermHost,
+  { terminalRef, initialFontFamilyRef, theme, monoFont, hostVersion }: XtermHost,
   { onApplied, reapplyFontKey }: XtermAppearanceOptions = {},
 ): void {
+  const themedTerminalRef = useRef<Terminal | null>(null);
+
   useEffect(() => {
     const term = terminalRef.current;
     if (!term) return;
@@ -232,8 +239,10 @@ export function useXtermAppearance(
 
   useEffect(() => {
     const term = terminalRef.current;
-    if (!term || !monoFont) return;
-    term.options.fontFamily = monoFont;
+    const wasThemed = themedTerminalRef.current === term;
+    themedTerminalRef.current = monoFont ? term : null;
+    if (!term || (!monoFont && !wasThemed)) return;
+    term.options.fontFamily = monoFont || initialFontFamilyRef.current;
     onApplied?.(term);
   }, [monoFont, reapplyFontKey, hostVersion]);
 }

@@ -1,3 +1,4 @@
+import { useThemeStore } from '../../stores/themeStore';
 import { useEffect, useRef, useState } from 'react';
 import { SettingsPage, SettingsSection, SettingsField, SettingsToggleField, settingsError, SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
 import { textRole } from '../../components/typography';
@@ -23,6 +24,24 @@ export function ExperimentalSettingsView() {
   const [saveFailed, setSaveFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const pending = useRef(false);
+  const pairedThemes = useThemeStore((s) => !!s.paired);
+  const changeSelection = useThemeStore((s) => s.changeSelection);
+
+  const togglePairs = async (on: boolean) => {
+    if (pending.current) return;
+    pending.current = true;
+    setSaving(true);
+    setSaveFailed(false);
+    try {
+      await changeSelection({ pairedThemes: on });
+    } catch {
+      // telemetry-exempt: the settings page displays the failed save.
+      setSaveFailed(true);
+    } finally {
+      pending.current = false;
+      setSaving(false);
+    }
+  };
 
   useEffect(() => {
     window.clubhouse.app.getExperimentalSettings().then((s) => {
@@ -74,6 +93,12 @@ export function ExperimentalSettingsView() {
       {saveFailed && <p className={`${settingsError} mt-3`} role="alert">{SETTING_NOT_SAVED_TEXT}</p>}
 
       <SettingsSection title="Features">
+        <SettingsToggleField label="Paired themes"
+          help="Group built-in themes by mood and choose Light, Dark, or Match my computer in Display & UI. Turn this off to restore your previous theme. Turning off Preview pauses paired themes."
+          checked={pairedThemes}
+          busy={saving}
+          onChange={togglePairs}
+        />
         {EXPERIMENTAL_FEATURES.map(({ id, label, description }) => (
           <SettingsToggleField key={id} label={label} help={description}
             checked={!!settings[id]}

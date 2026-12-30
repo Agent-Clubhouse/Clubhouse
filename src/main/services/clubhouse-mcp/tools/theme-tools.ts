@@ -1,5 +1,6 @@
 import { BUILTIN_THEMES } from '../../../../renderer/themes';
 import { IPC } from '../../../../shared/ipc-channels';
+import { getThemePair, THEME_PAIRS } from '../../../../shared/theme-pairs';
 import { resolveThemeReplacement } from '../../../../shared/theme-replacements';
 import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
 import { themeChanged } from '../../../telemetry/feature-events';
@@ -28,16 +29,30 @@ function installedIds(): string[] {
 
 export function registerThemeTools(): void {
   registerGlobalTool('set_theme', {
-    description: 'Set the app theme to an installed theme id. An Ask first settings.app.write grant records the exact call in Needs you; retry with the same arguments after approval. An unknown id returns the valid installed ids.',
-    inputSchema: { type: 'object', properties: { theme_id: { type: 'string', description: 'Installed built-in, plugin or custom theme id.' } }, required: ['theme_id'] },
+    description: 'Set an installed theme by theme_id. When paired themes are active, a concrete built-in selects its matching Light or Dark side and can switch away from Match my computer. Use pair_id to choose a pair and keep the current appearance. An Ask first settings.app.write grant records the exact call in Needs you; retry with the same arguments after approval.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        theme_id: { type: 'string', description: 'Installed built-in, plugin or custom theme id.' },
+        pair_id: { type: 'string', description: 'Built-in pair id, such as horizon or graphite. Requires Preview and Paired themes in Settings > Experimental.' },
+      },
+    },
   }, async (agentId, args) => {
     try {
       // An old id of a theme that was replaced sets the replacement (#2755).
       const themeId = typeof args.theme_id === 'string' ? resolveThemeReplacement(args.theme_id) : args.theme_id;
+      const pairId = typeof args.pair_id === 'string' ? args.pair_id : undefined;
       const validate = () => {
+        const keys = Object.keys(args);
+        const field = keys.length === 1 ? keys[0] : undefined;
+        if (field === 'pair_id' && pairId && getThemePair(pairId)) {
+          if (!themeService.getSettings().paired) throw new themeService.ThemePairsDisabledError();
+          return;
+        }
         const ids = installedIds();
-        if (Object.keys(args).some((key) => key !== 'theme_id') || typeof themeId !== 'string' || !ids.includes(themeId)) {
-          throw new Error(`Give theme_id as an installed theme id. Valid ids: ${ids.join(', ')}.`);
+        if (field !== 'theme_id' || typeof themeId !== 'string' || !ids.includes(themeId)) {
+          const pairs = themeService.getSettings().paired ? ` Valid pair_ids: ${THEME_PAIRS.map((pair) => pair.id).join(', ')}.` : '';
+          throw new Error(`Give an installed theme_id or an enabled pair_id. Valid theme ids: ${ids.join(', ')}.${pairs}`);
         }
       };
       validate();
@@ -67,8 +82,13 @@ export function registerThemeTools(): void {
       const save = async () => {
         assertAuthorized();
         try {
-          await themeService.saveSettings({ themeId: themeId as string }, { prepare: async () => {}, check: assertAuthorized });
+          const precondition = { prepare: async () => {}, check: assertAuthorized };
+          if (pairId) await themeService.changeSelection({ pairId }, precondition);
+          else await themeService.saveSettings({ themeId: themeId as string }, precondition);
         } catch (err) {
+          if (err instanceof themeService.ThemePreviewChangedError || err instanceof themeService.ThemePairsDisabledError) {
+            throw new Refused(err.message);
+          }
           if (err instanceof Refused || err instanceof ApprovalNeeded) throw err;
           throw new SaveOutcomeUnknown(`The theme change may or may not have been saved: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -90,18 +110,20 @@ export function registerThemeTools(): void {
           approval = under;
         }
       }
+      const appliedId = pairId ? themeService.getSettings().themeId : themeId as string;
+      const response = { theme_id: appliedId, ...(pairId ? { pair_id: pairId } : {}) };
       // Saved. Anything failing from here on is reported as saved, not refused.
       try {
-        themeChanged(themeId as string);
+        themeChanged(appliedId);
         broadcastToAllWindows(IPC.APP.THEME_CHANGED);
         const annex = await import('../../annex-server');
         annex.broadcastThemeChanged();
       } catch (err) {
         // telemetry-exempt: logged; the caller is told the save happened.
         appLog('core:mcp', 'warn', 'set_theme saved but notifying windows failed', { meta: { agentId, error: err instanceof Error ? err.message : String(err) } });
-        return textResult(JSON.stringify({ theme_id: themeId, saved: true, note: 'The theme was saved, but open windows may not show it until they reload.' }));
+        return textResult(JSON.stringify({ ...response, saved: true, note: 'The theme was saved, but open windows may not show it until they reload.' }));
       }
-      return textResult(JSON.stringify({ theme_id: themeId }));
+      return textResult(JSON.stringify(response));
     } catch (err) {
       // telemetry-exempt: the refusal is logged and returned to the caller.
       const message = err instanceof Error ? err.message : String(err);

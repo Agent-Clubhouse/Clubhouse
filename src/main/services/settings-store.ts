@@ -4,7 +4,7 @@ import * as path from 'path';
 import { persist } from '../telemetry/persist';
 import { remoteManagementPrecondition } from './remote-management-authority';
 import { replaceFile, syncRecoveryDirectory, tempPrefix } from '../util/atomic-file';
-import type { CommitPrecondition as SettingsCommitPrecondition } from '../util/atomic-file';
+import type { CommitPrecondition as SettingsCommitPrecondition, ReplaceFileOptions } from '../util/atomic-file';
 import { fillBuffer, fillBufferSync } from '../util/fill-buffer';
 import { serialQueue } from '../util/serial-queue';
 export { replaceFile, replaceFileSync } from '../util/atomic-file';
@@ -55,10 +55,12 @@ export function setSettingsStoreAuditor(auditor: typeof storeAuditor): void {
 }
 
 /** For a settings file a person's choices live in: its audit key, and what else it may say. */
-export interface SettingsStoreAudit {
+export interface SettingsStoreAudit<T = unknown> {
   key: string;
   keys?: readonly string[];
   ignore?: readonly string[];
+  /** Select the fields to compare in the context of this write. */
+  project?: (before: T, after: T) => Pick<SettingsStoreAuditEvent, 'before' | 'after' | 'keys'>;
 }
 
 function cloneSettings<T>(settings: T): T {
@@ -289,15 +291,17 @@ export function createSettingsStore<T>(
     displaySnapshot?: true;
     /** Observe the actual initial load, including a fallback to defaults. */
     onLoad?: (result: { raw: string } | { error: unknown }) => void;
-    audit?: SettingsStoreAudit;
+    audit?: SettingsStoreAudit<T>;
     /**
      * Publish values and display snapshots only after disk replacement succeeds.
      * Off by default: some stores rely on publishing before persistence
      * (telemetry's migration must hold for the run even if it can't be saved).
      */
     rollBackFailedSaves?: boolean;
+    /** Shared final publication order for stores whose committed settings depend on one another. */
+    publicationQueue?: ReplaceFileOptions['publicationQueue'];
     /** Keep the runtime view optimistic during a serialized save and restore it on failure. */
-    publishPendingSave?: true;
+    publishPendingSave?: true | ((current: T, attempted: T) => boolean);
     /**
      * Skip persistence and audit when update returns its exact current object.
      * Opt-in only: callbacks must leave that object (including nested values)
@@ -381,7 +385,7 @@ export function createSettingsStore<T>(
     }
   }
 
-  function queueWrite(settings: T, precondition?: SettingsCommitPrecondition, storedText?: string): Promise<void> {
+  function queueWrite(settings: T, precondition?: SettingsCommitPrecondition, storedText?: string, onRenamed?: () => void): Promise<void> {
     const snapshot = cloneSettings(settings);
     const serialized = storedText ?? JSON.stringify(snapshot, null, 2);
     const filePath = getFilePath();
@@ -397,7 +401,11 @@ export function createSettingsStore<T>(
           backupUnreadableSettings(filename);
           needsRecoveryCopy = false;
         }
-        await replaceFile(filePath, serialized, options?.mode, precondition);
+        if (options?.publicationQueue) {
+          await replaceFile(filePath, serialized, options.mode, precondition, { publicationQueue: options.publicationQueue, onRenamed });
+        } else {
+          await replaceFile(filePath, serialized, options?.mode, precondition);
+        }
       }))
       .catch((err) => {
         const failure = precondition?.logicalCommit ? new Error('Conditional settings persistence failed.') : err;
@@ -419,17 +427,30 @@ export function createSettingsStore<T>(
     }
   }
 
-  async function reportAudit(before: T, after: T): Promise<void> {
+  function auditEvent(before: T, after: T): SettingsStoreAuditEvent | undefined {
     const audit = options?.audit;
-    if (!audit || !storeAuditor) return;
+    if (!audit || !storeAuditor) return undefined;
     try {
-      await storeAuditor({
+      const snapshot = cloneSettings(after);
+      return {
         key: audit.key,
-        before: before as Record<string, unknown>,
-        after: after as Record<string, unknown>,
         ...(audit.keys && { keys: audit.keys }),
         ...(audit.ignore && { ignore: audit.ignore }),
-      });
+        ...(audit.project ? audit.project(before, snapshot) : {
+          before: before as Record<string, unknown>,
+          after: snapshot as Record<string, unknown>,
+        }),
+      };
+    } catch (err) {
+      console.warn(`[settings-store] Audit of ${filename} skipped:`, err instanceof Error ? err.message : err);
+      return undefined;
+    }
+  }
+
+  async function reportAudit(event: SettingsStoreAuditEvent | undefined): Promise<void> {
+    if (!event || !storeAuditor) return;
+    try {
+      await storeAuditor(event);
     } catch (err) {
       // Note: appLog cannot be imported here. The write itself succeeded.
       console.warn(`[settings-store] Audit of ${filename} failed:`, err instanceof Error ? err.message : err);
@@ -448,14 +469,22 @@ export function createSettingsStore<T>(
 
     return () => {
       const before = options?.rollBackFailedSaves ? auditSnapshot() : immediateBefore;
+      const event = before === undefined ? undefined : auditEvent(before, attempted);
       const commit = () => {
         cachedSettings = attempted;
         displaySnapshot = options?.displaySnapshot ? { value: attempted as Readonly<T>, primary: attempted !== null && typeof attempted === 'object' && !Array.isArray(attempted) ? cloneSettings(attempted) as Record<string, unknown> : 'unreadable', origin: 'accepted-save', observedAt: Date.now() } : undefined;
         cacheLoaded = true;
       };
       let written: Promise<void>;
-      if (options?.rollBackFailedSaves && !options.publishPendingSave) {
-        const write = () => { written = queueWrite(attempted, precondition).then(commit); };
+      const optimistic = typeof options?.publishPendingSave === 'function'
+        ? options.publishPendingSave(store.get(), attempted)
+        : options?.publishPendingSave;
+      if (options?.rollBackFailedSaves && !optimistic) {
+        const write = () => {
+          written = options.publicationQueue
+            ? queueWrite(attempted, precondition, undefined, commit)
+            : queueWrite(attempted, precondition).then(commit);
+        };
         if (logicalCommit) logicalCommit(write); else write();
         if (!written) throw new Error('Conditional settings save was not admitted.');
       } else {
@@ -486,9 +515,8 @@ export function createSettingsStore<T>(
         pendingWrite = written;
       }
       // A failed write stays this promise's failure, and records nothing. The audit's own failure stays out of it.
-      if (before !== undefined) {
-        const after = cloneSettings(attempted);
-        void written.then(() => reportAudit(before, after), (): void => undefined);
+      if (event) {
+        void written.then(() => reportAudit(event), (): void => undefined);
       }
       return written;
     };
@@ -526,11 +554,12 @@ export function createSettingsStore<T>(
         const original = await fs.promises.readFile(getFilePath(), 'utf-8');
         const text = fn(original);
         const parsed = parseSettings(text);
+        const event = text !== original && before !== undefined ? auditEvent(before, parsed) : undefined;
         if (text !== original) await queueWrite(parsed, precondition, text);
         cachedSettings = parsed;
         cacheLoaded = true;
         displaySnapshot = options?.displaySnapshot ? { value: parsed as Readonly<T>, primary: parsePeeked(text), origin: text === original ? 'loaded' : 'accepted-save', observedAt: Date.now() } : undefined;
-        if (text !== original && before !== undefined) await reportAudit(before, parsed);
+        if (event) await reportAudit(event);
         return cloneSettings(parsed);
       });
     },
