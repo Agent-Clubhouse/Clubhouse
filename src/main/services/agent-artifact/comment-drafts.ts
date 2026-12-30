@@ -1,5 +1,5 @@
-/** Unsent desktop comments: host-private, person-typed text, kept apart from pins so no agent,
- * phone or paired computer can read it. Nothing here sends or retries anything. */
+/** The desktop keeps drafts separate from pins. Clubhouse offers no draft API
+ * to agents, phones or paired computers. This store never sends or retries a message. */
 import * as fs from 'fs';
 import { randomUUID } from 'crypto';
 import {

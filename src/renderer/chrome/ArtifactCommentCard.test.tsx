@@ -85,7 +85,7 @@ describe('mentions', () => {
     fireEvent.keyDown(field, { key: 'Enter' });
     expect(field).toHaveValue('Ask @Scout ');
     expect(screen.queryByRole('listbox')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Review comment' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Review & send' }));
     expect(props.onReview).toHaveBeenCalledExactlyOnceWith('Ask @Scout ', { mentions: ['scout-b'] });
   });
   it('picks by click, wraps with ArrowUp, and does not notify a name that was deleted', () => {
@@ -97,7 +97,7 @@ describe('mentions', () => {
     fireEvent.click(screen.getAllByRole('option')[1]);
     expect(field).toHaveValue('@Scout ');
     type('Never mind');
-    fireEvent.click(screen.getByRole('button', { name: 'Review comment' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Review & send' }));
     expect(props.onReview).toHaveBeenCalledWith('Never mind', undefined);
   });
   it('closes the list on Escape before the card', () => {
@@ -115,7 +115,7 @@ describe('Dispatcher checkbox', () => {
     const props = show();
     type('Look');
     fireEvent.click(screen.getByRole('checkbox', { name: 'Assign to Navi' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Review comment' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Review & send' }));
     expect(props.onReview).toHaveBeenCalledWith('Look', { assignToDispatcher: true });
   });
   it('falls back to the store name, then to Dispatcher, and hides without a Dispatcher', () => {
@@ -151,7 +151,7 @@ describe('thread and review', () => {
   it('names the recipients, needs Confirm, keeps focus off it, and returns to the same draft', () => {
     const props = show();
     type('Fix @Navi');
-    fireEvent.click(screen.getByRole('button', { name: 'Review comment' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Review & send' }));
     props.update({ preview: { token: 't', kind: 'comment', payload: 'exact', expiresAt: 1 } });
     expect(screen.getByText('To Navi')).toBeInTheDocument();
     expect(screen.getByText('Message text').closest('details')).not.toHaveAttribute('open');
@@ -203,7 +203,7 @@ describe('recipient line', () => {
   it('is shown in the review', () => {
     const props = show({ targets: null });
     type('Ask @Navi');
-    fireEvent.click(screen.getByRole('button', { name: 'Review comment' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Review & send' }));
     props.update({ targets: null, preview: { token: 't', kind: 'comment', payload: 'exact', expiresAt: 1 } });
     expect(screen.getByText(/recipients aren’t known/)).toBeInTheDocument();
     expect(screen.queryByText(/this artifact’s agent/)).toBeNull();
@@ -230,13 +230,37 @@ describe('saved draft', () => {
   const editor = (change: Partial<ArtifactDraftEditor> = {}): ArtifactDraftEditor =>
     ({ key: 'one', body: { text: 'Look @Scout ', picks: [{ agentId: 'scout-b', name: 'Scout', start: 5 }], assignToDispatcher: true },
       status: 'saved', onChange: vi.fn(), onRemove: vi.fn(), ...change });
-  const review = () => screen.getByRole('button', { name: 'Review comment' });
+  const review = () => screen.getByRole('button', { name: 'Review & send' });
+  it.each([false, true])('leaves sending to the second step (reply = %s)', reply => {
+    const draft = editor({ reply });
+    const props = show({ editor: draft });
+    expect(screen.getByText('Not sent yet').closest('[aria-live]')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Confirm & Send' })).toBeNull();
+    fireEvent.click(review());
+    expect(props.onReview).toHaveBeenCalledOnce();
+    expect(props.onConfirm).not.toHaveBeenCalled();
+    props.update({ preview: { token: 'checked', kind: 'comment', payload: 'Reviewed text', expiresAt: 1 } });
+    expect(props.onConfirm).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Send' }));
+    expect(props.onConfirm).toHaveBeenCalledOnce();
+  });
+
+  it('announces trouble without announcing each save or promising a previous send failed', () => {
+    const props = show({ editor: editor({ status: 'saving' }) });
+    expect(screen.getByText('Saving draft…').closest('[aria-live]')).toBeNull();
+    props.update({ editor: editor({ status: 'failed' }) });
+    expect(screen.getByText(/Draft not saved/).closest('[aria-live="polite"]')).not.toBeNull();
+    props.update({ editor: editor({ uncertain: true }) });
+    expect(screen.getByText(/An earlier send/).closest('[aria-live="polite"]')).not.toBeNull();
+    expect(screen.queryByText('Not sent yet')).toBeNull();
+  });
+
   it('continues where it stopped, reports every change and removes only on request', () => {
     const draft = editor();
     const props = show({ editor: draft });
     expect(screen.getByRole('textbox')).toHaveValue('Look @Scout ');
     expect(screen.getByRole('checkbox', { name: 'Assign to Navi' })).toBeChecked();
-    expect(screen.getByText('Unsent draft')).toBeInTheDocument();
+    expect(screen.getByText('Not sent yet')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
     type('Look @Scout now');
     expect(draft.onChange).toHaveBeenLastCalledWith({ text: 'Look @Scout now', picks: [{ agentId: 'scout-b', name: 'Scout', start: 5 }], assignToDispatcher: true });
@@ -279,10 +303,10 @@ describe('saved draft', () => {
     expect(body).toHaveClass('min-h-0', 'overflow-y-auto'); expect(footer).toHaveClass('shrink-0');
     expect(body).toContainElement(screen.getByRole('list', { name: 'Comment thread' }));
     expect(body).toContainElement(screen.getByRole('textbox'));
-    expect(footer).toContainElement(screen.getByRole('button', { name: 'Review reply' }));
+    expect(footer).toContainElement(screen.getByRole('button', { name: 'Review & send' }));
     props.update({ pin, editor: editor(), preview: { token: 't', kind: 'comment', payload: 'exact', expiresAt: 1 } });
     expect(footer).toContainElement(screen.getByRole('button', { name: 'Confirm & Send' }));
-    expect(screen.queryByRole('button', { name: 'Review reply' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Review & send' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Remove draft' })).toBeNull();
   });
   it('shows the recipients the host resolved, doubt about an earlier send, and the whole picture on request', () => {
@@ -321,7 +345,7 @@ describe('saved draft', () => {
   it('still shows text written for a thread that filled up', () => {
     show({ pin: { ...pin, replies: Array.from({ length: 64 }, (_, i) => ({ ...pin.replies![0], id: String(i) })) }, editor: editor() });
     expect(screen.getByRole('textbox')).toHaveValue('Look @Scout ');
-    expect(screen.getByRole('button', { name: 'Review reply' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Review & send' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Remove draft' })).toBeEnabled();
   });
   it('keeps only names still written, within the host limit', () => {

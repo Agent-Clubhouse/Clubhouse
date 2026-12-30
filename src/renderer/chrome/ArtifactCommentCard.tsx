@@ -173,13 +173,17 @@ function DraftStatus({ editor }: { editor: ArtifactDraftEditor }) {
       : editor.status === 'conflict' ? 'This draft changed elsewhere.'
         : editor.status === 'gone' ? 'This draft was removed or sent elsewhere.'
           : editor.status === 'unclear' ? 'Couldn’t confirm the save. Check Drafts: it may already be there.'
-          : editor.status === 'saving' ? 'Saving draft…' : editor.status === 'saved' ? 'Unsent draft' : '';
+          : editor.status === 'saving' ? 'Saving draft…' : editor.status === 'saved' && !editor.uncertain ? 'Not sent yet' : '';
   const problem = editor.removeFailed || ['failed', 'conflict', 'gone', 'unclear'].includes(editor.status ?? '');
-  return <div aria-live="polite" className="space-y-1">
-    {editor.uncertain && <p className="break-words text-ctp-warning">{uncertainText}</p>}
-    {editor.blocked && <p className="break-words text-ctp-warning">{editor.blocked}</p>}
-    {message && <p className={`break-words ${problem ? 'text-ctp-warning' : 'text-ctp-subtext0'}`}>{message}</p>}
-  </div>;
+  // Keep routine save progress out of the announcement stream while typing.
+  return <>
+    <div aria-live="polite" className="space-y-1">
+      {editor.uncertain && <p className="break-words text-ctp-warning">{uncertainText}</p>}
+      {editor.blocked && <p className="break-words text-ctp-warning">{editor.blocked}</p>}
+      {problem && message && <p className="break-words text-ctp-warning">{message}</p>}
+    </div>
+    {!problem && message && <p className="break-words text-ctp-subtext0">{message}</p>}
+  </>;
 }
 
 function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, editor, footer, onReview, onCancel }: {
@@ -294,7 +298,7 @@ function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, editor
         </> : <>
           {editor?.onRemove && <button type="button" className={panelButton + ' mr-auto'} disabled={disabled || editor.status === 'conflict'} onClick={() => setRemoving(true)}>Remove draft</button>}
           {!editor && <button type="button" className={panelButton} disabled={busy} onClick={onCancel}>Cancel</button>}
-          <button type="button" className={primary} disabled={disabled || stuck || tooMany || !text.trim()} onClick={review}>{reply ? 'Review reply' : 'Review comment'}</button>
+          <button type="button" className={primary} disabled={disabled || stuck || tooMany || !text.trim()} onClick={review}>Review &amp; send</button>
         </>}
       </div>
     </div>, footer)}

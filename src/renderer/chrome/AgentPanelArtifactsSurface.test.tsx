@@ -200,7 +200,7 @@ describe('trusted artifact surface', () => {
     expect(document.body.innerHTML).not.toContain('#chart'); expect(screen.getByText('<chart>Untrusted quote')).toBeInTheDocument();
     expect(document.querySelector('chart')).toBeNull();
     fireEvent.change(screen.getByRole('textbox', { name: 'Comment text' }), { target: { value: 'Change this' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Review comment' })); await settle();
+    fireEvent.click(screen.getByRole('button', { name: 'Review & send' })); await settle();
     expect(api.saveDraft).toHaveBeenCalledExactlyOnceWith('owned-view', { text: 'Change this', picks: [], assignToDispatcher: false, observationToken: 'observed' });
     expect(api.previewDraft).toHaveBeenCalledExactlyOnceWith('owned-view', 'draft-1', 'r2');
     expect(api.previewComment).not.toHaveBeenCalled();
@@ -319,7 +319,7 @@ describe('trusted artifact surface', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Comment' })); await settle();
     fireEvent.click(screen.getByRole('group', { name: 'Artifact surface' }), { clientX: 50, clientY: 60 }); await settle();
     fireEvent.change(screen.getByRole('textbox', { name: 'Comment text' }), { target: { value: 'Change this' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Review comment' })); await settle();
+    fireEvent.click(screen.getByRole('button', { name: 'Review & send' })); await settle();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & Send' })); await settle();
     expect(screen.getByRole('alert')).toHaveTextContent(shown);
     expect(document.body.textContent).not.toMatch(/PRIVATE_DETAIL|agent-artifact:/);
@@ -361,14 +361,14 @@ describe('trusted artifact surface', () => {
     }
     async function reviewReply(text: string) {
       fireEvent.change(screen.getByRole('textbox', { name: 'Reply text' }), { target: { value: text } });
-      fireEvent.click(screen.getByRole('button', { name: 'Review reply' })); await settle();
+      fireEvent.click(screen.getByRole('button', { name: 'Review & send' })); await settle();
     }
     async function reviewComment() {
       render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
       fireEvent.click(screen.getByRole('button', { name: 'Comment' })); await settle(); await capture();
       fireEvent.click(screen.getByRole('group', { name: 'Artifact surface' }), { clientX: 50, clientY: 60 }); await settle();
       fireEvent.change(screen.getByRole('textbox', { name: 'Comment text' }), { target: { value: 'Change this' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Review comment' })); await settle();
+      fireEvent.click(screen.getByRole('button', { name: 'Review & send' })); await settle();
     }
 
     it('selects the most recently edited artifact by default', async () => {
@@ -474,7 +474,7 @@ describe('trusted artifact surface', () => {
         fireEvent.click(screen.getByRole('group', { name: 'Artifact surface' }), { clientX: 50, clientY: 60 }); await settle();
         if (flow === 'comment') {
           fireEvent.change(screen.getByRole('textbox', { name: 'Comment text' }), { target: { value: 'Hi' } });
-          fireEvent.click(screen.getByRole('button', { name: 'Review comment' })); await settle();
+          fireEvent.click(screen.getByRole('button', { name: 'Review & send' })); await settle();
         }
       }
       expect(api[method]).toHaveBeenCalledTimes(1);
@@ -522,7 +522,7 @@ describe('trusted artifact surface', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Previous version' })); await settle(); await capture();
     }
     async function reviewAndConfirm() {
-      fireEvent.click(screen.getByRole('button', { name: 'Review comment' })); await settle();
+      fireEvent.click(screen.getByRole('button', { name: 'Review & send' })); await settle();
       fireEvent.click(screen.getByRole('button', { name: 'Confirm & Send' })); await settle(); await settle();
     }
     const stuckSave = () => {
@@ -549,7 +549,7 @@ describe('trusted artifact surface', () => {
     it('reviews the saved revision, shows its recipients and removes it only after delivery', async () => {
       await compose(); await close(); await openDraft(/v2 · Comment/);
       await type('Change this soon');
-      fireEvent.click(screen.getByRole('button', { name: 'Review comment' })); await settle();
+      fireEvent.click(screen.getByRole('button', { name: 'Review & send' })); await settle();
       expect(api.previewDraft).toHaveBeenCalledExactlyOnceWith('owned-view', 'draft-1', 'r3');
       expect(screen.getByText('To Scout')).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Drafts (1)' })).toBeInTheDocument();
@@ -642,7 +642,7 @@ describe('trusted artifact surface', () => {
       expect(screen.getByRole('alert')).toHaveTextContent('Check the thread before sending again');
       await type('Change this again');
       expect(screen.getByText('This draft was removed or sent elsewhere.')).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Review comment' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Review & send' })).toBeDisabled();
       expect(api.saveDraft).toHaveBeenCalledTimes(1); expect(stored).toEqual([]);
     });
     it('explains how to fix mentions and Dispatcher assignment when the recipients changed', async () => {
@@ -665,12 +665,12 @@ describe('trusted artifact surface', () => {
       expect(field()).toHaveValue('Change this');
       expect(screen.getByRole('dialog')).toHaveTextContent(hint);
       expect(screen.getByRole('dialog')).not.toHaveTextContent('unknown-path-detail');
-      expect(screen.getByRole('button', { name: 'Review comment' })).toBeDisabled();
-      fireEvent.click(screen.getByRole('button', { name: 'Review comment' })); await settle();
+      expect(screen.getByRole('button', { name: 'Review & send' })).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Review & send' })); await settle();
       expect(api.previewDraft).not.toHaveBeenCalled();
       expect(api.confirm).not.toHaveBeenCalled();
       fireEvent.click(screen.getByRole('button', { name: 'Retry save' })); await settle();
-      expect(screen.getByRole('button', { name: 'Review comment' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Review & send' })).toBeEnabled();
       await reviewAndConfirm();
       expect(api.previewDraft).toHaveBeenCalledTimes(1);
       expect(api.confirm).toHaveBeenCalledTimes(1);
@@ -685,11 +685,11 @@ describe('trusted artifact surface', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Retry save' })); await settle();
       expect(api.saveDraft).toHaveBeenCalledTimes(1);
       expect(api.previewDraft).not.toHaveBeenCalled();
-      expect(screen.getByRole('button', { name: 'Review comment' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Review & send' })).toBeDisabled();
       vi.mocked(api.drafts).mockResolvedValue([]);
       fireEvent.click(screen.getByRole('button', { name: 'Retry save' })); await settle();
       expect(stored.map(row => row.text)).toEqual(['Edited while offline']);
-      expect(screen.getByRole('button', { name: 'Review comment' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Review & send' })).toBeEnabled();
     });
     it('keeps the draft marked after partial delivery if the next read fails', async () => {
       vi.mocked(api.confirm).mockImplementation(async () => {
@@ -713,7 +713,7 @@ describe('trusted artifact surface', () => {
       render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
       await openDraft(/v2 · Comment · Not saved.*Change this/);
       fireEvent.click(screen.getByRole('button', { name: 'Retry save' })); await settle(); await settle();
-      expect(screen.getByText('Unsent draft')).toBeInTheDocument();
+      expect(screen.getByText('Not sent yet')).toBeInTheDocument();
       expect(stored.map(item => item.text)).toEqual(['Change this']);
     });
     it.each(['saved', 'failed'])('shows no %s text again after its data was cleared, even while loading', async kind => {

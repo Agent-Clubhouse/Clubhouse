@@ -55,12 +55,13 @@ Closing a note or reply keeps the saved draft. **Drafts** lists unsent notes
 across versions and opens the version where you left each one. **Remove draft**
 asks you to confirm before discarding it. If a save fails, copy the text
 before quitting. The latest edits may exist only in that window. Follow the
-message on the draft and choose **Retry save**. Review becomes available
-once the draft has been saved. If an agent’s name changes, pick the new
+message on the draft and choose **Retry save**. **Review & send** becomes
+available once the draft has been saved. If an agent’s name changes, pick the new
 name from the mention list. Untick **Assign to Dispatcher** if unavailable.
 
-Review shows the recipients and message. The host checks the draft revision,
-recipients and original spot again. If it cannot verify a picture, the review
+**Not sent yet** means the note is saved locally. Choose **Review & send**
+on a comment or reply to check its recipients and message. Only **Confirm & Send**
+sends it. The host checks the draft revision, recipients and original spot again. If it cannot verify a picture, the review
 explains the omission. Sending removes the draft on confirmed success.
 After partial or uncertain delivery, check the conversations before sending
 again. Retrying sends to everyone listed, including anyone who received it
