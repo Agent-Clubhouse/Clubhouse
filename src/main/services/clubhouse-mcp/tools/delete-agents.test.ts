@@ -993,6 +993,27 @@ describe('delete_agents authority at each effect', () => {
     expect(JSON.stringify(body)).not.toContain('/private/detail');
   });
 
+  it('includes the Trash recovery advice in the receipt if approval expired after a move', async () => {
+    const args = { items: [makeItem()] };
+    await approve(args);
+    const moved = ' Earlier deliveries were already moved to Trash and can be restored from there.';
+    env.deleteAgent.mockImplementationOnce(async () => {
+      await assertDeleteReview('/repo', 'agent_1');
+      noteDeleteReviewEffect();
+      vi.setSystemTime(BASE_NOW + GRANT_REQUEST_TTL_MS);
+      try {
+        noteDeleteReviewEffect();
+      } catch (error) {
+        return { ok: false, message: (error as Error).message + moved };
+      }
+      throw new Error('expected a refusal');
+    });
+    const { body } = await executeRemotely(args);
+    expect((body.items as unknown[])[0]).toMatchObject({
+      status: 'failed', effectsStarted: true, reason: 'This batch approval expired.' + moved,
+    });
+  });
+
   it.each(lapses)('keeps earlier effects and refuses the next after $name', async ({ lapse, reason }) => {
     const args = { items: [makeItem()] };
     await approve(args);

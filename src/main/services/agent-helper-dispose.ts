@@ -172,12 +172,15 @@ async function disposeAgent(projectPath: string, agentId: string, options: { exp
   row.disposedAt = new Date().toISOString();
   delete row.worktreePath;
   await writeAgents(projectPath, agents);
-  if (scratch) await cleanAgentScratch(scratch);
-  dropGrantRequestsFor(agentId);
-  helpersEnded([agentId]);
-  // A disposed helper never starts again, and the next one gets a new id: free what its sessions kept.
-  forgetDelivery(agentId);
-  await afterDeletion(agentId);
+  try {
+    if (scratch) await cleanAgentScratch(scratch);
+  } finally {
+    // Disposal committed even if approval lapsed while removing temporary files.
+    dropGrantRequestsFor(agentId);
+    helpersEnded([agentId]);
+    forgetDelivery(agentId);
+    await afterDeletion(agentId);
+  }
 }
 
 /**

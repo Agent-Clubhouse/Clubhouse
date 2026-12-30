@@ -152,6 +152,7 @@ import {
   resolveHelperLaunchSettings,
   resolveOrchestrationPolicies,
   setOrchestrationPolicy,
+  settleHelpers,
   syncOrchestrationGate,
   turnOffOrchestration,
   watchMcpCallers,
@@ -162,6 +163,7 @@ import { setDispatcherAgent, _resetDispatcherGateForTesting } from './clubhouse-
 import { getDispatcherPath } from './dispatcher/dispatcher-paths';
 import * as dispatcherSettings from './dispatcher/dispatcher-settings';
 import { withDeleteReview } from './delete-review-guard';
+import { RemoteManagementAuthorityError } from './remote-management-authority';
 import { readProjectAgentDefaults } from './agent-settings-service';
 import * as agentConfig from './agent-config';
 import { mcpCallAccess, mcpCallerKind, setMcpCaller, setMcpCallerUnreadable } from './clubhouse-mcp/mcp-call-gate';
@@ -1032,8 +1034,94 @@ describe('turnOffOrchestration', () => {
     const onEffect = vi.fn();
     const result = await withDeleteReview(async () => {}, () => turnOffOrchestration(PROJECT, 'orch', 'dispose'), onEffect);
     expect(result.ok).toBe(true);
-    expect(mocks.killAgent).toHaveBeenCalledWith('grandchild', PROJECT, undefined, 'user', { waitForExit: true });
+    expect(mocks.killAgent).toHaveBeenCalledWith('grandchild', PROJECT, undefined, 'user', { waitForExit: true, throwOnFailure: true, beforeStop: expect.any(Function) });
     expect(onEffect).toHaveBeenCalledTimes(1);
+  });
+
+  describe('helper stops under a delete review', () => {
+    /** What the person saw. A helper that appeared since is not on it. */
+    const reviewed = new Set(['h1', 'h2']);
+    let steps: string[];
+    let lapsed: string | undefined;
+    const guard = async (_project: string, id: string) => {
+      steps.push(`review:${id}`);
+      if (!reviewed.has(id)) throw new Error('This target was not in the approved review.');
+    };
+    const checkCurrent = () => { if (lapsed) throw new Error(lapsed); };
+    const settle = () => withDeleteReview(guard, () => settleHelpers(PROJECT, 'orch', 'dispose', undefined),
+      () => { steps.push('effect'); }, checkCurrent);
+    /** As killAgent does: asks `beforeStop`, waits, then asks again right before the stop. */
+    const stopAfter = (wait: (id: string) => void) => {
+      mocks.killAgent.mockImplementation(async (id: string, _p: string, _o: unknown, _t: unknown, opts: { beforeStop?: () => void }) => {
+        opts.beforeStop?.();
+        await Promise.resolve();
+        wait(id);
+        opts.beforeStop?.();
+        steps.push(`stop:${id}`);
+        state.running.delete(id);
+      });
+    };
+    const disposed = () => mocks.resolveHelpersForDelete.mock.calls.filter((call) => !call[3]?.dryRun);
+
+    beforeEach(() => {
+      steps = [];
+      lapsed = undefined;
+      state.running.add('h1');
+      state.running.add('h2');
+      mocks.resolveHelpersForDelete.mockResolvedValue({ ok: true, message: 'Disposed', helperIds: ['h1', 'h2'] });
+      stopAfter(() => {});
+    });
+
+    it('matches each helper to the review before stopping it', async () => {
+      await expect(settle()).resolves.toMatchObject({ ok: true });
+      expect(steps).toEqual(['review:h1', 'effect', 'stop:h1', 'review:h2', 'effect', 'stop:h2']);
+      expect(disposed()).toHaveLength(1);
+    });
+
+    it('neither stops nor disposes a helper added since the review', async () => {
+      agentsOf(PROJECT).push(agent('late', { parentAgentId: 'orch' }));
+      state.running.add('late');
+      await expect(settle()).rejects.toThrow('This target was not in the approved review.');
+      expect(steps).toEqual(['review:h1', 'effect', 'stop:h1', 'review:h2', 'effect', 'stop:h2', 'review:late']);
+      expect(state.running.has('late')).toBe(true);
+      expect(disposed()).toHaveLength(0);
+    });
+
+    it('refuses a stop whose approval lapsed while the stop waited', async () => {
+      stopAfter((id) => { if (id === 'h2') lapsed = 'This batch approval expired.'; });
+      await expect(settle()).rejects.toThrow('This batch approval expired.');
+      expect(steps).toEqual(['review:h1', 'effect', 'stop:h1', 'review:h2', 'effect']);
+      expect(state.running.has('h2')).toBe(true);
+      expect(disposed()).toHaveLength(0);
+    });
+
+    it('passes a remote authority refusal through unchanged', async () => {
+      const refusal = new RemoteManagementAuthorityError();
+      mocks.killAgent.mockRejectedValueOnce(refusal);
+      await expect(settle()).rejects.toBe(refusal);
+      expect(disposed()).toHaveLength(0);
+    });
+
+    it('ends at a stop that fails, without repeating its error text', async () => {
+      mocks.killAgent.mockRejectedValueOnce(new Error('EACCES: /private/folder'));
+      await expect(settle()).rejects.toThrow(new Error("h1 couldn't be stopped, so nothing more was deleted."));
+      expect(mocks.killAgent).toHaveBeenCalledTimes(1);
+      expect(disposed()).toHaveLength(0);
+    });
+
+    it('stops nothing and records nothing for a helper that exited while it was checked', async () => {
+      const exiting = async (_project: string, id: string) => { state.running.delete(id); };
+      const onEffect = vi.fn();
+      await withDeleteReview(exiting, () => settleHelpers(PROJECT, 'orch', 'dispose', undefined), onEffect);
+      expect(mocks.killAgent).not.toHaveBeenCalled();
+      expect(onEffect).not.toHaveBeenCalled();
+      expect(disposed()).toHaveLength(1);
+    });
+
+    it('adds no stop options without a review', async () => {
+      await settleHelpers(PROJECT, 'orch', 'dispose', undefined);
+      expect(mocks.killAgent.mock.calls.map((call) => call[4])).toStrictEqual([{ waitForExit: true }, { waitForExit: true }]);
+    });
   });
 
   it('never opens a gate that was already closed when settleHelpers fails or throws', async () => {

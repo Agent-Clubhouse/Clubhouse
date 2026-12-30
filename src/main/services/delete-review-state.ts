@@ -1,19 +1,21 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, type Hash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { DurableAgentConfig, WorktreeStatus } from '../../shared/types';
 import { agentFolderIdentity, plainFolderReviewMessage, reviewPlainAgentFolder } from './agent-folder-review';
 import { withoutClubhouseOwnedChanges } from './clubhouse-owned-files';
+import { projectGitEnv } from './project-git-env';
 import { readOnlyWorktreeFile } from './read-only-worktree-file';
 
 function git(cwd: string, args: string[]): Promise<string> {
-  return new Promise((resolve, reject) => execFile('git', args, { cwd, maxBuffer: 64 * 1024 * 1024 }, (error, stdout) => error ? reject(error) : resolve(stdout)));
+  return new Promise((resolve, reject) => execFile('git', args, { cwd, env: projectGitEnv(), maxBuffer: 64 * 1024 * 1024 }, (error, stdout) => error ? reject(error) : resolve(stdout)));
 }
 
-// Native errors and folder contents can carry private paths, so neither leaves this check.
+// Native errors and folder contents can carry private paths, so neither leaves these checks.
 const PLAIN_FOLDER_UNVERIFIED = 'The agent folder could not be verified, or changed during the check. Review it again or choose Leave files.';
+const WORKTREE_UNVERIFIED = 'The agent worktree could not be verified. Check its folder and Git state, then review it again.';
 
 function statFacts(stat: BigIntStats): string {
   return [stat.dev, stat.ino, stat.mode, stat.nlink, stat.size, stat.mtimeNs, stat.ctimeNs, stat.birthtimeNs].join(':');
@@ -54,17 +56,7 @@ async function plainFolderEvidence(folder: string): Promise<string> {
   }
 }
 
-/** Hash Git-visible edits and index-flagged paths. Ignored files and nested untracked repositories are not inventoried. Plain folders are walked instead. */
-export async function deleteReviewFingerprint(config: DurableAgentConfig, work?: WorktreeStatus): Promise<string> {
-  const hash = createHash('sha256').update(JSON.stringify({
-    id: config.id, name: config.name, createdAt: config.createdAt, worktreePath: config.worktreePath,
-    branch: config.branch, branchOwned: config.branchOwned, branchStartSha: config.branchStartSha,
-    disposedAt: config.disposedAt, parentAgentId: config.parentAgentId,
-    parentProjectPath: config.parentProjectPath, creation: config.creation, work,
-  }));
-  if (!config.worktreePath || !work?.isValid || work.worktreeMissing || work.checkError) return hash.digest('hex');
-  const cwd = config.worktreePath;
-  if (work.plainFolder) return hash.update(await plainFolderEvidence(cwd)).digest('hex');
+async function addGitEvidence(hash: Hash, cwd: string): Promise<void> {
   hash.update(await git(cwd, ['rev-parse', 'HEAD']));
   const index = await git(cwd, ['ls-files', '-v', '-z']);
   hash.update(index);
@@ -86,8 +78,8 @@ export async function deleteReviewFingerprint(config: DurableAgentConfig, work?:
   }
   for (const file of await withoutClubhouseOwnedChanges(cwd, changed)) {
     hash.update(JSON.stringify(file));
-    hash.update(await git(cwd, ['diff', '--binary', 'HEAD', '--', file.path, ...(file.original ? [file.original] : [])]));
-    hash.update(await git(cwd, ['diff', '--cached', '--binary', '--', file.path, ...(file.original ? [file.original] : [])]));
+    hash.update(await git(cwd, ['diff', '--no-ext-diff', '--no-textconv', '--binary', 'HEAD', '--', file.path, ...(file.original ? [file.original] : [])]));
+    hash.update(await git(cwd, ['diff', '--no-ext-diff', '--no-textconv', '--cached', '--binary', '--', file.path, ...(file.original ? [file.original] : [])]));
     const absolute = path.join(cwd, file.path);
     try {
       const stat = await fs.lstat(absolute);
@@ -97,6 +89,25 @@ export async function deleteReviewFingerprint(config: DurableAgentConfig, work?:
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       hash.update('missing');
     }
+  }
+}
+
+/** Hash Git-visible edits and index-flagged paths. Ignored files and nested untracked repositories are not inventoried. Plain folders are walked instead. */
+export async function deleteReviewFingerprint(config: DurableAgentConfig, work?: WorktreeStatus): Promise<string> {
+  const hash = createHash('sha256').update(JSON.stringify({
+    id: config.id, name: config.name, createdAt: config.createdAt, worktreePath: config.worktreePath,
+    branch: config.branch, branchOwned: config.branchOwned, branchStartSha: config.branchStartSha,
+    disposedAt: config.disposedAt, parentAgentId: config.parentAgentId,
+    parentProjectPath: config.parentProjectPath, creation: config.creation, work,
+  }));
+  if (!config.worktreePath || !work?.isValid || work.worktreeMissing || work.checkError) return hash.digest('hex');
+  const cwd = config.worktreePath;
+  if (work.plainFolder) return hash.update(await plainFolderEvidence(cwd)).digest('hex');
+  try {
+    await addGitEvidence(hash, cwd);
+  } catch {
+    // telemetry-exempt: the fixed refusal blocks the delete and reaches the reviewer.
+    throw new Error(WORKTREE_UNVERIFIED);
   }
   return hash.digest('hex');
 }

@@ -290,6 +290,34 @@ describe('missing linked worktree registration', () => {
     expectBranch();
   });
 
+  it('compares a missing checkout’s staged changes to the original commit even with a replacement', async () => {
+    fs.writeFileSync(path.join(checkout, 'tracked.txt'), 'only staged here');
+    git('-C', checkout, 'add', 'tracked.txt');
+    const tree = git('-C', checkout, 'write-tree').trim();
+    const replacement = git('commit-tree', tree, '-m', 'Different tree').trim();
+    git('replace', 'HEAD', replacement);
+    expect(git('-C', checkout, 'diff', '--cached', '--name-only', 'HEAD')).toBe('');
+    expect(git('-C', checkout, '--no-replace-objects', 'diff', '--cached', '--name-only', 'HEAD').trim()).toBe('tracked.txt');
+    removeTestTempDirSync(checkout);
+    const before = registrations();
+    expect((await statusOf(agent)).checkError).toContain('index could not be verified as clean');
+    await expect(assertAgentFolderRemovalReady(project, agent)).rejects.toThrow('index could not be verified as clean');
+    await expect(removeAgentWorktree(project, agent, null)).rejects.toThrow('index could not be verified as clean');
+    expect(registrations()).toBe(before);
+    expectBranch();
+  });
+
+  it('keeps the reason a missing checkout cannot be checked when its remote was never fetched', async () => {
+    git('remote', 'add', 'origin', path.join(root, 'not-fetched'));
+    removeTestTempDirSync(checkout);
+    const before = registrations();
+    expect((await statusOf(agent)).checkError).toContain('never been fetched');
+    await expect(assertAgentFolderRemovalReady(project, agent)).rejects.toThrow('never been fetched');
+    await expect(removeAgentWorktree(project, agent, null)).rejects.toThrow('never been fetched');
+    expect(registrations()).toBe(before);
+    expectBranch();
+  });
+
   it('keeps an intent-to-add placeholder for an empty tracked file in a missing checkout', async () => {
     fs.writeFileSync(path.join(checkout, 'empty.txt'), '');
     git('-C', checkout, 'add', 'empty.txt');

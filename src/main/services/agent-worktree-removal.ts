@@ -5,6 +5,7 @@ import { agentFolderIdentity, agentFolderKind, pinAgentStorage, reviewPlainAgent
  * Import these from `agent-config.ts`.
  */
 import { shell } from 'electron';
+import { FolderInspectionRefusal } from './agent-errors';
 import { assertHandoffControlAuthority } from './handoff-control-authority';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
@@ -172,14 +173,26 @@ const reappearedReview = 'The agent folder appeared during removal. Review it ag
 const uncheckedMissingReview = 'The missing worktree could not be checked. Review it in the project repository, or choose Leave files.';
 const interruptedCheckoutReview = 'The interrupted checkout was preserved. Back it up before removing it with Git, or choose Leave files.';
 const missingHistoryReview = 'The missing worktree registration holds Git history or state that removing it could drop. Back it up, or remove the worktree with Git in the project repository and delete again, or choose Leave files.';
-const gitRemovalRefused = 'Git did not remove the agent worktree, so the agent and its branch were kept. Unlock the worktree or close programs using it, review its folder and try again, or choose Leave files.';
+const gitRemovalRefused = 'Git did not remove the agent worktree completely. Some files may already be gone. The agent and its branch were kept. Check the folder and its Git registration before retrying, or choose Leave files.';
+
+const gitRemovalUnverified = 'Clubhouse could not verify what remains after Git removal. Some files may already be gone. The agent and its branch were kept. Check the folder and its Git registration, or choose Leave files.';
+
+/** Retain the authority error and any data the caller uses to classify it. */
+function withRemovalProgress(error: unknown, progress: string): never {
+  if (!progress) throw error;
+  if (error instanceof Error && Object.getOwnPropertyDescriptor(error, 'message')?.writable) {
+    if (!error.message.endsWith(progress)) error.message += progress;
+    throw error;
+  }
+  throw new Error(`Removal stopped.${progress}`);
+}
 
 /** A missing-folder refusal in one of the fixed messages above, safe to show as it is. */
 class MissingWorktreeRefusal extends Error {}
 
 /** Any other failure is logged and replaced, since its text can name paths or quote Git. */
 function missingReviewMessage(agentId: string, error: unknown): string {
-  if (error instanceof MissingWorktreeRefusal) return error.message;
+  if (error instanceof MissingWorktreeRefusal || error instanceof FolderInspectionRefusal) return error.message;
   appLog('core:agent-config', 'warn', 'Could not check a missing worktree before delete', { meta: { agentId } });
   return uncheckedMissingReview;
 }
@@ -603,7 +616,8 @@ async function inspectMissingWorktree(
       // Missing checkout files do not establish that its index is clean.
       // A placeholder for an empty tracked file can match the stored blob in one mode.
       for (const ita of ['--ita-visible-in-index', '--ita-invisible-in-index']) {
-        await execGitFileAsync(['-c', 'core.fsmonitor=false', gitDir, 'diff', '--cached', '--quiet', '--no-ext-diff', '--no-textconv',
+        // A replace ref can make the staged tree look like HEAD without preserving it in the actual commit.
+        await execGitFileAsync(['--no-replace-objects', '-c', 'core.fsmonitor=false', gitDir, 'diff', '--cached', '--quiet', '--no-ext-diff', '--no-textconv',
           '--ignore-submodules=none', ita, 'HEAD', '--'], gitRoot);
       }
       if (before !== adminSnapshot()) throw new MissingWorktreeRefusal(missingRegistrationReview);
@@ -792,7 +806,7 @@ async function removeAgentWorktreeFiles(
   const agentId = agent.id;
   const stillHere = () => orIfMissing(fsp.lstat(worktreePath), null).catch((error: unknown) => {
     if (kind === 'missing') missingRemovalFailure(agentId, error);
-    throw error;
+    throw new Error(gitRemovalUnverified);
   });
   if (kind === 'missing' && !agent.branch) {
     if (await stillHere()) throw new Error('The agent folder appeared during removal. Review it again.');
@@ -824,7 +838,7 @@ async function removeAgentWorktreeFiles(
         try {
           await shell.trashItem(file);
         } catch {
-          throw new Error(`A verified delivery could not be moved to Trash. Review the remaining files and try again, or choose Leave files.${alreadyMoved()}`);
+          throw new Error('A verified delivery could not be moved to Trash. Review the remaining files and try again, or choose Leave files.');
         }
         trashed += 1;
       });
@@ -837,7 +851,7 @@ async function removeAgentWorktreeFiles(
       if (failure?.syscall || failure?.path || /^E[A-Z0-9]+$/.test(failure?.code ?? '')) {
         throw new Error(`The agent folder could not be removed. Review the remaining files and try again, or choose Leave files.${alreadyMoved()}`);
       }
-      throw error;
+      withRemovalProgress(error, alreadyMoved());
     }
     if (agent.branch) return { status: 'kept', reason: 'the plain folder did not verify branch ownership' };
     return;
@@ -875,9 +889,13 @@ async function removeAgentWorktreeFiles(
       });
     } catch (error) {
       if (!submitted) throw error;
-      // A retired authority is reported as itself.
-      assertHandoffControlAuthority();
-      assertRemoteManagementAuthority();
+      // Git may already have removed files by the time authority lapses.
+      try {
+        assertHandoffControlAuthority();
+        assertRemoteManagementAuthority();
+      } catch (refusal) {
+        withRemovalProgress(refusal, ' Git removal may be incomplete. Check the folder and its Git registration.');
+      }
       // Git's refusal is final for this attempt: the branch and record stay. Its text names paths.
       const code = (error as { code?: unknown } | null)?.code;
       appLog('core:agent-config', 'warn', 'Git did not remove an agent worktree', { meta: { agentId, code } });
@@ -889,7 +907,7 @@ async function removeAgentWorktreeFiles(
   if (await stillHere()) {
     throw new Error(kind === 'missing'
       ? 'The agent folder appeared during removal. Review it again.'
-      : 'The worktree still exists after removal. Review its contents before retrying, or choose Leave files.');
+      : 'The worktree still exists after removal. Some files may already be gone. Review its contents before retrying, or choose Leave files.');
   }
   if (patch) patch.worktreeRemoved = true;
 

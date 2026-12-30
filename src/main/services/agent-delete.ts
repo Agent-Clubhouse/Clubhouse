@@ -1,4 +1,4 @@
-import { assertRemoteManagementAuthority } from './remote-management-authority';
+import { assertRemoteManagementAuthority, RemoteManagementAuthorityError } from './remote-management-authority';
 /**
  * Deleting a durable agent with its helpers (#3182). The delete dialog and the
  * delete_agent MCP tool both come here, so an orchestrator's helpers are
@@ -30,7 +30,7 @@ import { assertRemoteManagementAuthority } from './remote-management-authority';
  */
 
 import * as path from 'path';
-import { assertDeleteReview, hasDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
+import { assertDeleteReview, assertDeleteReviewCurrent, hasDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
 import * as agentConfig from './agent-config';
 import { agentRegistry } from './agent-registry';
 import { isAgentRunning, killAgent } from './agent-system';
@@ -189,7 +189,14 @@ async function deleteLocked(projectPath: string, agentId: string, request: Agent
       cascade = await settleHelpers(projectPath, agentId, request.helpers, request.forceHelpers);
       // A start already under way when the gate closed can still land: settle it the same way.
       if (cascade.ok && (await listHelpersEverywhere(projectPath, agentId, { recursive: true })).length > 0) {
-        const again = await settleHelpers(projectPath, agentId, request.helpers, request.forceHelpers);
+        let again: HelperCascadeResult;
+        try {
+          again = await settleHelpers(projectPath, agentId, request.helpers, request.forceHelpers);
+        } catch (err) {
+          // telemetry-exempt: the receipt keeps the helpers the first pass already settled.
+          if (!hasDeleteReview()) throw err;
+          return { ok: false, message: err instanceof Error ? err.message : String(err), helpers: cascade };
+        }
         cascade = {
           ...again,
           helperIds: [...(cascade.helperIds ?? []), ...(again.helperIds ?? [])],
@@ -206,9 +213,30 @@ async function deleteLocked(projectPath: string, agentId: string, request: Agent
 
     // Waits for each to exit, so none holds the worktree open (EBUSY on Windows).
     const quickAgents = runningQuickAgentsIn(agent.worktreePath);
-    for (const quick of quickAgents) {
-      noteDeleteReviewEffect();
-      await killAgent(quick.id, quick.projectPath, undefined, 'user', { waitForExit: true });
+    // A reviewed delete asks its approval again wherever a stop has waited.
+    const reviewed = hasDeleteReview();
+    for (const [index, quick] of quickAgents.entries()) {
+      let refused = false;
+      const unlessRefused = (check: () => void) => () => {
+        try { check(); } catch (err) { refused = true; throw err; }
+      };
+      try {
+        unlessRefused(noteDeleteReviewEffect)();
+        await killAgent(quick.id, quick.projectPath, undefined, 'user',
+          { waitForExit: true, ...(reviewed && { beforeStop: unlessRefused(assertDeleteReviewCurrent) }) });
+      } catch (err) {
+        // telemetry-exempt: a refusal is returned in the receipt; killAgent logged a stop that failed.
+        if (!reviewed) throw err;
+        // With beforeStop, killAgent passes on every failure. A quick agent that fails to stop doesn't end the delete.
+        if (!refused && !(err instanceof RemoteManagementAuthorityError)) continue;
+        const earlier = quickAgents.slice(0, index).map((q) => q.id);
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : String(err),
+          ...(cascade && { helpers: cascade }),
+          ...(earlier.length > 0 && { stoppedQuickAgents: earlier }),
+        };
+      }
     }
 
     const stopped = { ...(cascade && { helpers: cascade }), ...(quickAgents.length > 0 && { stoppedQuickAgents: quickAgents.map((q) => q.id) }) };
@@ -218,7 +246,8 @@ async function deleteLocked(projectPath: string, agentId: string, request: Agent
       let stopError: string | undefined;
       try {
         noteDeleteReviewEffect();
-        await killAgent(agentId, projectPath, undefined, 'user', { waitForExit: true, throwOnFailure: true });
+        await killAgent(agentId, projectPath, undefined, 'user',
+          { waitForExit: true, throwOnFailure: true, ...(reviewed && { beforeStop: assertDeleteReviewCurrent }) });
       } catch (err) {
         // telemetry-exempt: the result carries the failure; the delete flow records it as delete_failed.
         stopError = err instanceof Error ? err.message : String(err);

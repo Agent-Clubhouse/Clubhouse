@@ -295,6 +295,31 @@ describe('creation and membership boundaries', () => {
     expect(effects.afterDeletion).toHaveBeenCalledWith(id);
   });
 
+  it.each(['force', 'unregister'])('ends connections but keeps the chat if a foreign release refuses after the write (%s)', async remove => {
+    effects.releaseForeignHelpersOf.mockRejectedValueOnce(new Error('approval expired'));
+    if (remove === 'force') expect(await deleteForce(project, id)).toEqual({ ok: false, message: 'approval expired' });
+    else await expect(deleteUnregister(project, id)).rejects.toThrow('approval expired');
+    expect(store.writeAgents).toHaveBeenCalledOnce();
+    expect(effects.dropGrantRequestsFor).toHaveBeenCalledWith(id);
+    expect(effects.helpersEnded).toHaveBeenCalledWith([id]);
+    expect(effects.forgetDelivery).toHaveBeenCalledWith(id);
+    expect(effects.afterDeletion).toHaveBeenCalledExactlyOnceWith(id);
+    expect(effects.removeAgentChatMedia).not.toHaveBeenCalled();
+    expect(effects.removeAgentTranscripts).not.toHaveBeenCalled();
+  });
+
+  it('stops at the next chat removal if approval expires during media cleanup', async () => {
+    let live = true;
+    effects.removeAgentChatMedia.mockImplementationOnce(async () => { live = false; });
+    const result = await withDeleteReview(vi.fn(), () => deleteForce(project, id), undefined, () => {
+      if (!live) throw new Error('approval expired');
+    });
+    expect(result).toEqual({ ok: false, message: 'approval expired' });
+    expect(effects.removeAgentChatMedia).toHaveBeenCalledExactlyOnceWith(id);
+    expect(effects.removeAgentTranscripts).not.toHaveBeenCalled();
+    expect(effects.afterDeletion).toHaveBeenCalledExactlyOnceWith(id);
+  });
+
   it('revalidates remote authority after foreign release and before chat cleanup', async () => {
     let live = true;
     effects.releaseForeignHelpersOf.mockImplementation(async () => { live = false; });

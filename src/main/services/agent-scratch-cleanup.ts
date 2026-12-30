@@ -5,9 +5,9 @@ import { errorText } from '../../shared/error-text';
 import { configCache } from './agent-config-cache';
 import { agentRegistry } from './agent-registry';
 import { sameScratchDirectory, type ScratchDirectory } from './agent-scratch';
+import { hasDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
 import { appLog } from './log-service';
 import { isWithin } from './managed-agents/worktree-paths';
-import { assertRemoteManagementAuthority } from './remote-management-authority';
 
 interface SweepChecks {
   before: number;
@@ -64,12 +64,25 @@ export function scratchInUse({ agentId, dir }: ScratchDirectory, disposingIn?: s
  * Only the directory admitted by removeScratchWorktrees or the orphan sweep.
  * Recheck identities after awaits. Never pass a subtree to recursive rm: unlink
  * leaf links themselves, and rmdir only directories that actually became empty.
+ * A failure only leaves the rest for later, except that a reviewed delete whose
+ * approval no longer covers a removal gets that refusal thrown to it.
  */
 export async function cleanAgentScratch(scratch: ScratchDirectory, sweep?: SweepChecks): Promise<void> {
   const { agentId, dir, dev, ino } = scratch;
   const reason = sweep ? 'orphan' : 'disposed';
   let reclaimedBytes = 0;
   const current = () => !scratchInUse(scratch) && (!sweep || sweep.stillOrphan());
+  let refused = false;
+  /** Call with no `await` between this and the removal. */
+  const submit = () => {
+    try {
+      noteDeleteReviewEffect();
+    } catch (error) {
+      // telemetry-exempt: logged below with what was reclaimed before it.
+      refused = true;
+      throw error;
+    }
+  };
   try {
     if (!await sameScratchDirectory(scratch) || !current()) return;
     const directories = new Map<string, bigint>();
@@ -91,12 +104,12 @@ export async function cleanAgentScratch(scratch: ScratchDirectory, sweep?: Sweep
         if (entry.isDirectory() || (sweep && (!entry.isFile() || entry.mtimeMs >= sweep.before))) return;
         // A directory replaced by a link between entries must not redirect the next unlink.
         if (!await sameFolder() || agentRegistry.get(agentId) || (sweep && !sweep.stillOrphan())) return;
-        assertRemoteManagementAuthority();
+        submit();
         await fsp.unlink(file);
         if (entry.isFile() && entry.nlink === 1) reclaimedBytes += entry.size;
       }
       if (!await sameFolder() || !current()) return;
-      assertRemoteManagementAuthority();
+      submit();
       await fsp.rmdir(folder);
     }
     appLog('core:agent-config', 'info', 'Removed agent scratch directory', { meta: { agentId, reason, reclaimedBytes } });
@@ -105,5 +118,6 @@ export async function cleanAgentScratch(scratch: ScratchDirectory, sweep?: Sweep
     appLog('core:agent-config', 'warn', 'Could not finish removing agent scratch directory', {
       meta: { agentId, reason, reclaimedBytes, error: errorText(error) },
     });
+    if (refused && hasDeleteReview()) throw error;
   }
 }

@@ -439,3 +439,123 @@ it('keeps helper receipts when a batch deletion writer fails after the final che
   const result = await withDeleteReview(async () => {}, () => deleteAgent(PROJECT, 'orch', { mode: 'unregister', helpers: 'dispose' }));
   expect(result).toMatchObject({ ok: false, message: 'Late writer failure', helpers: { helperIds: ['h1', 'h2'] } });
 });
+
+describe('stops under a delete review', () => {
+  const EXPIRED = 'This batch approval expired.';
+  const wt = orchestrator.worktreePath;
+  let lapsed: string | undefined;
+  let onEffect: ReturnType<typeof vi.fn<() => void>>;
+
+  const reviewedDelete = async (request: Parameters<typeof deleteAgent>[2]) => {
+    const { withDeleteReview } = await import('./delete-review-guard');
+    return withDeleteReview(async () => {}, () => deleteAgent(PROJECT, 'orch', request), onEffect,
+      () => { if (lapsed) throw new Error(lapsed); });
+  };
+  /** As killAgent does: asks `beforeStop`, waits, then asks again right before the stop. */
+  const stopAfter = (wait: (id: string) => void, stopped: (id: string) => void = () => {}) => {
+    const running = new Set(['orch', 'quick_1', 'quick_2']);
+    vi.mocked(isAgentRunning).mockImplementation((id: string) => running.has(id));
+    vi.mocked(killAgent).mockImplementation(async (id, _project, _orchestrator, _trigger, opts) => {
+      opts?.beforeStop?.();
+      await Promise.resolve();
+      wait(id);
+      opts?.beforeStop?.();
+      calls.push(`kill:${id}`);
+      running.delete(id);
+      stopped(id);
+    });
+  };
+
+  beforeEach(() => {
+    lapsed = undefined;
+    onEffect = vi.fn<() => void>();
+    gate.open.set('orch', { crossProject: false });
+    registrations.set('quick_1', { projectPath: PROJECT, cwd: wt });
+    registrations.set('quick_2', { projectPath: PROJECT, cwd: wt });
+    stopAfter(() => {});
+  });
+
+  it('stops and deletes while the approval holds, recording one effect for each stop', async () => {
+    const result = await reviewedDelete({ mode: 'force' });
+    expect(result).toMatchObject({ ok: true, deleted: true, stoppedQuickAgents: ['quick_1', 'quick_2'] });
+    expect(calls).toEqual(['lock:orch', 'kill:quick_1', 'kill:quick_2', 'kill:orch', 'delete:force']);
+    expect(onEffect).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(killAgent).mock.calls.map((call) => call[4])).toStrictEqual([
+      { waitForExit: true, beforeStop: expect.any(Function) },
+      { waitForExit: true, beforeStop: expect.any(Function) },
+      { waitForExit: true, throwOnFailure: true, beforeStop: expect.any(Function) },
+    ]);
+  });
+
+  it('keeps the agent running when the approval lapses while its stop waits', async () => {
+    vi.mocked(listHelpersEverywhere).mockResolvedValueOnce(helperRows as never);
+    stopAfter((id) => { if (id === 'orch') lapsed = EXPIRED; });
+    const result = await reviewedDelete({ mode: 'force', helpers: 'dispose' });
+    expect(result).toMatchObject({
+      ok: false, stopFailed: 'stop_failed', helpers: { helperIds: ['h1', 'h2'] }, stoppedQuickAgents: ['quick_1', 'quick_2'],
+    });
+    expect(result.message).toContain(EXPIRED);
+    expect(calls).not.toContain('kill:orch');
+    expect(agentConfig.deleteForce).not.toHaveBeenCalled();
+    expect(gate.open.has('orch')).toBe(true);
+  });
+
+  it.each([
+    ['while its stop waits', () => stopAfter((id) => { if (id === 'quick_2') lapsed = EXPIRED; }), 2],
+    ['after the stop before it', () => stopAfter(() => {}, (id) => { if (id === 'quick_1') lapsed = EXPIRED; }), 1],
+  ])('ends at a quick agent whose approval lapsed %s, reporting what had happened', async (_when, arrange, effects) => {
+    vi.mocked(listHelpersEverywhere).mockResolvedValueOnce(helperRows as never);
+    arrange();
+    const result = await reviewedDelete({ mode: 'force', helpers: 'dispose' });
+    expect(result).toEqual({
+      ok: false, message: EXPIRED,
+      helpers: { ok: true, message: 'Deleted 2 helper(s)', helperIds: ['h1', 'h2'] },
+      stoppedQuickAgents: ['quick_1'],
+    });
+    expect(calls).toEqual(['lock:orch', 'settle:dispose', 'kill:quick_1']);
+    expect(onEffect).toHaveBeenCalledTimes(effects);
+    expect(gate.open.has('orch')).toBe(true);
+  });
+
+  it('passes a remote authority refusal from a quick stop through to the receipt', async () => {
+    const { RemoteManagementAuthorityError } = await import('./remote-management-authority');
+    const refusal = new RemoteManagementAuthorityError();
+    vi.mocked(killAgent).mockRejectedValueOnce(refusal);
+    const result = await reviewedDelete({ mode: 'force' });
+    expect(result).toEqual({ ok: false, message: refusal.message });
+    expect(killAgent).toHaveBeenCalledTimes(1);
+    expect(onEffect).toHaveBeenCalledTimes(1);
+  });
+
+  it('carries on past a quick agent that fails to stop', async () => {
+    vi.mocked(killAgent).mockRejectedValueOnce(new Error('provider missing'));
+    const result = await reviewedDelete({ mode: 'force' });
+    expect(result).toMatchObject({ ok: true, deleted: true, stoppedQuickAgents: ['quick_1', 'quick_2'] });
+    expect(calls).toEqual(['lock:orch', 'kill:quick_2', 'kill:orch', 'delete:force']);
+  });
+
+  describe('a late helper the second pass refuses', () => {
+    beforeEach(() => {
+      vi.mocked(listHelpersEverywhere).mockResolvedValueOnce(helperRows as never).mockResolvedValueOnce([helperRows[0]] as never);
+      vi.mocked(settleHelpers)
+        .mockResolvedValueOnce({ ok: true, message: 'Deleted 2 helper(s)', helperIds: ['h1', 'h2'] })
+        .mockRejectedValueOnce(new Error('This target was not in the approved review.'));
+    });
+
+    it('still reports the helpers the first pass settled', async () => {
+      const result = await reviewedDelete({ mode: 'force', helpers: 'dispose' });
+      expect(result).toEqual({
+        ok: false, message: 'This target was not in the approved review.',
+        helpers: { ok: true, message: 'Deleted 2 helper(s)', helperIds: ['h1', 'h2'] },
+      });
+      expect(killAgent).not.toHaveBeenCalled();
+      expect(agentConfig.deleteForce).not.toHaveBeenCalled();
+      expect(gate.open.has('orch')).toBe(true);
+    });
+
+    it('throws as before without a review', async () => {
+      await expect(deleteAgent(PROJECT, 'orch', { mode: 'force', helpers: 'dispose' })).rejects.toThrow('This target was not in the approved review.');
+      expect(gate.open.has('orch')).toBe(true);
+    });
+  });
+});

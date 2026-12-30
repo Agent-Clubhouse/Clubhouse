@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { existingScratchDirectory, type ScratchDirectory } from './agent-scratch';
 import { cleanAgentScratch, scratchInUse } from './agent-scratch-cleanup';
-import { withRemoteManagementAuthority } from './remote-management-authority';
+import { withDeleteReview } from './delete-review-guard';
+import { RemoteManagementAuthorityError, withRemoteManagementAuthority } from './remote-management-authority';
 import { appLog } from './log-service';
 
 const state = vi.hoisted(() => ({
@@ -14,6 +15,7 @@ const state = vi.hoisted(() => ({
   projects: new Map<string, { agentsById: Map<string, { disposedAt?: string }> }>(),
   listed: vi.fn<(dir: string, inspecting: boolean) => void>(),
   observed: vi.fn<(file: string, stat: fs.Stats | fs.BigIntStats) => void>(),
+  unlinking: vi.fn<(file: string) => void>(),
 }));
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => state.base }));
 vi.mock('./agent-config-cache', () => ({ configCache: state.projects }));
@@ -36,6 +38,10 @@ vi.mock('fs/promises', async original => {
       const stat = await actual.lstat(file, options);
       state.observed(file, stat);
       return stat;
+    },
+    async unlink(file: string) {
+      state.unlinking(file);
+      return actual.unlink(file);
     },
   };
 });
@@ -327,5 +333,67 @@ describe('changes between inspection and deletion', () => {
     expect(fs.existsSync(dir)).toBe(true);
     expect(appLog).toHaveBeenCalledWith('core:agent-config', 'warn', expect.any(String),
       { meta: { agentId: id, reason: 'disposed', reclaimedBytes: operation === 'unlink' ? 0 : 4, error: 'retired' } });
+  });
+});
+
+describe('reviewed deletion', () => {
+  const lapse = new Error('approval expired');
+  let lapsed: boolean;
+  const guard = vi.fn(async () => {});
+  const onEffect = vi.fn<() => void>();
+  const reviewed = () => withDeleteReview(guard, () => cleanAgentScratch(scratch), onEffect,
+    () => { if (lapsed) throw lapse; });
+  beforeEach(() => { lapsed = false; });
+  const warned = (reclaimedBytes: number, error: string) => expect(appLog).toHaveBeenCalledWith('core:agent-config', 'warn', expect.any(String),
+    { meta: { agentId: id, reason: 'disposed', reclaimedBytes, error } });
+
+  it('removes everything while approval is current, checking each removal without rehashing', async () => {
+    write();
+    await reviewed();
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(onEffect).toHaveBeenCalledTimes(2);
+    expect(guard).not.toHaveBeenCalled();
+  });
+
+  it('removes nothing and throws the refusal when approval lapses during the listing', async () => {
+    const keep = write();
+    state.listed.mockImplementation((_, inspecting) => { if (!inspecting) lapsed = true; });
+    await expect(reviewed()).rejects.toBe(lapse);
+    expect(fs.existsSync(keep)).toBe(true);
+    expect(onEffect).not.toHaveBeenCalled();
+    warned(0, lapse.message);
+    expect(appLog).not.toHaveBeenCalledWith('core:agent-config', 'info', expect.anything(), expect.anything());
+  });
+
+  it('stops after the removal already made when approval then lapses', async () => {
+    write();
+    fs.writeFileSync(path.join(dir, 'second'), 'data');
+    state.unlinking.mockImplementationOnce(() => { lapsed = true; });
+    await expect(reviewed()).rejects.toBe(lapse);
+    expect(fs.readdirSync(dir)).toHaveLength(1);
+    expect(onEffect).toHaveBeenCalledTimes(1);
+    warned(4, lapse.message);
+  });
+
+  it('keeps the emptied folder when approval lapses before its removal', async () => {
+    write();
+    state.unlinking.mockImplementationOnce(() => { lapsed = true; });
+    await expect(reviewed()).rejects.toBe(lapse);
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it('throws a lost remote connection to the reviewed delete', async () => {
+    const keep = write();
+    await expect(withRemoteManagementAuthority(() => { throw new RemoteManagementAuthorityError(); }, reviewed))
+      .rejects.toBeInstanceOf(RemoteManagementAuthorityError);
+    expect(fs.existsSync(keep)).toBe(true);
+  });
+
+  it('still only logs a removal that fails for another reason', async () => {
+    const keep = write();
+    state.unlinking.mockImplementationOnce(() => { throw new Error('busy'); });
+    await reviewed();
+    expect(fs.existsSync(keep)).toBe(true);
+    warned(0, 'busy');
   });
 });

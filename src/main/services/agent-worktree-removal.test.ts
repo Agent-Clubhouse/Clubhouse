@@ -98,7 +98,7 @@ const SHA_A = 'a'.repeat(40);
 const SHA_B = 'b'.repeat(40);
 const SHA_C = 'c'.repeat(40);
 const SHA_64 = 'd'.repeat(64);
-const REFUSED = 'Git did not remove the agent worktree, so the agent and its branch were kept. Unlock the worktree or close programs using it, review its folder and try again, or choose Leave files.';
+const REFUSED = 'Git did not remove the agent worktree completely. Some files may already be gone. The agent and its branch were kept. Check the folder and its Git registration before retrying, or choose Leave files.';
 
 function makeAgent(overrides: Partial<DurableAgentConfig> = {}): DurableAgentConfig {
   return {
@@ -538,6 +538,16 @@ describe('removeAgentWorktree', () => {
     expect(mocks.execGitFileAsync).toHaveBeenCalledTimes(1);
   });
 
+  it('reports uncertain progress without the path when checking the folder after Git fails', async () => {
+    mocks.execGitFileAsync.mockResolvedValueOnce('');
+    fspMocks.lstat.mockRejectedValueOnce(Object.assign(new Error('EACCES /private/host/path'), { code: 'EACCES' }));
+    await expect(removeAgentWorktree(PROJECT, makeAgent(), makeWitness())).rejects.toHaveProperty('message',
+      'Clubhouse could not verify what remains after Git removal. Some files may already be gone. The agent and its branch were kept. Check the folder and its Git registration, or choose Leave files.');
+    expect(mocks.execGitFileAsync).toHaveBeenCalledTimes(1);
+    expect(fspMocks.rm).not.toHaveBeenCalled();
+    expect(JSON.stringify(mocks.appLog.mock.calls)).not.toContain('/private/host/path');
+  });
+
   describe('a plain folder removal that stops part way', () => {
     const trashFailed = 'A verified delivery could not be moved to Trash. Review the remaining files and try again, or choose Leave files.';
     const gainedItems = 'The agent folder gained new items during removal. Review it again or choose Leave files.';
@@ -599,12 +609,12 @@ describe('removeAgentWorktree', () => {
       trashItem.mockImplementationOnce(async () => {
         mocks.noteDeleteReviewEffect.mockImplementation(() => { throw new Error('Approval expired'); });
       });
-      await expect(removeAgentWorktree(PROJECT, makeAgent(), { plainIdentity: '1:2:3' })).rejects.toThrow('Approval expired');
+      await expect(removeAgentWorktree(PROJECT, makeAgent(), { plainIdentity: '1:2:3' })).rejects.toHaveProperty('message', 'Approval expired' + alreadyMoved);
       expect(trashItem).toHaveBeenCalledExactlyOnceWith('first');
     });
 
-    it('preserves an authority refusal during plain removal', async () => {
-      expect(await removePlain(new Error('Authority retired'))).toBe('Authority retired');
+    it.each(['Authority retired', 'The agent folder changed during removal.'])('keeps the refusal and Trash recovery advice after %s', async reason => {
+      expect(await removePlain(new Error(reason))).toBe(reason + alreadyMoved);
     });
 
     it('claims nothing moved when new items appear before any delivery', async () => {
@@ -756,7 +766,7 @@ describe('removeAgentWorktree', () => {
       mocks.execGitFileAsync.mockRejectedValue(new Error('could not remove'));
       mocks.assertRemoteManagementAuthority.mockImplementation(() => { throw new Error('authority retired'); });
 
-      await expect(removeAgentWorktree(PROJECT, makeAgent(), makeWitness())).rejects.toThrow('authority retired');
+      await expect(removeAgentWorktree(PROJECT, makeAgent(), makeWitness())).rejects.toThrow('authority retired Git removal may be incomplete.');
 
       expect(mocks.execGitFileAsync).toHaveBeenCalledTimes(1);
       expect(fspMocks.rm).not.toHaveBeenCalled();

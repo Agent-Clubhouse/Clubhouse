@@ -15,13 +15,12 @@ import { removeAgentChatMedia } from './agent-runtime/chat-media-retention';
 import { removeAgentTranscripts } from './agent-runtime/chat-transcript';
 import { asAgentActivity } from './agent-transition';
 import { assertAgentFolderRemovalReady, removeAgentWorktree, savePatchScope } from './agent-worktree-removal';
-import { assertDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
+import { assertDeleteReview, assertDeleteReviewCurrent, noteDeleteReviewEffect } from './delete-review-guard';
 import { dropGrantRequestsFor } from './grant-requests';
 import { captureHelperUsage } from './helper-evals-capture';
 import { captureHelperEval } from './helper-evals-store';
 import { appLog } from './log-service';
 import { forgetDelivery } from './managed-agents/delivery-records';
-import { assertRemoteManagementAuthority } from './remote-management-authority';
 import { SavePatchError } from './save-patch-before-delete';
 import {
   assertNoHiddenGitEdits, assertNoUnpushedSessionConfigCommits, assertTreeSessionConfigClassifiable, gitFailureText, planWorktreeSessionConfigSave,
@@ -92,7 +91,6 @@ async function deleteDurableGuardedInner(projectPath: string, agentId: string, r
   noteDeleteReviewEffect();
   await writeAgents(projectPath, releaseHelpersOf(agents.filter((a) => a.id !== agentId), agentId, released));
   if (patch) patch.recordRemoved = true;
-  if (scratch) await cleanAgentScratch(scratch);
   if (agent.parentAgentId && !isDisposedAgent(agent)) {
     const checks: HelperDisposeChecks = { dirty: 0, unpushed: 0, unmerged: null };
     captureHelperEval((store) => store.dispose(agentId, forced, checks));
@@ -101,14 +99,23 @@ async function deleteDurableGuardedInner(projectPath: string, agentId: string, r
   dropGrantRequestsFor(agentId);
   helpersEnded([agentId, ...released]);
   forgetDelivery(agentId);
-  await releaseForeignHelpersOf(projectPath, agentId);
-  // Its chat can't be opened any more, so nothing can show its images (#2828)
-  // or its conversations (#4485).
-  assertRemoteManagementAuthority();
-  await removeAgentChatMedia(agentId);
-  await removeAgentTranscripts(agentId);
-  await afterDeletion(agentId);
+  try {
+    if (scratch) await cleanAgentScratch(scratch);
+    await releaseForeignHelpersOf(projectPath, agentId);
+    await removeDeletedAgentChat(agentId);
+  } finally {
+    // The membership write already committed. Retire connections even if cleanup lost approval.
+    await afterDeletion(agentId);
+  }
   if (branch) report?.(branch);
+}
+
+// Removing chat files (#2828, #4485) is separate from retiring a deleted agent's access.
+async function removeDeletedAgentChat(agentId: string): Promise<void> {
+  assertDeleteReviewCurrent();
+  await removeAgentChatMedia(agentId);
+  assertDeleteReviewCurrent();
+  await removeAgentTranscripts(agentId);
 }
 
 /** The worktree a delete has to save first. With nothing to save, the agent is deleted here and the result comes back instead. */
@@ -273,7 +280,6 @@ async function deleteUnregisterGuardedInner(projectPath: string, agentId: string
   if (filtered.length < agents.length) dropGrantRequestsFor(agentId);
   helpersEnded([agentId, ...released]);
   forgetDelivery(agentId);
-  await releaseForeignHelpersOf(projectPath, agentId);
   const agent = agents.find((a) => a.id === agentId);
   // Only when it was in this project: chat files are keyed by agent id alone (#2828, #4485).
   if (filtered.length < agents.length) {
@@ -282,9 +288,14 @@ async function deleteUnregisterGuardedInner(projectPath: string, agentId: string
       captureHelperEval((store) => store.dispose(agentId, false, checks));
       captureHelperUsage(agentId, { final: true });
     }
-    await removeAgentChatMedia(agentId);
-    await removeAgentTranscripts(agentId);
-    await afterDeletion(agentId);
+    try {
+      await releaseForeignHelpersOf(projectPath, agentId);
+      await removeDeletedAgentChat(agentId);
+    } finally {
+      await afterDeletion(agentId);
+    }
+  } else {
+    await releaseForeignHelpersOf(projectPath, agentId);
   }
   return { ok: true, message: 'Removed from agents list (files left on disk)', ...(agent?.branch && { branch: { status: 'kept' as const, reason: 'worktree kept' } }) };
 }

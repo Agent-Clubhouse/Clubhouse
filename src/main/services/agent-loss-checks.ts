@@ -15,7 +15,7 @@ import { execGitFileAsync } from './agent-git';
 import { agentScratchDir, existingScratchDirectory, sameScratchDirectory, type ScratchDirectory } from './agent-scratch';
 import { scratchInUse } from './agent-scratch-cleanup';
 import { uncommittedPorcelain } from './clubhouse-owned-files';
-import { assertDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
+import { assertDeleteReview, hasDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
 import { pathExists } from './fs-utils';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
@@ -502,7 +502,8 @@ async function scratchWorkAtRisk(worktree: ScratchWorktree, gitRoot: string, doo
  * before each removal. One with work, locked, or that can't be checked or
  * removed stays and is logged. Never `--force`, never `worktree prune` (it
  * would reach worktrees elsewhere), never a branch. Only return a directory
- * eligible for further cleanup when nothing was kept or failed.
+ * eligible for further cleanup when nothing was kept or failed. A reviewed
+ * delete whose approval lapses before the empty folder is removed is thrown to.
  */
 export async function removeScratchWorktrees(
   projectPath: string, agent: DurableAgentConfig,
@@ -558,6 +559,14 @@ export async function removeScratchWorktrees(
   try {
     if (!await sameScratchDirectory(scratch) || scratchInUse(scratch, projectPath)) return;
     if ((await fsp.readdir(dir)).length) return scratch;
+  } catch (err) {
+    // telemetry-exempt: best effort only, nothing more will be removed.
+    kept(dir, errorText(err));
+    return;
+  }
+  // Outside the catches, so a refusal ends the delete. Nothing is awaited between this and the removal.
+  if (hasDeleteReview()) noteDeleteReviewEffect();
+  try {
     assertRemoteManagementAuthority();
     await fsp.rmdir(dir);
   } catch (err) {

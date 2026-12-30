@@ -572,6 +572,22 @@ describe('disposeHelper', () => {
     expect(mocks.removeAgentWorktree).not.toHaveBeenCalled();
   });
 
+  it('retires access after disposal even if scratch cleanup loses approval', async () => {
+    const agent = makeAgent({ id: 'h1', name: 'Alpha' });
+    mocks.readAgents.mockResolvedValue([agent]);
+    mocks.peekDurableConfigs.mockResolvedValue([agent]);
+    mocks.removeScratchWorktrees.mockResolvedValueOnce(SCRATCH);
+    mocks.cleanAgentScratch.mockRejectedValueOnce(new Error('approval expired'));
+    const result = await disposeHelper(PROJECT, 'h1');
+    expect(result).toMatchObject({ ok: false, message: 'approval expired' });
+    expect(mocks.writeAgents).toHaveBeenCalledOnce();
+    expect(agent.disposedAt).toEqual(expect.any(String));
+    expect(mocks.dropGrantRequestsFor).toHaveBeenCalledWith('h1');
+    expect(mocks.helpersEnded).toHaveBeenCalledWith(['h1']);
+    expect(mocks.forgetDelivery).toHaveBeenCalledWith('h1');
+    expect(mocks.afterDeletion).toHaveBeenCalledExactlyOnceWith('h1');
+  });
+
   it('executes full disposal lifecycle in order and records forced=false when clean (even if force=true)', async () => {
     const order: string[] = [];
     const agent = makeAgent({ id: 'h1', name: 'Alpha' });

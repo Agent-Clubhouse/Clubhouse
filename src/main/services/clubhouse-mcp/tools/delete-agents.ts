@@ -226,7 +226,9 @@ async function execute(caller: string, args: Record<string, unknown>, plan: Plan
         checkWorktree: true, forceWorktree: row.review.force, forceHelpers: row.review.force,
       }), () => { effects = true; }, checkCurrent);
       effects ||= !!deleted.helpers?.helperIds?.length || !!deleted.stoppedQuickAgents?.length;
-      receipts.push({ ...base, status: deleted.ok ? 'done' : effects ? 'failed' : refusal || isDeleteRefusal(deleted) ? 'refused' : 'failed', reason: refusal ?? deleted.message, ...(effects && { effectsStarted: true }), result: deleted });
+      // The file operation may have appended recovery advice to the approval refusal.
+      const reason = effects && refusal && deleted.message?.startsWith(`${refusal} `) ? deleted.message : refusal ?? deleted.message;
+      receipts.push({ ...base, status: deleted.ok ? 'done' : effects ? 'failed' : refusal || isDeleteRefusal(deleted) ? 'refused' : 'failed', reason, ...(effects && { effectsStarted: true }), result: deleted });
     } catch (error) {
       // telemetry-exempt: an individual failure never silently skips the remaining targets.
       receipts.push({ ...base, status: !effects && refusal ? 'refused' : 'failed', reason: errorText(error), ...(effects && { effectsStarted: true }) });
