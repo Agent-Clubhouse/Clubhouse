@@ -150,6 +150,9 @@ async function worktreeToSave(projectPath: string, agentId: string): Promise<Del
   return { agent, wt };
 }
 
+// The work is saved by now, so a folder that went to the Trash needs no mention. One that stayed does.
+const withKeptFolder = (message: string, { note, kept }: { note?: string; kept?: true }) => kept ? `${message}. ${note}` : message;
+
 async function deleteCommitAndPushGuardedInner(projectPath: string, agentId: string): Promise<DeleteResult> {
   const target = await worktreeToSave(projectPath, agentId);
   if ('ok' in target) return target;
@@ -165,8 +168,8 @@ async function deleteCommitAndPushGuardedInner(projectPath: string, agentId: str
     return { ok: false, message: saveRefusedMessage(err.message || 'Failed to commit') };
   }
 
-  await deleteDurable(projectPath, agentId);
-  return { ok: true, message: savedDeleteMessage(saved) };
+  const folder = await withFolderNote(() => deleteDurable(projectPath, agentId));
+  return { ok: true, message: withKeptFolder(savedDeleteMessage(saved), folder) };
 }
 
 /**
@@ -240,8 +243,8 @@ async function deleteWithCleanupBranchGuardedInner(projectPath: string, agentId:
     return { ok: false, message: saveRefusedMessage(err.message || 'Failed to create cleanup branch', where) };
   }
 
-  await deleteDurable(projectPath, agentId);
-  return { ok: true, message: savedDeleteMessage(saved, cleanupBranch) };
+  const folder = await withFolderNote(() => deleteDurable(projectPath, agentId));
+  return { ok: true, message: withKeptFolder(savedDeleteMessage(saved, cleanupBranch), folder) };
 }
 
 async function deleteSaveAsPatchGuardedInner(projectPath: string, agentId: string, savePath: string): Promise<DeleteResult> {
@@ -266,9 +269,9 @@ async function deleteForceGuardedInner(projectPath: string, agentId: string): Pr
   try {
     const agent = await getDurableConfig(projectPath, agentId);
     let branch: DeleteResult['branch'];
-    const { note } = await withFolderNote(() => deleteDurable(projectPath, agentId, (value) => { branch = value; }, true));
+    const { note, kept } = await withFolderNote(() => deleteDurable(projectPath, agentId, (value) => { branch = value; }, true));
     const done = note ? `Deleted the agent. ${note}` : agent?.worktreePath ? 'Deleted the agent and its worktree' : 'Deleted the agent';
-    return { ok: true, message: done, ...(branch && { branch }), ...(note && { folderNote: note }) };
+    return { ok: true, message: done, ...(branch && { branch }), ...(note && { folderNote: note }), ...(kept && { folderKept: true as const }) };
   } catch (err: any) {
     // telemetry-exempt: the caller receives a refusal, never raw diagnostics on a reviewed delete.
     return { ok: false, message: hasDeleteReview() ? reviewedDeleteMessage(err) : err.message || 'Failed to force delete',

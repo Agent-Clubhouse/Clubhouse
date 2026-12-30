@@ -15,7 +15,7 @@ import { deleteReviewFingerprint } from './delete-review-state';
 import { getControllerHelperWorktreePath, getDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
 import { projectGitEnv } from './project-git-env';
 
-vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => root }, shell: { trashItem: vi.fn() } }));
+vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => root }, shell: { trashItem: async (file: string) => { const fs = await import('node:fs'); fs.renameSync(file, fs.mkdtempSync(`${root}-trash-`) + '/item'); } } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./log-failure', () => ({ logFailure: vi.fn() }));
 /** Lets a test stand in for one Git answer; with no interception every call reaches the installed Git. */

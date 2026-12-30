@@ -6,7 +6,8 @@ import { agentFolderIdentity, agentFolderKind, pinAgentStorage, reviewPlainAgent
  */
 import { shell } from 'electron';
 import {
-  folderRemoval, isFolderLink, LINK_ONLY, noteFolder, projectFolderHome, removeAgentFolder, type FolderHome, type FolderRemoval,
+  folderRemoval, holdsUnsaved, isFolderLink, LEFT_IN_PLACE, LINK_ONLY, noteFolder, projectFolderHome, removeAgentFolder, TRASHED_UNSAVED,
+  TrashFailedError, type FolderHome, type FolderRemoval,
 } from './agent-folder-removal';
 import { FolderInspectionRefusal, GIT_REMOVAL_RECOVERY, hasUnverifiedHelperTarget, INTERRUPTED_HELPER_TARGET, TRASH_RECOVERY } from './agent-errors';
 import { assertHandoffControlAuthority } from './handoff-control-authority';
@@ -955,8 +956,11 @@ async function removeAgentWorktreeFiles(
         if (reviewed) {
           await checkDeleteReviewCheckout(projectPath, agentId, pinned, () => assertDeleteReview(projectPath, agentId));
         }
+        const force = deleteReviewForceAllowed();
+        // Force never erases unsaved files: the folder goes to the Trash instead. A saved patch already holds them.
+        const toTrash = force && !patch && await holdsUnsaved(worktreePath);
         // One --force still honors locks. Otherwise Git checks for changes, including untracked files.
-        const args = deleteReviewForceAllowed()
+        const args = force
           ? ['worktree', 'remove', '--force', '--', worktreePath]
           : ['-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', '--', worktreePath];
         pinned.assertCurrent();
@@ -965,11 +969,22 @@ async function removeAgentWorktreeFiles(
         pinned.assertCurrent();
         if (patch) patch.removalAttempted = true;
         submitted = true;
-        await execGitFileAsync(args, gitRoot);
+        if (toTrash) {
+          await removeAgentFolder(gitRoot, worktreePath,
+            { home: folderHome(projectPath, agent), permanent: false, authorize: pinned.assertCurrent.bind(pinned) });
+          noteFolder(TRASHED_UNSAVED);
+        } else await execGitFileAsync(args, gitRoot);
         noteDeleteReviewProgress('checkout');
       });
     } catch (error) {
       if (!submitted) throw error;
+      // The Trash would not take it. Nothing is erased: the folder stays, listed as a leftover once its agent is
+      // gone. A controller helper's folder is in no list, so its record stays too.
+      if (error instanceof TrashFailedError) {
+        if (agent.controllerHelper) throw error;
+        noteFolder(LEFT_IN_PLACE, true);
+        return agent.branch ? { status: 'kept', reason: 'its folder was kept' } : undefined;
+      }
       // Git may already have removed files by the time authority lapses.
       try {
         assertHandoffControlAuthority();

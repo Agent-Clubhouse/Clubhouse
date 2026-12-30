@@ -62,6 +62,10 @@ vi.mock('./fs-utils', () => ({ pathExists: mocks.pathExists }));
 vi.mock('./git-service', () => ({ isInsideGitRepo: mocks.isInsideGitRepo }));
 vi.mock('../telemetry/workspace', () => ({ stepUnderFlow: mocks.stepUnderFlow }));
 vi.mock('./clubhouse-owned-files', () => ({ uncommittedChanges: mocks.uncommittedChanges }));
+// The mocked Git answers every call alike; the real check is covered in agent-folder-removal.git.test.ts.
+vi.mock('./agent-folder-removal', async importOriginal => ({
+  ...await importOriginal<typeof import('./agent-folder-removal')>(), holdsUnsaved: async () => false,
+}));
 vi.mock('./clubhouse-delivered-files', () => ({
   assertSameWorktree: mocks.assertSameWorktree,
   forgetDeliveredFiles: mocks.forgetDeliveredFiles,

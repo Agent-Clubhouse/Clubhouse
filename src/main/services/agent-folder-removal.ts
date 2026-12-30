@@ -1,6 +1,7 @@
 /**
  * Removing an agent folder by moving it whole to the Trash, so nothing needs to be listed or measured first and
- * late edits can be restored.
+ * late edits can be restored. A delete a person confirmed always moves the folder. Any other removal moves it
+ * when Git would otherwise be forced to erase uncommitted files.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { lstatSync, realpathSync } from 'node:fs';
@@ -11,6 +12,7 @@ import type { DeleteResult } from '../../shared/types';
 import { FolderInspectionRefusal } from './agent-errors';
 import { execGitFileAsync } from './agent-git';
 import { agentsDir } from './agent-worktree-plan';
+import { uncommittedChanges } from './clubhouse-owned-files';
 import { findGitCommonDir } from './git-repo';
 import { appLog } from './log-service';
 
@@ -19,22 +21,26 @@ export interface FolderRemoval {
   person?: { /** The agent whose folder is erased, after the Trash would not take it. */ eraseAgentId?: string };
   /** What happened to the folder, for the result's message. */
   note?: string;
+  /** The folder is still on disk after its agent is gone. */
+  kept?: true;
 }
 
 export const folderRemoval = new AsyncLocalStorage<FolderRemoval>();
 
+export const TRASHED_UNSAVED = 'Its folder had uncommitted files, so it was moved to the Trash.';
+export const LEFT_IN_PLACE = "Its folder couldn't be moved to the Trash, so it was kept. Delete it in Clubhouse under Project Settings > Agent folders.";
 export const LINK_ONLY = 'Its folder was a link, so only the link was removed. What it pointed to was not touched, and the branch was kept.';
 
-export function noteFolder(note: string): void {
+export function noteFolder(note: string, kept?: true): void {
   const removal = folderRemoval.getStore();
-  if (removal) removal.note = note;
+  if (removal) Object.assign(removal, { note }, kept && { kept });
 }
 
 /** Run a delete and report what it noted about the folder. */
-export async function withFolderNote<T>(run: () => Promise<T>): Promise<{ result: T; note?: string }> {
+export async function withFolderNote<T>(run: () => Promise<T>): Promise<{ result: T; note?: string; kept?: true }> {
   const removal = folderRemoval.getStore() ?? {};
   const result = await folderRemoval.run(removal, run);
-  return { result, note: removal.note };
+  return { result, note: removal.note, kept: removal.kept };
 }
 
 export const TRASH_FAILED = "Clubhouse couldn't move this folder to the Trash, so it was not deleted.";
@@ -68,6 +74,31 @@ function ownAgentFolder({ root, within }: FolderHome, folder: string): string {
     // telemetry-exempt: filesystem errors name paths; the fixed refusal is thrown below.
   }
   throw new FolderInspectionRefusal(OUTSIDE);
+}
+
+/**
+ * Whether a forced Git removal would erase something for good: uncommitted files, or submodule repositories in
+ * Git's record. When Git can't say, it counts as yes.
+ */
+export async function holdsUnsaved(worktreePath: string): Promise<boolean> {
+  try {
+    if ((await uncommittedChanges(worktreePath)).length) return true;
+    const record = (await execGitFileAsync(['rev-parse', '--absolute-git-dir'], worktreePath)).trim();
+    return await hasEntries(path.join(record, 'modules'));
+  } catch {
+    // telemetry-exempt: the folder is moved to the Trash instead, which loses nothing.
+    return true;
+  }
+}
+
+async function hasEntries(dir: string): Promise<boolean> {
+  try {
+    return !!(await fsp.readdir(dir))?.length;
+  } catch (error) {
+    // telemetry-exempt: no such folder is the usual answer.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
 }
 
 interface GitRecord { dir: string; checkout: string }

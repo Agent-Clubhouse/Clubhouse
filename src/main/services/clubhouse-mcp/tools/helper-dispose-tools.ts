@@ -7,8 +7,8 @@
  *   merged or copied) on the helper's config. It never disposes.
  * - dispose_helper always runs the delete status checks (#2241). If work would
  *   be lost it changes nothing and returns the facts as a held result, and the
- *   orchestrator decides. `force` overrides uncommitted and unpushed work, but
- *   never a check that couldn't run or a creation another window owns. Under
+ *   orchestrator decides. `force` overrides uncommitted and unpushed work (a
+ *   folder with uncommitted files goes to the Trash, not erased), but never a check that couldn't run or a creation another window owns. Under
  *   the "ask-everything" control level nothing is disposed here: the request
  *   goes to the user (force is refused).
  *
@@ -433,7 +433,7 @@ export function registerHelperDisposeTools(): void {
         'A pushed remote branch is never deleted. Clubhouse checks first for uncommitted files, ' +
         'unpushed commits and unmerged commits. If work would be lost, nothing changes and the result ' +
         'has status "held" with the facts; decide whether to save the work, ask the user, or call ' +
-        'again with force: true. force overrides lost work, never a check that couldn\'t run. ' +
+        'again with force: true. force overrides lost work, never a check that couldn\'t run; a folder with uncommitted files goes to the Trash. ' +
         'If the user asked to approve everything, the request goes to the user and force is refused.',
       inputSchema: objectSchema({
         helper: stringField('The helper\'s agent id or name. Only your own direct helpers.'),

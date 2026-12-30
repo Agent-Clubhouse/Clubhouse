@@ -1,4 +1,5 @@
 // Stub for electron module so main-process services can be imported in tests
+import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -80,6 +81,11 @@ export const shell = {
   openExternal: async () => {},
   openPath: async () => ({ error: '' }),
   showItemInFolder: () => {},
+  // Moves to a throwaway folder, as the real call moves to the Trash.
+  trashItem: async (file: string) => {
+    const trash = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-test-trash-'));
+    fs.renameSync(file, path.join(trash, path.basename(file)));
+  },
 };
 
 export const nativeImage = {

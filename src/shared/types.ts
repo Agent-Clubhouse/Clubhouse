@@ -2067,11 +2067,14 @@ export interface DeleteResult {
   trashFailed?: true;
   /** What happened to the folder when it was not simply erased. Already part of `message`. */
   folderNote?: string;
+  /** The folder is still on disk, for the leftover folders list. */
+  folderKept?: true;
 }
 
 /**
  * How a durable agent is deleted: what happens to its worktree and branch. `trash` and `erase` mean a person saw
- * the unsaved work and confirmed deleting it all.
+ * the unsaved work and confirmed deleting it all; `force` moves a folder with uncommitted files to the Trash
+ * instead of erasing them, since no person confirmed that way.
  */
 export type AgentDeleteMode = 'commit-push' | 'cleanup-branch' | 'save-patch' | 'force' | 'unregister' | 'trash' | 'erase';
 

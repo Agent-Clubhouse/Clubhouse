@@ -8,7 +8,8 @@ function Target({ target, remove }: { target: DeleteAgentReviewTarget; remove: b
     <p>{target.worktreePath ? `${remove ? 'Remove' : 'Keep'} ${target.worktreePath}.` : 'No own worktree.'} {target.branch ? remove && target.worktreePath ? `Remove branch ${target.branch} only if Clubhouse owns it and the existing branch safety checks allow it. Otherwise keep it.` : `Keep branch ${target.branch}.` : 'No recorded branch.'}</p>
     {work?.checkError && <p>Could not check its work. {work.checkError}</p>}
     {work && <p>{work.uncommittedFiles.length} uncommitted {work.uncommittedFiles.length === 1 ? 'file' : 'files'} and {work.unpushedCommits.length} unpushed {work.unpushedCommits.length === 1 ? 'commit' : 'commits'}{remove ? ' at risk when removed' : ' stay on disk'}.</p>}
-    {work && (work.uncommittedFiles.length > 0 || work.unpushedCommits.length > 0) && <details>
+    {remove && !!work?.uncommittedFiles.length && <p className="text-ctp-error">The uncommitted files listed here will be deleted: the folder is moved to the Trash.</p>}
+    {work && (work.uncommittedFiles.length > 0 || work.unpushedCommits.length > 0) && <details open={remove}>
       <summary className="cursor-pointer">Review work</summary>
       <ul className="pl-4 list-disc">
         {work.uncommittedFiles.map((file, index) => <li key={`file-${index}`}>{file.path} ({file.status}{file.hiddenByGit ? `, hidden by Git: ${file.hiddenByGit}` : ''})</li>)}

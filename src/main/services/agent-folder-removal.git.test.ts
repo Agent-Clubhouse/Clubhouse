@@ -29,7 +29,8 @@ vi.mock('./agent-system', () => ({ resolveOrchestrator: vi.fn() }));
 vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
 
 import { clearAgentConfigCache, deleteForce, flushAllAgentConfigs, getWorktreeStatus } from './agent-config';
-import { deleteLeftoverFolder, folderRemoval, lastChanged, LINK_ONLY, TRASH_FAILED } from './agent-folder-removal';
+import { deleteLeftoverFolder, folderRemoval, lastChanged, LEFT_IN_PLACE, LINK_ONLY, TRASH_FAILED, TRASHED_UNSAVED } from './agent-folder-removal';
+import { disposeHelper } from './agent-helper-dispose';
 import type { DurableAgentConfig } from '../../shared/types';
 
 const ID = 'durable_1_trashme';
@@ -244,5 +245,50 @@ describe('a delete no person confirmed', () => {
     expect(result).toEqual({ ok: true, message: 'Deleted the agent and its worktree', branch: { status: 'removed' } });
     expect(fs.existsSync(wt)).toBe(false);
     expect(fs.readdirSync(trash.dir)).toEqual([]);
+  });
+
+  it('moves uncommitted files to the Trash instead of erasing them', async () => {
+    write('draft.txt', 'draft\n');
+    write('README.md', 'changed\n');
+
+    const result = await deleteForce(project, ID);
+
+    expect(result).toMatchObject({ ok: true, message: `Deleted the agent. ${TRASHED_UNSAVED}` });
+    expect(fs.readFileSync(path.join(trashed()!, 'draft.txt'), 'utf-8')).toBe('draft\n');
+    expect(fs.readFileSync(path.join(trashed()!, 'README.md'), 'utf-8')).toBe('changed\n');
+    expect(registered()).toBe(false);
+    expect(await agentRow()).toBeUndefined();
+  });
+
+  it('moves a folder with submodule repositories to the Trash, along with them', async () => {
+    const record = git(['rev-parse', '--absolute-git-dir'], wt);
+    fs.mkdirSync(path.join(record, 'modules', 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(record, 'modules', 'lib', 'HEAD'), 'ref: refs/heads/main\n');
+
+    expect(await deleteForce(project, ID)).toMatchObject({ ok: true, folderNote: TRASHED_UNSAVED });
+    const moved = fs.readdirSync(trash.dir).map(item => path.join(trash.dir, item, path.basename(record), 'modules', 'lib', 'HEAD'));
+    expect(moved.some(fs.existsSync)).toBe(true);
+    expect(registered()).toBe(false);
+  });
+
+  it('keeps the folder, never erasing it, when the Trash refuses', async () => {
+    write('draft.txt', 'draft\n');
+    trash.works = false;
+
+    const result = await deleteForce(project, ID);
+
+    expect(result).toMatchObject({ ok: true, message: `Deleted the agent. ${LEFT_IN_PLACE}`, folderKept: true, branch: { status: 'kept' } });
+    expect(fs.readFileSync(path.join(wt, 'draft.txt'), 'utf-8')).toBe('draft\n');
+    expect(await agentRow()).toBeUndefined();
+    expect(branchExists()).toBe(true);
+  });
+
+  it('moves a forced helper disposal to the Trash and says so', async () => {
+    write('draft.txt', 'draft\n');
+
+    const result = await disposeHelper(project, ID, { force: true });
+
+    expect(result).toMatchObject({ ok: true, message: `Deleted. ${TRASHED_UNSAVED}` });
+    expect(fs.readFileSync(path.join(trashed()!, 'draft.txt'), 'utf-8')).toBe('draft\n');
   });
 });

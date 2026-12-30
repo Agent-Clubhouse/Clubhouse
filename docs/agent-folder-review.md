@@ -36,4 +36,6 @@ If removing a parent is blocked by a helper, review the named helper and back up
 
 If the Trash move fails, for example on a drive without a Trash, Clubhouse says so and deletes nothing. It can then delete the folder permanently after a second confirmation. If the folder has been replaced by a link, only the link is removed and what it points to is not touched.
 
+A delete that no person confirms this way, such as one an agent runs or automatic helper cleanup, also never erases uncommitted files: a folder that has them is moved to the Trash. If it can't be moved there, the folder is kept and shows up in the leftover folders list.
+
 On a paired computer running an older Clubhouse, deleting erases the folder as before.
