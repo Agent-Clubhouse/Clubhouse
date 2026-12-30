@@ -315,7 +315,8 @@ it('shows an empty response as a quiet notice rather than a failed turn (#3284)'
   const end: TurnEndItem = { id: 'end:s:2', sessionId: 's', seq: 2, ts: 2, kind: 'turn_end', stopReason: 'end_turn' };
   render(<><NoticeRow item={notice} /><TurnFooter item={end} turnNumber={1} capabilities={null} /></>);
   expect(screen.getByTestId('chat-notice').textContent).toBe('No response');
-  expect(screen.getByTestId('chat-notice').className).toContain('text-ctp-overlay1');
+  expect(screen.getByText('No response')).toHaveClass('text-ctp-secondary-text');
+  expect(screen.getByTestId('chat-turn-footer')).toHaveClass('text-ctp-muted-text');
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.queryByText('Turn failed')).toBeNull();
 });

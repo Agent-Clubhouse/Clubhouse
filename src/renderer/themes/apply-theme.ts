@@ -1,5 +1,6 @@
 import type { HljsColors, ThemeColors, ThemeDefinition } from '../../shared/types';
-import { gradientBackdrops, withCompletePalette } from '../../shared/theme-colors';
+import { checkedGradients, gradientBackdrops, withCompletePalette } from '../../shared/theme-colors';
+import { isAuthoredPairPalette } from '../../shared/theme-pairs';
 import { caretColor, onAccentColor, placeholderColor, selectionColors, toolLinkColor } from './theme-contrast';
 
 export function hexToRgbChannels(hex: string): string {
@@ -32,7 +33,7 @@ const HLJS_KEYS = [
 ] as const satisfies readonly (keyof HljsColors)[];
 
 /** RGB channels shared by the root and scoped themes. Only the mascot tints are optional. */
-function colorVars(theme: ThemeDefinition): Record<string, string | undefined> {
+function colorVars(theme: ThemeDefinition, authoredPair: boolean): Record<string, string | undefined> {
   const { colors, type, gradients } = theme;
   const stops = gradientBackdrops(gradients?.background, colors.base);
   const selection = selectionColors(colors);
@@ -41,6 +42,8 @@ function colorVars(theme: ThemeDefinition): Record<string, string | undefined> {
     // Text on accent-filled buttons and tiles (#3086).
     '--ctp-on-accent': onAccentColor(colors),
     '--ctp-tool-link': toolLinkColor(colors, stops),
+    '--ctp-muted-text': authoredPair ? colors.subtext0 : colors.overlay0,
+    '--ctp-secondary-text': authoredPair ? colors.subtext1 : colors.overlay1,
     // Derived renderer-only tokens guaranteed to clear WCAG contrast floors on every input backdrop.
     '--ctp-placeholder': placeholderColor(colors, stops),
     '--ctp-caret': caretColor(colors, type, stops),
@@ -85,12 +88,15 @@ export interface ApplyThemeOptions {
 /** The root CSS variables for `theme`; an undefined one is to be cleared. */
 function rootVars(theme: ThemeDefinition, experimentalGradients: boolean): Record<string, string | undefined> {
   // A saved or synced theme can predate a colour role and bypass registration.
-  const active = withCompletePalette(theme, experimentalGradients);
+  const authored = isAuthoredPairPalette(theme);
+  const active = authored
+    ? { ...theme, gradients: experimentalGradients ? checkedGradients(theme.gradients, theme.colors.base) : undefined }
+    : withCompletePalette(theme, experimentalGradients);
   // The theme's own fonts and gradients apply only while the feature is on.
   const extras = experimentalGradients ? active : undefined;
   return {
     'color-scheme': theme.type === 'light' ? 'light' : 'dark',
-    ...colorVars(active),
+    ...colorVars(active, authored),
     ...Object.fromEntries(HLJS_KEYS.map((key) => [`--hljs-${key}`, active.hljs[key]])),
     ...SHADOW_VARS[theme.type],
     '--theme-font-ui': extras?.fonts?.ui || undefined,
@@ -142,7 +148,8 @@ export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions):
 
 /** Generate CSS variable overrides as a React style object for scoped theme application (zones). */
 export function themeToStyleVars(theme: ThemeDefinition): Record<string, string> {
-  const zone = withCompletePalette(theme, false);
+  const authored = isAuthoredPairPalette(theme);
+  const zone = authored ? { ...theme, gradients: undefined } : withCompletePalette(theme, false);
   const { colors } = zone;
   // React expects camelCase style properties (`colorScheme`, `accentColor`), whereas
   // custom properties (`--*`) keep their hyphenated names. Defaults that follow text
@@ -150,7 +157,8 @@ export function themeToStyleVars(theme: ThemeDefinition): Record<string, string>
   const vars = {
     colorScheme: theme.type === 'light' ? 'light' : 'dark',
     accentColor: caretColor(colors, theme.type),
-    ...colorVars(zone),
+    ...colorVars(zone, authored),
+    ...(authored ? Object.fromEntries(HLJS_KEYS.map((key) => [`--hljs-${key}`, zone.hljs[key]])) : {}),
     '--brand-codex': hexToRgbChannels(colors.brandCodex ?? colors.text),
   };
   return Object.fromEntries(Object.entries(vars).filter((entry): entry is [string, string] => entry[1] !== undefined));

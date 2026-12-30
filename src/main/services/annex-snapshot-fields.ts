@@ -21,7 +21,8 @@ import { mobileProjectLinks } from './mobile-project-links';
 import { resolveOrchestrationPolicies } from './orchestration-policy';
 import { getProjectState, isProjectStateReady } from './project-state-store';
 import { getProviderRecovery } from './provider-recovery';
-import { resolveThemeSide, themeSidePalette } from '../../shared/theme-pairs';
+import { checkedGradients } from '../../shared/theme-colors';
+import { selectedThemeSide, themeSidePalette } from '../../shared/theme-pairs';
 import { isGraduatedFlagOn } from '../../shared/graduated-flags';
 import { getSettings as getExperimentalSettings } from './experimental-settings';
 import { bootThemePack } from './theme-migration';
@@ -30,13 +31,20 @@ import * as themeService from './theme-service';
 /** The selected theme, with the renderer's synced colors for plugin and custom themes. */
 function getAnnexTheme(): AnnexTheme {
   const { themeId, themeType, paired } = themeService.getSettings();
-  const reference = paired?.pairId ? resolveThemeSide(paired.pairId, paired.side) : undefined;
+  const reference = selectedThemeSide(themeId, paired);
+  const gradientsOn = isGraduatedFlagOn(getExperimentalSettings(), 'themeGradients');
+  if (reference?.palette) {
+    // Authored sides are complete, like the built-ins. Keep their chosen emphasis on phones.
+    const { colors, terminal } = reference.palette;
+    const gradients = gradientsOn ? checkedGradients(reference.palette.gradients, colors.base) : undefined;
+    return { colors, terminal, ...(gradients ? { gradients } : {}) };
+  }
   const builtin = reference && THEMES[reference.id];
-  const palette = builtin && reference?.colorOverrides ? themeSidePalette(reference, builtin) : undefined;
+  const palette = reference && builtin && reference.colorOverrides ? themeSidePalette(reference, builtin) : undefined;
   const active = getActiveTheme();
   const runtime = active?.provisional ? (active.id === themeId ? bootThemePack(themeId) : undefined) : active;
   const synced = palette ?? (paired && Object.prototype.hasOwnProperty.call(THEMES, themeId) ? null : runtime);
-  if (!isGraduatedFlagOn(getExperimentalSettings(), 'themeGradients')) {
+  if (!gradientsOn) {
     return resolveAnnexTheme(themeId, synced, THEMES, themeType, false);
   }
   return resolveAnnexTheme(themeId, synced, THEMES, themeType);

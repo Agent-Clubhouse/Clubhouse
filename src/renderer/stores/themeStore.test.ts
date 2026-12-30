@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { THEME_PREVIEW_CHANGED_MESSAGE } from '../../shared/theme-pairs';
+import { THEME_PREVIEW_CHANGED_MESSAGE, resolveThemeSide, themeSidePalette } from '../../shared/theme-pairs';
 import type { ThemeId, ThemeDefinition } from '../../shared/types';
 
 // ---------- mock applyTheme before importing store ----------
@@ -59,7 +59,39 @@ describe('themeStore', () => {
       theme: THEMES['catppuccin-mocha'],
       experimentalGradients: true,
       manifestPending: false,
+      paired: undefined,
     });
+  });
+
+  it('applies a changed pair under the same ID and keeps pop-outs on the host palette', async () => {
+    const original = THEMES.seattle;
+    const authored = themeSidePalette(resolveThemeSide('golden-hour', 'dark')!, original);
+    const select = (pairId: string) => ({
+      themeId: 'seattle',
+      paired: { pairId, appearance: 'dark', side: 'dark' },
+    });
+    mockApp.getTheme.mockResolvedValueOnce(select('daffodil')).mockResolvedValueOnce(select('golden-hour'));
+    await getState().loadTheme();
+    expect(getState().theme).toBe(original);
+    await getState().loadTheme();
+    expect(getState().theme).toBe(authored);
+    expect(mockApp.syncActiveTheme).toHaveBeenLastCalledWith(expect.objectContaining({
+      id: 'seattle', colors: authored.colors, terminal: authored.terminal,
+    }));
+    const bridge = window.clubhouse as unknown as { window?: { isPopout: () => boolean } };
+    const previous = bridge.window;
+    bridge.window = { isPopout: () => true };
+    try {
+      mockApp.getTheme.mockResolvedValueOnce(select('golden-hour'));
+      await getState().loadTheme();
+      expect(applyTheme).toHaveBeenLastCalledWith(authored, { experimentalGradients: true, persistCache: false });
+      expect(mockApp.syncActiveTheme).toHaveBeenCalledTimes(2);
+    } finally {
+      bridge.window = previous;
+    }
+    mockApp.getTheme.mockResolvedValueOnce({ themeId: 'seattle' });
+    await getState().loadTheme();
+    expect(getState().theme).toBe(original);
   });
 
   // ---- the setting ----

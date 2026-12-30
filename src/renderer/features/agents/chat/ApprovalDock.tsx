@@ -138,7 +138,7 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
     <div className="flex items-center gap-2.5 font-semibold text-[13.5px] text-ctp-text min-w-0">
       <Ico className={plan ? 'text-ctp-accent' : 'text-ctp-warning'} />
       <span className="break-words min-w-0">{request.title}</span>
-      {queueSize > 1 && <span className="ml-auto text-[11.5px] font-normal text-ctp-overlay1 whitespace-nowrap">1 of {queueSize}</span>}
+      {queueSize > 1 && <span className="ml-auto text-[11.5px] font-normal text-ctp-secondary-text whitespace-nowrap">1 of {queueSize}</span>}
     </div>
   );
   // Paths read best in monospace; the prose reasons Claude and Codex send don't. A request with a preview lists paths.
@@ -172,9 +172,9 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
         className={`flex items-center gap-2.5 ${full ? 'min-h-[30px] py-1' : 'h-[30px]'} px-2 rounded-md text-[12.5px] text-left disabled:opacity-50 min-w-0 ${isPrimary ? 'bg-surface-0 text-ctp-text ring-1 ring-surface-1' : 'text-ctp-subtext1 hover:bg-surface-0/60'}`}
         data-option-kind={opt.kind}
       >
-        <span className="w-[18px] h-[18px] rounded bg-ctp-crust grid place-items-center text-[11px] text-ctp-overlay1 flex-shrink-0">{i + 1}</span>
+        <span className="w-[18px] h-[18px] rounded bg-ctp-crust grid place-items-center text-[11px] text-ctp-secondary-text flex-shrink-0">{i + 1}</span>
         <span className={full ? 'break-words' : 'truncate'}>{opt.label}</span>
-        {opt.scope && <span className={`font-mono text-[11px] text-ctp-overlay1 ${full ? 'break-all' : 'truncate'}`}>{opt.scope}</span>}
+        {opt.scope && <span className={`font-mono text-[11px] text-ctp-secondary-text ${full ? 'break-all' : 'truncate'}`}>{opt.scope}</span>}
         {!dirty && isPrimary && <Key>⏎</Key>}
         {!dirty && opt === reject && <Key>Esc</Key>}
       </button>
@@ -240,7 +240,7 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
     />
   );
   const pausedNote = dirty && (
-    <div className="pl-5 text-[11.5px] text-ctp-overlay1" data-testid="chat-permission-shortcuts-paused">
+    <div className="pl-5 text-[11.5px] text-ctp-secondary-text" data-testid="chat-permission-shortcuts-paused">
       Keyboard shortcuts are paused while you have unsent text. Choose an option to answer.
     </div>
   );
@@ -273,7 +273,7 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
   // constant height: the message field (when the provider takes one) and the Allow and Decline row, plus notes while
   // there are any. Every other option the provider offers is in full at the end of the body, directly above the
   // footer, so what an "always allow" grants is always readable by scrolling, and it never moves Allow.
-  const notes = planNotes && <div className="pl-5 flex flex-wrap items-center gap-2 text-xs text-ctp-overlay1" data-testid="chat-permission-notes">{planNotes}</div>;
+  const notes = planNotes && <div className="pl-5 flex flex-wrap items-center gap-2 text-xs text-ctp-secondary-text" data-testid="chat-permission-notes">{planNotes}</div>;
   return (
     <div {...rootProps} className={`${rootClass.replace('gap-2', 'gap-1.5')} min-h-0`}>
       <div className="min-h-[48px] max-h-[calc(min(40vh,320px)-6rem)] flex flex-col gap-2 overflow-y-auto" data-testid="chat-permission-body">
@@ -445,11 +445,11 @@ export function QuestionCard({ request, onAnswer, busy, draft, onDraftChange }: 
                     aria-pressed={on}
                     className={`flex items-center gap-2.5 min-h-[30px] px-2 rounded-md text-[12.5px] text-left disabled:opacity-50 ${on ? 'bg-surface-0 text-ctp-text ring-1 ring-surface-1' : 'text-ctp-subtext1 hover:bg-surface-0/60'}`}
                   >
-                    <span className="w-[18px] h-[18px] rounded bg-ctp-crust grid place-items-center text-[11px] text-ctp-overlay1 flex-shrink-0">{i + 1}</span>
+                    <span className="w-[18px] h-[18px] rounded bg-ctp-crust grid place-items-center text-[11px] text-ctp-secondary-text flex-shrink-0">{i + 1}</span>
                     <span className="flex flex-col min-w-0">
                       <span className="break-words">{o.label}</span>
                       {o.description && (
-                        <span className={`text-[11.5px] text-ctp-overlay1 break-words ${long && !open ? 'line-clamp-2' : ''}`} data-testid="chat-question-description">
+                        <span className={`text-[11.5px] text-ctp-secondary-text break-words ${long && !open ? 'line-clamp-2' : ''}`} data-testid="chat-question-description">
                           {o.description}
                         </span>
                       )}
@@ -460,7 +460,7 @@ export function QuestionCard({ request, onAnswer, busy, draft, onDraftChange }: 
                       type="button"
                       onClick={() => toggleDescription(key)}
                       aria-expanded={open}
-                      className="self-start ml-[36px] text-[11.5px] text-ctp-overlay1 hover:text-ctp-text"
+                      className="self-start ml-[36px] text-[11.5px] text-ctp-secondary-text hover:text-ctp-text"
                     >
                       {open ? 'Show less' : 'Show more'}
                     </button>
@@ -516,9 +516,9 @@ export function QuestionCard({ request, onAnswer, busy, draft, onDraftChange }: 
                   className="flex items-center gap-2.5 min-h-[28px] px-2 -mx-2 rounded-md text-[12.5px] text-left text-ctp-subtext1 hover:bg-surface-0/60"
                   data-testid="chat-question-collapsed"
                 >
-                  <span className="w-[18px] text-center text-[11px] text-ctp-overlay1 flex-shrink-0">{i + 1}</span>
+                  <span className="w-[18px] text-center text-[11px] text-ctp-secondary-text flex-shrink-0">{i + 1}</span>
                   <span className="flex-1 min-w-0 truncate">{q.header ? `${q.header}: ` : ''}{q.prompt}</span>
-                  <span className={`max-w-[40%] truncate flex-shrink-0 ${summary ? 'text-ctp-text' : 'text-ctp-overlay0'}`}>{summary ?? 'Not answered'}</span>
+                  <span className={`max-w-[40%] truncate flex-shrink-0 ${summary ? 'text-ctp-text' : 'text-ctp-muted-text'}`}>{summary ?? 'Not answered'}</span>
                 </button>
               );
             })}
@@ -539,7 +539,7 @@ export function QuestionCard({ request, onAnswer, busy, draft, onDraftChange }: 
               >
                 Previous
               </button>
-              <span className="text-xs text-ctp-overlay1 tabular-nums" data-testid="chat-question-step">{current + 1} of {count}</span>
+              <span className="text-xs text-ctp-secondary-text tabular-nums" data-testid="chat-question-step">{current + 1} of {count}</span>
               <button
                 type="button"
                 disabled={current >= count - 1}

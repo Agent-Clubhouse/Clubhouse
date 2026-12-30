@@ -38,7 +38,7 @@ export function CopyButton({ text, label }: { text: () => string; label: string 
     });
   };
   return (
-    <button type="button" onClick={copy} aria-label={label} className="flex-shrink-0 h-6 px-1.5 text-[11.5px] text-ctp-overlay1 hover:text-ctp-text rounded" data-testid="chat-copy">
+    <button type="button" onClick={copy} aria-label={label} className="flex-shrink-0 h-6 px-1.5 text-[11.5px] text-ctp-secondary-text hover:text-ctp-text rounded" data-testid="chat-copy">
       {copied ? 'Copied' : 'Copy'}
     </button>
   );
@@ -70,12 +70,12 @@ export function ThoughtRow({ item }: { item: ThoughtItem }) {
     <div className="flex flex-col" data-testid="chat-thought">
       <button
         type="button"
-        className="flex items-center gap-2 h-6 text-[12.5px] italic text-ctp-overlay0 hover:text-ctp-subtext0 text-left"
+        className="flex items-center gap-2 h-6 text-[12.5px] italic text-ctp-overlay0 hover:text-ctp-subtext0 text-left group/chat-thought"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
       >
         <BrainIcon className="text-ctp-mauve" />
-        <span>{label}</span>
+        <span className="text-ctp-muted-text group-hover/chat-thought:text-ctp-subtext0">{label}</span>
         {item.text && (open ? <ChevronDown /> : <ChevronRight />)}
       </button>
       {open && item.text && (
@@ -117,7 +117,7 @@ export function NoticeRow({ item, onRestart }: { item: NoticeItem; onRestart?: (
   if (item.running) {
     // In progress (a context compaction): the tool rows' spinner, then the notice it settles into.
     return (
-      <div className="flex items-center gap-2 text-[12px] text-ctp-overlay1" role="status" data-testid="chat-notice" data-code={item.code} data-running="true">
+      <div className="flex items-center gap-2 text-[12px] text-ctp-secondary-text" role="status" data-testid="chat-notice" data-code={item.code} data-running="true">
         <span className="inline-block w-2.5 h-2.5 mx-px rounded-full border-[1.5px] border-surface-1 border-t-ctp-success animate-spin" aria-hidden="true" />
         <span className="min-w-0 wrap-anywhere">{item.message}</span>
       </div>
@@ -130,8 +130,8 @@ export function NoticeRow({ item, onRestart }: { item: NoticeItem; onRestart?: (
       data-code={item.code}
     >
       {SPOKEN_NOTICE_CODES.has(item.code) ? <MicIcon size={13} /> : <AlertIcon size={13} />}
-      <span className="min-w-0 wrap-anywhere">{item.message}</span>
-      {onRestart && <button type="button" onClick={onRestart} className="shrink-0 underline underline-offset-2 hover:text-ctp-text">Restart</button>}
+      <span className={`min-w-0 wrap-anywhere ${item.level === 'warn' ? '' : 'text-ctp-secondary-text'}`}>{item.message}</span>
+      {onRestart && <button type="button" onClick={onRestart} className={`shrink-0 underline underline-offset-2 hover:text-ctp-text ${item.level === 'warn' ? '' : 'text-ctp-secondary-text'}`}>Restart</button>}
     </div>
   );
 }
@@ -180,7 +180,7 @@ export function ErrorRow({ item, timing }: { item: ErrorItem; timing?: { activeS
           <span className="text-ctp-subtext0">{item.willRetry ? 'Retrying…' : hint}</span>
         )}
         {timing && (
-          <span className="text-[11.5px] text-ctp-overlay1" data-testid="chat-error-time">
+          <span className="text-[11.5px] text-ctp-secondary-text" data-testid="chat-error-time">
             {formatWhen(item.ts)}, {formatAgo(item.ts)}{earlier ? '. From a run that has ended.' : ''}
           </span>
         )}
@@ -215,7 +215,7 @@ export function TurnFooter({ item, turnNumber, capabilities }: { item: TurnEndIt
   const failed = item.stopReason === 'error' || item.stopReason === 'refusal' || item.stopReason === 'timeout';
   return (
     <div
-      className="flex flex-wrap gap-x-3.5 gap-y-1 items-center pt-1 border-t border-dashed border-surface-0 text-[11.5px] text-ctp-overlay0 tabular-nums"
+      className="flex flex-wrap gap-x-3.5 gap-y-1 items-center pt-1 border-t border-dashed border-surface-0 text-[11.5px] text-ctp-muted-text tabular-nums"
       data-testid="chat-turn-footer"
       data-stop-reason={item.stopReason}
     >
@@ -255,7 +255,7 @@ export function QuestionRow({ item, error }: { item: QuestionItem; error?: strin
               {state === 'asked' && <span className="ml-auto text-[11.5px] text-ctp-warning whitespace-nowrap">waiting for your answer</span>}
             </div>
             {unanswered ? (
-              <div className="pl-[21px] text-[12px] text-ctp-overlay0">Not answered</div>
+              <div className="pl-[21px] text-[12px] text-ctp-muted-text">Not answered</div>
             ) : answer !== null && (
               <div className="pl-[21px] flex items-baseline gap-2 min-w-0">
                 <span className="font-medium text-ctp-subtext1 flex-shrink-0">Answered</span>

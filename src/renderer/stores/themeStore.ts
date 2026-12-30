@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { ThemeId, ThemeDefinition } from '../../shared/types';
 import { emphasisSourceForSync, withCompletePalette, type SyncedEmphasis } from '../../shared/theme-colors';
-import { THEME_PREVIEW_CHANGED_MESSAGE, resolveThemeSide, themeSidePalette, type PairedAppearance, type ThemeSelectionChange } from '../../shared/theme-pairs';
+import { THEME_PREVIEW_CHANGED_MESSAGE, isAuthoredPairPalette, selectedThemeSide, themeSidePalette, type PairedAppearance, type ThemeSelectionChange } from '../../shared/theme-pairs';
 import { resolveThemeReplacement } from '../../shared/theme-replacements';
 import { getTheme, getAllThemeIds, getAllThemes, BUILTIN_THEMES, onRegistryChange } from '../themes';
 import { applyTheme } from '../themes/apply-theme';
@@ -19,7 +19,8 @@ function syncTitleBarOverlay(theme: ThemeDefinition): void {
 /** Registry themes already include the gradient choice. Resolve again only
  * when the user has switched off a background that influenced the colours. */
 export function activeThemePalette(theme: ThemeDefinition, gradientsOn: boolean): ThemeDefinition {
-  return gradientsOn || !theme.gradients ? theme : withCompletePalette(theme, false);
+  if (gradientsOn || !theme.gradients) return theme;
+  return isAuthoredPairPalette(theme) ? { ...theme, gradients: undefined } : withCompletePalette(theme, false);
 }
 
 /**
@@ -96,8 +97,8 @@ function syncedThemeFor(id: ThemeId, value: unknown): ThemeDefinition | undefine
 }
 
 function pairedPalette(theme: ThemeDefinition, paired?: PairedAppearance): ThemeDefinition {
-  const reference = paired?.pairId ? resolveThemeSide(paired.pairId, paired.side) : undefined;
-  return reference?.id === theme.id ? themeSidePalette(reference, theme) : theme;
+  const reference = selectedThemeSide(theme.id, paired);
+  return reference ? themeSidePalette(reference, theme) : theme;
 }
 
 interface ThemeState {

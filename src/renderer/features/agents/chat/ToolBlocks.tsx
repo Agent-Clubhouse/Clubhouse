@@ -121,7 +121,7 @@ export function ToolRow({ tool }: { tool: ToolCallItem }) {
         <Ico className="text-ctp-overlay1" />
         <span className="font-medium text-ctp-subtext1 flex-shrink-0">{KIND_VERBS[tool.toolKind]}</span>
         <span className="font-mono text-[11.5px] text-ctp-subtext0 truncate min-w-0" title={target}>{target}</span>
-        <span className="ml-auto flex items-center gap-1.5 text-[11.5px] text-ctp-overlay0 whitespace-nowrap"><StatusMeta tool={tool} /></span>
+        <span className="ml-auto flex items-center gap-1.5 text-[11.5px] text-ctp-muted-text whitespace-nowrap"><StatusMeta tool={tool} /></span>
       </div>
       {error && <div className="ml-6 text-[12px] text-ctp-error break-words">{error}</div>}
       <ToolImages media={tool.media} className="ml-6" />
@@ -227,7 +227,7 @@ function DiffBody({ lines }: { lines: DiffLine[] }) {
     <div className="font-mono text-[11.5px] leading-[1.65] py-1 overflow-x-auto">
       {lines.map((l, i) => (
         l.type === 'hunk'
-          ? <div key={i} className="px-3 text-ctp-overlay0">{l.text}</div>
+          ? <div key={i} className="px-3 text-ctp-muted-text">{l.text}</div>
           : (
             <div
               key={i}
@@ -281,7 +281,7 @@ export function DiffCard({ diff, line, status, awaitingApproval = false, open = 
       </CardHeader>
       {open && <DiffBody lines={shown} />}
       {open && lines.length > previewLines && (
-        <button type="button" className="w-full text-[11.5px] text-ctp-overlay1 hover:text-ctp-text py-1 border-t border-surface-0" onClick={() => setExpanded((e) => !e)}>
+        <button type="button" className="w-full text-[11.5px] text-ctp-secondary-text hover:text-ctp-text py-1 border-t border-surface-0" onClick={() => setExpanded((e) => !e)}>
           {expanded ? 'Show less' : `Show all ${lines.length} lines`}
         </button>
       )}
@@ -333,7 +333,7 @@ export function CommandCard({ tool, expansionKey }: { tool: ToolCallItem; expans
       <CardHeader open={open} onToggle={toggle} label={`${open ? 'Collapse' : 'Expand'} command ${shortCommand}`}>
         <TerminalIcon />
         <span className="font-mono text-[11.5px] text-ctp-text truncate min-w-0" title={command}>$ {shortCommand}</span>
-        <span className="ml-auto flex items-center gap-1.5 text-[11.5px] text-ctp-overlay0 whitespace-nowrap">
+        <span className="ml-auto flex items-center gap-1.5 text-[11.5px] text-ctp-muted-text whitespace-nowrap">
           {running ? <><Spin /> running</>
             : awaiting ? <span className="text-ctp-warning">waiting for approval</span>
               : exit !== undefined ? <><span className={exit === 0 ? 'text-ctp-success font-mono' : 'text-ctp-error font-mono'}>exit {exit}</span>{tool.durationMs !== undefined && <span>· {formatDuration(tool.durationMs)}</span>}</>
@@ -381,7 +381,7 @@ export function ToolCard({ tool, mcpServers, expansionKey }: { tool: ToolCallIte
         <Ico className="text-ctp-overlay1 flex-shrink-0" />
         <span className="font-medium text-ctp-subtext1 flex-shrink-0 max-w-[50%] truncate" title={label}>{label}</span>
         {summary && <span className="font-mono text-[11.5px] text-ctp-subtext0 truncate min-w-0" title={summary}>{summary}</span>}
-        <span className="ml-auto flex items-center gap-1.5 text-[11.5px] text-ctp-overlay0 whitespace-nowrap"><StatusMeta tool={tool} /></span>
+        <span className="ml-auto flex items-center gap-1.5 text-[11.5px] text-ctp-muted-text whitespace-nowrap"><StatusMeta tool={tool} /></span>
       </CardHeader>
       {expandable && open && (
         <div className="flex flex-col">
@@ -454,7 +454,7 @@ export function SubagentCard({ block, onOpenInMap, expansionKey }: { block: Suba
           <AgentsIcon className="text-ctp-mauve" />
           <span className="font-semibold text-ctp-text flex-shrink-0">{info.name}</span>
           {(info.description || tool?.title) && <span className="text-ctp-subtext0 truncate min-w-0">{info.description ?? tool?.title}</span>}
-          <span className="ml-auto flex items-center gap-1.5 text-[11.5px] text-ctp-overlay0 whitespace-nowrap">
+          <span className="ml-auto flex items-center gap-1.5 text-[11.5px] text-ctp-muted-text whitespace-nowrap">
             {info.status === 'running' && <Spin />}
             <span className={info.status === 'failed' ? 'text-ctp-error' : ''}>{SUB_STATUS[info.status]}</span>
             {meta.length > 0 && <span>· {meta.join(' · ')}</span>}
@@ -464,7 +464,7 @@ export function SubagentCard({ block, onOpenInMap, expansionKey }: { block: Suba
           <button
             type="button"
             onClick={() => onOpenInMap(info.subagentId)}
-            className="h-[34px] px-2.5 text-[11.5px] text-ctp-overlay1 hover:text-ctp-text flex-shrink-0"
+            className="h-[34px] px-2.5 text-[11.5px] text-ctp-secondary-text hover:text-ctp-text flex-shrink-0"
             aria-label={`Open ${info.name} in the agent map`}
             data-testid="chat-subagent-open-map"
           >

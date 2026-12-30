@@ -5,7 +5,7 @@
 import type { ThemeDefinition } from '../../../shared/types';
 import { OFFICIAL_PACK_COLLECTIONS } from '../../../shared/theme-replacements';
 
-import { THEME_MOOD_GROUPS, THEME_PAIRS, resolveThemeSide, themeSidePalette, type ThemeSide } from '../../../shared/theme-pairs';
+import { THEME_MOOD_GROUPS, THEME_PAIRS, resolveThemeSide, themeSidePalette, type PairSide, type ThemeSide } from '../../../shared/theme-pairs';
 
 export type ThemeKindFilter = 'all' | 'dark' | 'light';
 
@@ -117,13 +117,14 @@ export function groupThemes(
 export function groupThemePairs(themes: readonly ThemeDefinition[], query: string, side: ThemeSide): ThemeGroup[] {
   const byId = new Map(themes.map((theme) => [theme.id, theme]));
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const sideName = ({ standIn, palette, id }: PairSide) => standIn ? undefined : (palette?.name ?? byId.get(id)?.name);
   return THEME_MOOD_GROUPS.map((group) => ({
     key: `mood:${group}`,
     label: group,
     themes: THEME_PAIRS.filter((pair) => pair.group === group).flatMap((pair) => {
       const palette = resolveThemeSide(pair.id, side);
       const theme = palette && byId.get(palette.id);
-      const names = [pair.name, group, pair.light.standIn ? '' : byId.get(pair.light.id)?.name, pair.dark.standIn ? '' : byId.get(pair.dark.id)?.name].join(' ').toLowerCase();
+      const names = [pair.name, group, sideName(pair.light), sideName(pair.dark)].join(' ').toLowerCase();
       return palette && theme && words.every((word) => word === 'themes' || names.includes(word))
         ? [{ ...themeSidePalette(palette, theme), id: `pair:${pair.id}`, name: pair.name }]
         : [];

@@ -257,11 +257,20 @@ test.describe('Terminal Command Execution', () => {
       editorGlyph.textContent = 'mmilli';
       editorMeasure.append(editorGlyph);
       try {
+        document.body.append(editorMeasure);
+        root.classList.remove('theme-font-ui', 'theme-font-mono');
+        root.classList.add('theme-mono');
+        const legacy = {
+          ui: getComputedStyle(document.body).fontFamily,
+          terminal: readTerminalFonts(),
+          editorMeasure: getComputedStyle(editorGlyph).fontFamily,
+        };
+        root.classList.remove('theme-mono');
         root.classList.add('theme-font-ui', 'theme-font-mono');
         root.style.setProperty('--theme-font-ui', 'serif');
         root.style.setProperty('--theme-font-mono', 'monospace');
-        document.body.append(editorMeasure);
         return {
+          legacy,
           original,
           themed: readTerminalFonts(),
           ui: getComputedStyle(terminal.parentElement).fontFamily,
@@ -276,6 +285,9 @@ test.describe('Terminal Command Execution', () => {
       }
     }, marker);
 
+    expect(fonts.legacy.ui).toMatch(/\bmonospace$/);
+    expect(fonts.legacy.terminal).toEqual(fonts.original);
+    expect(fonts.legacy.editorMeasure).toBe('monospace');
     expect(fonts.ui).toBe('serif');
     expect(fonts.editorMeasure).toBe('monospace');
     for (const family of fonts.original) expect(family).toMatch(/\bmonospace$/);

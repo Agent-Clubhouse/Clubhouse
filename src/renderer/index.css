@@ -24,6 +24,8 @@
   --color-ctp-placeholder: rgb(var(--ctp-placeholder));
   --color-ctp-overlay0: rgb(var(--ctp-overlay0));
   --color-ctp-overlay1: rgb(var(--ctp-overlay1));
+  --color-ctp-muted-text: rgb(var(--ctp-muted-text, var(--ctp-overlay0)));
+  --color-ctp-secondary-text: rgb(var(--ctp-secondary-text, var(--ctp-overlay1)));
 
   /* Catppuccin palette aliases — map raw color names to semantic tokens */
   --color-ctp-blue: rgb(var(--ctp-accent));
@@ -262,7 +264,7 @@ select:not([multiple]):not([size]):not(.select-native) {
      layered (z-*), shadowed, given a popup role, or marked .surface-opaque is excluded
      (#2095). Uses !important to override Tailwind's utilities. */
   .theme-gradient-bg :is(.bg-ctp-base, .bg-ctp-mantle, .bg-ctp-crust):not(
-    .fixed, .absolute, .sticky, .surface-opaque,
+    .fixed, .absolute, .sticky, .surface-opaque, [data-authored-zone-theme] *,
     [class^="z-"], [class*=" z-"], [class^="shadow-"], [class*=" shadow-"],
     /* A class after a newline or tab (multi-line template literals keep them, #2124). */
     [class*="\a z-"], [class*="\9 z-"], [class*="\a shadow-"], [class*="\9 shadow-"],
@@ -723,7 +725,7 @@ pre .chat-gh-token { color: rgb(var(--ctp-tool-link, var(--ctp-text))); }
 .chat-file-chip:hover, .chat-file-chip:focus-visible { color: rgb(var(--ctp-accent)); text-decoration-color: currentColor; outline: none; }
 code.chat-file-chip:hover { background: rgb(var(--ctp-surface1)); }
 /* A path chat can't show (missing, not a regular file): visible, not clickable; the title says why. */
-.chat-file-chip-muted { color: rgb(var(--ctp-overlay1)); text-decoration: underline dashed rgb(var(--ctp-surface2)); text-underline-offset: 2px; cursor: help; }
+.chat-file-chip-muted { color: rgb(var(--ctp-secondary-text, var(--ctp-overlay1))); text-decoration: underline dashed rgb(var(--ctp-surface2)); text-underline-offset: 2px; cursor: help; }
 .chat-markdown strong { font-weight: 600; }
 /* Bold and links on the callout's fill take the text color so they keep 4.5:1 there in every theme. */
 .chat-markdown p:where(.chat-needs-you) strong { color: rgb(var(--ctp-text)); }

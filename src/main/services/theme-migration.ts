@@ -5,7 +5,7 @@ import { isGraduatedFlagOn } from '../../shared/graduated-flags';
 import type { BuiltinThemeId, ThemeDefinition } from '../../shared/types';
 import { checkedGradients, type SyncedEmphasis } from '../../shared/theme-colors';
 import { isValidPluginId } from '../../shared/manifest-validator';
-import { resolveThemeSide, themeSidePalette } from '../../shared/theme-pairs';
+import { selectedThemeSide, themeSidePalette } from '../../shared/theme-pairs';
 import { resolveThemeReplacement } from '../../shared/theme-replacements';
 import { getActiveTheme, getActiveThemeDefinition } from './active-theme-store';
 import * as experimentalSettings from './experimental-settings';
@@ -28,7 +28,7 @@ export function bootThemeArgs(): string[] {
     if (!foundReplacedTheme && !paired) return [];
     const theme = BUILTIN_THEMES[themeId as BuiltinThemeId];
     if (!theme) return [];
-    const reference = paired?.pairId ? resolveThemeSide(paired.pairId, paired.side) : undefined;
+    const reference = selectedThemeSide(themeId, paired);
     const palette = reference ? themeSidePalette(reference, theme) : theme;
     return [bootThemeArg(bootThemeVars(palette, isGraduatedFlagOn(experimentalSettings.getSettings(), 'themeGradients')))];
   } catch {
@@ -119,8 +119,8 @@ export function bootThemePackForSelection(themeId: string): ThemeDefinition | un
 export function resolveStartupTheme({ themeId, themeType, paired }: ReturnType<typeof getSettings>): ThemeDefinition {
   const builtin = Object.prototype.hasOwnProperty.call(BUILTIN_THEMES, themeId) ? BUILTIN_THEMES[themeId as BuiltinThemeId] : undefined;
   if (builtin) {
-    const reference = paired?.pairId ? resolveThemeSide(paired.pairId, paired.side) : undefined;
-    return reference?.id === themeId ? themeSidePalette(reference, builtin) : builtin;
+    const reference = selectedThemeSide(themeId, paired);
+    return reference ? themeSidePalette(reference, builtin) : builtin;
   }
   const registered = getActiveThemeDefinition(themeId);
   if (registered) return filterStartupTheme(registered);

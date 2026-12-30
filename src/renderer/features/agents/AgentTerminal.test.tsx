@@ -6,6 +6,7 @@ import {
 import { preloadXterm, _resetXtermLoaderForTesting } from '../terminal/useXtermHost';
 import { webcrypto } from 'node:crypto';
 import { useThemeStore } from '../../stores/themeStore';
+import { getTheme } from '../../themes';
 import { useAgentStore } from '../../stores/agentStore';
 import { useClipboardSettingsStore } from '../../stores/clipboardSettingsStore';
 
@@ -33,19 +34,6 @@ vi.mock('../../stores/annexClientStore', () => {
   return {
     useAnnexClientStore,
     satellitePtyDataBus: { on: vi.fn(() => vi.fn()) },
-  };
-});
-
-vi.mock('../../themes', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../themes')>();
-  return {
-    ...actual,
-    getTheme: (id: string) => {
-      if (id === 'catppuccin-latte') {
-        return { terminal: { background: '#eff1f5', foreground: '#4c4f69' } };
-      }
-      return actual.getTheme(id);
-    },
   };
 });
 
@@ -945,9 +933,18 @@ describe('AgentTerminal', () => {
   });
 
   describe('zone theme override', () => {
+    // The zone subscribes to the registry with useSyncExternalStore. Repeated
+    // reads must return the same definition until the registry changes.
+    function expectLatteTerminal() {
+      const latte = getTheme('catppuccin-latte')!;
+      expect(getTheme('catppuccin-latte')).toBe(latte);
+      expect(term().options.theme).toEqual(latte.terminal);
+      expect(term().options.theme).toMatchObject({ background: '#eff1f5', foreground: '#4c4f69' });
+    }
+
     it('uses zone theme terminal colors when zoneThemeId is provided', () => {
       render(<AgentTerminal agentId="agent-1" zoneThemeId="catppuccin-latte" />);
-      expect(term().options.theme).toEqual({ background: '#eff1f5', foreground: '#4c4f69' });
+      expectLatteTerminal();
     });
 
     it('falls back to global theme when zoneThemeId is unknown', () => {
@@ -960,7 +957,7 @@ describe('AgentTerminal', () => {
       expect(term().options.theme).toEqual({ background: '#000', foreground: '#fff' });
 
       rerender(<AgentTerminal agentId="agent-1" zoneThemeId="catppuccin-latte" />);
-      expect(term().options.theme).toEqual({ background: '#eff1f5', foreground: '#4c4f69' });
+      expectLatteTerminal();
     });
 
     it('does not use transparent background for zone-themed terminal even with gradient', () => {
@@ -973,7 +970,7 @@ describe('AgentTerminal', () => {
       });
       render(<AgentTerminal agentId="agent-1" zoneThemeId="catppuccin-latte" />);
       // Zone theme should use its own background, not transparent
-      expect(term().options.theme).toEqual({ background: '#eff1f5', foreground: '#4c4f69' });
+      expectLatteTerminal();
     });
   });
 

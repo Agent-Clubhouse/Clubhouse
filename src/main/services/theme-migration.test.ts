@@ -28,7 +28,7 @@ import { clear, initializeTrustedManifests, refreshManifest } from './plugin-man
 import { _reset as resetActive, syncActiveTheme } from './active-theme-store';
 import { saveSettings as saveUpdateSettings, getSettings as getUpdateSettings } from './update-settings';
 import { saveUpdatePreferences } from './update-settings-control';
-import type { ThemeSelectionChange } from '../../shared/theme-pairs';
+import { getThemePair, themeSidePalette, type ThemeSelectionChange } from '../../shared/theme-pairs';
 import { _resetSettingsAuditForTesting, enableSettingsAudit, withSettingsSurface } from './settings-audit';
 import { captureAuditEvents } from '../telemetry/__test-utils__/audit-capture';
 
@@ -283,7 +283,7 @@ describe('paired selection', () => {
     expect(onDisk()).toEqual(restore);
   });
 
-  it('serializes writes and keeps distinct Seattle stand-ins through restart and OS changes', async () => {
+  it('serializes writes and keeps the authored palette with its Seattle fallback ID through restart and OS changes', async () => {
     await saveSettings({ themeId: 'daffodil' });
     await changeSelection({ pairedThemes: true });
     expect(getSettings()).toMatchObject({ themeId: 'daffodil', paired: { pairId: 'daffodil', side: 'light' } });
@@ -291,7 +291,12 @@ describe('paired selection', () => {
     data.nativeTheme.shouldUseDarkColors = true;
     expect(getSettings()).toMatchObject({ themeId: 'seattle', paired: { pairId: 'golden-hour', appearance: 'system', side: 'dark' } });
     resetAllSettingsStoresForTests();
-    expect(currentBootTheme().vars).toEqual(bootThemeVars(BUILTIN_THEMES.seattle, true));
+    const authored = themeSidePalette(getThemePair('golden-hour')!.dark, BUILTIN_THEMES.seattle);
+    expect(resolveStartupTheme(getSettings())).toBe(authored);
+    expect(currentBootTheme().vars).toEqual(bootThemeVars(authored, true));
+    expect(currentBootTheme().vars['--ctp-base']).toBe('23 32 57');
+    expect(parseBootThemeArg(bootThemeArgs())).toEqual(currentBootTheme().vars);
+    expect(resolveStartupTheme({ themeId: 'seattle', paired: { pairId: 'daffodil', side: 'dark', appearance: 'dark' } })).toBe(BUILTIN_THEMES.seattle);
     data.nativeTheme.shouldUseDarkColors = false;
     expect(currentBootTheme().vars).toEqual(bootThemeVars(BUILTIN_THEMES['golden-hour'], true));
     await changeSelection({ pairedThemes: false });

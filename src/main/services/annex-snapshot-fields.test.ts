@@ -72,6 +72,7 @@ vi.mock('./annex-identity', () => ({ getIdentity: mocks.getIdentity }));
 vi.mock('./annex-settings', () => ({ getSettings: mocks.annexGetSettings }));
 
 import { THEMES } from '../../renderer/themes';
+import { PAIRED_DARK_PALETTES } from '../../shared/theme-palettes/paired-dark-palettes';
 import {
   catalogOrchestration,
   dispatcherAgentView,
@@ -149,10 +150,17 @@ describe('annex-snapshot-fields', () => {
 
   describe('theme & orchestrator fields', () => {
     it('uses the current host side before renderer sync and honors gradient-off settings', () => {
-      mocks.themeGetSettings.mockReturnValue({ themeId: 'seattle', paired: { pairId: 'daffodil', side: 'dark' } });
+      mocks.themeGetSettings.mockReturnValue({ themeId: 'nord', paired: { pairId: 'mist', side: 'dark' } });
       mocks.getExperimentalSettings.mockReturnValueOnce({ themeGradients: false });
-      getThemeColors();
-      expect(mocks.resolveAnnexTheme).toHaveBeenCalledWith('seattle', null, expect.anything(), undefined, false);
+      expect(getThemeColors()).toEqual(PAIRED_DARK_PALETTES.mist.colors);
+      expect(getThemeColors()).toEqual({ ...PAIRED_DARK_PALETTES.mist.colors, gradients: PAIRED_DARK_PALETTES.mist.gradients });
+      expect(mocks.resolveAnnexTheme).not.toHaveBeenCalled();
+    });
+
+    it('preserves authored emphasis and terminal colors before renderer sync', () => {
+      mocks.themeGetSettings.mockReturnValue({ themeId: 'gruvbox-dark', paired: { pairId: 'harvest', side: 'dark' } });
+      expect(getThemeColors().emphasis).toBe('#f1dbb7');
+      expect(getTerminalColors()).toBe(PAIRED_DARK_PALETTES.harvest.terminal);
     });
 
     it('rechecks a provisional pack palette before sending it to paired clients', () => {

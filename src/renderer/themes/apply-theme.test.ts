@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ThemeDefinition } from '../../shared/types';
-import { gradientBackdrops, withCompletePalette } from '../../shared/theme-colors';
+import { contrastRatio, gradientBackdrops, withCompletePalette } from '../../shared/theme-colors';
+import { THEME_PAIRS, themeSidePalette } from '../../shared/theme-pairs';
 import { toolLinkColor } from './theme-contrast';
 
 // Mock DOM environment
@@ -452,9 +453,11 @@ describe('applyTheme', () => {
   });
 
   describe('total variable count', () => {
-    it('sets exactly 47 CSS properties for a plain theme (color-scheme + 20 colors + on-accent + tool link + 4 derived input tokens + select chevron + 16 hljs + 3 shadows)', () => {
+    it('sets exactly 49 CSS properties for a plain theme (color-scheme + 20 colors + on-accent + tool link + 2 text roles + 4 derived input tokens + select chevron + 16 hljs + 3 shadows)', () => {
       applyTheme(makeTheme());
-      expect(mockSetProperty).toHaveBeenCalledTimes(47);
+      expect(mockSetProperty).toHaveBeenCalledTimes(49);
+      expect(mockSetProperty).toHaveBeenCalledWith('--ctp-muted-text', '108 112 134');
+      expect(mockSetProperty).toHaveBeenCalledWith('--ctp-secondary-text', '127 132 156');
     });
   });
 
@@ -606,4 +609,37 @@ describe('applyTheme', () => {
       expect(mockRemoveProperty).toHaveBeenCalledWith('--theme-gradient-accent');
     });
   });
+});
+
+it.each(THEME_PAIRS.filter((pair) => pair.dark.palette))('keeps $name chat foregrounds readable and scoped in root and zone vars', (pair) => {
+  const fallback = BUILTIN_THEMES[pair.dark.id];
+  const theme = themeSidePalette(pair.dark, fallback);
+  const { colors } = theme;
+  for (const experimentalGradients of [false, true]) {
+    applyTheme(theme, { experimentalGradients });
+    const stock = themeToStyleVars(fallback);
+    const zone = themeToStyleVars(theme);
+    const styles = [
+      ['--ctp-muted-text', colors.subtext0, stock['--ctp-overlay0']],
+      ['--ctp-secondary-text', colors.subtext1, stock['--ctp-overlay1']],
+    ] as const;
+    for (const [token, color, legacy] of styles) {
+      expect(mockSetProperty).toHaveBeenCalledWith(token, hexToRgbChannels(color));
+      expect(zone[token]).toBe(hexToRgbChannels(color));
+      expect(stock[token]).toBe(legacy);
+      for (const bg of [colors.base, colors.mantle, colors.crust, colors.surface0, colors.surface1, colors.surface2,
+        ...gradientBackdrops(theme.gradients?.background, colors.base)]) {
+        expect(contrastRatio(color, bg)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+    expect(zone['--ctp-emphasis']).toBe(hexToRgbChannels(colors.emphasis!));
+    expect(mockSetProperty.mock.calls.filter(([name]) => name === '--ctp-emphasis').at(-1))
+      .toEqual(['--ctp-emphasis', hexToRgbChannels(colors.emphasis!)]);
+    expect(zone['--ctp-overlay0']).toBe(hexToRgbChannels(colors.overlay0));
+    expect(zone['--ctp-overlay1']).toBe(hexToRgbChannels(colors.overlay1));
+    applyTheme(fallback, { experimentalGradients });
+    for (const [token, , legacy] of styles) {
+      expect(mockSetProperty.mock.calls.filter(([name]) => name === token).at(-1)).toEqual([token, legacy]);
+    }
+  }
 });

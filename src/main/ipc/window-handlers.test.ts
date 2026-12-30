@@ -117,7 +117,7 @@ vi.mock('../services/theme-service', () => ({
 }));
 
 const startupTheme = vi.hoisted(() => vi.fn());
-vi.mock('../services/theme-migration', () => ({ resolveStartupTheme: startupTheme }));
+vi.mock('../services/theme-migration', () => ({ bootThemeArgs: () => ['--test-boot-theme'], resolveStartupTheme: startupTheme }));
 
 vi.mock('../title-bar-colors', () => ({
   getThemeColorsForTitleBar: () => ({ bg: '#000', mantle: '#111', text: '#fff' }),
@@ -266,6 +266,7 @@ describe('window-handlers', () => {
     const createHandler = handlers.get(IPC.WINDOW.CREATE_POPOUT)!;
     const first = await createHandler({}, { type: 'agent', agentId: 'disp', projectId: '__dispatcher__' });
     const popout = BrowserWindow.getAllWindows().find((w: any) => w.id === first) as any;
+    expect(popout.options.webPreferences.additionalArguments).toContain('--test-boot-theme');
     popout.minimized = true;
     const again = await createHandler({}, { type: 'agent', agentId: 'disp', projectId: '__dispatcher__' });
     expect(again).toBe(first);
