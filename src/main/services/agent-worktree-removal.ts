@@ -30,7 +30,8 @@ import { agentsDir, isInsideDispatcherHelpersDir } from './agent-worktree-plan';
 import { orIfMissing } from '../util/missing-file';
 import { peekDurableConfigs } from './agent-config-queries';
 import { readOnlyWorktreeFile } from './read-only-worktree-file';
-import { getDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
+import { getBaseDirPath } from './base-dir';
+import { getControllerHelperWorktreePath } from './dispatcher/dispatcher-paths';
 
 /**
  * Delete an agent's branch if Clubhouse owns it (see ownsAgentBranch), and
@@ -166,6 +167,39 @@ function nativeGitPath(value: string): string | undefined {
   if (!native.includes('\uFFFD') && path.isAbsolute(native) && path.resolve(native) === native) return native;
 }
 
+/** Resolve the existing part of a registration's path, even when the checkout is gone. */
+function possibleCheckoutPath(dir: string): string {
+  let ancestor = dir;
+  for (;;) {
+    try {
+      return path.join(realpathSync.native(ancestor), path.relative(ancestor, dir));
+    } catch (error) {
+      const parent = path.dirname(ancestor);
+      // A dangling link or an unreadable path cannot prove the registration is elsewhere.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === ancestor
+        || lstatSync(ancestor, { throwIfNoEntry: false })) throw new MissingWorktreeRefusal(missingRegistrationReview);
+      ancestor = parent;
+    }
+  }
+}
+
+// Used only to rule out an orphan, since missing path components have no physical spelling to inspect.
+function checkoutPathKey(dir: string): string {
+  const native = process.platform === 'win32' ? dir.split(path.sep).map(part => part.replace(/[. ]+$/, '')).join(path.sep) : dir;
+  return native.normalize('NFC').toLowerCase().toUpperCase();
+}
+
+/** Snapshot Git's directory or pointer file for the synchronous check immediately before a mutation. */
+function gitLocationStamp(file: string): string | undefined {
+  if (!lstatSync(file, { throwIfNoEntry: false })) return;
+  const physical = realpathSync.native(file);
+  const stat = lstatSync(physical, { bigint: true });
+  const identity = `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+  if (stat.isDirectory()) return `directory:${identity}:${physical}`;
+  if (stat.isFile()) return `file:${identity}:${stat.ctimeNs}:${stat.mtimeNs}:${stat.size}:${physical}`;
+  throw new MissingWorktreeRefusal(missingRegistrationReview);
+}
+
 type WorktreeRegistration = { dir: string; gitPath: string; attributes: string[] };
 
 /**
@@ -299,12 +333,52 @@ async function listWorktreeRegistrations(gitRoot: string, common: string): Promi
   return parseRegistrations(output.slice(0, -2).split('\0\0').map(record => record.split('\0')));
 }
 
+/** Pin the Git checkout containing the physical project and the directories Git uses for its metadata. */
+async function pinMissingWorktreeRepository(project: string) {
+  if (!await probeGitWorkTree(project)) throw new MissingWorktreeRefusal(unavailableRepositoryReview);
+  const gitPath = async (cwd: string, args: string[]) => {
+    const stdout = await execGitFileAsync(['rev-parse', ...args], cwd);
+    const output = stdout.endsWith('\n') && nativeGitPath(stdout.replace(process.platform === 'win32' ? /\r?\n$/ : /\n$/, ''));
+    if (!output) throw new MissingWorktreeRefusal(missingRegistrationReview);
+    return output;
+  };
+  const topArgs = ['--show-toplevel'];
+  const gitDirArgs = ['--absolute-git-dir'];
+  const commonArgs = ['--path-format=absolute', '--git-common-dir'];
+  const topPath = await gitPath(project, topArgs);
+  const top = pinAgentStorage(topPath);
+  const gitRoot = top.canonical;
+  if (!isWithin(gitRoot, project) || !top.read(project)) throw new MissingWorktreeRefusal(missingRegistrationReview);
+  const commonPath = await gitPath(project, commonArgs);
+  const commonStorage = pinAgentStorage(commonPath);
+  const gitDirPath = await gitPath(project, gitDirArgs);
+  const gitDirStorage = pinAgentStorage(gitDirPath);
+  const gitMarker = path.join(gitRoot, '.git');
+  const commonLink = path.join(gitDirStorage.canonical, 'commondir');
+  const markerStamp = gitLocationStamp(gitMarker);
+  const linkStamp = gitLocationStamp(commonLink);
+  const assertPaths = () => {
+    if (!top.read(project) || !commonStorage.read(commonPath) || !gitDirStorage.read(gitDirPath)
+      || gitLocationStamp(gitMarker) !== markerStamp || gitLocationStamp(commonLink) !== linkStamp) {
+      throw new MissingWorktreeRefusal(missingRegistrationReview);
+    }
+  };
+  const seesRepository = async (cwd: string) => await gitPath(cwd, topArgs) === topPath
+    && await gitPath(cwd, commonArgs) === commonPath && await gitPath(cwd, gitDirArgs) === gitDirPath;
+  const verifyDiscovery = async () => {
+    if (!await seesRepository(project) || (gitRoot !== project && !await seesRepository(gitRoot))) {
+      throw new MissingWorktreeRefusal(missingRegistrationReview);
+    }
+  };
+  return { gitRoot, common: commonStorage.canonical, assertPaths, verifyDiscovery };
+}
+
 /**
  * Everything that must hold before an agent whose folder is gone may be deleted. Changes nothing, so the
  * delete status asks the same questions as the delete. `review` admits a delete; a status admits nothing.
  */
 async function inspectMissingWorktree(
-  selectedGitRoot: string, agent: DurableAgentConfig, worktreePath: string, branch: string, review: () => Promise<void>,
+  selectedProject: string, agent: DurableAgentConfig, worktreePath: string, branch: string, review: () => Promise<void>,
   { alsoDeletedBranches = [], freedFirst }: BeforeDelete = {},
 ) {
   if (agent.creation?.state === 'creating' || (agent.controllerHelper && !agent.targetProjectPath)) {
@@ -315,37 +389,50 @@ async function inspectMissingWorktree(
   }
   // An unproven branch stays, so only the folder's own registration stands in the way.
   const unproven = unprovenBranchReason(agent);
-  const repository = pinAgentStorage(selectedGitRoot);
-  const storage = agent.controllerHelper ? pinAgentStorage(getDispatcherHelpersPath()) : repository;
-  const gitRoot = repository.canonical;
+  const selected = path.resolve(selectedProject);
+  const project = pinAgentStorage(selected);
+  const storage = agent.controllerHelper ? pinAgentStorage(getBaseDirPath()) : project;
   const checkout = storage.resolve(worktreePath);
-  if (!agent.controllerHelper && path.dirname(checkout) !== agentsDir(gitRoot)) throw new MissingWorktreeRefusal(missingRegistrationReview);
+  const insideStorage = agent.controllerHelper
+    ? checkout === storage.resolve(path.resolve(getControllerHelperWorktreePath(agent.id)))
+    : path.dirname(checkout) === agentsDir(project.canonical);
+  if (!insideStorage) throw new MissingWorktreeRefusal(missingRegistrationReview);
   const assertMissing = () => {
     // Recheck the original spellings so a retargeted root cannot carry the
     // review over to another project or hide a newly occupied folder.
-    if (!repository.read(selectedGitRoot) || storage.resolve(worktreePath) !== checkout) throw new MissingWorktreeRefusal(missingRegistrationReview);
+    if (!project.read(selected) || storage.resolve(worktreePath) !== checkout) throw new MissingWorktreeRefusal(missingRegistrationReview);
     if (storage.read(worktreePath) || lstatSync(worktreePath, { throwIfNoEntry: false })
       || lstatSync(checkout, { throwIfNoEntry: false })) {
       throw new MissingWorktreeRefusal(reappearedReview);
     }
   };
-  const ref = `branch refs/heads/${branch}`;
-  const associated = ({ dir, attributes }: WorktreeRegistration) => dir === checkout || dir === worktreePath
-    || (!unproven && attributes.includes(ref));
-  const gitPath = async (args: string[]) => {
-    const output = nativeGitPath((await execGitFileAsync(['rev-parse', ...args], gitRoot)).replace(/\r?\n$/, ''));
-    if (!output) throw new MissingWorktreeRefusal(missingRegistrationReview);
-    return realpathSync.native(output);
+  assertMissing();
+  // Agent storage belongs to the selected project. The worktree list and index checks use the Git top.
+  const { gitRoot, common, assertPaths, verifyDiscovery } = await pinMissingWorktreeRepository(project.canonical);
+  const assertCurrent = () => {
+    assertHandoffControlAuthority();
+    assertRemoteManagementAuthority();
+    assertPaths();
+    assertMissing();
   };
+  const assertRepository = async () => {
+    assertCurrent();
+    await verifyDiscovery();
+    assertCurrent();
+  };
+  const ref = `branch refs/heads/${branch}`;
+  const checkoutKey = checkoutPathKey(checkout);
+  const atCheckout = ({ dir }: WorktreeRegistration) => dir === checkout || dir === worktreePath
+    || checkoutPathKey(possibleCheckoutPath(dir)) === checkoutKey;
+  const onOwnedBranch = ({ attributes }: WorktreeRegistration) => !unproven && attributes.includes(ref);
   const readRegistration = async () => {
     const [main, ...linked] = await listWorktreeRegistrations(gitRoot, common);
+    if (atCheckout(main) || onOwnedBranch(main)) throw new MissingWorktreeRefusal(missingRegistrationReview);
     const matches: WorktreeRegistration[] = [];
-    for (const record of linked.filter(associated)) {
-      const atFolder = record.dir === checkout || record.dir === worktreePath;
-      if (atFolder || !freedFirst || !await freedFirst(record)) matches.push(record);
+    for (const record of linked) {
+      if (atCheckout(record) || (onOwnedBranch(record) && (!freedFirst || !await freedFirst(record)))) matches.push(record);
     }
     const candidate = matches[0];
-    if (associated(main)) throw new MissingWorktreeRefusal(missingRegistrationReview);
     if (!candidate) return;
     if (unproven) throw new MissingWorktreeRefusal(unprovenRegistrationReview);
     if (matches.length !== 1 || candidate.dir !== checkout
@@ -356,14 +443,11 @@ async function inspectMissingWorktree(
     }
     return candidate;
   };
-  assertMissing();
-  if (!await probeGitWorkTree(gitRoot)) throw new MissingWorktreeRefusal(unavailableRepositoryReview);
+  assertCurrent();
   await review();
+  await assertRepository();
   await assertSameWorktree(null, worktreePath, { goneIsFine: true });
-  if (gitRoot !== await gitPath(['--show-toplevel'])) throw new MissingWorktreeRefusal(missingRegistrationReview);
-  const commonDirArgs = ['--path-format=absolute', '--git-common-dir'];
-  const common = await gitPath(commonDirArgs);
-  const commonIdentity = agentFolderIdentity(common);
+  assertCurrent();
   const registration = await readRegistration();
   const worktrees = path.join(common, 'worktrees');
   const id = path.basename(checkout);
@@ -414,29 +498,25 @@ async function inspectMissingWorktree(
   const loss = unproven ? null : await commitsLostWith(agent, gitRoot, false, alsoDeletedBranches);
   if ((registration && !loss) || loss?.commits.length) throw new MissingWorktreeRefusal(missingCommitsReview);
   await review();
-  if (common !== await gitPath(commonDirArgs) || JSON.stringify(registration) !== JSON.stringify(await readRegistration())) {
+  await assertRepository();
+  if (JSON.stringify(registration) !== JSON.stringify(await readRegistration())) {
     throw new MissingWorktreeRefusal(missingRegistrationReview);
   }
-  const assertCurrent = () => {
-    assertHandoffControlAuthority();
-    assertRemoteManagementAuthority();
-    if (!commonIdentity || agentFolderIdentity(common) !== commonIdentity) throw new MissingWorktreeRefusal(missingRegistrationReview);
-    assertMissing();
-  };
-  return { unproven, gitRoot, loss, registration, snapshot, checkIndex, adminSnapshot, readRegistration, assertNoAdmin, assertCurrent };
+  assertCurrent();
+  return { unproven, gitRoot, loss, registration, snapshot, checkIndex, adminSnapshot, readRegistration, assertNoAdmin, assertCurrent, assertRepository };
 }
 
 /** Delete what a missing folder left in Git: its registration and, only with proof of ownership, its branch. */
 async function removeMissingWorktree(
-  projectPath: string, selectedGitRoot: string, agent: DurableAgentConfig, worktreePath: string, branch: string,
+  projectPath: string, selectedProject: string, agent: DurableAgentConfig, worktreePath: string, branch: string,
 ): Promise<NonNullable<DeleteResult['branch']> | undefined> {
   const {
-    unproven, gitRoot, loss, registration, snapshot, checkIndex, adminSnapshot, readRegistration, assertNoAdmin, assertCurrent,
-  } = await inspectMissingWorktree(selectedGitRoot, agent, worktreePath, branch, () => assertDeleteReview(projectPath, agent.id));
+    unproven, gitRoot, loss, registration, snapshot, checkIndex, adminSnapshot, readRegistration, assertNoAdmin, assertCurrent, assertRepository,
+  } = await inspectMissingWorktree(selectedProject, agent, worktreePath, branch, () => assertDeleteReview(projectPath, agent.id));
   if (registration) {
-    if (snapshot !== await checkIndex()) throw new MissingWorktreeRefusal(missingRegistrationReview);
     noteDeleteReviewEffect();
-    if (snapshot !== adminSnapshot()) throw new MissingWorktreeRefusal(missingRegistrationReview);
+    await assertRepository();
+    if (snapshot !== await checkIndex() || snapshot !== adminSnapshot()) throw new MissingWorktreeRefusal(missingRegistrationReview);
     assertCurrent();
     try {
       // Submit Git's exact spelling directly after the absence check. Git
@@ -446,13 +526,18 @@ async function removeMissingWorktree(
       throw new MissingWorktreeRefusal(missingRegistrationReview);
     }
     await assertDeleteReview(projectPath, agent.id);
+    await assertRepository();
     if (await readRegistration()) throw new MissingWorktreeRefusal(missingRegistrationReview);
   }
   const kept = unproven && await localBranchExists(branch, gitRoot) ? { status: 'kept' as const, reason: unproven } : undefined;
+  if (loss && !registration) {
+    assertNoAdmin();
+    assertCurrent();
+    noteDeleteReviewEffect();
+  }
+  await assertRepository();
   assertNoAdmin();
-  assertCurrent();
   if (!loss) return kept;
-  if (!registration) noteDeleteReviewEffect();
   let outcome: DeleteResult['branch'];
   await deleteAgentBranch(gitRoot, agent, value => { outcome = value; }, () => {
     assertNoAdmin();
@@ -657,44 +742,46 @@ function toGitStatusFile(change: UncommittedChange): GitStatusFile {
 
 /** The status of a worktree whose folder is gone, from the same checks its delete runs. */
 async function missingWorktreeStatus(
-  gitRoot: string, agent: DurableAgentConfig, worktreePath: string, branch: string, alsoDeletedBranches: string[],
+  projectPath: string, gitProjectPath: string, agent: DurableAgentConfig, worktreePath: string, branch: string, alsoDeletedBranches: string[],
   couldNotCheck: (why: string, err: unknown) => WorktreeStatus,
 ): Promise<WorktreeStatus> {
   const nothing = { branch, uncommittedFiles: [] as GitStatusFile[], unpushedCommits: [] as GitLogEntry[], hasRemote: false };
   // Deleting an agent still being created cancels that creation, which cleans up after itself.
   const creating = agent.creation?.state === 'creating';
   let problem: string | undefined;
+  let loss: Awaited<ReturnType<typeof commitsLostWith>> | undefined;
   if (!creating) {
     try {
       // The delete stops the agent before cleaning its scratch folder, so a running agent does not count here.
-      const { unproven } = await inspectMissingWorktree(gitRoot, agent, worktreePath, branch, async () => {},
-        { freedFirst: freedByScratchCleanup(gitRoot, agent, false) });
+      const inspected = await inspectMissingWorktree(gitProjectPath, agent, worktreePath, branch, async () => {},
+        { alsoDeletedBranches, freedFirst: freedByScratchCleanup(projectPath, agent, false) });
       // The branch stays, so deleting the agent loses no commits.
-      if (unproven) {
-        return await localBranchExists(branch, gitRoot)
+      if (inspected.unproven) {
+        const exists = await localBranchExists(branch, inspected.gitRoot);
+        inspected.assertCurrent();
+        return exists
           ? { isValid: true, ...nothing, worktreeMissing: true }
           : { isValid: false, ...nothing };
       }
+      loss = inspected.loss;
     } catch (error) {
       // telemetry-exempt: the refusal blocks the delete and reaches the user; other errors are logged.
       problem = missingReviewMessage(agent.id, error);
     }
   }
-  let loss: Awaited<ReturnType<typeof commitsLostWith>>;
   try {
-    loss = await commitsLostWith(agent, gitRoot, false, alsoDeletedBranches);
+    if (loss === undefined) loss = await commitsLostWith(agent, gitProjectPath, false, alsoDeletedBranches);
   } catch (error) {
     return couldNotCheck("couldn't list the commits deleting it would lose", error);
   }
   // The worktree folder and the branch are both gone already.
   if (!loss && !problem) return { isValid: false, ...nothing };
-  const checkError = problem ?? (!creating && loss?.commits.length ? missingCommitsReview : undefined);
   return {
     isValid: true,
     ...nothing,
     ...(loss && { unpushedCommits: loss.commits, hasRemote: loss.hasRemote }),
     worktreeMissing: true,
-    ...(checkError && { checkError }),
+    ...(problem && { checkError: problem }),
   };
 }
 
@@ -751,7 +838,7 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
       return couldNotCheck("couldn't read the project's repository", err);
     }
     // With the folder gone, the branch is checked from the project.
-    return missingWorktreeStatus(gitRoot, agent, wt, branch, alsoDeletedBranches, couldNotCheck);
+    return missingWorktreeStatus(projectPath, gitRoot, agent, wt, branch, alsoDeletedBranches, couldNotCheck);
   }
 
   // Clubhouse's own config in the worktree is not the agent's work.

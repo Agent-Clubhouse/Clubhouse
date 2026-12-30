@@ -10,6 +10,7 @@ import { agentScratchDir } from './agent-scratch';
 import { removeScratchWorktrees } from './agent-loss-checks';
 import { assertAgentFolderRemovalReady, getWorktreeStatus, removeAgentWorktree } from './agent-worktree-removal';
 import { withDeleteReview } from './delete-review-guard';
+import { getControllerHelperWorktreePath, getDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
 import { projectGitEnv } from './project-git-env';
 
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => root }, shell: { trashItem: vi.fn() } }));
@@ -35,6 +36,9 @@ let project: string;
 let checkout: string;
 let agent: DurableAgentConfig;
 const branch = 'helper/standby';
+const nulListing = 'worktree list --porcelain -z';
+const lineListing = 'worktree list --porcelain';
+const linkType = process.platform === 'win32' ? 'junction' : 'dir';
 
 function git(...args: string[]): string {
   return execFileSync('git', args, { cwd: project, env: projectGitEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -44,20 +48,23 @@ function registrations(): string {
   return git('worktree', 'list', '--porcelain', '-z');
 }
 
+function gitPath(dir: string): string {
+  return process.platform === 'win32' ? dir.split(path.sep).join('/') : dir;
+}
+
 function registrationPath(dir: string): string {
-  const gitPath = process.platform === 'win32' ? dir.split(path.sep).join('/') : dir;
-  return `worktree ${gitPath}\0`;
+  return `worktree ${gitPath(dir)}\0`;
 }
 
 function expectBranch() {
   expect(git('rev-parse', '--verify', `refs/heads/${branch}`).trim()).toBe(agent.branchStartSha);
 }
 
-function statusOf(record: DurableAgentConfig, selected = project) {
-  fs.mkdirSync(path.join(project, '.clubhouse'), { recursive: true });
-  fs.writeFileSync(path.join(project, '.clubhouse', 'agents.json'), JSON.stringify([record]));
+function statusOf(record: DurableAgentConfig, selected = project, alsoDeletedBranches: string[] = []) {
+  fs.mkdirSync(path.join(selected, '.clubhouse'), { recursive: true });
+  fs.writeFileSync(path.join(selected, '.clubhouse', 'agents.json'), JSON.stringify([record]));
   clearAgentConfigCache();
-  return getWorktreeStatus(selected, record.id);
+  return getWorktreeStatus(selected, record.id, alsoDeletedBranches);
 }
 
 /** A record from before Clubhouse saved ownership or a start commit. */
@@ -118,6 +125,28 @@ function createRepository(name: string): void {
   };
 }
 
+/** Use the same repository with a project and its agent storage below the Git top. */
+function openSubproject(name = path.join('packages', 'app'), top = project): string {
+  const selected = path.join(top, name);
+  fs.mkdirSync(selected, { recursive: true });
+  git('worktree', 'remove', '--', checkout);
+  checkout = path.join(selected, '.clubhouse', 'agents', 'helper');
+  git('-C', selected, 'worktree', 'add', '--', checkout, branch);
+  agent = { ...agent, worktreePath: checkout };
+  return selected;
+}
+
+/** Simulate Git 2.31–2.35 rejecting -z and use the installed Git's line listing. */
+function useGitWithoutNulListing(rewrite: (output: string) => string = output => output) {
+  const calls: string[] = [];
+  gitSeam.intercept = async (command, run) => {
+    calls.push(command);
+    if (command === nulListing) throw Object.assign(new Error("error: unknown switch `z'"), { code: 129 });
+    return command === lineListing ? rewrite(await run()) : run();
+  };
+  return calls;
+}
+
 afterEach(() => {
   gitSeam.intercept = undefined;
   // Another test's project must not look like a second owner of this agent's scratch folder.
@@ -128,8 +157,9 @@ afterEach(() => {
 });
 
 describe('missing linked worktree registration', () => {
-  it('unblocks branch name reuse and preserves a stale sibling registration', async () => {
-    const sibling = path.join(path.dirname(checkout), 'sibling');
+  it.each(['project root', 'nested project'])('unblocks branch name reuse in a %s and preserves a stale sibling registration', async where => {
+    const selected = where === 'nested project' ? openSubproject() : project;
+    const sibling = path.join(project, '.clubhouse', 'agents', 'sibling');
     git('worktree', 'add', '-b', 'sibling/standby', '--', sibling);
     removeTestTempDirSync(sibling);
     removeTestTempDirSync(checkout);
@@ -139,7 +169,11 @@ describe('missing linked worktree registration', () => {
     expect(before).toContain(registrationPath(checkout));
     expect(() => git('branch', '-D', '--', branch)).toThrow();
 
-    await expect(removeAgentWorktree(project, agent, null)).resolves.toEqual({ status: 'removed' });
+    expect(await statusOf(agent, selected)).toEqual({ ...nothingLost, isValid: true, worktreeMissing: true });
+    await expect(assertAgentFolderRemovalReady(selected, agent)).resolves.toBeUndefined();
+    expect(registrations()).toBe(before);
+    expectBranch();
+    await expect(removeAgentWorktree(selected, agent, null)).resolves.toEqual({ status: 'removed' });
 
     expect(registrations()).not.toContain(registrationPath(checkout));
     expect(registrations()).toContain(siblingRecord!);
@@ -148,51 +182,60 @@ describe('missing linked worktree registration', () => {
     expect(fs.readFileSync(path.join(checkout, 'tracked.txt'), 'utf8')).toBe('original');
   });
 
-  it('needs no Git mutation after the checkout, registration and owned branch are all gone', async () => {
+  it.each(['project root', 'nested project'])('needs no Git mutation in a %s after the checkout, registration and branch are all gone', async where => {
+    const selected = where === 'nested project' ? openSubproject() : project;
     git('worktree', 'remove', '--', checkout);
     git('branch', '-D', '--', branch);
     const before = registrations();
     expect(before).not.toContain(registrationPath(checkout));
 
-    await expect(removeAgentWorktree(project, agent, null)).resolves.toBeUndefined();
+    expect(await statusOf(agent, selected)).toEqual({ ...nothingLost, isValid: false });
+    await expect(assertAgentFolderRemovalReady(selected, agent)).resolves.toBeUndefined();
+    await expect(removeAgentWorktree(selected, agent, null)).resolves.toBeUndefined();
 
     expect(registrations()).toBe(before);
     expect(() => git('rev-parse', '--verify', `refs/heads/${branch}`)).toThrow();
     expect(fs.existsSync(checkout)).toBe(false);
   });
 
-  it('removes only the owned branch when the worktree registration is already gone', async () => {
+  it.each(['project root', 'nested project'])('removes only the owned branch in a %s after Git removes the registration', async where => {
+    const selected = where === 'nested project' ? openSubproject() : project;
     git('worktree', 'remove', '--', checkout);
     const before = registrations();
     expect(before).not.toContain(registrationPath(checkout));
     expectBranch();
 
-    await expect(removeAgentWorktree(project, agent, null)).resolves.toEqual({ status: 'removed' });
+    expect(await statusOf(agent, selected)).toEqual({ ...nothingLost, isValid: true, worktreeMissing: true });
+    await expect(assertAgentFolderRemovalReady(selected, agent)).resolves.toBeUndefined();
+    await expect(removeAgentWorktree(selected, agent, null)).resolves.toEqual({ status: 'removed' });
 
     expect(registrations()).toBe(before);
     expect(() => git('rev-parse', '--verify', `refs/heads/${branch}`)).toThrow();
   });
 
-  it('matches an exact missing checkout recorded under the selected project alias', async () => {
+  it.each(['project root', 'nested project'])('matches an exact missing checkout recorded under an alias of a %s', async where => {
+    const selected = where === 'nested project' ? openSubproject() : project;
     const alias = path.join(root, 'selected');
-    fs.symlinkSync(project, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    fs.symlinkSync(selected, alias, linkType);
     removeTestTempDirSync(checkout);
-    const selected = { ...agent, worktreePath: path.join(alias, path.relative(project, checkout)) };
+    const record = { ...agent, worktreePath: path.join(alias, path.relative(selected, checkout)) };
     expect(registrations()).toContain(registrationPath(checkout));
 
-    await expect(removeAgentWorktree(alias, selected, null)).resolves.toEqual({ status: 'removed' });
+    expect(await statusOf(record, alias)).toEqual({ ...nothingLost, isValid: true, worktreeMissing: true });
+    await expect(assertAgentFolderRemovalReady(alias, record)).resolves.toBeUndefined();
+    await expect(removeAgentWorktree(alias, record, null)).resolves.toEqual({ status: 'removed' });
 
     expect(registrations()).not.toContain(registrationPath(checkout));
   });
 
-  it('holds the registration and branch if the selected project alias is retargeted during review', async () => {
+  it.each(['project root', 'nested project'])('holds a %s registration if its selected alias is retargeted during review', async where => {
+    const selected = where === 'nested project' ? openSubproject() : project;
     const alias = path.join(root, 'selected');
     const differentRoot = path.join(root, 'different');
-    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
     fs.mkdirSync(differentRoot);
-    fs.symlinkSync(project, alias, linkType);
+    fs.symlinkSync(selected, alias, linkType);
     removeTestTempDirSync(checkout);
-    const selected = { ...agent, worktreePath: path.join(alias, path.relative(project, checkout)) };
+    const record = { ...agent, worktreePath: path.join(alias, path.relative(selected, checkout)) };
     const before = registrations();
     const guard = vi.fn(async () => {})
       .mockResolvedValueOnce(undefined)
@@ -201,7 +244,7 @@ describe('missing linked worktree registration', () => {
         fs.symlinkSync(differentRoot, alias, linkType);
       });
 
-    await expect(withDeleteReview(guard, () => removeAgentWorktree(alias, selected, null))).rejects.toThrow();
+    await expect(withDeleteReview(guard, () => removeAgentWorktree(alias, record, null))).rejects.toThrow();
 
     expect(guard).toHaveBeenCalledTimes(2);
     expect(registrations()).toBe(before);
@@ -289,6 +332,187 @@ describe('missing linked worktree registration', () => {
       .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(new Error('Review expired'));
     await expect(withDeleteReview(guard, () => removeAgentWorktree(project, agent, null))).rejects.toThrow('Review expired');
+    expect(registrations()).toBe(before);
+    expectBranch();
+  });
+});
+
+describe('missing worktrees of projects below the Git top', () => {
+  it('allows deletion of an orphaned legacy record with its branch kept', async () => {
+    const selected = openSubproject();
+    git('worktree', 'remove', '--', checkout);
+    const before = registrations();
+    const record = legacyRecord();
+
+    expect(await statusOf(record, selected)).toEqual({ ...nothingLost, isValid: true, worktreeMissing: true });
+    await expect(assertAgentFolderRemovalReady(selected, record)).resolves.toBeUndefined();
+    await expect(removeAgentWorktree(selected, record, null)).resolves.toEqual({ status: 'kept', reason: 'it has no recorded start commit' });
+
+    expect(registrations()).toBe(before);
+    expectBranch();
+  });
+
+  it('clears a missing worktree from a project inside a linked checkout with NUL framing', async () => {
+    const parentCheckout = path.join(root, 'parent');
+    git('worktree', 'add', '-b', 'parent/standby', '--', parentCheckout);
+    const selected = openSubproject('app', parentCheckout);
+    removeTestTempDirSync(checkout);
+
+    expect(await statusOf(agent, selected)).toEqual({ ...nothingLost, isValid: true, worktreeMissing: true });
+    await expect(assertAgentFolderRemovalReady(selected, agent)).resolves.toBeUndefined();
+    await expect(removeAgentWorktree(selected, agent, null)).resolves.toEqual({ status: 'removed' });
+
+    expect(registrations()).not.toContain(registrationPath(checkout));
+    expect(registrations()).toContain(registrationPath(parentCheckout));
+    expect(fs.readFileSync(path.join(parentCheckout, 'tracked.txt'), 'utf8')).toBe('original');
+  });
+
+  it('refuses staged work outside the selected project prefix', async () => {
+    const selected = openSubproject();
+    fs.writeFileSync(path.join(checkout, 'tracked.txt'), 'staged changes');
+    git('-C', checkout, 'add', 'tracked.txt');
+    removeTestTempDirSync(checkout);
+    const before = registrations();
+
+    expect((await statusOf(agent, selected)).checkError).toContain('index could not be verified as clean');
+    await expect(assertAgentFolderRemovalReady(selected, agent)).rejects.toThrow('index could not be verified as clean');
+    await expect(removeAgentWorktree(selected, agent, null)).rejects.toThrow('index could not be verified as clean');
+
+    expect(registrations()).toBe(before);
+    expectBranch();
+  });
+
+  it('uses the nested target repository and separate storage of a controller helper', async () => {
+    const target = path.join(project, 'packages', 'target');
+    fs.mkdirSync(target, { recursive: true });
+    git('worktree', 'remove', '--', checkout);
+    const store = getDispatcherHelpersPath();
+    const helperCheckout = getControllerHelperWorktreePath(agent.id);
+    git('-C', target, 'worktree', 'add', '--', helperCheckout, branch);
+    const keep = path.join(path.dirname(helperCheckout), 'keep.txt');
+    fs.writeFileSync(keep, 'keep');
+    removeTestTempDirSync(helperCheckout);
+    const record = { ...agent, controllerHelper: true, targetProjectPath: target, worktreePath: helperCheckout };
+    const before = registrations();
+
+    expect(await statusOf(record, store)).toEqual({ ...nothingLost, isValid: true, worktreeMissing: true });
+    await expect(assertAgentFolderRemovalReady(store, record)).resolves.toBeUndefined();
+    expect(registrations()).toBe(before);
+    await expect(removeAgentWorktree(store, record, null)).resolves.toEqual({ status: 'removed' });
+
+    expect(registrations()).not.toContain(registrationPath(helperCheckout));
+    expect(fs.readFileSync(keep, 'utf8')).toBe('keep');
+    expect(() => git('rev-parse', '--verify', `refs/heads/${branch}`)).toThrow();
+  });
+
+  it('refuses a missing checkout in a sibling project with a shared path prefix', async () => {
+    const sibling = openSubproject(path.join('packages', 'app-extra'));
+    const selected = path.join(path.dirname(sibling), 'app');
+    fs.mkdirSync(selected);
+    removeTestTempDirSync(checkout);
+    const before = registrations();
+
+    expect((await statusOf(agent, selected)).checkError).toContain('missing worktree');
+    await expect(assertAgentFolderRemovalReady(selected, agent)).rejects.toThrow('missing worktree');
+    await expect(removeAgentWorktree(selected, agent, null)).rejects.toThrow();
+
+    expect(registrations()).toBe(before);
+    expectBranch();
+  });
+
+  it('refuses a Git top that is a lookalike prefix of the physical project path', async () => {
+    const unrelated = project;
+    createRepository('project-extra');
+    const selected = openSubproject();
+    removeTestTempDirSync(checkout);
+    const before = registrations();
+    gitSeam.intercept = async (command, run) => command === 'rev-parse --show-toplevel' ? `${gitPath(unrelated)}\n` : run();
+
+    expect((await statusOf(agent, selected)).checkError).toContain('registration');
+    await expect(assertAgentFolderRemovalReady(selected, agent)).rejects.toThrow('registration');
+    await expect(removeAgentWorktree(selected, agent, null)).rejects.toThrow('registration');
+
+    expect(registrations()).toBe(before);
+    expectBranch();
+  });
+
+  it('refuses a replaced Git top even when the selected project and common directory retain their identities', async () => {
+    const selected = openSubproject('app');
+    removeTestTempDirSync(checkout);
+    const before = registrations();
+    const previousTop = path.join(root, 'previous');
+    const guard = vi.fn(async () => {})
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async () => {
+        fs.renameSync(project, previousTop);
+        fs.mkdirSync(project);
+        fs.renameSync(path.join(previousTop, 'app'), selected);
+        fs.renameSync(path.join(previousTop, '.git'), path.join(project, '.git'));
+      });
+
+    await expect(withDeleteReview(guard, () => removeAgentWorktree(selected, agent, null))).rejects.toThrow();
+
+    expect(guard).toHaveBeenCalledTimes(2);
+    expect(registrations()).toBe(before);
+    expectBranch();
+  });
+
+  it.each(['just before an effect', 'during branch verification'])('refuses a redirected Git common directory %s', async when => {
+    const selected = openSubproject();
+    git('worktree', 'remove', '--', checkout);
+    const before = registrations();
+    const gitFile = path.join(project, '.git');
+    const savedCommon = path.join(root, 'saved-common');
+    const otherCommon = path.join(root, 'other-common');
+    git('init', '--separate-git-dir', otherCommon, path.join(root, 'other-worktree'));
+    fs.renameSync(gitFile, savedCommon);
+    const originalLink = `gitdir: ${gitPath(savedCommon)}\n`;
+    fs.writeFileSync(gitFile, originalLink);
+
+    await expect(assertAgentFolderRemovalReady(selected, agent)).resolves.toBeUndefined();
+    const redirect = vi.fn(() => fs.writeFileSync(gitFile, `gitdir: ${gitPath(otherCommon)}\n`));
+    if (when === 'during branch verification') {
+      gitSeam.intercept = async (command, run) => {
+        const out = await run();
+        if (command === `rev-parse --verify --quiet refs/heads/${branch}`) redirect();
+        return out;
+      };
+    }
+    try {
+      await expect(withDeleteReview(async () => {}, () => removeAgentWorktree(selected, agent, null), when === 'just before an effect' ? redirect : undefined))
+        .rejects.toThrow('registration');
+    } finally {
+      fs.writeFileSync(gitFile, originalLink);
+    }
+
+    expect(redirect).toHaveBeenCalledTimes(1);
+    expect(registrations()).toBe(before);
+    expectBranch();
+  });
+
+  it.each([
+    ['an alias', false], ['a different case spelling', false],
+    ['an alias', true], ['a different case spelling', true],
+  ])('refuses to treat a legacy record under %s as an orphan (line listing: %s)', async (spelling, useLineListing) => {
+    const selected = openSubproject();
+    const alias = path.join(root, 'aliased-subproject');
+    fs.symlinkSync(selected, alias, linkType);
+    removeTestTempDirSync(checkout);
+    const listed = spelling === 'an alias' ? path.join(alias, path.relative(selected, checkout)) : path.join(path.dirname(checkout), 'HELPER');
+    const admins = path.join(project, '.git', 'worktrees');
+    const alternateAdmin = path.join(admins, 'alternate-id');
+    // A registration's id can differ from the missing path's basename.
+    fs.renameSync(path.join(admins, path.basename(checkout)), alternateAdmin);
+    fs.writeFileSync(path.join(alternateAdmin, 'gitdir'), `${gitPath(path.join(listed, '.git'))}\n`);
+    const before = registrations();
+    expect(before).toContain(registrationPath(listed));
+    if (useLineListing) useGitWithoutNulListing();
+    const record = legacyRecord();
+
+    expect((await statusOf(record, selected)).checkError).toContain('remove the worktree with Git');
+    await expect(assertAgentFolderRemovalReady(selected, record)).rejects.toThrow('remove the worktree with Git');
+    await expect(removeAgentWorktree(selected, record, null)).rejects.toThrow('remove the worktree with Git');
+
     expect(registrations()).toBe(before);
     expectBranch();
   });
@@ -548,12 +772,15 @@ describe('asking before the first effect', () => {
   });
 
   it('refuses work saved only on a branch that is deleted first', async () => {
+    const selected = openSubproject();
     commitInCheckout('Shared work');
     git('branch', 'sibling/standby', branch);
     git('worktree', 'remove', '--', checkout);
 
-    await expect(assertAgentFolderRemovalReady(project, agent)).resolves.toBeUndefined();
-    await expect(assertAgentFolderRemovalReady(project, agent, ['sibling/standby'])).rejects.toThrow('branch needs review');
+    expect((await statusOf(agent, selected)).checkError).toBeUndefined();
+    expect((await statusOf(agent, selected, ['sibling/standby'])).checkError).toContain('branch needs review');
+    await expect(assertAgentFolderRemovalReady(selected, agent)).resolves.toBeUndefined();
+    await expect(assertAgentFolderRemovalReady(selected, agent, ['sibling/standby'])).rejects.toThrow('branch needs review');
   });
 
   it('refuses in fixed words when the check itself fails', async () => {
@@ -605,24 +832,10 @@ describe('a missing checkout whose branch a scratch worktree holds', () => {
 });
 
 describe('with a Git that cannot list worktrees with NUL fields', () => {
-  const nulListing = 'worktree list --porcelain -z';
-  const lineListing = 'worktree list --porcelain';
   const held = 'registration could not be safely removed. Review it';
 
   const admins = () => path.join(project, '.git', 'worktrees');
   const siblingAdmin = () => path.join(admins(), 'sibling');
-  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
-
-  /** As Git before 2.36: `-z` is an unknown switch (exit 129). The line listing is the installed Git's own. */
-  function useGitWithoutNulListing(rewrite: (output: string) => string = output => output) {
-    const calls: string[] = [];
-    gitSeam.intercept = async (command, run) => {
-      calls.push(command);
-      if (command === nulListing) throw Object.assign(new Error("error: unknown switch `z'"), { code: 129 });
-      return command === lineListing ? rewrite(await run()) : run();
-    };
-    return calls;
-  }
 
   function addSibling(dir = path.join(path.dirname(checkout), 'sibling'), name = 'sibling/standby'): string {
     git('worktree', 'add', '-b', name, '--', dir);
@@ -639,8 +852,9 @@ describe('with a Git that cannot list worktrees with NUL fields', () => {
     expectBranch();
   }
 
-  it.each(['project', 'a project with spaces'])('removes a stale registration and its owned branch in %s', async name => {
-    if (name !== 'project') createRepository(name);
+  it.each(['a project root', 'a project with spaces', 'a nested project'])('removes a stale registration and its owned branch in %s', async name => {
+    if (name === 'a project with spaces') createRepository(name);
+    const selected = name === 'a nested project' ? openSubproject(path.join('packages', 'with spaces')) : project;
     const stale = addSibling();
     removeTestTempDirSync(stale);
     const locked = addSibling(path.join(root, 'side tree'), 'side/standby');
@@ -650,10 +864,10 @@ describe('with a Git that cannot list worktrees with NUL fields', () => {
     const others = before.split('\0\0').filter(record => record && !record.startsWith(registrationPath(checkout)));
     const calls = useGitWithoutNulListing();
 
-    expect(await statusOf(agent)).toEqual({ ...nothingLost, isValid: true, worktreeMissing: true });
-    await expect(assertAgentFolderRemovalReady(project, agent)).resolves.toBeUndefined();
+    expect(await statusOf(agent, selected)).toEqual({ ...nothingLost, isValid: true, worktreeMissing: true });
+    await expect(assertAgentFolderRemovalReady(selected, agent)).resolves.toBeUndefined();
     expect(registrations()).toBe(before);
-    await expect(removeAgentWorktree(project, agent, null)).resolves.toEqual({ status: 'removed' });
+    await expect(removeAgentWorktree(selected, agent, null)).resolves.toEqual({ status: 'removed' });
 
     expect(calls).toContain(lineListing);
     expect(registrations()).not.toContain(registrationPath(checkout));
@@ -661,12 +875,13 @@ describe('with a Git that cannot list worktrees with NUL fields', () => {
     expect(() => git('rev-parse', '--verify', `refs/heads/${branch}`)).toThrow();
   });
 
-  it('removes the owned branch when no linked registration remains', async () => {
+  it.each(['project root', 'nested project'])('removes the owned branch in a %s when no linked registration remains', async where => {
+    const selected = where === 'nested project' ? openSubproject() : project;
     git('worktree', 'remove', '--', checkout);
     expect(fs.existsSync(admins())).toBe(false);
     const calls = useGitWithoutNulListing();
 
-    await expect(removeAgentWorktree(project, agent, null)).resolves.toEqual({ status: 'removed' });
+    await expect(removeAgentWorktree(selected, agent, null)).resolves.toEqual({ status: 'removed' });
 
     expect(calls).toContain(lineListing);
     expect(() => git('rev-parse', '--verify', `refs/heads/${branch}`)).toThrow();

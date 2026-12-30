@@ -72,7 +72,8 @@ vi.mock('./agent-git', () => ({
   ownsAgentBranch: mocks.ownsAgentBranch,
   execGitFileAsync: mocks.execGitFileAsync,
 }));
-vi.mock('./agent-worktree-plan', () => ({
+vi.mock('./agent-worktree-plan', async importOriginal => ({
+  ...await importOriginal<typeof import('./agent-worktree-plan')>(),
   isInsideDispatcherHelpersDir: mocks.isInsideDispatcherHelpersDir,
 }));
 vi.mock('./agent-config-queries', () => ({
@@ -475,6 +476,19 @@ describe('removeAgentWorktree', () => {
       .rejects.toThrow('not a trusted directory');
     expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
     expect(fspMocks.rm).not.toHaveBeenCalled();
+  });
+
+  it('refuses a missing checkout in a similarly named directory outside the selected agent storage', async () => {
+    const selected = path.join(PROJECT, 'packages', 'app');
+    const agent = makeAgent({ worktreePath: path.join(selected, '.clubhouse', 'agents-extra', 'helper-1') });
+    folderReviewMocks.agentFolderKind.mockResolvedValueOnce('missing');
+    folderReviewMocks.pinAgentStorage.mockReturnValueOnce({ canonical: selected, resolve: (dir: string) => dir });
+
+    await expect(removeAgentWorktree(selected, agent, null)).rejects.toThrow('registration');
+
+    expect(folderReviewMocks.pinAgentStorage).toHaveBeenCalledWith(selected);
+    expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
+    expect(mocks.noteDeleteReviewEffect).not.toHaveBeenCalled();
   });
 
   it('holds a present interrupted checkout', async () => {

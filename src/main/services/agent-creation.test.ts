@@ -166,7 +166,7 @@ const isBranchCreate = (args: string[]) => args[0] === 'branch' && args[1] === '
 const isWorktreeAdd = (args: string[]) => args[0] === 'worktree' && args[1] === 'add';
 const branchDeletes = () => gitArgv().filter((a) => a[0] === 'branch' && (a[1] === '-D' || a[1] === '-d'));
 
-/** Default git: base refs resolve to SHA, everything else succeeds; worktree add makes the folder. */
+/** Command/state mock only. A successful add has no Git metadata or tracked files here. */
 function defaultGit(args: string[], _opts: { signal?: AbortSignal }, cb: GitCallback): void {
   if (isResolve(args)) return cb(null, `${SHA}\n`);
   if (isWorktreeAdd(args)) dirs.add(args[3]);
@@ -521,13 +521,14 @@ describe('startDurableCreation (#2226)', () => {
   });
 
   it('logs a failed injection and goes on, unless it is required (#2899)', async () => {
-    const optional = await startDurableCreation(PROJECT_PATH, { name: 'best-effort', color: 'indigo' }, { inject: async () => { throw new Error('no setup'); } });
+    // This exercises the error policy. The Git fixture exercises post-add rollback.
+    const optional = await startDurableCreation(PROJECT_PATH, { name: 'best-effort', color: 'indigo', useWorktree: false }, { inject: async () => { throw new Error('no setup'); } });
     expect(await optional.done).toBe('ready');
     events.length = 0;
-    const required = await startDurableCreation(PROJECT_PATH, { name: 'required', color: 'indigo' }, { inject: async () => { throw new Error('no setup'); }, injectRequired: true });
+    const required = await startDurableCreation(PROJECT_PATH, { name: 'required', color: 'indigo', useWorktree: false }, { inject: async () => { throw new Error('no setup'); }, injectRequired: true });
     expect(await required.done).toBe('failed');
     expect(events.at(-1)).toMatchObject({ stage: 'failed', reason: 'Could not set up the new agent: no setup' });
-    expect(dirs.has(agentPath('required'))).toBe(false);
+    expect(events.at(-1)?.config?.creation?.cleanupPending).toBeUndefined();
   });
 
   it('throws up front for a bad request, without a record', async () => {
@@ -539,7 +540,7 @@ describe('startDurableCreation (#2226)', () => {
   it('reports failed with the reason, cleans up only what it made, and keeps the record marked failed', async () => {
     gitImpl = (args, opts, cb) => {
       if (isWorktreeAdd(args)) {
-        dirs.add(args[3]); // git made the folder before it failed
+        expect(dirs.has(args[3])).toBe(true); // The claim exists, but Git made no checkout.
         cb(new Error("fatal: 'helper/standby' is already checked out"), '');
       } else defaultGit(args, opts, cb);
     };
@@ -561,11 +562,11 @@ describe('startDurableCreation (#2226)', () => {
     expect(record.branchOwned).toBeUndefined();
   });
 
-  it('cancels mid worktree add: stops git, removes the partial worktree, branch and record', async () => {
+  it('cancels mid worktree add while only the folder claim exists', async () => {
     const slow = slowWorktreeAdd();
     const started = await startDurableCreation(PROJECT_PATH, { name: 'doomed', color: 'indigo' });
     await slow.reached;
-    dirs.add(agentPath('doomed')); // partial checkout
+    expect(dirs.has(agentPath('doomed'))).toBe(true);
 
     expect(await cancelDurableCreation(PROJECT_PATH, started.agentId)).toBe(true);
     expect(await started.done).toBe('cancelled');
