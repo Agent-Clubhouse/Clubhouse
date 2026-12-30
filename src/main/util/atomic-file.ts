@@ -114,8 +114,11 @@ export function cleanupFileIdentity(stat: fs.Stats): CleanupFileIdentity {
   return JSON.stringify([stat.dev, stat.ino, stat.mode, stat.nlink, stat.size, stat.mtimeMs, stat.ctimeMs, stat.birthtimeMs]);
 }
 
-/** Apply the same cleanup checks to a file found in a previously verified directory. */
-export async function removeCleanupFile(file: string, parent: fs.Stats, options: { requireSingleLink?: boolean; expected?: CleanupFileIdentity } = {}): Promise<boolean> {
+/**
+ * Apply the same cleanup checks to a file found in a previously verified directory.
+ * A caller with a configured directory alias can recheck its mapping before each unlink.
+ */
+export async function removeCleanupFile(file: string, parent: fs.Stats, options: { requireSingleLink?: boolean; expected?: CleanupFileIdentity; beforeUnlink?: () => void } = {}): Promise<boolean> {
   const directory = path.dirname(file);
   if (!parent.isDirectory()) throw new Error('Cleanup file parent must be a directory.');
   for (let attempt = 0; ; attempt++) {
@@ -129,6 +132,9 @@ export async function removeCleanupFile(file: string, parent: fs.Stats, options:
       // The leaf can change while the parent is being checked.
       if (options.expected !== undefined && !await isOrdinaryFile(file, options.requireSingleLink, options.expected)) return false;
       if (liveTempFiles.has(file)) return false;
+      checkingParent = true;
+      options.beforeUnlink?.();
+      checkingParent = false;
       await fs.promises.unlink(file);
       return true;
     } catch (err) {

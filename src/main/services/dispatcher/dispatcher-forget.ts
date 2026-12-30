@@ -26,7 +26,7 @@
  * on its memory page, so the next card sync asks it again (#3041).
  */
 import { createHash } from 'crypto';
-import type { Stats } from 'fs';
+import { lstatSync, statSync, type Stats } from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { cleanupFileIdentity, removeCleanupFile, removeStrandedTempFile, strandedTempFiles, verifyCleanupParent } from '../../util/atomic-file';
@@ -61,36 +61,102 @@ function erase(target: string): Promise<void> {
 /** Bumped by every Forget everything, from any surface, so a confirmation read before it goes stale (#3206). */
 let forgetGeneration = 0;
 
-/** How many times memory was forgotten in this run. A phone's Forget everything confirmation is bound to it. */
+/** Reset generation. A phone confirmation consumes its generation at reservation, even if cleanup fails. */
 export function getForgetGeneration(): number {
   return forgetGeneration;
 }
 
+type NewsRoot = { readonly configured: string } & (
+  | { readonly resolved: string; readonly entry: Stats; readonly parent: Stats }
+  | { readonly resolved: null }
+);
+
+async function rootEntry(configured: string): Promise<Stats | null> {
+  try {
+    return await fsp.lstat(configured);
+  } catch (err) {
+    // telemetry-exempt: an absent entry is distinct from an alias with a missing target.
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+const sameEntry = (a: Stats, b: Stats) => a.dev === b.dev && a.ino === b.ino;
+const rootChanged = () => new Error('The Clubhouse folder parent changed during the reset.');
+
+async function verifyNewsRoot(root: NewsRoot): Promise<void> {
+  const entry = await rootEntry(root.configured);
+  if (root.resolved === null) {
+    if (!entry) return;
+  } else if (entry && sameEntry(entry, root.entry)) {
+    const target = await fsp.stat(root.configured);
+    if (target.isDirectory() && sameEntry(target, root.parent)) {
+      await verifyCleanupParent(root.resolved, root.parent);
+      return;
+    }
+  }
+  throw rootChanged();
+}
+
+// Check the mapping after authorization or leaf inspection without yielding.
+function newsRootStillMapped(root: NewsRoot): boolean {
+  try {
+    const entry = lstatSync(root.configured, { throwIfNoEntry: false });
+    if (root.resolved === null) return entry === undefined;
+    if (!entry || !sameEntry(entry, root.entry)) return false;
+    const target = statSync(root.configured);
+    const parent = lstatSync(root.resolved);
+    return target.isDirectory() && parent.isDirectory()
+      && sameEntry(target, root.parent) && sameEntry(parent, root.parent);
+  } catch {
+    // telemetry-exempt: any failed recheck invalidates authorization.
+    return false;
+  }
+}
+
+async function resolveNewsRoot(configured = path.dirname(getNewsStatePath())): Promise<NewsRoot> {
+  const entry = await rootEntry(configured);
+  if (!entry) return { configured, resolved: null };
+  // Only the configured app data directory may resolve through a link.
+  const resolved = await fsp.realpath(configured);
+  const parent = await fsp.lstat(resolved);
+  const root = { configured, resolved, entry, parent };
+  await verifyNewsRoot(root);
+  return root;
+}
+
 interface DamagedNewsCopy {
   readonly file: string;
-  readonly parent: Readonly<Stats>;
   readonly identity: string;
 }
 
 interface ForgetPlan {
   readonly fingerprint: string;
+  readonly root: NewsRoot;
   readonly targets: readonly string[];
   readonly stranded: readonly string[];
   readonly copies: readonly DamagedNewsCopy[];
   readonly errors: readonly unknown[];
 }
 
-async function damagedNewsCopies(note: (where: string, error: unknown) => void): Promise<DamagedNewsCopy[]> {
-  const directory = path.dirname(getNewsStatePath());
-  let parent: Stats | undefined;
+async function damagedNewsCopies(root: NewsRoot, note: (where: string, error: unknown) => void): Promise<DamagedNewsCopy[]> {
+  const directory = root.resolved;
+  if (directory === null) {
+    try {
+      await verifyNewsRoot(root);
+    } catch (err) {
+      // telemetry-exempt: an absent scan cannot authorize a folder that appeared.
+      note(root.configured, err);
+    }
+    return [];
+  }
   let names: string[];
   try {
-    parent = await fsp.lstat(directory);
-    if (!parent.isDirectory()) throw new Error('The Clubhouse folder must be a directory.');
+    await verifyNewsRoot(root);
     names = await fsp.readdir(directory);
   } catch (err) {
     // telemetry-exempt: the reset reports anything it could not inspect.
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT' || parent !== undefined) note(directory, err);
+    note(directory, err);
     return [];
   }
   const copies: DamagedNewsCopy[] = [];
@@ -104,7 +170,7 @@ async function damagedNewsCopies(note: (where: string, error: unknown) => void):
     try {
       const stat = await fsp.lstat(file);
       if (stat.isFile() && stat.nlink === 1) {
-        copies.push(Object.freeze({ file, parent: Object.freeze(parent), identity: cleanupFileIdentity(stat) }));
+        copies.push(Object.freeze({ file, identity: cleanupFileIdentity(stat) }));
       }
     } catch (err) {
       // telemetry-exempt: a missing copy is gone, and the reset reports other errors.
@@ -113,7 +179,7 @@ async function damagedNewsCopies(note: (where: string, error: unknown) => void):
   }
   // Even if every listed copy disappeared, the scan must still cover the same folder.
   try {
-    await verifyCleanupParent(directory, parent);
+    await verifyNewsRoot(root);
   } catch (err) {
     // telemetry-exempt: report the invalid scan along with other unreadable targets.
     note(directory, err);
@@ -164,6 +230,13 @@ async function forgetTargets() {
  * while news is unreadable or the damaged-copy scan is incomplete.
  */
 async function sampleForgetPlan<T>(accept: (plan: ForgetPlan | null) => T): Promise<T> {
+  let root: NewsRoot;
+  try {
+    root = await resolveNewsRoot();
+  } catch {
+    // telemetry-exempt: no confirmation is available without a trustworthy root.
+    return accept(null);
+  }
   // Start loading news now so a transient read failure can be retried after the walk.
   heldNews();
   const { targets, stranded, unreadable } = await forgetTargets();
@@ -197,20 +270,23 @@ async function sampleForgetPlan<T>(accept: (plan: ForgetPlan | null) => T): Prom
   let scanFailed = false;
   const listCopies = () => {
     scanFailed = false;
-    return damagedNewsCopies(() => { scanFailed = true; });
+    return damagedNewsCopies(root, () => { scanFailed = true; });
   };
   let copies = await listCopies();
   // A report can itself recover the file after readdir. Once loaded, news
   // stays in memory, so at most one more scan is needed. Don't yield again
   // between sampling the latest reports and finishing the digest.
-  if (!wasLoaded && cachedHeldNews().loaded) copies = await listCopies();
+  if (!scanFailed && !wasLoaded && cachedHeldNews().loaded) copies = await listCopies();
   const { loaded, held } = cachedHeldNews();
   if (!loaded || scanFailed) return accept(null);
-  for (const { file, parent, identity } of copies) add('damaged', file, parent.dev, parent.ino, identity);
+  add('root', root.configured, root.resolved, root.resolved === null ? null
+    : [root.entry.dev, root.entry.ino, root.parent.dev, root.parent.ino]);
+  for (const { file, identity } of copies) add('damaged', file, identity);
   for (const { path: where, error } of unreadable) add('unreadable', where, (error as NodeJS.ErrnoException)?.code ?? null);
   add('held', held);
   return accept(Object.freeze({
     fingerprint: hash.digest('hex'),
+    root,
     targets: Object.freeze(targets),
     stranded: Object.freeze(stranded),
     copies: Object.freeze(copies),
@@ -260,9 +336,10 @@ export async function forgetEverything(
         return sampleForgetPlan((current) => {
           confirmed.assertCurrent(current?.fingerprint ?? null);
           confirmed.assertAuthorized();
+          if (!newsRootStillMapped(confirmed.plan.root)) confirmed.rejectBusy();
           begin();
           forgetJournal(cutoff);
-          return eraseAll(memory, failures, confirmed.plan);
+          return eraseAll(memory, failures, confirmed.plan.root, confirmed.plan);
         });
       }, { deferReset: true });
     } finally {
@@ -274,6 +351,7 @@ export async function forgetEverything(
     try {
       if (phoneReset) await phoneReset;
       forgetGeneration++;
+      const root = await resolveNewsRoot();
       // The journal queue can hold a save that needs the memory gate.
       try {
         await forgetCallJournal(callJournalPath(memory));
@@ -281,7 +359,7 @@ export async function forgetEverything(
         // telemetry-exempt: report the original failure after completing the reset.
         failures.push(err);
       }
-      result = await withMemoryReset(() => eraseAll(memory, failures));
+      result = await withMemoryReset(() => eraseAll(memory, failures, root));
     } finally {
       desktopResets--;
     }
@@ -299,14 +377,26 @@ export async function forgetEverything(
   return { removed, heldNews };
 }
 
-async function collectForgetTargets() {
+async function collectForgetTargets(root: NewsRoot) {
   const { targets, stranded, unreadable } = await forgetTargets();
-  const copies = await damagedNewsCopies((where, error) => { unreadable.push({ path: where, error }); });
+  const copies = await damagedNewsCopies(root, (where, error) => { unreadable.push({ path: where, error }); });
   return { targets, stranded, copies, errors: unreadable.map(({ error }) => error) };
 }
 
 /** Every target, then the fresh layout. Tries all of it, then throws the first failure. */
-async function eraseAll(memory: string, failures: unknown[], plan?: ForgetPlan): Promise<ForgetEverythingResult> {
+async function eraseAll(
+  memory: string,
+  failures: unknown[],
+  root: NewsRoot,
+  plan?: ForgetPlan,
+): Promise<ForgetEverythingResult> {
+  const assertRoot = () => verifyNewsRoot(root);
+  const anchored = (file: string) => root.resolved === null
+    ? file : path.join(root.resolved, path.relative(root.configured, file));
+  const assertRootNow = () => {
+    if (!newsRootStillMapped(root)) throw rootChanged();
+  };
+  if (!plan) await assertRoot();
   const dispatcher = getDispatcherPath();
   const canInspect = async (target: string) => path.dirname(target) !== dispatcher || await dispatcherDirectoryExists();
   const attempt = async (step: () => Promise<void>): Promise<void> => {
@@ -323,49 +413,68 @@ async function eraseAll(memory: string, failures: unknown[], plan?: ForgetPlan):
   // and saving news before listing copies so any file set aside is included.
   await attempt(async () => { heldNews = await forgetHeldNews(); });
   await attempt(async () => {
-    const { targets, stranded, copies, errors } = plan ?? await collectForgetTargets();
+    await assertRoot();
+    const { targets, stranded, copies, errors } = plan ?? await collectForgetTargets(root);
     for (const target of targets) {
       await attempt(async () => {
+        await assertRoot();
         if (!await canInspect(target) || !await exists(target)) return;
-        await erase(target);
+        assertRootNow();
+        await erase(anchored(target));
         removed++;
       });
     }
     for (const file of stranded) {
       await attempt(async () => {
+        await assertRoot();
         if (!await canInspect(file)) return;
+        assertRootNow();
         await removeStrandedTempFile(file);
         removed++;
       });
     }
-    for (const { file, parent, identity } of copies) {
-      await attempt(async () => {
-        if (await removeCleanupFile(file, parent, { requireSingleLink: true, expected: identity })) removed++;
-      });
+    if (root.resolved !== null) {
+      const { parent } = root;
+      for (const { file, identity } of copies) {
+        await attempt(async () => {
+          if (await removeCleanupFile(file, parent, { requireSingleLink: true, expected: identity, beforeUnlink: assertRootNow })) removed++;
+        });
+      }
     }
     // What couldn't be looked at may still be there, so the reset fails, once the rest is gone.
     failures.push(...errors);
   });
   // Read again, from disk: only what is really gone counts as forgotten.
   await attempt(async () => {
-    const { targets, stranded, copies, errors } = await collectForgetTargets();
+    await assertRoot();
+    const { targets, stranded, copies, errors } = await collectForgetTargets(root);
     failures.push(...errors);
     for (const target of [...targets, ...stranded, ...copies.map(({ file }) => file)]) {
       if (await canInspect(target) && await exists(target)) throw new Error(`Some of the Dispatcher's memory is still there: ${path.basename(target)}`);
     }
   });
   await attempt(async () => {
+    await assertRoot();
     if (!await dispatcherDirectoryExists()) {
-      await fsp.mkdir(path.dirname(dispatcher), { recursive: true });
+      if (root.resolved === null) {
+        await fsp.mkdir(path.dirname(root.configured), { recursive: true });
+        await fsp.mkdir(root.configured);
+        const created = await resolveNewsRoot(root.configured);
+        if (created.resolved === null || !created.entry.isDirectory()) throw rootChanged();
+        root = created;
+      }
+      await assertRoot();
       await fsp.mkdir(dispatcher);
     }
     const access = memoryAccessPath(memory);
     if (await exists(memory) || await exists(access)) throw new Error('Some of the Dispatcher\'s memory is still there.');
     // An exclusive mkdir prevents reusing a path that appeared after the absence check.
+    await assertRoot();
     await fsp.mkdir(memory);
     const fresh = await fsp.lstat(memory);
     if (!fresh.isDirectory()) throw new Error('The new memory folder must be a directory.');
     if (!await dispatcherDirectoryExists()) throw new Error('The Dispatcher folder is missing.');
+    await assertRoot();
     await attempt(async () => { await ensureMemoryLayout(memory); });
     // Writing the fresh index can leave a version and an access entry of its own.
     if (!await dispatcherDirectoryExists()) throw new Error('The Dispatcher folder is missing.');
@@ -373,11 +482,18 @@ async function eraseAll(memory: string, failures: unknown[], plan?: ForgetPlan):
     if (!current.isDirectory() || current.dev !== fresh.dev || current.ino !== fresh.ino) {
       throw new Error('The new memory folder changed during the reset.');
     }
-    await attempt(() => erase(path.join(memory, MEMORY_HISTORY_DIR)));
     await attempt(async () => {
-      if (await dispatcherDirectoryExists()) await erase(access);
+      await assertRoot();
+      await erase(anchored(path.join(memory, MEMORY_HISTORY_DIR)));
+    });
+    await attempt(async () => {
+      if (await dispatcherDirectoryExists()) {
+        await assertRoot();
+        await erase(anchored(access));
+      }
     });
   });
   if (failures.length > 0) throw failures[0];
+  await assertRoot();
   return { removed, heldNews };
 }

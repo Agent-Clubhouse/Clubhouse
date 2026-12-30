@@ -75,7 +75,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
   const { busy, error, setError, run } = useBusy();
   const [notice, setNotice] = useState<string | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<'clearChat' | 'forgetEverything' | null>(null);
+  const [confirm, setConfirm] = useState<{ action: 'clearChat' | 'forgetEverything'; expectedState: string; host: string } | null>(null);
 
   const pickRole = (value: MobileDispatcherSettings, id: string) => {
     const pick = value.models.roles.find((item) => item.id === id)?.pick;
@@ -185,15 +185,19 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
     pickRole(value, role);
   });
 
+  const forgetToken = settings ? settings.forgetEverything.expectedState : offForget?.expectedState;
+  const openConfirmation = (action: 'clearChat' | 'forgetEverything', expectedState: string | null | undefined) => {
+    if (expectedState) setConfirm({ action, expectedState, host: satelliteId });
+  };
+
   const runConfirmed = () => {
-    const selected = confirm;
     setConfirm(null);
-    if (!selected) return;
-    const expectedState = settings ? settings[selected].expectedState : selected === 'forgetEverything' ? offForget?.expectedState : null;
-    if (!expectedState) {
+    if (!confirm) return;
+    if (confirm.host !== satelliteId) {
       setError('Reload the host settings before confirming this action.');
       return;
     }
+    const { action: selected, expectedState } = confirm;
     void act(
       selected === 'clearChat' ? 'Host confirmed the chat was cleared.' : 'Host confirmed its memory was forgotten.',
       async () => {
@@ -374,7 +378,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
             label="Clear chat"
             help="Starts a fresh Dispatcher conversation while keeping its memory and agents."
           >
-            <Button disabled={locked || !settings.clearChat.expectedState} onClick={() => setConfirm('clearChat')}>
+            <Button disabled={locked || !settings.clearChat.expectedState} onClick={() => openConfirmation('clearChat', settings.clearChat.expectedState)}>
               Clear chat
             </Button>
           </SettingsField>
@@ -382,12 +386,14 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
         {(enabled && settings) || (!enabled && !settings && offForget) ? (
           <SettingsField
             label="Forget everything"
-            help="Removes remembered Dispatcher notes and memory on this computer. This cannot be undone."
+            help={forgetToken
+              ? 'Removes Dispatcher memory, held news and damaged copies of its held-news file on this computer.'
+              : 'Forget everything is currently unavailable. Refresh host settings to check again.'}
           >
             <Button
               kind="danger"
-              disabled={locked || !(settings ? settings.forgetEverything.expectedState : offForget?.expectedState)}
-              onClick={() => setConfirm('forgetEverything')}
+              disabled={locked || !forgetToken}
+              onClick={() => openConfirmation('forgetEverything', forgetToken)}
             >
               Forget everything
             </Button>
@@ -397,11 +403,11 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
 
       <ConfirmDestructiveAction
         open={confirm !== null}
-        title={confirm === 'clearChat' ? 'Clear this Dispatcher chat?' : 'Forget this Dispatcher memory?'}
-        description={confirm === 'clearChat'
+        title={confirm?.action === 'clearChat' ? 'Clear this Dispatcher chat?' : 'Forget this Dispatcher memory?'}
+        description={confirm?.action === 'clearChat'
           ? 'The host starts a new chat. Its memory and agents stay.'
-          : 'The host removes its remembered Dispatcher information. This cannot be undone.'}
-        confirmLabel={confirm === 'clearChat' ? 'Clear chat' : 'Forget everything'}
+          : 'The host removes its Dispatcher memory, held news and damaged copies of its held-news file. This cannot be undone.'}
+        confirmLabel={confirm?.action === 'clearChat' ? 'Clear chat' : 'Forget everything'}
         onCancel={() => setConfirm(null)}
         onConfirm={runConfirmed}
       />

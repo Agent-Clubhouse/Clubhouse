@@ -426,6 +426,44 @@ describe('Remote Dispatcher page inside regular Settings (#4700)', () => {
     await waitFor(() => expect(remoteCommand).toHaveBeenLastCalledWith('mini', { type: 'dispatcher.forgetEverything', expectedState: 'forget-token' }));
   });
 
+  it.each([
+    { label: 'Forget everything', action: 'forgetEverything' as const, token: 'forget-token' },
+    { label: 'Clear chat', action: 'clearChat' as const, token: 'clear-token' },
+  ])('keeps the reviewed token for $label across a settings refresh', async ({ label, action, token }) => {
+    render(<MainContentView />);
+    fireEvent.click(await screen.findByRole('button', { name: label }));
+    fireEvent.click(screen.getByTestId('confirm-destructive-cancel'));
+    expect(remoteCommand).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: label }));
+    if (action === 'forgetEverything') {
+      expect(screen.getByText(/damaged copies of its held-news file\. This cannot be undone/)).toBeInTheDocument();
+    }
+    const refreshed = dispatcherData();
+    refreshed.identity.name.value = 'Refreshed host name';
+    refreshed[action].expectedState = 'refreshed-token';
+    vi.mocked(remoteRead).mockResolvedValue(refreshed as never);
+    fireEvent.click(screen.getByText('Refresh host settings'));
+    await waitFor(() => expect(screen.getByDisplayValue('Refreshed host name')).toBeInTheDocument());
+
+    vi.mocked(remoteCommand).mockRejectedValueOnce(Object.assign(new Error('This changed since you were asked. Check again and confirm.'), { code: 'stale_state' }));
+    fireEvent.click(screen.getByTestId('confirm-destructive-confirm'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('This changed since you were asked.');
+    expect(remoteCommand).toHaveBeenCalledTimes(1);
+    expect(remoteCommand).toHaveBeenCalledWith('mini', { type: `dispatcher.${action}`, expectedState: token });
+  });
+
+  it.each([false, true])('explains a null Forget everything token with Dispatcher enabled: %s', async (enabled) => {
+    vi.mocked(remoteRead).mockResolvedValueOnce((enabled
+      ? { ...dispatcherData(), forgetEverything: { expectedState: null } }
+      : { error: 'dispatcher_off', forgetEverything: { expectedState: null } }) as never);
+    render(<MainContentView />);
+
+    expect(await screen.findByRole('button', { name: 'Forget everything' })).toBeDisabled();
+    expect(screen.getByText('Forget everything is currently unavailable. Refresh host settings to check again.')).toBeInTheDocument();
+    if (enabled) expect(screen.getByRole('button', { name: 'Clear chat' })).toBeEnabled();
+  });
+
   it('reads a new confirmation after a reset that failed, so the next try works (#6754)', async () => {
     render(<MainContentView />);
     const forget = await screen.findByRole('button', { name: 'Forget everything' });

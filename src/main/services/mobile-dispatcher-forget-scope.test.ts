@@ -70,6 +70,7 @@ vi.mock('./dispatcher/dispatcher-service', () => ({
 }));
 
 import { buildDispatcherSettings, buildForgetConfirmation, clearDispatcherChatFromPhone, forgetDispatcherFromPhone } from './mobile-dispatcher-settings';
+import { forgetEverything } from './dispatcher/dispatcher-forget';
 import { clearDispatcherChat } from './dispatcher/dispatcher-clear-chat';
 import { _resetDispatcherNewsForTesting, _whenNewsSavedForTesting, heldNews } from './dispatcher/dispatcher-news';
 import { DEFAULT_INDEX, writeRemoteDispatcherCard } from './dispatcher/dispatcher-memory';
@@ -78,8 +79,10 @@ import { _setRenameSleepForTesting } from '../util/atomic-file';
 import { MobileControlError } from './mobile-control';
 import { getDispatcherMemoryPath } from './dispatcher/dispatcher-paths';
 
-h.base = fs.mkdtempSync(path.join(os.tmpdir(), 'mobile-forget-scope-'));
-afterAll(() => removeTestTempDirSync(h.base));
+const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mobile-forget-scope-')));
+afterAll(() => removeTestTempDirSync(top));
+const base = path.join(top, 'data');
+h.base = base;
 
 const PHONE = 'phone-fingerprint';
 const allow = () => {};
@@ -111,7 +114,8 @@ function intact(): void {
 beforeEach(async () => {
   h.enabled = false; h.switches = 0; h.onRm = null; h.newsReadFailures = 0; h.denied = null;
   await _resetDispatcherNewsForTesting();
-  fs.rmSync(h.base, { recursive: true, force: true });
+  fs.rmSync(top, { recursive: true, force: true });
+  h.base = base;
   fs.mkdirSync(h.base, { recursive: true });
   write(path.join(memory(), 'index.md'), '# Index\n');
   write(path.join(memory(), 'topics', 'release.md'), 'Status: confirmed\n');
@@ -419,5 +423,111 @@ describe('phone confirmation for damaged news copies', () => {
     await forgetDispatcherFromPhone(await offToken(), PHONE, allow);
     expect(fs.existsSync(copy())).toBe(false);
     expect(fs.readFileSync(replaced(), 'utf8')).toBe('original');
+  });
+});
+
+describe('phone reset through the configured data-directory alias', () => {
+  const alias = path.join(top, 'alias');
+  const second = path.join(top, 'second');
+  const name = 'dispatcher-news.json.corrupt-4242-0';
+  const link = (target: string) => fs.symlinkSync(target, alias, 'junction');
+  const switchAlias = () => {
+    fs.unlinkSync(alias);
+    link(second);
+  };
+  const tokenFor = async () => h.enabled
+    ? (await buildDispatcherSettings(PHONE))!.forgetEverything.expectedState
+    : (await buildForgetConfirmation(PHONE))!.expectedState;
+
+  it.each([false, true])('works with Dispatcher enabled: %s and requires a fresh token after a switch', async (enabled) => {
+    h.enabled = enabled;
+    link(base);
+    h.base = alias;
+    write(inBase(name), 'first copy');
+    const original = await tokenFor();
+    expect(original).toMatch(/^[0-9a-f]{64}$/);
+    write(path.join(second, name), 'second copy');
+    switchAlias();
+
+    await expect(forgetDispatcherFromPhone(original!, PHONE, allow)).rejects.toMatchObject({ code: 'stale_state', statusCode: 409 });
+    expect(fs.readFileSync(path.join(base, name), 'utf8')).toBe('first copy');
+    expect(fs.readFileSync(path.join(second, name), 'utf8')).toBe('second copy');
+    const fresh = await tokenFor();
+    expect(fresh).toMatch(/^[0-9a-f]{64}$/);
+    await forgetDispatcherFromPhone(fresh!, PHONE, allow);
+    expect(fs.existsSync(path.join(second, name))).toBe(false);
+    expect(fs.readFileSync(path.join(base, name), 'utf8')).toBe('first copy');
+  });
+
+  it('does not delete memory in a replacement root when the alias moves during removal', async () => {
+    const replacement = path.join(second, 'dispatcher', 'memory', 'index.md');
+    write(replacement, 'keep');
+    link(base);
+    h.base = alias;
+    const token = await tokenFor();
+    h.onRm = async (target) => {
+      if (target === path.join(base, 'dispatcher', 'memory')) switchAlias();
+    };
+
+    await expect(forgetDispatcherFromPhone(token!, PHONE, allow)).rejects.toThrow('parent changed');
+    expect(fs.readFileSync(replacement, 'utf8')).toBe('keep');
+  });
+
+  it.each(['empty alias', 'absent root'])('refuses a mapping change at final authorization with an %s', async (kind) => {
+    fs.mkdirSync(second);
+    if (kind === 'empty alias') {
+      fs.mkdirSync(path.join(top, 'empty'));
+      link(path.join(top, 'empty'));
+    }
+    h.base = alias;
+    const token = await tokenFor();
+    expect(token).toMatch(/^[0-9a-f]{64}$/);
+    const authorize = vi.fn(allow).mockImplementationOnce(allow).mockImplementationOnce(() => {
+      if (kind === 'empty alias') switchAlias();
+      else link(second);
+    });
+
+    await expect(forgetDispatcherFromPhone(token!, PHONE, authorize)).rejects.toMatchObject({ code: 'stale_state', statusCode: 409 });
+    expect(authorize).toHaveBeenCalledTimes(2);
+    expect(fs.readdirSync(second)).toEqual([]);
+    await forgetDispatcherFromPhone((await tokenFor())!, PHONE, allow);
+    expect(fs.existsSync(path.join(second, 'dispatcher', 'memory', 'index.md'))).toBe(true);
+  });
+
+  it.each([false, true])('withholds a token for a dangling alias with Dispatcher enabled: %s', async (enabled) => {
+    h.enabled = enabled;
+    link(second);
+    h.base = alias;
+    expect(await tokenFor()).toBeNull();
+    expect(fs.lstatSync(alias).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(second)).toBe(false);
+  });
+
+  it('refuses a phone reset while a desktop reset is removing memory through the alias', async () => {
+    write(path.join(base, name), 'first copy');
+    link(base);
+    h.base = alias;
+    let entered!: () => void;
+    let release!: () => void;
+    const removing = new Promise<void>((resolve) => { entered = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    h.onRm = async (target) => {
+      if (target !== path.join(base, 'dispatcher', 'memory')) return;
+      entered();
+      await held;
+    };
+    const desktop = forgetEverything();
+    try {
+      await Promise.race([removing, desktop.then(() => { throw new Error('Desktop reset skipped memory'); })]);
+      const token = await tokenFor();
+      expect(token).toMatch(/^[0-9a-f]{64}$/);
+      await expect(forgetDispatcherFromPhone(token!, PHONE, allow)).rejects.toMatchObject({ code: 'stale_state', statusCode: 409 });
+      expect(fs.existsSync(inBase(name))).toBe(true);
+    } finally {
+      release();
+      await desktop;
+    }
+    expect(fs.existsSync(inBase(name))).toBe(false);
+    await forgetDispatcherFromPhone((await tokenFor())!, PHONE, allow);
   });
 });

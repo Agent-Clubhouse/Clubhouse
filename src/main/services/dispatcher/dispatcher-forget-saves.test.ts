@@ -84,7 +84,7 @@ import { _setCallLogDepsForTesting, callJournalPath, storeCallLog } from './disp
 const elsewhere = AsyncLocalStorage.snapshot();
 
 const realRename = fs.promises.rename;
-const top = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-forget-saves-'));
+const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-forget-saves-')));
 afterAll(() => removeTestTempDirSync(top));
 
 const OLD = 'said before the reset';
@@ -687,6 +687,88 @@ describe('Forget everything and the save files a crash left', () => {
 
 describe('Forget everything and damaged news copies', () => {
   const copy = (suffix: string) => `${newsFile()}.corrupt-${suffix}`;
+
+  it('deletes copies through the configured data-directory alias', async () => {
+    const original = h.base;
+    const alias = original + '-alias';
+    fs.symlinkSync(original, alias, 'junction');
+    h.base = alias;
+    write(copy('4242-0'), OLD);
+    const folder = copy('4242-1');
+    fs.mkdirSync(folder);
+
+    await forgetEverything();
+    expect(fs.lstatSync(alias).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(copy('4242-0'))).toBe(false);
+    expect(fs.lstatSync(folder).isDirectory()).toBe(true);
+    startedOver();
+  });
+
+  it('refuses a dangling data-directory alias and allows a genuinely absent root', async () => {
+    const target = h.base + '-missing';
+    const alias = h.base + '-alias';
+    fs.symlinkSync(target, alias, 'junction');
+    h.base = alias;
+    await expect(forgetEverything()).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(fs.lstatSync(alias).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(target)).toBe(false);
+
+    fs.unlinkSync(alias);
+    await forgetEverything();
+    startedOver();
+  });
+
+  it('refuses an alias switch during an empty damaged-copy scan', async () => {
+    const original = h.base;
+    const alias = original + '-alias';
+    const replacement = original + '-replacement';
+    const keep = path.join(replacement, 'dispatcher', 'notes', 'keep.md');
+    write(keep, 'keep');
+    fs.symlinkSync(original, alias, 'junction');
+    h.base = alias;
+    h.afterList = async (dir) => {
+      if (dir !== original) return;
+      h.afterList = null;
+      fs.unlinkSync(alias);
+      fs.symlinkSync(replacement, alias, 'junction');
+    };
+
+    await expect(forgetEverything()).rejects.toThrow('parent changed');
+    expect(fs.readFileSync(keep, 'utf8')).toBe('keep');
+    expect(fs.existsSync(path.join(original, 'dispatcher', 'memory', 'index.md'))).toBe(true);
+    await forgetEverything();
+    expect(fs.existsSync(keep)).toBe(false);
+  });
+
+  it('checks the alias again on unlink retry and a new reset uses the new mapping', async () => {
+    const original = h.base;
+    const alias = original + '-alias';
+    const replacement = original + '-replacement';
+    const name = 'dispatcher-news.json.corrupt-4242-0';
+    const first = path.join(original, name);
+    const second = path.join(replacement, name);
+    write(first, OLD);
+    write(second, 'other copy');
+    fs.symlinkSync(original, alias, 'junction');
+    h.base = alias;
+    const unlink = fs.promises.unlink;
+    const spy = vi.spyOn(fs.promises, 'unlink').mockImplementation(async (file) => {
+      if (file === first) {
+        fs.unlinkSync(alias);
+        fs.symlinkSync(replacement, alias, 'junction');
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      await unlink(file);
+    });
+
+    await expect(forgetEverything()).rejects.toThrow('parent changed');
+    expect(spy.mock.calls.filter(([file]) => file === first)).toHaveLength(1);
+    expect(fs.readFileSync(first, 'utf8')).toBe(OLD);
+    expect(fs.readFileSync(second, 'utf8')).toBe('other copy');
+    await forgetEverything();
+    expect(fs.existsSync(second)).toBe(false);
+    expect(fs.readFileSync(first, 'utf8')).toBe(OLD);
+  });
 
   it.each(['memory walk', 'copy scan'])('includes news set aside during the %s in the same confirmation', async (stage) => {
     // Reading a directory fails. The next read can recover the damaged file.
