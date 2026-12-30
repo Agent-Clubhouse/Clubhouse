@@ -13,8 +13,8 @@
  * (`groupChatEvent`). The transcript keeps everything. Any other agent's chat
  * shows everything, on the desktop and on a phone.
  */
-import { messageDisplay } from './chat/message-routing';
-import type { ChatEvent, MessageSource, RoutedMessagePart, TurnStopReason } from './chat/events';
+import { isHumanArtifactPart, messageDisplay } from './chat/message-routing';
+import type { ChatEvent, ContentBlock, MessageSource, RoutedMessagePart, TurnStopReason } from './chat/events';
 import { cleanChatText } from './dispatcher-chat-noise';
 
 export interface GroupChatContext {
@@ -58,12 +58,26 @@ export function groupChatMessage(
   ctx: GroupChatContext,
 ): 'own' | RoutedMessagePart[] | null {
   const display = messageDisplay(message);
-  if (display.from === 'you') return 'own';
+  if (display.from === 'you') return display.artifactComment
+    ? [{ text: display.text, artifactComment: display.artifactComment }]
+    : 'own';
   const parts = display.parts
-    .filter((part) => isInterjection(part, ctx))
-    .map((part) => ({ ...part, text: cleanChatText(part.text) }))
+    .filter((part) => isHumanArtifactPart(part) || isInterjection(part, ctx))
+    .map((part) => isHumanArtifactPart(part) ? part : { ...part, text: cleanChatText(part.text) })
     .filter((part) => part.text);
   return parts.length ? parts : null;
+}
+
+/** Project the visible parts and retain media only for a standalone comment. */
+export function groupChatArtifactProjection(
+  content: ContentBlock[],
+  original: RoutedMessagePart[] | undefined,
+  shown: RoutedMessagePart[],
+): { text: string; content: ContentBlock[] } | undefined {
+  if (!original?.some(isHumanArtifactPart)) return undefined;
+  const text = shown.map(part => part.text).join('\n');
+  const media = original.length === 1 ? content.filter(block => block.type === 'image') : [];
+  return { text, content: [{ type: 'text', text }, ...media] };
 }
 
 /** The text a user_message carries, as the chat store reads it. */
@@ -99,7 +113,9 @@ export function groupChatEvent(event: ChatEvent, ctx: GroupChatContext): ChatEve
     case 'user_message': {
       const shown = groupChatMessage({ source: event.data.source, text: contentText(event), routed: event.data.routed }, ctx);
       if (shown === 'own') return event;
-      return shown ? { ...event, data: { ...event.data, routed: shown } } : null;
+      if (!shown) return null;
+      const projection = groupChatArtifactProjection(event.data.content, event.data.routed, shown);
+      return { ...event, data: { ...event.data, routed: shown, ...(projection && { content: projection.content }) } };
     }
     default:
       return event;

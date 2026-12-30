@@ -474,14 +474,15 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
             ? preservedQueued.slice(0, bootstrap.preservedQueuedCount).map((m) => m.messageId)
             : []);
         effectiveMission = mission ? `${bootstrap.text}\n\n---\n\n${mission}` : bootstrap.text;
-        if (!effectiveMissionRouted) effectiveMissionRouted = [{ fromClubhouse: true, text: bootstrap.routedSummary }];
+        effectiveMissionRouted = [{ fromClubhouse: true, text: bootstrap.routedSummary }, ...(missionRouted ?? [])];
       } else if (preservedQueued.length > 0) {
         const chunk = formatPreservedQueueChunk(preservedQueued);
         initialDeliveredIds = chunk.deliveredIds;
         effectiveMission = mission ? `${chunk.text}\n\n---\n\n${mission}` : chunk.text;
-        if (!effectiveMissionRouted) {
-          effectiveMissionRouted = [{ fromClubhouse: true, text: `Delivering ${chunk.deliveredIds.length} preserved queued message(s) from before sleep.` }];
-        }
+        effectiveMissionRouted = [
+          { fromClubhouse: true, text: `Delivering ${chunk.deliveredIds.length} preserved queued message(s) from before sleep.` },
+          ...(missionRouted ?? []),
+        ];
       }
       announced = true;
       broadcastToAllWindows(IPC.AGENT.AGENT_WAKING, targetId);

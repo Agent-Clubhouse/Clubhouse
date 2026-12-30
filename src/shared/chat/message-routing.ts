@@ -8,11 +8,12 @@
  * deliveries that don't set it, fall back to parsing the text here.
  */
 
+import type { SentArtifactComment } from '../agent-artifact-types';
 import type { MessageSource, MessageSender, RoutedMessagePart } from './events';
 
 /** How a message reads in chat: the user's own, or from others. */
 export type MessageDisplay =
-  | { from: 'you'; text: string }
+  | { from: 'you'; text: string; artifactComment?: SentArtifactComment }
   | { from: 'others'; parts: RoutedMessagePart[] };
 
 const SECTION_HEADER = /^(\d+) updates, oldest first:\n\n/;
@@ -77,8 +78,18 @@ export function parseRoutedText(text: string): RoutedMessagePart[] {
   return splitCoalesced(text).map(parseSection);
 }
 
+/** Host-routed human comment metadata is only a display signal. */
+export function isHumanArtifactPart(part: RoutedMessagePart): part is RoutedMessagePart & { artifactComment: SentArtifactComment } {
+  const comment = part.artifactComment;
+  return !part.sender && !part.fromClubhouse && typeof part.text === 'string'
+    && !!comment && typeof comment.title === 'string' && typeof comment.details === 'string'
+    && Number.isSafeInteger(comment.version) && comment.version > 0
+    && (comment.imageOmission === undefined || typeof comment.imageOmission === 'string');
+}
+
 /** A part as it is shown: without a reply marker leading the message. */
 function shown(part: RoutedMessagePart): RoutedMessagePart {
+  if (isHumanArtifactPart(part)) return part;
   const text = stripTaskMarker(part.text);
   return text === part.text ? part : { ...part, text };
 }
@@ -90,6 +101,13 @@ function shown(part: RoutedMessagePart): RoutedMessagePart {
  */
 export function messageDisplay(message: { source: MessageSource; text: string; routed?: RoutedMessagePart[] }): MessageDisplay {
   const { source, text, routed } = message;
+  if (routed?.some(isHumanArtifactPart)) {
+    const [first] = routed;
+    if (routed.length === 1 && isHumanArtifactPart(first)) {
+      return { from: 'you', text: first.text, artifactComment: first.artifactComment };
+    }
+    return { from: 'others', parts: routed.map(shown) };
+  }
   if (source === 'user' || source === 'annex') return { from: 'you', text };
   // What the person said aloud is theirs too. Display only: it grants nothing.
   if (source === 'voice') return { from: 'you', text };

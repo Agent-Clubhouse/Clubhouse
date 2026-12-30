@@ -1,3 +1,5 @@
+import { isHumanArtifactPart } from '../../../../shared/chat/message-routing';
+import type { SentArtifactComment } from '../../../../shared/agent-artifact-types';
 import { PromptMarkdown } from './PromptMarkdown';
 import { Markdown } from './ChatMarkdown';
 import { CopyButton } from './MessageBlocks';
@@ -93,14 +95,51 @@ function SentPart({ part, item, expansionKey }: { part: RoutedMessagePart; item:
   );
 }
 
+function ArtifactCommentMessage({ comment, text, content, expansionKey }: {
+  comment: SentArtifactComment;
+  text: string;
+  content: UserMessageItem['content'];
+  expansionKey?: string;
+}) {
+  const [detailsOpen, toggleDetails] = useOpenState(false, expansionKey && `${expansionKey}:details`);
+  const [rawOpen, toggleRaw] = useOpenState(false, expansionKey && `${expansionKey}:raw`);
+  const title = comment.title || 'Untitled';
+  const reference = `${title}, version ${comment.version}`;
+  return (
+    <div className="max-w-full min-w-0 rounded-lg border border-surface-1 bg-ctp-mantle px-3 py-2 space-y-1.5 text-[13px]" data-testid="chat-artifact-comment" role="group" aria-label={`Artifact comment on ${reference}`}>
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <span className="text-xs text-ctp-subtext0">Artifact title</span>
+        <bdi className="font-medium text-ctp-text wrap-anywhere">{title}</bdi>
+        <span className="text-xs text-ctp-subtext0">Version {comment.version}</span>
+      </div>
+      <MessageAttachments content={content} align="start" commentLabel={reference} />
+      <p className="whitespace-pre-wrap wrap-anywhere text-ctp-text">{text}</p>
+      {comment.imageOmission && <p className="text-xs text-ctp-subtext0">{comment.imageOmission}</p>}
+      <details className="text-xs text-ctp-subtext0" open={detailsOpen}>
+        <summary className="cursor-pointer focus-ring" aria-label={`Details for ${reference}`}
+          onClick={(event) => { event.preventDefault(); toggleDetails(); }}>Details</summary>
+        <p className="mt-1">Clubhouse marks the artifact title and the spot you selected as untrusted page data for the agent.</p>
+        <details className="mt-1" open={rawOpen}>
+          <summary className="cursor-pointer focus-ring" aria-label={`Raw page data for ${reference}`}
+            onClick={(event) => { event.preventDefault(); toggleRaw(); }}>Raw page data</summary>
+          <pre role="region" tabIndex={0} aria-label={`Page data for ${reference}`} className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap wrap-anywhere focus-ring">{comment.details}</pre>
+        </details>
+      </details>
+    </div>
+  );
+}
+
 export function UserMessage({ item, expansionKey }: { item: UserMessageItem; expansionKey?: string }) {
   const display = messageDisplay(item);
   if (display.from === 'others') {
     return (
       <div className="mr-auto max-w-[82%] min-w-0 flex flex-col items-start gap-2" data-testid="chat-user-message" data-source={item.source} data-delivery={item.delivery} data-send-state={item.sendState} data-send-durable={item.sendDurable === false ? 'false' : undefined} data-from="others">
-        {display.parts.map((part, i) => (
-          <SentPart key={i} part={part} item={item} expansionKey={expansionKey && `${expansionKey}:sent:${i}`} />
-        ))}
+        {display.parts.map((part, i) => isHumanArtifactPart(part)
+          ? <div key={i} className="self-end min-w-0 max-w-full">
+              <span className="text-[11px] text-ctp-muted-text">{['You', ...metaLabels(item)].join(' · ')}</span>
+              <ArtifactCommentMessage comment={part.artifactComment} text={part.text} content={[]} expansionKey={expansionKey && `${expansionKey}:artifact:${i}`} />
+            </div>
+          : <SentPart key={i} part={part} item={item} expansionKey={expansionKey && `${expansionKey}:sent:${i}`} />)}
         <MessageAttachments content={item.content} align="start" />
       </div>
     );
@@ -108,12 +147,16 @@ export function UserMessage({ item, expansionKey }: { item: UserMessageItem; exp
   return (
     <div className="ml-auto max-w-[82%] min-w-0 flex flex-col items-end gap-1" data-testid="chat-user-message" data-source={item.source} data-delivery={item.delivery} data-send-state={item.sendState} data-send-durable={item.sendDurable === false ? 'false' : undefined} data-from="you">
       <span className="text-[11px] text-ctp-muted-text" data-testid="chat-you-label">{['You', ...metaLabels(item)].join(' · ')}</span>
-      <MessageAttachments content={item.content} align="end" />
-      {display.text && (
-        <div className="chat-prompt max-w-full bg-surface-0 text-ctp-text rounded-xl rounded-br px-3 py-2 text-[13px] wrap-anywhere" data-testid="chat-you-body">
-          <PromptMarkdown text={display.text} />
-        </div>
-      )}
+      {display.artifactComment
+        ? <ArtifactCommentMessage comment={display.artifactComment} text={display.text} content={item.content} expansionKey={expansionKey && `${expansionKey}:artifact`} />
+        : <>
+          <MessageAttachments content={item.content} align="end" />
+          {display.text && (
+            <div className="chat-prompt max-w-full bg-surface-0 text-ctp-text rounded-xl rounded-br px-3 py-2 text-[13px] wrap-anywhere" data-testid="chat-you-body">
+              <PromptMarkdown text={display.text} />
+            </div>
+          )}
+        </>}
     </div>
   );
 }

@@ -286,10 +286,17 @@ export function ArtifactCommentCard({ anchor, pin, frame, targets, dispatcherNam
           <p className="whitespace-pre-wrap break-words">{reviewed.text}</p>
           <p className="break-words text-ctp-subtext0">{reviewed.recipients}</p>
         </>}
-        <p className="text-ctp-subtext0">Untrusted artifact content. Review the exact message before sending.</p>
+        <p className="text-ctp-subtext0">{preview.image
+          ? 'This picture comes from the artifact. Check it for untrusted content before sending.'
+          : 'The artifact may contain untrusted content. Review the message before sending.'}</p>
         {preview.image && <img src={preview.image} alt="Native cropped preview of comment anchor" className="max-h-24 max-w-full rounded border border-surface-1" />}
-        <details open={changes}><summary className="cursor-pointer">Exact message payload</summary>
-          <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words">{preview.payload}</pre></details>
+        {preview.imageOmission && <p className="break-words text-ctp-subtext0">
+          {preview.image ? <>Recipients who cannot receive the picture will see “{preview.imageOmission}”</> : preview.imageOmission}
+        </p>}
+        <details open={changes}>
+          <summary className="cursor-pointer focus-ring">{preview.image ? 'Message for recipients who can receive pictures' : 'Message text'}</summary>
+          <pre tabIndex={0} role="region" aria-label="Message preview" className="max-h-40 overflow-auto whitespace-pre-wrap break-words focus-ring">{preview.payload}</pre>
+        </details>
         <div className="flex justify-end gap-1.5">
           <button type="button" className={panelButton} disabled={busy} onClick={changes ? onClose : onBack}>Cancel</button>
           <button type="button" className={primary} disabled={busy} onClick={onConfirm}>Confirm &amp; Send</button>

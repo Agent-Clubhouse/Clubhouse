@@ -2,16 +2,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { createContext, runInContext } from 'node:vm';
 import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { AgentArtifactSnapshotStore } from './snapshot-store';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import type { WebContents } from 'electron';
 import { AgentArtifactDataStore } from './data-store';
-import { AgentArtifactComments, AgentArtifactConfirmations } from './comments';
-const mocks = vi.hoisted(() => ({ get: vi.fn(), runtime: vi.fn(), image: vi.fn(), projects: vi.fn(), base: 'unused' }));
+import { AGENT_ARTIFACT_ANCHOR_SCRIPT, AgentArtifactComments, AgentArtifactConfirmations } from './comments';
+const mocks = vi.hoisted(() => ({ get: vi.fn(), runtime: vi.fn(), image: vi.fn(), projects: vi.fn(), stage: vi.fn(), attachments: vi.fn(), base: 'unused' }));
 vi.mock('electron', () => ({ nativeTheme: {}, nativeImage: { createFromBuffer: mocks.image } }));
 vi.mock('../agent-registry', () => ({ agentRegistry: { get: mocks.get } }));
 vi.mock('../agent-runtime', () => ({ getAgentRuntime: mocks.runtime }));
+vi.mock('../agent-runtime/chat-attachments', () => ({
+  stageAttachmentData: mocks.stage, resolveAttachments: mocks.attachments, discardStagedAttachment: vi.fn(),
+}));
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => mocks.base }));
 vi.mock('../clubhouse-mcp/dispatcher-gate', () => ({ isTrackedDispatcherChat: (id: string) => id === 'chat' }));
 vi.mock('../project-store', () => ({ list: mocks.projects }));
@@ -32,9 +36,9 @@ function fixture() {
   const close = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
   const data = new AgentArtifactDataStore();
   const comments = new AgentArtifactComments();
-  const view = { id: 'view', owner, ownerFrame: owner.mainFrame, sandbox: { documentGeneration: 'document', setBounds: vi.fn(), blockedRemoteRequests: 2, manifest: { hasRemoteUrls: true }, guest: { isDestroyed: () => false, setContentSize: size, webContents: { focus: vi.fn<() => void>(), capturePage: capture, sendInputEvent: sendInput, executeJavaScriptInIsolatedWorld: vi.fn<() => Promise<typeof anchor>>().mockResolvedValue(anchor) } }, close },
+  const view = { id: 'view', owner, ownerFrame: owner.mainFrame, sandbox: { documentGeneration: 'document', setBounds: vi.fn(), blockedRemoteRequests: 2, manifest: { hasRemoteUrls: true }, guest: { isDestroyed: () => false, setContentSize: size, webContents: { focus: vi.fn<() => void>(), capturePage: capture, sendInputEvent: sendInput, executeJavaScriptInIsolatedWorld: vi.fn<(world: number, scripts: { code: string }[]) => Promise<unknown>>().mockResolvedValue(anchor) } }, close },
     identity: { hostId: 'host', pairingIncarnation: 'local', projectId: 'project', agentId: 'agent', artifactId: 'report' },
-    version: 1, data, registration, nonce: 'nonce', ready: true, remote: false, stop: vi.fn<() => void>(), theme: vi.fn<() => void>(), observation: undefined as { token: string; anchor: typeof anchor; documentGeneration: string } | undefined };
+    version: 1, title: 'Report', data, registration, nonce: 'nonce', ready: true, remote: false, stop: vi.fn<() => void>(), theme: vi.fn<() => void>(), observation: undefined as { token: string; anchor: typeof anchor; documentGeneration: string } | undefined };
   const manager = Object.create(AgentArtifactManager.prototype) as AgentArtifactManager;
   Object.assign(manager, { views: new Map([['view', view]]), confirmations: new AgentArtifactConfirmations(), commentStore: () => comments });
   const send = vi.fn<(payload: string, options: { source: string; beforeInput(): void }) => Promise<import('../../../shared/chat').RuntimeSendResult>>().mockImplementation(async (_payload, options) => { options.beforeInput(); return { delivery: 'prompt' }; });
@@ -45,6 +49,86 @@ function fixture() {
 let f: ReturnType<typeof fixture>;
 beforeEach(() => { vi.useFakeTimers(); vi.resetAllMocks(); f = fixture(); });
 afterEach(() => { vi.useRealTimers(); });
+
+function positionalPage(targetId?: string) {
+  const selector = targetId ? '#' + targetId : 'section:nth-child(1) > span:nth-child(1)';
+  class Element {
+    nodeType = 1;
+    previousElementSibling: Element | null = null;
+    constructor(readonly localName: string, readonly textContent: string, readonly id?: string,
+      readonly parentElement: Element | null = null, public rect = { ...anchor.rect }) {}
+    getAttribute(key: string) { return key === 'id' ? this.id ?? null : null; }
+    getBoundingClientRect() {
+      const { x, y, width, height } = this.rect;
+      return { x, y, width, height, right: x + width, bottom: y + height };
+    }
+  }
+  const parent = new Element('section', 'Chart');
+  const target = new Element('span', 'Chart', targetId, parent);
+  const twin = new Element('div', 'Chart', 'twin', null, { ...anchor.rect, x: 2 });
+  const general = [twin, ...Array.from({ length: 512 }, (_, i) => new Element('div', 'Other', `other-${i}`))];
+  if (targetId) general.push(target);
+  const page = { target, selector, present: true };
+  const query = vi.fn((value: string) => {
+    if (value === '[id],[data-testid],[data-id],[data-key]') return general;
+    if (value === selector && page.present) return [target];
+    return [];
+  });
+  class Document {
+    querySelectorAll(value: string) { return query(value); }
+    elementFromPoint() { return target; }
+  }
+  installPage({ Element, Document, document: new Document() });
+  return page;
+}
+
+function installPage(globals: object) {
+  const world = createContext({ ...globals, CSS: { escape: (s: string) => s }, innerWidth: 200, innerHeight: 200 });
+  runInContext(AGENT_ARTIFACT_ANCHOR_SCRIPT, world);
+  f.view.sandbox.guest.webContents.executeJavaScriptInIsolatedWorld.mockImplementation(async (id, scripts) => {
+    expect(id).toBe(10998);
+    return JSON.parse(JSON.stringify(runInContext(scripts[0].code, world))) as unknown;
+  });
+}
+
+/** List rows that all carry the same attribute value, so one selector matches every row. */
+function listPage(attribute: string, quotes: string[]) {
+  const selector = attribute === 'id' ? '#row' : `[${attribute}="row"]`;
+  class Element {
+    nodeType = 1;
+    localName = 'li';
+    previousElementSibling: Element | null = null;
+    parentElement: Element | null = null;
+    constructor(public textContent: string, public rect: typeof anchor.rect) {}
+    getAttribute(key: string) { return key === attribute ? 'row' : null; }
+    getBoundingClientRect() {
+      const { x, y, width, height } = this.rect;
+      return { x, y, width, height, right: x + width, bottom: y + height };
+    }
+  }
+  const row = (text: string, index: number) => new Element(text, { ...anchor.rect, y: 20 + 60 * index });
+  const page = { selector, row, rows: quotes.map(row), hit: 0, others: [] as Element[] };
+  const query = vi.fn((value: string) => {
+    if (value === '[id],[data-testid],[data-id],[data-key]') return [...page.others, ...page.rows];
+    return value === selector ? [...page.rows] : [];
+  });
+  class Document {
+    querySelectorAll(value: string) { return query(value); }
+    elementFromPoint() { return page.rows[page.hit]; }
+  }
+  installPage({ Element, Document, document: new Document() });
+  return { page, query };
+}
+
+async function openPositionalThread() {
+  const observation = await f.manager.observe(f.owner, 'view', 15, 25);
+  const original = await f.manager.preview(f.owner, 'view', { observationToken: observation!.token, comment: 'Original' });
+  const result = await f.manager.confirmations.consume(f.owner.id, original.token);
+  if (!result || !result.threadId) throw new Error('Expected a thread');
+  f.capture.mockClear();
+  f.send.mockClear();
+  return result.threadId;
+}
 it.each(['stopping', 'ordinary'] as const)('retains artifact confirmation failure without recording a comment: %s', async mode => {
   const error = mode === 'stopping' ? Object.assign(new Error('stopping'), { code: 'agent_stopping' }) : new Error('ordinary');
   const observation = await f.manager.observe(f.owner, 'view', 15, 25);
@@ -58,7 +142,7 @@ it('sends a terminal agent a comment as text Clubhouse types, and says when it w
   mocks.runtime.mockReturnValue({ agentId: 'agent', kind: 'pty', getState: () => 'idle', isRunning: () => true, sendMessage: f.send });
   const review = async () => {
     const observation = await f.manager.observe(f.owner, 'view', 15, 25);
-    return f.manager.preview(f.owner, 'view', { observationToken: observation!.token, comment: 'Reviewed' });
+    return f.manager.preview(f.owner, 'view', { observationToken: observation!.token, comment: '!help' });
   };
   const refused = await review();
   f.send.mockRejectedValueOnce(new AgentWaitingError('agent'));
@@ -67,6 +151,7 @@ it('sends a terminal agent a comment as text Clubhouse types, and says when it w
   await f.manager.confirmations.consume(f.owner.id, (await review()).token);
   // Only 'user' passes unchecked.
   expect(f.send.mock.calls.map((call) => call[1].source)).toEqual(['system', 'system']);
+  expect(f.send.mock.calls[1][0]).toMatch(/^Clubhouse artifact comment\n!help\n\nUntrusted artifact content/);
   expect(f.comments.reanchor(2, [anchor])).toHaveLength(1);
 });
 
@@ -140,10 +225,256 @@ describe('artifact host presentation and confirmation boundary', () => {
     expect(f.send).not.toHaveBeenCalled();
     await f.manager.confirmations.consume(f.owner.id, preview.token);
     expect(mocks.runtime).toHaveBeenCalledWith('agent');
-    expect(f.send).toHaveBeenCalledExactlyOnceWith(preview.payload, { source: 'user', beforeInput: expect.any(Function) });
+    expect(preview.payload).toMatch(/^Clubhouse artifact comment\nReviewed\n\nUntrusted artifact content/);
+    expect(preview.payload).not.toContain('base64');
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(`${preview.payload}\n\n${preview.imageOmission}`, {
+      source: 'user',
+      beforeInput: expect.any(Function),
+      routed: [{ text: 'Reviewed', artifactComment: expect.objectContaining({ title: 'Report', version: 1, imageOmission: preview.imageOmission }) }],
+    });
     await expect(f.manager.confirmations.consume(f.owner.id, preview.token)).rejects.toThrow();
     expect(f.comments.reanchor(2, [anchor])[0]).toMatchObject({ comment: 'Reviewed', version: 1 });
   });
+  it.each([
+    { kind: 'positional', id: undefined },
+    { kind: 'named beyond the scan cap', id: 'late-chart' },
+  ])('refreshes a $kind pin and sends the reviewed crop after scroll and resize', async ({ id }) => {
+    const page = positionalPage(id);
+    const threadId = await openPositionalThread();
+    expect(await f.manager.pins(f.owner, 'view')).toEqual([
+      expect.objectContaining({ id: threadId, detached: false, anchor: { ...anchor, selector: page.selector } }),
+    ]);
+    const attachment = { type: 'image', path: '/staged/comment.png', mimeType: 'image/png' };
+    mocks.runtime.mockReturnValue({ agentId: 'agent', kind: 'chat', isRunning: () => true, getState: () => 'idle',
+      getCapabilities: () => ({ images: true }), sendMessage: f.send });
+    mocks.stage.mockResolvedValue({ id: 'staged' });
+    mocks.attachments.mockResolvedValue([attachment]);
+    page.target.rect = { x: 14.5, y: 25.5, width: 36, height: 42 };
+    const preview = await f.manager.previewReply(f.owner, 'view', threadId, '/review\r\nNext line');
+    expect(f.capture).toHaveBeenCalledExactlyOnceWith({ x: 15, y: 26, width: 35, height: 41 });
+    const reviewedBytes = Buffer.from('re-encoded-raster');
+    expect(preview.image).toBe('data:image/png;base64,' + reviewedBytes.toString('base64'));
+    expect(f.send).not.toHaveBeenCalled();
+    expect(mocks.stage).not.toHaveBeenCalled();
+
+    page.target.rect = { x: 28, y: 55, width: 64, height: 30 };
+    expect(await f.manager.pins(f.owner, 'view')).toEqual([
+      expect.objectContaining({ detached: false, anchor: { ...anchor, selector: page.selector, rect: page.target.rect } }),
+    ]);
+    await expect(f.manager.confirmations.consume(f.owner.id, preview.token)).resolves.toMatchObject({ threadId, replyId: expect.any(String) });
+    expect(f.capture).toHaveBeenCalledTimes(1);
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith('agent', reviewedBytes, 'Comment spot.png', expect.any(Function));
+    expect(f.send).toHaveBeenCalledExactlyOnceWith([{ type: 'text', text: preview.payload }, attachment], expect.objectContaining({
+      routed: [{ text: '/review\nNext line', artifactComment: expect.any(Object) }],
+    }));
+  });
+
+  it.each(['data-testid', 'data-id', 'data-key', 'id'])('keeps a comment on its own row when %s repeats across a list', async attribute => {
+    const { page } = listPage(attribute, ['Alpha', 'Beta', 'Gamma']);
+    page.hit = 1;
+    const threadId = await openPositionalThread();
+    const stored = { ...anchor, selector: page.selector, textQuote: 'Beta' };
+    expect(await f.manager.pins(f.owner, 'view')).toEqual([
+      expect.objectContaining({ id: threadId, detached: false, anchor: { ...stored, rect: page.rows[1].rect } }),
+    ]);
+    // A later version reorders the rows and adds one; the quote still names the same row.
+    page.rows = ['Beta', 'New', 'Alpha'].map(page.row);
+    f.view.version = 2;
+    expect(await f.manager.pins(f.owner, 'view')).toEqual([
+      expect.objectContaining({ id: threadId, version: 1, detached: false, anchor: { ...stored, rect: page.rows[0].rect } }),
+    ]);
+    const reply = await f.manager.previewReply(f.owner, 'view', threadId, 'Follow-up');
+    expect(reply.image).toMatch(/^data:image/);
+    expect(f.capture).toHaveBeenCalledExactlyOnceWith(page.rows[0].rect);
+    await expect(f.manager.confirmations.consume(f.owner.id, reply.token)).resolves.toMatchObject({ threadId });
+  });
+
+  it('reattaches stored pins that share a selector, each by its own quote, in one lookup', async () => {
+    const { page, query } = listPage('data-testid', ['Alpha', 'Beta', 'Gamma']);
+    const stored = ['Gamma', 'Alpha'].map((textQuote, i) => ({
+      id: `11111111-1111-4111-8111-11111111111${i}`, version: 1, detached: true, comment: textQuote,
+      anchor: { ...anchor, selector: page.selector, textQuote },
+    }));
+    const comments = new AgentArtifactComments(undefined, stored);
+    Object.assign(f.manager, { commentStore: () => comments });
+    expect(await f.manager.pins(f.owner, 'view')).toEqual([
+      { ...stored[0], detached: false, anchor: { ...stored[0].anchor, rect: page.rows[2].rect } },
+      { ...stored[1], detached: false, anchor: { ...stored[1].anchor, rect: page.rows[0].rect } },
+    ]);
+    expect(query.mock.calls.filter(([value]) => value === page.selector)).toHaveLength(1);
+  });
+
+  it.each([
+    { state: 'twin quotes', quote: 'Beta', rows: ['Beta', 'Beta'] },
+    { state: 'a changed row', quote: 'Beta', rows: ['Alpha', 'Beta, edited'] },
+    { state: 'a removed row', quote: 'Beta', rows: ['Alpha', 'Gamma'] },
+    { state: 'a cut-off quote', quote: 'x'.repeat(512), rows: ['Alpha', 'x'.repeat(513)] },
+    { state: 'a blank quote', quote: '', rows: ['Alpha', ''] },
+    { state: 'more rows than can be checked', quote: 'Beta', rows: ['Beta', ...Array<string>(512).fill('Other')] },
+  ])('detaches a repeated-row pin and omits the reply picture for $state', async ({ quote, rows }) => {
+    const { page } = listPage('data-testid', rows);
+    const stored = { ...anchor, selector: page.selector, textQuote: quote };
+    const pin = f.comments.add(1, stored, 'Original');
+    const reply = await f.manager.previewReply(f.owner, 'view', pin.id, 'Follow-up');
+    expect(reply.image).toBeUndefined();
+    expect(f.capture).not.toHaveBeenCalled();
+    expect(await f.manager.pins(f.owner, 'view')).toEqual([expect.objectContaining({ detached: true, anchor: stored })]);
+  });
+
+  it.each([
+    { state: 'the only other match', extra: 0, detached: false },
+    { state: 'a cut-off scan', extra: 512, detached: true },
+  ])('moves a pin whose selector is gone only after a complete scan: $state', async ({ extra, detached }) => {
+    const { page } = listPage('data-testid', []);
+    page.others = [page.row('Beta', 0), ...Array.from({ length: extra }, () => page.row('Other', 1))];
+    f.comments.add(1, { ...anchor, selector: '#gone', textQuote: 'Beta' }, 'Original');
+    const [pin] = await f.manager.pins(f.owner, 'view');
+    expect(pin.detached).toBe(detached);
+    expect(pin.anchor.selector).toBe(detached ? '#gone' : page.selector);
+  });
+
+  it.each(['detached', 'off-screen', 'partly off-screen'] as const)('reviews only text when the positional spot is %s', async state => {
+    const page = positionalPage();
+    const threadId = await openPositionalThread();
+    page.present = state !== 'detached';
+    if (state !== 'detached') page.target.rect.y = state === 'off-screen' ? -100 : -5;
+    expect(await f.manager.pins(f.owner, 'view')).toEqual([
+      expect.objectContaining({ detached: !page.present, anchor: expect.objectContaining({ selector: page.selector }) }),
+    ]);
+    const reply = await f.manager.previewReply(f.owner, 'view', threadId, 'Follow-up');
+    expect(reply.image).toBeUndefined();
+    expect(reply.imageOmission).toBe('Picture omitted because the comment spot is unavailable.');
+    expect(f.capture).not.toHaveBeenCalled();
+    await f.manager.confirmations.consume(f.owner.id, reply.token);
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(reply.payload, expect.objectContaining({ source: 'user' }));
+  });
+
+  it('omits pixels if the positional spot moves during native capture', async () => {
+    const page = positionalPage();
+    const threadId = await openPositionalThread();
+    await f.manager.pins(f.owner, 'view');
+    f.capture.mockImplementationOnce(async () => {
+      page.target.rect.y += 55;
+      return f.raster;
+    });
+    const reply = await f.manager.previewReply(f.owner, 'view', threadId, 'Follow-up');
+    expect(reply.image).toBeUndefined();
+    expect(reply.payload).toContain('Picture omitted because the comment spot is unavailable.');
+    await f.manager.confirmations.consume(f.owner.id, reply.token);
+    expect(f.capture).toHaveBeenCalledTimes(1);
+    expect(mocks.stage).not.toHaveBeenCalled();
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(reply.payload, expect.objectContaining({ source: 'user' }));
+  });
+
+  it.each(['selector', 'textQuote', 'detached'] as const)('rejects a reviewed crop when the thread changes %s', async field => {
+    const page = positionalPage();
+    const threadId = await openPositionalThread();
+    const [pin] = await f.manager.pins(f.owner, 'view');
+    const reply = await f.manager.previewReply(f.owner, 'view', threadId, 'Follow-up');
+    expect(reply.image).toBeDefined();
+    if (field === 'detached') {
+      page.present = false;
+      await f.manager.pins(f.owner, 'view');
+    } else {
+      vi.spyOn(f.comments, 'get').mockReturnValueOnce({ ...pin, anchor: { ...pin.anchor, [field]: 'changed' } });
+    }
+    await expect(f.manager.confirmations.consume(f.owner.id, reply.token)).rejects.toThrow('stale');
+    expect(f.send).not.toHaveBeenCalled();
+    expect(f.comments.get(threadId)?.replies).toBeUndefined();
+  });
+  it.each([
+    { candidate: null },
+    { candidate: { ...anchor, textQuote: 'Moved' } },
+    { candidate: { ...anchor, selector: '#another' } },
+  ])('reviews a text-only reply for an absent or changed spot', async ({ candidate }) => {
+    const pin = f.comments.add(1, anchor, 'Original');
+    f.view.sandbox.guest.webContents.executeJavaScriptInIsolatedWorld.mockResolvedValueOnce(candidate);
+    const reply = await f.manager.previewReply(f.owner, 'view', pin.id, 'Follow-up');
+    expect(reply.image).toBeUndefined();
+    expect(reply.payload).toContain('Picture omitted because the comment spot is unavailable.');
+    expect(f.capture).not.toHaveBeenCalled();
+    await f.manager.confirmations.consume(f.owner.id, reply.token);
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(reply.payload, expect.objectContaining({ source: 'user' }));
+  });
+  it('uses the live rectangle of a matching stored selector without hit-testing its centre', async () => {
+    const pin = f.comments.add(1, anchor, 'Original');
+    const observe = f.view.sandbox.guest.webContents.executeJavaScriptInIsolatedWorld;
+    const rect = { ...anchor.rect, x: 90 };
+    observe.mockResolvedValue({ ...anchor, rect });
+    const preview = await f.manager.previewReply(f.owner, 'view', pin.id, '/review');
+    expect(observe.mock.calls).toEqual(Array.from({ length: 2 }, () => [
+      10998, [{ code: 'globalThis.__chArtifactReplyAnchor([35,99,104,97,114,116],[67,104,97,114,116])' }],
+    ]));
+    expect(f.capture).toHaveBeenCalledWith(rect);
+    expect(preview.image).toMatch(/^data:image/);
+    expect(preview.payload).toMatch(/^Clubhouse artifact comment\n\/review/);
+  });
+
+  it('reviews and delivers exactly the text-only fallback if optional reply capture fails', async () => {
+    const pin = f.comments.add(1, anchor, 'Original');
+    f.capture.mockRejectedValueOnce(new Error('capture unavailable'));
+    const preview = await f.manager.previewReply(f.owner, 'view', pin.id, 'Follow-up');
+    expect(preview.image).toBeUndefined();
+    expect(preview.imageOmission).toBe('Picture omitted because the comment spot is unavailable.');
+    expect(preview.payload).toContain('Picture omitted because the comment spot is unavailable.');
+    await f.manager.confirmations.consume(f.owner.id, preview.token);
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(preview.payload, expect.objectContaining({
+      routed: [{ text: 'Follow-up', artifactComment: expect.objectContaining({ imageOmission: preview.imageOmission }) }],
+    }));
+  });
+
+  it('rejects a selector result from a replaced document before capturing', async () => {
+    const pin = f.comments.add(1, anchor, 'Original');
+    f.view.sandbox.guest.webContents.executeJavaScriptInIsolatedWorld.mockImplementationOnce(async () => {
+      f.view.sandbox.documentGeneration = 'replacement';
+      return anchor;
+    });
+    await expect(f.manager.previewReply(f.owner, 'view', pin.id, 'Follow-up')).rejects.toThrow('stale');
+    expect(f.capture).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it('rejects a stale pin refresh without detaching or moving a positional thread', async () => {
+    positionalPage();
+    const threadId = await openPositionalThread();
+    const saved = f.comments.get(threadId);
+    f.view.sandbox.guest.webContents.executeJavaScriptInIsolatedWorld.mockImplementationOnce(async () => {
+      f.view.sandbox.documentGeneration = 'replacement';
+      return { exact: [], missing: [], general: [{ ...anchor, selector: '#twin' }] };
+    });
+    await expect(f.manager.pins(f.owner, 'view')).rejects.toThrow('stale');
+    expect(f.comments.get(threadId)).toEqual(saved);
+    expect(f.capture).not.toHaveBeenCalled();
+  });
+
+  it('refuses even a text-only reply after the document changes during failed capture', async () => {
+    const pin = f.comments.add(1, anchor, 'Original');
+    f.capture.mockImplementationOnce(async () => {
+      f.view.sandbox.documentGeneration = 'replacement';
+      throw new Error('capture unavailable');
+    });
+    await expect(f.manager.previewReply(f.owner, 'view', pin.id, 'Follow-up')).rejects.toThrow('stale');
+    expect(f.send).not.toHaveBeenCalled();
+    expect(f.comments.get(pin.id)?.replies).toBeUndefined();
+  });
+
+  it('passes a labelled comment unchanged to the busy chat runtime when it queues', async () => {
+    mocks.runtime.mockReturnValue({
+      agentId: 'agent', kind: 'chat', getState: () => 'running', isRunning: () => true, sendMessage: f.send,
+    });
+    f.send.mockImplementationOnce(async (_payload, { beforeInput }) => {
+      beforeInput();
+      return { delivery: 'queued' };
+    });
+    const observation = await f.manager.observe(f.owner, 'view', 15, 25);
+    const preview = await f.manager.preview(f.owner, 'view', { observationToken: observation!.token, comment: '/review' });
+    await f.manager.confirmations.consume(f.owner.id, preview.token);
+    expect(preview.payload).toMatch(/^Clubhouse artifact comment\n\/review\n\nUntrusted artifact content/);
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(`${preview.payload}\n\n${preview.imageOmission}`, expect.objectContaining({
+      source: 'user', routed: [{ text: '/review', artifactComment: expect.any(Object) }],
+    }));
+  });
+
   it('invalidates stale diffs and stopped runtimes without sending or retrying', async () => {
     f.data.operate({ op: 'set', key: 'one', value: true }, false);
     const stale = await f.manager.preview(f.owner, 'view');
@@ -170,7 +501,14 @@ describe('artifact host presentation and confirmation boundary', () => {
     expect(pins[0].mentions).toEqual(['collaborator']);
 
     const replyPreview = await f.manager.previewReply(f.owner, 'view', threadId, 'Follow-up note', { authorName: 'Mason' });
+    expect(replyPreview.image).toMatch(/^data:image\/png;base64,/);
+    expect(replyPreview.payload).toMatch(/^Clubhouse artifact comment\nFollow-up note\n\nUntrusted artifact content/);
+    expect(replyPreview.payload).toContain('replyId');
+    expect(replyPreview.payload).not.toContain('base64');
     await f.manager.confirmations.consume(f.owner.id, replyPreview.token);
+    expect(f.send).toHaveBeenLastCalledWith(`${replyPreview.payload}\n\n${replyPreview.imageOmission}`, expect.objectContaining({
+      routed: [{ text: 'Follow-up note', artifactComment: expect.objectContaining({ title: 'Report', version: 1 }) }],
+    }));
     expect(f.comments.get(threadId)?.replies).toHaveLength(1);
 
     Object.assign(f.manager, {

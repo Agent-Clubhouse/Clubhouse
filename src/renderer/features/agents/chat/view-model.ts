@@ -6,7 +6,7 @@
  * id (docs/structured-chat-research.md §7, "Capabilities, not provider checks").
  */
 
-import { PERMISSION_LEVEL_LABELS, messageDisplay, stripTaskMarker } from '../../../../shared/chat';
+import { PERMISSION_LEVEL_LABELS, isHumanArtifactPart, messageDisplay, stripTaskMarker } from '../../../../shared/chat';
 import type { ChatCapabilities, PermissionLevel, ToolCallContent } from '../../../../shared/chat';
 import type { ChatItem, ChatViewState, PendingPermission, PlanDocumentItem, SubagentInfo, ToolCallItem, TurnEndItem } from '../../../stores/chatStore';
 
@@ -643,7 +643,7 @@ export function commandOutputIds(items: ChatItem[], commands: ReadonlyArray<{ na
   let afterCommand = false;
   for (const item of items) {
     if (item.kind === 'user_message') {
-      afterCommand = slashCommandOf(item.text, commands) !== null;
+      afterCommand = !item.routed?.some(isHumanArtifactPart) && slashCommandOf(item.text, commands) !== null;
       continue;
     }
     if (!afterCommand || ('subagentId' in item && item.subagentId)) continue;

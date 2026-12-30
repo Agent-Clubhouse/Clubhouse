@@ -266,6 +266,14 @@ describe('slash command output (#2179)', () => {
     expect([...commandOutputIds(items, COMMANDS)]).toEqual(['a1']);
   });
 
+  it('keeps a projected artifact comment from marking the reply as command output', () => {
+    const comment = {
+      ...user('u1', '/context'),
+      routed: [{ text: '/context', artifactComment: { title: 'Report', version: 2, details: 'Escaped data' } }],
+    };
+    expect([...commandOutputIds([comment, reply('a1', CONTEXT)], COMMANDS)]).toEqual([]);
+  });
+
   it('marks only the first reply after a command: not one after a tool call or a later reply (#2188 review)', () => {
     const toolCall = { ...base, id: 't1', kind: 'tool_call' as const, toolCallId: 't1', toolKind: 'read' as const, title: 'Read', status: 'completed' as const, content: [] };
     const turnEnd = { ...base, id: 'e1', kind: 'turn_end' as const, stopReason: 'end_turn' as const };

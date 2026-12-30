@@ -95,7 +95,15 @@ export interface AgentArtifactConfirmResult {
   replyId?: string;
   deliveries?: readonly AgentArtifactDeliveryOutcome[];
 }
-export interface AgentArtifactConfirmation { image?: string; token: string; kind: 'comment' | 'send-changes'; payload: string; expiresAt: number }
+/** Host-authored display metadata for a confirmed desktop comment. */
+export interface SentArtifactComment {
+  title: string;
+  version: number;
+  details: string;
+  imageOmission?: string;
+}
+
+export interface AgentArtifactConfirmation { image?: string; imageOmission?: string; token: string; kind: 'comment' | 'send-changes'; payload: string; expiresAt: number }
 export interface AgentArtifactConsent { enabled: boolean; version: number; disclosure: string }
 export interface AgentArtifactStorageRow extends AgentArtifactIdentity { snapshotBytes: number; dataBytes: number; commentBytes: number; versions: number[]; clearGeneration: number }
 export interface AgentArtifactsCapability { version: 1; snapshot: boolean; data: boolean; subscribe: boolean; caps: typeof AGENT_ARTIFACT_CAPS }

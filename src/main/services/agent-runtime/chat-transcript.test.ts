@@ -202,6 +202,22 @@ describe('session storage and migration', () => {
     expect(await listChatSessions('agent-1')).toEqual([expect.objectContaining({ sessionId: 's1', nativeSessionId: 'native-late', title: 'First task', startedAt: 1, endedAt: 4, lastSeq: 4 })]);
   });
 
+  it.each(['user', 'mission'] as const)('indexes a short %s comment as the title and retains the original transcript', async (source) => {
+    const comment = { text: 'Fix it', artifactComment: { title: 'Report', version: 2, details: 'Escaped page context' } };
+    const message: ChatEvent = {
+      ...ev(2), type: 'user_message', data: {
+        messageId: 'comment', source, delivery: 'prompt',
+        content: [{ type: 'text', text: 'Fix it\n\nEscaped page context' }],
+        routed: source === 'mission' ? [{ fromClubhouse: true, text: 'Delivery summary' }, comment] : [comment],
+      },
+    };
+    await appendChatEvent(ev(1));
+    await appendChatEvent(message);
+    resetTranscriptCache();
+    expect(await listChatSessions('agent-1')).toEqual([expect.objectContaining({ title: 'Fix it' })]);
+    expect(await readChatTranscript('agent-1')).toContainEqual(message);
+  });
+
   it('recovers an append that reached disk before its index update', async () => {
     await appendChatEvent(ev(1));
     fs.appendFileSync(transcriptPath('agent-1', 's1'), JSON.stringify(ev(2)) + '\n');

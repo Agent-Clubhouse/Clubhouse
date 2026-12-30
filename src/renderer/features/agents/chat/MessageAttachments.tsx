@@ -12,7 +12,7 @@
 
 import { isRemoteAgentId } from '../../../stores/remoteProjectStore';
 import { readThen, useRead } from '../../../hooks/useRead';
-import { useContext, useEffect, useState } from 'react';
+import { useContext, useEffect, useMemo, useState } from 'react';
 import type { ChatFileInfo, ContentBlock } from '../../../../shared/chat';
 import { attachmentName } from './attachments';
 import { FileIcon, ImageIcon } from './icons';
@@ -78,13 +78,13 @@ async function loadAttachedImage(agentId: string, block: ImageBlock): Promise<Sh
   return loaded && { mediaRef: imported.mediaRef, mimeType: imported.mimeType, width: imported.width, height: imported.height, thumb: loaded.thumb };
 }
 
-function boxFor(width: number | undefined, height: number | undefined): { width: number; height: number } | undefined {
+function boxFor(width: number | undefined, height: number | undefined, edge: number): { width: number; height: number } | undefined {
   if (!width || !height) return undefined;
-  const scale = Math.min(1, THUMB_MAX / Math.max(width, height));
+  const scale = Math.min(1, edge / Math.max(width, height));
   return { width: Math.max(16, Math.round(width * scale)), height: Math.max(16, Math.round(height * scale)) };
 }
 
-function AttachedImage({ agentId, block, name, onOpen }: { agentId: string; block: ImageBlock; name: string; onOpen: (target: ViewerTarget) => void }) {
+function AttachedImage({ agentId, block, name, onOpen, commentLabel }: { agentId: string; block: ImageBlock; name: string; commentLabel?: string; onOpen: (target: ViewerTarget) => void }) {
   const [shown, setShown] = useState<ShownImage | null | undefined>(undefined);
   const [ref, near] = useNearViewport();
   useEffect(() => {
@@ -95,20 +95,22 @@ function AttachedImage({ agentId, block, name, onOpen }: { agentId: string; bloc
   if (shown === null) return <NameChip block={block} name={name} />;
   const open = shown ? () => onOpen({ kind: 'stored', mediaRef: shown.mediaRef, mimeType: shown.mimeType }) : undefined;
   if (shown && !shown.thumb) return <NameChip block={block} name={name} onOpen={open} />;
-  const box = boxFor(shown?.width ?? block.width, shown?.height ?? block.height);
+  const edge = commentLabel ? 96 : THUMB_MAX;
+  const description = commentLabel ? `Marked spot on ${commentLabel}` : name;
+  const box = boxFor(shown?.width ?? block.width, shown?.height ?? block.height, edge);
   return (
     <button
       ref={ref}
       type="button"
       className="flex items-center justify-center rounded-md border border-surface-0 bg-ctp-mantle overflow-hidden hover:border-surface-2 cursor-zoom-in"
-      style={box ? { width: box.width, height: box.height } : { minWidth: 64, minHeight: 48, maxWidth: THUMB_MAX, maxHeight: THUMB_MAX }}
+      style={box ? { width: box.width, height: box.height } : { minWidth: 64, minHeight: 48, maxWidth: edge, maxHeight: edge }}
       onClick={open}
-      aria-label={`Open image: ${name}`}
+      aria-label={commentLabel ? `Open marked spot on ${commentLabel}` : `Open image: ${name}`}
       aria-busy={!shown}
-      title={name}
+      title={description}
       data-testid="chat-attachment-thumb"
     >
-      {shown?.thumb && <img src={shown.thumb} alt={name} draggable={false} decoding="async" className="block max-w-full max-h-full object-contain" style={{ maxWidth: THUMB_MAX, maxHeight: THUMB_MAX }} />}
+      {shown?.thumb && <img src={shown.thumb} alt={description} draggable={false} decoding="async" className="block max-w-full max-h-full object-contain" style={{ maxWidth: edge, maxHeight: edge }} />}
     </button>
   );
 }
@@ -124,12 +126,23 @@ function AttachedFile({ agentId, block, name }: { agentId: string; block: FileBl
   return <NameChip block={block} name={name} onOpen={kind && openPreview ? (anchor) => openPreview(block.path, kind, anchor) : undefined} />;
 }
 
-export function MessageAttachments({ content, align }: { content: ContentBlock[]; align: 'start' | 'end' }) {
+export function MessageAttachments({ content, align, commentLabel }: { content: ContentBlock[]; align: 'start' | 'end'; commentLabel?: string }) {
   // Set while rich chat content is on, as for every other image in the transcript.
   const mediaAgent = useContext(ChatMediaContext);
   const fileAgent = useFileChips();
   const [viewing, setViewing] = useState<ViewerTarget | null>(null);
-  const attached = content
+  // Comment cards use the transcript's stored copy, with no path-based import.
+  const storedOnly = !!commentLabel;
+  const shown = useMemo(() => {
+    if (!storedOnly) return content;
+    // AttachedImage reloads when its block changes. Keep the stripped copy stable.
+    return content.flatMap((block) => {
+      if (block.type !== 'image') return [];
+      const { path: _path, ...stored } = block;
+      return [stored];
+    });
+  }, [content, storedOnly]);
+  const attached = shown
     .map((block) => ({ block, name: attachmentName(block) }))
     .filter((a): a is { block: ContentBlock; name: string } => a.name !== null);
   if (attached.length === 0) return null;
@@ -137,7 +150,7 @@ export function MessageAttachments({ content, align }: { content: ContentBlock[]
     <div className={`max-w-full flex flex-wrap items-end gap-1.5 ${align === 'end' ? 'justify-end' : 'justify-start'}`} data-testid="chat-user-attachments">
       {attached.map(({ block, name }, i) => {
         if (block.type === 'image' && mediaAgent && (block.mediaRef || block.path)) {
-          return <AttachedImage key={i} agentId={mediaAgent} block={block} name={name} onOpen={setViewing} />;
+          return <AttachedImage key={i} agentId={mediaAgent} block={block} name={name} onOpen={setViewing} commentLabel={commentLabel} />;
         }
         if (block.type === 'file' && fileAgent) return <AttachedFile key={i} agentId={fileAgent} block={block} name={name} />;
         return <NameChip key={i} block={block} name={name} />;

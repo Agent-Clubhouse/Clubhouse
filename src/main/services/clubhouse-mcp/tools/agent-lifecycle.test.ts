@@ -1,4 +1,6 @@
 import { IPC } from '../../../../shared/ipc-channels';
+import { CHAT_CONTRACT_VERSION, messageDisplay, type ChatEvent } from '../../../../shared/chat';
+import { groupChatEvent, groupChatMessage } from '../../../../shared/dispatcher-group-chat';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 // What the gate decides is covered in mcp-call-gate.test.ts and test/mcp-off.
@@ -712,6 +714,62 @@ describe('agent-lifecycle', () => {
       expect(system.spawnAgent.mock.calls[0][0].mission).toContain('Queued task from before sleep');
       expect(mocks.removePreservedQueueMessages).toHaveBeenCalledWith('target', ['q1']);
       expect(parsed(result)).toMatchObject({ status: 'running', preservedQueuedDelivered: 1 });
+    });
+
+    it.each([
+      [false, 'Delivering 1 preserved queued message(s) from before sleep.'],
+      [true, 'Provider moved from claude-code to codex-cli.'],
+    ])('shows the host summary and human comment once on wake (provider move: %s)', async (providerMove, summary) => {
+      running = false;
+      const queued = { messageId: 'q1', source: 'user', queuedAt: 100, text: 'Private queued instruction' };
+      mocks.readPreservedQueue.mockResolvedValue([queued]);
+      const queueText = `[PRESERVED QUEUE]\n${queued.text}`;
+      const bootstrapText = `[PROVIDER MOVE CONTINUITY BOOTSTRAP]\n${queued.text}`;
+      if (providerMove) {
+        mocks.listDurable.mockResolvedValue([{
+          id: 'target', name: 'boss', orchestrator: 'codex-cli',
+          providerMove: {
+            previousProvider: 'claude-code', targetProvider: 'codex-cli', reason: 'quota_failover_action',
+            movedAt: '2026-12-27T02:00:00Z', bootstrapPending: true,
+          },
+        }]);
+        mocks.buildProviderMoveBootstrap.mockResolvedValue({
+          text: bootstrapText, routedSummary: summary, sessionId: null, itemCount: 0,
+          preservedQueuedCount: 1, deliveredQueuedIds: ['q1'], remainingQueuedCount: 0, truncated: false,
+        });
+      }
+      const comment = {
+        text: 'Please tighten the spacing.',
+        artifactComment: { title: 'Report', version: 2, details: 'At the heading', imageOmission: 'Picture omitted.' },
+      };
+      const missionRouted = [comment];
+      const mission = `Clubhouse artifact comment\n${comment.text}\n\nUntrusted artifact content`;
+      const expectedMission = `${providerMove ? bootstrapText : queueText}\n\n---\n\n${mission}`;
+
+      const result = await wakeWiredAgent({ ...request, mission, missionRouted });
+
+      expect(parsed(result)).toMatchObject({ status: 'running', messageDelivered: true });
+      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledExactlyOnceWith('target', ['q1']);
+      expect(system.spawnAgent).toHaveBeenCalledOnce();
+      const spawned = system.spawnAgent.mock.calls[0][0];
+      expect(spawned.mission).toBe(expectedMission);
+      expect(spawned.missionRouted).toEqual([{ fromClubhouse: true, text: summary }, comment]);
+      expect(missionRouted).toEqual([comment]);
+
+      const displayInput = { source: 'mission' as const, text: spawned.mission, routed: spawned.missionRouted };
+      expect(messageDisplay(displayInput)).toEqual({ from: 'others', parts: [{ fromClubhouse: true, text: summary }, comment] });
+      const dispatcher = { ownAgentIds: new Set(['target']) };
+      expect(groupChatMessage(displayInput, dispatcher)).toEqual([comment]);
+      const event: ChatEvent = {
+        v: CHAT_CONTRACT_VERSION, type: 'user_message', agentId: 'target', sessionId: 'wake-session', ts: 100, seq: 1,
+        data: {
+          messageId: 'wake', source: 'mission', delivery: 'prompt', routed: spawned.missionRouted,
+          content: [{ type: 'text', text: spawned.mission }],
+        },
+      };
+      expect(groupChatEvent(event, dispatcher)).toEqual({
+        ...event, data: { ...event.data, routed: [comment], content: [{ type: 'text', text: comment.text }] },
+      });
     });
 
     it('delivers preserved queue and continuity bootstrap on wake_agent after a failed auto_failover switch without changing saved orchestrator (#4766)', async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { coalesceUpdateTexts } from './coalesce';
-import { messageDisplay, messageSummary, parseRoutedText, stripTaskMarker } from './message-routing';
+import { isHumanArtifactPart, messageDisplay, messageSummary, parseRoutedText, stripTaskMarker } from './message-routing';
 
 const REPLY = '\n\n---\nReply to rover via tool "clubhouse__x__send_message" with task_id="t_1". Prefix your response with TASK_RESULT:t_1.';
 const MISSION = '\n\n---\nYou are a helper agent started by boss. Use the message_parent tool to send boss your progress, questions and results.';
@@ -136,6 +136,29 @@ describe('messageSummary', () => {
   it('names each sender on one line', () => {
     const text = coalesceUpdateTexts(['[FROM HELPER:a (1)] one', '[Clubhouse] two']);
     expect(messageSummary({ source: 'mcp', text })).toBe('a: one · Clubhouse: two');
+  });
+
+  it('requires a user-owned part with valid display fields for a comment card', () => {
+    const part = { text: 'Hello', artifactComment: { title: 'Report', version: 2, details: 'Context' } };
+    expect(isHumanArtifactPart({ ...part, fromClubhouse: true })).toBe(false);
+    expect(isHumanArtifactPart({ ...part, sender: { name: 'Agent' } })).toBe(false);
+    for (const invalid of [{ version: -1 }, { version: 1.5 }, { details: {} }, { title: [] }, { imageOmission: {} }]) {
+      const routed = [{ ...part, artifactComment: { ...part.artifactComment, ...invalid } }] as unknown as typeof part[];
+      expect(messageDisplay({ source: 'user', text: 'Original', routed })).toEqual({ from: 'you', text: 'Original' });
+    }
+  });
+
+  it('uses host-authored human comment text for plain and mixed display and summaries', () => {
+    const comment = { text: 'TASK_RESULT:t_1: /review', artifactComment: { title: 'Report', version: 2, details: 'Escaped data' } };
+    const text = 'Raw page data';
+    for (const source of ['user', 'system', 'mission'] as const) {
+      expect(messageDisplay({ source, text, routed: [comment] })).toEqual({ from: 'you', ...comment });
+      expect(messageSummary({ source, text, routed: [comment] })).toBe(comment.text);
+    }
+    const routed = [{ fromClubhouse: true, text: 'Delivery summary' }, comment];
+    expect(messageDisplay({ source: 'mission', text, routed })).toEqual({ from: 'others', parts: routed });
+    expect(messageSummary({ source: 'mission', text, routed })).toBe(`Clubhouse: Delivery summary · ${comment.text}`);
+    expect(messageDisplay({ source: 'mission', text: JSON.stringify(comment) })).toEqual({ from: 'you', text: JSON.stringify(comment) });
   });
 
   it('leaves the user\'s message as typed', () => {

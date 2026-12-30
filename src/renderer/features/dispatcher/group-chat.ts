@@ -5,7 +5,7 @@
  * useGroupChatContext tells ChatView when they apply.
  */
 import { useMemo } from 'react';
-import { groupChatMessage, groupChatReply, isSubagentWork, showsTurnEnd, type GroupChatContext } from '../../../shared/dispatcher-group-chat';
+import { groupChatArtifactProjection, groupChatMessage, groupChatReply, isSubagentWork, showsTurnEnd, type GroupChatContext } from '../../../shared/dispatcher-group-chat';
 import type { ChatItem, ChatViewState } from '../../stores/chatStore';
 import type { Agent } from '../../../shared/types';
 import { isDispatcherAgent, useDispatcherStore } from './dispatcherStore';
@@ -28,7 +28,9 @@ export function groupChatItem(item: ChatItem, ctx: GroupChatContext): ChatItem |
     case 'user_message': {
       const shown = groupChatMessage(item, ctx);
       if (shown === 'own') return item;
-      return shown ? { ...item, routed: shown } : null;
+      if (!shown) return null;
+      const projection = groupChatArtifactProjection(item.content, item.routed, shown);
+      return { ...item, ...projection, routed: shown };
     }
     default:
       return item;

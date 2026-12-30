@@ -55,6 +55,38 @@ describe('the Dispatcher\'s group chat rules', () => {
     expect(groupChatEvent(old, ctx)).toMatchObject({ data: { routed: [{ sender: { name: 'webapp-lead' }, text: 'Checkout is fixed.' }] } });
   });
 
+  it('projects a sleeping Dispatcher comment to the phone, including on mixed wake and replay', () => {
+    const comment = {
+      text: '/review (task_id=t_1abcdef)',
+      artifactComment: { title: 'Report', version: 2, details: 'Escaped data', imageOmission: 'Picture omitted.' },
+    };
+    const image = { type: 'image', mimeType: 'image/png', mediaRef: 'a'.repeat(64) + '.png' };
+    const standalone = message('raw comment and details', { source: 'mission', routed: [comment] });
+    const mixed = message('unused', {
+      source: 'mission',
+      content: [{ type: 'text', text: 'Private summary and raw artifact details' }, image],
+      routed: [{ text: 'Private summary', fromClubhouse: true }, comment, { text: 'Hidden', sender: { agentId: 'coordinator', name: 'Dispatcher' } }],
+    });
+    for (const input of [standalone, mixed]) {
+      const shown = groupChatEvent(input, ctx);
+      expect(shown).toMatchObject({
+        seq: input.seq, sessionId: input.sessionId,
+        data: { source: 'mission', delivery: 'prompt', routed: [comment], content: [{ type: 'text', text: comment.text }] },
+      });
+      expect(groupChatEvents([input], ctx)).toEqual([shown]);
+    }
+    const queued = message('unused', {
+      source: 'user', delivery: 'queued', queuedWith: 'prior',
+      routed: [{ ...comment, artifactComment: { title: 'Report', version: 2, details: 'Escaped data' } }],
+      content: [{ type: 'text', text: 'Raw details' }, image],
+    });
+    expect(groupChatEvent(queued, ctx)).toMatchObject({
+      data: { delivery: 'queued', queuedWith: 'prior', content: [{ type: 'text', text: comment.text }, image] },
+    });
+    expect(groupChatEvent(message(JSON.stringify(comment)), ctx)).toBeNull();
+    expect(groupChatEvent(message('untrusted', { routed: [{ ...comment, fromClubhouse: true }] }), ctx)).toBeNull();
+  });
+
   it('are the same rules the desktop draws its items with', () => {
     expect(showsTurnEnd('end_turn')).toBe(false);
     expect(showsTurnEnd('error')).toBe(true);
