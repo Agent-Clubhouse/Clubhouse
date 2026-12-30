@@ -1,5 +1,5 @@
 import { deliverWithRuntime } from '../deliver-with-runtime';
-import { replaceFileSync } from '../../util/atomic-file';
+import { cleanupFileIdentity, removeCleanupFile, replaceFileSync, strandedTempFiles, verifyCleanupParent } from '../../util/atomic-file';
 import * as fs from 'fs';
 import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
@@ -210,6 +210,26 @@ export class AgentArtifactManager {
     this.draftStores?.get(key)?.retire();
     this.draftStores?.delete(key);
     fs.rmSync(this.draftFile(key), { force: true });
+  }
+  /** A crash before rename can leave another copy next to the private draft file.
+   * Only clean up this artifact's unchanged, ordinary, single-link temp files. */
+  private async clearDraftTemps(identity: AgentArtifactIdentity): Promise<void> {
+    const file = this.draftFile(artifactIdentityKey(identity));
+    const dir = path.dirname(file);
+    const parent = fs.lstatSync(dir, { throwIfNoEntry: false });
+    if (!parent) return;
+    if (!parent.isDirectory()) throw new Error('agent-artifact:private-storage');
+    const eligible = new Map<string, string>();
+    let unreadable = false;
+    await strandedTempFiles(file, () => { unreadable = true; }, {
+      capture: (name, stat) => { if (stat.nlink === 1) eligible.set(name, cleanupFileIdentity(stat)); },
+    });
+    await verifyCleanupParent(dir, parent);
+    for (const [name, expected] of eligible) {
+      const removed = await removeCleanupFile(name, parent, { expected, requireSingleLink: true });
+      if (!removed && fs.lstatSync(name, { throwIfNoEntry: false })) unreadable = true;
+    }
+    if (unreadable) throw new Error('agent-artifact:private-storage');
   }
   async mentionTargets(): Promise<AgentArtifactMentionTarget[]> {
     return listArtifactMentionTargets();
@@ -1024,6 +1044,7 @@ export class AgentArtifactManager {
       try { this.commentStore(identity).clear(); }
       finally { this.dropDrafts(identity); }
       for (const view of [...this.views.values()]) if (view.identity.artifactId === artifactId) await this.close(view.owner, view.id);
+      await this.clearDraftTemps(identity);
     } finally { this.clearing.delete(artifactId); }
   }
   async deleteSnapshots(artifactId: string): Promise<void> {

@@ -140,6 +140,7 @@ export interface ArtifactDraftEditor {
   reply?: boolean;
   loading?: boolean;
   status?: ArtifactDraftState;
+  saveHint?: string;
   uncertain?: boolean;
   removeFailed?: boolean;
   /** Why this draft cannot be reviewed now. */
@@ -158,7 +159,7 @@ const uncertainText = 'An earlier send may have reached some recipients. Check f
 function DraftStatus({ editor, busy }: { editor: ArtifactDraftEditor; busy: boolean }) {
   const action = (label: string, run?: () => void) => run && <button type="button" className={panelButton} disabled={busy} onClick={run}>{label}</button>;
   const message = editor.removeFailed ? 'Couldn’t remove this draft.'
-    : editor.status === 'failed' ? 'Draft not saved. It is kept only until you quit.'
+    : editor.status === 'failed' ? `Draft not saved. ${editor.saveHint ?? 'Retry before reviewing.'} Copy your text before quitting.`
       : editor.status === 'conflict' ? 'This draft changed elsewhere.'
         : editor.status === 'gone' ? 'This draft was removed or sent elsewhere.'
           : editor.status === 'unclear' ? 'Couldn’t confirm the save. Check Drafts: it may already be there.'
@@ -188,6 +189,7 @@ function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, editor
   const [dismissed, setDismissed] = useState(-1);
   const [highlighted, setHighlighted] = useState(0);
   const [assign, setAssign] = useState(editor?.body?.assignToDispatcher ?? false);
+  const [removing, setRemoving] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   // A reopened draft continues at its end.
   const nextCaret = useRef<number | null>(text ? text.length : null);
@@ -201,7 +203,7 @@ function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, editor
   const matches = typing && typing.start !== dismissed && !picks.some(pick => pick.start === typing.start) ? matchTargets(targets, typing.query) : [];
   const current = Math.min(highlighted, matches.length - 1);
   const tooMany = new Set(livePicks(picks, text).map(pick => pick.agentId)).size > AGENT_ARTIFACT_COMMENT_CAPS.mentionsPerMessage;
-  const stuck = !!editor && (['conflict', 'gone', 'unclear'].includes(editor.status ?? '') || !!editor.blocked);
+  const stuck = !!editor && (['failed', 'conflict', 'gone', 'unclear'].includes(editor.status ?? '') || !!editor.blocked);
 
   // Also returns focus here when a review is cancelled or refused.
   useEffect(() => { if (!hidden && !editor?.loading) field.current?.focus({ preventScroll: true }); }, [hidden, editor?.loading]);
@@ -211,8 +213,10 @@ function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, editor
     nextCaret.current = null;
   }, [text]);
 
-  const save = (value: string, mentions: readonly PickedMention[], toDispatcher: boolean) =>
+  const save = (value: string, mentions: readonly PickedMention[], toDispatcher: boolean) => {
+    setRemoving(false);
     editor?.onChange({ text: value, picks: draftPicks(mentions, value), assignToDispatcher: toDispatcher });
+  };
   const edit = (value: string, position: number) => {
     const moved = movePicks(picks, text, value, position);
     setPicks(moved);
@@ -278,9 +282,15 @@ function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, editor
         {tooMany && <p className="text-ctp-warning">Mention up to {AGENT_ARTIFACT_COMMENT_CAPS.mentionsPerMessage} agents.</p>}
       </div>
       <div className="flex flex-wrap items-center justify-end gap-1.5">
-        {editor?.onRemove && <button type="button" className={panelButton + ' mr-auto'} disabled={busy || editor.status === 'conflict'} onClick={editor.onRemove}>Remove draft</button>}
-        {!editor && <button type="button" className={panelButton} disabled={busy} onClick={onCancel}>Cancel</button>}
-        <button type="button" className={primary} disabled={disabled || stuck || tooMany || !text.trim()} onClick={review}>{reply ? 'Review reply' : 'Review comment'}</button>
+        {removing && editor?.onRemove ? <>
+          <button type="button" className={panelButton + ' mr-auto'} disabled={busy} onClick={() => setRemoving(false)}>Keep draft</button>
+          <button type="button" className={panelButton + ' text-ctp-error'} disabled={disabled || editor.status === 'conflict'}
+            onClick={() => { setRemoving(false); editor.onRemove?.(); }}>Confirm removal</button>
+        </> : <>
+          {editor?.onRemove && <button type="button" className={panelButton + ' mr-auto'} disabled={disabled || editor.status === 'conflict'} onClick={() => setRemoving(true)}>Remove draft</button>}
+          {!editor && <button type="button" className={panelButton} disabled={busy} onClick={onCancel}>Cancel</button>}
+          <button type="button" className={primary} disabled={disabled || stuck || tooMany || !text.trim()} onClick={review}>{reply ? 'Review reply' : 'Review comment'}</button>
+        </>}
       </div>
     </div>, footer)}
   </div>;

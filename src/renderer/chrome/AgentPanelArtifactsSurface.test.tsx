@@ -600,7 +600,10 @@ describe('trusted artifact surface', () => {
     });
     it('removes a draft only when asked', async () => {
       await compose(); await close(); await openDraft(/v2 · Comment/);
-      fireEvent.click(screen.getByRole('button', { name: 'Remove draft' })); await settle(); await settle();
+      fireEvent.click(screen.getByRole('button', { name: 'Remove draft' })); await settle();
+      expect(api.removeDraft).not.toHaveBeenCalled();
+      expect(field()).toHaveValue('Change this');
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm removal' })); await settle(); await settle();
       expect(api.removeDraft).toHaveBeenCalledExactlyOnceWith('owned-view', 'draft-1', 'r2');
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(screen.queryByRole('button', { name: /^Drafts/ })).toBeNull();
@@ -642,12 +645,65 @@ describe('trusted artifact surface', () => {
       expect(screen.getByRole('button', { name: 'Review comment' })).toBeDisabled();
       expect(api.saveDraft).toHaveBeenCalledTimes(1); expect(stored).toEqual([]);
     });
-    it('asks for another review when the recipients changed', async () => {
+    it('explains how to fix mentions and Dispatcher assignment when the recipients changed', async () => {
       vi.mocked(api.confirm).mockRejectedValue(new Error("Error invoking remote method 'agent-artifact:confirm': Error: agent-artifact:recipients"));
       await compose(); await reviewAndConfirm();
-      expect(screen.getByRole('alert')).toHaveTextContent('The recipients changed. Review again');
+      expect(screen.getByRole('alert')).toHaveTextContent('Pick the @mentions again');
+      expect(screen.getByRole('alert')).toHaveTextContent('untick Assign to Dispatcher');
       expect(screen.queryByRole('button', { name: 'Confirm & Send' })).toBeNull();
       expect(field()).toHaveValue('Change this');
+    });
+    it.each([
+      ['comment-budget', 'draft limit was reached'],
+      ['disk-budget', 'storage is full'],
+      ['private-storage', 'can’t access draft storage'],
+      ['unknown-path-detail', 'couldn’t verify the save'],
+    ])('explains a failed %s save and requires a saved revision before review', async (reason, hint) => {
+      const error = new Error("Error invoking remote method 'draft': Error: agent-artifact:" + reason);
+      vi.mocked(api.saveDraft).mockRejectedValueOnce(error);
+      await compose();
+      expect(field()).toHaveValue('Change this');
+      expect(screen.getByRole('dialog')).toHaveTextContent(hint);
+      expect(screen.getByRole('dialog')).not.toHaveTextContent('unknown-path-detail');
+      expect(screen.getByRole('button', { name: 'Review comment' })).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Review comment' })); await settle();
+      expect(api.previewDraft).not.toHaveBeenCalled();
+      expect(api.confirm).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry save' })); await settle();
+      expect(screen.getByRole('button', { name: 'Review comment' })).toBeEnabled();
+      await reviewAndConfirm();
+      expect(api.previewDraft).toHaveBeenCalledTimes(1);
+      expect(api.confirm).toHaveBeenCalledTimes(1);
+    });
+    it('keeps the note editable and blocks a duplicate create while its first save cannot be checked', async () => {
+      vi.mocked(api.drafts).mockRejectedValue(new Error('agent-artifact:private-storage'));
+      vi.mocked(api.saveDraft).mockRejectedValueOnce(new Error('agent-artifact:private-storage'));
+      await compose();
+      expect(field()).toHaveValue('Change this');
+      expect(screen.getByText(/Draft not saved/)).toHaveTextContent('Copy your text');
+      await type('Edited while offline');
+      fireEvent.click(screen.getByRole('button', { name: 'Retry save' })); await settle();
+      expect(api.saveDraft).toHaveBeenCalledTimes(1);
+      expect(api.previewDraft).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: 'Review comment' })).toBeDisabled();
+      vi.mocked(api.drafts).mockResolvedValue([]);
+      fireEvent.click(screen.getByRole('button', { name: 'Retry save' })); await settle();
+      expect(stored.map(row => row.text)).toEqual(['Edited while offline']);
+      expect(screen.getByRole('button', { name: 'Review comment' })).toBeEnabled();
+    });
+    it('keeps the draft marked after partial delivery if the next read fails', async () => {
+      vi.mocked(api.confirm).mockImplementation(async () => {
+        vi.mocked(api.drafts).mockRejectedValueOnce(new Error('private path'));
+        return { deliveries: [
+          { agentId: 'a', name: 'Guide', status: 'delivered' },
+          { agentId: 'b', name: 'Other', status: 'unavailable' },
+        ] };
+      });
+      await compose(); await reviewAndConfirm();
+      expect(screen.getByRole('status')).toHaveTextContent('Check first: sending it again goes to everyone.');
+      expect(screen.getByRole('button', { name: 'Drafts (1)' })).toBeVisible();
+      expect(api.removeDraft).not.toHaveBeenCalled();
+      expect(api.confirm).toHaveBeenCalledTimes(1);
     });
     it('keeps text whose save failed through a remount and saves it on request', async () => {
       vi.mocked(api.saveDraft).mockRejectedValueOnce(new Error('disk'));

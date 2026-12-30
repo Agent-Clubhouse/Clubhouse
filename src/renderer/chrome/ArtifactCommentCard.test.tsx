@@ -247,6 +247,14 @@ describe('saved draft', () => {
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     expect(props.onClose).toHaveBeenCalledTimes(1); expect(draft.onRemove).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Remove draft' }));
+    expect(draft.onRemove).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Keep draft' }));
+    expect(draft.onRemove).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove draft' }));
+    type('A different note');
+    expect(screen.queryByRole('button', { name: 'Confirm removal' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove draft' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm removal' }));
     expect(draft.onRemove).toHaveBeenCalledTimes(1);
   });
   it('reveals a reopened reply inside the card, without chasing the user as they scroll the thread', () => {
@@ -298,7 +306,7 @@ describe('saved draft', () => {
     fireEvent.click(screen.getByRole('button', { name: label }));
     expect(run).toHaveBeenCalledTimes(1);
   });
-  it.each(['conflict', 'gone', 'unclear'] as const)('cannot be reviewed while %s', status => {
+  it.each(['failed', 'conflict', 'gone', 'unclear'] as const)('cannot be reviewed while %s', status => {
     show({ editor: editor({ status }) });
     expect(review()).toBeDisabled();
   });

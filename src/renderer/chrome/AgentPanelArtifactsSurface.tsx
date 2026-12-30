@@ -216,7 +216,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     void store.load(opened.view).then(read => {
       if (cancelled) return;
       setDraftsFor(opened);
-      if (!read) setError('Drafts are unavailable.');
+      if (!read) setError('Clubhouse can’t read drafts. Copy any unsaved text and check folder access before reopening.');
     });
     return () => { cancelled = true; };
   }, [opened, store, active, listingDrafts, consentPending]);
@@ -265,7 +265,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
           : reason === 'agent-artifact:ambiguous'
             ? 'More than one agent has that name, so nothing was sent. Pick one from the @ list, then review again.'
             : reason === 'agent-artifact:recipients'
-              ? 'The recipients changed. Review again to check who gets it.'
+              ? 'The recipients changed. Pick the @mentions again or untick Assign to Dispatcher if it’s unavailable, then review.'
               : fallback);
       }
     } finally { if (currentView.current === id) setBusy(false); }
@@ -395,6 +395,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     reply: !!(activePinId || entry?.threadId),
     loading: draftsFor !== opened,
     status: entry?.state,
+    saveHint: entry?.saveHint,
     uncertain: entry?.uncertain,
     removeFailed: entry?.removeFailed,
     blocked: store.retired ? 'This artifact’s saved data was cleared. Reopen the artifact.' : !orphaned ? undefined : pinsRead ? 'This thread is no longer available. Copy your text or remove the draft.' : 'Loading the thread…',

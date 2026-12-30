@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { ipcErrorMessage } from '../utils/ipc-error';
 import type { AgentArtifactAnchor, AgentArtifactApi, AgentArtifactDraft, AgentArtifactDraftBody } from '../../shared/agent-artifact-types';
 
 /** `unclear`: a first save lost its answer and more than a guess would be needed to find it. */
@@ -17,6 +18,7 @@ export interface ArtifactDraftItem {
   state: ArtifactDraftState;
   uncertain: boolean;
   removeFailed: boolean;
+  saveHint?: string;
   /** Changes when the body is replaced from outside the editor. */
   epoch: number;
 }
@@ -40,6 +42,18 @@ interface Entry extends ArtifactDraftItem {
   running?: Promise<void>;
   removing?: boolean;
   touched: number;
+}
+
+/** Never show a path or host error, even when a save fails with a native exception. */
+function draftFailureHint(error: unknown): string {
+  switch (ipcErrorMessage(error)) {
+    case 'agent-artifact:comment-budget': return 'The draft limit was reached. Shorten your note or finish another draft.';
+    case 'agent-artifact:disk-budget': return 'Artifact storage is full. Free some space and retry.';
+    case 'agent-artifact:private-storage': return 'Clubhouse can’t access draft storage. Check folder access and retry.';
+    case 'agent-artifact:stale': return 'The artifact changed. Check Drafts before choosing the spot again.';
+    case 'agent-artifact:comment': return 'Check the text and pick any mentions again.';
+    default: return 'Clubhouse couldn’t verify the save. Retry before reviewing.';
+  }
 }
 
 interface Attempt { written: string; known: ReadonlySet<string | undefined>; anchor: AgentArtifactAnchor; since: number }
@@ -123,7 +137,7 @@ export class ArtifactDraftStore {
     // A list read can add the new draft before its first save answers.
     for (const other of this.entries.values()) if (other !== entry && other.id === draft.id) this.entries.delete(other.key);
     Object.assign(entry, { id: draft.id, revision: draft.revision, anchor: draft.anchor, updatedAt: draft.updatedAt,
-      uncertain: !!draft.deliveryUncertain, savedBody, theirs: undefined, attempt: undefined, state: 'saved', touched: ++this.clock });
+      uncertain: !!draft.deliveryUncertain, saveHint: undefined, savedBody, theirs: undefined, attempt: undefined, state: 'saved', touched: ++this.clock });
   }
 
   private replaceBody(entry: Entry, draft: AgentArtifactDraft) {
@@ -214,8 +228,9 @@ export class ArtifactDraftStore {
       this.emit();
       const attempt: Attempt = { written, anchor: entry.anchor, since: Date.now(), known: new Set([...this.entries.values()].map(other => other.id)) };
       try { this.accept(entry, await this.api.saveDraft(entry.view, { ...body, ...target }), written); }
-      catch {
-        // telemetry-exempt: a save failure is shown on the draft; its text is never logged.
+      catch (error) {
+        // telemetry-exempt: the card uses fixed guidance and never logs the draft or the raw exception.
+        entry.saveHint = draftFailureHint(error);
         if (entry.id) await this.diagnose(entry, entry.view, written);
         else { entry.attempt = attempt; entry.state = 'failed'; await this.recover(entry, entry.view); }
         if ((entry.state as ArtifactDraftState) !== 'saved') return;

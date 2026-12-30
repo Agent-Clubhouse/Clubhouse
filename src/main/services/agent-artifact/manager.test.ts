@@ -1025,6 +1025,25 @@ describe('unsent comment drafts', () => {
     expect(f.send).not.toHaveBeenCalled();
   });
 
+  it('cleans up only stranded saves of this artifact after a draft write was interrupted', async () => {
+    await draft();
+    const prefix = path.join(root, `.${path.basename(draftFile())}.tmp-`);
+    const copy = prefix + '987-2';
+    const sibling = path.join(root, '.drafts-another.json.tmp-987-2');
+    for (const file of [copy, sibling, prefix + '987-2.extra', prefix + '0-2']) fs.writeFileSync(file, 'keep separate');
+    // One valid name belongs to a directory, and another to a multiply linked file.
+    fs.mkdirSync(prefix + '987-3');
+    fs.linkSync(sibling, prefix + '987-4');
+    if (process.platform !== 'win32') fs.symlinkSync(sibling, prefix + '987-5');
+    fs.unlinkSync(draftFile()); // The temp may be the only copy left.
+    await f.manager.clear('report');
+    expect(fs.existsSync(copy)).toBe(false);
+    for (const file of [sibling, prefix + '987-2.extra', prefix + '0-2', prefix + '987-4']) {
+      expect(fs.readFileSync(file, 'utf8')).toBe('keep separate');
+    }
+    expect(fs.lstatSync(prefix + '987-3').isDirectory()).toBe(true);
+    if (process.platform !== 'win32') expect(fs.lstatSync(prefix + '987-5').isSymbolicLink()).toBe(true);
+  });
   it('refuses another window writing words back while Clear closes views', async () => {
     const note = await draft();
     const other = secondWindow();
