@@ -156,8 +156,18 @@ export interface ArtifactDraftEditor {
 
 const uncertainText = 'An earlier send may have reached some recipients. Check first: sending again goes to everyone.';
 
-function DraftStatus({ editor, busy }: { editor: ArtifactDraftEditor; busy: boolean }) {
+function DraftRecovery({ editor, busy }: { editor: ArtifactDraftEditor; busy: boolean }) {
   const action = (label: string, run?: () => void) => run && <button type="button" className={panelButton} disabled={busy} onClick={run}>{label}</button>;
+  if (editor.status !== 'failed' && editor.status !== 'conflict') return null;
+  return <div className="flex flex-wrap gap-1.5">
+    {editor.status === 'failed' && action('Retry save', editor.onRetry)}
+    {editor.status === 'failed' && action('Choose spot again', editor.onPlace)}
+    {editor.status === 'conflict' && action('Keep my text', editor.onKeepMine)}
+    {editor.status === 'conflict' && action('Use saved text', editor.onUseSaved)}
+  </div>;
+}
+
+function DraftStatus({ editor }: { editor: ArtifactDraftEditor }) {
   const message = editor.removeFailed ? 'Couldn’t remove this draft.'
     : editor.status === 'failed' ? `Draft not saved. ${editor.saveHint ?? 'Retry before reviewing.'} Copy your text before quitting.`
       : editor.status === 'conflict' ? 'This draft changed elsewhere.'
@@ -168,13 +178,7 @@ function DraftStatus({ editor, busy }: { editor: ArtifactDraftEditor; busy: bool
   return <div aria-live="polite" className="space-y-1">
     {editor.uncertain && <p className="break-words text-ctp-warning">{uncertainText}</p>}
     {editor.blocked && <p className="break-words text-ctp-warning">{editor.blocked}</p>}
-    {message && <div className="flex flex-wrap items-center gap-1.5">
-      <span className={`mr-auto break-words ${problem ? 'text-ctp-warning' : 'text-ctp-subtext0'}`}>{message}</span>
-      {editor.status === 'failed' && action('Retry save', editor.onRetry)}
-      {editor.status === 'failed' && action('Choose spot again', editor.onPlace)}
-      {editor.status === 'conflict' && action('Keep my text', editor.onKeepMine)}
-      {editor.status === 'conflict' && action('Use saved text', editor.onUseSaved)}
-    </div>}
+    {message && <p className={`break-words ${problem ? 'text-ctp-warning' : 'text-ctp-subtext0'}`}>{message}</p>}
   </div>;
 }
 
@@ -278,9 +282,10 @@ function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, editor
     {footer && !hidden && createPortal(<div className="space-y-1">
       {/* Bounded, so long warnings or large text cannot push Review out of the card. */}
       <div className="max-h-16 space-y-1 overflow-y-auto">
-        {editor && <DraftStatus editor={editor} busy={busy} />}
+        {editor && <DraftStatus editor={editor} />}
         {tooMany && <p className="text-ctp-warning">Mention up to {AGENT_ARTIFACT_COMMENT_CAPS.mentionsPerMessage} agents.</p>}
       </div>
+      {editor && !removing && <DraftRecovery editor={editor} busy={busy} />}
       <div className="flex flex-wrap items-center justify-end gap-1.5">
         {removing && editor?.onRemove ? <>
           <button type="button" className={panelButton + ' mr-auto'} disabled={busy} onClick={() => setRemoving(false)}>Keep draft</button>

@@ -303,7 +303,10 @@ describe('saved draft', () => {
   ] as const)('offers %s: %s', (status, label, action) => {
     const run = vi.fn();
     show({ editor: editor({ status, [action]: run }) });
-    fireEvent.click(screen.getByRole('button', { name: label }));
+    const choice = screen.getByRole('button', { name: label });
+    expect(screen.getByTestId('artifact-card-footer')).toContainElement(choice);
+    expect(choice.closest('.overflow-y-auto')).toBeNull();
+    fireEvent.click(choice);
     expect(run).toHaveBeenCalledTimes(1);
   });
   it.each(['failed', 'conflict', 'gone', 'unclear'] as const)('cannot be reviewed while %s', status => {

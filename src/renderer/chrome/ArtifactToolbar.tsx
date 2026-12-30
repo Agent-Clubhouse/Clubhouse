@@ -39,6 +39,7 @@ const icons = {
   back: 'm15 6-6 6 6 6',
   next: 'm9 6 6 6-6 6',
   comment: 'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2ZM8 11h8m-4-4v8',
+  drafts: 'M3 21l4-1 13-13-3-3L4 17l-1 4Zm12-15 3 3',
   pins: 'm14 3 7 7-3 1-4 5v3l-9-9h3l5-4 1-3Zm-5 12-6 6',
   security: 'M12 2 3.5 5.5v6q0 6 8.5 10.5 8.5-4.5 8.5-10.5v-6L12 2ZM12 7v5m0 4v.1',
   expand: 'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5',
@@ -50,7 +51,8 @@ function Icon({ name }: { name: keyof typeof icons }) {
   return <svg width="16" height="16" className="shrink-0" viewBox="0 0 24 24" strokeWidth={name === 'more' ? 4 : 1.8}
     stroke="currentColor" fill="none" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={icons[name]} /></svg>;
 }
-const control = 'inline-flex items-center justify-center shrink-0 h-7 rounded-md text-ctp-subtext0 hover:text-ctp-text hover:bg-surface-0 aria-expanded:bg-surface-0 aria-pressed:bg-surface-0 aria-pressed:text-ctp-accent disabled:opacity-40 focus-ring';
+// The bar is 44px high. Keep its icon targets inside it at large text sizes.
+const control = 'inline-flex items-center justify-center shrink-0 h-[clamp(28px,1.75rem,36px)] rounded-md text-ctp-subtext0 hover:text-ctp-text hover:bg-surface-0 aria-expanded:bg-surface-0 aria-pressed:bg-surface-0 aria-pressed:text-ctp-accent disabled:opacity-40 focus-ring';
 const rowStyle = 'flex w-full items-center justify-between gap-2 text-left rounded-md px-2 py-1.5 hover:bg-surface-0 aria-current:bg-surface-0 focus-ring';
 
 function versionDetails(item: AgentArtifactMetadata, version: number): string {
@@ -101,33 +103,36 @@ export function ArtifactToolbar(props: Props) {
   }, [menu, setMenu]);
 
   const menuButton = (id: ArtifactMenu, name: keyof typeof icons, label: string, badge?: ReactNode) =>
-    <button type="button" className={control + ' relative w-7'} title={label} aria-label={label} aria-expanded={menu === id}
+    <button type="button" className={control + ' relative w-[28px]'} title={label} aria-label={label} aria-expanded={menu === id}
       onClick={() => toggle(id)}><Icon name={name} />{badge}</button>;
-  return <header ref={header} className="@container relative z-raised flex h-[44px] shrink-0 items-center gap-1 px-2 border-b border-surface-0 bg-ctp-mantle text-xs">
-    <div className="mr-auto min-w-0 flex items-center gap-1">
+  return <header ref={header} className="@container relative z-raised flex h-[44px] shrink-0 items-center gap-[4px] px-[8px] border-b border-surface-0 bg-ctp-mantle text-xs">
+    <div className="mr-auto min-w-0 flex items-center gap-[4px]">
       {artifacts.length > 1
-        ? <button type="button" className="flex h-7 items-center gap-1 min-w-0 pl-1 pr-0.5 rounded-md hover:bg-surface-0 aria-expanded:bg-surface-0 focus-ring"
+        ? <button type="button" className="flex h-[28px] items-center gap-[4px] min-w-[24px] pl-[4px] pr-[2px] rounded-md hover:bg-surface-0 aria-expanded:bg-surface-0 focus-ring"
           title={title} aria-label={`Switch artifact, ${title}`} aria-expanded={menu === 'switcher'} onClick={() => toggle('switcher')}>
           <span className="truncate text-[13px] font-medium">{title}</span><Icon name="down" /></button>
         : <span className="pl-1 truncate text-[13px] font-medium" title={title}>{title}</span>}
-      {selected && <button type="button" className={control + ' px-1.5 gap-0.5 tabular-nums'} aria-label={`Version ${version}`}
+      {selected && <button type="button" className={control + ' px-[5px] gap-[2px] tabular-nums'} aria-label={`Version ${version}`}
         aria-expanded={menu === 'versions'} onClick={() => toggle('versions')}>v{version}<Icon name="down" />
         {selected.latestVersion !== version && <span className="w-1.5 h-1.5 rounded-full bg-ctp-accent" aria-label="Newer version available" />}</button>}
     </div>
-    <div className="flex shrink-0 gap-0.5 items-center">
+    <div className="flex shrink-0 gap-[2px] items-center">
       {selected && <>
         <button type="button" title="Comment" aria-label="Comment" aria-pressed={props.commentMode} disabled={!ready || busy || !!pending}
-          className={control + ' w-7'} onClick={() => { setMenu(null); props.toggleComment(); }}><Icon name="comment" /></button>
-        {menuButton('pins', 'pins', 'Pins / Comments', pins.length > 0 && <span className="absolute -top-0.5 -right-0.5 rounded-full px-1 text-xs leading-4 bg-surface-1 text-ctp-text">{pins.length}</span>)}
-        {drafts.length > 0 && <button type="button" className={control + ' px-1.5 tabular-nums'} aria-expanded={menu === 'drafts'}
-          onClick={() => toggle('drafts')}>Drafts ({drafts.length})</button>}
+          className={control + ' w-[28px]'} onClick={() => { setMenu(null); props.toggleComment(); }}><Icon name="comment" /></button>
+        {menuButton('pins', 'pins', 'Pins / Comments', pins.length > 0 && <span className="absolute -top-[3px] -right-[3px] rounded-full px-[3px] text-[11px] leading-[15px] bg-surface-1 text-ctp-text">{pins.length}</span>)}
+        {drafts.length > 0 && <button type="button" className={control + ' px-[5px] tabular-nums'} aria-expanded={menu === 'drafts'}
+          aria-label={`Drafts (${drafts.length})`} title={`Drafts (${drafts.length})`} onClick={() => toggle('drafts')}>
+          <span className="@max-[18rem]:hidden">Drafts ({drafts.length})</span>
+          <span className="hidden @max-[18rem]:inline-flex items-center gap-[2px]"><Icon name="drafts" />{drafts.length}</span>
+        </button>}
         {showSecurity && menuButton('security', 'security', 'Remote content',
           (consent || pending === 'enable') && <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-ctp-warning" aria-label="Remote content allowed" />)}
       </>}
       {menuButton('more', 'more', 'More artifact options')}
-      <button type="button" className={control + ' w-7 @max-[340px]:hidden'} title={expandLabel}
+      <button type="button" className={control + ' w-[28px] @max-[340px]:hidden'} title={expandLabel}
         aria-label={expandLabel} aria-pressed={panel.expanded} onClick={expand}><Icon name={panel.expanded ? 'restore' : 'expand'} /></button>
-      <button type="button" className={control + ' w-7'} title="Close panel" aria-label="Close panel" onClick={() => patch({ open: false })}><Icon name="close" /></button>
+      <button type="button" className={control + ' w-[28px]'} title="Close panel" aria-label="Close panel" onClick={() => patch({ open: false })}><Icon name="close" /></button>
     </div>
     {menu && <div ref={popup} tabIndex={-1} className={`absolute top-[38px] ${menu === 'switcher' || menu === 'versions' ? 'left-2' : 'right-2'} ${menu === 'more' ? 'w-52' : 'w-80'} max-w-[calc(100%-16px)] max-h-[min(60vh,24rem)] overflow-auto p-1.5 rounded-lg border border-surface-0 bg-ctp-base shadow-lg outline-none`}>
       {menu === 'switcher' && artifacts.map(item => <button key={item.artifactId} type="button" aria-current={item === selected}
@@ -139,8 +144,8 @@ export function ArtifactToolbar(props: Props) {
       {menu === 'versions' && selected && <>
         <div className="flex items-center pl-2 pb-1 mb-1 border-b border-surface-0">
           <span className="font-medium mr-auto">Versions</span>
-          <button type="button" className={control + ' w-7'} aria-label="Previous version" disabled={older === undefined || busy} onClick={() => choose(selected.artifactId, older!)}><Icon name="back" /></button>
-          <button type="button" className={control + ' w-7'} aria-label="Next version" disabled={newer === undefined || busy} onClick={() => choose(selected.artifactId, newer!)}><Icon name="next" /></button>
+          <button type="button" className={control + ' w-[28px]'} aria-label="Previous version" disabled={older === undefined || busy} onClick={() => choose(selected.artifactId, older!)}><Icon name="back" /></button>
+          <button type="button" className={control + ' w-[28px]'} aria-label="Next version" disabled={newer === undefined || busy} onClick={() => choose(selected.artifactId, newer!)}><Icon name="next" /></button>
         </div>
         {versions.map(v => {
           const detail = versionDetails(selected, v);

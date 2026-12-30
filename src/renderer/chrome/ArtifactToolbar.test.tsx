@@ -65,7 +65,10 @@ describe('ArtifactToolbar', () => {
       { key: 'a', version: 1, reply: true, text: '<b>Later</b>', status: 'Unsent', available: true },
       { key: 'b', version: 7, reply: false, text: '', status: 'Not saved', available: false },
     ] });
-    expect(screen.getByRole('button', { name: 'Drafts (2)' })).toHaveAttribute('aria-expanded', 'true');
+    const drafts = screen.getByRole('button', { name: 'Drafts (2)' });
+    expect(drafts).toHaveAttribute('aria-expanded', 'true');
+    expect(drafts).toHaveAttribute('title', 'Drafts (2)');
+    expect(drafts).toHaveAttribute('aria-label', 'Drafts (2)');
     expect(screen.getByRole('button', { name: /v7 · Comment · Not saved · Version unavailable/ })).toBeDisabled();
     expect(screen.getByText('Empty draft')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /v1 · Reply · Unsent/ }));
