@@ -9,6 +9,8 @@
 
 ## 0. Summary
 
+For context-window, turn and compaction records and their OTel fields, see [Context, turn and compaction telemetry](context-telemetry.md).
+
 Clubhouse gets an **opt-in, user-configured telemetry export**. Telemetry is off by default.
 
 A user creates their own Azure Application Insights resource and pastes its **connection string** into Settings → Logging → Telemetry export. Clubhouse then sends traces, metrics and sanitized error records to that resource, to an OpenTelemetry (OTLP) backend, or to both at once (§6.11). No ingestion key ships in the binary. The one developer-run destination is opt-in and narrow: with Feedback connected and its host confirmed, a copy of **user activity and errors only** can go to the Clubhouse developer's Framebriar service, so feedback reports have context. It is set up on Settings → Feedback and works on its own once the user consents and confirms its host (§6.11, #2097). Ingestion with only an instrumentation key was retired in 2025, so the connection string is the only supported input.

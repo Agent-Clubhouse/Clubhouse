@@ -80,6 +80,7 @@ import { ChatDetailsRecorder } from './chat-details-evidence';
 import { currentRequestTraceparent } from '../../telemetry/facade';
 import { captureChatTrace, stampChatTrace, type ChatTraceContext } from '../../telemetry/chat-trace-context';
 import { publishChatEvent } from './chat-event-bus';
+import { recordManualCompactionTrigger } from '../../telemetry/context-telemetry';
 import { appLog } from '../log-service';
 import { errorText } from '../../../shared/error-text';
 import { definedFields } from '../../../shared/records';
@@ -2568,12 +2569,18 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   async compact(assertAuthorized?: () => void): Promise<void> {
-    if (!assertAuthorized) return runAgentWork(this.agentId, () => this.requireSession().compact());
-    const session = this.requireSession();
-    return runAgentWork(this.agentId, () => {
+    const original = assertAuthorized ? this.requireSession() : undefined;
+    return runAgentWork(this.agentId, async () => {
       assertAuthorized?.();
-      if (assertAuthorized && this.session !== session) throw new Error('The original chat session changed.');
-      return session.compact();
+      if (original && this.session !== original) throw new Error('The original chat session changed.');
+      const session = original ?? this.requireSession();
+      const release = recordManualCompactionTrigger(this.agentId, this.sessionId);
+      try {
+        await session.compact();
+      } catch (error) {
+        release?.();
+        throw error;
+      }
     });
   }
 

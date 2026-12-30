@@ -47,6 +47,7 @@ import { readChatTranscript } from './chat-transcript';
 import { ChatAgentRuntime, ChatInputOutcomeUnknownError, ChatStartCancelledError } from './chat-runtime';
 import { appendChatEvent } from './chat-transcript';
 import { FakeChatDriver } from './fake-chat-driver';
+import { setManualCompactionObserver } from '../../telemetry/context-telemetry';
 import { ClaudeChatDriver } from '../../chat/claude/driver';
 import { ScriptedClaudeTransport } from '../../chat/claude/__tests__/scripted-claude-transport';
 import { registerConcealedTools } from './concealed-tools';
@@ -5121,6 +5122,29 @@ describe('ChatAgentRuntime rich media', () => {
 });
 
 describe('ChatAgentRuntime', () => {
+  it('marks only an authorized direct compact call and releases the marker on driver refusal', async () => {
+    const driver = new FakeChatDriver();
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    const release = vi.fn();
+    const observe = vi.fn(() => release);
+    setManualCompactionObserver(observe);
+    const compact = vi.spyOn(driver.last, 'compact').mockImplementation(async () => {
+      expect(observe).toHaveBeenCalledExactlyOnceWith('agent-1', runtime.getSessionId());
+      throw new Error('Driver refused');
+    });
+    try {
+      await expect(runtime.compact(() => { throw new Error('Access changed'); })).rejects.toThrow('Access changed');
+      expect(observe).not.toHaveBeenCalled();
+      expect(compact).not.toHaveBeenCalled();
+      await expect(runtime.compact()).rejects.toThrow('Driver refused');
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      setManualCompactionObserver();
+      await runtime.stop();
+    }
+  });
+
   it('records activity and replay controls for what the driver sends', async () => {
     let now = 1000;
     const driver = new FakeChatDriver();
@@ -7452,13 +7476,11 @@ describe('ChatAgentRuntime helper questions (#2366)', () => {
 
   it('stays out of waiting_input when the parent answers while the question is being routed', async () => {
     const driver = new FakeChatDriver();
-    let runtimeRef!: ChatAgentRuntime;
     const routeQuestion = vi.fn(async () => {
-      await runtimeRef.answerQuestion('q1', { a: 'main' });
+      await runtime.answerQuestion('q1', { a: 'main' });
       return { agentId: 'orch', name: 'Orch' };
     });
     const { runtime } = makeRuntime(driver, { routeQuestion });
-    runtimeRef = runtime;
     await runtime.start();
     driver.last.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
     driver.last.emit({ type: 'question', data: { ...QUESTION } });

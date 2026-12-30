@@ -1,5 +1,7 @@
 # Usage attribution
 
+For session context fill and observed compaction, see [Context, turn and compaction telemetry](context-telemetry.md).
+
 Where token use goes, per agent, from what providers report. Two parts:
 
 - **In the app, going forward:** `core:usage` log lines
