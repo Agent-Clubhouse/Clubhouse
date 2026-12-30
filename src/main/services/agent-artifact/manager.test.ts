@@ -747,7 +747,7 @@ describe('unsent comment drafts', () => {
     const identity = f.view.identity;
     Object.assign(f.manager, {
       host: 'host', clearing: new Set(), data: new Map(), comments: new Map(), mentionTargets: async () => available,
-      snapshots: { root, diskBytes: () => (diskFull ? Number.MAX_SAFE_INTEGER : 0), identities: () => [identity], all: () => [], versions: () => [], summary: () => undefined },
+      snapshots: { root, diskBytes: () => (diskFull ? Number.MAX_SAFE_INTEGER : 0), identities: () => [identity], all: (): [] => [], versions: (): [] => [], summary: (): undefined => undefined },
     });
     Reflect.deleteProperty(f.manager, 'commentStore');
     const data = f.manager.store(identity);

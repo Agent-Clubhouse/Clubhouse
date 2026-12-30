@@ -136,7 +136,10 @@ export class ArtifactDraftStore {
     const since = this.clock;
     let rows: AgentArtifactDraft[];
     try { rows = await this.api.drafts(view); }
-    catch { return this.cleared; } // telemetry-exempt: draft content never reaches logs; callers show the failure.
+    catch {
+      // telemetry-exempt: draft content never reaches logs. Callers show the failure.
+      return this.cleared;
+    }
     if (this.cleared) return true;
     const seen = new Set<string>();
     for (const row of rows) {
@@ -229,7 +232,10 @@ export class ArtifactDraftStore {
     const attempt = entry.attempt!;
     let rows: AgentArtifactDraft[];
     try { rows = await this.api.drafts(view); }
-    catch { return false; } // telemetry-exempt: the draft already shows that it is not saved.
+    catch {
+      // telemetry-exempt: the draft already shows that it is not saved.
+      return false;
+    }
     const matches = rows.filter(row => !attempt.known.has(row.id) && row.updatedAt >= attempt.since && row.version === entry.version
       && serialize(row) === attempt.written && (entry.threadId ? row.threadId === entry.threadId
       : !row.threadId && row.anchor.selector === attempt.anchor.selector && row.anchor.textQuote === attempt.anchor.textQuote));
@@ -245,7 +251,10 @@ export class ArtifactDraftStore {
     entry.state = 'failed';
     let rows: AgentArtifactDraft[];
     try { rows = await this.api.drafts(view); }
-    catch { return; } // telemetry-exempt: the draft already shows that it is not saved.
+    catch {
+      // telemetry-exempt: the draft already shows that it is not saved.
+      return;
+    }
     const row = rows.find(item => item.id === entry.id);
     if (!row) entry.state = 'gone';
     else if (row.revision !== entry.revision) {
