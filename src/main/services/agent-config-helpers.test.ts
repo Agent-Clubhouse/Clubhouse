@@ -12,8 +12,14 @@ const inodes = new Map<string, bigint>();
 const openFiles = new Map<number, string>();
 let nextFd = 1;
 
+// The final identity check reads both directions of the worktree link
+// synchronously. Expose the same files as the earlier async inspection.
+function gitPointer(file: string): string | undefined {
+  return gitLinks.get(file) ?? gitBackLinks.get(file);
+}
+
 function storageStat(file: string) {
-  const link = gitLinks.get(file);
+  const link = gitPointer(file);
   if (link === undefined && !dirs.has(file)) return undefined;
   if (!inodes.has(file)) inodes.set(file, BigInt(inodes.size + 1));
   return {
@@ -194,17 +200,17 @@ vi.mock('fs', async () => ({
   lstatSync: vi.fn((file: string) => storageStat(file)),
   realpathSync: { native: (file: string) => file },
   openSync: (file: string) => {
-    if (!gitLinks.has(file)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    if (gitPointer(file) === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
     const fd = nextFd++;
     openFiles.set(fd, file);
     return fd;
   },
   fstatSync: (fd: number) => storageStat(openFiles.get(fd)!),
-  readSync: (fd: number, buffer: Buffer) => Buffer.from(gitLinks.get(openFiles.get(fd)!)!).copy(buffer),
+  readSync: (fd: number, buffer: Buffer) => Buffer.from(gitPointer(openFiles.get(fd)!)!).copy(buffer),
   closeSync: (fd: number) => { openFiles.delete(fd); },
 }));
 
-// Real Git-link verification reads the backlink through the confined reader.
+// Before the final identity check, verification reads through the confined reader.
 vi.mock('./read-only-worktree-file', () => ({
   readOnlyWorktreeFile: async (root: string, rel: string) => {
     const target = gitBackLinks.get(path.join(root, rel));
@@ -1256,6 +1262,7 @@ describe('delete cascade', () => {
     gitLinks.delete(path.join(worktree('durable_2_h'), '.git'));
     dirs.delete(admin);
     gitBackLinks.delete(path.join(admin, 'gitdir'));
+    gitBackLinks.delete(path.join(admin, 'commondir'));
     branches.delete('durable_2_h/standby');
 
     expect(await getDisposeChecks(PROJECT_PATH, 'durable_2_h')).toEqual({ dirty: 0, unpushed: 0, unmerged: 0 });

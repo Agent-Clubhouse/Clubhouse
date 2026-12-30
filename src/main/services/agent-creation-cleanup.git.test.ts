@@ -14,6 +14,8 @@ import { captureCreatedCheckout, captureCreationBranch, pinCreationRepository, r
 import { agentFolderIdentity, pinAgentStorage } from './agent-folder-review';
 import { getControllerHelperWorktreePath, getDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
 import { projectGitEnv } from './project-git-env';
+import * as gitRepo from './git-repo';
+import * as watches from './watch-with-backstop';
 
 const execCalls = vi.hoisted(() => [] as unknown[][]);
 vi.mock('child_process', async importOriginal => {
@@ -343,7 +345,9 @@ describe('startup recovery of interrupted creation', () => {
     expect(branchState(project)).toEqual(replacementBranch);
   });
 
-  it('still removes a claimed empty folder and owned branch for an ordinary agent', async () => {
+  // Seed the record with a real file. Drive its native notification explicitly:
+  // macOS can deliver the original write after the new watch opens.
+  async function recoverOrdinaryAgent(notifyDuringProbe: boolean) {
     git('branch', '--', branch, start);
     fs.mkdirSync(checkout, { recursive: true });
     const folderIdentity = agentFolderIdentity(checkout);
@@ -353,16 +357,58 @@ describe('startup recovery of interrupted creation', () => {
       branchStartSha: start, createdFromCommit: start,
       creation: { state: 'creating', startedAt, stage: 'config_created', folderOwned: true, folderIdentity },
     };
-    seedInterruptedAgent(project, record);
-
-    await initializeDurableProject(project);
-
+    const configDir = seedInterruptedAgent(project, record);
+    let notify: (() => void) | undefined;
+    const watch = watches.watchWithBackstop;
+    const watching = vi.spyOn(watches, 'watchWithBackstop').mockImplementation((dir, changed, options) => {
+      if (dir !== configDir) return watch(dir, changed, options);
+      return watch(dir, changed, {
+        ...options,
+        watchFn: (_dir, listener) => {
+          notify = () => listener('agents.json');
+          return { close() {}, on() {} };
+        },
+      });
+    });
+    const probe = gitRepo.probeGitRepo;
+    const probing = vi.spyOn(gitRepo, 'probeGitRepo').mockImplementation(async (...args) => {
+      const result = await probe(...args);
+      if (notifyDuringProbe) notify?.();
+      return result;
+    });
+    try {
+      await initializeDurableProject(project);
+      expect(notify).toBeTypeOf('function');
+      expect(probing).toHaveBeenCalledExactlyOnceWith(project, false, true);
+    } finally {
+      probing.mockRestore();
+      watching.mockRestore();
+    }
     expectCheckoutRemoved();
+    return record;
+  }
+
+  it('still removes a claimed empty folder and owned branch for an ordinary agent', async () => {
+    await recoverOrdinaryAgent(false);
     expect(() => git('show-ref', '--verify', ref)).toThrow();
     expect(diskAgents()).toStrictEqual([{
       ...params, id, createdAt: startedAt,
       creation: { startedAt, state: 'failed', stage: 'failed', reason: INTERRUPTED_CREATION_REASON },
     }]);
+  });
+
+  it('keeps the ordinary branch pending review if the file watcher retires the record during the probe', async () => {
+    const record = await recoverOrdinaryAgent(true);
+    expect(git('rev-parse', '--verify', ref).trim()).toBe(start);
+    expect(diskAgents()).toStrictEqual([{
+      ...record,
+      creation: {
+        ...record.creation, state: 'failed', stage: 'failed', cleanupPending: true,
+        reason: 'Agent creation was interrupted. Cleanup was incomplete. Review the retained folder and branch before trying again.',
+      },
+    }]);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ agentId: id, stage: 'failed' });
   });
 });
 
