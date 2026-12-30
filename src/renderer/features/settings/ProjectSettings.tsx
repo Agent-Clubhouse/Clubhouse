@@ -444,7 +444,7 @@ function AgentFolderReview({ projectId }: { projectId: string }) {
                   {asking.step === 'failed' && asking.message}
                   {asking.step === 'erase' && "Permanently delete this folder? Everything in it is erased, including unsaved work. This can't be undone."}
                 </p>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   {asking.step === 'confirm' && <Button kind="danger" disabled={busy} onClick={() => void remove(name, false)}>Delete everything, including unsaved work</Button>}
                   {asking.step === 'failed' && <Button kind="danger" disabled={busy} onClick={() => setAsking({ name, step: 'erase' })}>Delete permanently…</Button>}
                   {asking.step === 'erase' && <Button kind="danger" disabled={busy || !eraseArmed} onClick={() => void remove(name, true)}>Delete permanently</Button>}
