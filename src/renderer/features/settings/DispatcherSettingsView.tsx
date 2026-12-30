@@ -24,7 +24,7 @@ import { DISPATCHER_PROJECT_ID, type DispatcherProviderPending, type DispatcherS
 import type { Agent, DurableAgentConfig, DurableConfigUpdates } from '../../../shared/types';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import { AGENT_IDLE_SLEEP_MINUTES, formatIdleMinutes, normalizeIdleSleep } from '../../../shared/idle-sleep';
-import { damagedCopyNotice, describeUsage } from '../../../shared/dispatcher-settings-page';
+import { damagedCopyNotice, describeUsage, unsavedNewsFolderMessage, unverifiedNewsFolderMessage } from '../../../shared/dispatcher-settings-page';
 import type { DispatcherUsageSplit } from '../../../shared/dispatcher-usage';
 import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
@@ -637,9 +637,8 @@ function ResetSection({ state }: { state: DispatcherState }) {
     }, (err) => {
       // A filesystem error can contain a private path.
       reportChromeActionFailed('dispatcher_forget', err);
-      if (ipcErrorMessage(err).startsWith('The Clubhouse folder changed while Dispatcher news was unsaved.')) {
-        return 'Restore the original Clubhouse data folder before trying again. Restarting now would lose unsaved news.';
-      }
+      const reason = ipcErrorMessage(err);
+      if (reason === unsavedNewsFolderMessage || reason === unverifiedNewsFolderMessage) return reason;
       return 'Couldn’t finish the reset. Choose Forget everything again to retry.';
     });
   };

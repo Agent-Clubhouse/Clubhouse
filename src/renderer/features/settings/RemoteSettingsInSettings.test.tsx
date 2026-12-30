@@ -438,7 +438,7 @@ describe('Remote Dispatcher page inside regular Settings (#4700)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: label }));
     if (action === 'forgetEverything') {
-      expect(screen.getByText(/This removes the Dispatcher’s memory and any news waiting for the next check-in from that computer\. Clubhouse removes old damaged copies when it’s safe and tells you if any remain\. This cannot be undone/)).toBeInTheDocument();
+      expect(screen.getByText(/This removes the Dispatcher’s memory and any news waiting for the next check-in from that computer\. If that computer supports it, Clubhouse removes old damaged copies when it’s safe and tells you if any remain\. This cannot be undone/)).toBeInTheDocument();
     }
     const refreshed = dispatcherData();
     refreshed.identity.name.value = 'Refreshed host name';
@@ -481,7 +481,7 @@ describe('Remote Dispatcher page inside regular Settings (#4700)', () => {
   it('shows a host warning about retained copies only for a confirmed memory reset', async () => {
     render(<MainContentView />);
     const button = await screen.findByRole('button', { name: 'Forget everything' });
-    expect(screen.getByText(/Clears the Dispatcher’s memory on that computer and any news waiting for its next check-in\. Clubhouse removes old damaged copies when it’s safe and tells you if any remain\./)).toBeVisible();
+    expect(screen.getByText(/Clears the Dispatcher’s memory on that computer and any news waiting for its next check-in\. If that computer supports it, Clubhouse removes old damaged copies when it’s safe and tells you if any remain\./)).toBeVisible();
     vi.mocked(remoteCommand).mockResolvedValueOnce({ removed: 1, heldNews: 0, damagedCopiesKept: true });
     fireEvent.click(button);
     expect(screen.queryByText(/left some old copies/)).toBeNull();

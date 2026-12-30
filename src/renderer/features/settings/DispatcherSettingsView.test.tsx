@@ -753,17 +753,29 @@ describe('DispatcherSettingsView', () => {
 
     it('explains how to keep unsaved news when the data folder changes', async () => {
       window.clubhouse.dispatcher.forgetEverything = vi.fn().mockRejectedValue(
-        new Error("Error invoking remote method 'dispatcher:forget': Error: The Clubhouse folder changed while Dispatcher news was unsaved. /private/example"),
+        new Error("Error invoking remote method 'dispatcher:forget': Error: The Clubhouse folder changed while Dispatcher news was unsaved. Restore the original folder and try again. If you can’t restore it, you can restart Clubhouse, but you’ll lose the unsaved news."),
       );
       await renderOn();
       fireEvent.click(screen.getByTestId('dispatcher-forget'));
       await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-confirm')); });
-      expect((await screen.findByTestId('dispatcher-forget-error')).textContent).toBe('Restore the original Clubhouse data folder before trying again. Restarting now would lose unsaved news.');
+      expect((await screen.findByTestId('dispatcher-forget-error')).textContent).toBe('The Clubhouse folder changed while Dispatcher news was unsaved. Restore the original folder and try again. If you can’t restore it, you can restart Clubhouse, but you’ll lose the unsaved news.');
+      expect(screen.queryByTestId('dispatcher-forget-done')).toBeNull();
+    });
+
+    it('asks to restore access before restarting if the data folder cannot be checked', async () => {
+      const reason = 'Clubhouse can’t check the data folder. Restore access and try again before restarting so you don’t lose unsaved news.';
+      window.clubhouse.dispatcher.forgetEverything = vi.fn().mockRejectedValue(
+        new Error(`Error invoking remote method 'dispatcher:forget': Error: ${reason}`),
+      );
+      await renderOn();
+      fireEvent.click(screen.getByTestId('dispatcher-forget'));
+      await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-confirm')); });
+      expect((await screen.findByTestId('dispatcher-forget-error')).textContent).toBe(reason);
       expect(screen.queryByTestId('dispatcher-forget-done')).toBeNull();
     });
 
     it('offers a retry without showing private filesystem details', async () => {
-      window.clubhouse.dispatcher.forgetEverything = vi.fn().mockRejectedValue(new Error('EPERM /private/example/dispatcher-news.json'));
+      window.clubhouse.dispatcher.forgetEverything = vi.fn().mockRejectedValue(new Error('The Clubhouse folder changed while Dispatcher news was unsaved. Restore the original folder and try again. If you can’t restore it, you can restart Clubhouse, but you’ll lose the unsaved news. /private/example/dispatcher-news.json'));
       await renderOn();
       fireEvent.click(screen.getByTestId('dispatcher-forget'));
       await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-confirm')); });

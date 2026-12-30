@@ -35,7 +35,9 @@
  * The copy in memory belongs to the folder it was read from, told apart on disk
  * rather than by path: the data folder can be an alias that is pointed
  * elsewhere, or be replaced under the same name (followFolder). While it holds
- * another folder's unsaved news, no report or check-in is taken.
+ * another folder's unsaved news, no report or check-in is taken. News taken
+ * before the folder could first be told apart belongs to no other one: it joins
+ * the file of the first folder that can.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -48,11 +50,13 @@ import { appLog } from '../log-service';
 import { recordNewsTriage } from '../../telemetry/dispatcher-telemetry';
 import { bindingManager } from '../clubhouse-mcp/binding-manager';
 import type { MessageSender } from '../../../shared/chat';
+import { unsavedNewsFolderMessage, unverifiedNewsFolderMessage } from '../../../shared/dispatcher-settings-page';
 import { cleanAgentNews } from '../../../shared/dispatcher-chat-noise';
 import {
   applyTriage,
   emptyTriageState,
   revertShown,
+  sameNewsKey,
   triageNews,
   type HeldNews,
   type NewsItem,
@@ -167,14 +171,20 @@ function onlyInMemory(): boolean {
 /**
  * Keep the state to the data folder the configured path leads to now. State that
  * is all on disk in its own folder is dropped, so the other folder's file is
- * read. News only this process has is neither copied there nor dropped. False
- * while the state isn't the current folder's.
+ * read. News only this process has is neither copied there nor dropped, unless
+ * it was never tied to a folder. False while the state isn't the current folder's.
  */
 function followFolder(): boolean {
   const identity = folderIdentity();
   if (state) {
     if (identity === undefined) return false;
     if (identity === origin) return true;
+    // The folder couldn't be told when the news was first read, and none has
+    // been read since: what is held here is no other folder's.
+    if (origin === undefined && !loaded) {
+      origin = identity;
+      return true;
+    }
     if (onlyInMemory()) return false;
     state = null;
     loaded = false;
@@ -222,7 +232,10 @@ function writeState(next: TriageState): void {
   if (loaded) persist(current);
 }
 
-const otherFolder = () => new Error('The Clubhouse folder changed while Dispatcher news was unsaved. Restore the original folder before trying again; restarting now would lose that news.');
+const otherFolder = () => new Error(unsavedNewsFolderMessage);
+const unverifiedFolder = () => new Error(unverifiedNewsFolderMessage);
+/** Why news is refused: only a folder known to be another one is said to have changed. */
+const folderRefusal = () => (holdsOtherFolder() ? otherFolder() : unverifiedFolder());
 
 /** True only when both folders are known and the unsaved news held here belongs to the other one. */
 function holdsOtherFolder(): boolean {
@@ -243,13 +256,16 @@ async function writeNews(body: string): Promise<void> {
   if (origin === null) {
     // There was no folder to read. One made meanwhile is used only if it has no news of its own.
     const made = await fs.promises.mkdir(folder, { recursive: true });
-    if (made === undefined && fs.existsSync(file)) throw otherFolder();
-    origin = folderIdentity();
+    if (made === undefined && fs.existsSync(file)) throw folderRefusal();
+    // Nothing is written into a folder that can't be told apart; a later save looks again.
+    const identity = folderIdentity();
+    if (identity === undefined) throw unverifiedFolder();
+    origin = identity;
   }
   const real = fs.realpathSync.native(folder);
   await replaceFile(path.join(real, path.basename(file)), body, undefined, {
     prepare: async () => {},
-    check: () => { if (!inOrigin(real) || !inOrigin(folder)) throw otherFolder(); },
+    check: () => { if (!inOrigin(real) || !inOrigin(folder)) throw folderRefusal(); },
   });
 }
 
@@ -285,7 +301,7 @@ export function cachedHeldNews(): { loaded: boolean; held: readonly HeldNews[] }
  */
 export async function assertHeldNewsFolder(): Promise<void> {
   await saves.settled();
-  if (!followFolder()) throw otherFolder();
+  if (!followFolder()) throw folderRefusal();
 }
 
 /**
@@ -296,8 +312,8 @@ export async function assertHeldNewsFolder(): Promise<void> {
  */
 export async function forgetHeldNews(): Promise<number> {
   const current = readState();
-  // Still holding another folder's unsaved news: neither it nor this folder's file is touched.
-  if (!inOrigin()) throw otherFolder();
+  // Another folder's unsaved news, or a folder that can't be checked: neither news nor file is touched.
+  if (!inOrigin()) throw folderRefusal();
   forgets++;
   if (!loaded) heldForgotten = true;
   const dropped = current.held.length;
@@ -466,15 +482,26 @@ export function createGroupChatDelivery(deps: GroupChatDeps = {}): (report: Chat
     writeState(applyTriage(before, item, decision, at));
     const forgetsThen = forgets;
     const movesThen = moves;
+    const originThen = origin;
     if (decision.show === 'never') return { hold: 'never', reason: NEVER_REASONS[decision.reason] };
     if (decision.show === 'later') return { hold: 'later', reason: LATER_REASONS[decision.reason] };
     const settled = request && decision.show === 'now' ? settleRequest(request.id, decision.reason, at) : null;
     const notDelivered = () => {
-      // What a check-in took is held again, unless it was forgotten meanwhile.
-      const undo = decision.show === 'check_in' && forgets !== forgetsThen ? { ...decision, held: [] } : decision;
       const current = readState();
-      // Nothing from one folder's news goes back into another's.
-      if (moves === movesThen) writeState(revertShown(current, item, undo));
+      // Nothing from one folder's news goes back into another's. Once dropped
+      // and read again, it goes back only into the same folder's file, while
+      // that still records this news as shown.
+      const readAgain = loaded && typeof originThen === 'string' && origin === originThen && inOrigin()
+        && current.shown.some((n) => n.at === item.at && n.text === item.text && n.fromAgentId === item.fromAgentId);
+      if (moves === movesThen || readAgain) {
+        // What a check-in took is held again, unless it was forgotten meanwhile or is held again already.
+        const undo = decision.show !== 'check_in' ? decision : {
+          ...decision,
+          held: forgets !== forgetsThen ? [] : decision.held.filter((taken) => !current.held.some(
+            (h) => h.fromAgentId === taken.fromAgentId && sameNewsKey(h.text) === sameNewsKey(taken.text))),
+        };
+        writeState(revertShown(current, item, undo));
+      }
       if (settled) restoreRequest(settled, now());
     };
     if (decision.show === 'check_in') return { ...checkInMessage(cleaned, decision.held), notDelivered };

@@ -35,7 +35,14 @@ export interface ConnectableAgent {
   purpose?: string;
 }
 
-/** Shown before a reset on this computer or a connected one. */
+// Only these fixed messages may be shown verbatim when a reset fails.
+export const unverifiedNewsFolderMessage = 'Clubhouse can’t check the data folder. Restore access and try again before restarting so you don’t lose unsaved news.';
+export const unsavedNewsFolderMessage = 'The Clubhouse folder changed while Dispatcher news was unsaved. Restore the original folder and try again. If you can’t restore it, you can restart Clubhouse, but you’ll lose the unsaved news.';
+
+/** A paired computer may be running an older version without damaged-copy cleanup. */
+export const remoteDamagedCopyNotice = 'If that computer supports it, Clubhouse removes old damaged copies when it’s safe and tells you if any remain.';
+
+/** Shown before a reset on this computer. */
 export const damagedCopyNotice = 'Clubhouse removes old damaged copies when it’s safe and tells you if any remain.';
 
 /** What Forget everything removed. Agents, connections and Actions are never touched. */
