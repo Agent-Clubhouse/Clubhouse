@@ -4,7 +4,7 @@ import { popoutOpened } from '../telemetry/feature-events';
 import { IPC } from '../../shared/ipc-channels';
 import { completeThemePalette } from '../../shared/theme-colors';
 import { getSettings as getThemeSettings } from '../services/theme-service';
-import { resolveStartupTheme } from '../services/theme-migration';
+import { bootThemeArgs, resolveStartupTheme } from '../services/theme-migration';
 import { getThemeColorsForTitleBar } from '../title-bar-colors';
 import { appLog } from '../services/log-service';
 import { applyWindowSecurityGuards } from '../window-security-guards';
@@ -172,7 +172,7 @@ export function registerWindowHandlers(): void {
     if (params.title) additionalArguments.push(`--popout-title=${encodeURIComponent(params.title)}`);
     // Popouts get the same layout as the main window, for their bare title bar.
     if (newChromeEnabled()) additionalArguments.push(NEW_CHROME_ARG);
-    additionalArguments.push(...windowsPtyLaunchArgs());
+    additionalArguments.push(...bootThemeArgs(), ...windowsPtyLaunchArgs());
 
     const win = new BrowserWindow({
       width: 800,

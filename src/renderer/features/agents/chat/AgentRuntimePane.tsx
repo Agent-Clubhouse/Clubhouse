@@ -244,7 +244,7 @@ function RuntimePending({ agentName }: { agentName: string }) {
   }, []);
   return (
     <div className="h-full bg-ctp-base flex items-center justify-center" data-testid="agent-runtime-pending" aria-busy="true">
-      {slow && <span className="text-xs text-ctp-overlay1" role="status">Connecting to {agentName}…</span>}
+      {slow && <span className="text-xs text-ctp-secondary-text" role="status">Connecting to {agentName}…</span>}
     </div>
   );
 }

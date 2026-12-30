@@ -218,7 +218,7 @@ export function MainContentView() {
                 </svg>
               </div>
               <p className="text-sm text-ctp-subtext0 font-medium">Remote control paused</p>
-              <p className="text-xs text-ctp-overlay0 mt-1">{activeSatellite?.alias || 'That computer'} has paused remote control.</p>
+              <p className="text-xs text-ctp-muted-text mt-1">{activeSatellite?.alias || 'That computer'} has paused remote control.</p>
             </div>
           </div>
         )}

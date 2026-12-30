@@ -102,7 +102,7 @@ function ProtocolDriftNote({ state, compact }: { state: ChatViewState; compact: 
     : `This CLI sent ${total} ${messages} Clubhouse doesn't recognize yet. The Terminal view shows everything. `;
   const text = `${drift}${versionNote ?? ''}`.trim();
   return (
-    <div className="flex items-center gap-1.5 min-w-0 text-[12px] text-ctp-overlay0 px-1" data-testid="chat-protocol-unknown">
+    <div className="flex items-center gap-1.5 min-w-0 text-[12px] text-ctp-muted-text px-1" data-testid="chat-protocol-unknown">
       <span className="truncate min-w-0" title={[text, ...names].join('\n')}>{text}</span>
       <button
         type="button"
@@ -389,7 +389,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   }, [remoteDispatcher, dispatcher, remote, context, agent]);
   const runningTool = state.state === 'running' ? runningToolTitle(items) : null;
   const detailsToggle = useMemo(() => <>
-    {remote && <span className="h-7 px-2 text-xs text-ctp-overlay1 flex items-center" data-testid="chat-remote-machine">On {remote.machineName}</span>}
+    {remote && <span className="h-7 px-2 text-xs text-ctp-secondary-text flex items-center" data-testid="chat-remote-machine">On {remote.machineName}</span>}
     {onBrowseHistory && <button type="button" onClick={onBrowseHistory} className="h-7 px-2 text-xs text-ctp-subtext0 hover:text-ctp-text">History</button>}
     {detailsAvailable && <DetailsToggle />}
   </>, [remote, onBrowseHistory, detailsAvailable]);
@@ -500,7 +500,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
         <div className="h-9 flex-shrink-0 flex items-center gap-2 px-3.5 border-b border-surface-0 text-xs" role="status" data-testid="review-needs-you">
           <StatusDot dot="needs" />
           <span className="text-ctp-text">{DOT_LABEL.needs}</span>
-          <span className="min-w-0 truncate text-ctp-overlay1">{permission ? permission.title : 'has a question'}</span>
+          <span className="min-w-0 truncate text-ctp-secondary-text">{permission ? permission.title : 'has a question'}</span>
           <Button kind="primary" className="ml-auto" onClick={() => review.view?.onClose()} data-testid="review-back-to-chat">Back to chat</Button>
         </div>
       )}

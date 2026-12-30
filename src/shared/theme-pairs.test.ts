@@ -1,30 +1,40 @@
-import { BUILTIN_THEMES } from '../renderer/themes';
+import { BUILTIN_THEMES, getTheme } from '../renderer/themes';
+import { PAIRED_DARK_PALETTES } from './theme-palettes/paired-dark-palettes';
+import { contrastRatio, gradientBackdrops, rgbDistance } from './theme-colors';
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_THEME_IDS } from './types';
 import { canvasPairSelection, getThemePair, resolveCanvasThemeId, THEME_MOOD_GROUPS, THEME_PAIRS, originalThemePair, resolveThemeSide, themeSidePalette } from './theme-pairs';
 
 describe('experimental theme catalog', () => {
-  it('covers every original exactly once with seven ordered moods and 22 explicit stand-ins', () => {
+  it('covers every original exactly once with seven ordered moods and 15 explicit stand-ins', () => {
     expect(THEME_MOOD_GROUPS).toEqual(['Classics', 'Garden', 'Firelight', 'Sky', 'Water', 'Workspace', 'Neon']);
     expect(THEME_PAIRS).toHaveLength(39);
     const sides = THEME_PAIRS.flatMap((pair) => [pair.light, pair.dark]);
-    expect(sides.filter((side) => side.standIn)).toHaveLength(22);
-    expect(sides.filter((side) => !side.standIn).map((side) => side.id).sort()).toEqual([...BUILTIN_THEME_IDS].sort());
+    expect(sides.filter((side) => side.standIn)).toHaveLength(15);
+    expect(sides.filter((side) => !side.standIn && !side.palette).map((side) => side.id).sort()).toEqual([...BUILTIN_THEME_IDS].sort());
+  });
+
+  it.each(BUILTIN_THEME_IDS)('keeps %s owned by its original side and resolves it by reference', (id) => {
+    const owner = originalThemePair(id)!;
+    const reference = resolveThemeSide(owner.pairId, owner.side)!;
+    const original = BUILTIN_THEMES[id];
+    const before = structuredClone(original);
+    expect(reference.id).toBe(id);
+    expect(themeSidePalette(reference, getTheme(id)!)).toBe(original);
+    expect(original).toEqual(before);
   });
 
   it('can overlay a side without changing its original registry palette or another side using it', () => {
     const seattle = BUILTIN_THEMES.seattle;
-    const daffodil = resolveThemeSide('daffodil', 'dark')!;
-    const goldenHour = resolveThemeSide('golden-hour', 'dark')!;
-    expect(themeSidePalette(daffodil, seattle)).toBe(seattle);
-    const overridden = themeSidePalette({ ...daffodil, colorOverrides: { accent: seattle.colors.text } }, seattle);
+    const reference = getThemePair('seattle')!.dark;
+    expect(themeSidePalette(reference, seattle)).toBe(seattle);
+    const overridden = themeSidePalette({ ...reference, colorOverrides: { accent: seattle.colors.text } }, seattle);
     expect(overridden.colors).not.toBe(seattle.colors);
     expect(overridden.colors).toEqual({ ...seattle.colors, accent: seattle.colors.text });
     expect(seattle.colors.accent).not.toBe(seattle.colors.text);
-    expect(themeSidePalette(goldenHour, seattle)).toBe(seattle);
   });
 
-  it('resolves prior pack IDs before matching and preserves distinct shared stand-ins', () => {
+  it('resolves prior pack IDs before matching and keeps original ownership and legacy fallback IDs distinct from pair palettes', () => {
     expect(originalThemePair('plugin:winter-themes:polar-night')).toEqual({ pairId: 'frost', side: 'dark' });
     expect(originalThemePair('seattle')).toEqual({ pairId: 'seattle', side: 'dark' });
     expect(resolveThemeSide('daffodil', 'dark')?.id).toBe('seattle');
@@ -38,5 +48,58 @@ describe('experimental theme catalog', () => {
     expect([resolveCanvasThemeId(daffodil, 'dark'), resolveCanvasThemeId(goldenHour, 'dark')]).toEqual(['seattle', 'seattle']);
     expect(resolveCanvasThemeId('plugin:winter-themes:polar-night', 'light')).toBe('frost');
     expect(resolveCanvasThemeId('plugin:acme:polar-night', 'light')).toBe('plugin:acme:polar-night');
+  });
+});
+
+describe('authored dark palettes', () => {
+  const palettes = Object.entries(PAIRED_DARK_PALETTES);
+  it.each(palettes)('%s ships a complete palette with AA text and status colors', (pairId, palette) => {
+    const pair = getThemePair(pairId)!;
+    const fallback = BUILTIN_THEMES[pair.dark.id];
+    expect(pair.dark.standIn).toBe(false);
+    const effective = themeSidePalette(pair.dark, fallback);
+    expect(effective).toEqual({ ...palette, id: fallback.id });
+    expect(themeSidePalette(pair.dark, fallback)).toBe(effective);
+    expect(getTheme(palette.id)).toBeUndefined();
+    expect(getTheme(fallback.id)).toBe(fallback);
+    expect(originalThemePair(palette.id)).toBeUndefined();
+    expect(Object.keys(palette.gradients ?? {}).sort()).toEqual(Object.keys(BUILTIN_THEMES[pair.light.id].gradients ?? {}).sort());
+    const { colors, hljs, terminal, gradients } = palette;
+    const stops = gradientBackdrops(gradients?.background, colors.base);
+    for (const bg of [colors.base, colors.mantle, colors.crust, colors.surface0, colors.surface1, colors.surface2, ...stops]) {
+      for (const role of ['text', 'subtext0', 'subtext1', 'accent', 'accent2', 'link', 'emphasis', 'info', 'success', 'warning', 'error'] as const) {
+        expect(contrastRatio(colors[role], bg), `${pairId} ${role} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+    for (const bg of [colors.base, colors.mantle, colors.surface0, colors.surface1, colors.surface2, ...stops]) {
+      for (const [role, color] of Object.entries(hljs)) {
+        expect(contrastRatio(color, bg), `${pairId} syntax ${role} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+    for (const bg of [terminal.background, ...stops]) {
+      for (const [role, color] of Object.entries(terminal)) {
+        if (['background', 'black', 'cursorAccent', 'selectionBackground'].includes(role)) continue;
+        expect(contrastRatio(color, bg), `${pairId} terminal ${role} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+    expect(contrastRatio(terminal.selectionForeground, terminal.selectionBackground)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(terminal.cursorAccent, terminal.cursor)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('separates each palette by its work surfaces and accents', () => {
+    const goldAccented = new Set(['golden-hour', 'harvest', 'amber-forest']);
+    for (const [index, [firstId, { colors: first }]] of palettes.entries()) {
+      for (const [secondId, { colors: second }] of palettes.slice(index + 1)) {
+        const pair = `${firstId} and ${secondId}`;
+        const surface = rgbDistance(first.surface0, second.surface0);
+        const accent = rgbDistance(first.accent, second.accent);
+        const secondary = rgbDistance(first.accent2, second.accent2);
+        expect(Math.hypot(surface * 2, accent, secondary), pair).toBeGreaterThanOrEqual(54);
+        if (goldAccented.has(firstId) && goldAccented.has(secondId)) {
+          expect(surface, `${pair} surfaces`).toBeGreaterThanOrEqual(20);
+          expect(accent, `${pair} accents`).toBeGreaterThanOrEqual(24);
+        }
+      }
+    }
   });
 });

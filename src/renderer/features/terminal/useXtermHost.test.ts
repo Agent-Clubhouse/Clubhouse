@@ -12,6 +12,7 @@ import {
 } from './useXtermHost';
 import { useThemeStore } from '../../stores/themeStore';
 import { getTheme } from '../../themes';
+import { PAIRED_DARK_PALETTES } from '../../../shared/theme-palettes/paired-dark-palettes';
 import { contrastRatio } from '../../../shared/theme-colors';
 
 interface FakeTerminal {
@@ -109,6 +110,27 @@ describe('useXtermHost', () => {
     expect(host.terminalRef.current).toBe(term);
     expect(host.fitAddonRef.current).not.toBeNull();
     expect(state.log).toEqual(['loadAddon', 'open', 'attach a']);
+  });
+
+  it('switches Canvas palettes that share a fallback without reopening the terminal', () => {
+    const previous = useThemeStore.getState().paired;
+    useThemeStore.setState({ paired: { appearance: 'dark', side: 'dark' } });
+    const view = render(createElement(View, { zoneThemeId: 'golden-hour' }));
+    try {
+      const term = terminals()[0];
+      expect(term.initialOptions.theme).toBe(PAIRED_DARK_PALETTES['golden-hour'].terminal);
+      view.rerender(createElement(View, { zoneThemeId: 'daffodil' }));
+      expect(term.options.theme).toBe(getTheme('seattle')!.terminal);
+      view.rerender(createElement(View, { zoneThemeId: 'golden-hour' }));
+      expect(term.options.theme?.green).toBe(PAIRED_DARK_PALETTES['golden-hour'].terminal.green);
+      act(() => useThemeStore.setState({ paired: undefined }));
+      expect(term.options.theme).toBe(getTheme('golden-hour')!.terminal);
+      expect(terminals()).toEqual([term]);
+      expect(term.disposed).toBe(false);
+    } finally {
+      view.unmount();
+      useThemeStore.setState({ paired: previous });
+    }
   });
 
   it('adds the view\'s own options', () => {

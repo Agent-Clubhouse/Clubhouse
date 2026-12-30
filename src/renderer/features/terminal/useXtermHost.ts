@@ -11,9 +11,8 @@
 import { useEffect, useMemo, useRef, useState, type DependencyList, type RefObject } from 'react';
 import type { Terminal, ITerminalOptions } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
-import { resolveCanvasThemeId } from '../../../shared/theme-pairs';
 import { useThemeStore } from '../../stores/themeStore';
-import { getTheme } from '../../themes';
+import { useZoneTheme } from '../../themes/use-zone-theme';
 import { rendererLog } from '../../plugins/renderer-logger';
 
 /** Font of a new terminal; the experimental mono font is applied over it. */
@@ -124,16 +123,10 @@ export function useXtermHost(
   const initialFontFamilyRef = useRef(DEFAULT_TERMINAL_FONT_FAMILY);
   const [hostVersion, setHostVersion] = useState(0);
 
-  const zoneSide = useThemeStore((s) => s.paired?.side);
+  const zoneTheme = useZoneTheme(zoneThemeId);
   const globalTerminalColors = useThemeStore((s) => s.theme.terminal);
   const hasGradientBg = useThemeStore((s) => s.experimentalGradients && !!s.theme.gradients?.background);
-  const terminalColors = useMemo(() => {
-    if (zoneThemeId) {
-      const zoneTheme = getTheme(resolveCanvasThemeId(zoneThemeId, zoneSide));
-      if (zoneTheme) return zoneTheme.terminal;
-    }
-    return globalTerminalColors;
-  }, [zoneThemeId, zoneSide, globalTerminalColors]);
+  const terminalColors = zoneTheme?.terminal ?? globalTerminalColors;
   // A zone theme keeps its own background over a gradient.
   const theme = useMemo(
     () => hasGradientBg && !zoneThemeId ? { ...terminalColors, background: clearBackground(terminalColors.background) } : terminalColors,

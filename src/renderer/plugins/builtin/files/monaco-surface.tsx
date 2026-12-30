@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { loadMonaco, ensureThemes, applyMonacoTheme, monacoThemeName } from './monaco-theme';
+import { loadMonaco, ensureThemes, applyMonacoTheme, definePairedMonacoTheme, monacoThemeName } from './monaco-theme';
 import { useThemeStore } from '../../../stores/themeStore';
+import { selectedThemeSide } from '../../../../shared/theme-pairs';
 
 export const EDITOR_FONT = 'SF Mono, Fira Code, JetBrains Mono, monospace';
 
@@ -42,10 +43,13 @@ export function useMonacoSurface(surface: MonacoSurface, recreateOn: React.Depen
   const containerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<any>(null);
   const monacoRef = useRef<any>(null);
-  // The applied theme, not the selection: they differ while a plugin theme is unregistered.
-  const themeId = useThemeStore((s) => s.theme.id);
-  const themeIdRef = useRef(themeId);
-  themeIdRef.current = themeId;
+  const theme = useThemeStore((s) => s.theme);
+  const paired = useThemeStore((s) => s.paired);
+  const reference = selectedThemeSide(theme.id, paired);
+  const pairId = reference?.palette || reference?.colorOverrides ? paired?.pairId : undefined;
+  const side = pairId ? paired?.side : undefined;
+  const paletteRef = useRef({ theme, pairId, side });
+  paletteRef.current = { theme, pairId, side };
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -59,7 +63,12 @@ export function useMonacoSurface(surface: MonacoSurface, recreateOn: React.Depen
       monacoRef.current = m;
       await ensureThemes(m);
 
-      const editor = surface.create(m, containerRef.current, monacoThemeName(themeIdRef.current));
+      if (disposed || !containerRef.current) return;
+      const current = paletteRef.current;
+      const name = current.pairId && current.side
+        ? definePairedMonacoTheme(m, current.pairId, current.side, current.theme)
+        : monacoThemeName(current.theme.id);
+      const editor = surface.create(m, containerRef.current, name);
       editorRef.current = editor;
       const end = surface.onReady?.(editor, m);
       if (typeof end === 'function') endListeners = end;
@@ -85,8 +94,10 @@ export function useMonacoSurface(surface: MonacoSurface, recreateOn: React.Depen
 
   useEffect(() => {
     if (!editorRef.current || !monacoRef.current) return;
-    applyMonacoTheme(monacoRef.current, themeId);
-  }, [themeId]);
+    const m = monacoRef.current;
+    if (pairId && side) m.editor.setTheme(definePairedMonacoTheme(m, pairId, side, theme));
+    else applyMonacoTheme(m, theme.id, theme);
+  }, [theme, pairId, side]);
 
   return { containerRef, editorRef, monacoRef, loading, loadError };
 }

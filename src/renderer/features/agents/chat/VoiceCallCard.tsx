@@ -34,7 +34,7 @@ export function VoiceCallCard({ card }: { card: VoiceCallCardData }) {
   return (
     <div className="border border-surface-0 rounded-lg p-3 text-[13px]" data-testid="chat-voice-call-card" data-state={card.state}>
       <div className="font-medium text-ctp-text">{card.title}</div>
-      <div className={`mt-1 ${card.state === 'written' ? 'text-ctp-subtext0' : 'text-ctp-overlay1'}`} data-testid="chat-voice-call-summary">{summary}</div>
+      <div className={`mt-1 ${card.state === 'written' ? 'text-ctp-subtext0' : 'text-ctp-secondary-text'}`} data-testid="chat-voice-call-summary">{summary}</div>
       {!remote && <div className="flex gap-2 mt-2">
         <Button kind="ghost" aria-expanded={open} disabled={busy} onClick={() => { void toggle(); }}>
           {open ? 'Hide transcript' : 'View transcript'}

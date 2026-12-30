@@ -2,9 +2,10 @@ import { act, fireEvent, render, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import * as themePairs from '../../../../shared/theme-pairs';
 import { contrastRatio } from '../../../../shared/theme-colors';
-import { PlanDocumentCard } from '../../../features/agents/chat/MessageBlocks';
+import { PlanDocumentCard, ThoughtRow, TurnFooter } from '../../../features/agents/chat/MessageBlocks';
 import { loadRichChatContentFlag, resetRichChatContentFlag } from '../../../features/agents/chat/rich/rich-flag';
 import * as registry from '../../../themes';
+import { PAIRED_DARK_PALETTES } from '../../../../shared/theme-palettes/paired-dark-palettes';
 import { hexToRgbChannels, themeToStyleVars } from '../../../themes/apply-theme';
 import { useThemeStore } from '../../../stores/themeStore';
 import { useZoneTheme, ZoneThemeProvider } from './ZoneThemeProvider';
@@ -12,7 +13,7 @@ import { useZoneTheme, ZoneThemeProvider } from './ZoneThemeProvider';
 const { BUILTIN_THEMES, registerTheme, unregisterTheme } = registry;
 
 describe('Canvas zone theme snapshots', () => {
-  it.each([false, true])('retains a stable stand-in and one registry subscription (side override: %s)', (overridden) => {
+  it.each([false, true])('retains a stable paired palette and one registry subscription (side override: %s)', (overridden) => {
     const seattle = BUILTIN_THEMES.seattle;
     const originalAccent = seattle.colors.accent;
     const resolveSide = themePairs.resolveThemeSide;
@@ -39,8 +40,6 @@ describe('Canvas zone theme snapshots', () => {
       expect(original?.id).toBe('seattle');
       expect(original?.colors.accent).toBe(overridden ? seattle.colors.text : originalAccent);
       expect(seattle.colors.accent).toBe(originalAccent);
-      if (overridden) expect(original).not.toBe(seattle);
-      else expect(original).toBe(seattle);
 
       view.rerender({ id: 'daffodil', unrelatedUpdate: 1 });
       expect(view.result.current).toBe(original);
@@ -48,7 +47,7 @@ describe('Canvas zone theme snapshots', () => {
       expect(dispose).not.toHaveBeenCalled();
 
       view.rerender({ id: 'golden-hour', unrelatedUpdate: 2 });
-      expect(view.result.current).toBe(seattle);
+      expect(view.result.current).toEqual({ ...PAIRED_DARK_PALETTES['golden-hour'], id: 'seattle' });
       act(() => useThemeStore.setState({ paired: { appearance: 'light', side: 'light' } }));
       expect(view.result.current).toBe(BUILTIN_THEMES['golden-hour']);
       expect(subscription).toHaveBeenCalledOnce();
@@ -64,7 +63,37 @@ describe('Canvas zone theme snapshots', () => {
 });
 
 describe('zone chat colours', () => {
-  it('switches two zones through a shared stand-in without remounting their contents', () => {
+  it('binds visible chat metadata to the authored foreground and restores the original with the same nodes', () => {
+    const previous = useThemeStore.getState().paired;
+    useThemeStore.setState({ paired: { appearance: 'dark', side: 'dark' } });
+    const view = render(
+      <ZoneThemeProvider themeId="mist">
+        <ThoughtRow item={{ id: 'thought', kind: 'thought', sessionId: 's', seq: 1, ts: 1, messageId: 'm', text: 'Sample', streaming: true }} />
+        <TurnFooter item={{ id: 'turn', kind: 'turn_end', sessionId: 's', seq: 2, ts: 2, stopReason: 'end_turn' }}
+          turnNumber={1} capabilities={null} />
+      </ZoneThemeProvider>,
+    );
+    try {
+      const thought = view.getByRole('button', { name: 'Thinking…' });
+      const turn = view.getByTestId('chat-turn-footer');
+      expect(view.getByText('Thinking…')).toHaveClass('text-ctp-muted-text');
+      expect(turn).toHaveClass('text-ctp-muted-text');
+      const zone = turn.parentElement!;
+      expect(zone.style.getPropertyValue('--ctp-muted-text')).toBe(hexToRgbChannels(PAIRED_DARK_PALETTES.mist.colors.subtext0));
+      expect(zone.style.getPropertyValue('--ctp-overlay0')).toBe(hexToRgbChannels(PAIRED_DARK_PALETTES.mist.colors.overlay0));
+      expect(zone).toHaveAttribute('data-authored-zone-theme');
+      act(() => useThemeStore.setState({ paired: undefined }));
+      expect(zone.style.getPropertyValue('--ctp-muted-text')).toBe(hexToRgbChannels(BUILTIN_THEMES.mist.colors.overlay0));
+      expect(zone).not.toHaveAttribute('data-authored-zone-theme');
+      expect(view.getByRole('button', { name: 'Thinking…' })).toBe(thought);
+      expect(view.getByTestId('chat-turn-footer')).toBe(turn);
+    } finally {
+      view.unmount();
+      useThemeStore.setState({ paired: previous });
+    }
+  });
+
+  it('switches two zones to their distinct dark palettes without remounting their contents', () => {
     const view = render(
       <>
         <ZoneThemeProvider themeId="daffodil"><input aria-label="Daffodil draft" defaultValue="one" /></ZoneThemeProvider>
@@ -78,7 +107,7 @@ describe('zone chat colours', () => {
       fireEvent.change(first, { target: { value: 'edited' } });
       act(() => useThemeStore.setState({ paired: { appearance: 'dark', side: 'dark' } }));
       expect(background(first)).toBe(hexToRgbChannels(BUILTIN_THEMES.seattle.colors.base));
-      expect(background(second)).toBe(background(first));
+      expect(background(second)).toBe(hexToRgbChannels(PAIRED_DARK_PALETTES['golden-hour'].colors.base));
       act(() => useThemeStore.setState({ paired: { appearance: 'light', side: 'light' } }));
       expect(background(first)).toBe(hexToRgbChannels(BUILTIN_THEMES.daffodil.colors.base));
       expect(background(second)).toBe(hexToRgbChannels(BUILTIN_THEMES['golden-hour'].colors.base));

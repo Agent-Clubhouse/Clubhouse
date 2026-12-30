@@ -1,5 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useContext, useEffect, useRef, useState } from 'react';
 import { useThemeStore } from '../../../stores/themeStore';
+import { ZoneThemeContext } from '../canvas/ZoneThemeProvider';
+import { isAuthoredPairPalette } from '../../../../shared/theme-pairs';
+import type { ThemeColors } from '../../../../shared/types';
 
 type MermaidModule = {
   initialize: (config: Record<string, unknown>) => void;
@@ -37,15 +40,16 @@ function resolveCssColor(varName: string, fallback: string): string {
   return value;
 }
 
-function buildThemeVariables(themeType: 'dark' | 'light'): Record<string, string> {
-  const surface0 = resolveCssColor('--ctp-surface0', themeType === 'dark' ? '#313244' : '#ccd0da');
-  const surface1 = resolveCssColor('--ctp-surface1', themeType === 'dark' ? '#45475a' : '#bcc0cc');
-  const text = resolveCssColor('--ctp-text', themeType === 'dark' ? '#cdd6f4' : '#4c4f69');
-  const subtext0 = resolveCssColor('--ctp-subtext0', themeType === 'dark' ? '#a6adc8' : '#6c6f85');
-  const overlay0 = resolveCssColor('--ctp-overlay0', themeType === 'dark' ? '#6c7086' : '#9ca0b0');
-  const base = resolveCssColor('--ctp-base', themeType === 'dark' ? '#1e1e2e' : '#eff1f5');
-  const mantle = resolveCssColor('--ctp-mantle', themeType === 'dark' ? '#181825' : '#e6e9ef');
-  const error = resolveCssColor('--ctp-error', themeType === 'dark' ? '#f38ba8' : '#d20f39');
+function buildThemeVariables(themeType: 'dark' | 'light', scoped?: ThemeColors): Record<string, string> {
+  const color = (key: keyof ThemeColors, fallback: string) => scoped?.[key] ?? resolveCssColor(`--ctp-${key}`, fallback);
+  const surface0 = color('surface0', themeType === 'dark' ? '#313244' : '#ccd0da');
+  const surface1 = color('surface1', themeType === 'dark' ? '#45475a' : '#bcc0cc');
+  const text = color('text', themeType === 'dark' ? '#cdd6f4' : '#4c4f69');
+  const subtext0 = color('subtext0', themeType === 'dark' ? '#a6adc8' : '#6c6f85');
+  const overlay0 = color('overlay0', themeType === 'dark' ? '#6c7086' : '#9ca0b0');
+  const base = color('base', themeType === 'dark' ? '#1e1e2e' : '#eff1f5');
+  const mantle = color('mantle', themeType === 'dark' ? '#181825' : '#e6e9ef');
+  const error = color('error', themeType === 'dark' ? '#f38ba8' : '#d20f39');
 
   return {
     background: base,
@@ -92,9 +96,11 @@ interface MermaidDiagramProps {
 }
 
 export function MermaidDiagram({ code }: MermaidDiagramProps): React.ReactElement {
-  // The applied theme, not the selection: they differ while a plugin theme is unregistered.
-  const themeId = useThemeStore((s) => s.theme.id);
-  const themeType = useThemeStore((s) => s.theme.type);
+  const appTheme = useThemeStore((s) => s.theme);
+  const scope = useContext(ZoneThemeContext);
+  const zoneTheme = scope && isAuthoredPairPalette(scope) ? scope : undefined;
+  const theme = zoneTheme ?? appTheme;
+  const themeType = theme.type;
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const renderToken = useRef(0);
@@ -116,7 +122,7 @@ export function MermaidDiagram({ code }: MermaidDiagramProps): React.ReactElemen
           theme: 'base',
           darkMode: themeType === 'dark',
           fontFamily: 'inherit',
-          themeVariables: buildThemeVariables(themeType),
+          themeVariables: buildThemeVariables(themeType, zoneTheme?.colors),
         });
         await mermaid.parse(code);
         const id = `clubhouse-mermaid-${++renderCounter}`;
@@ -129,7 +135,7 @@ export function MermaidDiagram({ code }: MermaidDiagramProps): React.ReactElemen
         setError(message);
       }
     })();
-  }, [code, themeId, themeType]);
+  }, [code, theme, themeType, zoneTheme]);
 
   if (error !== null) {
     return React.createElement(

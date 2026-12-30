@@ -1,4 +1,5 @@
 import type { ThemeDefinition } from '../../../../shared/types';
+import type { ThemeSide } from '../../../../shared/theme-pairs';
 import { getAllThemes, getTheme, onRegistryChange } from '../../../themes';
 import { tel } from '../../../telemetry';
 
@@ -133,6 +134,13 @@ export function monacoThemeName(themeId: string): string {
   return `clubhouse-${sanitized}-${shortHash(themeId)}`;
 }
 
+/** Pair-side names live outside the registry's clubhouse-* Monaco namespace. */
+export function definePairedMonacoTheme(m: any, pairId: string, side: ThemeSide, theme: ThemeDefinition): string {
+  const name = `paired-side-${side}-${pairId}`;
+  m.editor.defineTheme(name, generateMonacoTheme(theme));
+  return name;
+}
+
 export async function loadMonaco(): Promise<any> {
   if (!monacoModule) {
     // The first load fetches the editor chunk; measured once per renderer (spec §4.9).
@@ -177,9 +185,8 @@ export async function ensureThemes(m: any): Promise<void> {
  * theme that wasn't registered at editor-creation time still resolves) and then
  * sets it. Falls back to a plain setTheme if the id is unknown.
  */
-export function applyMonacoTheme(m: any, themeId: string): void {
+export function applyMonacoTheme(m: any, themeId: string, theme = getTheme(themeId)): void {
   const name = monacoThemeName(themeId);
-  const theme = getTheme(themeId);
   try {
     if (theme) {
       m.editor.defineTheme(name, generateMonacoTheme(theme) as any);

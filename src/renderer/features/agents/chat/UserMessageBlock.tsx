@@ -65,7 +65,7 @@ function SentPart({ part, item, expansionKey }: { part: RoutedMessagePart; item:
       <div className="min-w-0 max-w-full flex flex-col items-start gap-1">
         <div className="min-h-[18px] flex flex-wrap items-baseline gap-x-1.5 text-[12px]">
           <span className="font-medium text-ctp-subtext1 wrap-anywhere" data-testid="chat-sent-name">{name}</span>
-          {labels.length > 0 && <span className="text-[11px] text-ctp-overlay0">· {labels.join(' · ')}</span>}
+          {labels.length > 0 && <span className="text-[11px] text-ctp-muted-text">· {labels.join(' · ')}</span>}
         </div>
         {part.text && (
           <div className="max-w-full min-w-0 border border-surface-1 text-ctp-text rounded-xl rounded-tl px-3 py-2 text-[13px] wrap-anywhere" data-testid={open ? 'chat-sent-body' : 'chat-sent-preview'}>
@@ -77,7 +77,7 @@ function SentPart({ part, item, expansionKey }: { part: RoutedMessagePart; item:
           <div className="flex items-center gap-2">
             <button
               type="button"
-              className="h-6 text-[12px] text-ctp-overlay1 hover:text-ctp-text rounded focus-visible:outline focus-visible:outline-1 focus-visible:outline-ctp-accent"
+              className="h-6 text-[12px] text-ctp-secondary-text hover:text-ctp-text rounded focus-visible:outline focus-visible:outline-1 focus-visible:outline-ctp-accent"
               onClick={toggle}
               aria-expanded={open}
               aria-label={`${open ? 'Show less' : 'Show more'} of the message from ${name}`}
@@ -107,7 +107,7 @@ export function UserMessage({ item, expansionKey }: { item: UserMessageItem; exp
   }
   return (
     <div className="ml-auto max-w-[82%] min-w-0 flex flex-col items-end gap-1" data-testid="chat-user-message" data-source={item.source} data-delivery={item.delivery} data-send-state={item.sendState} data-send-durable={item.sendDurable === false ? 'false' : undefined} data-from="you">
-      <span className="text-[11px] text-ctp-overlay0" data-testid="chat-you-label">{['You', ...metaLabels(item)].join(' · ')}</span>
+      <span className="text-[11px] text-ctp-muted-text" data-testid="chat-you-label">{['You', ...metaLabels(item)].join(' · ')}</span>
       <MessageAttachments content={item.content} align="end" />
       {display.text && (
         <div className="chat-prompt max-w-full bg-surface-0 text-ctp-text rounded-xl rounded-br px-3 py-2 text-[13px] wrap-anywhere" data-testid="chat-you-body">

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_THEMES } from '../../themes';
 import type { ThemeDefinition } from '../../../shared/types';
-import { groupThemes, pluginIdOf, themeSource } from './theme-picker';
+import { groupThemePairs, groupThemes, pluginIdOf, themeSource } from './theme-picker';
 
 const builtins = Object.values(BUILTIN_THEMES);
 const plugin = (pluginId: string, id: string, name: string, type: 'dark' | 'light'): ThemeDefinition =>
@@ -129,4 +129,14 @@ describe('one section for each collection (#2755)', () => {
     expect(ids('fall')).toContain('snowfall');
     expect(ids('winter light')).toContain('northern-lights');
   });
+});
+
+it('searches original and authored pair names without borrowing the fallback name', () => {
+  const find = (query: string) => groupThemePairs(all, query, 'dark').flatMap((group) => group.themes);
+  expect(find('polar night').map(({ id }) => id)).toContain('pair:frost');
+  expect(find('golden hour')).toEqual([expect.objectContaining({
+    id: 'pair:golden-hour',
+    colors: expect.objectContaining({ base: '#172039' }),
+  })]);
+  expect(find('seattle').map(({ id }) => id)).toEqual(['pair:seattle']);
 });

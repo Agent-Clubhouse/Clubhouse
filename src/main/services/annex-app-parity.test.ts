@@ -700,7 +700,7 @@ describe('annex-app-parity host handlers', () => {
     expect(deps.broadcastThemeChangedToAnnex).toHaveBeenCalledOnce();
   });
 
-  it('serves legacy desktop clients a concrete side and fences writes after pair changes with the same palette', async () => {
+  it('serves legacy desktop clients a concrete side and fences writes after pair changes with the same legacy ID', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-theme-pairs-'));
     const userData = vi.spyOn(app, 'getPath').mockReturnValue(directory);
     resetAllSettingsStoresForTests();

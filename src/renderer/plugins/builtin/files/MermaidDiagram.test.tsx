@@ -1,7 +1,11 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { MermaidDiagram } from './MermaidDiagram';
+import { resolveThemeSide, themeSidePalette } from '../../../../shared/theme-pairs';
+import { useThemeStore } from '../../../stores/themeStore';
+import { BUILTIN_THEMES } from '../../../themes';
+import { applyTheme } from '../../../themes/apply-theme';
 
 const mermaidInitialize = vi.fn();
 const mermaidParse = vi.fn();
@@ -104,4 +108,34 @@ describe('MermaidDiagram', () => {
     await waitFor(() => expect(mermaidRender).toHaveBeenCalledTimes(2));
     expect(mermaidRender.mock.calls[1][1]).toBe('graph TD; B-->C');
   });
+});
+
+it('rerenders when the effective colors change under the same fallback ID', async () => {
+  mermaidParse.mockResolvedValue({});
+  mermaidRender.mockResolvedValue({ svg: '<svg />' });
+  const previous = useThemeStore.getState().theme;
+  const style = document.documentElement.getAttribute('style');
+  const className = document.documentElement.className;
+  const before = BUILTIN_THEMES.seattle;
+  const after = themeSidePalette(resolveThemeSide('golden-hour', 'dark')!, before);
+  const show = (theme: typeof previous) => {
+    applyTheme(theme, { persistCache: false });
+    useThemeStore.setState({ theme });
+  };
+  show(before);
+  const view = render(<MermaidDiagram code="graph TD; A-->B" />);
+  try {
+    await waitFor(() => expect(mermaidRender).toHaveBeenCalledOnce());
+    act(() => show(after));
+    await waitFor(() => expect(mermaidRender).toHaveBeenCalledTimes(2));
+    expect(mermaidInitialize).toHaveBeenLastCalledWith(expect.objectContaining({
+      themeVariables: expect.objectContaining({ background: 'rgb(23, 32, 57)' }),
+    }));
+  } finally {
+    view.unmount();
+    show(previous);
+    if (style === null) document.documentElement.removeAttribute('style');
+    else document.documentElement.setAttribute('style', style);
+    document.documentElement.className = className;
+  }
 });

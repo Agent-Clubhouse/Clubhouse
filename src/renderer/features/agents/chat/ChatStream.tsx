@@ -146,7 +146,7 @@ function SubagentJump({ subagentId, onOpen }: { subagentId: string; onOpen: (id:
     <button
       type="button"
       onClick={() => onOpen(subagentId)}
-      className="self-start text-[11.5px] text-ctp-overlay1 hover:text-ctp-text underline-offset-2 hover:underline"
+      className="self-start text-[11.5px] text-ctp-secondary-text hover:text-ctp-text underline-offset-2 hover:underline"
       data-testid="chat-subagent-jump"
     >
       Subagent work: open in agent map
@@ -818,7 +818,7 @@ const ChatStreamInner = memo(function ChatStreamInner({
           <PagerButton onClick={() => { leaveBottom('show-earlier'); captureAnchor(); onShowEarlier(); }} testId="chat-show-earlier">Show earlier</PagerButton>
         )}
         {blocks.length === 0 && (emptyState ?? (
-          <div className="text-center text-[13px] text-ctp-overlay0 py-10">{emptyMessage}</div>
+          <div className="text-center text-[13px] text-ctp-muted-text py-10">{emptyMessage}</div>
         ))}
         <TranscriptExpansionProvider store={expansionStore}>
           <RichLinkProvider agentId={state.agentId}>
@@ -834,7 +834,7 @@ const ChatStreamInner = memo(function ChatStreamInner({
                 })()}
                 {debugMarks && (() => {
                   const mark = blockDebugMark(b, debugMarks);
-                  return mark ? <p className="mb-1 text-[11px] text-ctp-overlay1" data-testid="chat-debug-mark" data-mark={mark}>{DEBUG_MARK_TEXT[mark]}</p> : null;
+                  return mark ? <p className="mb-1 text-[11px] text-ctp-secondary-text" data-testid="chat-debug-mark" data-mark={mark}>{DEBUG_MARK_TEXT[mark]}</p> : null;
                 })()}
                 <Block
                   block={b}

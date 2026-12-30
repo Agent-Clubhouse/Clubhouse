@@ -1,5 +1,5 @@
 import { useThemeStore } from '../../stores/themeStore';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { EXPERIMENTAL_FEATURES, ExperimentalSettingsView } from './ExperimentalSettingsView';
 import { PREVIEW_ONLY_EXPERIMENTAL_FLAGS } from '../../../shared/types';
 import { SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
@@ -39,7 +39,10 @@ describe('ExperimentalSettingsView', () => {
 
   it('toggles paired themes without writing the other Experimental flags', async () => {
     const previous = useThemeStore.getState().changeSelection;
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
     const changeSelection = vi.fn(async (change) => {
+      await pending;
       useThemeStore.setState({ paired: change.pairedThemes ? { pairId: 'frost', appearance: 'light', side: 'light' } : undefined });
     });
     useThemeStore.setState({ paired: undefined, changeSelection });
@@ -49,7 +52,13 @@ describe('ExperimentalSettingsView', () => {
       expect(toggle).not.toBeChecked();
       toggle.focus();
       fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute('aria-busy', 'true');
+      expect(toggle).toHaveAttribute('aria-disabled', 'true');
+      expect(toggle).not.toBeDisabled();
       expect(toggle).toHaveFocus();
+      fireEvent.click(toggle);
+      expect(changeSelection).toHaveBeenCalledTimes(1);
+      await act(async () => { finish(); await pending; });
       await waitFor(() => expect(toggle).toBeChecked());
       await waitFor(() => expect(toggle).not.toHaveAttribute('aria-busy'));
       expect(toggle).toHaveFocus();
