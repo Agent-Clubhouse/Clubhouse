@@ -4,11 +4,11 @@ import type { ChatEvent, TokenUsage } from '../../../shared/chat';
 import { COMPACTION_STARTED } from '../../../shared/chat/events';
 import type { ContextAgentRole, ContextEventKind, ContextTelemetryRecord } from '../../../shared/context-telemetry';
 import { isBuiltinProviderId } from '../../../shared/providers/descriptors';
-import { exportContextSnapshot, setManualCompactionObserver } from '../../telemetry/context-telemetry';
+import { recordContextSnapshot, setManualCompactionObserver } from '../../telemetry/context-telemetry';
 import { redactSecretValues } from '../../telemetry/diag-redaction';
 import { hashId, isValidIdentity } from '../../telemetry/ids';
 import { getLogDir, localRecordSalt } from '../../telemetry/local-control';
-import { localSalt } from '../../telemetry/local-salt';
+import { localSalt, peekLocalSalt } from '../../telemetry/local-salt';
 import { createScrubber, thisComputer } from '../../telemetry/scrubber';
 import { getTelemetrySettings } from '../../telemetry/settings';
 import { knownAgent } from '../app-event-sources';
@@ -148,8 +148,8 @@ function agentInfo(agentId: string): { role: ContextAgentRole; projectId?: strin
   if (isDispatcherAgentId(agentId)) return { role: 'controller' };
   const known = knownAgent(agentId);
   if (!known) return { role: 'unknown' };
-  const role = known.parentAgentId || known.controllerHelper ? 'helper'
-    : known.orchestrates ? 'orchestrator' : known.quick ? 'quick' : 'durable';
+  const role = known.quick ? 'quick' : known.parentAgentId || known.controllerHelper ? 'helper'
+    : known.orchestrates ? 'orchestrator' : 'durable';
   return { role, projectId: peekListedProject(known.targetProjectPath ?? known.projectPath)?.id };
 }
 
@@ -202,10 +202,24 @@ export function startContextTelemetryLog(options: Options = {}): void {
   let fallbackSalt: Buffer | undefined;
   function hashSalt(): Buffer {
     const salt = localRecordSalt();
-    if (salt) return salt;
-    const settings = getTelemetrySettings();
-    if (isValidIdentity(settings)) return Buffer.from(settings.hashSalt, 'base64');
-    return fallbackSalt ??= localSalt();
+    if (salt) {
+      fallbackSalt = undefined;
+      return salt;
+    }
+    try {
+      const settings = getTelemetrySettings();
+      if (isValidIdentity(settings)) {
+        fallbackSalt = undefined;
+        return Buffer.from(settings.hashSalt, 'base64');
+      }
+    } catch { /* telemetry-exempt: an unreadable export setting cannot disable the standalone log */ }
+    const fresh = localSalt();
+    if (peekLocalSalt()) {
+      // The on-disk salt is the source of truth and may be deleted between events.
+      fallbackSalt = undefined;
+      return fresh;
+    }
+    return fallbackSalt ??= fresh;
   }
 
   function emit(agentId: string, s: Session, eventKind: ContextEventKind, ts: number, figures?: TokenUsage): void {
@@ -242,7 +256,7 @@ export function startContextTelemetryLog(options: Options = {}): void {
         compactionAfterTokens: null,
       };
       log.append(record);
-      exportContextSnapshot(record, { agentId, projectId, sessionId });
+      recordContextSnapshot(record, { agentId, projectId, sessionId });
     } catch { /* telemetry-exempt: drops a reading without interrupting the session */ }
   }
 
@@ -317,6 +331,10 @@ export function startContextTelemetryLog(options: Options = {}): void {
       }
       case 'turn_started':
         s.state = 'running';
+        // A direct request that never started compaction cannot claim a later prompt's compaction.
+        if (event.data.trigger === 'prompt' && s.compactionStarted?.request !== s.manualRequest) {
+          s.manualRequest = undefined;
+        }
         return;
       case 'turn_ended': {
         const [sample] = samples;

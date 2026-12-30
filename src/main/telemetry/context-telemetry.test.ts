@@ -1,8 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { CONTEXT_SNAPSHOT_EVENT, type ContextTelemetryRecord } from '../../shared/context-telemetry';
 import { getAttributeSpec } from '../../shared/telemetry/attributes';
-import { exportContextSnapshot } from './context-telemetry';
-import { abortPending, beginPending, tel } from './facade';
+import { recordContextSnapshot } from './context-telemetry';
+import { passThroughSink } from './__test-utils__/producing-runtime';
+import { abortPending, beginPending, setLocalSink, tel } from './facade';
 
 const record: ContextTelemetryRecord = {
   schemaVersion: 1, timestamp: '2026-12-30T00:00:00.000Z', eventKind: 'turn',
@@ -13,18 +14,22 @@ const record: ContextTelemetryRecord = {
   compactionBeforeTokens: null, compactionAfterTokens: null,
 };
 
-afterEach(() => abortPending());
+afterEach(() => {
+  abortPending();
+  setLocalSink(null);
+});
 
-it('submits nothing to the OTel facade without an active or starting exporter', () => {
+it('does not produce a telemetry signal when local signal recording is off, even during export startup', () => {
+  beginPending();
   const send = vi.spyOn(tel, 'event');
-  exportContextSnapshot(record, { agentId: 'agent-id', sessionId: 'session-id' });
+  recordContextSnapshot(record, { agentId: 'agent-id', sessionId: 'session-id' });
   expect(send).not.toHaveBeenCalled();
 });
 
 it('maps to registered enums, integers and hash attributes, preserving zero and omitting null', () => {
   const send = vi.spyOn(tel, 'event');
-  beginPending();
-  exportContextSnapshot(record, { agentId: 'agent-id', sessionId: 'session-id' });
+  setLocalSink(passThroughSink());
+  recordContextSnapshot(record, { agentId: 'agent-id', sessionId: 'session-id' });
   const [[event, attrs]] = send.mock.calls;
   expect(event).toBe(CONTEXT_SNAPSHOT_EVENT);
   expect(Object.fromEntries((attrs ?? []).map(attr => [attr.key, attr.value]))).toEqual({

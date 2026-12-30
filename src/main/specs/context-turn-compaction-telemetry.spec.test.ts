@@ -1,3 +1,4 @@
+import { app } from 'electron';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -11,8 +12,9 @@ import { TELEMETRY_CONSENT_VERSION } from '../../shared/telemetry/settings-types
 import type { TelemetrySettings } from '../telemetry/settings';
 import { publishChatEvent } from '../services/agent-runtime/chat-event-bus';
 import { startContextTelemetryLog, stopContextTelemetryLog } from '../services/agent-runtime/context-telemetry-log';
-import { disableTelemetry, initTelemetry, whenStarted } from '../telemetry/bootstrap';
+import { disableTelemetry, enableTelemetry, initTelemetry, whenStarted } from '../telemetry/bootstrap';
 import { forceFlushTelemetry, isExportActive } from '../telemetry/facade';
+import { _resetLocalRecordingForTests, readLocalEvents } from '../telemetry/local-control';
 
 const host = vi.hoisted(() => ({ settings: {} as TelemetrySettings }));
 
@@ -67,6 +69,8 @@ let receivedLogs: OtlpAttribute[][];
 
 beforeEach(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'context-spec-'));
+  const getPath = app.getPath;
+  vi.spyOn(app, 'getPath').mockImplementation(name => name === 'home' || name === 'userData' ? path.join(dir, name) : getPath(name));
   seq = 0;
   exportRequests = [];
   receivedLogs = [];
@@ -95,6 +99,7 @@ beforeEach(async () => {
 afterEach(async () => {
   stopContextTelemetryLog();
   await disableTelemetry();
+  await _resetLocalRecordingForTests();
   await new Promise<void>((resolve) => server.close(() => resolve()));
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -154,7 +159,46 @@ describe('Context, turn and compaction telemetry', () => {
       },
     ]);
     expect(local().text).not.toContain('sk-not-a-real-secret-but-test-shape');
+    const signals = await readLocalEvents(CONTEXT_SNAPSHOT_EVENT, 10);
+    expect(signals.map(signal => signal.attrs['clubhouse.context.event_kind'])).toEqual(['turn', 'fresh_start']);
     expect(exportRequests).toEqual([]);
+  });
+
+  it('keeps local signal production identical as export is turned on and off', async () => {
+    configureExport(false, true);
+    expect(await whenStarted()).toBe(false);
+    session();
+    const clear = () => emit({ type: 'notice', data: { level: 'info', code: 'conversation_reset', message: 'Context cleared' } });
+    clear();
+    await forceFlushTelemetry();
+    const off = await readLocalEvents(CONTEXT_SNAPSHOT_EVENT, 10);
+    expect(off).toHaveLength(2);
+    expect(off[0].attrs['clubhouse.context.event_kind']).toBe('clear');
+    expect(exportRequests).toEqual([]);
+
+    host.settings.destinations[0].enabled = true;
+    expect(await enableTelemetry()).toBe(true);
+    clear();
+    await forceFlushTelemetry(10_000);
+    const on = await readLocalEvents(CONTEXT_SNAPSHOT_EVENT, 10);
+    expect(on).toHaveLength(off.length + 1);
+    expect(on[0].attrs).toEqual(off[0].attrs);
+    const outbound = receivedLogs.filter(attrs => attrs.some(({ value }) => value.stringValue === CONTEXT_SNAPSHOT_EVENT));
+    expect(outbound).toHaveLength(1);
+    expect(outbound[0]).toContainEqual({
+      key: 'clubhouse.agent.id_hash',
+      value: { stringValue: off[0].attrs['clubhouse.agent.id_hash'] },
+    });
+
+    await disableTelemetry();
+    const requestsAfterDisable = exportRequests.length;
+    clear();
+    await forceFlushTelemetry();
+    const offAgain = await readLocalEvents(CONTEXT_SNAPSHOT_EVENT, 10);
+    expect(offAgain).toHaveLength(on.length + 1);
+    expect(offAgain[0].attrs).toEqual(off[0].attrs);
+    expect(exportRequests).toHaveLength(requestsAfterDisable);
+    expect(local().rows.map(row => row.eventKind)).toEqual(['fresh_start', 'clear', 'clear', 'clear']);
   });
 
   it('exports only registered attributes for the same record when the user has opted in', async () => {

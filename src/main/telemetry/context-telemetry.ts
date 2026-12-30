@@ -1,7 +1,7 @@
 import { CONTEXT_SNAPSHOT_EVENT, type ContextTelemetryRecord } from '../../shared/context-telemetry';
 import { ATTR, type TelAttr } from '../../shared/telemetry/attributes';
 import { exactModel } from '../../shared/telemetry/model-values';
-import { isExportActive, tel } from './facade';
+import { isTelemetryActive, tel } from './facade';
 import { modelFamily } from './spawn-telemetry';
 
 export interface ContextTelemetryIds {
@@ -23,8 +23,9 @@ const counts = [
   ['compactionAfterTokens', ATTR.contextCompactionAfterTokens],
 ] as const;
 
-export function exportContextSnapshot(record: ContextTelemetryRecord, ids: ContextTelemetryIds): void {
-  if (!isExportActive()) return;
+export function recordContextSnapshot(record: ContextTelemetryRecord, ids: ContextTelemetryIds): void {
+  // Like other signals, production follows local recording. The facade gates egress.
+  if (!isTelemetryActive()) return;
   const attrs: TelAttr[] = [
     ATTR.contextEventKind(record.eventKind),
     ATTR.contextAgentRole(record.role),

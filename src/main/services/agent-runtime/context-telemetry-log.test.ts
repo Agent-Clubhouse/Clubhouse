@@ -1,3 +1,4 @@
+import { app } from 'electron';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -5,15 +6,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CHAT_CONTRACT_VERSION, MINIMAL_CHAT_CAPABILITIES, type ChatEventDraft } from '../../../shared/chat';
 import type { ContextTelemetryRecord } from '../../../shared/context-telemetry';
 import { hashId } from '../../telemetry/ids';
+import { deleteLocalSalt, peekLocalSalt } from '../../telemetry/local-salt';
 import { recordManualCompactionTrigger } from '../../telemetry/context-telemetry';
 import { publishChatEvent } from './chat-event-bus';
 import { startContextTelemetryLog, stopContextTelemetryLog } from './context-telemetry-log';
 
 const salt = Buffer.alloc(32, 5);
-const settings = vi.hoisted(() => ({ enabled: true }));
+const settings = vi.hoisted(() => ({ enabled: true, localRecorder: true, unreadableTelemetry: false }));
 
 vi.mock('../log-settings', () => ({ getSettings: () => settings }));
-vi.mock('../../telemetry/local-control', () => ({ localRecordSalt: () => salt }));
+vi.mock('../../telemetry/local-control', () => ({ localRecordSalt: () => settings.localRecorder ? salt : undefined }));
+vi.mock('../../telemetry/settings', () => ({
+  getTelemetrySettings: () => {
+    if (settings.unreadableTelemetry) throw new Error('Could not read telemetry settings');
+    return {};
+  },
+}));
 vi.mock('../dispatcher/dispatcher-service', () => ({
   isDispatcherChatAgentId: (id: string) => id === 'dispatcher',
   isDispatcherAgentId: (id: string) => id === 'controller',
@@ -26,7 +34,7 @@ vi.mock('../app-event-sources', () => ({
     if (id === 'unclassified') return undefined;
     return {
       projectPath: '/registered/project',
-      parentAgentId: id === 'helper' ? 'parent-agent' : undefined,
+      parentAgentId: id === 'helper' || id === 'quick' ? 'parent-agent' : undefined,
       controllerHelper: id === 'controller-helper',
       orchestrates: id === 'orchestrator',
       quick: id === 'quick',
@@ -35,6 +43,7 @@ vi.mock('../app-event-sources', () => ({
 }));
 
 let root: string;
+let userData: string;
 let dir: string;
 let active: string;
 let seq: number;
@@ -42,10 +51,15 @@ const epoch = Date.UTC(2026, 11, 30);
 
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'context-test-'));
+  userData = path.join(root, 'userData');
+  const getPath = app.getPath;
+  vi.spyOn(app, 'getPath').mockImplementation(name => name === 'userData' ? userData : getPath(name));
   dir = path.join(root, 'logs');
   active = path.join(dir, 'context-telemetry.jsonl');
   seq = 0;
   settings.enabled = true;
+  settings.localRecorder = true;
+  settings.unreadableTelemetry = false;
   vi.useFakeTimers({ now: epoch });
 });
 
@@ -158,6 +172,22 @@ describe('context telemetry lifecycle', () => {
     expect(fs.readFileSync(active, 'utf8')).not.toMatch(/\/compact|private notice canary/);
   });
 
+  it('does not carry an unused direct compaction request into a later prompt', () => {
+    startContextTelemetryLog({ dir });
+    start();
+    recordManualCompactionTrigger('durable', 'clubhouse-session');
+    emit({ type: 'turn_started', turnId: 'ordinary-prompt', data: { trigger: 'prompt' } });
+    notice('compaction_in_progress');
+    notice('compacted');
+
+    recordManualCompactionTrigger('durable', 'clubhouse-session');
+    notice('compaction_in_progress');
+    emit({ type: 'turn_started', turnId: 'started-compaction', data: { trigger: 'prompt' } });
+    notice('compacted');
+
+    expect(records().slice(1).map(row => row.compactionTrigger)).toEqual([null, 'manual']);
+  });
+
   it('resets age on clear, replaces the tracked session, closes on sleep, and forgets fallback', () => {
     startContextTelemetryLog({ dir, intervalMs: 100 });
     start(undefined, undefined, true);
@@ -189,12 +219,66 @@ describe('context telemetry lifecycle', () => {
     vi.advanceTimersByTime(100);
     expect(fs.existsSync(dir)).toBe(false);
     settings.enabled = true;
+  settings.localRecorder = true;
+  settings.unreadableTelemetry = false;
     vi.advanceTimersByTime(100);
     expect(records()).toHaveLength(1);
     stopContextTelemetryLog();
     startContextTelemetryLog({ dir, intervalMs: 100 });
     vi.advanceTimersByTime(100);
     expect(records()).toHaveLength(1);
+  });
+});
+
+describe('context telemetry identity', () => {
+  beforeEach(() => { settings.localRecorder = false; });
+
+  it('uses a new salt immediately after the persisted local salt is deleted', () => {
+    startContextTelemetryLog({ dir });
+    start();
+    notice('conversation_reset');
+    const [initial, beforeDelete] = records();
+    const originalSalt = peekLocalSalt();
+    expect(originalSalt).toBeDefined();
+    expect(beforeDelete.agentIdHash).toBe(initial.agentIdHash);
+
+    deleteLocalSalt();
+    expect(peekLocalSalt()).toBeUndefined();
+    notice('conversation_reset');
+    const afterDelete = records()[2];
+    const replacementSalt = peekLocalSalt();
+    expect(replacementSalt).toBeDefined();
+    expect(replacementSalt).not.toBe(originalSalt);
+    expect(afterDelete.agentIdHash).not.toBe(initial.agentIdHash);
+    expect(afterDelete.projectIdHash).not.toBe(initial.projectIdHash);
+    expect(afterDelete.sessionIdHash).not.toBe(initial.sessionIdHash);
+    expect(afterDelete.agentIdHash).toBe(hashId(Buffer.from(replacementSalt!, 'base64'), 'durable'));
+  });
+
+  it('keeps a stable in-memory salt only while it cannot persist one', () => {
+    fs.writeFileSync(userData, 'blocks directory creation');
+    startContextTelemetryLog({ dir });
+    start();
+    notice('conversation_reset');
+    const [first, second] = records();
+    expect(peekLocalSalt()).toBeUndefined();
+    expect(second.agentIdHash).toBe(first.agentIdHash);
+
+    fs.unlinkSync(userData);
+    notice('conversation_reset');
+    expect(peekLocalSalt()).toBeDefined();
+    const third = records()[2];
+    expect(third.agentIdHash).not.toBe(first.agentIdHash);
+    notice('conversation_reset');
+    expect(records()[3].agentIdHash).toBe(third.agentIdHash);
+  });
+
+  it('keeps recording if telemetry settings cannot be read', () => {
+    settings.unreadableTelemetry = true;
+    startContextTelemetryLog({ dir });
+    start();
+    expect(records()).toHaveLength(1);
+    expect(peekLocalSalt()).toBeDefined();
   });
 });
 
