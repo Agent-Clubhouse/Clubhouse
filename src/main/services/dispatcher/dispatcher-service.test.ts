@@ -521,6 +521,18 @@ describe('turning it on', () => {
 
   it('defaults Dispatcher instructions to artifacts, checks artifact_list first, and covers comment threads', () => {
     for (const phrase of [
+      'shared collaboration space, not mandatory',
+      'Handle routine work in the background',
+      'don\'t over-surface them unnecessarily',
+      '**Artifacts:** visual, interactive collaboration',
+      '**Browser:** discovering and exploring sites together',
+      'never by driving app windows or external browser control',
+      '**Terminal:** collaborative helper space',
+      'ordinary non-collaborative commands in background shells',
+      '**Files & Changes:** predominantly for code review, diffs and content preview',
+      'not forced on users who prefer outcomes only',
+      'Your panel has **Browser and Artifacts only**',
+      'Helpers and other agents keep their own full panels (Files, Changes, Terminal, Browser and Artifacts)',
       'Default to creating or updating an artifact',
       'Check `artifact_list` first',
       'passing its `artifactId` to `artifact_show` to publish a new version',
