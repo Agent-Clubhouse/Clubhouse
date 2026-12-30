@@ -30,9 +30,11 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
   const [commentMode, setCommentMode] = useState(false);
   const [observation, setObservation] = useState<AgentArtifactObservation | null>(null);
   const [activePinId, setActivePinId] = useState<string | null>(null);
-  const [targets, setTargets] = useState<AgentArtifactMentionTarget[]>([]);
+  const [targets, setTargets] = useState<AgentArtifactMentionTarget[] | null>(null);
   const [draft, setDraft] = useState(0);
   const [notice, setNotice] = useState('');
+  // Bumped whenever open cards are dismissed, so a late preview cannot bring one back.
+  const cardSession = useRef(0);
   const pinRequest = useRef(0);
   const appliedPins = useRef(0);
   const dispatcherName = useDispatcherStore(s => s.state?.config?.name);
@@ -125,6 +127,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
         if (cancelled) return;
         if (next.documentGeneration !== generation.current) {
           generation.current = next.documentGeneration;
+          cardSession.current += 1;
           setObservation(null);
           setPreview(null);
         }
@@ -172,17 +175,17 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
   useEffect(() => {
     if (!composing || !active) return;
     let cancelled = false;
+    setTargets(null);
     void api.mentionTargets().then(value => { if (!cancelled) setTargets(value); }, () => {
-      // telemetry-exempt: without targets a comment still goes to the artifact's own agent.
-      if (!cancelled) setTargets([]);
+      // telemetry-exempt: targets stay unknown, and the review says so when it matters.
     });
     return () => { cancelled = true; };
   }, [api, active, composing]);
 
-  const run = async (action: (id: string) => Promise<void>) => {
+  const run = async (action: (id: string, live: () => boolean) => Promise<void>) => {
     if (!view || busy || consentPending) return;
-    const id = view; setBusy(true); setError('');
-    try { await action(id); }
+    const id = view, session = cardSession.current; setBusy(true); setError('');
+    try { await action(id, () => currentView.current === id && cardSession.current === session); }
     catch (failure) {
       // telemetry-exempt: confirmation can fail closed on stale data or stopped runtime. The error's own text is never shown.
       if (currentView.current === id) {
@@ -196,16 +199,16 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
       }
     } finally { if (currentView.current === id) setBusy(false); }
   };
-  const closeCard = () => { setPreview(null); setObservation(null); setActivePinId(null); setNotice(''); };
+  const closeCard = () => { cardSession.current += 1; setPreview(null); setObservation(null); setActivePinId(null); setNotice(''); };
   const openPin = (id: string) => { closeCard(); setError(''); setActivePinId(id); };
-  const review = (text: string, options?: AgentArtifactCommentOptions): Promise<void> => run(async id => {
+  const review = (text: string, options?: AgentArtifactCommentOptions): Promise<void> => run(async (id, live) => {
     setNotice('');
     const extra: [AgentArtifactCommentOptions?] = options ? [options] : [];
     const value = activePinId ? await api.previewReply(id, activePinId, text, ...extra)
       : observation ? await api.previewComment(id, observation.token, text, ...extra) : null;
-    if (value && currentView.current === id) setPreview(value);
+    if (value && live()) setPreview(value);
   });
-  const confirm = (): Promise<void> => run(async id => {
+  const confirm = (): Promise<void> => run(async (id, live) => {
     if (!preview) return;
     const result = await api.confirm(preview.token) as AgentArtifactConfirmResult | undefined;
     if (currentView.current !== id) return;
@@ -214,7 +217,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     const updated = await loadPins(id).catch((): null => null); // telemetry-exempt: pins are read again when next shown.
     if (currentView.current !== id) return;
     setPreview(null); setObservation(null); setNotice(problems); setDraft(value => value + 1);
-    if (activePinId) return;
+    if (activePinId || !live()) return;
     setCommentMode(false);
     const saved = result?.threadId;
     if (problems && saved && updated?.some(pin => pin.id === saved)) setActivePinId(saved);
@@ -277,14 +280,15 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
       : !artifacts.length ? <div className="flex-1 flex items-center justify-center p-4"><EmptyState title="No artifacts yet" description="Your agent can publish a folder with artifact_show." /></div> : <>
       {(status?.dirty || commentMode) && <div className="flex items-center gap-2 px-3 py-1 text-xs border-b border-surface-0 text-ctp-subtext0">
         {commentMode && <span>{pins.length ? 'Click the artifact to add a comment, or a number to open one.' : 'Click the artifact to add a comment.'}</span>}
-        {status?.dirty && <button type="button" className={panelButton + ' ml-auto'} disabled={busy || !!consentPending || composing || !!preview} onClick={() => void run(async id => { const value = await api.previewChanges(id); if (currentView.current === id) setPreview(value); })}>Send changes</button>}
+        {status?.dirty && <button type="button" className={panelButton + ' ml-auto'} disabled={busy || !!consentPending || composing || !!preview} onClick={() => void run(async (id, live) => { const value = await api.previewChanges(id); if (live()) setPreview(value); })}>Send changes</button>}
       </div>}
-      <div ref={viewport} role="group" aria-label="Artifact surface" className={`relative flex-1 min-h-0 min-w-0 overflow-hidden ${commentMode ? 'cursor-crosshair' : ''}`}
+      {/* Its own stacking context, so cards and markers stay under the toolbar's menus. */}
+      <div ref={viewport} role="group" aria-label="Artifact surface" className={`relative isolate z-0 flex-1 min-h-0 min-w-0 overflow-hidden ${commentMode ? 'cursor-crosshair' : ''}`}
         onClick={event => {
           if (!frame || !commentMode || menu || composing || preview || (event.target as Element).closest('[data-artifact-overlay]')) return;
           const coordinates = point(event);
           if (!coordinates) return;
-          void run(async id => { const value = await api.observe(id, coordinates.x, coordinates.y); if (currentView.current === id) setObservation(value); });
+          void run(async (id, live) => { const value = await api.observe(id, coordinates.x, coordinates.y); if (live()) setObservation(value); });
         }}>
         {frame && <img src={frame.image} alt="Artifact rendered in an isolated sandbox" draggable={false} className="w-full h-full object-cover object-left-top pointer-events-none" />}
         {!view && !error && <p className="p-4">Opening isolated artifact…</p>}

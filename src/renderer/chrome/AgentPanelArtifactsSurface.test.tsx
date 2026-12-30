@@ -415,6 +415,45 @@ describe('trusted artifact surface', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
       expect(screen.queryByRole('status')).toBeNull();
     });
+    it('keeps the card in a stacking context below an open toolbar menu', async () => {
+      vi.mocked(api.status).mockResolvedValue({ ...status, hasRemoteUrls: true });
+      vi.mocked(api.pins).mockResolvedValue([pin]);
+      await openFromMenu();
+      fireEvent.click(screen.getByRole('button', { name: 'Remote content' })); await settle();
+      const surface = screen.getByRole('group', { name: 'Artifact surface' });
+      const header = screen.getByRole('banner');
+      expect(surface).toContainElement(screen.getByRole('dialog', { name: 'Comment · v2' }));
+      expect(header).toContainElement(screen.getByText(/External scripts can read and change/));
+      expect(surface).toHaveClass('relative', 'isolate', 'z-0'); expect(surface).not.toContainElement(header);
+      expect(header).toHaveClass('relative', 'z-raised');
+    });
+    it.each(['previewComment', 'previewReply', 'observe'] as const)('ignores a %s that resolves after consent is revoked', async method => {
+      vi.mocked(api.status).mockResolvedValue({ ...status, hasRemoteUrls: true });
+      vi.mocked(api.pins).mockResolvedValue([pin]);
+      let release!: () => void;
+      const hold = <T,>(value: T) => new Promise<T>(done => { release = () => done(value); });
+      const late = { token: 'late', kind: 'comment' as const, payload: 'late payload', expiresAt: 60000 };
+      if (method === 'observe') vi.mocked(api.observe).mockImplementation(() => hold({ token: 'late', anchor, documentGeneration: 'document' }));
+      else vi.mocked(api[method]).mockImplementation(() => hold(late));
+      render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
+      fireEvent.click(screen.getByRole('button', { name: 'Remote content' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: /Allow remote/ })); await settle();
+      fireEvent.click(screen.getByRole('button', { name: 'Comment' })); await settle(); await capture();
+      if (method === 'previewReply') { fireEvent.click(screen.getByRole('button', { name: 'Open comment 1' })); await settle(); await reviewReply('Hi'); }
+      else {
+        fireEvent.click(screen.getByRole('group', { name: 'Artifact surface' }), { clientX: 50, clientY: 60 }); await settle();
+        if (method === 'previewComment') {
+          fireEvent.change(screen.getByRole('textbox', { name: 'Comment text' }), { target: { value: 'Hi' } });
+          fireEvent.click(screen.getByRole('button', { name: 'Review comment' })); await settle();
+        }
+      }
+      expect(api[method]).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole('button', { name: 'Remote content' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: /Allow remote/ })); await settle();
+      expect(api.consent).toHaveBeenLastCalledWith('owned-view', false);
+      await act(async () => { release(); }); await settle();
+      expect(screen.queryByRole('dialog')).toBeNull(); expect(screen.queryByText('late payload')).toBeNull();
+    });
     it('explains an ambiguous name and keeps the draft', async () => {
       vi.mocked(api.pins).mockResolvedValue([pin]);
       vi.mocked(api.previewReply).mockRejectedValue(new Error("Error invoking remote method 'x': Error: agent-artifact:ambiguous"));

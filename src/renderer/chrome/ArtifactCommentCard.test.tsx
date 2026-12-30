@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { AgentArtifactDeliveryStatus, AgentArtifactMentionTarget, AgentArtifactPin } from '../../shared/agent-artifact-types';
 import {
-  ArtifactCommentCard, ArtifactPinMarkers, cardPosition, deliveryNotice, frameScale, livePicks, mentionQuery, movePicks,
+  ArtifactCommentCard, ArtifactPinMarkers, cardPosition, deliveryNotice, frameScale, livePicks, mentionQuery, movePicks, recipientLine,
   type ArtifactCommentCardProps,
 } from './ArtifactCommentCard';
 
@@ -168,6 +168,28 @@ describe('thread and review', () => {
     expect(screen.queryByRole('textbox')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('recipient line', () => {
+  it('names an unresolved duplicate instead of dropping it, unless a pick settles it', () => {
+    expect(recipientLine('@Navi @Scout', targets, [], false)).toBe('To Navi. Not sent to @Scout: more than one agent has that name.');
+    expect(recipientLine('@Scout', targets, [], false)).toMatch(/^To nobody yet\. Not sent to @Scout/);
+    expect(recipientLine('@Scout', targets, ['scout-b'], false)).toBe('To Scout (Beta)');
+    expect(recipientLine('Look', targets, [], true)).toBe('To Navi');
+  });
+  it('claims the artifact agent only when that is certain', () => {
+    expect(recipientLine('Look', targets, [], false)).toBe('To this artifact’s agent');
+    expect(recipientLine('Look', null, [], false)).toBe('To this artifact’s agent');
+    expect(recipientLine('Ask @Navi', null, [], false)).not.toContain('this artifact’s agent');
+  });
+  it('is shown in the review', () => {
+    const props = show({ targets: null });
+    type('Ask @Navi');
+    fireEvent.click(screen.getByRole('button', { name: 'Review comment' }));
+    props.update({ targets: null, preview: { token: 't', kind: 'comment', payload: 'exact', expiresAt: 1 } });
+    expect(screen.getByText(/recipients aren’t known/)).toBeInTheDocument();
+    expect(screen.queryByText(/this artifact’s agent/)).toBeNull();
   });
 });
 

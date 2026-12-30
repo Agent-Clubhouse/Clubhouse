@@ -107,11 +107,23 @@ export function deliveryNotice(deliveries: readonly AgentArtifactDeliveryOutcome
   return `Comment saved. ${lines.join(' ')}`;
 }
 
+/** Who the reviewed text goes to, following the host's routing rules. Says so when that is not known. */
+export function recipientLine(text: string, targets: readonly AgentArtifactMentionTarget[] | null, mentions: readonly string[], toDispatcher: boolean): string {
+  if (!targets) return /@\S/.test(text) ? 'Couldn’t load the agent list, so the recipients aren’t known.' : 'To this artifact’s agent';
+  const parsed = parseArtifactMentionsDetailed(text, targets);
+  const chosen = targets.filter(target => mentions.includes(target.agentId) || (toDispatcher && target.kind === 'dispatcher'));
+  const settled = new Set(chosen.map(target => target.name.trim().toLowerCase()));
+  const unclear = parsed.ambiguousNames.filter(name => !settled.has(name.toLowerCase()));
+  const names = targets.filter(target => chosen.includes(target) || parsed.agentIds.includes(target.agentId)).map(targetName);
+  const to = names.length ? `To ${names.join(', ')}` : unclear.length ? 'To nobody yet' : 'To this artifact’s agent';
+  return unclear.length ? `${to}. Not sent to ${unclear.map(name => `@${name}`).join(', ')}: more than one agent has that name.` : to;
+}
+
 const primary = 'px-2 py-1 rounded bg-ctp-accent text-ctp-on-accent hover:opacity-90 disabled:opacity-50 focus-ring';
 
-function Composer({ reply, targets, dispatcherName, busy, hidden, onReview, onCancel }: {
-  reply: boolean; targets: readonly AgentArtifactMentionTarget[]; dispatcherName?: string; busy: boolean; hidden: boolean;
-  onReview(text: string, options: AgentArtifactCommentOptions | undefined, recipients: string[]): void; onCancel(): void;
+function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, onReview, onCancel }: {
+  reply: boolean; targets: readonly AgentArtifactMentionTarget[] | null; dispatcherName?: string; busy: boolean; hidden: boolean;
+  onReview(text: string, options: AgentArtifactCommentOptions | undefined, recipients: string): void; onCancel(): void;
 }) {
   const [text, setText] = useState('');
   const [picks, setPicks] = useState<PickedMention[]>([]);
@@ -122,6 +134,7 @@ function Composer({ reply, targets, dispatcherName, busy, hidden, onReview, onCa
   const field = useRef<HTMLTextAreaElement>(null);
   const nextCaret = useRef<number | null>(null);
   const listId = useId();
+  const targets = loaded ?? [];
   const dispatcher = targets.find(target => target.kind === 'dispatcher');
   const label = reply ? 'Reply text' : 'Comment text';
 
@@ -164,10 +177,9 @@ function Composer({ reply, targets, dispatcherName, busy, hidden, onReview, onCa
   const review = () => {
     const mentions = [...new Set(livePicks(picks, text).map(pick => pick.agentId))];
     const toDispatcher = assign && !!dispatcher;
-    const ids = new Set([...parseArtifactMentionsDetailed(text, targets).agentIds, ...mentions, ...(toDispatcher ? [dispatcher.agentId] : [])]);
     onReview(text, mentions.length || toDispatcher
       ? { ...(mentions.length ? { mentions } : {}), ...(toDispatcher ? { assignToDispatcher: true } : {}) } : undefined,
-    targets.filter(target => ids.has(target.agentId)).map(targetName));
+    recipientLine(text, loaded, mentions, toDispatcher));
   };
 
   return <div hidden={hidden} className="space-y-1.5">
@@ -227,7 +239,8 @@ export interface ArtifactCommentCardProps {
   anchor?: AgentArtifactAnchor;
   pin?: AgentArtifactPin;
   frame: Size | null;
-  targets: readonly AgentArtifactMentionTarget[];
+  /** Null while loading or when the list could not be read. */
+  targets: readonly AgentArtifactMentionTarget[] | null;
   dispatcherName?: string;
   preview: AgentArtifactConfirmation | null;
   busy: boolean;
@@ -245,7 +258,7 @@ export function ArtifactCommentCard({ anchor, pin, frame, targets, dispatcherNam
   const layer = useRef<HTMLDivElement>(null);
   const card = useRef<HTMLDivElement>(null);
   const [container, size] = useSizes(layer, card);
-  const [reviewed, setReviewed] = useState<{ text: string; recipients: string[] }>({ text: '', recipients: [] });
+  const [reviewed, setReviewed] = useState({ text: '', recipients: '' });
   const changes = preview?.kind === 'send-changes';
   const title = changes ? 'Send changes' : pin ? `Comment · v${pin.version}` : 'New comment';
   const excerpt = anchorDisplaySummary(anchor, 80);
@@ -271,7 +284,7 @@ export function ArtifactCommentCard({ anchor, pin, frame, targets, dispatcherNam
       {preview && <>
         {!changes && <>
           <p className="whitespace-pre-wrap break-words">{reviewed.text}</p>
-          <p className="break-words text-ctp-subtext0">To {reviewed.recipients.length ? reviewed.recipients.join(', ') : 'this artifact’s agent'}</p>
+          <p className="break-words text-ctp-subtext0">{reviewed.recipients}</p>
         </>}
         <p className="text-ctp-subtext0">Untrusted artifact content. Review the exact message before sending.</p>
         {preview.image && <img src={preview.image} alt="Native cropped preview of comment anchor" className="max-h-24 max-w-full rounded border border-surface-1" />}
