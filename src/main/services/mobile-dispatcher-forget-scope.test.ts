@@ -12,7 +12,22 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-const h = vi.hoisted(() => ({ base: '', enabled: false, switches: 0, onRm: null as null | ((target: string) => Promise<void>) }));
+const h = vi.hoisted(() => ({
+  base: '', enabled: false, switches: 0, newsReadFailures: 0,
+  onRm: null as null | ((target: string) => Promise<void>),
+}));
+
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  const readFileSync = (file: fs.PathOrFileDescriptor, options?: Parameters<typeof actual.readFileSync>[1]) => {
+    if (file === path.join(h.base, 'dispatcher-news.json') && h.newsReadFailures > 0) {
+      h.newsReadFailures--;
+      throw Object.assign(new Error('News temporarily unreadable'), { code: 'EIO' });
+    }
+    return actual.readFileSync(file, options);
+  };
+  return { ...actual, readFileSync, default: { ...actual, readFileSync } };
+});
 
 vi.mock('fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs/promises')>();
@@ -78,7 +93,7 @@ function intact(): void {
 }
 
 beforeEach(async () => {
-  h.enabled = false; h.switches = 0; h.onRm = null;
+  h.enabled = false; h.switches = 0; h.onRm = null; h.newsReadFailures = 0;
   await _resetDispatcherNewsForTesting();
   fs.rmSync(h.base, { recursive: true, force: true });
   fs.mkdirSync(h.base, { recursive: true });
@@ -97,6 +112,64 @@ describe('a phone\'s Forget everything is bound to everything it erases (#4663)'
     expect(await refusal(forgetDispatcherFromPhone(token, PHONE, allow))).toMatchObject({ code: 'stale_state', statusCode: 409 });
     intact();
     expect(heldNews()).toHaveLength(2);
+  });
+
+  it.each([false, true])('withholds only Forget everything while news is unreadable (enabled: %s)', async (enabled) => {
+    h.enabled = enabled;
+    write(newsFile(), '{damaged');
+    const readSettings = async () => {
+      if (!enabled) return (await buildForgetConfirmation(PHONE))!.expectedState;
+      const settings = (await buildDispatcherSettings(PHONE))!;
+      expect(settings.clearChat.expectedState).toMatch(/^[0-9a-f]{64}$/);
+      return settings.forgetEverything.expectedState;
+    };
+    // Both preview reads and both command validation reads fail. A third
+    // read in the reset would recover these same bytes into a new copy.
+    h.newsReadFailures = 4;
+    const preview = await readSettings();
+    const authorize = vi.fn(allow);
+    await expect(forgetDispatcherFromPhone(preview ?? 'unconfirmed', PHONE, authorize))
+      .rejects.toMatchObject({ code: 'stale_state', statusCode: 409 });
+    expect(preview).toBeNull();
+    expect(authorize).not.toHaveBeenCalled();
+    expect(h.newsReadFailures).toBe(0);
+    expect(fs.readFileSync(newsFile(), 'utf8')).toBe('{damaged');
+    expect(fs.readdirSync(h.base).filter((name) => name.startsWith('dispatcher-news.json.corrupt-'))).toEqual([]);
+    expect(fs.existsSync(path.join(memory(), 'topics', 'release.md'))).toBe(true);
+
+    const renewed = await readSettings();
+    expect(renewed).toMatch(/^[0-9a-f]{64}$/);
+    const copies = fs.readdirSync(h.base).filter((name) => name.startsWith('dispatcher-news.json.corrupt-'));
+    expect(copies).toHaveLength(1);
+    expect(fs.readFileSync(inBase(copies[0]), 'utf8')).toBe('{damaged');
+    expect(await forgetDispatcherFromPhone(renewed!, PHONE, allow)).toEqual({ removed: 4, heldNews: 0 });
+    expect(fs.existsSync(inBase(copies[0]))).toBe(false);
+  });
+
+  it('includes normal held news when a preview read recovers on retry', async () => {
+    h.newsReadFailures = 1;
+    const token = await offToken();
+    expect(token).toMatch(/^[0-9a-f]{64}$/);
+    expect(h.newsReadFailures).toBe(0);
+    intact();
+    expect(await forgetDispatcherFromPhone(token, PHONE, allow)).toEqual({ removed: 3, heldNews: 1 });
+  });
+
+  it('refuses a prior confirmation while news is unreadable, then requires a fresh one for changed news', async () => {
+    const token = await offToken();
+    const changed = [{ text: 'Deploy done.', at: 2 }];
+    await holdNews(changed);
+    h.newsReadFailures = 2;
+    const authorize = vi.fn(allow);
+    await expect(forgetDispatcherFromPhone(token, PHONE, authorize))
+      .rejects.toMatchObject({ code: 'stale_state', statusCode: 409 });
+    expect(authorize).not.toHaveBeenCalled();
+    expect(h.newsReadFailures).toBe(0);
+    intact();
+    expect(heldNews()).toEqual(changed);
+    await expect(forgetDispatcherFromPhone(token, PHONE, authorize)).rejects.toMatchObject({ code: 'stale_state' });
+    expect(await forgetDispatcherFromPhone(await offToken(), PHONE, authorize)).toEqual({ removed: 3, heldNews: 1 });
+    expect(authorize).toHaveBeenCalledOnce();
   });
 
   it('refuses a confirmation read before only the old notes changed', async () => {

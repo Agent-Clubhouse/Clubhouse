@@ -146,10 +146,11 @@ async function forgetTargets() {
  * moves on any write and can't be set back) and the news held for the next
  * check-in. A phone's Forget everything confirmation is bound to it, so one
  * read before any of that changed (memory, notes, an archive, held news) no
- * longer confirms erasing it. Never throws: a missing target reads as absent,
- * and one that couldn't be looked at as present.
+ * longer confirms erasing it. A missing target reads as absent. Return null
+ * while news is still unreadable, since a later read could recover held news
+ * or set aside a damaged copy outside the confirmed scope.
  */
-export async function forgetScopeFingerprint(): Promise<string> {
+export async function forgetScopeFingerprint(): Promise<string | null> {
   // Start loading news now so a transient read failure can be retried after the walk.
   heldNews();
   const { targets, stranded, listCopies, unreadable } = await forgetTargets();
@@ -186,9 +187,9 @@ export async function forgetScopeFingerprint(): Promise<string> {
   // between sampling the latest reports and finishing the digest.
   if (!wasLoaded && cachedHeldNews().loaded) copies = await listCopies();
   const { loaded, held } = cachedHeldNews();
+  if (!loaded) return null;
   for (const { file, stat } of copies) add('file', file, '', stat.size, stat.mtimeMs, stat.ctimeMs);
   for (const { path: where, error } of unreadable) add('unreadable', where, (error as NodeJS.ErrnoException)?.code ?? null);
-  if (!loaded) add('unreadable', getNewsStatePath());
   add('held', held);
   return hash.digest('hex');
 }
