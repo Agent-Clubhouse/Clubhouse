@@ -92,7 +92,7 @@ vi.mock('./agent-folder-review', () => ({
     capture?: (witness: import('./agent-folder-review').LinkedWorktreeWitness) => void) => {
     if (!config.worktreePath || !dirs.has(config.worktreePath)) return 'missing';
     if (!config.branch) return 'plain';
-    capture?.({ evidence: 'checkout', assertCurrent: () => {}, assertRepositoryCurrent: () => {} });
+    capture?.({ evidence: 'checkout', indexPath: '/repo/index', assertCurrent: () => {}, assertRepositoryCurrent: () => {} });
     return 'git';
   },
   reviewPlainAgentFolder: async (folder: string) => ({

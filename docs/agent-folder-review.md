@@ -29,3 +29,11 @@ Clubhouse checks for interrupted agent creation when it first loads each project
 If a one-time call summary helper cannot be removed, it may still count toward the helper limit. Check the helper list for a name starting with `call-summary-`. Clubhouse records a warning in the local diagnostic log without the folder name or call details.
 
 If removing a parent is blocked by a helper, review the named helper and back up the reported items first. Force disposal still holds a plain helper with unverified files or an interrupted checkout that needs review. Use **Keep helpers** if available and you want those helpers to remain as agents, or retry the parent removal after the helper's review succeeds.
+
+## Forced deletion in a reviewed batch
+
+When you approve a Dispatcher `delete_agents` item with `force`, Git removes the checkout without checking it for work. Clubhouse therefore records the files while it reads the checkout for the last time, and compares them again immediately before it asks Git to remove the folder. This applies to the agent and to each helper removed with it. If something changed, Clubhouse keeps that folder, its branch and its agent record. Helpers removed before the change was found stay removed. Review the agents again to continue.
+
+The comparison covers tracked files, staged changes, the Git index, untracked files and empty folders. Files with uncommitted or untracked changes are compared by content. Other files are compared by size, permissions and timestamps only, so a same-size edit within the file system's timestamp precision can be missed. Ignored files are not protected. The check is not atomic: a change made after the removal has been handed to Git is not detected.
+
+Clubhouse keeps the folder if it can't check all of it. That includes more than 32,768 files and folders, more than 64 MB of changed or untracked content, an index larger than 64 MB, a check that takes longer than 10 seconds, a file name that contains a backslash or isn't valid UTF-8, and a tracked folder replaced by a link. Ignored files inside an untracked folder count toward the first limit. Keep the folder (`worktree: keep`), or move the large or unneeded items out of it and request the deletion again. Another program that rewrites the Git index during the check also stops the removal; request the deletion again once it has finished.

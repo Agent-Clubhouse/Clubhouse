@@ -897,17 +897,23 @@ async function removeAgentWorktreeFiles(
     let submitted = false;
     try {
       await stepUnderFlow('clubhouse.git.worktree_remove', async () => {
-        if (reviewed) {
-          await checkDeleteReviewCheckout(projectPath, agentId, pinned, () => assertDeleteReview(projectPath, agentId));
-        }
+        const force = deleteReviewForceAllowed();
+        // Git checks nothing under --force, so a reviewed forced removal holds the files its approval read.
+        const files = reviewed
+          ? await checkDeleteReviewCheckout(projectPath, agentId, pinned, force, () => assertDeleteReview(projectPath, agentId))
+          : undefined;
         // One --force still honors locks. Otherwise Git checks for changes, including untracked files.
-        const args = deleteReviewForceAllowed()
+        const args = force
           ? ['worktree', 'remove', '--force', '--', worktreePath]
           : ['-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', '--', worktreePath];
-        pinned.assertCurrent();
+        const assertUnchanged = () => {
+          pinned.assertCurrent();
+          files?.assertCurrent();
+        };
+        assertUnchanged();
         noteDeleteReviewEffect();
         // The synchronous observer can run code before Git sees the path.
-        pinned.assertCurrent();
+        assertUnchanged();
         if (patch) patch.removalAttempted = true;
         submitted = true;
         await execGitFileAsync(args, gitRoot);

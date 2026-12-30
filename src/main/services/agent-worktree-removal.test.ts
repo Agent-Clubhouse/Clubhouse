@@ -450,7 +450,7 @@ describe('removeAgentWorktree', () => {
       if (!agent.worktreePath) return 'missing';
       if (agent.controllerHelper && !agent.targetProjectPath && !agent.branch) return 'plain';
       capture?.({
-        evidence: 'checkout', assertCurrent: folderReviewMocks.assertCheckoutCurrent,
+        evidence: 'checkout', indexPath: '/repo/index', assertCurrent: folderReviewMocks.assertCheckoutCurrent,
         assertRepositoryCurrent: folderReviewMocks.assertRepositoryCurrent,
       });
       return 'git';
@@ -753,7 +753,7 @@ describe('removeAgentWorktree', () => {
       folderReviewMocks.agentFolderKind.mockImplementation(async (_root, _agent, _purpose, capture?: (value: LinkedWorktreeWitness) => void) => {
         order.push('classify');
         capture?.({
-          evidence: 'checkout', assertCurrent: () => { order.push('identity'); },
+          evidence: 'checkout', indexPath: '/repo/index', assertCurrent: () => { order.push('identity'); },
           assertRepositoryCurrent: () => { order.push('repository'); },
         });
         return 'git';
@@ -785,6 +785,8 @@ describe('removeAgentWorktree', () => {
 
     it('refuses before the effect when the checkout changes inside the telemetry step', async () => {
       mocks.hasDeleteReview.mockReturnValue(true);
+      // A forced review would also need the files its approval read, which this mocked approval never does.
+      mocks.deleteReviewForceAllowed.mockReturnValue(false);
       const changed = new FolderInspectionRefusal(folderReviewMocks.WORKTREE_CHANGED);
       mocks.stepUnderFlow.mockImplementation(async (_name, run) => {
         await Promise.resolve();
