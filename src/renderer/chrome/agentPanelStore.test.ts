@@ -1,5 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_PANEL, PANEL_STORAGE_KEY, loadAgentPanels, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
+import {
+  DEFAULT_PANEL,
+  PANEL_STORAGE_KEY,
+  cleanTabFallbackTitle,
+  loadAgentPanels,
+  panelScopeKey,
+  resolveBrowserTabUrl,
+  sanitizeBrowserTabTitle,
+  useAgentPanelStore,
+} from './agentPanelStore';
 const scope = { hostId: 'host', projectId: 'project', agentId: 'agent' };
 beforeEach(() => { localStorage.clear(); useAgentPanelStore.setState({ panels: {}, activeScope: null }); });
 describe('agent panel preferences', () => {
@@ -8,6 +17,35 @@ describe('agent panel preferences', () => {
     useAgentPanelStore.getState().update(scope, { innerTabs: { artifacts: { activeTab: id, tabs: [{ id, title: id, artifactId: id }] } } });
     expect(loadAgentPanels()[panelScopeKey(scope)].innerTabs.artifacts?.tabs[0]).toMatchObject({ id, title: 'Artifact' });
   });
+  it('persists and restores browser tab url separately from title while staying backward compatible', () => {
+    useAgentPanelStore.getState().update(scope, {
+      innerTabs: {
+        browser: {
+          activeTab: 'modern',
+          tabs: [
+            { id: 'modern', title: 'clubhouse - Google Search', url: 'https://www.google.com/search?q=clubhouse' },
+            { id: 'legacy', title: 'https://example.com/legacy' },
+            { id: 'blank', title: 'Browser 1' },
+            { id: 'corrupt', title: 'https://bank.example/', url: 'javascript:alert(1)' },
+          ],
+        },
+      },
+    });
+    const restored = loadAgentPanels()[panelScopeKey(scope)].innerTabs.browser?.tabs;
+    expect(restored?.[0]).toMatchObject({ id: 'modern', title: 'clubhouse - Google Search', url: 'https://www.google.com/search?q=clubhouse' });
+    expect(restored?.[1]).toMatchObject({ id: 'legacy', title: 'https://example.com/legacy' });
+    expect(restored?.[1].url).toBeUndefined();
+    expect(restored?.[3].url).toBe('');
+    expect(resolveBrowserTabUrl(restored![0])).toBe('https://www.google.com/search?q=clubhouse');
+    expect(resolveBrowserTabUrl(restored![1])).toBe('https://example.com/legacy');
+    expect(resolveBrowserTabUrl(restored![2])).toBe('');
+    expect(resolveBrowserTabUrl(restored![3])).toBe('');
+    expect(sanitizeBrowserTabTitle('  Hello\u202E\n\t\u0007\u200BWorld  ')).toBe('Hello World');
+    expect(cleanTabFallbackTitle('x'.repeat(250))).toHaveLength(200);
+    expect(Array.from(sanitizeBrowserTabTitle(`${'x'.repeat(199)}🚀z`))).toHaveLength(200);
+    expect(sanitizeBrowserTabTitle(`${'x'.repeat(199)}🚀z`).endsWith('🚀')).toBe(true);
+  });
+
   it('opens a fixed surface, changes surfaces, and closes on the active rail toggle', () => {
     const store = useAgentPanelStore.getState();
     store.toggle(scope, 'browser');

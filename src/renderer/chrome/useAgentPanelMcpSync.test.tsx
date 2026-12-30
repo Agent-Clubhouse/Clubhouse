@@ -39,7 +39,7 @@ it.each([{ follow: true, dispatcher: false }, { follow: false, dispatcher: false
  expect(state.surface).toBe(follow ? 'browser' : dispatcher ? 'artifacts' : 'files');
  expect(state.changed.browser).toBe(!follow);
  expect(useAgentPanelStore.getState().liveBrowserTabs[targetKey]).toEqual([state.innerTabs.browser?.tabs[0].id]);
- expect(state.innerTabs.browser?.tabs[0]).toMatchObject({ title: request.url, changed: !follow });
+ expect(state.innerTabs.browser?.tabs[0]).toMatchObject({ title: request.url, url: request.url, changed: !follow });
  const view = render(<AgentPanelBrowserSurface scope={targetScope} />);
  expect(view.container.querySelector('webview')?.getAttribute('src')).toBe(request.url);
  expect(window.clubhouse.agentPanel.publish).toHaveBeenCalledWith(targetScope.agentId, expect.objectContaining({ surface: state.surface }), 1);
@@ -52,6 +52,29 @@ it('hydrates queued close before publishing renderer state', async () => {
  await waitFor(() => expect(useAgentPanelStore.getState().panels[key].open).toBe(false));
  expect(window.clubhouse.agentPanel.publish).toHaveBeenCalledWith(scope.agentId, expect.objectContaining({ open: false }), 1);
 });
+it('reuses an existing browser tab matched by url without overwriting its page title on pane_open', async () => {
+ const url = 'https://example.com/existing';
+ useAgentPanelStore.getState().update(scope, {
+  follow: true,
+  open: true,
+  surface: 'files',
+  innerTabs: {
+   browser: {
+    activeTab: 'pane-browser-1',
+    tabs: [{ id: 'pane-browser-1', title: 'Example Domain', url }],
+   },
+  },
+ });
+ const request = validatePaneOpen({ surface: 'browser', url });
+ vi.mocked(window.clubhouse.agentPanel.sync).mockResolvedValue([{ seq: 1, request }]);
+ renderHook(() => useAgentPanelMcpSync(scope));
+ await waitFor(() => expect(useAgentPanelStore.getState().panels[key].surface).toBe('browser'));
+ const tabs = useAgentPanelStore.getState().panels[key].innerTabs.browser!.tabs;
+ expect(tabs).toHaveLength(1);
+ expect(tabs[0]).toMatchObject({ id: 'pane-browser-1', title: 'Example Domain', url, changed: false });
+ expect(useAgentPanelStore.getState().liveBrowserTabs[key]).toEqual(['pane-browser-1']);
+});
+
 it('drains live own commands and ignores other agents', async () => {
  let listener: ((command: PaneCommand) => void) | undefined;
  vi.mocked(window.clubhouse.agentPanel.onCommand).mockImplementation(callback => { listener = callback; return () => {}; });

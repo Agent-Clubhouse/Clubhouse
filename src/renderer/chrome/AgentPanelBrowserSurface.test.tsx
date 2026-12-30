@@ -4,9 +4,7 @@ import { AgentPanelBrowserSurface } from './AgentPanelBrowserSurface';
 import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
 import type { PanelBrowserState } from '../../shared/panel-browser';
 import { usePluginStore } from '../plugins/plugin-store';
-import { useChatStore } from '../stores/chatStore';
 import { openPanelBrowser } from './agentPanelBrowserBridge';
-vi.mock('./agentPanelChatBridge', () => ({ resolvePanelTarget: (scope: { agentId: string }) => ({ agentId: scope.agentId }) }));
 const scope = { hostId: 'local', projectId: 'project', agentId: 'agent' };
 const api = { registerTab: vi.fn().mockResolvedValue({}), unregisterTab: vi.fn().mockResolvedValue(undefined), unregisterAgent: vi.fn().mockResolvedValue(undefined), listState: vi.fn().mockResolvedValue([]), onStateChanged: vi.fn((_callback: (states: PanelBrowserState[]) => void) => vi.fn()), setTakeOver: vi.fn().mockResolvedValue(undefined) };
 beforeEach(() => {
@@ -21,7 +19,7 @@ beforeEach(() => {
   useAgentPanelStore.setState({ panels: {} });
   openPanelBrowser(scope, 'https://example.com');
 });
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); vi.clearAllMocks(); vi.restoreAllMocks(); });
 it('validates address navigation and blocks file URLs by default', () => {
   render(<AgentPanelBrowserSurface scope={scope} />);
   fireEvent.change(screen.getByLabelText('Address'), { target: { value: 'file:///private/test' } });
@@ -64,14 +62,193 @@ it('never exposes local guests or IPC to a remote agent', () => {
   expect(api.onStateChanged).not.toHaveBeenCalled();
 });
 
-it('pins page notes to the scoped agent and loaded URL', async () => {
-  const send = vi.spyOn(useChatStore.getState(), 'send').mockResolvedValue({} as never);
-  render(<AgentPanelBrowserSurface scope={scope} />);
-  fireEvent.click(screen.getByText('Comment'));
-  fireEvent.change(screen.getByLabelText('Page note'), { target: { value: 'Adjust the heading' } });
-  fireEvent.click(screen.getByText('Send comment'));
-  expect(send).toHaveBeenCalledWith('agent', expect.stringContaining('https://example.com\n\nAdjust the heading'));
-  send.mockRestore();
+it('omits Comments UI on the Browser tab and uses crisp icon navigation controls', () => {
+  const view = render(<AgentPanelBrowserSurface scope={scope} />);
+  expect(screen.queryByRole('button', { name: /comment/i })).toBeNull();
+  expect(screen.queryByLabelText('Page note')).toBeNull();
+  expect(screen.queryByText('Send comment')).toBeNull();
+
+  const back = screen.getByRole('button', { name: 'Back' });
+  const forward = screen.getByRole('button', { name: 'Forward' });
+  const reload = screen.getByRole('button', { name: 'Reload' });
+  for (const button of [back, forward, reload]) {
+    expect(button.querySelector('svg')).not.toBeNull();
+    expect(button.textContent).toBe('');
+  }
+  expect(back).toBeDisabled();
+  expect(forward).toBeDisabled();
+  expect(reload).toBeEnabled();
+
+  const guest = view.container.querySelector('webview')!;
+  const goBack = vi.fn();
+  const goForward = vi.fn();
+  const reloadGuest = vi.fn();
+  Object.assign(guest, {
+    canGoBack: () => true,
+    canGoForward: () => false,
+    goBack,
+    goForward,
+    reload: reloadGuest,
+  });
+  fireEvent(guest, Object.assign(new Event('did-navigate'), { url: 'https://example.com/next' }));
+  expect(back).toBeEnabled();
+  expect(forward).toBeDisabled();
+  fireEvent.click(back);
+  fireEvent.click(reload);
+  expect(goBack).toHaveBeenCalledTimes(1);
+  expect(goForward).not.toHaveBeenCalled();
+  expect(reloadGuest).toHaveBeenCalledTimes(1);
+});
+
+it('separates tab.title from tab.url and updates the tab title on page-title-updated without clobbering it on same-URL navigation', () => {
+  const view = render(<AgentPanelBrowserSurface scope={scope} />);
+  const guest = view.container.querySelector('webview')!;
+  Object.assign(guest, { getTitle: () => 'Fallback Title', getURL: () => 'https://example.com/search?q=clubhouse' });
+  fireEvent(guest, Object.assign(new Event('did-navigate'), { url: 'https://example.com/search?q=clubhouse' }));
+  let tab = useAgentPanelStore.getState().panels[panelScopeKey(scope)].innerTabs.browser!.tabs[0];
+  expect(tab).toMatchObject({ url: 'https://example.com/search?q=clubhouse', title: 'https://example.com/search?q=clubhouse' });
+
+  fireEvent(guest, Object.assign(new Event('page-title-updated'), { title: 'clubhouse\n\t - Google Search\u0007' }));
+  tab = useAgentPanelStore.getState().panels[panelScopeKey(scope)].innerTabs.browser!.tabs[0];
+  expect(tab).toMatchObject({ url: 'https://example.com/search?q=clubhouse', title: 'clubhouse - Google Search' });
+
+  // Same-URL navigate and in-page hash change must not overwrite the real title.
+  fireEvent(guest, Object.assign(new Event('did-navigate'), { url: 'https://example.com/search?q=clubhouse' }));
+  fireEvent(guest, Object.assign(new Event('did-navigate-in-page'), { url: 'https://example.com/search?q=clubhouse#top' }));
+  tab = useAgentPanelStore.getState().panels[panelScopeKey(scope)].innerTabs.browser!.tabs[0];
+  expect(tab).toMatchObject({ url: 'https://example.com/search?q=clubhouse#top', title: 'clubhouse - Google Search' });
+
+  // Navigating to a brand-new document resets the fallback title until page-title-updated fires.
+  fireEvent(guest, Object.assign(new Event('did-navigate'), { url: 'https://other.example/docs' }));
+  tab = useAgentPanelStore.getState().panels[panelScopeKey(scope)].innerTabs.browser!.tabs[0];
+  expect(tab).toMatchObject({ url: 'https://other.example/docs', title: 'https://other.example/docs' });
+});
+
+it('falls back to view.getTitle() on page-title-updated and keeps registerTab label derived from host (N1, N2)', () => {
+  const view = render(<AgentPanelBrowserSurface scope={scope} />);
+  const guest = view.container.querySelector('webview')!;
+  const longTitle = `${'A'.repeat(199)}🚀\u202E\u200B${'B'.repeat(40)}`;
+  Object.assign(guest, { getWebContentsId: () => 99, getTitle: () => longTitle, getURL: () => 'https://example.com/path?secret=1' });
+  fireEvent(guest, new Event('page-title-updated'));
+  const tab = useAgentPanelStore.getState().panels[panelScopeKey(scope)].innerTabs.browser!.tabs[0];
+  expect(Array.from(tab.title)).toHaveLength(200);
+  expect(tab.title.endsWith('🚀')).toBe(true);
+  expect(tab.title).not.toContain('\u202E');
+  expect(tab.title).not.toContain('\u200B');
+  expect(tab.url).toBe('https://example.com');
+  fireEvent(guest, new Event('dom-ready'));
+  expect(api.registerTab).toHaveBeenCalledWith(expect.objectContaining({
+    agentId: 'agent',
+    webContentsId: 99,
+    label: 'example.com',
+  }));
+});
+
+it('backfills tab.url on legacy title-only tabs when page-title-updated arrives (N3)', () => {
+  useAgentPanelStore.setState({
+    panels: {
+      [panelScopeKey(scope)]: {
+        ...DEFAULT_PANEL,
+        open: true,
+        surface: 'browser',
+        innerTabs: {
+          browser: {
+            activeTab: 'legacy',
+            tabs: [{ id: 'legacy', title: 'https://example.com/legacy' }],
+          },
+        },
+      },
+    },
+  });
+  const view = render(<AgentPanelBrowserSurface scope={scope} />);
+  const guest = view.container.querySelector('webview')!;
+  Object.assign(guest, { getTitle: () => 'Legacy Page', getURL: () => 'https://example.com/legacy' });
+  fireEvent(guest, new Event('page-title-updated'));
+  const tab = useAgentPanelStore.getState().panels[panelScopeKey(scope)].innerTabs.browser!.tabs[0];
+  expect(tab).toMatchObject({ id: 'legacy', title: 'Legacy Page', url: 'https://example.com/legacy' });
+});
+
+it('calls view.loadURL when re-entering the initial url and ignores subframe did-navigate-in-page events (N4)', () => {
+  const view = render(<AgentPanelBrowserSurface scope={scope} />);
+  const guest = view.container.querySelector('webview')!;
+  const loadURL = vi.fn().mockResolvedValue(undefined);
+  Object.assign(guest, { loadURL });
+  fireEvent(guest, Object.assign(new Event('did-navigate'), { url: 'https://other.example/docs' }));
+  expect(screen.getByLabelText('Address')).toHaveValue('https://other.example/docs');
+
+  // Subframe in-page navigation must neither overwrite tab.url nor block the tab.
+  fireEvent(guest, Object.assign(new Event('did-navigate-in-page'), { url: 'https://ads.example/#frame', isMainFrame: false }));
+  fireEvent(guest, Object.assign(new Event('did-navigate-in-page'), { url: 'file:///etc/passwd', isMainFrame: false }));
+  expect(screen.getByLabelText('Address')).toHaveValue('https://other.example/docs');
+  expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)].innerTabs.browser!.tabs[0].url).toBe('https://other.example/docs');
+  expect(screen.queryByRole('alert')).toBeNull();
+
+  // Re-entering the original src url invokes loadURL so the webview navigates back.
+  fireEvent.change(screen.getByLabelText('Address'), { target: { value: 'https://example.com' } });
+  fireEvent.click(screen.getByText('Go'));
+  expect(loadURL).toHaveBeenCalledWith('https://example.com');
+});
+
+it('sets a normalized desktop Chromium useragent attribute on webview without Clubhouse or Electron tokens', () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Clubhouse/0.44.0-beta.6 Chrome/130.0.6723.191 Electron/33.2.1 Safari/537.36',
+  );
+  const view = render(<AgentPanelBrowserSurface scope={scope} />);
+  const guest = view.container.querySelector('webview')!;
+  expect(guest.getAttribute('useragent')).toBe(
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.6723.191 Safari/537.36',
+  );
+});
+
+it('loads persisted tabs that store url separately from title and keeps legacy title-only tabs working', () => {
+  useAgentPanelStore.setState({
+    panels: {
+      [panelScopeKey(scope)]: {
+        ...DEFAULT_PANEL,
+        open: true,
+        surface: 'browser',
+        innerTabs: {
+          browser: {
+            activeTab: 'modern',
+            tabs: [
+              { id: 'modern', title: 'Example Domain', url: 'https://example.com/modern' },
+              { id: 'legacy', title: 'https://example.com/legacy' },
+            ],
+          },
+        },
+      },
+    },
+  });
+  const view = render(<AgentPanelBrowserSurface scope={scope} />);
+  const sources = Array.from(view.container.querySelectorAll('webview'), node => node.getAttribute('src'));
+  expect(sources).toEqual(['https://example.com/modern', 'https://example.com/legacy']);
+});
+
+it('matches existing tabs by url when openPanelBrowser is called after page-title-updated', () => {
+  useAgentPanelStore.setState({
+    panels: {
+      [panelScopeKey(scope)]: {
+        ...DEFAULT_PANEL,
+        open: true,
+        surface: 'browser',
+        innerTabs: {
+          browser: {
+            activeTab: 'existing',
+            tabs: [{ id: 'existing', title: 'Example Domain', url: 'https://example.com' }],
+          },
+        },
+      },
+    },
+  });
+  openPanelBrowser(scope, 'https://example.com');
+  const tabs = useAgentPanelStore.getState().panels[panelScopeKey(scope)].innerTabs.browser!.tabs;
+  expect(tabs).toHaveLength(1);
+  expect(tabs[0]).toMatchObject({ id: 'existing', title: 'Example Domain', url: 'https://example.com' });
+});
+
+it('does not leave thick colored left-border accent stripes in browser chrome', () => {
+  const view = render(<AgentPanelBrowserSurface scope={scope} />);
+  expect(view.container.innerHTML).not.toMatch(/border-l-(?:[248]|ctp-)/);
 });
 
 it.each([

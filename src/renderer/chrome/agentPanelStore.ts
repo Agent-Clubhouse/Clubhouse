@@ -1,4 +1,22 @@
-import { artifactPanelTitle } from '../../shared/agent-panel-mcp';
+import {
+  BROWSER_TAB_TITLE_MAX_LENGTH,
+  artifactPanelTitle,
+  cleanTabFallbackTitle,
+  isLegacyBrowserUrlTitle,
+  isPlaceholderBrowserTabTitle,
+  resolveBrowserTabUrl,
+  sanitizeBrowserTabTitle,
+  sanitizeBrowserTabUrl,
+} from '../../shared/agent-panel-mcp';
+export {
+  BROWSER_TAB_TITLE_MAX_LENGTH,
+  cleanTabFallbackTitle,
+  isLegacyBrowserUrlTitle,
+  isPlaceholderBrowserTabTitle,
+  resolveBrowserTabUrl,
+  sanitizeBrowserTabTitle,
+  sanitizeBrowserTabUrl,
+};
 import { isValidPluginId } from '../../shared/manifest-validator';
 import { create } from 'zustand';
 import { hasOpenModal, isTopModal } from '../components/layers';
@@ -12,7 +30,7 @@ export type PanelSurface = typeof PANEL_SURFACES[number] | `plugin:${string}`;
 export interface AgentPanelScope { hostId: string; projectId: string; agentId: string; allowedSurfaces?: readonly PanelSurface[] }
 export interface ChangedLines { startLine: number; endLine: number }
 export interface PanelFileLocation { line: number; column?: number }
-export interface PanelTab { location?: PanelFileLocation; artifactId?: string; version?: number; pendingVersion?: number; id: string; title: string; changed?: boolean; follow?: boolean; changedLines?: ChangedLines[]; revision?: number }
+export interface PanelTab { location?: PanelFileLocation; artifactId?: string; version?: number; pendingVersion?: number; id: string; title: string; url?: string; changed?: boolean; follow?: boolean; changedLines?: ChangedLines[]; revision?: number }
 export type PanelChangesScope = 'uncommitted' | 'branch' | 'turn';
 export interface SurfaceTabs { tabs: PanelTab[]; activeTab: string | null }
 export interface AgentPanelState {
@@ -95,6 +113,7 @@ export function loadAgentPanels(): Record<string, AgentPanelState> {
         if (!saved || !Array.isArray(saved.tabs)) continue;
         const tabs = saved.tabs.filter(t => t && typeof t.id === 'string' && typeof t.title === 'string')
           .map(t => ({ id: t.id, title: surface === 'artifacts' ? artifactPanelTitle(t.title) : t.title, changed: t.changed === true, follow: t.follow !== false,
+            ...(surface === 'browser' && t.url !== undefined ? { url: sanitizeBrowserTabUrl(t.url) } : {}),
             ...(surface === 'artifacts' && typeof t.artifactId === 'string' && /^[a-zA-Z0-9_-]{1,256}$/.test(t.artifactId) ? { artifactId: t.artifactId,
               ...(Number.isSafeInteger(t.version) && t.version! > 0 ? { version: t.version } : {}),
               ...(Number.isSafeInteger(t.pendingVersion) && t.pendingVersion! > 0 ? { pendingVersion: t.pendingVersion } : {}) } : {}) }));

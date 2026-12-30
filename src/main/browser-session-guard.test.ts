@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const handle = vi.fn();
+const getUserAgent = vi.fn(() => 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Clubhouse/0.44.0-beta.6 Chrome/130.0.6723.191 Electron/33.2.1 Safari/537.36');
+const setUserAgent = vi.fn();
 vi.mock('electron', () => ({
   net: { fetch: vi.fn() },
-  session: { fromPartition: vi.fn(() => ({ protocol: { handle } })) },
+  session: { fromPartition: vi.fn(() => ({ protocol: { handle }, getUserAgent, setUserAgent })) },
 }));
 vi.mock('./services/log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./browser-file-access', () => ({
@@ -31,10 +33,25 @@ describe('Browser session file:// gate (#3869)', () => {
     expect(handle).toHaveBeenCalledWith('file', expect.any(Function));
   });
 
+  it('normalizes the Browser session user agent while preserving OS and Chromium version', () => {
+    installBrowserSessionGuard();
+    expect(getUserAgent).toHaveBeenCalledTimes(1);
+    expect(setUserAgent).toHaveBeenCalledWith(
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.6723.191 Safari/537.36',
+    );
+  });
+
+  it('skips setUserAgent when the normalized user agent is empty', () => {
+    getUserAgent.mockReturnValueOnce('   ');
+    installBrowserSessionGuard();
+    expect(setUserAgent).not.toHaveBeenCalled();
+  });
+
   it('installs once per process', () => {
     installBrowserSessionGuard();
     installBrowserSessionGuard();
     expect(handle).toHaveBeenCalledTimes(1);
+    expect(setUserAgent).toHaveBeenCalledTimes(1);
   });
 
   it('is installed on app ready before the first window, so before any Browser webview can attach', () => {

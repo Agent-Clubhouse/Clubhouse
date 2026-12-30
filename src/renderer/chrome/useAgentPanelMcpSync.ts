@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { applyPaneRequest, type PaneState } from '../../shared/agent-panel-mcp';
+import { applyPaneRequest, resolveBrowserTabUrl, type PaneState } from '../../shared/agent-panel-mcp';
 import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore, type AgentPanelScope, type AgentPanelState } from './agentPanelStore';
 import { reportChromeActionFailed } from './telemetry';
 const lastAppliedSeq = new Map<string, number>();
@@ -39,7 +39,7 @@ export function useAgentPanelMcpSync(scope: AgentPanelScope | null): void {
  state = next;
  if (request?.surface === 'browser') {
  // Mirrors the tab openPane targets: the URL's tab, else the one already active.
- const tabId = request.url ? state.innerTabs.browser?.tabs.find(tab => tab.title === request.url)?.id : previousTab ?? 'browser';
+ const tabId = request.url ? state.innerTabs.browser?.tabs.find(tab => resolveBrowserTabUrl(tab) === request.url)?.id : previousTab ?? 'browser';
  if (tabId) browserTabs.push(tabId);
  }
  through = command.seq;
