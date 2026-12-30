@@ -157,7 +157,8 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
       const experimentalGradients = experimental ? isGraduatedFlagOn(experimental, 'themeGradients') : previous.experimentalGradients;
       // localStorage is shared with the main window: a pop-out never rewrites the
       // caches the next launch's first paint reads, least of all with a fallback.
-      applyTheme(theme, popout ? { experimentalGradients, persistCache: false } : { experimentalGradients });
+      const paired = settings?.paired;
+      applyTheme(theme, popout ? { experimentalGradients, paired, persistCache: false } : { experimentalGradients, paired });
       // A pop-out can be showing a fallback for the selected theme. Pushing that
       // would replace the main window's colors in every title bar and on paired
       // phones. The theme main sent is already what main has: only this window's
@@ -231,7 +232,8 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
       const previous = get().experimentalGradients;
       const loadVersion = themeLoadVersion;
       const show = (value: boolean) => {
-        applyTheme(get().theme, isPopoutWindow() ? { experimentalGradients: value, persistCache: false } : { experimentalGradients: value });
+        const { theme, paired } = get();
+        applyTheme(theme, isPopoutWindow() ? { experimentalGradients: value, paired, persistCache: false } : { experimentalGradients: value, paired });
         set({ experimentalGradients: value });
       };
       try {
@@ -312,7 +314,7 @@ onRegistryChange(() => {
     // plugin themes. applyTheme atomically re-writes the flash-prevention cache so it stays
     // consistent with the CSS variables that were just written to the document.
     if (store.themeId.startsWith('plugin:')) settledManifestOwners.add(store.themeId.split(':')[1]);
-    applyTheme(currentTheme, { experimentalGradients: store.experimentalGradients });
+    applyTheme(currentTheme, { experimentalGradients: store.experimentalGradients, paired: store.paired });
     syncAppliedTheme(currentTheme, store.experimentalGradients);
     if (currentTheme !== store.theme || store.manifestPending) {
       // A previously unavailable theme is now registered, or the active one was

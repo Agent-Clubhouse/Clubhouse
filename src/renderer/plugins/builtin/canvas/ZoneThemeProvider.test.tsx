@@ -1,3 +1,4 @@
+import type React from 'react';
 import { act, fireEvent, render, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import * as themePairs from '../../../../shared/theme-pairs';
@@ -89,6 +90,38 @@ describe('zone chat colours', () => {
       expect(view.getByTestId('chat-turn-footer')).toBe(turn);
     } finally {
       view.unmount();
+      useThemeStore.setState({ paired: previous });
+    }
+  });
+
+  it('keeps the window footer colour out of zones, through paired mode going off and on', () => {
+    const id = 'plugin:zone:footer';
+    const previous = useThemeStore.getState().paired;
+    const paired = { appearance: 'light' as const, side: 'light' as const };
+    useThemeStore.setState({ paired });
+    registerTheme({ ...BUILTIN_THEMES['catppuccin-latte'], id });
+    const view = render(
+      <div style={{ '--turn-footer-text': '1 2 3' } as React.CSSProperties}>
+        <ZoneThemeProvider themeId="mist"><span>Paired</span></ZoneThemeProvider>
+        <ZoneThemeProvider themeId={id}><span>Plugin</span></ZoneThemeProvider>
+      </div>,
+    );
+    const zone = view.getByText('Paired').parentElement!;
+    const plugin = view.getByText('Plugin').parentElement!;
+    const footer = (node: HTMLElement) => node.style.getPropertyValue('--turn-footer-text');
+    const own = hexToRgbChannels(BUILTIN_THEMES.mist.colors.subtext1);
+    try {
+      expect(footer(zone)).toBe(own);
+      expect(footer(plugin)).toBe('initial');
+      act(() => useThemeStore.setState({ paired: undefined }));
+      expect(footer(zone)).toBe('initial');
+      expect(footer(plugin)).toBe('initial');
+      act(() => useThemeStore.setState({ paired }));
+      expect(footer(zone)).toBe(own);
+      expect(view.getByText('Paired').parentElement).toBe(zone);
+    } finally {
+      view.unmount();
+      unregisterTheme(id);
       useThemeStore.setState({ paired: previous });
     }
   });

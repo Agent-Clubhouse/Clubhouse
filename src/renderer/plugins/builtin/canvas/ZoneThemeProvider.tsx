@@ -4,9 +4,10 @@
  */
 
 import React, { createContext, useMemo } from 'react';
-import { isAuthoredPairPalette } from '../../../../shared/theme-pairs';
+import { isAuthoredPairPalette, originalThemePair } from '../../../../shared/theme-pairs';
 import type { ThemeDefinition } from '../../../../shared/types';
 import { themeToStyleVars } from '../../../themes/apply-theme';
+import { useThemeAppearanceSide } from '../../../themes/use-theme-appearance';
 import { useZoneTheme } from '../../../themes/use-zone-theme';
 
 export { useZoneTheme };
@@ -20,7 +21,10 @@ interface ZoneThemeProviderProps {
 
 export function ZoneThemeProvider({ themeId, children }: ZoneThemeProviderProps) {
   const theme = useZoneTheme(themeId);
-  const styleVars = useMemo(() => theme && themeToStyleVars(theme), [theme]);
+  // As useZoneTheme: only an original theme follows paired appearance.
+  const side = useThemeAppearanceSide();
+  const pairedSide = !!side && !!themeId && !!originalThemePair(themeId);
+  const styleVars = useMemo(() => theme && themeToStyleVars(theme, { pairedSide }), [theme, pairedSide]);
 
   // Keep the host mounted while a pack loads or disappears. Replacing a
   // fragment with a div would remount the card and discard unsent drafts.

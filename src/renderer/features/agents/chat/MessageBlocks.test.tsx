@@ -316,7 +316,8 @@ it('shows an empty response as a quiet notice rather than a failed turn (#3284)'
   render(<><NoticeRow item={notice} /><TurnFooter item={end} turnNumber={1} capabilities={null} /></>);
   expect(screen.getByTestId('chat-notice').textContent).toBe('No response');
   expect(screen.getByText('No response')).toHaveClass('text-ctp-secondary-text');
-  expect(screen.getByTestId('chat-turn-footer')).toHaveClass('text-ctp-muted-text');
+  // .turn-footer lets a paired side strengthen this text (index.css).
+  expect(screen.getByTestId('chat-turn-footer')).toHaveClass('text-ctp-muted-text', 'turn-footer');
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.queryByText('Turn failed')).toBeNull();
 });

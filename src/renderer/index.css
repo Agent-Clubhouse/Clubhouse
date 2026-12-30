@@ -156,6 +156,15 @@ select:not([multiple]):not([size]):not(.select-native) {
 }
 
 /*
+ * The chat turn footer's small text. Paired sides set --turn-footer-text where
+ * muted text reads too faintly; otherwise this is the muted text color. Outside
+ * any layer so it wins over the text-ctp-muted-text utility.
+ */
+.turn-footer {
+  color: rgb(var(--turn-footer-text, var(--ctp-muted-text, var(--ctp-overlay0))));
+}
+
+/*
  * Canonical input focus utilities — kept outside any @layer on purpose so they
  * beat Tailwind v4's @layer utilities (border-surface-1, shadow-xl, outline-none).
  * Uses `outline` rather than `box-shadow` so element shadows (e.g. shadow-xl on

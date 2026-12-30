@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ThemeDefinition } from '../../shared/types';
 import { contrastRatio, gradientBackdrops, withCompletePalette } from '../../shared/theme-colors';
-import { THEME_PAIRS, themeSidePalette } from '../../shared/theme-pairs';
+import { THEME_PAIRS, getThemePair, themeSidePalette, type PairedAppearance, type ThemeSide } from '../../shared/theme-pairs';
+import { PAIRED_DARK_PALETTES } from '../../shared/theme-palettes/paired-dark-palettes';
 import { toolLinkColor } from './theme-contrast';
 
 // Mock DOM environment
@@ -642,4 +643,94 @@ it.each(THEME_PAIRS.filter((pair) => pair.dark.palette))('keeps $name chat foreg
       expect(mockSetProperty.mock.calls.filter(([name]) => name === token).at(-1)).toEqual([token, legacy]);
     }
   }
+});
+
+describe('chat turn footer colour', () => {
+  const FOOTER = '--turn-footer-text';
+  // Named, so that pairs added later don't change what these cases cover.
+  const authoredIds = ['sunset-beach', 'golden-hour', 'mist', 'tropical', 'harvest', 'spring-meadow', 'amber-forest',
+    'daffodil', 'pumpkin-spice'] as const;
+  const authoredPairs = authoredIds.map((id) => getThemePair(id)!);
+  const sideOf = (pairId: string, side: ThemeSide) => {
+    const reference = getThemePair(pairId)![side];
+    const paired: PairedAppearance = { pairId, appearance: side, side };
+    return { paired, theme: themeSidePalette(reference, BUILTIN_THEMES[reference.id]) };
+  };
+  const apply = (theme: ThemeDefinition, options?: Parameters<typeof applyTheme>[1]) => {
+    mockSetProperty.mockClear();
+    mockRemoveProperty.mockClear();
+    mockLocalStorage.clear();
+    applyTheme(theme, options);
+    return {
+      vars: Object.fromEntries(mockSetProperty.mock.calls) as Record<string, string>,
+      removed: mockRemoveProperty.mock.calls.map(([name]) => name as string),
+      cache: mockLocalStorage.get('clubhouse-theme-vars'),
+    };
+  };
+  const toHex = (channels: string) => '#' + channels.split(' ').map((c) => Number(c).toString(16).padStart(2, '0')).join('');
+
+  it.each(authoredIds)('resolves %s to its own authored dark palette', (id) => {
+    expect(getThemePair(id)?.dark.palette).toBe(PAIRED_DARK_PALETTES[id]);
+  });
+
+  it.each([
+    ['daffodil', '#c5bfb3', '#cbc4b8'],
+    ['pumpkin-spice', '#cbaf9b', '#d3b7a3'],
+  ] as const)('preserves both reviewed %s overlay colours', (id, overlay0, overlay1) => {
+    const { theme, paired } = sideOf(id, 'dark');
+    expect(theme.colors).toMatchObject({ overlay0, overlay1 });
+    const { vars } = apply(theme, { paired });
+    expect(toHex(vars['--ctp-overlay0'])).toBe(overlay0);
+    expect(toHex(vars['--ctp-overlay1'])).toBe(overlay1);
+  });
+
+  describe.each(authoredPairs)('$name', (pair) => {
+    it.each([
+      ['light', false], ['light', true], ['dark', false], ['dark', true],
+    ] as const)('reads on the %s side and changes nothing else (gradients=%s)', (side, experimentalGradients) => {
+      const { theme, paired } = sideOf(pair.id, side);
+      const palette = JSON.stringify(theme);
+      const single = apply(theme, { experimentalGradients });
+      const result = apply(theme, { experimentalGradients, paired });
+      const { [FOOTER]: footer, ...others } = result.vars;
+      expect(single.removed).toContain(FOOTER);
+      expect(others).toEqual(single.vars);
+      expect(result.cache).toBe(single.cache);
+      expect(JSON.stringify(theme)).toBe(palette);
+
+      // The authored dark sides already pass, so they keep their muted text.
+      expect(footer === undefined).toBe(side === 'dark');
+      const { colors } = theme;
+      const stops = experimentalGradients ? gradientBackdrops(theme.gradients?.background, colors.base) : [];
+      for (const bg of [colors.base, colors.mantle, colors.crust, ...stops]) {
+        expect(contrastRatio(toHex(footer ?? result.vars['--ctp-muted-text']), bg)).toBeGreaterThanOrEqual(4.55);
+      }
+    });
+  });
+
+  it('clears the colour for every unpaired state, and sets it again on reactivation', () => {
+    const { theme, paired } = sideOf('mist', 'light');
+    const plugin = { ...theme, id: 'plugin:local:palette' } as ThemeDefinition;
+    const off: [string, ThemeDefinition, PairedAppearance | undefined][] = [
+      ['single or paused', theme, undefined],
+      ['paired mode with no pair selected', theme, { appearance: 'light', side: 'light' }],
+      ['a fallback that is not the selected side', BUILTIN_THEMES['catppuccin-latte'], paired],
+      ['a plugin theme', plugin, paired],
+    ];
+    for (const [state, shown, selection] of off) {
+      expect(apply(theme, { paired }).vars[FOOTER], state).toBeDefined();
+      const result = apply(shown, { paired: selection });
+      expect(result.vars[FOOTER], state).toBeUndefined();
+      expect(result.removed, state).toContain(FOOTER);
+    }
+    expect(apply(theme, { paired }).vars[FOOTER]).toBeDefined();
+  });
+
+  it('gives a paired zone its own colour and resets every other zone', () => {
+    const { theme } = sideOf('mist', 'light');
+    expect(themeToStyleVars(theme, { pairedSide: true })[FOOTER]).toBe(hexToRgbChannels(theme.colors.subtext1));
+    expect(themeToStyleVars(theme)[FOOTER]).toBe('initial');
+    expect(themeToStyleVars(theme, { pairedSide: false })[FOOTER]).toBe('initial');
+    expect(themeToStyleVars(sideOf('mist', 'dark').theme, { pairedSide: true })[FOOTER]).toBe('initial');
+  });
 });

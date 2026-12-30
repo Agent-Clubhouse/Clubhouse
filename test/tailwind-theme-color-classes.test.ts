@@ -112,6 +112,14 @@ describe('Tailwind theme color classes', () => {
     }
   });
 
+  it('uses the paired turn footer colour with the muted and first-paint overlay fallbacks', () => {
+    const colours: string[] = [];
+    postcss.parse(indexCss).walkRules('.turn-footer', rule => {
+      rule.walkDecls('color', decl => { colours.push(decl.value); });
+    });
+    expect(colours).toEqual(['rgb(var(--turn-footer-text, var(--ctp-muted-text, var(--ctp-overlay0))))']);
+  });
+
   it('finds the theme tokens', () => {
     expect(definedColors.has('ctp-base')).toBe(true);
     expect(definedColors.has('surface-0')).toBe(true);

@@ -84,7 +84,9 @@ describe('themeStore', () => {
     try {
       mockApp.getTheme.mockResolvedValueOnce(select('golden-hour'));
       await getState().loadTheme();
-      expect(applyTheme).toHaveBeenLastCalledWith(authored, { experimentalGradients: true, persistCache: false });
+      expect(applyTheme).toHaveBeenLastCalledWith(authored, {
+        experimentalGradients: true, persistCache: false, paired: select('golden-hour').paired,
+      });
       expect(mockApp.syncActiveTheme).toHaveBeenCalledTimes(2);
     } finally {
       bridge.window = previous;
@@ -92,6 +94,28 @@ describe('themeStore', () => {
     mockApp.getTheme.mockResolvedValueOnce({ themeId: 'seattle' });
     await getState().loadTheme();
     expect(getState().theme).toBe(original);
+  });
+
+  it('passes the paired selection on every re-apply, and drops it when paired mode ends', async () => {
+    const paired = { pairId: 'mist', appearance: 'light' as const, side: 'light' as const };
+    const lastPaired = () => vi.mocked(applyTheme).mock.lastCall![1]?.paired;
+    const reapply = () => {
+      const id = 'plugin:footer:other';
+      vi.mocked(applyTheme).mockClear();
+      registerTheme({ ...THEMES.nord, id });
+      unregisterTheme(id);
+      expect(applyTheme).toHaveBeenCalled();
+    };
+    mockApp.setThemeGradients = vi.fn().mockResolvedValue(undefined);
+    for (const selection of [paired, undefined, paired]) {
+      mockApp.getTheme.mockResolvedValueOnce({ themeId: 'mist', ...(selection ? { paired: selection } : {}) });
+      await getState().loadTheme();
+      expect(lastPaired()).toEqual(selection);
+      reapply();
+      expect(lastPaired()).toEqual(selection);
+      await getState().setThemeGradients(false);
+      expect(lastPaired()).toEqual(selection);
+    }
   });
 
   // ---- the setting ----
