@@ -66,7 +66,7 @@ describe('answering another computer’s request (#3354)', () => {
     expect(annexClient.answerRemoteGrantRequest).toHaveBeenCalledWith('LAPTOP', 'gr_1', 'allow_once', digest);
     vi.mocked(annexClient.answerRemoteGrantRequest).mockClear();
     h.rows[0].arguments = JSON.stringify({ from: 'dispatcher', to: 'unrelated' });
-    await expect(answerFollowerApproval('laptop', 'gr_1', 'decline')).rejects.toThrow('changed or cannot be reviewed');
+    await expect(answerFollowerApproval('laptop', 'gr_1', 'allow_once', digest)).rejects.toThrow('changed or cannot be reviewed');
     h.rows = [];
     await expect(answerFollowerApproval('laptop', 'gr_1', 'decline')).rejects.toThrow('already answered');
     expect(annexClient.answerRemoteGrantRequest).not.toHaveBeenCalled();
@@ -214,5 +214,35 @@ describe('reviewable approvals and remote error mapping', () => {
 
     h.receipt = null;
     await expect(answerFollowerApproval('laptop', 'gr_1', 'allow_once')).rejects.toThrow('That computer refused the answer.');
+  });
+});
+
+describe('Decline is never blocked by the reviewed digest', () => {
+  const base = { requestId: 'gr_1', kind: 'call', toolName: 'some_tool', arguments: '{"path":"/a/b"}', actions: ['agent.create'], answers: ['allow_once', 'decline'] };
+  it.each([
+    ['deleteReview', { deleteReview: { items: [] } }],
+    ['remoteCreateReview', { remoteCreateReview: { machine: 'm', machineName: 'M', name: 'T', scopeLabel: 'app', membershipLabel: 'none', excluded: [] } }],
+    ['browserEvaluateReview', { browserEvaluateReview: { agentId: 'a', widgetId: 'w', webContentsId: 1, url: 'https://example.com/', uniqueContextId: 'c', expression: '1' } }],
+    ['grantChangeReview', { grantChangeReview: { action: 'settings.app.write', beforeMode: 'off', afterMode: 'ask' } }],
+    ['importReview', { importReview: { id: 'plan', destination: '/new' } }],
+    ['agentReview', { agentReview: { importId: 'plan', projectPath: '/p' } }],
+    ['connection', { toolName: 'connect_agents', actions: ['connection.manage'], arguments: JSON.stringify({ from: 'a', to: 'b' }) }],
+    ['connection that cannot be shown safely', { toolName: 'connect_agents', actions: ['connection.manage'], arguments: '{' }],
+  ])('%s: declines without a digest or with a stale one, and still refuses an unreviewed Allow', async (_name, over) => {
+    h.rows = [{ ...base, ...over }];
+    const stale = '0'.repeat(64);
+    for (const digest of [undefined, stale]) {
+      await expect(answerFollowerApproval('laptop', 'gr_1', 'allow_once', digest)).rejects.toThrow('changed or cannot be reviewed');
+    }
+    expect(annexClient.answerRemoteGrantRequest).not.toHaveBeenCalled();
+    await expect(answerFollowerApproval('laptop', 'gr_1', 'decline')).resolves.toBeUndefined();
+    await expect(answerFollowerApproval('laptop', 'gr_1', 'decline', stale)).resolves.toBeUndefined();
+    expect(vi.mocked(annexClient.answerRemoteGrantRequest).mock.calls).toEqual([['LAPTOP', 'gr_1', 'decline'], ['LAPTOP', 'gr_1', 'decline', stale]]);
+  });
+
+  it('a Decline that the row does not offer is still refused', async () => {
+    h.rows = [{ ...base, deleteReview: { items: [] }, reviewUnavailable: true, answers: [] }];
+    await expect(answerFollowerApproval('laptop', 'gr_1', 'decline')).rejects.toThrow('isn’t offered');
+    expect(annexClient.answerRemoteGrantRequest).not.toHaveBeenCalled();
   });
 });

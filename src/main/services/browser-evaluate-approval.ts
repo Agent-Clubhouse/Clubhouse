@@ -80,7 +80,8 @@ export function answerBrowserEvaluateApproval(requestId: string, allow: boolean,
   const request = peekGrantRequest(requestId);
   const entry = waiting.get(requestId);
   if (!request?.browserEvaluateReview || !entry) return { ok: false, error: 'This request has expired or was already answered.', reason: 'request_not_found' };
-  if (!reviewedDigest || reviewedDigest !== entry.digest || browserEvaluateDigest(request) !== entry.digest) {
+  // Decline runs nothing, so it needs no digest and a stale one doesn't block it.
+  if (allow && (!reviewedDigest || reviewedDigest !== entry.digest || browserEvaluateDigest(request) !== entry.digest)) {
     return { ok: false, error: 'The browser request changed or was not fully reviewed.' };
   }
   if (!entry.current()) {

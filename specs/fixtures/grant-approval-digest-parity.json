@@ -1,0 +1,754 @@
+{
+  "schemaVersion": 1,
+  "note": "canonical: keys sorted recursively by UTF-16 code unit (case-sensitive, not numeric; Foundation JSONSerialization .sortedKeys differs), array order kept, no spaces, JavaScript JSON.stringify string escaping, / not escaped. Reviews other than connection bind requestId; importReview and agentReview also bind arguments when not null and details when not empty. connection binds {actions sorted, args parsed from arguments, tool}. sha256Hex: lowercase SHA-256 of the UTF-8 canonical, sent as reviewedDigest. Allow needs it; Decline never does. A local connection request allows a phone to leave it out; a relayed one (origin) does not. requiredFeatures go in x-clubhouse-approval-features.",
+  "scenarios": [
+    "Every reviewed request has one digest on every device",
+    "Allow counts only for the exact review I saw",
+    "Decline works without a digest or with an old one",
+    "Older devices and requests without a digest keep their own rules"
+  ],
+  "vectors": [
+    {
+      "id": "delete-standard",
+      "reviewType": "deleteReview",
+      "requiredFeatures": [],
+      "request": {
+        "requestId": "grant_delete_standard",
+        "deleteReview": {
+          "items": [
+            {
+              "index": 0,
+              "requestedProject": "Demo",
+              "requestedAgent": "Helper",
+              "status": "ready",
+              "target": {
+                "project": "/projects/demo",
+                "agentId": "helper",
+                "name": "Helper",
+                "worktreePath": "/projects/demo/.clubhouse/agents/helper",
+                "branch": "helper/standby",
+                "work": {
+                  "isValid": true,
+                  "branch": "helper/standby",
+                  "uncommittedFiles": [
+                    {
+                      "path": "src/a.ts",
+                      "status": "M",
+                      "staged": false
+                    }
+                  ],
+                  "unpushedCommits": [],
+                  "hasRemote": true
+                }
+              },
+              "worktree": "delete",
+              "helpers": "keep",
+              "force": false,
+              "helperTargets": [
+                {
+                  "project": "/projects/demo",
+                  "agentId": "child",
+                  "name": "Child"
+                }
+              ]
+            }
+          ]
+        },
+        "kind": "call",
+        "projectId": "demo",
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "actions": [
+          "agent.dispose"
+        ],
+        "actionLabels": [
+          "Delete agents and remove helpers"
+        ],
+        "where": "Demo",
+        "toolName": "delete_agents",
+        "target": null,
+        "summary": "Review deleting 1 agent together.",
+        "detail": null,
+        "arguments": null,
+        "reason": null,
+        "allowEffect": "Allow runs this one call when it tries again. Its permissions stay as they are.",
+        "requestedAt": "2026-12-30T12:00:00.000Z",
+        "expiresAt": "2026-12-31T12:00:00.000Z",
+        "answers": [
+          "allow_once",
+          "decline"
+        ]
+      },
+      "canonical": "{\"deleteReview\":{\"items\":[{\"force\":false,\"helperTargets\":[{\"agentId\":\"child\",\"name\":\"Child\",\"project\":\"/projects/demo\"}],\"helpers\":\"keep\",\"index\":0,\"requestedAgent\":\"Helper\",\"requestedProject\":\"Demo\",\"status\":\"ready\",\"target\":{\"agentId\":\"helper\",\"branch\":\"helper/standby\",\"name\":\"Helper\",\"project\":\"/projects/demo\",\"work\":{\"branch\":\"helper/standby\",\"hasRemote\":true,\"isValid\":true,\"uncommittedFiles\":[{\"path\":\"src/a.ts\",\"staged\":false,\"status\":\"M\"}],\"unpushedCommits\":[]},\"worktreePath\":\"/projects/demo/.clubhouse/agents/helper\"},\"worktree\":\"delete\"}]},\"requestId\":\"grant_delete_standard\"}",
+      "sha256Hex": "9f01c247d0af829630d2d63add7d903b5acd5481e0ea8209c37c4c513db7bd2b"
+    },
+    {
+      "id": "delete-explicit-mode",
+      "reviewType": "deleteReview",
+      "requiredFeatures": [],
+      "request": {
+        "requestId": "grant_delete_explicit",
+        "deleteReview": {
+          "items": [
+            {
+              "mode": "delete",
+              "index": 0,
+              "requestedProject": "Demo",
+              "requestedAgent": "Helper",
+              "status": "ready",
+              "target": {
+                "project": "/projects/demo",
+                "agentId": "helper",
+                "name": "Helper",
+                "worktreePath": "/projects/demo/.clubhouse/agents/helper",
+                "branch": "helper/standby",
+                "work": {
+                  "isValid": true,
+                  "branch": "helper/standby",
+                  "uncommittedFiles": [
+                    {
+                      "path": "src/a.ts",
+                      "status": "M",
+                      "staged": false
+                    }
+                  ],
+                  "unpushedCommits": [],
+                  "hasRemote": true
+                }
+              },
+              "worktree": "delete",
+              "helpers": "keep",
+              "force": false,
+              "helperTargets": [
+                {
+                  "project": "/projects/demo",
+                  "agentId": "child",
+                  "name": "Child"
+                }
+              ]
+            }
+          ]
+        },
+        "kind": "call",
+        "projectId": "demo",
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "actions": [
+          "agent.dispose"
+        ],
+        "actionLabels": [
+          "Delete agents and remove helpers"
+        ],
+        "where": "Demo",
+        "toolName": "delete_agents",
+        "target": null,
+        "summary": "Review deleting 1 agent together.",
+        "detail": null,
+        "arguments": null,
+        "reason": null,
+        "allowEffect": "Allow runs this one call when it tries again. Its permissions stay as they are.",
+        "requestedAt": "2026-12-30T12:00:00.000Z",
+        "expiresAt": "2026-12-31T12:00:00.000Z",
+        "answers": [
+          "allow_once",
+          "decline"
+        ]
+      },
+      "canonical": "{\"deleteReview\":{\"items\":[{\"force\":false,\"helperTargets\":[{\"agentId\":\"child\",\"name\":\"Child\",\"project\":\"/projects/demo\"}],\"helpers\":\"keep\",\"index\":0,\"requestedAgent\":\"Helper\",\"requestedProject\":\"Demo\",\"status\":\"ready\",\"target\":{\"agentId\":\"helper\",\"branch\":\"helper/standby\",\"name\":\"Helper\",\"project\":\"/projects/demo\",\"work\":{\"branch\":\"helper/standby\",\"hasRemote\":true,\"isValid\":true,\"uncommittedFiles\":[{\"path\":\"src/a.ts\",\"staged\":false,\"status\":\"M\"}],\"unpushedCommits\":[]},\"worktreePath\":\"/projects/demo/.clubhouse/agents/helper\"},\"worktree\":\"delete\"}]},\"requestId\":\"grant_delete_explicit\"}",
+      "sha256Hex": "aa2e6143366cf8b68a0047865ab621dcbdf7fa93b49a8cc934b3784397f6fc1f"
+    },
+    {
+      "id": "delete-save-patch",
+      "reviewType": "deleteReview",
+      "requiredFeatures": [
+        "delete-review-mode"
+      ],
+      "request": {
+        "requestId": "grant_delete_save_patch",
+        "deleteReview": {
+          "items": [
+            {
+              "mode": "save-patch",
+              "index": 0,
+              "requestedProject": "Demo",
+              "requestedAgent": "Helper",
+              "status": "ready",
+              "target": {
+                "project": "/projects/demo",
+                "agentId": "helper",
+                "name": "Helper",
+                "worktreePath": "/projects/demo/.clubhouse/agents/helper",
+                "branch": "helper/standby",
+                "work": {
+                  "isValid": true,
+                  "branch": "helper/standby",
+                  "uncommittedFiles": [
+                    {
+                      "path": "src/a.ts",
+                      "status": "M",
+                      "staged": false
+                    }
+                  ],
+                  "unpushedCommits": [],
+                  "hasRemote": true
+                }
+              },
+              "worktree": "delete",
+              "helpers": "keep",
+              "force": false,
+              "helperTargets": [
+                {
+                  "project": "/projects/demo",
+                  "agentId": "child",
+                  "name": "Child"
+                }
+              ]
+            }
+          ]
+        },
+        "kind": "call",
+        "projectId": "demo",
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "actions": [
+          "agent.dispose"
+        ],
+        "actionLabels": [
+          "Delete agents and remove helpers"
+        ],
+        "where": "Demo",
+        "toolName": "agent.deleteWithPatch",
+        "target": null,
+        "summary": "Review deleting 1 agent together.",
+        "detail": null,
+        "arguments": null,
+        "reason": null,
+        "allowEffect": "Allow runs this one call when it tries again. Its permissions stay as they are.",
+        "requestedAt": "2026-12-30T12:00:00.000Z",
+        "expiresAt": "2026-12-31T12:00:00.000Z",
+        "answers": [
+          "allow_once",
+          "decline"
+        ]
+      },
+      "canonical": "{\"deleteReview\":{\"items\":[{\"force\":false,\"helperTargets\":[{\"agentId\":\"child\",\"name\":\"Child\",\"project\":\"/projects/demo\"}],\"helpers\":\"keep\",\"index\":0,\"mode\":\"save-patch\",\"requestedAgent\":\"Helper\",\"requestedProject\":\"Demo\",\"status\":\"ready\",\"target\":{\"agentId\":\"helper\",\"branch\":\"helper/standby\",\"name\":\"Helper\",\"project\":\"/projects/demo\",\"work\":{\"branch\":\"helper/standby\",\"hasRemote\":true,\"isValid\":true,\"uncommittedFiles\":[{\"path\":\"src/a.ts\",\"staged\":false,\"status\":\"M\"}],\"unpushedCommits\":[]},\"worktreePath\":\"/projects/demo/.clubhouse/agents/helper\"},\"worktree\":\"delete\"}]},\"requestId\":\"grant_delete_save_patch\"}",
+      "sha256Hex": "f9b7d28ab394e0e51201e6f9ffc0660ee6ed6103a1c879a14c8bf996f039d23f"
+    },
+    {
+      "id": "remote-create",
+      "reviewType": "remoteCreateReview",
+      "requiredFeatures": [],
+      "request": {
+        "requestId": "grant_remote_create",
+        "remoteCreateReview": {
+          "machine": "desktop-a",
+          "machineName": "Desk",
+          "name": "Docs / Launch",
+          "scopeLabel": "the whole app",
+          "membershipLabel": "all agents",
+          "excluded": [
+            "zed@desktop-a",
+            "ada@desktop-a"
+          ]
+        },
+        "kind": "call",
+        "projectId": "demo",
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "actions": [
+          "connection.manage"
+        ],
+        "actionLabels": [
+          "Make and remove connections"
+        ],
+        "where": "a new group project on this computer",
+        "toolName": "remote_create_group_project",
+        "target": null,
+        "summary": "Desk asks to create the group project \"Docs / Launch\" on this computer.",
+        "detail": null,
+        "arguments": "{\n  \"machine\": \"desktop-a\",\n  \"requestId\": \"rc_1\"\n}",
+        "reason": null,
+        "allowEffect": "Allow creates this group project once, hosted on this computer. Decline creates nothing.",
+        "requestedAt": "2026-12-30T12:00:00.000Z",
+        "expiresAt": "2026-12-31T12:00:00.000Z",
+        "answers": [
+          "allow_once",
+          "decline"
+        ]
+      },
+      "canonical": "{\"remoteCreateReview\":{\"excluded\":[\"zed@desktop-a\",\"ada@desktop-a\"],\"machine\":\"desktop-a\",\"machineName\":\"Desk\",\"membershipLabel\":\"all agents\",\"name\":\"Docs / Launch\",\"scopeLabel\":\"the whole app\"},\"requestId\":\"grant_remote_create\"}",
+      "sha256Hex": "c16ccbe2187e91f02ac2dfbbec85269adaf2b095a7ca515b679dd3b2782c24dd"
+    },
+    {
+      "id": "browser-evaluate",
+      "reviewType": "browserEvaluateReview",
+      "requiredFeatures": [],
+      "request": {
+        "requestId": "grant_browser_evaluate",
+        "browserEvaluateReview": {
+          "agentId": "dispatcher",
+          "widgetId": "browser_1",
+          "webContentsId": 42,
+          "url": "https://example.com/a/b?q=1",
+          "uniqueContextId": "context-1",
+          "expression": "fetch(\"/api/items\")\n\t.then((r) => r.json()) // \\ café 日本 😀"
+        },
+        "kind": "call",
+        "projectId": "demo",
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "actions": [
+          "browser.act"
+        ],
+        "actionLabels": [
+          "Use canvas browsers"
+        ],
+        "where": "browser widget browser_1",
+        "toolName": "browser.evaluate",
+        "target": null,
+        "summary": "Wants to evaluate JavaScript in browser widget \"browser_1\".",
+        "detail": "This code runs in the page context and can access cookies, localStorage, and make network requests. Only allow if you trust this agent and the complete expression.",
+        "arguments": null,
+        "reason": null,
+        "allowEffect": "Allow runs this waiting expression once on the reviewed page. This request expires after one minute; permissions stay as they are.",
+        "requestedAt": "2026-12-30T12:00:00.000Z",
+        "expiresAt": "2026-12-31T12:00:00.000Z",
+        "answers": [
+          "allow_once",
+          "decline"
+        ]
+      },
+      "canonical": "{\"browserEvaluateReview\":{\"agentId\":\"dispatcher\",\"expression\":\"fetch(\\\"/api/items\\\")\\n\\t.then((r) => r.json()) // \\\\ café 日本 😀\",\"uniqueContextId\":\"context-1\",\"url\":\"https://example.com/a/b?q=1\",\"webContentsId\":42,\"widgetId\":\"browser_1\"},\"requestId\":\"grant_browser_evaluate\"}",
+      "sha256Hex": "0602d679de3aa920e07bd19220c193a6e3be4e478cedf50b086745a1b8284f21"
+    },
+    {
+      "id": "grant-change",
+      "reviewType": "grantChangeReview",
+      "requiredFeatures": [
+        "grant-change-review"
+      ],
+      "request": {
+        "requestId": "grant_permission_change",
+        "grantChangeReview": {
+          "action": "settings.app.write",
+          "actionLabel": "Change app settings",
+          "target": {
+            "kind": "app"
+          },
+          "targetLabel": "the app",
+          "beforeMode": "off",
+          "afterMode": "ask",
+          "direction": "raise",
+          "triggeredByRemote": true
+        },
+        "kind": "grant",
+        "projectId": "demo",
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "actions": [
+          "settings.app.write"
+        ],
+        "actionLabels": [
+          "Change app settings"
+        ],
+        "where": "the app",
+        "toolName": null,
+        "target": {
+          "kind": "app"
+        },
+        "summary": "Asks to change Change app settings on the app: Off → Ask first.",
+        "detail": null,
+        "arguments": null,
+        "reason": "To set the cheap model for easy tasks.",
+        "allowEffect": "Allow changes this permission from Off to Ask first, where you can review or undo it later. Requested during a remote or federated turn.",
+        "requestedAt": "2026-12-30T12:00:00.000Z",
+        "expiresAt": "2026-12-31T12:00:00.000Z",
+        "answers": [
+          "allow_lasting",
+          "decline"
+        ]
+      },
+      "canonical": "{\"grantChangeReview\":{\"action\":\"settings.app.write\",\"actionLabel\":\"Change app settings\",\"afterMode\":\"ask\",\"beforeMode\":\"off\",\"direction\":\"raise\",\"target\":{\"kind\":\"app\"},\"targetLabel\":\"the app\",\"triggeredByRemote\":true},\"requestId\":\"grant_permission_change\"}",
+      "sha256Hex": "d3a81595db7f30d2bfc24733dc1b51fe3cca5ea1041eb2eaffdf70856603d98b"
+    },
+    {
+      "id": "import-repository",
+      "reviewType": "importReview",
+      "requiredFeatures": [],
+      "request": {
+        "requestId": "grant_import",
+        "importReview": {
+          "id": "import_1",
+          "agentId": "dispatcher",
+          "url": "https://github.com/example/app.git",
+          "destination": "/projects/app",
+          "parent": "/projects",
+          "parentIdentity": "16777232:42",
+          "defaultBranch": "main",
+          "branch": "release/2.0",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "headCommit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "createdAt": 1798632000000,
+          "expiresAt": 1798635600000,
+          "effects": [
+            "Clone exactly this commit into /projects/app",
+            "Add the project; create no agent"
+          ]
+        },
+        "details": "{\n  \"importId\": \"import_1\",\n  \"destination\": \"/projects/app\"\n}",
+        "kind": "call",
+        "projectId": "demo",
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "actions": [
+          "project.add"
+        ],
+        "actionLabels": [
+          "Add or open projects"
+        ],
+        "where": "projects",
+        "toolName": "import_repository",
+        "target": null,
+        "summary": "Wants to run import_repository, which needs: Add or open projects on projects.",
+        "detail": null,
+        "arguments": "{\n  \"importId\": \"import_1\",\n  \"destination\": \"/projects/app\"\n}",
+        "reason": null,
+        "allowEffect": "Allow runs this one call when it tries again. Its permissions stay as they are.",
+        "requestedAt": "2026-12-30T12:00:00.000Z",
+        "expiresAt": "2026-12-31T12:00:00.000Z",
+        "answers": [
+          "allow_once",
+          "decline"
+        ]
+      },
+      "canonical": "{\"arguments\":\"{\\n  \\\"importId\\\": \\\"import_1\\\",\\n  \\\"destination\\\": \\\"/projects/app\\\"\\n}\",\"details\":\"{\\n  \\\"importId\\\": \\\"import_1\\\",\\n  \\\"destination\\\": \\\"/projects/app\\\"\\n}\",\"importReview\":{\"agentId\":\"dispatcher\",\"branch\":\"release/2.0\",\"commit\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"createdAt\":1798632000000,\"defaultBranch\":\"main\",\"destination\":\"/projects/app\",\"effects\":[\"Clone exactly this commit into /projects/app\",\"Add the project; create no agent\"],\"expiresAt\":1798635600000,\"headCommit\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"id\":\"import_1\",\"parent\":\"/projects\",\"parentIdentity\":\"16777232:42\",\"url\":\"https://github.com/example/app.git\"},\"requestId\":\"grant_import\"}",
+      "sha256Hex": "66fffb1ee6a1fa87313f30cba3276ea880be3a2def369f7c4c25c21abdee312f"
+    },
+    {
+      "id": "create-managed-agent",
+      "reviewType": "agentReview",
+      "requiredFeatures": [],
+      "request": {
+        "requestId": "grant_create_agent",
+        "agentReview": {
+          "importId": "import_1",
+          "projectId": "project_app",
+          "projectPath": "/projects/app",
+          "name": "docs-writer",
+          "templateId": "template_docs",
+          "templateName": "Docs writer",
+          "settings": {
+            "orchestrator": "claude-code",
+            "model": "default",
+            "effort": null,
+            "access": "ask",
+            "freeAgentMode": false,
+            "idleSleep": 30,
+            "orchestration": {
+              "orchestrate": true,
+              "maxHelpers": 2,
+              "connectToDispatcher": false
+            }
+          },
+          "setup": {
+            "blocks": [
+              "block_style",
+              "block_base"
+            ],
+            "skills": [
+              "skill_docs"
+            ],
+            "mcps": [
+              "clubhouse"
+            ]
+          },
+          "connectToDispatcher": true,
+          "effects": [
+            "Create one managed durable agent in its own new worktree.",
+            "Leave the agent asleep. No prompt is sent."
+          ]
+        },
+        "details": "{\n  \"importId\": \"import_1\",\n  \"name\": \"docs-writer\",\n  \"templateId\": \"template_docs\",\n  \"connectToDispatcher\": true\n}",
+        "kind": "call",
+        "projectId": "demo",
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "actions": [
+          "agent.create"
+        ],
+        "actionLabels": [
+          "Create agents"
+        ],
+        "where": "projects",
+        "toolName": "create_managed_agent",
+        "target": null,
+        "summary": "Wants to run create_managed_agent, which needs: Create agents on projects.",
+        "detail": null,
+        "arguments": "{\n  \"importId\": \"import_1\",\n  \"name\": \"docs-writer\",\n  \"templateId\": \"template_docs\",\n  \"connectToDispatcher\": true\n}",
+        "reason": null,
+        "allowEffect": "Allow runs this one call when it tries again. Its permissions stay as they are.",
+        "requestedAt": "2026-12-30T12:00:00.000Z",
+        "expiresAt": "2026-12-31T12:00:00.000Z",
+        "answers": [
+          "allow_once",
+          "decline"
+        ]
+      },
+      "canonical": "{\"agentReview\":{\"connectToDispatcher\":true,\"effects\":[\"Create one managed durable agent in its own new worktree.\",\"Leave the agent asleep. No prompt is sent.\"],\"importId\":\"import_1\",\"name\":\"docs-writer\",\"projectId\":\"project_app\",\"projectPath\":\"/projects/app\",\"settings\":{\"access\":\"ask\",\"effort\":null,\"freeAgentMode\":false,\"idleSleep\":30,\"model\":\"default\",\"orchestration\":{\"connectToDispatcher\":false,\"maxHelpers\":2,\"orchestrate\":true},\"orchestrator\":\"claude-code\"},\"setup\":{\"blocks\":[\"block_style\",\"block_base\"],\"mcps\":[\"clubhouse\"],\"skills\":[\"skill_docs\"]},\"templateId\":\"template_docs\",\"templateName\":\"Docs writer\"},\"arguments\":\"{\\n  \\\"importId\\\": \\\"import_1\\\",\\n  \\\"name\\\": \\\"docs-writer\\\",\\n  \\\"templateId\\\": \\\"template_docs\\\",\\n  \\\"connectToDispatcher\\\": true\\n}\",\"details\":\"{\\n  \\\"importId\\\": \\\"import_1\\\",\\n  \\\"name\\\": \\\"docs-writer\\\",\\n  \\\"templateId\\\": \\\"template_docs\\\",\\n  \\\"connectToDispatcher\\\": true\\n}\",\"requestId\":\"grant_create_agent\"}",
+      "sha256Hex": "e3c78a6228f0d1767e15a18ad8daa9c202c1210e31631183c01673e25ab969da"
+    },
+    {
+      "id": "create-managed-agent-null-arguments",
+      "reviewType": "agentReview",
+      "requiredFeatures": [],
+      "request": {
+        "requestId": "grant_create_agent_bare",
+        "agentReview": {
+          "importId": "import_1",
+          "projectId": "project_app",
+          "projectPath": "/projects/app",
+          "name": "docs-writer",
+          "templateId": "template_docs",
+          "templateName": "Docs writer",
+          "settings": {
+            "orchestrator": "claude-code",
+            "model": "default",
+            "effort": null,
+            "access": "ask",
+            "freeAgentMode": false,
+            "idleSleep": 30,
+            "orchestration": {
+              "orchestrate": true,
+              "maxHelpers": 2,
+              "connectToDispatcher": false
+            }
+          },
+          "setup": {
+            "blocks": [
+              "block_style",
+              "block_base"
+            ],
+            "skills": [
+              "skill_docs"
+            ],
+            "mcps": [
+              "clubhouse"
+            ]
+          },
+          "connectToDispatcher": true,
+          "effects": [
+            "Create one managed durable agent in its own new worktree.",
+            "Leave the agent asleep. No prompt is sent."
+          ]
+        },
+        "kind": "call",
+        "projectId": "demo",
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "actions": [
+          "agent.create"
+        ],
+        "actionLabels": [
+          "Create agents"
+        ],
+        "where": "projects",
+        "toolName": "create_managed_agent",
+        "target": null,
+        "summary": "Wants to run create_managed_agent, which needs: Create agents on projects.",
+        "detail": null,
+        "arguments": null,
+        "reason": null,
+        "allowEffect": "Allow runs this one call when it tries again. Its permissions stay as they are.",
+        "requestedAt": "2026-12-30T12:00:00.000Z",
+        "expiresAt": "2026-12-31T12:00:00.000Z",
+        "answers": [
+          "allow_once",
+          "decline"
+        ]
+      },
+      "canonical": "{\"agentReview\":{\"connectToDispatcher\":true,\"effects\":[\"Create one managed durable agent in its own new worktree.\",\"Leave the agent asleep. No prompt is sent.\"],\"importId\":\"import_1\",\"name\":\"docs-writer\",\"projectId\":\"project_app\",\"projectPath\":\"/projects/app\",\"settings\":{\"access\":\"ask\",\"effort\":null,\"freeAgentMode\":false,\"idleSleep\":30,\"model\":\"default\",\"orchestration\":{\"connectToDispatcher\":false,\"maxHelpers\":2,\"orchestrate\":true},\"orchestrator\":\"claude-code\"},\"setup\":{\"blocks\":[\"block_style\",\"block_base\"],\"mcps\":[\"clubhouse\"],\"skills\":[\"skill_docs\"]},\"templateId\":\"template_docs\",\"templateName\":\"Docs writer\"},\"requestId\":\"grant_create_agent_bare\"}",
+      "sha256Hex": "6ea6a39deaa17a85e1b975d05ed14127cc650d17182caa17d135a065d4a2edb2"
+    },
+    {
+      "id": "connect-agents-relayed",
+      "reviewType": "connection",
+      "requiredFeatures": [],
+      "request": {
+        "requestId": "relay_connect",
+        "origin": {
+          "machine": "desktop-b",
+          "name": "Studio",
+          "requestId": "grant_connect"
+        },
+        "kind": "call",
+        "projectId": "demo",
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "actions": [
+          "connection.manage"
+        ],
+        "actionLabels": [
+          "Make and remove connections"
+        ],
+        "where": "agents",
+        "toolName": "connect_agents",
+        "target": null,
+        "summary": "Wants to run connect_agents, which needs: Make and remove connections on agents.",
+        "detail": null,
+        "arguments": "{\n  \"from\": \"planner\",\n  \"to\": \"docs/writer@desktop-b\",\n  \"twoWay\": true,\n  \"allow\": [\n    \"send_message\",\n    \"send_file\"\n  ],\n  \"allow_back\": [\n    \"get_status\"\n  ]\n}",
+        "reason": null,
+        "allowEffect": "Allow runs this one call when it tries again. Its permissions stay as they are.",
+        "requestedAt": "2026-12-30T12:00:00.000Z",
+        "expiresAt": "2026-12-31T12:00:00.000Z",
+        "answers": [
+          "allow_once",
+          "decline"
+        ]
+      },
+      "canonical": "{\"actions\":[\"connection.manage\"],\"args\":{\"allow\":[\"send_message\",\"send_file\"],\"allow_back\":[\"get_status\"],\"from\":\"planner\",\"to\":\"docs/writer@desktop-b\",\"twoWay\":true},\"tool\":\"connect_agents\"}",
+      "sha256Hex": "e5e3e7681a331056ae68bdc4a4b69ff603aaecb2c71452161a11363793711441"
+    },
+    {
+      "id": "connection-key-order",
+      "reviewType": "connection",
+      "requiredFeatures": [],
+      "request": {
+        "requestId": "relay_connection_keys",
+        "origin": {
+          "machine": "desktop-b",
+          "name": "Studio",
+          "requestId": "grant_connection_keys"
+        },
+        "kind": "call",
+        "projectId": "demo",
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "actions": [
+          "connection.manage"
+        ],
+        "actionLabels": [
+          "Make and remove connections"
+        ],
+        "where": "agents",
+        "toolName": "disconnect_agents",
+        "target": null,
+        "summary": "Wants to run disconnect_agents, which needs: Make and remove connections on agents.",
+        "detail": null,
+        "arguments": "{\n  \"to\": \"writer\",\n  \"from\": \"planner\",\n  \"extra\": {\n    \"a10\": 1,\n    \"a9\": 2,\n    \"url\": \"/x\",\n    \"URL\": null,\n    \"nested\": [\n      {\n        \"z\": true,\n        \"B\": 1.5,\n        \"a\": []\n      }\n    ]\n  }\n}",
+        "reason": null,
+        "allowEffect": "Allow runs this one call when it tries again. Its permissions stay as they are.",
+        "requestedAt": "2026-12-30T12:00:00.000Z",
+        "expiresAt": "2026-12-31T12:00:00.000Z",
+        "answers": [
+          "allow_once",
+          "decline"
+        ]
+      },
+      "canonical": "{\"actions\":[\"connection.manage\"],\"args\":{\"extra\":{\"URL\":null,\"a10\":1,\"a9\":2,\"nested\":[{\"B\":1.5,\"a\":[],\"z\":true}],\"url\":\"/x\"},\"from\":\"planner\",\"to\":\"writer\"},\"tool\":\"disconnect_agents\"}",
+      "sha256Hex": "4de2fa440eee4796678197f0df281b147c20283c56428ee40afeeb98d28799a6"
+    }
+  ],
+  "plainRequests": [
+    {
+      "id": "connection-read",
+      "requiredFeatures": [],
+      "request": {
+        "requestId": "grant_connection_read",
+        "kind": "call",
+        "projectId": "demo",
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "actions": [
+          "connection.read"
+        ],
+        "actionLabels": [
+          "View connections"
+        ],
+        "where": "yourself",
+        "toolName": "list_connections",
+        "target": null,
+        "summary": "Wants to run list_connections, which needs: View connections on yourself.",
+        "detail": null,
+        "arguments": "{}",
+        "reason": null,
+        "allowEffect": "Allow runs this one call when it tries again. Its permissions stay as they are.",
+        "requestedAt": "2026-12-30T12:00:00.000Z",
+        "expiresAt": "2026-12-31T12:00:00.000Z",
+        "answers": [
+          "allow_once",
+          "decline"
+        ]
+      }
+    },
+    {
+      "id": "file-offer",
+      "requiredFeatures": [
+        "file-offer-review"
+      ],
+      "request": {
+        "requestId": "grant_file_offer",
+        "fileOfferReview": {
+          "offerId": "offer_1",
+          "machine": "desktop-a",
+          "machineName": "Desk",
+          "sender": {
+            "actor": "human",
+            "name": "Desk"
+          },
+          "file": {
+            "name": "report.pdf",
+            "size": 2048,
+            "reportedType": "binary"
+          },
+          "offerExpiresAt": "2026-12-31T12:00:00.000Z"
+        },
+        "kind": "call",
+        "projectId": "__app__",
+        "agent": {
+          "agentId": "__app__",
+          "name": "Clubhouse"
+        },
+        "actions": [],
+        "actionLabels": [],
+        "where": "this computer",
+        "toolName": "file_offer.receive",
+        "target": null,
+        "summary": "Desk offers the file \"report.pdf\" (2 KB).",
+        "detail": null,
+        "arguments": null,
+        "reason": null,
+        "allowEffect": "Accept receives the file, checks it, and saves it on this computer: in a folder you choose here, or in Downloads when you accept from another device. Decline refuses it.",
+        "requestedAt": "2026-12-30T12:00:00.000Z",
+        "expiresAt": "2026-12-31T12:00:00.000Z",
+        "answers": [
+          "allow_once",
+          "decline"
+        ]
+      }
+    }
+  ]
+}

@@ -283,7 +283,8 @@ function validateGrantCommand(command: GrantCommand, row: MobileGrantRequest, fe
     throw new MobileControlError('grant_answer_not_offered', 409, 'rejected', 'A restart choice is only for allowing an update request once.');
   }
   const connection = reviewApprovalView(row) ?? connectionApprovalView(row);
-  if (command.reviewedDigest !== undefined || reviewApprovalView(row) || connection && (currentSettingsOrigin().surface === 'annex_desktop' || row.origin !== undefined)) {
+  // Only Allow is bound to the review: Decline approves nothing, so a missing or stale digest never blocks it.
+  if (answer !== 'decline' && (command.reviewedDigest !== undefined || reviewApprovalView(row) || connection && (currentSettingsOrigin().surface === 'annex_desktop' || row.origin !== undefined))) {
     if (!connection?.canonical || createHash('sha256').update(connection.canonical).digest('hex') !== command.reviewedDigest) {
       throw new MobileControlError('grant_request_changed', 409, 'rejected', 'The request changed or was not fully reviewed. Answer on this computer.');
     }
