@@ -855,7 +855,9 @@ describe('agent-loss-checks', () => {
       const cleanWt = path.join(scratchRoot, 'clean');
       git(repo, 'worktree', 'add', '-q', '-b', 's/auth-clean', cleanWt);
 
-      await withDeleteReview(async () => { throw new Error('review denied'); }, () => removeScratchWorktrees(repo, agent));
+      const refusal = new Error('review denied');
+      await expect(withDeleteReview(async () => { throw refusal; }, () => removeScratchWorktrees(repo, agent)))
+        .rejects.toBe(refusal);
       expect(fs.existsSync(cleanWt)).toBe(true);
 
       await withRemoteManagementAuthority(() => { throw new Error('authority revoked'); }, () => removeScratchWorktrees(repo, agent));

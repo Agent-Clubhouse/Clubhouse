@@ -2429,7 +2429,11 @@ describe('delete_agents exact batch approval', () => {
     await call('delete_agents', args); approve();
     vi.mocked(deleteAgent).mockRejectedValueOnce(new Error('disk failed')).mockResolvedValueOnce({ ok: false, message: 'New work', worktree: { isValid: true, branch: 'two', uncommittedFiles: [], unpushedCommits: [], hasRemote: true } });
     const done = await call('delete_agents', args);
-    expect(done.json.items).toMatchObject([{ status: 'failed', reason: 'disk failed' }, { status: 'refused', reason: 'New work' }]);
+    expect(done.json.items).toMatchObject([
+      { status: 'failed', reason: 'Clubhouse could not complete this deletion check. Review the agent and try again.' },
+      { status: 'refused', reason: 'New work' },
+    ]);
+    expect(JSON.stringify(done.json)).not.toContain('disk failed');
     expect(deleteAgent).toHaveBeenNthCalledWith(2, '/proj', 'two', expect.objectContaining({ forceWorktree: false, forceHelpers: false }));
   });
 

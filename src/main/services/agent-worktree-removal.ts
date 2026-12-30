@@ -5,7 +5,7 @@ import { agentFolderIdentity, agentFolderKind, pinAgentStorage, reviewPlainAgent
  * Import these from `agent-config.ts`.
  */
 import { shell } from 'electron';
-import { FolderInspectionRefusal } from './agent-errors';
+import { FolderInspectionRefusal, GIT_REMOVAL_RECOVERY, TRASH_RECOVERY } from './agent-errors';
 import { assertHandoffControlAuthority } from './handoff-control-authority';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
@@ -837,7 +837,7 @@ async function removeAgentWorktreeFiles(
     await assertDeleteReview(projectPath, agentId);
     let trashed = 0;
     // A partial removal is still a failure, in fixed words that say what already moved.
-    const alreadyMoved = () => trashed ? ' Earlier deliveries were already moved to Trash and can be restored from there.' : '';
+    const alreadyMoved = () => trashed ? TRASH_RECOVERY : '';
     try {
       await removeReviewedPlainAgentFolder(worktreePath, review, () => {
         assertPlainIdentity();
@@ -921,7 +921,7 @@ async function removeAgentWorktreeFiles(
         assertHandoffControlAuthority();
         assertRemoteManagementAuthority();
       } catch (refusal) {
-        withRemovalProgress(refusal, ' Git removal may be incomplete. Check the folder and its Git registration.');
+        withRemovalProgress(refusal, GIT_REMOVAL_RECOVERY);
       }
       // Git's refusal is final for this attempt: the branch and record stay. Its text names paths.
       const code = (error as { code?: unknown } | null)?.code;

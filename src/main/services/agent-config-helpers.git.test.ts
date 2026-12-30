@@ -245,9 +245,31 @@ it('checks the main-only batch guard at actual helper disposal and preserves its
   const result = await withDeleteReview(async (_project, id) => {
     if (id === 'durable_2_a') throw new Error('Helper work changed after review');
   }, () => resolveHelpersForDelete(project, 'durable_1_orch', 'dispose', { force: true }));
-  expect(result).toMatchObject({ ok: false, failed: [{ agentId: 'durable_2_a', reason: 'Helper work changed after review' }], helperIds: ['durable_3_b'] });
-  expect(fs.existsSync(worktree('helper-a'))).toBe(true);
-  expect(branchExists('helper-a/standby')).toBe(true);
+  expect(result).toMatchObject({
+    ok: false, failed: [{ agentId: 'durable_2_a', reason: 'Helper work changed after review' }],
+    helperIds: [], disposedAgents: [], message: 'Deleted 0 of 2 helpers',
+  });
+  // A refused review ends this cascade before the second helper can be touched.
+  for (const name of ['helper-a', 'helper-b']) {
+    expect(fs.existsSync(worktree(name))).toBe(true);
+    expect(branchExists(`${name}/standby`)).toBe(true);
+  }
+});
+
+it('reports only the completed disposal when review refuses the second helper', async () => {
+  const { withDeleteReview } = await import('./delete-review-guard');
+  const result = await withDeleteReview(async (_project, id) => {
+    if (id === 'durable_3_b') throw new Error('Helper work changed after review');
+  }, () => resolveHelpersForDelete(project, 'durable_1_orch', 'dispose', { force: true }));
+  expect(result).toMatchObject({
+    ok: false, failed: [{ agentId: 'durable_3_b', reason: 'Helper work changed after review' }],
+    helperIds: ['durable_2_a'], disposedAgents: [{ projectPath: project, agentId: 'durable_2_a' }],
+    message: 'Deleted 1 of 2 helpers',
+  });
+  expect(fs.existsSync(worktree('helper-a'))).toBe(false);
+  expect(branchExists('helper-a/standby')).toBe(false);
+  expect(fs.existsSync(worktree('helper-b'))).toBe(true);
+  expect(branchExists('helper-b/standby')).toBe(true);
 });
 
 describe('helper eval closing across disposal and deletion paths (#6290)', () => {

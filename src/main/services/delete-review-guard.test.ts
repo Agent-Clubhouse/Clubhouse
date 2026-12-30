@@ -26,6 +26,24 @@ describe('delete review effects', () => {
     expect(reviewedDeleteMessage(refusal)).toContain('Check its status and files');
   });
 
+  it.each([
+    ' Earlier deliveries were already moved to Trash and can be restored from there.',
+    ' Git removal may be incomplete. Check the folder and its Git registration.',
+  ])('retains only exact recovery advice on the recorded refusal (%s)', async (advice) => {
+    const original = 'This approval expired.';
+    const refusal = new Error(original);
+    await withDeleteReview(async () => { throw refusal; }, async () => {
+      await expect(assertDeleteReview('/project', 'target')).rejects.toBe(refusal);
+      refusal.message += advice;
+      expect(reviewedDeleteMessage(refusal)).toBe(original + advice);
+      expect(reviewedDeleteMessage(new Error(original + advice))).not.toContain(original);
+      refusal.message += ' private driver detail';
+      expect(reviewedDeleteMessage(refusal)).toBe(original);
+      refusal.message = original + ' private driver detail' + advice;
+      expect(reviewedDeleteMessage(refusal)).toBe(original);
+    });
+  });
+
   it('does nothing outside a reviewed deletion', () => {
     expect(() => assertDeleteReviewCurrent()).not.toThrow();
     expect(() => noteDeleteReviewEffect()).not.toThrow();

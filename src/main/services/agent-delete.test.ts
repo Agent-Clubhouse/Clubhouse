@@ -866,7 +866,7 @@ describe('deletion under review', () => {
   });
 
   it('keeps recovery instructions added to an approval refusal after the main stop', async () => {
-    const assistance = 'The files already moved to Trash can be restored there.';
+    const assistance = 'Earlier deliveries were already moved to Trash and can be restored from there.';
     vi.mocked(agentConfig.deleteUnregister).mockImplementationOnce(async () => {
       lapsed = EXPIRED;
       try {

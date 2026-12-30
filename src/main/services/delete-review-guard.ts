@@ -1,5 +1,5 @@
 import { assertRemoteManagementAuthority, RemoteManagementAuthorityError } from './remote-management-authority';
-import { FolderInspectionRefusal } from './agent-errors';
+import { FolderInspectionRefusal, GIT_REMOVAL_RECOVERY, TRASH_RECOVERY } from './agent-errors';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { DurableAgentConfig } from '../../shared/types';
@@ -51,8 +51,17 @@ function refuse(error: unknown): never {
 
 export function reviewedDeleteMessage(error: unknown): string {
   if (error instanceof RemoteManagementAuthorityError || error instanceof FolderInspectionRefusal) return error.message;
-  const refusal = error instanceof Error && review.getStore()?.refusals.get(error);
-  return refusal || 'Clubhouse could not finish deleting this agent. Check its status and files before retrying.';
+  if (error instanceof Error) {
+    const refusal = review.getStore()?.refusals.get(error);
+    if (refusal) {
+      // Removal can add recovery advice after the guard throws. Never echo arbitrary changes.
+      for (const advice of [TRASH_RECOVERY, GIT_REMOVAL_RECOVERY]) {
+        if (error.message === refusal + advice) return refusal + advice;
+      }
+      return refusal;
+    }
+  }
+  return 'Clubhouse could not finish deleting this agent. Check its status and files before retrying.';
 }
 
 /** Review never takes its force flag from the internal delete mode. */
