@@ -738,6 +738,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
       const actual: MessageDelivery = delivery === 'queued' ? 'queued' : 'steer';
       options?.onHandoffEntered?.();
       await session.send({ prompt, ...attachments, mode: actual === 'queued' ? 'enqueue' : 'immediate' });
+      options?.onAcknowledged?.();
       return actual;
     }
     // Idle: whatever was asked, the message starts a turn.
@@ -745,6 +746,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     options?.onHandoffEntered?.();
     try {
       await session.send({ prompt, ...attachments });
+      options?.onAcknowledged?.();
     } catch (err) {
       this.endTurn('error');
       throw err;

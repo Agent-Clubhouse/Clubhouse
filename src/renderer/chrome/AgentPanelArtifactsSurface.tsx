@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
-import { AGENT_ARTIFACT_AGENT_WAITING, type AgentArtifactConfirmation, type AgentArtifactConfirmResult, type AgentArtifactMentionTarget, type AgentArtifactStatus, type AgentArtifactMetadata, type AgentArtifactObservation, type AgentArtifactPin } from '../../shared/agent-artifact-types';
+import { AGENT_ARTIFACT_AGENT_WAITING, AGENT_ARTIFACT_AWAITING_RECEIPT, type AgentArtifactConfirmation, type AgentArtifactConfirmResult, type AgentArtifactMentionTarget, type AgentArtifactStatus, type AgentArtifactMetadata, type AgentArtifactObservation, type AgentArtifactPin } from '../../shared/agent-artifact-types';
 import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore, type AgentPanelScope, type SurfaceTabs } from './agentPanelStore';
 import { sortArtifactsByRecent } from '../../shared/agent-artifact-ordering';
 import { artifactPanelTitle } from '../../shared/agent-panel-mcp';
@@ -227,6 +227,14 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     });
     return () => { cancelled = true; };
   }, [opened, store, active, listingDrafts, consentPending]);
+  // The host removes a sent draft once its agent confirms it, so keep reading until then.
+  // A confirmation can also follow a doubt.
+  const unsettled = drafts.some(item => item.awaiting || item.uncertain);
+  useEffect(() => {
+    if (!opened || !store || !active || consentPending || !unsettled) return;
+    const timer = window.setInterval(() => { void store.load(opened.view); }, 2000);
+    return () => window.clearInterval(timer);
+  }, [opened, store, active, consentPending, unsettled]);
 
   const showDraft = useCallback((item: ArtifactDraftItem) => {
     setDraftKey(item.key);
@@ -313,12 +321,14 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
       const problems = deliveryNotice(result?.deliveries);
       let kept = '';
       if (store) {
-        if (shown && !problems) store.sent(shown.key, shown.draft);
+        const awaiting = !!result?.deliveries?.some(item => item.reason === AGENT_ARTIFACT_AWAITING_RECEIPT);
+        if (shown && !problems && !awaiting) store.sent(shown.key, shown.draft);
         const read = await store.reload(id);
+        if (shown && awaiting && !read) store.markUncertain(shown.key);
         if (shown && problems) {
           if (!read) store.markUncertain(shown.key);
           const item = store.get(shown.key);
-          if (item) kept = ` Your draft is kept. ${item.uncertain ? 'Check first: sending' : 'Sending'} it again goes to everyone.`;
+          if (item) kept = ` Your draft is kept.${item.uncertain && !item.awaiting ? ' Check first: sending it again could repeat it.' : ''}`;
         }
       }
       if (currentView.current !== id) return;
@@ -329,7 +339,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
       setCommentMode(false);
       const saved = result?.threadId;
       if (problems && saved && updated?.some(pin => pin.id === saved)) setActivePinId(saved);
-    }, shown ? 'This action could not complete. Check the thread before sending again: it would go to everyone.' : failedAction);
+    }, shown ? 'This action could not complete. Your draft says whether it was sent.' : failedAction);
   };
   // Explicit removal only. An open thread stays open with an empty reply.
   const removeDraft = (): Promise<void> => run(async (id, live) => {
@@ -406,6 +416,8 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     status: entry?.state,
     saveHint: entry?.saveHint,
     uncertain: entry?.uncertain,
+    awaiting: entry?.awaiting,
+    notSent: entry?.notSent,
     removeFailed: entry?.removeFailed,
     blocked: store.retired ? 'This artifact’s saved data was cleared. Reopen the artifact.'
       : entry?.afterSend ? 'Your earlier text was sent. This later text wasn’t. Copy it, then remove this draft.' : !orphaned ? undefined : pinsRead ? 'This thread is no longer available. Copy your text or remove the draft.' : 'Loading the thread…',

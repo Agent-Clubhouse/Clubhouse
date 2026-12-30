@@ -20,9 +20,10 @@ import { AgentArtifactSnapshotStore, artifactIdentityKey } from './snapshot-stor
 import { AgentArtifactDataStore, agentArtifactRateBudget, type ArtifactDataCheckpoint } from './data-store';
 import { artifactOperation } from './validation';
 import { AgentArtifactComments, AgentArtifactConfirmations, captureArtifactComment, prepareArtifactComment, artifactAnchor, artifactAnchorKey, artifactCodePoints, frameArtifactContent, COMMENT_IMAGE_OMITTED, ARTIFACT_ANCHOR_SCAN_CAP, AGENT_ARTIFACT_ANCHOR_SCRIPT, AGENT_ARTIFACT_COMMENT_WORLD } from './comments';
-import { deliverArtifactComment, hasDeliverableTarget, listArtifactMentionTargets, resolveAgentDisplayName, resolveCommentRouting, type ArtifactDeliveryOutcome, type ResolvedCommentRouting } from './comment-routing';
+import { deliverArtifactComment, hasDeliverableTarget, listArtifactMentionTargets, resolveAgentDisplayName, resolveCommentRouting, type ArtifactCommentDeliveryRequest, type ArtifactCommentDeliveryResult, type ArtifactDeliveryOutcome, type ResolvedCommentRouting } from './comment-routing';
 import { openAgentArtifactSandbox, type AgentArtifactSandbox } from '../agent-artifact-sandbox';
-import { openArtifactDrafts, type AgentArtifactDrafts, type ArtifactDraftOutcome } from './comment-drafts';
+import { DraftReceipts } from './draft-receipts';
+import { openArtifactDrafts, type AgentArtifactDrafts } from './comment-drafts';
 
 export { AGENT_ARTIFACT_REMOTE_DISCLOSURE } from '../../../shared/agent-artifact-types';
 export function agentArtifactThemeCss(dark: boolean): string {
@@ -38,8 +39,9 @@ interface View {
   stop(): void; css?: string; theme(): void;
 }
 /** Runs a confirmed comment's save and delivery, handing it the sender to deliver with. */
-type CommentSend = (run: (deliver: typeof deliverArtifactComment) => Promise<AgentArtifactConfirmResult>) => Promise<AgentArtifactConfirmResult>;
-const sendTyped: CommentSend = run => run(deliverArtifactComment);
+type CommentDeliver = (request: ArtifactCommentDeliveryRequest, undo: () => void) => Promise<ArtifactCommentDeliveryResult>;
+type CommentSend = (run: (deliver: CommentDeliver) => Promise<AgentArtifactConfirmResult>) => Promise<AgentArtifactConfirmResult>;
+const sendTyped: CommentSend = run => run(request => deliverArtifactComment(request));
 /** Host authority entry point. Neither the guest preload nor Annex exposes human methods. */
 export class AgentArtifactManager {
   readonly snapshots: AgentArtifactSnapshotStore;
@@ -644,10 +646,9 @@ export class AgentArtifactManager {
   private reviewNewComment(
     view: View,
     { fence, revision, current, beforeInput }: ReturnType<AgentArtifactManager['reviewFence']>,
-    { anchor, comment, routing, picture, observationToken, authorName }: { anchor: AgentArtifactAnchor; comment: string; routing: ResolvedCommentRouting; picture?: Buffer; observationToken?: string; authorName?: string },
+    { threadId = randomUUID(), anchor, comment, routing, picture, observationToken, authorName }: { threadId?: string; anchor: AgentArtifactAnchor; comment: string; routing: ResolvedCommentRouting; picture?: Buffer; observationToken?: string; authorName?: string },
     send: CommentSend,
   ) {
-    const threadId = randomUUID();
     const image = picture && 'data:image/png;base64,' + picture.toString('base64');
     const reviewed = prepareArtifactComment(fence, revision, view.title, comment, {
       artifactId: view.identity.artifactId,
@@ -663,16 +664,17 @@ export class AgentArtifactManager {
       beforeInput();
       const savedClearGeneration = view.data.clearGeneration;
       const comments = this.commentStore(view.identity);
-      comments.add(view.version, anchor, comment, {
+      // A draft sent again keeps the comment it already has.
+      const existed = comments.revise(threadId, undefined, comment, routing.recordedMentions);
+      if (!existed) comments.add(view.version, anchor, comment, {
         id: threadId,
         authorName: authorName?.trim() || undefined,
         mentions: routing.recordedMentions,
       });
-      const delivery = await deliver({ payload, comment: { ...reviewed, picture }, targets: routing.targets, beforeInput });
+      const undo = () => { if (!existed && view.data.clearGeneration === savedClearGeneration) comments.removePinIfUnmodified(threadId); };
+      const delivery = await deliver({ payload, comment: { ...reviewed, picture }, targets: routing.targets, beforeInput }, undo);
       if (delivery.deliveredCount === 0 && delivery.unconfirmedCount === 0) {
-        if (view.data.clearGeneration === savedClearGeneration) {
-          comments.removePinIfUnmodified(threadId);
-        }
+        undo();
         throw this.deliveryFailureError(delivery);
       }
       return { threadId, deliveries: delivery.outcomes };
@@ -728,12 +730,11 @@ export class AgentArtifactManager {
   private async reviewThreadReply(
     view: View,
     { fence, revision, current, beforeInput }: ReturnType<AgentArtifactManager['reviewFence']>,
-    { existing, comment, routing, authorName }: { existing: AgentArtifactPin; comment: string; routing: ResolvedCommentRouting; authorName?: string },
+    { replyId = randomUUID(), existing, comment, routing, authorName }: { replyId?: string; existing: AgentArtifactPin; comment: string; routing: ResolvedCommentRouting; authorName?: string },
     send: CommentSend,
     check: () => void = () => {},
   ) {
     const comments = this.commentStore(view.identity);
-    const replyId = randomUUID();
     const checkThread = () => {
       const live = comments.get(existing.id);
       if (!live || live.detached !== existing.detached || live.anchor.selector !== existing.anchor.selector ||
@@ -762,18 +763,18 @@ export class AgentArtifactManager {
       beforeInput();
       const savedClearGeneration = view.data.clearGeneration;
       checkThread();
-      comments.addReply(existing.id, {
+      const existed = comments.revise(existing.id, replyId, comment, routing.recordedMentions);
+      if (!existed) comments.addReply(existing.id, {
         id: replyId,
         authorKind: 'user',
         authorName: authorName?.trim() || 'User',
         body: comment,
         mentions: routing.recordedMentions,
       });
-      const delivery = await deliver({ payload, comment: { ...reviewed, picture }, targets: routing.targets, beforeInput });
+      const undo = () => { if (!existed && view.data.clearGeneration === savedClearGeneration) comments.removeReply(existing.id, replyId); };
+      const delivery = await deliver({ payload, comment: { ...reviewed, picture }, targets: routing.targets, beforeInput }, undo);
       if (delivery.deliveredCount === 0 && delivery.unconfirmedCount === 0) {
-        if (view.data.clearGeneration === savedClearGeneration) {
-          comments.removeReply(existing.id, replyId);
-        }
+        undo();
         throw this.deliveryFailureError(delivery);
       }
       return { threadId: existing.id, replyId, deliveries: delivery.outcomes };
@@ -841,35 +842,39 @@ export class AgentArtifactManager {
     const unchanged = () => { drafts.exact(draft.id, draft.revision, view.version); };
     const thread = draft.threadId === undefined ? undefined : this.commentStore(view.identity).get(draft.threadId);
     if (draft.threadId !== undefined && !thread) throw new Error('agent-artifact:not-found');
-    if ((thread?.replies?.length ?? 0) >= AGENT_ARTIFACT_COMMENT_CAPS.repliesPerThread) throw new Error('agent-artifact:comment-budget');
+    const replyId = draft.sent?.replyId ?? randomUUID(), newThreadId = draft.sent?.threadId ?? randomUUID();
+    if ((thread?.replies?.length ?? 0) >= AGENT_ARTIFACT_COMMENT_CAPS.repliesPerThread && !thread?.replies?.some(reply => reply.id === replyId)) throw new Error('agent-artifact:comment-budget');
     const reviewed = await this.draftRouting(view.identity.agentId, draft);
+    // Whoever confirmed these very words is not sent them again.
+    const done = new Set(draft.sent?.confirmed), left = reviewed.routing.targets.map(target => !done.has(target.agentId));
+    const resend = done.size > 0 && left.includes(true);
+    const routing = resend ? { ...reviewed.routing, targets: reviewed.routing.targets.filter((_, i) => left[i]) } : reviewed.routing;
+    const labels = resend ? reviewed.labels.filter((_, i) => left[i]) : reviewed.labels;
     review.beforeInput();
     unchanged();
     const send: CommentSend = async run => {
       // Resolved again: a rename, removal or new namesake since the review sends nothing.
       if ((await this.draftRouting(view.identity.agentId, draft)).signature !== reviewed.signature) throw new Error('agent-artifact:recipients');
       review.beforeInput();
-      const settle = drafts.claim(draft.id, draft.revision, view.version);
-      let outcome: ArtifactDraftOutcome = 'refused';
+      const settle = drafts.claim(draft.id, draft.revision, view.version, thread ? { threadId: thread.id, replyId } : { threadId: newThreadId });
+      const receipts = new DraftReceipts(resend ? [...done] : [], settle);
       try {
-        return await run(async request => {
-          outcome = 'uncertain';
-          const delivery = await deliverArtifactComment(request);
-          if (delivery.deliveredCount === 0 && delivery.unconfirmedCount === 0) outcome = 'refused';
-          else if (delivery.outcomes.every(item => item.status === 'delivered' || item.status === 'woken_and_delivered')) outcome = 'sent';
-          return delivery;
+        return await run(async (request, undo) => {
+          receipts.sending(undo);
+          const delivery = await deliverArtifactComment({ ...request, onReceipt: receipts.report });
+          return { ...delivery, outcomes: receipts.delivered(delivery.outcomes) };
         });
-      } finally { settle(outcome); }
+      } finally { receipts.finish(); }
     };
     if (thread) {
-      const confirmation = await this.reviewThreadReply(view, review, { existing: thread, comment: draft.text, routing: reviewed.routing }, send, unchanged);
-      return { ...confirmation, draftRecipients: reviewed.labels };
+      const confirmation = await this.reviewThreadReply(view, review, { replyId, existing: thread, comment: draft.text, routing }, send, unchanged);
+      return { ...confirmation, draftRecipients: labels };
     }
     const { anchor, picture } = await this.pictureSpot(view, draft.anchor, review.beforeInput, unchanged);
     review.beforeInput();
     unchanged();
-    const confirmation = this.reviewNewComment(view, review, { anchor, comment: draft.text, routing: reviewed.routing, picture }, send);
-    return { ...confirmation, draftRecipients: reviewed.labels };
+    const confirmation = this.reviewNewComment(view, review, { threadId: newThreadId, anchor, comment: draft.text, routing, picture }, send);
+    return { ...confirmation, draftRecipients: labels };
   }
   private async observeAnchor(view: View, x: number, y: number): Promise<AgentArtifactAnchor | null> {
     const observed = await view.sandbox.guest.webContents.executeJavaScriptInIsolatedWorld(AGENT_ARTIFACT_COMMENT_WORLD, [{ code: `globalThis.__chArtifactObserve(${x},${y})` }]) as AgentArtifactAnchor | null;

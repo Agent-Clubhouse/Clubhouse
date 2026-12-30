@@ -251,8 +251,29 @@ describe('saved draft', () => {
     props.update({ editor: editor({ status: 'failed' }) });
     expect(screen.getByText(/Draft not saved/).closest('[aria-live="polite"]')).not.toBeNull();
     props.update({ editor: editor({ uncertain: true }) });
-    expect(screen.getByText(/An earlier send/).closest('[aria-live="polite"]')).not.toBeNull();
+    expect(screen.getByText(/^Not confirmed/).closest('[aria-live="polite"]')).not.toBeNull();
     expect(screen.queryByText('Not sent yet')).toBeNull();
+  });
+
+  it('says whether the last send was confirmed, and offers only what is safe', () => {
+    const onRemove = vi.fn();
+    const props = show({ editor: editor({ awaiting: true, uncertain: true, onRemove }) });
+    expect(screen.getByText(/^Sent\. Waiting for the agent/)).toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toHaveAttribute('readonly');
+    expect(screen.queryByRole('button', { name: /send/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'It arrived' })).toBeNull();
+    props.update({ editor: editor({ notSent: true, onRemove }) });
+    expect(screen.getByText(/^Not sent\./)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'It arrived' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Send again' })).toBeEnabled();
+    props.update({ editor: editor({ uncertain: true, onRemove }) });
+    fireEvent.click(screen.getByRole('button', { name: 'Send again' }));
+    expect(props.onReview).toHaveBeenCalledOnce();
+    expect(props.onConfirm).not.toHaveBeenCalled();
+    // Three actions wrap instead of overflowing a narrow card.
+    expect(screen.getByRole('button', { name: 'It arrived' }).parentElement).toHaveClass('flex-wrap');
+    fireEvent.click(screen.getByRole('button', { name: 'It arrived' }));
+    expect(onRemove).toHaveBeenCalledOnce();
   });
 
   it('continues where it stopped, reports every change and removes only on request', () => {
@@ -313,7 +334,7 @@ describe('saved draft', () => {
     show({ editor: editor({ uncertain: true }), preview: { token: 't', kind: 'comment', payload: 'exact', expiresAt: 1,
       image: 'data:image/png;base64,AAAA', draftRecipients: ['Scout <b>', 'Navi'] } });
     expect(screen.getByText('To Scout <b>, Navi')).toBeInTheDocument();
-    expect(screen.getAllByText(/sending again goes to everyone/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Sending again could repeat it there/).length).toBeGreaterThan(0);
     const picture = screen.getByRole('img');
     expect(picture).toHaveClass('max-h-24');
     fireEvent.click(screen.getByRole('button', { name: 'Show full picture' }));

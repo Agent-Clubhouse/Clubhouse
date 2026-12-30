@@ -62,10 +62,28 @@ name from the mention list. Untick **Assign to Dispatcher** if unavailable.
 **Not sent yet** means the note is saved locally. Choose **Review & send**
 on a comment or reply to check its recipients and message. Only **Confirm & Send**
 sends it. The host checks the draft revision, recipients and original spot again. If it cannot verify a picture, the review
-explains the omission. Sending removes the draft on confirmed success.
-After partial or uncertain delivery, check the conversations before sending
-again. Retrying sends to everyone listed, including anyone who received it
-the first time. Clubhouse never resends a draft automatically.
+explains the omission.
+
+The draft is removed once every recipient's agent confirms it got the message.
+Handing the message over, or queueing it, is not enough:
+
+| Draft says | Meaning |
+|---|---|
+| **Waiting for confirmation** | Sent or queued. You can't edit it or send it again yet. |
+| **Not confirmed** | It may have arrived. Check the agent's chat, then choose **It arrived** to remove the draft or **Send again**. A late confirmation still removes it. |
+| **Not sent** | The message never went out, for example because it was dropped from the queue. Choose **Send again**. |
+
+**Send again** opens the same review and keeps the comment or reply already in
+the thread, updating its text if you edited it. It leaves out recipients who
+confirmed the same words. An agent that got an unconfirmed message can get it
+twice. Restarting Clubhouse turns a waiting draft into **Not confirmed**.
+Clubhouse never resends a draft automatically.
+
+Chat agents confirm each message: Codex and Copilot when they accept it,
+Claude with its first reply, and ACP agents when their turn ends. A Claude
+version that doesn't report which messages it read stays **Not confirmed**. In a
+terminal, only Copilot can confirm, when it was idle and its hooks report the
+prompt. Every other terminal send stays **Not confirmed**.
 
 The desktop stores up to 256 drafts per artifact in a local file of up to
 2 MiB. Each note allows 2,000 UTF-16 code units, 8,192 UTF-8 bytes and

@@ -655,16 +655,31 @@ describe('trusted artifact surface', () => {
         return { deliveries: [{ agentId: 'scout', name: 'Scout', status: 'unconfirmed' }] };
       });
       await compose(); await reviewAndConfirm();
-      expect(screen.getByRole('status')).toHaveTextContent('Check first: sending it again goes to everyone.');
+      expect(screen.getByRole('status')).toHaveTextContent('Check first: sending it again could repeat it.');
       await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
-      await openDraft(/v2 · Comment · Check before sending/);
-      expect(screen.getByText(/sending again goes to everyone/)).toBeInTheDocument();
+      await openDraft(/v2 · Comment · Not confirmed/);
+      expect(screen.getByText(/Sending again could repeat it there/)).toBeInTheDocument();
       expect(api.confirm).toHaveBeenCalledTimes(1); expect(api.previewDraft).toHaveBeenCalledTimes(1);
+    });
+    it('keeps a sent draft marked until the agent confirms it, then drops it without another action', async () => {
+      vi.mocked(api.confirm).mockImplementation(async () => {
+        stored = stored.map(item => ({ ...item, revision: 'claimed', deliveryUncertain: true, awaiting: true }));
+        return { deliveries: [{ agentId: 'scout', name: 'Scout', status: 'unconfirmed', reason: 'awaiting_receipt' }] };
+      });
+      await compose(); await reviewAndConfirm();
+      expect(screen.queryByText(/Couldn’t confirm/)).toBeNull();
+      await openDraft(/v2 · Comment · Waiting for confirmation/);
+      expect(field()).toHaveAttribute('readonly');
+      stored = [];
+      await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+      expect(screen.queryByRole('button', { name: /^Drafts/ })).toBeNull();
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(api.confirm).toHaveBeenCalledTimes(1);
     });
     it('does not let typing recreate a draft that a failed confirm had already removed', async () => {
       vi.mocked(api.confirm).mockImplementation(async () => { stored = []; throw new Error('lost'); });
       await compose(); await reviewAndConfirm();
-      expect(screen.getByRole('alert')).toHaveTextContent('Check the thread before sending again');
+      expect(screen.getByRole('alert')).toHaveTextContent('Your draft says whether it was sent.');
       await type('Change this again');
       expect(screen.getByText('This draft was removed or sent elsewhere.')).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Review & send' })).toBeDisabled();
@@ -725,7 +740,7 @@ describe('trusted artifact surface', () => {
         ] };
       });
       await compose(); await reviewAndConfirm();
-      expect(screen.getByRole('status')).toHaveTextContent('Check first: sending it again goes to everyone.');
+      expect(screen.getByRole('status')).toHaveTextContent('Check first: sending it again could repeat it.');
       expect(screen.getByRole('button', { name: 'Drafts (1)' })).toBeVisible();
       expect(api.removeDraft).not.toHaveBeenCalled();
       expect(api.confirm).toHaveBeenCalledTimes(1);

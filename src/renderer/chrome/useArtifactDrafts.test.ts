@@ -187,10 +187,26 @@ describe('removal and delivery', () => {
     await type('Note');
     rows = [{ ...rows[0], deliveryUncertain: true }];
     await store.load('view');
-    expect(draftStatusLabel(item())).toBe('Check before sending');
+    expect(draftStatusLabel(item())).toBe('Not confirmed');
     saveDraft.mockImplementationOnce(async (_view, input) => ({ ...write(input), deliveryUncertain: true }));
     await type('Note two');
     expect(item().uncertain).toBe(true);
+  });
+  it('shows a sent draft as waiting, then forgets it once the host does, even in an open editor', async () => {
+    await type('Note');
+    store.hold('key');
+    rows = [{ ...rows[0], revision: 'claimed', deliveryUncertain: true, awaiting: true }];
+    await store.load('view');
+    expect(draftStatusLabel(item())).toBe('Waiting for confirmation');
+    rows = [{ ...rows[0], revision: 'original', deliveryUncertain: undefined, awaiting: undefined, notSent: true }];
+    await store.load('view');
+    expect(draftStatusLabel(item())).toBe('Not sent');
+    rows = [{ ...rows[0], revision: 'again', deliveryUncertain: true, notSent: undefined }];
+    await store.load('view');
+    rows = [];
+    await store.load('view');
+    expect(store.get('key')).toBeUndefined();
+    expect(store.sends('key')).toBe(1);
   });
 });
 

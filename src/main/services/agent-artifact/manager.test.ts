@@ -41,7 +41,7 @@ function fixture() {
     version: 1, title: 'Report', data, registration, nonce: 'nonce', ready: true, remote: false, mountedClear: 0, stop: vi.fn<() => void>(), theme: vi.fn<() => void>(), observation: undefined as { token: string; anchor: typeof anchor; documentGeneration: string } | undefined };
   const manager = Object.create(AgentArtifactManager.prototype) as AgentArtifactManager;
   Object.assign(manager, { views: new Map([['view', view]]), confirmations: new AgentArtifactConfirmations(), commentStore: () => comments });
-  const send = vi.fn<(payload: string, options: { source: string; beforeInput(): void }) => Promise<import('../../../shared/chat').RuntimeSendResult>>().mockImplementation(async (_payload, options) => { options.beforeInput(); return { delivery: 'prompt' }; });
+  const send = vi.fn<(payload: string, options: { source: string; beforeInput(): void; onReceipt?(receipt: import('../../../shared/chat').MessageReceipt): void }) => Promise<import('../../../shared/chat').RuntimeSendResult>>().mockImplementation(async (_payload, options) => { options.beforeInput(); options.onReceipt?.('confirmed'); return { delivery: 'prompt' }; });
   mocks.projects.mockResolvedValue([{ id: 'project', path: '/project' }]);
   mocks.get.mockReturnValue(registration); mocks.runtime.mockReturnValue({ agentId: 'agent', kind: 'chat', getState: () => 'idle', isRunning: () => true, sendMessage: send }); mocks.image.mockReturnValue(raster);
   return { manager, owner, view, data, comments, raster, capture, sendInput, size, send };
@@ -875,7 +875,7 @@ describe('unsent comment drafts', () => {
     const mine = await review(note);
     const theirs = await f.manager.previewDraft(other, 'other', note.id, note.revision);
     let land!: () => void;
-    f.send.mockImplementationOnce(() => new Promise(resolve => { land = () => resolve({ delivery: 'prompt' }); }));
+    f.send.mockImplementationOnce((_payload, options) => new Promise(resolve => { land = () => { options.onReceipt?.('confirmed'); resolve({ delivery: 'prompt' }); }; }));
     const first = confirm(mine.token);
     await vi.waitFor(() => expect(f.send).toHaveBeenCalledTimes(1));
     expect(JSON.parse(fs.readFileSync(draftFile(), 'utf8'))).toMatchObject({ drafts: [{ id: note.id, deliveryUncertain: true }] });
@@ -890,11 +890,11 @@ describe('unsent comment drafts', () => {
     expect(pins()).toHaveLength(1);
   });
 
-  it.each(['ordinary', 'waiting'] as const)('keeps the draft unchanged after a definite %s refusal', async mode => {
+  it.each(['ordinary', 'waiting'] as const)('keeps the draft, marked not sent, after a definite %s refusal', async mode => {
     const note = await draft();
     f.send.mockRejectedValueOnce(mode === 'waiting' ? new AgentWaitingError('agent') : new Error('ordinary'));
     await expect(confirm((await review(note)).token)).rejects.toThrow(mode === 'waiting' ? AGENT_ARTIFACT_AGENT_WAITING : 'ordinary');
-    expect(saved()).toEqual([note]);
+    expect(saved()).toEqual([{ ...note, notSent: true, sent: { threadId: expect.any(String) } }]);
     expect(pins()).toEqual([]);
     await confirm((await review(note)).token);
     expect(saved()).toEqual([]);
@@ -917,12 +917,14 @@ describe('unsent comment drafts', () => {
     // A later definite refusal does not clear the earlier doubt.
     f.send.mockRejectedValueOnce(new Error('ordinary'));
     await expect(confirm((await review(edited)).token)).rejects.toThrow('ordinary');
-    expect(saved()).toEqual([edited]);
+    expect(saved()).toEqual([{ ...edited, notSent: true }]);
+    // The first send may have arrived, so its comment stays, with the words sent last.
+    expect(pins()).toEqual([expect.objectContaining({ comment: 'Checked and reworded' })]);
     await confirm((await review(edited)).token);
     expect(saved()).toEqual([]);
   });
 
-  it('keeps and marks a draft that reached only some recipients', async () => {
+  it('keeps a draft that reached only some recipients, and sends it again only to the others', async () => {
     const note = await draft('@Scout @Owner please', { picks: [scout] });
     const failing = vi.fn().mockRejectedValue(new Error('gone'));
     mocks.runtime.mockImplementation((id: string) => ({ agentId: id, kind: 'chat', getState: () => 'idle', isRunning: () => true, sendMessage: id === 'scout' ? failing : f.send }));
@@ -930,13 +932,115 @@ describe('unsent comment drafts', () => {
     expect(preview.draftRecipients).toEqual(['Scout (Web)', 'Owner']);
     const { deliveries } = await confirm(preview.token);
     expect(deliveries?.map(item => item.status)).toEqual(['unavailable', 'delivered']);
-    expect(saved()).toEqual([expect.objectContaining({ id: note.id, deliveryUncertain: true })]);
+    const [left] = saved();
+    expect(left).toMatchObject({ id: note.id, notSent: true, sent: { confirmed: ['agent'] } });
+    expect(left).not.toHaveProperty('deliveryUncertain');
+    failing.mockImplementation(f.send.getMockImplementation()!);
+    f.send.mockClear();
+    const again = await review(left);
+    expect(again.draftRecipients).toEqual(['Scout (Web)']);
+    await confirm(again.token);
+    expect(f.send).not.toHaveBeenCalled();
+    expect(failing).toHaveBeenCalledTimes(2);
+    expect(saved()).toEqual([]);
+    expect(pins()).toHaveLength(1);
+  });
+
+  type Report = (receipt: import('../../../shared/chat').MessageReceipt) => void;
+  /** Hands the next message over without a confirmation. */
+  function handOver(delivery: 'prompt' | 'queued' = 'queued') {
+    const got: { report: Report } = { report: () => { throw new Error('Nothing was sent'); } };
+    f.send.mockImplementationOnce(async (_payload, options) => { got.report = options.onReceipt!; return { delivery }; });
+    return got;
+  }
+
+  it('keeps a queued draft until the agent confirms it, and takes no edit or second send meanwhile', async () => {
+    const sent = handOver();
+    const note = await draft();
+    const { deliveries } = await confirm((await review(note)).token);
+    expect(deliveries).toEqual([{ agentId: 'agent', name: 'Owner', status: 'unconfirmed', reason: 'awaiting_receipt' }]);
+    const [waiting] = saved();
+    expect(waiting).toMatchObject({ id: note.id, awaiting: true });
+    await expect(review(waiting)).rejects.toThrow('busy');
+    expect(() => edit(waiting, 'Again')).toThrow('busy');
+    sent.report('confirmed');
+    expect(saved()).toEqual([]);
+    expect(pins()).toHaveLength(1);
+    expect(f.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a queued draft that was dropped or expired, takes its comment back, and sends it again once', async () => {
+    const sent = handOver();
+    await confirm((await review(await draft())).token);
+    const [{ id }] = pins();
+    sent.report('not_sent');
+    const [kept] = saved();
+    expect(kept).toMatchObject({ notSent: true, sent: { threadId: id } });
+    expect(kept).not.toHaveProperty('deliveryUncertain');
+    expect(pins()).toEqual([]);
+    expect(f.send).toHaveBeenCalledTimes(1);
+    await confirm((await review(kept)).token);
+    expect(pins().map(pin => pin.id)).toEqual([id]);
+    expect(saved()).toEqual([]);
+  });
+
+  it('never confirms a terminal that cannot answer, and sending again adds no second reply', async () => {
+    await confirm((await review(await draft('Original'))).token);
+    const [thread] = pins();
+    mocks.runtime.mockReturnValue({ agentId: 'agent', kind: 'pty', getState: () => 'idle', isRunning: () => true, sendMessage: f.send });
+    f.send.mockImplementation(async (_payload, options) => { options.onReceipt!('unconfirmed'); return { delivery: 'prompt' }; });
+    await confirm((await review(f.manager.saveDraft(f.owner, 'view', { ...body('Follow-up'), threadId: thread.id }))).token);
+    const [kept] = saved();
+    expect(kept).toMatchObject({ deliveryUncertain: true });
+    expect(kept).not.toHaveProperty('awaiting');
+    await confirm((await review(kept)).token);
+    expect(pins()[0].replies).toEqual([expect.objectContaining({ body: 'Follow-up', id: kept.sent!.replyId })]);
+    await confirm((await review(edit(saved()[0], 'Reworded'))).token);
+    expect(pins()[0].replies).toEqual([expect.objectContaining({ body: 'Reworded', id: kept.sent!.replyId })]);
+  });
+
+  it('removes a doubted draft on a late confirmation, but not once it is sent again', async () => {
+    const first = handOver();
+    await confirm((await review(await draft())).token);
+    first.report('unconfirmed');
+    expect(saved()[0]).not.toHaveProperty('awaiting');
+    const second = handOver();
+    await confirm((await review(saved()[0])).token);
+    first.report('confirmed');
+    expect(saved()).toEqual([expect.objectContaining({ awaiting: true })]);
+    second.report('unconfirmed');
+    second.report('confirmed');
+    expect(saved()).toEqual([]);
+    expect(pins()).toHaveLength(1);
+  });
+
+  it('reads a draft that waited through a restart as unconfirmed, and sends it again as the same comment', async () => {
+    const sent = handOver();
+    await confirm((await review(await draft())).token);
+    const [{ id }] = pins();
+    host();
+    const [kept] = saved();
+    expect(kept).toMatchObject({ deliveryUncertain: true, sent: { threadId: id } });
+    expect(kept).not.toHaveProperty('awaiting');
+    expect(f.send).not.toHaveBeenCalled();
+    await confirm((await review(kept)).token);
+    expect(sent.report).toBeDefined();
+    expect(pins().map(pin => pin.id)).toEqual([id]);
+    expect(saved()).toEqual([]);
+  });
+
+  it('writes nothing back when the artifact was cleared before the answer came', async () => {
+    const sent = handOver();
+    await confirm((await review(await draft())).token);
+    (f.manager as unknown as { dropDrafts(identity: unknown): void }).dropDrafts(f.view.identity);
+    sent.report('not_sent');
+    expect(draftFiles()).toEqual([]);
   });
 
   it('reports a completed send even if removing the draft fails, leaving it marked', async () => {
     const note = await draft();
     const { token } = await review(note);
-    f.send.mockImplementationOnce(async () => { diskFull = true; return { delivery: 'prompt' }; });
+    f.send.mockImplementationOnce(async (_payload, options) => { diskFull = true; options.onReceipt!('confirmed'); return { delivery: 'prompt' }; });
     await expect(confirm(token)).resolves.toMatchObject({ deliveries: [{ status: 'delivered' }] });
     diskFull = false;
     host();

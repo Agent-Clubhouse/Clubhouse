@@ -3,7 +3,7 @@ import { SubmitUnconfirmedError } from './submit-unconfirmed';
 
 const pty = vi.hoisted(() => ({ processIdentity: vi.fn(() => 'process'), write: vi.fn(), isStopping: vi.fn(() => false), getBuffer: vi.fn(() => '') }));
 vi.mock('../pty-manager', () => pty);
-const input = vi.hoisted(() => ({ writeChunkedBracketedPaste: vi.fn(async () => {}), submitAfterPaste: vi.fn(async (..._args: unknown[]) => {}), sleep: vi.fn(async () => {}) }));
+const input = vi.hoisted(() => ({ writeChunkedBracketedPaste: vi.fn(async () => {}), submitAfterPaste: vi.fn(async (..._args: unknown[]) => false), sleep: vi.fn(async () => {}) }));
 vi.mock('./pty-input', () => input);
 const timing = { initialDelayMs: 2500, retryDelayMs: 800, finalCheckDelayMs: 400, confirmSubmit: { firstWaitMs: 1500, finalWaitMs: 5000 } };
 vi.mock('../../orchestrators', () => ({ getProvider: () => ({ getPasteSubmitTiming: () => timing }), isSessionCapable: () => false }));
@@ -44,5 +44,13 @@ describe('terminal delivery whose submission was not confirmed', () => {
   it('asks for confirmation for ordinary text', async () => {
     await new PtyAgentRuntime('agent').sendMessage('please review\nthe change', { source: 'mcp' });
     expect(input.submitAfterPaste.mock.calls[0][1]).toHaveProperty('confirmSubmit', timing.confirmSubmit);
+  });
+
+  it('confirms receipt only when the CLI reported the prompt', async () => {
+    const onReceipt = vi.fn();
+    await new PtyAgentRuntime('agent').sendMessage('please review\nthe change', { source: 'system', onReceipt });
+    input.submitAfterPaste.mockResolvedValueOnce(true);
+    await new PtyAgentRuntime('agent').sendMessage('please review\nthe change', { source: 'system', onReceipt });
+    expect(onReceipt.mock.calls).toEqual([['unconfirmed'], ['confirmed']]);
   });
 });

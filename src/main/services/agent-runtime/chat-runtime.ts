@@ -57,6 +57,7 @@ import {
   type ChatPendingAsksSnapshot,
   type ContentBlock,
   type MessageDelivery,
+  type MessageReceipt,
   type MessageSource,
   type PermissionLevel,
   type PermissionOption,
@@ -89,6 +90,7 @@ import { ChatAsks, type ChatAskOptions, type PendingPermissionRequest } from './
 import { chooseDelivery } from './chat-delivery';
 import { HeldQueue } from './chat-held-queue';
 import { ChatMediaPolicy } from './chat-media';
+import { MessageReceipts, reportReceipt } from './chat-message-receipts';
 import { withSentFileAttachments } from './chat-sent-files';
 import {
   newSessionRecord,
@@ -262,6 +264,11 @@ export class ChatAgentRuntime implements AgentRuntime {
   /** Queued messages the provider may or may not have (#5187). */
   private readonly uncertain: UncertainDispatches;
   /** What is kept about each driver session this runtime has used (see recordOf). */
+  private readonly receipts = new MessageReceipts();
+  /** The message this runtime was started with, for the sender that woke it. */
+  private missionText?: string;
+  private missionReceipt?: MessageReceipt;
+  private missionFollower?: (receipt: MessageReceipt) => void;
   private readonly sessionRecords = new WeakMap<ChatDriverSession, SessionRecord>();
   private generation = 0;
   /** A fatal failure is ending this runtime: nothing replaces the session it let go of. */
@@ -424,8 +431,16 @@ export class ChatAgentRuntime implements AgentRuntime {
     await this.openSession(this.opts.resumeNativeSessionId, undefined, resumedInputs.length > 0);
     if (mission && (typeof mission !== 'string' || mission.trim() !== '')) {
       if (saved) return this.sendSavedMission(mission, saved);
-      await this.sendMessage(mission, { source: 'mission', delivery: 'prompt', ...(routed && { routed }), ...(this.opts.beforeInput && { beforeInput: this.opts.beforeInput }) });
+      this.missionText = typeof mission === 'string' ? mission : mission.map(block => block.type === 'text' ? block.text : '').join('\n');
+      await this.sendMessage(mission, { source: 'mission', delivery: 'prompt', onReceipt: receipt => { this.missionReceipt = receipt; this.missionFollower?.(receipt); }, ...(routed && { routed }), ...(this.opts.beforeInput && { beforeInput: this.opts.beforeInput }) });
     }
+  }
+
+  followMission(content: string, onReceipt: (receipt: MessageReceipt) => void): boolean {
+    if (!this.missionText?.includes(content)) return false;
+    this.missionFollower = onReceipt;
+    if (this.missionReceipt) onReceipt(this.missionReceipt);
+    return true;
   }
 
   private async sendSavedMission(mission: string | ContentBlock[], saved: SavedChatAttempt): Promise<void> {
@@ -492,6 +507,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     }
     this.session = session;
     this.recordOf(session).generation = ++this.generation;
+    session.onTurnInputReceipt?.(receipt => { for (const inputId of receipt.inputIds ?? []) this.receipts.acknowledged(session, inputId); });
     this.inputs.sessionOpened(session, initialOriginInput || !!resumeNativeSessionId && this.restartResume?.hadOriginInput === true,
       !!resumeNativeSessionId && this.restartResume !== undefined);
     expected = session;
@@ -687,6 +703,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (record.retired) return;
     record.retired = true;
     record.terminal.resolve();
+    this.receipts.sessionGone(session);
     // Allow a receipt already settling with close to win this turn. Never wait for
     // a retired driver to answer before reporting an unresolved saved attempt.
     for (const attempt of this.directDispatches.values()) {
@@ -971,6 +988,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         const session = this.session;
         const endedTurn = draft.turnId ?? this.turnId;
         if (session) this.inputs.turnEnded(session, endedTurn);
+        if (session) this.receipts.turnEnded(session);
         if (endedTurn !== undefined) {
           for (const [key, turn] of this.toolCallTurns) {
             if (turn === endedTurn) this.toolCallTurns.delete(key);
@@ -1612,10 +1630,11 @@ export class ChatAgentRuntime implements AgentRuntime {
           dispatchAttempted = true;
           this.directPreparations.delete(preparation);
           this.inputs.registerInputReceipt(session, inputId, pending, { messageId, source: opts.source }, federation);
+          this.receipts.sending(session, inputId, [opts.onReceipt]);
           this.directDispatches.set(directAttempt, {
             session, messageId, taskId: opts.taskId, saved: !!saved, restartUnknown: () => restarted.resolve(unknown),
           });
-        }, undefined, { attemptId, inputId }, saved);
+        }, undefined, { attemptId, inputId, onAcknowledged: () => this.receipts.acknowledged(session, inputId) }, saved);
         const result = await Promise.race([sending, restarted.promise]);
         if (result === unknown) throw new ChatInputOutcomeUnknownError();
         delivered = result;
@@ -1641,14 +1660,16 @@ export class ChatAgentRuntime implements AgentRuntime {
         while (this.turnPublication?.session === session && this.turnPublication.owner === owner) await this.turnPublication.done;
       }
       catch (error) {
+        this.receipts.forget(inputId);
         // The exact attempt remains unknown. No rollback, refusal, receipt or
         // late transport result can make it a new input or an acknowledged send.
-        if (error instanceof ChatInputOutcomeUnknownError) throw error;
+        if (error instanceof ChatInputOutcomeUnknownError) { reportReceipt(opts.onReceipt, 'unconfirmed'); throw error; }
         // Only a failure before invoking the driver, or the driver's proof for
         // this very attempt, proves non-submission. Any other rejected attempted
         // send can still have an unknown provider outcome.
         this.voiceTranscript.restore(voiceContext);
         const notAdmitted = !dispatchAttempted || isChatNonAdmissionError(error, attemptId);
+        if (!notAdmitted) reportReceipt(opts.onReceipt, 'unconfirmed');
         if (notAdmitted) this.inputs.forgetInput(session, inputId);
         for (const context of federation) { if (notAdmitted) context?.notSubmitted(); else context?.refused(); }
         await rollbackAssignment();
@@ -1921,7 +1942,7 @@ export class ChatAgentRuntime implements AgentRuntime {
           for (const context of federation) context?.beforeDispatch();
         } : undefined;
         const sending = this.inputs.submit(session, [...next.preamble, ...voiceContext, ...coalesceUpdateContent(next.parts.map(part => part.content))], 'prompt', owner, pending, beforeInput,
-          () => { dispatchAttempted = true; this.inputs.registerInputReceipt(session, inputId, pending, { messageId: next.messageId, source: next.source }, federation); }, (seen) => { receipt = seen; }, { attemptId, inputId, onHandoffEntered: () => { handoffEntered = true; } });
+          () => { dispatchAttempted = true; this.inputs.registerInputReceipt(session, inputId, pending, { messageId: next.messageId, source: next.source }, federation); this.receipts.sending(session, inputId, next.parts.map(part => part.onReceipt)); }, (seen) => { receipt = seen; }, { attemptId, inputId, onHandoffEntered: () => { handoffEntered = true; }, onAcknowledged: () => this.receipts.acknowledged(session, inputId) });
         // submit reaches the transport synchronously or refuses: unattempted, it has already failed.
         if (!dispatchAttempted) await sending;
         onDispatched?.();
@@ -1978,7 +1999,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       }
       // Nothing reached the transport, or the driver proved this very attempt was never admitted: a definite non-delivery.
       if (partRefusalPublication && isChatNonAdmissionError(err, attemptId)) {
-        if (consumptionInputId) this.inputs.forgetInput(session, consumptionInputId);
+        if (consumptionInputId) { this.inputs.forgetInput(session, consumptionInputId); this.receipts.forget(consumptionInputId); }
         for (const context of federation) context?.notSubmitted();
         await rollbackAssignment?.();
         this.releasePending(pending);
@@ -1994,7 +2015,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.queue.logChange('dropped', next, 'send_failed');
         this.queue.settleParts(next.parts, 'dropped');
       }
-      if (consumptionInputId) this.inputs.forgetInput(session, consumptionInputId);
+      if (consumptionInputId) { this.inputs.forgetInput(session, consumptionInputId); this.receipts.forget(consumptionInputId); }
       for (const context of federation) context?.notSubmitted();
       await rollbackAssignment?.();
       this.releasePending(pending);
@@ -2115,6 +2136,8 @@ export class ChatAgentRuntime implements AgentRuntime {
         throw err;
       }
     }
+    // A saved copy of these may still be sent later.
+    for (const item of transferred) for (const part of item.parts) reportReceipt(part.onReceipt, 'unconfirmed');
     await this.end('stopped', 0, undefined, session?.hasExited?.() === true);
   }
 

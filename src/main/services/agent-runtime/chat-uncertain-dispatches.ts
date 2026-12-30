@@ -15,6 +15,7 @@ import { errorText } from '../../../shared/error-text';
 import { markFederationInputOwnershipUnknown } from '../dispatcher-federation-context';
 import { appLog } from '../log-service';
 import type { QueueDropReason, QueuedMessage, ReceiptStart, SendOutcome, SessionRecord } from './chat-session-record';
+import { reportReceipt } from './chat-message-receipts';
 import { persistDeliveryUnknown } from './delivery-unknown-ledger';
 
 /** What uncertain dispatches need from their runtime, each read at the moment it is used. */
@@ -81,6 +82,7 @@ export class UncertainDispatches {
   mark(item: QueuedMessage, session: ChatDriverSession, reason: QueueDropReason, sessionEndReason?: SessionEndReason, handoffEntered?: boolean): void {
     if (this.items.has(item)) return;
     this.items.add(item);
+    for (const part of item.parts) reportReceipt(part.onReceipt, 'unconfirmed');
     const record = this.host.recordOf(session);
     record.uncertain.set(item, { state: 'outstanding' });
     if (!session.sendWithReceipt) this.host.receiptlessOwnershipLost();

@@ -9723,3 +9723,108 @@ describe('receiptless ACP client-queue ancestry races (#5940)', () => {
     }
   });
 });
+
+describe('message receipts', () => {
+  /** A client-queue driver whose provider acknowledges each input when the test says so. */
+  async function acknowledging(extra: Partial<ConstructorParameters<typeof ChatAgentRuntime>[0]> = {}) {
+    const driver = new FakeChatDriver('acp', 'opencode', STEERLESS);
+    const acks: Array<() => void> = [];
+    let refuse: Error | undefined;
+    const { runtime } = makeRuntime(driver, { startSession: async () => {
+      const session = await driver.start({ agentId: 'agent-1', provider: 'opencode', cwd: '/synthetic', binaryPath: 'synthetic', level: 'ask' });
+      Object.assign(session, { send: async (content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void, options?: ChatDriverSendOptions) => {
+        beforeInput?.(); options?.onHandoffEntered?.();
+        if (refuse) throw refuse;
+        driver.last.sent.push({ content, delivery }); acks.push(() => options?.onAcknowledged?.());
+        return delivery;
+      } });
+      return session;
+    }, ...extra });
+    const turn = async (type: 'start' | 'end', turnId: string) => {
+      driver.last.emit(type === 'start' ? { type: 'turn_started', turnId, data: { trigger: 'prompt' } } : { type: 'turn_ended', turnId, data: { stopReason: 'end_turn' } });
+      await flush();
+    };
+    return { driver, runtime, acks, turn, fail: (error: Error) => { refuse = error; } };
+  }
+
+  it('reports a handoff only once the provider acknowledged it', async () => {
+    const { runtime, acks } = await acknowledging(); const onReceipt = vi.fn();
+    await runtime.start();
+    await runtime.sendMessage('one', { source: 'user', onReceipt });
+    expect(onReceipt).not.toHaveBeenCalled();
+    acks[0]();
+    expect(onReceipt).toHaveBeenCalledExactlyOnceWith('confirmed');
+    await runtime.stop();
+    expect(onReceipt).toHaveBeenCalledTimes(1);
+  });
+
+  it('follows a queued message to its own confirmation', async () => {
+    const { runtime, driver, acks, turn } = await acknowledging(); const onReceipt = vi.fn();
+    await runtime.start();
+    await runtime.sendMessage('running', { source: 'user' }); await turn('start', 't1');
+    expect(await runtime.sendMessage('held', { source: 'user', onReceipt })).toMatchObject({ delivery: 'queued' });
+    acks[0](); await turn('end', 't1');
+    expect(driver.last.sent).toHaveLength(2);
+    expect(onReceipt).not.toHaveBeenCalled();
+    acks[1]();
+    expect(onReceipt).toHaveBeenCalledExactlyOnceWith('confirmed');
+    await runtime.stop();
+  });
+
+  it.each(['removed', 'expired', 'session end'] as const)('reports a queued message as not sent: %s', async how => {
+    const { runtime, driver, turn } = await acknowledging({ now: Date.now }); const onReceipt = vi.fn();
+    await runtime.start();
+    await runtime.sendMessage('running', { source: 'user' }); await turn('start', 't1');
+    const { messageId } = await runtime.sendMessage('held', { source: 'user', onReceipt, ...(how === 'expired' && { actionQueue: { actionId: 'a', maxWaitMs: 20 } }) });
+    if (how === 'removed') await runtime.removeQueued([messageId!]);
+    else if (how === 'expired') await vi.waitFor(() => expect(onReceipt).toHaveBeenCalled());
+    else await runtime.stop();
+    expect(onReceipt).toHaveBeenCalledExactlyOnceWith('not_sent');
+    expect(driver.sessions[0].sent).toHaveLength(1);
+    await runtime.stop();
+  });
+
+  it.each(['turn end', 'session end', 'failed send'] as const)('reports doubt when a message went out with no answer: %s', async how => {
+    const { runtime, turn, fail } = await acknowledging(); const onReceipt = vi.fn();
+    await runtime.start();
+    if (how === 'failed send') {
+      fail(new Error('lost'));
+      await expect(runtime.sendMessage('one', { source: 'user', onReceipt })).rejects.toThrow('lost');
+    } else await runtime.sendMessage('one', { source: 'user', onReceipt });
+    if (how === 'turn end') { await turn('start', 't1'); await turn('end', 't1'); }
+    if (how === 'session end') await runtime.stop();
+    expect(onReceipt).toHaveBeenCalledExactlyOnceWith('unconfirmed');
+    await runtime.stop();
+  });
+
+  it('confirms a Claude message by its own id in a reply frame, never by the push or another message', async () => {
+    const transport = new ScriptedClaudeTransport();
+    const driver = new ClaudeChatDriver({ createTransport: () => transport });
+    const { runtime } = makeRuntime(new FakeChatDriver(), { driverId: driver.id,
+      startSession: () => driver.start({ agentId: 'agent-1', provider: 'claude-code', cwd: '/synthetic', binaryPath: 'synthetic-claude', level: 'ask' }) });
+    const first = vi.fn(), second = vi.fn();
+    await runtime.start();
+    await runtime.sendMessage('one', { source: 'user', onReceipt: first });
+    await runtime.sendMessage('two', { source: 'user', onReceipt: second });
+    await flush();
+    expect(first).not.toHaveBeenCalled();
+    transport.emit({ kind: 'input_receipt', inputIds: [transport.sent[0].uuid] });
+    await flush();
+    expect(first).toHaveBeenCalledExactlyOnceWith('confirmed');
+    expect(second).not.toHaveBeenCalled();
+    await runtime.stop();
+    expect(second).toHaveBeenCalledExactlyOnceWith('unconfirmed');
+  });
+
+  it('lets the sender that woke it follow its own message', async () => {
+    const { runtime, acks } = await acknowledging(); const early = vi.fn(), late = vi.fn();
+    await runtime.start('Handoff notes\n\nthe comment');
+    expect(runtime.followMission('another comment', early)).toBe(false);
+    expect(runtime.followMission('the comment', early)).toBe(true);
+    acks[0]();
+    expect(early).toHaveBeenCalledExactlyOnceWith('confirmed');
+    expect(runtime.followMission('the comment', late)).toBe(true);
+    expect(late).toHaveBeenCalledExactlyOnceWith('confirmed');
+    await runtime.stop();
+  });
+});

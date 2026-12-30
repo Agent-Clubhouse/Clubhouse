@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AGENT_ARTIFACT_COMMENT_CAPS, type AgentArtifactAnchor, type AgentArtifactCommentOptions, type AgentArtifactConfirmation,
+  AGENT_ARTIFACT_AWAITING_RECEIPT, AGENT_ARTIFACT_COMMENT_CAPS, type AgentArtifactAnchor, type AgentArtifactCommentOptions, type AgentArtifactConfirmation,
   type AgentArtifactDeliveryOutcome, type AgentArtifactDraftBody, type AgentArtifactMentionTarget, type AgentArtifactPin, type AgentArtifactRect,
 } from '../../shared/agent-artifact-types';
 import { anchorDisplaySummary, assignToDispatcherLabel, parseArtifactMentionsDetailed } from '../../shared/agent-artifact-ordering';
@@ -100,7 +100,8 @@ const targetName = (target: AgentArtifactMentionTarget) => target.projectName ? 
 
 /** One plain sentence for each target that did not certainly get the message. Reasons and IDs are never shown. */
 export function deliveryNotice(deliveries: readonly AgentArtifactDeliveryOutcome[] | undefined): string {
-  const issues = (deliveries ?? []).filter(item => item.status !== 'delivered' && item.status !== 'woken_and_delivered');
+  // A draft that waits for its confirmation says so itself.
+  const issues = (deliveries ?? []).filter(item => item.status !== 'delivered' && item.status !== 'woken_and_delivered' && item.reason !== AGENT_ARTIFACT_AWAITING_RECEIPT);
   if (!issues.length) return '';
   const lines = issues.slice(0, 4).map(({ agentId, name, status }) => {
     const who = !name.trim() || name === agentId ? 'One agent' : name.length > 60 ? `${name.slice(0, 59)}…` : name;
@@ -142,6 +143,8 @@ export interface ArtifactDraftEditor {
   status?: ArtifactDraftState;
   saveHint?: string;
   uncertain?: boolean;
+  awaiting?: boolean;
+  notSent?: boolean;
   removeFailed?: boolean;
   /** Why this draft cannot be reviewed now. */
   blocked?: string;
@@ -154,7 +157,9 @@ export interface ArtifactDraftEditor {
   onPlace?(): void;
 }
 
-const uncertainText = 'An earlier send may have reached some recipients. Check first: sending again goes to everyone.';
+const awaitingText = 'Sent. Waiting for the agent to confirm it got this. The draft goes away once it does.';
+const uncertainText = 'Not confirmed: it may have arrived. Check the agent’s chat first. Sending again could repeat it there.';
+const notSentText = 'Not sent. Your draft is kept.';
 
 function DraftRecovery({ editor, busy }: { editor: ArtifactDraftEditor; busy: boolean }) {
   const action = (label: string, run?: () => void) => run && <button type="button" className={panelButton} disabled={busy} onClick={run}>{label}</button>;
@@ -173,12 +178,14 @@ function DraftStatus({ editor }: { editor: ArtifactDraftEditor }) {
       : editor.status === 'conflict' ? 'This draft changed elsewhere.'
         : editor.status === 'gone' ? 'This draft was removed or sent elsewhere.'
           : editor.status === 'unclear' ? 'Couldn’t confirm the save. Check Drafts: it may already be there.'
-          : editor.status === 'saving' ? 'Saving draft…' : editor.status === 'saved' && !editor.uncertain ? 'Not sent yet' : '';
+          : editor.status === 'saving' ? 'Saving draft…' : editor.status === 'saved' && !editor.uncertain && !editor.awaiting && !editor.notSent ? 'Not sent yet' : '';
   const problem = editor.removeFailed || ['failed', 'conflict', 'gone', 'unclear'].includes(editor.status ?? '');
   // Keep routine save progress out of the announcement stream while typing.
   return <>
     <div aria-live="polite" className="space-y-1">
-      {editor.uncertain && <p className="break-words text-ctp-warning">{uncertainText}</p>}
+      {editor.awaiting ? <p className="break-words text-ctp-subtext0">{awaitingText}</p>
+        : editor.uncertain ? <p className="break-words text-ctp-warning">{uncertainText}</p>
+          : editor.notSent && <p className="break-words text-ctp-warning">{notSentText}</p>}
       {editor.blocked && <p className="break-words text-ctp-warning">{editor.blocked}</p>}
       {problem && message && <p className="break-words text-ctp-warning">{message}</p>}
     </div>
@@ -206,6 +213,7 @@ function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, editor
   const dispatcher = targets.find(target => target.kind === 'dispatcher');
   const label = reply ? 'Reply text' : 'Comment text';
   const disabled = busy || !!editor?.loading;
+  const awaiting = !!editor?.awaiting;
 
   const typing = mentionQuery(text, caret);
   const matches = typing && typing.start !== dismissed && !picks.some(pick => pick.start === typing.start) ? matchTargets(targets, typing.query) : [];
@@ -264,7 +272,7 @@ function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, editor
   return <div hidden={hidden} className="space-y-1.5">
     <textarea ref={field} aria-label={label} aria-autocomplete="list" aria-controls={matches.length ? listId : undefined}
       aria-activedescendant={matches.length ? `${listId}-${current}` : undefined}
-      placeholder={reply ? 'Reply…' : 'Add a comment…'} rows={reply ? 2 : 3} maxLength={2000} disabled={disabled} value={text}
+      placeholder={reply ? 'Reply…' : 'Add a comment…'} rows={reply ? 2 : 3} maxLength={2000} disabled={disabled} readOnly={awaiting} value={text}
       className={`${panelField} block w-full resize-none`} onKeyDown={keyDown}
       onChange={event => edit(event.target.value, event.target.selectionStart)}
       onSelect={event => setCaret(event.currentTarget.selectionStart)} />
@@ -279,7 +287,7 @@ function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, editor
     </div>}
     {/* A saved choice stays visible, so it can be cleared, even when there is no Dispatcher to name. */}
     {(dispatcher || (editor && assign)) && <label className="flex items-center gap-1.5 min-w-0">
-      <input type="checkbox" className="accent-ctp-accent" checked={assign} disabled={disabled}
+      <input type="checkbox" className="accent-ctp-accent" checked={assign} disabled={disabled || awaiting}
         onChange={event => { setAssign(event.target.checked); save(text, picks, event.target.checked); }} />
       <span className="truncate">{assignToDispatcherLabel(dispatcher?.name || dispatcherName)}</span>
     </label>}
@@ -298,7 +306,10 @@ function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, editor
         </> : <>
           {editor?.onRemove && <button type="button" className={panelButton + ' mr-auto'} disabled={disabled || editor.status === 'conflict'} onClick={() => setRemoving(true)}>Remove draft</button>}
           {!editor && <button type="button" className={panelButton} disabled={busy} onClick={onCancel}>Cancel</button>}
-          <button type="button" className={primary} disabled={disabled || stuck || tooMany || !text.trim()} onClick={review}>Review &amp; send</button>
+          {editor?.onRemove && editor.uncertain && !awaiting && <button type="button" className={panelButton} disabled={disabled || stuck}
+            title="Remove the draft: the agent has it" onClick={() => editor.onRemove?.()}>It arrived</button>}
+          {!awaiting && <button type="button" className={primary} disabled={disabled || stuck || tooMany || !text.trim()} onClick={review}>
+            {editor?.uncertain || editor?.notSent ? 'Send again' : <>Review &amp; send</>}</button>}
         </>}
       </div>
     </div>, footer)}

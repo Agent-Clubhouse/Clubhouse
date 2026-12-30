@@ -77,7 +77,7 @@ Right-click for **Copy link address**, **Copy file path** or **Copy image**.
 
 When a comment or reply says **Not sent yet**, Clubhouse has saved it on this computer. Choose **Review & send** to see what will go to each recipient. Check the message and any picture, then choose **Confirm & Send** to send it.
 
-You can close the card and find the note later in **Drafts**, even if you switch versions. If Clubhouse warns that a send may have reached someone, check their chat before trying again.
+You can close the card and find the note later in **Drafts**, even if you switch versions. The draft stays until the agent confirms it got the message. **Waiting for confirmation** means it was sent or queued. **Not confirmed** means it may have arrived: check the agent's chat, then choose **It arrived** or **Send again**. **Not sent** means it never went out. Most agents in the Terminal view can't confirm, so those drafts stay **Not confirmed**. Clubhouse never sends a draft again by itself.
 
 ## Where media goes
 

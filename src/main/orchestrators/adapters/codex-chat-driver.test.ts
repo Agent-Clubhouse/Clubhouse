@@ -423,6 +423,16 @@ describe('CodexChatDriver', () => {
     expect(server.requests('turn/start')).toHaveLength(2);
   });
 
+  it('acknowledges input when Codex answers the request, and not when it refuses', async () => {
+    const { session } = await startSession(); const onAcknowledged = vi.fn();
+    await session.send([{ type: 'text', text: 'first' }], 'prompt', undefined, { onAcknowledged });
+    expect(onAcknowledged).toHaveBeenCalledOnce();
+    useServer({ 'turn/start': () => ({ error: { code: -32000, message: 'no' } }) });
+    const { session: refusing } = await startSession();
+    await expect(refusing.send([{ type: 'text', text: 'second' }], 'prompt', undefined, { onAcknowledged })).rejects.toThrow('no');
+    expect(onAcknowledged).toHaveBeenCalledOnce();
+  });
+
   it('reports a completed native operation when completion precedes the RPC reply', async () => {
     useServer({ 'turn/start': () => {
       server.send({ method: 'turn/completed', params: { threadId: fx.THREAD_ID, turn: { ...fx.turnStartResult.turn, status: 'completed' } } });

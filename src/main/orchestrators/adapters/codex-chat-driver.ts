@@ -554,6 +554,7 @@ class CodexChatSession implements ChatDriverSession {
       const steerCtrl = makeRpcControls();
       try {
         await this.client.turnSteer(threadId, input, steerCtrl.rpcOptions);
+        options?.onAcknowledged?.();
         return { delivery: 'steer' };
       } catch (err) {
         const classified = steerCtrl.classify(err, true);
@@ -579,6 +580,7 @@ class CodexChatSession implements ChatDriverSession {
     try {
       const turnParams = { threadId, input, ...overrides };
       const { turn } = await this.client.turnStart(turnParams, startCtrl.rpcOptions);
+      options?.onAcknowledged?.();
       return { delivery: 'prompt', nativeTurn: { id: turn.id, completed: turn.status !== 'inProgress' || turn.id === this.lastEndedTurnId } };
     } catch (err) {
       this.nextTurn = { ...overrides, ...this.nextTurn };

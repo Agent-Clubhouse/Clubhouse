@@ -111,6 +111,22 @@ describe('Copilot SDK callback wiring with fake transport', () => {
     expect(session.hasExited!()).toBe(true);
   });
 
+  it('acknowledges input only once the SDK accepted it, idle or mid-turn', async () => {
+    let accept!: () => void;
+    const send = vi.fn(() => new Promise<string>(resolve => { accept = () => resolve('message'); }));
+    fake.create.mockResolvedValueOnce({ ...sdkSession(), send });
+    const session = await new CopilotSdkChatDriver().start({ agentId: 'fixture', provider: 'copilot-cli', cwd: '/synthetic', binaryPath: 'installed-copilot', level: 'ask' });
+    const onAcknowledged = vi.fn();
+    for (const count of [1, 2]) {
+      const pending = session.send([{ type: 'text', text: 'go' }], count === 1 ? 'prompt' : 'steer', undefined, { onAcknowledged });
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(count));
+      expect(onAcknowledged).toHaveBeenCalledTimes(count - 1);
+      accept(); await pending;
+      expect(onAcknowledged).toHaveBeenCalledTimes(count);
+    }
+    await session.close();
+  });
+
   it('refuses scoped input after command preparation without fencing later local input', async () => {
     const send = vi.fn(async () => 'message-1');
     fake.create.mockResolvedValueOnce({ ...sdkSession(), send });

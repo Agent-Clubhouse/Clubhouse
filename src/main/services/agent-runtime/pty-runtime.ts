@@ -126,8 +126,10 @@ export class PtyAgentRuntime implements AgentRuntime {
       beforeInput?.();
       ptyManager.write(this.agentId, text);
     }
-    if (opts.submit !== false) await submitAfterPaste(this.agentId, timing, beforeInput);
+    const confirmed = opts.submit !== false && await submitAfterPaste(this.agentId, timing, beforeInput);
     for (const context of contexts) context?.accepted('prompt');
+    // Writing to a terminal proves nothing by itself.
+    opts.onReceipt?.(confirmed ? 'confirmed' : 'unconfirmed');
     return { delivery: 'prompt' };
     } catch (error) {
       // An unconfirmed submit may still have been delivered, so it is not a refusal: its inputs stay

@@ -14,6 +14,7 @@ import type { FederatedRequest } from '../../../shared/dispatcher-federation-req
 import { errorText } from '../../../shared/error-text';
 import { appLog } from '../log-service';
 import { emitLocalQueueTransition } from '../message-queue-events';
+import { reportReceipt } from './chat-message-receipts';
 import { queuedPart, type QueueDropReason, type QueuedMessage, type QueuedPart } from './chat-session-record';
 import type { VoiceCallContext } from './voice-call-transcript';
 
@@ -137,6 +138,7 @@ export class HeldQueue {
 
   settleParts(parts: readonly QueuedPart[], delivery: ActionQueueSettlement): void {
     for (const part of parts) {
+      if (delivery !== 'delivered') reportReceipt(part.onReceipt, delivery === 'uncertain' ? 'unconfirmed' : 'not_sent');
       const callback = part.actionQueue?.onSettled;
       if (part.actionQueue) delete part.actionQueue.onSettled;
       try { callback?.(delivery); } catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ appLog('core:chat', 'warn', 'Could not settle a queued message part'); }

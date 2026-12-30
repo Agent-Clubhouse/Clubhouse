@@ -7,6 +7,7 @@ import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import type { AgentArtifactDraftBody } from '../../../shared/agent-artifact-types';
 import { AGENT_ARTIFACT_DRAFT_CAPS as CAPS, AgentArtifactDrafts, artifactDraftBody, openArtifactDrafts } from './comment-drafts';
 
+const AS = { threadId: '11111111-1111-4111-8111-111111111111' };
 const anchor = { selector: '#chart', textQuote: 'Chart', offset: 0, rect: { x: 10, y: 20, width: 40, height: 50 } };
 const body = (text: string, picks: AgentArtifactDraftBody['picks'] = []): AgentArtifactDraftBody => ({ text, picks, assignToDispatcher: false });
 const scout = { agentId: 'scout', name: 'Scout', start: 0 };
@@ -75,29 +76,29 @@ describe('a set of drafts', () => {
     const added = drafts.add(1, anchor, body('Kept'));
     full = true;
     expect(() => drafts.update(added.id, added.revision, 1, body('Lost'))).toThrow('disk-budget');
-    expect(() => drafts.claim(added.id, added.revision, 1)).toThrow('disk-budget');
+    expect(() => drafts.claim(added.id, added.revision, 1, AS)).toThrow('disk-budget');
     expect(() => drafts.remove(added.id, added.revision, 1)).toThrow('disk-budget');
     expect(drafts.list()).toEqual([added]);
     full = false;
     // The failed claim did not leave the draft locked.
-    expect(() => drafts.claim(added.id, added.revision, 1)).not.toThrow();
+    expect(() => drafts.claim(added.id, added.revision, 1, AS)).not.toThrow();
   });
 
   it.each(['sent', 'refused', 'uncertain'] as const)('marks before sending and settles a %s delivery', outcome => {
     const saved: Array<{ drafts: Array<{ deliveryUncertain?: true }> }> = [];
     const drafts = store(value => saved.push(value as typeof saved[number]));
     const added = drafts.add(1, anchor, body('Send'));
-    const settle = drafts.claim(added.id, added.revision, 1);
+    const settle = drafts.claim(added.id, added.revision, 1, AS);
     expect(saved[saved.length - 1].drafts[0].deliveryUncertain).toBe(true);
     const [claimed] = drafts.list();
     for (const revision of [added.revision, claimed.revision]) {
-      expect(() => drafts.claim(added.id, revision, 1)).toThrow('busy');
+      expect(() => drafts.claim(added.id, revision, 1, AS)).toThrow('busy');
       expect(() => drafts.update(added.id, revision, 1, body('Late'))).toThrow('busy');
       expect(() => drafts.remove(added.id, revision, 1)).toThrow('busy');
     }
     settle(outcome);
     if (outcome === 'sent') expect(drafts.list()).toEqual([]);
-    else if (outcome === 'refused') expect(drafts.list()).toEqual([added]);
+    else if (outcome === 'refused') expect(drafts.list()).toEqual([{ ...added, sent: AS, notSent: true }]);
     else {
       expect(drafts.list()).toEqual([claimed]);
       // Editing does not resolve an unknown delivery.
@@ -105,11 +106,43 @@ describe('a set of drafts', () => {
     }
   });
 
+  it('waits for a confirmation, then follows what is learned until the draft is changed', () => {
+    const drafts = store();
+    const added = drafts.add(1, anchor, body('Send'));
+    const settle = drafts.claim(added.id, added.revision, 1, AS);
+    settle('awaiting');
+    const [waiting] = drafts.list();
+    expect(waiting).toMatchObject({ awaiting: true, deliveryUncertain: true, sent: AS });
+    expect(() => drafts.claim(waiting.id, waiting.revision, 1, AS)).toThrow('busy');
+    expect(() => drafts.update(waiting.id, waiting.revision, 1, body('Late'))).toThrow('busy');
+    settle('uncertain', ['scout']);
+    expect(drafts.list()[0]).toMatchObject({ deliveryUncertain: true, sent: { ...AS, confirmed: ['scout'] } });
+    expect(drafts.list()[0]).not.toHaveProperty('awaiting');
+    // New words go to everyone, as the same comment, and an answer about the old ones no longer removes them.
+    const edited = drafts.update(waiting.id, waiting.revision, 1, body('Reworded'));
+    expect(edited.sent).toEqual(AS);
+    settle('sent');
+    expect(drafts.list()).toEqual([edited]);
+  });
+
+  it('can be removed while it waits, and a late answer brings nothing back', () => {
+    const drafts = store();
+    const added = drafts.add(1, anchor, body('Send'));
+    const settle = drafts.claim(added.id, added.revision, 1, AS);
+    settle('awaiting');
+    const [waiting] = drafts.list();
+    expect(() => drafts.remove(waiting.id, added.revision, 1)).toThrow('stale');
+    expect(drafts.list()[0].awaiting).toBe(true);
+    drafts.remove(waiting.id, waiting.revision, 1);
+    settle('refused');
+    expect(drafts.list()).toEqual([]);
+  });
+
   it('writes nothing once retired, even for a send already in flight', () => {
     let writes = 0;
     const drafts = store(() => { writes += 1; });
     const added = drafts.add(1, anchor, body('Gone'));
-    const settle = drafts.claim(added.id, added.revision, 1);
+    const settle = drafts.claim(added.id, added.revision, 1, AS);
     drafts.retire();
     writes = 0;
     settle('refused');
@@ -133,8 +166,8 @@ describe('a set of drafts', () => {
     const drafts = new AgentArtifactDrafts('key', 0, value => { largest = Buffer.byteLength(JSON.stringify(value)); }, records);
     expect(() => { for (let i = records.length; i < CAPS.drafts; i++) drafts.add(1, anchor, body(text)); }).toThrow('comment-budget');
     const [first] = drafts.list();
-    drafts.claim(first.id, first.revision, 1);
-    expect(largest).toBeGreaterThan(CAPS.fileBytes - 20_000);
+    drafts.claim(first.id, first.revision, 1, AS);
+    expect(largest).toBeGreaterThan(CAPS.fileBytes - 60_000);
     expect(largest).toBeLessThanOrEqual(CAPS.fileBytes);
   });
 });
@@ -175,6 +208,7 @@ describe('the private drafts file', () => {
     { state: 'an unknown field', damage: (saved: ReturnType<typeof record>) => ({ ...saved, note: 1 }) },
     { state: 'an unknown draft field', damage: (saved: ReturnType<typeof record>) => ({ ...saved, drafts: [{ ...saved.drafts[0], image: 'data:' }] }) },
     { state: 'a missing draft field', damage: (saved: ReturnType<typeof record>) => ({ ...saved, drafts: [{ ...saved.drafts[0], revision: undefined }] }) },
+    { state: 'a bad sent comment', damage: (saved: ReturnType<typeof record>) => ({ ...saved, drafts: [{ ...saved.drafts[0], sent: { threadId: '../x' } }] }) },
     { state: 'a bad mark', damage: (saved: ReturnType<typeof record>) => ({ ...saved, drafts: [{ ...saved.drafts[0], deliveryUncertain: false }] }) },
     { state: 'a repeated id', damage: (saved: ReturnType<typeof record>) => ({ ...saved, drafts: [saved.drafts[0], saved.drafts[0]] }) },
   ])('refuses $state and leaves the file alone', ({ damage }) => {

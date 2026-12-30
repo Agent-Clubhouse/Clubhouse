@@ -266,6 +266,18 @@ describe('ACP driver: prompt turns', () => {
     expect(agent.sentRequests('session/prompt')).toHaveLength(1);
   });
 
+  it('acknowledges a prompt only when the agent answers it without an error', async () => {
+    const { agent, session, drafts } = await open(); const onAcknowledged = vi.fn();
+    await session.send([{ type: 'text', text: 'x' }], 'prompt', undefined, { onAcknowledged });
+    const failing = await agent.nextPrompt();
+    expect(onAcknowledged).not.toHaveBeenCalled();
+    failing.fail(-32603, 'boom'); await drafts.untilType('turn_ended');
+    expect(onAcknowledged).not.toHaveBeenCalled();
+    await session.send([{ type: 'text', text: 'y' }], 'prompt', undefined, { onAcknowledged });
+    (await agent.nextPrompt()).end('end_turn'); await drafts.untilType('turn_ended', 2);
+    expect(onAcknowledged).toHaveBeenCalledOnce();
+  });
+
   it('reports a prompt the agent answered with an error as a failed turn', async () => {
     const { agent, session, drafts } = await open();
     await session.send([{ type: 'text', text: 'x' }], 'prompt');
