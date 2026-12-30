@@ -41,4 +41,6 @@ export interface ForgetEverythingResult {
   removed: number;
   /** News held for the next check-in that was dropped. */
   heldNews: number;
+  /** Set only when something named like a damaged copy of the news file was left because deleting it wasn't safe. */
+  damagedCopiesKept?: true;
 }

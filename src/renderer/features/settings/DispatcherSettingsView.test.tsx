@@ -711,7 +711,8 @@ describe('DispatcherSettingsView', () => {
       await screen.findByRole('list', { name: 'Connected agents' });
       fireEvent.click(screen.getByTestId('dispatcher-forget'));
       expect(screen.getByRole('heading', { name: 'Forget everything?' })).toBeInTheDocument();
-      expect(screen.getByText(/damaged copies of its held-news file that are ordinary files with a single link/)).toBeInTheDocument();
+      expect(screen.getByText(/Rosie forgets its notes on your agents and your work, its timeline, and any news waiting for the next check-in, including old damaged copies/)).toBeInTheDocument();
+      expect(screen.getByText(/To start the chat over too, use Start new chat in its menu/)).toBeInTheDocument();
       expect(screen.getByText(/This can’t be undone\. Your agents, connections, Actions, settings and its chat stay\./)).toBeInTheDocument();
       expect(window.clubhouse.dispatcher.forgetEverything).not.toHaveBeenCalled();
 
@@ -725,6 +726,21 @@ describe('DispatcherSettingsView', () => {
       expect(window.clubhouse.dispatcher.setEnabled).not.toHaveBeenCalled();
       // The agents are still listed and connected.
       expect(screen.getByRole('switch', { name: 'Connect webapp-lead in webapp to Rosie' }).getAttribute('aria-checked')).toBe('true');
+    });
+
+    it('reports protected old copies only after a completed reset and clears the notice on retry', async () => {
+      vi.mocked(window.clubhouse.dispatcher.forgetEverything).mockResolvedValueOnce({ removed: 1, heldNews: 0, damagedCopiesKept: true });
+      await renderOn();
+      expect(screen.getByText(/Clears its notes, timeline and any news waiting for the next check-in, including old damaged copies/)).toBeVisible();
+      fireEvent.click(screen.getByTestId('dispatcher-forget'));
+      expect(screen.queryByText(/left some old copies/)).toBeNull();
+      await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-confirm')); });
+      expect(await screen.findByTestId('dispatcher-forget-done')).toHaveTextContent('Clubhouse left some old copies in place because it couldn’t remove them safely.');
+
+      fireEvent.click(screen.getByTestId('dispatcher-forget'));
+      expect(screen.queryByTestId('dispatcher-forget-done')).toBeNull();
+      await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-confirm')); });
+      expect((await screen.findByTestId('dispatcher-forget-done')).textContent).toBe('Rosie starts over with an empty memory.');
     });
 
     it('Cancel forgets nothing', async () => {

@@ -622,31 +622,35 @@ function OtherMachinesSection() {
 function ResetSection({ state }: { state: DispatcherState }) {
   const [confirming, setConfirming] = useState(false);
   const { saving: busy, error, run } = useSaving();
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState<string | null>(null);
   const name = dispatcherName(state);
 
   const forget = async () => {
     setConfirming(false);
-    setDone(false);
-    setDone(await run('dispatcher_forget', 'Couldn’t forget everything.', () => window.clubhouse.dispatcher.forgetEverything()));
+    setDone(null);
+    await run('dispatcher_forget', 'Couldn’t forget everything.', async () => {
+      const result = await window.clubhouse.dispatcher.forgetEverything();
+      const message = `${name} starts over with an empty memory.`;
+      setDone(result?.damagedCopiesKept === true ? `${message} Clubhouse left some old copies in place because it couldn’t remove them safely.` : message);
+    });
   };
 
   return (
     <SettingsSection title="Reset">
       <SettingsField
         label="Forget everything"
-        help="Clears its notes, timeline, news waiting for the next check-in and damaged copies of held news. Your agents, connections, Actions, settings and chat stay."
+        help="Clears its notes, timeline and any news waiting for the next check-in, including old damaged copies. Your agents, connections, Actions, settings and chat stay."
       >
-        <Button kind="danger" disabled={busy} onClick={() => { setDone(false); setConfirming(true); }} data-testid="dispatcher-forget">
+        <Button kind="danger" disabled={busy} onClick={() => { setDone(null); setConfirming(true); }} data-testid="dispatcher-forget">
           Forget everything…
         </Button>
       </SettingsField>
-      {done && <p className={`${settingsHelp} mt-1.5`} role="status" data-testid="dispatcher-forget-done">{name} starts over with an empty memory.</p>}
+      {done && <p className={`${settingsHelp} mt-1.5`} role="status" data-testid="dispatcher-forget-done">{done}</p>}
       {error && <p className={`${settingsError} mt-1.5`} role="alert" data-testid="dispatcher-forget-error">{error}</p>}
       <ConfirmDestructiveAction
         open={confirming}
         title="Forget everything?"
-        description={`${name} forgets its notes on your agents and your work, its timeline, news waiting for the next check-in, and damaged copies of its held-news file that are ordinary files with a single link. This can’t be undone. Your agents, connections, Actions, settings and its chat stay. To start the chat over too, use Start new chat in its menu.`}
+        description={`${name} forgets its notes on your agents and your work, its timeline, and any news waiting for the next check-in, including old damaged copies. This can’t be undone. Your agents, connections, Actions, settings and its chat stay. To start the chat over too, use Start new chat in its menu.`}
         confirmLabel="Forget everything"
         onCancel={() => setConfirming(false)}
         onConfirm={() => void forget()}

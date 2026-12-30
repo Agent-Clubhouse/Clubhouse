@@ -198,17 +198,21 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
       return;
     }
     const { action: selected, expectedState } = confirm;
-    void act(
-      selected === 'clearChat' ? 'Host confirmed the chat was cleared.' : 'Host confirmed its memory was forgotten.',
-      async () => {
-        try {
-          await remoteCommand(satelliteId, { type: `dispatcher.${selected}`, expectedState });
-        } finally {
-          // A confirmation works once, even when the action failed, so the next try needs a new one.
-          await load();
+    void run(async () => {
+      setNotice(null);
+      let message = selected === 'clearChat' ? 'Host confirmed the chat was cleared.' : 'Host confirmed its memory was forgotten.';
+      try {
+        const result = await remoteCommand(satelliteId, { type: `dispatcher.${selected}`, expectedState });
+        if (selected === 'forgetEverything' && result && typeof result === 'object'
+          && 'damagedCopiesKept' in result && result.damagedCopiesKept === true) {
+          message = 'The Dispatcher’s memory was reset on that computer. Clubhouse left some old copies in place because it couldn’t remove them safely.';
         }
-      },
-    );
+      } finally {
+        // A confirmation works once, even when the action failed, so the next try needs a new one.
+        await load();
+      }
+      setNotice(message);
+    });
   };
 
   const edit = (field: keyof DispatcherDraft, value: string) => {
@@ -387,7 +391,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
           <SettingsField
             label="Forget everything"
             help={forgetToken
-              ? 'Removes Dispatcher memory, held news and damaged copies of its held-news file on this computer.'
+              ? 'Clears the Dispatcher’s memory on that computer and any news waiting for its next check-in, including old damaged copies.'
               : 'Forget everything is currently unavailable. Refresh host settings to check again.'}
           >
             <Button
@@ -406,7 +410,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
         title={confirm?.action === 'clearChat' ? 'Clear this Dispatcher chat?' : 'Forget this Dispatcher memory?'}
         description={confirm?.action === 'clearChat'
           ? 'The host starts a new chat. Its memory and agents stay.'
-          : 'The host removes Dispatcher memory, news waiting for the next check-in and damaged copies of its held-news file that are ordinary files with a single link. This cannot be undone. Agents, connections, Actions, settings and chat stay.'}
+          : 'This removes the Dispatcher’s memory and any news waiting for the next check-in, including old damaged copies, from that computer. This cannot be undone. Agents, connections, Actions, settings and chat stay.'}
         confirmLabel={confirm?.action === 'clearChat' ? 'Clear chat' : 'Forget everything'}
         onCancel={() => setConfirm(null)}
         onConfirm={runConfirmed}

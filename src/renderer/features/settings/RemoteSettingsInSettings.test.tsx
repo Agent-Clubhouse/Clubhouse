@@ -438,7 +438,7 @@ describe('Remote Dispatcher page inside regular Settings (#4700)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: label }));
     if (action === 'forgetEverything') {
-      expect(screen.getByText(/damaged copies of its held-news file that are ordinary files with a single link\. This cannot be undone/)).toBeInTheDocument();
+      expect(screen.getByText(/This removes the Dispatcher’s memory and any news waiting for the next check-in, including old damaged copies, from that computer\. This cannot be undone/)).toBeInTheDocument();
     }
     const refreshed = dispatcherData();
     refreshed.identity.name.value = 'Refreshed host name';
@@ -476,6 +476,18 @@ describe('Remote Dispatcher page inside regular Settings (#4700)', () => {
     expect(await screen.findByRole('button', { name: 'Forget everything' })).toBeDisabled();
     expect(screen.getByText('Forget everything is currently unavailable. Refresh host settings to check again.')).toBeInTheDocument();
     if (enabled) expect(screen.getByRole('button', { name: 'Clear chat' })).toBeEnabled();
+  });
+
+  it('shows a host warning about retained copies only for a confirmed memory reset', async () => {
+    render(<MainContentView />);
+    const button = await screen.findByRole('button', { name: 'Forget everything' });
+    expect(screen.getByText(/Clears the Dispatcher’s memory on that computer and any news waiting for its next check-in, including old damaged copies/)).toBeVisible();
+    vi.mocked(remoteCommand).mockResolvedValueOnce({ removed: 1, heldNews: 0, damagedCopiesKept: true });
+    fireEvent.click(button);
+    expect(screen.queryByText(/left some old copies/)).toBeNull();
+    fireEvent.click(screen.getByTestId('confirm-destructive-confirm'));
+    expect(await screen.findByText(/memory was reset on that computer/)).toHaveTextContent('Clubhouse left some old copies in place because it couldn’t remove them safely.');
+    expect(remoteCommand).toHaveBeenCalledWith('mini', { type: 'dispatcher.forgetEverything', expectedState: 'forget-token' });
   });
 
   it('reads a new confirmation after a reset that failed, so the next try works (#6754)', async () => {

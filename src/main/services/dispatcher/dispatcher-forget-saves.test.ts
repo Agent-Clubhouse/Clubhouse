@@ -860,7 +860,7 @@ describe('Forget everything and damaged news copies', () => {
     write(copy(suffix), 'keep');
     expect.soft(await forgetScopeFingerprint()).toBe(before);
     write(copy('8640000000000000-99'), OLD);
-    await forgetEverything();
+    expect(await forgetEverything()).toStrictEqual({ removed: 3, heldNews: 0 });
     expect(fs.existsSync(copy('8640000000000000-99'))).toBe(false);
     expect(fs.existsSync(copy(suffix))).toBe(true);
   });
@@ -884,7 +884,7 @@ describe('Forget everything and damaged news copies', () => {
       }
       await unlink(target);
     });
-    await forgetEverything();
+    expect(await forgetEverything()).toStrictEqual({ removed: 2, heldNews: 0, damagedCopiesKept: true });
     expect(attempts).toBe(stage === 'retry' ? 1 : 0);
     expect(fs.lstatSync(file).nlink).toBe(2);
   });
@@ -911,7 +911,7 @@ describe('Forget everything and damaged news copies', () => {
     await _resetDispatcherNewsForTesting();
     write(newsFile(), `{${OLD}`);
 
-    await forgetEverything();
+    expect(await forgetEverything()).not.toHaveProperty('damagedCopiesKept');
     expect(fs.existsSync(newsFile())).toBe(false);
     expect(fs.readdirSync(h.base).filter((name) => name.startsWith('dispatcher-news.json.corrupt-'))).toEqual([]);
   });
@@ -929,10 +929,96 @@ describe('Forget everything and damaged news copies', () => {
     fs.symlinkSync(path.dirname(target), directoryLink, 'junction');
     fs.symlinkSync(target, fileLink, 'file');
 
-    await forgetEverything();
+    expect(await forgetEverything()).toStrictEqual({ removed: 3, heldNews: 0, damagedCopiesKept: true });
     expect.soft(fs.existsSync(removed)).toBe(false);
     for (const file of kept) expect(fs.readFileSync(file, 'utf8'), file).toBe('keep');
     for (const link of [directoryLink, fileLink]) expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+  });
+
+  /** The unsafe kinds of entry that can carry a damaged copy's name. What a link points at is `outside`. */
+  const unsafe: Array<[string, (file: string, outside: string) => void]> = [
+    ['a file link', (file, outside) => fs.symlinkSync(outside, file, 'file')],
+    ['a directory link', (file, outside) => fs.symlinkSync(path.dirname(outside), file, 'junction')],
+    ['a dangling link', (file, outside) => fs.symlinkSync(`${outside}-missing`, file, 'file')],
+    ['a hard link', (file, outside) => fs.linkSync(outside, file)],
+    ['a directory', (file) => fs.mkdirSync(file)],
+  ];
+
+  it.each(unsafe)('says %s was kept, without following or removing it', async (_kind, make) => {
+    const outside = inBase('outside', 'target.txt');
+    write(outside, 'keep');
+    const before = await forgetScopeFingerprint();
+    const file = copy('4242-0');
+    make(file, outside);
+    const entry = fs.lstatSync(file);
+    expect(await forgetScopeFingerprint()).toBe(before);
+    const read = vi.fn();
+    h.onRead = read;
+    const unlink = vi.spyOn(fs.promises, 'unlink');
+
+    expect(await forgetEverything()).toStrictEqual({ removed: 2, heldNews: 0, damagedCopiesKept: true });
+    expect(fs.lstatSync(file).ino).toBe(entry.ino);
+    expect(fs.readFileSync(outside, 'utf8')).toBe('keep');
+    for (const touched of [file, outside]) {
+      expect(read).not.toHaveBeenCalledWith(touched);
+      expect(unlink).not.toHaveBeenCalledWith(touched);
+    }
+  });
+
+  it.each(unsafe)('says so when %s arrives after the copies were listed', async (_kind, make) => {
+    const outside = inBase('outside', 'target.txt');
+    write(outside, 'keep');
+    const file = copy('4242-0');
+    whileErasing(() => make(file, outside));
+
+    expect(await forgetEverything()).toStrictEqual({ removed: 2, heldNews: 0, damagedCopiesKept: true });
+    expect(fs.lstatSync(file)).toBeDefined();
+    expect(fs.readFileSync(outside, 'utf8')).toBe('keep');
+  });
+
+  it.each(['first unlink', 'retry'])('says so when a copy becomes a link at the %s', async (stage) => {
+    const file = copy('4242-0');
+    const outside = inBase('outside', 'target.txt');
+    write(file, OLD);
+    write(outside, 'keep');
+    const swap = () => {
+      fs.rmSync(file);
+      fs.symlinkSync(outside, file, 'file');
+    };
+    if (stage === 'first unlink') whileErasing(swap);
+    const unlink = fs.promises.unlink;
+    let attempts = 0;
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (target) => {
+      if (target === file && ++attempts === 1 && stage === 'retry') {
+        swap();
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      await unlink(target);
+    });
+
+    expect(await forgetEverything()).toStrictEqual({ removed: 2, heldNews: 0, damagedCopiesKept: true });
+    expect(attempts).toBe(stage === 'retry' ? 1 : 0);
+    expect(fs.lstatSync(file).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(outside, 'utf8')).toBe('keep');
+  });
+
+  it('says nothing about an entry that is gone by the last look', async () => {
+    const file = copy('4242-0');
+    fs.mkdirSync(file);
+    whileErasing(() => fs.rmdirSync(file));
+    expect(await forgetEverything()).toStrictEqual({ removed: 2, heldNews: 0 });
+  });
+
+  it('still fails on a copy it could not delete while another is kept', async () => {
+    const stuck = copy('4242-0');
+    write(stuck, OLD);
+    fs.mkdirSync(copy('4242-1'));
+    const unlink = fs.promises.unlink;
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (file) => {
+      if (file === stuck) throw new Error('Delete refused');
+      await unlink(file);
+    });
+    await expect(forgetEverything()).rejects.toThrow('Delete refused');
   });
 
   it.each(['refused', 'left behind'] as const)('reports a copy that is %s and erases the rest', async (mode) => {

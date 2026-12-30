@@ -16,6 +16,8 @@
  * What stays: the Dispatcher's agents and their ids, connections and links,
  * permissions, Actions and subscriptions, Behavior, and its conversation.
  * Clear chat (#3043) is the separate way to start the conversation over.
+ * Anything named like a damaged copy that isn't an ordinary file with a single
+ * link stays too, and the result says so.
  *
  * It runs alone (dispatcher-memory-gate): saves under way finish first and are
  * erased with the rest, and later ones wait. It succeeds only when everything
@@ -172,7 +174,12 @@ interface ForgetPlan {
   readonly errors: readonly unknown[];
 }
 
-async function damagedNewsCopies(root: NewsRoot, note: (where: string, error: unknown) => void): Promise<DamagedNewsCopy[]> {
+/** `keep` is called for an entry with a damaged copy's name that isn't safe to delete, so it stays. */
+async function damagedNewsCopies(
+  root: NewsRoot,
+  note: (where: string, error: unknown) => void,
+  keep?: () => void,
+): Promise<DamagedNewsCopy[]> {
   const directory = root.resolved;
   if (directory === null) {
     try {
@@ -204,6 +211,8 @@ async function damagedNewsCopies(root: NewsRoot, note: (where: string, error: un
       const stat = await fsp.lstat(file);
       if (stat.isFile() && stat.nlink === 1) {
         copies.push(Object.freeze({ file, identity: cleanupFileIdentity(stat) }));
+      } else {
+        keep?.();
       }
     } catch (err) {
       // telemetry-exempt: a missing copy is gone, and the reset reports other errors.
@@ -450,13 +459,18 @@ export async function forgetEverything(
     logFailure('core:dispatcher', 'Instructions not rewritten after Forget everything', err);
   }
   appLog('core:dispatcher', 'info', 'Dispatcher memory forgotten', { meta: { removed, heldNews } });
-  return { removed, heldNews };
+  return result;
 }
 
 async function collectForgetTargets(root: NewsRoot, dispatcher: Stats | null | undefined) {
   const { targets, stranded, unreadable } = await forgetTargets(root, dispatcher);
-  const copies = await damagedNewsCopies(root, (where, error) => { unreadable.push({ path: where, error }); });
-  return { targets, stranded, copies, errors: unreadable.map(({ error }) => error) };
+  let damagedCopiesKept = false;
+  const copies = await damagedNewsCopies(
+    root,
+    (where, error) => { unreadable.push({ path: where, error }); },
+    () => { damagedCopiesKept = true; },
+  );
+  return { targets, stranded, copies, damagedCopiesKept, errors: unreadable.map(({ error }) => error) };
 }
 
 /** Every target, then the fresh layout. Tries all of it, then throws the first failure. */
@@ -495,6 +509,7 @@ async function eraseAll(
   };
   let removed = 0;
   let heldNews = 0;
+  let damagedCopiesKept = false;
   // Phones already confirmed a loaded news state. On desktop, finish loading
   // and saving news before listing copies so any file set aside is included.
   await attempt(async () => {
@@ -539,7 +554,9 @@ async function eraseAll(
   // Read again, from disk: only what is really gone counts as forgotten.
   await attempt(async () => {
     await assertRoot();
-    const { targets, stranded, copies, errors } = await collectForgetTargets(root, dispatcher);
+    const { targets, stranded, copies, damagedCopiesKept: kept, errors } = await collectForgetTargets(root, dispatcher);
+    // Only this last look decides it: an entry seen earlier may be gone, and one may have arrived since.
+    damagedCopiesKept = kept;
     failures.push(...errors);
     for (const target of [...targets.map((file) => anchored(root, file)), ...stranded.map(({ file }) => file), ...copies.map(({ file }) => file)]) {
       if (await exists(target)) throw new Error(`Some of the Dispatcher's memory is still there: ${path.basename(target)}`);
@@ -591,5 +608,7 @@ async function eraseAll(
   });
   if (failures.length > 0) throw failures[0];
   assertScopeNow(true);
-  return { removed, heldNews };
+  const result: ForgetEverythingResult = { removed, heldNews };
+  if (damagedCopiesKept) result.damagedCopiesKept = true;
+  return result;
 }

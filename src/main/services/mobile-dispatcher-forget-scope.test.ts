@@ -239,7 +239,7 @@ describe('a phone\'s Forget everything is bound to everything it erases (#4663)'
 
   it('with a fresh confirmation, erases memory, notes, archives and held news, keeps the rest, and works once', async () => {
     const token = await offToken();
-    expect(await forgetDispatcherFromPhone(token, PHONE, allow)).toEqual({ removed: 3, heldNews: 1 });
+    expect(await forgetDispatcherFromPhone(token, PHONE, allow)).toStrictEqual({ removed: 3, heldNews: 1 });
     expect(fs.readFileSync(path.join(memory(), 'index.md'), 'utf8')).toBe(DEFAULT_INDEX);
     expect(fs.existsSync(path.join(memory(), 'topics', 'release.md'))).toBe(false);
     expect(fs.existsSync(inBase('dispatcher', 'notes'))).toBe(false);
@@ -463,6 +463,39 @@ describe('phone confirmation for damaged news copies', () => {
     expect(fs.readFileSync(replaced(), 'utf8')).toBe('original');
     expect(await forgetDispatcherFromPhone(await offToken(), PHONE, allow)).toEqual({ removed: 4, heldNews: 1 });
     expect(fs.existsSync(copy())).toBe(false);
+  });
+
+  it.each(['file link', 'directory link', 'hard link', 'directory'])('reports a kept %s, which the confirmation does not cover', async (kind) => {
+    const outside = inBase('outside', 'target.txt');
+    write(outside, 'keep');
+    const token = await offToken();
+    if (kind === 'file link') fs.symlinkSync(outside, copy(), 'file');
+    else if (kind === 'directory link') fs.symlinkSync(path.dirname(outside), copy(), 'junction');
+    else if (kind === 'hard link') fs.linkSync(outside, copy());
+    else fs.mkdirSync(copy());
+    const entry = fs.lstatSync(copy());
+    expect(await offToken()).toBe(token);
+    const unlink = vi.spyOn(fs.promises, 'unlink');
+    try {
+      expect(await forgetDispatcherFromPhone(token, PHONE, allow)).toStrictEqual({ removed: 3, heldNews: 1, damagedCopiesKept: true });
+      expect(unlink).not.toHaveBeenCalledWith(copy());
+      expect(unlink).not.toHaveBeenCalledWith(outside);
+    } finally {
+      unlink.mockRestore();
+    }
+    expect(fs.lstatSync(copy()).ino).toBe(entry.ino);
+    expect(fs.readFileSync(outside, 'utf8')).toBe('keep');
+    expect(fs.readFileSync(inBase('actions.json'), 'utf8')).toBe('{"actions":[{"id":"act_1"}]}');
+  });
+
+  it('reports a link that arrives after the confirmation is accepted', async () => {
+    const outside = inBase('outside', 'target.txt');
+    write(outside, 'keep');
+    const token = await offToken();
+    h.onRm = async (target) => { if (target === memory()) fs.symlinkSync(outside, copy(), 'file'); };
+    expect(await forgetDispatcherFromPhone(token, PHONE, allow)).toStrictEqual({ removed: 3, heldNews: 1, damagedCopiesKept: true });
+    expect(fs.lstatSync(copy()).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(outside, 'utf8')).toBe('keep');
   });
 
   it('leaves a copy that appears after the final check for the next confirmation', async () => {

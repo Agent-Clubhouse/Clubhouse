@@ -200,8 +200,10 @@ test('Settings > Dispatcher: identity, behavior, connected agents, and Forget ev
   await w.locator('[data-testid="dispatcher-forget"]').click();
   const dialog = w.getByRole('dialog');
   await expect(dialog).toContainText('Forget everything?');
-  await expect(dialog).toContainText('damaged copies of its held-news file that are ordinary files with a single link');
+  await expect(dialog).toContainText('any news waiting for the next check-in, including old damaged copies');
   await expect(dialog).toContainText('Your agents, connections, Actions, settings and its chat stay.');
+  await expect(dialog).toContainText('To start the chat over too, use Start new chat in its menu.');
+  await expect(dialog).not.toContainText('single link');
   // Cancel forgets nothing.
   await w.locator('[data-testid="confirm-destructive-cancel"]').click();
   expect(fs.existsSync(path.join(memoryDir(), 'topics', 'release.md'))).toBe(true);
