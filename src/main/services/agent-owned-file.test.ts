@@ -89,6 +89,35 @@ describe('a private file per agent', () => {
     await file.remove('agent-1', contents => contents === 'mine'); expect(await file.read('agent-1')).toBeNull();
   });
 
+  it('distinguishes strict absence from a file that disappears before open', async () => {
+    const strict = { strict: true };
+    await expect(file.read('agent-1', strict)).resolves.toBeNull();
+    await expect(file.remove('agent-1', undefined, strict)).resolves.toBeUndefined();
+    await file.write('agent-1', 'one');
+    const open = fsp.open;
+    vi.spyOn(fsp, 'open').mockImplementationOnce(async (target, ...args) => {
+      await fsp.unlink(at());
+      return open(target, ...args);
+    });
+    await expect(file.read('agent-1', strict)).rejects.toThrow();
+    await expect(file.read('agent-1', strict)).resolves.toBeNull();
+    await expect(file.remove('agent-1', undefined, strict)).resolves.toBeUndefined();
+    await file.write('agent-1', 'two');
+    await file.remove('agent-1', contents => contents === 'two', strict);
+    await expect(file.read('agent-1', strict)).resolves.toBeNull();
+  });
+
+  it('refuses a replacement that arrived between the strict leaf check and open', async () => {
+    await file.write('agent-1', 'one');
+    const open = fsp.open;
+    vi.spyOn(fsp, 'open').mockImplementationOnce(async (target, ...args) => {
+      await fsp.rename(at(), `${at()}.old`);
+      await fsp.writeFile(at(), 'two');
+      return open(target, ...args);
+    });
+    await expect(file.read('agent-1', { strict: true })).rejects.toThrow('changed during the check');
+  });
+
   it.each(['', '.', '..', 'a/b', 'a\\b', 'a\0b'])('refuses the agent id %j', async id => {
     expect(isSafeAgentId(id)).toBe(false); await expect(file.write(id, 'x')).rejects.toThrow('Unsafe agent ID');
     expect(await file.read(id)).toBeNull(); expect(fs.readdirSync(root)).toEqual([]);

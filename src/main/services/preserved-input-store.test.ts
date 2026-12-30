@@ -1,12 +1,13 @@
-import { chmod, mkdtemp, rm, stat, symlink, writeFile, readFile } from 'node:fs/promises';
+import * as fsp from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agentOwnedFile } from './agent-owned-file';
 import { PreservedInputStore, preservedInputFiles } from './preserved-input-store';
 
 let dir: string;
 vi.mock('electron', () => ({ app: { getPath: () => dir } }));
+vi.mock('node:fs/promises', async importOriginal => ({ ...await importOriginal<typeof fsp>() }));
 vi.mock('./agent-runtime/chat-transcript', () => ({ chatTranscriptRoot: () => dir }));
 vi.mock('./agent-config', () => ({}));
 vi.mock('./agent-registry', () => ({}));
@@ -18,6 +19,7 @@ vi.mock('./project-store', () => ({}));
 vi.mock('./git-service', () => ({}));
 vi.mock('./clubhouse-owned-files', () => ({}));
 
+const { chmod, mkdtemp, rm, stat, symlink, writeFile, readFile } = fsp;
 const owner = { projectId: 'project', agentId: 'agent', incarnation: 'inc' };
 const move = { moveId: 'move', source: 'auto', target: 'provider' } as const;
 const row = { messageId: 'first', text: 'hello', queuedAt: 1, source: 'user' } as const;
@@ -273,6 +275,27 @@ describe('legacy custody', () => {
     await rm(file);
     await symlink('missing', file);
     await expect(restart()).rejects.toThrow();
+  });
+
+  it.each(['preserved-queue.json', 'preserved-input-v2.json'])('refuses a dangling %s on filesystems where open would report ENOENT', async name => {
+    await saved();
+    const leaf = join(dir, 'agent', name);
+    await rm(leaf, { force: true });
+    await symlink('missing', leaf, 'file');
+    const open = fsp.open;
+    const spy = vi.spyOn(fsp, 'open').mockImplementation(async (target, ...args) => {
+      if (typeof target === 'string' && basename(target) === name) {
+        throw Object.assign(new Error('Missing link target'), { code: 'ENOENT' });
+      }
+      return open(target, ...args);
+    });
+    try {
+      await expect(restart()).rejects.toMatchObject({
+        cause: { message: expect.stringContaining('Refusing non-regular') },
+      });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

@@ -82,7 +82,10 @@ async function verifyOwnedDirChain(agentId: string, createMissing: boolean, stri
     current = path.join(current, part);
     let st = await orIfMissing(fsp.lstat(current, { bigint: true }), null);
     if (!st) {
-      if (!createMissing) return null;
+      if (!createMissing) {
+        if (strict) await assertDirChainUnchanged(entries);
+        return null;
+      }
       try {
         await fsp.mkdir(current, { mode: 0o700 });
       } catch (mkdirErr) {
@@ -99,8 +102,8 @@ async function verifyOwnedDirChain(agentId: string, createMissing: boolean, stri
   return { dir: current, entries };
 }
 
-async function assertDirChainUnchanged(chain: VerifiedDirChain): Promise<void> {
-  for (const entry of chain.entries) {
+async function assertDirChainUnchanged(entries: VerifiedDirChain['entries']): Promise<void> {
+  for (const entry of entries) {
     const st = await fsp.lstat(entry.path, { bigint: true });
     if (!st.isDirectory() || st.isSymbolicLink() || !isOwnedByCurrentUser(st) || !sameInode(st, entry.stat)) {
       throw new Error('Parent directory chain changed during an agent file operation');
@@ -165,16 +168,26 @@ export function agentOwnedFile(
       const chain = await verifyOwnedDirChain(agentId, false, strict);
       if (!chain) return null;
       const file = path.join(chain.dir, name);
-      const opened = await orIfMissing(fsp.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0)), null);
+      // A dangling link can give ENOENT on open. Witness the leaf without
+      // following links so strict callers can distinguish absence from a failed open.
+      const initial = strict ? await orIfMissing(fsp.lstat(file, { bigint: true }), null) : null;
+      if (strict && !initial) {
+        await assertDirChainUnchanged(chain.entries);
+        return null;
+      }
+      if (initial) assertOwnedRegularFile(initial, initial);
+      const opening = fsp.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+      const opened = await (strict ? opening : orIfMissing(opening, null));
       if (!opened) return null;
       handle = opened;
       const [lst, stat] = await Promise.all([fsp.lstat(file, { bigint: true }), opened.stat({ bigint: true })]);
+      if (initial && !sameInode(initial, stat)) throw new Error(`The ${what} file changed during the check`);
       assertOwnedRegularFile(lst, stat);
       if (journal && process.platform !== 'win32' && (stat.mode & 0o077n) !== 0n) {
         throw new Error('Refusing non-private journal file');
       }
       if (strict && stat.size > BigInt(maxBytes)) throw new Error(`Oversized ${what} file`);
-      await assertDirChainUnchanged(chain);
+      await assertDirChainUnchanged(chain.entries);
       return await run({
         chain, file, stat,
         contents: async () => stat.size > BigInt(maxBytes) ? null : journal ? readJournal(opened, stat) : opened.readFile('utf8'),
@@ -200,7 +213,7 @@ export function agentOwnedFile(
         }
         await close();
         assertOwnedRegularFile(await fsp.lstat(file, { bigint: true }), stat);
-        await assertDirChainUnchanged(chain);
+        await assertDirChainUnchanged(chain.entries);
         const apply = () => {
           if (journal) assertUnchanged(file, stat);
           fs.unlinkSync(file);
@@ -235,7 +248,7 @@ export function agentOwnedFile(
         if (process.platform !== 'win32') await handle.chmod(0o600);
         await handle.writeFile(payload, 'utf8');
         await handle.sync();
-        await assertDirChainUnchanged(chain);
+        await assertDirChainUnchanged(chain.entries);
         const tmpLinkStat = await fsp.lstat(tmp, { bigint: true });
         assertOwnedRegularFile(tmpLinkStat, tmpStat);
         await handle.close();
@@ -247,7 +260,7 @@ export function agentOwnedFile(
             return open.stat;
           }, true);
           if (!snapshot && expected !== null) throw new Error('Missing journal destination');
-          await assertDirChainUnchanged(chain);
+          await assertDirChainUnchanged(chain.entries);
           const apply = () => {
             assertUnchanged(tmp, tmpLinkStat);
             assertUnchanged(file, snapshot);
