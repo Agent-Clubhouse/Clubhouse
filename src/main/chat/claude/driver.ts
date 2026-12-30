@@ -602,7 +602,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   private compacting = false;
   /** Status per window from rate_limit_event, kept on get_usage's windows (which have none). */
   private limitStatus = new Map<string, { status: UsageLimit['status']; resetsAt?: number; utilization?: number }>();
-  /** The last get_usage reading per window, so a status knows the percent it was set at. */
+  /** The last get_usage reading per window: its reset stands in for an event that names none. */
   private planWindows = new Map<string, UsageLimit>();
   private planUsageAt = 0;
   private planUsageInFlight = false;
@@ -707,22 +707,28 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   }
 
   /**
-   * A get_usage window with the status rate_limit_event last gave it, while that
-   * status still holds. It ends with its window: when the reset has passed or
-   * moved, or when the percent that explained it now shows room (#6830). A limit
-   * reached while the percent already showed room has another cause and stays.
+   * A get_usage window with the warning or limit rate_limit_event last gave it,
+   * while that still holds. It ends with its window (the reset has passed or
+   * moved on), or when the percent it was set at shows room again, and says `ok`
+   * once so earlier readings aren't kept (#6830). The percent it was set at is
+   * the event's, or the first reading after it. A limit reached while that
+   * already showed room has another cause and stays until the reset.
    */
   private withKeptStatus(limit: UsageLimit): UsageLimit {
     this.planWindows.set(limit.window, limit);
     const kept = this.limitStatus.get(limit.window);
     if (!kept) return limit;
     const hasRoom = (utilization: number | undefined) => utilization !== undefined && utilization * 100 < QUOTA_NEAR_LIMIT_PERCENT;
-    const rolledOver = kept.resetsAt !== undefined
-      && (kept.resetsAt <= Date.now() || (limit.resetsAt !== undefined && !sameReset(kept.resetsAt, limit.resetsAt)));
-    if (rolledOver || (hasRoom(limit.utilization) && !hasRoom(kept.utilization))) {
+    const otherReset = kept.resetsAt !== undefined && limit.resetsAt !== undefined && !sameReset(kept.resetsAt, limit.resetsAt);
+    const passed = kept.resetsAt !== undefined && kept.resetsAt <= Date.now();
+    // A late reply about the window before says nothing about this one.
+    if (!passed && otherReset && limit.resetsAt! < kept.resetsAt!) return limit;
+    const rolledOver = passed || otherReset;
+    if (rolledOver || (kept.utilization !== undefined && !hasRoom(kept.utilization) && hasRoom(limit.utilization))) {
       this.limitStatus.delete(limit.window);
-      return limit;
+      return { ...limit, status: 'ok' };
     }
+    kept.utilization ??= limit.utilization;
     kept.resetsAt ??= limit.resetsAt;
     return { ...limit, status: kept.status };
   }
@@ -1325,9 +1331,17 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         }
         for (const l of limits) {
           if (!l.status) continue;
-          const read = this.planWindows.get(l.window);
-          const sameWindow = l.resetsAt === undefined || read?.resetsAt === undefined || sameReset(l.resetsAt, read.resetsAt);
-          this.limitStatus.set(l.window, { status: l.status, resetsAt: l.resetsAt, utilization: l.utilization ?? (sameWindow ? read?.utilization : undefined) });
+          if (l.status === 'ok') {
+            // Not kept: repeated on later readings it would clear a limit another session saw.
+            this.limitStatus.delete(l.window);
+            continue;
+          }
+          const read = this.planWindows.get(l.window)?.resetsAt;
+          this.limitStatus.set(l.window, {
+            status: l.status,
+            resetsAt: l.resetsAt ?? (read !== undefined && read > Date.now() ? read : undefined),
+            utilization: l.utilization,
+          });
         }
         this.push({ type: 'usage', data: { scope: 'session', limits } });
         if (ev.status === 'rejected') {

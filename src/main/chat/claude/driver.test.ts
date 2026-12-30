@@ -985,7 +985,7 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
       };
       const limit = (status: 'rejected' | 'allowed', resetsAt: number, utilization?: number) =>
         started.transport.emit({ kind: 'rate_limit', status, rateLimitType: 'five_hour', resetsAt: resetsAt / 1000, ...(utilization !== undefined && { utilization }) });
-      return { read, limit };
+      return { read, limit, transport: started.transport, drafts: started.drafts };
     }
 
     it('drops a reached limit once its window has reset, and flags a real one later', async () => {
@@ -993,23 +993,66 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
       limit('rejected', NOW + HOUR, 1);
       expect(await read(100, NOW + HOUR)).toBe('exceeded');
       vi.setSystemTime(NOW + HOUR);
-      expect(await read(0, NOW + 6 * HOUR)).toBeUndefined();
+      // Said once, so the earlier "limit reached" isn't left on screen.
+      expect(await read(0, NOW + 6 * HOUR)).toBe('ok');
       expect(await read(20, NOW + 6 * HOUR)).toBeUndefined();
       limit('rejected', NOW + 6 * HOUR);
       expect(await read(99, NOW + 6 * HOUR)).toBe('exceeded');
     });
 
-    it('drops it when the percent that explained it shows room', async () => {
+    it('drops it when the percent it was set at shows room again', async () => {
       const { read, limit } = await session();
+      expect(await read(80, NOW + 9 * HOUR)).toBeUndefined();
       limit('rejected', NOW + 9 * HOUR);
-      expect(await read(20, NOW + 9 * HOUR)).toBeUndefined();
+      expect(await read(100, NOW + 9 * HOUR)).toBe('exceeded');
+      expect(await read(30, NOW + 9 * HOUR)).toBe('ok');
     });
 
     it('keeps a limit reached while the percent already showed room', async () => {
       const { read, limit } = await session();
-      expect(await read(10, NOW + 9 * HOUR)).toBeUndefined();
       limit('rejected', NOW + 9 * HOUR);
+      expect(await read(10, NOW + 9 * HOUR)).toBe('exceeded');
       expect(await read(11, NOW + 9 * HOUR)).toBe('exceeded');
+    });
+
+    it('ends a limit that named no reset with the window last read', async () => {
+      const { read, transport, drafts } = await session();
+      await read(20, NOW + HOUR);
+      transport.emit({ kind: 'rate_limit', status: 'rejected', rateLimitType: 'five_hour' });
+      await drafts.waitFor('usage', (d) => !!d.data.limits?.some((l) => l.status === 'exceeded'));
+      vi.setSystemTime(NOW + 2 * HOUR);
+      expect(await read(21, NOW + 7 * HOUR)).toBe('ok');
+    });
+
+    it('drops it once the reset has passed, even if the reading still names it and shows no room', async () => {
+      const { read, limit } = await session();
+      limit('rejected', NOW + HOUR, 1);
+      expect(await read(100, NOW + HOUR)).toBe('exceeded');
+      vi.setSystemTime(NOW + HOUR);
+      expect(await read(100, NOW + HOUR)).toBe('ok');
+    });
+
+    it('drops it when the window moves on early, whatever the percent', async () => {
+      const { read, limit } = await session();
+      limit('rejected', NOW + 3 * HOUR, 1);
+      expect(await read(100, NOW + 3 * HOUR)).toBe('exceeded');
+      expect(await read(99, NOW + 8 * HOUR)).toBe('ok');
+    });
+
+    it('takes the reset from the first reading when the limit came before any', async () => {
+      const { read, transport, drafts } = await session();
+      transport.emit({ kind: 'rate_limit', status: 'rejected', rateLimitType: 'five_hour' });
+      await drafts.waitFor('usage', (d) => !!d.data.limits?.some((l) => l.status === 'exceeded'));
+      expect(await read(100, NOW + HOUR)).toBe('exceeded');
+      vi.setSystemTime(NOW + HOUR);
+      expect(await read(100, NOW + HOUR)).toBe('ok');
+    });
+
+    it('keeps a new window\'s limit through a late reading of the one before', async () => {
+      const { read, limit } = await session();
+      limit('rejected', NOW + 9 * HOUR, 1);
+      expect(await read(40, NOW + 4 * HOUR)).toBeUndefined();
+      expect(await read(100, NOW + 9 * HOUR)).toBe('exceeded');
     });
   });
 
