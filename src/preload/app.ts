@@ -45,6 +45,7 @@ export const app = {
     ipcRenderer.invoke(IPC.APP.SYNC_PLUGIN_THEMES, themes),
   syncActiveTheme: (theme: SyncedEmphasis & {
     id: string;
+    provisional?: true;
     type: 'dark' | 'light';
     colors: ThemeColors;
     terminal?: TerminalColors;

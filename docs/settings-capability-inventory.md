@@ -138,6 +138,11 @@ add controls that nobody reviewed.
   revisioned write through the app settings catalog. Display changes this flag
   through a one-key action. Main keeps the committed value during generic
   renderer saves, including legacy full-map saves that include the flag.
+  Display and fresh windows apply the committed flag after persistence.
+- Preview preferences and theme selections share the final publication order.
+  Each save keeps the authorization and revision checks of its own settings
+  store. A paired Preview change updates the host’s Experimental navigation
+  and any open Experimental pane.
 - The Classic layout switch and its Restart Clubhouse action were removed
   (#3983). The new layout always opens. A saved `newChrome` stays on disk, and
   its catalog key `experimental.newChrome` stays readable and writable by a

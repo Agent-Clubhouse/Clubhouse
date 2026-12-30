@@ -94,7 +94,7 @@ export function ExperimentalSettingsView() {
 
       <SettingsSection title="Features">
         <SettingsToggleField label="Paired themes"
-          help="Group built-in themes by mood and choose Light, Dark, or Match my computer in Display & UI. Turn this off to restore your previous theme."
+          help="Group built-in themes by mood and choose Light, Dark, or Match my computer in Display & UI. Turn this off to restore your previous theme. Turning off Preview pauses paired themes."
           checked={pairedThemes}
           disabled={saving}
           onChange={togglePairs}

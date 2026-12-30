@@ -4,7 +4,7 @@ import * as path from 'path';
 import { persist } from '../telemetry/persist';
 import { remoteManagementPrecondition } from './remote-management-authority';
 import { replaceFile, syncRecoveryDirectory, tempPrefix } from '../util/atomic-file';
-import type { CommitPrecondition as SettingsCommitPrecondition } from '../util/atomic-file';
+import type { CommitPrecondition as SettingsCommitPrecondition, ReplaceFileOptions } from '../util/atomic-file';
 import { fillBuffer, fillBufferSync } from '../util/fill-buffer';
 import { serialQueue } from '../util/serial-queue';
 export { replaceFile, replaceFileSync } from '../util/atomic-file';
@@ -296,8 +296,10 @@ export function createSettingsStore<T>(
      * (telemetry's migration must hold for the run even if it can't be saved).
      */
     rollBackFailedSaves?: boolean;
+    /** Shared final publication order for stores whose committed settings depend on one another. */
+    publicationQueue?: ReplaceFileOptions['publicationQueue'];
     /** Keep the runtime view optimistic during a serialized save and restore it on failure. */
-    publishPendingSave?: true;
+    publishPendingSave?: true | ((current: T, attempted: T) => boolean);
     /**
      * Skip persistence and audit when update returns its exact current object.
      * Opt-in only: callbacks must leave that object (including nested values)
@@ -381,7 +383,7 @@ export function createSettingsStore<T>(
     }
   }
 
-  function queueWrite(settings: T, precondition?: SettingsCommitPrecondition, storedText?: string): Promise<void> {
+  function queueWrite(settings: T, precondition?: SettingsCommitPrecondition, storedText?: string, onRenamed?: () => void): Promise<void> {
     const snapshot = cloneSettings(settings);
     const serialized = storedText ?? JSON.stringify(snapshot, null, 2);
     const filePath = getFilePath();
@@ -397,7 +399,11 @@ export function createSettingsStore<T>(
           backupUnreadableSettings(filename);
           needsRecoveryCopy = false;
         }
-        await replaceFile(filePath, serialized, options?.mode, precondition);
+        if (options?.publicationQueue) {
+          await replaceFile(filePath, serialized, options.mode, precondition, { publicationQueue: options.publicationQueue, onRenamed });
+        } else {
+          await replaceFile(filePath, serialized, options?.mode, precondition);
+        }
       }))
       .catch((err) => {
         const failure = precondition?.logicalCommit ? new Error('Conditional settings persistence failed.') : err;
@@ -454,8 +460,15 @@ export function createSettingsStore<T>(
         cacheLoaded = true;
       };
       let written: Promise<void>;
-      if (options?.rollBackFailedSaves && !options.publishPendingSave) {
-        const write = () => { written = queueWrite(attempted, precondition).then(commit); };
+      const optimistic = typeof options?.publishPendingSave === 'function'
+        ? options.publishPendingSave(store.get(), attempted)
+        : options?.publishPendingSave;
+      if (options?.rollBackFailedSaves && !optimistic) {
+        const write = () => {
+          written = options.publicationQueue
+            ? queueWrite(attempted, precondition, undefined, commit)
+            : queueWrite(attempted, precondition).then(commit);
+        };
         if (logicalCommit) logicalCommit(write); else write();
         if (!written) throw new Error('Conditional settings save was not admitted.');
       } else {

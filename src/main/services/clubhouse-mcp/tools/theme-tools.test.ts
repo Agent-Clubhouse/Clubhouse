@@ -1,3 +1,4 @@
+import { holdSettingsPublication } from '../../../../../test/hold-settings-publication';
 import { removeTestTempDirSync } from '../../../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
@@ -108,6 +109,32 @@ describe('set_theme', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it.each(['theme', 'Preview'])('orders an approved MCP save with %s rename held', async (first) => {
+    vi.stubEnv('CLUBHOUSE_TEST_STABLE_BUILD', '1');
+    const preview = (previewChannel: boolean) => updates.updateSettings((current) => ({ ...current, previewChannel }));
+    await preview(true);
+    await saveSettings({ themeId: 'daffodil' });
+    await changeSelection({ pairedThemes: true });
+    expect(JSON.stringify(await invoke())).toContain('Needs you');
+    takeGrantRequest(listGrantRequests()[0].requestId, true);
+    const select = () => invoke();
+    const disable = () => preview(false);
+    const themeFile = 'theme-settings.json', previewFile = 'update-settings.json';
+    if (first === 'theme') {
+      const [theme, update] = await holdSettingsPublication(data.dir, themeFile, previewFile, select, disable);
+      expect(theme.status).toBe('fulfilled');
+      if (theme.status === 'fulfilled') expect(theme.value.isError).toBeFalsy();
+      expect(update.status).toBe('fulfilled');
+    } else {
+      const [update, theme] = await holdSettingsPublication(data.dir, previewFile, themeFile, disable, select);
+      expect(update.status).toBe('fulfilled');
+      expect(theme).toMatchObject({ status: 'fulfilled', value: { isError: true } });
+      expect(JSON.stringify(theme)).toContain('Preview changed while saving');
+      expect(data.annexBroadcast).not.toHaveBeenCalled();
+    }
+    expect(getSettings()).toEqual({ themeId: 'daffodil' });
   });
 
   it('uses the chosen original side in pair mode only after approval, then restores the previous single', async () => {

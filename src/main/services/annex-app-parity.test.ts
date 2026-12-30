@@ -1,3 +1,5 @@
+import { holdSettingsPublication } from '../../../test/hold-settings-publication';
+import * as updates from './update-settings';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -789,6 +791,43 @@ describe('annex-app-parity host handlers', () => {
         : { pairId: 'horizon', restore: { themeId: 'dracula' } });
     } finally {
       release();
+      vi.unstubAllEnvs();
+      userData.mockRestore();
+      resetAllSettingsStoresForTests();
+      removeTestTempDirSync(directory);
+    }
+  });
+
+  it.each(['theme', 'Preview'])('orders a paired theme save with %s rename held', async (first) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-preview-publication-'));
+    const userData = vi.spyOn(app, 'getPath').mockReturnValue(directory);
+    vi.stubEnv('CLUBHOUSE_TEST_STABLE_BUILD', '1');
+    resetAllSettingsStoresForTests();
+    try {
+      const preview = (previewChannel: boolean) => updates.updateSettings((current) => ({ ...current, previewChannel }));
+      await preview(true);
+      await themeService.saveSettings({ themeId: 'daffodil' });
+      await themeService.changeSelection({ pairedThemes: true });
+      const host = createAnnexAppParityHost(makeDeps({
+        peekSettings: peekStoredSettingsSync,
+        getThemeSettings: themeService.getSettings,
+        updateThemeSettings: themeService.updateSettings,
+      }));
+      const { revision: expectedRevision } = (await host.readTheme(() => true)).body as { revision: string };
+      const select = () => host.saveTheme({ expectedRevision, themeId: 'dracula' }, () => true);
+      const disable = () => preview(false);
+      const themeFile = 'theme-settings.json', previewFile = 'update-settings.json';
+      if (first === 'theme') {
+        const [theme, update] = await holdSettingsPublication(directory, themeFile, previewFile, select, disable);
+        expect(theme).toMatchObject({ status: 'fulfilled', value: { status: 200 } });
+        expect(update.status).toBe('fulfilled');
+      } else {
+        const [update, theme] = await holdSettingsPublication(directory, previewFile, themeFile, disable, select);
+        expect(update.status).toBe('fulfilled');
+        expect(theme).toMatchObject({ status: 'fulfilled', value: { status: 409, body: { error: 'settings_changed' } } });
+      }
+      expect(themeService.getSettings()).toEqual({ themeId: 'daffodil' });
+    } finally {
       vi.unstubAllEnvs();
       userData.mockRestore();
       resetAllSettingsStoresForTests();

@@ -2,6 +2,7 @@ import { nativeTheme } from 'electron';
 import { BUILTIN_THEME_IDS, ThemeId } from '../../shared/types';
 import { resolveThemeReplacement } from '../../shared/theme-replacements';
 import { appearanceSide, getThemePair, originalThemePair, resolveThemeSide, THEME_APPEARANCES, THEME_PREVIEW_CHANGED_MESSAGE, type PairedAppearance, type ThemeAppearance, type ThemeSelectionChange } from '../../shared/theme-pairs';
+import { publishAppearanceSettings } from './update-settings';
 import { isPreviewEligible } from './preview-eligible';
 import { getPluginThemes } from './plugin-theme-store';
 import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
@@ -39,7 +40,7 @@ const store = createSettingsStore<StoredThemeSettings>('theme-settings.json', {
     selected.paired = { restore: paired.restore, appearance: paired.appearance };
   }
   return selected;
-}, { audit: { key: 'theme', keys: ['themeId'], ignore: ['themeType', 'paired'] }, rollBackFailedSaves: true, skipUnchangedUpdates: true });
+}, { audit: { key: 'theme', keys: ['themeId'], ignore: ['themeType', 'paired'] }, publicationQueue: publishAppearanceSettings, rollBackFailedSaves: true, skipUnchangedUpdates: true });
 
 function normalize(themeId: ThemeId, current: ThemeSettings): ThemeSettings {
   themeId = resolveThemeReplacement(themeId);

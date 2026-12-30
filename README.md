@@ -14,9 +14,9 @@ Three ideas shape how Clubhouse is built and how contributions are evaluated.
 
 ## Experimental paired themes
 
-In Preview, turn on **Paired themes** in **Settings → Experimental**. Stable uses your saved single theme until Preview is available again. In **Display & UI**, choose one of 39 built-in themes grouped by mood, then select **Light**, **Dark**, or **Match my computer**. Search still finds original names such as Polar Night, which is the Dark side of Frost. A card names the palette it borrows when a side uses a stand-in. Plugin and custom themes keep their own palettes. Turning the experiment off restores the single theme you had when you enabled it.
+In Preview, turn on **Paired themes** in **Settings → Experimental**. Turning Preview off hides Experimental and restores your saved single theme until Preview is available again. A paused pair keeps its appearance choice. In **Display & UI**, choose one of 39 built-in themes grouped by mood, then select **Light**, **Dark**, or **Match my computer**. Search still finds original names such as Polar Night, which is the Dark side of Frost. A card names the palette it borrows when a side uses a stand-in. Plugin and custom themes keep their own palettes. Turning the experiment off restores the single theme you had when you enabled it.
 
-Canvas zones keep their own theme and follow the app’s appearance in paired mode. Paired computers and phones receive the host’s active palette through Annex. Current paired desktops can choose the host’s pair and appearance after you enable the experiment on the host. Older clients use the concrete theme. MCP `set_theme` accepts `pair_id` on opted-in hosts and keeps their appearance setting.
+Canvas zones keep their own theme and follow the app’s appearance in paired mode. Paired computers and phones receive the host’s active palette through Annex. Current paired desktops can choose the host’s pair and appearance after you enable the experiment on the host. Older clients use the concrete theme. Installed theme packs can supply their saved palette at startup while Clubhouse loads them. If the pack becomes unavailable, Clubhouse uses its light or dark fallback. MCP `set_theme` accepts `pair_id` on opted-in hosts and keeps their appearance setting.
 
 ## Building and Testing Locally
 

@@ -1,3 +1,4 @@
+import { serialQueue } from '../util/serial-queue';
 import { createSettingsStore, peekStoredSettingsSync } from './settings-store';
 import type { UpdateSettings } from '../../shared/types';
 
@@ -15,7 +16,10 @@ export const DEFAULT_UPDATE_SETTINGS: UpdateSettings = {
   lastSeenVersion: null,
 };
 const FILENAME = 'update-settings.json';
-const settingsStore = createSettingsStore<UpdateSettings>(FILENAME, DEFAULT_UPDATE_SETTINGS, undefined, { displaySnapshot: true, rollBackFailedSaves: true, skipUnchangedUpdates: true, audit: { key: 'update', ignore: ['lastCheck', 'lastCheckError', 'dismissedVersion', 'lastSeenVersion'] } });
+// A theme selection and a Preview change can stage independently. Neither can
+// publish between the other's final check and committed cache update.
+export const publishAppearanceSettings = serialQueue();
+const settingsStore = createSettingsStore<UpdateSettings>(FILENAME, DEFAULT_UPDATE_SETTINGS, undefined, { publicationQueue: publishAppearanceSettings, displaySnapshot: true, rollBackFailedSaves: true, skipUnchangedUpdates: true, audit: { key: 'update', ignore: ['lastCheck', 'lastCheckError', 'dismissedVersion', 'lastSeenVersion'] } });
 
 export const getSettings = settingsStore.get;
 export const saveSettings = settingsStore.save;

@@ -7,6 +7,7 @@ import { checkedGradients } from '../../shared/theme-colors';
 import { isValidPluginId } from '../../shared/manifest-validator';
 import { resolveThemeSide, themeSidePalette } from '../../shared/theme-pairs';
 import { resolveThemeReplacement } from '../../shared/theme-replacements';
+import { getActiveTheme } from './active-theme-store';
 import * as experimentalSettings from './experimental-settings';
 import { appLog } from './log-service';
 import { postNotice } from './one-time-notices';
@@ -41,10 +42,10 @@ function themePackSelection(themeId: string): RegExpExecArray | null {
   return match && isValidPluginId(match[1]) ? match : null;
 }
 
-/** Use existing discovery with a small budget, only for the saved single plugin palette. */
+/** Use existing discovery with a small budget, only for the effective plugin selection. */
 export async function waitForBootThemePack(manifestsReady: Promise<void>): Promise<void> {
-  const { themeId, paired } = getSettings();
-  if (paired || !themePackSelection(themeId)) return;
+  const { themeId } = getSettings();
+  if (!themePackSelection(themeId)) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([manifestsReady, new Promise<void>((resolve) => { timer = setTimeout(resolve, 150); })]);
@@ -80,12 +81,19 @@ export function bootThemePack(themeId: string): ThemeDefinition | undefined {
   };
 }
 
+/** A renderer that has settled to fallback takes precedence over an installed declaration. */
+export function bootThemePackForSelection(themeId: string): ThemeDefinition | undefined {
+  const active = getActiveTheme();
+  if (active?.id === themeId && !active.provisional && !active.definition) return undefined;
+  return bootThemePack(themeId);
+}
+
 /** Read on each document load, even when the window's launch arguments are stale. */
 export function currentBootTheme(): BootThemePalette {
   const { themeId, themeType, paired } = getSettings();
   const builtin = Object.prototype.hasOwnProperty.call(BUILTIN_THEMES, themeId) ? BUILTIN_THEMES[themeId as BuiltinThemeId] : undefined;
   const reference = paired?.pairId ? resolveThemeSide(paired.pairId, paired.side) : undefined;
-  const available = builtin && reference ? themeSidePalette(reference, builtin) : builtin ?? bootThemePack(themeId);
+  const available = builtin && reference ? themeSidePalette(reference, builtin) : builtin ?? bootThemePackForSelection(themeId);
   const fallback = BUILTIN_THEMES[themeType === 'light' ? 'catppuccin-latte' : 'catppuccin-mocha'];
   const gradients = isGraduatedFlagOn(experimentalSettings.getSettings(), 'themeGradients');
   return { themeId, vars: bootThemeVars(available ?? fallback, gradients) };

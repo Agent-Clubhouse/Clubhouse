@@ -2,7 +2,9 @@ import { BrowserWindow, ipcMain } from 'electron';
 import { askWindow } from '../services/ask-window';
 import { popoutOpened } from '../telemetry/feature-events';
 import { IPC } from '../../shared/ipc-channels';
+import { completeThemePalette } from '../../shared/theme-colors';
 import { getSettings as getThemeSettings } from '../services/theme-service';
+import { bootThemePackForSelection } from '../services/theme-migration';
 import { getThemeColorsForTitleBar } from '../title-bar-colors';
 import { appLog } from '../services/log-service';
 import { applyWindowSecurityGuards } from '../window-security-guards';
@@ -69,6 +71,11 @@ export function _resetForTesting(): void {
 export function getThemeColors(): { bg: string; mantle: string; text: string } {
   try {
     const { themeId, themeType } = getThemeSettings();
+    const pack = bootThemePackForSelection(themeId);
+    if (pack) {
+      const { base: bg, mantle, text } = completeThemePalette(pack).colors;
+      return { bg, mantle, text };
+    }
     return getThemeColorsForTitleBar(themeId, themeType);
   } catch {
     return getThemeColorsForTitleBar('catppuccin-mocha');

@@ -158,19 +158,29 @@ function renameOverSync(from: string, to: string, renameSync: typeof fs.renameSy
 }
 
 
+type PublicationQueue = <T>(publish: () => Promise<T>) => Promise<T>;
+
 async function renameOver(
   from: string, to: string, precondition?: CommitPrecondition, retryCodes?: ReadonlySet<string>, onRenameFailure?: () => void,
+  publicationQueue?: PublicationQueue, onPublished?: () => void,
 ): Promise<void> {
   for (let attempt = 0; ; attempt++) {
-    if (precondition) { await precondition.prepare(); precondition.check(); }
-    try {
-      await fs.promises.rename(from, to);
-      return;
-    } catch (err) {
-      const delay = renameRetryDelay(attempt, err, retryCodes);
-      if (delay === undefined) { onRenameFailure?.(); throw err; }
-      await renameSleep(delay);
-    }
+    if (precondition) await precondition.prepare();
+    const publish = async () => {
+      precondition?.check();
+      try {
+        await fs.promises.rename(from, to);
+      } catch (err) {
+        const delay = renameRetryDelay(attempt, err, retryCodes);
+        if (delay === undefined) { onRenameFailure?.(); throw err; }
+        return delay;
+      }
+      onPublished?.();
+      return undefined;
+    };
+    const delay = await (publicationQueue ? publicationQueue(publish) : publish());
+    if (delay === undefined) return;
+    await renameSleep(delay);
   }
 }
 
@@ -202,7 +212,7 @@ interface ReplacementIO {
   existingMode(file: string): number | undefined | Promise<number | undefined>;
   open(file: string, mode: number): ReplacementHandle | Promise<ReplacementHandle>;
   chmod(file: string, mode: number): void | Promise<void>;
-  rename(from: string, to: string, precondition?: CommitPrecondition, retryCodes?: ReadonlySet<string>, onRenameFailure?: () => void): void | Promise<void>;
+  rename(from: string, to: string, precondition?: CommitPrecondition, retryCodes?: ReadonlySet<string>, onRenameFailure?: () => void, publicationQueue?: PublicationQueue, onPublished?: () => void): void | Promise<void>;
   remove(file: string): void | Promise<void>;
 }
 export interface AtomicReplacementOptions {
@@ -214,6 +224,8 @@ export interface AtomicReplacementOptions {
 
 /** Async-only, caller-owned fallback for a fully written, flushed and closed candidate. */
 export interface ReplaceFileOptions extends AtomicReplacementOptions {
+  /** Order the final synchronous check, native rename and publication observers together. */
+  publicationQueue?: PublicationQueue;
   /** Optional Windows retry codes; the default remains EPERM/EACCES/EBUSY. */
   retryCodes?: ReadonlySet<string>;
   /**
@@ -250,9 +262,14 @@ function* replacementSteps(
     // temporary files. Other stores retain the previous permission-bit behavior.
     if (keep != null && keep !== 0o600 && process.platform !== 'win32') yield io.chmod(tmp, keep);
     precondition?.staged?.(tmp);
+    const notifyPublished = () => {
+      try { precondition?.atomicCommitted?.(body); } catch { /* telemetry-exempt: a private observer cannot reinterpret an accepted atomic write. */ }
+      options.onRenamed?.();
+    };
     let renameFailed = false;
     try {
-      yield io.rename(tmp, filePath, precondition, options.retryCodes, () => { renameFailed = true; });
+      yield io.rename(tmp, filePath, precondition, options.retryCodes, () => { renameFailed = true; },
+        options.publicationQueue, options.publicationQueue ? notifyPublished : undefined);
     } catch (err) {
       if (!renameFailed || !options.onRenameError) throw err;
       let recovery: unknown;
@@ -270,8 +287,7 @@ function* replacementSteps(
       retain = recovery === 'retain';
       throw err;
     }
-    try { precondition?.atomicCommitted?.(body); } catch { /* telemetry-exempt: a private observer cannot reinterpret an accepted atomic write. */ }
-    options.onRenamed?.();
+    if (!options.publicationQueue) notifyPublished();
     if (options.syncDirectory) syncRecoveryDirectory(path.dirname(filePath));
   } catch (err) {
     if (created && !retain) { try { yield io.remove(tmp); } catch { /* telemetry-exempt: best-effort cleanup of this write's own temporary file */ } }

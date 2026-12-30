@@ -1,3 +1,4 @@
+import { usePreviewEligibility } from './usePreviewEligibility';
 import { ProjectSettings } from './ProjectSettings';
 import { NotificationSettingsView } from './NotificationSettingsView';
 import { DisplaySettingsView } from './DisplaySettingsView';
@@ -144,6 +145,10 @@ export interface SettingsPageProps {
   hideNestedHostSelect: boolean;
 }
 
+function HostExperimentalSettings() {
+  return usePreviewEligibility() ? <ExperimentalSettingsView /> : null;
+}
+
 /** The open Settings page. Loaded the first time Settings opens (#4515). */
 export function SettingsPage({ settingsContext, settingsSubPage, hostId, hostName, hideNestedHostSelect }: SettingsPageProps) {
   if (hostId) {
@@ -163,7 +168,7 @@ export function SettingsPage({ settingsContext, settingsSubPage, hostId, hostNam
   if (settingsSubPage === 'updates') return <UpdateSettingsView />;
   if (settingsSubPage === 'whats-new') return <WhatsNewSettingsView />;
   if (settingsSubPage === 'keyboard-shortcuts') return <KeyboardShortcutsSettingsView />;
-  if (settingsSubPage === 'experimental') return <ExperimentalSettingsView />;
+  if (settingsSubPage === 'experimental') return <HostExperimentalSettings />;
   // Orchestration was folded into Helpers (#3926); the old page id still opens it.
   if (settingsSubPage === 'helpers' || settingsSubPage === 'managed-orchestration') return <HelpersSettingsView hideComputerSelect={hideNestedHostSelect} />;
   if (settingsSubPage === 'smart-selection') return <SmartSelectionSettingsView />;

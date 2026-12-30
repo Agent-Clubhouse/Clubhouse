@@ -1,19 +1,24 @@
+import { holdSettingsPublication } from '../../../test/hold-settings-publication';
+import * as themeService from './theme-service';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-const state = vi.hoisted(() => ({ directory: '', safeMode: false, preview: false as boolean | undefined, providers: ['claude-code', 'codex-cli', 'copilot-cli'] as string[] }));
+const state = vi.hoisted(() => ({ directory: '', safeMode: false, preview: false as boolean | undefined, useSavedPreview: false, providers: ['claude-code', 'codex-cli', 'copilot-cli'] as string[] }));
 vi.mock('../orchestrators', () => ({ getProvider: (id: string) => (state.providers.includes(id) ? { id } : undefined) }));
 vi.mock('fs', async (original) => {
   const actual = await original<typeof import('fs')>();
   return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
 });
-vi.mock('electron', () => ({ app: { getPath: () => state.directory, isPackaged: false } }));
+vi.mock('electron', () => ({ app: { getPath: () => state.directory, isPackaged: false }, nativeTheme: { shouldUseDarkColors: true } }));
 vi.mock('./auto-update-service', () => ({
   saveSettings: vi.fn(async (...args: Parameters<typeof import('./update-settings')['saveSettings']>) => (await import('./update-settings')).saveSettings(...args)),
   startPeriodicChecks: vi.fn(), stopPeriodicChecks: vi.fn(),
 }));
-vi.mock('./preview-eligible', () => ({ isPreviewEligible: () => state.preview, readPreviewEligibility: () => state.preview }));
+vi.mock('./preview-eligible', () => ({
+  isPreviewEligible: () => state.useSavedPreview ? updates.readPreviewChannelForEligibility() === true : state.preview,
+  readPreviewEligibility: () => state.useSavedPreview ? updates.readPreviewChannelForEligibility() : state.preview,
+}));
 vi.mock('../telemetry/settings', () => ({ getTelemetrySettings: () => ({ destinations: [], consentVersion: 0 }) }));
 vi.mock('../telemetry/control', () => ({ setEnabled: vi.fn() }));
 vi.mock('./safe-mode', () => ({ isSafeModeActive: () => state.safeMode }));
@@ -34,7 +39,7 @@ import { settingsChanged } from '../telemetry/feature-events';
 import type { RemoteAppSettingKey } from '../../shared/remote-app-settings';
 const file = () => path.join(state.directory, 'experimental-settings.json');
 const patch = (revision: string, enabled = false) => ({ version: 1, expectedRevision: revision, richChatContent: enabled });
-beforeEach(() => { state.directory = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-app-settings-')); state.safeMode = false; state.preview = false; state.providers = ['claude-code', 'codex-cli', 'copilot-cli']; resetAllSettingsStoresForTests(); vi.clearAllMocks(); vi.mocked(setEnabled).mockReset(); });
+beforeEach(() => { state.directory = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-app-settings-')); state.safeMode = false; state.preview = false; state.useSavedPreview = false; state.providers = ['claude-code', 'codex-cli', 'copilot-cli']; resetAllSettingsStoresForTests(); vi.clearAllMocks(); vi.mocked(setEnabled).mockReset(); });
 afterEach(() => { vi.restoreAllMocks(); fs.rmSync(state.directory, { recursive: true, force: true }); });
 
 describe('human remote app settings, temporary settings only', () => {
@@ -145,6 +150,7 @@ describe('human remote app settings, temporary settings only', () => {
     });
     const gradient = writeGradient(false);
     await staged;
+    expect(getStoredSettings().themeGradients).toBe(true);
     const debug = saveExperimentalSettings({ ...debugSnapshot, dispatcherDebug: true }, { preserveThemeGradients: true });
     release();
     await Promise.all([gradient, debug]);
@@ -336,6 +342,27 @@ describe('reviewed update preference parity (#4269)', () => {
       expect(JSON.stringify(view)).not.toContain('PRIVATE_VALUE');
     }
   });
+  it.each(['theme', 'Preview'])('orders paired Preview preferences with %s rename held', async (first) => {
+    state.useSavedPreview = true;
+    await updates.saveSettings({ ...updates.DEFAULT_UPDATE_SETTINGS, autoUpdate: false, previewChannel: true });
+    await themeService.saveSettings({ themeId: 'daffodil' });
+    await themeService.changeSelection({ pairedThemes: true });
+    const request = edit('previewChannel', false);
+    const select = () => themeService.saveSettings({ themeId: 'dracula' });
+    const disable = () => patchRemoteAppSettings(request, () => {});
+    const themeFile = 'theme-settings.json', previewFile = 'update-settings.json';
+    if (first === 'theme') {
+      const [theme, update] = await holdSettingsPublication(state.directory, themeFile, previewFile, select, disable);
+      expect(theme.status).toBe('fulfilled');
+      expect(update).toMatchObject({ status: 'fulfilled', value: { result: { status: 'completed' } } });
+    } else {
+      const [update, theme] = await holdSettingsPublication(state.directory, previewFile, themeFile, disable, select);
+      expect(update).toMatchObject({ status: 'fulfilled', value: { result: { status: 'completed' } } });
+      expect(theme).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: expect.stringContaining('Preview changed') }) });
+    }
+    expect(themeService.getSettings()).toEqual({ themeId: 'daffodil' });
+  });
+
   it('preserves fresh primary fields and deletions even when the local cache was warmed earlier', async () => {
     fs.writeFileSync(file(), JSON.stringify({ autoUpdate: true, previewChannel: false, retained: 'old', removed: true }));
     updates.getSettings();

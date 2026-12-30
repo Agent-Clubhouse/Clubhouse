@@ -47,7 +47,9 @@ const store = createSettingsStore<ExperimentalSettings>(FILENAME, {}, migrateExp
   audit: { key: 'experimental' },
   displaySnapshot: true,
   rollBackFailedSaves: true,
-  publishPendingSave: true,
+  // Other flag consumers rely on the pending runtime view. Appearance
+  // broadcasts and fresh windows must see only the committed gradient flag.
+  publishPendingSave: (current, next) => current.themeGradients === next.themeGradients,
   skipUnchangedUpdates: true,
   onLoad: (result) => {
     if ('error' in result) {

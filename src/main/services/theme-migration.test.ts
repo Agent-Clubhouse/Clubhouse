@@ -1,3 +1,4 @@
+import { holdSettingsPublication } from '../../../test/hold-settings-publication';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -6,6 +7,13 @@ import { removeTestTempDirSync } from '../../../test/temp-dir';
 
 const data = vi.hoisted(() => ({ dir: '', nativeTheme: { shouldUseDarkColors: false }, postNotice: vi.fn() }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => data.dir }, BrowserWindow: { getAllWindows: () => [] }, nativeTheme: data.nativeTheme }));
+vi.mock('./auto-update-service', async () => ({
+  ...await import('./update-settings'),
+  startPeriodicChecks: vi.fn(),
+  stopPeriodicChecks: vi.fn(),
+}));
+vi.mock('./annex-app-events', () => ({ broadcastThemeChanged: vi.fn() }));
+vi.mock('../telemetry/feature-events', () => ({ settingsChanged: vi.fn() }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./one-time-notices', () => ({ postNotice: data.postNotice, notices: { isKnown: () => false } }));
 
@@ -19,6 +27,7 @@ import { _reset, syncPluginThemes } from './plugin-theme-store';
 import { clear, initializeTrustedManifests, refreshManifest } from './plugin-manifest-registry';
 import { _reset as resetActive, syncActiveTheme } from './active-theme-store';
 import { saveSettings as saveUpdateSettings, getSettings as getUpdateSettings } from './update-settings';
+import { saveUpdatePreferences } from './update-settings-control';
 import type { ThemeSelectionChange } from '../../shared/theme-pairs';
 
 const file = () => path.join(data.dir, 'theme-settings.json');
@@ -264,6 +273,15 @@ describe('cold theme-pack palette', () => {
     expect(palette).not.toHaveProperty('--theme-font-ui');
   });
 
+  it('keeps a provisional admitted pack and does not resurrect it after the renderer unloads it', async () => {
+    install();
+    await initializeTrustedManifests();
+    syncActiveTheme({ ...stock, id: themeId, provisional: true });
+    expect(currentBootTheme().vars['--ctp-base']).toBe('170 187 204');
+    syncActiveTheme({ ...stock, id: themeId });
+    expect(currentBootTheme().vars).toEqual(fallback());
+  });
+
   it('falls back for a disabled, changed or removed owner even with an active cache of the same ID', async () => {
     const { declare, manifest, key, plugins } = install();
     await initializeTrustedManifests();
@@ -313,12 +331,14 @@ describe('cold theme-pack palette', () => {
     expect(currentBootTheme().vars).toEqual(bootThemeVars(dark, true));
   });
 
-  it('waits at most 150 ms only for a saved plugin selection', async () => {
+  it.each(['single', 'paired'])('waits at most 150 ms for the effective %s plugin selection', async (mode) => {
     vi.useFakeTimers();
     try {
       const pending = new Promise<void>(() => {});
       await waitForBootThemePack(pending);
-      write({ themeId });
+      write(mode === 'paired'
+        ? { themeId, paired: { restore: { themeId: 'nord' }, appearance: 'dark' } }
+        : { themeId });
       resetAllSettingsStoresForTests();
       const waiting = waitForBootThemePack(pending);
       let settled = false;
@@ -379,6 +399,26 @@ describe('Preview flips during a staged theme write', () => {
     expect(getSettings().themeId).toBe('nord');
     if (hasPair && preview) expect(onDisk()).toMatchObject({ themeId: 'moonrise', paired: { restore: { themeId: 'nord' } } });
     if (hasPair && !preview) expect(onDisk()).toMatchObject({ themeId: 'nord', paired: { restore: { themeId: 'dracula' } } });
+  });
+
+  it.each(['theme', 'Preview'])('orders local theme and Preview publication with %s rename held', async (first) => {
+    vi.stubEnv('CLUBHOUSE_TEST_STABLE_BUILD', '1');
+    write(paired);
+    await saveUpdateSettings({ ...getUpdateSettings(), previewChannel: true });
+    const select = () => changeSelection({ themeId: 'nord' });
+    const disable = () => saveUpdatePreferences({ previewChannel: false });
+    const [published, following] = first === 'theme'
+      ? await holdSettingsPublication(data.dir, 'theme-settings.json', 'update-settings.json', select, disable)
+      : await holdSettingsPublication(data.dir, 'update-settings.json', 'theme-settings.json', disable, select);
+    expect(published.status).toBe('fulfilled');
+    if (first === 'theme') {
+      expect(following.status).toBe('fulfilled');
+      expect(onDisk()).toMatchObject({ themeId: 'nord', paired: { restore: { themeId: 'dracula' } } });
+    } else {
+      expect(following).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: expect.stringContaining('Preview changed') }) });
+      expect(onDisk()).toEqual(paired);
+    }
+    expect(getSettings()).toEqual({ themeId: 'dracula' });
   });
 
   it('keeps unpaired concrete, no-op and legacy identity paths available outside Preview', async () => {

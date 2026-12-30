@@ -13,6 +13,8 @@ export interface ActiveThemeSnapshot extends SyncedEmphasis {
   /** The selection these colours represent, even when its pack is temporarily unavailable. */
   id: string;
   /** Anything but 'light' (including missing) is treated as dark (#2472). */
+  /** Verified manifest palette while the renderer is waiting for the owner. */
+  provisional?: true;
   type?: 'dark' | 'light' | (string & {});
   /** Any key may be missing or malformed: resolveAnnexTheme completes them (#2472). */
   colors: ColorsInput;
@@ -50,9 +52,9 @@ export function getActiveTheme(): ActiveThemeSnapshot | null {
   return activeTheme;
 }
 
-/** The synced full definition when it is for `themeId` (the selected theme), for pop-outs (#5635). */
+/** The registered full definition for a pop-out. Pending manifests are verified separately. */
 export function getActiveThemeDefinition(themeId: string): ThemeDefinition | undefined {
-  return activeTheme?.id === themeId ? activeTheme.definition : undefined;
+  return activeTheme?.id === themeId && !activeTheme.provisional ? activeTheme.definition : undefined;
 }
 
 const GRADIENT_KEYS: ReadonlyArray<keyof ThemeGradients> = ['background', 'surface', 'accent'];
@@ -98,6 +100,7 @@ function assertObject(value: unknown, name: string): void {
  */
 export function validateActiveThemeSnapshot(v: ActiveThemeSnapshot, name: string): void {
   if (typeof v.id !== 'string' || !v.id) throw new Error(`${name}.id must be a non-empty string`);
+  if (v.provisional !== undefined && v.provisional !== true) throw new Error(`${name}.provisional must be true`);
   assertObject(v.colors, `${name}.colors`);
   if (v.terminal !== undefined) assertObject(v.terminal, `${name}.terminal`);
   if (v.gradients !== undefined) assertObject(v.gradients, `${name}.gradients`);

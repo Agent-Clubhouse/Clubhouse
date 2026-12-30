@@ -8,7 +8,7 @@ import { IPC } from '../../shared/ipc-channels';
 import { ArchInfo, BadgeSettings, LoggingSettings, NotificationSettings } from '../../shared/types';
 import { getCliInstallStatus, installCli, uninstallCli } from '../services/cli-install';
 import * as notificationService from '../services/notification-service';
-import { bootThemePack, currentBootTheme } from '../services/theme-migration';
+import { bootThemePackForSelection, currentBootTheme } from '../services/theme-migration';
 import * as themeService from '../services/theme-service';
 import { THEME_APPEARANCES, type ThemeSelectionChange } from '../../shared/theme-pairs';
 import { resolveThemeReplacement } from '../../shared/theme-replacements';
@@ -201,7 +201,7 @@ export function registerAppHandlers(): void {
     // pop-out can't look them up: it gets the full theme the main window synced (#5635).
     const activeTheme = getActiveThemeDefinition(themeId);
     const settings = { themeId, ...(themeType ? { themeType } : {}), ...(paired ? { paired } : {}) };
-    const manifestTheme = bootThemePack(themeId);
+    const manifestTheme = bootThemePackForSelection(themeId);
     return { ...settings, ...(activeTheme && { activeTheme }), ...(manifestTheme && { manifestTheme }) };
   });
 

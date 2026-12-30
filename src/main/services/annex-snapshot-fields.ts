@@ -24,6 +24,7 @@ import { getProviderRecovery } from './provider-recovery';
 import { resolveThemeSide, themeSidePalette } from '../../shared/theme-pairs';
 import { isGraduatedFlagOn } from '../../shared/graduated-flags';
 import { getSettings as getExperimentalSettings } from './experimental-settings';
+import { bootThemePack } from './theme-migration';
 import * as themeService from './theme-service';
 
 /** The selected theme, with the renderer's synced colors for plugin and custom themes. */
@@ -32,7 +33,9 @@ function getAnnexTheme(): AnnexTheme {
   const reference = paired?.pairId ? resolveThemeSide(paired.pairId, paired.side) : undefined;
   const builtin = reference && THEMES[reference.id];
   const palette = builtin && reference?.colorOverrides ? themeSidePalette(reference, builtin) : undefined;
-  const synced = palette ?? (paired && Object.prototype.hasOwnProperty.call(THEMES, themeId) ? null : getActiveTheme());
+  const active = getActiveTheme();
+  const runtime = active?.provisional ? (active.id === themeId ? bootThemePack(themeId) : undefined) : active;
+  const synced = palette ?? (paired && Object.prototype.hasOwnProperty.call(THEMES, themeId) ? null : runtime);
   if (!isGraduatedFlagOn(getExperimentalSettings(), 'themeGradients')) {
     return resolveAnnexTheme(themeId, synced, THEMES, themeType, false);
   }

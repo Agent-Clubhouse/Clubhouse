@@ -146,6 +146,7 @@ export async function initApp(): Promise<() => void> {
   cleanups.push(window.clubhouse.app.onThemeChanged(() => {
     if (!themeStartupComplete) {
       themeChangedDuringStartup = true;
+      if (useThemeStore.getState().manifestPending) void useThemeStore.getState().loadTheme();
       return;
     }
     void useThemeStore.getState().loadTheme();
@@ -161,7 +162,7 @@ export async function initApp(): Promise<() => void> {
 
   // 2. Initialize plugin system (must be after settings are loaded)
   try {
-    await initializePluginSystem();
+    await initializePluginSystem(useThemeStore.getState().finishManifestStartup);
   } catch (err) {
     rendererLog('core:plugins', 'error', 'Failed to initialize plugin system', {
       meta: { error: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : undefined },
@@ -172,6 +173,7 @@ export async function initApp(): Promise<() => void> {
     );
   }
 
+  await useThemeStore.getState().finishManifestStartup();
   const pluginsReadyMs = Date.now();
   while (themeChangedDuringStartup) {
     themeChangedDuringStartup = false;

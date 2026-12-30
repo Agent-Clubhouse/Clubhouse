@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { useThemeStore } from '../../stores/themeStore';
 import { getTheme } from '../../themes';
 import { usePluginStore } from '../../plugins/plugin-store';
@@ -238,10 +238,13 @@ export function DisplaySettingsView() {
     }
   };
   const setThemeGradients = useThemeStore((s) => s.setThemeGradients);
+  const [gradientsSaving, setGradientsSaving] = useState(false);
   const [gradientsSaveFailed, setGradientsSaveFailed] = useState(false);
   const changeGradients = async (on: boolean) => {
+    setGradientsSaving(true);
     setGradientsSaveFailed(false);
     setGradientsSaveFailed(!await setThemeGradients(on));
+    setGradientsSaving(false);
   };
 
   return (
@@ -258,6 +261,7 @@ export function DisplaySettingsView() {
           help="Let themes use their own font families and background gradients. Themes that don't define any look the same either way."
           testId="theme-gradients-row"
           checked={gradientsEnabled}
+          disabled={gradientsSaving}
           onChange={(on) => { void changeGradients(on); }}
         />
         {gradientsSaveFailed && (

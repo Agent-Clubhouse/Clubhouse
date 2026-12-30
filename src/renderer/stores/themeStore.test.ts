@@ -58,12 +58,13 @@ describe('themeStore', () => {
       themeId: 'catppuccin-mocha',
       theme: THEMES['catppuccin-mocha'],
       experimentalGradients: true,
+      manifestPending: false,
     });
   });
 
   // ---- the setting ----
   describe('setThemeGradients', () => {
-    it('applies to the current theme at once and saves, keeping other flags', async () => {
+    it('applies to the current theme after saving, keeping other flags', async () => {
       mockApp.setThemeGradients = vi.fn().mockResolvedValue(undefined);
       await getState().setThemeGradients(false);
       expect(applyTheme).toHaveBeenLastCalledWith(getState().theme, { experimentalGradients: false });
@@ -81,6 +82,43 @@ describe('themeStore', () => {
       expect(getState().experimentalGradients).toBe(false);
       expect(applyTheme).toHaveBeenLastCalledWith(getState().theme, { experimentalGradients: false });
       expect(mockApp.setThemeGradients).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      [false, false, true],
+      [true, false, false],
+      [false, true, true],
+    ])('settles two quick writes (%s, %s) at the committed gradient flag %s', async (firstSaved, secondSaved, expected) => {
+      let finish!: () => void;
+      const gate = new Promise<void>((resolve) => { finish = resolve; });
+      const save = vi.fn<(on: boolean) => Promise<void>>()
+        .mockImplementationOnce(async () => { await gate; if (!firstSaved) throw new Error('first refused'); })
+        .mockImplementationOnce(async () => { if (!secondSaved) throw new Error('second refused'); });
+      mockApp.setThemeGradients = save;
+      const first = getState().setThemeGradients(false);
+      const second = getState().setThemeGradients(true);
+      await Promise.resolve();
+      expect(getState().experimentalGradients).toBe(true);
+      expect(save.mock.calls).toEqual([[false]]);
+      finish();
+      await expect(Promise.all([first, second])).resolves.toEqual([firstSaved, secondSaved]);
+      expect(save.mock.calls).toEqual([[false], [true]]);
+      expect(getState().experimentalGradients).toBe(expected);
+      expect(applyTheme).toHaveBeenLastCalledWith(getState().theme, { experimentalGradients: expected });
+    });
+
+    it('retains a newer committed host gradient flag after a pending local write is rejected', async () => {
+      let refuse!: (error: Error) => void;
+      mockApp.setThemeGradients = vi.fn(() => new Promise<void>((_resolve, reject) => { refuse = reject; }));
+      mockApp.getTheme.mockResolvedValue({ themeId: 'nord' });
+      const pending = getState().setThemeGradients(false);
+      await Promise.resolve();
+      mockApp.getExperimentalSettings.mockResolvedValue({ themeGradients: false });
+      await getState().loadTheme();
+      refuse(new Error('refused'));
+      await expect(pending).resolves.toBe(false);
+      expect(getState().experimentalGradients).toBe(false);
+      expect(applyTheme).toHaveBeenLastCalledWith(THEMES.nord, { experimentalGradients: false });
     });
 
     it('does not read unrelated flags before submitting a single gradient change', async () => {
@@ -150,6 +188,50 @@ describe('themeStore', () => {
       mockApp.getTheme.mockResolvedValue(mismatched);
       await getState().loadTheme();
       expect(getState().theme.id).toBe('catppuccin-latte');
+    });
+
+    it('keeps pack B through pack A registration, then applies B and its unload fallback', async () => {
+      const light = THEMES['catppuccin-latte'];
+      const packA = { ...light, id: 'plugin:first:dawn' };
+      const packB = { ...light, id: 'plugin:second:dawn', colors: { ...light.colors, base: '#aabbcc', mantle: '#bbaacc' } };
+      const saved = { themeId: packB.id, themeType: 'light', manifestTheme: packB };
+      mockApp.getTheme.mockResolvedValue(saved);
+      try {
+        await getState().loadTheme();
+        registerTheme(packA);
+        await vi.waitFor(() => expect(mockApp.getTheme).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() => expect(mockApp.updateTitleBarOverlay).toHaveBeenCalledTimes(2));
+        expect(mockApp.updateTitleBarOverlay.mock.calls.map(([colors]) => colors.color)).toEqual(['#bbaacc', '#bbaacc']);
+        expect(vi.mocked(applyTheme).mock.calls.map(([theme]) => theme.id)).toEqual([packB.id, packB.id]);
+        expect(mockApp.syncActiveTheme.mock.lastCall?.[0]).toMatchObject({ id: packB.id, provisional: true });
+
+        registerTheme(packB);
+        expect(mockApp.syncActiveTheme.mock.lastCall?.[0]).not.toHaveProperty('provisional');
+        unregisterTheme(packB.id);
+        expect(getState().theme.id).toBe(light.id);
+        expect(mockApp.syncActiveTheme.mock.lastCall?.[0]).toMatchObject({ id: packB.id, colors: { base: light.colors.base } });
+        await getState().loadTheme();
+        expect(getState().theme.id).toBe(light.id);
+      } finally {
+        unregisterTheme(packA.id);
+        unregisterTheme(packB.id);
+        mockApp.getTheme.mockReset();
+      }
+    });
+
+    it('falls back when the selected manifest owner settles without registering or the theme is code-only', async () => {
+      const light = THEMES['catppuccin-latte'];
+      const pack = { ...light, id: 'plugin:withdrawn:dawn' };
+      const saved = { themeId: pack.id, themeType: 'light', manifestTheme: pack };
+      mockApp.getTheme.mockResolvedValue(saved);
+      await getState().loadTheme();
+      await getState().finishManifestStartup('unrelated');
+      expect(getState().theme.id).toBe(pack.id);
+      await getState().finishManifestStartup('withdrawn');
+      expect(getState().theme.id).toBe(light.id);
+      mockApp.getTheme.mockResolvedValue({ themeId: 'plugin:code-only:dawn', themeType: 'light' } as never);
+      await getState().loadTheme();
+      expect(getState().theme.id).toBe(light.id);
     });
 
     it('refreshes the host theme after a refused selection and still reports the refusal', async () => {
