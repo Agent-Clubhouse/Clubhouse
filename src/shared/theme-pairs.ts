@@ -1,3 +1,4 @@
+import { CLASSIC_LIGHT_SIDES } from './theme-palettes/classic-light-sides';
 import { PAIRED_DARK_PALETTES } from './theme-palettes/paired-dark-palettes';
 import type { BuiltinTheme, BuiltinThemeId, ThemeColors, ThemeDefinition } from './types';
 import { resolveThemeReplacement } from './theme-replacements';
@@ -28,11 +29,11 @@ export interface ThemePair {
 export const THEME_PAIRS: readonly ThemePair[] = [
   { id: 'catppuccin', name: 'Catppuccin', group: 'Classics', light: { id: 'catppuccin-latte', standIn: false }, dark: { id: 'catppuccin-mocha', standIn: false } },
   { id: 'nord', name: 'Nord', group: 'Classics', light: { id: 'snowfall', standIn: false }, dark: { id: 'nord', standIn: false } },
-  { id: 'gruvbox', name: 'Gruvbox', group: 'Classics', light: { id: 'harvest', standIn: true }, dark: { id: 'gruvbox-dark', standIn: false } },
-  { id: 'solarized', name: 'Solarized', group: 'Classics', light: { id: 'pacific', standIn: true }, dark: { id: 'solarized-dark', standIn: false } },
-  { id: 'dracula', name: 'Dracula', group: 'Classics', light: { id: 'sweet-pea', standIn: true }, dark: { id: 'dracula', standIn: false } },
-  { id: 'tokyo-night', name: 'Tokyo Night', group: 'Classics', light: { id: 'bluebell', standIn: true }, dark: { id: 'tokyo-night', standIn: false } },
-  { id: 'terminal', name: 'Terminal', group: 'Classics', light: { id: 'spring-meadow', standIn: true }, dark: { id: 'terminal', standIn: false } },
+  { id: 'gruvbox', name: 'Gruvbox', group: 'Classics', light: CLASSIC_LIGHT_SIDES.gruvbox, dark: { id: 'gruvbox-dark', standIn: false } },
+  { id: 'solarized', name: 'Solarized', group: 'Classics', light: CLASSIC_LIGHT_SIDES.solarized, dark: { id: 'solarized-dark', standIn: false } },
+  { id: 'dracula', name: 'Dracula', group: 'Classics', light: CLASSIC_LIGHT_SIDES.dracula, dark: { id: 'dracula', standIn: false } },
+  { id: 'tokyo-night', name: 'Tokyo Night', group: 'Classics', light: CLASSIC_LIGHT_SIDES.tokyoNight, dark: { id: 'tokyo-night', standIn: false } },
+  { id: 'terminal', name: 'Terminal', group: 'Classics', light: CLASSIC_LIGHT_SIDES.terminal, dark: { id: 'terminal', standIn: false } },
   { id: 'peony', name: 'Peony', group: 'Garden', light: { id: 'peony', standIn: false }, dark: { id: 'nightbloom', standIn: false } },
   { id: 'orchid', name: 'Orchid', group: 'Garden', light: { id: 'sweet-pea', standIn: false }, dark: { id: 'orchid-dusk', standIn: false } },
   { id: 'cherry-blossom', name: 'Cherry Blossom', group: 'Garden', light: { id: 'cherry-blossom', standIn: false }, dark: { id: 'mulberry', standIn: false } },

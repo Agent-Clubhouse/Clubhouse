@@ -1,16 +1,16 @@
 import { BUILTIN_THEMES, getTheme } from '../renderer/themes';
 import { PAIRED_DARK_PALETTES } from './theme-palettes/paired-dark-palettes';
-import { contrastRatio, gradientBackdrops, rgbDistance } from './theme-colors';
+import { contrastRatio, gradientBackdrops, mixColors, rgbDistance } from './theme-colors';
 import { describe, expect, it } from 'vitest';
-import { BUILTIN_THEME_IDS } from './types';
+import { BUILTIN_THEME_IDS, type BuiltinThemeId } from './types';
 import { canvasPairSelection, getThemePair, resolveCanvasThemeId, THEME_MOOD_GROUPS, THEME_PAIRS, originalThemePair, resolveThemeSide, themeSidePalette } from './theme-pairs';
 
 describe('experimental theme catalog', () => {
-  it('covers every original exactly once with seven ordered moods and 13 explicit stand-ins', () => {
+  it('covers every original exactly once with seven ordered moods and 8 explicit stand-ins', () => {
     expect(THEME_MOOD_GROUPS).toEqual(['Classics', 'Garden', 'Firelight', 'Sky', 'Water', 'Workspace', 'Neon']);
     expect(THEME_PAIRS).toHaveLength(39);
     const sides = THEME_PAIRS.flatMap((pair) => [pair.light, pair.dark]);
-    expect(sides.filter((side) => side.standIn)).toHaveLength(13);
+    expect(sides.filter((side) => side.standIn)).toHaveLength(8);
     expect(sides.filter((side) => !side.standIn && !side.palette).map((side) => side.id).sort()).toEqual([...BUILTIN_THEME_IDS].sort());
   });
 
@@ -106,6 +106,74 @@ describe('authored dark palettes', () => {
           expect(surface, `${pair} surfaces`).toBeGreaterThanOrEqual(20);
           expect(accent, `${pair} accents`).toBeGreaterThanOrEqual(24);
         }
+      }
+    }
+  });
+});
+
+describe('classic light palettes', () => {
+  it.each([
+    ['gruvbox', 'harvest', 'harvest', 'gruvbox-dark'],
+    ['solarized', 'pacific', 'pacific', 'solarized-dark'],
+    ['dracula', 'sweet-pea', 'orchid', 'dracula'],
+    ['tokyo-night', 'bluebell', 'horizon', 'tokyo-night'],
+    ['terminal', 'spring-meadow', 'spring-meadow', 'terminal'],
+  ] satisfies [string, BuiltinThemeId, string, BuiltinThemeId][])(
+    '%s supplies a light palette and preserves the legacy ID and Canvas anchor',
+    (pairId, legacyId, originalPairId, darkId) => {
+      const pair = getThemePair(pairId)!;
+      const legacy = BUILTIN_THEMES[legacyId];
+      expect(pair.light).toMatchObject({ id: legacyId, standIn: false });
+      expect(originalThemePair(legacyId)).toEqual({ pairId: originalPairId, side: 'light' });
+      expect(originalThemePair(darkId)).toEqual({ pairId, side: 'dark' });
+      expect(canvasPairSelection(pair, 'light')).toBe(darkId);
+      expect(resolveCanvasThemeId(darkId, 'light')).toBe(legacyId);
+
+      const { colors, hljs, terminal, gradients, id, type } = themeSidePalette(pair.light, legacy);
+      expect(id).toBe(legacyId);
+      expect(type).toBe('light');
+      expect(colors).not.toEqual(legacy.colors);
+      expect(hljs).not.toEqual(legacy.hljs);
+      expect(terminal).not.toEqual(legacy.terminal);
+      expect(Object.keys(gradients ?? {})).toEqual(Object.keys(BUILTIN_THEMES[darkId].gradients ?? {}));
+
+      const surfaces = ['base', 'mantle', 'crust', 'surface0', 'surface1', 'surface2'] as const;
+      const textRoles = [
+        'text', 'subtext0', 'subtext1', 'accent', 'accent2', 'link', 'emphasis',
+        'info', 'success', 'warning', 'error', 'overlay', 'overlay0', 'overlay1',
+      ] as const;
+      for (const role of textRoles) {
+        for (const surface of surfaces) {
+          expect(contrastRatio(colors[role]!, colors[surface]), `UI color ${role} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+      for (const [role, foreground] of Object.entries(hljs)) {
+        for (const backdrop of [colors.base, colors.crust, colors.surface0]) {
+          expect(contrastRatio(foreground, backdrop), `Syntax color ${role} on ${backdrop}`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+
+      const { background, cursor, cursorAccent, selectionBackground, selectionForeground, ...terminalText } = terminal;
+      for (const [role, foreground] of Object.entries(terminalText)) {
+        expect(contrastRatio(foreground, background), `Terminal color ${role}`).toBeGreaterThanOrEqual(4.5);
+      }
+      expect(contrastRatio(cursorAccent, cursor)).toBeGreaterThanOrEqual(4.5);
+      const selection = selectionBackground.length === 9
+        ? mixColors(background, selectionBackground, parseInt(selectionBackground.slice(7), 16) / 255)
+        : selectionBackground;
+      expect(contrastRatio(selectionForeground, selection)).toBeGreaterThanOrEqual(4.5);
+    },
+  );
+
+  it('keeps the new light palettes distinct from the other authored light sides', () => {
+    const authored = THEME_PAIRS.filter(({ light }) => !light.standIn);
+    const roles = ['base', 'surface0', 'text', 'accent', 'accent2', 'success'] as const;
+    for (const pair of authored.filter(({ light }) => light.palette)) {
+      const { colors } = themeSidePalette(pair.light, BUILTIN_THEMES[pair.light.id]);
+      for (const other of authored.filter(({ id }) => id !== pair.id)) {
+        const { colors: compare } = themeSidePalette(other.light, BUILTIN_THEMES[other.light.id]);
+        const meanDistance = roles.reduce((sum, role) => sum + rgbDistance(colors[role], compare[role]), 0) / roles.length;
+        expect(meanDistance, `${pair.name} and ${other.name}`).toBeGreaterThanOrEqual(30);
       }
     }
   });

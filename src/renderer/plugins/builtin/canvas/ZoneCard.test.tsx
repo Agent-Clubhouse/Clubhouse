@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, fireEvent, within } from '@testing-library/react';
+import { CLASSIC_LIGHT_SIDES } from '../../../../shared/theme-palettes/classic-light-sides';
 import { useThemeStore } from '../../../stores/themeStore';
 import { BUILTIN_THEMES, registerTheme, unregisterTheme } from '../../../themes';
 import { ZoneCard } from './ZoneCard';
@@ -147,13 +148,20 @@ describe('ZoneCard', () => {
         expect(frost).toHaveClass('border-ctp-accent');
         expect(picker.queryByRole('button', { name: 'Polar Night' })).toBeNull();
 
-        const gruvbox = picker.getByRole('button', { name: 'Gruvbox. Light stand-in: Harvest' });
+        const gruvbox = picker.getByRole('button', { name: 'Gruvbox' });
         expect(gruvbox).toHaveAttribute('aria-pressed', 'false');
-        expect(within(gruvbox).getByText('Light stand-in: Harvest')).toBeVisible();
-        expect(gruvbox).toHaveStyle({ backgroundColor: BUILTIN_THEMES.harvest.colors.base });
+        expect(within(gruvbox).queryByText(/stand-in/i)).toBeNull();
+        expect(gruvbox).toHaveStyle({ backgroundColor: CLASSIC_LIGHT_SIDES.gruvbox.palette.colors.base });
         fireEvent.click(gruvbox);
-        // Storing Harvest here would switch to a different pair when the system changes.
         expect(view.onThemeChange).toHaveBeenLastCalledWith('gruvbox-dark');
+
+        const seattle = open().getByRole('button', { name: 'Seattle. Light stand-in: Golden Hour' });
+        expect(seattle).toHaveAttribute('aria-pressed', 'false');
+        expect(within(seattle).getByText('Light stand-in: Golden Hour')).toBeVisible();
+        expect(seattle).toHaveStyle({ backgroundColor: BUILTIN_THEMES['golden-hour'].colors.base });
+        fireEvent.click(seattle);
+        // Storing Golden Hour here would switch to a different pair when the system changes.
+        expect(view.onThemeChange).toHaveBeenLastCalledWith('seattle');
         fireEvent.click(open().getByRole('button', { name: 'Studio Paper' }));
         expect(view.onThemeChange).toHaveBeenLastCalledWith(pluginId);
         fireEvent.click(open().getByRole('button', { name: 'Frost' }));

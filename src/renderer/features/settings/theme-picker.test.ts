@@ -134,6 +134,9 @@ describe('one section for each collection (#2755)', () => {
 it('searches original and authored pair names without borrowing the fallback name', () => {
   const find = (query: string) => groupThemePairs(all, query, 'dark').flatMap((group) => group.themes);
   expect(find('polar night').map(({ id }) => id)).toContain('pair:frost');
+  expect(find('alucard').map(({ id }) => id)).toEqual(['pair:dracula']);
+  expect(find('tokyo night day').map(({ id }) => id)).toEqual(['pair:tokyo-night']);
+  expect(find('spring meadow').map(({ id }) => id)).toEqual(['pair:spring-meadow']);
   expect(find('golden hour')).toEqual([expect.objectContaining({
     id: 'pair:golden-hour',
     colors: expect.objectContaining({ base: '#172039' }),
