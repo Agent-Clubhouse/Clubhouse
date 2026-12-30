@@ -5,6 +5,7 @@ import { AGENT_ARTIFACT_AGENT_WAITING } from '../../shared/agent-artifact-types'
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { AgentPanelArtifactsSurface } from './AgentPanelArtifactsSurface';
 import { DEFAULT_PANEL, DISPATCHER_PANEL_SURFACES, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
+import { DRAFT_WRITE_PAUSE_MS } from './useArtifactDrafts';
 const scope = { hostId: 'local', projectId: 'project', agentId: 'owner' };
 const artifact: AgentArtifactMetadata = { hostId: 'host', pairingIncarnation: 'local', projectId: 'project', agentId: 'owner', artifactId: 'report', title: 'Report', versions: [1, 2], latestVersion: 2 };
 const status = { dirty: false, hasRemoteUrls: false, blockedRemoteRequests: 0, documentGeneration: 'document' };
@@ -749,6 +750,136 @@ describe('trusted artifact surface', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Drafts (1)' })); await settle();
       expect(screen.getByRole('button', { name: /v9 · Comment · Unsent · Version unavailable/ })).toBeDisabled();
       expect(api.open).toHaveBeenCalledExactlyOnceWith('report', 2);
+    });
+
+    const savedTexts = () => vi.mocked(api.saveDraft).mock.calls.map(([, input]) => input.text);
+    const pause = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(DRAFT_WRITE_PAUSE_MS); }); };
+    const toggleRemote = async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Remote content' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: /Allow remote/ })); await settle();
+    };
+
+    it('writes a burst of typing once, after a pause', async () => {
+      await compose('C');
+      await type('Ch'); await type('Cha');
+      expect(savedTexts()).toEqual(['C']);
+      await pause();
+      expect(savedTexts()).toEqual(['C', 'Cha']);
+    });
+    it.each<[string, (unmount: () => void) => Promise<void>]>([
+      ['the card closes', async () => { await close(); }],
+      ['comment mode is turned off', async () => { fireEvent.click(screen.getByRole('button', { name: 'Comment' })); await settle(); }],
+      ['the version changes', async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Version 2' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Previous version' })); await settle();
+      }],
+      ['the panel unmounts', async unmount => { unmount(); await settle(); }],
+      ['remote content is enabled', async () => { await toggleRemote(); }],
+    ])('writes waiting text without the pause when %s', async (_name, leave) => {
+      vi.mocked(api.status).mockResolvedValue({ ...status, hasRemoteUrls: true });
+      const mounted = await compose('C');
+      await type('Ch');
+      expect(savedTexts()).toEqual(['C']);
+      await leave(mounted.unmount);
+      expect(savedTexts()).toEqual(['C', 'Ch']);
+      const written = vi.mocked(api.saveDraft).mock.invocationCallOrder[1];
+      for (const later of [...vi.mocked(api.close).mock.invocationCallOrder, ...vi.mocked(api.consent).mock.invocationCallOrder]) {
+        expect(written).toBeLessThan(later);
+      }
+    });
+    it('writes waiting text before revoking remote content', async () => {
+      vi.mocked(api.status).mockResolvedValue({ ...status, hasRemoteUrls: true });
+      await compose('C'); await toggleRemote(); await openDraft(/v2 · Comment/);
+      await type('Ch');
+      expect(savedTexts()).toEqual(['C']);
+      await toggleRemote();
+      expect(api.consent).toHaveBeenLastCalledWith('owned-view', false);
+      expect(savedTexts()).toEqual(['C', 'Ch']);
+      expect(vi.mocked(api.saveDraft).mock.invocationCallOrder[1]).toBeLessThan(vi.mocked(api.consent).mock.invocationCallOrder[1]);
+    });
+
+    /** Confirm stays unanswered while the panel is reopened. Each opening gets its own view. */
+    function slowSend() {
+      let views = 0;
+      let finish!: (lost?: boolean) => void;
+      vi.mocked(api.open).mockImplementation(async (_id, version) => { openVersion = version; return { view: `view-${++views}`, documentGeneration: 'document' }; });
+      vi.mocked(api.confirm).mockImplementation(() => new Promise((done, fail) => {
+        finish = lost => {
+          stored = stored.filter(item => item.id !== reviewed);
+          if (lost) fail(new Error('lost')); else done(undefined);
+        };
+      }));
+      return async (lost?: boolean) => { await act(async () => { finish(lost); }); await settle(); await settle(); };
+    }
+    const rootPin: AgentArtifactPin = { id: 'pin', version: 2, anchor, detached: false, comment: 'Root comment', createdAt: 1 };
+    const reply = () => screen.getByRole('textbox', { name: 'Reply text' });
+    async function openThread() {
+      fireEvent.click(screen.getByRole('button', { name: 'Pins / Comments' })); await settle();
+      fireEvent.click(screen.getByRole('button', { name: /Root comment/ })); await settle(); await capture();
+    }
+    async function reopen(mounted: { unmount(): void }) {
+      mounted.unmount(); await settle();
+      render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
+    }
+    async function sendReplyAndReopen() {
+      vi.mocked(api.pins).mockResolvedValue([rootPin]);
+      const mounted = render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
+      await openThread();
+      fireEvent.change(reply(), { target: { value: 'Thanks' } });
+      await reviewAndConfirm();
+      await reopen(mounted); await openThread();
+      expect(reply()).toHaveValue('Thanks');
+    }
+
+    it('keeps text typed after reopening during a slow send, without sending it', async () => {
+      const finish = slowSend();
+      const mounted = await compose(); await reviewAndConfirm();
+      await reopen(mounted); await openDraft(/v2 · Comment/);
+      vi.mocked(api.saveDraft).mockRejectedValueOnce(new Error('agent-artifact:busy'));
+      await type('Change this later'); await pause();
+      await finish();
+      expect(field()).toHaveValue('Change this later');
+      expect(screen.getByRole('dialog')).toHaveTextContent('Your earlier text was sent. This later text wasn’t.');
+      expect(screen.getByRole('button', { name: 'Review & send' })).toBeDisabled();
+      await close(); await pause();
+      expect(screen.getByRole('button', { name: 'Drafts (1)' })).toBeInTheDocument();
+      expect(api.saveDraft).toHaveBeenCalledTimes(2); expect(stored).toEqual([]);
+      expect(api.previewDraft).toHaveBeenCalledTimes(1); expect(api.confirm).toHaveBeenCalledTimes(1);
+    });
+    it('empties a reopened composer once the slow send of its unchanged text finishes', async () => {
+      const finish = slowSend();
+      await sendReplyAndReopen();
+      await finish();
+      expect(reply()).toHaveValue('');
+      expect(screen.queryByRole('button', { name: /^Drafts/ })).toBeNull();
+      expect(api.saveDraft).toHaveBeenCalledTimes(1);
+    });
+    it('reads through the reopened view when the send answer is lost', async () => {
+      const finish = slowSend();
+      await sendReplyAndReopen();
+      vi.mocked(api.drafts).mockClear();
+      await finish(true);
+      expect(api.drafts).toHaveBeenCalledExactlyOnceWith('view-2');
+      expect(screen.getByText('This draft was removed or sent elsewhere.')).toBeInTheDocument();
+      expect(reply()).toHaveValue('Thanks');
+      expect(screen.getByRole('button', { name: 'Review & send' })).toBeDisabled();
+      expect(api.saveDraft).toHaveBeenCalledTimes(1);
+    });
+    it('points to a reply draft on an older version without moving it', async () => {
+      vi.mocked(api.pins).mockResolvedValue([rootPin]);
+      stored = [{ id: 'old', revision: 'r', version: 1, anchor, threadId: 'pin', text: 'Earlier reply', picks: [], assignToDispatcher: false, updatedAt: 1 }];
+      render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
+      expect(screen.queryByText(/A reply draft for this thread/)).toBeNull();
+      await openThread();
+      expect(screen.getByText('A reply draft for this thread is on v1. Open it from Drafts.')).toBeInTheDocument();
+      expect(reply()).toHaveValue('');
+      expect(api.saveDraft).not.toHaveBeenCalled();
+    });
+    it('says how to keep text when drafts cannot be read, without suggesting a reset', async () => {
+      vi.mocked(api.drafts).mockRejectedValue(new Error('agent-artifact:private-storage'));
+      render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
+      expect(screen.getByRole('alert')).toHaveTextContent('Copy any unsaved text and check folder access');
+      expect(screen.getByRole('alert').textContent).not.toMatch(/reset|discard|delete|clear/i);
     });
   });
 });

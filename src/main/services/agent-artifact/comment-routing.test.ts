@@ -300,6 +300,48 @@ describe('deliverArtifactComment', () => {
     }));
   });
 
+  it.each(['reply', 'exception', 'malformed result'] as const)('keeps an opaque wake %s uncertain after admitting input', async failure => {
+    const located = { agentConfig: { id: 'agent-1', name: 'Builder', color: 'blue', createdAt: '2026-01-01T00:00:00Z' }, projectPath: '/work/clubhouse' };
+    const wake = vi.fn<CommentRoutingDeps['wakeWiredAgent']>(async request => {
+      expect(request.admission?.(located, { stage: 'input', ownsRuntime: () => true })).toBe(true);
+      if (failure === 'exception') throw new Error('private diagnostic');
+      return { isError: failure === 'reply', content: [{ type: 'text' as const, text: 'private diagnostic' }] };
+    });
+    const result = await deliverArtifactComment({
+      payload: 'framed-comment', targets: [{ agentId: 'agent-1', name: 'Builder', kind: 'agent' }],
+      deps: makeDeps({ findDurableAgentConfig: async () => located, wakeWiredAgent: wake }),
+    });
+    expect(result).toEqual({ deliveredCount: 0, unconfirmedCount: 1, outcomes: [
+      { agentId: 'agent-1', name: 'Builder', status: 'unconfirmed', reason: 'delivery_unconfirmed' },
+    ] });
+    expect(wake).toHaveBeenCalledOnce();
+  });
+
+  it.each(['create', 'denied input'] as const)('a %s check alone does not mark a sleeping draft as possibly sent', async stage => {
+    const located = { agentConfig: { id: 'agent-1', name: 'Builder', color: 'blue', createdAt: '2026-01-01T00:00:00Z' }, projectPath: '/work/clubhouse' };
+    let allow = true;
+    const admissions: Array<boolean | undefined> = [];
+    const result = await deliverArtifactComment({
+      payload: 'framed-comment', targets: [{ agentId: 'agent-1', name: 'Builder', kind: 'agent' }],
+      beforeInput: () => { if (!allow) throw new Error('cancelled'); },
+      deps: makeDeps({
+        findDurableAgentConfig: async () => located,
+        wakeWiredAgent: async request => {
+          admissions.push(request.admission?.(located, { stage: 'create', ownsRuntime: () => false }));
+          if (stage === 'denied input') {
+            allow = false;
+            admissions.push(request.admission?.(located, { stage: 'input', ownsRuntime: () => false }));
+          }
+          return { isError: true, content: [{ type: 'text', text: 'private diagnostic' }] };
+        },
+      }),
+    });
+    expect(admissions).toEqual(stage === 'create' ? [true] : [true, false]);
+    expect(result).toEqual({ deliveredCount: 0, unconfirmedCount: 0, outcomes: [
+      { agentId: 'agent-1', name: 'Builder', status: 'refused', reason: 'wake_refused' },
+    ] });
+  });
+
   it('refuses cleanly when a sleeping durable agent has unreadable/corrupt execution settings', async () => {
     const deps = makeDeps({
       findDurableAgentConfig: vi.fn(async () => { throw new Error('corrupt execution policy'); }),

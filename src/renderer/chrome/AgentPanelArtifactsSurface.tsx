@@ -5,7 +5,7 @@ import { sortArtifactsByRecent } from '../../shared/agent-artifact-ordering';
 import { artifactPanelTitle } from '../../shared/agent-panel-mcp';
 import { ArtifactToolbar, type ArtifactMenu } from './ArtifactToolbar';
 import { ArtifactCommentCard, ArtifactPinMarkers, deliveryNotice, type ArtifactDraftEditor } from './ArtifactCommentCard';
-import { artifactDraftStore, draftStatusLabel, useArtifactDrafts, type ArtifactDraftItem, type ArtifactDraftStore } from './useArtifactDrafts';
+import { artifactDraftStore, draftStatusLabel, reviewedDraft, useArtifactDrafts, type ArtifactDraftItem, type ArtifactDraftStore, type ReviewedArtifactDraft } from './useArtifactDrafts';
 import { useDispatcherStore } from '../features/dispatcher/dispatcherStore';
 import { useArtifactViewport } from './useArtifactViewport';
 import { tel } from '../telemetry';
@@ -46,7 +46,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
   const [pinsRead, setPinsRead] = useState(false);
   const pendingDraft = useRef<{ id: string; version: number; key: string } | null>(null);
   const placing = useRef<string | null>(null);
-  const reviewedKey = useRef<string | null>(null);
+  const reviewed = useRef<{ key: string; draft: ReviewedArtifactDraft } | null>(null);
   // Bumped whenever open cards are dismissed, so a late preview cannot bring one back.
   const cardSession = useRef(0);
   const pinRequest = useRef(0);
@@ -74,6 +74,9 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
   const editorKey = heldDraft?.key ?? (activePinId ? threadDraft?.key ?? `thread:${activePinId}:${opened?.version}`
     : observation ? `observation:${observation.token}` : null);
   const entry = drafts.find(item => item.key === editorKey);
+  // Replies are saved per version, so one written earlier is only named here.
+  const olderReply = activePinId && opened
+    ? drafts.find(item => item.threadId === activePinId && item.version < opened.version && selected?.versions.includes(item.version)) : undefined;
   useEffect(() => store && editorKey ? store.hold(editorKey) : undefined, [store, editorKey]);
   const unavailable = useCallback(() => setError('Artifact view is unavailable. Reopen its version to retry.'), []);
   const frame = useArtifactViewport(viewport, view, active,
@@ -280,35 +283,37 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     setNotice('');
     if (!store || !editorKey) return;
     const item = await store.settle(editorKey, id);
-    if (!item?.id || !item.revision || !live()) return;
+    // Copied before the preview: the draft can be edited while a slow send is under way.
+    const snapshot = item && reviewedDraft(item);
+    if (!item || !snapshot || !live()) return;
     try {
-      const value = await api.previewDraft(id, item.id, item.revision);
-      if (value && live()) { reviewedKey.current = item.key; setPreview(value); }
+      const value = await api.previewDraft(id, snapshot.id, snapshot.revision);
+      if (value && live()) { reviewed.current = { key: item.key, draft: snapshot }; setPreview(value); }
     } catch (failure) {
       await store.load(id);
       throw failure;
     }
   });
   const confirm = (): Promise<void> => {
-    const key = preview?.kind === 'comment' ? reviewedKey.current : null;
+    const shown = preview?.kind === 'comment' ? reviewed.current : null;
     return run(async (id, live) => {
       if (!preview) return;
       let result: AgentArtifactConfirmResult | undefined;
       try { result = await api.confirm(preview.token) as AgentArtifactConfirmResult | undefined; }
       catch (failure) {
         // The host says whether the draft survived and whether delivery is in doubt.
-        await store?.load(id);
+        await store?.reload(id);
         throw failure;
       }
       // It is sent. A failed refresh below must never ask the person to send it again.
       const problems = deliveryNotice(result?.deliveries);
       let kept = '';
       if (store) {
-        if (key && !problems) store.sent(key);
-        const read = await store.load(id);
-        if (key && problems) {
-          if (!read) store.markUncertain(key);
-          const item = store.get(key);
+        if (shown && !problems) store.sent(shown.key, shown.draft);
+        const read = await store.reload(id);
+        if (shown && problems) {
+          if (!read) store.markUncertain(shown.key);
+          const item = store.get(shown.key);
           if (item) kept = ` Your draft is kept. ${item.uncertain ? 'Check first: sending' : 'Sending'} it again goes to everyone.`;
         }
       }
@@ -320,7 +325,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
       setCommentMode(false);
       const saved = result?.threadId;
       if (problems && saved && updated?.some(pin => pin.id === saved)) setActivePinId(saved);
-    }, key ? 'This action could not complete. Check the thread before sending again: it would go to everyone.' : failedAction);
+    }, shown ? 'This action could not complete. Check the thread before sending again: it would go to everyone.' : failedAction);
   };
   // Explicit removal only. An open thread stays open with an empty reply.
   const removeDraft = (): Promise<void> => run(async (id, live) => {
@@ -389,7 +394,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
   const cardAnchor = observation?.anchor ?? cardPin?.anchor ?? entry?.anchor;
   const orphaned = !!entry?.threadId && !cardPin;
   const editor: ArtifactDraftEditor | undefined = store && opened && editorKey ? {
-    key: `${editorKey}:${entry?.epoch ?? 0}`,
+    key: `${editorKey}:${entry?.epoch ?? 0}:${store.sends(editorKey)}`,
     body: entry?.body,
     heading: draftCard && !observation && !cardPin ? `Draft ${entry?.threadId ? 'reply' : 'comment'} · v${entry?.version}` : undefined,
     reply: !!(activePinId || entry?.threadId),
@@ -398,7 +403,8 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     saveHint: entry?.saveHint,
     uncertain: entry?.uncertain,
     removeFailed: entry?.removeFailed,
-    blocked: store.retired ? 'This artifact’s saved data was cleared. Reopen the artifact.' : !orphaned ? undefined : pinsRead ? 'This thread is no longer available. Copy your text or remove the draft.' : 'Loading the thread…',
+    blocked: store.retired ? 'This artifact’s saved data was cleared. Reopen the artifact.'
+      : entry?.afterSend ? 'Your earlier text was sent. This later text wasn’t. Copy it, then remove this draft.' : !orphaned ? undefined : pinsRead ? 'This thread is no longer available. Copy your text or remove the draft.' : 'Loading the thread…',
     onChange: body => {
       const anchor = observation?.anchor ?? cardPin?.anchor ?? entry?.anchor;
       if (!anchor) return;
@@ -435,8 +441,9 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     </div>}
     {scope.hostId !== 'local' ? <p className="p-4 text-sm text-ctp-subtext0">Artifacts are unavailable on this remote panel.</p>
       : !artifacts.length ? <div className="flex-1 flex items-center justify-center p-4"><EmptyState title="No artifacts yet" description="Your agent can publish a folder with artifact_show." /></div> : <>
-      {(status?.dirty || commentMode) && <div className="flex items-center gap-2 px-3 py-1 text-xs border-b border-surface-0 text-ctp-subtext0">
+      {(status?.dirty || commentMode || olderReply) && <div className="flex items-center gap-2 px-3 py-1 text-xs border-b border-surface-0 text-ctp-subtext0">
         {commentMode && <span>{pins.length ? 'Click the artifact to add a comment, or a number to open one.' : 'Click the artifact to add a comment.'}</span>}
+        {olderReply && <span className="min-w-0 break-words">A reply draft for this thread is on v{olderReply.version}. Open it from Drafts.</span>}
         {status?.dirty && <button type="button" className={panelButton + ' ml-auto'} disabled={busy || !!consentPending || composing || !!preview} onClick={() => void run(async (id, live) => { const value = await api.previewChanges(id); if (live()) setPreview(value); })}>Send changes</button>}
       </div>}
       {/* Its own stacking context, so cards and markers stay under the toolbar's menus. */}
