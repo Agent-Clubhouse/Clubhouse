@@ -326,15 +326,13 @@ export function startContextTelemetryLog(options: Options = {}): void {
         if (event.data.delivery === 'prompt') {
           const [block] = event.data.content;
           s.manualCommand = event.data.content.length === 1 && block?.type === 'text' && block.text === '/compact';
+          // Codex also labels a direct compaction's turn as a prompt, but it has no user message.
+          if (!s.manualCommand && s.compactionStarted?.request !== s.manualRequest) s.manualRequest = undefined;
         }
         return;
       }
       case 'turn_started':
         s.state = 'running';
-        // A direct request that never started compaction cannot claim a later prompt's compaction.
-        if (event.data.trigger === 'prompt' && s.compactionStarted?.request !== s.manualRequest) {
-          s.manualRequest = undefined;
-        }
         return;
       case 'turn_ended': {
         const [sample] = samples;

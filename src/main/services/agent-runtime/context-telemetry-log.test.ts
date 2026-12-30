@@ -176,16 +176,33 @@ describe('context telemetry lifecycle', () => {
     startContextTelemetryLog({ dir });
     start();
     recordManualCompactionTrigger('durable', 'clubhouse-session');
+    emit({ type: 'user_message', data: {
+      messageId: 'ordinary-message', delivery: 'prompt', source: 'user', content: [{ type: 'text', text: 'Another task' }],
+    } });
     emit({ type: 'turn_started', turnId: 'ordinary-prompt', data: { trigger: 'prompt' } });
     notice('compaction_in_progress');
     notice('compacted');
 
     recordManualCompactionTrigger('durable', 'clubhouse-session');
     notice('compaction_in_progress');
+    emit({ type: 'user_message', data: {
+      messageId: 'new-message', delivery: 'prompt', source: 'user', content: [{ type: 'text', text: 'New task' }],
+    } });
     emit({ type: 'turn_started', turnId: 'started-compaction', data: { trigger: 'prompt' } });
     notice('compacted');
 
     expect(records().slice(1).map(row => row.compactionTrigger)).toEqual([null, 'manual']);
+  });
+
+  it('classifies a direct Codex compact as manual when the provider labels its turn a prompt', () => {
+    startContextTelemetryLog({ dir });
+    start();
+    recordManualCompactionTrigger('durable', 'clubhouse-session');
+    emit({ type: 'turn_started', turnId: 'compact-turn', data: { trigger: 'prompt', nativeTurnId: 'native-compact-turn' } });
+    notice('compaction_in_progress');
+    notice('context_compacted');
+
+    expect(records().at(-1)).toMatchObject({ eventKind: 'compaction', compactionTrigger: 'manual' });
   });
 
   it('resets age on clear, replaces the tracked session, closes on sleep, and forgets fallback', () => {
@@ -219,8 +236,8 @@ describe('context telemetry lifecycle', () => {
     vi.advanceTimersByTime(100);
     expect(fs.existsSync(dir)).toBe(false);
     settings.enabled = true;
-  settings.localRecorder = true;
-  settings.unreadableTelemetry = false;
+    settings.localRecorder = true;
+    settings.unreadableTelemetry = false;
     vi.advanceTimersByTime(100);
     expect(records()).toHaveLength(1);
     stopContextTelemetryLog();
