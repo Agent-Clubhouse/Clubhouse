@@ -2,7 +2,8 @@ import fileAttachmentsContract from '../../../test/fixtures/annex-mobile/file-at
 import receivedArtifactPreviewsContract from '../../../test/fixtures/annex-mobile/received-artifact-previews-v1.json';
 import projectFilesContract from '../../../test/fixtures/annex-mobile/project-files-v1.json';
 import helperFollowUpContract from '../../../test/fixtures/annex-mobile/helper-follow-ups.json';
-import { reviewApprovalView } from '../../shared/approval-routing';
+import approvalDigestParity from '../../../specs/fixtures/grant-approval-digest-parity.json';
+import { connectionApprovalView, reviewApprovalView } from '../../shared/approval-routing';
 import { serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import commandReceiptContract from '../../../test/fixtures/annex-mobile/command-receipts-v1.json';
 import clientInfoContract from '../../../test/fixtures/annex-mobile/client-info-v1.json';
@@ -21,6 +22,8 @@ import clientInfoContract from '../../../test/fixtures/annex-mobile/client-info-
  */
 import { detailsLeaf } from './__test-utils__/mobile-paired-controls-mocks';
 import { controlsDraft, controlsSetup, controlsSkill, controlsTemplate } from './__test-utils__/mobile-paired-controls-fixture';
+import { DELETE_REVIEW_MODE, FILE_OFFER_REVIEW_MODE, GRANT_CHANGE_REVIEW_MODE } from '../../shared/approval-features';
+import { hasSavePatchReview } from '../../shared/delete-agents';
 import { MOBILE_PAIRED_CONTROLS } from '../../shared/mobile-paired-controls';
 import { isRemoteAgentDetails } from '../../shared/remote-agent-details';
 import { ClaudeCodeProvider } from '../orchestrators/claude-code-provider';
@@ -5065,7 +5068,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     });
   });
 
-  it('records complete deletion and remote-create reviews with the existing reviewedDigest field', () => {
+  it('records every reviewed approval type with its reviewedDigest, and requests that take none', () => {
     const requests = [
   {
     "requestId": "gr_deleteReview",
@@ -5170,16 +5173,38 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     }, { projects: [{ id: 'demo', path: '/projects/demo' }], dispatcher: null })!;
     expect(connectionRead).toMatchObject({ actions: ['connection.read'], actionLabels: ['View connections'], answers: ['allow_once', 'decline'] });
     requests.push(connectionRead);
+    // The rest of the reviewed types, and a file offer, from the vectors the phone also checks its own digest against.
+    const parity = [...approvalDigestParity.vectors, ...approvalDigestParity.plainRequests];
+    const shared = ['browser-evaluate', 'grant-change', 'import-repository', 'create-managed-agent', 'connect-agents-relayed', 'file-offer'].map((id) => parity.find((entry) => entry.id === id)!);
+    requests.push(...shared.map((entry) => entry.request as unknown as import('../../shared/mobile-control').MobileGrantRequest));
     const examples = requests.map((request) => {
-      if (request.actions.includes('connection.read')) {
-        expect(reviewApprovalView(request)).toBeNull();
-        return { request, canonical: null, answer: { type: 'grant.answer', requestId: request.requestId, answer: 'allow_once' } };
+      const requiredFeatures = hasSavePatchReview(request.deleteReview) ? [DELETE_REVIEW_MODE] : request.grantChangeReview ? [GRANT_CHANGE_REVIEW_MODE] : request.fileOfferReview ? [FILE_OFFER_REVIEW_MODE] : [];
+      const answer = { type: 'grant.answer', requestId: request.requestId, answer: request.kind === 'call' ? 'allow_once' : 'allow_lasting' };
+      const decline = { type: 'grant.answer', requestId: request.requestId, answer: 'decline' };
+      if (request.actions.includes('connection.read') || request.fileOfferReview) {
+        expect(reviewApprovalView(request) ?? connectionApprovalView(request)).toBeNull();
+        return { request, canonical: null, requiredFeatures, answer, decline };
       }
-      const canonical = reviewApprovalView(request)!.canonical!;
+      const canonical = (reviewApprovalView(request) ?? connectionApprovalView(request))!.canonical!;
       expect(canonical).toBeTruthy();
-      return { request, canonical, answer: { type: 'grant.answer', requestId: request.requestId, answer: 'allow_once', reviewedDigest: crypto.createHash('sha256').update(canonical).digest('hex') } };
+      return { request, canonical, requiredFeatures, answer: { ...answer, reviewedDigest: crypto.createHash('sha256').update(canonical).digest('hex') }, decline };
     });
-    fixtures.set('reviewed-grant-answers.json', { note: 'Render the complete review. Canonicalize requestId and the present deleteReview or remoteCreateReview with recursively sorted object keys, preserving array order and JS JSON.stringify escaping. The slash / is NOT escaped (unlike Swift JSONEncoder defaults). SHA-256 the UTF-8 canonical string into reviewedDigest. Unchanged review required; first answer wins. Save-patch requires viewer capability delete-review-mode and host operation agent.deleteWithPatch. Omit absent mode and normalize explicit delete to absent; include save-patch. No patch destination is included. Executor support is the separate delete-save-patch capability. A generic connection.read request has no canonical review or digest; show its host-provided label and listed answers.', examples });
+    for (const entry of shared) {
+      const example = examples.find(({ request }) => request.requestId === entry.request.requestId)!;
+      expect(example.requiredFeatures).toEqual(entry.requiredFeatures);
+      expect(example.canonical).toBe('canonical' in entry ? entry.canonical : null);
+    }
+    fixtures.set('reviewed-grant-answers.json', { note: [
+      'Render the complete review.',
+      'canonical is JSON with object keys sorted recursively by UTF-16 code unit (case-sensitive, not numeric: Foundation JSONSerialization .sortedKeys differs), array order kept, no spaces and JS JSON.stringify escaping. The slash / is NOT escaped (unlike Swift JSONEncoder defaults).',
+      'deleteReview, remoteCreateReview, browserEvaluateReview and grantChangeReview bind {requestId, <review>}. importReview and agentReview bind {requestId, <review>, arguments, details}, leaving out arguments when null and details when absent or empty. connect_agents, disconnect_agents and set_connection_tools bind {actions sorted, args parsed from arguments, tool}, without requestId.',
+      'reviewedDigest is the lowercase hex SHA-256 of the UTF-8 canonical string.',
+      'Allow needs the digest of the unchanged review: missing or stale is 409 grant_request_changed. A phone may leave it out only for a connection request with no origin.',
+      'Decline never needs a digest, and a stale one does not block it. First answer wins.',
+      'requiredFeatures lists what the viewer must declare in x-clubhouse-approval-features (approvalFeatures on /ws): delete-review-mode for save-patch and for call arguments over 4000 characters, grant-change-review for grantChangeReview, file-offer-review for fileOfferReview. Without it the row has no answers, and every answer, Decline included, is 409 review_unavailable.',
+      'Save-patch also requires host operation agent.deleteWithPatch. Omit absent mode and normalize explicit delete to absent; include save-patch. No patch destination is included. Executor support is the separate delete-save-patch capability.',
+      'connection.read and fileOfferReview requests have no canonical review: send Allow without reviewedDigest, or it is refused.',
+    ].join(' '), examples });
   });
 
   it('fixtures on disk match (npm run fixtures:annex-mobile to update)', () => {

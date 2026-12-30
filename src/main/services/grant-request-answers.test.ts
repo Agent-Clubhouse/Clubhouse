@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { reviewApprovalView } from '../../shared/approval-routing';
 
 const mocks = vi.hoisted(() => ({
   setAgentGrant: vi.fn(async () => ({ rows: [] })),
@@ -432,4 +434,41 @@ it.each(['ui', 'mobile', 'annex_desktop'] as const)('a human %s click answers th
   expect(current).toHaveBeenCalled();
   expect(consumeCallApprovalScope(key)?.scope.context).toBe('original exact call');
   expect(mocks.deliver).not.toHaveBeenCalled();
+});
+
+describe('a permission change review and its digest', () => {
+  const review = {
+    action: 'settings.app.write' as const, actionLabel: 'Change app settings', target: { kind: 'app' as const }, targetLabel: 'the app',
+    beforeMode: 'off' as const, afterMode: 'ask' as const, direction: 'raise' as const,
+  };
+  const change = () => {
+    const r = recordGrantRequest('grant-change', {
+      kind: 'grant', agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['settings.app.write'], where: 'the app', target: { kind: 'app' }, grantChangeReview: review,
+    });
+    if (!r.ok) throw new Error('not recorded');
+    return r.request;
+  };
+  const answer = (surface: 'ui' | 'mobile' | 'annex_desktop', id: string, allow: boolean, digest?: string) =>
+    withSettingsSurface(surface, surface === 'ui' ? undefined : 'peer', () => answerGrantRequest(id, allow, undefined, surface === 'ui' ? undefined : () => {}, digest));
+
+  it.each(['ui', 'mobile', 'annex_desktop'] as const)('on %s, Allow needs the exact digest and Decline needs none', async (surface) => {
+    for (const digest of [undefined, '0'.repeat(64)]) {
+      const request = change();
+      expect(await answer(surface, request.requestId, true, digest)).toEqual({ ok: false, error: 'The request changed or was not fully reviewed.' });
+      expect(listGrantRequests()).toHaveLength(1);
+      expect(await answer(surface, request.requestId, false, digest)).toEqual({ ok: true });
+      expect(listGrantRequests()).toEqual([]);
+    }
+    expect(mocks.setAgentGrant).not.toHaveBeenCalled();
+    const request = change();
+    const digest = createHash('sha256').update(reviewApprovalView(request)!.canonical!).digest('hex');
+    expect(await answer(surface, request.requestId, true, digest)).toEqual({ ok: true });
+    expect(mocks.setAgentGrant).toHaveBeenCalledOnce();
+  });
+
+  it('Decline still needs a human surface', async () => {
+    const request = change();
+    expect(await withSettingsSurface('mcp', 'a1', () => answerGrantRequest(request.requestId, false))).toMatchObject({ ok: false, error: expect.stringContaining('human approval UI') });
+    expect(listGrantRequests()).toHaveLength(1);
+  });
 });

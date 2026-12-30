@@ -31,8 +31,8 @@ import {
 } from './grant-requests';
 import { MobileCommandService, MobileControlError } from './mobile-control';
 import { withSettingsSurface } from './settings-audit';
-import { GRANT_REQUEST_TTL_MS } from '../../shared/grant-requests';
-import type { MobileGrantAnswer } from '../../shared/mobile-control';
+import { GRANT_REQUEST_TTL_MS, type GrantRequest } from '../../shared/grant-requests';
+import type { MobileGrantAnswer, MobileGrantRequest } from '../../shared/mobile-control';
 import type { AnnexPeer } from '../../shared/types';
 import * as mobileGrants from './mobile-grant-requests';
 
@@ -691,4 +691,85 @@ it('names the actual review host for an oversized plain call relayed to a legacy
   const viewer = { fingerprint: 'phone', surface: 'mobile' as const, sessionOnly: false, networkEnabled: true, hostLabel: 'Laptop' };
   expect(mobileGrants.grantSnapshotForPeer([], viewer).grantRequests[0]).toMatchObject({ answers: [],
     summary: 'Review the full request in Needs you on Studio. It stays pending there until you answer.' });
+});
+
+describe('Allow is bound to the reviewed digest; Decline never is', () => {
+  const FEATURES = ['delete-review-mode', 'file-offer-review', 'grant-change-review'];
+  const STALE = '0'.repeat(64);
+  const base = { kind: 'call' as const, agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['agent.create' as const], where: 'projects', toolName: 'some_tool' };
+  const REVIEWS: Array<[string, Omit<GrantRequest, 'requestId' | 'createdAt' | 'expiresAt'>]> = [
+    ['deleteReview', { ...base, actions: ['agent.dispose'], toolName: 'delete_agents', deleteReview: { items: [] } }],
+    ['remoteCreateReview', { ...base, remoteCreateReview: { machine: 'other', machineName: 'Other', name: 'Team', scopeLabel: 'app', membershipLabel: 'none', excluded: [] } }],
+    ['grantChangeReview', {
+      ...base, kind: 'grant', toolName: undefined, actions: ['settings.app.write'], target: { kind: 'app' },
+      grantChangeReview: { action: 'settings.app.write', actionLabel: 'Change app settings', target: { kind: 'app' }, targetLabel: 'the app', beforeMode: 'off', afterMode: 'ask', direction: 'raise' },
+    }],
+    ['importReview', { ...base, toolName: 'import_repository', argumentsText: '{"destination":"/new"}', details: '{"destination":"/new"}', importReview: { id: 'plan', agentId: 'a1', createdAt: NOW, url: 'https://example.test/repo', destination: '/new', parent: '/', parentIdentity: 'i', branch: 'main', commit: 'a'.repeat(40), headCommit: 'a'.repeat(40), defaultBranch: 'main', expiresAt: NOW + 1, effects: [] } }],
+    ['agentReview', { ...base, toolName: 'create_managed_agent', argumentsText: '{"importId":"plan"}', details: '{"importId":"plan"}', agentReview: { importId: 'plan', projectId: 'proj', projectPath: '/p', name: 'worker', settings: {} as never, connectToDispatcher: false, effects: ['Leave the agent asleep.'] } }],
+  ];
+  const record = (request: Omit<GrantRequest, 'requestId' | 'createdAt' | 'expiresAt'>) => {
+    const recorded = recordGrantRequest('digest-review', request, NOW);
+    if (!recorded.ok) throw new Error('not recorded');
+    return buildMobileGrantRequests(places)[0];
+  };
+  const run = (surface: 'mobile' | 'annex_desktop', requestId: string, answer: MobileGrantAnswer, reviewedDigest?: string, features = FEATURES) =>
+    withSettingsSurface(surface, 'peer', () => runGrantCommand({ ...command(requestId, answer), ...(reviewedDigest !== undefined && { reviewedDigest }) }, places, { viewer: 'peer', features, assertAuthorized: () => {} }));
+  const relayedRow = (row: MobileGrantRequest): MobileGrantRequest => ({ ...row, requestId: 'relay_1', origin: { machine: 'host', name: 'Host', requestId: row.requestId } });
+
+  it.each(REVIEWS.flatMap(([name, request]) => (['mobile', 'annex_desktop'] as const).map((surface) => [name, surface, request] as const)))('%s from %s', async (_name, surface, request) => {
+    const allow = request.kind === 'call' ? 'allow_once' : 'allow_lasting';
+    for (const digest of [undefined, STALE]) {
+      const { requestId } = record(request);
+      await expect(run(surface, requestId, allow, digest)).rejects.toMatchObject({ code: 'grant_request_changed', statusCode: 409 });
+      expect(peekGrantRequest(requestId)).not.toBeNull();
+      await expect(run(surface, requestId, 'decline', digest)).resolves.toMatchObject({ requestId, answer: 'decline' });
+      expect(listGrantRequests()).toEqual([]);
+    }
+    expect(mocks.setAgentGrant).not.toHaveBeenCalled();
+    expect(consumeCallApproval('digest-review')).toBe(false);
+    expect(mocks.audit.map((entry) => entry.outcome)).toEqual(['declined', 'declined']);
+    const row = record(request);
+    await expect(run(surface, row.requestId, allow, createHash('sha256').update(reviewApprovalView(row)!.canonical!).digest('hex'))).resolves.toMatchObject({ answer: allow });
+  });
+
+  it.each(REVIEWS)('%s relayed from another computer', async (_name, request) => {
+    const row = relayedRow(record(request));
+    const send = vi.fn(async () => {});
+    setGrantRequestRelay({ list: () => [row], answer: send });
+    const allow = request.kind === 'call' ? 'allow_once' : 'allow_lasting';
+    for (const digest of [undefined, STALE]) await expect(run('mobile', row.requestId, allow, digest)).rejects.toMatchObject({ code: 'grant_request_changed' });
+    expect(send).not.toHaveBeenCalled();
+    for (const digest of [undefined, STALE]) await expect(run('mobile', row.requestId, 'decline', digest)).resolves.toMatchObject({ answer: 'decline' });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['annex_desktop', 'relayed'] as const)('connection calls: %s', async (route) => {
+    const args = { from: 'a1', to: 'a2' };
+    const request = { ...base, actions: ['connection.manage' as const], toolName: 'connect_agents', argumentsText: JSON.stringify(args) };
+    const send = vi.fn(async () => {});
+    for (const digest of [undefined, STALE]) {
+      let row = record(request);
+      if (route === 'relayed') {
+        row = relayedRow(row);
+        setGrantRequestRelay({ list: () => [row], answer: send });
+      }
+      const surface = route === 'relayed' ? 'mobile' : 'annex_desktop';
+      await expect(run(surface, row.requestId, 'allow_once', digest)).rejects.toMatchObject({ code: 'grant_request_changed' });
+      await expect(run(surface, row.requestId, 'decline', digest)).resolves.toMatchObject({ answer: 'decline' });
+    }
+    expect(send).toHaveBeenCalledTimes(route === 'relayed' ? 2 : 0);
+    if (route === 'annex_desktop') expect(listGrantRequests()).toEqual([]);
+  });
+
+  it('a Decline still needs a viewer that was shown the review, and an answer the row offers', async () => {
+    const change = record(REVIEWS.find(([name]) => name === 'grantChangeReview')![1]);
+    await expect(run('mobile', change.requestId, 'decline', undefined, [])).rejects.toMatchObject({ code: 'review_unavailable' });
+    expect(peekGrantRequest(change.requestId)).not.toBeNull();
+    _resetGrantRequestsForTesting();
+    const oversized = record({ ...base, remoteCreateReview: { machine: 'other', machineName: 'Other', name: 'x'.repeat(21_000), scopeLabel: 'app', membershipLabel: 'none', excluded: [] } });
+    expect(oversized).toMatchObject({ reviewUnavailable: true, answers: [] });
+    await expect(run('mobile', oversized.requestId, 'decline')).rejects.toMatchObject({ code: 'grant_answer_not_offered' });
+    await expect(run('mobile', oversized.requestId, 'allow_once')).rejects.toMatchObject({ code: 'grant_request_changed' });
+    expect(peekGrantRequest(oversized.requestId)).not.toBeNull();
+  });
 });

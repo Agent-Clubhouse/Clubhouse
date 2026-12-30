@@ -65,6 +65,8 @@ export function reviewApprovalView(row: ReviewRow): { canonical?: string } | nul
   if (deleteReviewError(row.deleteReview, row.toolName)) return {};
   if (!row.deleteReview && !row.remoteCreateReview && !row.browserEvaluateReview && !row.grantChangeReview && !row.importReview && !row.agentReview) return null;
   // Keep the legacy delete/remote-create canonical unchanged. New review classes bind their whole host preview.
+  // A device's row has null for no arguments and leaves out empty details; the host's request must give the same bytes.
+  const args = row.arguments ?? row.argumentsText;
   const body = row.deleteReview || row.remoteCreateReview || row.browserEvaluateReview || row.grantChangeReview
     ? {
       requestId: row.requestId,
@@ -73,7 +75,7 @@ export function reviewApprovalView(row: ReviewRow): { canonical?: string } | nul
       ...(row.browserEvaluateReview && { browserEvaluateReview: row.browserEvaluateReview }),
       ...(row.grantChangeReview && { grantChangeReview: row.grantChangeReview }),
     }
-    : { requestId: row.requestId, ...(row.importReview && { importReview: row.importReview }), ...(row.agentReview && { agentReview: row.agentReview }), details: row.details, arguments: row.arguments ?? row.argumentsText };
+    : { requestId: row.requestId, ...(row.importReview && { importReview: row.importReview }), ...(row.agentReview && { agentReview: row.agentReview }), ...(row.details && { details: row.details }), ...(args !== undefined && args !== null && { arguments: args }) };
   const text = canonical(JSON.parse(JSON.stringify(body)));
   return new TextEncoder().encode(text).length <= GRANT_REQUEST_DETAILS_MAX ? { canonical: text } : {};
 }

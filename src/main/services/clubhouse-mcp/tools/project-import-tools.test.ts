@@ -491,6 +491,17 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
     await terminal;
   });
 
+  it('a controlling device declines an import without a reviewed digest, and nothing is imported', async () => {
+    const plan = await preview();
+    await start(plan);
+    const request = listGrantRequests()[0];
+    const places = { projects: [{ id: 'dispatcher-project', path: fixture.dispatcher }], dispatcher: null };
+    const command = { version: 1 as const, commandId: 'user-decline', epoch: 'fixture', type: 'grant.answer' as const, requestId: request.requestId, answer: 'decline' as const };
+    await expect(withSettingsSurface('mobile', 'controlling-device', () => runGrantCommand(command, places, { viewer: 'controlling-device', assertAuthorized: () => {} }))).resolves.toMatchObject({ answer: 'decline' });
+    expect(listGrantRequests()).toEqual([]);
+    expect(fs.existsSync(destination)).toBe(false);
+  });
+
   it('rejects changed destinations, remote tips, revoked grants and replacement caller sessions without creating a directory', async () => {
     const plan = await preview();
     await start(plan);

@@ -143,7 +143,7 @@ export async function answerGrantRequest(requestId: string, allow: boolean, upda
     return answerBrowserEvaluateApproval(requestId, allow, reviewedDigest, assertAuthorized);
   }
   if (pending?.fileOfferReview) {
-    if (updateMode !== undefined || reviewedDigest !== undefined) return { ok: false, error: 'This request is a file offer: accept or decline it.' };
+    if (updateMode !== undefined || allow && reviewedDigest !== undefined) return { ok: false, error: 'This request is a file offer: accept or decline it.' };
     return answerFileOfferRequest(requestId, allow, assertAuthorized);
   }
   if (pending?.kind === 'grant' || pending?.deleteReview || pending?.remoteCreateReview || pending?.remoteProjectManagement || pending?.toolName?.startsWith('handoff.by_hand.')) {
@@ -152,7 +152,8 @@ export async function answerGrantRequest(requestId: string, allow: boolean, upda
       return { ok: false, error: 'Only a human approval UI can answer this request.' };
     }
   }
-  if (pending?.grantChangeReview && (allow || reviewedDigest !== undefined)) {
+  // Decline approves nothing, so it needs no digest and a stale one doesn't block it.
+  if (pending?.grantChangeReview && allow) {
     const view = reviewApprovalView(pending);
     const expected = view?.canonical ? createHash('sha256').update(view.canonical).digest('hex') : null;
     if (!expected || !reviewedDigest || expected !== reviewedDigest) {

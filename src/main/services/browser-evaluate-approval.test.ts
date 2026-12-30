@@ -109,6 +109,29 @@ describe('Browser evaluation held approval (#3991)', () => {
     await pending.result;
   });
 
+  it.each(['ui', 'mobile', 'annex_desktop'] as const)('declines on %s without a digest, with a stale one, or after the review changed', async (surface) => {
+    for (const digest of [undefined, '0'.repeat(64)]) {
+      const pending = start();
+      const id = pending.request.requestId;
+      peekGrantRequest(id)!.browserEvaluateReview!.expression += 'changed';
+      expect(await answer(id, true, digest, surface)).toEqual({ ok: false, error: 'The browser request changed or was not fully reviewed.' });
+      expect(await answer(id, false, digest, surface)).toEqual({ ok: true });
+      expect(await pending.result).toMatchObject({ allowed: false, error: 'User denied JavaScript execution' });
+      expect(listGrantRequests()).toEqual([]);
+    }
+  });
+
+  it('a Decline still needs a human surface, and ends a stale page without running it', async () => {
+    const pending = start();
+    const id = pending.request.requestId;
+    expect(await answer(id, false, undefined, 'mcp')).toMatchObject({ ok: false, error: expect.stringContaining('human') });
+    expect(listGrantRequests()).toHaveLength(1);
+    pending.current.mockReturnValue(false);
+    expect(await answer(id, false, undefined)).toMatchObject({ ok: false });
+    expect(await pending.result).toMatchObject({ allowed: false });
+    expect(listGrantRequests()).toEqual([]);
+  });
+
   it('withdraws on page failure or caller invalidation, synchronizing every view', async () => {
     const pending = start();
     pending.invalidate();

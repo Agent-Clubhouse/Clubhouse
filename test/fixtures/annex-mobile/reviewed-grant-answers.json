@@ -8,6 +8,11 @@
         "type": "grant.answer"
       },
       "canonical": "{\"deleteReview\":{\"items\":[{\"force\":false,\"helperTargets\":[],\"helpers\":\"keep\",\"index\":0,\"requestedAgent\":\"Helper\",\"requestedProject\":\"Demo\",\"status\":\"ready\",\"target\":{\"agentId\":\"helper\",\"branch\":\"helper/standby\",\"name\":\"Helper\",\"project\":\"/projects/demo\",\"work\":{\"branch\":\"helper/standby\",\"hasRemote\":false,\"isValid\":true,\"uncommittedFiles\":[],\"unpushedCommits\":[]},\"worktreePath\":\"/projects/demo/.clubhouse/agents/helper\"},\"worktree\":\"delete\"}]},\"requestId\":\"gr_deleteReview\"}",
+      "decline": {
+        "answer": "decline",
+        "requestId": "gr_deleteReview",
+        "type": "grant.answer"
+      },
       "request": {
         "actionLabels": [
           "Delete agents"
@@ -64,7 +69,8 @@
         "target": null,
         "toolName": "delete_agents",
         "where": "Demo"
-      }
+      },
+      "requiredFeatures": []
     },
     {
       "answer": {
@@ -74,6 +80,11 @@
         "type": "grant.answer"
       },
       "canonical": "{\"remoteCreateReview\":{\"excluded\":[],\"machine\":\"desktop-a\",\"machineName\":\"Desk\",\"membershipLabel\":\"all agents\",\"name\":\"Demo team\",\"scopeLabel\":\"the whole app\"},\"requestId\":\"gr_remoteCreateReview\"}",
+      "decline": {
+        "answer": "decline",
+        "requestId": "gr_remoteCreateReview",
+        "type": "grant.answer"
+      },
       "request": {
         "actionLabels": [
           "Make and remove connections"
@@ -110,7 +121,8 @@
         "target": null,
         "toolName": "remote_create_group_project",
         "where": "Demo"
-      }
+      },
+      "requiredFeatures": []
     },
     {
       "answer": {
@@ -120,6 +132,11 @@
         "type": "grant.answer"
       },
       "canonical": "{\"deleteReview\":{\"items\":[{\"force\":false,\"helperTargets\":[],\"helpers\":\"keep\",\"index\":0,\"mode\":\"save-patch\",\"requestedAgent\":\"worker\",\"requestedProject\":\"Demo\",\"status\":\"ready\",\"worktree\":\"delete\"}]},\"requestId\":\"review_save_patch\"}",
+      "decline": {
+        "answer": "decline",
+        "requestId": "review_save_patch",
+        "type": "grant.answer"
+      },
       "request": {
         "actions": [
           "agent.dispose"
@@ -146,7 +163,10 @@
         "kind": "call",
         "requestId": "review_save_patch",
         "toolName": "agent.deleteWithPatch"
-      }
+      },
+      "requiredFeatures": [
+        "delete-review-mode"
+      ]
     },
     {
       "answer": {
@@ -155,6 +175,11 @@
         "type": "grant.answer"
       },
       "canonical": null,
+      "decline": {
+        "answer": "decline",
+        "requestId": "review_connection_read",
+        "type": "grant.answer"
+      },
       "request": {
         "actionLabels": [
           "View connections"
@@ -183,8 +208,372 @@
         "target": null,
         "toolName": "list_connections",
         "where": "yourself"
-      }
+      },
+      "requiredFeatures": []
+    },
+    {
+      "answer": {
+        "answer": "allow_once",
+        "requestId": "grant_browser_evaluate",
+        "reviewedDigest": "0602d679de3aa920e07bd19220c193a6e3be4e478cedf50b086745a1b8284f21",
+        "type": "grant.answer"
+      },
+      "canonical": "{\"browserEvaluateReview\":{\"agentId\":\"dispatcher\",\"expression\":\"fetch(\\\"/api/items\\\")\\n\\t.then((r) => r.json()) // \\\\ café 日本 😀\",\"uniqueContextId\":\"context-1\",\"url\":\"https://example.com/a/b?q=1\",\"webContentsId\":42,\"widgetId\":\"browser_1\"},\"requestId\":\"grant_browser_evaluate\"}",
+      "decline": {
+        "answer": "decline",
+        "requestId": "grant_browser_evaluate",
+        "type": "grant.answer"
+      },
+      "request": {
+        "actionLabels": [
+          "Use canvas browsers"
+        ],
+        "actions": [
+          "browser.act"
+        ],
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "allowEffect": "Allow runs this waiting expression once on the reviewed page. This request expires after one minute; permissions stay as they are.",
+        "answers": [
+          "allow_once",
+          "decline"
+        ],
+        "arguments": null,
+        "browserEvaluateReview": {
+          "agentId": "dispatcher",
+          "expression": "fetch(\"/api/items\")\n\t.then((r) => r.json()) // \\ café 日本 😀",
+          "uniqueContextId": "context-1",
+          "url": "https://example.com/a/b?q=1",
+          "webContentsId": 42,
+          "widgetId": "browser_1"
+        },
+        "detail": "This code runs in the page context and can access cookies, localStorage, and make network requests. Only allow if you trust this agent and the complete expression.",
+        "expiresAt": "2026-12-31T12:00:00.000Z",
+        "kind": "call",
+        "projectId": "demo",
+        "reason": null,
+        "requestId": "grant_browser_evaluate",
+        "requestedAt": "2026-12-30T12:00:00.000Z",
+        "summary": "Wants to evaluate JavaScript in browser widget \"browser_1\".",
+        "target": null,
+        "toolName": "browser.evaluate",
+        "where": "browser widget browser_1"
+      },
+      "requiredFeatures": []
+    },
+    {
+      "answer": {
+        "answer": "allow_lasting",
+        "requestId": "grant_permission_change",
+        "reviewedDigest": "d3a81595db7f30d2bfc24733dc1b51fe3cca5ea1041eb2eaffdf70856603d98b",
+        "type": "grant.answer"
+      },
+      "canonical": "{\"grantChangeReview\":{\"action\":\"settings.app.write\",\"actionLabel\":\"Change app settings\",\"afterMode\":\"ask\",\"beforeMode\":\"off\",\"direction\":\"raise\",\"target\":{\"kind\":\"app\"},\"targetLabel\":\"the app\",\"triggeredByRemote\":true},\"requestId\":\"grant_permission_change\"}",
+      "decline": {
+        "answer": "decline",
+        "requestId": "grant_permission_change",
+        "type": "grant.answer"
+      },
+      "request": {
+        "actionLabels": [
+          "Change app settings"
+        ],
+        "actions": [
+          "settings.app.write"
+        ],
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "allowEffect": "Allow changes this permission from Off to Ask first, where you can review or undo it later. Requested during a remote or federated turn.",
+        "answers": [
+          "allow_lasting",
+          "decline"
+        ],
+        "arguments": null,
+        "detail": null,
+        "expiresAt": "2026-12-31T12:00:00.000Z",
+        "grantChangeReview": {
+          "action": "settings.app.write",
+          "actionLabel": "Change app settings",
+          "afterMode": "ask",
+          "beforeMode": "off",
+          "direction": "raise",
+          "target": {
+            "kind": "app"
+          },
+          "targetLabel": "the app",
+          "triggeredByRemote": true
+        },
+        "kind": "grant",
+        "projectId": "demo",
+        "reason": "To set the cheap model for easy tasks.",
+        "requestId": "grant_permission_change",
+        "requestedAt": "2026-12-30T12:00:00.000Z",
+        "summary": "Asks to change Change app settings on the app: Off → Ask first.",
+        "target": {
+          "kind": "app"
+        },
+        "toolName": null,
+        "where": "the app"
+      },
+      "requiredFeatures": [
+        "grant-change-review"
+      ]
+    },
+    {
+      "answer": {
+        "answer": "allow_once",
+        "requestId": "grant_import",
+        "reviewedDigest": "66fffb1ee6a1fa87313f30cba3276ea880be3a2def369f7c4c25c21abdee312f",
+        "type": "grant.answer"
+      },
+      "canonical": "{\"arguments\":\"{\\n  \\\"importId\\\": \\\"import_1\\\",\\n  \\\"destination\\\": \\\"/projects/app\\\"\\n}\",\"details\":\"{\\n  \\\"importId\\\": \\\"import_1\\\",\\n  \\\"destination\\\": \\\"/projects/app\\\"\\n}\",\"importReview\":{\"agentId\":\"dispatcher\",\"branch\":\"release/2.0\",\"commit\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"createdAt\":1798632000000,\"defaultBranch\":\"main\",\"destination\":\"/projects/app\",\"effects\":[\"Clone exactly this commit into /projects/app\",\"Add the project; create no agent\"],\"expiresAt\":1798635600000,\"headCommit\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"id\":\"import_1\",\"parent\":\"/projects\",\"parentIdentity\":\"16777232:42\",\"url\":\"https://github.com/example/app.git\"},\"requestId\":\"grant_import\"}",
+      "decline": {
+        "answer": "decline",
+        "requestId": "grant_import",
+        "type": "grant.answer"
+      },
+      "request": {
+        "actionLabels": [
+          "Add or open projects"
+        ],
+        "actions": [
+          "project.add"
+        ],
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "allowEffect": "Allow runs this one call when it tries again. Its permissions stay as they are.",
+        "answers": [
+          "allow_once",
+          "decline"
+        ],
+        "arguments": "{\n  \"importId\": \"import_1\",\n  \"destination\": \"/projects/app\"\n}",
+        "detail": null,
+        "details": "{\n  \"importId\": \"import_1\",\n  \"destination\": \"/projects/app\"\n}",
+        "expiresAt": "2026-12-31T12:00:00.000Z",
+        "importReview": {
+          "agentId": "dispatcher",
+          "branch": "release/2.0",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "createdAt": 1798632000000,
+          "defaultBranch": "main",
+          "destination": "/projects/app",
+          "effects": [
+            "Clone exactly this commit into /projects/app",
+            "Add the project; create no agent"
+          ],
+          "expiresAt": 1798635600000,
+          "headCommit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "id": "import_1",
+          "parent": "/projects",
+          "parentIdentity": "16777232:42",
+          "url": "https://github.com/example/app.git"
+        },
+        "kind": "call",
+        "projectId": "demo",
+        "reason": null,
+        "requestId": "grant_import",
+        "requestedAt": "2026-12-30T12:00:00.000Z",
+        "summary": "Wants to run import_repository, which needs: Add or open projects on projects.",
+        "target": null,
+        "toolName": "import_repository",
+        "where": "projects"
+      },
+      "requiredFeatures": []
+    },
+    {
+      "answer": {
+        "answer": "allow_once",
+        "requestId": "grant_create_agent",
+        "reviewedDigest": "e3c78a6228f0d1767e15a18ad8daa9c202c1210e31631183c01673e25ab969da",
+        "type": "grant.answer"
+      },
+      "canonical": "{\"agentReview\":{\"connectToDispatcher\":true,\"effects\":[\"Create one managed durable agent in its own new worktree.\",\"Leave the agent asleep. No prompt is sent.\"],\"importId\":\"import_1\",\"name\":\"docs-writer\",\"projectId\":\"project_app\",\"projectPath\":\"/projects/app\",\"settings\":{\"access\":\"ask\",\"effort\":null,\"freeAgentMode\":false,\"idleSleep\":30,\"model\":\"default\",\"orchestration\":{\"connectToDispatcher\":false,\"maxHelpers\":2,\"orchestrate\":true},\"orchestrator\":\"claude-code\"},\"setup\":{\"blocks\":[\"block_style\",\"block_base\"],\"mcps\":[\"clubhouse\"],\"skills\":[\"skill_docs\"]},\"templateId\":\"template_docs\",\"templateName\":\"Docs writer\"},\"arguments\":\"{\\n  \\\"importId\\\": \\\"import_1\\\",\\n  \\\"name\\\": \\\"docs-writer\\\",\\n  \\\"templateId\\\": \\\"template_docs\\\",\\n  \\\"connectToDispatcher\\\": true\\n}\",\"details\":\"{\\n  \\\"importId\\\": \\\"import_1\\\",\\n  \\\"name\\\": \\\"docs-writer\\\",\\n  \\\"templateId\\\": \\\"template_docs\\\",\\n  \\\"connectToDispatcher\\\": true\\n}\",\"requestId\":\"grant_create_agent\"}",
+      "decline": {
+        "answer": "decline",
+        "requestId": "grant_create_agent",
+        "type": "grant.answer"
+      },
+      "request": {
+        "actionLabels": [
+          "Create agents"
+        ],
+        "actions": [
+          "agent.create"
+        ],
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "agentReview": {
+          "connectToDispatcher": true,
+          "effects": [
+            "Create one managed durable agent in its own new worktree.",
+            "Leave the agent asleep. No prompt is sent."
+          ],
+          "importId": "import_1",
+          "name": "docs-writer",
+          "projectId": "project_app",
+          "projectPath": "/projects/app",
+          "settings": {
+            "access": "ask",
+            "effort": null,
+            "freeAgentMode": false,
+            "idleSleep": 30,
+            "model": "default",
+            "orchestration": {
+              "connectToDispatcher": false,
+              "maxHelpers": 2,
+              "orchestrate": true
+            },
+            "orchestrator": "claude-code"
+          },
+          "setup": {
+            "blocks": [
+              "block_style",
+              "block_base"
+            ],
+            "mcps": [
+              "clubhouse"
+            ],
+            "skills": [
+              "skill_docs"
+            ]
+          },
+          "templateId": "template_docs",
+          "templateName": "Docs writer"
+        },
+        "allowEffect": "Allow runs this one call when it tries again. Its permissions stay as they are.",
+        "answers": [
+          "allow_once",
+          "decline"
+        ],
+        "arguments": "{\n  \"importId\": \"import_1\",\n  \"name\": \"docs-writer\",\n  \"templateId\": \"template_docs\",\n  \"connectToDispatcher\": true\n}",
+        "detail": null,
+        "details": "{\n  \"importId\": \"import_1\",\n  \"name\": \"docs-writer\",\n  \"templateId\": \"template_docs\",\n  \"connectToDispatcher\": true\n}",
+        "expiresAt": "2026-12-31T12:00:00.000Z",
+        "kind": "call",
+        "projectId": "demo",
+        "reason": null,
+        "requestId": "grant_create_agent",
+        "requestedAt": "2026-12-30T12:00:00.000Z",
+        "summary": "Wants to run create_managed_agent, which needs: Create agents on projects.",
+        "target": null,
+        "toolName": "create_managed_agent",
+        "where": "projects"
+      },
+      "requiredFeatures": []
+    },
+    {
+      "answer": {
+        "answer": "allow_once",
+        "requestId": "relay_connect",
+        "reviewedDigest": "e5e3e7681a331056ae68bdc4a4b69ff603aaecb2c71452161a11363793711441",
+        "type": "grant.answer"
+      },
+      "canonical": "{\"actions\":[\"connection.manage\"],\"args\":{\"allow\":[\"send_message\",\"send_file\"],\"allow_back\":[\"get_status\"],\"from\":\"planner\",\"to\":\"docs/writer@desktop-b\",\"twoWay\":true},\"tool\":\"connect_agents\"}",
+      "decline": {
+        "answer": "decline",
+        "requestId": "relay_connect",
+        "type": "grant.answer"
+      },
+      "request": {
+        "actionLabels": [
+          "Make and remove connections"
+        ],
+        "actions": [
+          "connection.manage"
+        ],
+        "agent": {
+          "agentId": "dispatcher",
+          "name": "Dispatcher"
+        },
+        "allowEffect": "Allow runs this one call when it tries again. Its permissions stay as they are.",
+        "answers": [
+          "allow_once",
+          "decline"
+        ],
+        "arguments": "{\n  \"from\": \"planner\",\n  \"to\": \"docs/writer@desktop-b\",\n  \"twoWay\": true,\n  \"allow\": [\n    \"send_message\",\n    \"send_file\"\n  ],\n  \"allow_back\": [\n    \"get_status\"\n  ]\n}",
+        "detail": null,
+        "expiresAt": "2026-12-31T12:00:00.000Z",
+        "kind": "call",
+        "origin": {
+          "machine": "desktop-b",
+          "name": "Studio",
+          "requestId": "grant_connect"
+        },
+        "projectId": "demo",
+        "reason": null,
+        "requestId": "relay_connect",
+        "requestedAt": "2026-12-30T12:00:00.000Z",
+        "summary": "Wants to run connect_agents, which needs: Make and remove connections on agents.",
+        "target": null,
+        "toolName": "connect_agents",
+        "where": "agents"
+      },
+      "requiredFeatures": []
+    },
+    {
+      "answer": {
+        "answer": "allow_once",
+        "requestId": "grant_file_offer",
+        "type": "grant.answer"
+      },
+      "canonical": null,
+      "decline": {
+        "answer": "decline",
+        "requestId": "grant_file_offer",
+        "type": "grant.answer"
+      },
+      "request": {
+        "actionLabels": [],
+        "actions": [],
+        "agent": {
+          "agentId": "__app__",
+          "name": "Clubhouse"
+        },
+        "allowEffect": "Accept receives the file, checks it, and saves it on this computer: in a folder you choose here, or in Downloads when you accept from another device. Decline refuses it.",
+        "answers": [
+          "allow_once",
+          "decline"
+        ],
+        "arguments": null,
+        "detail": null,
+        "expiresAt": "2026-12-31T12:00:00.000Z",
+        "fileOfferReview": {
+          "file": {
+            "name": "report.pdf",
+            "reportedType": "binary",
+            "size": 2048
+          },
+          "machine": "desktop-a",
+          "machineName": "Desk",
+          "offerExpiresAt": "2026-12-31T12:00:00.000Z",
+          "offerId": "offer_1",
+          "sender": {
+            "actor": "human",
+            "name": "Desk"
+          }
+        },
+        "kind": "call",
+        "projectId": "__app__",
+        "reason": null,
+        "requestId": "grant_file_offer",
+        "requestedAt": "2026-12-30T12:00:00.000Z",
+        "summary": "Desk offers the file \"report.pdf\" (2 KB).",
+        "target": null,
+        "toolName": "file_offer.receive",
+        "where": "this computer"
+      },
+      "requiredFeatures": [
+        "file-offer-review"
+      ]
     }
   ],
-  "note": "Render the complete review. Canonicalize requestId and the present deleteReview or remoteCreateReview with recursively sorted object keys, preserving array order and JS JSON.stringify escaping. The slash / is NOT escaped (unlike Swift JSONEncoder defaults). SHA-256 the UTF-8 canonical string into reviewedDigest. Unchanged review required; first answer wins. Save-patch requires viewer capability delete-review-mode and host operation agent.deleteWithPatch. Omit absent mode and normalize explicit delete to absent; include save-patch. No patch destination is included. Executor support is the separate delete-save-patch capability. A generic connection.read request has no canonical review or digest; show its host-provided label and listed answers."
+  "note": "Render the complete review. canonical is JSON with object keys sorted recursively by UTF-16 code unit (case-sensitive, not numeric: Foundation JSONSerialization .sortedKeys differs), array order kept, no spaces and JS JSON.stringify escaping. The slash / is NOT escaped (unlike Swift JSONEncoder defaults). deleteReview, remoteCreateReview, browserEvaluateReview and grantChangeReview bind {requestId, <review>}. importReview and agentReview bind {requestId, <review>, arguments, details}, leaving out arguments when null and details when absent or empty. connect_agents, disconnect_agents and set_connection_tools bind {actions sorted, args parsed from arguments, tool}, without requestId. reviewedDigest is the lowercase hex SHA-256 of the UTF-8 canonical string. Allow needs the digest of the unchanged review: missing or stale is 409 grant_request_changed. A phone may leave it out only for a connection request with no origin. Decline never needs a digest, and a stale one does not block it. First answer wins. requiredFeatures lists what the viewer must declare in x-clubhouse-approval-features (approvalFeatures on /ws): delete-review-mode for save-patch and for call arguments over 4000 characters, grant-change-review for grantChangeReview, file-offer-review for fileOfferReview. Without it the row has no answers, and every answer, Decline included, is 409 review_unavailable. Save-patch also requires host operation agent.deleteWithPatch. Omit absent mode and normalize explicit delete to absent; include save-patch. No patch destination is included. Executor support is the separate delete-save-patch capability. connection.read and fileOfferReview requests have no canonical review: send Allow without reviewedDigest, or it is refused."
 }

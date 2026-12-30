@@ -44,7 +44,8 @@ export async function answerFollowerApproval(machine: string, requestId: string,
   if (!row) throw new Error(REFUSALS.grant_request_not_found);
   if (!row.answers.includes(answer as typeof row.answers[number])) throw new Error(REFUSALS.grant_answer_not_offered);
   const connection = reviewApprovalView(row) ?? connectionApprovalView(row);
-  if ((connection || reviewedDigest !== undefined) && (!connection?.canonical || !reviewedDigest
+  // Only Allow is bound to the review: Decline approves nothing, so a missing or stale digest never blocks it.
+  if (answer !== 'decline' && (connection || reviewedDigest !== undefined) && (!connection?.canonical || !reviewedDigest
     || createHash('sha256').update(connection.canonical).digest('hex') !== reviewedDigest)) throw new Error(REFUSALS.grant_request_changed);
   const receipt = await (updateMode !== undefined ? annexClient.answerRemoteGrantRequest(key, requestId, answer, reviewedDigest, updateMode) : reviewedDigest !== undefined ? annexClient.answerRemoteGrantRequest(key, requestId, answer, reviewedDigest)
     : annexClient.answerRemoteGrantRequest(key, requestId, answer)) as { status?: string; error?: { code?: string; message?: string } } | null;
