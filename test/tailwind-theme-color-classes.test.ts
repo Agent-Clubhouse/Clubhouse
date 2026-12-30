@@ -11,6 +11,7 @@ import * as path from 'path';
 import postcss from 'postcss';
 import { BUILTIN_THEMES } from '../src/renderer/themes';
 import { themeToStyleVars } from '../src/renderer/themes/apply-theme';
+import { THEME_PAIRS, themeSidePalette } from '../src/shared/theme-pairs';
 
 const rendererRoot = path.resolve(__dirname, '../src/renderer');
 const indexCss = readFileSync(path.join(rendererRoot, 'index.css'), 'utf8');
@@ -41,7 +42,19 @@ describe('Tailwind theme color classes', () => {
       'ctp-peach': 'ctp-warning', 'ctp-yellow': 'ctp-warning', 'ctp-mauve': 'ctp-accent2',
     };
     const used = new Set<string>();
-    const colour = /^rgb\(var\(--ctp-[\w-]+(?:, var\(--ctp-text\))?\)\)$/;
+    // An old first-paint cache only has the original overlay channels. Require
+    // the right fallback at every use, even when a theme supplies both tokens.
+    const overlays: Record<string, string> = {
+      '--ctp-muted-text': '--ctp-overlay0',
+      '--ctp-secondary-text': '--ctp-overlay1',
+    };
+    const fallbacks: Record<string, string> = {
+      ...overlays, '--ctp-emphasis': '--ctp-text', '--ctp-tool-link': '--ctp-text',
+    };
+    const colour = (token: string) => {
+      const fallback = fallbacks[token];
+      return `rgb(var(${token}${fallback ? `, var(${fallback})` : ''}))`;
+    };
     const collect = (value: string) => {
       for (const [, key] of value.matchAll(/var\(\s*(--[\w-]+)/g)) used.add(key);
     };
@@ -54,7 +67,11 @@ describe('Tailwind theme color classes', () => {
       rule.walkDecls(d => {
         collect(d.value);
         expect(d.prop, rule.selector).not.toMatch(/^--ctp-/);
-        if (d.prop === 'color' && !['inherit', 'currentColor'].includes(d.value)) expect(d.value, rule.selector).toMatch(colour);
+        if (d.prop === 'color' && !['inherit', 'currentColor'].includes(d.value)) {
+          const token = d.value.match(/^rgb\(var\((--ctp-[\w-]+)/)?.[1];
+          expect(token, rule.selector).toBeDefined();
+          expect(d.value, rule.selector).toBe(colour(token!));
+        }
       });
     });
     for (const file of files) {
@@ -65,13 +82,12 @@ describe('Tailwind theme color classes', () => {
         const value = utilities.get(token) ?? '';
         // An existing token can still be wrong, e.g. body mapped to emphasis.
         const target = aliases[token] ?? token.replace(/^surface-/, 'ctp-surface');
-        const fallback = target === 'ctp-emphasis' ? ', var(--ctp-text)' : '';
-        expect(value, name + ' ' + token).toBe(`rgb(var(--${target}${fallback}))`);
+        expect(value, name + ' ' + token).toBe(colour('--' + target));
         collect(value);
       }
       // CSS classes generated from arbitrary values must carry the same fallback.
-      for (const [use] of src.matchAll(/var\(--ctp-emphasis[^)]*\)/g)) {
-        expect(use, name).toMatch(/^var\(--ctp-emphasis,\s*var\(--ctp-text\)/);
+      for (const [use, key] of src.matchAll(/var\((--ctp-[\w-]+)[^)]*\)/g)) {
+        if (fallbacks[key]) expect(use.replace(/\s/g, ''), name).toBe(`var(${key},var(${fallbacks[key]})`);
       }
       // Component colour overrides must resolve here too. The aspect ratio
       // is set on the video itself and is not a colour.
@@ -79,13 +95,17 @@ describe('Tailwind theme color classes', () => {
     }
     expect(used).toContain('--ctp-emphasis');
     expect(used).toContain('--ctp-accent2');
+    for (const key of Object.keys(overlays)) expect(used).toContain(key);
     const channels = (s?: string) => !!s && /^\d{1,3} \d{1,3} \d{1,3}$/.test(s) && s.split(' ').every(ch => Number(ch) <= 255);
     for (const key of used) {
-      const value = defaults.get(key);
+      const value = defaults.get(key) ?? defaults.get(overlays[key]);
       const alias = value?.match(/^var\((--ctp-[\w-]+)\)$/)?.[1];
       expect(channels(alias ? defaults.get(alias) : value), key + ' first paint').toBe(true);
     }
-    for (const theme of Object.values(BUILTIN_THEMES)) {
+    const authored = THEME_PAIRS.flatMap(pair => [pair.light, pair.dark])
+      .filter(side => side.palette)
+      .map(side => themeSidePalette(side, BUILTIN_THEMES[side.id]));
+    for (const theme of [...Object.values(BUILTIN_THEMES), ...authored]) {
       const vars = themeToStyleVars(theme);
       const missing = [...used].filter(key => !channels(vars[key]));
       expect(missing, theme.id).toEqual([]);
