@@ -11,6 +11,24 @@ import { captureCreatedCheckout, captureCreationBranch, pinCreationRepository, r
 import { agentFolderIdentity, pinAgentStorage } from './agent-folder-review';
 import { projectGitEnv } from './project-git-env';
 
+const execCalls = vi.hoisted(() => [] as unknown[][]);
+vi.mock('child_process', async importOriginal => {
+  const actual = await importOriginal<typeof import('child_process')>();
+  // A proxy keeps execFile's custom promisify behavior for the other callers.
+  const execFile = new Proxy(actual.execFile, {
+    apply(target, self, input: unknown[]) {
+      execCalls.push(input);
+      return Reflect.apply(target, self, input);
+    },
+  });
+  return { ...actual, execFile, default: { ...actual, execFile } };
+});
+// Every host uses Windows' null device name here, so cleanup cannot lean on the POSIX one.
+vi.mock('os', async importOriginal => {
+  const actual = await importOriginal<typeof import('os')>();
+  const devNull = '\\\\.\\nul';
+  return { ...actual, devNull, default: { ...actual, devNull } };
+});
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => path.join(root, 'home', '.clubhouse-test') }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./log-failure', () => ({ logFailure: vi.fn() }));
@@ -179,7 +197,9 @@ describe('creation rollback of a real linked checkout', () => {
     }],
     ['a changed Git link', () => {
       const link = path.join(checkout, '.git');
-      fs.writeFileSync(link, 'gitdir: nowhere\n');
+      // Git for Windows hides this file, and the default write flag cannot replace a hidden file there.
+      fs.truncateSync(link);
+      fs.writeFileSync(link, 'gitdir: nowhere\n', { flag: 'r+' });
       return () => expect(fs.readFileSync(link, 'utf8')).toBe('gitdir: nowhere\n');
     }],
     ['a locked registration', () => {
@@ -438,6 +458,22 @@ describe('creation rollback when Git locations change after capture', () => {
     fs.mkdirSync(modules, { recursive: true });
     git('init', '-q', `--separate-git-dir=${path.join(modules, 'store')}`);
     expect(pinProject()).toBeUndefined();
+  });
+});
+
+describe('creation rollback Git isolation', () => {
+  it('gives Git its own empty-file name for every configuration file it reads', async () => {
+    const captured = addCapturedCheckout();
+    execCalls.length = 0;
+    await removeCreatedCheckout(captured, () => {});
+    expectCheckoutRemoved();
+    expect(os.devNull).toBe('\\\\.\\nul');
+    expect(execCalls.length).toBeGreaterThan(0);
+    for (const call of execCalls) {
+      const [, args, options] = call as [string, string[], { env: NodeJS.ProcessEnv }];
+      expect(options.env.GIT_CONFIG_GLOBAL).toBe('/dev/null');
+      expect(args).toEqual(expect.arrayContaining(['core.attributesFile=/dev/null', 'core.excludesFile=/dev/null']));
+    }
   });
 });
 

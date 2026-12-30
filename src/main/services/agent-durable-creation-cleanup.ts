@@ -15,6 +15,9 @@ const MAX_FILE_BYTES = 32 * 1024 * 1024;
 const MAX_CONTENT_BYTES = 256 * 1024 * 1024;
 const MAX_CONFIG_BYTES = 1024 * 1024;
 const MAX_PARENT_WALK = 64;
+// Git's own spelling of "no file". Node's `os.devNull` is `\\.\nul` on Windows,
+// which Git for Windows cannot open as a configuration or ignore file.
+const GIT_NO_FILE = '/dev/null';
 const refuse = () => new Error('The newly created checkout could not be verified for cleanup.');
 const stat = (file: string) => fs.lstatSync(file, { bigint: true });
 const exists = (file: string) => !!fs.lstatSync(file, { throwIfNoEntry: false });
@@ -241,13 +244,13 @@ function cleanupGit(dir: string, args: string[]): Promise<string> {
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (/^(?:GIT_|DYLD_|LD_)/i.test(key)) delete env[key];
   Object.assign(env, {
-    LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: os.devNull, GIT_ATTR_NOSYSTEM: '1',
+    LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: GIT_NO_FILE, GIT_ATTR_NOSYSTEM: '1',
     GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_TERMINAL_PROMPT: '0',
   });
   return new Promise((resolve, reject) => {
     execFile('git', [
       '--no-pager', '--no-replace-objects', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
-      '-c', `core.hooksPath=${os.devNull}`, '-c', `core.attributesFile=${os.devNull}`, '-c', `core.excludesFile=${os.devNull}`,
+      '-c', `core.hooksPath=${os.devNull}`, '-c', `core.attributesFile=${GIT_NO_FILE}`, '-c', `core.excludesFile=${GIT_NO_FILE}`,
       '-c', 'status.showUntrackedFiles=all', '-c', 'protocol.allow=never', ...args,
     ], {
       cwd: dir, env, encoding: 'utf8', maxBuffer: MAX_GIT_OUTPUT, timeout: 15_000, windowsHide: true,

@@ -746,8 +746,13 @@ async function removeAgentWorktreeFiles(
         trashed += 1;
       });
     } catch (error) {
-      if (['ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+      const failure = error as NodeJS.ErrnoException | undefined;
+      if (['ENOTEMPTY', 'EEXIST'].includes(failure?.code ?? '')) {
         throw new Error(`The agent folder gained new items during removal. Review it again or choose Leave files.${alreadyMoved()}`);
+      }
+      // File-system errors include absolute paths. Preserve authority and review refusals.
+      if (failure?.syscall || failure?.path || /^E[A-Z0-9]+$/.test(failure?.code ?? '')) {
+        throw new Error(`The agent folder could not be removed. Review the remaining files and try again, or choose Leave files.${alreadyMoved()}`);
       }
       throw error;
     }

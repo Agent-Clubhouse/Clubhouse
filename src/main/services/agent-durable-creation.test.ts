@@ -572,6 +572,27 @@ describe('import association', () => {
     expect(flushed.at(-1)![0].repositoryImportCreation).toEqual({ ...operation, state: 'completed' });
   });
 
+  it('finishes an import after authority preparation reloads the same clean record', async () => {
+    importDisk.lstatSync.mockReturnValue({
+      dev: 1n, ino: 9007199254740992n, isDirectory: () => true, isSymbolicLink: () => false,
+    });
+    importDisk.realpathSync.native.mockReturnValue(path.dirname(worktree('Pilot')));
+    let reloaded = false;
+    const assertCurrent = async () => {
+      const row = configCache.get(project)?.agents[0];
+      if (reloaded || row?.creation?.stage !== 'config_injected') return;
+      seed(project, structuredClone(row));
+      reloaded = true;
+    };
+    await withDurableCreationGit({ ...scope, assertCurrent }, async () => {
+      const handle = await beginDurableCreation(project, request, { emitEvents: true });
+      await expect(handle.done).resolves.toMatchObject({ repositoryImportCreation: operation });
+      expect(reloaded).toBe(true);
+      expect(flushed.at(-1)![0].creation).toBeUndefined();
+      expect(events.filter(event => event.stage === 'ready')).toHaveLength(1);
+    });
+  });
+
   it.each(['replaced', 'non-directory', 'redirected'])('refuses to claim an imported folder under a %s parent', async change => {
     const original = { dev: 1n, ino: 9007199254740992n };
     importDisk.lstatSync.mockReturnValueOnce(original).mockReturnValueOnce({

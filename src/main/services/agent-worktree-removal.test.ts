@@ -552,6 +552,18 @@ describe('removeAgentWorktree', () => {
       expect(trashItem).toHaveBeenCalledTimes(2);
     });
 
+    it.each(['EACCES', 'EPERM', 'EBUSY'])('keeps the folder path out of a %s refusal after Trash', async code => {
+      const error = Object.assign(new Error(`${code} /private/folder`), { code, syscall: 'rmdir', path: '/private/folder' });
+      expect(await removePlain(error)).toBe(
+        'The agent folder could not be removed. Review the remaining files and try again, or choose Leave files.' + alreadyMoved,
+      );
+      expect(trashItem).toHaveBeenCalledTimes(2);
+    });
+
+    it('preserves an authority refusal during plain removal', async () => {
+      expect(await removePlain(new Error('Authority retired'))).toBe('Authority retired');
+    });
+
     it('claims nothing moved when new items appear before any delivery', async () => {
       folderReviewMocks.agentFolderKind.mockResolvedValueOnce('plain');
       folderReviewMocks.removeReviewedPlainAgentFolder.mockRejectedValueOnce(Object.assign(new Error('ENOTEMPTY'), { code: 'ENOTEMPTY' }));

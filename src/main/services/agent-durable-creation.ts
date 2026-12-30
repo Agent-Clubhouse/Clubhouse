@@ -1056,10 +1056,14 @@ async function runDurableCreation(
     // Own the ready mutation through persistence. If admission or the primary
     // write fails, cleanup needs the original creating record, including its
     // folder claim. Keep the ordinary debounced path for unguarded, folderless agents.
-    const ready = await mutateAgentRecord(projectPath, id, agent => { delete agent.creation; }, {
-      writePrecondition: options.writePrecondition,
-      persistence: plan ? { prepare: async () => checkRecordWrite(), check: checkRecordWrite } : undefined,
-    });
+    // Import approval can invalidate a clean cache. Keep the import's existing
+    // scope and flush semantics. Only local folder claims pin this cache object.
+    const ready = await mutateAgentRecord(projectPath, id, agent => { delete agent.creation; }, currentCreationGit()
+      ? { flush: !!plan, writePrecondition: options.writePrecondition }
+      : {
+        writePrecondition: options.writePrecondition,
+        persistence: plan ? { prepare: async () => checkRecordWrite(), check: checkRecordWrite } : undefined,
+      });
     if (!ready) throw new DurableCreationCancelledError();
     emit('ready', ready);
     return ready;
