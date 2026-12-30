@@ -434,10 +434,10 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
                   Uncommitted changes ({status.uncommittedFiles.length})
                 </div>
                 <div className="max-h-[120px] overflow-y-auto bg-surface-0 rounded border border-surface-0 p-2 space-y-0.5">
-                  {status.uncommittedFiles.map((f) => {
+                  {status.uncommittedFiles.map((f, index) => {
                     const badge = STATUS_BADGE[f.status] || { label: f.status, cls: 'bg-surface-1 text-ctp-subtext1' };
                     return (
-                      <div key={f.path} className={`flex items-center gap-2 ${textRole.compact}`}>
+                      <div key={status.plainFolder ? index : f.path} className={`flex items-center gap-2 ${textRole.compact}`}>
                         <span className={`px-1 py-0.5 rounded ${textRole.subheading} font-mono flex-shrink-0 ${badge.cls}`}>
                           {badge.label}
                         </span>

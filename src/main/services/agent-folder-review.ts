@@ -35,7 +35,14 @@ type AgentStorage = {
 };
 
 const directoryStat = (dir: string) => fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
-const untrusted = () => new Error('Agent storage is not a trusted directory.');
+// Only text we supply here may leave this read-only inspection. Native
+// errors can include the profile, repository or a private worktree path.
+class FolderInspectionRefusal extends Error {}
+const untrusted = () => new FolderInspectionRefusal('Agent storage is not a trusted directory.');
+function inspectionRefusal(error: unknown): Error {
+  return error instanceof FolderInspectionRefusal ? error
+    : new FolderInspectionRefusal('The agent folder could not be checked. Check folder access and try again, or choose Leave files.');
+}
 const sameDirectory = (a: FolderStat | undefined, b: FolderStat) =>
   sameExactFileIdentity(a, b) && a?.birthtimeNs === b.birthtimeNs;
 
@@ -98,10 +105,10 @@ function readGitLink(wt: string, marker: FolderStat): string {
   const fd = fs.openSync(path.join(wt, '.git'), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
     const opened = fs.fstatSync(fd, { bigint: true });
-    if (!opened.isFile() || !sameSnapshot(opened, marker) || opened.size > 4096n) throw new Error('Unsafe Git link');
+    if (!opened.isFile() || !sameSnapshot(opened, marker) || opened.size > 4096n) throw new FolderInspectionRefusal('Unsafe Git link');
     const bytes = Buffer.alloc(4097);
     const size = fs.readSync(fd, bytes);
-    if (BigInt(size) !== opened.size || !sameSnapshot(fs.fstatSync(fd, { bigint: true }), opened)) throw new Error('Git link changed');
+    if (BigInt(size) !== opened.size || !sameSnapshot(fs.fstatSync(fd, { bigint: true }), opened)) throw new FolderInspectionRefusal('Git link changed');
     return /^gitdir: ([^\r\n]+)\r?\n?$/.exec(bytes.toString('utf8', 0, size))?.[1] ?? '';
   } finally {
     fs.closeSync(fd);
@@ -111,13 +118,24 @@ function readGitLink(wt: string, marker: FolderStat): string {
 // Loss inspection may need to read a linked checkout outside managed storage.
 // Its Git metadata and backlink must still match. No removal uses this exception.
 export async function agentFolderKind(projectPath: string, agent: DurableAgentConfig, purpose: 'managed' | 'inspect-linked' = 'managed'): Promise<'missing' | 'plain' | 'git'> {
+  try {
+    return await inspectFolderKind(projectPath, agent, purpose);
+  } catch (error) {
+    throw inspectionRefusal(error);
+  }
+}
+
+// Keep authority checks and their own refusal messages outside this filesystem inspection.
+async function inspectFolderKind(
+  projectPath: string, agent: DurableAgentConfig, purpose: 'managed' | 'inspect-linked',
+): Promise<'missing' | 'plain' | 'git'> {
   const wt = agent.worktreePath;
   if (!wt) return 'missing';
-  if (!path.isAbsolute(wt) || wt !== path.resolve(wt)) throw new Error('The agent folder path is invalid.');
+  if (!path.isAbsolute(wt) || wt !== path.resolve(wt)) throw new FolderInspectionRefusal('The agent folder path is invalid.');
   const expectedControllerFolder = agent.controllerHelper
     ? path.resolve(agent.targetProjectPath ? getControllerHelperWorktreePath(agent.id) : getControllerHelperDir(agent.id))
     : undefined;
-  if (expectedControllerFolder && wt !== expectedControllerFolder) throw new Error('The controller helper folder is outside its expected storage.');
+  if (expectedControllerFolder && wt !== expectedControllerFolder) throw new FolderInspectionRefusal('The controller helper folder is outside its expected storage.');
   const project = path.resolve(projectPath);
   const trustedRoot = expectedControllerFolder ? path.resolve(getBaseDirPath()) : project;
   if (!directoryStat(trustedRoot)) {
@@ -130,20 +148,20 @@ export async function agentFolderKind(projectPath: string, agent: DurableAgentCo
   const folder = storage.read(wt);
   if (!folder) return 'missing';
   const plain = () => {
-    if (!expectedControllerFolder && path.dirname(storage.resolve(wt)) !== selected.resolve(agentsDir(project))) throw new Error('The plain agent folder is outside its expected storage.');
+    if (!expectedControllerFolder && path.dirname(storage.resolve(wt)) !== selected.resolve(agentsDir(project))) throw new FolderInspectionRefusal('The plain agent folder is outside its expected storage.');
     return 'plain' as const;
   };
   if (!agent.branch) return plain();
   const physical = storage.resolve(wt);
   const marker = await orIfMissing(fsp.lstat(path.join(physical, '.git'), { bigint: true }), null);
   if (!marker && (agent.branchStartSha || agent.createdFromCommit) && !agent.creation?.cleanupPending) {
-    throw new Error('The recorded worktree is missing its Git link. Leave files to preserve it.');
+    throw new FolderInspectionRefusal('The recorded worktree is missing its Git link. Leave files to preserve it.');
   }
   if (!sameSnapshot(storage.read(wt), folder)) throw untrusted();
   if (!marker || marker.isDirectory()) return plain();
-  if (!marker.isFile()) throw new Error('The agent folder has an unsafe Git entry.');
+  if (!marker.isFile()) throw new FolderInspectionRefusal('The agent folder has an unsafe Git entry.');
   if (purpose === 'managed' && !expectedControllerFolder && path.dirname(physical) !== selected.resolve(agentsDir(project))) {
-    throw new Error('The linked checkout is outside this project’s agent folders. Choose Leave files to keep it.');
+    throw new FolderInspectionRefusal('The linked checkout is outside this project’s agent folders. Choose Leave files to keep it.');
   }
   const link = readGitLink(physical, marker);
   const repo = agent.controllerHelper && agent.targetProjectPath ? agent.targetProjectPath : projectPath;
@@ -154,7 +172,7 @@ export async function agentFolderKind(projectPath: string, agent: DurableAgentCo
   const worktrees = common && path.join(common, 'worktrees');
   const metadata = common ? pinAgentStorage(path.parse(common).root) : undefined;
   if (!link || !worktrees || path.dirname(gitDir) !== worktrees || !metadata?.read(gitDir)) {
-    throw new Error('The folder’s Git link does not match a worktree of the project. Leave files to preserve it.');
+    throw new FolderInspectionRefusal('The folder’s Git link does not match a worktree of the project. Leave files to preserve it.');
   }
   // The backlink identifies the checkout. The second pointer determines
   // which repository Git will use when a command starts in that checkout.
@@ -162,7 +180,7 @@ export async function agentFolderKind(projectPath: string, agent: DurableAgentCo
     readOnlyWorktreeFile(worktrees, `${path.basename(gitDir)}/${file}`, 4096, { strictMissing: true })));
   const pointer = shared.state === 'ok' ? shared.bytes.toString('utf8').replace(/\r?\n$/, '') : '';
   if (pointer !== '../..' && pointer !== path.join('..', '..')) {
-    throw new Error('The folder’s Git link could not be verified. Leave files to preserve it.');
+    throw new FolderInspectionRefusal('The folder’s Git link could not be verified. Leave files to preserve it.');
   }
   const backlink = back.state === 'ok' ? path.resolve(gitDir, back.bytes.toString('utf8').trimEnd()) : '';
   const repoRelative = descendant(repository.canonical, physical);
@@ -172,10 +190,10 @@ export async function agentFolderKind(projectPath: string, agent: DurableAgentCo
     || !repository.read(path.resolve(repo)) || !metadata.read(gitDir)
     || !sameSnapshot(storage.read(wt), folder)
     || !sameSnapshot(directoryStat(path.join(physical, '.git')), marker)) {
-    throw new Error('The folder’s Git link could not be verified. Leave files to preserve it.');
+    throw new FolderInspectionRefusal('The folder’s Git link could not be verified. Leave files to preserve it.');
   }
   if (directoryStat(path.join(gitDir, 'locked'))) {
-    throw new Error('The locked worktree was preserved. Review its lock in Git before retrying, or choose Leave files.');
+    throw new FolderInspectionRefusal('The locked worktree was preserved. Review its lock in Git before retrying, or choose Leave files.');
   }
   return 'git';
 }
@@ -273,16 +291,16 @@ export async function reviewPlainAgentFolder(folder: string): Promise<FolderRevi
 
 // Parents and paired clients see these examples too. Only shorten and clean
 // the display copy. Any action must use the exact name the walk witnessed.
-function folderNameExample(name: string): string {
+export function plainFolderDisplayName(name: string): string {
   const chars = Array.from(name.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '\uFFFD'));
-  return JSON.stringify(chars.length > 80 ? chars.slice(0, 79).join('') + '…' : chars.join(''));
+  return chars.length > 80 ? chars.slice(0, 79).join('') + '…' : chars.join('');
 }
 
 export function plainFolderReviewMessage(review: FolderReview): string | undefined {
   if (review.complete && review.entries.every(entry => entry.kind === 'generated' || entry.kind === 'folder')) return;
   const priority: Record<FolderEntry['kind'], number> = { checkout: 0, unsafe: 1, file: 2, folder: 3, generated: 4 };
   const examples = [...review.entries].sort((a, b) => priority[a.kind] - priority[b.kind]).slice(0, 12).map(({ name, kind }) =>
-    folderNameExample(name) + (kind === 'checkout' ? ' (Git checkout metadata)'
+    JSON.stringify(plainFolderDisplayName(name)) + (kind === 'checkout' ? ' (Git checkout metadata)'
       : kind === 'unsafe' ? ' (item could not be verified)'
       : kind === 'generated' ? ' (verified Clubhouse delivery)' : '')).join(', ');
   return `${review.complete ? 'The agent folder contains items that would be lost.' : 'The agent folder review is incomplete.'}${examples ? ` Untrusted file and folder names: ${examples}${review.entries.length > 12 ? ', …' : ''}.` : ''} ${PLAIN_FOLDER_NEXT_STEP}`;
@@ -304,8 +322,12 @@ async function observedDirectoriesStillCurrent(root: string, directories: readon
 
 /** The kernel refuses a directory with entries, including content added after preview. */
 export function agentFolderIdentity(dir: string): string | undefined {
-  const folder = storageForFolder(dir).read(dir);
-  if (folder && sameExactFileIdentity(folder, folder)) return `${folder.dev}:${folder.ino}:${folder.birthtimeNs}`;
+  try {
+    const folder = storageForFolder(dir).read(dir);
+    if (folder && sameExactFileIdentity(folder, folder)) return `${folder.dev}:${folder.ino}:${folder.birthtimeNs}`;
+  } catch (error) {
+    throw inspectionRefusal(error);
+  }
 }
 
 export function removeEmptyAgentFolder(dir: string, authorize: () => void): void {

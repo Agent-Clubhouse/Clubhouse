@@ -1,4 +1,4 @@
-import { agentFolderIdentity, agentFolderKind, pinAgentStorage, reviewPlainAgentFolder, plainFolderReviewMessage, removeReviewedPlainAgentFolder } from './agent-folder-review';
+import { agentFolderIdentity, agentFolderKind, pinAgentStorage, reviewPlainAgentFolder, plainFolderDisplayName, plainFolderReviewMessage, removeReviewedPlainAgentFolder } from './agent-folder-review';
 /**
  * An agent's worktree and branch: what deleting them would lose, and removing them. Nothing is removed once
  * another folder has taken the worktree's place, and only a branch Clubhouse made and nobody moved is deleted.
@@ -907,7 +907,7 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
       return {
         ...nothing, branch: '', isValid: true, plainFolder: true,
         uncommittedFiles: review.entries.filter(({ kind }) => kind !== 'generated' && kind !== 'folder').map(({ name }) => ({
-          path: name, status: '??', staged: false,
+          path: plainFolderDisplayName(name), status: '??', staged: false,
         })),
         ...(problem && { checkError: problem }),
       };
