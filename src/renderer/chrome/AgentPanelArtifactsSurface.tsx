@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
-import { AGENT_ARTIFACT_AGENT_WAITING, type AgentArtifactConfirmation, type AgentArtifactStatus, type AgentArtifactMetadata, type AgentArtifactObservation, type AgentArtifactPin } from '../../shared/agent-artifact-types';
+import { AGENT_ARTIFACT_AGENT_WAITING, type AgentArtifactCommentOptions, type AgentArtifactConfirmation, type AgentArtifactConfirmResult, type AgentArtifactMentionTarget, type AgentArtifactStatus, type AgentArtifactMetadata, type AgentArtifactObservation, type AgentArtifactPin } from '../../shared/agent-artifact-types';
 import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore, type AgentPanelScope, type SurfaceTabs } from './agentPanelStore';
+import { sortArtifactsByRecent } from '../../shared/agent-artifact-ordering';
 import { artifactPanelTitle } from '../../shared/agent-panel-mcp';
 import { ArtifactToolbar, type ArtifactMenu } from './ArtifactToolbar';
+import { ArtifactCommentCard, ArtifactPinMarkers, deliveryNotice } from './ArtifactCommentCard';
+import { useDispatcherStore } from '../features/dispatcher/dispatcherStore';
 import { useArtifactViewport } from './useArtifactViewport';
 import { tel } from '../telemetry';
-import { panelButton, panelField } from './agentPanelStyles';
+import { panelButton } from './agentPanelStyles';
 import { EmptyState } from '../components/EmptyState';
 import { ipcErrorMessage } from '../utils/ipc-error';
 
@@ -26,7 +29,13 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
   const [menu, setMenu] = useState<ArtifactMenu | null>(null);
   const [commentMode, setCommentMode] = useState(false);
   const [observation, setObservation] = useState<AgentArtifactObservation | null>(null);
-  const [comment, setComment] = useState('');
+  const [activePinId, setActivePinId] = useState<string | null>(null);
+  const [targets, setTargets] = useState<AgentArtifactMentionTarget[]>([]);
+  const [draft, setDraft] = useState(0);
+  const [notice, setNotice] = useState('');
+  const pinRequest = useRef(0);
+  const appliedPins = useRef(0);
+  const dispatcherName = useDispatcherStore(s => s.state?.config?.name);
   const [preview, setPreview] = useState<AgentArtifactConfirmation | null>(null);
   const [consent, setConsent] = useState(false);
   const [consentPending, setConsentPending] = useState<'enable' | 'revoke' | null>(null);
@@ -38,10 +47,11 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
   const lifecycle = useRef<Promise<void>>(Promise.resolve());
   const currentView = useRef(view); currentView.current = view;
   const showPins = menu === 'pins';
+  const activePin = pins.find(pin => pin.id === activePinId);
   const selected = artifacts.find(row => row.artifactId === selection?.id);
   const unavailable = useCallback(() => setError('Artifact view is unavailable. Reopen its version to retry.'), []);
   const frame = useArtifactViewport(viewport, view, active,
-    !!(menu || commentMode || observation || preview || consentPending || busy), unavailable);
+    !!(menu || commentMode || observation || preview || activePinId || consentPending || busy), unavailable);
 
   useEffect(() => {
     if (!active || scope.hostId !== 'local') return;
@@ -51,7 +61,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
       if (pending) return;
       pending = true;
       try {
-        const rows = (await api.list()).filter(row => row.agentId === scope.agentId && row.projectId === scope.projectId && row.versions.length > 0);
+        const rows = sortArtifactsByRecent((await api.list()).filter(row => row.agentId === scope.agentId && row.projectId === scope.projectId && row.versions.length > 0));
         if (cancelled) return;
         setArtifacts(rows);
         // Reconcile pre-title persisted tabs without overwriting newer queued commands.
@@ -86,7 +96,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
 
   useEffect(() => {
     consentRequest.current += 1; setConsentPending(null);
-    setMenu(null); setCommentMode(false); setBusy(false); setView(null); currentView.current = null; setStatus(null); setPins([]); setPreview(null); setObservation(null); setConsent(false); setComment(''); setError('');
+    setMenu(null); setCommentMode(false); setBusy(false); setView(null); currentView.current = null; setStatus(null); setPins([]); setPreview(null); setObservation(null); setActivePinId(null); setNotice(''); setConsent(false); setError('');
     if (!selection || scope.hostId !== 'local') return;
     let cancelled = false;
     let owned: string | null = null;
@@ -129,15 +139,45 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [api, view, active, consentPending, unavailable]);
 
+  // Overlapping reads may settle out of order; an older one never replaces a newer one.
+  const loadPins = useCallback(async (id: string) => {
+    const request = ++pinRequest.current;
+    const value = await api.pins(id);
+    if (currentView.current !== id || request < appliedPins.current) return null;
+    appliedPins.current = request;
+    setPins(value);
+    setActivePinId(open => open && value.some(pin => pin.id === open) ? open : null);
+    return value;
+  }, [api]);
+
+  // Agents reply at any time, so an open thread or list keeps reading. Entering
+  // comment mode reads once more to place markers on the newly frozen frame.
   useEffect(() => {
     if (!view || !active || consentPending) return;
     let cancelled = false;
-    void api.pins(view).then(value => { if (!cancelled) setPins(value); }, () => {
-      // telemetry-exempt: bounded pin status, without logging untrusted selectors or comments.
-      if (!cancelled && showPins) setError('Artifact comments are unavailable.');
+    let timer: number | undefined;
+    const refresh = async () => {
+      try { await loadPins(view); }
+      catch {
+        // telemetry-exempt: bounded pin status, without logging untrusted selectors or comments.
+        if (!cancelled && showPins) setError('Artifact comments are unavailable.');
+      }
+      if (!cancelled && (showPins || activePinId)) timer = window.setTimeout(() => { void refresh(); }, 2000);
+    };
+    void refresh();
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [loadPins, view, active, showPins, activePinId, commentMode, consentPending]);
+
+  const composing = !!(observation || activePinId);
+  useEffect(() => {
+    if (!composing || !active) return;
+    let cancelled = false;
+    void api.mentionTargets().then(value => { if (!cancelled) setTargets(value); }, () => {
+      // telemetry-exempt: without targets a comment still goes to the artifact's own agent.
+      if (!cancelled) setTargets([]);
     });
     return () => { cancelled = true; };
-  }, [api, view, active, showPins, consentPending]);
+  }, [api, active, composing]);
 
   const run = async (action: (id: string) => Promise<void>) => {
     if (!view || busy || consentPending) return;
@@ -145,18 +185,47 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     try { await action(id); }
     catch (failure) {
       // telemetry-exempt: confirmation can fail closed on stale data or stopped runtime. The error's own text is never shown.
-      if (currentView.current === id) { setPreview(null); setError(ipcErrorMessage(failure) === AGENT_ARTIFACT_AGENT_WAITING
-        ? 'The agent is waiting for an answer in its terminal, so nothing was sent. Answer it there first, then send again.'
-        : 'This action could not complete. Review again; the artifact may have changed or its agent may be unavailable.'); }
+      if (currentView.current === id) {
+        const reason = ipcErrorMessage(failure);
+        setPreview(null);
+        setError(reason === AGENT_ARTIFACT_AGENT_WAITING
+          ? 'The agent is waiting for an answer in its terminal, so nothing was sent. Answer it there first, then send again.'
+          : reason === 'agent-artifact:ambiguous'
+            ? 'More than one agent has that name, so nothing was sent. Pick one from the @ list, then review again.'
+            : 'This action could not complete. Review again; the artifact may have changed or its agent may be unavailable.');
+      }
     } finally { if (currentView.current === id) setBusy(false); }
   };
+  const closeCard = () => { setPreview(null); setObservation(null); setActivePinId(null); setNotice(''); };
+  const openPin = (id: string) => { closeCard(); setError(''); setActivePinId(id); };
+  const review = (text: string, options?: AgentArtifactCommentOptions): Promise<void> => run(async id => {
+    setNotice('');
+    const extra: [AgentArtifactCommentOptions?] = options ? [options] : [];
+    const value = activePinId ? await api.previewReply(id, activePinId, text, ...extra)
+      : observation ? await api.previewComment(id, observation.token, text, ...extra) : null;
+    if (value && currentView.current === id) setPreview(value);
+  });
+  const confirm = (): Promise<void> => run(async id => {
+    if (!preview) return;
+    const result = await api.confirm(preview.token) as AgentArtifactConfirmResult | undefined;
+    if (currentView.current !== id) return;
+    // It is sent. A failed refresh below must never ask the person to send it again.
+    const problems = deliveryNotice(result?.deliveries);
+    const updated = await loadPins(id).catch((): null => null); // telemetry-exempt: pins are read again when next shown.
+    if (currentView.current !== id) return;
+    setPreview(null); setObservation(null); setNotice(problems); setDraft(value => value + 1);
+    if (activePinId) return;
+    setCommentMode(false);
+    const saved = result?.threadId;
+    if (problems && saved && updated?.some(pin => pin.id === saved)) setActivePinId(saved);
+  });
   // Revocation bypasses the general action lock and supersedes any pending enable.
   const changeConsent = async (enabled: boolean) => {
     if (!view || (enabled && (busy || consentPending))) return;
     const id = view, request = ++consentRequest.current;
     setConsentPending(enabled ? 'enable' : 'revoke');
     if (!enabled) setConsent(false);
-    setPreview(null); setObservation(null); setCommentMode(false); setError('');
+    closeCard(); setCommentMode(false); setError('');
     try {
       const result = await api.consent(id, enabled);
       if (currentView.current === id && consentRequest.current === request) {
@@ -192,45 +261,39 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
   return <div className="h-full flex flex-col min-h-0 min-w-0 text-sm">
     <ArtifactToolbar artifacts={artifacts} selected={selected} version={selection?.version} choose={choose}
       panel={panel} patch={patch => useAgentPanelStore.getState().update(scope, patch)} overlay={overlay} canSplit={canSplit}
-      menu={active ? menu : null} setMenu={setMenu} ready={!!view} busy={busy} pins={pins} commentMode={commentMode}
-      toggleComment={() => { setCommentMode(!commentMode); setObservation(null); setPreview(null); }}
+      menu={active ? menu : null} setMenu={setMenu} ready={!!view} busy={busy} pins={pins} openPin={openPin} commentMode={commentMode}
+      toggleComment={() => { setCommentMode(!commentMode); closeCard(); }}
       hasRemoteUrls={!!status?.hasRemoteUrls} blocked={status?.blockedRemoteRequests ?? 0}
       consent={consent} pending={consentPending} changeConsent={enabled => void changeConsent(enabled)} />
     {error && <div role="alert" className="flex items-center gap-2 p-2 text-xs text-ctp-red border-b border-surface-0">
       {error}
       {selection && <button type="button" className={panelButton} disabled={busy} onClick={() => setReload(value => value + 1)}>Reopen artifact</button>}
     </div>}
+    {notice && !activePin && <div role="status" className="flex items-center gap-2 p-2 text-xs text-ctp-warning border-b border-surface-0">
+      <span className="min-w-0 break-words">{notice}</span>
+      <button type="button" className={panelButton + ' ml-auto'} onClick={() => setNotice('')}>Dismiss</button>
+    </div>}
     {scope.hostId !== 'local' ? <p className="p-4 text-sm text-ctp-subtext0">Artifacts are unavailable on this remote panel.</p>
       : !artifacts.length ? <div className="flex-1 flex items-center justify-center p-4"><EmptyState title="No artifacts yet" description="Your agent can publish a folder with artifact_show." /></div> : <>
       {(status?.dirty || commentMode) && <div className="flex items-center gap-2 px-3 py-1 text-xs border-b border-surface-0 text-ctp-subtext0">
-        {commentMode && <span>Click the artifact to add a comment.</span>}
-        {status?.dirty && <button type="button" className={panelButton + ' ml-auto'} disabled={busy || !!consentPending} onClick={() => void run(async id => { const value = await api.previewChanges(id); if (currentView.current === id) { setObservation(null); setPreview(value); } })}>Send changes</button>}
+        {commentMode && <span>{pins.length ? 'Click the artifact to add a comment, or a number to open one.' : 'Click the artifact to add a comment.'}</span>}
+        {status?.dirty && <button type="button" className={panelButton + ' ml-auto'} disabled={busy || !!consentPending || composing || !!preview} onClick={() => void run(async id => { const value = await api.previewChanges(id); if (currentView.current === id) setPreview(value); })}>Send changes</button>}
       </div>}
       <div ref={viewport} role="group" aria-label="Artifact surface" className={`relative flex-1 min-h-0 min-w-0 overflow-hidden ${commentMode ? 'cursor-crosshair' : ''}`}
         onClick={event => {
-          if (!frame || !commentMode || menu || observation || preview) return;
+          if (!frame || !commentMode || menu || composing || preview || (event.target as Element).closest('[data-artifact-overlay]')) return;
           const coordinates = point(event);
           if (!coordinates) return;
-          void run(async id => { const value = await api.observe(id, coordinates.x, coordinates.y); if (currentView.current === id) { setObservation(value); setComment(''); setPreview(null); } });
+          void run(async id => { const value = await api.observe(id, coordinates.x, coordinates.y); if (currentView.current === id) setObservation(value); });
         }}>
         {frame && <img src={frame.image} alt="Artifact rendered in an isolated sandbox" draggable={false} className="w-full h-full object-cover object-left-top pointer-events-none" />}
         {!view && !error && <p className="p-4">Opening isolated artifact…</p>}
+        {frame && (commentMode || activePinId) && <ArtifactPinMarkers pins={pins} version={selection?.version} frame={frame} activeId={activePinId}
+          disabled={busy || !!observation || !!preview} onOpen={openPin} />}
+        {(observation || activePin || preview) && <ArtifactCommentCard key={observation?.token ?? activePinId ?? 'changes'} anchor={observation?.anchor ?? activePin?.anchor}
+          pin={activePin} frame={frame} targets={targets} dispatcherName={dispatcherName} preview={preview} busy={busy} notice={notice} draft={draft}
+          onReview={(text, options) => { void review(text, options); }} onConfirm={() => { void confirm(); }} onBack={() => setPreview(null)} onClose={closeCard} />}
       </div>
-      {(observation || preview) && <div role="dialog" aria-label="Review artifact message" className="p-3 border border-surface-1 max-h-80 overflow-auto">
-        {observation && <><p>Anchor: <code>{observation.anchor.selector}</code></p><blockquote>{observation.anchor.textQuote}</blockquote>
-          {!preview && <><label>Comment text<textarea aria-label="Comment text" className={`${panelField} block w-full my-1`} maxLength={2000} value={comment} onChange={event => setComment(event.target.value)} /></label>
-            <button type="button" className={panelButton} disabled={busy || !comment.trim()} onClick={() => void run(async id => { const value = await api.previewComment(id, observation.token, comment); if (currentView.current === id) setPreview(value); })}>Review comment</button></>}
-        </>}
-        {preview && <><p>Untrusted artifact content — review the exact message below.</p>{preview.image && <img src={preview.image} alt="Native cropped preview of comment anchor" />}
-          {preview.kind === 'comment' && <p>{comment}</p>}
-          <details open={preview.kind === 'send-changes'}><summary>Exact message payload</summary><pre className="text-xs whitespace-pre-wrap break-words">{preview.payload}</pre></details>
-          <button type="button" className={panelButton} disabled={busy} onClick={() => void run(async id => { await api.confirm(preview.token); if (currentView.current === id) {
-            setPreview(null); setObservation(null); setComment(''); setCommentMode(false);
-            const updated = await api.pins(id);
-            if (currentView.current === id) setPins(updated);
-          } })}>Confirm &amp; Send</button></>}
-        <button type="button" className={panelButton} disabled={busy} onClick={() => { setPreview(null); setObservation(null); }}>Cancel</button>
-      </div>}
     </>}
   </div>;
 }

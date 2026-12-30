@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import type { AgentArtifactApi, AgentArtifactConsent, AgentArtifactFrame, AgentArtifactMetadata } from '../../shared/agent-artifact-types';
+import type { AgentArtifactApi, AgentArtifactConfirmResult, AgentArtifactConsent, AgentArtifactPin, AgentArtifactFrame, AgentArtifactMetadata } from '../../shared/agent-artifact-types';
 import { AGENT_ARTIFACT_AGENT_WAITING } from '../../shared/agent-artifact-types';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { AgentPanelArtifactsSurface } from './AgentPanelArtifactsSurface';
@@ -32,6 +32,8 @@ beforeEach(() => {
     previewChanges: vi.fn<AgentArtifactApi['previewChanges']>().mockResolvedValue({ token: 'changes-review', kind: 'send-changes', payload: 'exact bounded diff', expiresAt: 60000 }),
     pins: vi.fn<AgentArtifactApi['pins']>().mockResolvedValue([]),
     confirm: vi.fn<AgentArtifactApi['confirm']>().mockResolvedValue(undefined),
+    previewReply: vi.fn<AgentArtifactApi['previewReply']>().mockResolvedValue({ token: 'reply-review', kind: 'comment', payload: 'exact reviewed reply', expiresAt: 60000 }),
+    mentionTargets: vi.fn<AgentArtifactApi['mentionTargets']>().mockResolvedValue([{ agentId: 'chat', name: 'Navi', kind: 'dispatcher', running: true }]),
   };
   window.clubhouse.agentArtifact = api;
   useAgentPanelStore.setState({ panels: {} });
@@ -165,12 +167,12 @@ describe('trusted artifact surface', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & Send' })); await settle();
     expect(api.confirm).toHaveBeenCalledExactlyOnceWith('changes-review');
   });
-  it('captures host click coordinates and previews anchor, quote and native crop without automatic sending', async () => {
+  it('captures host click coordinates and previews the quote and native crop but no selector, without automatic sending', async () => {
     render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
     fireEvent.click(screen.getByRole('button', { name: 'Comment' })); await settle();
     fireEvent.click(screen.getByRole('group', { name: 'Artifact surface' }), { clientX: 50, clientY: 60 }); await settle();
     expect(api.observe).toHaveBeenCalledWith('owned-view', 50, 60); expect(api.input).not.toHaveBeenCalled();
-    expect(screen.getByText('#chart')).toBeInTheDocument(); expect(screen.getByText('<chart>Untrusted quote')).toBeInTheDocument();
+    expect(document.body.innerHTML).not.toContain('#chart'); expect(screen.getByText('<chart>Untrusted quote')).toBeInTheDocument();
     expect(document.querySelector('chart')).toBeNull();
     fireEvent.change(screen.getByRole('textbox', { name: 'Comment text' }), { target: { value: 'Change this' } });
     fireEvent.click(screen.getByRole('button', { name: 'Review comment' })); await settle();
@@ -184,8 +186,8 @@ describe('trusted artifact surface', () => {
     vi.mocked(api.pins).mockResolvedValue([{ id: 'pin', version: 1, anchor, detached: true, comment: 'Earlier comment' }, { id: 'pin2', version: 2, anchor, detached: false, comment: 'Anchored comment' }]);
     const mounted = render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
     fireEvent.click(screen.getByRole('button', { name: 'Pins / Comments' })); await settle();
-    expect(screen.getByText('Detached · made on version 1')).toBeInTheDocument();
-    expect(screen.getByText('Anchored · made on version 2')).toBeInTheDocument();
+    expect(screen.getByText('Detached · v1')).toBeInTheDocument();
+    expect(screen.getByText('Pinned · v2')).toBeInTheDocument();
     const captures = vi.mocked(api.frame).mock.calls.length;
     mounted.rerender(<AgentPanelArtifactsSurface scope={scope} active={false} />); await settle();
     await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
@@ -317,5 +319,116 @@ describe('trusted artifact surface', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Switch artifact, Report' }));
     fireEvent.click(screen.getByText('Second')); await settle();
     expect(api.open).toHaveBeenLastCalledWith('second', 2);
+  });
+
+  describe('comment threads', () => {
+    const pin: AgentArtifactPin = { id: 'pin', version: 2, anchor, detached: false, comment: 'Root comment', createdAt: 1 };
+    const reply = { id: 'reply', authorKind: 'agent' as const, authorName: 'Scout', body: 'Fixed it', createdAt: 2 };
+    const waiting: AgentArtifactConfirmResult = { threadId: 'pin', deliveries: [
+      { agentId: 'chat', name: 'Navi', status: 'delivered' }, { agentId: 'scout', name: 'Scout', status: 'waiting', reason: AGENT_ARTIFACT_AGENT_WAITING },
+    ] };
+    async function openFromMenu() {
+      render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
+      fireEvent.click(screen.getByRole('button', { name: 'Pins / Comments' })); await settle();
+      fireEvent.click(screen.getByRole('button', { name: /Root comment/ })); await settle(); await capture();
+    }
+    async function reviewReply(text: string) {
+      fireEvent.change(screen.getByRole('textbox', { name: 'Reply text' }), { target: { value: text } });
+      fireEvent.click(screen.getByRole('button', { name: 'Review reply' })); await settle();
+    }
+    async function reviewComment() {
+      render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
+      fireEvent.click(screen.getByRole('button', { name: 'Comment' })); await settle(); await capture();
+      fireEvent.click(screen.getByRole('group', { name: 'Artifact surface' }), { clientX: 50, clientY: 60 }); await settle();
+      fireEvent.change(screen.getByRole('textbox', { name: 'Comment text' }), { target: { value: 'Change this' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Review comment' })); await settle();
+    }
+
+    it('selects the most recently edited artifact by default', async () => {
+      const at = (createdAt: number) => ({ versionDetails: [{ version: 2, createdAt, bytes: 1 }] });
+      vi.mocked(api.list).mockResolvedValue([{ ...artifact, ...at(1) }, { ...artifact, artifactId: 'recent', ...at(2) }]);
+      render(<AgentPanelArtifactsSurface scope={scope} />); await settle();
+      expect(api.open).toHaveBeenCalledExactlyOnceWith('recent', 2);
+    });
+    it('opens a thread from the menu over a detached view, shows live agent replies, and reattaches on close', async () => {
+      vi.mocked(api.pins).mockResolvedValue([pin]);
+      await openFromMenu();
+      expect(screen.getByRole('dialog', { name: 'Comment · v2' })).toBeInTheDocument();
+      expect(screen.queryByRole('complementary', { name: 'Artifact pins' })).toBeNull();
+      expect(api.setBounds).toHaveBeenLastCalledWith('owned-view', null);
+      vi.mocked(api.pins).mockResolvedValue([{ ...pin, replies: [reply] }]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(screen.getByText('Fixed it')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Close' })); await settle();
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(api.setBounds).toHaveBeenLastCalledWith('owned-view', { x: 0, y: 0, width: 800, height: 600 });
+      const reads = vi.mocked(api.pins).mock.calls.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+      expect(vi.mocked(api.pins).mock.calls.length).toBeLessThanOrEqual(reads + 1);
+    });
+    it('opens a thread from its marker without observing the artifact under it', async () => {
+      vi.mocked(api.pins).mockResolvedValue([pin]);
+      render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
+      expect(screen.queryByRole('button', { name: 'Open comment 1' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Comment' })); await settle(); await capture();
+      fireEvent.click(screen.getByRole('button', { name: 'Open comment 1' })); await settle();
+      expect(screen.getByRole('dialog', { name: 'Comment · v2' })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('dialog'));
+      expect(api.observe).not.toHaveBeenCalled();
+    });
+    it('sends a reply only after confirmation, then keeps the thread open with an empty draft', async () => {
+      vi.mocked(api.pins).mockResolvedValue([pin]);
+      await openFromMenu();
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Assign to Navi' }));
+      await reviewReply('Thanks');
+      expect(api.previewReply).toHaveBeenCalledExactlyOnceWith('owned-view', 'pin', 'Thanks', { assignToDispatcher: true });
+      expect(screen.getByText('exact reviewed reply')).toBeInTheDocument(); expect(api.confirm).not.toHaveBeenCalled();
+      vi.mocked(api.pins).mockResolvedValue([{ ...pin, replies: [{ ...reply, authorKind: 'user', authorName: 'User', body: 'Thanks' }] }]);
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm & Send' })); await settle(); await settle();
+      expect(api.confirm).toHaveBeenCalledExactlyOnceWith('reply-review');
+      expect(screen.getByText('Thanks')).toBeInTheDocument();
+      expect(screen.getByRole('textbox', { name: 'Reply text' })).toHaveValue('');
+      expect(screen.queryByRole('status')).toBeNull();
+    });
+    it('returns to the draft when a review is cancelled', async () => {
+      vi.mocked(api.pins).mockResolvedValue([pin]);
+      await openFromMenu(); await reviewReply('Thanks');
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' })); await settle();
+      expect(screen.getByRole('textbox', { name: 'Reply text' })).toHaveValue('Thanks'); expect(api.confirm).not.toHaveBeenCalled();
+    });
+    it('opens the saved thread with a plain notice when only some agents got a new comment', async () => {
+      vi.mocked(api.confirm).mockResolvedValue(waiting);
+      await reviewComment();
+      vi.mocked(api.pins).mockResolvedValue([pin]);
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm & Send' })); await settle(); await settle();
+      expect(screen.getByRole('dialog', { name: 'Comment · v2' })).toHaveTextContent('Root comment');
+      expect(screen.getByRole('status')).toHaveTextContent('Comment saved. Scout is waiting for an answer');
+      expect(document.body.textContent).not.toContain('agent-artifact:');
+    });
+    it('never asks to send again when only the refresh after sending failed', async () => {
+      vi.mocked(api.confirm).mockResolvedValue(waiting);
+      await reviewComment();
+      vi.mocked(api.pins).mockRejectedValue(new Error('stale'));
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm & Send' })); await settle(); await settle();
+      expect(screen.queryByRole('alert')).toBeNull(); expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.getByRole('status')).toHaveTextContent('Scout is waiting');
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+      expect(screen.queryByRole('status')).toBeNull();
+    });
+    it('explains an ambiguous name and keeps the draft', async () => {
+      vi.mocked(api.pins).mockResolvedValue([pin]);
+      vi.mocked(api.previewReply).mockRejectedValue(new Error("Error invoking remote method 'x': Error: agent-artifact:ambiguous"));
+      await openFromMenu(); await reviewReply('@Scout look');
+      expect(screen.getByRole('alert')).toHaveTextContent('Pick one from the @ list');
+      expect(screen.getByRole('textbox', { name: 'Reply text' })).toHaveValue('@Scout look');
+    });
+    it('closes a thread that no longer exists and shows the live artifact again', async () => {
+      vi.mocked(api.pins).mockResolvedValue([pin]);
+      await openFromMenu();
+      vi.mocked(api.pins).mockResolvedValue([]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(api.setBounds).toHaveBeenLastCalledWith('owned-view', { x: 0, y: 0, width: 800, height: 600 });
+    });
   });
 });
