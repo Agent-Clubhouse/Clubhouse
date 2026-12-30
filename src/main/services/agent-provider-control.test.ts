@@ -1008,7 +1008,7 @@ describe('Terminal moves without verified saved context (#6815)', () => {
 
   it('gives each Terminal decision its own token', async () => {
     const tokens: string[] = [];
-    const see = async (blocked: string | null, who = dispatcher, options?: typeof optOut) => {
+    const see = async (blocked: string | null, who: Parameters<typeof previewAgentProvider>[3] = dispatcher, options?: typeof optOut) => {
       const p = await look(who, options);
       expect(p.blocked).toBe(blocked);
       tokens.push(p.expectedState);
