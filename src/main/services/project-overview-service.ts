@@ -11,6 +11,7 @@ import { getGithubRepo, ghExec, isPullRequestUrlFor } from './git-service';
 const PR_CACHE_LIMIT = 128;
 export const OVERVIEW_MAX_GH_IN_FLIGHT = 3;
 const MERGED_LOOKBACK_MS = 30 * 24 * 60 * 60_000;
+const HEADLINE_LIMIT = 300;
 const UNAVAILABLE: OverviewPullRequests = { status: 'unavailable', items: [] };
 
 const PR_QUERY = `query($owner:String!,$name:String!,$merged:String!,$limit:Int!) {
@@ -35,6 +36,14 @@ type PullRequestNode = {
   commits?: { nodes?: Array<{ commit?: { statusCheckRollup?: { state?: unknown } | null } } | null> };
 };
 
+function boundHeadline(text: string): string {
+  const title = text.trim();
+  if (title.length <= HEADLINE_LIMIT) return title;
+  // Preserve valid UTF-16 when the limit falls in the middle of a surrogate pair.
+  const prefix = title.slice(0, HEADLINE_LIMIT - 1).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
+  return `${prefix}…`;
+}
+
 function parsePullRequests(raw: string, repo: string): OverviewPullRequests {
   try {
     const response = JSON.parse(raw) as {
@@ -46,22 +55,26 @@ function parsePullRequests(raw: string, repo: string): OverviewPullRequests {
     if (response.errors?.length || !Array.isArray(open) || !Array.isArray(merged)) return UNAVAILABLE;
 
     const items: OverviewPullRequest[] = [];
-    for (const node of [...open, ...merged]) {
-      if (!node || typeof node.number !== 'number' || !Number.isSafeInteger(node.number) || node.number <= 0
+    const nodes = [...open, ...merged];
+    let hasRepositoryUrl = false;
+    for (const node of nodes) {
+      if (typeof node?.url !== 'string' || !isPullRequestUrlFor(node.url, repo)) continue;
+      hasRepositoryUrl = true;
+      if (typeof node.number !== 'number' || !Number.isSafeInteger(node.number) || node.number <= 0
         || typeof node.title !== 'string' || !node.title.trim()
-        || typeof node.updatedAt !== 'string' || !Number.isFinite(Date.parse(node.updatedAt))
-        || typeof node.url !== 'string' || !isPullRequestUrlFor(node.url, repo)) continue;
+        || typeof node.updatedAt !== 'string' || !Number.isFinite(Date.parse(node.updatedAt))) continue;
       const url = new URL(node.url);
       const [, , , kind, number] = url.pathname.split('/');
       if (kind !== 'pull' || number !== String(node.number)) continue;
       const state = overviewPullRequestState(node.state, node.isDraft);
       if (!state) continue;
       items.push({
-        number: node.number, title: node.title, url: url.href, state, updatedAt: node.updatedAt,
+        number: node.number, title: boundHeadline(node.title), url: url.href, state, updatedAt: node.updatedAt,
         author: typeof node.author?.login === 'string' ? node.author.login : undefined,
         checks: overviewChecks(node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state),
       });
     }
+    if (nodes.length && !hasRepositoryUrl) return UNAVAILABLE;
     const seen = new Set<number>();
     const recent = sortOverviewByRecent(items, (item) => item.updatedAt).filter(({ number }) => {
       if (seen.has(number)) return false;
@@ -82,7 +95,7 @@ function parseCommits(stdout: string | null): OverviewCommit[] {
   for (const record of stdout.split('\x1e\0')) {
     const [sha, seconds, ...subject] = record.split('\x1f');
     if (/^[0-9a-f]{7,64}$/.test(sha) && /^\d+$/.test(seconds)) {
-      commits.push({ sha, committedAt: Number(seconds) * 1000, subject: subject.join('\x1f') });
+      commits.push({ sha, committedAt: Number(seconds) * 1000, subject: boundHeadline(subject.join('\x1f')) });
     }
   }
   return commits.slice(0, OVERVIEW_COMMIT_LIMIT);

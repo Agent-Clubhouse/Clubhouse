@@ -83,6 +83,35 @@ describe('project overview service', () => {
     expect(f.github).toHaveBeenCalledTimes(1);
   });
 
+  it('caps pull request titles and commit subjects at the IPC boundary', async () => {
+    const f = fixture();
+    const titlePrefix = 'a'.repeat(298);
+    f.github.mockResolvedValueOnce(response([pull(1, { title: `  ${titlePrefix}🙂${'b'.repeat(500)}` })]));
+    f.git.mockImplementation(async ([command]) => {
+      if (command === 'rev-parse') return 'true';
+      if (command === 'log') return `ab01234\x1f900\x1f${'z'.repeat(700)}\x1e\0`;
+      return null;
+    });
+
+    const overview = await f.get('/project');
+    expect(overview.pullRequests.items[0]?.title).toBe(`${titlePrefix}…`);
+    expect(overview.repository?.commits[0]?.subject).toBe(`${'z'.repeat(299)}…`);
+  });
+
+  it('distinguishes a non-empty feed with no validated URL from an empty feed', async () => {
+    const f = fixture();
+    f.github.mockResolvedValueOnce(response([
+      pull(1, { url: 'https://github.com/renamed/house/pull/1' }),
+    ], [
+      pull(2, { state: 'MERGED', url: 'https://example.com/Club/house/pull/2' }),
+      pull(3, { state: 'MERGED', url: null }),
+    ]));
+
+    expect((await f.get('/project')).pullRequests).toEqual({ status: 'unavailable', items: [] });
+    f.advance(OVERVIEW_PR_FAILURE_TTL_MS);
+    expect((await f.get('/project')).pullRequests).toEqual({ status: 'ready', items: [] });
+  });
+
   it('caches successful and failed reads independently and honors the manual cooldown', async () => {
     const f = fixture();
     f.github.mockResolvedValueOnce(response()).mockResolvedValueOnce(null).mockResolvedValueOnce(response());

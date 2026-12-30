@@ -131,6 +131,22 @@ describe('openPullRequest', () => {
     expect(open).toHaveBeenCalledExactlyOnceWith(page);
   });
 
+  it('opens the project origin when the current branch tracks a different GitHub fork', async () => {
+    const originPage = 'https://github.com/acme/app/pull/17';
+    const forkPage = 'https://github.com/me/app/pull/21';
+    pushRemote.mockImplementation(async (_cwd, branch) => branch === 'topic' ? 'fork' : 'origin');
+    git.mockImplementation(async ([command, , , name]) => command === 'rev-parse' ? 'topic'
+      : name === 'fork' ? 'git@github.com:me/app.git' : 'https://github.com/acme/app.git');
+
+    await expect(openPullRequest(dir, ' HTTPS://GITHUB.COM:443/acme/app/./pull/17 ', open, authorize)).resolves.toMatchObject({ ok: true });
+    await expect(openPullRequest(dir, forkPage, open, authorize)).resolves.toMatchObject({ ok: true });
+    await expect(openPullRequest(dir, 'https://github.com/other/app/pull/17', open, authorize)).resolves.toMatchObject({ ok: false });
+    await expect(openPullRequest(dir, 'https://user@github.com/acme/app/pull/17', open, authorize)).resolves.toMatchObject({ ok: false });
+    expect(pushRemote).toHaveBeenCalledWith(dir, undefined, 'pr_info', false);
+    expect(authorize).toHaveBeenCalledTimes(2);
+    expect(open.mock.calls).toEqual([[originPage], [forkPage]]);
+  });
+
   it.each([
     [null, null, page],
     ['fork', null, page],
@@ -143,7 +159,7 @@ describe('openPullRequest', () => {
     expect(await openPullRequest(dir, requested, open, authorize)).toEqual({
       ok: false, message: expect.stringContaining('pull request on GitHub'),
     });
-    expect(git).toHaveBeenCalledTimes(name ? 2 : 1);
+    expect(git).toHaveBeenCalledTimes(name ? 3 : 1);
     expect(authorize).not.toHaveBeenCalled();
     expect(open).not.toHaveBeenCalled();
   });

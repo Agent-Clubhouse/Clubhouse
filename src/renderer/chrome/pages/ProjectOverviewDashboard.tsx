@@ -10,18 +10,24 @@ import type { Agent, AgentDetailedStatus, Project } from '../../../shared/types'
 import { AgentAvatar } from '../../features/agents/AgentAvatar';
 import { agentDot, StatusDot, statusText } from '../../features/agents/agent-status';
 import { useAgentStatuses } from '../../features/agents/agent-status-store';
+import { useAgentDetailsStore } from '../../features/agents/details/detailsStore';
 import { effectiveOrchestratorOf } from '../../features/agents/effective-orchestrator';
 import { formatModelLabel, getOrchestratorLabel } from '../../features/agents/orchestrator-colors';
 import { openGroupProjectsForProject } from '../../features/group-projects/groupProjectsNav';
 import { useAgentStore } from '../../stores/agentStore';
 import { describeGrantRequests, grantRequestsByAgent, useGrantRequestStore } from '../../stores/grantRequestStore';
+import { useHelperDisposeRequestStore } from '../../stores/helperDisposeRequestStore';
+import { useHelperStartRequestStore } from '../../stores/helperStartRequestStore';
 import { guarded } from '../../stores/navigationGuard';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
+import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
 import { useQuickAgentStore } from '../../stores/quickAgentStore';
 import { isRemoteProjectId, useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore, type AgentPanelScope, type PanelTab } from '../agentPanelStore';
 import { useChromeStore } from '../chromeStore';
+import { needsAttentionKey, type NeedsAttentionItem } from '../sidebar/treeModel';
+import { useEveryHostNeedsAttention, useLocalNeedsAttention } from '../sidebar/useNeedsAttention';
 import { openNewAgent } from '../startPage';
 import { reportChromeFeature } from '../telemetry';
 
@@ -108,34 +114,48 @@ function useProjectArtifacts(projectId: string, remote: boolean, refresh: number
   return { rows, failed };
 }
 
-function NeedsYou({ project, agents, detailed, openAgent }: {
-  project: Project;
+function NeedsYou({ projectId, agents, attention, openAgent }: {
+  projectId: string;
   agents: Record<string, Agent>;
-  detailed: Record<string, AgentDetailedStatus>;
-  openAgent: (id: string) => void;
+  attention: NeedsAttentionItem[];
+  openAgent: (id: string, afterOpen?: () => void) => void;
 }) {
   const requests = useGrantRequestStore((s) => s.requests);
   const grouped = useMemo(() => grantRequestsByAgent(requests), [requests]);
   const items: Array<{ key: string; name: string; message: string; action: string; onClick: () => void }> = [];
+  const grantAgents = new Set<string>();
   for (const [id, grants] of Object.entries(grouped)) {
     const agent = agents[id];
-    const matching = grants.filter((grant) => agent
-      ? agent.projectId === project.id
-      : !isRemoteProjectId(project.id) && grant.projectPath === project.path);
-    if (matching.length) items.push({
-      key: `grant-${id}`, name: agent?.name ?? matching[0].agentName, message: describeGrantRequests(matching),
+    if (!agent || agent.projectId !== projectId) continue;
+    grantAgents.add(id);
+    items.push({
+      key: `grant-${id}`, name: agent.name, message: describeGrantRequests(grants),
       action: 'Review', onClick: () => useGrantRequestStore.getState().review(id),
     });
   }
-  for (const agent of Object.values(agents)) {
-    if (agent.projectId !== project.id) continue;
-    const status = detailed[agent.id];
-    const dot = agentDot(agent, status);
-    if (dot !== 'needs' && dot !== 'error') continue;
+  for (const item of attention) {
+    const { agent, reason, requestId, chatRequestId, requestSource, unlinkedQueueSource, runId } = item;
+    if (agent.projectId !== projectId || reason === 'grant_request') continue;
+    const hasReview = !!(requestId || chatRequestId || reason === 'start_request' || reason === 'dispose_request');
+    // Give a grant review priority over an agent's status line. Distinct requests keep their own rows.
+    if (grantAgents.has(agent.id) && !hasReview) continue;
     items.push({
-      key: `status-${agent.id}`, name: agent.name,
-      message: agent.errorMessage || status?.message || statusText(agent, status, dot),
-      action: 'Open agent', onClick: () => openAgent(agent.id),
+      key: needsAttentionKey(item), name: agent.name, message: item.message,
+      action: hasReview ? 'Review' : 'Open agent',
+      onClick: () => openAgent(agent.id, () => {
+        if (reason === 'dispose_request') {
+          useHelperDisposeRequestStore.getState().review(agent.id);
+        } else if (reason === 'start_request') {
+          if (Object.values(useHelperStartRequestStore.getState().requests).some((request) => request.orchestratorId === agent.id)) {
+            useAgentDetailsStore.getState().reveal({ agentId: agent.id, card: 'helpers' });
+          }
+        } else if ((reason === 'permission' || reason === 'question') && (requestId || chatRequestId)) {
+          usePendingPermissionStore.getState().selectTarget({
+            agentId: agent.id, kind: reason === 'question' ? 'question' : 'permission',
+            runId, source: requestSource ?? (chatRequestId ? 'chat' : 'queue'), requestId, chatRequestId, unlinkedQueueSource,
+          });
+        }
+      }),
     });
   }
 
@@ -426,6 +446,8 @@ function ScopedDashboard({ project, onOpenChanges }: DashboardProps) {
   const remoteAgents = useRemoteProjectStore((s) => s.remoteAgents);
   const localDetailed = useAgentStatuses();
   const remoteDetailed = useRemoteProjectStore((s) => s.remoteAgentDetailedStatus);
+  const localProjectIds = useMemo(() => new Set(remote ? [] : [project.id]), [project.id, remote]);
+  const attention = useEveryHostNeedsAttention(useLocalNeedsAttention(agents, localDetailed, localProjectIds, null));
   const records = remote ? remoteAgents : agents;
   const detailed = remote ? remoteDetailed : localDetailed;
   const [refresh, setRefresh] = useState(0);
@@ -441,7 +463,7 @@ function ScopedDashboard({ project, onOpenChanges }: DashboardProps) {
 
   return (
     <div className="@container flex min-w-0 flex-col gap-3.5" data-testid="project-overview-dashboard">
-      <NeedsYou project={project} agents={records} detailed={detailed} openAgent={openAgent} />
+      <NeedsYou projectId={project.id} agents={agents} attention={attention} openAgent={openAgent} />
       <div className="grid min-w-0 gap-3.5 @min-[640px]:grid-cols-2">
         <AgentsInFlight project={project} agents={records} detailed={detailed} now={now} openAgent={openAgent} loading={!!loading} />
         <RecentPullRequests project={project} feed={data?.pullRequests} busy={busy} remote={remote} now={now} refresh={() => setRefresh((tick) => tick + 1)} />

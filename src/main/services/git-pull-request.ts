@@ -55,9 +55,9 @@ function pullRequestHref(url: string, repo: string): string | null {
 }
 
 /**
- * Open the branch's pull request page (#2032) after checking it belongs to
- * this repo's GitHub remote, so a URL from gh or the renderer can't send the
- * browser elsewhere. `open` is shell.openExternal, passed in by the handler.
+ * Open a verified pull request or compare page for this checkout. Branch review
+ * uses the branch's upstream, while project Overview uses the default remote.
+ * `open` is shell.openExternal, passed in by the handler.
  */
 export async function openPullRequest(dirPath: string, url: string, open: (url: string) => Promise<void>, beforeEffect?: () => Promise<void>): Promise<GitOpResult> {
   return gitOp<GitOpResult>('open_pr', async () => {
@@ -66,7 +66,11 @@ export async function openPullRequest(dirPath: string, url: string, open: (url: 
     const remote = await resolvePushRemote(dirPath, branch && branch !== 'HEAD' ? branch : undefined);
     const remoteUrl = remote ? await tryGitExec(['remote', 'get-url', '--', remote], dirPath, 'open_pr') : null;
     const repo = remoteUrl ? githubRepoOf(remoteUrl) : null;
-    const href = repo ? pullRequestHref(url, repo) : null;
+    let href = repo ? pullRequestHref(url, repo) : null;
+    if (!href && branch && branch !== 'HEAD') {
+      const projectRepo = await getGithubRepo(dirPath);
+      if (projectRepo) href = pullRequestHref(url, projectRepo);
+    }
     if (!href) return refused('That page isn\u2019t this repository\u2019s pull request on GitHub.');
     // The parsed, normalized URL, never the raw string that was checked.
     await beforeEffect?.();

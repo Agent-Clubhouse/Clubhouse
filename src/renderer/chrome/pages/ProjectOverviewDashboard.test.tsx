@@ -5,9 +5,14 @@ import type { AgentArtifactMetadata } from '../../../shared/agent-artifact-types
 import type { GrantRequest } from '../../../shared/grant-requests';
 import type { ProjectOverview } from '../../../shared/project-overview';
 import type { Agent, Project } from '../../../shared/types';
+import { useAgentDetailsStore } from '../../features/agents/details/detailsStore';
 import { useAgentStore } from '../../stores/agentStore';
+import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useGrantRequestStore } from '../../stores/grantRequestStore';
-import { namespacedProjectId } from '../../stores/remoteProjectStore';
+import { useHelperDisposeRequestStore } from '../../stores/helperDisposeRequestStore';
+import { useHelperStartRequestStore } from '../../stores/helperStartRequestStore';
+import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
+import { namespacedAgentId, namespacedProjectId, useRemoteProjectStore, type RemoteProject } from '../../stores/remoteProjectStore';
 import { panelScopeKey, useAgentPanelStore } from '../agentPanelStore';
 import { useChromeStore } from '../chromeStore';
 import { ProjectOverviewDashboard } from './ProjectOverviewDashboard';
@@ -32,6 +37,12 @@ const empty: ProjectOverview = { pullRequests: { status: 'ready', items: [] }, r
 beforeEach(() => {
   useAgentStore.setState({ agents: {}, agentDetailedStatus: {}, agentSpawnedAt: {}, loadingAgentLists: {}, activeAgentId: null, projectActiveAgent: {} });
   useGrantRequestStore.setState({ requests: {}, reviewing: null });
+  useHelperDisposeRequestStore.setState({ requests: {}, reviewing: null });
+  useHelperStartRequestStore.setState({ requests: {} });
+  usePendingPermissionStore.setState({ byRequestId: {}, selectedTarget: null });
+  useAnnexClientStore.setState({ satellites: [] });
+  useRemoteProjectStore.setState({ remoteAgents: {}, remoteAgentDetailedStatus: {}, satelliteProjects: {} });
+  useAgentDetailsStore.setState({ focus: null });
   useChromeStore.setState({ projectScopeId: project.id });
   useAgentPanelStore.setState({ panels: {}, activeScope: null });
 });
@@ -41,6 +52,7 @@ describe('ProjectOverviewDashboard', () => {
     useAgentStore.setState({
       agents: { runner: agent('runner'), waiting: agent('waiting'), outsider: agent('outsider', { projectId: 'other' }) },
       agentDetailedStatus: {
+        runner: { state: 'waiting_input', message: 'Confirm the target', timestamp: 2 },
         waiting: { state: 'waiting_input', message: 'Choose a target branch', timestamp: 3 },
         outsider: { state: 'tool_error', message: 'Other work failed', timestamp: 4 },
       },
@@ -49,6 +61,8 @@ describe('ProjectOverviewDashboard', () => {
     render(<ProjectOverviewDashboard project={project} />);
     const strip = within(screen.getByRole('region', { name: 'Needs you' }));
     expect(strip.getByRole('button', { name: /runner.*Review/ })).toBeInTheDocument();
+    expect(strip.getAllByRole('button', { name: /runner/ })).toHaveLength(1);
+    expect(strip.queryByText(/Confirm the target/)).not.toBeInTheDocument();
     expect(strip.queryByText('outsider')).not.toBeInTheDocument();
     fireEvent.click(strip.getByRole('button', { name: /runner.*Review/ }));
     expect(useGrantRequestStore.getState().reviewing).toBe('runner');
@@ -61,6 +75,99 @@ describe('ProjectOverviewDashboard', () => {
       useAgentStore.setState({ agentDetailedStatus: {} });
     });
     expect(screen.queryByRole('heading', { name: 'Needs you' })).not.toBeInTheDocument();
+    await screen.findByText('No sealed artifacts in this project yet.');
+  });
+
+  it.each(['tool_error', 'waiting_input', 'needs_permission', 'error'] as const)(
+    'keeps owned helper %s with its owner while surfacing a top-level terminal wait',
+    async (condition) => {
+      useAgentStore.setState({
+        agents: {
+          lead: agent('lead'),
+          helper: agent('helper', { parentAgentId: 'lead', status: condition === 'error' ? 'error' : 'running' }),
+        },
+        agentDetailedStatus: {
+          lead: { state: 'waiting_input', message: 'Choose a branch', timestamp: 2 },
+          ...(condition === 'error' ? {} : { helper: { state: condition, message: 'Needs its owner', timestamp: 1 } }),
+        },
+      });
+      render(<ProjectOverviewDashboard project={project} />);
+      const strip = within(screen.getByRole('region', { name: 'Needs you' }));
+      expect(strip.getByRole('button', { name: /lead.*Choose a branch/ })).toBeInTheDocument();
+      expect(strip.queryByRole('button', { name: /helper/ })).not.toBeInTheDocument();
+      await screen.findByText('No sealed artifacts in this project yet.');
+    },
+  );
+
+  it('uses the connected host’s attention queue and filters it to the remote project', () => {
+    const host = 'satellite';
+    const remote: RemoteProject = {
+      ...project, id: namespacedProjectId(host, 'work'), remote: true, satelliteId: host, satelliteName: 'Build host',
+    };
+    const other = { ...remote, id: namespacedProjectId(host, 'other') };
+    const leader = namespacedAgentId(host, 'lead');
+    const helper = namespacedAgentId(host, 'helper');
+    const outsider = namespacedAgentId(host, 'outsider');
+    useAnnexClientStore.setState({
+      satellites: [{
+        id: host, alias: 'Build host', state: 'connected', fingerprint: 'remote-host', host: 'build.local',
+        icon: '', color: 'blue', mainPort: 1, pairingPort: 2, snapshot: null, lastError: null,
+      }],
+    });
+    useRemoteProjectStore.setState({
+      satelliteProjects: { [host]: [remote, other] },
+      remoteAgents: {
+        [leader]: agent(leader, { name: 'Remote lead', projectId: remote.id }),
+        [helper]: agent(helper, { name: 'Remote helper', projectId: remote.id, parentAgentId: leader }),
+        [outsider]: agent(outsider, { name: 'Remote outsider', projectId: other.id }),
+      },
+      remoteAgentDetailedStatus: {
+        [leader]: { state: 'waiting_input', message: 'Pick a build', timestamp: 1 },
+        [helper]: { state: 'tool_error', message: 'Ask the owner', timestamp: 2 },
+        [outsider]: { state: 'waiting_input', message: 'For the other project', timestamp: 3 },
+      },
+    });
+    render(<ProjectOverviewDashboard project={remote} />);
+    const strip = within(screen.getByRole('region', { name: 'Needs you' }));
+    expect(strip.getAllByRole('button')).toHaveLength(1);
+    fireEvent.click(strip.getByRole('button', { name: /Remote lead.*Build host.*Pick a build/ }));
+    expect(useAgentStore.getState().projectActiveAgent[remote.id]).toBe(leader);
+  });
+
+  it('opens a helper’s exact pending CLI approval alongside a separate Clubhouse grant', async () => {
+    useAgentStore.setState({ agents: { helper: agent('helper', { parentAgentId: 'lead' }) } });
+    useGrantRequestStore.getState().add(grant('grant-to-review', 'helper'));
+    usePendingPermissionStore.getState().addPending({
+      requestId: 'cli-to-review', agentId: 'helper', toolName: 'Bash',
+      message: 'Run local build', createdAt: 1, timeoutMs: 30_000,
+    });
+    render(<ProjectOverviewDashboard project={project} />);
+    const strip = within(screen.getByRole('region', { name: 'Needs you' }));
+    expect(strip.getAllByRole('button', { name: /helper.*Review/ })).toHaveLength(2);
+    fireEvent.click(strip.getByRole('button', { name: /Run local build.*Review/ }));
+    expect(usePendingPermissionStore.getState().selectedTarget).toMatchObject({
+      agentId: 'helper', requestId: 'cli-to-review', kind: 'permission', source: 'queue',
+    });
+    expect(useGrantRequestStore.getState().reviewing).toBeNull();
+    await screen.findByText('No sealed artifacts in this project yet.');
+  });
+
+  it('routes helper-start and helper-dispose requests to their review surfaces', async () => {
+    useAgentStore.setState({ agents: { lead: agent('lead'), helper: agent('helper', { parentAgentId: 'lead' }) } });
+    useHelperStartRequestStore.getState().add({
+      requestId: 'start', projectPath: project.path, orchestratorId: 'lead', orchestratorName: 'lead',
+      args: { name: 'new-helper', task: 'Review changes' }, createdAt: '2026-12-30T12:00:00Z', expiresAt: '2026-12-31T12:00:00Z',
+    });
+    useHelperDisposeRequestStore.getState().add({
+      projectPath: project.path, orchestratorId: 'lead', helperId: 'helper', helperName: 'helper',
+      checks: { dirty: 0, unpushed: 0, unmerged: 0 }, forceRequested: false,
+    }, 'lead');
+    render(<ProjectOverviewDashboard project={project} />);
+    const strip = within(screen.getByRole('region', { name: 'Needs you' }));
+    fireEvent.click(strip.getByRole('button', { name: /Wants to start the helper new-helper/ }));
+    expect(useAgentDetailsStore.getState().focus).toMatchObject({ agentId: 'lead', card: 'helpers' });
+    fireEvent.click(strip.getByRole('button', { name: /asked to delete this helper.*Review/ }));
+    expect(useHelperDisposeRequestStore.getState().reviewing).toBe('helper');
     await screen.findByText('No sealed artifacts in this project yet.');
   });
 
