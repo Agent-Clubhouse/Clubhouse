@@ -432,6 +432,18 @@ describe('session readings across a quota reset (#5294)', () => {
     expect(peekProviderQuota('claude-code')).toMatchObject({ state: 'known', weekly: { usedPercent: 0, resetsAt: new Date(NEW_RESET).toISOString() } });
   });
 
+  it('ignores a reached limit whose own reset has passed, and takes a later real one (#6830)', async () => {
+    vi.setSystemTime(OLD_RESET + 1);
+    usage([week(0.2, OLD_RESET, { status: 'exceeded' })]);
+    expect(peekProviderQuota('claude-code').state).not.toBe('exhausted');
+    usage([week(0.2, NEW_RESET)]);
+    usage([week(0.2, OLD_RESET, { status: 'exceeded' })]);
+    expect(peekProviderQuota('claude-code')).toMatchObject({ state: 'known', weekly: { usedPercent: 20 } });
+    expect(peekProviderQuota('claude-code').weekly).not.toHaveProperty('limitReached');
+    usage([week(0.3, NEW_RESET, { status: 'exceeded' })]);
+    expect(peekProviderQuota('claude-code').state).toBe('exhausted');
+  });
+
   it('carries no percent or flag into a new window the session gives no percent for', async () => {
     await readOld(100);
     vi.setSystemTime(AFTER);

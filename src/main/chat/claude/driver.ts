@@ -47,6 +47,8 @@ import { CLAUDE_EFFORTS, ClaudeStartupTimeoutError, type ClaudeEffort, type Clau
 import { safeMcpErrorLine } from '../../services/mcp-error-text';
 import { isTelemetryExportTool } from '../../services/agent-runtime/telemetry-export-tool-display';
 import { isRecord } from '../../../shared/records';
+import { QUOTA_NEAR_LIMIT_PERCENT } from '../../../shared/helper-routing';
+import { sameReset } from '../../../shared/quota-pace';
 
 const PROVIDER = 'claude-code';
 const DRIVER_ID = 'claude_agent_sdk';
@@ -599,7 +601,9 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   /** A compaction-started notice went out and nothing has settled it yet. */
   private compacting = false;
   /** Status per window from rate_limit_event, kept on get_usage's windows (which have none). */
-  private limitStatus = new Map<string, UsageLimit['status']>();
+  private limitStatus = new Map<string, { status: UsageLimit['status']; resetsAt?: number; utilization?: number }>();
+  /** The last get_usage reading per window, so a status knows the percent it was set at. */
+  private planWindows = new Map<string, UsageLimit>();
   private planUsageAt = 0;
   private planUsageInFlight = false;
   /** False once get_usage said plan limits don't apply, or the CLI doesn't answer it. */
@@ -702,6 +706,27 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     }
   }
 
+  /**
+   * A get_usage window with the status rate_limit_event last gave it, while that
+   * status still holds. It ends with its window: when the reset has passed or
+   * moved, or when the percent that explained it now shows room (#6830). A limit
+   * reached while the percent already showed room has another cause and stays.
+   */
+  private withKeptStatus(limit: UsageLimit): UsageLimit {
+    this.planWindows.set(limit.window, limit);
+    const kept = this.limitStatus.get(limit.window);
+    if (!kept) return limit;
+    const hasRoom = (utilization: number | undefined) => utilization !== undefined && utilization * 100 < QUOTA_NEAR_LIMIT_PERCENT;
+    const rolledOver = kept.resetsAt !== undefined
+      && (kept.resetsAt <= Date.now() || (limit.resetsAt !== undefined && !sameReset(kept.resetsAt, limit.resetsAt)));
+    if (rolledOver || (hasRoom(limit.utilization) && !hasRoom(kept.utilization))) {
+      this.limitStatus.delete(limit.window);
+      return limit;
+    }
+    kept.resetsAt ??= limit.resetsAt;
+    return { ...limit, status: kept.status };
+  }
+
   /** Read every plan window (5-hour, weekly, per-model) from get_usage; best-effort. */
   private async refreshPlanUsage(): Promise<void> {
     if (!this.planUsageAvailable || this.planUsageInFlight || !this.transport.planUsage || this.closing) return;
@@ -718,7 +743,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
       }
       this.push({
         type: 'usage',
-        data: { scope: 'session', limits: limits.map((l) => (this.limitStatus.has(l.window) ? { ...l, status: this.limitStatus.get(l.window) } : l)) },
+        data: { scope: 'session', limits: limits.map((l) => this.withKeptStatus(l)) },
       });
     } catch (err) {
       // telemetry-exempt: optional data; the rate_limit_event windows still arrive.
@@ -1298,7 +1323,12 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         if (overage && window !== 'overage') {
           limits.push({ window: 'overage', status: overage, ...(epochMs(ev.overageResetsAt) !== undefined && { resetsAt: epochMs(ev.overageResetsAt) }) });
         }
-        for (const l of limits) if (l.status) this.limitStatus.set(l.window, l.status);
+        for (const l of limits) {
+          if (!l.status) continue;
+          const read = this.planWindows.get(l.window);
+          const sameWindow = l.resetsAt === undefined || read?.resetsAt === undefined || sameReset(l.resetsAt, read.resetsAt);
+          this.limitStatus.set(l.window, { status: l.status, resetsAt: l.resetsAt, utilization: l.utilization ?? (sameWindow ? read?.utilization : undefined) });
+        }
         this.push({ type: 'usage', data: { scope: 'session', limits } });
         if (ev.status === 'rejected') {
           this.push({ type: 'notice', data: { level: 'warn', code: 'rate_limited', message: 'Plan usage limit reached' } });

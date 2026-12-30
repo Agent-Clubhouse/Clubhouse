@@ -500,6 +500,8 @@ function mergeSessionLimits(entry: QuotaEntry, limits: readonly UsageLimit[], no
     if (otherWindow && knownReset > now && limit.resetsAt! < knownReset) continue;
     const rolledOver = otherWindow || (known?.resetsAt !== undefined && known.resetsAt <= now);
     const prior = rolledOver ? undefined : known;
+    // A limit said to be reached ends at its own reset, however late it is reported.
+    const status = limit.status === 'exceeded' && limit.resetsAt !== undefined && limit.resetsAt <= now ? undefined : limit.status;
     const hasAuthoritativeReset = limit.resetsAt !== undefined;
     const usedPercent = limit.utilization !== undefined ? Math.round(limit.utilization * 100) : undefined;
     // A flag set while the percent already showed room is about something else (credits, say), so it stays.
@@ -513,7 +515,7 @@ function mergeSessionLimits(entry: QuotaEntry, limits: readonly UsageLimit[], no
       // an authoritative resetsAt on this window clears it for this window only.
       ...(!hasAuthoritativeReset && prior?.syntheticReset ? { syntheticReset: true } : {}),
       // Only the provider's own word: `ok` clears an earlier one, and silence keeps it within the window.
-      ...(limit.status === 'exceeded' || (limit.status === undefined && prior?.limitReached && !roomAgain) ? { limitReached: true } : {}),
+      ...(status === 'exceeded' || (status === undefined && prior?.limitReached && !roomAgain) ? { limitReached: true } : {}),
       asOf: now,
     };
     entry.windows = [...entry.windows.filter((w) => w.name !== limit.window), next];

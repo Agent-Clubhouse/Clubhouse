@@ -947,10 +947,10 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     const { transport, drafts } = await scripted({}, (t) => {
       (t as ScriptedTransport & { planUsage: () => Promise<unknown> }).planUsage = () => new Promise((r) => { answer = r; });
     });
-    transport.emit({ kind: 'rate_limit', status: 'allowed_warning', rateLimitType: 'seven_day', utilization: 0.71, resetsAt: 1_760_000_000, overageStatus: 'allowed', overageResetsAt: 1_760_500_000 });
+    transport.emit({ kind: 'rate_limit', status: 'allowed_warning', rateLimitType: 'seven_day', utilization: 0.71, resetsAt: 4_000_000_000, overageStatus: 'allowed', overageResetsAt: 4_000_500_000 });
     expect((await drafts.waitFor('usage', (d) => !!d.data.limits)).data.limits).toEqual([
-      { window: 'week', utilization: 0.71, status: 'warning', resetsAt: 1_760_000_000_000 },
-      { window: 'overage', status: 'ok', resetsAt: 1_760_500_000_000 },
+      { window: 'week', utilization: 0.71, status: 'warning', resetsAt: 4_000_000_000_000 },
+      { window: 'overage', status: 'ok', resetsAt: 4_000_500_000_000 },
     ]);
     transport.emit({ kind: 'rate_limit', status: 'allowed', rateLimitType: 'seven_day_opus' });
     expect((await drafts.waitFor('usage', (d) => d.data.limits?.[0]?.window === 'week_opus')).data.limits).toEqual([{ window: 'week_opus', status: 'ok' }]);
@@ -959,6 +959,58 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
       { window: '5h', utilization: 0.3 },
       { window: 'week', utilization: 0.72, status: 'warning' },
     ]);
+  });
+
+  describe('a limit status across windows (#6830)', () => {
+    const NOW = 1_800_000_000_000;
+    const HOUR = 3_600_000;
+    afterEach(() => vi.useRealTimers());
+
+    async function session() {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(NOW);
+      let reading: Record<string, unknown> = {};
+      const started = await scripted({}, (t) => {
+        (t as ScriptedTransport & { planUsage: () => Promise<unknown> }).planUsage = async () => ({ rate_limits_available: true, rate_limits: reading });
+      });
+      /** The next get_usage result, a minute or more after the last. */
+      const read = async (percent: number, resetsAt: number) => {
+        reading = { five_hour: { utilization: percent, resets_at: new Date(resetsAt).toISOString() } };
+        vi.setSystemTime(Date.now() + 10 * 60_000);
+        const before = started.drafts.all.length;
+        started.transport.emit(result({}));
+        const latest = () => started.drafts.all.slice(before).find((d) => d.type === 'usage' && d.data.limits?.some((l) => l.window === '5h' && l.utilization === percent / 100));
+        await vi.waitFor(() => expect(latest()).toBeDefined());
+        return (latest() as { data: { limits: { status?: string }[] } }).data.limits[0].status;
+      };
+      const limit = (status: 'rejected' | 'allowed', resetsAt: number, utilization?: number) =>
+        started.transport.emit({ kind: 'rate_limit', status, rateLimitType: 'five_hour', resetsAt: resetsAt / 1000, ...(utilization !== undefined && { utilization }) });
+      return { read, limit };
+    }
+
+    it('drops a reached limit once its window has reset, and flags a real one later', async () => {
+      const { read, limit } = await session();
+      limit('rejected', NOW + HOUR, 1);
+      expect(await read(100, NOW + HOUR)).toBe('exceeded');
+      vi.setSystemTime(NOW + HOUR);
+      expect(await read(0, NOW + 6 * HOUR)).toBeUndefined();
+      expect(await read(20, NOW + 6 * HOUR)).toBeUndefined();
+      limit('rejected', NOW + 6 * HOUR);
+      expect(await read(99, NOW + 6 * HOUR)).toBe('exceeded');
+    });
+
+    it('drops it when the percent that explained it shows room', async () => {
+      const { read, limit } = await session();
+      limit('rejected', NOW + 9 * HOUR);
+      expect(await read(20, NOW + 9 * HOUR)).toBeUndefined();
+    });
+
+    it('keeps a limit reached while the percent already showed room', async () => {
+      const { read, limit } = await session();
+      expect(await read(10, NOW + 9 * HOUR)).toBeUndefined();
+      limit('rejected', NOW + 9 * HOUR);
+      expect(await read(11, NOW + 9 * HOUR)).toBe('exceeded');
+    });
   });
 
   it('ignores overageStatus "rejected" when extra usage is turned off (not a reached limit)', async () => {
