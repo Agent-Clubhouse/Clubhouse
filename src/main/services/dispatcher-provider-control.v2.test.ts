@@ -192,7 +192,7 @@ describe.skipIf(!managedProviderPlatformCapability().supported)('Dispatcher v2 m
     const blocked = await dispatcherProviderControl('dispatcher', 'worker-1', false, request, recipient);
     expect(blocked).toMatchObject({
       canSave: false, blocked: 'terminal_context_unverified', canMoveWithoutContext: true,
-      message: 'Clubhouse can’t confirm delivery of context in Terminal. In the agent’s settings, set View to Chat, or ask the Dispatcher to move without saved context.',
+      message: 'Not moved. In Terminal view, Clubhouse can’t confirm the agent gets its saved context. Switch the agent’s View to Chat in its settings and try again, or ask the Dispatcher to move it without saved context.',
     });
     await expect(dispatcherProviderControl('dispatcher', 'worker-1', true,
       { ...request, expectedState: blocked.expectedState }, recipient)).rejects.toMatchObject({ code: 'terminal_context_unverified' });

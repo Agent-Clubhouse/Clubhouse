@@ -1516,10 +1516,10 @@ describe('AgentTools', () => {
     });
 
     it.each([
-      ['terminal_context_unverified', 'Clubhouse can’t confirm delivery of context in Terminal. In the agent’s settings, set View to Chat, or ask the Dispatcher to move without saved context.', true],
-      ['terminal_context_held', 'Clubhouse found queued messages or couldn’t check the queue. The move is paused to protect those messages. Check the queue on the agent’s computer before trying again.', false],
-      ['terminal_context_pending', 'An earlier move is waiting for delivery. Set View to Chat in the agent’s settings. A connected agent must wake it in a fresh session and deliver the context. Resuming won’t clear it.', false],
-      ['terminal_context_phone', 'This move has a saved handoff. The phone can’t skip it or confirm delivery in Terminal. On the agent’s computer, set View to Chat in the agent’s settings.', false],
+      ['terminal_context_unverified', 'Not moved. In Terminal view, Clubhouse can’t confirm the agent gets its saved context. Switch the agent’s View to Chat in its settings and try again, or ask the Dispatcher to move it without saved context.', true],
+      ['terminal_context_held', 'Not moved, to protect queued messages. Clubhouse found messages waiting for this agent, or couldn’t check. Look at its queue on the computer it runs on, then try again.', false],
+      ['terminal_context_pending', 'Not moved. An earlier move still has saved context waiting for this agent. Switch its View to Chat in its settings. Ask the Dispatcher to check whether it can wake the agent in a fresh session to deliver the context.', false],
+      ['terminal_context_phone', 'Not moved. Clubhouse can’t confirm the agent gets its saved context in Terminal view. You can’t skip it from your phone. On the agent’s computer, switch its View to Chat in its settings and try again.', false],
     ] as const)('shows the safe choice for %s without returning arbitrary error text', async (code, message, canMoveWithoutContext) => {
       vi.spyOn(agentGrants, 'getAgentGrantChanges').mockReturnValue({ changes: [
         { action: 'agent.configure', target: { kind: 'any' }, mode: 'allow' },

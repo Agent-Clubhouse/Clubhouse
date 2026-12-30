@@ -1,8 +1,8 @@
 /** Fixed guidance shared by local and remote tool results and the chat card. */
-export const TERMINAL_CONTEXT_MESSAGE = 'Clubhouse can’t confirm delivery of context in Terminal. In the agent’s settings, set View to Chat, or ask the Dispatcher to move without saved context.';
-export const TERMINAL_HELD_MESSAGE = 'Clubhouse found queued messages or couldn’t check the queue. The move is paused to protect those messages. Check the queue on the agent’s computer before trying again.';
-export const TERMINAL_PENDING_MESSAGE = 'An earlier move is waiting for delivery. Set View to Chat in the agent’s settings. A connected agent must wake it in a fresh session and deliver the context. Resuming won’t clear it.';
-export const TERMINAL_PHONE_MESSAGE = 'This move has a saved handoff. The phone can’t skip it or confirm delivery in Terminal. On the agent’s computer, set View to Chat in the agent’s settings.';
+export const TERMINAL_CONTEXT_MESSAGE = 'Not moved. In Terminal view, Clubhouse can’t confirm the agent gets its saved context. Switch the agent’s View to Chat in its settings and try again, or ask the Dispatcher to move it without saved context.';
+export const TERMINAL_HELD_MESSAGE = 'Not moved, to protect queued messages. Clubhouse found messages waiting for this agent, or couldn’t check. Look at its queue on the computer it runs on, then try again.';
+export const TERMINAL_PENDING_MESSAGE = 'Not moved. An earlier move still has saved context waiting for this agent. Switch its View to Chat in its settings. Ask the Dispatcher to check whether it can wake the agent in a fresh session to deliver the context.';
+export const TERMINAL_PHONE_MESSAGE = 'Not moved. Clubhouse can’t confirm the agent gets its saved context in Terminal view. You can’t skip it from your phone. On the agent’s computer, switch its View to Chat in its settings and try again.';
 
 export const TERMINAL_REFUSALS = {
   terminal_context_unverified: { message: TERMINAL_CONTEXT_MESSAGE, canMoveWithoutContext: true },
