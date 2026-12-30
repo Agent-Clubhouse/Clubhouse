@@ -1,4 +1,4 @@
-import { replaceFile } from '../../util/atomic-file';
+import { replaceFile, type CommitPrecondition } from '../../util/atomic-file';
 import { keyedSerialQueue } from '../../util/serial-queue';
 /**
  * The Dispatcher's memory (#3038): plain markdown under
@@ -92,17 +92,21 @@ export function readIfExists(file: string): Promise<string | null> {
 }
 
 /** Create the folders and a starting index. Leaves anything already there alone. */
-export function ensureMemoryLayout(root?: string): Promise<MemoryPaths> {
-  return withMemoryWork(() => ensureMemoryLayoutNow(root), { afterReset: 'run' });
+export function ensureMemoryLayout(root?: string, precondition?: CommitPrecondition): Promise<MemoryPaths> {
+  return withMemoryWork(() => ensureMemoryLayoutNow(root, precondition), { afterReset: 'run' });
 }
 
-async function ensureMemoryLayoutNow(root?: string): Promise<MemoryPaths> {
+async function ensureMemoryLayoutNow(root?: string, precondition?: CommitPrecondition): Promise<MemoryPaths> {
   const paths = memoryPaths(root);
   for (const dir of [paths.agents, paths.timeline, paths.topics]) {
+    precondition?.check();
     await fsp.mkdir(dir, { recursive: true });
   }
   await withPageLock(paths.index, async () => {
-    if ((await readIfExists(paths.index)) === null) await memoryWrite('index.md', DEFAULT_INDEX, 'layout', paths.root);
+    precondition?.check();
+    if ((await readIfExists(paths.index)) === null) {
+      await withMemoryWork(() => memoryWriteNow('index.md', DEFAULT_INDEX, 'layout', paths.root, {}, precondition));
+    }
   });
   return paths;
 }
@@ -546,15 +550,17 @@ export function parseMemoryAccess(text: string): Record<string, MemoryAccess> {
   return pages;
 }
 
-async function updateMemoryAccess(page: string, update: (entry: MemoryAccess) => MemoryAccess, root?: string): Promise<void> {
+async function updateMemoryAccess(page: string, update: (entry: MemoryAccess) => MemoryAccess, root?: string, precondition?: CommitPrecondition): Promise<void> {
   const file = memoryAccessPath(root);
   await withPageLock(file, async () => {
+    precondition?.check();
     const pages = await readMemoryAccess(root);
     pages[page] = update(pages[page] ?? { reads: 0, writes: 0 });
     const kept = Object.entries(pages).sort((a, b) => Math.max(b[1].lastRead ?? 0, b[1].lastWrite ?? 0)
       - Math.max(a[1].lastRead ?? 0, a[1].lastWrite ?? 0) || Number(b[0] === page) - Number(a[0] === page)).slice(0, MAX_MEMORY_ACCESS_PAGES);
+    precondition?.check();
     await fsp.mkdir(path.dirname(file), { recursive: true });
-    await replaceFile(file, `${JSON.stringify({ version: 1, pages: Object.fromEntries(kept) })}\n`, undefined);
+    await replaceFile(file, `${JSON.stringify({ version: 1, pages: Object.fromEntries(kept) })}\n`, undefined, precondition);
   });
 }
 
@@ -579,24 +585,32 @@ async function historyPath(page: string, root: string = getDispatcherMemoryPath(
   return path.dirname(await resolveMemoryPage(`${MEMORY_HISTORY_DIR}/${page}/snapshot.md`, root, true));
 }
 
-async function prunePageHistory(dir: string, now: number): Promise<void> {
+async function prunePageHistory(dir: string, now: number, precondition?: CommitPrecondition): Promise<void> {
   const files = await historyFiles(dir);
   const recent = files.filter((name) => now - Number(name.slice(0, 13)) <= MEMORY_HISTORY_DAYS * DAY_MS);
   const kept = new Set(recent.slice(-MEMORY_HISTORY_VERSIONS));
-  for (const name of files) if (!kept.has(name)) await fsp.rm(path.join(dir, name));
+  for (const name of files) {
+    if (kept.has(name)) continue;
+    precondition?.check();
+    await fsp.rm(path.join(dir, name));
+  }
 }
 
-async function rememberVersion(page: string, text: string, root: string, now: number): Promise<void> {
+async function rememberVersion(page: string, text: string, root: string, now: number, precondition?: CommitPrecondition): Promise<void> {
   if (page.startsWith(`${MEMORY_HISTORY_DIR}/`)) throw new Error('History cannot contain history.');
+  precondition?.check();
   const dir = await historyPath(page, root);
+  precondition?.check();
   const files = await historyFiles(dir);
   const last = files[files.length - 1];
   if (!last || await readIfExists(path.join(dir, last)) !== text) {
     const at = Math.max(Math.floor(now), last ? Number(last.slice(0, 13)) + 1 : 0);
+    precondition?.check();
     await fsp.mkdir(dir, { recursive: true });
-    await replaceFile(path.join(dir, `${String(at).padStart(13, '0')}-${randomBytes(8).toString('hex')}.md`), text, undefined);
+    await replaceFile(path.join(dir, `${String(at).padStart(13, '0')}-${randomBytes(8).toString('hex')}.md`), text, undefined, precondition);
   }
-  await prunePageHistory(dir, now);
+  precondition?.check();
+  await prunePageHistory(dir, now, precondition);
 }
 
 export function pruneMemoryHistory(root: string = getDispatcherMemoryPath(), now: number = Date.now()): Promise<void> {
@@ -677,9 +691,11 @@ export function memoryWrite(
 
 async function memoryWriteNow(
   page: string, content: string | ((previous: string | null) => string), reason: string, root: string, options: MemoryWriteOptions,
+  precondition?: CommitPrecondition,
 ): Promise<string> {
   if (reason.length > 80) throw new Error('Memory write reason is too long.');
   const { resolveMemoryPage, MemoryReadError } = await import('./dispatcher-memory-reader');
+  precondition?.check();
   await fsp.mkdir(root, { recursive: true });
   const file = await resolveMemoryPage(page, root, true);
   const relative = relativeMemoryPage(file, await fsp.realpath(root));
@@ -687,6 +703,7 @@ async function memoryWriteNow(
   if (kind.startsWith(`${MEMORY_HISTORY_DIR}/`)) throw new MemoryReadError('Memory history is read only.');
   if (reason === 'agent tool' && kind.startsWith('archive/')) throw new MemoryReadError('Archived memory is read only.');
   return withPageLock(`write:${file}`, async () => {
+    precondition?.check();
     const previous = await readIfExists(file);
     const text = typeof content === 'function' ? content(previous) : content;
     if (reason === 'agent tool' && kind.startsWith('topics/') && !parseTopicPage(text)) {
@@ -694,6 +711,7 @@ async function memoryWriteNow(
     }
     const stat = previous === null ? null : await fsp.stat(file);
     const now = Date.now();
+    precondition?.check();
     const entry = (await readMemoryAccess(root))[relative];
     const previousStamp = stat && previous !== null ? { mtimeMs: stat.mtimeMs, hash: hashMemory(previous) } : undefined;
     const direct = previousStamp && !sameStamp(entry?.observed ?? entry?.lastClubhouseWrite, previousStamp);
@@ -721,29 +739,32 @@ async function memoryWriteNow(
         next = next.slice(0, start) + boundConflictNotes(next.slice(start));
       }
     } else next = boundConflictNotes(next);
-    if (previous !== null) await rememberVersion(relative, previous, root, now);
+    if (previous !== null) await rememberVersion(relative, previous, root, now, precondition);
     if (next !== previous) {
+      precondition?.check();
       await fsp.mkdir(path.dirname(file), { recursive: true });
       const timestamps = options.timestamps ?? (options.preserveFreshness && stat ? stat : undefined);
       await replaceFile(file, next, undefined, timestamps ? {
-        prepare: async (): Promise<void> => undefined,
-        check: (): void => undefined,
+        prepare: precondition?.prepare ?? (async (): Promise<void> => undefined),
+        check: precondition?.check ?? ((): void => undefined),
+        beforeWrite: precondition?.beforeWrite,
         // Stamp only our staged page, so a later external edit keeps its own freshness.
         staged: (tmpPath): void => {
           fs.utimesSync(tmpPath, timestamps.atimeMs / 1000, timestamps.mtimeMs / 1000);
         },
-      } : undefined);
+      } : precondition);
     }
+    precondition?.check();
     const written = await fsp.stat(file);
     const stamp = { mtimeMs: written.mtimeMs, hash: hashMemory(next) };
-    await rememberVersion(relative, next, root, now + 1);
+    await rememberVersion(relative, next, root, now + 1, precondition);
     await updateMemoryAccess(relative, (current) => ({
       ...current, lastWrite: now, lastWriter: reason === 'agent tool' ? reason : `clubhouse:${reason}`,
       lastClubhouseWrite: stamp, observed: stamp, writes: Math.min(current.writes + 1, Number.MAX_SAFE_INTEGER),
       ...(direct && previousStamp && { lastAgentWrite: entry?.observed ? now
         : relative.startsWith('topics/') ? topicUpdatedAt(parseTopicPage(previous!), previousStamp.mtimeMs, now) : previousStamp.mtimeMs }),
       ...(reason === 'agent tool' && { lastAgentWrite: now }),
-    }), root);
+    }), root, precondition);
     return next;
   });
 }

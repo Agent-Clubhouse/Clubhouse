@@ -19,8 +19,8 @@ const h = vi.hoisted(() => ({
   onMkdir: null as null | ((dir: string) => Promise<void>),
   afterList: null as null | ((dir: string) => Promise<void>),
   onRead: null as null | ((file: string) => void),
-  /** Folders that can't be listed, and paths that can't be looked at. */
-  denied: new Set<string>(),
+  deniedListings: new Set<string>(),
+  deniedStats: new Set<string>(),
 }));
 
 vi.mock('fs/promises', async (importOriginal) => {
@@ -33,11 +33,15 @@ vi.mock('fs/promises', async (importOriginal) => {
     await h.onMkdir?.(String(dir));
     return actual.mkdir(dir, options);
   }) as typeof actual.mkdir;
-  const refuse = (target: unknown) => {
-    if (h.denied.has(String(target))) throw Object.assign(new Error(`EPERM: operation not permitted, '${String(target)}'`), { code: 'EPERM' });
+  const refuse = (target: unknown, denied: Set<string>) => {
+    if (denied.has(String(target))) throw Object.assign(new Error(`EPERM: operation not permitted, '${String(target)}'`), { code: 'EPERM' });
   };
+  const lstat = (async (...args: Parameters<typeof actual.lstat>) => {
+    refuse(args[0], h.deniedStats);
+    return actual.lstat(...args);
+  }) as typeof actual.lstat;
   const readdir = (async (dir: string, options?: object) => {
-    refuse(dir);
+    refuse(dir, h.deniedListings);
     const entries = await actual.readdir(dir, options as never);
     await h.afterList?.(dir);
     return entries;
@@ -46,7 +50,7 @@ vi.mock('fs/promises', async (importOriginal) => {
     h.onRead?.(String(file));
     return actual.readFile(file as never, options as never);
   }) as typeof actual.readFile;
-  return { ...actual, rm, mkdir, readdir, readFile, default: { ...actual, rm, mkdir, readdir, readFile } };
+  return { ...actual, rm, mkdir, lstat, readdir, readFile, default: { ...actual, rm, mkdir, lstat, readdir, readFile } };
 });
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => h.base }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
@@ -150,7 +154,8 @@ afterEach(() => {
   h.onMkdir = null;
   h.onRead = null;
   h.afterList = null;
-  h.denied.clear();
+  h.deniedListings.clear();
+  h.deniedStats.clear();
   vi.restoreAllMocks();
   _setCallLogDepsForTesting(null);
 });
@@ -394,6 +399,23 @@ describe('Forget everything when part of it can\'t be erased', () => {
     expect(failure).toBeInstanceOf(Error);
   });
 
+  it('checks the Dispatcher and fresh memory identities again before removing history', async () => {
+    const dispatcher = inBase('dispatcher');
+    const relocated = inBase('previous-dispatcher');
+    const history = path.join(memory(), 'history', 'keep.txt');
+    vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      await realRename(from, to);
+      if (to !== memoryAccessPath(memory())) return;
+      // The layout save is finishing. Keep a distinct history in the replacement.
+      fs.renameSync(dispatcher, relocated);
+      write(history, 'keep');
+    });
+
+    await expect(forgetEverything()).rejects.toThrow('Dispatcher folder changed');
+    expect(fs.readFileSync(history, 'utf8')).toBe('keep');
+    expect(fs.existsSync(path.join(relocated, 'memory', 'index.md'))).toBe(true);
+  });
+
   it('skips layout when the prior access record survives and still erases other targets', async () => {
     const access = memoryAccessPath(memory());
     const read = vi.fn();
@@ -490,9 +512,12 @@ describe('Forget everything and the save files a crash left', () => {
     for (const link of links) expect(fs.lstatSync(link).isSymbolicLink(), link).toBe(true);
   });
 
-  it('leaves a save that is still under way, which then lands', async () => {
+  it.each(['configured', 'resolved'] as const)('clears stranded saves through an alias while a %s save lands', async (spelling) => {
+    const actual = h.base;
+    h.base += '-alias';
+    fs.symlinkSync(actual, h.base, 'junction');
     const left = leave();
-    const news = getNewsStatePath();
+    const news = spelling === 'configured' ? getNewsStatePath() : path.join(actual, path.basename(getNewsStatePath()));
     let arrived!: () => void;
     let release!: () => void;
     const staged = new Promise<void>((resolve) => { arrived = resolve; });
@@ -505,11 +530,15 @@ describe('Forget everything and the save files a crash left', () => {
     await staged;
     const mine = () => fs.readdirSync(h.base).filter((name) => name.startsWith('.dispatcher-news.json.tmp-'));
     expect(mine()).toHaveLength(3);
-    await forgetEverything();
-    expect(left.filter((file) => fs.existsSync(file))).toEqual([]);
-    expect(mine()).toHaveLength(1);
-    release();
-    await save;
+    try {
+      await forgetEverything();
+      expect(left.filter((file) => fs.existsSync(file))).toEqual([]);
+      expect(mine()).toHaveLength(1);
+      startedOver();
+    } finally {
+      release();
+      await save;
+    }
     expect(mine()).toEqual([]);
     expect(JSON.parse(fs.readFileSync(news, 'utf8'))).toEqual({ held: [], shown: [] });
   });
@@ -629,25 +658,32 @@ describe('Forget everything and the save files a crash left', () => {
   describe('when it can\'t look for them', () => {
     beforeEach(async () => {
       const { lstat, readdir } = fs.promises;
-      const refuse = (target: unknown) => {
-        if (h.denied.has(String(target))) throw Object.assign(new Error(`EPERM: operation not permitted, '${String(target)}'`), { code: 'EPERM' });
+      const refuse = (target: unknown, denied: Set<string>) => {
+        if (denied.has(String(target))) throw Object.assign(new Error(`EPERM: operation not permitted, '${String(target)}'`), { code: 'EPERM' });
       };
-      vi.spyOn(fs.promises, 'lstat').mockImplementation((async (file: fs.PathLike) => { refuse(file); return lstat(file); }) as typeof lstat);
-      vi.spyOn(fs.promises, 'readdir').mockImplementation((async (dir: fs.PathLike) => { refuse(dir); return readdir(dir); }) as unknown as typeof readdir);
+      vi.spyOn(fs.promises, 'lstat').mockImplementation((async (...args: Parameters<typeof lstat>) => {
+        refuse(args[0], h.deniedStats);
+        return lstat(...args);
+      }) as typeof lstat);
+      vi.spyOn(fs.promises, 'readdir').mockImplementation((async (...args: Parameters<typeof readdir>) => {
+        refuse(args[0], h.deniedListings);
+        return readdir(...args);
+      }) as typeof readdir);
       await memoryWrite('topics/t.md', topic(OLD), 'seed');
       for (const dir of ['notes', 'notes-archive', 'notes-archive-2']) write(inBase('dispatcher', dir, 'n.md'), OLD);
       write(callJournalPath(memory()), OLD);
       write(getNewsStatePath(), JSON.stringify({ held: [{ text: OLD, at: 1 }], shown: [] }));
     });
 
-    it.each<[string, () => string, () => string[]]>([
-      ['the base folder can\'t be listed', () => h.base, () => suffixes.map((suffix) => temp(getNewsStatePath(), suffix))],
-      ['the Dispatcher folder can\'t be listed', () => inBase('dispatcher'), () => files().slice(0, 2).flatMap((file) => suffixes.map((suffix) => temp(file, suffix)))],
-      ['one of them can\'t be looked at', () => temp(files()[0], suffixes[0]), () => [temp(files()[0], suffixes[0])]],
-    ])('fails when %s, still erases everything else, and a retry finishes it', async (_name, denied, unseen) => {
+    it.each<[string, 'list' | 'stat', () => string, () => string[]]>([
+      ['the base folder can\'t be listed', 'list', () => h.base, () => suffixes.map((suffix) => temp(getNewsStatePath(), suffix))],
+      ['the Dispatcher folder can\'t be listed', 'list', () => inBase('dispatcher'), () => files().slice(0, 2).flatMap((file) => suffixes.map((suffix) => temp(file, suffix)))],
+      ['one of them can\'t be looked at', 'stat', () => temp(files()[0], suffixes[0]), () => [temp(files()[0], suffixes[0])]],
+    ])('fails when %s, still erases everything else, and a retry finishes it', async (_name, operation, denied, unseen) => {
       leave();
       const before = await forgetScopeFingerprint();
-      h.denied.add(denied());
+      const faults = operation === 'list' ? h.deniedListings : h.deniedStats;
+      faults.add(denied());
       // A failed base listing also prevents a complete damaged-copy scan.
       const present = await forgetScopeFingerprint();
       expect(present).not.toBe(before);
@@ -658,7 +694,22 @@ describe('Forget everything and the save files a crash left', () => {
       expect(oldText().sort()).toEqual(unseen().map((file) => path.relative(h.base, file)).sort());
       startedOver();
 
-      h.denied.clear();
+      faults.clear();
+      await forgetEverything();
+      expect(oldText()).toEqual([]);
+      startedOver();
+    });
+
+    it('refuses to erase anything while the base folder identity cannot be inspected', async () => {
+      leave();
+      const before = oldText().sort();
+      expect(await forgetScopeFingerprint()).toMatch(/^[0-9a-f]{64}$/);
+      // Keep the listing readable while the reset cannot witness the root entry.
+      h.deniedStats.add(h.base);
+      expect(await forgetScopeFingerprint()).toBeNull();
+      await expect(forgetEverything()).rejects.toThrow('EPERM');
+      expect(oldText().sort()).toEqual(before);
+      h.deniedStats.clear();
       await forgetEverything();
       expect(oldText()).toEqual([]);
       startedOver();
@@ -740,11 +791,10 @@ describe('Forget everything and damaged news copies', () => {
     expect(fs.existsSync(keep)).toBe(false);
   });
 
-  it('checks the alias again on unlink retry and a new reset uses the new mapping', async () => {
+  it.each(['dispatcher-news.json.corrupt-4242-0', '.dispatcher-news.json.tmp-4242-7'])('checks the alias again on unlink retry for %s', async (name) => {
     const original = h.base;
     const alias = original + '-alias';
     const replacement = original + '-replacement';
-    const name = 'dispatcher-news.json.corrupt-4242-0';
     const first = path.join(original, name);
     const second = path.join(replacement, name);
     write(first, OLD);

@@ -26,14 +26,14 @@
  * on its memory page, so the next card sync asks it again (#3041).
  */
 import { createHash } from 'crypto';
-import { lstatSync, statSync, type Stats } from 'fs';
+import { lstatSync, mkdirSync, statSync, type Stats } from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { cleanupFileIdentity, removeCleanupFile, removeStrandedTempFile, strandedTempFiles, verifyCleanupParent } from '../../util/atomic-file';
+import { cleanupFileIdentity, removeCleanupFile, strandedTempFiles, verifyCleanupParent } from '../../util/atomic-file';
 import { DEFAULT_SET_ASIDE_ATTEMPTS } from '../../util/state-file-backup';
 import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
-import { dispatcherDirectoryExists, getDispatcherMemoryPath, getDispatcherNotesPath, getDispatcherPath } from './dispatcher-paths';
+import { getDispatcherMemoryPath, getDispatcherNotesPath, getDispatcherPath } from './dispatcher-paths';
 import { ensureMemoryLayout, MEMORY_HISTORY_DIR, memoryAccessPath } from './dispatcher-memory';
 import { withMemoryReset } from './dispatcher-memory-gate';
 import { listNotesArchives } from './dispatcher-memory-migration';
@@ -66,9 +66,10 @@ export function getForgetGeneration(): number {
   return forgetGeneration;
 }
 
+// A boolean discriminant keeps absent and witnessed roots distinct without strictNullChecks.
 type NewsRoot = { readonly configured: string } & (
-  | { readonly resolved: string; readonly entry: Stats; readonly parent: Stats }
-  | { readonly resolved: null }
+  | { readonly present: true; readonly resolved: string; readonly entry: Stats; readonly parent: Stats }
+  | { readonly present: false; readonly resolved: null }
 );
 
 async function rootEntry(configured: string): Promise<Stats | null> {
@@ -86,7 +87,7 @@ const rootChanged = () => new Error('The Clubhouse folder parent changed during 
 
 async function verifyNewsRoot(root: NewsRoot): Promise<void> {
   const entry = await rootEntry(root.configured);
-  if (root.resolved === null) {
+  if (root.present === false) {
     if (!entry) return;
   } else if (entry && sameEntry(entry, root.entry)) {
     const target = await fsp.stat(root.configured);
@@ -102,7 +103,7 @@ async function verifyNewsRoot(root: NewsRoot): Promise<void> {
 function newsRootStillMapped(root: NewsRoot): boolean {
   try {
     const entry = lstatSync(root.configured, { throwIfNoEntry: false });
-    if (root.resolved === null) return entry === undefined;
+    if (root.present === false) return entry === undefined;
     if (!entry || !sameEntry(entry, root.entry)) return false;
     const target = statSync(root.configured);
     const parent = lstatSync(root.resolved);
@@ -116,13 +117,39 @@ function newsRootStillMapped(root: NewsRoot): boolean {
 
 async function resolveNewsRoot(configured = path.dirname(getNewsStatePath())): Promise<NewsRoot> {
   const entry = await rootEntry(configured);
-  if (!entry) return { configured, resolved: null };
+  if (!entry) return { configured, present: false, resolved: null };
   // Only the configured app data directory may resolve through a link.
   const resolved = await fsp.realpath(configured);
   const parent = await fsp.lstat(resolved);
-  const root = { configured, resolved, entry, parent };
+  const root: NewsRoot = { configured, present: true, resolved, entry, parent };
   await verifyNewsRoot(root);
   return root;
+}
+
+function anchored(root: NewsRoot, file: string): string {
+  return root.present === false ? file : path.join(root.resolved, path.relative(root.configured, file));
+}
+
+function assertRootNow(root: NewsRoot): void {
+  if (!newsRootStillMapped(root)) throw rootChanged();
+}
+
+const dispatcherChanged = () => new Error('The Dispatcher folder changed during the reset.');
+
+function assertDispatcherNow(root: NewsRoot, dispatcher: Stats | null): void {
+  assertRootNow(root);
+  const current = lstatSync(anchored(root, getDispatcherPath()), { throwIfNoEntry: false });
+  if (dispatcher === null ? current !== undefined : !current?.isDirectory() || !sameEntry(current, dispatcher)) {
+    throw dispatcherChanged();
+  }
+}
+
+async function witnessDispatcher(root: NewsRoot): Promise<Stats | null> {
+  assertRootNow(root);
+  const entry = await rootEntry(anchored(root, getDispatcherPath()));
+  if (entry && !entry.isDirectory()) throw new Error('The Dispatcher folder must be a directory.');
+  assertDispatcherNow(root, entry);
+  return entry;
 }
 
 interface DamagedNewsCopy {
@@ -130,11 +157,17 @@ interface DamagedNewsCopy {
   readonly identity: string;
 }
 
+interface StrandedSave extends DamagedNewsCopy {
+  readonly configuredTemp: string;
+  readonly inDispatcher: boolean;
+}
+
 interface ForgetPlan {
   readonly fingerprint: string;
   readonly root: NewsRoot;
+  readonly dispatcher: Stats | null;
   readonly targets: readonly string[];
-  readonly stranded: readonly string[];
+  readonly stranded: readonly StrandedSave[];
   readonly copies: readonly DamagedNewsCopy[];
   readonly errors: readonly unknown[];
 }
@@ -198,25 +231,42 @@ async function damagedNewsCopies(root: NewsRoot, note: (where: string, error: un
  * Never rejects: a place that couldn't be looked in is in `unreadable`, and
  * everything else is still listed, so it doesn't keep the rest from being erased.
  */
-async function forgetTargets() {
+async function forgetTargets(root: NewsRoot, dispatcher: Stats | null | undefined) {
   const memory = getDispatcherMemoryPath();
   const access = memoryAccessPath(memory);
   const journal = callJournalPath(memory);
   const targets: string[] = [];
-  const stranded: string[] = [];
+  const stranded: StrandedSave[] = [];
   const unreadable: Array<{ path: string; error: unknown }> = [];
   const note = (where: string, error: unknown) => { unreadable.push({ path: where, error }); };
+  const scan = (configuredFile: string, inDispatcher: boolean) => strandedTempFiles(anchored(root, configuredFile), note, {
+    configuredFile,
+    capture: (file, stat) => {
+      const configuredTemp = path.join(path.dirname(configuredFile), path.basename(file));
+      stranded.push(Object.freeze({ file, configuredTemp, inDispatcher, identity: cleanupFileIdentity(stat) }));
+    },
+  });
   try {
-    if (await dispatcherDirectoryExists()) {
+    if (dispatcher) {
+      assertDispatcherNow(root, dispatcher);
       targets.push(memory, access, journal, getDispatcherNotesPath());
       targets.push(...await listNotesArchives(undefined, note));
-      for (const file of [journal, access]) stranded.push(...await strandedTempFiles(file, note));
+      for (const file of [journal, access]) {
+        assertDispatcherNow(root, dispatcher);
+        await scan(file, true);
+      }
     }
   } catch (err) {
     // telemetry-exempt: the caller treats the Dispatcher targets as unreadable.
     note(getDispatcherPath(), err);
   }
-  stranded.push(...await strandedTempFiles(getNewsStatePath(), note));
+  try {
+    assertRootNow(root);
+    if (root.present === true) await scan(getNewsStatePath(), false);
+  } catch (err) {
+    // telemetry-exempt: the reset reports a changed mapping.
+    note(root.configured, err);
+  }
   return { targets, stranded, unreadable };
 }
 
@@ -231,15 +281,18 @@ async function forgetTargets() {
  */
 async function sampleForgetPlan<T>(accept: (plan: ForgetPlan | null) => T): Promise<T> {
   let root: NewsRoot;
+  let dispatcher: Stats | null;
   try {
     root = await resolveNewsRoot();
+    dispatcher = await witnessDispatcher(root);
+    assertDispatcherNow(root, dispatcher);
   } catch {
     // telemetry-exempt: no confirmation is available without a trustworthy root.
     return accept(null);
   }
   // Start loading news now so a transient read failure can be retried after the walk.
   heldNews();
-  const { targets, stranded, unreadable } = await forgetTargets();
+  const { targets, stranded, unreadable } = await forgetTargets(root, dispatcher);
   const hash = createHash('sha256');
   const add = (...parts: unknown[]) => hash.update(JSON.stringify(parts)).update('\n');
   const walk = async (target: string, full: string): Promise<void> => {
@@ -262,9 +315,18 @@ async function sampleForgetPlan<T>(accept: (plan: ForgetPlan | null) => T): Prom
     add('dir', target, path.relative(target, full), stat.mtimeMs, stat.ctimeMs, names.length);
     for (const name of names) await walk(target, path.join(full, name));
   };
-  for (const target of [...targets, ...stranded]) await walk(target, target);
+  for (const target of targets) {
+    try {
+      assertDispatcherNow(root, dispatcher);
+    } catch {
+      // telemetry-exempt: the original scope can no longer be inspected.
+      return accept(null);
+    }
+    await walk(target, target);
+  }
 
   // Finish all reads that can set damaged news aside before listing copies.
+  if (!newsRootStillMapped(root)) return accept(null);
   heldNews();
   const wasLoaded = cachedHeldNews().loaded;
   let scanFailed = false;
@@ -279,14 +341,23 @@ async function sampleForgetPlan<T>(accept: (plan: ForgetPlan | null) => T): Prom
   if (!scanFailed && !wasLoaded && cachedHeldNews().loaded) copies = await listCopies();
   const { loaded, held } = cachedHeldNews();
   if (!loaded || scanFailed) return accept(null);
-  add('root', root.configured, root.resolved, root.resolved === null ? null
+  add('root', root.configured, root.resolved, root.present === false ? null
     : [root.entry.dev, root.entry.ino, root.parent.dev, root.parent.ino]);
+  try {
+    assertDispatcherNow(root, dispatcher);
+  } catch {
+    // telemetry-exempt: a changed directory invalidates the sample.
+    return accept(null);
+  }
+  add('dispatcher', dispatcher && [dispatcher.dev, dispatcher.ino]);
+  for (const { file, identity } of stranded) add('stranded', file, identity);
   for (const { file, identity } of copies) add('damaged', file, identity);
   for (const { path: where, error } of unreadable) add('unreadable', where, (error as NodeJS.ErrnoException)?.code ?? null);
   add('held', held);
   return accept(Object.freeze({
     fingerprint: hash.digest('hex'),
     root,
+    dispatcher,
     targets: Object.freeze(targets),
     stranded: Object.freeze(stranded),
     copies: Object.freeze(copies),
@@ -336,7 +407,12 @@ export async function forgetEverything(
         return sampleForgetPlan((current) => {
           confirmed.assertCurrent(current?.fingerprint ?? null);
           confirmed.assertAuthorized();
-          if (!newsRootStillMapped(confirmed.plan.root)) confirmed.rejectBusy();
+          try {
+            assertDispatcherNow(confirmed.plan.root, confirmed.plan.dispatcher);
+          } catch {
+            // telemetry-exempt: the confirmation cannot authorize the changed scope.
+            confirmed.rejectBusy();
+          }
           begin();
           forgetJournal(cutoff);
           return eraseAll(memory, failures, confirmed.plan.root, confirmed.plan);
@@ -377,8 +453,8 @@ export async function forgetEverything(
   return { removed, heldNews };
 }
 
-async function collectForgetTargets(root: NewsRoot) {
-  const { targets, stranded, unreadable } = await forgetTargets();
+async function collectForgetTargets(root: NewsRoot, dispatcher: Stats | null | undefined) {
+  const { targets, stranded, unreadable } = await forgetTargets(root, dispatcher);
   const copies = await damagedNewsCopies(root, (where, error) => { unreadable.push({ path: where, error }); });
   return { targets, stranded, copies, errors: unreadable.map(({ error }) => error) };
 }
@@ -391,14 +467,24 @@ async function eraseAll(
   plan?: ForgetPlan,
 ): Promise<ForgetEverythingResult> {
   const assertRoot = () => verifyNewsRoot(root);
-  const anchored = (file: string) => root.resolved === null
-    ? file : path.join(root.resolved, path.relative(root.configured, file));
-  const assertRootNow = () => {
-    if (!newsRootStillMapped(root)) throw rootChanged();
+  let dispatcher = plan?.dispatcher;
+  if (!plan) {
+    await assertRoot();
+    try {
+      dispatcher = await witnessDispatcher(root);
+    } catch (err) {
+      // telemetry-exempt: independent news cleanup can still run.
+      failures.push(err);
+    }
+  }
+  const assertScopeNow = (inDispatcher: boolean) => {
+    if (inDispatcher) {
+      if (dispatcher === undefined) throw dispatcherChanged();
+      assertDispatcherNow(root, dispatcher);
+    } else {
+      assertRootNow(root);
+    }
   };
-  if (!plan) await assertRoot();
-  const dispatcher = getDispatcherPath();
-  const canInspect = async (target: string) => path.dirname(target) !== dispatcher || await dispatcherDirectoryExists();
   const attempt = async (step: () => Promise<void>): Promise<void> => {
     try {
       await step();
@@ -411,33 +497,39 @@ async function eraseAll(
   let heldNews = 0;
   // Phones already confirmed a loaded news state. On desktop, finish loading
   // and saving news before listing copies so any file set aside is included.
-  await attempt(async () => { heldNews = await forgetHeldNews(); });
+  await attempt(async () => {
+    assertRootNow(root);
+    heldNews = await forgetHeldNews();
+  });
   await attempt(async () => {
     await assertRoot();
-    const { targets, stranded, copies, errors } = plan ?? await collectForgetTargets(root);
+    const { targets, stranded, copies, errors } = plan ?? await collectForgetTargets(root, dispatcher);
     for (const target of targets) {
       await attempt(async () => {
         await assertRoot();
-        if (!await canInspect(target) || !await exists(target)) return;
-        assertRootNow();
-        await erase(anchored(target));
+        assertScopeNow(true);
+        const file = anchored(root, target);
+        if (!await exists(file)) return;
+        assertScopeNow(true);
+        await erase(file);
         removed++;
       });
     }
-    for (const file of stranded) {
+    for (const { file, identity, configuredTemp, inDispatcher } of stranded) {
       await attempt(async () => {
-        await assertRoot();
-        if (!await canInspect(file)) return;
-        assertRootNow();
-        await removeStrandedTempFile(file);
-        removed++;
+        const parent = inDispatcher ? dispatcher : root.present === false ? null : root.parent;
+        if (!parent) throw dispatcherChanged();
+        assertScopeNow(inDispatcher);
+        if (await removeCleanupFile(file, parent, {
+          expected: identity, configuredTemp, beforeUnlink: () => assertScopeNow(inDispatcher),
+        })) removed++;
       });
     }
-    if (root.resolved !== null) {
+    if (root.present === true) {
       const { parent } = root;
       for (const { file, identity } of copies) {
         await attempt(async () => {
-          if (await removeCleanupFile(file, parent, { requireSingleLink: true, expected: identity, beforeUnlink: assertRootNow })) removed++;
+          if (await removeCleanupFile(file, parent, { requireSingleLink: true, expected: identity, beforeUnlink: () => assertRootNow(root) })) removed++;
         });
       }
     }
@@ -447,53 +539,57 @@ async function eraseAll(
   // Read again, from disk: only what is really gone counts as forgotten.
   await attempt(async () => {
     await assertRoot();
-    const { targets, stranded, copies, errors } = await collectForgetTargets(root);
+    const { targets, stranded, copies, errors } = await collectForgetTargets(root, dispatcher);
     failures.push(...errors);
-    for (const target of [...targets, ...stranded, ...copies.map(({ file }) => file)]) {
-      if (await canInspect(target) && await exists(target)) throw new Error(`Some of the Dispatcher's memory is still there: ${path.basename(target)}`);
+    for (const target of [...targets.map((file) => anchored(root, file)), ...stranded.map(({ file }) => file), ...copies.map(({ file }) => file)]) {
+      if (await exists(target)) throw new Error(`Some of the Dispatcher's memory is still there: ${path.basename(target)}`);
     }
   });
   await attempt(async () => {
-    await assertRoot();
-    if (!await dispatcherDirectoryExists()) {
-      if (root.resolved === null) {
-        await fsp.mkdir(path.dirname(root.configured), { recursive: true });
-        await fsp.mkdir(root.configured);
-        const created = await resolveNewsRoot(root.configured);
-        if (created.resolved === null || !created.entry.isDirectory()) throw rootChanged();
-        root = created;
-      }
-      await assertRoot();
-      await fsp.mkdir(dispatcher);
+    assertScopeNow(true);
+    if (root.present === false) {
+      await fsp.mkdir(path.dirname(root.configured), { recursive: true });
+      assertScopeNow(true);
+      mkdirSync(root.configured);
+      const parent = lstatSync(root.configured);
+      const resolved = await fsp.realpath(root.configured);
+      if (!parent.isDirectory()) throw rootChanged();
+      root = { configured: root.configured, present: true, resolved, entry: parent, parent };
+      assertScopeNow(true);
     }
-    const access = memoryAccessPath(memory);
-    if (await exists(memory) || await exists(access)) throw new Error('Some of the Dispatcher\'s memory is still there.');
+    const directory = anchored(root, getDispatcherPath());
+    if (dispatcher === null) {
+      mkdirSync(directory);
+      dispatcher = lstatSync(directory);
+      assertScopeNow(true);
+    }
+    const layout = anchored(root, memory);
+    const access = memoryAccessPath(layout);
+    if (await exists(layout) || await exists(access)) throw new Error("Some of the Dispatcher's memory is still there.");
     // An exclusive mkdir prevents reusing a path that appeared after the absence check.
-    await assertRoot();
-    await fsp.mkdir(memory);
-    const fresh = await fsp.lstat(memory);
-    if (!fresh.isDirectory()) throw new Error('The new memory folder must be a directory.');
-    if (!await dispatcherDirectoryExists()) throw new Error('The Dispatcher folder is missing.');
-    await assertRoot();
-    await attempt(async () => { await ensureMemoryLayout(memory); });
-    // Writing the fresh index can leave a version and an access entry of its own.
-    if (!await dispatcherDirectoryExists()) throw new Error('The Dispatcher folder is missing.');
-    const current = await fsp.lstat(memory);
-    if (!current.isDirectory() || current.dev !== fresh.dev || current.ino !== fresh.ino) {
-      throw new Error('The new memory folder changed during the reset.');
-    }
-    await attempt(async () => {
-      await assertRoot();
-      await erase(anchored(path.join(memory, MEMORY_HISTORY_DIR)));
-    });
-    await attempt(async () => {
-      if (await dispatcherDirectoryExists()) {
-        await assertRoot();
-        await erase(anchored(access));
+    assertScopeNow(true);
+    mkdirSync(layout);
+    const fresh = lstatSync(layout);
+    const assertLayoutNow = () => {
+      assertScopeNow(true);
+      const current = lstatSync(layout, { throwIfNoEntry: false });
+      if (!fresh.isDirectory() || !current?.isDirectory() || !sameEntry(current, fresh)) {
+        throw new Error('The new memory folder changed during the reset.');
       }
+    };
+    await attempt(async () => {
+      assertLayoutNow();
+      await ensureMemoryLayout(layout, { prepare: async () => {}, check: assertLayoutNow, beforeWrite: assertLayoutNow });
     });
+    // Writing the fresh index can leave a version and an access entry of its own.
+    for (const file of [path.join(layout, MEMORY_HISTORY_DIR), access]) {
+      await attempt(async () => {
+        assertLayoutNow();
+        await erase(file);
+      });
+    }
   });
   if (failures.length > 0) throw failures[0];
-  await assertRoot();
+  assertScopeNow(true);
   return { removed, heldNews };
 }

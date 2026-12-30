@@ -48,7 +48,10 @@ const liveTempFiles = new Map<string, true | Promise<boolean>>();
  * Never rejects: a folder that can't be read, or a matching file that can't be
  * looked at, goes to `unreadable`, and the rest is still returned.
  */
-export async function strandedTempFiles(filePath: string, unreadable: (path: string, error: unknown) => void): Promise<string[]> {
+export async function strandedTempFiles(
+  filePath: string, unreadable: (path: string, error: unknown) => void,
+  options: { configuredFile?: string; capture?: (file: string, stat: fs.Stats) => void } = {},
+): Promise<string[]> {
   const prefix = path.basename(tempPrefix(filePath));
   let names: string[];
   try {
@@ -63,29 +66,23 @@ export async function strandedTempFiles(filePath: string, unreadable: (path: str
     if (!name.startsWith(prefix) || !/^[1-9]\d*-[1-9]\d*$/.test(name.slice(prefix.length))) continue;
     const file = path.join(path.dirname(filePath), name);
     try {
-      if (await isStranded(file)) found.push(file);
+      const stat = await fs.promises.lstat(file);
+      if (!stat.isFile()) continue;
+      const configured = options.configuredFile && path.join(path.dirname(options.configuredFile), name);
+      if (await liveTempFiles.get(file) || (configured && await liveTempFiles.get(configured))) continue;
+      options.capture?.(file, stat);
+      found.push(file);
     } catch (err) {
       // telemetry-exempt: handed to the caller, which decides what it means
-      unreadable(file, err);
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') unreadable(file, err);
     }
   }
   return found;
 }
 
-async function isOrdinaryFile(file: string, requireSingleLink = false, expected?: CleanupFileIdentity): Promise<boolean> {
-  try {
-    const stat = await fs.promises.lstat(file);
-    return stat.isFile() && (!requireSingleLink || stat.nlink === 1)
-      && (!expected || cleanupFileIdentity(stat) === expected);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    throw err;
-  }
-}
-
-async function isStranded(file: string): Promise<boolean> {
-  if (!await isOrdinaryFile(file)) return false;
-  return !await liveTempFiles.get(file);
+function isOrdinaryFile(stat: fs.Stats | undefined, options: CleanupOptions): boolean {
+  return !!stat?.isFile() && (!options.requireSingleLink || stat.nlink === 1)
+    && (options.expected === undefined || cleanupFileIdentity(stat) === options.expected);
 }
 
 const STRANDED_RETRIES = 5;
@@ -101,7 +98,10 @@ export async function removeStrandedTempFile(file: string): Promise<void> {
 }
 
 export async function verifyCleanupParent(directory: string, parent: fs.Stats): Promise<void> {
-  const current = await fs.promises.lstat(directory);
+  assertCleanupParent(await fs.promises.lstat(directory), parent);
+}
+
+function assertCleanupParent(current: fs.Stats, parent: fs.Stats): void {
   if (!current.isDirectory() || current.dev !== parent.dev || current.ino !== parent.ino) {
     throw new Error('Cleanup file parent changed during cleanup.');
   }
@@ -114,24 +114,37 @@ export function cleanupFileIdentity(stat: fs.Stats): CleanupFileIdentity {
   return JSON.stringify([stat.dev, stat.ino, stat.mode, stat.nlink, stat.size, stat.mtimeMs, stat.ctimeMs, stat.birthtimeMs]);
 }
 
+interface CleanupOptions {
+  requireSingleLink?: boolean;
+  expected?: CleanupFileIdentity;
+  beforeUnlink?: () => void;
+  /** Another spelling of the same temp path, used by the configured save. */
+  configuredTemp?: string;
+}
+
 /**
  * Apply the same cleanup checks to a file found in a previously verified directory.
  * A caller with a configured directory alias can recheck its mapping before each unlink.
  */
-export async function removeCleanupFile(file: string, parent: fs.Stats, options: { requireSingleLink?: boolean; expected?: CleanupFileIdentity; beforeUnlink?: () => void } = {}): Promise<boolean> {
+export async function removeCleanupFile(file: string, parent: fs.Stats, options: CleanupOptions = {}): Promise<boolean> {
   const directory = path.dirname(file);
   if (!parent.isDirectory()) throw new Error('Cleanup file parent must be a directory.');
   for (let attempt = 0; ; attempt++) {
     let checkingParent = false;
     try {
-      const ordinary = await isOrdinaryFile(file, options.requireSingleLink, options.expected);
+      let stat: fs.Stats | undefined;
+      try {
+        stat = await fs.promises.lstat(file);
+      } catch (err) {
+        // telemetry-exempt: a missing leaf still requires checking the parent.
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
       checkingParent = true;
       await verifyCleanupParent(directory, parent);
+      assertCleanupParent(fs.lstatSync(directory), parent);
       checkingParent = false;
-      if (!ordinary) return false;
-      // The leaf can change while the parent is being checked.
-      if (options.expected !== undefined && !await isOrdinaryFile(file, options.requireSingleLink, options.expected)) return false;
-      if (liveTempFiles.has(file)) return false;
+      if (!isOrdinaryFile(stat, options) || !isOrdinaryFile(fs.lstatSync(file, { throwIfNoEntry: false }), options)) return false;
+      if (liveTempFiles.has(file) || (options.configuredTemp && liveTempFiles.has(options.configuredTemp))) return false;
       checkingParent = true;
       options.beforeUnlink?.();
       checkingParent = false;

@@ -437,7 +437,7 @@ describe('Remote Dispatcher page inside regular Settings (#4700)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: label }));
     if (action === 'forgetEverything') {
-      expect(screen.getByText(/damaged copies of its held-news file\. This cannot be undone/)).toBeInTheDocument();
+      expect(screen.getByText(/damaged copies of its held-news file that are ordinary files with a single link\. This cannot be undone/)).toBeInTheDocument();
     }
     const refreshed = dispatcherData();
     refreshed.identity.name.value = 'Refreshed host name';

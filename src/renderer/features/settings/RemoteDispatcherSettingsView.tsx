@@ -406,7 +406,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
         title={confirm?.action === 'clearChat' ? 'Clear this Dispatcher chat?' : 'Forget this Dispatcher memory?'}
         description={confirm?.action === 'clearChat'
           ? 'The host starts a new chat. Its memory and agents stay.'
-          : 'The host removes its Dispatcher memory, held news and damaged copies of its held-news file. This cannot be undone.'}
+          : 'The host removes Dispatcher memory, news waiting for the next check-in and damaged copies of its held-news file that are ordinary files with a single link. This cannot be undone. Agents, connections, Actions, settings and chat stay.'}
         confirmLabel={confirm?.action === 'clearChat' ? 'Clear chat' : 'Forget everything'}
         onCancel={() => setConfirm(null)}
         onConfirm={runConfirmed}

@@ -14,7 +14,8 @@ import * as path from 'path';
 
 const h = vi.hoisted(() => ({
   base: '', enabled: false, switches: 0, newsReadFailures: 0,
-  denied: null as string | null,
+  deniedListing: null as string | null,
+  deniedStat: null as string | null,
   onRm: null as null | ((target: string) => Promise<void>),
 }));
 
@@ -33,16 +34,16 @@ vi.mock('fs', async (importOriginal) => {
 vi.mock('fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs/promises')>();
   const rm: typeof actual.rm = async (target, options) => { await h.onRm?.(String(target)); await actual.rm(target, options); };
-  const check = (target: unknown) => {
-    if (target === h.denied) throw Object.assign(new Error('Cannot inspect target'), { code: 'EIO' });
+  const check = (target: unknown, denied: string | null) => {
+    if (target === denied) throw Object.assign(new Error('Cannot inspect target'), { code: 'EIO' });
   };
-  const lstat = (async (target: fs.PathLike) => {
-    check(target);
-    return actual.lstat(target);
+  const lstat = (async (...args: Parameters<typeof actual.lstat>) => {
+    check(args[0], h.deniedStat);
+    return actual.lstat(...args);
   }) as typeof actual.lstat;
-  const readdir = (async (target: fs.PathLike) => {
-    check(target);
-    return actual.readdir(target);
+  const readdir = (async (...args: Parameters<typeof actual.readdir>) => {
+    check(args[0], h.deniedListing);
+    return actual.readdir(...args);
   }) as typeof actual.readdir;
   return { ...actual, rm, lstat, readdir, default: { ...actual, rm, lstat, readdir } };
 });
@@ -75,7 +76,7 @@ import { clearDispatcherChat } from './dispatcher/dispatcher-clear-chat';
 import { _resetDispatcherNewsForTesting, _whenNewsSavedForTesting, heldNews } from './dispatcher/dispatcher-news';
 import { DEFAULT_INDEX, writeRemoteDispatcherCard } from './dispatcher/dispatcher-memory';
 import { withMemoryWork } from './dispatcher/dispatcher-memory-gate';
-import { _setRenameSleepForTesting } from '../util/atomic-file';
+import { _setRenameSleepForTesting, replaceFile } from '../util/atomic-file';
 import { MobileControlError } from './mobile-control';
 import { getDispatcherMemoryPath } from './dispatcher/dispatcher-paths';
 
@@ -112,7 +113,7 @@ function intact(): void {
 }
 
 beforeEach(async () => {
-  h.enabled = false; h.switches = 0; h.onRm = null; h.newsReadFailures = 0; h.denied = null;
+  h.enabled = false; h.switches = 0; h.onRm = null; h.newsReadFailures = 0; h.deniedListing = null; h.deniedStat = null;
   await _resetDispatcherNewsForTesting();
   fs.rmSync(top, { recursive: true, force: true });
   h.base = base;
@@ -302,7 +303,8 @@ describe('phone confirmation for damaged news copies', () => {
       return settings.forgetEverything.expectedState;
     };
     const token = (await read())!;
-    h.denied = failListing ? h.base : copy();
+    if (failListing) h.deniedListing = h.base;
+    else h.deniedStat = copy();
     expect(await read()).toBeNull();
     if (enabled) {
       const settings = (await buildDispatcherSettings(PHONE))!;
@@ -318,7 +320,8 @@ describe('phone confirmation for damaged news copies', () => {
 
     // Scope changes while inspection is unavailable. Recovery requires a new confirmation.
     write(copy(), 'changed and recovered');
-    h.denied = null;
+    h.deniedListing = null;
+    h.deniedStat = null;
     await expect(forgetDispatcherFromPhone(token, PHONE, allow)).rejects.toMatchObject({ code: 'stale_state' });
     expect(await forgetDispatcherFromPhone((await read())!, PHONE, allow)).toEqual({ removed: 4, heldNews: 1 });
     expect(fs.existsSync(copy())).toBe(false);
@@ -343,7 +346,7 @@ describe('phone confirmation for damaged news copies', () => {
     try {
       expect(saved).toBe(false);
       if (change === 'copy arrives') write(copy(), 'arrived during reset');
-      if (change === 'scan fails') h.denied = h.base;
+      if (change === 'scan fails') h.deniedListing = h.base;
       if (change === 'permissions revoked') authorize.mockImplementation(() => { throw new MobileControlError('authorization_revoked', 403); });
       if (change === 'switch changes') { h.enabled = true; h.switches++; }
       if (change !== 'scan fails') {
@@ -355,7 +358,7 @@ describe('phone confirmation for damaged news copies', () => {
       await Promise.all([expected, waitingSave]);
     }
     expect(saved).toBe(true);
-    h.denied = null;
+    h.deniedListing = null;
     intact();
     if (change === 'copy arrives') expect(fs.readFileSync(copy(), 'utf8')).toBe('arrived during reset');
     expect(await forgetDispatcherFromPhone(await offToken(), PHONE, allow)).toEqual({
@@ -438,6 +441,115 @@ describe('phone reset through the configured data-directory alias', () => {
   const tokenFor = async () => h.enabled
     ? (await buildDispatcherSettings(PHONE))!.forgetEverything.expectedState
     : (await buildForgetConfirmation(PHONE))!.expectedState;
+
+  const stranded = '.dispatcher-news.json.tmp-4242-7';
+
+  it.each([false, true])('clears a stranded save through the alias with Dispatcher enabled: %s', async (enabled) => {
+    h.enabled = enabled;
+    link(base);
+    h.base = alias;
+    write(inBase(stranded), 'interrupted');
+    const token = await tokenFor();
+    expect(token).toMatch(/^[0-9a-f]{64}$/);
+
+    await forgetDispatcherFromPhone(token!, PHONE, allow);
+    expect(fs.existsSync(path.join(base, stranded))).toBe(false);
+    expect(fs.readFileSync(path.join(memory(), 'index.md'), 'utf8')).toBe(DEFAULT_INDEX);
+    await expect(forgetDispatcherFromPhone(token!, PHONE, allow)).rejects.toMatchObject({ code: 'stale_state' });
+  });
+
+  it.each([false, true])('preserves an active configured-path save with Dispatcher enabled: %s', async (enabled) => {
+    h.enabled = enabled;
+    link(base);
+    h.base = alias;
+    await holdNews([]);
+    write(inBase(stranded), 'interrupted');
+    let arrived!: (file: string) => void;
+    let release!: () => void;
+    const staged = new Promise<string>((resolve) => { arrived = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const rename = fs.promises.rename;
+    const spy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (to === newsFile()) { arrived(String(from)); await held; }
+      await rename(from, to);
+    });
+    const save = replaceFile(newsFile(), JSON.stringify({ held: [], shown: [] }), undefined);
+    try {
+      const live = await staged;
+      await forgetDispatcherFromPhone((await tokenFor())!, PHONE, allow);
+      expect(fs.existsSync(live)).toBe(true);
+      expect(fs.existsSync(inBase(stranded))).toBe(false);
+    } finally {
+      release();
+      await save;
+      spy.mockRestore();
+    }
+  });
+
+  it.each(['before unlink', 'during retry'])('keeps a replacement stranded file %s', async (stage) => {
+    link(base);
+    h.base = alias;
+    const file = path.join(base, stranded);
+    const moved = path.join(base, 'moved-save');
+    write(file, 'original');
+    const token = await tokenFor();
+    const replace = () => {
+      fs.renameSync(file, moved);
+      write(file, 'replacement');
+    };
+    const unlink = fs.promises.unlink;
+    let attempts = 0;
+    const spy = vi.spyOn(fs.promises, 'unlink').mockImplementation(async (candidate) => {
+      if (candidate === file && ++attempts === 1 && stage === 'during retry') {
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      await unlink(candidate);
+    });
+    const restoreSleep = _setRenameSleepForTesting(async () => { replace(); });
+    if (stage === 'before unlink') {
+      h.onRm = async (target) => { if (target === path.join(base, 'dispatcher', 'memory')) replace(); };
+    }
+    try {
+      await expect(forgetDispatcherFromPhone(token!, PHONE, allow)).rejects.toThrow('still there');
+      expect(attempts).toBe(stage === 'during retry' ? 1 : 0);
+      expect(fs.readFileSync(file, 'utf8')).toBe('replacement');
+      expect(fs.readFileSync(moved, 'utf8')).toBe('original');
+    } finally {
+      restoreSleep();
+      spy.mockRestore();
+    }
+  });
+
+  it.each([false, true])('refuses a Dispatcher replacement at authorization with Dispatcher enabled: %s', async (enabled) => {
+    h.enabled = enabled;
+    link(base);
+    h.base = alias;
+    const directory = path.join(base, 'dispatcher');
+    const previous = path.join(base, 'previous');
+    const token = await tokenFor();
+    const authorize = vi.fn(allow).mockImplementationOnce(allow).mockImplementationOnce(() => {
+      fs.renameSync(directory, previous);
+      write(path.join(directory, 'memory', 'index.md'), 'keep');
+    });
+
+    await expect(forgetDispatcherFromPhone(token!, PHONE, authorize)).rejects.toMatchObject({ code: 'stale_state' });
+    expect(authorize).toHaveBeenCalledTimes(2);
+    expect(fs.readFileSync(path.join(directory, 'memory', 'index.md'), 'utf8')).toBe('keep');
+    expect(fs.readFileSync(path.join(previous, 'memory', 'index.md'), 'utf8')).toBe('# Index\n');
+    expect(heldNews()).toHaveLength(1);
+  });
+
+  it('binds an otherwise empty Dispatcher folder to the phone confirmation', async () => {
+    const directory = inBase('dispatcher');
+    fs.rmSync(directory, { recursive: true });
+    fs.mkdirSync(directory);
+    const token = await tokenFor();
+    fs.renameSync(directory, inBase('previous'));
+    fs.mkdirSync(directory);
+
+    await expect(forgetDispatcherFromPhone(token!, PHONE, allow)).rejects.toMatchObject({ code: 'stale_state' });
+    expect(fs.readdirSync(directory)).toEqual([]);
+  });
 
   it.each([false, true])('works with Dispatcher enabled: %s and requires a fresh token after a switch', async (enabled) => {
     h.enabled = enabled;
