@@ -12,7 +12,33 @@ export type PanelSurface = typeof PANEL_SURFACES[number] | `plugin:${string}`;
 export interface AgentPanelScope { hostId: string; projectId: string; agentId: string; allowedSurfaces?: readonly PanelSurface[] }
 export interface ChangedLines { startLine: number; endLine: number }
 export interface PanelFileLocation { line: number; column?: number }
-export interface PanelTab { location?: PanelFileLocation; artifactId?: string; version?: number; pendingVersion?: number; id: string; title: string; changed?: boolean; follow?: boolean; changedLines?: ChangedLines[]; revision?: number }
+export const BROWSER_TAB_TITLE_MAX_LENGTH = 200;
+const BROWSER_TAB_URL_MAX_LENGTH = 8192;
+export interface PanelTab { location?: PanelFileLocation; artifactId?: string; version?: number; pendingVersion?: number; id: string; title: string; url?: string; changed?: boolean; follow?: boolean; changedLines?: ChangedLines[]; revision?: number }
+
+export function isPlaceholderBrowserTabTitle(title: string): boolean {
+  return /^Browser \d+$/.test(title);
+}
+
+/** Collapse control characters and whitespace and bound browser tab labels. */
+export function sanitizeBrowserTabTitle(raw: string): string {
+  let cleaned = '';
+  for (let index = 0; index < raw.length; index += 1) {
+    const code = raw.charCodeAt(index);
+    cleaned += code < 32 || code === 127 || (code >= 128 && code <= 159) ? ' ' : raw[index];
+  }
+  return cleaned.replace(/\s+/g, ' ').trim().slice(0, BROWSER_TAB_TITLE_MAX_LENGTH).trimEnd();
+}
+
+export function cleanTabFallbackTitle(url: string): string {
+  return sanitizeBrowserTabTitle(url);
+}
+
+/** Resolve a Browser tab's URL, staying compatible with persisted tabs that stored it in `title`. */
+export function resolveBrowserTabUrl(tab: Pick<PanelTab, 'title' | 'url'>): string {
+  if (typeof tab.url === 'string') return tab.url;
+  return !tab.title || isPlaceholderBrowserTabTitle(tab.title) ? '' : tab.title;
+}
 export type PanelChangesScope = 'uncommitted' | 'branch' | 'turn';
 export interface SurfaceTabs { tabs: PanelTab[]; activeTab: string | null }
 export interface AgentPanelState {
@@ -95,6 +121,7 @@ export function loadAgentPanels(): Record<string, AgentPanelState> {
         if (!saved || !Array.isArray(saved.tabs)) continue;
         const tabs = saved.tabs.filter(t => t && typeof t.id === 'string' && typeof t.title === 'string')
           .map(t => ({ id: t.id, title: surface === 'artifacts' ? artifactPanelTitle(t.title) : t.title, changed: t.changed === true, follow: t.follow !== false,
+            ...(surface === 'browser' && typeof t.url === 'string' && t.url.length <= BROWSER_TAB_URL_MAX_LENGTH ? { url: t.url } : {}),
             ...(surface === 'artifacts' && typeof t.artifactId === 'string' && /^[a-zA-Z0-9_-]{1,256}$/.test(t.artifactId) ? { artifactId: t.artifactId,
               ...(Number.isSafeInteger(t.version) && t.version! > 0 ? { version: t.version } : {}),
               ...(Number.isSafeInteger(t.pendingVersion) && t.pendingVersion! > 0 ? { pendingVersion: t.pendingVersion } : {}) } : {}) }));

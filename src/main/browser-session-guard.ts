@@ -18,6 +18,7 @@
 
 import { net, session } from 'electron';
 import { BROWSER_WEBVIEW_PARTITION } from '../shared/browser-partition';
+import { normalizeBrowserUserAgent } from '../shared/browser-user-agent';
 import { BROWSER_FILE_SETTING_LOCATION, isBrowserFileAccessAllowed } from './browser-file-access';
 import { appLog } from './services/log-service';
 
@@ -74,7 +75,12 @@ let installed = false;
  */
 export function installBrowserSessionGuard(): void {
   if (installed) return;
-  session.fromPartition(BROWSER_WEBVIEW_PARTITION).protocol.handle('file', (request) => handleBrowserFileRequest(request));
+  const browserSession = session.fromPartition(BROWSER_WEBVIEW_PARTITION);
+  browserSession.protocol.handle('file', (request) => handleBrowserFileRequest(request));
+  if (typeof browserSession.getUserAgent === 'function' && typeof browserSession.setUserAgent === 'function') {
+    const normalizedUa = normalizeBrowserUserAgent(browserSession.getUserAgent());
+    if (normalizedUa) browserSession.setUserAgent(normalizedUa);
+  }
   installed = true;
 }
 

@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { applyPaneRequest, type PaneState } from '../../shared/agent-panel-mcp';
-import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore, type AgentPanelScope, type AgentPanelState } from './agentPanelStore';
+import { DEFAULT_PANEL, cleanTabFallbackTitle, panelScopeKey, resolveBrowserTabUrl, useAgentPanelStore, type AgentPanelScope, type AgentPanelState, type PanelTab } from './agentPanelStore';
 import { reportChromeActionFailed } from './telemetry';
 const lastAppliedSeq = new Map<string, number>();
 export function resetPaneAppliedSequencesForTesting(): void { lastAppliedSeq.clear(); }
@@ -32,16 +32,56 @@ export function useAgentPanelMcpSync(scope: AgentPanelScope | null): void {
  for (const command of commands) {
  if (command.seq <= through) continue;
  const request = command.request;
- const previousTab = state.innerTabs.browser?.activeTab;
+ const previousBrowser = state.innerTabs.browser;
+ const previousTab = previousBrowser?.activeTab;
+ const matchingBefore = request?.surface === 'browser' && request.url
+  ? previousBrowser?.tabs.find(tab => resolveBrowserTabUrl(tab as PanelTab) === request.url)
+  : undefined;
  const next = applyPaneRequest(state, request);
+ if (request?.surface === 'browser' && request.url) {
+  const nextBrowser = next.innerTabs.browser;
+  if (matchingBefore && previousBrowser && nextBrowser) {
+   // applyPaneRequest matches existing tabs by tab.title === request.url, so once
+   // page-title-updated sets a real title it would otherwise append a duplicate tab.
+   const follow = state.follow && (matchingBefore as PanelTab).follow !== false;
+   next.innerTabs = {
+    ...next.innerTabs,
+    browser: {
+     tabs: previousBrowser.tabs.map(tab => tab.id === matchingBefore.id
+      ? { ...tab, url: (tab as PanelTab).url ?? request.url, changed: !follow }
+      : tab),
+     activeTab: follow ? matchingBefore.id : previousBrowser.activeTab,
+    },
+   };
+   next.backgroundOpen = !follow;
+   next.surface = follow ? 'browser' : state.surface;
+   next.changed = { ...next.changed, browser: !follow };
+   browserTabs.push(matchingBefore.id);
+  } else if (nextBrowser) {
+   const created = nextBrowser.tabs.find(tab => tab.title === request.url && !(tab as PanelTab).url);
+   if (created) {
+    next.innerTabs = {
+     ...next.innerTabs,
+     browser: {
+      ...nextBrowser,
+      tabs: nextBrowser.tabs.map(tab => tab.id === created.id
+       ? { ...tab, title: cleanTabFallbackTitle(request.url!), url: request.url }
+       : tab),
+     },
+    };
+    browserTabs.push(created.id);
+   } else {
+    const tabId = nextBrowser.tabs.find(tab => resolveBrowserTabUrl(tab as PanelTab) === request.url)?.id;
+    if (tabId) browserTabs.push(tabId);
+   }
+  }
+ } else if (request?.surface === 'browser') {
+  const tabId = previousTab ?? 'browser';
+  if (tabId) browserTabs.push(tabId);
+ }
  // A background request should not mount the last plugin in a closed panel.
  if (!state.open && state.surface.startsWith('plugin:') && next.backgroundOpen) next.open = false;
  state = next;
- if (request?.surface === 'browser') {
- // Mirrors the tab openPane targets: the URL's tab, else the one already active.
- const tabId = request.url ? state.innerTabs.browser?.tabs.find(tab => tab.title === request.url)?.id : previousTab ?? 'browser';
- if (tabId) browserTabs.push(tabId);
- }
  through = command.seq;
  changed = true;
  }
