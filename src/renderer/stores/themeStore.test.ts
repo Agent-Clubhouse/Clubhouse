@@ -72,7 +72,7 @@ describe('themeStore', () => {
     });
     mockApp.getTheme.mockResolvedValueOnce(select('daffodil')).mockResolvedValueOnce(select('golden-hour'));
     await getState().loadTheme();
-    expect(getState().theme).toBe(original);
+    expect(getState().theme).toBe(themeSidePalette(resolveThemeSide('daffodil', 'dark')!, original));
     await getState().loadTheme();
     expect(getState().theme).toBe(authored);
     expect(mockApp.syncActiveTheme).toHaveBeenLastCalledWith(expect.objectContaining({
