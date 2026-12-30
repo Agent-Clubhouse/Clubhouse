@@ -6,7 +6,7 @@ import { agentFolderIdentity, agentFolderKind, pinAgentStorage, reviewPlainAgent
  */
 import { shell } from 'electron';
 import {
-  folderRemoval, holdsUnsaved, isFolderLink, LEFT_IN_PLACE, LINK_ONLY, noteFolder, projectFolderHome, removeAgentFolder, TRASHED_UNSAVED,
+  folderRemoval, holdsUnsaved, isFolderLink, keepCommitsIn, keptCommitsNote, LEFT_IN_PLACE, LINK_ONLY, noteFolder, projectFolderHome, removeAgentFolder, TRASHED_UNSAVED,
   TrashFailedError, type FolderHome, type FolderRemoval,
 } from './agent-folder-removal';
 import { FolderInspectionRefusal, GIT_REMOVAL_RECOVERY, hasUnverifiedHelperTarget, INTERRUPTED_HELPER_TARGET, TRASH_RECOVERY } from './agent-errors';
@@ -835,7 +835,7 @@ async function removeLink(projectPath: string, agent: DurableAgentConfig): Promi
 /** The delete a person confirmed, when this agent's folder is there to remove. */
 function personMovesFolder(agent: DurableAgentConfig): FolderRemoval | undefined {
   const removal = folderRemoval.getStore();
-  if (!removal?.person || !agent.worktreePath || agent.controllerHelper) return;
+  if (removal?.person?.agentId !== agent.id || !agent.worktreePath || agent.controllerHelper) return;
   return lstatSync(agent.worktreePath, { throwIfNoEntry: false }) ? removal : undefined;
 }
 
@@ -843,8 +843,8 @@ async function removeForPerson(projectPath: string, agent: DurableAgentConfig, r
   await assertDeleteReview(projectPath, agent.id);
   // Only to drop what was recorded about the files once the folder is gone.
   const witness = await witnessWorktree(agent.worktreePath!).catch((): null => null);
-  const permanent = removal.person!.eraseAgentId === agent.id;
-  const { worktree } = await removeAgentFolder(projectPath, agent.worktreePath!, {
+  const permanent = !!removal.person!.erase;
+  const { worktree, keptBranch } = await removeAgentFolder(projectPath, agent.worktreePath!, {
     home: projectFolderHome(projectPath),
     permanent,
     authorize: () => {
@@ -853,7 +853,7 @@ async function removeForPerson(projectPath: string, agent: DurableAgentConfig, r
     },
   });
   noteDeleteReviewProgress('checkout');
-  noteFolder(permanent ? 'Its folder was permanently deleted.' : 'Its folder is in the Trash.');
+  noteFolder(`${permanent ? 'Its folder was permanently deleted.' : 'Its folder is in the Trash.'}${keptCommitsNote(keptBranch)}`);
   await forgetDeliveredFiles(witness);
   if (!agent.branch) return;
   if (!worktree) return { status: 'kept', reason: 'its folder was not a Git worktree' };
@@ -963,6 +963,8 @@ async function removeAgentWorktreeFiles(
         const args = force
           ? ['worktree', 'remove', '--force', '--', worktreePath]
           : ['-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', '--', worktreePath];
+        // Git drops a removed worktree's HEAD, and with it any commits only that reaches.
+        const kept = await keepCommitsIn(gitRoot, worktreePath);
         pinned.assertCurrent();
         noteDeleteReviewEffect();
         // The synchronous observer can run code before Git sees the path.
@@ -972,8 +974,11 @@ async function removeAgentWorktreeFiles(
         if (toTrash) {
           await removeAgentFolder(gitRoot, worktreePath,
             { home: folderHome(projectPath, agent), permanent: false, authorize: pinned.assertCurrent.bind(pinned) });
-          noteFolder(TRASHED_UNSAVED);
-        } else await execGitFileAsync(args, gitRoot);
+          noteFolder(`${TRASHED_UNSAVED}${keptCommitsNote(kept)}`);
+        } else {
+          await execGitFileAsync(args, gitRoot);
+          if (kept) noteFolder(keptCommitsNote(kept).trim());
+        }
         noteDeleteReviewProgress('checkout');
       });
     } catch (error) {
@@ -1098,7 +1103,7 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
   const agent = agentsById.get(agentId);
   if (agent && hasUnverifiedHelperTarget(agent)) {
     return { isValid: !!agent.worktreePath, branch: agent.branch || '', uncommittedFiles: [], unpushedCommits: [],
-      hasRemote: false, checkError: INTERRUPTED_HELPER_TARGET };
+      hasRemote: false, checkError: INTERRUPTED_HELPER_TARGET, blocked: true };
   }
   // Non-worktree agents have no worktree to inspect
   if (!agent?.worktreePath) {

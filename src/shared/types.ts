@@ -602,6 +602,8 @@ export interface HelperDisposeChecks {
   unmergedBase?: string;
   /** Set when a check couldn't run, or the helper is still being created. Blocks disposal. */
   error?: string;
+  /** With `error`: a person can still confirm moving the whole folder to the Trash. */
+  canDeleteAll?: true;
   /**
    * Temporary worktrees in the agent's scratch folder that hold work (#5269).
    * Their counts are included in `dirty` and `unpushed`. Disposing never
@@ -645,6 +647,8 @@ export interface HelperDisposeResult {
   changed?: boolean;
   /** The helper was running and was stopped, whatever the outcome. */
   stopped?: boolean;
+  /** The Trash would not take the folder. A permanent delete can be offered. */
+  trashFailed?: true;
 }
 
 /** What the user decided about an orchestrator's dispose request (#2232). */
@@ -2040,6 +2044,8 @@ export interface WorktreeStatus {
    * and the delete dialog blocks deleting it (#2245).
    */
   checkError?: string;
+  /** The delete would be refused as things are, so only leaving the files is offered. */
+  blocked?: true;
   /** A plain folder held more than could be listed. */
   unlisted?: true;
   /** The agent's folder has been replaced by a link. Deleting removes only the link. */

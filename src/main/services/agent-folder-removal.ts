@@ -18,7 +18,12 @@ import { appLog } from './log-service';
 
 export interface FolderRemoval {
   /** A person saw the unsaved work, or was told it couldn't be listed, and confirmed deleting it all. */
-  person?: { /** The agent whose folder is erased, after the Trash would not take it. */ eraseAgentId?: string };
+  person?: {
+    /** The one agent they confirmed. Others removed along with it are handled as with no person. */
+    agentId: string;
+    /** Erase the folder, after the Trash would not take it. */
+    erase?: true;
+  };
   /** What happened to the folder, for the result's message. */
   note?: string;
   /** The folder is still on disk after its agent is gone. */
@@ -101,6 +106,32 @@ async function hasEntries(dir: string): Promise<boolean> {
   }
 }
 
+const KEEP_FAILED = "Clubhouse couldn't keep the commits in this folder that are on no branch, so it was not deleted.";
+
+export const keptCommitsNote = (branch: string | undefined) =>
+  branch ? ` Commits that were on no branch are kept on the branch ${branch}.` : '';
+
+/**
+ * Removing a worktree drops the only hold on commits made with no branch checked out. Put a branch on them
+ * first, and return its name. Throws, so nothing is removed, when they can't be kept.
+ */
+async function keepLooseCommits(gitRoot: string, recordDir: string): Promise<string | undefined> {
+  const read = (...args: string[]) => execGitFileAsync(['--git-dir', recordDir, ...args], gitRoot)
+    .then(out => out.trim(), (): undefined => undefined);
+  if (await read('symbolic-ref', '--quiet', 'HEAD')) return;
+  const head = await read('rev-parse', '--quiet', '--verify', 'HEAD^{commit}');
+  if (!head) return;
+  if (await read('for-each-ref', '--count=1', `--contains=${head}`, '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags')) return;
+  const branch = `clubhouse-kept/${head.slice(0, 12)}`;
+  try {
+    await execGitFileAsync(['update-ref', `refs/heads/${branch}`, head], gitRoot);
+  } catch {
+    // telemetry-exempt: Git's text names paths; the refusal says what happened.
+    throw new FolderInspectionRefusal(KEEP_FAILED);
+  }
+  return branch;
+}
+
 interface GitRecord { dir: string; checkout: string }
 
 /** Git's record of the worktree at one of `folders`, matched by where it points, not by the folder's `.git` file. */
@@ -137,6 +168,12 @@ async function clearGitRecord(gitRoot: string, record: GitRecord, permanent: boo
   }
 }
 
+/** `keepLooseCommits` for a folder Git is about to remove itself. */
+export async function keepCommitsIn(gitRoot: string, folder: string): Promise<string | undefined> {
+  const record = await gitRecordOf(gitRoot, [folder]);
+  return record && keepLooseCommits(gitRoot, record.dir);
+}
+
 /**
  * Move an agent folder to the Trash, or erase it with `permanent`, then clear Git's record of it. A link in the
  * folder's place is removed by itself: what it points to, and the record, are left alone.
@@ -144,7 +181,7 @@ async function clearGitRecord(gitRoot: string, record: GitRecord, permanent: boo
  */
 export async function removeAgentFolder(
   gitRoot: string, folder: string, { home, permanent, authorize }: { home: FolderHome; permanent: boolean; authorize: () => void },
-): Promise<{ link: boolean; worktree: boolean }> {
+): Promise<{ link: boolean; worktree: boolean; keptBranch?: string }> {
   const target = ownAgentFolder(home, folder);
   if (isFolderLink(target)) {
     authorize();
@@ -152,6 +189,7 @@ export async function removeAgentFolder(
     return { link: true, worktree: false };
   }
   const record = await gitRecordOf(gitRoot, [folder, target]);
+  const keptBranch = record && await keepLooseCommits(gitRoot, record.dir);
   authorize();
   const failed = () => new TrashFailedError(permanent ? ERASE_FAILED : TRASH_FAILED);
   try {
@@ -164,7 +202,7 @@ export async function removeAgentFolder(
   }
   if (lstatSync(target, { throwIfNoEntry: false })) throw failed();
   if (record) await clearGitRecord(gitRoot, record, permanent);
-  return { link: false, worktree: !!record };
+  return { link: false, worktree: !!record, ...(keptBranch && { keptBranch }) };
 }
 
 /** The newest change anywhere in a folder, without following links. `more` when not all of it was looked at. */
@@ -214,9 +252,10 @@ export async function deleteLeftoverFolder(
     }
   }
   try {
-    const { link } = await removeAgentFolder(projectPath, folder, { home, permanent, authorize: () => {} });
+    const { link, keptBranch } = await removeAgentFolder(projectPath, folder, { home, permanent, authorize: () => {} });
     if (link) return { ok: true, message: 'That was a link, so only the link was removed. What it pointed to was not touched.' };
-    return { ok: true, message: permanent ? 'The folder was permanently deleted.' : 'The folder is in the Trash.' };
+    const done = permanent ? 'The folder was permanently deleted.' : 'The folder is in the Trash.';
+    return { ok: true, message: `${done}${keptCommitsNote(keptBranch)}` };
   } catch (error) {
     if (!(error instanceof FolderInspectionRefusal)) throw error;
     return { ok: false, message: error.message, ...(error instanceof TrashFailedError && { trashFailed: true as const }) };

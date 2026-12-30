@@ -30,7 +30,7 @@ vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
 
 import { clearAgentConfigCache, deleteForce, flushAllAgentConfigs, getWorktreeStatus } from './agent-config';
 import { deleteLeftoverFolder, folderRemoval, lastChanged, LEFT_IN_PLACE, LINK_ONLY, TRASH_FAILED, TRASHED_UNSAVED } from './agent-folder-removal';
-import { disposeHelper } from './agent-helper-dispose';
+import { disposeHelper, getDisposeChecks } from './agent-helper-dispose';
 import type { DurableAgentConfig } from '../../shared/types';
 
 const ID = 'durable_1_trashme';
@@ -59,7 +59,7 @@ const branchExists = () => git(['branch', '--list', `${NAME}/standby`]) !== '';
 /** The folder as it sits in the Trash. */
 const trashed = () => fs.readdirSync(trash.dir).map(item => path.join(trash.dir, item, NAME)).find(fs.existsSync);
 
-const person = (erase = false) => folderRemoval.run({ person: erase ? { eraseAgentId: ID } : {} }, () => deleteForce(project, ID));
+const person = (erase = false) => folderRemoval.run({ person: { agentId: ID, ...(erase && { erase: true as const }) } }, () => deleteForce(project, ID));
 
 beforeAll(() => {
   for (const key of ENV) saved[key] = process.env[key];
@@ -290,5 +290,70 @@ describe('a delete no person confirmed', () => {
 
     expect(result).toMatchObject({ ok: true, message: `Deleted. ${TRASHED_UNSAVED}` });
     expect(fs.readFileSync(path.join(trashed()!, 'draft.txt'), 'utf-8')).toBe('draft\n');
+  });
+});
+
+/** Commit with no branch checked out, so only this worktree's HEAD holds it. */
+function commitOnNoBranch(): string {
+  git(['checkout', '-q', '--detach'], wt);
+  write('loose.txt', 'loose\n');
+  git(['add', 'loose.txt'], wt);
+  git(['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'loose'], wt);
+  return git(['rev-parse', 'HEAD'], wt);
+}
+
+describe('commits on no branch', () => {
+  it.each([
+    ['an agent deletes a clean folder', () => deleteForce(project, ID)],
+    ['a person deletes', () => person()],
+    ['a leftover folder is deleted', () => deleteLeftoverFolder(project, NAME, false, async () => new Set())],
+  ] as const)('are kept on a branch, and said so, when %s', async (_when, run) => {
+    const head = commitOnNoBranch();
+
+    const result = await run();
+
+    const branch = `clubhouse-kept/${head.slice(0, 12)}`;
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain(`kept on the branch ${branch}`);
+    expect(git(['rev-parse', branch])).toBe(head);
+  });
+
+  it('get no extra branch when one already holds them', async () => {
+    git(['checkout', '-q', '--detach'], wt);
+    expect((await deleteForce(project, ID)).message).not.toContain('clubhouse-kept');
+    expect(git(['branch', '--list', 'clubhouse-kept/*'])).toBe('');
+  });
+});
+
+describe('a person deleting helpers', () => {
+  it('leaves a clean helper they did not single out to Git, so no Trash is needed', async () => {
+    trash.works = false;
+
+    const result = await folderRemoval.run({ person: { agentId: 'durable_parent' } }, () => disposeHelper(project, ID));
+
+    expect(result).toMatchObject({ ok: true });
+    expect(fs.existsSync(wt)).toBe(false);
+  });
+
+  it('can delete a helper that cannot be checked, after confirming', async () => {
+    fs.writeFileSync(path.join(wt, '.git'), 'not a git file\n');
+    const checks = await getDisposeChecks(project, ID);
+    expect(checks).toMatchObject({ error: expect.any(String), canDeleteAll: true });
+    expect((await disposeHelper(project, ID, { force: true })).ok).toBe(false);
+
+    const result = await folderRemoval.run({ person: { agentId: ID } }, () => disposeHelper(project, ID, { force: true }));
+
+    expect(result).toMatchObject({ ok: true });
+    expect(trashed()).toBeDefined();
+  });
+
+  it('offers a permanent delete when the Trash refuses their one helper', async () => {
+    trash.works = false;
+    const run = (erase?: true) => folderRemoval.run({ person: { agentId: ID, ...(erase && { erase }) } }, () => disposeHelper(project, ID));
+
+    expect(await run()).toMatchObject({ ok: false, trashFailed: true });
+    expect(fs.existsSync(wt)).toBe(true);
+    expect(await run(true)).toMatchObject({ ok: true });
+    expect(fs.existsSync(wt)).toBe(false);
   });
 });

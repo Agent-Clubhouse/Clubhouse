@@ -181,8 +181,8 @@ function losesWorktree(mode: AgentDeleteMode): boolean {
 
 /** A delete a person confirmed: the folder is moved to the Trash, or erased after the Trash would not take it. */
 function removalFor(agentId: string, mode: AgentDeleteMode): FolderRemoval | undefined {
-  if (mode === 'trash') return { person: {} };
-  if (mode === 'erase') return { person: { eraseAgentId: agentId } };
+  if (mode === 'trash') return { person: { agentId } };
+  if (mode === 'erase') return { person: { agentId, erase: true } };
 }
 
 function worktreeHasWork(status: WorktreeStatus): boolean {

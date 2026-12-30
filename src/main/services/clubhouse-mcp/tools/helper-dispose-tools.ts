@@ -433,7 +433,8 @@ export function registerHelperDisposeTools(): void {
         'A pushed remote branch is never deleted. Clubhouse checks first for uncommitted files, ' +
         'unpushed commits and unmerged commits. If work would be lost, nothing changes and the result ' +
         'has status "held" with the facts; decide whether to save the work, ask the user, or call ' +
-        'again with force: true. force overrides lost work, never a check that couldn\'t run; a folder with uncommitted files goes to the Trash. ' +
+        'again with force: true. force overrides lost work, never a check that couldn\'t run; a folder with uncommitted files goes to the Trash, but a clean folder is erased along with any files Git ignores in it. ' +
+        'Commits on no branch are kept on a clubhouse-kept/ branch. ' +
         'If the user asked to approve everything, the request goes to the user and force is refused.',
       inputSchema: objectSchema({
         helper: stringField('The helper\'s agent id or name. Only your own direct helpers.'),

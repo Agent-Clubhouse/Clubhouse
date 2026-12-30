@@ -283,7 +283,7 @@ vi.mock('./context-window', () => ({ contextWindowCheck: contextCheck }));
 vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
 // The mocked Git answers every call alike; the real check is covered in agent-folder-removal.git.test.ts.
 vi.mock('./agent-folder-removal', async importOriginal => ({
-  ...await importOriginal<typeof import('./agent-folder-removal')>(), holdsUnsaved: async () => false,
+  ...await importOriginal<typeof import('./agent-folder-removal')>(), holdsUnsaved: async () => false, keepCommitsIn: async () => undefined,
 }));
 /** Project paths the project store lists (#2511). */
 const registeredProjects: string[] = [];
