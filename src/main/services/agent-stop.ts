@@ -80,7 +80,8 @@ export async function killAgent(
   if (!opts.quickAutoExit && agentRegistry.get(agentId)?.runtime !== 'headless' && !headlessManager.isHeadless(agentId)) noteQuickAgentStop(agentId);
   try {
     // A chat start in progress is cancelled (and its runtime stopped) here.
-    if (await cancelChatStart(agentId, { throwOnFailure: opts.throwOnFailure, confirmRestartExit: opts.confirmRestartExit })) {
+    const guard = opts.beforeStop ? { beforeStop: assertMayStop } : undefined;
+    if (await cancelChatStart(agentId, { throwOnFailure: opts.throwOnFailure, confirmRestartExit: opts.confirmRestartExit, ...guard })) {
       // Cancellation has already broadcast the exit. A restart still needs its writes.
       if (opts.waitForExit) await sessionCaptureFor(agentId);
       return;
@@ -98,7 +99,8 @@ export async function killAgent(
         if (opts.confirmRestartExit) {
           const result = await runtime?.stopForRestart?.();
           if (!result?.exitConfirmed) throw new Error('The agent process has not exited. Its queued messages are still held. Try Restart again.');
-        } else if (opts.throwOnFailure) await runtime?.stop({ throwOnFailure: true });
+        } else if (opts.throwOnFailure) await runtime?.stop({ throwOnFailure: true, ...guard });
+        else if (guard) await runtime?.stop(guard);
         else await runtime?.stop();
         if (exit) {
           const didExit = await settleKill(agentId, exit.exited);
@@ -129,7 +131,8 @@ export async function killAgent(
       if (!didExit && opts.throwOnFailure) throw new Error('Timed out waiting for agent exit');
     }
   } catch (err) {
-    logFailure('core:agent', 'killAgent failed (process may already be dead)', err, { agentId });
+    // Driver failures can include arguments, local paths and captured output.
+    logFailure('core:agent', 'killAgent failed (process may already be dead)', new Error('Agent stop failed'), { agentId });
     if (opts.confirmRestartExit || opts.throwOnFailure || opts.beforeStop || err instanceof RemoteManagementAuthorityError) throw err;
   }
 }

@@ -5,11 +5,11 @@ import type { DeleteAgentsReview as Review } from '../../../shared/delete-agents
 const review: Review = { items: [{ index: 0, requestedProject: 'Host project', requestedAgent: 'Original', status: 'ready', mode: 'save-patch', worktree: 'delete', helpers: 'keep', force: true,
   target: { project: '/host/registered', agentId: 'original', name: 'Original', worktreePath: '/host/worktree', branch: 'original' }, helperTargets: [] }] };
 afterEach(() => { vi.useRealTimers(); });
-it('retains the exact legacy introductory paragraphs and has no automatic answer or submission controls without the optional prop', () => {
+it('explains that quick agents keep running and offers no automatic answer or submission controls', () => {
   const { container, rerender } = render(<DeleteAgentsReview review={review} />);
   const paragraphs = Array.from(container.querySelectorAll(':scope > div > p')).map(value => value.textContent);
   expect(paragraphs).toEqual([
-    'Allow approves all ready targets together. Refused targets stay. Running agents and quick agents in their worktrees are stopped. This approval expires after 24 hours.',
+    'Allow approves all ready targets together. Refused targets stay. Clubhouse stops running agents selected for deletion. Quick agents keep running. Stop them before removing a worktree they use. This approval expires after 24 hours.',
     'Ignored files and work inside untracked nested repositories are not checked and can be deleted even without force. Git can also omit edits hidden by skip-worktree or assume-unchanged flags from the work list. Their flags and contents are fingerprinted to detect later changes, but existing hidden edits are not listed.',
   ]);
   const html = container.innerHTML; rerender(<DeleteAgentsReview review={structuredClone(review)} />); expect(container.innerHTML).toBe(html);

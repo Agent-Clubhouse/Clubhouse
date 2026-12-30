@@ -32,7 +32,8 @@ import { clearAgentConfigCache, deleteForce, deleteUnregister, disposeHelper, fl
 import { appLog } from './log-service';
 import { agentRegistry } from './agent-registry';
 import { agentScratchDir } from './agent-scratch';
-import { withDeleteReview } from './delete-review-guard';
+import { withDeleteReview, type DeleteReviewProgress } from './delete-review-guard';
+import { removeScratchWorktrees } from './agent-loss-checks';
 import { buildWildcardContext } from './agent-wildcards';
 import { replaceManagedWildcards } from '../../shared/wildcard-replacer';
 import { BUILTIN_TEXT } from './managed-agents/builtin-text';
@@ -324,14 +325,32 @@ describe('disposing a helper with temporary worktrees', () => {
 
 describe('a reviewed deletion whose approval lapses during scratch cleanup', () => {
   let lapsed = false;
-  beforeEach(() => { lapsed = false; });
+  const progress = new Set<DeleteReviewProgress>();
+  beforeEach(() => { lapsed = false; progress.clear(); });
   const reviewed = <T>(run: () => T) => withDeleteReview(async () => {}, run, undefined,
-    () => { if (lapsed) throw new Error('approval expired'); });
+    () => { if (lapsed) throw new Error('approval expired'); }, { force: false, progress });
   const worktree = () => path.join(project, '.clubhouse', 'agents', 'helper-a');
   const saved = async (): Promise<DurableAgentConfig[]> => {
     await flushAllAgentConfigs();
     return JSON.parse(fs.readFileSync(path.join(project, '.clubhouse', 'agents.json'), 'utf8'));
   };
+
+  it.each(['during review', 'at submission'])('stops at the first temporary checkout if refused %s', async when => {
+    const paths = [scratch('one'), scratch('two')];
+    const [helper] = await saved();
+    const denial = new Error('approval expired');
+    const guard = vi.fn(async () => { if (when === 'during review') throw denial; });
+    const effect = vi.fn();
+    const check = vi.fn(() => { if (when === 'at submission') throw denial; });
+
+    await expect(withDeleteReview(guard, () => removeScratchWorktrees(project, helper), effect, check))
+      .rejects.toBe(denial);
+
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(check).toHaveBeenCalledTimes(when === 'at submission' ? 1 : 0);
+    expect(effect).not.toHaveBeenCalled();
+    for (const folder of paths) expect(fs.existsSync(folder)).toBe(true);
+  });
 
   it('keeps the empty scratch folder, the worktree and the record', async () => {
     const dir = agentScratchDir(HELPER)!;
@@ -344,6 +363,7 @@ describe('a reviewed deletion whose approval lapses during scratch cleanup', () 
     expect(fs.existsSync(temporary)).toBe(false);
     expect(fs.existsSync(dir)).toBe(true);
     expect(fs.existsSync(worktree())).toBe(true);
+    expect([...progress]).toEqual(['scratch']);
     expect((await saved())[0].disposedAt).toBeUndefined();
   });
 

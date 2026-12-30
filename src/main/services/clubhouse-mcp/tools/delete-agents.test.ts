@@ -40,7 +40,7 @@ const env = vi.hoisted(() => ({
   registryMutation: { pending: false, generation: 1 },
   durableByProject: new Map<string, DurableAgentConfig[]>(),
   worktreeStatus: vi.fn<(_project: string, _agentId: string, _excludedBranches?: string[]) => Promise<WorktreeStatus>>(),
-  fingerprint: vi.fn<(_config: DurableAgentConfig, _work?: WorktreeStatus) => Promise<string>>(),
+  fingerprint: vi.fn<(_config: DurableAgentConfig, _work?: WorktreeStatus, _project?: string) => Promise<string>>(),
   helpersByKey: new Map<string, MockHelper[]>(),
   listHelpersEverywhere: vi.fn<(_projectPath: string, _agentId: string, _opts?: { recursive?: boolean }) => Promise<MockHelper[]>>(),
   resolvedTarget: vi.fn<(_caller: string, _config: DurableAgentConfig, _project: string) => Promise<GrantCallTarget>>(),
@@ -78,7 +78,7 @@ vi.mock('../../agent-config', () => ({
 }));
 
 vi.mock('../../delete-review-state', () => ({
-  deleteReviewFingerprint: (config: DurableAgentConfig, work?: WorktreeStatus) => env.fingerprint(config, work),
+  deleteReviewFingerprint: (config: DurableAgentConfig, work?: WorktreeStatus, project?: string) => env.fingerprint(config, work, project),
 }));
 
 vi.mock('../../helper-index', () => ({
@@ -259,6 +259,31 @@ describe('delete_agents registration and top-level bounds', () => {
     expect(result.isError).toBeUndefined();
     expect(body.status).toBe('needs_approval');
     expect((body.items as unknown[]).length).toBe(50);
+  });
+
+  it('uses the selected project for checkout identity on approval and recheck', async () => {
+    const args = { items: [makeItem({ project: 'proj_1' })] };
+    env.fingerprint.mockClear();
+    const review = await callDeleteAgents(args);
+    expect(review.body.status).toBe('needs_approval');
+    approvePending(review.body.requestId as string);
+    const count = env.fingerprint.mock.calls.length;
+    expect(count).toBeGreaterThan(0);
+    expect((await callDeleteAgents(args)).body.status).toBe('done');
+    expect(env.fingerprint.mock.calls.length).toBeGreaterThan(count);
+    for (const [agent, , project] of env.fingerprint.mock.calls) {
+      expect(agent.id).toBe('agent_1');
+      expect(project).toBe('/repo');
+    }
+  });
+
+  it('refuses without disclosing a project registry error before resolving the first row', async () => {
+    const { peekProjects } = await import('../../project-store');
+    vi.mocked(peekProjects).mockRejectedValueOnce(new Error('cannot read /private/registry'));
+    const { body } = await callDeleteAgents({ items: [makeItem()] });
+    expect(body).toMatchObject({ status: 'refused', reason: expect.stringContaining('project list') });
+    expect(JSON.stringify(body)).not.toContain('/private/');
+    expect(listGrantRequests()).toHaveLength(0);
   });
 
   it('reuses an already-waiting approval request for identical arguments', async () => {
@@ -1054,11 +1079,38 @@ describe('delete_agents authority at each effect', () => {
     },
   );
 
+  it.each(['prepare', 'recheck', 'execute'])('keeps unexpected errors private during %s', async phase => {
+    const args = { items: [makeItem()] };
+    if (phase !== 'prepare') await approve(args);
+    const unexpected = new Error('provider output with a path /private/fixture');
+    if (phase === 'execute') {
+      env.deleteAgent.mockImplementationOnce(async () => {
+        noteDeleteReviewEffect();
+        noteDeleteReviewProgress('helperStopped');
+        throw unexpected;
+      });
+    } else {
+      env.fingerprint.mockRejectedValueOnce(unexpected);
+    }
+    const { body } = await callDeleteAgents(args);
+    expect(body.status).toBe(phase === 'execute' ? 'failed' : 'refused');
+    const [receipt] = body.items as { reason: string }[];
+    expect(receipt.reason).toContain('could not complete');
+    if (phase === 'execute') expect(receipt.reason).toContain('helpers already stopped');
+    expect(JSON.stringify(body)).not.toContain('provider output');
+    expect(JSON.stringify(body)).not.toContain('/private/fixture');
+  });
+
   it.each(['returned', 'thrown'])('retains completed steps across a later %s failure', async failure => {
     const args = { items: [makeItem()] };
     await approve(args);
     env.deleteAgent.mockImplementationOnce(async () => {
       noteDeleteReviewEffect();
+      noteDeleteReviewProgress('stopped');
+      noteDeleteReviewProgress('helperStopped');
+      noteDeleteReviewProgress('scratch');
+      noteDeleteReviewProgress('media');
+      noteDeleteReviewProgress('transcripts');
       noteDeleteReviewProgress('trash');
       noteDeleteReviewProgress('registration');
       noteDeleteReviewProgress('checkout');
@@ -1073,7 +1125,10 @@ describe('delete_agents authority at each effect', () => {
     const [receipt] = body.items as { status: string; reason: string; result?: { message: string } }[];
     expect(receipt).toMatchObject({ status: 'failed', effectsStarted: true });
     expect(receipt.reason).toContain(failure === 'thrown' ? 'approval expired' : 'Cleanup stopped.');
-    for (const word of ['Trash', 'registration', 'folders', 'branch', 'disposed', 'removed from the list']) {
+    for (const word of [
+      'Trash', 'registration', 'folders', 'branch', 'disposed', 'removed from the list',
+      'agent already stopped', 'helpers already stopped', 'temporary files', 'Chat media', 'chat history',
+    ]) {
       expect(receipt.reason).toContain(word);
     }
     if (failure === 'returned') expect(receipt.result?.message).toBe(receipt.reason);

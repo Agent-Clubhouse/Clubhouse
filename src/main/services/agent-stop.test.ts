@@ -371,6 +371,25 @@ describe('agent-stop', () => {
       expect(runtime.stop).not.toHaveBeenCalled();
     });
 
+    it.each([true, false])('passes the live stop check through chat start and session close (throwOnFailure %s)', async loud => {
+      const { runtime, listeners } = makeChatRuntime();
+      const denial = new Error('check expired');
+      let current = true;
+      mocks.registryGet.mockReturnValue({ runtime: 'chat', projectPath: '/proj', orchestrator: 'claude-code' });
+      mocks.getAgentRuntime.mockReturnValue(runtime);
+      vi.mocked(runtime.stop).mockImplementation(async options => {
+        current = false;
+        options?.beforeStop?.();
+      });
+      await expect(killAgent('chat-guard', '/proj', undefined, 'user', {
+        waitForExit: true, throwOnFailure: loud, beforeStop: () => { if (!current) throw denial; },
+      })).rejects.toBe(denial);
+      expect(mocks.cancelChatStart).toHaveBeenCalledWith('chat-guard', expect.objectContaining({ beforeStop: expect.any(Function) }));
+      expect(listeners.size).toBe(0);
+      expect(mocks.logFailure).toHaveBeenCalledWith('core:agent', expect.any(String),
+        expect.objectContaining({ message: 'Agent stop failed' }), { agentId: 'chat-guard' });
+    });
+
     it('detects chat agents via isChatAgent fallback, calls stop() without args by default, and cancels exit on error', async () => {
       const { runtime, listeners, unsubSpy } = makeChatRuntime();
       mocks.isChatAgent.mockReturnValue(true);

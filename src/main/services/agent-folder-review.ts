@@ -101,25 +101,121 @@ function storageForFolder(dir: string): AgentStorage {
   return pinAgentStorage(path.parse(dir).root);
 }
 
-function readGitLink(wt: string, marker: FolderStat): string {
-  const fd = fs.openSync(path.join(wt, '.git'), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+const GIT_LINK_BYTES = 4096;
+export const WORKTREE_CHANGED = 'The worktree changed during review.';
+const changedWorktree = () => new FolderInspectionRefusal(WORKTREE_CHANGED);
+
+function readGitPointer(file: string, expected: FolderStat): Buffer {
+  if (!expected.isFile() || expected.size > BigInt(GIT_LINK_BYTES)) throw new FolderInspectionRefusal('Unsafe Git link');
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
     const opened = fs.fstatSync(fd, { bigint: true });
-    if (!opened.isFile() || !sameSnapshot(opened, marker) || opened.size > 4096n) throw new FolderInspectionRefusal('Unsafe Git link');
-    const bytes = Buffer.alloc(4097);
+    if (!opened.isFile() || !sameSnapshot(opened, expected)) throw new FolderInspectionRefusal('Unsafe Git link');
+    const bytes = Buffer.alloc(GIT_LINK_BYTES + 1);
     const size = fs.readSync(fd, bytes);
-    if (BigInt(size) !== opened.size || !sameSnapshot(fs.fstatSync(fd, { bigint: true }), opened)) throw new FolderInspectionRefusal('Git link changed');
-    return /^gitdir: ([^\r\n]+)\r?\n?$/.exec(bytes.toString('utf8', 0, size))?.[1] ?? '';
+    if (BigInt(size) !== opened.size || !sameSnapshot(fs.fstatSync(fd, { bigint: true }), opened)
+      || !sameSnapshot(directoryStat(file), opened)) throw new FolderInspectionRefusal('Git link changed');
+    return bytes.subarray(0, size);
   } finally {
     fs.closeSync(fd);
   }
 }
 
+const gitLinkTarget = (text: string) => /^gitdir: ([^\r\n]+)\r?\n?$/.exec(text)?.[1] ?? '';
+const gitPointerDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const directoryIdentity = (stat: FolderStat) => `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+
+export interface LinkedWorktreeWitness {
+  /** A digest of the physical checkout and the metadata which connects it to the project. */
+  readonly evidence: string;
+  assertCurrent(): void;
+}
+
+type GitLocationPin = { facts: string; assertCurrent(): void };
+
+function pinGitDirectory(storage: AgentStorage, dir: string): GitLocationPin {
+  const physical = storage.resolve(dir);
+  const stat = storage.read(dir);
+  const alias = dir === physical ? stat : directoryStat(dir);
+  if (!stat || !alias || !sameDirectory(alias, alias)) throw changedWorktree();
+  return {
+    facts: JSON.stringify([physical, directoryIdentity(stat), directoryIdentity(alias)]),
+    assertCurrent() {
+      if (!sameDirectory(storage.read(dir), stat)) throw changedWorktree();
+    },
+  };
+}
+
+function pinGitPointer(file: string, stat = directoryStat(file), original?: Buffer): GitLocationPin & { bytes: Buffer } {
+  if (!stat) throw changedWorktree();
+  const bytes = original ?? readGitPointer(file, stat);
+  return {
+    bytes,
+    facts: JSON.stringify([file, directoryIdentity(stat), String(stat.ctimeNs), String(stat.mtimeNs), sha256(bytes)]),
+    assertCurrent() {
+      if (!bytes.equals(readGitPointer(file, stat))) throw changedWorktree();
+    },
+  };
+}
+
+/** Pin the project's Git discovery before asking Git to confirm where it leads. */
+function pinProjectRepository(repository: AgentStorage, repo: string): GitLocationPin & { common: string } {
+  const absent: string[] = [];
+  let top = repository.canonical;
+  let marker = path.join(top, '.git');
+  let markerStat = directoryStat(marker);
+  while (!markerStat) {
+    const parent = path.dirname(top);
+    if (parent === top) throw changedWorktree();
+    absent.push(marker);
+    top = parent;
+    marker = path.join(top, '.git');
+    markerStat = directoryStat(marker);
+  }
+  // A selected project may be nested inside a linked checkout or use a separate Git directory.
+  const pins = [pinGitDirectory(repository, repo), pinGitDirectory(pinAgentStorage(top), top)];
+  let gitDir = marker;
+  if (markerStat.isFile()) {
+    const gitFile = pinGitPointer(marker, markerStat);
+    const target = gitLinkTarget(gitPointerDecoder.decode(gitFile.bytes));
+    if (!target) throw changedWorktree();
+    gitDir = path.resolve(top, target);
+    pins.push(gitFile);
+  }
+  const gitStorage = pinAgentStorage(gitDir);
+  pins.push(pinGitDirectory(gitStorage, gitDir));
+  const shared = path.join(gitStorage.canonical, 'commondir');
+  const sharedStat = directoryStat(shared);
+  let common = gitStorage.canonical;
+  if (sharedStat) {
+    const pointer = pinGitPointer(shared, sharedStat);
+    const target = gitPointerDecoder.decode(pointer.bytes).replace(/\r?\n$/, '');
+    if (!target || /[\r\n]/.test(target) || target.includes('\0')) throw changedWorktree();
+    const commonPath = path.resolve(common, target);
+    const commonStorage = pinAgentStorage(commonPath);
+    common = commonStorage.canonical;
+    pins.push(pointer, pinGitDirectory(commonStorage, commonPath));
+  } else {
+    absent.push(shared);
+  }
+  return {
+    common,
+    facts: JSON.stringify(pins.map(pin => pin.facts)),
+    assertCurrent() {
+      for (const pin of pins) pin.assertCurrent();
+      if (absent.some(file => directoryStat(file))) throw changedWorktree();
+    },
+  };
+}
+
 // Loss inspection may need to read a linked checkout outside managed storage.
 // Its Git metadata and backlink must still match. No removal uses this exception.
-export async function agentFolderKind(projectPath: string, agent: DurableAgentConfig, purpose: 'managed' | 'inspect-linked' = 'managed'): Promise<'missing' | 'plain' | 'git'> {
+export async function agentFolderKind(
+  projectPath: string, agent: DurableAgentConfig, purpose: 'managed' | 'inspect-linked' = 'managed',
+  captureGit?: (witness: LinkedWorktreeWitness) => void,
+): Promise<'missing' | 'plain' | 'git'> {
   try {
-    return await inspectFolderKind(projectPath, agent, purpose);
+    return await inspectFolderKind(projectPath, agent, purpose, captureGit);
   } catch (error) {
     throw inspectionRefusal(error);
   }
@@ -128,6 +224,7 @@ export async function agentFolderKind(projectPath: string, agent: DurableAgentCo
 // Keep authority checks and their own refusal messages outside this filesystem inspection.
 async function inspectFolderKind(
   projectPath: string, agent: DurableAgentConfig, purpose: 'managed' | 'inspect-linked',
+  captureGit?: (witness: LinkedWorktreeWitness) => void,
 ): Promise<'missing' | 'plain' | 'git'> {
   const wt = agent.worktreePath;
   if (!wt) return 'missing';
@@ -163,10 +260,13 @@ async function inspectFolderKind(
   if (purpose === 'managed' && !expectedControllerFolder && path.dirname(physical) !== selected.resolve(agentsDir(project))) {
     throw new FolderInspectionRefusal('The linked checkout is outside this project’s agent folders. Choose Leave files to keep it.');
   }
-  const link = readGitLink(physical, marker);
+  const gitFile = path.join(physical, '.git');
+  const markerBytes = readGitPointer(gitFile, marker);
+  const link = gitLinkTarget(captureGit ? gitPointerDecoder.decode(markerBytes) : markerBytes.toString('utf8'));
   const repo = agent.controllerHelper && agent.targetProjectPath ? agent.targetProjectPath : projectPath;
   const repository = pinAgentStorage(repo);
-  const common = await findGitCommonDir(repository.canonical, true);
+  const projectPin = captureGit && pinProjectRepository(repository, path.resolve(repo));
+  const common = projectPin?.common ?? await findGitCommonDir(repository.canonical, true);
   const linkedDir = path.resolve(physical, link);
   const gitDir = descendant(path.resolve(repo), linkedDir) !== undefined ? repository.resolve(linkedDir) : linkedDir;
   const worktrees = common && path.join(common, 'worktrees');
@@ -176,24 +276,51 @@ async function inspectFolderKind(
   }
   // The backlink identifies the checkout. The second pointer determines
   // which repository Git will use when a command starts in that checkout.
-  const [back, shared] = await Promise.all(['gitdir', 'commondir'].map(file =>
-    readOnlyWorktreeFile(worktrees, `${path.basename(gitDir)}/${file}`, 4096, { strictMissing: true })));
-  const pointer = shared.state === 'ok' ? shared.bytes.toString('utf8').replace(/\r?\n$/, '') : '';
+  const files = ['gitdir', 'commondir'];
+  const pointers = projectPin && files.map(file => pinGitPointer(path.join(gitDir, file)));
+  const [back, shared] = pointers ? pointers.map(file => file.bytes) : await Promise.all(files.map(async file => {
+    const read = await readOnlyWorktreeFile(worktrees, `${path.basename(gitDir)}/${file}`, GIT_LINK_BYTES, { strictMissing: true });
+    return read.state === 'ok' ? read.bytes : undefined;
+  }));
+  const pointer = shared?.toString('utf8').replace(/\r?\n$/, '');
   if (pointer !== '../..' && pointer !== path.join('..', '..')) {
     throw new FolderInspectionRefusal('The folder’s Git link could not be verified. Leave files to preserve it.');
   }
-  const backlink = back.state === 'ok' ? path.resolve(gitDir, back.bytes.toString('utf8').trimEnd()) : '';
+  const backText = back && (captureGit ? gitPointerDecoder.decode(back).replace(/[ \t\r\n]+$/, '') : back.toString('utf8').trimEnd());
+  const backlink = backText && path.resolve(gitDir, backText);
   const repoRelative = descendant(repository.canonical, physical);
   const selectedBacklink = repoRelative === undefined ? '' : path.join(path.resolve(repo), repoRelative, '.git');
   if (!backlink || (backlink !== path.join(wt, '.git') && backlink !== path.join(physical, '.git')
       && backlink !== selectedBacklink)
     || !repository.read(path.resolve(repo)) || !metadata.read(gitDir)
     || !sameSnapshot(storage.read(wt), folder)
-    || !sameSnapshot(directoryStat(path.join(physical, '.git')), marker)) {
+    || !sameSnapshot(directoryStat(gitFile), marker)) {
     throw new FolderInspectionRefusal('The folder’s Git link could not be verified. Leave files to preserve it.');
   }
-  if (directoryStat(path.join(gitDir, 'locked'))) {
-    throw new FolderInspectionRefusal('The locked worktree was preserved. Review its lock in Git before retrying, or choose Leave files.');
+  const assertUnlocked = () => {
+    if (directoryStat(path.join(gitDir, 'locked'))) {
+      throw new FolderInspectionRefusal('The locked worktree was preserved. Review its lock in Git before retrying, or choose Leave files.');
+    }
+  };
+  assertUnlocked();
+  if (captureGit && projectPin && pointers) {
+    const pins = [pinGitDirectory(storage, wt), pinGitPointer(gitFile, marker, markerBytes),
+      projectPin, pinGitDirectory(metadata, gitDir), ...pointers];
+    const witness: LinkedWorktreeWitness = {
+      evidence: sha256(JSON.stringify(pins.map(pin => pin.facts))),
+      assertCurrent() {
+        try {
+          for (const pin of pins) pin.assertCurrent();
+          assertUnlocked();
+        } catch {
+          // telemetry-exempt: filesystem errors name private paths.
+          throw changedWorktree();
+        }
+      },
+    };
+    if (await findGitCommonDir(repository.canonical, true) !== common) throw changedWorktree();
+    witness.assertCurrent();
+    captureGit(witness);
   }
   return 'git';
 }

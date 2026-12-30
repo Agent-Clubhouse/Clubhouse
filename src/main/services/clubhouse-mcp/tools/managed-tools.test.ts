@@ -1611,7 +1611,7 @@ describe('delete_agent (#3182)', () => {
 
   it('describes keeping files and helpers, and a forced delete, for the person asked', () => {
     expect(describeDeleteCall({ agent: 'Lead', project: 'Clubhouse', worktree: 'keep', helpers: 'keep' }))
-      .toBe('Delete Lead in Clubhouse. It is stopped if it is running, and so are quick agents running in its worktree. Its files stay on disk. Its helpers stay as ordinary agents.');
+      .toBe('Delete Lead in Clubhouse. It is stopped if it is running. Quick agents keep running. Its files stay on disk. Its helpers stay as ordinary agents.');
     expect(describeDeleteCall({ agent: 'Lead', worktree: 'delete', helpers: 'dispose', force: true }))
       .toBe('Delete Lead. It is stopped if it is running, and so are quick agents running in its worktree. Its worktree and branch are removed, even with uncommitted or unpushed work. '
         + 'Its helpers, and theirs, are disposed with their worktrees and branches, even with uncommitted or unpushed work.');

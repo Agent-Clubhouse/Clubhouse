@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
+import { withDeleteReview, type DeleteReviewProgress } from '../delete-review-guard';
 import * as path from 'path';
 import { CHAT_CONTRACT_VERSION, type ChatEvent } from '../../../shared/chat';
 
@@ -167,7 +168,11 @@ describe('removeAgentTranscripts', () => {
     const rm = vi.fn();
     m.rm = rm;
 
-    await expect(removeAgentTranscripts(ID, () => { if (!current) throw refusal; })).rejects.toBe(refusal);
+    const progress = new Set<DeleteReviewProgress>();
+    const check = () => { if (!current) throw refusal; };
+    await expect(withDeleteReview(async () => {}, () => removeAgentTranscripts(ID, check),
+      undefined, check, { force: false, progress })).rejects.toBe(refusal);
+    expect([...progress]).toEqual(['transcripts']);
 
     expect(rm).toHaveBeenCalledExactlyOnceWith(folder(ID));
     expect(appLog).not.toHaveBeenCalled();

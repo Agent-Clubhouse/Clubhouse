@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
+import { withDeleteReview, type DeleteReviewProgress } from '../delete-review-guard';
 import * as path from 'path';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-media-retention-'));
@@ -127,6 +128,18 @@ describe('removeAgentChatMedia', () => {
 
   it('is fine when there is nothing to remove', async () => {
     await expect(removeAgentChatMedia('missing')).resolves.toBeUndefined();
+  });
+
+  it('records only completed media removal in a reviewed delete', async () => {
+    const progress = new Set<DeleteReviewProgress>();
+    const remove = () => withDeleteReview(async () => {}, () => removeAgentChatMedia('a', () => {}),
+      undefined, undefined, { force: false, progress });
+    await remove();
+    expect(progress.size).toBe(0);
+    const file = media('a', 1, 10, 0);
+    await remove();
+    expect(fs.existsSync(file)).toBe(false);
+    expect([...progress]).toEqual(['media']);
   });
 
   it('requests removal in the same turn as the review check', async () => {

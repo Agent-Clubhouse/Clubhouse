@@ -24,7 +24,9 @@ import * as path from 'path';
 import { isMediaRef } from '../../../shared/chat';
 import { agentMediaDir, chatTranscriptRoot, isRemovableAgentFolder } from './chat-transcript';
 import { appLog } from '../log-service';
+import { noteDeleteReviewProgress } from '../delete-review-guard';
 import { logFailure } from '../log-failure';
+import { lstatSync } from 'node:fs';
 
 export const CHAT_MEDIA_TOTAL_CAP_BYTES = 1024 * 1024 * 1024;
 /** Pruning goes below the cap so it doesn't run again after every new image. */
@@ -139,8 +141,12 @@ export async function removeAgentChatMedia(agentId: string, check?: () => void):
       return;
     }
     const dir = agentMediaDir(agentId);
+    // A successful forced rm of an absent folder isn't an effect.
+    const present = !check || lstatSync(dir, { throwIfNoEntry: false });
     try { check?.(); } catch (error) { reviewRefused = true; throw error; }
+    if (!present) return;
     await fsp.rm(dir, { recursive: true, force: true, maxRetries: 3 });
+    if (check) noteDeleteReviewProgress('media');
   } catch (error) {
     if (reviewRefused) throw error;
     // telemetry-exempt: best-effort cleanup; the size cap removes it later.

@@ -15,7 +15,7 @@ import { execGitFileAsync } from './agent-git';
 import { agentScratchDir, existingScratchDirectory, sameScratchDirectory, type ScratchDirectory } from './agent-scratch';
 import { scratchInUse } from './agent-scratch-cleanup';
 import { uncommittedPorcelain } from './clubhouse-owned-files';
-import { assertDeleteReview, hasDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
+import { assertDeleteReview, hasDeleteReview, noteDeleteReviewEffect, noteDeleteReviewProgress } from './delete-review-guard';
 import { pathExists } from './fs-utils';
 import { appLog } from './log-service';
 import { insideWithoutLinks, isWithin } from './managed-agents/worktree-paths';
@@ -539,21 +539,28 @@ export async function removeScratchWorktrees(
   for (const worktree of worktrees.sort((a, b) => b.path.length - a.path.length)) {
     if (keptPaths.some(child => isWithin(worktree.path, child))) { kept(worktree.path, 'contains a kept worktree'); continue; }
     if (worktree.locked) { kept(worktree.path, 'locked'); continue; }
+    // Only the filesystem and Git work is best effort. An approval refusal ends this item.
+    let checkingReview = false;
     try {
       const found = await scratchWorkAtRisk(worktree, gitRoot, doomed);
       if (found.dirty > 0 || found.unpushed > 0) { kept(worktree.path, 'has uncommitted or unpushed work'); continue; }
+      checkingReview = hasDeleteReview();
       await assertDeleteReview(projectPath, agent.id);
+      checkingReview = false;
       if (!await sameScratchDirectory(scratch) || scratchInUse(scratch, projectPath)) return;
       if (!await insideWithoutLinks(await fsp.realpath(dir), worktree.path)) {
         kept(worktree.path, 'worktree path changed');
         continue;
       }
-      assertRemoteManagementAuthority();
+      checkingReview = hasDeleteReview();
       noteDeleteReviewEffect();
+      checkingReview = false;
       // git's own cleanliness check must see untracked files whatever the user's config says.
       await execGitFileAsync(['-c', 'status.showUntrackedFiles=normal', 'worktree', 'remove', '--', worktree.path], gitRoot);
-    } catch {
-      // telemetry-exempt: logged in fixed words. The worktree stays on disk.
+      noteDeleteReviewProgress('scratch');
+    } catch (err) {
+      // telemetry-exempt: only verification and removal failures are kept in fixed words.
+      if (checkingReview) throw err;
       kept(worktree.path, 'could not verify or remove a temporary worktree');
     }
   }
@@ -572,6 +579,7 @@ export async function removeScratchWorktrees(
   try {
     assertRemoteManagementAuthority();
     await fsp.rmdir(dir);
+    noteDeleteReviewProgress('scratch');
   } catch {
     // telemetry-exempt: best effort only, nothing more will be removed.
     kept(dir, 'could not finish temporary folder cleanup');

@@ -325,7 +325,9 @@ const inflightStarts = new Map<string, InflightStart>();
  * cancelled start then returns 'cancelled' and never falls back. Returns
  * false when no start was in progress.
  */
-export async function cancelChatStart(agentId: string, opts: { throwOnFailure?: boolean; confirmRestartExit?: boolean } = {}): Promise<boolean> {
+export async function cancelChatStart(
+  agentId: string, opts: { throwOnFailure?: boolean; confirmRestartExit?: boolean; beforeStop?: () => void } = {},
+): Promise<boolean> {
   const start = inflightStarts.get(agentId);
   if (!start) return false;
   if (!opts.confirmRestartExit) inflightStarts.delete(agentId);

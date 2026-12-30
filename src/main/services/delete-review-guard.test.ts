@@ -3,6 +3,7 @@ import {
   assertDeleteReview,
   assertDeleteReviewCurrent,
   noteDeleteReviewEffect,
+  reviewedDeleteMessage,
   withDeleteReview,
 } from './delete-review-guard';
 import { RemoteManagementAuthorityError, withRemoteManagementAuthority } from './remote-management-authority';
@@ -10,6 +11,21 @@ import { RemoteManagementAuthorityError, withRemoteManagementAuthority } from '.
 const guard = async () => {};
 
 describe('delete review effects', () => {
+  it('keeps an approval refusal scoped to its item and the original error', async () => {
+    const refusal = new Error('This approval expired.');
+    await withDeleteReview(async () => { throw refusal; }, async () => {
+      await expect(assertDeleteReview('/project', 'target')).rejects.toBe(refusal);
+      expect(reviewedDeleteMessage(refusal)).toBe('This approval expired.');
+      expect(reviewedDeleteMessage(new Error(refusal.message))).not.toBe(refusal.message);
+      refusal.message = 'unexpected driver text';
+      expect(reviewedDeleteMessage(refusal)).toBe('This approval expired.');
+      withDeleteReview(guard, () => {
+        expect(reviewedDeleteMessage(refusal)).toContain('Check its status and files');
+      });
+    });
+    expect(reviewedDeleteMessage(refusal)).toContain('Check its status and files');
+  });
+
   it('does nothing outside a reviewed deletion', () => {
     expect(() => assertDeleteReviewCurrent()).not.toThrow();
     expect(() => noteDeleteReviewEffect()).not.toThrow();

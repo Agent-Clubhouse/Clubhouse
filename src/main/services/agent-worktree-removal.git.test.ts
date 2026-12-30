@@ -6,10 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import type { DurableAgentConfig } from '../../shared/types';
 import { clearAgentConfigCache } from './agent-config-store';
+import { FolderInspectionRefusal } from './agent-errors';
 import { agentScratchDir } from './agent-scratch';
 import { removeScratchWorktrees } from './agent-loss-checks';
 import { assertAgentFolderRemovalReady, getWorktreeStatus, removeAgentWorktree } from './agent-worktree-removal';
 import { withDeleteReview } from './delete-review-guard';
+import { deleteReviewFingerprint } from './delete-review-state';
 import { getControllerHelperWorktreePath, getDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
 import { projectGitEnv } from './project-git-env';
 
@@ -1383,6 +1385,23 @@ describe('a present checkout that is not removed', () => {
 
 describe('reviewed removal of a present checkout', () => {
   const refused = 'Git did not remove the agent worktree completely.';
+  const changed = 'The worktree changed during review.';
+  const fingerprint = (selected = project) => deleteReviewFingerprint(agent, { ...nothingLost, isValid: true, hasRemote: false }, selected);
+
+  function replaceWithCopy(source: string) {
+    const original = path.join(root, 'original-location');
+    fs.renameSync(source, original);
+    fs.cpSync(original, source, { recursive: true });
+  }
+
+  function watchRemoval() {
+    const commands: string[] = [];
+    gitSeam.intercept = async (command, run) => {
+      if (command.includes('worktree remove') || command.startsWith('branch -')) commands.push(command);
+      return run();
+    };
+    return commands;
+  }
 
   it.each(['tracked.txt', 'draft.txt'])('preserves late edits to %s even when Git status hides untracked files', async name => {
     git('config', 'status.showUntrackedFiles', 'no');
@@ -1417,25 +1436,113 @@ describe('reviewed removal of a present checkout', () => {
     expectBranch();
   });
 
-  it('removes a dirty checkout when the exact review allows force', async () => {
-    fs.writeFileSync(path.join(checkout, 'tracked.txt'), 'Approved work');
+  it.each([false, true])('removes the unchanged reviewed checkout with force=%s', async force => {
+    const linkedProject = path.join(root, 'linked project');
+    git('worktree', 'add', '--detach', '--', linkedProject, 'main');
+    const selected = openSubproject(path.join('packages', 'app'), linkedProject);
+    if (force) fs.writeFileSync(path.join(checkout, 'tracked.txt'), 'Approved work');
+    const approved = await fingerprint(selected);
+    const guard = vi.fn(async () => { expect(await fingerprint(selected)).toBe(approved); });
 
-    await expect(withDeleteReview(async () => {}, () => removeAgentWorktree(project, agent), undefined, undefined, { force: true }))
+    await expect(withDeleteReview(guard, () => removeAgentWorktree(selected, agent), undefined, undefined, { force }))
       .resolves.toEqual({ status: 'removed' });
 
+    expect(guard).toHaveBeenCalledTimes(2);
     expect(fs.existsSync(checkout)).toBe(false);
     expect(registrations()).not.toContain(registrationPath(checkout));
     expect(() => git('rev-parse', '--verify', `refs/heads/${branch}`)).toThrow();
+  });
+
+  it.each(['checkout', '.git marker', 'registration', 'backlink', 'commondir'] as const)('refuses a byte-identical %s replacement after the final approval', async location => {
+    const approved = await fingerprint();
+    const admin = path.resolve(git('-C', checkout, 'rev-parse', '--absolute-git-dir').trim());
+    const source = {
+      checkout, '.git marker': path.join(checkout, '.git'), registration: admin,
+      backlink: path.join(admin, 'gitdir'), commondir: path.join(admin, 'commondir'),
+    }[location];
+    const guard = vi.fn(async () => {
+      expect(await fingerprint()).toBe(approved);
+      if (guard.mock.calls.length === 2) replaceWithCopy(source);
+    });
+    const effect = vi.fn();
+    const commands = watchRemoval();
+
+    const result = withDeleteReview(guard, () => removeAgentWorktree(project, agent), effect, undefined, { force: true });
+    await expect(result).rejects.toBeInstanceOf(FolderInspectionRefusal);
+    await expect(result).rejects.toHaveProperty('message', changed);
+
+    expect(guard).toHaveBeenCalledTimes(2);
+    expect(effect).not.toHaveBeenCalled();
+    expect(commands).toEqual([]);
+    expect(fs.readFileSync(path.join(checkout, 'tracked.txt'), 'utf8')).toBe('original');
+    expect(registrations()).toContain(registrationPath(checkout));
+    expectBranch();
+  });
+
+  it('refuses when the last review sees the approved checkout but the submission path holds a different one', async () => {
+    const approved = await fingerprint();
+    const original = path.join(root, 'approved-checkout');
+    const copy = path.join(root, 'different-checkout');
+    fs.renameSync(checkout, original);
+    fs.cpSync(original, checkout, { recursive: true });
+    const guard = vi.fn(async () => {
+      fs.renameSync(checkout, copy);
+      fs.renameSync(original, checkout);
+      try {
+        expect(await fingerprint()).toBe(approved);
+      } finally {
+        fs.renameSync(checkout, original);
+        fs.renameSync(copy, checkout);
+      }
+    });
+    const effect = vi.fn();
+    const commands = watchRemoval();
+
+    await expect(withDeleteReview(guard, () => removeAgentWorktree(project, agent), effect, undefined, { force: true }))
+      .rejects.toHaveProperty('message', changed);
+
+    expect(guard).toHaveBeenCalledTimes(2);
+    expect(effect).not.toHaveBeenCalled();
+    expect(commands).toEqual([]);
+    expect(fs.readFileSync(path.join(checkout, 'tracked.txt'), 'utf8')).toBe('original');
+    expectBranch();
+  });
+
+  it('refuses a change to the linked project’s own Git discovery after the final approval', async () => {
+    const linkedProject = path.join(root, 'linked project');
+    git('worktree', 'add', '--detach', '--', linkedProject, 'main');
+    const selected = openSubproject(path.join('packages', 'app'), linkedProject);
+    const projectAdmin = path.resolve(git('-C', linkedProject, 'rev-parse', '--absolute-git-dir').trim());
+    const commondir = path.join(projectAdmin, 'commondir');
+    const approved = await fingerprint(selected);
+    const guard = vi.fn(async () => {
+      expect(await fingerprint(selected)).toBe(approved);
+      // This still resolves to the same common directory, with different pointer bytes.
+      if (guard.mock.calls.length === 2) fs.writeFileSync(commondir, '../../.\n');
+    });
+    const effect = vi.fn();
+    const commands = watchRemoval();
+
+    await expect(withDeleteReview(guard, () => removeAgentWorktree(selected, agent), effect, undefined, { force: true }))
+      .rejects.toHaveProperty('message', changed);
+
+    expect(guard).toHaveBeenCalledTimes(2);
+    expect(effect).not.toHaveBeenCalled();
+    expect(commands).toEqual([]);
+    expect(registrations()).toContain(registrationPath(checkout));
+    expectBranch();
   });
 
   it('keeps a checkout locked just before an approved force removal', async () => {
     const tracked = path.join(checkout, 'tracked.txt');
     fs.writeFileSync(tracked, 'Approved work');
     const effect = () => { git('worktree', 'lock', '--reason', 'Fixture lock', '--', checkout); };
+    const commands = watchRemoval();
 
     await expect(withDeleteReview(async () => {}, () => removeAgentWorktree(project, agent), effect, undefined, { force: true }))
-      .rejects.toThrow(refused);
+      .rejects.toThrow(changed);
 
+    expect(commands).toEqual([]);
     expect(fs.readFileSync(tracked, 'utf8')).toBe('Approved work');
     expect(registrations()).toContain(registrationPath(checkout));
     expectBranch();

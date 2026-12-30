@@ -13,7 +13,9 @@ import { branchesDisposedWith, hasWorkAtRisk, removeScratchWorktrees, workLostWi
 import { cleanAgentScratch } from './agent-scratch-cleanup';
 import { assertAgentFolderRemovalReady, removeAgentWorktree, type AgentFolderWitness } from './agent-worktree-removal';
 import { witnessWorktree } from './clubhouse-delivered-files';
-import { assertDeleteReview, assertDeleteReviewRecords, noteDeleteReviewEffect, noteDeleteReviewProgress } from './delete-review-guard';
+import {
+  assertDeleteReview, assertDeleteReviewRecords, hasDeleteReview, noteDeleteReviewEffect, noteDeleteReviewProgress, reviewedDeleteMessage,
+} from './delete-review-guard';
 import { dropGrantRequestsFor } from './grant-requests';
 import { captureHelperUsage } from './helper-evals-capture';
 import { captureHelperEval } from './helper-evals-store';
@@ -114,7 +116,7 @@ export async function getDisposeChecks(
       await assertAgentFolderRemovalReady(projectPath, agent, options.alsoDeleted);
     } catch (err) {
       // telemetry-exempt: the failure blocks disposal and reaches the user in the result
-      return { ...checks, error: errorText(err) };
+      return { ...checks, error: hasDeleteReview() ? reviewedDeleteMessage(err) : errorText(err) };
     }
     return checks;
   } catch (error) {
@@ -241,7 +243,7 @@ export async function disposeHelper(
   } catch (err) {
     // telemetry-exempt: returned to the caller as a failed result
     const worktreeRemoved = (err as { worktreeRemoved?: unknown } | null)?.worktreeRemoved === true;
-    return { ok: false, message: errorText(err), checks, ...(worktreeRemoved ? { worktreeRemoved } : {}) };
+    return { ok: false, message: hasDeleteReview() ? reviewedDeleteMessage(err) : errorText(err), checks, ...(worktreeRemoved ? { worktreeRemoved } : {}) };
   }
   const forced = options.force === true && hasWorkAtRisk(checks);
   captureHelperEval((store) => store.dispose(agentId, forced, checks));
@@ -393,6 +395,10 @@ export async function resolveHelpersForDelete(
       disposedAgents.push({ projectPath: helperPath, agentId: helper.id });
     } catch (err) {
       // telemetry-exempt: logged and returned in `failed`; the delete flow reports it
+      if (hasDeleteReview()) {
+        failed.push({ agentId: helper.id, name: helper.name, reason: reviewedDeleteMessage(err) });
+        break;
+      }
       failed.push({ agentId: helper.id, name: helper.name, reason: errorText(err) });
       logFailure('core:agent-config', 'Failed to dispose a helper', err, { agentId: helper.id, parentId: agentId, helperProject: helperPath }, 'error');
     }

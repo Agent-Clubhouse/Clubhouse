@@ -17,7 +17,7 @@ import { asAgentActivity } from './agent-transition';
 import { assertAgentFolderRemovalReady, removeAgentWorktree, savePatchScope } from './agent-worktree-removal';
 import {
   assertDeleteReview, assertDeleteReviewCurrent, assertDeleteReviewRecords, hasDeleteReview,
-  noteDeleteReviewEffect, noteDeleteReviewProgress,
+  noteDeleteReviewEffect, noteDeleteReviewProgress, reviewedDeleteMessage,
 } from './delete-review-guard';
 import { dropGrantRequestsFor } from './grant-requests';
 import { captureHelperUsage } from './helper-evals-capture';
@@ -268,7 +268,8 @@ async function deleteForceGuardedInner(projectPath: string, agentId: string): Pr
     await deleteDurable(projectPath, agentId, (value) => { branch = value; }, true);
     return { ok: true, message: agent?.worktreePath ? 'Deleted the agent and its worktree' : 'Deleted the agent', ...(branch && { branch }) };
   } catch (err: any) {
-    return { ok: false, message: err.message || 'Failed to force delete' };
+    // telemetry-exempt: the caller receives a refusal, never raw diagnostics on a reviewed delete.
+    return { ok: false, message: hasDeleteReview() ? reviewedDeleteMessage(err) : err.message || 'Failed to force delete' };
   }
 }
 

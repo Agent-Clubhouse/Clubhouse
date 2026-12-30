@@ -8,6 +8,7 @@ import { readAt, withOpenFile, writeDurable } from '../../util/open-file';
 import { randomUUID } from 'crypto';
 import { app } from 'electron';
 import { appLog } from '../log-service';
+import { noteDeleteReviewProgress } from '../delete-review-guard';
 import { logFailure } from '../log-failure';
 import { isChatEvent, isHumanArtifactPart, messageDisplay, type ChatEvent, type ChatSessionSummary } from '../../../shared/chat';
 import type { RuntimeTranscriptPage, RuntimeTranscriptPageOptions } from '../../../shared/chat/runtime';
@@ -601,6 +602,7 @@ async function removeFromRoot(
   }
   check?.();
   await fsp.rm(target, { recursive: kind === 'folder', force: true, maxRetries: 3 });
+  noteDeleteReviewProgress('transcripts');
   return true;
 }
 

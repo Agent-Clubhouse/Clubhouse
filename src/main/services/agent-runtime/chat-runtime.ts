@@ -2055,8 +2055,15 @@ export class ChatAgentRuntime implements AgentRuntime {
     return returned;
   }
 
-  async stop(opts: { throwOnFailure?: boolean } = {}): Promise<void> {
+  async stop(opts: { throwOnFailure?: boolean; beforeStop?: () => void } = {}): Promise<void> {
     if (this.preservingQueue) assertAgentTransitionAccess(this.agentId);
+    // A failed Clear can return the driver to us. Wait outside the shared stop:
+    // a refusal must neither retire that driver nor poison another caller's stop.
+    if (opts.beforeStop) {
+      while (this.closingForClear) await this.closingForClear;
+      if (this.preservingQueue) assertAgentTransitionAccess(this.agentId);
+      opts.beforeStop();
+    }
     const operation = this.stopInFlight ??= this.stopSession();
     try {
       await operation;

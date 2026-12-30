@@ -18,6 +18,7 @@ vi.mock('node:fs/promises', async (original) => {
 
 import * as fs from 'node:fs/promises';
 import type { DurableAgentConfig, WorktreeStatus } from '../../shared/types';
+import { FolderInspectionRefusal } from './agent-errors';
 import {
   CLUBHOUSE_BRIDGE_ENV_VARS,
   CLUBHOUSE_FALLBACK_AGENT_ID_ENV,
@@ -34,6 +35,20 @@ let config: DurableAgentConfig;
 const work: WorktreeStatus = { isValid: true, branch: 'main', uncommittedFiles: [], unpushedCommits: [], hasRemote: false };
 const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
 
+function addLinkedCheckout(folder = path.join(dir, '.clubhouse', 'agents', 'linked')) {
+  const branch = 'linked/standby';
+  git('worktree', 'add', '-b', branch, '--', folder);
+  const admin = path.resolve(git('-C', folder, 'rev-parse', '--absolute-git-dir').trim());
+  return { folder, admin, agent: { ...config, branch, worktreePath: folder }, status: { ...work, branch } };
+}
+
+async function replaceWithCopy(source: string) {
+  // Keep the original alive so the filesystem cannot reuse its inode.
+  const saved = path.join(dir, 'original-location');
+  await fs.rename(source, saved);
+  await fs.cp(saved, source, { recursive: true });
+}
+
 /** The override lasts for the check alone, so the fixture's own Git commands never see it. */
 async function fingerprintWith(name: string, value: string): Promise<string> {
   vi.stubEnv(name, value);
@@ -47,6 +62,7 @@ async function fingerprintWith(name: string, value: string): Promise<string> {
 /** The refusal is exact: no file name, native error or private path comes with it. */
 async function expectRefused(pending: Promise<string>) {
   const error = await pending.then(() => undefined, (reason: Error) => reason);
+  expect(error).toBeInstanceOf(FolderInspectionRefusal);
   expect(error?.message).toBe(refusal);
   expect(error?.cause).toBeUndefined();
 }
@@ -72,6 +88,47 @@ afterEach(async () => {
 });
 
 describe('deleteReviewFingerprint', () => {
+  it.each(['checkout', '.git marker', 'registration', 'backlink', 'commondir'] as const)('binds the physical %s even when path and Git content are unchanged', async location => {
+    const { folder, admin, agent, status } = addLinkedCheckout();
+    const source = {
+      checkout: folder, '.git marker': path.join(folder, '.git'), registration: admin,
+      backlink: path.join(admin, 'gitdir'), commondir: path.join(admin, 'commondir'),
+    }[location];
+    const fingerprint = () => deleteReviewFingerprint(agent, status, dir);
+    const head = git('-C', folder, 'rev-parse', 'HEAD');
+    const original = await fingerprint();
+    expect(await fingerprint()).toBe(original);
+
+    await replaceWithCopy(source);
+
+    expect(git('-C', folder, 'rev-parse', 'HEAD')).toBe(head);
+    expect(git('-C', folder, 'status', '--porcelain')).toBe('');
+    const replacement = await fingerprint();
+    expect(replacement).not.toBe(original);
+    expect(await fingerprint()).toBe(replacement);
+  });
+
+  it('can inspect a matching linked checkout outside managed storage', async () => {
+    const { agent, status } = addLinkedCheckout(path.join(dir, 'outside-agent-storage'));
+    await expect(deleteReviewFingerprint(agent, status, dir)).resolves.toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it('refuses a commondir replacement while Git evidence is being collected', async () => {
+    const { folder, admin, agent, status } = addLinkedCheckout();
+    const changed = path.join(folder, 'file');
+    await fs.writeFile(changed, 'edited');
+    const actualFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const swap = vi.fn(() => replaceWithCopy(path.join(admin, 'commondir')));
+    lstatOverride.fn = async (...args: unknown[]) => {
+      if (args[0] === changed) await swap();
+      return actualFs.lstat(...(args as Parameters<typeof actualFs.lstat>));
+    };
+
+    await expectRefused(deleteReviewFingerprint(agent, status, dir));
+
+    expect(swap).toHaveBeenCalledOnce();
+  });
+
   it('detects new work and further equal-length edits to an already dirty file even when mtime is unchanged', async () => {
     const target = path.join(dir, 'file');
     const clean = await deleteReviewFingerprint(config, work);
@@ -380,7 +437,9 @@ describe('deleteReviewFingerprint', () => {
       [{ ...config, worktreePath: missingDir }, { ...work, checkError: 'git failed' }],
     ];
     for (const [cfg, st] of cases) {
-      await expect(deleteReviewFingerprint(cfg, st)).resolves.toMatch(/^[a-f0-9]{64}$/);
+      const fingerprint = await deleteReviewFingerprint(cfg, st);
+      expect(fingerprint).toMatch(/^[a-f0-9]{64}$/);
+      await expect(deleteReviewFingerprint(cfg, st, dir)).resolves.toBe(fingerprint);
     }
   });
 

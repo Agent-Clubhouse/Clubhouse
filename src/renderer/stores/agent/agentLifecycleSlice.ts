@@ -382,6 +382,11 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
         );
         for (const child of children) {
           const active = child.status === 'running' || child.status === 'spawning' || child.status === 'waking';
+          if (mode === 'unregister' && active) {
+            // The worktree and its live quick runs stay, without the retired parent.
+            set(patchAgent(child.id, parentLinkFields(undefined)));
+            continue;
+          }
           if (active) {
             try {
               await get().killAgent(child.id, projectPath, { waitForExit: true });

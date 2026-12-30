@@ -31,7 +31,7 @@
  */
 
 import * as agentConfig from './agent-config';
-import { assertDeleteReview, assertDeleteReviewCurrent, hasDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
+import { assertDeleteReview, assertDeleteReviewCurrent, hasDeleteReview, noteDeleteReviewEffect, noteDeleteReviewProgress } from './delete-review-guard';
 import { RemoteManagementAuthorityError } from './remote-management-authority';
 import { isAgentRunning, killAgent } from './agent-system';
 import { agentRegistry } from './agent-registry';
@@ -428,6 +428,7 @@ async function stopReviewedHelper(projectPath: string, helper: DurableAgentConfi
   noteDeleteReviewEffect();
   try {
     await killAgent(helper.id, projectPath, undefined, 'user', { waitForExit: true, throwOnFailure: true, beforeStop });
+    noteDeleteReviewProgress('helperStopped');
   } catch (err) {
     if (refused || err instanceof RemoteManagementAuthorityError) throw err;
     // telemetry-exempt: killAgent logged it. Its text can carry paths, so it stays out of the receipt.

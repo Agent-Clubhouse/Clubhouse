@@ -1,9 +1,11 @@
-import { assertRemoteManagementAuthority } from './remote-management-authority';
+import { assertRemoteManagementAuthority, RemoteManagementAuthorityError } from './remote-management-authority';
+import { FolderInspectionRefusal } from './agent-errors';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { DurableAgentConfig } from '../../shared/types';
 
-export type DeleteReviewProgress = 'registration' | 'checkout' | 'trash' | 'plain' | 'branch' | 'removed' | 'disposed' | 'released';
+export type DeleteReviewProgress = 'registration' | 'checkout' | 'trash' | 'plain' | 'branch' | 'removed' | 'disposed' | 'released'
+  | 'stopped' | 'helperStopped' | 'scratch' | 'media' | 'transcripts';
 export type DeleteRecordAction = 'remove' | 'dispose' | 'release';
 
 interface ReviewLimits {
@@ -25,6 +27,7 @@ export function deleteRecordKey(config: DurableAgentConfig): string {
 
 /** Main-only guard retained through helper disposal and the final delete boundary. */
 interface Review {
+  refusals: WeakMap<Error, string>;
   guard: (projectPath: string, agentId: string) => Promise<void>;
   onEffect?: () => void;
   limits?: ReviewLimits;
@@ -36,7 +39,20 @@ const review = new AsyncLocalStorage<Review>();
 export function withDeleteReview<T>(
   guard: Review['guard'], run: () => T, onEffect?: () => void, checkCurrent?: () => void, limits?: ReviewLimits,
 ): T {
-  return review.run({ guard, onEffect, checkCurrent, limits }, run);
+  return review.run({ guard, onEffect, checkCurrent, limits, refusals: new WeakMap() }, run);
+}
+
+// Approval callbacks supply fixed explanations. Preserve the original error identity
+// for interruptions without trusting similarly worded driver or filesystem errors.
+function refuse(error: unknown): never {
+  if (error instanceof Error) review.getStore()?.refusals.set(error, error.message);
+  throw error;
+}
+
+export function reviewedDeleteMessage(error: unknown): string {
+  if (error instanceof RemoteManagementAuthorityError || error instanceof FolderInspectionRefusal) return error.message;
+  const refusal = error instanceof Error && review.getStore()?.refusals.get(error);
+  return refusal || 'Clubhouse could not finish deleting this agent. Check its status and files before retrying.';
 }
 
 /** Review never takes its force flag from the internal delete mode. */
@@ -65,15 +81,25 @@ export function assertDeleteReviewRecords(
   for (const agent of agents) {
     const action = pending.get(agent.id);
     if (action === undefined) continue;
-    if (seen.has(agent.id)) throw new Error('More than one agent matches a reviewed record. Review the agents again.');
-    check(project, agent, action);
+    if (seen.has(agent.id)) refuse(new Error('More than one agent matches a reviewed record. Review the agents again.'));
+    try {
+      check(project, agent, action);
+    } catch (error) {
+      // telemetry-exempt: the approval refusal passes through unchanged.
+      refuse(error);
+    }
     seen.add(agent.id);
   }
-  if (seen.size !== pending.size) throw new Error('A reviewed agent is no longer in this project. Review the agents again.');
+  if (seen.size !== pending.size) refuse(new Error('A reviewed agent is no longer in this project. Review the agents again.'));
 }
 
 export async function assertDeleteReview(projectPath: string, agentId: string): Promise<void> {
-  await review.getStore()?.guard(projectPath, agentId);
+  try {
+    await review.getStore()?.guard(projectPath, agentId);
+  } catch (error) {
+    // telemetry-exempt: the approval refusal passes through unchanged.
+    refuse(error);
+  }
   assertRemoteManagementAuthority();
 }
 
@@ -84,7 +110,12 @@ export function hasDeleteReview(): boolean { return review.getStore() !== undefi
  * and the change it protects. It records no effect.
  */
 export function assertDeleteReviewCurrent(): void {
-  review.getStore()?.checkCurrent?.();
+  try {
+    review.getStore()?.checkCurrent?.();
+  } catch (error) {
+    // telemetry-exempt: the approval refusal passes through unchanged.
+    refuse(error);
+  }
   assertRemoteManagementAuthority();
 }
 

@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   assertAgentFolderRemovalReady: vi.fn<(projectPath: string, agent: DurableAgentConfig, alsoDeletedBranches?: string[]) => Promise<void>>(),
   witnessWorktree: vi.fn<(wt: string) => Promise<WorktreeWitness | null>>(),
   assertDeleteReview: vi.fn<(projectPath: string, agentId: string) => Promise<void>>(),
+  hasDeleteReview: vi.fn(() => false),
   noteDeleteReviewEffect: vi.fn<() => void>(),
   assertDeleteReviewRecords: vi.fn<typeof import('./delete-review-guard').assertDeleteReviewRecords>(),
   noteDeleteReviewProgress: vi.fn<typeof import('./delete-review-guard').noteDeleteReviewProgress>(),
@@ -84,7 +85,9 @@ vi.mock('./clubhouse-delivered-files', () => ({
   readDeliveredFiles: vi.fn(async () => new Map()),
   witnessWorktree: mocks.witnessWorktree,
 }));
-vi.mock('./delete-review-guard', () => ({
+vi.mock('./delete-review-guard', async original => ({
+  ...await original<typeof import('./delete-review-guard')>(),
+  hasDeleteReview: mocks.hasDeleteReview,
   assertDeleteReview: mocks.assertDeleteReview,
   noteDeleteReviewEffect: mocks.noteDeleteReviewEffect,
   assertDeleteReviewRecords: mocks.assertDeleteReviewRecords,
@@ -181,6 +184,7 @@ beforeEach(() => {
   mocks.assertAgentFolderRemovalReady.mockResolvedValue(undefined);
   mocks.witnessWorktree.mockImplementation(async (wt) => makeWitness(wt));
   mocks.assertDeleteReview.mockResolvedValue(undefined);
+  mocks.hasDeleteReview.mockReturnValue(false);
   mocks.noteDeleteReviewEffect.mockImplementation(() => undefined);
   mocks.dropGrantRequestsFor.mockImplementation(() => undefined);
   mocks.captureHelperUsage.mockImplementation(() => undefined);
@@ -1046,6 +1050,23 @@ describe('resolveHelpersForDelete', () => {
       expect(mocks.captureHelperUsage).toHaveBeenCalledWith('hf', { final: true });
       expect(mocks.removeAgentWorktree).toHaveBeenCalledWith(PROJECT, h1Copy, makeWitness(WT_1));
       expect(mocks.removeAgentWorktree).toHaveBeenCalledWith(OTHER_PROJECT, hfCopy, makeWitness(hForeign.worktreePath!));
+    });
+
+    it('ends a reviewed cascade on an unexpected error without echoing it or logging raw text', async () => {
+      const agents = [parent, { ...h1 }, { ...h2 }];
+      mocks.hasDeleteReview.mockReturnValue(true);
+      mocks.peekDurableConfigs.mockResolvedValue(agents);
+      mocks.readAgents.mockResolvedValue(agents);
+      mocks.listHelpersEverywhere.mockResolvedValue(agents.slice(1).map(config => ({ projectPath: PROJECT, config })));
+      mocks.removeAgentWorktree.mockRejectedValueOnce(new Error('driver failed at /private/worktree'));
+      const result = await resolveHelpersForDelete(PROJECT, 'orch', 'dispose');
+      expect(result).toMatchObject({
+        ok: false, failed: [{ agentId: 'h1', reason: expect.stringContaining('Check its status and files') }],
+      });
+      expect(JSON.stringify(result)).not.toContain('/private/');
+      expect(mocks.logFailure).not.toHaveBeenCalled();
+      expect(mocks.removeAgentWorktree).toHaveBeenCalledOnce();
+      expect(mocks.writeAgents).not.toHaveBeenCalled();
     });
 
     it('continues on partial failure and reports succeeded and failed helpers', async () => {

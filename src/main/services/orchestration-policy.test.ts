@@ -162,7 +162,7 @@ import { isCrossProjectEnabled, isOrchestrationEnabled, setOrchestrationEnabled,
 import { setDispatcherAgent, _resetDispatcherGateForTesting } from './clubhouse-mcp/dispatcher-gate';
 import { getDispatcherPath } from './dispatcher/dispatcher-paths';
 import * as dispatcherSettings from './dispatcher/dispatcher-settings';
-import { withDeleteReview } from './delete-review-guard';
+import { withDeleteReview, type DeleteReviewProgress } from './delete-review-guard';
 import { RemoteManagementAuthorityError } from './remote-management-authority';
 import { readProjectAgentDefaults } from './agent-settings-service';
 import * as agentConfig from './agent-config';
@@ -1043,13 +1043,14 @@ describe('turnOffOrchestration', () => {
     const reviewed = new Set(['h1', 'h2']);
     let steps: string[];
     let lapsed: string | undefined;
+    const progress = new Set<DeleteReviewProgress>();
     const guard = async (_project: string, id: string) => {
       steps.push(`review:${id}`);
       if (!reviewed.has(id)) throw new Error('This target was not in the approved review.');
     };
     const checkCurrent = () => { if (lapsed) throw new Error(lapsed); };
     const settle = () => withDeleteReview(guard, () => settleHelpers(PROJECT, 'orch', 'dispose', undefined),
-      () => { steps.push('effect'); }, checkCurrent);
+      () => { steps.push('effect'); }, checkCurrent, { force: false, progress });
     /** As killAgent does: asks `beforeStop`, waits, then asks again right before the stop. */
     const stopAfter = (wait: (id: string) => void) => {
       mocks.killAgent.mockImplementation(async (id: string, _p: string, _o: unknown, _t: unknown, opts: { beforeStop?: () => void }) => {
@@ -1065,6 +1066,7 @@ describe('turnOffOrchestration', () => {
 
     beforeEach(() => {
       steps = [];
+      progress.clear();
       lapsed = undefined;
       state.running.add('h1');
       state.running.add('h2');
@@ -1091,6 +1093,7 @@ describe('turnOffOrchestration', () => {
       stopAfter((id) => { if (id === 'h2') lapsed = 'This batch approval expired.'; });
       await expect(settle()).rejects.toThrow('This batch approval expired.');
       expect(steps).toEqual(['review:h1', 'effect', 'stop:h1', 'review:h2', 'effect']);
+      expect([...progress]).toEqual(['helperStopped']);
       expect(state.running.has('h2')).toBe(true);
       expect(disposed()).toHaveLength(0);
     });

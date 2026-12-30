@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { existingScratchDirectory, type ScratchDirectory } from './agent-scratch';
 import { cleanAgentScratch, scratchInUse } from './agent-scratch-cleanup';
-import { withDeleteReview } from './delete-review-guard';
+import { withDeleteReview, type DeleteReviewProgress } from './delete-review-guard';
 import { RemoteManagementAuthorityError, withRemoteManagementAuthority } from './remote-management-authority';
 import { appLog } from './log-service';
 
@@ -341,9 +341,10 @@ describe('reviewed deletion', () => {
   let lapsed: boolean;
   const guard = vi.fn(async () => {});
   const onEffect = vi.fn<() => void>();
+  const progress = new Set<DeleteReviewProgress>();
   const reviewed = () => withDeleteReview(guard, () => cleanAgentScratch(scratch), onEffect,
-    () => { if (lapsed) throw lapse; });
-  beforeEach(() => { lapsed = false; });
+    () => { if (lapsed) throw lapse; }, { force: false, progress });
+  beforeEach(() => { lapsed = false; progress.clear(); });
   const warned = (reclaimedBytes: number, error: string) => expect(appLog).toHaveBeenCalledWith('core:agent-config', 'warn', expect.any(String),
     { meta: { agentId: id, reason: 'disposed', reclaimedBytes, error } });
 
@@ -362,6 +363,7 @@ describe('reviewed deletion', () => {
     expect(fs.existsSync(keep)).toBe(true);
     expect(onEffect).not.toHaveBeenCalled();
     warned(0, lapse.message);
+    expect(progress.size).toBe(0);
     expect(appLog).not.toHaveBeenCalledWith('core:agent-config', 'info', expect.anything(), expect.anything());
   });
 
@@ -373,6 +375,7 @@ describe('reviewed deletion', () => {
     expect(fs.readdirSync(dir)).toHaveLength(1);
     expect(onEffect).toHaveBeenCalledTimes(1);
     warned(4, lapse.message);
+    expect([...progress]).toEqual(['scratch']);
   });
 
   it('keeps the emptied folder when approval lapses before its removal', async () => {
@@ -391,9 +394,10 @@ describe('reviewed deletion', () => {
 
   it('still only logs a removal that fails for another reason', async () => {
     const keep = write();
-    state.unlinking.mockImplementationOnce(() => { throw new Error('busy'); });
+    state.unlinking.mockImplementationOnce(() => { throw new Error('busy at /private/worktree'); });
     await reviewed();
     expect(fs.existsSync(keep)).toBe(true);
-    warned(0, 'busy');
+    warned(0, 'Cleanup failed');
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('/private/worktree');
   });
 });

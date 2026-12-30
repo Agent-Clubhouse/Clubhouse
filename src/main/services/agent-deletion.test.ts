@@ -218,6 +218,15 @@ describe('durable deletion', () => {
     expect(effects.releaseForeignHelpersOf).not.toHaveBeenCalled();
   });
 
+  it('keeps a native write failure out of a reviewed result after worktree removal', async () => {
+    store.writeAgents.mockRejectedValueOnce(new Error('write failed at /private/agent-records'));
+    const result = await withDeleteReview(vi.fn(), () => deleteForce(project, id));
+    expect(result).toEqual({ ok: false, message: expect.stringContaining('Check its status and files') });
+    expect(JSON.stringify(result)).not.toContain('/private/');
+    expect(effects.removeAgentWorktree).toHaveBeenCalledOnce();
+    expect(effects.removeAgentChatMedia).not.toHaveBeenCalled();
+  });
+
   it('stops cleanup if membership could not be written after worktree removal', async () => {
     store.writeAgents.mockRejectedValue(new Error('write failed'));
     expect(await deleteForce(project, id)).toEqual({ ok: false, message: 'write failed' });

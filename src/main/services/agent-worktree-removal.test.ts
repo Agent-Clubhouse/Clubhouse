@@ -2,6 +2,7 @@ import * as path from 'path';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import type { DurableAgentConfig, GitLogEntry } from '../../shared/types';
 import { FolderInspectionRefusal } from './agent-errors';
+import type { LinkedWorktreeWitness } from './agent-folder-review';
 import type { UncommittedChange } from './clubhouse-owned-files';
 import type { WorktreeWitness } from './clubhouse-delivered-files';
 
@@ -38,8 +39,10 @@ const mocks = vi.hoisted(() => ({
 const folderReviewMocks = vi.hoisted(() => ({
   agentFolderIdentity: vi.fn((): string | undefined => '1:2:3'),
   agentFolderKind: vi.fn(),
+  assertCheckoutCurrent: vi.fn<() => void>(),
   removeReviewedPlainAgentFolder: vi.fn(),
   pinAgentStorage: vi.fn(),
+  WORKTREE_CHANGED: 'The worktree changed during review.',
 }));
 const trashItem = vi.hoisted(() => vi.fn<(file: string) => Promise<void>>());
 vi.mock('electron', async importOriginal => ({ ...await importOriginal<typeof import('electron')>(), shell: { trashItem } }));
@@ -440,9 +443,13 @@ describe('deleteAgentBranch', () => {
 
 describe('removeAgentWorktree', () => {
   beforeEach(() => {
-    folderReviewMocks.agentFolderKind.mockImplementation(async (_root, agent: DurableAgentConfig) =>
-      !agent.worktreePath ? 'missing' : agent.controllerHelper && !agent.targetProjectPath && !agent.branch
-        ? 'plain' : 'git');
+    folderReviewMocks.assertCheckoutCurrent.mockReset();
+    folderReviewMocks.agentFolderKind.mockImplementation(async (_root, agent: DurableAgentConfig, _purpose, capture?: (value: LinkedWorktreeWitness) => void) => {
+      if (!agent.worktreePath) return 'missing';
+      if (agent.controllerHelper && !agent.targetProjectPath && !agent.branch) return 'plain';
+      capture?.({ evidence: 'checkout', assertCurrent: folderReviewMocks.assertCheckoutCurrent });
+      return 'git';
+    });
     folderReviewMocks.removeReviewedPlainAgentFolder.mockImplementation(async (_dir, _review, check) => check());
   });
   it('returns undefined and skips witnessWorktree when agent has no worktreePath', async () => {
@@ -738,7 +745,11 @@ describe('removeAgentWorktree', () => {
       const agent = makeAgent();
       mocks.hasDeleteReview.mockReturnValue(true);
       mocks.deleteReviewForceAllowed.mockReturnValue(false);
-      folderReviewMocks.agentFolderKind.mockImplementation(async () => { order.push('classify'); return 'git'; });
+      folderReviewMocks.agentFolderKind.mockImplementation(async (_root, _agent, _purpose, capture?: (value: LinkedWorktreeWitness) => void) => {
+        order.push('classify');
+        capture?.({ evidence: 'checkout', assertCurrent: () => { order.push('identity'); } });
+        return 'git';
+      });
       mocks.assertDeleteReview.mockImplementation(async () => { order.push('review'); });
       mocks.assertSameWorktree.mockImplementation(async () => { order.push('witness'); });
       mocks.stepUnderFlow.mockImplementation((_name, run) => { order.push('step'); return run(); });
@@ -755,13 +766,29 @@ describe('removeAgentWorktree', () => {
       await expect(removeAgentWorktree(PROJECT, agent, makeWitness())).resolves.toEqual({ status: 'removed' });
 
       expect(order).toEqual([
-        'classify', 'review', 'witness', 'classify', 'witness', 'step', 'review', 'effect', 'git remove',
+        'classify', 'review', 'witness', 'classify', 'witness', 'step', 'review', 'identity', 'effect', 'identity', 'git remove',
         'after effect', 'checkout', 'git rev-parse', 'git branch', 'branch',
       ]);
       expect(mocks.assertDeleteReview.mock.calls).toEqual([[PROJECT, agent.id], [PROJECT, agent.id]]);
       expect(mocks.execGitFileAsync).toHaveBeenNthCalledWith(1,
         ['-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', '--', WORKTREE], PROJECT);
       expect(fspMocks.rm).not.toHaveBeenCalled();
+    });
+
+    it('refuses before the effect when the checkout changes inside the telemetry step', async () => {
+      mocks.hasDeleteReview.mockReturnValue(true);
+      const changed = new FolderInspectionRefusal(folderReviewMocks.WORKTREE_CHANGED);
+      mocks.stepUnderFlow.mockImplementation(async (_name, run) => {
+        await Promise.resolve();
+        folderReviewMocks.assertCheckoutCurrent.mockImplementation(() => { throw changed; });
+        return run();
+      });
+
+      await expect(removeAgentWorktree(PROJECT, makeAgent(), makeWitness())).rejects.toBe(changed);
+
+      expect(mocks.assertDeleteReview).toHaveBeenCalledTimes(2);
+      expect(mocks.noteDeleteReviewEffect).not.toHaveBeenCalled();
+      expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
     });
 
     it('treats a Git refusal as final: no manual removal, no branch deletion, fixed words', async () => {

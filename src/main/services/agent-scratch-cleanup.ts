@@ -5,7 +5,7 @@ import { errorText } from '../../shared/error-text';
 import { configCache } from './agent-config-cache';
 import { agentRegistry } from './agent-registry';
 import { sameScratchDirectory, type ScratchDirectory } from './agent-scratch';
-import { hasDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
+import { hasDeleteReview, noteDeleteReviewEffect, noteDeleteReviewProgress } from './delete-review-guard';
 import { appLog } from './log-service';
 import { isWithin } from './managed-agents/worktree-paths';
 
@@ -106,17 +106,19 @@ export async function cleanAgentScratch(scratch: ScratchDirectory, sweep?: Sweep
         if (!await sameFolder() || agentRegistry.get(agentId) || (sweep && !sweep.stillOrphan())) return;
         submit();
         await fsp.unlink(file);
+        noteDeleteReviewProgress('scratch');
         if (entry.isFile() && entry.nlink === 1) reclaimedBytes += entry.size;
       }
       if (!await sameFolder() || !current()) return;
       submit();
       await fsp.rmdir(folder);
+      noteDeleteReviewProgress('scratch');
     }
     appLog('core:agent-config', 'info', 'Removed agent scratch directory', { meta: { agentId, reason, reclaimedBytes } });
   } catch (error) {
     // telemetry-exempt: locked files and concurrent changes leave the rest for a later sweep.
     appLog('core:agent-config', 'warn', 'Could not finish removing agent scratch directory', {
-      meta: { agentId, reason, reclaimedBytes, error: errorText(error) },
+      meta: { agentId, reason, reclaimedBytes, error: hasDeleteReview() && !refused ? 'Cleanup failed' : errorText(error) },
     });
     if (refused && hasDeleteReview()) throw error;
   }
