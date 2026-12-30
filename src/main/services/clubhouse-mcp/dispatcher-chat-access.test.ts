@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../plugin-manifest-registry', () => ({ getManifest: vi.fn(() => ({ permissions: ['mcp.tools'] })) }));
+const dispatcher = vi.hoisted(() => ({ enabled: true }));
 vi.mock('../dispatcher/dispatcher-settings', async (original) => ({
   ...await original<typeof import('../dispatcher/dispatcher-settings')>(),
-  isDispatcherEnabled: () => true,
+  isDispatcherEnabled: () => dispatcher.enabled,
 }));
 vi.mock('./mcp-call-gate', async (original) => ({ ...await original<typeof import('./mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
 // list_projects (#3913): registered projects, one of them with no agents at all.
@@ -51,7 +52,7 @@ vi.mock('../agent-grants-store', async (original) => {
 
 import type { GrantChange } from '../../../shared/agent-grant-changes';
 import { paneState, resetAgentPanelBridgeForTesting, onPaneCommand } from '../agent-panel-mcp-bridge';
-import { callTool, getScopedToolList, listToolGrants, _resetForTesting } from './tool-registry';
+import { callTool, getScopedToolList, listToolGrants, refusalReasonOf, _resetForTesting } from './tool-registry';
 import { toolGrantDeclarations } from './tool-grants';
 import { registerClubhouseMcpTools } from './tools/register-all';
 import { setMcpCaller, _resetMcpCallGateForTesting } from './mcp-call-gate';
@@ -444,7 +445,7 @@ describe('Dispatcher Chat and Browser tabs', () => {
     bindingManager._resetForTesting();
     setDispatcherIdLookup((id) => id === 'dispatcher');
   });
-  afterEach(() => { bindingManager._resetForTesting(); });
+  afterEach(() => { bindingManager._resetForTesting(); dispatcher.enabled = true; });
 
   it('offers every Browser tool on its own tab, and none without one', async () => {
     expect(browserTools()).toEqual([]);
@@ -485,6 +486,21 @@ describe('Dispatcher Chat and Browser tabs', () => {
     saved.controller = [row('browser.act', 'ask')];
     expect(callerGrants('chat').filter((g) => g.action === 'browser.act').map((g) => g.mode)).toEqual(['ask']);
     expect(browserTools()).toEqual([...READ, ...ACT].sort());
+  });
+
+  it('loses its own tab\u2019s tools while the Dispatcher is turned off, whatever is granted', async () => {
+    bind(OWN);
+    saved.controller = [row('browser.read', 'allow', { kind: 'any' }), row('browser.act', 'allow', { kind: 'any' })];
+    expect(browserTools()).toEqual([...READ, ...ACT].sort());
+    // Missing arguments are refused before permissions are looked at.
+    const required: Record<string, Record<string, string>> = { evaluate: { expression: 'document.title' }, navigate: { url: 'https://example.com/' }, type: { selector: 'a', text: 'x' }, click: { selector: 'a' }, scroll: { direction: 'down' } };
+    dispatcher.enabled = false;
+    expect(browserTools()).toEqual([]);
+    for (const suffix of [...READ, ...ACT]) {
+      const result = await callTool('chat', tool(OWN, suffix), required[suffix] ?? {});
+      expect(result.isError, suffix).toBe(true);
+      expect(refusalReasonOf(result), suffix).toBe('no_grant');
+    }
   });
 
   it('takes no Browser permission from a row saved under the chat\u2019s own id', () => {

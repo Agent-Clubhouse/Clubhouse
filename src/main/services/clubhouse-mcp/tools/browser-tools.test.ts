@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+// @ts-expect-error jsdom ships no type declarations
+import { JSDOM } from 'jsdom';
+
 // What the gate decides is covered in mcp-call-gate.test.ts and test/mcp-off.
 vi.mock('../mcp-call-gate', async (original) => ({ ...await original<typeof import('../mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
 
@@ -68,6 +71,7 @@ import {
   registerWebview,
   unregisterWebview,
   isSafeExpression,
+  redactPasswordValues,
   snapshotUrl,
   isBrowserTakenOver,
   setBrowserTakenOver,
@@ -535,6 +539,29 @@ describe('BrowserTools', () => {
       ['not a url', ''],
     ])('cleans the address %s', (from, to) => { expect(snapshotUrl(from)).toBe(to); });
 
+    it.each([
+      ['an aria-labelledby container', '<button aria-labelledby="box">x</button><div id="box">Reply to Sam FIELD</div>', 'Reply to Sam'],
+      ['a treeitem', '<div role="treeitem">Folder FIELD</div>', 'Folder'],
+      ['a label', '<label>Size FIELD<input id="i"></label>', 'Size'],
+    ])('names an element from %s without what is typed in a field inside it', async (_what, html, name) => {
+      for (const field of [
+        '<div contenteditable="true">TYPED <b>TYPED</b></div>', '<div contenteditable="">TYPED</div>', '<p contenteditable="plaintext-only">TYPED</p>',
+        '<span><textarea>TYPED</textarea></span>', '<select><option>TYPED</option></select>', '<div role="textbox">TYPED</div>', '<div role="searchbox">TYPED</div>',
+      ]) {
+        const { window } = new JSDOM(html.replace('FIELD', field), { runScripts: 'outside-only' });
+        window.HTMLElement.prototype.getBoundingClientRect = () => ({ top: 1, left: 1, bottom: 9, right: 9, width: 8, height: 8 });
+        // jsdom has neither of these. As in a browser, innerText includes what is in nested editors.
+        Object.defineProperty(window.HTMLElement.prototype, 'innerText', { get() { return this.textContent; } });
+        Object.defineProperty(window.HTMLElement.prototype, 'isContentEditable', { get() { return !!this.closest('[contenteditable]:not([contenteditable="false"])'); } });
+        await call('page_snapshot');
+        const script = sent('Runtime.evaluate').at(-1).expression;
+        // The option of a real select is page content, so only names are compared.
+        const names = window.eval(script).elements.map((el: { name: string }) => el.name);
+        expect(names, field).toContain(name);
+        expect(names.join(' '), field).not.toContain('TYPED');
+      }
+    });
+
     it('clicks, types into and scrolls to an element by its ref', async () => {
       const [first, second] = (await snapshot()).elements;
       expect((await call('click', { ref: first.ref })).content[0].text).toBe(`Clicked element: ${first.ref}`);
@@ -844,6 +871,16 @@ describe('BrowserTools', () => {
   });
 
   describe('isSafeExpression', () => {
+    /** The expression goes to a person, and a refusal runs nothing. */
+    const expectReview = async (expression: string) => {
+      vi.mocked(requestBrowserEvaluateApproval).mockClear();
+      vi.mocked(requestBrowserEvaluateApproval).mockResolvedValue({ allowed: false, current: () => false, error: 'User denied JavaScript execution' });
+      const result = await callTool('agent-1', 'browser__widget_1__evaluate', { expression });
+      expect(result.isError).toBe(true);
+      expect(requestBrowserEvaluateApproval).toHaveBeenCalledWith(expect.objectContaining({ expression }), expect.anything(), expect.any(Function), expect.any(Function));
+      expect(getMockDebugger().sendCommand.mock.calls.some(([command]: [string]) => command === 'Runtime.evaluate')).toBe(false);
+    };
+
     it('allows simple document property reads', () => {
       expect(isSafeExpression('document.title')).toBe(true);
       expect(isSafeExpression('document.URL')).toBe(true);
@@ -865,6 +902,37 @@ describe('BrowserTools', () => {
     it('allows querySelector property reads', () => {
       expect(isSafeExpression("document.querySelector('#main').innerText")).toBe(true);
       expect(isSafeExpression('document.querySelectorAll("div").length')).toBe(true);
+    });
+
+    it.each([
+      String.raw`document.querySelector('a\').getAttribute(');alert(1)//')`,
+      String.raw`document.querySelector("a\").getAttribute(");alert(1)//")`,
+      String.raw`document.querySelector('a').getAttribute('a\')`, String.raw`document.querySelector("a").getAttribute("a\")`,
+      String.raw`document.querySelector('.a\:b').id`, String.raw`document.querySelector(".a\:b").id`,
+      String.raw`document.querySelectorAll('.a\:b').length`, String.raw`document.querySelectorAll(".a\:b").length`,
+      String.raw`document.getElementById('a\b').id`, String.raw`document.getElementById("a\b").id`,
+      "document.querySelector('a\nb').id", 'document.querySelector("a\rb").id', "document.getElementById('a\nb').id", 'document.querySelectorAll("a\nb").length',
+    ])('sends a string with a backslash or line break to review: %j', async (expression) => {
+      expect(isSafeExpression(expression)).toBe(false);
+      await expectReview(expression);
+    });
+
+    it.each([
+      "document.querySelector('#pw').value", 'document.querySelector("#pw").value', "document.querySelectorAll('input').value",
+      "document.getElementById('pw').value", 'document.getElementById("pw").value',
+      "document.querySelector('#pw').getAttribute('value')", 'document.querySelector("#pw").getAttribute("VALUE")',
+      `document.querySelectorAll('input[value^="a"]').length`, `document.querySelector("input[ VALUE^='a']").id`,
+      'document.body.innerHTML', 'document.body.outerHTML', 'document.documentElement.innerHTML', 'document.documentElement.outerHTML', 'document.head.innerHTML',
+      "document.querySelector('form').innerHTML", 'document.querySelector("#pw").outerHTML', "document.getElementById('form').innerHTML",
+    ])('sends a read that could hold a typed value to review: %s', async (expression) => {
+      expect(isSafeExpression(expression)).toBe(false);
+      await expectReview(expression);
+    });
+
+    it('still allows reads of other attributes and states', () => {
+      for (const expression of ["document.querySelector('a').getAttribute('href')", 'document.querySelector("#value").innerText', "document.getElementById('agree').checked", `document.querySelectorAll('a[href="/x"]').length`]) {
+        expect(isSafeExpression(expression), expression).toBe(true);
+      }
     });
 
     it('rejects assignment expressions', () => {
@@ -929,6 +997,32 @@ describe('BrowserTools', () => {
       const result = await callTool('agent-1', 'browser__widget_1__get_page_content', { selector: '.gone' });
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toContain('Element not found');
+    });
+
+    it('leaves out the value of password fields, and nothing else', async () => {
+      const html = '<body><input type="password" value="hunter2"><input value="shoes"></body>';
+      getMockDebugger().sendCommand.mockImplementation(async (cmd: string) => cmd === 'DOM.getDocument' ? { root: { nodeId: 1 } }
+        : cmd === 'DOM.querySelector' ? { nodeId: 10 } : cmd === 'DOM.getOuterHTML' ? { outerHTML: html } : {});
+      const result = await callTool('agent-1', 'browser__widget_1__get_page_content', {});
+      expect(result.content[0].text).toBe('<body><input type="password" value="[redacted]"><input value="shoes"></body>');
+    });
+
+    it.each([
+      ['<input value="s3cret" class="a" type="password">', '<input value="[redacted]" class="a" type="password">'],
+      [`<INPUT TYPE='Password' VALUE='s3cret'/>`, `<INPUT TYPE='Password' VALUE="[redacted]"/>`],
+      ['<input type=password value=s3cret>', '<input type=password value="[redacted]">'],
+      ['<input type = "password"\n value = "s3 > cret">', '<input type = "password"\n value = "[redacted]">'],
+      ['<p title="<input a="><input type="password" value="s3cret">', '<p title="<input a="><input type="password" value="[redacted]">'],
+      ['<!-- <input a=" --><input type="password" value="s3cret">', '<!-- <input a=" --><input type="password" value="[redacted]">'],
+      ['<script>if (a<b) x="</script><input type="password" value="s3cret">', '<script>if (a<b) x="</script><input type="password" value="[redacted]">'],
+      ['<input type="password" data-value="kept" placeholder="value=kept">', '<input type="password" data-value="kept" placeholder="value=kept">'],
+      ['<input type="text" value="kept"><inputs type="password" value="kept">', '<input type="text" value="kept"><inputs type="password" value="kept">'],
+    ])('redacts only real password fields in %s', (html, expected) => { expect(redactPasswordValues(html)).toBe(expected); });
+
+    it('stays fast on a page built to slow it down', () => {
+      const started = performance.now();
+      for (const part of ['<', '<!--', '<a ', '<input ', '<input a="', `<input a='`, '<input value=', '<script>', ' ', '/', '= ']) redactPasswordValues(`<input ${part.repeat(Math.floor(1024 * 1024 / part.length))}`);
+      expect(performance.now() - started).toBeLessThan(5000);
     });
 
     it('returns error when content exceeds 1MB', async () => {

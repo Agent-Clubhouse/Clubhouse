@@ -28,26 +28,33 @@ import { objectSchema } from '../input-schema';
 const SAFE_EXPRESSION_PATTERNS: RegExp[] = [
   // Simple property reads from well-known objects
   /^document\.(title|URL|referrer|readyState|characterSet|contentType|domain|lastModified)$/,
-  /^document\.body\.(innerText|textContent|innerHTML|outerHTML)$/,
-  /^document\.documentElement\.(innerText|textContent|innerHTML|outerHTML)$/,
+  /^document\.body\.(innerText|textContent)$/,
+  /^document\.documentElement\.(innerText|textContent)$/,
   /^window\.location\.(href|hostname|pathname|protocol|search|hash|origin|port|host)$/,
   /^(window\.)?location\.(href|hostname|pathname|protocol|search|hash|origin|port|host)$/,
-  /^document\.head\.innerHTML$/,
-  // querySelector/querySelectorAll with a string argument (read-only DOM query)
-  /^document\.querySelector(All)?\('[^']*'\)\.(innerText|textContent|innerHTML|outerHTML|value|checked|src|href|id|className|tagName|getAttribute\('[^']*'\))$/,
-  /^document\.querySelector(All)?\("[^"]*"\)\.(innerText|textContent|innerHTML|outerHTML|value|checked|src|href|id|className|tagName|getAttribute\("[^"]*"\))$/,
+  // querySelector/querySelectorAll with a string argument (read-only DOM query).
+  // Every string excludes backslashes and line breaks, so its closing quote is the real one.
+  /^document\.querySelector(All)?\('[^'\\\r\n]*'\)\.(innerText|textContent|checked|src|href|id|className|tagName|getAttribute\('[^'\\\r\n]*'\))$/,
+  /^document\.querySelector(All)?\("[^"\\\r\n]*"\)\.(innerText|textContent|checked|src|href|id|className|tagName|getAttribute\("[^"\\\r\n]*"\))$/,
   // Simple querySelectorAll length
-  /^document\.querySelectorAll\('[^']*'\)\.length$/,
-  /^document\.querySelectorAll\("[^"]*"\)\.length$/,
+  /^document\.querySelectorAll\('[^'\\\r\n]*'\)\.length$/,
+  /^document\.querySelectorAll\("[^"\\\r\n]*"\)\.length$/,
   // getElementById
-  /^document\.getElementById\('[^']*'\)\.(innerText|textContent|innerHTML|value|checked|src|href|id|className)$/,
-  /^document\.getElementById\("[^"]*"\)\.(innerText|textContent|innerHTML|value|checked|src|href|id|className)$/,
+  /^document\.getElementById\('[^'\\\r\n]*'\)\.(innerText|textContent|checked|src|href|id|className)$/,
+  /^document\.getElementById\("[^"\\\r\n]*"\)\.(innerText|textContent|checked|src|href|id|className)$/,
 ];
+
+/**
+ * Reads of a field's `value` attribute, which can hold what was typed: directly,
+ * or by matching it in an attribute selector. HTML in any form is left out of
+ * the patterns above for the same reason.
+ */
+const FIELD_VALUE_READ = /getAttribute\(['"]\s*value\s*['"]\)|\[[\s\S]*value/i;
 
 /** Check if an expression is read-only and safe to auto-allow. */
 export function isSafeExpression(expression: string): boolean {
   const trimmed = expression.trim();
-  return SAFE_EXPRESSION_PATTERNS.some(pattern => pattern.test(trimmed));
+  return SAFE_EXPRESSION_PATTERNS.some(pattern => pattern.test(trimmed)) && !FIELD_VALUE_READ.test(trimmed);
 }
 
 /** Map of widgetId → webContentsId for registered browser webviews. */
@@ -340,6 +347,57 @@ async function findNode(wc: Electron.WebContents, selector: string): Promise<num
   return result.nodeId;
 }
 
+const REDACTED_VALUE = '"[redacted]"';
+/** Elements whose content is text, not tags, when the page is written out as HTML. */
+const RAW_TEXT_TAGS = new Set(['script', 'style', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript']);
+
+/**
+ * HTML with the `value` of every password field replaced: frameworks can copy
+ * what was typed into the attribute. One pass over real tags, so text that only
+ * looks like a tag, inside a comment, script or attribute, can't hide a field.
+ */
+export function redactPasswordValues(html: string): string {
+  const tagName = /<([a-z][^\s/>]*)/iy;
+  const attribute = /[\s/]*([^\s/>][^\s/>=]*)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'>][^\s>]*))?/y;
+  let out = '', copied = 0, at = 0;
+  while ((at = html.indexOf('<', at)) !== -1) {
+    if (html.startsWith('<!--', at)) {
+      const end = html.indexOf('-->', at + 4);
+      if (end === -1) break;
+      at = end + 3;
+      continue;
+    }
+    tagName.lastIndex = at;
+    const tag = tagName.exec(html)?.[1].toLowerCase();
+    if (!tag) { at += 1; continue; }
+    at = tagName.lastIndex;
+    let password = false;
+    const values: Array<[start: number, end: number]> = [];
+    for (;;) {
+      attribute.lastIndex = at;
+      const match = attribute.exec(html);
+      if (!match) break;
+      at = attribute.lastIndex;
+      if (tag !== 'input' || match[2] === undefined) continue;
+      const name = match[1].toLowerCase();
+      if (name === 'type') password ||= match[2].replace(/["']/g, '').trim().toLowerCase() === 'password';
+      if (name === 'value') values.push([at - match[2].length, at]);
+    }
+    if (password) for (const [start, end] of values) {
+      out += html.slice(copied, start) + REDACTED_VALUE;
+      copied = end;
+    }
+    if (RAW_TEXT_TAGS.has(tag)) {
+      const close = new RegExp(`</${tag}`, 'gi');
+      close.lastIndex = at;
+      const end = close.exec(html);
+      if (!end) break;
+      at = end.index + 1;
+    }
+  }
+  return out + html.slice(copied);
+}
+
 /** The page `page_snapshot` last read for a target. Its refs work only while all of this still holds. */
 interface PageSnapshot { id: string; webContentsId: number; epoch: object | undefined; url: string; frameId: string; loaderId: string; contextId: number }
 const pageSnapshots = new Map<string, PageSnapshot>();
@@ -371,6 +429,18 @@ function collectPageElements(id: string, maxElements: number, maxText: number): 
   const TYPE_ROLES: Record<string, string> = { checkbox: 'checkbox', radio: 'radio', range: 'slider', number: 'spinbutton', search: 'searchbox', submit: 'button', button: 'button', reset: 'button', image: 'button' };
   const TAG_ROLES: Record<string, string> = { a: 'link', button: 'button', summary: 'button', select: 'combobox', textarea: 'textbox' };
   const clip = (text: string | null | undefined) => (text ?? '').slice(0, maxText * 4).replace(/\s+/g, ' ').trim().slice(0, maxText);
+  // Fields and editors, whose text is what was typed.
+  const TYPED = 'input,textarea,select,[role="textbox"],[role="searchbox"]';
+  const isTyped = (el: Element) => el.matches(TYPED) || (el instanceof HTMLElement && el.isContentEditable);
+  /** An element's text without the fields and editors in it. Reads in place: a copy could run the page's custom elements. */
+  const textOf = (root: Element | null | undefined): string => {
+    if (!root || isTyped(root)) return '';
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+      (node) => node instanceof Element && node.matches(`${TYPED},[contenteditable],script,style`) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT);
+    let text = '';
+    while (text.length < maxText * 4 && walker.nextNode()) if (walker.currentNode instanceof Text) text += walker.currentNode.data;
+    return text;
+  };
   const width = window.innerWidth, height = window.innerHeight;
   const near: Element[] = [], far: Element[] = [];
   for (const el of document.querySelectorAll(SELECTOR)) {
@@ -389,18 +459,16 @@ function collectPageElements(id: string, maxElements: number, maxText: number): 
     const editable = el instanceof HTMLElement && el.isContentEditable;
     const isButton = !!input && ['submit', 'button', 'reset'].includes(input.type);
     const labelledBy = (el.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean).slice(0, 5)
-      .map((labelId) => document.getElementById(labelId)).filter((label) => !!label && !(label instanceof HTMLTextAreaElement) && !(label instanceof HTMLElement && label.isContentEditable))
-      .map((label) => label!.textContent).join(' ');
-    // A label's text without the fields inside it, whose content is what was typed.
-    const label = (field ?? select)?.labels?.[0]?.cloneNode(true) as HTMLElement | undefined;
-    label?.querySelectorAll('input,textarea,select,[contenteditable]').forEach((inner) => inner.remove());
-    const own = field || select || editable || el.getAttribute('role') === 'textbox' ? '' : el instanceof HTMLElement ? el.innerText : el.textContent;
+      .map((labelId) => textOf(document.getElementById(labelId))).join(' ');
+    const label = textOf((field ?? select)?.labels?.[0]);
+    // innerText leaves hidden text out, but can't leave a nested field out.
+    const own = el instanceof HTMLElement && !isTyped(el) && !el.querySelector(`${TYPED},[contenteditable]`) ? el.innerText : textOf(el);
     const checked = input && ['checkbox', 'radio'].includes(input.type) ? input.checked
       : el.hasAttribute('aria-checked') ? el.getAttribute('aria-checked') === 'true' : undefined;
     return {
       ref, tag,
       role: clip(el.getAttribute('role')) || (input ? TYPE_ROLES[input.type] ?? 'textbox' : TAG_ROLES[tag] ?? (editable ? 'textbox' : tag)),
-      name: clip(el.getAttribute('aria-label')) || clip(labelledBy) || clip(label?.textContent) || (isButton ? clip(input!.value) : '') || clip(own)
+      name: clip(el.getAttribute('aria-label')) || clip(labelledBy) || clip(label) || (isButton ? clip(input!.value) : '') || clip(own)
         || clip(el.getAttribute('placeholder')) || clip(el.getAttribute('title')) || clip(el.getAttribute('alt')) || clip(el.querySelector('img[alt]')?.getAttribute('alt')),
       ...(input && { type: input.type }),
       ...(el instanceof HTMLAnchorElement && { href: el.href.slice(0, 4096) }),
@@ -839,7 +907,7 @@ export function registerBrowserTools(): void {
       if (content.length > 1024 * 1024) {
         return errorResult('Content too large (>1MB)');
       }
-      return textResult(content);
+      return textResult(redactPasswordValues(content));
     });
   }, { grant: { actions: ['browser.read'], target: 'bound' } });
 

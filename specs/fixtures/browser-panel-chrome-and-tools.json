@@ -136,6 +136,7 @@
     ],
     "reviewed": [
       "document.cookie",
+      "document.querySelector('#password').value",
       "document.querySelector('#captcha').click()",
       "document.title; fetch('/pay')"
     ],
