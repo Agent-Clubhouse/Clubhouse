@@ -890,6 +890,19 @@ describe('removeAgentWorktree', () => {
       expect(order.indexOf('patch.beforeRemoval')).toBeLessThan(order.indexOf('git.worktree'));
     });
 
+    it('does not report a removal attempt when approval expires before Git submission', async () => {
+      const patch = makePatchScope();
+      const refusal = new Error('Approval expired');
+      mocks.noteDeleteReviewEffect.mockImplementationOnce(() => { throw refusal; });
+
+      await expect(savePatchScope.run(patch, () => removeAgentWorktree(PROJECT, makeAgent(), makeWitness())))
+        .rejects.toBe(refusal);
+      expect(patch.beforeRemoval).toHaveBeenCalledTimes(1);
+      expect(patch.removalAttempted).toBe(false);
+      expect(patch.worktreeRemoved).toBe(false);
+      expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
+    });
+
     it('keeps the patch accounting and the branch when Git refuses the removal', async () => {
       const patch = makePatchScope();
       mocks.pathExists.mockResolvedValue(true);

@@ -7,7 +7,7 @@ import { getDurableConfig, peekDurableConfigs, peekDurableConfigsComplete } from
 import { cloneAgents, flushAgentConfig, readAgents, readAgentsEntry, writeAgents } from './agent-config-store';
 import { isDurableCreationActive, stopDurableCreation } from './agent-durable-creation';
 import { afterDeletion, helpersEnded, isLocalHelperOf, releaseForeignHelpersOf, releaseHelpersOf } from './agent-ending';
-import { AgentNotFoundError } from './agent-errors';
+import { AgentNotFoundError, FolderInspectionRefusal } from './agent-errors';
 import { ownsAgentBranch } from './agent-git';
 import { branchesDisposedWith, hasWorkAtRisk, removeScratchWorktrees, workLostWith } from './agent-loss-checks';
 import { cleanAgentScratch } from './agent-scratch-cleanup';
@@ -21,7 +21,10 @@ import { logFailure } from './log-failure';
 import { forgetDelivery } from './managed-agents/delivery-records';
 
 // Git and filesystem failures can contain host paths or arbitrary repository text.
-const failedHelperInspection = "Clubhouse couldn't check the helper folder or its Git history";
+function inspectionMessage(error: unknown, witness = false): string {
+  if (error instanceof FolderInspectionRefusal) return error.message;
+  return witness ? 'Clubhouse cannot read the folder to verify this helper’s files' : "Clubhouse couldn't check the helper folder or its Git history";
+}
 
 /**
  * Take deleted helpers' records out of agents.json, once `save` has kept them
@@ -114,9 +117,9 @@ export async function getDisposeChecks(
       return { ...checks, error: errorText(err) };
     }
     return checks;
-  } catch {
+  } catch (error) {
     // telemetry-exempt: a failed check blocks disposal with a path-free reason.
-    return { dirty: 0, unpushed: 0, unmerged: null, error: failedHelperInspection };
+    return { dirty: 0, unpushed: 0, unmerged: null, error: inspectionMessage(error) };
   }
 }
 
@@ -214,9 +217,9 @@ export async function disposeHelper(
   let admitted: AgentFolderWitness | null | undefined;
   try {
     admitted = await witnessForDispose(agent, projectPath);
-  } catch {
+  } catch (err) {
     // telemetry-exempt: returned to the caller as a failed check
-    const error = failedHelperInspection;
+    const error = inspectionMessage(err, true);
     return { ok: false, message: `${agent.name} wasn't deleted (${error})`, checks: { dirty: 0, unpushed: 0, unmerged: null, error } };
   }
   const checks = await getDisposeChecks(projectPath, agentId);
@@ -314,9 +317,9 @@ export async function resolveHelpersForDelete(
       const names = disposedBranches.get(helperPath) ?? new Set<string>();
       for (const name of await branchesDisposedWith(helper, helperPath)) names.add(name);
       disposedBranches.set(helperPath, names);
-    } catch {
+    } catch (error) {
       // telemetry-exempt: blocks this helper below and reaches the user in the result
-      branchErrors.set(helper.id, failedHelperInspection);
+      branchErrors.set(helper.id, inspectionMessage(error));
     }
   }
   const admitted = new Map<string, AgentFolderWitness | null | undefined>();
@@ -324,9 +327,9 @@ export async function resolveHelpersForDelete(
     let branchError = branchErrors.get(helper.id);
     try {
       admitted.set(helper.id, await witnessForDispose(helper, helperPath));
-    } catch {
+    } catch (error) {
       // telemetry-exempt: blocks this helper below and reaches the user in the result
-      branchError = failedHelperInspection;
+      branchError = inspectionMessage(error, true);
     }
     return {
       helper,

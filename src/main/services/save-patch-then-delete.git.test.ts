@@ -13,7 +13,7 @@ const m = vi.hoisted(() => ({
   isAgentRunning: vi.fn(() => false),
   helpers: [] as unknown[],
   /** Stands in for `git worktree remove`. */
-  removal: undefined as undefined | ((run: () => Promise<unknown>) => Promise<unknown>),
+  removal: undefined as undefined | ((run: () => Promise<string>) => Promise<string | void>),
 }));
 vi.mock('electron', () => ({ app: { getPath: () => m.root, isPackaged: false, on: vi.fn(), once: vi.fn() } }));
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => m.root }));
@@ -21,12 +21,16 @@ vi.mock('fs', async (original) => ({
   ...await original<typeof import('fs')>(),
   watch: vi.fn(() => ({ on: vi.fn().mockReturnThis(), close: vi.fn() })),
 }));
-vi.mock('../telemetry/workspace', async (original) => {
-  const actual = await original<typeof import('../telemetry/workspace')>();
+// Inject faults at Git submission, after the real approval and patch accounting.
+vi.mock('./agent-git', async (original) => {
+  const actual = await original<typeof import('./agent-git')>();
   return {
     ...actual,
-    stepUnderFlow: (...args: Parameters<typeof actual.stepUnderFlow>) => (args[0] === 'clubhouse.git.worktree_remove' && m.removal
-      ? m.removal(async () => args[1]()) : actual.stepUnderFlow(...args)),
+    execGitFileAsync: async (...args: Parameters<typeof actual.execGitFileAsync>) => {
+      const run = () => actual.execGitFileAsync(...args);
+      if (args[0][0] !== 'worktree' || args[0][1] !== 'remove' || !m.removal) return run();
+      return (await m.removal(run)) ?? '';
+    },
   };
 });
 vi.mock('./agent-running', () => ({ isAgentRunning: m.isAgentRunning }));

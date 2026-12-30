@@ -475,13 +475,13 @@ describe('disposeHelper', () => {
 
   it('fails closed when witnessWorktree throws before checks', async () => {
     mocks.readAgents.mockResolvedValue([makeAgent({ name: 'Alpha' })]);
-    mocks.witnessWorktree.mockRejectedValue(new Error('EACCES'));
+    mocks.witnessWorktree.mockRejectedValue(new Error('EACCES /private/other-user/notes'));
 
     const res = await disposeHelper(PROJECT, 'h1');
     expect(res).toEqual({
       ok: false,
-      message: "Alpha wasn't deleted (Clubhouse couldn't check the helper folder or its Git history)",
-      checks: { dirty: 0, unpushed: 0, unmerged: null, error: "Clubhouse couldn't check the helper folder or its Git history" },
+      message: "Alpha wasn't deleted (Clubhouse cannot read the folder to verify this helper’s files)",
+      checks: { dirty: 0, unpushed: 0, unmerged: null, error: "Clubhouse cannot read the folder to verify this helper’s files" },
     });
     expect(mocks.removeAgentWorktree).not.toHaveBeenCalled();
   });
@@ -973,7 +973,7 @@ describe('resolveHelpersForDelete', () => {
         message: "2 helpers couldn't be checked, so they can't be deleted, even with force",
         blocked: [
           { agentId: 'h1', name: 'Helper 1', checks: { dirty: 0, unpushed: 0, unmerged: null, error: "Clubhouse couldn't check the helper folder or its Git history" } },
-          { agentId: 'h2', name: 'Helper 2', checks: { dirty: 0, unpushed: 0, unmerged: null, error: "Clubhouse couldn't check the helper folder or its Git history" } },
+          { agentId: 'h2', name: 'Helper 2', checks: { dirty: 0, unpushed: 0, unmerged: null, error: "Clubhouse cannot read the folder to verify this helper’s files" } },
         ],
       });
       expect(mocks.removeAgentWorktree).not.toHaveBeenCalled();

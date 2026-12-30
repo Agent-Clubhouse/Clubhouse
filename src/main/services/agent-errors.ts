@@ -1,3 +1,6 @@
+// Only fixed, path-free messages belong here. These refusals can reach remote clients.
+export class FolderInspectionRefusal extends Error {}
+
 export class AgentNotFoundError extends Error {
   constructor() {
     super('Agent not found');

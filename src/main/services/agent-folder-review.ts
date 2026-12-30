@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { orIfMissing } from '../util/missing-file';
 import { sameExactFileIdentity } from '../util/exact-file-identity';
 import type { AgentFolderInventory, DurableAgentConfig } from '../../shared/types';
+import { FolderInspectionRefusal } from './agent-errors';
 import { getBaseDirPath } from './base-dir';
 import { agentsDir } from './agent-worktree-plan';
 import { getControllerHelperDir, getControllerHelperWorktreePath } from './dispatcher/dispatcher-paths';
@@ -37,7 +38,6 @@ type AgentStorage = {
 const directoryStat = (dir: string) => fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
 // Only text we supply here may leave this read-only inspection. Native
 // errors can include the profile, repository or a private worktree path.
-class FolderInspectionRefusal extends Error {}
 const untrusted = () => new FolderInspectionRefusal('Agent storage is not a trusted directory.');
 function inspectionRefusal(error: unknown): Error {
   return error instanceof FolderInspectionRefusal ? error

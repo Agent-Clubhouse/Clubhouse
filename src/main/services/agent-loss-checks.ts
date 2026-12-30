@@ -10,6 +10,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { errorText } from '../../shared/error-text';
 import type { DurableAgentConfig, GitLogEntry, HelperDisposeChecks, HelperDisposeCommit, ScratchWorktreeAtRisk } from '../../shared/types';
+import { FolderInspectionRefusal } from './agent-errors';
 import { execGitFileAsync } from './agent-git';
 import { agentScratchDir, existingScratchDirectory, sameScratchDirectory, type ScratchDirectory } from './agent-scratch';
 import { scratchInUse } from './agent-scratch-cleanup';
@@ -131,7 +132,7 @@ async function survivorsIn(cwd: string, doomed: string[]): Promise<Survivors> {
   // A remote with no remote-tracking refs was never fetched; every commit
   // would read as unpushed, which says nothing useful.
   if (remotes.length > 0 && !(await execGitFileAsync(['for-each-ref', '--count=1', '--format=%(refname)', 'refs/remotes'], cwd)).trim()) {
-    throw new Error('its remote has never been fetched');
+    throw new FolderInspectionRefusal('its remote has never been fetched');
   }
   return { remotes, doomed };
 }
