@@ -2,6 +2,16 @@
 
 Use this inventory to prioritize and size the first Gherkin specs. Start with the [quota Actions sample](quota-actions.feature). Estimates are per feature. **Shared** covers contracts exercised across Desktop and Clubhouse Go, including host-enforced behavior that Go observes. **Go** covers the phone experience. Read the caveats column as regression probes and boundaries, including expected refusals and places where platform behavior differs.
 
+## Side Panel Guiding Principles
+
+1. The Side Panel is a shared space, not a required one. Routine work stays in the background.
+2. Artifacts are for visual or interactive collaboration.
+3. Browser is for exploring sites together.
+4. Terminal is for troubleshooting together. Routine commands stay in the background.
+5. Files and Changes are for review and diffs, when useful or asked for.
+
+**Sidebar MCP contract.** `pane_open`, `pane_state` and `pane_close` act only on the calling agent's own panel, and a request that names another agent is refused. Dispatcher Chat has Browser and Artifacts; other agents and helpers have the full panel. Opening a surface is an offer to look together: with Follow on it comes forward, and with Follow off it gets an unread mark. The `browser__*` tools reach only the calling agent's own Browser tabs and the canvas browsers wired to it, never an app window. Dispatcher Chat has no canvas browsers. This note adds no Terminal or Files tools.
+
 ## Capability Domain Inventory
 
 | # / Domain | Scope | Observable Contract Summary | Risk / Regression Sensitivity | Est. Specs & Size | Do Not Rubber-Stamp (Known Bugs / Edge Cases / Caveats) | Status |
@@ -28,6 +38,7 @@ Use this inventory to prioritize and size the first Gherkin specs. Start with th
 | 20 · Group projects and cross-machine Dispatchers | Shared | Find members by host, use the group board under host policy, and route work between connected Dispatchers. | High — identity collisions and stale copies affect authority. | 3 features, 85–135 lines, 6–9 scenarios | Test authority and permissions on the owning host. Phone network membership requires persistent pairing. A same-named member on another host has a distinct address. [Group projects](../docs/group-projects.md), [Federated Dispatchers](../docs/dispatcher.md#federated-dispatchers-2834), [phone network membership](../docs/annex-network-phone.md#joining-when-pairing) | Done · [Board and authority](group-project-board-and-authority.feature), [Membership and identity](group-project-membership-and-identity.feature), [Federated Dispatchers](federated-dispatchers.feature) |
 | 21 · Managed agents and plugins | Desktop | Choose managed instructions, skills, and MCP parts, preview what will be delivered, and install or update plugins. | High — configuration can change provider startup and tool access. | 2 features, 80–125 lines, 6–9 scenarios | A user-selected skill wins a folder collision with the grant-gated Prepare handoff skill. Preview must explain the skipped delivery. [Managed agents](../docs/managed-agents.md), [plugin update coverage](../src/main/services/plugin-update-service.install.test.ts) | Done · [Managed agents](managed-agents-delivery.feature), [Plugins](plugins-install-and-updates.feature) |
 | 22 · Updates, diagnostics, usage, and telemetry | Shared | Follow supported update progress and approvals, inspect diagnostics and usage, and choose whether to export telemetry. | High — a restart can interrupt work and exports can disclose data. | 3 features, 80–130 lines, 6–9 scenarios | Telemetry export defaults to off. Update approval can precede an idle wait or a local installer prompt, and reconnect may interrupt the approval receipt. [Desktop updates](../docs/mobile-control-v1.md#desktop-updates), [usage](../docs/usage-attribution.md), [telemetry](../docs/telemetry-otel-spec.md) | Done · [App updates](app-updates-and-approvals.feature), [Usage and diagnostics](usage-attribution-and-diagnostics.feature), [Telemetry](telemetry-opt-in-and-export.feature) |
+| 23 · Side Panel and Browser tools | Desktop | Share artifacts, sites, files and terminals beside a chat, and let an agent read and use its own Browser tab. | High — page content is untrusted, and a mistaken target would reach another agent's page. | 2 features, 45–60 lines, 6–9 scenarios | A page title is never an address. Dispatcher Chat follows the Browser permissions saved for the Dispatcher. Snapshot references end with the document, address or control they were read under. [Browser security](../docs/browser-webview-security.md), [panel requests](../src/shared/agent-panel-mcp.ts) | Done · [Browser panel and tools](browser-panel-chrome-and-tools.feature), [Side Panel behavior](side-panel-behavior.feature) |
 
 ## Split / Combine Suggestions
 

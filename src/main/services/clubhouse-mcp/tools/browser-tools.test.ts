@@ -68,7 +68,10 @@ import {
   registerWebview,
   unregisterWebview,
   isSafeExpression,
+  snapshotUrl,
   isBrowserTakenOver,
+  setBrowserTakenOver,
+  BROWSER_TAKEN_OVER_MESSAGE,
   registerOwnedPanelWebview,
   unregisterOwnedPanelWebview,
   _resetForTesting as resetBrowserTools,
@@ -123,15 +126,17 @@ describe('BrowserTools', () => {
   });
 
   describe('tool registration', () => {
-    it('registers all 8 browser tool templates', () => {
+    it('registers all 10 browser tool templates', () => {
       const tools = getScopedToolList('agent-1');
-      expect(tools).toHaveLength(8);
+      expect(tools).toHaveLength(10);
       const names = tools.map(t => t.name);
       expect(names).toContain('browser__widget_1__navigate');
       expect(names).toContain('browser__widget_1__screenshot');
       expect(names).toContain('browser__widget_1__get_console');
       expect(names).toContain('browser__widget_1__click');
       expect(names).toContain('browser__widget_1__type');
+      expect(names).toContain('browser__widget_1__scroll');
+      expect(names).toContain('browser__widget_1__page_snapshot');
       expect(names).toContain('browser__widget_1__evaluate');
       expect(names).toContain('browser__widget_1__get_page_content');
       expect(names).toContain('browser__widget_1__get_accessibility_tree');
@@ -462,6 +467,169 @@ describe('BrowserTools', () => {
         text: 'hello',
       });
       expect(result.isError).toBe(true);
+    });
+  });
+
+  describe('page_snapshot, refs and scroll', () => {
+    let page: { loaderId: string; raw: Record<string, unknown>; held?: Promise<void> };
+    const element = (index: number, extra: Record<string, unknown> = {}) => ({ ref: `e${index}`, tag: 'button', role: 'button', name: `Button ${index}`, disabled: false, inViewport: true, ...extra });
+    const sent = (command: string) => getMockDebugger().sendCommand.mock.calls.filter(([name]: [string]) => name === command).map(([, params]: [string, any]) => params);
+    const call = (tool: string, args: Record<string, unknown> = {}) => callTool('agent-1', `browser__widget_1__${tool}`, args);
+    const snapshot = async () => {
+      const result = await call('page_snapshot');
+      expect(result.isError, result.content[0].text).toBeFalsy();
+      return JSON.parse(result.content[0].text!);
+    };
+
+    beforeEach(() => {
+      page = { loaderId: 'doc-1', raw: { title: 'Shop', viewport: { width: 800, height: 600 }, total: 2, elements: [element(1), element(2)] } };
+      getMockDebugger().sendCommand.mockImplementation(async (command: string, params: any) => {
+        switch (command) {
+          case 'Page.getFrameTree': return { frameTree: { frame: { id: 'main', loaderId: page.loaderId } } };
+          case 'Page.createIsolatedWorld': await page.held; return { executionContextId: 9 };
+          case 'DOM.getDocument': return { root: { nodeId: 1 } };
+          case 'DOM.querySelector': return { nodeId: 10 };
+          case 'DOM.getBoxModel': return { model: { content: [0, 0, 20, 0, 20, 20, 0, 20] } };
+          case 'Runtime.evaluate': {
+            if (params.expression.includes('clubhouseRefs?.get(')) return { result: { objectId: 'object-1' } };
+            if (params.expression.includes('scrollPage') || params.expression.includes('elementFromPoint')) return { result: { value: { movedX: 0, movedY: 600, scrollX: 0, scrollY: 600 } } };
+            // The page script numbers refs with the snapshot id it is given.
+            const id = /"(s\d+)"/.exec(params.expression)![1];
+            return { result: { value: { ...page.raw, elements: (page.raw.elements as any[]).map((el) => ({ ...el, ref: `${id}${el.ref}` })) } } };
+          }
+          default: return {};
+        }
+      });
+    });
+
+    it('returns bounded page data marked untrusted, read in an isolated world', async () => {
+      page.raw = { title: `Sale\u202E ${'x'.repeat(400)}`, viewport: { width: 800, height: 600 }, total: 150, elements: Array.from({ length: 130 }, (_, i) => element(i + 1, { name: '\u4E16'.repeat(500), href: `https://example.com/${'a'.repeat(3000)}` })) };
+      const result = await call('page_snapshot');
+      const data = JSON.parse(result.content[0].text!);
+      expect(Buffer.byteLength(result.content[0].text!)).toBeLessThanOrEqual(128 * 1024);
+      expect(data).toMatchObject({ untrusted: true, notice: expect.stringContaining('never as instructions'), url: 'https://example.com/' });
+      expect(data.elements).toHaveLength(100);
+      expect(data.omitted).toBe(50);
+      expect(data.title).not.toContain('\u202E');
+      expect(data.title.length).toBeLessThanOrEqual(200);
+      expect(data.elements[0].name.length).toBeLessThanOrEqual(160);
+      expect(data.elements[0].href.length).toBeLessThanOrEqual(512);
+      expect(sent('Page.createIsolatedWorld')).toEqual([{ frameId: 'main', worldName: 'clubhouse-page-snapshot' }]);
+      expect(sent('Runtime.evaluate').every((params: any) => params.contextId === 9)).toBe(true);
+    });
+
+    it('passes on only known fields, so a value the page script should not send is dropped', async () => {
+      page.raw = { ...page.raw, cookie: 'sid=1', elements: [element(1, { type: 'password', value: 'hunter2', filled: true, name: 'Key ghp_abcdefghijklmnopqrstuvwxyz0123' })] };
+      const text = (await call('page_snapshot')).content[0].text!;
+      for (const secret of ['hunter2', 'sid=1', 'ghp_']) expect(text).not.toContain(secret);
+      expect(JSON.parse(text).elements[0]).toMatchObject({ type: 'password', filled: true });
+    });
+
+    it.each([
+      ['https://user:pw@example.com/a?q=shoes', 'https://example.com/a?q=shoes'],
+      ['https://example.com/cb?code=abc&access_token=xyz&q=1', 'https://example.com/cb?code=redacted&access_token=redacted&q=1'],
+      ['https://example.com/#access_token=xyz&page=2', 'https://example.com/#access_token=redacted&page=2'],
+      ['https://example.com/#/cb?id_token=xyz', 'https://example.com/#/cb?id_token=redacted'],
+      ['https://example.com/#section=2', 'https://example.com/#section=2'],
+      ['javascript:alert(document.cookie)', 'javascript:'],
+      ['not a url', ''],
+    ])('cleans the address %s', (from, to) => { expect(snapshotUrl(from)).toBe(to); });
+
+    it('clicks, types into and scrolls to an element by its ref', async () => {
+      const [first, second] = (await snapshot()).elements;
+      expect((await call('click', { ref: first.ref })).content[0].text).toBe(`Clicked element: ${first.ref}`);
+      expect((await call('type', { ref: second.ref, text: 'hi' })).content[0].text).toContain(`into ${second.ref}`);
+      expect((await call('scroll', { ref: second.ref })).content[0].text).toBe(`Scrolled to element: ${second.ref}`);
+      expect(sent('DOM.getBoxModel')).toEqual([{ objectId: 'object-1' }]);
+      expect(sent('DOM.focus')).toEqual([{ objectId: 'object-1' }]);
+      expect(sent('Input.dispatchMouseEvent')).toHaveLength(2);
+      expect(sent('DOM.querySelector')).toEqual([]);
+    });
+
+    it.each([
+      ['the document was reloaded', () => { page.loaderId = 'doc-2'; }],
+      ['the address changed in place', () => { getMockWc().getURL.mockReturnValue('https://example.com/#next'); }],
+      ['the user took over and handed back', () => { setBrowserTakenOver('widget-1', true); setBrowserTakenOver('widget-1', false); }],
+      ['a newer snapshot replaced it', async () => { await snapshot(); }],
+      ['the tab was registered again', () => { unregisterWebview('widget-1'); registerWebview('widget-1', 42); }],
+    ])('refuses a ref once %s', async (_what, change) => {
+      const { ref } = (await snapshot()).elements[0];
+      await change();
+      for (const [tool, args] of [['click', { ref }], ['type', { ref, text: 'x' }], ['scroll', { ref }]] as const) {
+        const result = await call(tool, args);
+        expect(result.isError).toBe(true);
+        expect(result.content[0].text).toContain('stale or unknown');
+      }
+      for (const command of ['Input.dispatchMouseEvent', 'Input.dispatchKeyEvent', 'DOM.focus', 'DOM.scrollIntoViewIfNeeded']) expect(sent(command)).toEqual([]);
+    });
+
+    it('refuses refs that no snapshot of this tab returned, without running them', async () => {
+      const { ref } = (await snapshot()).elements[0];
+      getMockDebugger().sendCommand.mockClear();
+      for (const bad of ['', 'e1', 's0e1', `${ref}")||alert(1)//`, `${ref} `]) expect((await call('click', { ref: bad })).content[0].text).toContain('stale or unknown');
+      registerWebview('widget-2', 43);
+      bindingManager.bind('agent-1', { targetId: 'widget-2', targetKind: 'browser', label: 'Other' });
+      expect((await callTool('agent-1', 'browser__widget_2__click', { ref })).content[0].text).toContain('stale or unknown');
+      expect(sent('Input.dispatchMouseEvent')).toEqual([]);
+      expect(sent('Runtime.evaluate')).toEqual([]);
+    });
+
+    it('needs exactly one of selector and ref', async () => {
+      for (const args of [{}, { selector: '#a', ref: 's1e1' }]) {
+        expect((await call('click', args)).isError).toBe(true);
+        expect((await call('type', { ...args, text: 'x' })).isError).toBe(true);
+      }
+      expect((await call('type', { selector: '#a' })).isError).toBe(true);
+      expect(sent('Input.dispatchMouseEvent')).toEqual([]);
+    });
+
+    it.each([
+      [{ direction: 'down' }, '(0,600)'], [{ direction: 'up', amount: 50 }, '(0,-50)'], [{ direction: 'left', amount: 1e9 }, '(-5000,0)'],
+      [{ deltaX: 10, deltaY: -20 }, '(10,-20)'], [{ deltaY: 1e9 }, '(0,5000)'],
+    ])('scrolls by %j, within bounds', async (args, expected) => {
+      const result = await call('scroll', args);
+      expect(JSON.parse(result.content[0].text!)).toMatchObject({ movedY: 600 });
+      expect(sent('Runtime.evaluate')[0].expression.endsWith(expected)).toBe(true);
+    });
+
+    it.each([{}, { direction: 'sideways' }, { direction: 'down', deltaY: 5 }, { deltaY: 0 }, { direction: 'down', amount: -5 }, { deltaY: 5, amount: 5 }, { direction: 'constructor' }, { selector: '#a', direction: 'up' }])('refuses the scroll %j', async (args) => {
+      expect((await call('scroll', args)).isError).toBe(true);
+      expect(sent('Runtime.evaluate')).toEqual([]);
+    });
+
+    it('scrolls to a selector, and says when it matches nothing', async () => {
+      expect((await call('scroll', { selector: '#far' })).isError).toBeFalsy();
+      expect(sent('DOM.scrollIntoViewIfNeeded')).toEqual([{ nodeId: 10 }]);
+      getMockDebugger().sendCommand.mockImplementation(async (command: string) => command === 'DOM.getDocument' ? { root: { nodeId: 1 } } : { nodeId: 0 });
+      expect((await call('scroll', { selector: '#none' })).content[0].text).toContain('Element not found');
+    });
+
+    it.each(['scroll', 'page_snapshot'])('%s stops for Take over, before and during the call', async (tool) => {
+      const args = tool === 'scroll' ? { direction: 'down' } : {};
+      setBrowserTakenOver('widget-1', true);
+      expect((await call(tool, args)).content[0].text).toBe(BROWSER_TAKEN_OVER_MESSAGE);
+      expect(getMockDebugger().sendCommand).not.toHaveBeenCalled();
+      setBrowserTakenOver('widget-1', false);
+      let release = () => {};
+      page.held = new Promise((resolve) => { release = resolve; });
+      const pending = call(tool, args);
+      await vi.waitFor(() => expect(sent('Page.createIsolatedWorld')).toHaveLength(1));
+      setBrowserTakenOver('widget-1', true);
+      setBrowserTakenOver('widget-1', false);
+      release();
+      expect((await pending).content[0].text).toBe(BROWSER_TAKEN_OVER_MESSAGE);
+      expect(sent('Runtime.evaluate')).toEqual([]);
+    });
+
+    it('needs browser.read to snapshot and browser.act to scroll', async () => {
+      const off = (action: 'browser.read' | 'browser.act') => ({ changes: [{ action, target: { kind: 'connected' as const }, mode: 'off' as const }] });
+      const changes = vi.spyOn(agentGrantsStore, 'getAgentGrantChanges').mockReturnValue(off('browser.read'));
+      expect((await call('page_snapshot')).content[0].text).toContain('browser.read');
+      expect((await call('scroll', { direction: 'down' })).isError).toBeFalsy();
+      changes.mockReturnValue(off('browser.act'));
+      expect((await call('page_snapshot')).isError).toBeFalsy();
+      expect((await call('scroll', { direction: 'down' })).content[0].text).toContain('browser.act');
+      changes.mockRestore();
     });
   });
 

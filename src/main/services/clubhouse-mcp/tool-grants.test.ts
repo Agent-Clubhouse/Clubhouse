@@ -126,7 +126,7 @@ describe('tool grant declarations (#2967)', () => {
     expect(tools['agent.message']).toContain('send_file');
     expect(tools['agent.message']).toContain('wake_agent');
     expect(tools['agent.wake']).toEqual(['wake_agent', 'wake_helper']);
-    expect(tools['browser.read']).toEqual(['get_accessibility_tree', 'get_console', 'get_page_content', 'screenshot']);
+    expect(tools['browser.read']).toEqual(['get_accessibility_tree', 'get_console', 'get_page_content', 'page_snapshot', 'screenshot']);
     expect(Object.values(tools).flat()).not.toContain('call_wire_tool');
     // Mutating a read-only IPC reply must not change the registry.
     tools['agent.reset']?.push('not_a_tool');
@@ -197,7 +197,9 @@ describe('tool grant declarations (#2967)', () => {
       browser get_console: browser.read on bound
       browser get_page_content: browser.read on bound
       browser navigate: browser.act on bound
+      browser page_snapshot: browser.read on bound
       browser screenshot: browser.read on bound
+      browser scroll: browser.act on bound
       browser type: browser.act on bound
       call_wire_tool: (called_tool)
       cancel_delivery: agent.read on self

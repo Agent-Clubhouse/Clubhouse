@@ -34,16 +34,22 @@ vi.mock('../dispatcher/dispatcher-channel', async (original) => ({
 }));
 
 const reports = vi.hoisted(() => ({ fetch: vi.fn(), cache: vi.fn(), granted: false, configure: false }));
+/** What a person saved on the Dispatcher's permissions page, which is under the controller's id. */
+const saved = vi.hoisted(() => ({ controller: [] as GrantChange[], chat: [] as GrantChange[] }));
 vi.mock('../annex-peer-reports', () => ({ fetchAnnexPeerReport: reports.fetch, getAnnexPeerReportCached: reports.cache }));
 vi.mock('../agent-grants-store', async (original) => {
   const actual = await original<typeof import('../agent-grants-store')>();
-  return { ...actual, getAgentGrantChanges: (id: string) => id === 'chat' && reports.configure
+  return { ...actual, listAgentsWithGrantChanges: () => ['someone-else', 'dispatcher'],
+    getAgentGrantChanges: (id: string) => id === 'dispatcher' ? { changes: saved.controller }
+    : id === 'chat' && saved.chat.length ? { changes: saved.chat }
+    : id === 'chat' && reports.configure
     ? { changes: [{ action: 'agent.configure', target: { kind: 'any' }, mode: 'allow' }] }
     : id === 'report-reader'
     ? { changes: reports.granted ? [{ action: 'annex.read', target: { kind: 'app' }, mode: 'allow' }] : [] }
     : actual.getAgentGrantChanges(id) };
 });
 
+import type { GrantChange } from '../../../shared/agent-grant-changes';
 import { paneState, resetAgentPanelBridgeForTesting, onPaneCommand } from '../agent-panel-mcp-bridge';
 import { callTool, getScopedToolList, listToolGrants, _resetForTesting } from './tool-registry';
 import { toolGrantDeclarations } from './tool-grants';
@@ -51,7 +57,7 @@ import { registerClubhouseMcpTools } from './tools/register-all';
 import { setMcpCaller, _resetMcpCallGateForTesting } from './mcp-call-gate';
 import { _resetOrchestrationGateForTesting, setOrchestrationEnabled } from './orchestration-gate';
 import {
-  _resetDispatcherGateForTesting, isDispatcherAgent, isDispatcherChatAgent, isTrackedDispatcher, setDispatcherAgent, setDispatcherChatAgent,
+  _resetDispatcherGateForTesting, isDispatcherAgent, isDispatcherChatAgent, isTrackedDispatcher, setDispatcherAgent, setDispatcherChatAgent, setDispatcherIdLookup,
 } from './dispatcher-gate';
 import { callerGrants } from './grant-check';
 import * as durableConfig from '../agent-config';
@@ -92,6 +98,7 @@ beforeEach(() => {
   panelArtifacts.agentCommentReply.mockImplementation(vi.fn(async () => ({ artifactId: 'summary', threadId: 't1', replyId: 'r1', createdAt: 1 })));
   panelArtifacts.present.mockImplementation(vi.fn(async () => ({ outcome: 'delivered' })));
   panelArtifacts.report.mockImplementation(vi.fn(async () => ({ outcome: 'delivered' })));
+  saved.controller = []; saved.chat = [];
   reports.granted = false; reports.configure = false; reports.fetch.mockReset(); reports.cache.mockReset();
   reports.cache.mockReturnValue(null); reports.fetch.mockResolvedValue({ label: 'reported by Mini at time', fetchedAt: 'time' });
 });
@@ -189,6 +196,8 @@ describe('the Dispatcher\'s chat', () => {
       { action: 'agent.message', target: { kind: 'self' }, mode: 'allow', source: 'structural' },
       // Waking the Dispatcher alone, for a hand-off to a sleeping one (#3037).
       { action: 'agent.wake', target: { kind: 'connected', onlyDispatcher: true }, mode: 'allow', source: 'structural' },
+      // Using the Browser tabs of its own panel, and only those (below): the Dispatcher's own row.
+      { action: 'browser.act', target: { kind: 'connected' }, mode: 'allow', source: 'every_agent' },
     ]);
   });
 
@@ -420,5 +429,83 @@ describe('own-panel authority for Dispatcher Chat, controller, scribes and helpe
     expect((await callTool('dispatcher', 'tell_user', args)).isError).toBe(true);
     expect(panelArtifacts.present).not.toHaveBeenCalled();
     expect(panelArtifacts.report).not.toHaveBeenCalled();
+  });
+});
+
+describe('Dispatcher Chat and Browser tabs', () => {
+  const OWN = 'panel-browser:chat:tab-1';
+  const READ = ['get_accessibility_tree', 'get_console', 'get_page_content', 'page_snapshot', 'screenshot'];
+  const ACT = ['click', 'evaluate', 'navigate', 'scroll', 'type'];
+  const bind = (targetId: string, agentId = 'chat') => bindingManager.bind(agentId, { targetId, targetKind: 'browser', label: 'Browser' });
+  const browserTools = (agentId = 'chat') => names(agentId).filter((name) => name.startsWith('browser__')).map((name) => name.split('__')[2]);
+  const tool = (targetId: string, suffix: string) => `browser__${targetId.replace(/[^a-zA-Z0-9]/g, '_')}__${suffix}`;
+  const row = (action: 'browser.read' | 'browser.act', mode: 'allow' | 'ask' | 'off', target: GrantChange['target'] = { kind: 'connected' }): GrantChange => ({ action, target, mode });
+  beforeEach(() => {
+    bindingManager._resetForTesting();
+    setDispatcherIdLookup((id) => id === 'dispatcher');
+  });
+  afterEach(() => { bindingManager._resetForTesting(); });
+
+  it('offers every Browser tool on its own tab, and none without one', async () => {
+    expect(browserTools()).toEqual([]);
+    bind(OWN);
+    expect(browserTools()).toEqual([...READ, ...ACT].sort());
+    // Past the group, grant and tab checks: only the missing page stops it.
+    expect((await callTool('chat', tool(OWN, 'page_snapshot'), {})).content[0].text).toContain('not found or not ready');
+    expect((await callTool('chat', tool(OWN, 'scroll'), { direction: 'down' })).content[0].text).toContain('not found or not ready');
+  });
+
+  it.each([
+    ['another agent\u2019s panel tab', 'panel-browser:panel-normal:tab-1'],
+    ['the controller\u2019s id', 'panel-browser:dispatcher:tab-1'],
+    ['a canvas browser', 'widget-1'],
+    ['a malformed panel id', 'panel-browser:chat:tab-1:extra'],
+    ['a look-alike id', 'panel-browser:chat2:tab-1'],
+  ])('refuses %s even when it is bound and granted on everything', async (_what, targetId) => {
+    saved.controller = [row('browser.read', 'allow', { kind: 'any' }), row('browser.act', 'allow', { kind: 'any' })];
+    bind(targetId);
+    expect(browserTools()).toEqual([]);
+    for (const suffix of [...READ, ...ACT]) {
+      const result = await callTool('chat', tool(targetId, suffix), {});
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toBe('Dispatcher chat can use only the Browser tabs in its own panel.');
+    }
+  });
+
+  it('follows the Dispatcher\u2019s two Browser permissions, on the next list and call', async () => {
+    bind(OWN);
+    saved.controller = [row('browser.act', 'off')];
+    expect(browserTools()).toEqual(READ);
+    expect((await callTool('chat', tool(OWN, 'click'), { selector: 'a' })).content[0].text).toContain('browser.act');
+    saved.controller = [row('browser.read', 'off')];
+    expect(browserTools()).toEqual(ACT);
+    expect((await callTool('chat', tool(OWN, 'page_snapshot'), {})).content[0].text).toContain('browser.read');
+    saved.controller = [row('browser.read', 'off'), row('browser.act', 'off')];
+    expect(browserTools()).toEqual([]);
+    saved.controller = [row('browser.act', 'ask')];
+    expect(callerGrants('chat').filter((g) => g.action === 'browser.act').map((g) => g.mode)).toEqual(['ask']);
+    expect(browserTools()).toEqual([...READ, ...ACT].sort());
+  });
+
+  it('takes no Browser permission from a row saved under the chat\u2019s own id', () => {
+    bind(OWN);
+    saved.controller = [row('browser.read', 'off'), row('browser.act', 'off')];
+    saved.chat = [row('browser.read', 'allow', { kind: 'any' }), row('browser.act', 'allow')];
+    expect(browserTools()).toEqual([]);
+  });
+
+  it('gains nothing else from the controller\u2019s permissions', () => {
+    saved.controller = [{ action: 'agent.dispose', target: { kind: 'any' }, mode: 'allow' }, { action: 'settings.app.write', target: { kind: 'app' }, mode: 'allow' }];
+    const actions = callerGrants('chat').map((g) => g.action);
+    expect(actions).not.toContain('agent.dispose');
+    expect(actions).not.toContain('settings.app.write');
+  });
+
+  it('leaves ordinary agents and the controller with their canvas browsers', () => {
+    setMcpCaller('ordinary', PROJECT, {});
+    for (const id of ['ordinary', 'dispatcher']) {
+      bind('widget-1', id);
+      expect(browserTools(id)).toEqual([...READ, ...ACT].sort());
+    }
   });
 });

@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "principles": [
+    "The Side Panel is a shared space, not a required one. Routine work stays in the background.",
+    "Artifacts are for visual or interactive collaboration.",
+    "Browser is for exploring sites together.",
+    "Terminal is for troubleshooting together. Routine commands stay in the background.",
+    "Files and Changes are for review and diffs, when useful or asked for."
+  ],
+  "routineWork": {
+    "scenario": "Routine work leaves the Side Panel closed",
+    "agentId": "worker"
+  },
+  "followOn": {
+    "scenario": "Follow brings the shared surface forward",
+    "requests": [
+      {
+        "surface": "artifacts",
+        "artifactId": "plan-board"
+      },
+      {
+        "surface": "browser",
+        "url": "https://example.com/"
+      },
+      {
+        "surface": "files",
+        "path": "src/app.ts"
+      }
+    ]
+  },
+  "followOff": {
+    "scenario": "With Follow off, new activity is marked instead of shown",
+    "viewing": "changes"
+  },
+  "dispatcherChat": {
+    "scenario": "Dispatcher Chat shares only Browser and Artifacts",
+    "agentId": "dispatcher-chat",
+    "allowed": [
+      "browser",
+      "artifacts"
+    ],
+    "refused": [
+      "files",
+      "changes",
+      "terminal"
+    ]
+  },
+  "fullPanel": {
+    "scenario": "Agents and helpers have the full panel",
+    "agentIds": [
+      "worker",
+      "helper"
+    ],
+    "surfaces": [
+      "files",
+      "changes",
+      "terminal",
+      "browser",
+      "artifacts"
+    ]
+  },
+  "ownPanel": {
+    "scenario": "An agent controls only its own Side Panel",
+    "agentId": "worker",
+    "otherAgentId": "neighbor",
+    "refusalCode": "PANE_REQUEST_REFUSED"
+  }
+}

@@ -17,8 +17,8 @@ import { buildToolKey } from './binding-tool-key';
 import { agentRegistry } from '../agent-registry';
 import { groupProjectRegistry } from '../group-project-registry';
 import { appLog } from '../log-service';
-import { onOrchestrationGateChange } from './orchestration-gate';
-import { dispatcherGateVersion, isDispatcherAgent } from './dispatcher-gate';
+import { notifyToolGateChange, onOrchestrationGateChange } from './orchestration-gate';
+import { dispatcherGateVersion, isDispatcherAgent, isDispatcherCoordinatorId, isTrackedDispatcherChat } from './dispatcher-gate';
 import { isMcpCallerScribe, mcpCallAccess } from './mcp-call-gate';
 import { MCP_CALLER_UNKNOWN_MESSAGE } from '../../../shared/orchestration-policy';
 import {
@@ -181,7 +181,9 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     get_console: OPEN_READ,
     get_page_content: OPEN_READ,
     navigate: OPEN_DESTRUCTIVE,
+    page_snapshot: OPEN_READ,
     screenshot: OPEN_READ,
+    scroll: OPEN_WRITE,
     type: OPEN_DESTRUCTIVE,
   },
   'group-project': {
@@ -667,8 +669,10 @@ export function dispatcherToolActions(): Set<GrantAction> {
 
 /** Part of the cache key: which agents are the Dispatcher, since a wire to it lists no reset tools (#2968). */
 function conditionsKey(agentId: string): string {
-  const connectionGrants = callerGrants(agentId).filter((grant) => grant.action === 'connection.manage' || grant.action === 'connection.read');
-  return `d${dispatcherGateVersion()}s${isMcpCallerScribe(agentId) ? 1 : 0}c${JSON.stringify(connectionGrants)}r${getAgentGrantRevision(agentId)}`;
+  // Browser grants are here for the Dispatcher's chat, whose rows are saved under the controller's id.
+  const listedGrants = callerGrants(agentId).filter((grant) => grant.action === 'connection.manage' || grant.action === 'connection.read'
+    || grant.action === 'browser.read' || grant.action === 'browser.act');
+  return `d${dispatcherGateVersion()}s${isMcpCallerScribe(agentId) ? 1 : 0}c${JSON.stringify(listedGrants)}r${getAgentGrantRevision(agentId)}`;
 }
 
 /** True if `name` is a registered global tool. */
@@ -1264,7 +1268,13 @@ groupProjectRegistry.onChange(() => invalidateToolListCache());
 
 // Tool groups are not bindings either: drop the agent's cached list when its
 // orchestration or crossProject gate flips. The bridge server sends tools/list_changed.
-onOrchestrationGateChange((agentId) => { toolListCache.delete(agentId); });
+onOrchestrationGateChange((agentId) => {
+  toolListCache.delete(agentId);
+  // The controller's Browser rows decide for the chat, so a change to them is a change to the chat's list.
+  if (!isDispatcherCoordinatorId(agentId)) return;
+  const chats = new Set(bindingManager.getAllBindings().filter((b) => b.targetKind === 'browser' && isTrackedDispatcherChat(b.agentId)).map((b) => b.agentId));
+  for (const chat of chats) notifyToolGateChange(chat);
+});
 
 /** For testing: every `kind:name` the annotation catalog classifies. */
 export function _annotationCatalogKeysForTesting(): string[] {
