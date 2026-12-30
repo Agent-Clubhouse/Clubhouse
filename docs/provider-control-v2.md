@@ -42,9 +42,10 @@ Clubhouse can verify context delivery in Chat. It cannot verify it in Terminal. 
 | `terminal_context_unverified` | The Dispatcher requested context, even if there may be no history. Only if the person explicitly chooses a move without it, repeat preview and change with `withoutContext: true` and the new `expectedState`. |
 | `terminal_context_phone` | A saved handoff needs Chat. The phone cannot opt out. |
 | `terminal_context_pending` | An earlier move still awaits delivery. A successful fresh connected Chat wake that delivers the pending context clears it. Starting from the app or resuming a previous session can leave it pending. |
-| `terminal_context_held` | The queue contains messages or could not be verified. Check it on the agent’s computer. A damaged queue may need repair. |
+| `terminal_context_held` | With permission, ask the Dispatcher to wake the agent to deliver waiting messages. Let the agent finish, put it to sleep and preview again. Clubhouse has no in-app repair for a damaged queue. |
+| `terminal_context_unreadable` | Clubhouse couldn’t verify the handoff. Keep the original files intact and ask for help. |
 
-Only the first case reports `canMoveWithoutContext: true`. Never skip pending input or retry automatically. Ordinary connected `wake_agent` resumes a saved session when one exists. Only the group wake tool offers an explicit `resume: false` choice. If no authorized fresh wake is available, leave the move pending. Never wake, change a setting or discard context without the person’s authority.
+Only the first case reports `canMoveWithoutContext: true`. Never skip pending input or retry automatically. Ordinary connected `wake_agent` resumes a saved session when one exists. A local group wake can start a fresh session but skips ordinary move delivery. Don’t use it to clear a pending move. If no authorized fresh wake is available, leave the move pending. Never wake, change a setting or discard context without the person’s authority.
 
 The opt-out is a Dispatcher tool option. It cannot accompany `requireHandoff: true`, a `handoffId` or `bootstrap: true`. It records the provider change without queuing the handoff or transcript. The handoff stays on disk and a later Chat move can use it. Chat destinations and same-provider settings changes keep their existing behavior.
 

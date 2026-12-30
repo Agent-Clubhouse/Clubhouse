@@ -9,7 +9,7 @@ import { ClaudeCodeProvider } from '../orchestrators/claude-code-provider';
 import { CodexCliProvider } from '../orchestrators/codex-cli-provider';
 import type { DurableAgentConfig } from '../../shared/types';
 import { resolveOrchestrationPolicy } from '../../shared/orchestration-policy';
-import { TERMINAL_HELD_MESSAGE, TERMINAL_PENDING_MESSAGE } from '../../shared/provider-move-guidance';
+import { TERMINAL_CONTEXT_MESSAGE, TERMINAL_HELD_MESSAGE, TERMINAL_PENDING_MESSAGE } from '../../shared/provider-move-guidance';
 
 const state = vi.hoisted(() => ({
   project: '',
@@ -192,7 +192,7 @@ describe.skipIf(!managedProviderPlatformCapability().supported)('Dispatcher v2 m
     const blocked = await dispatcherProviderControl('dispatcher', 'worker-1', false, request, recipient);
     expect(blocked).toMatchObject({
       canSave: false, blocked: 'terminal_context_unverified', canMoveWithoutContext: true,
-      message: 'Not moved. In Terminal view, Clubhouse can’t confirm the agent gets its saved context. Switch the agent’s View to Chat in its settings and try again, or ask the Dispatcher to move it without saved context.',
+      message: 'Not moved. In Terminal view, Clubhouse can’t confirm the agent gets its saved context. If Chat is available, switch the agent’s View to Chat in its settings and try again. Or ask the Dispatcher to move it without saved context.',
     });
     await expect(dispatcherProviderControl('dispatcher', 'worker-1', true,
       { ...request, expectedState: blocked.expectedState }, recipient)).rejects.toMatchObject({ code: 'terminal_context_unverified' });
@@ -377,6 +377,21 @@ describe.skipIf(!managedProviderPlatformCapability().supported)('Dispatcher v2 m
     expect(audit()).not.toHaveProperty('before');
     expect(audit()).not.toHaveProperty('after');
     expect(state.config.providerMove).toStrictEqual(saved);
+  });
+
+  it('keeps the Dispatcher context default for a request from the controller computer', async () => {
+    const recipient = { key: 'peer:controller:worker-1', assertAuthorized: vi.fn() };
+    const request = { provider: 'codex-cli', contractVersion: 2 };
+    const before = structuredClone(state.config);
+    const preview = await dispatcherProviderControl('controller', 'worker-1', false, request, recipient);
+    expect(preview).toMatchObject({ canSave: false, blocked: 'terminal_context_unverified',
+      message: TERMINAL_CONTEXT_MESSAGE, canMoveWithoutContext: true });
+    await expect(dispatcherProviderControl('controller', 'worker-1', true,
+      { ...request, expectedState: preview.expectedState }, recipient))
+      .rejects.toMatchObject({ code: 'terminal_context_unverified', detail: TERMINAL_CONTEXT_MESSAGE });
+    expect(recipient.assertAuthorized).toHaveBeenCalled();
+    expect(state.config).toEqual(before);
+    expect(existsSync(path.join(cwd, 'AGENTS.md'))).toBe(false);
   });
 
   it('holds a Terminal move on a queue only a strict read refuses, leaving the file as it was', async () => {

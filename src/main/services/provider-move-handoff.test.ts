@@ -275,6 +275,20 @@ describe('provider-move-handoff (#5886)', () => {
     expect(rawOnDisk).not.toContain(fakePat);
   });
 
+  it('distinguishes absence from an unverified handoff for a strict move check', async () => {
+    const strict = () => readMoveHandoff('agent-1', { strict: true });
+    await expect(strict()).resolves.toBeNull();
+    const { handoff } = await writeMoveHandoff('agent-1', '/proj/main', 'Initial handoff');
+    await expect(strict()).resolves.toEqual(handoff);
+    const file = handoffPath('agent-1');
+    for (const bytes of ['{invalid', JSON.stringify({ ...handoff, summary: 'Changed' }), 'x'.repeat(MAX_MOVE_HANDOFF_FILE_BYTES + 1)]) {
+      await fsp.writeFile(file, bytes);
+      await expect(strict()).rejects.toThrow();
+      await expect(readMoveHandoff('agent-1')).resolves.toBeNull();
+      expect(await fsp.readFile(file, 'utf8')).toBe(bytes);
+    }
+  });
+
   it('fails closed on corrupt JSON, tampered digest, wrong agentId, oversized file, symlinks, and hard links', async () => {
     const written = await writeMoveHandoff('agent-1', '/proj/main', 'Initial handoff');
     const file = handoffPath('agent-1');

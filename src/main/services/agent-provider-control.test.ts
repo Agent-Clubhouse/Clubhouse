@@ -13,7 +13,7 @@ import { RUNTIME_PREFERENCE_CASES } from './dispatcher/__fixtures__/runtime-pref
 import { agentRegistry } from './agent-registry';
 import { agentTransitionGeneration, withAgentActivity, withAgentTransition } from './agent-transition';
 import { changeAgentProvider, previewAgentProvider, verifyProviderStartPreview } from './agent-provider-control';
-import { TERMINAL_CONTEXT_MESSAGE, TERMINAL_HELD_MESSAGE, TERMINAL_PENDING_MESSAGE, TERMINAL_PHONE_MESSAGE } from '../../shared/provider-move-guidance';
+import { TERMINAL_CONTEXT_MESSAGE, TERMINAL_HELD_MESSAGE, TERMINAL_PENDING_MESSAGE, TERMINAL_PHONE_MESSAGE, TERMINAL_UNREADABLE_MESSAGE } from '../../shared/provider-move-guidance';
 const w = vi.hoisted(() => ({ defaults: {} as any, wrapper: undefined as any, config: {} as any, peers: [] as any[], missingPart: false, readFailed: false, aliasAllowed: true, syntheticCodexAlias: false, beforeAck: undefined as undefined | (() => void), afterWrite: undefined as undefined | (() => void), catalogEfforts: ['high', 'low'] as string[], inventoryReadable: true, available: true, instructions: 'same', blockContent: 'same', runtime: 'terminal', running: false, beforeEffect: undefined as undefined | (() => void), commitFailed: false, revision: 1, captureFailed: false, beforeCommit: undefined as undefined | (() => void), beforeAvailability: undefined as undefined | (() => void), handoff: null as import('./provider-move-handoff').ProviderMoveHandoff | null, onHandoffRead: undefined as undefined | (() => void), queue: [] as import('../../shared/chat').PreservedQueuedMessage[], queueUnreadable: false, onQueueRead: undefined as undefined | (() => void) }));
 vi.mock('./provider-move-handoff', async (original) => ({
   ...await original<typeof import('./provider-move-handoff')>(),
@@ -1117,6 +1117,31 @@ describe('Terminal moves without verified saved context (#6815)', () => {
     w.onQueueRead = () => { if (++reads === read) w.queue = [structuredClone(queued)]; };
     await expect(move(p.expectedState)).rejects.toMatchObject({ code: 'stale_state' });
     expect(reads).toBe(read);
+    expect(w.config.orchestrator).toBe('claude-code');
+  });
+
+  it('refuses a handoff it cannot check, even on a phone or with a deliberate opt-out', async () => {
+    w.onHandoffRead = () => { throw new Error('/private/details'); };
+    const before = structuredClone(w.config);
+    for (const who of [actor, dispatcher]) {
+      const options = who === actor ? undefined : optOut;
+      const preview = await look(who, options);
+      expect(preview).toMatchObject({ canSave: false, blocked: 'terminal_context_unreadable',
+        message: TERMINAL_UNREADABLE_MESSAGE, canMoveWithoutContext: false });
+      await expect(move(preview.expectedState, who, options)).rejects.toMatchObject({
+        code: 'terminal_context_unreadable', detail: TERMINAL_UNREADABLE_MESSAGE,
+      });
+      expect(JSON.stringify(preview)).not.toContain('/private/details');
+    }
+    expect(updateDurableConfig).not.toHaveBeenCalled();
+    expect(w.config).toEqual(before);
+  });
+
+  it.each([2, 5])('refuses a Terminal move if handoff check %i becomes unreadable', async at => {
+    const p = await look();
+    let reads = 0;
+    w.onHandoffRead = () => { if (++reads === at) throw new Error('read failed'); };
+    await expect(move(p.expectedState)).rejects.toMatchObject({ code: 'stale_state' });
     expect(w.config.orchestrator).toBe('claude-code');
   });
 

@@ -94,6 +94,17 @@ const refuseBlocked = (code: string): never => {
 function assertMoveContextRequest(options: ProviderMoveCommitOptions | undefined): void {
   if (options?.withoutContext && (options.requireHandoff === true || options.handoffId !== undefined || options.bootstrap === true)) fail('invalid_args');
 }
+/** Only a Terminal move needs to distinguish a missing handoff from an unreadable one. */
+async function inspectMoveHandoff(agentId: string, terminal: boolean) {
+  if (!terminal) return { handoff: await readMoveHandoff(agentId), unreadable: false };
+  try {
+    return { handoff: await readMoveHandoff(agentId, { strict: true }), unreadable: false };
+  } catch {
+    // telemetry-exempt: report a fixed refusal without the file path or handoff content.
+    return { handoff: null, unreadable: true };
+  }
+}
+
 /** A queue that can't be read in full counts as waiting work. Reads only. */
 async function hasSavedQueue(agentId: string): Promise<boolean> {
   try { return (await readPreservedQueue(agentId, { strict: true })).length > 0; }
@@ -226,7 +237,7 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
   const proposed = proposedConfig(config, current.id, providerId, selection, markerWrite, clearMarker);
   const catalog = intent ? await readProviderSelectionCatalog(provider, proposed.model, proposed.effort, !!proposed.model && proposed.model !== 'default') : null;
   if (witness && catalog) witness.catalogFingerprint = catalog.fingerprint;
-  const handoff = await readMoveHandoff(agentId);
+  const { handoff, unreadable } = await inspectMoveHandoff(agentId, terminalMove);
   const requestedHandoffId = handoffOptions?.handoffId;
   const handoffRequired = handoffOptions?.requireHandoff === true || requestedHandoffId !== undefined;
   const handoffMatches = !!handoff && (requestedHandoffId === undefined || handoff.handoffId === requestedHandoffId);
@@ -245,8 +256,9 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
   // a next wake: a move drops an undelivered bootstrap, and a wake sends the saved queue whatever the CLI.
   // The pending flag is only read here; a Chat start from the app can leave it set after a session exists.
   const contextHeld = !terminalMove ? null
-    : config.providerMove?.bootstrapPending ? 'terminal_context_pending'
-      : await hasSavedQueue(agentId) ? 'terminal_context_held' : null;
+    : unreadable ? 'terminal_context_unreadable'
+      : config.providerMove?.bootstrapPending ? 'terminal_context_pending'
+        : await hasSavedQueue(agentId) ? 'terminal_context_held' : null;
   const contextRequested = terminalMove && !withoutContext && (!!handoff || handoffRequired || actor.defaultMoveContext === true);
   const refusal = config.managed?.plugins?.length && !intent ? 'managed_plugin_move_requires_v2'
     : state !== 'sleeping' ? `agent_${state}`
@@ -268,7 +280,8 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
   actor.assertLegacyCommitAuthorized?.(fresh);
   if (hash(resolveLaunchRuntimePreference(providerId, config.runtimeMode)) !== hash(mode)) return fail('stale_state');
   if (hash(fresh) !== hash(config) || agentTransitionGeneration(agentId) !== generation) return fail('stale_state');
-  const freshHandoff = await readMoveHandoff(agentId);
+  const { handoff: freshHandoff, unreadable: nowUnreadable } = await inspectMoveHandoff(agentId, terminalMove);
+  if (nowUnreadable !== unreadable) return fail('stale_state');
   if ((freshHandoff?.handoffId ?? null) !== (handoff?.handoffId ?? null) || (freshHandoff?.digest ?? null) !== (handoff?.digest ?? null)) {
     return fail('stale_state');
   }
@@ -448,7 +461,8 @@ export async function changeAgentProvider(projectPath: string, agentId: string, 
         }
         await actor.assertAuthorized();
         if (handoffOptions || preview.moveHandoff?.present) {
-          const liveHandoff = await readMoveHandoff(agentId);
+          const { handoff: liveHandoff, unreadable } = await inspectMoveHandoff(agentId, terminalMove);
+          if (unreadable) return fail('stale_state');
           const expectedId = preview.moveHandoff?.present ? preview.moveHandoff.handoffId : null;
           const expectedDigest = previewWitness.handoffDigest ?? null;
           if (!liveHandoff && (handoffOptions?.requireHandoff || handoffOptions?.handoffId !== undefined)) {
@@ -459,8 +473,11 @@ export async function changeAgentProvider(projectPath: string, agentId: string, 
           }
         }
         // Preparation took time: nothing may have been saved for a next wake meanwhile.
-        if (terminalMove && (await hasSavedQueue(agentId)
-          || ((await readMoveHandoff(agentId))?.digest ?? null) !== (previewWitness.handoffDigest ?? null))) return fail('stale_state');
+        if (terminalMove) {
+          if (await hasSavedQueue(agentId)) return fail('stale_state');
+          const { handoff, unreadable } = await inspectMoveHandoff(agentId, true);
+          if (unreadable || (handoff?.digest ?? null) !== (previewWitness.handoffDigest ?? null)) return fail('stale_state');
+        }
         if (hash(await readCurrent()) !== before) return fail('stale_state');
       };
       if (intent) {

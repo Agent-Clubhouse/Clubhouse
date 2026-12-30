@@ -383,10 +383,15 @@ export async function writeMoveHandoff(
  * Read and verify the stored move handoff for `agentId`.
  * Fails closed to `null` if missing, unreadable, unsafe (symlink/hard-link/foreign owner),
  * oversized, malformed, bound to a different agentId, or digest-mismatched.
+ * With strict reads only a missing handoff returns null. A move must not
+ * mistake an unreadable handoff for permission to leave context behind.
  */
-export async function readMoveHandoff(agentId: string): Promise<ProviderMoveHandoff | null> {
-  const contents = await moveHandoff.read(agentId);
-  return contents === null ? null : parseStored(contents, agentId);
+export async function readMoveHandoff(agentId: string, options?: { strict?: boolean }): Promise<ProviderMoveHandoff | null> {
+  const contents = await moveHandoff.read(agentId, options);
+  if (contents === null) return null;
+  const handoff = parseStored(contents, agentId);
+  if (!handoff && options?.strict) throw new Error('Unverified move handoff');
+  return handoff;
 }
 
 /**
