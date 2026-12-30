@@ -64,7 +64,8 @@ describe('theme picker with 56 built-ins and plugin themes (#2754)', () => {
       const goldenHour = screen.getByTestId('theme-card-pair:golden-hour');
       expect(goldenHour).not.toHaveTextContent('stand-in');
       expect(screen.getByTestId('theme-card-pair:terminal')).not.toHaveTextContent('stand-in');
-      expect(screen.getByTestId('theme-card-pair:seattle')).toHaveTextContent('Light uses Golden Hour as a stand-in');
+      expect(screen.getByTestId('theme-card-pair:seattle')).not.toHaveTextContent('stand-in');
+      expect(screen.getByTestId('theme-card-pair:electric')).toHaveTextContent('Light uses Mountain View as a stand-in');
       expect(goldenHour).toHaveAttribute('aria-pressed', 'true');
       expect(screen.getByTestId('theme-card-pair:daffodil')).toHaveAttribute('aria-pressed', 'false');
       fireEvent.change(search(), { target: { value: 'Polar Night' } });

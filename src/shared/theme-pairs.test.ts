@@ -6,11 +6,11 @@ import { BUILTIN_THEME_IDS, type BuiltinThemeId } from './types';
 import { canvasPairSelection, getThemePair, resolveCanvasThemeId, THEME_MOOD_GROUPS, THEME_PAIRS, originalThemePair, resolveThemeSide, themeSidePalette } from './theme-pairs';
 
 describe('experimental theme catalog', () => {
-  it('covers every original exactly once with seven ordered moods and 8 explicit stand-ins', () => {
+  it('covers every original exactly once with seven ordered moods and 4 explicit stand-ins', () => {
     expect(THEME_MOOD_GROUPS).toEqual(['Classics', 'Garden', 'Firelight', 'Sky', 'Water', 'Workspace', 'Neon']);
     expect(THEME_PAIRS).toHaveLength(39);
     const sides = THEME_PAIRS.flatMap((pair) => [pair.light, pair.dark]);
-    expect(sides.filter((side) => side.standIn)).toHaveLength(8);
+    expect(sides.filter((side) => side.standIn)).toHaveLength(4);
     expect(sides.filter((side) => !side.standIn && !side.palette).map((side) => side.id).sort()).toEqual([...BUILTIN_THEME_IDS].sort());
   });
 
@@ -20,7 +20,10 @@ describe('experimental theme catalog', () => {
     const original = BUILTIN_THEMES[id];
     const before = structuredClone(original);
     expect(reference.id).toBe(id);
-    expect(themeSidePalette(reference, getTheme(id)!)).toBe(original);
+    const effective = themeSidePalette(reference, getTheme(id)!);
+    // A tuned side changes only its own UI colors.
+    if (reference.colorOverrides) expect(effective).toEqual({ ...original, colors: { ...original.colors, ...reference.colorOverrides } });
+    else expect(effective).toBe(original);
     expect(original).toEqual(before);
   });
 
@@ -111,13 +114,14 @@ describe('authored dark palettes', () => {
   });
 });
 
-describe('classic light palettes', () => {
+describe('authored light palettes', () => {
   it.each([
     ['gruvbox', 'harvest', 'harvest', 'gruvbox-dark'],
     ['solarized', 'pacific', 'pacific', 'solarized-dark'],
     ['dracula', 'sweet-pea', 'orchid', 'dracula'],
     ['tokyo-night', 'bluebell', 'horizon', 'tokyo-night'],
     ['terminal', 'spring-meadow', 'spring-meadow', 'terminal'],
+    ['seattle', 'golden-hour', 'golden-hour', 'seattle'],
   ] satisfies [string, BuiltinThemeId, string, BuiltinThemeId][])(
     '%s supplies a light palette and preserves the legacy ID and Canvas anchor',
     (pairId, legacyId, originalPairId, darkId) => {
@@ -135,7 +139,8 @@ describe('classic light palettes', () => {
       expect(colors).not.toEqual(legacy.colors);
       expect(hljs).not.toEqual(legacy.hljs);
       expect(terminal).not.toEqual(legacy.terminal);
-      expect(Object.keys(gradients ?? {})).toEqual(Object.keys(BUILTIN_THEMES[darkId].gradients ?? {}));
+      expect(Object.keys(gradients ?? {}).sort()).toEqual(Object.keys(BUILTIN_THEMES[darkId].gradients ?? {}).sort());
+      const stops = gradientBackdrops(gradients?.background, colors.base);
 
       const surfaces = ['base', 'mantle', 'crust', 'surface0', 'surface1', 'surface2'] as const;
       const textRoles = [
@@ -146,9 +151,12 @@ describe('classic light palettes', () => {
         for (const surface of surfaces) {
           expect(contrastRatio(colors[role]!, colors[surface]), `UI color ${role} on ${surface}`).toBeGreaterThanOrEqual(4.5);
         }
+        for (const stop of stops) {
+          expect(contrastRatio(colors[role]!, stop), `UI color ${role} on gradient ${stop}`).toBeGreaterThanOrEqual(4.5);
+        }
       }
       for (const [role, foreground] of Object.entries(hljs)) {
-        for (const backdrop of [colors.base, colors.crust, colors.surface0]) {
+        for (const backdrop of [colors.base, colors.crust, colors.surface0, ...stops]) {
           expect(contrastRatio(foreground, backdrop), `Syntax color ${role} on ${backdrop}`).toBeGreaterThanOrEqual(4.5);
         }
       }
@@ -176,5 +184,46 @@ describe('classic light palettes', () => {
         expect(meanDistance, `${pair.name} and ${other.name}`).toBeGreaterThanOrEqual(30);
       }
     }
+  });
+});
+
+/** Degrees around the color wheel: a light side has to be darker, so the hue is what can match. */
+function hueDistance(a: string, b: string): number {
+  const hue = (hex: string) => {
+    const [r, g, bl] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    const max = Math.max(r, g, bl);
+    const spread = max - Math.min(r, g, bl);
+    if (spread === 0) return 0;
+    const sector = max === r ? (g - bl) / spread : max === g ? (bl - r) / spread + 2 : (r - g) / spread + 4;
+    return (sector * 60 + 360) % 360;
+  };
+  const gap = Math.abs(hue(a) - hue(b));
+  return Math.min(gap, 360 - gap);
+}
+
+describe('tuned pairs', () => {
+  it.each([
+    ['graphite', ['accent'], ['accent', 'link', 'emphasis']],
+    ['retrowave', ['accent', 'accent2'], ['accent', 'accent2', 'link']],
+  ] as const)('brings the two sides of %s closer without making the light side harder to read', (pairId, matched, tuned) => {
+    const pair = getThemePair(pairId)!;
+    const original = BUILTIN_THEMES[pair.light.id];
+    const before = structuredClone(original);
+    const dark = BUILTIN_THEMES[pair.dark.id].colors;
+    const { colors } = themeSidePalette(pair.light, original);
+    expect(Object.keys(pair.light.colorOverrides!).sort()).toEqual([...tuned].sort());
+    for (const role of matched) {
+      expect(hueDistance(colors[role], dark[role]), role).toBeLessThan(hueDistance(original.colors[role], dark[role]));
+    }
+    const backdrops = [colors.base, colors.mantle, ...gradientBackdrops(original.gradients?.background, colors.base)];
+    for (const role of tuned) {
+      for (const bg of backdrops) {
+        expect(contrastRatio(colors[role], bg), `${role} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+      }
+      for (const bg of [colors.crust, colors.surface0, colors.surface1, colors.surface2]) {
+        expect(contrastRatio(colors[role], bg), `${role} on ${bg}`).toBeGreaterThanOrEqual(contrastRatio(original.colors[role], bg));
+      }
+    }
+    expect(original).toEqual(before);
   });
 });

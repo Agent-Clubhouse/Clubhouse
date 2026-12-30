@@ -1,5 +1,6 @@
 import { CLASSIC_LIGHT_SIDES } from './theme-palettes/classic-light-sides';
 import { PAIRED_DARK_PALETTES } from './theme-palettes/paired-dark-palettes';
+import { PAIRED_LIGHT_SIDES } from './theme-palettes/paired-light-sides';
 import type { BuiltinTheme, BuiltinThemeId, ThemeColors, ThemeDefinition } from './types';
 import { resolveThemeReplacement } from './theme-replacements';
 
@@ -56,12 +57,16 @@ export const THEME_PAIRS: readonly ThemePair[] = [
   { id: 'lagoon', name: 'Lagoon', group: 'Water', light: { id: 'ocean-breeze', standIn: false }, dark: { id: 'midnight-swim', standIn: false } },
   { id: 'tide-pool', name: 'Tide Pool', group: 'Water', light: { id: 'tide-pool', standIn: false }, dark: { id: 'deep-sea', standIn: false } },
   { id: 'pacific', name: 'Pacific', group: 'Water', light: { id: 'pacific', standIn: false }, dark: { id: 'abyssal', standIn: false } },
-  { id: 'coral-reef', name: 'Coral Reef', group: 'Water', light: { id: 'coral-reef', standIn: false }, dark: { id: 'neon-tokyo', standIn: true } },
-  { id: 'graphite', name: 'Graphite', group: 'Workspace', light: { id: 'cupertino', standIn: false }, dark: { id: 'redmond', standIn: false } },
-  { id: 'seattle', name: 'Seattle', group: 'Workspace', light: { id: 'golden-hour', standIn: true }, dark: { id: 'seattle', standIn: false } },
-  { id: 'mountain-view', name: 'Mountain View', group: 'Workspace', light: { id: 'mountain-view', standIn: false }, dark: { id: 'electric', standIn: true } },
-  { id: 'ai-lab', name: 'AI Lab', group: 'Workspace', light: { id: 'ai-lab', standIn: false }, dark: { id: 'canyon', standIn: true } },
-  { id: 'retrowave', name: 'Retrowave', group: 'Neon', light: { id: 'vaporwave', standIn: false }, dark: { id: 'synthwave', standIn: false } },
+  { id: 'coral-reef', name: 'Coral Reef', group: 'Water', light: { id: 'coral-reef', standIn: false }, dark: { id: 'neon-tokyo', standIn: false, palette: PAIRED_DARK_PALETTES['coral-reef'] } },
+  { id: 'graphite', name: 'Graphite', group: 'Workspace',
+    // Cupertino's blue is pulled toward Redmond's so the two sides read as one theme.
+    light: { id: 'cupertino', standIn: false, colorOverrides: { accent: '#0067ad', link: '#0067ad', emphasis: '#00497d' } }, dark: { id: 'redmond', standIn: false } },
+  { id: 'seattle', name: 'Seattle', group: 'Workspace', light: PAIRED_LIGHT_SIDES.seattle, dark: { id: 'seattle', standIn: false } },
+  { id: 'mountain-view', name: 'Mountain View', group: 'Workspace', light: { id: 'mountain-view', standIn: false }, dark: { id: 'electric', standIn: false, palette: PAIRED_DARK_PALETTES['mountain-view'] } },
+  { id: 'ai-lab', name: 'AI Lab', group: 'Workspace', light: { id: 'ai-lab', standIn: false }, dark: { id: 'canyon', standIn: false, palette: PAIRED_DARK_PALETTES['ai-lab'] } },
+  { id: 'retrowave', name: 'Retrowave', group: 'Neon',
+    // Vaporwave's pink and second color lean toward Synthwave's magenta and mint.
+    light: { id: 'vaporwave', standIn: false, colorOverrides: { accent: '#a82d84', accent2: '#0a6b57', link: '#0a6b57' } }, dark: { id: 'synthwave', standIn: false } },
   { id: 'electric', name: 'Electric', group: 'Neon', light: { id: 'mountain-view', standIn: true }, dark: { id: 'electric', standIn: false } },
   { id: 'neon-tokyo', name: 'Neon Tokyo', group: 'Neon', light: { id: 'coral-reef', standIn: true }, dark: { id: 'neon-tokyo', standIn: false } },
   { id: 'cyberpunk', name: 'Cyberpunk', group: 'Neon', light: { id: 'tropical', standIn: true }, dark: { id: 'cyberpunk', standIn: false } },
