@@ -368,6 +368,9 @@ describe('caller × real wire declaration × connection state × grant mode', ()
     const expected: Expected = caller.closed ? callerRefusal
       : state === 'unwired' || state === 'other-owner'
         ? { listed: false, layer: 'wire-ownership', reason: 'no_binding', message: `No connection found for target: ${key}` }
+        : tool.kind === 'browser' && (caller.name === 'dispatcher-chat' || caller.name === 'dispatcher-chat-off')
+          // The peer is a canvas browser, not a tab in the chat's own panel, so no grant or switch opens it.
+          ? { listed: false, layer: 'wire-grant-check', reason: 'tool_denied', message: 'Dispatcher chat can use only the Browser tabs in its own panel.' }
         : state === 'disabled' || state === 'disabled-and-off'
           ? { listed: false, layer: 'wire-grant-check', reason: 'tool_denied', message: `${tool.suffix} is turned off on this connection.` }
           : grantExpected(scribeWrite ? 'off' : mode, tool.action, tool.where);

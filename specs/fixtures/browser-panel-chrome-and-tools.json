@@ -1,0 +1,150 @@
+{
+  "schemaVersion": 1,
+  "pageTitles": {
+    "scenario": "Browser tabs show the page title without trusting it",
+    "address": "https://example.com/docs",
+    "rawTitle": "Example\u202e  Docs\u0007",
+    "expectedTitle": "Example Docs",
+    "spoofedAddress": "https://bank.example/login",
+    "tabId": "tab-1"
+  },
+  "toolbar": {
+    "scenario": "The Browser toolbar has icon navigation and no page comments",
+    "buttons": [
+      "Back",
+      "Forward",
+      "Reload"
+    ],
+    "absentText": [
+      "Comment",
+      "Page note"
+    ]
+  },
+  "userAgent": {
+    "scenario": "Sites see an ordinary desktop Chromium browser",
+    "cases": [
+      {
+        "raw": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Clubhouse/0.44.0 Chrome/150.0.0.0 Electron/43.0.0 Safari/537.36",
+        "expected": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
+      },
+      {
+        "raw": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Clubhouse/0.44.0 Chrome/150.0.0.0 Electron/43.0.0 Safari/537.36",
+        "expected": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
+      }
+    ]
+  },
+  "snapshotPrivacy": {
+    "scenario": "A page snapshot leaves private values out",
+    "address": "https://shop.example/account?session_id=ADDRESSSECRET&tab=orders",
+    "html": "<title>Your account</title><a href=\"/reset?token=LINKSECRET&amp;step=2\">Reset password</a><form><label>Password <input type=\"password\" value=\"PASSWORDSECRET\"></label><label>Email <input value=\"TYPEDSECRET\"></label><input type=\"hidden\" value=\"HIDDENSECRET\"><textarea aria-label=\"Notes\">NOTESECRET</textarea><div contenteditable=\"true\" aria-label=\"Message\">DRAFTSECRET</div><label><input type=\"checkbox\" checked> Remember me</label><button disabled>Sign in</button></form><button style=\"visibility:hidden\">Hidden action</button>",
+    "cookie": "sid=COOKIESECRET",
+    "storedValue": "STORAGESECRET",
+    "absent": [
+      "PASSWORDSECRET",
+      "TYPEDSECRET",
+      "HIDDENSECRET",
+      "NOTESECRET",
+      "DRAFTSECRET",
+      "COOKIESECRET",
+      "STORAGESECRET",
+      "LINKSECRET",
+      "ADDRESSSECRET",
+      "Hidden action"
+    ],
+    "expectedElements": [
+      {
+        "role": "link",
+        "name": "Reset password",
+        "disabled": false
+      },
+      {
+        "role": "textbox",
+        "name": "Password",
+        "disabled": false
+      },
+      {
+        "role": "textbox",
+        "name": "Email",
+        "disabled": false
+      },
+      {
+        "role": "textbox",
+        "name": "Notes",
+        "disabled": false
+      },
+      {
+        "role": "textbox",
+        "name": "Message",
+        "disabled": false
+      },
+      {
+        "role": "checkbox",
+        "name": "Remember me",
+        "disabled": false
+      },
+      {
+        "role": "button",
+        "name": "Sign in",
+        "disabled": true
+      }
+    ],
+    "maxElements": 100,
+    "maxBytes": 131072
+  },
+  "snapshotReferences": {
+    "scenario": "Snapshot references stop working when the page changes",
+    "html": "<title>Shop</title><button>Buy</button>",
+    "refusal": "Call page_snapshot again"
+  },
+  "permissions": {
+    "scenario": "Reading and using a page are separate permissions",
+    "read": [
+      "get_accessibility_tree",
+      "get_console",
+      "get_page_content",
+      "page_snapshot",
+      "screenshot"
+    ],
+    "act": [
+      "click",
+      "evaluate",
+      "navigate",
+      "scroll",
+      "type"
+    ]
+  },
+  "takeOver": {
+    "scenario": "Take over pauses every Browser tool at once",
+    "message": "User has taken over this Browser tab; agent control is paused until Hand back."
+  },
+  "ownTabsOnly": {
+    "scenario": "An agent reaches only the Browser tabs in its own panel",
+    "chatAgentId": "dispatcher-chat",
+    "controllerAgentId": "dispatcher",
+    "tabId": "tab-1",
+    "refusedTargets": [
+      "panel-browser:other-agent:tab-1",
+      "canvas-browser-1"
+    ],
+    "refusal": "Dispatcher chat can use only the Browser tabs in its own panel."
+  },
+  "scriptApproval": {
+    "scenario": "Page changes by script wait for approval",
+    "simpleReads": [
+      "document.title",
+      "window.location.href"
+    ],
+    "reviewed": [
+      "document.cookie",
+      "document.querySelector('#password').value",
+      "document.querySelector('#captcha').click()",
+      "document.title; fetch('/pay')"
+    ],
+    "refusedAddresses": [
+      "javascript:alert(1)",
+      "chrome://settings",
+      "file:///etc/passwd",
+      "data:text/html,hi"
+    ]
+  }
+}

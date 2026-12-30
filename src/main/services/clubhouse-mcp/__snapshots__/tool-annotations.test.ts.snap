@@ -19,7 +19,9 @@ browser:get_accessibility_tree readOnly=true destructive=false openWorld=true
 browser:get_console readOnly=true destructive=false openWorld=true
 browser:get_page_content readOnly=true destructive=false openWorld=true
 browser:navigate readOnly=false destructive=true openWorld=true
+browser:page_snapshot readOnly=true destructive=false openWorld=true
 browser:screenshot readOnly=true destructive=false openWorld=true
+browser:scroll readOnly=false destructive=false openWorld=true
 browser:type readOnly=false destructive=true openWorld=true
 global:action_history readOnly=true destructive=false openWorld=false
 global:add_group_project_member readOnly=false destructive=false openWorld=false

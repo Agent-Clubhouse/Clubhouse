@@ -53,7 +53,7 @@ import * as connectionGrantsStore from '../connection-grants-store';
 import { setConnectionTools } from '../connection-grants-store';
 import { resetAllSettingsStoresForTests } from '../settings-store';
 import { setMcpCaller, setMcpCallerQuick, _resetMcpCallGateForTesting } from './mcp-call-gate';
-import { setOrchestrationEnabled, isOrchestrationEnabled, isCrossProjectEnabled, _resetOrchestrationGateForTesting } from './orchestration-gate';
+import { onOrchestrationGateChange, setOrchestrationEnabled, isOrchestrationEnabled, isCrossProjectEnabled, _resetOrchestrationGateForTesting } from './orchestration-gate';
 import { setDispatcherIdLookup, setDispatcherAgent, setDispatcherChatAgent, isDispatcherAgent, isTrackedDispatcher, _resetDispatcherGateForTesting } from './dispatcher-gate';
 import { GROUP_PROJECT_PRIVILEGED_TOOL_SUFFIXES } from '../../../shared/group-project-permissions';
 import type { GrantChange } from '../../../shared/agent-grant-changes';
@@ -1215,6 +1215,35 @@ describe('a refused call says what is missing (#2968)', () => {
 describe('a person\'s changes reach the next call (#2971)', () => {
   beforeEach(() => {
     setupCallers();
+  });
+
+  it('a change to the Dispatcher\'s Browser rows reaches its chat, and tells the chat to list again', async () => {
+    registerAll();
+    agentRegistry.register('chat', { projectPath: PROJECT, orchestrator: 'claude-code', runtime: 'chat' });
+    setMcpCaller('chat', PROJECT, {});
+    setDispatcherChatAgent('chat', true);
+    setDispatcherIdLookup((id) => id === 'dispatcher');
+    bindingManager.bind('chat', { targetId: 'panel-browser:chat:tab-1', targetKind: 'browser', label: 'Browser' });
+    const listed = () => getScopedToolList('chat').filter((t) => t.name.startsWith('browser__')).length;
+    const told: string[] = [];
+    const stop = onOrchestrationGateChange((id) => told.push(id));
+    try {
+      expect(listed()).toBe(10);
+      await updateAgentGrantChanges('dispatcher', () => ({ changes: [{ action: 'browser.act', target: { kind: 'connected' }, mode: 'off' }] }));
+      expect(told).toContain('chat');
+      expect(listed()).toBe(5);
+      told.length = 0;
+      await updateAgentGrantChanges('plain', () => undefined);
+      expect(told).toEqual(['plain']);
+      // With the Dispatcher turned off the chat keeps no Browser permission.
+      dispatcherSettings.enabled = false;
+      expect(callerGrants('chat').some((g) => g.action.startsWith('browser.'))).toBe(false);
+    } finally {
+      stop();
+      setDispatcherIdLookup(null);
+      bindingManager.unbind('chat', 'panel-browser:chat:tab-1');
+      agentRegistry.untrack('chat');
+    }
   });
 
   it('Allow on app settings writes opens set_helper_presets; Off on reading connected agents closes get_status', async () => {

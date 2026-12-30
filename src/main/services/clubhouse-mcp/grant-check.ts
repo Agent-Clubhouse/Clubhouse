@@ -21,6 +21,7 @@ import { evaluateGrant, GRANT_REFUSAL_MESSAGES, widerOrSame, type Grant, type Gr
 import { parseAgentAddress, routeOf } from '../../../shared/agent-address';
 import { activeAgentLinks, CONNECTION_TOOLS, WAKE_TOOL, type ConnectionDirection } from '../../../shared/connection-grants';
 import { defaultGrants } from '../../../shared/default-grants';
+import { panelBrowserOwner } from '../../../shared/panel-browser';
 import { CROSS_PROJECT_OFF_MESSAGE, fiveLevelOf, ORCHESTRATION_OFF_MESSAGE } from '../../../shared/orchestration-policy';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { getProvider } from '../../orchestrators';
@@ -29,7 +30,7 @@ import { getIdentity as getAnnexIdentity } from '../annex-identity';
 import { bindingManager } from './binding-manager';
 import { isDispatcherCoordinatorId, isDispatcherAgent, isDispatcherChatAgent, isTrackedDispatcher, isTrackedDispatcherChat } from './dispatcher-gate';
 import { isMcpCallerScribe, mcpCallerKind, mcpCallerParent } from './mcp-call-gate';
-import { getAgentGrantChanges, readAgentGrantChangesForDisplay } from '../agent-grants-store';
+import { getAgentGrantChanges, listAgentsWithGrantChanges, readAgentGrantChangesForDisplay } from '../agent-grants-store';
 import { FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS, federationCallable } from '../dispatcher-federation-policy';
 import { connectionAuthority, localConnectionWakeOn } from '../connection-grants-store';
 import { applyGrantChanges, GRANT_MODE_RANK, connectionReadDecision as decideConnectionRead, connectionReadScope, hasConnectionRead as canViewConnections, type ConnectionReadEvidence, type TemplateGrant } from '../../../shared/agent-grant-changes';
@@ -313,9 +314,19 @@ function checkDisabledWireToolGrant(wire?: GrantCheckWire): WireToolRefusal | un
   return { ok: false, reason: 'tool_denied', message: `${wire.toolSuffix} is turned off on this connection.` };
 }
 
+/**
+ * The Dispatcher's chat reaches only the Browser tabs of its own panel. A canvas
+ * browser or another agent's tab is refused whatever it is granted, `any` included.
+ */
+function checkChatBrowserTarget(agentId: string, wire?: GrantCheckWire): WireToolRefusal | undefined {
+  if (wire?.binding.targetKind !== 'browser' || !isTrackedDispatcherChat(agentId)
+    || panelBrowserOwner(wire.binding.targetId) === agentId) return undefined;
+  return { ok: false, reason: 'tool_denied', message: 'Dispatcher chat can use only the Browser tabs in its own panel.' };
+}
+
 /** Calls check Wake it before disabledTools and before resolving arguments. */
 export function checkWireToolGrant(agentId: string, wire?: GrantCheckWire): WireToolRefusal | undefined {
-  return checkConnectionWakeGrant(agentId, wire) ?? checkDisabledWireToolGrant(wire);
+  return checkChatBrowserTarget(agentId, wire) ?? checkConnectionWakeGrant(agentId, wire) ?? checkDisabledWireToolGrant(wire);
 }
 
 // ── Tools across computers ─────────────────────────────────────────────────
@@ -637,6 +648,24 @@ function callerOf(agentId: string): GrantCaller {
   };
 }
 
+const isBrowserGrant = (g: { action: GrantAction }) => g.action === 'browser.read' || g.action === 'browser.act';
+
+/**
+ * The chat's Browser grants. The Dispatcher is one identity over two agents
+ * (#3036) and its permissions page saves under the controller's id, so the two
+ * Browser rows there decide for the chat too: Allow, Ask first or Off. Which
+ * tabs they reach is checkChatBrowserTarget's to say. None while the
+ * Dispatcher is turned off.
+ */
+function dispatcherChatBrowserGrants(agentId: string): Grant[] {
+  if (!isDispatcherChatAgent(agentId)) return [];
+  // The controller may be asleep, so it's found by id among saved changes. Not there: it has only its defaults.
+  const controllerId = listAgentsWithGrantChanges().find(isDispatcherCoordinatorId);
+  const facts = { dispatcher: true, helper: false, orchestrates: true, crossProject: true };
+  return applyGrantChanges(defaultGrants(facts), controllerId === undefined ? undefined : getAgentGrantChanges(controllerId))
+    .filter(isBrowserGrant);
+}
+
 /** A running agent's grants: its defaults, from what the gates know about it, with a person's changes (#2971). */
 export function callerGrants(agentId: string, authenticatedDispatcherRead: boolean | 'agent.read' | 'agent.observe' = false): Grant[] {
   const tracked = isTrackedDispatcher(agentId);
@@ -654,11 +683,13 @@ export function callerGrants(agentId: string, authenticatedDispatcherRead: boole
     control: orchestrationControl(agentId),
   };
   const extraAction = authenticatedDispatcherRead === true ? 'agent.read' : authenticatedDispatcherRead || undefined;
-  return applyGrantChanges(
+  const grants = applyGrantChanges(
     defaultGrants(facts).concat(extraAction && !scribe ? [{ action: extraAction, target: { kind: 'any' }, mode: 'allow', source: 'structural' }] : []),
     getAgentGrantChanges(agentId),
     facts,
   );
+  // The controller's rows alone decide: nothing saved under the chat's own id can widen them.
+  return dispatcherChat ? grants.filter((g) => !isBrowserGrant(g)).concat(dispatcherChatBrowserGrants(agentId)) : grants;
 }
 
 function hasAnyAgentSource(args: Record<string, unknown>): boolean {
@@ -691,7 +722,7 @@ export function hasConnectionRead(agentId: string, evidence?: { caller: GrantCal
 
 /** The same evaluator with main-owned caller evidence, for passive admission before a runtime exists. */
 export function checkToolGrantWithEvidence(agentId: string, grant: ToolGrant | undefined, args: Record<string, unknown>, evidence: { caller: GrantCaller; grants: Grant[] } | undefined, wire?: GrantCheckWire, argTargets?: ArgTargets, listing = false, originalArgs?: Readonly<Record<string, unknown>>): GrantCheck {
-  const wireRefusal = listing ? checkDisabledWireToolGrant(wire) : checkWireToolGrant(agentId, wire);
+  const wireRefusal = listing ? checkChatBrowserTarget(agentId, wire) ?? checkDisabledWireToolGrant(wire) : checkWireToolGrant(agentId, wire);
   if (wireRefusal) return wireRefusal;
   const currentEvidence = evidence ?? { caller: callerOf(agentId), grants: callerGrants(agentId) };
   const check = checkDeclaredToolGrant(agentId, grant, args, currentEvidence, wire, argTargets, listing, originalArgs);
