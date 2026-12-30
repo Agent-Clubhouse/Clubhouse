@@ -67,6 +67,7 @@ export function createBridgeMock() {
       pickDirectory: async () => null,
       checkGit: async () => false,
       reviewAgentFolders: async () => ({ complete: true, rows: [] }),
+      deleteAgentFolder: async () => ({ ok: true, message: '' }),
       getRepoKeys: async () => ({}),
       getHandoffTransferBounds: async () => ({ totalBytes: 1024 ** 3, perFileBytes: 256 * 1024 ** 2, maxFiles: 10000 }),
       setHandoffTransferBounds: async (_id: string, bounds: import('../src/shared/handoff-manifest').HandoffTransferBounds) => bounds,
