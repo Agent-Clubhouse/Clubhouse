@@ -28,6 +28,9 @@ exports[`entire registered Clubhouse MCP schema inventory (#4537) > checks every
     "$.effort.anyOf: unsupported keyword",
     "$.effort.type: needs one concrete type",
   ],
+  "browser:page_snapshot": [
+    "$.properties: empty object",
+  ],
   "browser:screenshot": [
     "$.properties: empty object",
   ],

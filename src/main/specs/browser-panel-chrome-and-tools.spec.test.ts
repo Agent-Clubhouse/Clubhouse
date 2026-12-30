@@ -11,6 +11,15 @@ vi.mock('../services/dispatcher/dispatcher-settings', async (original) => ({
   isDispatcherEnabled: () => true,
 }));
 
+/** A saved panel with one open Browser tab, read by the panel store as it loads. */
+const savedPanel = vi.hoisted(() => {
+  const scope = { hostId: 'local', projectId: 'project', agentId: 'worker' };
+  const panel = { open: true, surface: 'browser', innerTabs: { browser: { tabs: [{ id: 'tab-1', title: 'Shop', url: 'https://shop.example/' }], activeTab: 'tab-1' } } };
+  const stored = JSON.stringify({ version: 1, panels: { [JSON.stringify(Object.values(scope))]: panel } });
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: (key: string) => key === 'clubhouse_agent_panels_v1' ? stored : null, setItem: () => {}, removeItem: () => {} } });
+  return { scope };
+});
+
 type Params = Record<string, unknown>;
 
 /** One Browser guest (42) and the app's own window (1), as main sees them. */
@@ -56,7 +65,6 @@ import type { GrantChange } from '../../shared/agent-grant-changes';
 import { emptyPane, openPane, resolveBrowserTabUrl, sanitizeBrowserTabTitle, validatePaneOpen, type PaneState } from '../../shared/agent-panel-mcp';
 import { normalizeBrowserUserAgent } from '../../shared/browser-user-agent';
 import { AgentPanelBrowserSurface } from '../../renderer/chrome/AgentPanelBrowserSurface';
-import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore } from '../../renderer/chrome/agentPanelStore';
 import { agentRegistry } from '../services/agent-registry';
 import { bindingManager } from '../services/clubhouse-mcp/binding-manager';
 import { _resetDispatcherGateForTesting, setDispatcherAgent, setDispatcherChatAgent, setDispatcherIdLookup } from '../services/clubhouse-mcp/dispatcher-gate';
@@ -159,12 +167,7 @@ describe('specs/browser-panel-chrome-and-tools.feature executable contract', () 
   });
 
   it(fixture.toolbar.scenario, () => {
-    const scope = { hostId: 'local', projectId: 'project', agentId: AGENT };
-    const panels = { [panelScopeKey(scope)]: { ...DEFAULT_PANEL, open: true, surface: 'browser' as const, innerTabs: { browser: { tabs: [{ id: TAB, title: 'Shop', url: 'https://shop.example/' }], activeTab: TAB } } } };
-    // Server rendering reads the store's initial state.
-    const initial = vi.spyOn(useAgentPanelStore, 'getInitialState').mockReturnValue({ ...useAgentPanelStore.getState(), panels });
-    const { document } = new JSDOM(renderToStaticMarkup(createElement(AgentPanelBrowserSurface, { scope, allowedTabIds: [TAB] }))).window;
-    initial.mockRestore();
+    const { document } = new JSDOM(renderToStaticMarkup(createElement(AgentPanelBrowserSurface, { scope: savedPanel.scope, allowedTabIds: [TAB] }))).window;
     for (const label of fixture.toolbar.buttons) {
       const button = document.querySelector(`button[aria-label="${label}"]`);
       expect(button?.querySelector('svg'), label).toBeTruthy();

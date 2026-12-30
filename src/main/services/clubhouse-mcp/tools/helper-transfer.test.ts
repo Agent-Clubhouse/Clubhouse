@@ -183,6 +183,7 @@ vi.mock('../../helper-index', () => ({
 }));
 
 vi.mock('../../agent-grants-store', () => ({
+  listAgentsWithGrantChanges: () => [...mocks.grantChanges.keys()],
   getAgentGrantChanges: vi.fn((agentId: string) => mocks.grantChanges.get(agentId)),
   readAgentGrantChangesForDisplay: vi.fn((agentId: string) => (
     mocks.unreadableGrants.has(agentId)
