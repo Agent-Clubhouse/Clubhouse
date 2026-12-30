@@ -120,7 +120,7 @@ export async function deliverManagedSetup(params: {
       // So the dispose checks don't count this as the agent's uncommitted work.
       await delivery.record(instructionsFileRel(provider), instructions);
     }
-    projectOwn = await writeSkills(worktree, provider, resolved.skills, params.backupRoot);
+    projectOwn = await writeSkills(worktree, provider, resolved.skills, params.backupRoot, { plainFolder: !agent.branch });
     for (const skipped of resolved.grantedSkipped ?? []) {
       // Part names and a folder name only.
       appLog('core:managed', 'info', grantedSkippedNote(skipped), { meta: { agentId: agent.id, folder: skipped.folder } });

@@ -36,6 +36,15 @@ export interface DeliveredFile {
   kind: 'exact' | 'config';
   /** Null while a write is under way or after one failed: nothing matches it. */
   sha256: string | null;
+  /** Exact bytes and mode of a whole config delivery in a plain agent folder. */
+  wholeFile?: WholeFileDelivery;
+  /** An unfinished plain config delivery, which can only be completed by its own writer. */
+  pending?: string;
+}
+
+export interface WholeFileDelivery {
+  sha256: string;
+  mode: number;
 }
 
 const MAX_RECEIPT_BYTES = 16 * 1024;
@@ -115,6 +124,14 @@ function hasShape(value: unknown, keys: string[]): value is Record<string, unkno
     && Object.keys(value).sort().join() === keys.join();
 }
 
+const isDigest = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+
+function isWholeFileDelivery(value: unknown): value is WholeFileDelivery {
+  return hasShape(value, ['mode', 'sha256']) && isDigest(value.sha256)
+    && typeof value.mode === 'number' && Number.isInteger(value.mode)
+    && value.mode >= 0 && value.mode <= 0o666 && (value.mode & ~0o666) === 0;
+}
+
 /** Exactly what saveDeliveredFiles writes; anything else is refused. */
 function parseReceipt(bytes: Buffer, file: string): Receipt {
   let parsed: unknown;
@@ -129,12 +146,21 @@ function parseReceipt(bytes: Buffer, file: string): Receipt {
     throw new DeliveredReceiptError('it has an unknown shape', file);
   }
   const files = new Map<string, DeliveredFile>();
+  const plain = parsed.worktree.endsWith(':none');
   for (const [rel, value] of Object.entries(parsed.files)) {
     const kind = DELIVERED_FILES.get(rel);
-    if (!kind || !hasShape(value, ['kind', 'sha256']) || value.kind !== kind) throw new DeliveredReceiptError('it has an unknown entry', file);
-    const hash = value.sha256;
-    if (!(hash === null || (typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash)))) throw new DeliveredReceiptError('it has an unknown entry', file);
-    files.set(rel, { kind, sha256: hash as string | null });
+    if (kind && hasShape(value, ['kind', 'sha256']) && value.kind === kind && (value.sha256 === null || isDigest(value.sha256))) {
+      files.set(rel, { kind, sha256: value.sha256 });
+    } else if (kind === 'config' && plain && hasShape(value, ['kind', 'sha256', 'wholeFile'])
+      && value.kind === kind && isDigest(value.sha256) && isWholeFileDelivery(value.wholeFile)) {
+      files.set(rel, { kind, sha256: value.sha256, wholeFile: value.wholeFile });
+    } else if (kind === 'config' && plain && hasShape(value, ['kind', 'pending', 'sha256'])
+      && value.kind === kind && value.sha256 === null && typeof value.pending === 'string'
+      && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value.pending)) {
+      files.set(rel, { kind, sha256: null, pending: value.pending });
+    } else {
+      throw new DeliveredReceiptError('it has an unknown entry', file);
+    }
   }
   return { worktree: parsed.worktree, files };
 }
@@ -218,13 +244,16 @@ export async function readDeliveredFiles(worktree: string): Promise<Map<string, 
   });
 }
 
+type DeliveryAttempt = { begin: string } | { finish: string; wholeFile?: WholeFileDelivery };
+type DeliveryUpdate = [rel: string, sha256: string | null, attempt?: DeliveryAttempt];
+
 /**
  * Set the hashes of `entries` (null: unverified) in the witnessed worktree's
- * receipt, keeping its other entries. Writes nothing, and throws, when the
- * worktree is no longer that one or its receipt can't be trusted: replacing it
- * would forget what was delivered before.
+ * receipt, keeping its other entries. Return the entries from before the write.
+ * A superseded attempt cannot publish proof. Writes nothing, and throws, when
+ * the worktree has been replaced or its receipt can't be trusted.
  */
-export function saveDeliveredFiles(witness: WorktreeWitness, entries: Array<[rel: string, sha256: string | null]>): Promise<void> {
+export function saveDeliveredFiles(witness: WorktreeWitness, entries: DeliveryUpdate[]): Promise<ReadonlyMap<string, DeliveredFile>> {
   return queued(witness.file, async () => {
     if (witness.identity === null || await identityOf(witness.real) !== witness.identity) {
       throw new DeliveredReceiptError('the worktree was removed or replaced');
@@ -234,13 +263,30 @@ export function saveDeliveredFiles(witness: WorktreeWitness, entries: Array<[rel
     await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
     await privateFolder(witness.file);
     const previous = await loadReceipt(witness.file);
-    const files = previous?.worktree === witness.identity ? previous.files : new Map<string, DeliveredFile>();
-    for (const [rel, hash] of entries) {
+    const prior = previous?.worktree === witness.identity ? previous.files : new Map<string, DeliveredFile>();
+    const files = new Map(prior);
+    const plain = witness.identity.endsWith(':none');
+    let updated = false;
+    for (const [rel, hash, attempt] of entries) {
       const kind = DELIVERED_FILES.get(rel);
-      if (kind) files.set(rel, { kind, sha256: hash });
+      if (!kind) continue;
+      const entry: DeliveredFile = { kind, sha256: hash };
+      if (kind === 'config' && plain && attempt) {
+        if ('begin' in attempt) {
+          entry.sha256 = null;
+          entry.pending = attempt.begin;
+        } else {
+          if (files.get(rel)?.pending !== attempt.finish) continue;
+          if (hash !== null && attempt.wholeFile) entry.wholeFile = attempt.wholeFile;
+        }
+      }
+      files.set(rel, entry);
+      updated = true;
     }
-    if (files.size === 0) return;
-    await replaceFile(witness.file, JSON.stringify({ version: 1, worktree: witness.identity, files: Object.fromEntries(files) }), 0o600);
+    if (updated) {
+      await replaceFile(witness.file, JSON.stringify({ version: 1, worktree: witness.identity, files: Object.fromEntries(files) }), 0o600);
+    }
+    return prior;
   });
 }
 

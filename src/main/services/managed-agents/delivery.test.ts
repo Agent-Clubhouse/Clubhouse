@@ -541,6 +541,36 @@ describe('deliverManagedSetup', () => {
     expect(JSON.parse(fs.readFileSync(path.join(skills, '.clubhouse-managed-skills.json'), 'utf-8'))).toEqual({ skills: ['ship3101'] });
   });
 
+  it('leaves an untouched plain managed folder removable across starts with no skills', async () => {
+    const wt = agent.worktreePath!;
+    delete agent.branch;
+    const codex = provider({ configDir: '.codex', skillsRoot: '.agents/skills', settingsFormat: 'toml', mcpConfigFile: '.codex/config.toml', legacyInstructionsFile: 'AGENTS.md' }, 'codex-cli');
+    agent.managed = { version: 1, blocks: [BUILTIN_BLOCK_IDS.identity], skills: [], mcps: [] };
+    const { reviewPlainAgentFolder, plainFolderReviewMessage } = await import('../agent-folder-review');
+    const manifest = path.join(wt, '.agents', 'skills', SKILLS_MANIFEST);
+    for (let start = 0; start < 2; start++) {
+      await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: codex }));
+      expect(fs.existsSync(manifest)).toBe(false);
+      const reviewed = await reviewPlainAgentFolder(wt);
+      expect(reviewed.entries).toContainEqual(expect.objectContaining({ name: 'AGENTS.md', kind: 'generated' }));
+      expect(plainFolderReviewMessage(reviewed)).toBeUndefined();
+    }
+    fs.appendFileSync(path.join(wt, 'AGENTS.md'), '\nmine');
+    expect(plainFolderReviewMessage(await reviewPlainAgentFolder(wt))).toContain('AGENTS.md');
+  });
+
+  it('still tracks delivered skills and retains an existing manifest when the last skill is removed', async () => {
+    delete agent.branch;
+    const manifest = path.join(agent.worktreePath!, '.claude', 'skills', SKILLS_MANIFEST);
+    const skill = await user(() => service.createPart({ name: 'Example', content: { kind: 'skill', skillName: 'example', files: [{ path: 'SKILL.md', content: '# Example' }] } }));
+    agent.managed = { version: 1, blocks: [], skills: [skill.id], mcps: [] };
+    await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider() }));
+    expect(JSON.parse(fs.readFileSync(manifest, 'utf-8'))).toEqual({ skills: ['example'] });
+    agent.managed = { version: 1, blocks: [], skills: [], mcps: [] };
+    await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider() }));
+    expect(JSON.parse(fs.readFileSync(manifest, 'utf-8'))).toEqual({ skills: [] });
+  });
+
   it('writes Codex skills to .agents/skills and removes only the ones it delivered to .codex/skills before', async () => {
     const skill = await user(() => service.createPart({ name: 'Ship', content: { kind: 'skill', skillName: 'ship', files: [{ path: 'SKILL.md', content: '# Ship' }] } }));
     const wt = agent.worktreePath!;

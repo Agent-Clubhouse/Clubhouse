@@ -83,6 +83,8 @@ describe('ProjectSettings', () => {
         { name: folder, bytes: 17 },
         { name: 'large-clone', bytes: 42, partial: true },
         { name: 'unknown-size', bytes: null },
+        { name: 'show\u202Ehidden\u200B\nfolder', bytes: 7 },
+        { name: 'プロジェクト-🌱', bytes: 8 },
       ], complete: false,
     });
     await renderSettled(<ProjectSettings />);
@@ -91,6 +93,8 @@ describe('ProjectSettings', () => {
     expect(window.clubhouse.project.reviewAgentFolders).toHaveBeenCalledWith(baseProject.id);
     expect(await screen.findByRole('list', { name: 'Untracked agent folders' })).toHaveTextContent(folder);
     expect(screen.getByText('17 bytes')).toBeInTheDocument();
+    expect(screen.getByText('show\uFFFDhidden\uFFFD\uFFFDfolder').tagName).toBe('BDI');
+    expect(screen.getByText('プロジェクト-🌱')).toBeInTheDocument();
     expect(screen.getByText('42 bytes (partial)')).toBeInTheDocument();
     expect(screen.getByText('Size unavailable')).toBeInTheDocument();
     expect(screen.getByText(/Review incomplete/)).toHaveAttribute('role', 'status');

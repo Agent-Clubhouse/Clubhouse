@@ -392,7 +392,7 @@ function AgentFolderReview({ projectId }: { projectId: string }) {
         {state.rows.length > 0 && <ul aria-label="Untracked agent folders" className="space-y-2">
           {state.rows.map(({ name, bytes, partial }) => (
             <li key={name} className={textRole.body}>
-              <span className="block [overflow-wrap:anywhere]">{name}</span>
+              <bdi className="block [overflow-wrap:anywhere]">{name.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '\uFFFD')}</bdi>
               <span className={settingsHelp}>
                 {bytes === null ? 'Size unavailable' : `${new Intl.NumberFormat().format(bytes)} bytes${partial ? ' (partial)' : ''}`}
               </span>

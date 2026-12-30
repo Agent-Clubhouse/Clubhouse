@@ -23,6 +23,10 @@ function sameSnapshot(a: FolderStat | undefined, b: FolderStat): boolean {
     && a.ctimeNs === b.ctimeNs && a.mtimeNs === b.mtimeNs && a.size === b.size;
 }
 
+function sameSingleFile(a: FolderStat | undefined, b: FolderStat): boolean {
+  return !!a?.isFile() && a.nlink === 1n && a.mode === b.mode && sameSnapshot(a, b);
+}
+
 
 type AgentStorage = {
   canonical: string;
@@ -238,15 +242,16 @@ export async function reviewPlainAgentFolder(folder: string): Promise<FolderRevi
   try {
     if (!sameSnapshot(review.storage!.read(folder), review.root!)) throw untrusted();
     const physical = review.storage!.resolve(folder);
-    const receipts = await readDeliveredFiles(folder);
+    const receipts = await readDeliveredFiles(physical);
     for (const entry of review.entries) {
       const receipt = receipts.get(entry.name);
-      // A canonical configuration digest alone does not prove the exact bytes.
-      if (entry.kind !== 'file' || receipt?.kind !== 'exact' || receipt.sha256 === null) continue;
+      if (entry.kind !== 'file' || entry.stat.nlink !== 1n || !receipt || receipt.sha256 === null) continue;
+      const digest = receipt.kind === 'exact' ? receipt.sha256 : receipt.wholeFile?.sha256;
+      if (!digest || (receipt.wholeFile && Number(entry.stat.mode & 0o7777n) !== receipt.wholeFile.mode)) continue;
       const file = await readOnlyWorktreeFile(physical, entry.name, undefined, { strictMissing: true });
       const now = fs.lstatSync(path.join(physical, entry.name), { bigint: true, throwIfNoEntry: false });
-      if (file.state !== 'ok' || !sameSnapshot(now, entry.stat)) review.complete = false;
-      else if (file.mode === '100644' && sha256(file.bytes) === receipt.sha256) entry.kind = 'generated';
+      if (file.state !== 'ok' || !sameSingleFile(now, entry.stat)) review.complete = false;
+      else if (file.mode === '100644' && sha256(file.bytes) === digest) entry.kind = 'generated';
     }
     if (!review.root || !sameSnapshot(review.storage!.read(folder), review.root)) review.complete = false;
   } catch {
@@ -335,7 +340,7 @@ export async function removeReviewedPlainAgentFolder(
       requireFolder(path.join(folder, parent), before);
       parent = path.dirname(parent);
     }
-    if (!sameSnapshot(fs.lstatSync(file, { bigint: true, throwIfNoEntry: false }), entry.stat)) throw changed();
+    if (!sameSingleFile(fs.lstatSync(file, { bigint: true, throwIfNoEntry: false }), entry.stat)) throw changed();
     // No await between the final authority/identity checks and submitting this
     // single file to the OS. The Trash keeps its bytes recoverable.
     await trash(file);

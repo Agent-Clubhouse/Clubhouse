@@ -14,6 +14,8 @@ vi.mock('./base-dir', () => ({ getBaseDirPath: vi.fn() }));
 
 const hash = sha256('instructions');
 const entry = { kind: 'exact', sha256: hash };
+const wholeFile = { sha256: sha256('managed config'), mode: 0o644 };
+const config = { kind: 'config', sha256: hash };
 let root: string;
 let tree: string;
 let witness: WorktreeWitness;
@@ -65,6 +67,13 @@ describe('private delivery receipts', () => {
     { files: { '../AGENTS.md': entry } },
     { files: { '.mcp.json': entry } },
     { files: { 'AGENTS.md': { ...entry, sha256: hash.toUpperCase() } } },
+    { files: { 'AGENTS.md': { ...entry, wholeFile } } },
+    { files: { '.mcp.json': { ...config, wholeFile: { sha256: wholeFile.sha256 } } } },
+    { files: { '.mcp.json': { ...config, wholeFile: { ...wholeFile, sha256: 'unknown' } } } },
+    { files: { '.mcp.json': { ...config, wholeFile: { ...wholeFile, mode: 0o755 } } } },
+    { files: { '.mcp.json': { ...config, sha256: null, wholeFile } } },
+    { files: { '.mcp.json': { ...config, pending: '3f32996e-efa2-4f52-a37e-1bb20219c985' } } },
+    { files: { '.mcp.json': { ...config, sha256: null, pending: 'unknown' } } },
   ])('refuses to read or overwrite a malformed receipt %j', async (damage) => {
     await saveDeliveredFiles(witness, [['AGENTS.md', hash]]);
     const raw = JSON.stringify({ version: 1, worktree: witness.identity, files: { 'AGENTS.md': entry }, ...damage });

@@ -487,7 +487,9 @@ async function writeSkillFileNoFollow(root: SkillsRoot, dir: PinnedAncestor, rel
 }
 
 /** Atomically write `SKILLS_MANIFEST` via an `O_NOFOLLOW` temp file after verifying exact ancestor and manifest identity. */
-async function writeManifestAtomicNoFollow(root: SkillsRoot, expectedManifestId: ExactFileIdentity | null, skills: string[]): Promise<void> {
+async function writeManifestAtomicNoFollow(
+  root: SkillsRoot, expectedManifestId: ExactFileIdentity | null, skills: string[], omitNewEmpty: boolean,
+): Promise<void> {
   await root.verify(root.path, SKILLS_MANIFEST);
   const manifestPath = path.join(root.path, SKILLS_MANIFEST);
   const assertManifestUnchanged = async () => {
@@ -505,6 +507,12 @@ async function writeManifestAtomicNoFollow(root: SkillsRoot, expectedManifestId:
     }
   };
   await assertManifestUnchanged();
+  // An empty setup in a plain folder has no skill ownership to record. Keep the
+  // checks above, including refusal if a manifest appeared during delivery.
+  if (omitNewEmpty && !expectedManifestId && !skills.length) {
+    assertRemoteManagementAuthority();
+    return;
+  }
   const tmp = path.join(root.path, `.${SKILLS_MANIFEST}.clubhouse-${process.pid}-${randomBytes(4).toString('hex')}.tmp`);
   let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
   try {
@@ -536,7 +544,10 @@ async function writeManifestAtomicNoFollow(root: SkillsRoot, expectedManifestId:
 }
 
 /** Writes the setup's skills; returns the built-in skill folders left to the project's own copy (D74). */
-export async function writeSkills(worktree: string, provider: OrchestratorProvider, skills: Resolved['skills'], backupRoot?: string): Promise<string[]> {
+export async function writeSkills(
+  worktree: string, provider: OrchestratorProvider, skills: Resolved['skills'], backupRoot?: string,
+  options: { plainFolder?: boolean } = {},
+): Promise<string[]> {
   await removePreviousManagedSkills(worktree, provider);
   const rel = skillsFolderOf(provider.conventions);
   const folder = path.join(worktree, rel);
@@ -606,7 +617,7 @@ export async function writeSkills(worktree: string, provider: OrchestratorProvid
     }
   }
 
-  await writeManifestAtomicNoFollow(root, manifest.identity, current);
+  await writeManifestAtomicNoFollow(root, manifest.identity, current, options.plainFolder === true && skills.length === 0);
 
   // Exactly its skills: anything else here would load too, so it moves to app data (D48).
   if (backupRoot) {
