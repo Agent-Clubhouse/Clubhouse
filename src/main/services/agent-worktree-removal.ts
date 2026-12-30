@@ -192,7 +192,12 @@ class MissingWorktreeRefusal extends Error {}
 
 /** Any other failure is logged and replaced, since its text can name paths or quote Git. */
 function missingReviewMessage(agentId: string, error: unknown): string {
-  if (error instanceof MissingWorktreeRefusal || error instanceof FolderInspectionRefusal) return error.message;
+  if (error instanceof MissingWorktreeRefusal) return error.message;
+  if (error instanceof FolderInspectionRefusal) {
+    // A storage refusal on its own does not say which operation was blocked.
+    const reason = error.message.replace(/\.$/, '');
+    return `Clubhouse could not check the missing worktree (${reason}). Review it in the project repository, or choose Leave files.`;
+  }
   appLog('core:agent-config', 'warn', 'Could not check a missing worktree before delete', { meta: { agentId } });
   return uncheckedMissingReview;
 }

@@ -941,6 +941,7 @@ describe('asking before the first effect', () => {
 
     const message = await assertAgentFolderRemovalReady(project, outside).then(() => '', (error: Error) => error.message);
     expect(message).toContain('missing worktree');
+    expect(message).toContain('Agent storage is not a trusted directory');
     expect(message).not.toContain(root);
   });
 });
