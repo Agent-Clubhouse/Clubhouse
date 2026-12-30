@@ -21,6 +21,7 @@ const deps = vi.hoisted(() => ({
     snapshotWorktree: vi.fn(), worktreeTree: vi.fn(), writeProvenPatch: vi.fn(),
   },
 }));
+vi.mock('./agent-folder-review', () => ({ agentFolderKind: vi.fn(async () => 'git') }));
 vi.mock('./log-service', () => ({ appLog: deps.log }));
 vi.mock('./agent-running', () => ({ isAgentRunning: deps.running }));
 vi.mock('./agent-durable-creation', () => ({ isDurableCreationActive: deps.creating }));

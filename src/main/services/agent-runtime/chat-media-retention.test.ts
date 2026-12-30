@@ -1,16 +1,20 @@
 import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 import * as fs from 'fs';
+import * as fsp from 'fs/promises';
 import * as os from 'os';
+import { withDeleteReview, type DeleteReviewProgress } from '../delete-review-guard';
 import * as path from 'path';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-media-retention-'));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('electron', () => ({ app: { getPath: () => path.join(tmpRoot, 'userData') } }));
+vi.mock('fs/promises', async original => ({ ...await original<typeof import('fs/promises')>() }));
 
 import { pruneChatMedia, removeAgentChatMedia } from './chat-media-retention';
 import { readMedia, storeMedia } from './chat-media';
 import { agentMediaDir } from './chat-transcript';
+import { appLog } from '../log-service';
 
 const NOW = 1_800_000_000_000;
 const MIN = 60_000;
@@ -124,5 +128,64 @@ describe('removeAgentChatMedia', () => {
 
   it('is fine when there is nothing to remove', async () => {
     await expect(removeAgentChatMedia('missing')).resolves.toBeUndefined();
+  });
+
+  it('records only completed media removal in a reviewed delete', async () => {
+    const progress = new Set<DeleteReviewProgress>();
+    const remove = () => withDeleteReview(async () => {}, () => removeAgentChatMedia('a', () => {}),
+      undefined, undefined, { force: false, progress });
+    await remove();
+    expect(progress.size).toBe(0);
+    const file = media('a', 1, 10, 0);
+    await remove();
+    expect(fs.existsSync(file)).toBe(false);
+    expect([...progress]).toEqual(['media']);
+  });
+
+  it('requests removal in the same turn as the review check', async () => {
+    const file = media('a', 1, 10, 0);
+    const order: string[] = [];
+    const rm = fsp.rm;
+    vi.spyOn(fsp, 'rm').mockImplementationOnce((...args) => {
+      order.push('removal request');
+      return rm(...args);
+    });
+
+    await removeAgentChatMedia('a', () => {
+      order.push('review check');
+      queueMicrotask(() => { order.push('next microtask'); });
+    });
+
+    expect(order).toEqual(['review check', 'removal request', 'next microtask']);
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it('passes through a review refusal after folder inspection without requesting removal or logging', async () => {
+    const file = media('a', 1, 10, 0);
+    const refusal = new Error('Review expired');
+    let current = true;
+    const lstat = fsp.lstat;
+    vi.spyOn(fsp, 'lstat').mockImplementationOnce(async (...args) => {
+      const stat = await lstat(...args);
+      current = false;
+      return stat;
+    });
+    const rm = vi.spyOn(fsp, 'rm');
+
+    await expect(removeAgentChatMedia('a', () => { if (!current) throw refusal; })).rejects.toBe(refusal);
+
+    expect(rm).not.toHaveBeenCalled();
+    expect(appLog).not.toHaveBeenCalled();
+    expect(fs.existsSync(file)).toBe(true);
+  });
+
+  it('logs a failed removal and resolves for ordinary cleanup', async () => {
+    const file = media('a', 1, 10, 0);
+    vi.spyOn(fsp, 'rm').mockRejectedValueOnce(Object.assign(new Error('locked'), { code: 'EBUSY' }));
+
+    await expect(removeAgentChatMedia('a')).resolves.toBeUndefined();
+
+    expect(appLog).toHaveBeenCalledWith('core:chat', 'warn', expect.stringContaining('Could not remove'), expect.anything());
+    expect(fs.existsSync(file)).toBe(true);
   });
 });

@@ -1,3 +1,4 @@
+vi.mock('./agent-folder-review', () => ({ agentFolderKind: vi.fn(async () => 'git') }));
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DurableAgentConfig } from '../../shared/types';
 import {
@@ -6,13 +7,13 @@ import {
 } from './agent-deletion';
 import { withRemoteManagementAuthority } from './remote-management-authority';
 import { prepareSaveAsPatch } from './agent-patch-delete';
-import { withDeleteReview } from './delete-review-guard';
+import { withDeleteReview, type DeleteReviewProgress } from './delete-review-guard';
 import { savePatchScope, type SavePatchScope } from './agent-worktree-removal';
 import { execGitFileAsync } from './agent-git';
 import * as save from './save-worktree-before-delete';
 
 const store = vi.hoisted(() => ({
-  readAgentsEntry: vi.fn(), readAgents: vi.fn(), writeAgents: vi.fn(), getDurableConfig: vi.fn(),
+  settleCreationRecovery: vi.fn(), readAgentsEntry: vi.fn(), readAgents: vi.fn(), writeAgents: vi.fn(), getDurableConfig: vi.fn(),
   clearHelperLink: (row: DurableAgentConfig) => { delete row.parentAgentId; },
 }));
 const creation = vi.hoisted(() => ({
@@ -21,6 +22,7 @@ const creation = vi.hoisted(() => ({
   creationInProgressResult: vi.fn(), isDurableCreationActive: vi.fn(),
 }));
 const effects = vi.hoisted(() => ({
+  assertAgentFolderRemovalReady: vi.fn(), removeScratchWorktrees: vi.fn(),
   removeAgentWorktree: vi.fn(), helpersEnded: vi.fn(), releaseForeignHelpersOf: vi.fn(),
   dropGrantRequestsFor: vi.fn(), forgetDelivery: vi.fn(), removeAgentChatMedia: vi.fn(),
   removeAgentTranscripts: vi.fn(), afterDeletion: vi.fn(), captureHelperUsage: vi.fn(), dispose: vi.fn(),
@@ -34,9 +36,14 @@ vi.mock('./agent-ending', async (original) => ({
 }));
 vi.mock('./helper-auto-state', () => ({}));
 vi.mock('./agent-ids', () => ({}));
+vi.mock('./agent-loss-checks', () => ({ removeScratchWorktrees: effects.removeScratchWorktrees }));
 vi.mock('./agent-worktree-removal', async () => {
   const { AsyncLocalStorage } = await import('node:async_hooks');
-  return { savePatchScope: new AsyncLocalStorage<SavePatchScope>(), removeAgentWorktree: effects.removeAgentWorktree };
+  return {
+    savePatchScope: new AsyncLocalStorage<SavePatchScope>(),
+    assertAgentFolderRemovalReady: effects.assertAgentFolderRemovalReady,
+    removeAgentWorktree: effects.removeAgentWorktree,
+  };
 });
 vi.mock('./agent-runtime/chat-media-retention', () => effects);
 vi.mock('./agent-runtime/chat-transcript', () => effects);
@@ -96,6 +103,19 @@ describe('durable deletion', () => {
     expect(store.writeAgents).not.toHaveBeenCalled();
   });
 
+  it('never uses the old review for a new agent registered while creation recovery finishes', async () => {
+    agent.creation = { state: 'creating', startedAt: agent.createdAt };
+    creation.isCreationOwnedElsewhere.mockReturnValue(false);
+    store.settleCreationRecovery.mockImplementationOnce(async () => {
+      rows({ ...agent, createdAt: '2026-02-01', creation: undefined });
+    });
+    expect(await deleteForce(project, id)).toMatchObject({ ok: false, message: expect.stringContaining('changed') });
+    expect(store.settleCreationRecovery).toHaveBeenCalledWith(project);
+    expect(effects.removeScratchWorktrees).not.toHaveBeenCalled();
+    expect(effects.removeAgentWorktree).not.toHaveBeenCalled();
+    expect(store.writeAgents).not.toHaveBeenCalled();
+  });
+
   it('rechecks review after stopping creation and before removing the worktree', async () => {
     const guard = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('stale'));
     const result = await withDeleteReview(guard, () => deleteForce(project, id));
@@ -103,6 +123,65 @@ describe('durable deletion', () => {
     expect(creation.stopDurableCreation).toHaveBeenCalledWith(project, id);
     expect(effects.removeAgentWorktree).not.toHaveBeenCalled();
     expect(store.writeAgents).not.toHaveBeenCalled();
+  });
+
+  it('retains scratch worktrees and membership when folder review refuses even a forced delete', async () => {
+    effects.assertAgentFolderRemovalReady.mockRejectedValueOnce(new Error('review this folder'));
+    expect(await deleteForce(project, id)).toEqual({ ok: false, message: 'review this folder' });
+    expect(effects.assertAgentFolderRemovalReady).toHaveBeenCalledWith(project, agent);
+    expect(effects.removeScratchWorktrees).not.toHaveBeenCalled();
+    expect(effects.removeAgentWorktree).not.toHaveBeenCalled();
+    expect(store.writeAgents).not.toHaveBeenCalled();
+    expect(effects.forgetDelivery).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the deletion review after inspecting the folder and before scratch cleanup', async () => {
+    let valid = true;
+    effects.assertAgentFolderRemovalReady.mockImplementationOnce(async () => { valid = false; });
+    const result = await withDeleteReview(async () => {
+      if (!valid) throw new Error('stale');
+    }, () => deleteForce(project, id));
+    expect(result).toEqual({ ok: false, message: 'stale' });
+    expect(effects.removeScratchWorktrees).not.toHaveBeenCalled();
+    expect(effects.removeAgentWorktree).not.toHaveBeenCalled();
+    expect(store.writeAgents).not.toHaveBeenCalled();
+  });
+
+  it.each(['force', 'unregister'] as const)('checks every local release after waiting (%s)', async mode => {
+    const late = { ...agent, id: 'late', parentAgentId: id };
+    const current = [agent, late];
+    store.readAgents.mockResolvedValue(current);
+    const checkRecord = vi.fn((_project: string, row: DurableAgentConfig) => {
+      if (row.id === 'late') throw new Error('not approved');
+    });
+    const progress = new Set<DeleteReviewProgress>();
+    const remove = () => withDeleteReview(vi.fn(), () => mode === 'force' ? deleteForce(project, id) : deleteUnregister(project, id),
+      undefined, undefined, { force: true, progress, checkRecord });
+    if (mode === 'force') expect(await remove()).toEqual({ ok: false, message: 'not approved' });
+    else await expect(remove()).rejects.toThrow('not approved');
+    expect(checkRecord).toHaveBeenCalledWith(project, agent, 'remove');
+    expect(checkRecord).toHaveBeenCalledWith(project, late, 'release');
+    expect(store.writeAgents).not.toHaveBeenCalled();
+    expect(effects.helpersEnded).not.toHaveBeenCalled();
+    expect(late.parentAgentId).toBe(id);
+    expect(progress.size).toBe(0);
+  });
+
+  it.each(['media', 'transcript'] as const)('keeps the completed record removal if the %s operation later loses approval', async phase => {
+    let live = true;
+    const stop = async (_id: string, check: () => void) => {
+      await Promise.resolve();
+      live = false;
+      check();
+    };
+    (phase === 'media' ? effects.removeAgentChatMedia : effects.removeAgentTranscripts).mockImplementationOnce(stop);
+    const progress = new Set<DeleteReviewProgress>();
+    const result = await withDeleteReview(vi.fn(), () => deleteForce(project, id), undefined,
+      () => { if (!live) throw new Error('expired'); }, { force: false, progress });
+    expect(result).toEqual({ ok: false, message: 'expired' });
+    expect(progress.has('removed')).toBe(true);
+    if (phase === 'media') expect(effects.removeAgentTranscripts).not.toHaveBeenCalled();
+    expect(effects.afterDeletion).toHaveBeenCalledExactlyOnceWith(id);
   });
 
   it('preserves concurrent additions, releases helpers and reports the branch after forced disposal', async () => {
@@ -113,6 +192,8 @@ describe('durable deletion', () => {
     const effect = vi.fn();
     const result = await withDeleteReview(vi.fn(), () => deleteForce(project, id), effect);
     expect(result).toMatchObject({ ok: true, branch });
+    expect(effects.assertAgentFolderRemovalReady).toHaveBeenCalledBefore(effects.removeScratchWorktrees);
+    expect(effects.removeScratchWorktrees).toHaveBeenCalledBefore(effects.removeAgentWorktree);
     expect(effects.removeAgentWorktree).toHaveBeenCalledWith(project, agent, undefined);
     expect(effects.removeAgentWorktree).toHaveBeenCalledBefore(store.readAgents);
     expect(effect).toHaveBeenCalledBefore(store.writeAgents);
@@ -135,6 +216,15 @@ describe('durable deletion', () => {
     expect(store.writeAgents).not.toHaveBeenCalled();
     expect(effects.helpersEnded).not.toHaveBeenCalled();
     expect(effects.releaseForeignHelpersOf).not.toHaveBeenCalled();
+  });
+
+  it('keeps a native write failure out of a reviewed result after worktree removal', async () => {
+    store.writeAgents.mockRejectedValueOnce(new Error('write failed at /private/agent-records'));
+    const result = await withDeleteReview(vi.fn(), () => deleteForce(project, id));
+    expect(result).toEqual({ ok: false, message: expect.stringContaining('Check its status and files') });
+    expect(JSON.stringify(result)).not.toContain('/private/');
+    expect(effects.removeAgentWorktree).toHaveBeenCalledOnce();
+    expect(effects.removeAgentChatMedia).not.toHaveBeenCalled();
   });
 
   it('stops cleanup if membership could not be written after worktree removal', async () => {
@@ -246,9 +336,34 @@ describe('creation and membership boundaries', () => {
     expect(effects.releaseForeignHelpersOf).toHaveBeenCalledWith(project, id);
     expect(effects.dispose).toHaveBeenCalledWith(id, false, { dirty: 0, unpushed: 0, unmerged: null });
     expect(effects.captureHelperUsage).toHaveBeenCalledWith(id, { final: true });
-    expect(effects.removeAgentChatMedia).toHaveBeenCalledWith(id);
-    expect(effects.removeAgentTranscripts).toHaveBeenCalledWith(id);
+    expect(effects.removeAgentChatMedia).toHaveBeenCalledWith(id, expect.any(Function));
+    expect(effects.removeAgentTranscripts).toHaveBeenCalledWith(id, expect.any(Function));
     expect(effects.afterDeletion).toHaveBeenCalledWith(id);
+  });
+
+  it.each(['force', 'unregister'])('ends connections but keeps the chat if a foreign release refuses after the write (%s)', async remove => {
+    effects.releaseForeignHelpersOf.mockRejectedValueOnce(new Error('approval expired'));
+    if (remove === 'force') expect(await deleteForce(project, id)).toEqual({ ok: false, message: 'approval expired' });
+    else await expect(deleteUnregister(project, id)).rejects.toThrow('approval expired');
+    expect(store.writeAgents).toHaveBeenCalledOnce();
+    expect(effects.dropGrantRequestsFor).toHaveBeenCalledWith(id);
+    expect(effects.helpersEnded).toHaveBeenCalledWith([id]);
+    expect(effects.forgetDelivery).toHaveBeenCalledWith(id);
+    expect(effects.afterDeletion).toHaveBeenCalledExactlyOnceWith(id);
+    expect(effects.removeAgentChatMedia).not.toHaveBeenCalled();
+    expect(effects.removeAgentTranscripts).not.toHaveBeenCalled();
+  });
+
+  it('stops at the next chat removal if approval expires during media cleanup', async () => {
+    let live = true;
+    effects.removeAgentChatMedia.mockImplementationOnce(async () => { live = false; });
+    const result = await withDeleteReview(vi.fn(), () => deleteForce(project, id), undefined, () => {
+      if (!live) throw new Error('approval expired');
+    });
+    expect(result).toEqual({ ok: false, message: 'approval expired' });
+    expect(effects.removeAgentChatMedia).toHaveBeenCalledExactlyOnceWith(id, expect.any(Function));
+    expect(effects.removeAgentTranscripts).not.toHaveBeenCalled();
+    expect(effects.afterDeletion).toHaveBeenCalledExactlyOnceWith(id);
   });
 
   it('revalidates remote authority after foreign release and before chat cleanup', async () => {

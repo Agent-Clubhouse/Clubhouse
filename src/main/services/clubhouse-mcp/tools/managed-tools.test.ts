@@ -1611,7 +1611,7 @@ describe('delete_agent (#3182)', () => {
 
   it('describes keeping files and helpers, and a forced delete, for the person asked', () => {
     expect(describeDeleteCall({ agent: 'Lead', project: 'Clubhouse', worktree: 'keep', helpers: 'keep' }))
-      .toBe('Delete Lead in Clubhouse. It is stopped if it is running, and so are quick agents running in its worktree. Its files stay on disk. Its helpers stay as ordinary agents.');
+      .toBe('Delete Lead in Clubhouse. It is stopped if it is running. Quick agents keep running. Its files stay on disk. Its helpers stay as ordinary agents.');
     expect(describeDeleteCall({ agent: 'Lead', worktree: 'delete', helpers: 'dispose', force: true }))
       .toBe('Delete Lead. It is stopped if it is running, and so are quick agents running in its worktree. Its worktree and branch are removed, even with uncommitted or unpushed work. '
         + 'Its helpers, and theirs, are disposed with their worktrees and branches, even with uncommitted or unpushed work.');
@@ -2429,7 +2429,11 @@ describe('delete_agents exact batch approval', () => {
     await call('delete_agents', args); approve();
     vi.mocked(deleteAgent).mockRejectedValueOnce(new Error('disk failed')).mockResolvedValueOnce({ ok: false, message: 'New work', worktree: { isValid: true, branch: 'two', uncommittedFiles: [], unpushedCommits: [], hasRemote: true } });
     const done = await call('delete_agents', args);
-    expect(done.json.items).toMatchObject([{ status: 'failed', reason: 'disk failed' }, { status: 'refused', reason: 'New work' }]);
+    expect(done.json.items).toMatchObject([
+      { status: 'failed', reason: 'Clubhouse could not complete this deletion check. Review the agent and try again.' },
+      { status: 'refused', reason: 'New work' },
+    ]);
+    expect(JSON.stringify(done.json)).not.toContain('disk failed');
     expect(deleteAgent).toHaveBeenNthCalledWith(2, '/proj', 'two', expect.objectContaining({ forceWorktree: false, forceHelpers: false }));
   });
 

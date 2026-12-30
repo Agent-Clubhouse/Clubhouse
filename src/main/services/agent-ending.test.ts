@@ -1,8 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DurableAgentConfig } from '../../shared/types';
 import { readAgents, writeAgents } from './agent-config-store';
 import { afterDeletion, releaseForeignHelpersOf, releaseHelpersOf, setDeletionCleanup } from './agent-ending';
 import { projectKey } from './agent-ids';
+import { withDeleteReview } from './delete-review-guard';
 import { forgetAutoHelper } from './helper-auto-state';
 import { listHelpersEverywhere } from './helper-index';
 import { logFailure } from './log-failure';
@@ -80,6 +81,94 @@ describe('releaseForeignHelpersOf', () => {
       deletedId: 'parent', helperProject: '/locked',
     });
     expect(vi.mocked(forgetAutoHelper).mock.calls).toEqual([['saved'], ['second']]);
+  });
+});
+
+describe('releaseForeignHelpersOf in a reviewed delete', () => {
+  const fields = { parentAgentId: 'parent', parentProjectPath: '/home' };
+  const lapse = new Error('approval expired');
+  let lapsed: boolean;
+  let order: string[];
+  const onEffect = vi.fn<() => void>();
+  const guard = vi.fn(async (project: string, id: string) => { order.push(`check ${project} ${id}`); });
+  const release = () => withDeleteReview(guard, () => releaseForeignHelpersOf('/home', 'parent'), onEffect,
+    () => { if (lapsed) throw lapse; });
+
+  beforeEach(() => {
+    lapsed = false;
+    order = [];
+    vi.mocked(projectKey).mockImplementation(async path => path);
+    vi.mocked(listHelpersEverywhere).mockResolvedValue([
+      { projectPath: '/one', config: agent('a', fields) },
+      { projectPath: '/one', config: agent('b', fields) },
+      { projectPath: '/two', config: agent('c', fields) },
+    ]);
+    vi.mocked(readAgents).mockImplementation(async project => {
+      order.push(`read ${project}`);
+      return project === '/one' ? [agent('a', fields), agent('b', fields)] : [agent('c', fields)];
+    });
+    vi.mocked(writeAgents).mockImplementation(async project => { order.push(`write ${project}`); });
+  });
+
+  it('checks each helper before its project is changed', async () => {
+    await release();
+    expect(order).toEqual([
+      'check /one a', 'check /one b', 'read /one', 'write /one',
+      'check /two c', 'read /two', 'write /two',
+    ]);
+    expect(onEffect).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(forgetAutoHelper).mock.calls).toEqual([['a'], ['b'], ['c']]);
+  });
+
+  it('checks the record from the project read before releasing a foreign helper', async () => {
+    const replacement = agent('b', { ...fields, createdAt: '2026-12-20' });
+    vi.mocked(readAgents).mockResolvedValueOnce([agent('a', fields), replacement]);
+    const checkRecord = vi.fn((_project: string, row: DurableAgentConfig) => {
+      if (row.createdAt === replacement.createdAt) throw lapse;
+    });
+    await expect(withDeleteReview(guard, () => releaseForeignHelpersOf('/home', 'parent'), onEffect, undefined,
+      { force: false, checkRecord })).rejects.toBe(lapse);
+    expect(checkRecord).toHaveBeenCalledWith('/one', replacement, 'release');
+    expect(onEffect).not.toHaveBeenCalled();
+    expect(writeAgents).not.toHaveBeenCalled();
+    expect(replacement.parentAgentId).toBe('parent');
+  });
+
+  it('releases nothing when approval lapses during the read', async () => {
+    vi.mocked(readAgents).mockImplementationOnce(async () => { lapsed = true; return [agent('a', fields)]; });
+    await expect(release()).rejects.toBe(lapse);
+    expect(writeAgents).not.toHaveBeenCalled();
+    expect(forgetAutoHelper).not.toHaveBeenCalled();
+    expect(onEffect).not.toHaveBeenCalled();
+    expect(appLog).not.toHaveBeenCalled();
+  });
+
+  it('releases no further project when approval lapses after one write', async () => {
+    vi.mocked(writeAgents).mockImplementationOnce(async () => { lapsed = true; });
+    await expect(release()).rejects.toBe(lapse);
+    expect(writeAgents).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(forgetAutoHelper).mock.calls).toEqual([['a'], ['b']]);
+  });
+
+  it('refuses a project holding a helper that was not reviewed, outside the best-effort catch', async () => {
+    const refusal = new Error('This target was not in the approved review.');
+    guard.mockImplementation(async (_project, id) => { if (id === 'c') throw refusal; });
+    await expect(release()).rejects.toBe(refusal);
+    expect(vi.mocked(readAgents).mock.calls).toEqual([['/one']]);
+    expect(vi.mocked(writeAgents).mock.calls.map(([project]) => project)).toEqual(['/one']);
+    expect(logFailure).not.toHaveBeenCalled();
+  });
+
+  it.each(['read', 'write'])('goes on to the next project after a failed %s', async step => {
+    const error = new Error('locked');
+    if (step === 'read') vi.mocked(readAgents).mockRejectedValueOnce(error);
+    else vi.mocked(writeAgents).mockRejectedValueOnce(error);
+    await release();
+    expect(writeAgents).toHaveBeenLastCalledWith('/two', [agent('c')]);
+    expect(vi.mocked(forgetAutoHelper).mock.calls).toEqual([['c']]);
+    expect(logFailure).toHaveBeenCalledExactlyOnceWith('core:agent-config', expect.any(String), error, {
+      deletedId: 'parent', helperProject: '/one',
+    });
   });
 });
 

@@ -161,14 +161,14 @@ describe('dispose checks and Clubhouse\'s own config', () => {
 describe('worktree status when git fails', () => {
   it('reports that it could not check, never a clean worktree', async () => {
     fs.writeFileSync(path.join(worktree('helper-b'), 'notes.txt'), 'draft\n');
-    // Point the worktree at a git dir that isn't there, so git status fails.
+    // A missing Git link target must block before reading worktree status.
     // Remove the .git file first: git marks it hidden on Windows, and
     // overwriting a hidden file there fails with EPERM.
     const gitFile = path.join(worktree('helper-b'), '.git');
     fs.rmSync(gitFile, { force: true });
     fs.writeFileSync(gitFile, `gitdir: ${path.join(root, 'missing')}\n`);
     const status = await getWorktreeStatus(project, 'durable_3_b');
-    expect(status.checkError).toMatch(/couldn't read its uncommitted files/);
+    expect(status.checkError).toContain('The folder’s Git link does not match a worktree of the project');
     expect(status.uncommittedFiles).toEqual([]);
     expect((await getDisposeChecks(project, 'durable_3_b')).error).toBeTruthy();
   });
@@ -195,7 +195,8 @@ describe('worktree status before delete (#2245)', () => {
     const status = await getWorktreeStatus(project, 'durable_3_b');
     expect(status).toMatchObject({ isValid: true, worktreeMissing: true, uncommittedFiles: [] });
     expect(status.unpushedCommits.map((c) => c.subject)).toEqual(['add x.txt']);
-    expect(status.checkError).toBeUndefined();
+    // The registration is still present and this old record cannot prove ownership.
+    expect(status.checkError).toContain('remove the worktree with Git');
   });
 
   it('reports a missing folder whose branch is saved elsewhere as having nothing to lose', async () => {
@@ -244,9 +245,31 @@ it('checks the main-only batch guard at actual helper disposal and preserves its
   const result = await withDeleteReview(async (_project, id) => {
     if (id === 'durable_2_a') throw new Error('Helper work changed after review');
   }, () => resolveHelpersForDelete(project, 'durable_1_orch', 'dispose', { force: true }));
-  expect(result).toMatchObject({ ok: false, failed: [{ agentId: 'durable_2_a', reason: 'Helper work changed after review' }], helperIds: ['durable_3_b'] });
-  expect(fs.existsSync(worktree('helper-a'))).toBe(true);
-  expect(branchExists('helper-a/standby')).toBe(true);
+  expect(result).toMatchObject({
+    ok: false, failed: [{ agentId: 'durable_2_a', reason: 'Helper work changed after review' }],
+    helperIds: [], disposedAgents: [], message: 'Deleted 0 of 2 helpers',
+  });
+  // A refused review ends this cascade before the second helper can be touched.
+  for (const name of ['helper-a', 'helper-b']) {
+    expect(fs.existsSync(worktree(name))).toBe(true);
+    expect(branchExists(`${name}/standby`)).toBe(true);
+  }
+});
+
+it('reports only the completed disposal when review refuses the second helper', async () => {
+  const { withDeleteReview } = await import('./delete-review-guard');
+  const result = await withDeleteReview(async (_project, id) => {
+    if (id === 'durable_3_b') throw new Error('Helper work changed after review');
+  }, () => resolveHelpersForDelete(project, 'durable_1_orch', 'dispose', { force: true }));
+  expect(result).toMatchObject({
+    ok: false, failed: [{ agentId: 'durable_3_b', reason: 'Helper work changed after review' }],
+    helperIds: ['durable_2_a'], disposedAgents: [{ projectPath: project, agentId: 'durable_2_a' }],
+    message: 'Deleted 1 of 2 helpers',
+  });
+  expect(fs.existsSync(worktree('helper-a'))).toBe(false);
+  expect(branchExists('helper-a/standby')).toBe(false);
+  expect(fs.existsSync(worktree('helper-b'))).toBe(true);
+  expect(branchExists('helper-b/standby')).toBe(true);
 });
 
 describe('helper eval closing across disposal and deletion paths (#6290)', () => {

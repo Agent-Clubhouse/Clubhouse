@@ -51,6 +51,7 @@ vi.mock('./clubhouse-delivered-files', () => ({
 vi.mock('fs/promises', async () => {
   const { withAtomicFsPromises } = await import('../../../test/atomic-fs-mock');
   return withAtomicFsPromises({
+    realpath: vi.fn(async (file: string) => file),
     lstat: vi.fn(async () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }),
     readFile: vi.fn(),
     writeFile: vi.fn(),
@@ -59,7 +60,7 @@ vi.mock('fs/promises', async () => {
     rm: vi.fn(),
     readdir: vi.fn(() => []),
     unlink: vi.fn(),
-    stat: vi.fn(),
+    stat: vi.fn(async () => ({ isDirectory: () => true })),
     copyFile: vi.fn(),
     rename: vi.fn(),
   });
@@ -82,6 +83,28 @@ vi.mock('./git-service', () => ({
   isInsideGitRepo: vi.fn(),
 }));
 
+vi.mock('./git-repo', async original => ({
+  ...await original<typeof import('./git-repo')>(),
+  probeGitRepo: vi.fn(async () => ({ inside: true })),
+}));
+vi.mock('./agent-folder-review', () => ({
+  pinAgentStorage: (root: string) => ({ canonical: root, resolve: (file: string) => file, read: () => undefined }),
+  agentFolderIdentity: vi.fn(() => '1:2:3'),
+  removeEmptyAgentFolder: vi.fn(),
+  reviewPlainAgentFolder: vi.fn(),
+  plainFolderReviewMessage: (review: { complete: boolean }) => review.complete ? undefined : 'The agent folder review is incomplete.',
+  agentFolderKind: async (_root: string, agent: DurableAgentConfig, _purpose?: string,
+    capture?: (witness: import('./agent-folder-review').LinkedWorktreeWitness) => void) => {
+    const folder = agent.worktreePath;
+    if (!folder) return 'missing';
+    if (await pathExists(path.join(folder, '.git'))) {
+      capture?.({ evidence: 'checkout', assertCurrent: () => {}, assertRepositoryCurrent: () => {} });
+      return 'git';
+    }
+    return await pathExists(folder) ? 'plain' : 'missing';
+  },
+}));
+
 vi.mock('./chat-idle-settings', () => ({
   setAgentIdleSleep: vi.fn(),
 }));
@@ -102,6 +125,8 @@ import { delivered } from './managed-agents/delivery-records';
 import { assertProviderSelection, noteProviderSelection } from './agent-transition';
 import { registerProvider } from '../orchestrators/registry';
 import { isInsideGitRepo } from './git-service';
+import { probeGitRepo } from './git-repo';
+import { removeEmptyAgentFolder, reviewPlainAgentFolder } from './agent-folder-review';
 import {
   listDurable,
   initializeDurableProject,
@@ -422,6 +447,7 @@ describe('createDurable', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(isInsideGitRepo).mockResolvedValue(true);
+    vi.mocked(probeGitRepo).mockResolvedValue({ inside: true });
     setupNewProject();
     vi.mocked(fsp.appendFile).mockResolvedValue(undefined);
     // Default: async exec succeeds for all commands
@@ -434,7 +460,7 @@ describe('createDurable', () => {
   it('refuses branch creation at the shared Git launch boundary after controller revocation during base lookup', async () => {
     let live = true; let branchesAfterRevocation = 0;
     mockGitCmd((cmd, cb) => {
-      if (cmd.startsWith('git rev-parse --verify')) live = false;
+      if (cmd.endsWith('HEAD^{commit}')) live = false;
       if (cmd.startsWith('git branch --no-track') && !live) branchesAfterRevocation++;
       cb(null, '', ''); return {};
     });
@@ -486,7 +512,7 @@ describe('createDurable', () => {
   });
 
   it('falls back to mkdir when no git', async () => {
-    vi.mocked(isInsideGitRepo).mockResolvedValue(false);
+    vi.mocked(probeGitRepo).mockResolvedValue({ inside: false });
     vi.mocked(pathExists).mockImplementation(async (p: any) => {
       const s = String(p);
       if (s.endsWith('.git')) return false;
@@ -498,6 +524,7 @@ describe('createDurable', () => {
     });
     const config = await createDurable(PROJECT_PATH, 'no-git-agent', 'indigo');
     expect(config.id).toMatch(/^durable_/);
+    expect(config).not.toHaveProperty('branch');
     // async git commands should not have been called (beyond the exclude lookup)
     expect(gitCallsBesidesExcludeLookup()).toEqual([]);
     // mkdir should have been called for the worktree path
@@ -524,27 +551,43 @@ describe('createDurable', () => {
       else cb(null, '', '');
       return {} as any;
     });
-    const rmSpy = vi.mocked(fsp.rm).mockResolvedValue(undefined);
-    await expect(createDurable(PROJECT_PATH, 'wt-cleanup-agent', 'indigo')).rejects.toThrow();
-    expect(rmSpy).toHaveBeenCalledWith(
-      expect.stringContaining(path.join('agents', 'wt-cleanup-agent')),
-      expect.objectContaining({ recursive: true, force: true }),
+    await expect(createDurable(PROJECT_PATH, 'wt-cleanup-agent', 'indigo')).rejects.toThrow(/Failed to create git worktree/);
+    expect(removeEmptyAgentFolder).toHaveBeenCalledWith(
+      expect.stringContaining(path.join('agents', 'wt-cleanup-agent')), expect.any(Function),
     );
+    expect(fsp.rm).not.toHaveBeenCalled();
   });
 
   it('creates initial commit with .gitignore when repo has no commits', async () => {
     setupNewProject(true);
+    const lstat = vi.mocked(fsp.lstat).getMockImplementation()!;
+    vi.mocked(fsp.lstat).mockImplementation((async (...args: Parameters<typeof lstat>) => {
+      if (String(args[0]) === path.join(PROJECT_PATH, '.gitignore')) return { isFile: () => true };
+      return lstat(...args);
+    }) as typeof lstat);
+    let staged = false;
     mockGitCmd((cmd: any, cb: any) => {
       const c = String(cmd);
-      // Simulate empty repo: rev-parse HEAD fails
-      if (c.includes('git rev-parse HEAD')) cb(new Error('fatal: bad default revision \'HEAD\''), '', '');
+      if (c === 'git add -- .gitignore') {
+        staged = true;
+        cb(null, '', '');
+      } else if (c === 'git rev-parse --verify --quiet HEAD') cb(Object.assign(new Error('unborn HEAD'), { code: 1 }), '', '');
+      else if (c === 'git symbolic-ref --quiet --no-recurse HEAD') cb(null, 'refs/heads/main\n', '');
+      else if (c === 'git show-ref --exists refs/heads/main') cb(Object.assign(new Error('unknown option exists'), { code: 129 }), '', 'unknown option exists');
+      else if (c === 'git config --get extensions.refStorage' || c === 'git show-ref') cb(Object.assign(new Error('no match'), { code: 1 }), '', '');
+      else if (c === 'git rev-parse --git-common-dir') cb(null, '.git\n', '');
+      else if (c === 'git ls-files --stage --full-name -z -- :/') cb(null, staged ? `100644 ${FAKE_SHA} 0\t.gitignore\0` : '', '');
       else cb(null, '', '');
       return {} as any;
     });
-    await createDurable(PROJECT_PATH, 'empty-repo-agent', 'indigo');
+    try {
+      await createDurable(PROJECT_PATH, 'empty-repo-agent', 'indigo');
+    } finally {
+      vi.mocked(fsp.lstat).mockImplementation(lstat);
+    }
     const calls = gitCalls();
     // Should check for HEAD validity
-    expect(calls.some((c) => c.includes('git rev-parse HEAD'))).toBe(true);
+    expect(calls.some((c) => c === 'git rev-parse --verify --quiet HEAD')).toBe(true);
     // Should stage .gitignore
     expect(gitArgv()).toContainEqual(['add', '--', '.gitignore']);
     // Should create initial commit with Clubhouse branding
@@ -559,7 +602,7 @@ describe('createDurable', () => {
     await createDurable(PROJECT_PATH, 'normal-repo-agent', 'indigo');
     const calls = gitCalls();
     // Should check for HEAD validity
-    expect(calls.some((c) => c.includes('git rev-parse HEAD'))).toBe(true);
+    expect(calls.some((c) => c === 'git rev-parse --verify --quiet HEAD')).toBe(true);
     // Should NOT create initial commit
     expect(calls.some((c) => c.includes('git commit --allow-empty'))).toBe(false);
     // Should still create branch and worktree
@@ -567,17 +610,20 @@ describe('createDurable', () => {
     expect(calls.some((c) => c.includes('git worktree add'))).toBe(true);
   });
 
-  it('throws when initial commit and worktree add both fail', async () => {
-    mockGitCmd((cmd: any, cb: any) => {
-      const c = String(cmd);
-      if (c.includes('git rev-parse HEAD')) cb(new Error('fatal: bad default revision'), '', '');
-      else if (c.includes('git commit --allow-empty')) cb(new Error('commit failed'), '', '');
-      else if (c.includes('git worktree add')) cb(new Error('invalid reference'), '', '');
+  it('stops before branch or worktree creation when an unborn repo cannot be committed', async () => {
+    mockGitCmd((cmd, cb) => {
+      if (cmd === 'git rev-parse --verify --quiet HEAD') cb(Object.assign(new Error('unborn HEAD'), { code: 1 }), '', '');
+      else if (cmd === 'git symbolic-ref --quiet --no-recurse HEAD') cb(null, 'refs/heads/main\n', '');
+      else if (cmd === 'git show-ref --exists refs/heads/main') cb(Object.assign(new Error('unknown option exists'), { code: 129 }), '', 'unknown option exists');
+      else if (cmd === 'git config --get extensions.refStorage' || cmd === 'git show-ref') cb(Object.assign(new Error('no match'), { code: 1 }), '', '');
+      else if (cmd === 'git rev-parse --git-common-dir') cb(null, '.git\n', '');
+      else if (cmd.startsWith('git commit --allow-empty')) cb(new Error('commit failed'), '', '');
       else cb(null, '', '');
-      return {} as any;
+      return {};
     });
-    vi.mocked(fsp.rm).mockResolvedValue(undefined);
-    await expect(createDurable(PROJECT_PATH, 'commit-fail-agent', 'indigo')).rejects.toThrow();
+    await expect(createDurable(PROJECT_PATH, 'commit-fail-agent', 'indigo')).rejects.toThrow(/initialize an unborn branch/);
+    expect(gitCalls()).toContain('git commit --allow-empty -m Clubhouse - Initial Commit');
+    expect(gitCalls().some(cmd => cmd.startsWith('git branch') || cmd.startsWith('git worktree'))).toBe(false);
   });
 
   it('appends to existing config, does not overwrite', async () => {
@@ -887,7 +933,7 @@ describe('deleteDurable', () => {
     });
   });
 
-  it('continues if git commands fail', async () => {
+  it('keeps the linked folder and branch if Git refuses removal', async () => {
     const agents = [{ id: 'durable_fail', name: 'fail', color: 'indigo', branch: 'fail/standby', worktreePath: '/test/wt', createdAt: '2024-01-01' }];
     vi.mocked(pathExists).mockImplementation(async (p: any) => {
       const s = String(p);
@@ -903,10 +949,12 @@ describe('deleteDurable', () => {
       return {} as any;
     });
 
-    await expect(deleteDurable(PROJECT_PATH, 'durable_fail')).resolves.toBeUndefined();
+    await expect(deleteDurable(PROJECT_PATH, 'durable_fail')).rejects.toThrow('Git did not remove the agent worktree');
+    expect(fsp.rm).not.toHaveBeenCalled();
+    expect(vi.mocked(execFile).mock.calls.some((c) => c[1][0] === 'branch')).toBe(false);
   });
 
-  it('rm if worktree still exists after git', async () => {
+  it('leaves a remaining folder in place after Git reports success', async () => {
     const agents = [{ id: 'durable_rm', name: 'rm', color: 'indigo', branch: 'rm/standby', worktreePath: '/test/wt', createdAt: '2024-01-01' }];
     vi.mocked(pathExists).mockImplementation(async (p: any) => {
       const s = String(p);
@@ -924,8 +972,18 @@ describe('deleteDurable', () => {
       return {} as any;
     });
 
-    await deleteDurable(PROJECT_PATH, 'durable_rm');
-    expect(vi.mocked(fsp.rm)).toHaveBeenCalledWith('/test/wt', { recursive: true, force: true });
+    const lstat = vi.mocked(fsp.lstat).getMockImplementation()!;
+    vi.mocked(fsp.lstat).mockImplementation((async (...args: Parameters<typeof lstat>) => {
+      if (String(args[0]) === '/test/wt') return { isDirectory: () => true };
+      return lstat(...args);
+    }) as typeof lstat);
+    try {
+      await expect(deleteDurable(PROJECT_PATH, 'durable_rm')).rejects.toThrow('worktree still exists');
+      expect(fsp.rm).not.toHaveBeenCalled();
+      expect(vi.mocked(execFile).mock.calls.some((c) => c[1][0] === 'branch')).toBe(false);
+    } finally {
+      vi.mocked(fsp.lstat).mockImplementation(lstat);
+    }
   });
 
   it('no-op for unknown agentId', async () => {
@@ -1164,7 +1222,7 @@ describe('getWorktreeStatus', () => {
     expect(status.isValid).toBe(false);
   });
 
-  it('a worktree folder without .git is reported as not checked', async () => {
+  it('an incomplete plain folder review blocks deletion', async () => {
     const agents = [{ id: 'durable_nogit', name: 'nogit', color: 'indigo', branch: 'nogit/standby', worktreePath: '/test/wt', createdAt: '2024-01-01' }];
     vi.mocked(pathExists).mockImplementation(async (p: any) => {
       const s = String(p);
@@ -1175,8 +1233,10 @@ describe('getWorktreeStatus', () => {
     });
     vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify(agents));
 
+    vi.mocked(reviewPlainAgentFolder).mockResolvedValueOnce({ entries: [], bytes: 0, complete: false });
     const status = await getWorktreeStatus(PROJECT_PATH, 'durable_nogit');
-    expect(status.checkError).toMatch(/its folder is not a git worktree/);
+    expect(status.plainFolder).toBe(true);
+    expect(status.checkError).toMatch(/folder review is incomplete/);
     expect(status.uncommittedFiles).toEqual([]);
     expect(status.unpushedCommits).toEqual([]);
   });
@@ -1259,17 +1319,17 @@ describe('getWorktreeStatus', () => {
     mockGitBy({ 'status': new Error('git failed') });
 
     const status = await getWorktreeStatus(PROJECT_PATH, 'durable_fail');
-    expect(status.checkError).toBe("couldn't read its uncommitted files: git failed");
+    expect(status.checkError).toBe("couldn't read its uncommitted files");
     expect(status.uncommittedFiles).toHaveLength(0);
     expect(status.unpushedCommits).toHaveLength(0);
   });
 
-  it('reports a failed commit listing with the reason', async () => {
+  it('reports a failed commit listing without exposing Git output', async () => {
     mockWorktree('durable_logfail', true);
     mockGitBy({ 'log': new Error('fatal: bad object') });
 
     const status = await getWorktreeStatus(PROJECT_PATH, 'durable_logfail');
-    expect(status.checkError).toBe("couldn't list the commits deleting it would lose: fatal: bad object");
+    expect(status.checkError).toBe("couldn't list the commits deleting it would lose");
     expect(status.unpushedCommits).toEqual([]);
   });
 
@@ -1295,13 +1355,13 @@ describe('getWorktreeStatus', () => {
     expect(gitArgv().some((a) => a[0] === 'status')).toBe(false);
   });
 
-  it('reports nothing at risk when the worktree folder and branch are both gone', async () => {
+  it('requires review of a missing registration outside agent storage even if the branch is gone', async () => {
     mockWorktree('durable_allgone', false);
     mockGitBy({ 'rev-parse': 'true\n', 'show-ref': Object.assign(new Error('missing'), { code: 1 }) });
 
     const status = await getWorktreeStatus(PROJECT_PATH, 'durable_allgone');
-    expect(status.isValid).toBe(false);
-    expect(status.checkError).toBeUndefined();
+    expect(status).toMatchObject({ isValid: true, worktreeMissing: true, unpushedCommits: [] });
+    expect(status.checkError).toContain('missing worktree registration');
   });
 
   it('reports nothing at risk when the folder is missing and the project is not a repository', async () => {
@@ -1318,7 +1378,7 @@ describe('getWorktreeStatus', () => {
     mockGitBy({ 'rev-parse': new Error('spawn git ENOENT') });
 
     const status = await getWorktreeStatus(PROJECT_PATH, 'durable_probefail');
-    expect(status).toMatchObject({ worktreeMissing: true, checkError: "couldn't read the project's repository: spawn git ENOENT" });
+    expect(status).toMatchObject({ worktreeMissing: true, checkError: 'The missing worktree could not be checked. Review it in the project repository, or choose Leave files.' });
   });
 
   it('reports a failed branch check as not checked when the folder is missing', async () => {
@@ -1326,7 +1386,7 @@ describe('getWorktreeStatus', () => {
     mockGitBy({ 'rev-parse': 'true\n', 'show-ref': Object.assign(new Error('fatal: bad ref'), { code: 128 }) });
 
     const status = await getWorktreeStatus(PROJECT_PATH, 'durable_refsfail');
-    expect(status).toMatchObject({ worktreeMissing: true, checkError: "couldn't list the commits deleting it would lose: fatal: bad ref" });
+    expect(status).toMatchObject({ worktreeMissing: true, checkError: 'The missing worktree could not be checked. Review it in the project repository, or choose Leave files.' });
   });
 });
 
@@ -1350,6 +1410,7 @@ describe('deleteCommitAndPush', () => {
       return {} as any;
     });
 
+    vi.mocked(isInsideGitRepo).mockResolvedValue(true);
     const result = await deleteCommitAndPush(PROJECT_PATH, 'durable_dcp');
     expect(result.ok).toBe(true);
     const calls = vi.mocked(execFile).mock.calls.map((c) => (c[1] as string[]).join(' '));
@@ -1404,6 +1465,7 @@ describe('deleteForce', () => {
     vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
     vi.mocked(execFile).mockImplementation((_file: any, _args: any, _opts: any, cb: any) => { cb(null, '', ''); return {} as any; });
 
+    vi.mocked(isInsideGitRepo).mockResolvedValue(true);
     const result = await deleteForce(PROJECT_PATH, 'durable_force');
     expect(result.message).toBe(hasWorktree ? 'Deleted the agent and its worktree' : 'Deleted the agent');
     expect(result.ok).toBe(true);

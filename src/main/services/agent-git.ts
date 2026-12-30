@@ -6,7 +6,10 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { DurableAgentConfig } from '../../shared/types';
-import { isInsideGitRepo } from './git-service';
+import { projectGitEnv } from './project-git-env';
+import { probeGitRepo } from './git-repo';
+import { orIfMissing } from '../util/missing-file';
+import { appLog } from './log-service';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 interface DurableCreationGit {
@@ -54,9 +57,55 @@ export function ensureCreationDirectory(dir: string): Promise<void> {
   return Promise.resolve();
 }
 
-export async function creationInsideGitRepo(projectPath: string): Promise<boolean> {
+async function hasRepositoryMarker(projectPath: string): Promise<boolean> {
+  // Git discovers both .git directories and gitfiles in ancestors. A broken
+  // marker is evidence that this is not a safe plain-folder fallback.
+  let dir = await fsp.realpath(projectPath);
+  for (;;) {
+    if (await orIfMissing(fsp.lstat(path.join(dir, '.git')), null)) return true;
+    const parent = path.dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+}
+
+export async function creationInsideGitRepo(projectPath: string, expectGit = false, signal?: AbortSignal): Promise<boolean> {
   const git = currentCreationGit();
-  if (!git) return isInsideGitRepo(projectPath);
+  if (!git) {
+    let known = expectGit;
+    const marker = async () => {
+      try {
+        known = await hasRepositoryMarker(projectPath) || known;
+        return true;
+      } catch {
+        // The probe still gets a chance to diagnose a missing cwd or Git failure.
+        return false;
+      }
+    };
+    let readable = await marker();
+    let reason = '';
+    for (let attempt = 0; attempt < 2; attempt++) {
+      signal?.throwIfAborted();
+      const probe = await probeGitRepo(projectPath, false, true);
+      if ('inside' in probe && probe.inside) return true;
+      if ('error' in probe) {
+        reason = probe.detail?.startsWith('Git could not start')
+          ? (readable ? 'The project folder is present, but Git could not be started. Check the Git installation.'
+            : 'The project folder is missing or unreadable, and Git could not start there.')
+          : probe.detail ?? `Git could not check the project (${probe.error.errorType.replace(/_/g, ' ')}${probe.error.exitCode === undefined ? '' : `, exit ${probe.error.exitCode}`}).`;
+      } else if (probe.outsideWorktree) {
+        known = true;
+        reason = 'Git found a repository but the project is outside its worktree. Check for a bare repository or a changed core.bare setting.';
+      } else if (await marker() && !known) {
+        return false;
+      } else {
+        reason = 'Git could not find the expected checkout. Check that the project and its Git metadata are still available.';
+      }
+      appLog('core:agent-config', 'warn', 'Git worktree probe failed during agent creation', { meta: { attempt: attempt + 1, reason, ...('error' in probe && { failure: probe.error }) } });
+      if (attempt === 0) readable = await marker();
+    }
+    throw new Error(`Could not create the agent worktree. ${reason} Restore the checkout or Git access, then try again.`);
+  }
   if ((await git.run(['rev-parse', '--is-inside-work-tree'], projectPath)).trim() !== 'true') {
     throw new Error('The imported project is no longer a verified Git checkout. No plain-folder fallback is permitted.');
   }
@@ -73,8 +122,8 @@ export function execGitFileAsync(args: string[], cwd: string, maxBuffer?: number
   const git = currentCreationGit();
   if (git) return git.run(args, cwd, signal);
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd, encoding: 'utf-8', maxBuffer, ...(signal ? { signal } : {}) }, (error, stdout) => {
-      if (error) reject(error);
+    execFile('git', args, { cwd, env: projectGitEnv(), encoding: 'utf-8', maxBuffer, ...(signal ? { signal } : {}) }, (error, stdout, stderr) => {
+      if (error) reject(Object.assign(error, { stderr }));
       else resolve(stdout);
     });
   });

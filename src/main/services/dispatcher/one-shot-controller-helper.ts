@@ -8,6 +8,7 @@ import type { StartDurableCreationParams } from '../../../shared/types';
 import * as agentConfig from '../agent-config';
 import * as agentSystem from '../agent-system';
 import * as grantCheck from '../clubhouse-mcp/grant-check';
+import { appLog } from '../log-service';
 import { checkControllerHelperLimitFor } from '../orchestration-policy';
 import { getDispatcherPath } from './dispatcher-paths';
 
@@ -98,6 +99,19 @@ export function runOneShotControllerHelper<T>(options: {
   });
 }
 
+/**
+ * A helper that stays still counts toward the controller-helper cap, so say so.
+ * A fixed line: a disposal's own message can name the folder and its files.
+ */
+function reportDisposalFailure(result: 'refused' | 'rejected'): void {
+  appLog(
+    'core:dispatcher',
+    'warn',
+    'A finished controller helper could not be deleted and may still count toward the helper limit. Back up any files in its folder and move them out, then delete the helper.',
+    { meta: { result } },
+  );
+}
+
 /** Wait a bounded time for a spawn in progress, then stop the helper and dispose of it. Never throws. */
 export async function disposeOneShotControllerHelper(helperId: string, storePath: string, spawnWaitMs: number): Promise<void> {
   const state = spawns.get(helperId);
@@ -115,9 +129,11 @@ export async function disposeOneShotControllerHelper(helperId: string, storePath
   }
   if (agentSystem.isAgentRunning(helperId)) await stop(helperId, storePath);
   try {
-    await agentConfig.disposeHelper(storePath, helperId, { force: true });
+    const disposal = await agentConfig.disposeHelper(storePath, helperId, { force: true });
+    if (!disposal.ok) reportDisposalFailure('refused');
   } catch {
-    // telemetry-exempt: best-effort disposal of a helper that is done
+    // telemetry-exempt: best-effort disposal; a fixed line goes to the local log
+    reportDisposalFailure('rejected');
   } finally {
     if (spawns.get(helperId) === state) spawns.delete(helperId);
   }

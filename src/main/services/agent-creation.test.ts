@@ -76,6 +76,36 @@ vi.mock('./helper-index', async (importOriginal) => {
   return { ...actual, listHelpersEverywhere: vi.fn(actual.listHelpersEverywhere) };
 });
 vi.mock('./git-service', () => ({ isInsideGitRepo: vi.fn(async () => true) }));
+vi.mock('./git-repo', async original => ({
+  ...await original<typeof import('./git-repo')>(),
+  probeGitRepo: vi.fn(async () => ({ inside: true })),
+}));
+vi.mock('./agent-folder-review', () => ({
+  pinAgentStorage: (root: string) => ({ canonical: root, resolve: (file: string) => file, read: () => undefined }),
+  agentFolderIdentity: (folder: string) => dirs.has(folder) ? '1:2:3' : undefined,
+  removeEmptyAgentFolder: (folder: string, authorize: () => void) => {
+    authorize();
+    if ([...files.keys()].some(file => file.startsWith(folder + path.sep))) throw new Error('Folder is not empty');
+    dirs.delete(folder);
+  },
+  agentFolderKind: async (_project: string, config: DurableAgentConfig, _purpose?: string,
+    capture?: (witness: import('./agent-folder-review').LinkedWorktreeWitness) => void) => {
+    if (!config.worktreePath || !dirs.has(config.worktreePath)) return 'missing';
+    if (!config.branch) return 'plain';
+    capture?.({ evidence: 'checkout', assertCurrent: () => {}, assertRepositoryCurrent: () => {} });
+    return 'git';
+  },
+  reviewPlainAgentFolder: async (folder: string) => ({
+    complete: ![...files.keys()].some(file => file.startsWith(folder + path.sep)),
+    entries: [],
+  }),
+  plainFolderReviewMessage: (review: { complete: boolean }) => review.complete ? undefined : 'Folder is not empty',
+  removeReviewedPlainAgentFolder: async (folder: string, _review: unknown, authorize: () => void) => {
+    authorize();
+    if ([...files.keys()].some(file => file.startsWith(folder + path.sep))) throw new Error('Folder is not empty');
+    dirs.delete(folder);
+  },
+}));
 vi.mock('./agent-settings-service', async (importOriginal) => ({
   readProjectAgentDefaults: vi.fn(async () => ({})),
   // The real check, so a CLI without permission rules refuses them as it does in the app.
@@ -136,15 +166,16 @@ function diskAgents(): DurableAgentConfig[] {
   return JSON.parse(files.get(CONFIG_PATH) ?? '[]') as DurableAgentConfig[];
 }
 
-const isResolve = (args: string[]) => args[0] === 'rev-parse' && args[1] === '--verify';
+const isResolve = (args: string[]) => args[0] === 'rev-parse' && args[1] === '--verify' && args.at(-1) !== 'HEAD';
 const isBranchCreate = (args: string[]) => args[0] === 'branch' && args[1] === '--no-track';
 const isWorktreeAdd = (args: string[]) => args[0] === 'worktree' && args[1] === 'add';
 const branchDeletes = () => gitArgv().filter((a) => a[0] === 'branch' && (a[1] === '-D' || a[1] === '-d'));
 
-/** Default git: base refs resolve to SHA, everything else succeeds; worktree add makes the folder. */
+/** Command/state mock only. A successful add has no Git metadata or tracked files here. */
 function defaultGit(args: string[], _opts: { signal?: AbortSignal }, cb: GitCallback): void {
   if (isResolve(args)) return cb(null, `${SHA}\n`);
   if (isWorktreeAdd(args)) dirs.add(args[3]);
+  if (args.length === 5 && args.slice(0, 4).join(' ') === 'worktree remove --force --') dirs.delete(args[4]);
   cb(null, '');
 }
 
@@ -264,7 +295,7 @@ describe('createDurable worktree options (#2226)', () => {
   it('refuses a named branch that already exists, and never deletes it', async () => {
     gitImpl = (args, opts, cb) => (isBranchCreate(args) ? cb(new Error("fatal: a branch named 'user/feature' already exists"), '') : defaultGit(args, opts, cb));
     await expect(createDurable(PROJECT_PATH, 'adopt', 'indigo', undefined, true, undefined, undefined, undefined, undefined, { branchName: 'user/feature' }))
-      .rejects.toThrow(/Could not create the branch "user\/feature".*does not exist yet/);
+      .rejects.toThrow(/Could not create the branch "user\/feature".*available branch name/);
     expect(branchDeletes()).toEqual([]);
     expect(gitArgv().some(isWorktreeAdd)).toBe(false);
     await flushAgentConfig(PROJECT_PATH);
@@ -376,8 +407,12 @@ describe('startDurableCreation (#2226)', () => {
     expect(await started.done).toBe('ready');
     const snapshots = configWrites().map(([, data]) => (JSON.parse(String(data)) as DurableAgentConfig[])[0]);
     expect(snapshots).toHaveLength(4);
-    expect(snapshots[0]).toMatchObject({ creation: { state: 'creating' }, branchOwned: false });
-    expect(snapshots[1]).toMatchObject({ creation: { state: 'creating' }, branchOwned: true, branchStartSha: SHA });
+    expect(snapshots[0]).toMatchObject({ creation: { state: 'creating' }, worktreePath: agentPath('barriers') });
+    expect(snapshots[0]).not.toHaveProperty('branch');
+    expect(snapshots[0]).not.toHaveProperty('branchOwned');
+    expect(snapshots[0]).not.toHaveProperty('branchStartSha');
+    expect(snapshots[0].creation).not.toHaveProperty('folderOwned');
+    expect(snapshots[1]).toMatchObject({ creation: { state: 'creating' }, branch: 'barriers/standby', branchOwned: true, branchStartSha: SHA });
     expect(snapshots[1].creation).not.toHaveProperty('folderOwned');
     expect(snapshots[2]).toMatchObject({ creation: { state: 'creating', folderOwned: true }, branchOwned: true });
     expect(snapshots[3]).not.toHaveProperty('creation');
@@ -458,7 +493,10 @@ describe('startDurableCreation (#2226)', () => {
 
     expect(started.agentId).toMatch(/^durable_/);
     expect(started.config.creation).toMatchObject({ state: 'creating', stage: 'config_created', owner: { pid: process.pid } });
-    expect(started.config.branchOwned).toBe(false);
+    expect(started.config).not.toHaveProperty('branch');
+    expect(started.config).not.toHaveProperty('branchOwned');
+    expect(started.config).not.toHaveProperty('branchStartSha');
+    expect(started.config.creation).not.toHaveProperty('folderOwned');
     expect(isDurableCreationActive(started.agentId)).toBe(true);
     // The creating record, branch ownership and folder claim are on disk before git does the slow part.
     await slow.reached;
@@ -489,13 +527,14 @@ describe('startDurableCreation (#2226)', () => {
   });
 
   it('logs a failed injection and goes on, unless it is required (#2899)', async () => {
-    const optional = await startDurableCreation(PROJECT_PATH, { name: 'best-effort', color: 'indigo' }, { inject: async () => { throw new Error('no setup'); } });
+    // This exercises the error policy. The Git fixture exercises post-add rollback.
+    const optional = await startDurableCreation(PROJECT_PATH, { name: 'best-effort', color: 'indigo', useWorktree: false }, { inject: async () => { throw new Error('no setup'); } });
     expect(await optional.done).toBe('ready');
     events.length = 0;
-    const required = await startDurableCreation(PROJECT_PATH, { name: 'required', color: 'indigo' }, { inject: async () => { throw new Error('no setup'); }, injectRequired: true });
+    const required = await startDurableCreation(PROJECT_PATH, { name: 'required', color: 'indigo', useWorktree: false }, { inject: async () => { throw new Error('no setup'); }, injectRequired: true });
     expect(await required.done).toBe('failed');
     expect(events.at(-1)).toMatchObject({ stage: 'failed', reason: 'Could not set up the new agent: no setup' });
-    expect(dirs.has(agentPath('required'))).toBe(false);
+    expect(events.at(-1)?.config?.creation?.cleanupPending).toBeUndefined();
   });
 
   it('throws up front for a bad request, without a record', async () => {
@@ -507,7 +546,7 @@ describe('startDurableCreation (#2226)', () => {
   it('reports failed with the reason, cleans up only what it made, and keeps the record marked failed', async () => {
     gitImpl = (args, opts, cb) => {
       if (isWorktreeAdd(args)) {
-        dirs.add(args[3]); // git made the folder before it failed
+        expect(dirs.has(args[3])).toBe(true); // The claim exists, but Git made no checkout.
         cb(new Error("fatal: 'helper/standby' is already checked out"), '');
       } else defaultGit(args, opts, cb);
     };
@@ -515,7 +554,7 @@ describe('startDurableCreation (#2226)', () => {
     expect(await started.done).toBe('failed');
 
     const failed = events.find((e) => e.stage === 'failed')!;
-    expect(failed.reason).toMatch(/Failed to create git worktree for "helper": fatal: 'helper\/standby' is already checked out/);
+    expect(failed.reason).toMatch(/Failed to create git worktree for "helper": Git refused to add the worktree/);
     expect(failed.config?.creation).toMatchObject({ state: 'failed', reason: failed.reason });
     expect(dirs.has(agentPath('helper'))).toBe(false);
     expect(branchDeletes()).toEqual([['branch', '-D', '--', 'helper/standby']]);
@@ -529,11 +568,11 @@ describe('startDurableCreation (#2226)', () => {
     expect(record.branchOwned).toBeUndefined();
   });
 
-  it('cancels mid worktree add: stops git, removes the partial worktree, branch and record', async () => {
+  it('cancels mid worktree add while only the folder claim exists', async () => {
     const slow = slowWorktreeAdd();
     const started = await startDurableCreation(PROJECT_PATH, { name: 'doomed', color: 'indigo' });
     await slow.reached;
-    dirs.add(agentPath('doomed')); // partial checkout
+    expect(dirs.has(agentPath('doomed'))).toBe(true);
 
     expect(await cancelDurableCreation(PROJECT_PATH, started.agentId)).toBe(true);
     expect(await started.done).toBe('cancelled');
@@ -571,6 +610,7 @@ describe('startDurableCreation (#2226)', () => {
     expect(await cancelled).toBe(true);
     off();
     expect(await listDurable(PROJECT_PATH)).toEqual([]);
+    expect(gitArgv()).toContainEqual(['worktree', 'remove', '--force', '--', agentPath('late')]);
     expect(dirs.has(agentPath('late'))).toBe(false);
     expect(branchDeletes()).toEqual([['branch', '-D', '--', 'late/standby']]);
   });
@@ -665,7 +705,7 @@ describe('helpers (#2224) created asynchronously', () => {
     expect(gitArgvBesidesExcludeLookup()).toEqual([]);
   });
 
-  it('disposes a failed creation and lets a new helper reuse the name after the base becomes available', async () => {
+  it.each([false, true])('disposes a failed creation and permits safe name reuse (late folder: %s)', async lateFolder => {
     const orch = await createDurable(PROJECT_PATH, 'orch', 'indigo', undefined, false);
     const base = 'd'.repeat(40);
     gitImpl = (args, opts, cb) => isResolve(args) && args.at(-1) === `${base}^{commit}`
@@ -673,11 +713,31 @@ describe('helpers (#2224) created asynchronously', () => {
     const params = { name: 'reusable', color: 'indigo', parentAgentId: orch.id, disposable: true, branchFrom: base };
     const failed = await startDurableCreation(PROJECT_PATH, params);
     expect(await failed.done).toBe('failed');
-    expect(await getDurableConfig(PROJECT_PATH, failed.agentId)).toMatchObject({
+    const record = await getDurableConfig(PROJECT_PATH, failed.agentId);
+    expect(record).toMatchObject({
       creation: { state: 'failed', reason: expect.stringContaining('local repository') },
     });
-    expect((await disposeHelper(PROJECT_PATH, failed.agentId, { expectedParentId: orch.id })).ok).toBe(true);
+    expect(record).not.toHaveProperty('worktreePath');
+    expect(record).not.toHaveProperty('branch');
+    expect(record?.creation).not.toHaveProperty('cleanupPending');
+    const folder = agentPath(params.name);
+    const looseFile = path.join(folder, 'notes.txt');
+    if (lateFolder) {
+      dirs.add(folder);
+      files.set(looseFile, 'work to preserve');
+    }
+    const callsBeforeDispose = gitArgvBesidesExcludeLookup();
+    expect(await disposeHelper(PROJECT_PATH, failed.agentId, { expectedParentId: orch.id })).toMatchObject({ ok: true });
+    expect(gitArgvBesidesExcludeLookup()).toEqual(callsBeforeDispose);
+    expect(fsp.rm).not.toHaveBeenCalled();
     gitImpl = defaultGit; // Explicit fixture acquisition; wake never performs it.
+    if (lateFolder) {
+      expect(dirs.has(folder)).toBe(true);
+      expect(files.get(looseFile)).toBe('work to preserve');
+      await expect(startDurableCreation(PROJECT_PATH, params)).rejects.toThrow(/left over from a removed agent/);
+      dirs.delete(folder); // Simulate the fixture folder being moved aside.
+      files.delete(looseFile);
+    }
     const replacement = await startDurableCreation(PROJECT_PATH, params);
     expect(await replacement.done).toBe('ready');
     expect(replacement.agentId).not.toBe(failed.agentId);
@@ -773,8 +833,25 @@ describe('interrupted creation recovery (#2226)', () => {
     createdAt: '2026-10-18T00:00:00.000Z',
     branchOwned: true,
     branchStartSha: SHA,
-    creation: { state: 'creating', startedAt: '2026-10-18T00:00:00.000Z', stage: 'config_created', folderOwned: true, owner: { pid: DEAD_PID, instanceId: 'gone' }, ...creation },
+    creation: { state: 'creating', startedAt: '2026-10-18T00:00:00.000Z', stage: 'config_created', folderOwned: true, folderIdentity: '1:2:3', owner: { pid: DEAD_PID, instanceId: 'gone' }, ...creation },
     ...overrides,
+  });
+
+  it('leaves a late interrupted creation intact and explains how to recheck it', async () => {
+    files.set(CONFIG_PATH, '[]');
+    await initializeDurableProject(PROJECT_PATH);
+    clearAgentConfigCache(PROJECT_PATH); // Project reload preserves the once-per-launch recovery check.
+    const record = creatingRecord();
+    const before = JSON.stringify([record]);
+    files.set(CONFIG_PATH, before);
+    dirs.add(agentPath('crashed'));
+
+    await expect(deleteDurable(PROJECT_PATH, record.id)).rejects.toThrow('restart Clubhouse');
+    await flushAgentConfig(PROJECT_PATH);
+    expect(files.get(CONFIG_PATH)).toBe(before);
+    expect(dirs.has(agentPath('crashed'))).toBe(true);
+    expect(fsp.rm).not.toHaveBeenCalled();
+    expect(branchDeletes()).toEqual([]);
   });
 
   it('refuses delete and unregister for a creating record owned by another live instance (#2247)', async () => {
@@ -805,7 +882,9 @@ describe('interrupted creation recovery (#2226)', () => {
     await flushAgentConfig(PROJECT_PATH);
     expect(diskAgents()).toEqual([]);
     expect(dirs.has(agentPath('crashed'))).toBe(false);
-    expect(branchDeletes()).toContainEqual(['branch', '-D', '--', 'crashed/standby']);
+    expect(branchDeletes()).toEqual([['branch', '-D', '--', 'crashed/standby']]);
+    expect(events).toEqual([expect.objectContaining({ agentId: record.id, stage: 'failed' })]);
+    expect(gitArgv().some(a => a[0] === 'worktree' && a[1] === 'remove')).toBe(false);
   });
 
   it('cleans up a creation a quit interrupted before the first list, and reports it failed', async () => {
@@ -819,7 +898,7 @@ describe('interrupted creation recovery (#2226)', () => {
     expect(listed.branch).toBeUndefined();
     expect(listed.creation).not.toHaveProperty('owner');
     expect(dirs.has(agentPath('crashed'))).toBe(false);
-    expect(gitArgv()).toContainEqual(['worktree', 'remove', '--force', '--', agentPath('crashed')]);
+    expect(gitArgv().some(a => a[0] === 'worktree' && a[1] === 'remove')).toBe(false);
     expect(gitArgv().some((a) => a[0] === 'worktree' && a[1] === 'prune')).toBe(false);
     expect(branchDeletes()).toEqual([['branch', '-D', '--', 'crashed/standby']]);
     expect(events).toEqual([expect.objectContaining({ agentId: 'durable_1_crash', stage: 'failed', reason: INTERRUPTED_CREATION_REASON })]);

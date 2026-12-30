@@ -8,12 +8,16 @@ import * as path from 'path';
 
 // Real git: disposal and the temporary worktrees in an agent's scratch folder (#5269).
 
-const base = vi.hoisted(() => ({ dir: '', locked: '' }));
+const base = vi.hoisted(() => ({ dir: '', locked: '', listed: (_dir: string, _inspecting: boolean): void => {} }));
 vi.mock('fs/promises', async original => {
   const actual = await original<typeof import('fs/promises')>();
   return { ...actual, unlink: async (file: fs.PathLike) => {
     if (base.locked && path.basename(String(file)) === 'busy.log') throw Object.assign(new Error(base.locked), { code: base.locked });
     return actual.unlink(file);
+  }, readdir: async (dir: string, options?: { withFileTypes: true }) => {
+    const entries = await actual.readdir(dir, options);
+    base.listed(dir, !!options?.withFileTypes);
+    return entries;
   } };
 });
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => base.dir }));
@@ -28,6 +32,8 @@ import { clearAgentConfigCache, deleteForce, deleteUnregister, disposeHelper, fl
 import { appLog } from './log-service';
 import { agentRegistry } from './agent-registry';
 import { agentScratchDir } from './agent-scratch';
+import { withDeleteReview, type DeleteReviewProgress } from './delete-review-guard';
+import { removeScratchWorktrees } from './agent-loss-checks';
 import { buildWildcardContext } from './agent-wildcards';
 import { replaceManagedWildcards } from '../../shared/wildcard-replacer';
 import { BUILTIN_TEXT } from './managed-agents/builtin-text';
@@ -67,6 +73,7 @@ beforeEach(async () => {
   vi.stubEnv('USERPROFILE', root);
   base.dir = path.join(root, 'base');
   base.locked = '';
+  base.listed = () => {};
   project = path.join(root, 'project');
   await copyGitFixture(project, { files: { 'README.md': 'README.md\n' }, message: 'add README.md' });
   const remote = path.join(root, 'remote.git');
@@ -135,6 +142,23 @@ describe('disposing a helper with temporary worktrees', () => {
     expect((await disposeHelper(project, HELPER)).ok).toBe(true);
     expect(listed()).toContain('running');
     expect(fs.existsSync(path.join(cwd, '.git'))).toBe(true);
+  });
+
+  it('preserves a clean scratch checkout and its sibling files when a quick agent uses a cwd alias', async ({ onTestFinished }) => {
+    const checkout = scratch('aliased');
+    const alias = path.join(root, 'checkout-alias');
+    fs.symlinkSync(checkout, alias, 'junction');
+    const log = path.join(agentScratchDir(HELPER)!, 'build.log');
+    fs.writeFileSync(log, 'kept');
+    const runId = 'quick_9_alias';
+    agentRegistry.register(runId, { projectPath: project, cwd: alias, orchestrator: 'claude-code', runtime: 'pty' });
+    onTestFinished(() => agentRegistry.untrack(runId));
+
+    expect((await disposeHelper(project, HELPER)).ok).toBe(true);
+    expect(agentRegistry.get(runId)?.cwd).toBe(alias);
+    expect(listed()).toContain('aliased');
+    expect(fs.readFileSync(path.join(alias, 'README.md'), 'utf8')).toBe('README.md\n');
+    expect(fs.readFileSync(log, 'utf8')).toBe('kept');
   });
 
   it('leaves files alone for unregister, which explicitly keeps files on disk', async () => {
@@ -313,6 +337,95 @@ describe('disposing a helper with temporary worktrees', () => {
     expect(checks.scratch).toEqual([{ path: real(dir), dirty: 0, unpushed: 1 }]);
     expect((await disposeHelper(project, HELPER)).ok).toBe(false);
     expect(fs.existsSync(dir)).toBe(true);
+  });
+});
+
+describe('a reviewed deletion whose approval lapses during scratch cleanup', () => {
+  let lapsed = false;
+  const progress = new Set<DeleteReviewProgress>();
+  beforeEach(() => { lapsed = false; progress.clear(); });
+  const reviewed = <T>(run: () => T) => withDeleteReview(async () => {}, run, undefined,
+    () => { if (lapsed) throw new Error('approval expired'); }, { force: false, progress });
+  const worktree = () => path.join(project, '.clubhouse', 'agents', 'helper-a');
+  const saved = async (): Promise<DurableAgentConfig[]> => {
+    await flushAllAgentConfigs();
+    return JSON.parse(fs.readFileSync(path.join(project, '.clubhouse', 'agents.json'), 'utf8'));
+  };
+
+  it.each(['during review', 'at submission'])('stops at the first temporary checkout if refused %s', async when => {
+    const paths = [scratch('one'), scratch('two')];
+    const [helper] = await saved();
+    const denial = new Error('approval expired');
+    const guard = vi.fn(async () => { if (when === 'during review') throw denial; });
+    const effect = vi.fn();
+    const check = vi.fn(() => { if (when === 'at submission') throw denial; });
+
+    await expect(withDeleteReview(guard, () => removeScratchWorktrees(project, helper), effect, check))
+      .rejects.toBe(denial);
+
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(check).toHaveBeenCalledTimes(when === 'at submission' ? 1 : 0);
+    expect(effect).not.toHaveBeenCalled();
+    for (const folder of paths) expect(fs.existsSync(folder)).toBe(true);
+  });
+
+  it('keeps the empty scratch folder, the worktree and the record', async () => {
+    const dir = agentScratchDir(HELPER)!;
+    const temporary = scratch('clean');
+    base.listed = (listing) => { if (listing === dir) lapsed = true; };
+
+    const result = await reviewed(() => disposeHelper(project, HELPER));
+
+    expect(result).toMatchObject({ ok: false, message: 'approval expired' });
+    expect(fs.existsSync(temporary)).toBe(false);
+    expect(fs.existsSync(dir)).toBe(true);
+    expect(fs.existsSync(worktree())).toBe(true);
+    expect([...progress]).toEqual(['scratch']);
+    expect((await saved())[0].disposedAt).toBeUndefined();
+  });
+
+  it('keeps the empty scratch folder when a run registers through an alias during the final listing', async ({ onTestFinished }) => {
+    const dir = agentScratchDir(HELPER)!;
+    const temporary = scratch('clean');
+    const alias = path.join(root, 'scratch-alias');
+    fs.symlinkSync(dir, alias, 'junction');
+    const [helper] = await saved();
+    const runId = 'quick_9_late';
+    onTestFinished(() => agentRegistry.untrack(runId));
+    base.listed = listing => {
+      if (listing === dir) agentRegistry.register(runId, { projectPath: project, cwd: alias, orchestrator: 'claude-code', runtime: 'pty' });
+    };
+    const effect = vi.fn();
+    await withDeleteReview(async () => {}, () => removeScratchWorktrees(project, helper), effect, undefined, { force: false, progress });
+
+    expect(agentRegistry.get(runId)?.cwd).toBe(alias);
+    expect(fs.existsSync(temporary)).toBe(false);
+    expect(fs.readdirSync(alias)).toEqual([]);
+    expect(effect).toHaveBeenCalledTimes(1);
+    expect([...progress]).toEqual(['scratch']);
+  });
+
+  it.each(['disposal', 'deletion'])('reports a failed %s, keeping the files not yet removed', async (operation) => {
+    const dir = agentScratchDir(HELPER)!;
+    fs.mkdirSync(dir, { recursive: true });
+    const log = path.join(dir, 'build.log');
+    fs.writeFileSync(log, 'kept');
+    base.listed = (listing, inspecting) => { if (listing === dir && !inspecting) lapsed = true; };
+
+    const result = await reviewed(() => (operation === 'disposal' ? disposeHelper : deleteForce)(project, HELPER));
+
+    expect(result).toMatchObject({ ok: false, message: 'approval expired' });
+    expect(fs.readFileSync(log, 'utf8')).toBe('kept');
+    // The record and worktree went while approval was current.
+    expect(fs.existsSync(worktree())).toBe(false);
+    expect((await saved()).filter((row) => !row.disposedAt)).toEqual([]);
+  });
+
+  it('removes all of it while approval stays current', async () => {
+    const temporary = scratch('clean');
+    expect((await reviewed(() => disposeHelper(project, HELPER))).ok).toBe(true);
+    expect(fs.existsSync(temporary)).toBe(false);
+    expect(fs.existsSync(agentScratchDir(HELPER)!)).toBe(false);
   });
 });
 

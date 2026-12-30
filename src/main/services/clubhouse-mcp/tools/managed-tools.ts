@@ -447,7 +447,10 @@ export function describeDeleteCall(args: Record<string, unknown>): string {
   const helpers = args.helpers === 'dispose'
     ? `Its helpers, and theirs, are disposed with their worktrees and branches${force ? ', even with uncommitted or unpushed work' : ', unless any has uncommitted or unpushed work'}.`
     : args.helpers === 'keep' ? 'Its helpers stay as ordinary agents.' : 'If it has helpers, nothing is deleted.';
-  return `Delete ${agent}${project}. It is stopped if it is running, and so are quick agents running in its worktree. ${worktree} ${helpers}`;
+  const stop = args.worktree === 'keep'
+    ? 'It is stopped if it is running. Quick agents keep running.'
+    : 'It is stopped if it is running, and so are quick agents running in its worktree.';
+  return `Delete ${agent}${project}. ${stop} ${worktree} ${helpers}`;
 }
 
 function deletedFacts(name: string, worktree: string, result: AgentDeleteResult): Record<string, unknown> {
@@ -1217,7 +1220,7 @@ export function registerManagedTools(): void {
     'Delete a durable agent. Nothing is shown to the user to confirm: the call says what happens, and a refusal changes nothing and says why. '
       + 'helpers (needed when it has any, in any project): dispose removes their worktrees and branches, helpers of helpers too, and stops if any has uncommitted or unpushed work; keep makes them ordinary agents. '
       + 'worktree: delete removes its worktree and branch, and stops if it has uncommitted or unpushed work; keep only removes it from Clubhouse and leaves its files on disk. '
-      + 'force: true goes ahead despite uncommitted or unpushed work in its worktree and its helpers\' worktrees; a check that couldn\'t run still stops it. Quick agents running in its worktree are stopped. Never yourself or the Dispatcher.',
+      + 'force: true goes ahead despite uncommitted or unpushed work in its worktree and its helpers\' worktrees; a check that couldn\'t run still stops it. Quick agents running in its worktree are stopped only when the worktree is removed. Never yourself or the Dispatcher.',
     {
       project: PROJECT,
       agent: AGENT,

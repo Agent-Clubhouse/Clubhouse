@@ -9,6 +9,7 @@ import { logFailure } from './log-failure';
 import { forgetAutoHelper } from './helper-auto-state';
 import { projectKey } from './agent-ids';
 import { clearHelperLink, readAgents, writeAgents } from './agent-config-store';
+import { assertDeleteReview, assertDeleteReviewRecords, hasDeleteReview, noteDeleteReviewEffect, noteDeleteReviewProgress } from './delete-review-guard';
 
 /**
  * Release the live helpers of a deleted agent so none is left pointing at a
@@ -51,7 +52,9 @@ function releaseHelpers(
 /**
  * The cross-project half of releaseHelpersOf (#2511): release the live direct
  * helpers of a deleted agent that live in other projects. Best-effort: a
- * project that can't be written is logged and left as it is.
+ * project that can't be written is logged and left as it is. In a reviewed
+ * delete each helper is checked first, and a refusal is thrown: nothing more
+ * is released.
  */
 export async function releaseForeignHelpersOf(projectPath: string, deletedId: string): Promise<void> {
   const { listHelpersEverywhere } = await import('./helper-index');
@@ -63,15 +66,33 @@ export async function releaseForeignHelpersOf(projectPath: string, deletedId: st
     ids.add(config.id);
     byProject.set(helperPath, ids);
   }
+  const reviewed = hasDeleteReview();
   for (const [helperPath, ids] of byProject) {
+    // A helper left behind stays linked to a parent that is gone and can be released by hand.
+    const failed = (err: unknown) => logFailure('core:agent-config', 'Failed to release helpers in another project', err, { deletedId, helperProject: helperPath });
+    // The review checks stay outside the catches, so a refusal ends the delete.
+    if (reviewed) for (const id of ids) await assertDeleteReview(helperPath, id);
+    let agents: DurableAgentConfig[];
+    try {
+      agents = await readAgents(helperPath);
+    } catch (err) {
+      // telemetry-exempt: logged by `failed`.
+      failed(err);
+      continue;
+    }
+    // Approval can lapse during the read. Nothing is awaited between this and the write.
+    if (reviewed) {
+      assertDeleteReviewRecords(helperPath, agents, { release: [...ids] });
+      noteDeleteReviewEffect();
+    }
     try {
       const released: string[] = [];
-      const agents = await readAgents(helperPath);
       await writeAgents(helperPath, releaseHelpers(agents, deletedId, (agent) => ids.has(agent.id), released));
+      if (released.length) noteDeleteReviewProgress('released');
       helpersEnded(released);
     } catch (err) {
-      // telemetry-exempt: logged; the helper stays linked to a parent that is gone and can be released by hand.
-      logFailure('core:agent-config', 'Failed to release helpers in another project', err, { deletedId, helperProject: helperPath });
+      // telemetry-exempt: logged by `failed`.
+      failed(err);
     }
   }
 }

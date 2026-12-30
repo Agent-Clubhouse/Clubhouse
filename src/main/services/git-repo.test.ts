@@ -29,7 +29,30 @@ describe('repository identity', () => {
     expect(await findGitCommonDir(cwd)).toBe(canonical);
     expect(realpath).toHaveBeenCalledWith(common);
     expect(await findGitCommonDir(path.resolve('linked'))).toBe(canonical);
-    expect(probe).toHaveBeenLastCalledWith(['rev-parse', '--git-common-dir'], path.resolve('linked'), 'other');
+    expect(probe).toHaveBeenLastCalledWith(['rev-parse', '--git-common-dir'], path.resolve('linked'), 'other', false, false, undefined);
+  });
+
+  it('discovers the selected repository independently of inherited Git overrides when requested', async () => {
+    vi.stubEnv('GIT_DIR', '/fixture/other/.git');
+    vi.stubEnv('GIT_WORK_TREE', '/fixture/other');
+    vi.stubEnv('GIT_CONFIG_COUNT', '1');
+    vi.stubEnv('GIT_CONFIG_KEY_0', 'core.bare');
+    vi.stubEnv('GIT_CONFIG_VALUE_0', 'true');
+    vi.stubEnv('CLUBHOUSE_TEST_PROJECT_ENV', 'preserved');
+    try {
+      vi.spyOn(fs.promises, 'realpath').mockResolvedValue(path.resolve('canonical', '.git'));
+      probe.mockResolvedValueOnce('../.git');
+      expect(await findGitCommonDir(cwd, true)).toBe(path.resolve('canonical', '.git'));
+      const call = probe.mock.lastCall!;
+      expect(call.slice(0, 5)).toEqual([['rev-parse', '--git-common-dir'], cwd, 'other', false, false]);
+      const env = call[5];
+      expect(env).toMatchObject({ LC_ALL: 'C', CLUBHOUSE_TEST_PROJECT_ENV: 'preserved' });
+      for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0']) {
+        expect(env).not.toHaveProperty(key);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('falls back to the resolved path only if git actually reported a directory', async () => {
@@ -66,7 +89,7 @@ describe('repository identity', () => {
   it('trims status output and preserves the detached HEAD sentinel only for git info', async () => {
     exec.mockResolvedValueOnce('true\r\n').mockResolvedValueOnce('true\r\nHEAD\r\n').mockResolvedValueOnce('false\nmain');
     expect(await probeGitRepo(cwd, true)).toEqual({ inside: true });
-    expect(exec).toHaveBeenCalledWith(['rev-parse', '--is-inside-work-tree'], cwd, undefined, 'other', undefined, false, true);
+    expect(exec).toHaveBeenCalledWith(['rev-parse', '--is-inside-work-tree'], cwd, undefined, 'other', undefined, false, true, undefined);
     expect(await readWorkTreeBranch(cwd)).toBe('HEAD');
     expect(await readWorkTreeBranch(cwd)).toBeNull();
     probe.mockResolvedValueOnce('HEAD');

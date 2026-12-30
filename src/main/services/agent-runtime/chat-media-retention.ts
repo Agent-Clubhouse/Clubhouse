@@ -24,7 +24,9 @@ import * as path from 'path';
 import { isMediaRef } from '../../../shared/chat';
 import { agentMediaDir, chatTranscriptRoot, isRemovableAgentFolder } from './chat-transcript';
 import { appLog } from '../log-service';
+import { noteDeleteReviewProgress } from '../delete-review-guard';
 import { logFailure } from '../log-failure';
+import { lstatSync } from 'node:fs';
 
 export const CHAT_MEDIA_TOTAL_CAP_BYTES = 1024 * 1024 * 1024;
 /** Pruning goes below the cap so it doesn't run again after every new image. */
@@ -131,14 +133,22 @@ export async function touchChatMedia(file: string): Promise<boolean> {
 }
 
 /** Remove a deleted agent's media. Its transcripts go with removeAgentTranscripts. */
-export async function removeAgentChatMedia(agentId: string): Promise<void> {
+export async function removeAgentChatMedia(agentId: string, check?: () => void): Promise<void> {
+  let reviewRefused = false;
   try {
     if (!await isRemovableAgentFolder(agentId)) {
       appLog('core:chat', 'warn', 'Not removing chat media: the agent id isn\'t a plain name, or its folder isn\'t an ordinary folder', { meta: { agentId } });
       return;
     }
-    await fsp.rm(agentMediaDir(agentId), { recursive: true, force: true, maxRetries: 3 });
+    const dir = agentMediaDir(agentId);
+    // A successful forced rm of an absent folder isn't an effect.
+    const present = !check || lstatSync(dir, { throwIfNoEntry: false });
+    try { check?.(); } catch (error) { reviewRefused = true; throw error; }
+    if (!present) return;
+    await fsp.rm(dir, { recursive: true, force: true, maxRetries: 3 });
+    if (check) noteDeleteReviewProgress('media');
   } catch (error) {
+    if (reviewRefused) throw error;
     // telemetry-exempt: best-effort cleanup; the size cap removes it later.
     logFailure('core:chat', 'Could not remove a deleted agent\'s chat media', error, { agentId });
   }

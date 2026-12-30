@@ -42,11 +42,17 @@
  * write. A wrong "ours" here would let a dispose delete work.
  */
 import { execFile } from 'child_process';
+import { randomUUID } from 'crypto';
+import { projectGitEnv } from './project-git-env';
 import * as fsp from 'fs/promises';
+import * as path from 'path';
 import { appLog } from './log-service';
 import {
-  DELIVERED_FILES, assertSameWorktree, readDeliveredFiles, saveDeliveredFiles, sha256, witnessWorktree, type DeliveredFile,
+  DELIVERED_FILES, assertSameWorktree, readDeliveredFiles, saveDeliveredFiles, sha256, witnessWorktree,
+  type DeliveredFile, type DeliveryUpdate, type WholeFileDelivery,
 } from './clubhouse-delivered-files';
+import { sameExactFileIdentity } from '../util/exact-file-identity';
+import { orIfMissing } from '../util/missing-file';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
 import { mcpServerToToml } from './toml-utils';
 import { readOnlyWorktreeFile, type WorktreeFile } from './read-only-worktree-file';
@@ -100,7 +106,7 @@ const STATUS_MAX_BUFFER = 64 * 1024 * 1024;
 
 function git(args: string[], cwd: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd, encoding: 'utf-8', maxBuffer: STATUS_MAX_BUFFER }, (error, stdout) => {
+    execFile('git', args, { cwd, env: projectGitEnv(), encoding: 'utf-8', maxBuffer: STATUS_MAX_BUFFER }, (error, stdout) => {
       if (error) reject(error);
       else resolve(stdout);
     });
@@ -334,11 +340,37 @@ function matchesDelivered(delivered: DeliveredFile, bytes: Buffer): boolean {
   return text !== null && configDigest(text) === delivered.sha256;
 }
 
+/** An ordinary file's exact contents and permissions, or verified absence. */
+async function readPlainConfig(root: string, rel: string): Promise<WholeFileDelivery | 'missing' | undefined> {
+  const file = path.join(root, rel);
+  const stat = () => orIfMissing(fsp.lstat(file, { bigint: true }), null);
+  try {
+    const before = await stat();
+    if (before && (!before.isFile() || before.nlink !== 1n || (before.mode & 0o7111n) !== 0n)) return;
+    const read = await readOnlyWorktreeFile(root, rel, MAX_OWNED_FILE_BYTES, { strictMissing: true });
+    if (!before && read.state === 'missing') return 'missing';
+    if (!before || read.state !== 'ok' || read.mode !== '100644') return;
+    const after = await stat();
+    if (!after || !sameExactFileIdentity(before, after) || after.birthtimeNs !== before.birthtimeNs
+      || after.ctimeNs !== before.ctimeNs || after.mtimeNs !== before.mtimeNs || after.mode !== before.mode
+      || after.nlink !== before.nlink || after.size !== before.size || after.size !== BigInt(read.bytes.length)) return;
+    return { sha256: sha256(read.bytes), mode: Number(after.mode & 0o7777n) };
+  } catch {
+    // telemetry-exempt: unavailable evidence leaves the config unverified for plain-folder removal
+    return;
+  }
+}
+
+function samePlainConfig(a: WholeFileDelivery | 'missing' | undefined, b: WholeFileDelivery | 'missing' | undefined): boolean {
+  if (a === 'missing' || b === 'missing') return a === b;
+  return !!a && !!b && a.sha256 === b.sha256 && a.mode === b.mode;
+}
+
 /** A delivery under way into one worktree. */
 export interface ClubhouseDelivery {
   /** Call just before writing: throws when the folder has been replaced since the delivery began. */
   verify(): Promise<void>;
-  /** Record `content`, just written by Clubhouse over `rel`, so an untouched copy doesn't read as uncommitted work. */
+  /** Record `content`, just written in full by Clubhouse over `rel`. */
   record(rel: string, content: string): Promise<void>;
 }
 
@@ -360,15 +392,47 @@ export async function beginClubhouseDelivery(worktree: string, rels: string[]): 
   }
   if (!witness) throw new Error('The agent folder could not be found.');
   const bound = witness;
-  if (delivered.length) await saveDeliveredFiles(bound, delivered.map((rel): [string, null] => [rel, null]));
-  else await readDeliveredFiles(worktree);
+  const plainConfigs = bound.identity?.endsWith(':none') ? delivered.filter(rel => DELIVERED_FILES.get(rel) === 'config') : [];
+  const attempt = plainConfigs.length ? randomUUID() : undefined;
+  const ownedBefore = new Map<string, WholeFileDelivery | 'missing'>();
+  if (delivered.length) {
+    const previous = await saveDeliveredFiles(bound, delivered.map((rel): DeliveryUpdate => [rel, null,
+      attempt && plainConfigs.includes(rel) ? { begin: attempt } : undefined,
+    ]));
+    for (const rel of plainConfigs) {
+      // An existing config needs its own exact proof even if this write would replace it whole.
+      const observed = await readPlainConfig(bound.real, rel);
+      if (observed && (observed === 'missing' || samePlainConfig(observed, previous.get(rel)?.wholeFile))) ownedBefore.set(rel, observed);
+    }
+  } else await readDeliveredFiles(worktree);
   return {
-    verify: () => assertSameWorktree(bound, worktree),
+    async verify(): Promise<void> {
+      await assertSameWorktree(bound, worktree);
+      if (ownedBefore.size === 0) return;
+      for (const [rel, before] of ownedBefore) {
+        if (!samePlainConfig(await readPlainConfig(bound.real, rel), before)) ownedBefore.delete(rel);
+      }
+      await assertSameWorktree(bound, worktree);
+    },
     async record(rel: string, content: string): Promise<void> {
       const kind = DELIVERED_FILES.get(rel);
       if (!kind || !delivered.includes(rel)) return;
       try {
-        await saveDeliveredFiles(bound, [[rel, kind === 'config' ? configDigest(content) : sha256(content)]]);
+        const hash = kind === 'config' ? configDigest(content) : sha256(content);
+        if (attempt && plainConfigs.includes(rel)) {
+          let wholeFile: WholeFileDelivery | undefined;
+          const before = ownedBefore.get(rel);
+          ownedBefore.delete(rel);
+          if (hash !== null && before) {
+            await assertSameWorktree(bound, worktree);
+            const after = await readPlainConfig(bound.real, rel);
+            if (after && after !== 'missing' && after.sha256 === sha256(content)
+              && (before === 'missing' || after.mode === before.mode)) wholeFile = after;
+          }
+          await saveDeliveredFiles(bound, [[rel, hash, { finish: attempt, wholeFile }]]);
+        } else {
+          await saveDeliveredFiles(bound, [[rel, hash]]);
+        }
       } catch (err) {
         // telemetry-exempt: logged; the entry stays unverified, so the file counts as work
         appLog('core:managed', 'warn', 'Could not record a delivered file; it will count as uncommitted work', {
@@ -452,7 +516,7 @@ export function isWrittenStatus(status: string): boolean {
 /** The blob's bytes, or null when it is too large to compare. */
 function blob(cwd: string, oid: string): Promise<Buffer | null> {
   return new Promise((resolve, reject) => {
-    execFile('git', ['cat-file', 'blob', oid], { cwd, encoding: 'buffer', maxBuffer: MAX_OWNED_FILE_BYTES }, (error, stdout) => {
+    execFile('git', ['cat-file', 'blob', oid], { cwd, env: projectGitEnv(), encoding: 'buffer', maxBuffer: MAX_OWNED_FILE_BYTES }, (error, stdout) => {
       if (!error) resolve(stdout);
       else if ((error as { code?: unknown }).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') resolve(null);
       else reject(error);

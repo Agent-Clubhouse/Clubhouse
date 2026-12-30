@@ -314,14 +314,18 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
           // is gone, even one still shown as creating: its creation rolled back (#3246).
           .filter((agent) => before.has(agent.id) && !live.has(agent.id) && !isCreatingPlaceholderId(agent.id))
           .map((agent) => agent.id);
-        // A deleted agent's quick agents go with it, as the delete dialog removes them;
-        // main stops them when it deletes (delete_agent, #3182).
+        // A membership change doesn't prove that a quick run exited. In particular,
+        // removing only the parent's listing leaves its checkout and quick runs alone.
         const deleted = new Set(removed);
-        removed = [...removed, ...Object.values(s.agents)
-          .filter((agent) => agent.kind === 'quick' && !!agent.parentAgentId && deleted.has(agent.parentAgentId))
-          .map((agent) => agent.id)];
+        const detached: Agent[] = [];
+        for (const child of Object.values(s.agents)) {
+          if (child.kind !== 'quick' || child.projectId !== projectId || !child.parentAgentId || !deleted.has(child.parentAgentId)) continue;
+          if (child.status === 'running' || child.status === 'spawning' || child.status === 'waking') detached.push(child);
+          else removed.push(child.id);
+        }
         const base = removeAgentsFromState(s, removed);
         let agents = base.agents ?? s.agents;
+        for (const child of detached) agents[child.id] = { ...child, ...parentLinkFields(undefined) };
         let changed = false;
         for (const config of live.values()) {
           if (agents[config.id]) {

@@ -31,7 +31,8 @@
  */
 
 import * as agentConfig from './agent-config';
-import { noteDeleteReviewEffect } from './delete-review-guard';
+import { assertDeleteReview, assertDeleteReviewCurrent, hasDeleteReview, noteDeleteReviewEffect, noteDeleteReviewProgress } from './delete-review-guard';
+import { RemoteManagementAuthorityError } from './remote-management-authority';
 import { isAgentRunning, killAgent } from './agent-system';
 import { agentRegistry } from './agent-registry';
 import { OrchestratorNotFoundError } from './agent-errors';
@@ -402,12 +403,37 @@ export async function settleHelpers(
   if (!preview.ok) return preview;
   // Stop running helpers so none holds its worktree open (EBUSY on Windows).
   for (const { projectPath: helperPath, config: helper } of await listHelpersEverywhere(projectPath, agentId, { recursive: true })) {
-    if (isAgentRunning(helper.id)) {
+    if (!isAgentRunning(helper.id)) continue;
+    if (hasDeleteReview()) await stopReviewedHelper(helperPath, helper);
+    else {
       noteDeleteReviewEffect();
       await killAgent(helper.id, helperPath, undefined, 'user', { waitForExit: true });
     }
   }
   return agentConfig.resolveHelpersForDelete(projectPath, agentId, 'dispose', { force });
+}
+
+/**
+ * A reviewed delete stops only a helper the person approved, as they saw it.
+ * The approval is asked again wherever the stop has waited, and a stop that
+ * fails ends the delete.
+ */
+async function stopReviewedHelper(projectPath: string, helper: DurableAgentConfig): Promise<void> {
+  await assertDeleteReview(projectPath, helper.id);
+  if (!isAgentRunning(helper.id)) return;
+  let refused = false;
+  const beforeStop = () => {
+    try { assertDeleteReviewCurrent(); } catch (err) { refused = true; throw err; }
+  };
+  noteDeleteReviewEffect();
+  try {
+    await killAgent(helper.id, projectPath, undefined, 'user', { waitForExit: true, throwOnFailure: true, beforeStop });
+    noteDeleteReviewProgress('helperStopped');
+  } catch (err) {
+    if (refused || err instanceof RemoteManagementAuthorityError) throw err;
+    // telemetry-exempt: killAgent logged it. Its text can carry paths, so it stays out of the receipt.
+    throw new Error(`${helper.name} couldn't be stopped, so nothing more was deleted.`);
+  }
 }
 
 /**

@@ -38,6 +38,7 @@ import { randomUUID } from 'crypto';
 import type { ChangeStatus, ChangedFile, RevertResult } from '../../../shared/chat-checkpoints';
 import { errorText } from '../../../shared/error-text';
 import { keyedSerialQueue } from '../../util/serial-queue';
+import { projectGitEnv } from '../project-git-env';
 import { cleanInheritedEnv, cleanSpawnEnv } from '../../util/shell';
 import {
   MAX_SESSION_CONFIG_BYTES,
@@ -77,13 +78,9 @@ type SanitizedIndexOp =
   | { kind: 'replace-oid'; path: string; mode: string; oid: string }
   | { kind: 'replace-text'; path: string; mode: string; content: string };
 
-/** Inherited, these would point git at another repository, index or object store than the folder it runs in. */
-const REPOSITORY_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES'];
-
 /** The environment git runs in here, with `extra` on top. */
 export function gitEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  const env = cleanInheritedEnv({ ...process.env });
-  for (const name of REPOSITORY_ENV) delete env[name];
+  const env = cleanInheritedEnv(projectGitEnv());
   // English messages: some failures are recognised by their text.
   return cleanSpawnEnv({ ...env, ...extra, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' });
 }

@@ -1,3 +1,4 @@
+import { agentFolderKind } from './agent-folder-review';
 /**
  * Saving an agent's work as a patch file before the agent is deleted. The patch is proven to hold everything
  * in the worktree, and that is checked again right before each removal; otherwise nothing is deleted.
@@ -61,6 +62,7 @@ async function captureSavePatchSource(projectPath: string, agentId: string, expe
   if (isDurableCreationActive(agentId)) throw new SavePatchError('creation_in_progress');
   const agent = (await readAgentsEntry(projectPath)).agentsById.get(agentId);
   if (!agent?.worktreePath || isDisposedAgent(agent) || agent.creation?.state === 'creating') throw new SavePatchError('finished_worktree_required');
+  if (agent.creation?.cleanupPending || await agentFolderKind(projectPath, agent) !== 'git') throw new SavePatchError('finished_worktree_required');
   const root = agent.worktreePath, record = JSON.stringify(agent);
   let retired = false;
   const check = (row: DurableAgentConfig | null | undefined = configCache.get(projectPath)?.agentsById.get(agentId)) => {
@@ -76,7 +78,8 @@ async function captureSavePatchSource(projectPath: string, agentId: string, expe
   const { listHelpersEverywhere } = await import('./helper-index');
   if ((await listHelpersEverywhere(projectPath, agentId)).length > 0) throw new SavePatchError('has_helpers');
   // A repository of its own at that path would go with all its commits.
-  if (await sharedGitDir(projectPath) !== await sharedGitDir(root)) throw new SavePatchError('worktree_replaced');
+  const gitRoot = agent.controllerHelper && agent.targetProjectPath ? agent.targetProjectPath : projectPath;
+  if (await sharedGitDir(gitRoot) !== await sharedGitDir(root)) throw new SavePatchError('worktree_replaced');
   const head = await worktreeHead(root);
   if (head.ref !== (agent.branch ? `refs/heads/${agent.branch}` : 'HEAD')) throw new SavePatchError('other_branch');
   const base = await patchBase(root, agent.branch, agent.branchStartSha);

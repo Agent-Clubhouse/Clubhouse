@@ -172,7 +172,9 @@ describe.each(['dev', 'ino'] as const)('synthetic exact %s at consumers', differ
         if (args[0] === 'worktree' && args[1] === 'add') { worktreeAdds++; destination = args[3]; throw new Error('fixture reached worktree boundary'); } return ''; },
     }, async () => {
       const handle = await beginDurableCreation(f.root, { name: 'fixture', color: 'blue' });
-      await expect(handle.done).rejects.toThrow(changed ? 'parent changed' : 'fixture reached worktree boundary');
+      // Count the actual add below. Git's raw error can include private paths and must stay out of the refusal.
+      await expect(handle.done).rejects.toThrow(changed ? 'parent changed' : 'Git refused to add the worktree.');
+      if (!changed) await expect(handle.done).rejects.not.toThrow('fixture reached worktree boundary');
     });
     expect(f.observed).toBe(true); expect(worktreeAdds).toBe(changed ? 0 : 1);
     if (!changed) expect(fs.statSync(destination).isDirectory()).toBe(true);

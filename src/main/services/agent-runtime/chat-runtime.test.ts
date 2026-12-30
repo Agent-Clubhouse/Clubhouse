@@ -6529,6 +6529,32 @@ describe('ChatAgentRuntime', () => {
     } finally { await runtime.stop(); }
   });
 
+  it.each([true, false])('keeps the session if stop approval expires during Clear (throwOnFailure %s)', async loud => {
+    const driver = new FakeChatDriver();
+    const { runtime, onEnded } = makeRuntime(driver);
+    await runtime.start();
+    const original = driver.last;
+    let reject!: (error: Error) => void;
+    const close = vi.spyOn(original, 'close').mockReturnValueOnce(new Promise<void>((_, fail) => { reject = fail; }));
+    const clearing = expect(runtime.clearContext()).rejects.toThrow('clear failed');
+    let current = true;
+    const expired = new Error('approval expired');
+    const stopping = runtime.stop({ throwOnFailure: loud, beforeStop: () => { if (!current) throw expired; } });
+    current = false;
+    reject(new Error('clear failed'));
+    await Promise.all([clearing, expect(stopping).rejects.toBe(expired)]);
+    try {
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(original.closed).toBe(false);
+      expect(runtime.isRunning()).toBe(true);
+      expect(onEnded).not.toHaveBeenCalled();
+      await runtime.sendMessage('continue', { source: 'user' });
+      expect(original.sent).toHaveLength(1);
+    } finally { await runtime.stop({ throwOnFailure: true, beforeStop: () => {} }); }
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(onEnded).toHaveBeenCalledExactlyOnceWith('stopped', 0);
+  });
+
   it('lets a concurrent stop close the driver after a rejected clear close (#5580)', async () => {
     const driver = new FakeChatDriver();
     const { runtime, onEnded } = makeRuntime(driver);

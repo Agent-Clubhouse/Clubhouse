@@ -8,6 +8,7 @@
  * ignored (they have no local edit to lose).
  */
 import { execFile, spawn } from 'child_process';
+import { projectGitEnv } from './project-git-env';
 import { createHash } from 'crypto';
 import { constants, type Stats } from 'fs';
 import * as fsp from 'fs/promises';
@@ -37,7 +38,7 @@ const HASH_OBJECT_TIMEOUT_MS = 30_000;
 
 function gitText(args: string[], cwd: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd, encoding: 'utf-8', maxBuffer: LS_FILES_MAX_BUFFER, windowsHide: true }, (error, stdout) => {
+    execFile('git', args, { cwd, env: projectGitEnv(), encoding: 'utf-8', maxBuffer: LS_FILES_MAX_BUFFER, windowsHide: true }, (error, stdout) => {
       if (error) reject(error);
       else resolve(stdout);
     });
@@ -156,6 +157,7 @@ async function rawBlobOidFromHandle(handle: fsp.FileHandle, expectedSize: number
 async function gitNormalizedBlobOid(cwd: string, rel: string, handle: fsp.FileHandle): Promise<string | null> {
   const child = spawn('git', ['hash-object', '--stdin', `--path=${rel}`], {
     cwd,
+    env: projectGitEnv(),
     stdio: ['pipe', 'pipe', 'ignore'],
     windowsHide: true,
     timeout: HASH_OBJECT_TIMEOUT_MS,

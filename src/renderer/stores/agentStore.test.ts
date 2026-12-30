@@ -1316,19 +1316,24 @@ describe('agentStore', () => {
       expect(Object.keys(getState().agents).sort()).toEqual(['kept', 'other_project', 'quick']);
     });
 
-    it('drops a deleted agent\'s quick agents with it, and keeps other quick agents (#3182)', async () => {
+    it('detaches live quick agents and prunes only finished children when a parent disappears (#3182)', async () => {
       seedAgent({ id: 'kept', projectId: 'proj_1', status: 'sleeping', kind: 'durable' });
       seedAgent({ id: 'deleted', projectId: 'proj_1', status: 'running', kind: 'durable' });
       seedAgent({ id: 'quick_of_deleted', projectId: 'proj_1', status: 'running', kind: 'quick', parentAgentId: 'deleted' });
       seedAgent({ id: 'quick_of_kept', projectId: 'proj_1', status: 'running', kind: 'quick', parentAgentId: 'kept' });
       seedAgent({ id: 'quick_alone', projectId: 'proj_1', status: 'running', kind: 'quick' });
+      seedAgent({ id: 'quick_finished', projectId: 'proj_1', status: 'sleeping', kind: 'quick', parentAgentId: 'deleted' });
       useAgentStore.setState({ activeAgentId: 'quick_of_deleted' });
       vi.mocked(window.clubhouse.agent.listDurable).mockResolvedValue([config('kept')]);
 
       await getState().syncDurableMembership('proj_1', '/project');
 
-      expect(Object.keys(getState().agents).sort()).toEqual(['kept', 'quick_alone', 'quick_of_kept']);
-      expect(getState().activeAgentId).toBeNull();
+      expect(Object.keys(getState().agents).sort()).toEqual(['kept', 'quick_alone', 'quick_of_deleted', 'quick_of_kept']);
+      expect(getState().agents.quick_of_deleted.status).toBe('running');
+      expect(getState().agents.quick_of_deleted.parentAgentId).toBeUndefined();
+      expect(getState().agents.quick_of_kept.parentAgentId).toBe('kept');
+      expect(getState().activeAgentId).toBe('quick_of_deleted');
+      expect(window.clubhouse.agent.killAgent).not.toHaveBeenCalled();
     });
 
     it("keeps a creating placeholder and an agent added while the list was read", async () => {
@@ -1657,7 +1662,20 @@ describe('agentStore', () => {
       expect(window.clubhouse.agent.deleteAgent).toHaveBeenCalledWith(projectPath, 'target', 'force', undefined);
     });
 
-    it.each(['commit-push', 'cleanup-branch', 'save-patch', 'force', 'unregister'] as const)('%s stops and removes child quick agents only after main accepts deletion', async mode => {
+    it.each(['running', 'spawning', 'waking'] as const)('leaves a %s quick agent visible when keeping the files', async status => {
+      seedAgent({ id: 'live', projectId: 'proj_1', status, kind: 'quick', parentAgentId: 'target', runCwd: '/tmp/work' });
+      seedAgent({ id: 'done', projectId: 'proj_1', status: 'sleeping', kind: 'quick', parentAgentId: 'target' });
+      useAgentStore.setState({ activeAgentId: 'live' });
+      expect((await getState().executeDelete('target', 'unregister', projectPath)).ok).toBe(true);
+      expect(window.clubhouse.agent.killAgent).not.toHaveBeenCalled();
+      expect(getState().agents.target).toBeUndefined();
+      expect(getState().agents.done).toBeUndefined();
+      expect(getState().agents.live).toMatchObject({ status, runCwd: '/tmp/work' });
+      expect(getState().agents.live.parentAgentId).toBeUndefined();
+      expect(getState().activeAgentId).toBe('live');
+    });
+
+    it.each(['commit-push', 'cleanup-branch', 'save-patch', 'force'] as const)('%s stops and removes child quick agents only after main accepts deletion', async mode => {
       seedAgent({ id: 'child_1', projectId: 'proj_1', status: 'running', kind: 'quick', parentAgentId: 'target' });
       seedAgent({ id: 'child_2', projectId: 'proj_1', status: 'sleeping', kind: 'quick', parentAgentId: 'target' });
       vi.mocked(window.clubhouse.agent.deleteAgent).mockImplementationOnce(async () => {

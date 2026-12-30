@@ -3,10 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
+import { withDeleteReview, type DeleteReviewProgress } from '../delete-review-guard';
 import * as path from 'path';
 import { CHAT_CONTRACT_VERSION, type ChatEvent } from '../../../shared/chat';
 
-const m = vi.hoisted(() => ({ root: '', rm: undefined as undefined | (() => never) }));
+const m = vi.hoisted(() => ({
+  root: '',
+  afterLstat: undefined as undefined | ((file: string) => void),
+  rm: undefined as undefined | ((file: string) => void),
+}));
 vi.mock('electron', () => ({ app: { getPath: () => m.root } }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('fs', async original => {
@@ -15,7 +20,18 @@ vi.mock('fs', async original => {
 });
 vi.mock('fs/promises', async (importActual) => {
   const actual = await importActual<typeof import('fs/promises')>();
-  return { ...actual, rm: async (...args: Parameters<typeof actual.rm>) => { m.rm?.(); return actual.rm(...args); } };
+  return {
+    ...actual,
+    lstat: async (...args: Parameters<typeof actual.lstat>) => {
+      const stat = await actual.lstat(...args);
+      m.afterLstat?.(String(args[0]));
+      return stat;
+    },
+    rm: async (...args: Parameters<typeof actual.rm>) => {
+      m.rm?.(String(args[0]));
+      return actual.rm(...args);
+    },
+  };
 });
 
 import {
@@ -33,6 +49,7 @@ const linkFolder = (target: string, link: string) => fs.symlinkSync(target, link
 
 let outside = '';
 beforeEach(() => {
+  m.afterLstat = undefined;
   m.rm = undefined;
   m.root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'transcript-removal-')));
   outside = path.join(m.root, 'outside');
@@ -43,6 +60,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  m.afterLstat = undefined;
   m.rm = undefined;
   resetTranscriptCache();
   fs.rmSync(m.root, { recursive: true, force: true });
@@ -90,6 +108,79 @@ describe('removeAgentTranscripts', () => {
     expect(fs.existsSync(transcriptPath(ID, 's1'))).toBe(false);
   });
 
+  it('checks each inspected entry immediately before requesting its removal', async () => {
+    await appendChatEvent(state(1));
+    const legacy = transcriptPath(ID);
+    fs.writeFileSync(legacy, 'legacy\n');
+    let inspected: string | undefined;
+    let checked: string | undefined;
+    const requests: Array<[string, string | undefined]> = [];
+    m.afterLstat = (file) => { inspected = file; };
+    m.rm = (file) => { requests.push([file, checked]); };
+
+    await removeAgentTranscripts(ID, () => {
+      checked = inspected;
+      queueMicrotask(() => { checked = undefined; });
+    });
+
+    expect(requests).toEqual([[folder(ID), folder(ID)], [legacy, legacy]]);
+    expect(fs.existsSync(folder(ID))).toBe(false);
+    expect(fs.existsSync(legacy)).toBe(false);
+  });
+
+  it.each([
+    ['queued writes', 0],
+    ['the first folder inspection', 1],
+    ['the final folder inspection', 2],
+  ] as const)('keeps transcripts writable when the review expires during %s', async (_wait, expiryInspection) => {
+    await appendChatEvent(state(1));
+    const dir = folder(ID);
+    const legacy = transcriptPath(ID);
+    fs.writeFileSync(legacy, 'legacy\n');
+    const refusal = new Error('Review expired');
+    let current = true;
+    let inspections = 0;
+    m.afterLstat = (file) => {
+      if (file === dir && ++inspections === expiryInspection) current = false;
+    };
+    const rm = vi.fn();
+    m.rm = rm;
+    const queued = appendChatEvent(state(2));
+    const removal = removeAgentTranscripts(ID, () => { if (!current) throw refusal; });
+    if (expiryInspection === 0) current = false;
+
+    await Promise.all([queued, expect(removal).rejects.toBe(refusal)]);
+
+    expect(rm).not.toHaveBeenCalled();
+    expect(appLog).not.toHaveBeenCalled();
+    expect(fs.readFileSync(legacy, 'utf-8')).toBe('legacy\n');
+    await appendChatEvent(state(3));
+    expect((await readChatTranscript(ID, { sessionId: 's1' })).map((e) => e.seq)).toEqual([1, 2, 3]);
+  });
+
+  it('passes through expiry during legacy inspection after the folder was removed', async () => {
+    await appendChatEvent(state(1));
+    const legacy = transcriptPath(ID);
+    fs.writeFileSync(legacy, 'legacy\n');
+    const refusal = new Error('Review expired');
+    let current = true;
+    m.afterLstat = (file) => { if (file === legacy) current = false; };
+    const rm = vi.fn();
+    m.rm = rm;
+
+    const progress = new Set<DeleteReviewProgress>();
+    const check = () => { if (!current) throw refusal; };
+    await expect(withDeleteReview(async () => {}, () => removeAgentTranscripts(ID, check),
+      undefined, check, { force: false, progress })).rejects.toBe(refusal);
+    expect([...progress]).toEqual(['transcripts']);
+
+    expect(rm).toHaveBeenCalledExactlyOnceWith(folder(ID));
+    expect(appLog).not.toHaveBeenCalled();
+    expect(fs.readFileSync(legacy, 'utf-8')).toBe('legacy\n');
+    await appendChatEvent(state(2));
+    expect(fs.existsSync(folder(ID))).toBe(false);
+  });
+
   it.each(['', '.', '..', '../outside', '..\\outside', 'durable_1_gone/../..', 'a/b'])('refuses the id %j and removes nothing', async (id) => {
     await appendChatEvent(state(1));
     await removeAgentTranscripts(id);
@@ -127,12 +218,19 @@ describe('removeAgentTranscripts', () => {
     expect(fs.existsSync(transcriptPath('a_b'))).toBe(true);
   });
 
-  it('logs a failed removal instead of throwing', async () => {
+  it.each(['folder inspection', 'removal request'] as const)('logs a failed %s during ordinary cleanup', async (phase) => {
     await appendChatEvent(state(1));
     await flushAllTranscripts();
-    m.rm = () => { throw Object.assign(new Error('locked'), { code: 'EBUSY' }); };
+    const failure = Object.assign(new Error('locked'), { code: 'EBUSY' });
+    if (phase === 'folder inspection') {
+      let inspections = 0;
+      m.afterLstat = (file) => { if (file === folder(ID) && ++inspections === 2) throw failure; };
+    } else {
+      m.rm = () => { throw failure; };
+    }
     await expect(removeAgentTranscripts(ID)).resolves.toBeUndefined();
     expect(vi.mocked(appLog)).toHaveBeenCalledWith('core:chat', 'warn', expect.stringContaining('Could not remove'), expect.anything());
     expect(await fsp.readdir(folder(ID))).toContain('s1.jsonl');
+    expect(await chatTranscriptHead(ID)).toEqual({ sessionId: null, lastSeq: 0 });
   });
 });

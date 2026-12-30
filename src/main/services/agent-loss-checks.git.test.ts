@@ -41,9 +41,9 @@ vi.mock('./log-failure', () => ({
 }));
 
 import * as agentGit from './agent-git';
+import { agentRegistry } from './agent-registry';
 import { agentScratchDir } from './agent-scratch';
 import { withDeleteReview } from './delete-review-guard';
-import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { withRemoteManagementAuthority } from './remote-management-authority';
 import {
@@ -205,7 +205,7 @@ describe('agent-loss-checks', () => {
 
       const bare = path.join(root, 'bare.git');
       fs.cpSync(seedOriginBare, bare, { recursive: true });
-      expect(await probeGitWorkTree(bare)).toBe(false);
+      await expect(probeGitWorkTree(bare)).rejects.toThrow('outside its worktree');
 
       // Missing directory fails closed (throws rather than reading as false)
       await expect(probeGitWorkTree(path.join(root, 'does-not-exist'))).rejects.toThrow();
@@ -313,20 +313,19 @@ describe('agent-loss-checks', () => {
       // Corrupt worktree (folder exists without .git) fails closed
       const corruptWt = path.join(root, 'corrupt-wt');
       fs.mkdirSync(corruptWt);
-      await expect(workLostWith(plain, makeAgent({ worktreePath: corruptWt }), undefined, [])).rejects.toThrow('is not a git worktree');
+      await expect(workLostWith(plain, makeAgent({ worktreePath: corruptWt }), undefined, [])).rejects.toThrow('outside its expected storage');
 
-      // Valid worktree with a non-git projectPath still checks the worktree
+      // A checkout belonging to another repository cannot be reviewed under a plain project
       const validWt = path.join(root, 'valid-wt');
       git(targetRepo, 'worktree', 'add', '-q', '-b', 'wt/non-git-root', validWt);
       fs.writeFileSync(path.join(validWt, 'wip.txt'), 'wip\n');
-      expect((await workLostWith(plain, makeAgent({ branch: 'wt/non-git-root', worktreePath: validWt }), undefined, [])).dirty).toBe(1);
+      await expect(workLostWith(plain, makeAgent({ branch: 'wt/non-git-root', worktreePath: validWt }), undefined, [])).rejects.toThrow('does not match');
 
       // Controller helper with targetProjectPath checks targetRepo; missing worktreePath ignores root-dirty.txt and main's HEAD
       const checks = await workLostWith(plain, makeAgent({
         controllerHelper: true,
         targetProjectPath: targetRepo,
         branch: 'helper/ch',
-        worktreePath: path.join(root, 'deleted-wt'),
       }), undefined, []);
       expect(checks.dirty).toBe(0);
       expect(checks.unpushed).toBe(1);
@@ -539,11 +538,11 @@ describe('agent-loss-checks', () => {
       git(repo, 'push', '-q', 'origin', 'main');
 
       // Without handoff.landingCommit, tip conflicts (exit code 1) -> treated as unpushed without logging an error
-      vi.mocked(logFailure).mockClear();
+      vi.mocked(appLog).mockClear();
       const withoutHint = await workLostWith(repo, makeAgent({ branch: 'agent/feat', worktreePath: wt }), undefined, []);
       expect(withoutHint.unpushed).toBe(2);
       expect(withoutHint.landedProof).toBeUndefined();
-      expect(logFailure).not.toHaveBeenCalled();
+      expect(appLog).not.toHaveBeenCalled();
 
       // With valid handoff.landingCommit (ancestor of origin/main) -> still proven landed!
       const withHint = await workLostWith(repo, makeAgent({
@@ -848,6 +847,29 @@ describe('agent-loss-checks', () => {
       expect(fs.existsSync(chWt)).toBe(true);
     });
 
+    it('keeps scratch registered when disposal re-reads an interrupted controller target', async () => {
+      const root = mkTempDir('alc-interrupted-');
+      const { repo } = cloneSeedWithOrigin(root);
+      const agent = makeAgent({
+        id: 'helper_held_target', controllerHelper: true, targetProjectPath: repo, branch: 'agent/held', branchOwned: true,
+        creation: { state: 'failed', startedAt: '2026-01-01T00:00:00.000Z', cleanupPending: true },
+      });
+      const scratchRoot = agentScratchDir(agent.id)!;
+      fs.mkdirSync(scratchRoot, { recursive: true });
+      const clean = path.join(scratchRoot, 'clean');
+      git(repo, 'worktree', 'add', '-q', '--detach', clean, 'HEAD');
+      const before = git(repo, 'worktree', 'list', '--porcelain');
+      const probe = vi.spyOn(agentGit, 'execGitFileAsync');
+      try {
+        await expect(removeScratchWorktrees(root, agent)).rejects.toThrow('original repository for this interrupted helper');
+        expect(probe).not.toHaveBeenCalled();
+      } finally {
+        probe.mockRestore();
+      }
+      expect(fs.existsSync(clean)).toBe(true);
+      expect(git(repo, 'worktree', 'list', '--porcelain')).toBe(before);
+    });
+
     it('refuses scratch removal when delete review or remote management authority rejects', async () => {
       const root = mkTempDir('alc-auth-');
       const { repo } = cloneSeedWithOrigin(root);
@@ -857,12 +879,48 @@ describe('agent-loss-checks', () => {
       const cleanWt = path.join(scratchRoot, 'clean');
       git(repo, 'worktree', 'add', '-q', '-b', 's/auth-clean', cleanWt);
 
-      await withDeleteReview(async () => { throw new Error('review denied'); }, () => removeScratchWorktrees(repo, agent));
+      const refusal = new Error('review denied');
+      await expect(withDeleteReview(async () => { throw refusal; }, () => removeScratchWorktrees(repo, agent)))
+        .rejects.toBe(refusal);
       expect(fs.existsSync(cleanWt)).toBe(true);
 
       await withRemoteManagementAuthority(() => { throw new Error('authority revoked'); }, () => removeScratchWorktrees(repo, agent));
       expect(fs.existsSync(cleanWt)).toBe(true);
       expect(appLog).toHaveBeenCalled();
+    });
+
+    it('keeps a worktree claimed through an alias during the final path lookup and removes it after release', async ({ onTestFinished }) => {
+      const root = mkTempDir('alc-late-run-');
+      const repo = cloneSeedLocal(root);
+      const agent = makeAgent({ id: 'helper_late' });
+      const scratchRoot = agentScratchDir(agent.id)!;
+      const checkout = path.join(scratchRoot, 'clean');
+      const alias = path.join(root, 'checkout-alias');
+      fs.mkdirSync(scratchRoot, { recursive: true });
+      git(repo, 'worktree', 'add', '-q', '--detach', checkout, 'main');
+      fs.symlinkSync(checkout, alias, 'junction');
+
+      let reviewed = false;
+      const runId = 'quick_9_late';
+      onTestFinished(() => agentRegistry.untrack(runId));
+      realpathHook = p => {
+        if (reviewed && p === checkout) {
+          agentRegistry.register(runId, { projectPath: repo, cwd: alias, orchestrator: 'claude-code', runtime: 'pty' });
+        }
+        return undefined;
+      };
+      const effect = vi.fn();
+      await withDeleteReview(async () => { reviewed = true; }, () => removeScratchWorktrees(repo, agent), effect);
+
+      expect(agentRegistry.get(runId)?.cwd).toBe(alias);
+      expect(effect).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(checkout, '.git'))).toBe(true);
+      expect(fs.readFileSync(path.join(checkout, 'README.md'), 'utf8')).toBe('base\n');
+
+      realpathHook = null;
+      agentRegistry.untrack(runId);
+      await removeScratchWorktrees(repo, agent);
+      expect(fs.existsSync(scratchRoot)).toBe(false);
     });
 
     it.skipIf(process.platform === 'win32')('refuses to follow a symlinked scratch folder or symlinked worktree escape (POSIX)', async () => {
@@ -936,7 +994,7 @@ describe('agent-loss-checks', () => {
       vi.restoreAllMocks();
 
       // 3. listUnsaved failure is logged and does NOT weaken blocking unpushed count
-      vi.mocked(logFailure).mockClear();
+      vi.mocked(appLog).mockClear();
       vi.spyOn(agentGit, 'execGitFileAsync').mockImplementation(async (args, cwd) => {
         if (args[0] === 'log') throw new Error('log failed');
         return realExec(args, cwd);
@@ -944,7 +1002,8 @@ describe('agent-loss-checks', () => {
       const withLogErr = await workLostWith(repo, agent, undefined, []);
       expect(withLogErr.unpushed).toBe(1);
       expect(withLogErr.unpushedCommits).toBeUndefined();
-      expect(logFailure).toHaveBeenCalled();
+      expect(appLog).toHaveBeenCalled();
+      expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toMatch(/log failed|corrupt tree|unknown option --write-tree/);
       vi.restoreAllMocks();
 
       // 3b. listUnsaved ignores malformed lines missing the \x1f separator
@@ -980,7 +1039,7 @@ describe('agent-loss-checks', () => {
       vi.restoreAllMocks();
 
       // treeSha failure logs and refuses landedProof
-      vi.mocked(logFailure).mockClear();
+      vi.mocked(appLog).mockClear();
       vi.spyOn(agentGit, 'execGitFileAsync').mockImplementation(async (args, cwd) => {
         if (args[0] === 'rev-parse' && args.some((a) => a.endsWith('^{tree}'))) throw new Error('corrupt tree');
         return realExec(args, cwd);
@@ -988,11 +1047,12 @@ describe('agent-loss-checks', () => {
       const treeErr = await workLostWith(repo, agent, undefined, []);
       expect(treeErr.unpushed).toBe(1);
       expect(treeErr.landedProof).toBeUndefined();
-      expect(logFailure).toHaveBeenCalled();
+      expect(appLog).toHaveBeenCalled();
+      expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toMatch(/log failed|corrupt tree|unknown option --write-tree/);
       vi.restoreAllMocks();
 
       // merge-tree exit 129 logs and refuses landedProof
-      vi.mocked(logFailure).mockClear();
+      vi.mocked(appLog).mockClear();
       vi.spyOn(agentGit, 'execGitFileAsync').mockImplementation(async (args, cwd) => {
         if (args[0] === 'merge-tree') throw Object.assign(new Error('unknown option --write-tree'), { code: 129 });
         return realExec(args, cwd);
@@ -1000,7 +1060,8 @@ describe('agent-loss-checks', () => {
       const mergeTreeErr = await workLostWith(repo, agent, undefined, []);
       expect(mergeTreeErr.unpushed).toBe(1);
       expect(mergeTreeErr.landedProof).toBeUndefined();
-      expect(logFailure).toHaveBeenCalled();
+      expect(appLog).toHaveBeenCalled();
+      expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toMatch(/log failed|corrupt tree|unknown option --write-tree/);
       vi.restoreAllMocks();
 
       // abbreviateSha uses rev-parse --short (lowercased) when valid and falls back to 7-char prefix on error

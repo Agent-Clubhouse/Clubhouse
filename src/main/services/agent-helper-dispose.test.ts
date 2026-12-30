@@ -1,5 +1,8 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import type { DurableAgentConfig, HelperDisposeChecks } from '../../shared/types';
 import type { ScratchDirectory } from './agent-scratch';
 import type { WorktreeWitness } from './clubhouse-delivered-files';
@@ -24,9 +27,13 @@ const mocks = vi.hoisted(() => ({
   cleanAgentScratch: vi.fn<(scratch: ScratchDirectory) => Promise<void>>(),
   workLostWith: vi.fn<(projectPath: string, agent: DurableAgentConfig, parentBranch: string | undefined, alsoDisposed: string[]) => Promise<HelperDisposeChecks>>(),
   removeAgentWorktree: vi.fn<(projectPath: string, agent: DurableAgentConfig, admitted?: WorktreeWitness | null) => Promise<unknown>>(),
+  assertAgentFolderRemovalReady: vi.fn<(projectPath: string, agent: DurableAgentConfig, alsoDeletedBranches?: string[]) => Promise<void>>(),
   witnessWorktree: vi.fn<(wt: string) => Promise<WorktreeWitness | null>>(),
   assertDeleteReview: vi.fn<(projectPath: string, agentId: string) => Promise<void>>(),
+  hasDeleteReview: vi.fn(() => false),
   noteDeleteReviewEffect: vi.fn<() => void>(),
+  assertDeleteReviewRecords: vi.fn<typeof import('./delete-review-guard').assertDeleteReviewRecords>(),
+  noteDeleteReviewProgress: vi.fn<typeof import('./delete-review-guard').noteDeleteReviewProgress>(),
   dropGrantRequestsFor: vi.fn<(agentId: string) => void>(),
   captureHelperUsage: vi.fn<(agentId: string, opts?: { final?: boolean }) => void>(),
   captureHelperEval: vi.fn<(fn: (store: { dispose: (...args: unknown[]) => void }) => void) => void>(),
@@ -36,6 +43,10 @@ const mocks = vi.hoisted(() => ({
   listHelpersEverywhere: vi.fn<(projectPath: string, agentId: string, opts?: { recursive?: boolean }) => Promise<Array<{ projectPath: string; config: DurableAgentConfig }>>>(),
 }));
 
+vi.mock('./agent-folder-review', async original => ({
+  ...await original<typeof import('./agent-folder-review')>(),
+  agentFolderKind: vi.fn(async (): Promise<'git' | 'missing' | 'plain'> => 'git'),
+}));
 vi.mock('./agent-config-queries', () => ({
   getDurableConfig: mocks.getDurableConfig,
   peekDurableConfigs: mocks.peekDurableConfigs,
@@ -68,13 +79,19 @@ vi.mock('./agent-loss-checks', () => ({
 vi.mock('./agent-scratch-cleanup', () => ({ cleanAgentScratch: mocks.cleanAgentScratch }));
 vi.mock('./agent-worktree-removal', () => ({
   removeAgentWorktree: mocks.removeAgentWorktree,
+  assertAgentFolderRemovalReady: mocks.assertAgentFolderRemovalReady,
 }));
 vi.mock('./clubhouse-delivered-files', () => ({
+  readDeliveredFiles: vi.fn(async () => new Map()),
   witnessWorktree: mocks.witnessWorktree,
 }));
-vi.mock('./delete-review-guard', () => ({
+vi.mock('./delete-review-guard', async original => ({
+  ...await original<typeof import('./delete-review-guard')>(),
+  hasDeleteReview: mocks.hasDeleteReview,
   assertDeleteReview: mocks.assertDeleteReview,
   noteDeleteReviewEffect: mocks.noteDeleteReviewEffect,
+  assertDeleteReviewRecords: mocks.assertDeleteReviewRecords,
+  noteDeleteReviewProgress: mocks.noteDeleteReviewProgress,
 }));
 vi.mock('./grant-requests', () => ({
   dropGrantRequestsFor: mocks.dropGrantRequestsFor,
@@ -96,6 +113,7 @@ vi.mock('./helper-index', () => ({
 }));
 
 import { AgentNotFoundError } from './agent-errors';
+import { agentFolderKind } from './agent-folder-review';
 import {
   disposeHelper,
   getDisposeChecks,
@@ -163,8 +181,10 @@ beforeEach(() => {
   mocks.removeScratchWorktrees.mockResolvedValue(undefined);
   mocks.workLostWith.mockResolvedValue(CLEAN_CHECKS);
   mocks.removeAgentWorktree.mockResolvedValue({ status: 'removed' });
+  mocks.assertAgentFolderRemovalReady.mockResolvedValue(undefined);
   mocks.witnessWorktree.mockImplementation(async (wt) => makeWitness(wt));
   mocks.assertDeleteReview.mockResolvedValue(undefined);
+  mocks.hasDeleteReview.mockReturnValue(false);
   mocks.noteDeleteReviewEffect.mockImplementation(() => undefined);
   mocks.dropGrantRequestsFor.mockImplementation(() => undefined);
   mocks.captureHelperUsage.mockImplementation(() => undefined);
@@ -387,13 +407,58 @@ describe('getDisposeChecks', () => {
     expect(mocks.workLostWith).toHaveBeenCalledWith(PROJECT, rootAgent, undefined, []);
   });
 
+  it('asks whether a missing folder can be removed, keeping the counts when it cannot', async () => {
+    const agent = makeAgent();
+    const counts: HelperDisposeChecks = { dirty: 1, unpushed: 2, unmerged: 3 };
+    mocks.peekDurableConfigs.mockResolvedValue([agent]);
+    mocks.workLostWith.mockResolvedValue(counts);
+    vi.mocked(agentFolderKind).mockResolvedValueOnce('missing');
+    mocks.assertAgentFolderRemovalReady.mockRejectedValueOnce(new Error('Fixed refusal.'));
+
+    expect(await getDisposeChecks(PROJECT, 'h1', { alsoDeleted: ['sibling/standby'] }))
+      .toEqual({ ...counts, error: 'Fixed refusal.' });
+    expect(mocks.assertAgentFolderRemovalReady).toHaveBeenCalledWith(PROJECT, agent, ['sibling/standby']);
+  });
+
+  it('leaves present folders and checks that already failed to the loss checks', async () => {
+    mocks.peekDurableConfigs.mockResolvedValue([makeAgent()]);
+    expect(await getDisposeChecks(PROJECT, 'h1')).toEqual(CLEAN_CHECKS);
+
+    mocks.workLostWith.mockResolvedValue({ ...CLEAN_CHECKS, error: 'interrupted' });
+    expect(await getDisposeChecks(PROJECT, 'h1')).toEqual({ ...CLEAN_CHECKS, error: 'interrupted' });
+    expect(mocks.assertAgentFolderRemovalReady).not.toHaveBeenCalled();
+  });
+
   it('fails closed when workLostWith throws', async () => {
     mocks.peekDurableConfigs.mockResolvedValue([makeAgent()]);
-    mocks.workLostWith.mockRejectedValue(new Error('git status failed'));
+    mocks.workLostWith.mockRejectedValue(new Error('git status failed in /private/other-user/repository'));
 
     expect(await getDisposeChecks(PROJECT, 'h1')).toEqual({
-      dirty: 0, unpushed: 0, unmerged: null, error: "couldn't check, git status failed",
+      dirty: 0, unpushed: 0, unmerged: null, error: "Clubhouse couldn't check the helper folder or its Git history",
     });
+  });
+});
+
+describe('cascade over a missing folder that cannot be removed', () => {
+  it.each([false, true])('blocks every helper before any effect (force: %s)', async force => {
+    const parent = makeAgent({ id: 'parent-1', parentAgentId: undefined, worktreePath: undefined });
+    const clean = makeAgent({ id: 'h1', name: 'Clean' });
+    const stale = makeAgent({ id: 'h2', name: 'Stale', branch: 'h2/standby', worktreePath: WT_2 });
+    const reused = makeAgent({ id: 'h3', name: 'Reused', branch: 'shared/work', branchOwned: false });
+    mocks.peekDurableConfigs.mockResolvedValue([parent, clean, stale, reused]);
+    mocks.listHelpersEverywhere.mockResolvedValue([clean, stale, reused].map((config) => ({ projectPath: PROJECT, config })));
+    vi.mocked(agentFolderKind).mockImplementation(async (_project, agent) => (agent.id === 'h2' ? 'missing' : 'git'));
+    mocks.assertAgentFolderRemovalReady.mockRejectedValue(new Error('Fixed refusal.'));
+
+    const result = await resolveHelpersForDelete(PROJECT, 'parent-1', 'dispose', { force });
+
+    expect(result).toMatchObject({ ok: false, blocked: [{ agentId: 'h2', checks: { error: 'Fixed refusal.' } }] });
+    // A reused branch is never deleted, so it is not treated as gone.
+    expect(mocks.assertAgentFolderRemovalReady).toHaveBeenCalledWith(PROJECT, stale, ['h1/standby', 'h2/standby']);
+    expect(mocks.stopDurableCreation).not.toHaveBeenCalled();
+    expect(mocks.removeScratchWorktrees).not.toHaveBeenCalled();
+    expect(mocks.removeAgentWorktree).not.toHaveBeenCalled();
+    expect(mocks.writeAgents).not.toHaveBeenCalled();
   });
 });
 
@@ -418,13 +483,13 @@ describe('disposeHelper', () => {
 
   it('fails closed when witnessWorktree throws before checks', async () => {
     mocks.readAgents.mockResolvedValue([makeAgent({ name: 'Alpha' })]);
-    mocks.witnessWorktree.mockRejectedValue(new Error('EACCES'));
+    mocks.witnessWorktree.mockRejectedValue(new Error('EACCES /private/other-user/notes'));
 
     const res = await disposeHelper(PROJECT, 'h1');
     expect(res).toEqual({
       ok: false,
-      message: "Alpha wasn't deleted (couldn't check, EACCES)",
-      checks: { dirty: 0, unpushed: 0, unmerged: null, error: "couldn't check, EACCES" },
+      message: "Alpha wasn't deleted (Clubhouse cannot read the folder to verify this helper’s files)",
+      checks: { dirty: 0, unpushed: 0, unmerged: null, error: "Clubhouse cannot read the folder to verify this helper’s files" },
     });
     expect(mocks.removeAgentWorktree).not.toHaveBeenCalled();
   });
@@ -438,11 +503,49 @@ describe('disposeHelper', () => {
     const res = await disposeHelper(PROJECT, 'h1', { force: true });
     expect(res).toEqual({
       ok: false,
-      message: "Alpha wasn't deleted (couldn't check, corrupt index)",
-      checks: { dirty: 0, unpushed: 0, unmerged: null, error: "couldn't check, corrupt index" },
+      message: "Alpha wasn't deleted (Clubhouse couldn't check the helper folder or its Git history)",
+      checks: { dirty: 0, unpushed: 0, unmerged: null, error: "Clubhouse couldn't check the helper folder or its Git history" },
     });
     expect(mocks.removeAgentWorktree).not.toHaveBeenCalled();
     expect(mocks.evalStoreDispose).not.toHaveBeenCalled();
+  });
+
+  it('holds a plain helper with unverified files when either it or its parent is force-disposed', async () => {
+    const project = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'plain-helper-dispose-')));
+    try {
+      const worktreePath = path.join(project, '.clubhouse', 'agents', 'h1');
+      fs.mkdirSync(worktreePath, { recursive: true });
+      const files = { '.mcp.json': '{"custom":true}', 'user.txt': 'Keep this work' };
+      for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(worktreePath, name), content);
+      const agent = makeAgent({ branch: undefined, worktreePath });
+      const parent = makeAgent({ id: 'parent-1', parentAgentId: undefined, worktreePath: undefined });
+      mocks.readAgents.mockResolvedValue([parent, agent]);
+      mocks.peekDurableConfigs.mockResolvedValue([parent, agent]);
+      mocks.listHelpersEverywhere.mockResolvedValue([{ projectPath: project, config: agent }]);
+      const actualFolderReview = await vi.importActual<typeof import('./agent-folder-review')>('./agent-folder-review');
+      const actualLossChecks = await vi.importActual<typeof import('./agent-loss-checks')>('./agent-loss-checks');
+      vi.mocked(agentFolderKind).mockImplementationOnce(actualFolderReview.agentFolderKind)
+        .mockImplementationOnce(actualFolderReview.agentFolderKind)
+        .mockImplementationOnce(actualFolderReview.agentFolderKind)
+        .mockImplementationOnce(actualFolderReview.agentFolderKind);
+      mocks.workLostWith.mockImplementation(actualLossChecks.workLostWith);
+
+      const result = await disposeHelper(project, agent.id, { force: true });
+      expect(result).toMatchObject({ ok: false, checks: { dirty: 2, unmerged: null } });
+      const recovery = result.checks?.error;
+      expect(recovery).toContain('".mcp.json"');
+      expect(recovery).toContain('"user.txt"');
+      expect(recovery).toContain('Move or back up');
+      const cascade = await resolveHelpersForDelete(project, parent.id, 'dispose', { force: true });
+      expect(cascade).toMatchObject({ ok: false, blocked: [{ agentId: agent.id, name: agent.name, checks: { error: recovery } }] });
+      expect(mocks.stopDurableCreation).not.toHaveBeenCalled();
+      expect(mocks.removeScratchWorktrees).not.toHaveBeenCalled();
+      expect(mocks.removeAgentWorktree).not.toHaveBeenCalled();
+      expect(mocks.writeAgents).not.toHaveBeenCalled();
+      for (const [name, content] of Object.entries(files)) expect(fs.readFileSync(path.join(worktreePath, name), 'utf8')).toBe(content);
+    } finally {
+      removeTestTempDirSync(project);
+    }
   });
 
   it('blocks disposal on work at risk without force and lists scratch worktree paths when present', async () => {
@@ -475,6 +578,22 @@ describe('disposeHelper', () => {
       checks: scratchChecks,
     });
     expect(mocks.removeAgentWorktree).not.toHaveBeenCalled();
+  });
+
+  it('retires access after disposal even if scratch cleanup loses approval', async () => {
+    const agent = makeAgent({ id: 'h1', name: 'Alpha' });
+    mocks.readAgents.mockResolvedValue([agent]);
+    mocks.peekDurableConfigs.mockResolvedValue([agent]);
+    mocks.removeScratchWorktrees.mockResolvedValueOnce(SCRATCH);
+    mocks.cleanAgentScratch.mockRejectedValueOnce(new Error('approval expired'));
+    const result = await disposeHelper(PROJECT, 'h1');
+    expect(result).toMatchObject({ ok: false, message: 'approval expired' });
+    expect(mocks.writeAgents).toHaveBeenCalledOnce();
+    expect(agent.disposedAt).toEqual(expect.any(String));
+    expect(mocks.dropGrantRequestsFor).toHaveBeenCalledWith('h1');
+    expect(mocks.helpersEnded).toHaveBeenCalledWith(['h1']);
+    expect(mocks.forgetDelivery).toHaveBeenCalledWith('h1');
+    expect(mocks.afterDeletion).toHaveBeenCalledExactlyOnceWith('h1');
   });
 
   it('executes full disposal lifecycle in order and records forced=false when clean (even if force=true)', async () => {
@@ -637,6 +756,20 @@ describe('disposeHelper', () => {
     expect(mocks.removeAgentWorktree).not.toHaveBeenCalled();
   });
 
+  it('leaves the cached record untouched if approval expired during folder removal', async () => {
+    const helper = makeAgent({ id: 'h1', worktreePath: WT_1 });
+    mocks.readAgents.mockResolvedValue([helper]);
+    mocks.peekDurableConfigs.mockResolvedValue([helper]);
+    mocks.noteDeleteReviewEffect.mockImplementation(() => { throw new Error('Approval expired'); });
+
+    expect(await disposeHelper(PROJECT, helper.id)).toMatchObject({ ok: false, message: 'Approval expired' });
+
+    expect(mocks.removeAgentWorktree).toHaveBeenCalled();
+    expect(mocks.writeAgents).not.toHaveBeenCalled();
+    expect(helper.disposedAt).toBeUndefined();
+    expect(helper.worktreePath).toBe(WT_1);
+  });
+
   it('clears worktreePath without setting disposedAt and reports worktreeRemoved=true when helper is released during git removal', async () => {
     const before = makeAgent({ id: 'h1', name: 'Alpha', parentAgentId: 'parent-1', worktreePath: WT_1 });
     mocks.removeScratchWorktrees.mockResolvedValue(SCRATCH);
@@ -731,6 +864,22 @@ describe('resolveHelpersForDelete', () => {
       expect(mocks.writeAgents).not.toHaveBeenCalled();
     });
 
+    it('checks the actual list again before releasing any local helper added after review', async () => {
+      const late = makeAgent({ id: 'late', parentAgentId: 'orch' });
+      mocks.peekDurableConfigs.mockResolvedValue([parent, h1]);
+      mocks.listHelpersEverywhere.mockResolvedValue([{ projectPath: PROJECT, config: h1 }]);
+      mocks.getDurableConfig.mockResolvedValue(parent);
+      mocks.readAgents.mockResolvedValue([parent, h1, late]);
+      mocks.assertDeleteReviewRecords.mockImplementationOnce((_project, _rows, changes) => {
+        if (changes.release?.includes(late.id)) throw new Error('helper not approved');
+      });
+      await expect(resolveHelpersForDelete(PROJECT, 'orch', 'keep')).rejects.toThrow('helper not approved');
+      expect(mocks.writeAgents).not.toHaveBeenCalled();
+      expect(mocks.noteDeleteReviewEffect).not.toHaveBeenCalled();
+      expect(mocks.releaseForeignHelpersOf).not.toHaveBeenCalled();
+      expect(late.parentAgentId).toBe('orch');
+    });
+
     it('releases local and foreign helpers in order, persists unlinked helper rows while preserving others, and notifies review effect and helpersEnded', async () => {
       const order: string[] = [];
       const unrelated = makeAgent({ id: 'other-h', parentAgentId: 'other-parent' });
@@ -754,6 +903,8 @@ describe('resolveHelpersForDelete', () => {
 
       expect(res).toEqual({ ok: true, message: 'Kept 2 helper(s)', helperIds: ['h1', 'h2'] });
       expect(order).toEqual(['noteDeleteReviewEffect', 'writeAgents', 'helpersEnded', 'releaseForeignHelpersOf']);
+      expect(mocks.assertDeleteReviewRecords).toHaveBeenCalledWith(PROJECT, [parent, h1, unrelated], { remove: 'orch', release: ['h1'] });
+      expect(mocks.noteDeleteReviewProgress).toHaveBeenCalledWith('released');
       expect(writtenAgents).toHaveLength(3);
       expect(writtenAgents![0]).toEqual(parent);
       expect(writtenAgents![1].id).toBe('h1');
@@ -845,11 +996,11 @@ describe('resolveHelpersForDelete', () => {
       const oneUnchecked = await resolveHelpersForDelete(PROJECT, 'orch', 'dispose', { force: true });
       expect(oneUnchecked).toEqual({
         ok: false,
-        message: "Helper 1 couldn't be checked (couldn't check, branch read error), so it can't be deleted, even with force",
+        message: "Helper 1 couldn't be checked (Clubhouse couldn't check the helper folder or its Git history), so it can't be deleted, even with force",
         blocked: [{
           agentId: 'h1',
           name: 'Helper 1',
-          checks: { dirty: 0, unpushed: 0, unmerged: null, error: "couldn't check, branch read error" },
+          checks: { dirty: 0, unpushed: 0, unmerged: null, error: "Clubhouse couldn't check the helper folder or its Git history" },
         }],
       });
 
@@ -863,8 +1014,8 @@ describe('resolveHelpersForDelete', () => {
         ok: false,
         message: "2 helpers couldn't be checked, so they can't be deleted, even with force",
         blocked: [
-          { agentId: 'h1', name: 'Helper 1', checks: { dirty: 0, unpushed: 0, unmerged: null, error: "couldn't check, branch read error" } },
-          { agentId: 'h2', name: 'Helper 2', checks: { dirty: 0, unpushed: 0, unmerged: null, error: "couldn't check, witness failed" } },
+          { agentId: 'h1', name: 'Helper 1', checks: { dirty: 0, unpushed: 0, unmerged: null, error: "Clubhouse couldn't check the helper folder or its Git history" } },
+          { agentId: 'h2', name: 'Helper 2', checks: { dirty: 0, unpushed: 0, unmerged: null, error: "Clubhouse cannot read the folder to verify this helper’s files" } },
         ],
       });
       expect(mocks.removeAgentWorktree).not.toHaveBeenCalled();
@@ -899,6 +1050,23 @@ describe('resolveHelpersForDelete', () => {
       expect(mocks.captureHelperUsage).toHaveBeenCalledWith('hf', { final: true });
       expect(mocks.removeAgentWorktree).toHaveBeenCalledWith(PROJECT, h1Copy, makeWitness(WT_1));
       expect(mocks.removeAgentWorktree).toHaveBeenCalledWith(OTHER_PROJECT, hfCopy, makeWitness(hForeign.worktreePath!));
+    });
+
+    it('ends a reviewed cascade on an unexpected error without echoing it or logging raw text', async () => {
+      const agents = [parent, { ...h1 }, { ...h2 }];
+      mocks.hasDeleteReview.mockReturnValue(true);
+      mocks.peekDurableConfigs.mockResolvedValue(agents);
+      mocks.readAgents.mockResolvedValue(agents);
+      mocks.listHelpersEverywhere.mockResolvedValue(agents.slice(1).map(config => ({ projectPath: PROJECT, config })));
+      mocks.removeAgentWorktree.mockRejectedValueOnce(new Error('driver failed at /private/worktree'));
+      const result = await resolveHelpersForDelete(PROJECT, 'orch', 'dispose');
+      expect(result).toMatchObject({
+        ok: false, failed: [{ agentId: 'h1', reason: expect.stringContaining('Check its status and files') }],
+      });
+      expect(JSON.stringify(result)).not.toContain('/private/');
+      expect(mocks.logFailure).not.toHaveBeenCalled();
+      expect(mocks.removeAgentWorktree).toHaveBeenCalledOnce();
+      expect(mocks.writeAgents).not.toHaveBeenCalled();
     });
 
     it('continues on partial failure and reports succeeded and failed helpers', async () => {

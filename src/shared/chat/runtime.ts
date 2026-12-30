@@ -316,7 +316,12 @@ export interface AgentRuntime {
   /** Cancel the running turn. Chat keeps the session; PTY sends the provider's interrupt key. */
   interrupt(): Promise<void>;
   /** End the process. Chat sessions remain resumable by native session id. */
-  stop(opts?: { graceful?: boolean; throwOnFailure?: boolean }): Promise<void>;
+  stop(opts?: {
+    graceful?: boolean;
+    throwOnFailure?: boolean;
+    /** Main process only. Revalidate a guarded stop after waiting for a session change. */
+    beforeStop?: () => void;
+  }): Promise<void>;
   /** Start a fresh context (Claude /clear, a new Codex thread, a new ACP session). */
   clearContext(assertAuthorized?: () => void): Promise<void>;
   /** Detach only proven-unsent input under a persistent runtime hold. */

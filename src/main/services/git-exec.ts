@@ -104,15 +104,16 @@ export function gitExec(
   maxBuffer?: number,
   literalPathspecs = false,
   coalesceReads = false,
+  env?: NodeJS.ProcessEnv,
 ): Promise<string> {
   const startMs = Date.now();
-  return coalesceGitRead(args, cwd, [timeout, maxBuffer, literalPathspecs, 'utf-8'], coalesceReads, () => new Promise<string>((resolve, reject) => {
+  return coalesceGitRead(args, cwd, [timeout, maxBuffer, literalPathspecs, 'utf-8'], coalesceReads && !env, () => new Promise<string>((resolve, reject) => {
     const opts = {
       cwd,
       encoding: 'utf-8' as const,
       timeout,
       ...(maxBuffer ? { maxBuffer } : {}),
-      ...(literalPathspecs ? { env: { ...process.env, GIT_LITERAL_PATHSPECS: '1' } } : {}),
+      ...(literalPathspecs ? { env: { ...(env ?? process.env), GIT_LITERAL_PATHSPECS: '1' } } : env ? { env } : {}),
     };
     nodeExecFile('git', args, opts, (error, stdout, stderr) => {
       if (isTelemetryActive()) tel.count('clubhouse.git.subprocess.duration', (Date.now() - startMs) / 1000, [ATTR.gitOp(op)]);
@@ -215,9 +216,9 @@ export const refused = (message: string, errorType: GitFailure['errorType'] = 'v
 /** numstat and ls-files output in a big repo can pass execFile's 1 MB default. */
 export const NUMSTAT_MAX_BUFFER = 16 * 1024 * 1024;
 
-export async function tryGitExec(args: string[], cwd: string, op: GitOp, literalPathspecs = false, coalesceReads = false): Promise<string | null> {
+export async function tryGitExec(args: string[], cwd: string, op: GitOp, literalPathspecs = false, coalesceReads = false, env?: NodeJS.ProcessEnv): Promise<string | null> {
   try {
-    return (await gitExec(args, cwd, undefined, op, undefined, literalPathspecs, coalesceReads)).trim();
+    return (await gitExec(args, cwd, undefined, op, undefined, literalPathspecs, coalesceReads, env)).trim();
   } catch {
     // telemetry-exempt: a probe (a ref, a merge base); failing just means it isn't there.
     return null;

@@ -1,17 +1,20 @@
 import * as path from 'path';
+import * as os from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DurableAgentConfig, DurableAgentCreation, DurableCreationEvent, StartDurableCreationParams } from '../../shared/types';
 import { errorTypeOf } from '../telemetry/types';
 import { durableConfigFailure } from './agent-config-failures';
 import { forgetDelivery } from './managed-agents/delivery-records';
-import { witnessWorktree, forgetDeliveredFiles } from './clubhouse-delivered-files';
+import { agentFolderIdentity, pinAgentStorage, removeEmptyAgentFolder } from './agent-folder-review';
 import { agentIdOwners, generateDurableId } from './agent-ids';
 import { buildAgentsById, configCache, newCacheEntry, recordAgentFieldWriters } from './agent-config-cache';
 import { AgentConfigBackupGuardError, flushAgentConfig, projectInitializations, writeAgents } from './agent-config-store';
 import { peekDurableConfigs } from './agent-config-queries';
 import { contextWindowCheck } from './context-window';
 import { execGitFileAsync, withDurableCreationGit } from './agent-git';
-import { isInsideGitRepo } from './git-service';
+import { findGitCommonDir, probeGitRepo } from './git-repo';
 import { pathExists } from './fs-utils';
 import { deleteAgentBranch } from './agent-worktree-removal';
 import { afterDeletion, releaseForeignHelpersOf } from './agent-ending';
@@ -23,15 +26,20 @@ import {
   onDurableCreationEvent, recoverInterruptedCreations, stopDurableCreation, writeCreationMutation,
 } from './agent-durable-creation';
 
-const disk = vi.hoisted(() => ({ mkdir: vi.fn(), rm: vi.fn() }));
-vi.mock('fs/promises', () => disk);
+const disk = vi.hoisted(() => ({ mkdir: vi.fn(), realpath: vi.fn(), lstat: vi.fn(), stat: vi.fn(), access: vi.fn() }));
+vi.mock('fs/promises', async original => ({ ...await original<typeof import('fs/promises')>(), ...disk }));
 const importDisk = vi.hoisted(() => ({ lstatSync: vi.fn(), mkdirSync: vi.fn(), realpathSync: { native: vi.fn() } }));
-vi.mock('fs', () => importDisk);
+vi.mock('fs', async original => ({ ...await original<typeof import('fs')>(), ...importDisk }));
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => path.resolve('test-base') }));
 vi.mock('./agent-git', async importOriginal => ({
   ...await importOriginal<typeof import('./agent-git')>(), execGitFileAsync: vi.fn(), ensureCreationDirectory: vi.fn(),
 }));
-vi.mock('./git-service', () => ({ isInsideGitRepo: vi.fn() }));
+vi.mock('./git-repo', () => ({ probeGitRepo: vi.fn(), findGitCommonDir: vi.fn(), gitCreationFailureDetail: vi.fn() }));
+vi.mock('./agent-folder-review', () => ({
+  pinAgentStorage: vi.fn(),
+  agentFolderIdentity: vi.fn(),
+  removeEmptyAgentFolder: vi.fn(),
+}));
 vi.mock('./agent-ids', () => ({
   generateDurableId: vi.fn(), agentIdOwners: new Map(),
   isSameProject: async (a: string, b: string) => path.resolve(a) === path.resolve(b),
@@ -50,7 +58,6 @@ vi.mock('./agent-ending', () => ({
 }));
 vi.mock('./agent-worktree-removal', () => ({ deleteAgentBranch: vi.fn() }));
 vi.mock('./managed-agents/delivery-records', () => ({ forgetDelivery: vi.fn() }));
-vi.mock('./clubhouse-delivered-files', () => ({ witnessWorktree: vi.fn(), forgetDeliveredFiles: vi.fn() }));
 vi.mock('./context-window', () => ({ contextWindowCheck: vi.fn() }));
 vi.mock('./local-excludes', () => ({ ensureLocalExcludes: vi.fn() }));
 vi.mock('./fs-utils', () => ({ pathExists: vi.fn() }));
@@ -95,13 +102,17 @@ function gate() {
 beforeEach(() => {
   let id = 0;
   vi.mocked(generateDurableId).mockImplementation(() => 'agent-' + ++id);
-  vi.mocked(isInsideGitRepo).mockResolvedValue(true);
+  vi.mocked(probeGitRepo).mockResolvedValue({ inside: true });
+  vi.mocked(deleteAgentBranch).mockResolvedValue(true);
+  vi.mocked(agentFolderIdentity).mockReturnValue('1:2:3');
+  vi.mocked(pinAgentStorage).mockImplementation(root => ({ canonical: root, resolve: file => file, read: () => undefined }));
+  disk.realpath.mockImplementation(async (root: string) => root);
+  disk.stat.mockResolvedValue({ isDirectory: () => true });
+  disk.lstat.mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
   vi.mocked(contextWindowCheck).mockResolvedValue({ state: 'ok' });
   vi.mocked(pathExists).mockResolvedValue(false);
   vi.mocked(peekDurableConfigs).mockResolvedValue([]);
-  vi.mocked(witnessWorktree).mockResolvedValue(null);
   vi.mocked(releaseForeignHelpersOf).mockResolvedValue(undefined);
-  disk.rm.mockResolvedValue(undefined);
   git.mockResolvedValue(sha + '\n');
 
   // Keep real field ownership and cache identity. A flush snapshots exactly what recovery would see.
@@ -201,7 +212,7 @@ describe('creation and ownership', () => {
     const ready = await handle.done;
     expect(flushed[0]).toEqual([handle.config]);
     expect(handle.config).toMatchObject({
-      ...request, branch: 'team/work', branchOwned: false, worktreePath: wt, access: 'auto', freeAgentMode: true,
+      ...request, worktreePath: wt, access: 'auto', freeAgentMode: true,
       sandbox: 'read-only', approvalPolicy: 'on-request', orchestrator: 'codex', model: 'large', effort: 'high',
       contextWindow: 'extended', orchestration: { connectToDispatcher: false }, mcpIds: ['files'], mcpConfigs: params.mcpConfigs,
       creation: { requestId: 'ui', stage: 'config_created', state: 'creating', owner: { pid: process.pid },
@@ -210,7 +221,7 @@ describe('creation and ownership', () => {
     expect(ensureLocalExcludes).toHaveBeenCalledWith(project, expect.any(Function));
     expect(barriers).toEqual([1, 1, 1, 3]);
     expect(git.mock.calls.map(([args]) => args)).toEqual([
-      ['rev-parse', 'HEAD'], ['rev-parse', '--verify', '--quiet', 'origin/main^{commit}'],
+      ['rev-parse', '--verify', '--quiet', 'HEAD'], ['rev-parse', '--verify', '--quiet', 'origin/main^{commit}'],
       ['branch', '--no-track', '--', 'team/work', sha], ['worktree', 'add', '--', wt, 'team/work'],
     ]);
     const signal = git.mock.calls[1][3];
@@ -219,7 +230,8 @@ describe('creation and ownership', () => {
       expect(cwd).toBe(project);
       expect(passed).toBe(signal);
     }
-    expect(flushed[1][0]).toMatchObject({ branchOwned: true, branchStartSha: sha, createdFromCommit: sha });
+    expect(handle.config).not.toHaveProperty('branch');
+    expect(flushed[1][0]).toMatchObject({ branch: 'team/work', branchOwned: true, branchStartSha: sha, createdFromCommit: sha });
     expect(flushed[1][0].creation).not.toHaveProperty('folderOwned');
     expect(flushed[2][0].creation?.folderOwned).toBe(true);
     expect(disk.mkdir).toHaveBeenCalledWith(wt, undefined);
@@ -274,7 +286,7 @@ describe('creation and ownership', () => {
       return sha;
     });
     const handle = await beginDurableCreation(project, { ...request, ...fields });
-    await expect(handle.done).rejects.toThrow(/Could not create.*exists/);
+    await expect(handle.done).rejects.toThrow(/Could not create.*available branch name/);
     expect(disk.mkdir).not.toHaveBeenCalled();
     expect(deleteAgentBranch).not.toHaveBeenCalled();
     expect(entry().agents).toEqual([]);
@@ -291,7 +303,7 @@ describe('cancellation and rollback', () => {
         signal!.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
       });
     });
-    disk.rm.mockImplementationOnce(async () => { cleaning.open(); await release.wait; });
+    vi.mocked(deleteAgentBranch).mockImplementationOnce(async () => { cleaning.open(); await release.wait; return true; });
     const handle = await beginDurableCreation(project, request, { keepFailedRecord: true });
     await adding.wait;
     const { id } = handle.config;
@@ -314,9 +326,8 @@ describe('cancellation and rollback', () => {
     expect(entry().agents).toEqual([]);
     expect(isDurableCreationActive(id)).toBe(false);
     await expect(handle.done).rejects.toBeInstanceOf(DurableCreationCancelledError);
-    expect(git).toHaveBeenCalledWith(['worktree', 'remove', '--force', '--', worktree('Pilot')], project);
-    expect(disk.rm).toHaveBeenCalledWith(worktree('Pilot'), { recursive: true, force: true });
-    expect(deleteAgentBranch).toHaveBeenCalledWith(project, { id, branch: 'Pilot/standby', branchOwned: true, branchStartSha: sha });
+    expect(removeEmptyAgentFolder).toHaveBeenCalledWith(worktree('Pilot'), expect.any(Function));
+    expect(deleteAgentBranch).toHaveBeenCalledWith(project, { id, branch: 'Pilot/standby', branchOwned: true, branchStartSha: sha }, undefined, expect.any(Function));
     expect(afterDeletion).toHaveBeenCalledWith(id);
     expect(forgetDelivery).toHaveBeenCalledWith(id);
     expect(events.map(e => e.stage)).toEqual(['cancelled']);
@@ -328,7 +339,7 @@ describe('cancellation and rollback', () => {
     disk.mkdir.mockRejectedValueOnce(Object.assign(new Error('collision'), { code: 'EEXIST' }));
     const handle = await beginDurableCreation(project, request, { keepFailedRecord: true, emitEvents: true });
     await expect(handle.done).rejects.toThrow(/appeared/);
-    expect(disk.rm).not.toHaveBeenCalled();
+    expect(removeEmptyAgentFolder).not.toHaveBeenCalled();
     expect(deleteAgentBranch).toHaveBeenCalledOnce();
     expect(entry().agents).toHaveLength(1);
     const failed = entry().agents[0];
@@ -349,10 +360,10 @@ describe('cancellation and rollback', () => {
     });
     vi.mocked(releaseForeignHelpersOf).mockRejectedValueOnce(new Error('offline'));
     const handle = await beginDurableCreation(project, request);
-    await expect(handle.done).rejects.toThrow(/Failed to create git worktree.*checkout refused/);
-    expect(disk.rm).toHaveBeenCalledOnce();
+    await expect(handle.done).rejects.toThrow(/Failed to create git worktree.*Git refused to add the worktree/);
+    expect(removeEmptyAgentFolder).toHaveBeenCalledOnce();
     expect(entry().agents).toEqual([]);
-    expect(events).toEqual([expect.objectContaining({ stage: 'failed', agentId: handle.config.id, reason: expect.stringContaining('checkout refused') })]);
+    expect(events).toEqual([expect.objectContaining({ stage: 'failed', agentId: handle.config.id, reason: expect.stringContaining('Git refused to add the worktree') })]);
     expect(events[0]).not.toHaveProperty('config');
   });
 
@@ -379,7 +390,7 @@ describe('cancellation and rollback', () => {
 });
 
 describe('interrupted creation recovery', () => {
-  const creating: DurableAgentCreation = { startedAt: createdAt, state: 'creating', folderOwned: true };
+  const creating: DurableAgentCreation = { startedAt: createdAt, state: 'creating', folderOwned: true, folderIdentity: '1:2:3' };
   const owned = { ...creating, owner: { pid: process.pid + 1, instanceId: 'elsewhere' } };
 
   it('requires a live foreign owner and a heartbeat strictly younger than two minutes', () => {
@@ -410,11 +421,11 @@ describe('interrupted creation recovery', () => {
     );
     const ids = ['good', 'outside', 'nested', 'invalid', 'raced'];
     await expect(recoverInterruptedCreations(project)).resolves.toEqual(ids);
-    expect(disk.rm.mock.calls).toEqual([[worktree('good'), { recursive: true, force: true }]]);
-    expect(deleteAgentBranch).toHaveBeenCalledExactlyOnceWith(project, { id: 'good', branch: 'mine', branchOwned: true, branchStartSha: sha });
+    expect(vi.mocked(removeEmptyAgentFolder).mock.calls).toEqual([[worktree('good'), expect.any(Function)]]);
+    expect(deleteAgentBranch).toHaveBeenCalledExactlyOnceWith(project, { id: 'good', branch: 'mine', branchOwned: true, branchStartSha: sha }, undefined, expect.any(Function));
     expect(events.map(e => e.agentId)).toEqual(ids);
     for (const event of events) {
-      expect(event).toMatchObject({ stage: 'failed', reason: INTERRUPTED_CREATION_REASON, config: { creation: { state: 'failed' } } });
+      expect(event).toMatchObject({ stage: 'failed', reason: event.agentId === 'good' ? INTERRUPTED_CREATION_REASON : expect.stringContaining('incomplete'), config: { creation: { state: 'failed' } } });
     }
     expect(await recoverInterruptedCreations(project)).toEqual([]);
   });
@@ -424,7 +435,7 @@ describe('interrupted creation recovery', () => {
     seed(project, agent('import', { ...fields, creation: { ...owned, owner: { pid: process.pid, instanceId: 'old' },
       heartbeatAt: createdAt, preserveOnInterruption: true } }));
     expect(await recoverInterruptedCreations(project)).toEqual(['import']);
-    expect(disk.rm).not.toHaveBeenCalled();
+    expect(removeEmptyAgentFolder).not.toHaveBeenCalled();
     expect(deleteAgentBranch).not.toHaveBeenCalled();
     expect(entry().agents[0]).toMatchObject(fields);
     expect(entry().agents[0].creation).toEqual({
@@ -450,6 +461,33 @@ describe('commit fences and write ownership', () => {
     expect(writes.at(-1)![6]).toBe(fence);
     expect(fence.committed).toHaveBeenCalledOnce();
     expect(writes.map(call => !!call[2])).toEqual([false, false, false, true, true, true]);
+  });
+
+  it('restores the creation claim if the ready write itself refuses admission', async () => {
+    let refused = false;
+    const committed = vi.fn();
+    const handle = await beginDurableCreation(project, request, {
+      emitEvents: true,
+      writePrecondition: {
+        check: () => {
+          if (entry().agents.some(record => !record.creation)) refused = true;
+          if (refused) throw new Error('ready admission refused');
+        },
+        committed,
+      },
+    });
+    await expect(handle.done).rejects.toThrow('Cleanup was incomplete');
+    expect(refused).toBe(true);
+    expect(committed).not.toHaveBeenCalled();
+    const retained = {
+      worktreePath: worktree('Pilot'), branchStartSha: sha,
+      creation: { state: 'failed', cleanupPending: true, folderOwned: true, folderIdentity: '1:2:3' },
+    };
+    expect(entry().agents[0]).toMatchObject(retained);
+    expect(flushed.at(-1)?.[0]).toMatchObject(retained);
+    expect(events.some(event => event.stage === 'ready')).toBe(false);
+    expect(events.at(-1)?.stage).toBe('failed');
+    expect(deleteAgentBranch).not.toHaveBeenCalled();
   });
 
   it('honors a revoked precondition between base probing and branch creation', async () => {
@@ -534,6 +572,27 @@ describe('import association', () => {
     expect(flushed.at(-1)![0].repositoryImportCreation).toEqual({ ...operation, state: 'completed' });
   });
 
+  it('finishes an import after authority preparation reloads the same clean record', async () => {
+    importDisk.lstatSync.mockReturnValue({
+      dev: 1n, ino: 9007199254740992n, isDirectory: () => true, isSymbolicLink: () => false,
+    });
+    importDisk.realpathSync.native.mockReturnValue(path.dirname(worktree('Pilot')));
+    let reloaded = false;
+    const assertCurrent = async () => {
+      const row = configCache.get(project)?.agents[0];
+      if (reloaded || row?.creation?.stage !== 'config_injected') return;
+      seed(project, structuredClone(row));
+      reloaded = true;
+    };
+    await withDurableCreationGit({ ...scope, assertCurrent }, async () => {
+      const handle = await beginDurableCreation(project, request, { emitEvents: true });
+      await expect(handle.done).resolves.toMatchObject({ repositoryImportCreation: operation });
+      expect(reloaded).toBe(true);
+      expect(flushed.at(-1)![0].creation).toBeUndefined();
+      expect(events.filter(event => event.stage === 'ready')).toHaveLength(1);
+    });
+  });
+
   it.each(['replaced', 'non-directory', 'redirected'])('refuses to claim an imported folder under a %s parent', async change => {
     const original = { dev: 1n, ino: 9007199254740992n };
     importDisk.lstatSync.mockReturnValueOnce(original).mockReturnValueOnce({
@@ -546,7 +605,7 @@ describe('import association', () => {
       await expect(handle.done).rejects.toThrow('Imported worktree parent changed');
     });
     expect(importDisk.mkdirSync).not.toHaveBeenCalled();
-    expect(disk.rm).not.toHaveBeenCalled();
+    expect(removeEmptyAgentFolder).not.toHaveBeenCalled();
     expect(deleteAgentBranch).not.toHaveBeenCalled();
     expect(entry().agents[0]).toMatchObject({ branchOwned: true, branchStartSha: sha, creation: { state: 'failed' } });
   });
@@ -561,7 +620,7 @@ describe('import association', () => {
     });
     expect(ensureLocalExcludes).not.toHaveBeenCalled();
     expect(git).toHaveBeenCalledOnce();
-    expect(disk.rm).not.toHaveBeenCalled();
+    expect(removeEmptyAgentFolder).not.toHaveBeenCalled();
     expect(scope.assertFilesystem).toHaveBeenCalledWith(true);
     expect(flushed.at(-1)![0]).toMatchObject({
       worktreePath: worktree('Pilot'), repositoryImportCreation: { ...operation, state: 'failed' },
@@ -641,30 +700,257 @@ describe('helper identity and defaults', () => {
     }
     await expect(handle.done).rejects.toThrow('setup failed');
     const root = path.join(helpers, handle.config.id);
-    expect(disk.rm.mock.calls.map(([dir]) => dir)).toEqual([path.join(root, 'worktree'), root]);
-    expect(deleteAgentBranch).toHaveBeenCalledWith(project, expect.objectContaining({ branch: 'Pilot/standby' }));
+    expect(vi.mocked(removeEmptyAgentFolder).mock.calls.map(([dir]) => dir)).toEqual([path.join(root, 'worktree'), root]);
+    expect(deleteAgentBranch).toHaveBeenCalledWith(project, expect.objectContaining({ branch: 'Pilot/standby' }), undefined, expect.any(Function));
     await expect(checkDurableCreation(project, request)).resolves.toBeUndefined();
   });
 
   it('refuses a non-git target for a project helper instead of falling back to a plain folder', async () => {
-    vi.mocked(isInsideGitRepo).mockResolvedValue(false);
+    vi.mocked(probeGitRepo).mockResolvedValue({ inside: false });
     const handle = await beginDurableCreation(helpers, { ...request, controllerHelper: true, targetProjectPath: project });
-    await expect(handle.done).rejects.toThrow(/not a git repository/);
+    await expect(handle.done).rejects.toThrow(/could not find the expected checkout/);
     expect(git).not.toHaveBeenCalled();
     expect(entry(helpers).agents).toEqual([]);
   });
 });
 
 describe('Git fallbacks', () => {
-  it('bootstraps an empty local repository and stages only its existing gitignore', async () => {
-    git.mockRejectedValueOnce(new Error('unborn HEAD'));
-    vi.mocked(pathExists).mockImplementation(async file => file === path.join(project, '.gitignore'));
-    await (await beginDurableCreation(project, request)).done;
-    expect(git.mock.calls.slice(1, 4).map(([args]) => args)).toEqual([
-      ['add', '--', '.gitignore'], ['commit', '--allow-empty', '-m', 'Clubhouse - Initial Commit'],
-      ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'],
-    ]);
+  it('keeps a genuine plain agent branchless and records its claimed folder', async () => {
+    vi.mocked(probeGitRepo).mockResolvedValue({ inside: false });
+    const handle = await beginDurableCreation(project, request);
+    const ready = await handle.done;
+    expect(handle.config).not.toHaveProperty('branch');
+    expect(flushed.flat().every(record => record.branch === undefined)).toBe(true);
+    expect(ready).not.toHaveProperty('branch');
+    expect(ready).toHaveProperty('worktreePath', worktree('Pilot'));
+    expect(git).not.toHaveBeenCalled();
+    expect(probeGitRepo).toHaveBeenCalledTimes(1);
   });
+
+  it('allows a plain project when only disposed helpers remember a checkout', async () => {
+    seed(project, agent('old', {
+      name: 'Retired helper', parentAgentId: 'past-parent', branchStartSha: sha, createdFromCommit: sha, disposedAt: createdAt,
+    }));
+    vi.mocked(probeGitRepo).mockResolvedValue({ inside: false });
+    const ready = await (await beginDurableCreation(project, request)).done;
+    expect(ready).not.toHaveProperty('branch');
+    expect(ready.worktreePath).toBe(worktree('Pilot'));
+    expect(probeGitRepo).toHaveBeenCalledOnce();
+    expect(git).not.toHaveBeenCalled();
+    expect(entry().agentsById.get('old')?.disposedAt).toBe(createdAt);
+  });
+
+  it.each(['branchStartSha', 'createdFromCommit'])('still requires Git for a live record with %s', async field => {
+    seed(project, agent('other', { name: 'Other', [field]: sha }));
+    vi.mocked(probeGitRepo).mockResolvedValue({ inside: false });
+    await expect((await beginDurableCreation(project, request)).done).rejects.toThrow('could not find the expected checkout');
+    expect(probeGitRepo).toHaveBeenCalledTimes(2);
+    expect(git).not.toHaveBeenCalled();
+    expect(entry().agents.map(record => record.id)).toEqual(['other']);
+  });
+
+  it('retries a failed probe exactly once and refuses fallback', async () => {
+    vi.mocked(probeGitRepo).mockResolvedValue({
+      error: { errorType: 'nonzero_exit', timedOut: false },
+      detail: 'Git could not start because the executable or working directory is missing.',
+    });
+    const handle = await beginDurableCreation(project, request);
+    await expect(handle.done).rejects.toThrow(/Git could not be started/);
+    expect(probeGitRepo).toHaveBeenCalledTimes(2);
+    expect(git).not.toHaveBeenCalled();
+  });
+
+  it('does not bootstrap after a blocked HEAD read', async () => {
+    git.mockRejectedValueOnce(Object.assign(new Error('private config output'), { code: 128 }));
+    const handle = await beginDurableCreation(project, request);
+    await expect(handle.done).rejects.toThrow('Git could not verify HEAD');
+    expect(git).toHaveBeenCalledTimes(1);
+  });
+
+  function modelOldGitUnborn() {
+    const missing = () => Promise.reject(Object.assign(new Error('no match'), { code: 1 }));
+    let staged = false;
+    disk.lstat.mockImplementation(async (file: string) => {
+      if (file === path.join(project, '.gitignore')) return { isFile: () => true };
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    });
+    git.mockImplementation(async args => {
+      if (args.includes('--exists')) throw Object.assign(new Error('unsupported option'), { code: 129 });
+      if (args[0] === 'symbolic-ref') return 'refs/heads/main\n';
+      if (args[0] === 'add') staged = true;
+      if (args[0] === 'ls-files') return staged ? `100644 ${sha} 0\t.gitignore\0` : '';
+      if (args.includes('--show-prefix')) return '';
+      if (args[0] === 'check-ref-format') return '';
+      if (args[0] === 'config' || args[0] === 'show-ref' || args[args.length - 1] === 'HEAD') return missing();
+      if (args.includes('--git-common-dir')) return '.git\n';
+      return sha + '\n';
+    });
+    vi.mocked(pathExists).mockImplementation(async file => file === path.join(project, '.gitignore'));
+  }
+
+  it('bootstraps an empty local repository on older Git and stages only its existing gitignore', async () => {
+    modelOldGitUnborn();
+    await (await beginDurableCreation(project, request)).done;
+    const commands = git.mock.calls.map(([args]) => args);
+    expect(commands.filter(args => args[0] === 'add' || args[0] === 'commit')).toEqual([
+      ['add', '--', '.gitignore'], ['commit', '--allow-empty', '-m', 'Clubhouse - Initial Commit'],
+    ]);
+    expect(commands).toContainEqual(['show-ref']);
+    expect(commands).toContainEqual(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
+  });
+
+  it.each(['existing', 'unreadable', 'detached', 'staged', 'unknown', 'stale'] as const)(
+    'refuses bootstrap before any Git writes for %s evidence',
+    async problem => {
+      modelOldGitUnborn();
+      const unchanged = git.getMockImplementation()!;
+      let stale = false;
+      if (problem === 'existing' || problem === 'unreadable') {
+        disk.lstat.mockImplementation(async (file: string) => {
+          if (file === path.join(project, '.gitignore')) return { isFile: () => true };
+          if (file.endsWith('packed-refs')) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+          if (file.endsWith(path.join('heads', 'main')) && problem === 'unreadable') {
+            throw Object.assign(new Error('unreadable'), { code: 'EACCES' });
+          }
+          return { isDirectory: () => true, isSymbolicLink: () => false };
+        });
+      }
+      git.mockImplementation(async (...args) => {
+        const [command] = args;
+        if (problem === 'detached' && command[0] === 'symbolic-ref') throw Object.assign(new Error('detached'), { code: 1 });
+        if (problem === 'unknown' && command[0] === 'show-ref') throw Object.assign(new Error('failed lookup'), { code: 1, stderr: 'unavailable' });
+        if (problem === 'staged' && command[0] === 'ls-files') return 'staged';
+        if (problem === 'stale' && command[0] === 'ls-files') stale = true;
+        return unchanged(...args);
+      });
+      const handle = await beginDurableCreation(project, request, { writePrecondition: { check: () => {
+        if (stale) throw new Error('stale operation');
+      } } });
+      await expect(handle.done).rejects.toThrow();
+      expect(git.mock.calls.some(([args]) => ['add', 'commit', 'branch', 'worktree'].includes(args[0]))).toBe(false);
+    },
+  );
+
+  it('rechecks authorization between staging the gitignore and making the initial commit', async () => {
+    modelOldGitUnborn();
+    const unchanged = git.getMockImplementation()!;
+    let stale = false;
+    git.mockImplementation(async (...args) => {
+      const result = await unchanged(...args);
+      if (args[0][0] === 'add') stale = true;
+      return result;
+    });
+    const { done } = await beginDurableCreation(project, request, { writePrecondition: { check: () => {
+      if (stale) throw new Error('stale operation');
+    } } });
+    await expect(done).rejects.toThrow('stale operation');
+    expect(git.mock.calls.map(([args]) => args)).toContainEqual(['add', '--', '.gitignore']);
+    expect(git.mock.calls.some(([args]) => args[0] === 'commit')).toBe(false);
+  });
+
+  it('cancels while Git is examining the index and before staging', async () => {
+    modelOldGitUnborn();
+    const unchanged = git.getMockImplementation()!;
+    const inspecting = gate();
+    const finishInspection = gate();
+    git.mockImplementation(async (...args) => {
+      if (args[0][0] === 'ls-files') {
+        inspecting.open();
+        await finishInspection.wait;
+      }
+      return unchanged(...args);
+    });
+    const { config, done } = await beginDurableCreation(project, request);
+    const rejected = expect(done).rejects.toBeInstanceOf(DurableCreationCancelledError);
+    await inspecting.wait;
+    const stopping = stopDurableCreation(project, config.id);
+    finishInspection.open();
+    await expect(stopping).resolves.toBe(true);
+    await rejected;
+    expect(git.mock.calls.some(([args]) => ['add', 'commit'].includes(args[0]))).toBe(false);
+  });
+
+  it.each(['plain', 'unborn', 'broken loose ref', 'staged index', 'broken packed ref'] as const)(
+    'uses the actual Git and its temporary files backend for %s',
+    async state => {
+      const diskFs = await vi.importActual<typeof import('fs')>('fs');
+      const diskPromises = diskFs.promises;
+      const sandbox = diskFs.realpathSync.native(diskFs.mkdtempSync(path.join(os.tmpdir(), 'agent-unborn-')));
+      const repo = path.join(sandbox, 'repo');
+      const alias = path.join(sandbox, 'selected');
+      const env = {
+        PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: sandbox,
+        GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(sandbox, 'no-global-config'),
+        GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
+        GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
+      };
+      const runGit = (args: string[], cwd = repo) => {
+        const result = spawnSync('git', args, { cwd, env, encoding: 'utf8' });
+        if (result.error) throw result.error;
+        if (result.status !== 0) throw Object.assign(new Error('fixture Git failure'), { code: result.status, stderr: result.stderr });
+        return result.stdout;
+      };
+      try {
+        diskFs.mkdirSync(repo);
+        diskFs.symlinkSync(repo, alias, 'junction');
+        if (state === 'plain') vi.mocked(probeGitRepo).mockResolvedValue({ inside: false });
+        else runGit(['init', '-b', 'main']);
+        diskFs.mkdirSync(path.join(repo, '.clubhouse', 'agents'), { recursive: true });
+        diskFs.writeFileSync(path.join(repo, '.gitignore'), '.clubhouse/\n');
+        const loose = path.join(repo, '.git', 'refs', 'heads', 'main');
+        const packed = path.join(repo, '.git', 'packed-refs');
+        if (state === 'broken loose ref') diskFs.writeFileSync(loose, 'corrupt\n');
+        if (state === 'broken packed ref') diskFs.writeFileSync(packed, `${'f'.repeat(40)} refs/heads/main\n`);
+        if (state === 'staged index') {
+          diskFs.writeFileSync(path.join(repo, 'notes'), 'existing work');
+          runGit(['add', '--', 'notes']);
+        }
+        importDisk.lstatSync.mockImplementation(diskFs.lstatSync);
+        importDisk.mkdirSync.mockImplementation(diskFs.mkdirSync);
+        importDisk.realpathSync.native.mockImplementation(diskFs.realpathSync.native);
+        disk.stat.mockImplementation(diskPromises.stat);
+        disk.lstat.mockImplementation(diskPromises.lstat);
+        disk.access.mockImplementation((file: string, mode: number) => diskPromises.access(file, mode));
+        disk.mkdir.mockImplementation((file: string, options?: { mode?: number }) => diskPromises.mkdir(file, options));
+        vi.mocked(pathExists).mockImplementation(async file => diskFs.existsSync(file));
+        const folderReview = await vi.importActual<typeof import('./agent-folder-review')>('./agent-folder-review');
+        vi.mocked(pinAgentStorage).mockImplementation(folderReview.pinAgentStorage);
+        vi.mocked(agentFolderIdentity).mockImplementation(folderReview.agentFolderIdentity);
+        vi.mocked(findGitCommonDir).mockImplementation(async cwd => path.resolve(cwd, runGit(['rev-parse', '--git-common-dir'], cwd).trim()));
+        git.mockImplementation(async (args, cwd) => {
+          if (args.includes('--exists')) throw Object.assign(new Error('unsupported option'), { code: 129 });
+          return runGit(args, cwd);
+        });
+        const index = path.join(repo, '.git', 'index');
+        const beforeIndex = diskFs.existsSync(index) ? diskFs.readFileSync(index) : undefined;
+        const { done } = await beginDurableCreation(alias, request);
+        if (state === 'plain') {
+          const ready = await done;
+          expect(ready.branch).toBeUndefined();
+          expect(await folderReview.agentFolderKind(alias, ready)).toBe('plain');
+          const file = ready.worktreePath!;
+          await folderReview.removeReviewedPlainAgentFolder(file, await folderReview.reviewPlainAgentFolder(file), () => {}, vi.fn());
+          expect(await folderReview.agentFolderKind(alias, ready)).toBe('missing');
+          expect(git).not.toHaveBeenCalled();
+        } else if (state === 'unborn') {
+          const ready = await done;
+          expect(ready.worktreePath).toBe(path.join(alias, '.clubhouse', 'agents', 'Pilot'));
+          expect(await folderReview.agentFolderKind(alias, ready)).toBe('git');
+          expect(runGit(['log', '-1', '--format=%s']).trim()).toBe('Clubhouse - Initial Commit');
+          expect(runGit(['ls-tree', '--name-only', 'HEAD']).trim()).toBe('.gitignore');
+          runGit(['worktree', 'remove', path.join(repo, '.clubhouse', 'agents', 'Pilot')]);
+          expect(await folderReview.agentFolderKind(alias, ready)).toBe('missing');
+        } else {
+          await expect(done).rejects.toThrow();
+          expect(git.mock.calls.some(([args]) => ['add', 'commit', 'branch', 'worktree'].includes(args[0]))).toBe(false);
+          expect(diskFs.existsSync(index) ? diskFs.readFileSync(index) : undefined).toEqual(beforeIndex);
+          if (state === 'broken loose ref') expect(diskFs.readFileSync(loose, 'utf8')).toBe('corrupt\n');
+        }
+      } finally {
+        await removeTestTempDir(sandbox);
+      }
+    },
+  );
 
   it.each([
     [undefined, 'worktree_failed', 'current commit'],
@@ -732,16 +1018,42 @@ describe('in-flight changes and recovery boundaries', () => {
     expect(events.at(-1)?.stage).toBe('cancelled');
   });
 
+  it('reports the original failure when the record was removed mid-create, keeping what was made', async () => {
+    const handle = await beginDurableCreation(project, request, {
+      injectRequired: true, inject: async () => { seed(project); throw new Error('setup stopped'); },
+    });
+    await expect(handle.done).rejects.toThrow('setup stopped');
+    expect(entry().agents).toEqual([]);
+    expect(removeEmptyAgentFolder).not.toHaveBeenCalled();
+    expect(deleteAgentBranch).not.toHaveBeenCalled();
+    expect(events.at(-1)).toMatchObject({ stage: 'failed', agentId: handle.config.id });
+    expect(events.at(-1)).not.toHaveProperty('config');
+  });
+
+  it('saves the failure without removing anything once the write precondition is revoked', async () => {
+    let revoked = false;
+    const handle = await beginDurableCreation(project, request, {
+      writePrecondition: { check: () => { if (revoked) throw new Error('revoked'); } },
+      injectRequired: true, inject: async () => { revoked = true; throw new Error('setup stopped'); },
+    });
+    await expect(handle.done).rejects.toThrow(/Cleanup was incomplete/);
+    expect(removeEmptyAgentFolder).not.toHaveBeenCalled();
+    expect(deleteAgentBranch).not.toHaveBeenCalled();
+    expect(flushed.at(-1)![0]).toMatchObject({
+      branch: 'Pilot/standby', worktreePath: worktree('Pilot'), creation: { state: 'failed', cleanupPending: true },
+    });
+  });
+
   it('leaves live owners alone and rechecks interrupted state after asynchronous cleanup', async () => {
     vi.spyOn(process, 'kill').mockReturnValue(true);
     const creation: DurableAgentCreation = { state: 'creating', startedAt: new Date().toISOString() };
     const live = agent('live', { creation: { ...creation, owner: { instanceId: 'other', pid: process.pid + 1 } } });
-    const stale = agent('stale', { creation });
+    const stale = agent('stale', { creation, branch: 'stale/standby', branchOwned: true, branchStartSha: sha });
     const replaced = agent('stale', { creation: { ...creation, state: 'failed', reason: 'setup failed elsewhere' } });
     seed(project, live, stale);
-    vi.mocked(isInsideGitRepo).mockImplementationOnce(async () => {
+    vi.mocked(probeGitRepo).mockImplementationOnce(async () => {
       seed(project, live, structuredClone(replaced));
-      return true;
+      return { inside: true };
     });
     expect(await recoverInterruptedCreations(project)).toEqual([]);
     expect(entry().agents).toEqual([live, replaced]);
@@ -749,30 +1061,49 @@ describe('in-flight changes and recovery boundaries', () => {
   });
 
   it('requires literal ownership flags and confines controller recovery to the helpers store', async () => {
-    const creation: DurableAgentCreation = { state: 'creating', startedAt: createdAt, folderOwned: true };
+    const creation: DurableAgentCreation = { state: 'creating', startedAt: createdAt, folderOwned: true, folderIdentity: '1:2:3' };
     const corrupt = agent('corrupt', { worktreePath: worktree('bad'), branch: 'bad', branchStartSha: sha });
     seed(project, Object.assign(corrupt, { creation: { ...creation, folderOwned: 'false' }, branchOwned: 'false' }));
     await recoverInterruptedCreations(project);
     const inside = path.join(helpers, 'safe', 'worktree');
     seed(helpers, agent('inside', { worktreePath: inside, creation }), agent('outside', { worktreePath: worktree('unsafe'), creation }));
     await recoverInterruptedCreations(helpers);
-    expect(disk.rm.mock.calls.map(([dir]) => dir)).toEqual([inside]);
+    expect(vi.mocked(removeEmptyAgentFolder).mock.calls.map(([dir]) => dir)).toEqual([inside]);
     expect(deleteAgentBranch).not.toHaveBeenCalled();
   });
 
-  it('removes an owned folder and delivery receipt without issuing git commands outside a repository', async () => {
-    const wt = worktree('plain');
-    const delivery = { real: wt, file: path.join(wt, 'receipt'), identity: 'id' };
-    vi.mocked(witnessWorktree).mockResolvedValue(delivery);
-    vi.mocked(isInsideGitRepo).mockResolvedValue(false);
-    seed(project, agent('plain', {
-      creation: { state: 'creating', startedAt: createdAt, folderOwned: true },
-      worktreePath: wt, branchOwned: true, branch: 'old', branchStartSha: sha,
+  it('preserves the interrupted record without writing through a changed folder', async () => {
+    let changed = false;
+    vi.mocked(pinAgentStorage).mockImplementation(root => ({
+      canonical: root, resolve: file => file,
+      read: () => {
+        if (changed) throw new Error('Storage moved to /private/other-project');
+        return undefined;
+      },
     }));
-    await recoverInterruptedCreations(project);
-    expect(disk.rm).toHaveBeenCalledWith(wt, { recursive: true, force: true });
-    expect(forgetDeliveredFiles).toHaveBeenCalledWith(delivery);
-    expect(git).not.toHaveBeenCalled();
+    const handle = await beginDurableCreation(project, request, {
+      inject: async () => { changed = true; },
+    });
+    await expect(handle.done).rejects.toThrow('Restore the original folder');
+    expect(entry().agents[0].creation?.state).toBe('creating');
+    expect(removeEmptyAgentFolder).not.toHaveBeenCalled();
+    expect(deleteAgentBranch).not.toHaveBeenCalled();
+  });
+
+  it('retains a failed record and its branch when empty-folder cleanup is refused', async () => {
+    const handle = await beginDurableCreation(project, request, {
+      injectRequired: true,
+      inject: async () => {
+        vi.mocked(removeEmptyAgentFolder).mockImplementationOnce(() => { throw new Error('folder not empty'); });
+        throw new Error('setup failed in /private/example');
+      },
+    });
+    await expect(handle.done).rejects.toThrow(/Cleanup was incomplete/);
+    expect(entry().agents[0].creation?.reason).not.toContain('/private/example');
+    expect(entry().agents[0]).toMatchObject({
+      branch: 'Pilot/standby', worktreePath: worktree('Pilot'),
+      creation: { state: 'failed', folderOwned: true, cleanupPending: true },
+    });
     expect(deleteAgentBranch).not.toHaveBeenCalled();
   });
 });

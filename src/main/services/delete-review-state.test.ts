@@ -18,6 +18,7 @@ vi.mock('node:fs/promises', async (original) => {
 
 import * as fs from 'node:fs/promises';
 import type { DurableAgentConfig, WorktreeStatus } from '../../shared/types';
+import { FolderInspectionRefusal } from './agent-errors';
 import {
   CLUBHOUSE_BRIDGE_ENV_VARS,
   CLUBHOUSE_FALLBACK_AGENT_ID_ENV,
@@ -27,11 +28,44 @@ import {
 import { deleteReviewFingerprint } from './delete-review-state';
 
 const posixIt = it.skipIf(process.platform === 'win32');
+const refusal = 'The agent worktree could not be verified. Check its folder and Git state, then review it again.';
 
 let dir: string;
 let config: DurableAgentConfig;
 const work: WorktreeStatus = { isValid: true, branch: 'main', uncommittedFiles: [], unpushedCommits: [], hasRemote: false };
 const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+
+function addLinkedCheckout(folder = path.join(dir, '.clubhouse', 'agents', 'linked')) {
+  const branch = 'linked/standby';
+  git('worktree', 'add', '-b', branch, '--', folder);
+  const admin = path.resolve(git('-C', folder, 'rev-parse', '--absolute-git-dir').trim());
+  return { folder, admin, agent: { ...config, branch, worktreePath: folder }, status: { ...work, branch } };
+}
+
+async function replaceWithCopy(source: string) {
+  // Keep the original alive so the filesystem cannot reuse its inode.
+  const saved = path.join(dir, 'original-location');
+  await fs.rename(source, saved);
+  await fs.cp(saved, source, { recursive: true });
+}
+
+/** The override lasts for the check alone, so the fixture's own Git commands never see it. */
+async function fingerprintWith(name: string, value: string): Promise<string> {
+  vi.stubEnv(name, value);
+  try {
+    return await deleteReviewFingerprint(config, work);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}
+
+/** The refusal is exact: no file name, native error or private path comes with it. */
+async function expectRefused(pending: Promise<string>) {
+  const error = await pending.then(() => undefined, (reason: Error) => reason);
+  expect(error).toBeInstanceOf(FolderInspectionRefusal);
+  expect(error?.message).toBe(refusal);
+  expect(error?.cause).toBeUndefined();
+}
 
 beforeEach(async () => {
   dir = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'delete-review-')));
@@ -48,11 +82,53 @@ beforeEach(async () => {
 
 afterEach(async () => {
   lstatOverride.fn = null;
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   await removeTestTempDir(dir);
 });
 
 describe('deleteReviewFingerprint', () => {
+  it.each(['checkout', '.git marker', 'registration', 'backlink', 'commondir'] as const)('binds the physical %s even when path and Git content are unchanged', async location => {
+    const { folder, admin, agent, status } = addLinkedCheckout();
+    const source = {
+      checkout: folder, '.git marker': path.join(folder, '.git'), registration: admin,
+      backlink: path.join(admin, 'gitdir'), commondir: path.join(admin, 'commondir'),
+    }[location];
+    const fingerprint = () => deleteReviewFingerprint(agent, status, dir);
+    const head = git('-C', folder, 'rev-parse', 'HEAD');
+    const original = await fingerprint();
+    expect(await fingerprint()).toBe(original);
+
+    await replaceWithCopy(source);
+
+    expect(git('-C', folder, 'rev-parse', 'HEAD')).toBe(head);
+    expect(git('-C', folder, 'status', '--porcelain')).toBe('');
+    const replacement = await fingerprint();
+    expect(replacement).not.toBe(original);
+    expect(await fingerprint()).toBe(replacement);
+  });
+
+  it('can inspect a matching linked checkout outside managed storage', async () => {
+    const { agent, status } = addLinkedCheckout(path.join(dir, 'outside-agent-storage'));
+    await expect(deleteReviewFingerprint(agent, status, dir)).resolves.toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it('refuses a commondir replacement while Git evidence is being collected', async () => {
+    const { folder, admin, agent, status } = addLinkedCheckout();
+    const changed = path.join(folder, 'file');
+    await fs.writeFile(changed, 'edited');
+    const actualFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const swap = vi.fn(() => replaceWithCopy(path.join(admin, 'commondir')));
+    lstatOverride.fn = async (...args: unknown[]) => {
+      if (args[0] === changed) await swap();
+      return actualFs.lstat(...(args as Parameters<typeof actualFs.lstat>));
+    };
+
+    await expectRefused(deleteReviewFingerprint(agent, status, dir));
+
+    expect(swap).toHaveBeenCalledOnce();
+  });
+
   it('detects new work and further equal-length edits to an already dirty file even when mtime is unchanged', async () => {
     const target = path.join(dir, 'file');
     const clean = await deleteReviewFingerprint(config, work);
@@ -100,6 +176,29 @@ describe('deleteReviewFingerprint', () => {
     git('add', 'file');
     await fs.writeFile(path.join(dir, 'file'), 'working contents');
     expect(await deleteReviewFingerprint(config, work)).not.toBe(first);
+  });
+
+  it.each<[string, () => Promise<unknown>]>([
+    ['diff.external command', async () => git('config', 'diff.external', 'true')],
+    ['GIT_EXTERNAL_DIFF command', async () => vi.stubEnv('GIT_EXTERNAL_DIFF', 'true')],
+    ['textconv filter', async () => {
+      await fs.mkdir(path.join(dir, '.git', 'info'), { recursive: true });
+      await fs.writeFile(path.join(dir, '.git', 'info', 'attributes'), 'file diff=blank\n');
+      git('config', 'diff.blank.textconv', 'true');
+    }],
+  ])('detects differing staged bytes behind an identical worktree and status despite a %s', async (_label, configure) => {
+    await configure();
+    const stage = async (staged: string) => {
+      await fs.writeFile(path.join(dir, 'file'), staged);
+      git('add', 'file');
+      await fs.writeFile(path.join(dir, 'file'), 'working contents');
+      // The override is in force: Git's default diff shows nothing of what is staged.
+      expect(git('diff', '--cached', '--binary', '--', 'file')).toBe('');
+      expect(git('status', '--porcelain')).toBe('MM file\n');
+      return deleteReviewFingerprint(config, work);
+    };
+    const first = await stage('staged one');
+    expect(await stage('staged two')).not.toBe(first);
   });
 
   it('detects new commits and renames', async () => {
@@ -188,19 +287,19 @@ describe('deleteReviewFingerprint', () => {
     expect(afterFlag).not.toBe(beforeFlag);
   });
 
-  it('handles tracked files deleted from disk (ENOENT) and rethrows non-ENOENT lstat failures', async () => {
+  it('handles tracked files deleted from disk (ENOENT) and refuses non-ENOENT lstat failures without repeating them', async () => {
     const clean = await deleteReviewFingerprint(config, work);
     await fs.unlink(path.join(dir, 'file'));
     const deleted = await deleteReviewFingerprint(config, work);
     expect(deleted).not.toBe(clean);
 
     // Non-ENOENT errors (e.g. EACCES) must fail closed rather than hashing as 'missing'.
-    const eacces = Object.assign(new Error('permission denied'), { code: 'EACCES' });
     const targetPath = path.join(dir, 'file');
+    const eacces = Object.assign(new Error(`EACCES: permission denied, lstat '${targetPath}'`), { code: 'EACCES', path: targetPath });
     const actualFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
     lstatOverride.fn = (...args: unknown[]) =>
       args[0] === targetPath ? Promise.reject(eacces) : actualFs.lstat(...(args as Parameters<typeof actualFs.lstat>));
-    await expect(deleteReviewFingerprint(config, work)).rejects.toThrow('permission denied');
+    await expectRefused(deleteReviewFingerprint(config, work));
   });
 
   it('hashes non-file directory entries (e.g. modified gitlink/submodule) via mtime without throwing EISDIR', async () => {
@@ -237,6 +336,43 @@ describe('deleteReviewFingerprint', () => {
     await fs.utimes(subDir, t2, t2);
     const third = await deleteReviewFingerprint(config, work);
     expect(third).not.toBe(second);
+  });
+
+  // Each override points Git at state where the change made below would not show.
+  it.each<[string, (outside: string) => Promise<string>, () => Promise<unknown>]>([
+    ['GIT_DIR', async (outside) => {
+      await fs.cp(path.join(dir, '.git'), outside, { recursive: true });
+      await fs.mkdir(path.join(outside, 'info'), { recursive: true });
+      await fs.writeFile(path.join(outside, 'info', 'exclude'), 'new-work\n');
+      return outside;
+    }, () => fs.writeFile(path.join(dir, 'new-work'), 'draft')],
+    ['GIT_WORK_TREE', async (outside) => {
+      await fs.writeFile(path.join(outside, 'file'), 'original');
+      return outside;
+    }, () => fs.writeFile(path.join(dir, 'file'), 'edited')],
+    ['GIT_INDEX_FILE', async (outside) => {
+      const index = path.join(outside, 'index');
+      await fs.copyFile(path.join(dir, '.git', 'index'), index);
+      return index;
+    }, async () => {
+      await fs.writeFile(path.join(dir, 'file'), 'staged');
+      git('add', 'file');
+      await fs.writeFile(path.join(dir, 'file'), 'original');
+    }],
+  ])('does not let an inherited %s mask a real worktree change', async (name, decoy, change) => {
+    const outside = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'delete-review-decoy-')));
+    try {
+      const override = await decoy(outside);
+      const clean = await deleteReviewFingerprint(config, work);
+      expect(await deleteReviewFingerprint(config, work)).toBe(clean);
+      expect(await fingerprintWith(name, override)).toBe(clean);
+      await change();
+      const changed = await fingerprintWith(name, override);
+      expect(changed).not.toBe(clean);
+      expect(changed).toBe(await deleteReviewFingerprint(config, work));
+    } finally {
+      await removeTestTempDir(outside);
+    }
   });
 
   it('does not claim to inventory ignored files', async () => {
@@ -301,14 +437,16 @@ describe('deleteReviewFingerprint', () => {
       [{ ...config, worktreePath: missingDir }, { ...work, checkError: 'git failed' }],
     ];
     for (const [cfg, st] of cases) {
-      await expect(deleteReviewFingerprint(cfg, st)).resolves.toMatch(/^[a-f0-9]{64}$/);
+      const fingerprint = await deleteReviewFingerprint(cfg, st);
+      expect(fingerprint).toMatch(/^[a-f0-9]{64}$/);
+      await expect(deleteReviewFingerprint(cfg, st, dir)).resolves.toBe(fingerprint);
     }
   });
 
-  it('rejects when git fails for an apparently valid worktree', async () => {
+  it('refuses when git fails for an apparently valid worktree without repeating the Git error', async () => {
     const notGitDir = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'delete-review-nogit-')));
     try {
-      await expect(deleteReviewFingerprint({ ...config, worktreePath: notGitDir }, work)).rejects.toThrow();
+      await expectRefused(deleteReviewFingerprint({ ...config, worktreePath: notGitDir }, work));
     } finally {
       await removeTestTempDir(notGitDir);
     }

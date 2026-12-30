@@ -6,6 +6,30 @@ import { watch } from 'fs';
 // can be exercised against dirty, unpushed, unmerged and broken worktrees.
 const files = new Map<string, string>();
 const dirs = new Set<string>();
+const gitLinks = new Map<string, string>();
+const gitBackLinks = new Map<string, string>();
+const inodes = new Map<string, bigint>();
+const openFiles = new Map<number, string>();
+let nextFd = 1;
+
+// The final identity check reads both directions of the worktree link
+// synchronously. Expose the same files as the earlier async inspection.
+function gitPointer(file: string): string | undefined {
+  return gitLinks.get(file) ?? gitBackLinks.get(file);
+}
+
+function storageStat(file: string) {
+  const link = gitPointer(file);
+  if (link === undefined && !dirs.has(file)) return undefined;
+  if (!inodes.has(file)) inodes.set(file, BigInt(inodes.size + 1));
+  return {
+    dev: 1n, ino: inodes.get(file)!, birthtimeNs: 1n, ctimeNs: 1n, mtimeNs: 1n,
+    size: BigInt(Buffer.byteLength(link ?? '')),
+    isDirectory: () => link === undefined,
+    isFile: () => link !== undefined,
+    isSymbolicLink: () => false,
+  };
+}
 
 interface FakeRepo {
   branch: string;
@@ -99,11 +123,25 @@ function gitOutput(args: string[], cwd: string): string {
   if (cmd.startsWith('log ')) {
     return '';
   }
+  if (cmd === 'rev-parse --git-common-dir') return '.git\n';
+  if (cmd === 'rev-parse --show-toplevel') return cwd + '\n';
+  if (cmd === 'rev-parse --absolute-git-dir' || cmd === 'rev-parse --path-format=absolute --git-common-dir') return path.join(cwd, '.git') + '\n';
+  if (cmd === 'worktree list --porcelain -z') {
+    const record = (dir: string, branch: string) => `worktree ${dir}\0HEAD ${START_SHA}\0branch refs/heads/${branch}\0\0`;
+    let output = record(cwd, 'main');
+    for (const [folder, linked] of repoByWorktree) {
+      const admin = path.join(cwd, '.git', 'worktrees', path.basename(folder));
+      if (gitBackLinks.get(path.join(admin, 'gitdir')) === path.join(folder, '.git') + '\n') {
+        output += record(folder, linked.branch);
+      }
+    }
+    return output;
+  }
   if (cmd.startsWith('worktree remove')) {
     const wt = args[args.length - 1];
     if (rmFailures.has(wt)) throw exitError(128, 'fatal: busy');
     dirs.delete(wt);
-    dirs.delete(path.join(wt, '.git'));
+    gitLinks.delete(path.join(wt, '.git'));
     return '';
   }
   if (cmd.startsWith('branch -D') || cmd.startsWith('branch -d')) {
@@ -146,7 +184,7 @@ vi.mock('child_process', () => ({
     try {
       out = gitOutput(args, opts.cwd);
     } catch (err) {
-      cb(err, '');
+      cb(err, '', (err as Error).message);
       return {};
     }
     cb(null, out);
@@ -157,7 +195,27 @@ vi.mock('child_process', () => ({
 vi.mock('./free-agent-settings');
 vi.mock('fs', async () => ({
   promises: await import('fs/promises'),
+  constants: (await vi.importActual<typeof import('fs')>('fs')).constants,
   watch: vi.fn(() => ({ on: vi.fn().mockReturnThis(), close: vi.fn() })),
+  lstatSync: vi.fn((file: string) => storageStat(file)),
+  realpathSync: { native: (file: string) => file },
+  openSync: (file: string) => {
+    if (gitPointer(file) === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    const fd = nextFd++;
+    openFiles.set(fd, file);
+    return fd;
+  },
+  fstatSync: (fd: number) => storageStat(openFiles.get(fd)!),
+  readSync: (fd: number, buffer: Buffer) => Buffer.from(gitPointer(openFiles.get(fd)!)!).copy(buffer),
+  closeSync: (fd: number) => { openFiles.delete(fd); },
+}));
+
+// Before the final identity check, verification reads through the confined reader.
+vi.mock('./read-only-worktree-file', () => ({
+  readOnlyWorktreeFile: async (root: string, rel: string) => {
+    const target = gitBackLinks.get(path.join(root, rel));
+    return target ? { state: 'ok', bytes: Buffer.from(target) } : { state: 'missing' };
+  },
 }));
 
 // Delivery receipts are real files; nothing was delivered to these mocked worktrees.
@@ -174,7 +232,12 @@ vi.mock('./clubhouse-delivered-files', () => ({
 vi.mock('fs/promises', async () => {
   const { withAtomicFsPromises } = await import('../../../test/atomic-fs-mock');
   return withAtomicFsPromises({
-    lstat: vi.fn(async () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }),
+    lstat: vi.fn(async (file: string) => {
+      const stat = storageStat(file);
+      if (stat) return stat;
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    }),
+    realpath: vi.fn(async (file: string) => file),
     readFile: vi.fn(async (p: string) => {
       const data = files.get(String(p));
       if (data === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
@@ -193,6 +256,7 @@ vi.mock('fs/promises', async () => {
     rm: vi.fn(async (p: string) => {
       if (rmFailures.has(String(p))) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
       dirs.delete(String(p));
+      gitLinks.delete(path.join(String(p), '.git'));
     }),
     readdir: vi.fn(async () => []),
     unlink: vi.fn(async () => undefined),
@@ -200,7 +264,7 @@ vi.mock('fs/promises', async () => {
 });
 
 vi.mock('./fs-utils', () => ({
-  pathExists: vi.fn(async (p: string) => files.has(String(p)) || dirs.has(String(p))),
+  pathExists: vi.fn(async (p: string) => files.has(String(p)) || dirs.has(String(p)) || gitLinks.has(String(p))),
 }));
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
@@ -275,8 +339,18 @@ function agent(id: string, extra: Partial<DurableAgentConfig> = {}): DurableAgen
 function withWorktree(id: string, repo: Partial<FakeRepo> = {}, extra: Partial<DurableAgentConfig> = {}, projectPath = PROJECT_PATH): DurableAgentConfig {
   const wt = worktree(id, projectPath);
   const branch = `${id}/standby`;
-  dirs.add(wt);
-  dirs.add(path.join(wt, '.git'));
+  const gitDir = path.join(projectPath, '.git', 'worktrees', id);
+  // Both paths must be reachable through real directories. The storage check
+  // walks the project and the Git metadata from their respective roots.
+  for (const leaf of [wt, gitDir]) {
+    for (let dir = leaf; ; dir = path.dirname(dir)) {
+      dirs.add(dir);
+      if (dir === path.dirname(dir)) break;
+    }
+  }
+  gitLinks.set(path.join(wt, '.git'), `gitdir: ${gitDir}\n`);
+  gitBackLinks.set(path.join(gitDir, 'gitdir'), `${path.join(wt, '.git')}\n`);
+  gitBackLinks.set(path.join(gitDir, 'commondir'), '../..\n');
   branches.add(branch);
   const fake: FakeRepo = { branch, dirty: 0, unpushed: 0, unmerged: 0, ...repo };
   repoByWorktree.set(wt, fake);
@@ -306,6 +380,10 @@ beforeEach(() => {
   clearAgentConfigCache();
   files.clear();
   dirs.clear();
+  gitLinks.clear();
+  gitBackLinks.clear();
+  inodes.clear();
+  openFiles.clear();
   repoByWorktree.clear();
   repoByBranch.clear();
   branches.clear();
@@ -1156,9 +1234,13 @@ describe('delete cascade', () => {
   it('B1: a missing worktree folder still checks the branch, and blocks on its unpushed commits', async () => {
     seedFamily({ durable_2_h: { unpushed: 2, unmerged: 2 } });
     dirs.delete(worktree('durable_2_h'));
-    dirs.delete(path.join(worktree('durable_2_h'), '.git'));
+    gitLinks.delete(path.join(worktree('durable_2_h'), '.git'));
 
-    expect(await getDisposeChecks(PROJECT_PATH, 'durable_2_h')).toEqual({ dirty: 0, unpushed: 2, unmerged: 2, unmergedBase: 'origin/main' });
+    // The counts stay; the registration it cannot remove also blocks.
+    expect(await getDisposeChecks(PROJECT_PATH, 'durable_2_h')).toEqual({
+      dirty: 0, unpushed: 2, unmerged: 2, unmergedBase: 'origin/main',
+      error: expect.stringContaining('missing worktree registration'),
+    });
     const result = await resolveHelpersForDelete(PROJECT_PATH, 'durable_1_orch', 'dispose');
 
     expect(result.ok).toBe(false);
@@ -1168,14 +1250,50 @@ describe('delete cascade', () => {
     expect(gitCalls.some((c) => c.cwd === PROJECT_PATH && c.args.includes('refs/heads/durable_2_h/standby') && c.args[0] === 'rev-list')).toBe(true);
   });
 
-  it('B1: a missing worktree folder and branch leave nothing to lose', async () => {
-    seedFamily({ durable_2_h: {} });
+  it('B1: a missing worktree folder and branch leave nothing to lose once registration is gone', async () => {
+    seed([
+      withWorktree('durable_1_orch'),
+      withWorktree('durable_2_h', {}, {
+        parentAgentId: 'durable_1_orch', disposable: true, branchOwned: true, branchStartSha: START_SHA,
+      }),
+    ]);
+    const admin = path.join(PROJECT_PATH, '.git', 'worktrees', 'durable_2_h');
     dirs.delete(worktree('durable_2_h'));
-    dirs.delete(path.join(worktree('durable_2_h'), '.git'));
+    gitLinks.delete(path.join(worktree('durable_2_h'), '.git'));
+    dirs.delete(admin);
+    gitBackLinks.delete(path.join(admin, 'gitdir'));
+    gitBackLinks.delete(path.join(admin, 'commondir'));
     branches.delete('durable_2_h/standby');
 
     expect(await getDisposeChecks(PROJECT_PATH, 'durable_2_h')).toEqual({ dirty: 0, unpushed: 0, unmerged: 0 });
-    expect(await resolveHelpersForDelete(PROJECT_PATH, 'durable_1_orch', 'dispose')).toMatchObject({ ok: true });
+    expect(await resolveHelpersForDelete(PROJECT_PATH, 'durable_1_orch', 'dispose')).toMatchObject({ ok: true, helperIds: ['durable_2_h'] });
+    await flushAllAgentConfigs();
+    const disposed = onDisk('durable_2_h');
+    expect(disposed?.disposedAt).toEqual(expect.any(String));
+    expect(disposed).not.toHaveProperty('worktreePath');
+    expect(disposed?.parentAgentId).toBe('durable_1_orch');
+    expect(worktreeRemovals()).toEqual([]);
+    expect(branchDeletions()).toEqual([]);
+  });
+
+  it.each([false, true])('B1: a legacy registration without provenance blocks every helper before any effect (force: %s)', async force => {
+    seedFamily({ durable_2_clean: {}, durable_3_h: {} });
+    dirs.delete(worktree('durable_3_h'));
+    gitLinks.delete(path.join(worktree('durable_3_h'), '.git'));
+    branches.delete('durable_3_h/standby');
+    const before = disk();
+    const error = expect.stringContaining('missing worktree registration');
+
+    expect(await getDisposeChecks(PROJECT_PATH, 'durable_3_h')).toEqual({ dirty: 0, unpushed: 0, unmerged: 0, error });
+    const result = await resolveHelpersForDelete(PROJECT_PATH, 'durable_1_orch', 'dispose', { force });
+
+    expect(result).toMatchObject({ ok: false, blocked: [{ agentId: 'durable_3_h', checks: { error } }] });
+    expect(result.helperIds).toBeUndefined();
+    expect(result.failed).toBeUndefined();
+    await flushAllAgentConfigs();
+    expect(disk()).toEqual(before);
+    expect(worktreeRemovals()).toEqual([]);
+    expect(branchDeletions()).toEqual([]);
   });
 
   it('a project git says is not a repository has nothing to lose', async () => {
@@ -1188,9 +1306,9 @@ describe('delete cascade', () => {
   it('any other failure of the repository probe blocks', async () => {
     seedFamily({ durable_2_h: {} });
     dirs.delete(worktree('durable_2_h'));
-    probeError = 'fatal: detected dubious ownership in repository';
+    probeError = 'fatal: detected dubious ownership in repository /private/host/path';
     const checks = await getDisposeChecks(PROJECT_PATH, 'durable_2_h');
-    expect(checks.error).toMatch(/couldn't check, fatal: detected dubious ownership/);
+    expect(checks.error).toBe("Clubhouse couldn't check the helper folder or its Git history");
     expect((await resolveHelpersForDelete(PROJECT_PATH, 'durable_1_orch', 'dispose')).ok).toBe(false);
   });
 
@@ -1200,12 +1318,15 @@ describe('delete cascade', () => {
     expect((await getDisposeChecks(PROJECT_PATH, 'durable_2_h')).error).toMatch(/never been fetched/);
   });
 
-  it('blocks a worktree folder that is not a git worktree', async () => {
+  it('blocks a worktree folder with an unrelated Git link, even forced', async () => {
     seedFamily({ durable_2_h: {} });
-    dirs.delete(path.join(worktree('durable_2_h'), '.git'));
+    const wt = worktree('durable_2_h');
+    gitLinks.set(path.join(wt, '.git'), `gitdir: ${path.join(OTHER_PROJECT_PATH, '.git')}\n`);
     const checks = await getDisposeChecks(PROJECT_PATH, 'durable_2_h');
-    expect(checks.error).toMatch(/couldn't check.*not a git worktree/);
-    expect((await resolveHelpersForDelete(PROJECT_PATH, 'durable_1_orch', 'dispose')).ok).toBe(false);
+    expect(checks.error).toContain('The folder’s Git link does not match a worktree of the project');
+    expect((await resolveHelpersForDelete(PROJECT_PATH, 'durable_1_orch', 'dispose', { force: true })).ok).toBe(false);
+    expect(worktreeRemovals()).toEqual([]);
+    expect(dirs.has(wt)).toBe(true);
   });
 
   it('B2: with no remote and no main or master, blocks on commits found on no other branch', async () => {
@@ -1248,7 +1369,7 @@ describe('delete cascade', () => {
     const result = await resolveHelpersForDelete(PROJECT_PATH, 'durable_1_orch', 'dispose');
 
     expect(result.ok).toBe(false);
-    expect(result.blocked?.[0].checks.error).toMatch(new RegExp(`couldn't check, fatal: simulated failure of git ${failOn}`));
+    expect(result.blocked?.[0].checks.error).toBe("Clubhouse couldn't check the helper folder or its Git history");
     expect(worktreeRemovals()).toEqual([]);
     expect(branchDeletions()).toEqual([]);
   });
@@ -1275,7 +1396,7 @@ describe('delete cascade', () => {
     seedFamily({ durable_2_h: {} });
     showRefBroken = true;
     const checks = await getDisposeChecks(PROJECT_PATH, 'durable_2_h');
-    expect(checks.error).toMatch(/couldn't check, fatal: not a git repository/);
+    expect(checks.error).toBe("Clubhouse couldn't check the helper folder or its Git history");
   });
 
   it('B4: a helper another Clubhouse instance is still creating is never deleted, even forced', async () => {
@@ -1330,7 +1451,7 @@ describe('delete cascade', () => {
     expect(result.ok).toBe(false);
     expect(result.helperIds).toEqual(['durable_2_ok', 'durable_4_ok']);
     expect(result.failed).toEqual([
-      { agentId: 'durable_3_busy', name: 'durable_3_busy', reason: expect.stringMatching(/EBUSY/) },
+      { agentId: 'durable_3_busy', name: 'durable_3_busy', reason: expect.stringMatching(/Git did not remove the agent worktree/) },
     ]);
     expect(onDisk('durable_2_ok')?.disposedAt).toEqual(expect.any(String));
     expect(onDisk('durable_4_ok')?.disposedAt).toEqual(expect.any(String));
@@ -1591,7 +1712,7 @@ describe('delete cascade', () => {
   it('a failed folder removal keeps the branch on a plain delete too', async () => {
     seed([withWorktree('durable_1_a')]);
     rmFailures.add(worktree('durable_1_a'));
-    await expect(deleteDurable(PROJECT_PATH, 'durable_1_a')).rejects.toThrow(/EBUSY/);
+    await expect(deleteDurable(PROJECT_PATH, 'durable_1_a')).rejects.toThrow(/Git did not remove the agent worktree/);
     expect(branchDeletions()).toEqual([]);
   });
 });

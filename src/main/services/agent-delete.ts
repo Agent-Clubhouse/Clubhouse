@@ -1,4 +1,4 @@
-import { assertRemoteManagementAuthority } from './remote-management-authority';
+import { assertRemoteManagementAuthority, RemoteManagementAuthorityError } from './remote-management-authority';
 /**
  * Deleting a durable agent with its helpers (#3182). The delete dialog and the
  * delete_agent MCP tool both come here, so an orchestrator's helpers are
@@ -16,8 +16,8 @@ import { assertRemoteManagementAuthority } from './remote-management-authority';
  *    Its orchestration gate is closed meanwhile, so it can't start another;
  *    one whose start was already under way is settled too. If any helper is
  *    left, the agent is not deleted and the gate opens again.
- * 4. Quick agents running in its worktree are stopped, as the dialog stops
- *    its quick agents, so none is left working in a folder that is going.
+ * 4. A running quick agent blocks reviewed worktree removal. Removal without
+ *    a review can stop quick agents in the worktree. Keeping files leaves them running.
  * 5. The agent is stopped. With `checkWorktree`, its worktree is checked
  *    again now nothing runs in it: work written since the first check
  *    refuses the delete (unless `forceWorktree`), with the helpers settled
@@ -29,11 +29,17 @@ import { assertRemoteManagementAuthority } from './remote-management-authority';
  * Each call is one `clubhouse.agent.delete` flow: a refusal is `skipped`.
  */
 
+import { currentDirectory, directoryLocation, type DirectoryLocation } from './agent-directory-location';
 import * as path from 'path';
-import { assertDeleteReview, hasDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
+import {
+  assertDeleteReview, assertDeleteReviewCurrent, hasDeleteReview,
+  noteDeleteReviewEffect, noteDeleteReviewProgress, reviewedDeleteMessage,
+} from './delete-review-guard';
 import * as agentConfig from './agent-config';
-import { agentRegistry } from './agent-registry';
+import { FolderInspectionRefusal, hasUnverifiedHelperTarget, INTERRUPTED_HELPER_TARGET } from './agent-errors';
+import { agentRegistry, type AgentRegistration } from './agent-registry';
 import { isAgentRunning, killAgent } from './agent-system';
+import { getBaseDirPath } from './base-dir';
 import { listHelpersEverywhere } from './helper-index';
 import { settleHelpers, withAgentLock } from './orchestration-policy';
 import * as dispatcher from './dispatcher/dispatcher-service';
@@ -43,6 +49,7 @@ import { tel, withErrorType } from '../telemetry/facade';
 import { ATTR } from '../../shared/telemetry/attributes';
 import type { AgentDeleteMode, AgentDeleteResult, DeleteResult, HelperCascadeResult, HelperDeleteChoice, WorktreeStatus } from '../../shared/types';
 import { SavePatchError, savePatchRefusal } from './save-patch-before-delete';
+import { pathKey, samePath } from '../util/same-path';
 
 export type { AgentDeleteMode, AgentDeleteResult };
 
@@ -68,10 +75,11 @@ export interface AgentDeleteRequest {
 
 /** Whether `child` is `root` or a folder inside it. */
 function isWithin(root: string, child: string): boolean {
-  const norm = (p: string) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
-  const rel = path.relative(norm(root), norm(child));
-  return rel === '' || (!!rel && !rel.startsWith('..') && !path.isAbsolute(rel));
+  const rel = path.relative(pathKey(root), pathKey(child));
+  return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
+
+type RunningQuickAgent = { id: string; registration: AgentRegistration; cwd: string; nonce?: string; uncertain: boolean };
 
 /**
  * Running quick agents working in the agent's worktree: the quick agents
@@ -79,14 +87,68 @@ function isWithin(root: string, child: string): boolean {
  * pointed inside it. Main knows no parent link for a quick agent, only where
  * it runs.
  */
-function runningQuickAgentsIn(worktreePath: string | undefined): Array<{ id: string; projectPath: string }> {
+function runningQuickAgentsIn(worktreePath: string | undefined): RunningQuickAgent[] {
   if (!worktreePath) return [];
-  const out: Array<{ id: string; projectPath: string }> = [];
+  const out: RunningQuickAgent[] = [];
+  let physicalWorktree: DirectoryLocation | null | undefined;
   for (const [id, registration] of agentRegistry.getAllRegistrations()) {
-    if (!id.startsWith('quick_') || !registration.cwd || !isAgentRunning(id)) continue;
-    if (isWithin(worktreePath, registration.cwd)) out.push({ id, projectPath: registration.projectPath });
+    const { cwd } = registration;
+    if (!id.startsWith('quick_') || !cwd || !isAgentRunning(id)) continue;
+    const quick = { id, registration, cwd, nonce: registration.nonce };
+    if (isWithin(worktreePath, cwd)) {
+      out.push({ ...quick, uncertain: false });
+      continue;
+    }
+    if (physicalWorktree === undefined) physicalWorktree = directoryLocation(worktreePath) ?? null;
+    const physicalCwd = physicalWorktree && directoryLocation(cwd);
+    if (physicalWorktree && physicalCwd && isWithin(physicalWorktree.path, physicalCwd.path)) {
+      out.push({ ...quick, uncertain: !physicalWorktree.current || !physicalCwd.current });
+    }
   }
   return out;
+}
+
+const QUICK_AGENT_IN_WORKTREE = 'A quick agent is running in the worktree. Stop it before removing the worktree.';
+const QUICK_AGENT_LOCATION_UNVERIFIED = "Clubhouse couldn't confirm where a quick agent is working. Check its folder before removing the worktree, or choose Leave files.";
+const QUICK_STOP_UNVERIFIED = "Clubhouse couldn't verify that it can stop a quick agent in this worktree. Stop the quick agent before removing the worktree, or choose Leave files.";
+const QUICK_STOP_CHANGED = "A quick agent's session or working folder changed while preparing to stop it. Review again or choose Leave files.";
+
+export class QuickAgentInWorktreeError extends Error {
+  constructor() { super(QUICK_AGENT_IN_WORKTREE); }
+}
+
+class QuickAgentFolderRefusal extends FolderInspectionRefusal {}
+
+function isQuickAgentRefusal(error: unknown): error is QuickAgentInWorktreeError | QuickAgentFolderRefusal {
+  return error instanceof QuickAgentInWorktreeError || error instanceof QuickAgentFolderRefusal;
+}
+
+export function assertNoQuickAgentsIn(worktreePath: string | undefined): void {
+  const quicks = runningQuickAgentsIn(worktreePath);
+  if (quicks.some(quick => !quick.uncertain)) throw new QuickAgentInWorktreeError();
+  if (quicks.length) throw new QuickAgentFolderRefusal(QUICK_AGENT_LOCATION_UNVERIFIED);
+}
+
+/** An alias can protect a folder from removal. Automatically stopping an agent requires the recorded containment too. */
+function quickStopCheck(storage: string, worktree: string, quick: RunningQuickAgent): () => void {
+  const storagePath = currentDirectory(storage);
+  const worktreePath = currentDirectory(worktree);
+  const cwd = currentDirectory(quick.cwd);
+  if (!storagePath || !worktreePath || !cwd || !isWithin(worktree, quick.cwd)) {
+    throw new QuickAgentFolderRefusal(QUICK_STOP_UNVERIFIED);
+  }
+  const expectedWorktree = isWithin(storage, worktree) ? path.join(storagePath, path.relative(storage, worktree)) : worktree;
+  if (!isWithin(storagePath, expectedWorktree) || !samePath(expectedWorktree, worktreePath)
+    || !samePath(path.join(worktreePath, path.relative(worktree, quick.cwd)), cwd)) {
+    throw new QuickAgentFolderRefusal(QUICK_STOP_UNVERIFIED);
+  }
+  return () => {
+    const current = agentRegistry.get(quick.id);
+    if (current !== quick.registration || current.cwd !== quick.cwd || current.nonce !== quick.nonce
+      || currentDirectory(storage) !== storagePath || currentDirectory(worktree) !== worktreePath || currentDirectory(quick.cwd) !== cwd) {
+      throw new QuickAgentFolderRefusal(QUICK_STOP_CHANGED);
+    }
+  };
 }
 
 const MODE_ATTR: Record<AgentDeleteMode, Parameters<typeof ATTR.deleteMode>[0]> = {
@@ -104,7 +166,8 @@ const MODE_ATTR: Record<AgentDeleteMode, Parameters<typeof ATTR.deleteMode>[0]> 
  */
 export function isDeleteRefusal(result: AgentDeleteResult): boolean {
   if (result.ok || result.stopFailed) return false;
-  if (result.needsHelperChoice || result.worktree) return true;
+  if (result.needsHelperChoice || result.worktree
+    || [QUICK_AGENT_IN_WORKTREE, QUICK_AGENT_LOCATION_UNVERIFIED, QUICK_STOP_UNVERIFIED, QUICK_STOP_CHANGED, INTERRUPTED_HELPER_TARGET].includes(result.message)) return true;
   return !!result.helpers && !result.helpers.ok && !result.helpers.failed?.length;
 }
 
@@ -139,9 +202,10 @@ function closeGate(agentId: string): () => void {
 }
 
 async function deleteLocked(projectPath: string, agentId: string, request: AgentDeleteRequest): Promise<AgentDeleteResult> {
+  const reviewed = hasDeleteReview();
   // The local destination picker does not supply a reviewed agent-tool intent.
   // Refuse this unsupported composition before loading/recovering agent state.
-  if (request.mode === 'save-patch' && hasDeleteReview()) {
+  if (request.mode === 'save-patch' && reviewed) {
     const refused = savePatchRefusal(new SavePatchError('reviewed_delete'));
     return { ok: false, message: `${refused.message} Nothing was stopped or deleted.` };
   }
@@ -150,51 +214,69 @@ async function deleteLocked(projectPath: string, agentId: string, request: Agent
   // Already gone (a failed creation rolled back, or another window deleted it):
   // there is nothing left to delete, so the row a window still shows can go (#3246).
   if (!agent) return { ok: true, deleted: true, message: 'It was already removed.' };
-  const patchOriginal = request.mode === 'save-patch' ? structuredClone(agent) : undefined;
-
-  const helpers = await listHelpersEverywhere(projectPath, agentId, { recursive: true });
-  if (helpers.length > 0 && !request.helpers) {
-    return {
-      ok: false,
-      message: `${agent.name} has ${helpers.length === 1 ? '1 helper' : `${helpers.length} helpers`}. Choose whether to delete or keep ${helpers.length === 1 ? 'it' : 'them'}.`,
-      needsHelperChoice: { helpers: helpers.map(({ config }) => ({ id: config.id, name: config.name })) },
-    };
-  }
-
-  let patch: Awaited<ReturnType<typeof agentConfig.prepareSaveAsPatch>> | undefined;
-  if (request.mode === 'save-patch') {
-    if (helpers.length) return { ok: false, message: 'A plain patch cannot preserve these helpers. Keep the agent and handle its helpers separately. Nothing was changed.' };
-    if (request.checkWorktree && !request.forceWorktree) return { ok: false, message: 'Deleting after a nonempty patch needs an explicit worktree force choice for this caller. Nothing was changed.' };
-    try { patch = await agentConfig.prepareSaveAsPatch(projectPath, agentId, request.savePath!, patchOriginal); patch.current(); }
-    catch (error) {
-      const refused = savePatchRefusal(error);
-      appLog('core:agent-config', 'info', 'Plain patch deletion refused', { meta: { agentId, reason: refused.code } });
-      return { ok: false, message: `${refused.message} Nothing was stopped or deleted; any saved patch was kept.` };
-    }
-  }
-
-  const checksWorktree = !!request.checkWorktree && losesWorktree(request.mode) && !!agent.worktreePath;
-  // Checked before the helpers are touched, so a refusal changes nothing.
-  if (checksWorktree) {
-    const refused = worktreeRefusal(agent.name, await agentConfig.getWorktreeStatus(projectPath, agentId), request, 'Nothing was changed.');
-    if (refused) return refused;
-  }
-
-  patch?.current();
-  const reopenGate = closeGate(agentId);
+  const removesWorktree = request.mode !== 'unregister';
+  if (removesWorktree && hasUnverifiedHelperTarget(agent)) return { ok: false, message: INTERRUPTED_HELPER_TARGET };
+  const reviewedWorktree = reviewed && removesWorktree ? agent.worktreePath : undefined;
+  let reopenGate: (() => void) | undefined;
   let deleted = false;
+  let cascade: HelperCascadeResult | undefined;
+  const stopped: Pick<AgentDeleteResult, 'helpers' | 'stoppedQuickAgents'> = {};
   try {
-    let cascade: HelperCascadeResult | undefined;
+    assertNoQuickAgentsIn(reviewedWorktree);
+    const patchOriginal = request.mode === 'save-patch' ? structuredClone(agent) : undefined;
+    const helpers = await listHelpersEverywhere(projectPath, agentId, { recursive: true });
+    assertNoQuickAgentsIn(reviewedWorktree);
+    if (helpers.length > 0 && !request.helpers) {
+      return {
+        ok: false,
+        message: `${agent.name} has ${helpers.length === 1 ? '1 helper' : `${helpers.length} helpers`}. Choose whether to delete or keep ${helpers.length === 1 ? 'it' : 'them'}.`,
+        needsHelperChoice: { helpers: helpers.map(({ config }) => ({ id: config.id, name: config.name })) },
+      };
+    }
+
+    let patch: Awaited<ReturnType<typeof agentConfig.prepareSaveAsPatch>> | undefined;
+    if (request.mode === 'save-patch') {
+      if (helpers.length) return { ok: false, message: 'A plain patch cannot preserve these helpers. Keep the agent and handle its helpers separately. Nothing was changed.' };
+      if (request.checkWorktree && !request.forceWorktree) return { ok: false, message: 'Deleting after a nonempty patch needs an explicit worktree force choice for this caller. Nothing was changed.' };
+      try { patch = await agentConfig.prepareSaveAsPatch(projectPath, agentId, request.savePath!, patchOriginal); patch.current(); }
+      catch (error) {
+        const refused = savePatchRefusal(error);
+        appLog('core:agent-config', 'info', 'Plain patch deletion refused', { meta: { agentId, reason: refused.code } });
+        return { ok: false, message: `${refused.message} Nothing was stopped or deleted; any saved patch was kept.` };
+      }
+    }
+
+    const checksWorktree = !!request.checkWorktree && losesWorktree(request.mode) && !!agent.worktreePath;
+    // Checked before the helpers are touched, so a refusal changes nothing.
+    if (checksWorktree) {
+      const status = await agentConfig.getWorktreeStatus(projectPath, agentId);
+      assertNoQuickAgentsIn(reviewedWorktree);
+      const refused = worktreeRefusal(agent.name, status, request, 'Nothing was changed.');
+      if (refused) return refused;
+    }
+
+    patch?.current();
+    reopenGate = closeGate(agentId);
     if (helpers.length > 0 && request.helpers) {
       cascade = await settleHelpers(projectPath, agentId, request.helpers, request.forceHelpers);
+      stopped.helpers = cascade;
       // A start already under way when the gate closed can still land: settle it the same way.
       if (cascade.ok && (await listHelpersEverywhere(projectPath, agentId, { recursive: true })).length > 0) {
-        const again = await settleHelpers(projectPath, agentId, request.helpers, request.forceHelpers);
+        assertNoQuickAgentsIn(reviewedWorktree);
+        let again: HelperCascadeResult;
+        try {
+          again = await settleHelpers(projectPath, agentId, request.helpers, request.forceHelpers);
+        } catch (err) {
+          // telemetry-exempt: the receipt keeps the helpers the first pass already settled.
+          if (!reviewed || isQuickAgentRefusal(err)) throw err;
+          return { ok: false, message: reviewedDeleteMessage(err), ...stopped };
+        }
         cascade = {
           ...again,
           helperIds: [...(cascade.helperIds ?? []), ...(again.helperIds ?? [])],
           ...((cascade.disposedAgents || again.disposedAgents) && { disposedAgents: [...(cascade.disposedAgents ?? []), ...(again.disposedAgents ?? [])] }),
         };
+        stopped.helpers = cascade;
       }
       if (!cascade.ok) {
         appLog('core:agent-config', 'info', 'Agent delete stopped by its helpers', {
@@ -204,41 +286,99 @@ async function deleteLocked(projectPath: string, agentId: string, request: Agent
       }
     }
 
-    // Waits for each to exit, so none holds the worktree open (EBUSY on Windows).
-    const quickAgents = runningQuickAgentsIn(agent.worktreePath);
-    for (const quick of quickAgents) {
+    assertNoQuickAgentsIn(reviewedWorktree);
+    // Only a delete outside review can stop quick agents. Wait for their exit
+    // so they release any files that would be removed (EBUSY on Windows).
+    const quickWorktree = !reviewed && removesWorktree ? agent.worktreePath : undefined;
+    const quickStops = quickWorktree ? runningQuickAgentsIn(quickWorktree).map(quick => ({
+      quick,
+      beforeStop: quickStopCheck(agent.controllerHelper ? getBaseDirPath() : projectPath, quickWorktree, quick),
+    })) : [];
+    for (const { quick, beforeStop } of quickStops) {
       noteDeleteReviewEffect();
-      await killAgent(quick.id, quick.projectPath, undefined, 'user', { waitForExit: true });
-    }
-
-    const stopped = { ...(cascade && { helpers: cascade }), ...(quickAgents.length > 0 && { stoppedQuickAgents: quickAgents.map((q) => q.id) }) };
-    // A stop that fails, or leaves it running, refuses the delete: the worktree
-    // isn't removed under a running agent. Settled helpers are still reported (#3199).
-    if (isAgentRunning(agentId)) {
-      let stopError: string | undefined;
+      beforeStop();
       try {
-        noteDeleteReviewEffect();
-        await killAgent(agentId, projectPath, undefined, 'user', { waitForExit: true, throwOnFailure: true });
+        await killAgent(quick.id, quick.registration.projectPath, undefined, 'user',
+          { waitForExit: true, throwOnFailure: true, beforeStop });
       } catch (err) {
-        // telemetry-exempt: the result carries the failure; the delete flow records it as delete_failed.
-        stopError = err instanceof Error ? err.message : String(err);
-      }
-      if (stopError !== undefined || isAgentRunning(agentId)) {
-        const settled = cascade ? 'Its helpers were settled, but it' : 'It';
-        appLog('core:agent-config', 'warn', 'Agent delete stopped: the agent did not stop', { meta: { agentId, error: stopError ?? 'agent_still_running' } });
+        if (err instanceof RemoteManagementAuthorityError || isQuickAgentRefusal(err)) throw err;
+        // telemetry-exempt: the stop result carries a fixed failure code.
         return {
           ok: false,
-          message: `${agent.name} couldn't be stopped${stopError ? ` (${stopError})` : ''}. ${settled} was not deleted.`,
-          stopFailed: stopError !== undefined ? 'stop_failed' : 'agent_still_running',
+          message: "A quick agent couldn't be stopped. The worktree was not removed.",
+          stopFailed: 'stop_failed',
+          ...stopped,
+        };
+      }
+      if (!isAgentRunning(quick.id)) {
+        (stopped.stoppedQuickAgents ??= []).push(quick.id);
+      } else {
+        return {
+          ok: false,
+          message: 'A quick agent is still running. The worktree was not removed.',
+          stopFailed: 'agent_still_running',
           ...stopped,
         };
       }
     }
 
+    // A stop that fails, or leaves it running, refuses the delete: the worktree
+    // isn't removed under a running agent. Settled helpers are still reported (#3199).
+    const stoppingMain = isAgentRunning(agentId);
+    if (stoppingMain) {
+      let stopFailed: AgentDeleteResult['stopFailed'];
+      let refusal: string | undefined;
+      let stopCheckFailure: { error: unknown } | undefined;
+      const checkStop = (check: () => void) => {
+        try { check(); }
+        catch (error) { stopCheckFailure = { error }; throw error; }
+      };
+      try {
+        checkStop(noteDeleteReviewEffect);
+        await killAgent(agentId, projectPath, undefined, 'user',
+          {
+            waitForExit: true,
+            throwOnFailure: true,
+            ...(reviewed && { beforeStop: () => checkStop(() => {
+              assertDeleteReviewCurrent();
+              assertNoQuickAgentsIn(reviewedWorktree);
+            }) }),
+          });
+      } catch (err) {
+        if (isQuickAgentRefusal(err)) throw err;
+        if (err instanceof RemoteManagementAuthorityError || (stopCheckFailure && Object.is(err, stopCheckFailure.error))) {
+          if (!reviewed) throw err;
+          refusal = reviewedDeleteMessage(err);
+        }
+        // telemetry-exempt: the result carries the failure; the delete flow records it as delete_failed.
+        stopFailed = 'stop_failed';
+      }
+      if (!stopFailed && isAgentRunning(agentId)) stopFailed = 'agent_still_running';
+      if (stopFailed) {
+        const settled = cascade ? 'Its helpers were settled, but it' : 'It';
+        appLog('core:agent-config', 'warn', 'Agent delete stopped: the agent did not stop', { meta: { agentId, error: stopFailed } });
+        return {
+          ok: false,
+          message: `${agent.name} couldn't be stopped${refusal ? ` (${refusal})` : ''}. ${settled} was not deleted.`,
+          stopFailed,
+          ...stopped,
+        };
+      }
+      noteDeleteReviewProgress('stopped');
+    }
+
+    assertNoQuickAgentsIn(reviewedWorktree);
     // Again now nothing runs in it: work written while helpers settled and agents stopped isn't lost.
     if (checksWorktree) {
-      const refused = worktreeRefusal(agent.name, await agentConfig.getWorktreeStatus(projectPath, agentId), request,
-        `${cascade ? 'Its helpers were settled and it' : 'It'} was stopped, but nothing was deleted.`);
+      const status = await agentConfig.getWorktreeStatus(projectPath, agentId);
+      assertNoQuickAgentsIn(reviewedWorktree);
+      // Report only what this refusal kept. A reviewed batch adds its own
+      // receipt for completed stops and helper changes.
+      const helperNote = !reviewed && cascade?.helperIds?.length
+        ? (request.helpers === 'dispose' ? 'Its helpers were deleted. ' : 'Its helpers were kept. ') : '';
+      const stopNote = !reviewed && stoppingMain ? 'It was stopped. ' : '';
+      const refused = worktreeRefusal(agent.name, status, request,
+        `${stopNote}${helperNote}The agent and its worktree were kept.`);
       if (refused) return { ...refused, ...stopped };
     }
 
@@ -246,22 +386,28 @@ async function deleteLocked(projectPath: string, agentId: string, request: Agent
       await assertDeleteReview(projectPath, agentId);
     } catch (err) {
       // telemetry-exempt: returned with every helper/stop consequence already incurred.
-      return { ok: false, message: err instanceof Error ? err.message : String(err), ...stopped };
+      if (!reviewed || isQuickAgentRefusal(err)) throw err;
+      return { ok: false, message: reviewedDeleteMessage(err), ...stopped };
     }
     let result: DeleteResult;
     try {
+      assertNoQuickAgentsIn(reviewedWorktree);
       result = await deleteInMode(projectPath, agentId, request, patch);
     } catch (err) {
       if (patch) return { ...patch.failure(err), ...stopped };
       // Batch receipts must retain already-settled helpers even if a late guard or write throws.
       // telemetry-exempt: the receipt carries the failure and consequences.
-      if (!hasDeleteReview()) throw err;
-      return { ok: false, message: err instanceof Error ? err.message : String(err), ...stopped };
+      if (!reviewed || isQuickAgentRefusal(err)) throw err;
+      return { ok: false, message: reviewedDeleteMessage(err), ...stopped };
     }
     deleted = result.ok;
     return { ...result, ...(result.ok && { deleted: true }), ...stopped };
+  } catch (err) {
+    if (!isQuickAgentRefusal(err)) throw err;
+    // telemetry-exempt: the refusal and any completed helper settlement are in the receipt.
+    return { ok: false, message: err.message, ...stopped };
   } finally {
-    if (!deleted) reopenGate();
+    if (!deleted) reopenGate?.();
   }
 }
 

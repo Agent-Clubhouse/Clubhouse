@@ -8,7 +8,7 @@ import { IPC } from '../shared/ipc-channels';
 import { request } from './request';
 import { subscription } from './subscription';
 import type { LaunchWrapperConfig, McpCatalogEntry, WrapperCatalogSnapshot } from '../shared/types';
-import { typedInvoke } from '../shared/ipc-types';
+import { typedInvoke, type IpcResponse } from '../shared/ipc-types';
 import type { ProjectState, ProjectStateChange, ProjectStateOp } from '../shared/project-state';
 
 export const project = {
@@ -38,6 +38,7 @@ export const project = {
   readIcon: request<[filename: string]>(IPC.PROJECT.READ_ICON, 1),
   pickImage: request<[]>(IPC.PROJECT.PICK_IMAGE, 0),
   saveCroppedIcon: request<[projectId: string, dataUrl: string]>(IPC.PROJECT.SAVE_CROPPED_ICON, 2),
+  reviewAgentFolders: request<[projectId: string], IpcResponse<typeof IPC.PROJECT.REVIEW_AGENT_FOLDERS>>(IPC.PROJECT.REVIEW_AGENT_FOLDERS, 1),
   listClubhouseFiles: request<[projectPath: string], string[]>(IPC.PROJECT.LIST_CLUBHOUSE_FILES, 1),
   resetProject: request<[projectPath: string], boolean>(IPC.PROJECT.RESET_PROJECT, 1),
   readLaunchWrapper: request<[projectPath: string]>(IPC.PROJECT.READ_LAUNCH_WRAPPER, 1),

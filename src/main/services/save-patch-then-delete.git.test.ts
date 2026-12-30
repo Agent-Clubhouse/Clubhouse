@@ -13,7 +13,7 @@ const m = vi.hoisted(() => ({
   isAgentRunning: vi.fn(() => false),
   helpers: [] as unknown[],
   /** Stands in for `git worktree remove`. */
-  removal: undefined as undefined | ((run: () => Promise<unknown>) => Promise<unknown>),
+  removal: undefined as undefined | ((run: () => Promise<string>) => Promise<string | void>),
 }));
 vi.mock('electron', () => ({ app: { getPath: () => m.root, isPackaged: false, on: vi.fn(), once: vi.fn() } }));
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => m.root }));
@@ -21,12 +21,16 @@ vi.mock('fs', async (original) => ({
   ...await original<typeof import('fs')>(),
   watch: vi.fn(() => ({ on: vi.fn().mockReturnThis(), close: vi.fn() })),
 }));
-vi.mock('../telemetry/workspace', async (original) => {
-  const actual = await original<typeof import('../telemetry/workspace')>();
+// Inject faults at Git submission, after the real approval and patch accounting.
+vi.mock('./agent-git', async (original) => {
+  const actual = await original<typeof import('./agent-git')>();
   return {
     ...actual,
-    stepUnderFlow: (...args: Parameters<typeof actual.stepUnderFlow>) => (args[0] === 'clubhouse.git.worktree_remove' && m.removal
-      ? m.removal(async () => args[1]()) : actual.stepUnderFlow(...args)),
+    execGitFileAsync: async (...args: Parameters<typeof actual.execGitFileAsync>) => {
+      const run = () => actual.execGitFileAsync(...args);
+      if (args[0][0] !== 'worktree' || args[0][1] !== 'remove' || !m.removal) return run();
+      return (await m.removal(run)) ?? '';
+    },
   };
 });
 vi.mock('./agent-running', () => ({ isAgentRunning: m.isAgentRunning }));
@@ -121,18 +125,33 @@ beforeEach(async () => {
   process.env.GIT_CONFIG_NOSYSTEM = '1';
   fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, '');
   project = path.join(m.root, 'project');
-  wt = path.join(m.root, 'worktree');
+  // Exercise the real storage layout used by planDurableWorktree.
+  wt = path.join(project, '.clubhouse', 'agents', 'worktree');
   patch = path.join(m.root, 'chosen.patch');
   agents = path.join(project, '.clubhouse', 'agents.json');
   await copyGitFixture(project, {
     message: 'base',
     files: { 'tracked.txt': 'base\n', 'other.txt': 'other\n', '.gitignore': '.env\n.clubhouse/\n' },
   });
-  fs.mkdirSync(path.dirname(agents), { recursive: true });
+  fs.mkdirSync(path.dirname(wt), { recursive: true });
   base = git(project, 'rev-parse', 'HEAD');
   git(project, 'worktree', 'add', '-q', '-b', 'agent', wt);
   register(project);
   await saveAgent();
+});
+
+it('refuses to prepare or delete a linked sibling outside the project agent folders', async () => {
+  const sibling = path.join(m.root, 'sibling');
+  git(project, 'worktree', 'move', wt, sibling);
+  wt = sibling;
+  await saveAgent();
+  const note = path.join(sibling, 'notes.txt');
+  fs.writeFileSync(note, 'keep this');
+  await expect(captureSavePatchPreview(project, 'agent')).rejects.toThrow();
+  expect(fs.readFileSync(note, 'utf8')).toBe('keep this');
+  expect(fs.existsSync(patch)).toBe(false);
+  expect(git(project, 'rev-parse', 'refs/heads/agent')).toBe(base);
+  expect(JSON.parse(fs.readFileSync(agents, 'utf8'))).toMatchObject([{ id: 'agent', worktreePath: sibling }]);
 });
 
 afterEach(async () => {
@@ -181,11 +200,13 @@ describe('deleting after the patch is saved', () => {
     expect(read(patch)).toContain('+while open');
   });
 
-  it('removes the folder itself when git could not remove any of it', async () => {
+  it('keeps the patch, record, folder and branch if Git refuses removal', async () => {
     write('new.txt', 'new\n');
     m.removal = async () => { throw new Error('git could not remove it'); };
-    expect(await deleteFromDialog()).toMatchObject({ ok: true, deleted: true });
-    expect(fs.existsSync(wt)).toBe(false);
+    const result = await deleteFromDialog();
+    await expectKept(result, 'The worktree was not removed completely');
+    expect(result.message).toContain('is complete');
+    expect(read(path.join(wt, 'new.txt'))).toBe('new\n');
     expect(read(patch)).toContain('+new');
   });
 

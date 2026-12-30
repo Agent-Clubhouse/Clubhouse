@@ -5,6 +5,7 @@ export type IpcInvoke = (channel: string, ...args: unknown[]) => Promise<unknown
 /** The response contract is keyed by channel so both IPC endpoints derive from it. */
 export interface IpcResponseMap {
   [IPC.PROJECT.PICK_DIR]: string | null;
+  [IPC.PROJECT.REVIEW_AGENT_FOLDERS]: import('./types').AgentFolderInventory;
   [IPC.PROJECT.IMPORT_LIST]: import('./project-import').ImportUserResult<import('./project-import').ImportStatus[]>;
   [IPC.PROJECT.IMPORT_CANCEL]: import('./project-import').ImportUserResult<{ status: 'not_running' | 'cancellation_requested'; receipt: import('./project-import').ImportStatus; message?: string }>;
 }

@@ -1,9 +1,10 @@
+import { agentFolderKind } from './agent-folder-review';
 /** Deleting an agent, by what happens to the work in its worktree. */
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { validateAgentGitName } from '../../shared/agent-name';
 import { DeleteResult, DurableAgentConfig, HelperDisposeChecks } from '../../shared/types';
 import { getDurableConfig } from './agent-config-queries';
-import { readAgents, readAgentsEntry, writeAgents } from './agent-config-store';
+import { readAgents, readAgentsEntry, settleCreationRecovery, writeAgents } from './agent-config-store';
 import { activeCreations, creationInProgressResult, isCreationOwnedElsewhere, isDurableCreationActive, stopDurableCreation } from './agent-durable-creation';
 import { afterDeletion, helpersEnded, releaseForeignHelpersOf, releaseHelpersOf } from './agent-ending';
 import { execGitFileAsync } from './agent-git';
@@ -13,14 +14,16 @@ import { assertNotReviewed, prepareSaveAsPatch, savePatchFailure } from './agent
 import { removeAgentChatMedia } from './agent-runtime/chat-media-retention';
 import { removeAgentTranscripts } from './agent-runtime/chat-transcript';
 import { asAgentActivity } from './agent-transition';
-import { removeAgentWorktree, savePatchScope } from './agent-worktree-removal';
-import { assertDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
+import { assertAgentFolderRemovalReady, removeAgentWorktree, savePatchScope } from './agent-worktree-removal';
+import {
+  assertDeleteReview, assertDeleteReviewCurrent, assertDeleteReviewRecords, hasDeleteReview,
+  noteDeleteReviewEffect, noteDeleteReviewProgress, reviewedDeleteMessage,
+} from './delete-review-guard';
 import { dropGrantRequestsFor } from './grant-requests';
 import { captureHelperUsage } from './helper-evals-capture';
 import { captureHelperEval } from './helper-evals-store';
 import { appLog } from './log-service';
 import { forgetDelivery } from './managed-agents/delivery-records';
-import { assertRemoteManagementAuthority } from './remote-management-authority';
 import { SavePatchError } from './save-patch-before-delete';
 import {
   assertNoHiddenGitEdits, assertNoUnpushedSessionConfigCommits, assertTreeSessionConfigClassifiable, gitFailureText, planWorktreeSessionConfigSave,
@@ -37,9 +40,9 @@ import {
 export async function cancelDurableCreation(projectPath: string, agentId: string): Promise<boolean> {
   const active = activeCreations.get(agentId);
   if (!(await stopDurableCreation(projectPath, agentId))) return false;
-  if ((await readAgentsEntry(active!.projectPath)).agentsById.has(agentId)) {
-    await deleteDurable(active!.projectPath, agentId);
-  }
+  const remaining = (await readAgentsEntry(active!.projectPath)).agentsById.get(agentId);
+  if (remaining?.creation?.cleanupPending) throw new Error(remaining.creation.reason);
+  if (remaining) await deleteDurable(active!.projectPath, agentId);
   return true;
 }
 
@@ -52,7 +55,21 @@ async function deleteDurableGuardedInner(projectPath: string, agentId: string, r
   // the record is still there and is deleted below like any other (#2226).
   await stopDurableCreation(projectPath, agentId);
   const { agentsById } = await readAgentsEntry(projectPath);
-  const agent = agentsById.get(agentId);
+  let agent = agentsById.get(agentId);
+  if (agent?.creation?.state === 'creating' && !activeCreations.has(agentId) && !isCreationOwnedElsewhere(agent.creation)) {
+    const createdAt = agent.createdAt;
+    await settleCreationRecovery(projectPath);
+    await assertDeleteReview(projectPath, agentId);
+    agent = (await readAgentsEntry(projectPath)).agentsById.get(agentId);
+    if (agent?.createdAt === createdAt && agent.creation?.state === 'creating' &&
+        !activeCreations.has(agentId) && !isCreationOwnedElsewhere(agent.creation)) {
+      // A late interruption missed the one startup check. Do not run project-wide cleanup inside Delete.
+      throw new Error('Creation is still marked in progress. If no other window is creating this agent, save your work and restart Clubhouse. Review the folder before retrying Delete.');
+    }
+    if (agent && (agent.createdAt !== createdAt || agent.creation?.state !== 'failed')) {
+      throw new Error('The interrupted creation changed. Review the agent again before deleting.');
+    }
+  }
   patch?.check(projectPath, agentId, agent ?? null);
   if (!agent) return;
 
@@ -61,6 +78,11 @@ async function deleteDurableGuardedInner(projectPath: string, agentId: string, r
   }
 
   await assertDeleteReview(projectPath, agentId);
+  // A known refusal must leave even the agent’s separate scratch worktrees intact.
+  if (agent.worktreePath) {
+    await assertAgentFolderRemovalReady(projectPath, agent);
+    await assertDeleteReview(projectPath, agentId);
+  }
   const scratch = await removeScratchWorktrees(projectPath, agent);
   const branch = agent.worktreePath ? await removeAgentWorktree(projectPath, agent, patch?.witness) : undefined;
 
@@ -69,10 +91,13 @@ async function deleteDurableGuardedInner(projectPath: string, agentId: string, r
   patch?.check(projectPath, agentId, agents.find((row) => row.id === agentId) ?? null);
   if (patch && !patch.worktreeRemoved) throw new SavePatchError('removal_not_observed');
   const released: string[] = [];
+  const remaining = releaseHelpersOf(agents.filter((a) => a.id !== agentId), agentId, released);
+  assertDeleteReviewRecords(projectPath, agents, { remove: agentId, release: released });
   noteDeleteReviewEffect();
-  await writeAgents(projectPath, releaseHelpersOf(agents.filter((a) => a.id !== agentId), agentId, released));
+  await writeAgents(projectPath, remaining);
+  noteDeleteReviewProgress('removed');
+  if (released.length) noteDeleteReviewProgress('released');
   if (patch) patch.recordRemoved = true;
-  if (scratch) await cleanAgentScratch(scratch);
   if (agent.parentAgentId && !isDisposedAgent(agent)) {
     const checks: HelperDisposeChecks = { dirty: 0, unpushed: 0, unmerged: null };
     captureHelperEval((store) => store.dispose(agentId, forced, checks));
@@ -81,14 +106,25 @@ async function deleteDurableGuardedInner(projectPath: string, agentId: string, r
   dropGrantRequestsFor(agentId);
   helpersEnded([agentId, ...released]);
   forgetDelivery(agentId);
-  await releaseForeignHelpersOf(projectPath, agentId);
-  // Its chat can't be opened any more, so nothing can show its images (#2828)
-  // or its conversations (#4485).
-  assertRemoteManagementAuthority();
-  await removeAgentChatMedia(agentId);
-  await removeAgentTranscripts(agentId);
-  await afterDeletion(agentId);
+  try {
+    if (scratch) await cleanAgentScratch(scratch);
+    await releaseForeignHelpersOf(projectPath, agentId);
+    await removeDeletedAgentChat(agentId);
+  } finally {
+    // The membership write already committed. Retire connections even if cleanup lost approval.
+    await afterDeletion(agentId);
+  }
   if (branch) report?.(branch);
+}
+
+// Removing chat files (#2828, #4485) is separate from retiring a deleted agent's access.
+async function removeDeletedAgentChat(agentId: string): Promise<void> {
+  assertDeleteReviewCurrent();
+  if (hasDeleteReview()) await removeAgentChatMedia(agentId, assertDeleteReviewCurrent);
+  else await removeAgentChatMedia(agentId);
+  assertDeleteReviewCurrent();
+  if (hasDeleteReview()) await removeAgentTranscripts(agentId, assertDeleteReviewCurrent);
+  else await removeAgentTranscripts(agentId);
 }
 
 /** The worktree a delete has to save first. With nothing to save, the agent is deleted here and the result comes back instead. */
@@ -106,6 +142,9 @@ async function worktreeToSave(projectPath: string, agentId: string): Promise<Del
   if (!wt) {
     await deleteDurable(projectPath, agentId);
     return { ok: true, message: 'Deleted (no worktree)' };
+  }
+  if (await agentFolderKind(projectPath, agent) !== 'git') {
+    return { ok: false, message: 'Saving to Git requires a verified worktree. Move or back up the folder contents, or choose Leave files.' };
   }
   return { agent, wt };
 }
@@ -229,7 +268,8 @@ async function deleteForceGuardedInner(projectPath: string, agentId: string): Pr
     await deleteDurable(projectPath, agentId, (value) => { branch = value; }, true);
     return { ok: true, message: agent?.worktreePath ? 'Deleted the agent and its worktree' : 'Deleted the agent', ...(branch && { branch }) };
   } catch (err: any) {
-    return { ok: false, message: err.message || 'Failed to force delete' };
+    // telemetry-exempt: the caller receives a refusal, never raw diagnostics on a reviewed delete.
+    return { ok: false, message: hasDeleteReview() ? reviewedDeleteMessage(err) : err.message || 'Failed to force delete' };
   }
 }
 
@@ -237,6 +277,7 @@ async function deleteUnregisterGuardedInner(projectPath: string, agentId: string
   // "Remove from list" keeps the files, which a creation in progress cannot promise (#2226).
   const creating = creationInProgressResult(agentId);
   if (creating) return creating;
+  await assertDeleteReview(projectPath, agentId);
   const agents = await readAgents(projectPath);
   const creatingElsewhere = agents.find((a) => a.id === agentId);
   if (creatingElsewhere?.creation?.state === 'creating' && isCreationOwnedElsewhere(creatingElsewhere.creation)) {
@@ -244,13 +285,17 @@ async function deleteUnregisterGuardedInner(projectPath: string, agentId: string
   }
   const filtered = agents.filter((a) => a.id !== agentId);
   const released: string[] = [];
-  await assertDeleteReview(projectPath, agentId);
+  const remaining = releaseHelpersOf(filtered, agentId, released);
+  assertDeleteReviewRecords(projectPath, agents, { remove: agentId, release: released });
   noteDeleteReviewEffect();
-  await writeAgents(projectPath, releaseHelpersOf(filtered, agentId, released));
-  if (filtered.length < agents.length) dropGrantRequestsFor(agentId);
+  await writeAgents(projectPath, remaining);
+  if (released.length) noteDeleteReviewProgress('released');
+  if (filtered.length < agents.length) {
+    noteDeleteReviewProgress('removed');
+    dropGrantRequestsFor(agentId);
+  }
   helpersEnded([agentId, ...released]);
   forgetDelivery(agentId);
-  await releaseForeignHelpersOf(projectPath, agentId);
   const agent = agents.find((a) => a.id === agentId);
   // Only when it was in this project: chat files are keyed by agent id alone (#2828, #4485).
   if (filtered.length < agents.length) {
@@ -259,9 +304,14 @@ async function deleteUnregisterGuardedInner(projectPath: string, agentId: string
       captureHelperEval((store) => store.dispose(agentId, false, checks));
       captureHelperUsage(agentId, { final: true });
     }
-    await removeAgentChatMedia(agentId);
-    await removeAgentTranscripts(agentId);
-    await afterDeletion(agentId);
+    try {
+      await releaseForeignHelpersOf(projectPath, agentId);
+      await removeDeletedAgentChat(agentId);
+    } finally {
+      await afterDeletion(agentId);
+    }
+  } else {
+    await releaseForeignHelpersOf(projectPath, agentId);
   }
   return { ok: true, message: 'Removed from agents list (files left on disk)', ...(agent?.branch && { branch: { status: 'kept' as const, reason: 'worktree kept' } }) };
 }

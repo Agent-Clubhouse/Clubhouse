@@ -285,6 +285,12 @@ export interface AgentConfigWritePrecondition {
 /** Recovery of interrupted creations, run once per project per launch (not on every cache reload). */
 const creationRecoveries = new Map<string, Promise<void>>();
 
+// A cold read starts recovery in the background. A delete of that same
+// interrupted record must wait before inspecting its folder and branch.
+export async function settleCreationRecovery(projectPath: string): Promise<void> {
+  await creationRecoveries.get(projectPath);
+}
+
 let recoverCreations: (projectPath: string) => Promise<unknown> = () => Promise.reject(new Error('Creation recovery is not registered'));
 /** `agent-config.ts` creates agents, so it says how to recover a creation that was interrupted. */
 export function setCreationRecovery(recover: (projectPath: string) => Promise<unknown>): void {

@@ -1,3 +1,4 @@
+import { agentFolderKind, reviewPlainAgentFolder, plainFolderReviewMessage } from './agent-folder-review';
 /**
  * What deleting an agent would lose: uncommitted files and commits that are
  * saved nowhere else, in its worktree, on its branch and in the temporary
@@ -9,14 +10,14 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { errorText } from '../../shared/error-text';
 import type { DurableAgentConfig, GitLogEntry, HelperDisposeChecks, HelperDisposeCommit, ScratchWorktreeAtRisk } from '../../shared/types';
+import { FolderInspectionRefusal, hasUnverifiedHelperTarget, INTERRUPTED_HELPER_TARGET } from './agent-errors';
 import { execGitFileAsync } from './agent-git';
 import { agentScratchDir, existingScratchDirectory, sameScratchDirectory, type ScratchDirectory } from './agent-scratch';
 import { scratchInUse } from './agent-scratch-cleanup';
 import { uncommittedPorcelain } from './clubhouse-owned-files';
-import { assertDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
+import { assertDeleteReview, hasDeleteReview, noteDeleteReviewEffect, noteDeleteReviewProgress } from './delete-review-guard';
 import { pathExists } from './fs-utils';
 import { appLog } from './log-service';
-import { logFailure } from './log-failure';
 import { insideWithoutLinks, isWithin } from './managed-agents/worktree-paths';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
 
@@ -84,7 +85,9 @@ async function commitSha(rev: string, cwd: string): Promise<string | null> {
  */
 export async function probeGitWorkTree(dir: string): Promise<boolean> {
   try {
-    return (await execGitFileAsync(['rev-parse', '--is-inside-work-tree'], dir)).trim() === 'true';
+    const status = (await execGitFileAsync(['rev-parse', '--is-inside-work-tree'], dir)).trim();
+    if (status === 'true') return true;
+    throw new Error(status === 'false' ? 'Git found a repository outside its worktree.' : 'Git returned an unexpected worktree status.');
   } catch (err) {
     if (/not a git repository/i.test(errorText(err))) return false;
     throw err;
@@ -101,10 +104,13 @@ function agentGitRoot(projectPath: string, agent: DurableAgentConfig): string | 
  * The local branches deleting an agent deletes or leaves without a worktree:
  * its recorded branch and the branch its worktree has checked out.
  */
-export async function branchesDisposedWith(agent: DurableAgentConfig): Promise<string[]> {
+export async function branchesDisposedWith(agent: DurableAgentConfig, projectPath?: string): Promise<string[]> {
   const names = agent.branch ? [agent.branch] : [];
   const wt = agent.worktreePath;
-  const checkedOut = wt && await pathExists(path.join(wt, '.git')) ? await checkedOutBranch(wt) : undefined;
+  const kind = projectPath ? await agentFolderKind(projectPath, agent, 'inspect-linked') : undefined;
+  if (kind === 'plain') return [];
+  const checkout = kind === 'git' || kind === undefined && wt && await pathExists(path.join(wt, '.git'));
+  const checkedOut = wt && checkout ? await checkedOutBranch(wt) : undefined;
   return checkedOut === undefined ? names : [...names, checkedOut];
 }
 
@@ -125,7 +131,7 @@ async function survivorsIn(cwd: string, doomed: string[]): Promise<Survivors> {
   // A remote with no remote-tracking refs was never fetched; every commit
   // would read as unpushed, which says nothing useful.
   if (remotes.length > 0 && !(await execGitFileAsync(['for-each-ref', '--count=1', '--format=%(refname)', 'refs/remotes'], cwd)).trim()) {
-    throw new Error('its remote has never been fetched');
+    throw new FolderInspectionRefusal('its remote has never been fetched');
   }
   return { remotes, doomed };
 }
@@ -175,8 +181,9 @@ async function listUnsaved(targets: DoomedRef[], s: Survivors, cwd: string): Pro
         }
       }
     }
-  } catch (err) {
-    logFailure('core:agent-config', 'Could not list unpushed commit details for dispose check', err);
+  } catch {
+    // telemetry-exempt: keep the warning without Git output, which can include paths.
+    appLog('core:agent-config', 'warn', 'Could not list unpushed commit details for dispose check');
   }
   return [...result.values()];
 }
@@ -225,8 +232,9 @@ async function treeSha(commit: string, cwd: string): Promise<string | null> {
   try {
     const sha = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', `${commit}^{tree}`], cwd)).trim();
     return SHA_PATTERN.test(sha) ? sha.toLowerCase() : null;
-  } catch (err) {
-    logFailure('core:agent-config', 'Could not resolve tree SHA for landing commit proof', err, { commitSha: commit });
+  } catch {
+    // telemetry-exempt: only the verified commit id belongs in the warning.
+    appLog('core:agent-config', 'warn', 'Could not resolve tree SHA for landing commit proof', { meta: { commitSha: commit } });
     return null;
   }
 }
@@ -243,7 +251,9 @@ async function isLandedIn(landing: { sha: string; tree: string }, refSha: string
   } catch (err) {
     // telemetry-exempt: exit 1 is a merge conflict, so not proved; anything else is logged.
     if ((err as { code?: unknown } | null)?.code !== 1) {
-      logFailure('core:agent-config', 'Could not verify landed content with git merge-tree; treating commits as unpushed', err, { landingSha: landing.sha, refSha });
+      appLog('core:agent-config', 'warn', 'Could not verify landed content with Git. Treating commits as unpushed.', {
+        meta: { landingSha: landing.sha, refSha },
+      });
     }
     return false;
   }
@@ -348,10 +358,12 @@ async function mergeBase(remoteDefault: RemoteDefaultBranch | null, parentBranch
   return name === null ? null : { ref: `refs/heads/${name}`, name };
 }
 
-async function ownWork(gitRoot: string, agent: DurableAgentConfig, parentBranch: string | undefined, alsoDisposed: string[]): Promise<HelperDisposeChecks> {
+async function ownWork(gitRoot: string, agent: DurableAgentConfig, wtExists: boolean, parentBranch: string | undefined, alsoDisposed: string[]): Promise<HelperDisposeChecks> {
   const wt = agent.worktreePath;
-  const wtExists = !!wt && await pathExists(wt);
-  if (wtExists && !(await pathExists(path.join(wt, '.git')))) throw new Error(`${wt} is not a git worktree`);
+
+  // With neither a worktree nor a recorded branch there is no own Git work
+  // to check. The caller still checks for worktrees in the agent's scratch.
+  if (!wtExists && !agent.branch) return nothingLost();
   // No worktree and no repository: nothing on disk to lose.
   if (!wtExists && !(await probeGitWorkTree(gitRoot))) return nothingLost();
   const cwd = wtExists ? wt : gitRoot;
@@ -383,11 +395,18 @@ export async function workLostWith(
   projectPath: string, agent: DurableAgentConfig, parentBranch: string | undefined, alsoDisposed: string[],
 ): Promise<HelperDisposeChecks> {
   const gitRoot = agentGitRoot(projectPath, agent);
+  const kind = await agentFolderKind(projectPath, agent, 'inspect-linked');
+  if (kind === 'git' && agent.creation?.cleanupPending) {
+    return { ...nothingLost(), error: agent.creation.reason ?? 'This interrupted checkout requires manual review.' };
+  }
+  const plain = kind === 'plain' && agent.worktreePath ? await reviewPlainAgentFolder(agent.worktreePath) : undefined;
+  const blocked = plain && plainFolderReviewMessage(plain);
+  if (blocked) return { dirty: plain!.entries.length, unpushed: 0, unmerged: null, error: blocked };
   if (!gitRoot) return nothingLost();
-  const checks = await ownWork(gitRoot, agent, parentBranch, alsoDisposed);
+  const checks = kind === 'plain' ? nothingLost() : await ownWork(gitRoot, agent, kind === 'git', parentBranch, alsoDisposed);
   const worktrees = await listScratchWorktrees(gitRoot, agent.id);
   if (worktrees.length === 0) return checks;
-  const doomed = [...await branchesDisposedWith(agent), ...alsoDisposed];
+  const doomed = [...await branchesDisposedWith(agent, projectPath), ...alsoDisposed];
   const scratch: ScratchWorktreeAtRisk[] = [];
   for (const worktree of worktrees) {
     const found = await scratchWorkAtRisk(worktree, gitRoot, doomed);
@@ -486,11 +505,14 @@ async function scratchWorkAtRisk(worktree: ScratchWorktree, gitRoot: string, doo
  * before each removal. One with work, locked, or that can't be checked or
  * removed stays and is logged. Never `--force`, never `worktree prune` (it
  * would reach worktrees elsewhere), never a branch. Only return a directory
- * eligible for further cleanup when nothing was kept or failed.
+ * eligible for further cleanup when nothing was kept or failed. A reviewed
+ * delete whose approval lapses before the empty folder is removed is thrown to.
  */
 export async function removeScratchWorktrees(
   projectPath: string, agent: DurableAgentConfig,
 ): Promise<ScratchDirectory | undefined> {
+  // Disposal can re-read a different row after its earlier folder checks.
+  if (hasUnverifiedHelperTarget(agent)) throw new FolderInspectionRefusal(INTERRUPTED_HELPER_TARGET);
   const gitRoot = agentGitRoot(projectPath, agent);
   const dir = agentScratchDir(agent.id);
   if (!dir) return;
@@ -498,7 +520,7 @@ export async function removeScratchWorktrees(
   const keptPaths: string[] = [];
   const kept = (worktreePath: string, reason: string) => {
     keptPaths.push(worktreePath);
-    appLog('core:agent-config', 'warn', 'Kept a temporary worktree', { meta: { agentId: agent.id, worktreePath, reason } });
+    appLog('core:agent-config', 'warn', 'Kept a temporary worktree', { meta: { agentId: agent.id, reason } });
   };
   let worktrees: ScratchWorktree[];
   let doomed: string[];
@@ -508,10 +530,10 @@ export async function removeScratchWorktrees(
     if (!gitRoot) return scratch;
     worktrees = await listScratchWorktrees(gitRoot, agent.id);
     if (worktrees.length === 0) return scratch;
-    doomed = await branchesDisposedWith(agent);
-  } catch (err) {
-    // telemetry-exempt: logged; nothing is removed
-    kept(dir, errorText(err));
+    doomed = await branchesDisposedWith(agent, projectPath);
+  } catch {
+    // telemetry-exempt: logged in fixed words. Nothing is removed.
+    kept(dir, 'could not verify temporary worktrees');
     return;
   }
   // An ignored nested worktree can be invisible to its parent's cleanliness check.
@@ -519,33 +541,52 @@ export async function removeScratchWorktrees(
   for (const worktree of worktrees.sort((a, b) => b.path.length - a.path.length)) {
     if (keptPaths.some(child => isWithin(worktree.path, child))) { kept(worktree.path, 'contains a kept worktree'); continue; }
     if (worktree.locked) { kept(worktree.path, 'locked'); continue; }
+    // Only the filesystem and Git work is best effort. An approval refusal ends this item.
+    let checkingReview = false;
     try {
       const found = await scratchWorkAtRisk(worktree, gitRoot, doomed);
       if (found.dirty > 0 || found.unpushed > 0) { kept(worktree.path, 'has uncommitted or unpushed work'); continue; }
+      checkingReview = hasDeleteReview();
       await assertDeleteReview(projectPath, agent.id);
-      if (!await sameScratchDirectory(scratch) || scratchInUse(scratch, projectPath)) return;
+      checkingReview = false;
+      if (!await sameScratchDirectory(scratch)) return;
       if (!await insideWithoutLinks(await fsp.realpath(dir), worktree.path)) {
         kept(worktree.path, 'worktree path changed');
         continue;
       }
-      assertRemoteManagementAuthority();
+      if (scratchInUse(scratch, projectPath)) return;
+      checkingReview = hasDeleteReview();
       noteDeleteReviewEffect();
+      checkingReview = false;
       // git's own cleanliness check must see untracked files whatever the user's config says.
       await execGitFileAsync(['-c', 'status.showUntrackedFiles=normal', 'worktree', 'remove', '--', worktree.path], gitRoot);
+      noteDeleteReviewProgress('scratch');
     } catch (err) {
-      // telemetry-exempt: logged; the worktree stays on disk
-      kept(worktree.path, errorText(err));
+      // telemetry-exempt: only verification and removal failures are kept in fixed words.
+      if (checkingReview) throw err;
+      kept(worktree.path, 'could not verify or remove a temporary worktree');
     }
   }
   // Leave non-worktree contents until the agent has actually been disposed.
   if (keptPaths.length) return;
   try {
-    if (!await sameScratchDirectory(scratch) || scratchInUse(scratch, projectPath)) return;
-    if ((await fsp.readdir(dir)).length) return scratch;
+    if (!await sameScratchDirectory(scratch)) return;
+    const entries = await fsp.readdir(dir);
+    if (scratchInUse(scratch, projectPath)) return;
+    if (entries.length) return scratch;
+  } catch {
+    // telemetry-exempt: best effort only, nothing more will be removed.
+    kept(dir, 'could not finish temporary folder cleanup');
+    return;
+  }
+  // Outside the catches, so a refusal ends the delete. Nothing is awaited between this and the removal.
+  if (hasDeleteReview()) noteDeleteReviewEffect();
+  try {
     assertRemoteManagementAuthority();
     await fsp.rmdir(dir);
-  } catch (err) {
+    noteDeleteReviewProgress('scratch');
+  } catch {
     // telemetry-exempt: best effort only, nothing more will be removed.
-    kept(dir, errorText(err));
+    kept(dir, 'could not finish temporary folder cleanup');
   }
 }

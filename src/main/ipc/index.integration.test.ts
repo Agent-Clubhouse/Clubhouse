@@ -273,6 +273,7 @@ vi.mock('../services/search-service', () => ({
 vi.mock('../services/file-watch-service', () => ({
   startWatch: vi.fn(),
   stopWatch: vi.fn(),
+  onWatchedFileChange: vi.fn(() => () => {}),
 }));
 
 // ── Service mocks (git-handlers deps) ──────────────────────────────────
