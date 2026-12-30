@@ -35,6 +35,9 @@ export interface ConnectableAgent {
   purpose?: string;
 }
 
+/** Shown before a reset on this computer or a connected one. */
+export const damagedCopyNotice = 'Clubhouse removes old damaged copies when it’s safe and tells you if any remain.';
+
 /** What Forget everything removed. Agents, connections and Actions are never touched. */
 export interface ForgetEverythingResult {
   /** Folders and files removed: memory, its own records, any old notes folders, and save files a crash left. */

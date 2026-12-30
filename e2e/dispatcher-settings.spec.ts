@@ -200,7 +200,8 @@ test('Settings > Dispatcher: identity, behavior, connected agents, and Forget ev
   await w.locator('[data-testid="dispatcher-forget"]').click();
   const dialog = w.getByRole('dialog');
   await expect(dialog).toContainText('Forget everything?');
-  await expect(dialog).toContainText('any news waiting for the next check-in, including old damaged copies');
+  await expect(dialog).toContainText('any news waiting for the next check-in.');
+  await expect(dialog).toContainText('Clubhouse removes old damaged copies when it’s safe and tells you if any remain.');
   await expect(dialog).toContainText('Your agents, connections, Actions, settings and its chat stay.');
   await expect(dialog).toContainText('To start the chat over too, use Start new chat in its menu.');
   await expect(dialog).not.toContainText('single link');

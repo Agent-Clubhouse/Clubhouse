@@ -74,7 +74,7 @@ import { buildDispatcherSettings, buildForgetConfirmation, clearDispatcherChatFr
 import { forgetEverything, getForgetGeneration } from './dispatcher/dispatcher-forget';
 import { _setCallLogDepsForTesting, callJournalPath, saveCallJournal } from './dispatcher/dispatcher-voice-call-log';
 import { clearDispatcherChat } from './dispatcher/dispatcher-clear-chat';
-import { _resetDispatcherNewsForTesting, _whenNewsSavedForTesting, heldNews } from './dispatcher/dispatcher-news';
+import { _resetDispatcherNewsForTesting, _whenNewsSavedForTesting, createGroupChatDelivery, heldNews } from './dispatcher/dispatcher-news';
 import { DEFAULT_INDEX, writeRemoteDispatcherCard } from './dispatcher/dispatcher-memory';
 import { withMemoryWork } from './dispatcher/dispatcher-memory-gate';
 import { _setRenameSleepForTesting, replaceFile } from '../util/atomic-file';
@@ -757,5 +757,189 @@ describe('phone reset through the configured data-directory alias', () => {
     }
     expect(fs.existsSync(inBase(name))).toBe(false);
     await forgetDispatcherFromPhone((await tokenFor())!, PHONE, allow);
+  });
+});
+
+describe('a reset clears the held news of the folder the data path leads to now (#4663)', () => {
+  const alias = path.join(top, 'news-alias');
+  const second = path.join(top, 'news-second');
+  const previous = path.join(top, 'news-previous');
+  const newsIn = (dir: string) => path.join(dir, 'dispatcher-news.json');
+  const bytes = (dir: string) => fs.readFileSync(newsIn(dir), 'utf8');
+  const news = (held: string[], shown: string[]) => JSON.stringify({
+    held: held.map((text) => ({ text, at: 1 })), shown: shown.map((text) => ({ text, at: 2 })),
+  });
+  const texts = (dir: string) => {
+    const file = JSON.parse(bytes(dir)) as { held: Array<{ text: string }>; shown: Array<{ text: string }> };
+    return { held: file.held.map((n) => n.text), shown: file.shown.map((n) => n.text) };
+  };
+  const topicIn = (dir: string, name: string) => path.join(dir, 'dispatcher', 'memory', 'topics', name);
+  const report = (message: string) => createGroupChatDelivery()({ message, kind: 'routine' });
+  const pointAlias = (target: string) => {
+    if (fs.lstatSync(alias, { throwIfNoEntry: false })) fs.unlinkSync(alias);
+    fs.symlinkSync(target, alias, 'junction');
+  };
+
+  /** The configured path leads to `base` until `change`, then to a second folder with news of its own. */
+  function folders(change: 'alias moved' | 'folder replaced') {
+    write(newsIn(second), news(['B held.'], ['B shown.']));
+    write(topicIn(second, 'b.md'), 'Status: confirmed\n');
+    if (change === 'alias moved') {
+      pointAlias(base);
+      h.base = alias;
+      return { swap: () => pointAlias(second), first: base, now: second };
+    }
+    return { swap: () => { fs.renameSync(base, previous); fs.renameSync(second, base); }, first: previous, now: base };
+  }
+
+  const cases = (['alias moved', 'folder replaced'] as const).flatMap((change) => (['phone', 'desktop'] as const)
+    .flatMap((surface) => [0, 1].map((heldBefore) => ({ change, surface, heldBefore }))));
+
+  it.each(cases)('$surface reset after $change, $heldBefore held in the first folder', async ({ change, surface, heldBefore }) => {
+    const { swap, first, now } = folders(change);
+    write(newsFile(), news(heldBefore ? ['A held.'] : [], ['A shown.']));
+    const stale = (await offToken())!;
+    expect(heldNews()).toHaveLength(heldBefore);
+    const firstBytes = bytes(h.base);
+    swap();
+    const secondBytes = bytes(now);
+
+    await expect(forgetDispatcherFromPhone(stale, PHONE, allow)).rejects.toMatchObject({ code: 'stale_state', statusCode: 409 });
+    expect(bytes(now)).toBe(secondBytes);
+    const result = surface === 'phone'
+      ? await forgetDispatcherFromPhone((await offToken())!, PHONE, allow)
+      : await forgetEverything();
+
+    expect(result).toMatchObject({ heldNews: 1 });
+    expect(texts(now)).toEqual({ held: [], shown: ['B shown.'] });
+    expect(fs.existsSync(topicIn(now, 'b.md'))).toBe(false);
+    expect(bytes(first)).toBe(firstBytes);
+    expect(fs.existsSync(topicIn(first, 'release.md'))).toBe(true);
+  });
+
+  it('refuses before erasing anything while the first folder has news that was not saved', async () => {
+    const { swap } = folders('alias moved');
+    const token = (await offToken())!;
+    const rename = fs.promises.rename;
+    const spy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (to === newsIn(base)) throw new Error('disk full');
+      await rename(from, to);
+    });
+    try {
+      await report('A only.');
+      await _whenNewsSavedForTesting();
+    } finally {
+      spy.mockRestore();
+    }
+    const firstBytes = bytes(base);
+    swap();
+    const secondBytes = bytes(second);
+    const authorize = vi.fn(allow);
+
+    expect(await offToken()).toBeNull();
+    await expect(forgetDispatcherFromPhone(token, PHONE, authorize)).rejects.toMatchObject({ code: 'stale_state', statusCode: 409 });
+    expect(authorize).not.toHaveBeenCalled();
+    await expect(forgetEverything()).rejects.toThrow('folder changed');
+    // Neither a report nor a check-in is taken for the second folder.
+    await expect(report('For the second folder.')).rejects.toThrow('folder changed');
+    await expect(createGroupChatDelivery()({ message: 'What changed.', kind: 'check_in' })).rejects.toThrow('folder changed');
+    await _whenNewsSavedForTesting();
+    expect(bytes(second)).toBe(secondBytes);
+    expect(bytes(base)).toBe(firstBytes);
+    expect(fs.existsSync(topicIn(second, 'b.md'))).toBe(true);
+    expect(fs.existsSync(topicIn(base, 'release.md'))).toBe(true);
+
+    // Pointed back, nothing was lost: the reset saves and clears it in its own folder.
+    pointAlias(base);
+    expect(heldNews().map((n) => n.text)).toEqual(['Lint is green.', 'A only.']);
+    expect(await forgetEverything()).toMatchObject({ heldNews: 2 });
+    expect(texts(base).held).toEqual([]);
+    expect(bytes(second)).toBe(secondBytes);
+  });
+
+  it('checks the folder again after waiting for a save, before it touches the call journal', async () => {
+    const { swap } = folders('alias moved');
+    await offToken();
+    const at = new Date().toISOString();
+    const call = { callId: 'second-folder-call', startedAt: at, endedAt: at, endReason: 'in_progress' as const, turns: [{ speaker: 'person' as const, at, text: 'Synthetic update' }] };
+    let arrived!: () => void;
+    let release!: () => void;
+    let witnessed!: () => void;
+    const staged = new Promise<void>((resolve) => { arrived = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const rooted = new Promise<void>((resolve) => { witnessed = resolve; });
+    const rename = fs.promises.rename;
+    const renames = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (to === newsIn(base)) { arrived(); await held; }
+      await rename(from, to);
+    });
+    const lstat = fs.promises.lstat;
+    let lstats: { mockRestore(): void } | undefined;
+    _setCallLogDepsForTesting({ enabled: () => true, memoryRoot: memory });
+    try {
+      h.base = second;
+      await saveCallJournal(call);
+      const journal = callJournalPath(memory());
+      h.base = alias;
+      await report('First.');
+      await staged;
+      // Witnessing the data folder ends by looking at the real one. After that the reset waits for the save.
+      lstats = vi.spyOn(fs.promises, 'lstat').mockImplementation((async (...args: Parameters<typeof lstat>) => {
+        const stat = await lstat(...args);
+        if (args[0] === base) witnessed();
+        return stat;
+      }) as typeof lstat);
+      const refused = expect(forgetEverything()).rejects.toThrow('parent changed');
+      await rooted;
+      await new Promise<void>((resolve) => { setImmediate(resolve); });
+      swap();
+      release();
+      await refused;
+
+      // The second folder's call was never marked as forgotten: it can still be saved.
+      fs.rmSync(journal);
+      await saveCallJournal(call);
+      expect(fs.existsSync(journal)).toBe(true);
+      expect(fs.existsSync(topicIn(second, 'b.md'))).toBe(true);
+    } finally {
+      release();
+      lstats?.mockRestore();
+      renames.mockRestore();
+      _setCallLogDepsForTesting(null);
+    }
+  });
+
+  it('keeps a save that was waiting for the first folder out of the second', async () => {
+    const { swap } = folders('alias moved');
+    await offToken();
+    let arrived!: () => void;
+    let release!: () => void;
+    const staged = new Promise<void>((resolve) => { arrived = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const rename = fs.promises.rename;
+    const spy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (to === newsIn(base)) { arrived(); await held; }
+      await rename(from, to);
+    });
+    const secondBytes = bytes(second);
+    try {
+      await report('First.');
+      await staged;
+      await report('Second.');
+      swap();
+      const refused = expect(forgetEverything()).rejects.toThrow('folder changed');
+      expect(await offToken()).toBeNull();
+      release();
+      await refused;
+      await _whenNewsSavedForTesting();
+    } finally {
+      release();
+      spy.mockRestore();
+    }
+    // The write already under way lands where it was going; the one behind it is not written.
+    expect(texts(base).held).toEqual(['Lint is green.', 'First.']);
+    expect(bytes(second)).toBe(secondBytes);
+    expect(fs.readdirSync(second).filter((name) => name.includes('.tmp-'))).toEqual([]);
+    expect(fs.existsSync(topicIn(second, 'b.md'))).toBe(true);
   });
 });

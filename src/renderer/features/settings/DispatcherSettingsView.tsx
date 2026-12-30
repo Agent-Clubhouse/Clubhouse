@@ -24,7 +24,7 @@ import { DISPATCHER_PROJECT_ID, type DispatcherProviderPending, type DispatcherS
 import type { Agent, DurableAgentConfig, DurableConfigUpdates } from '../../../shared/types';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import { AGENT_IDLE_SLEEP_MINUTES, formatIdleMinutes, normalizeIdleSleep } from '../../../shared/idle-sleep';
-import { describeUsage } from '../../../shared/dispatcher-settings-page';
+import { damagedCopyNotice, describeUsage } from '../../../shared/dispatcher-settings-page';
 import type { DispatcherUsageSplit } from '../../../shared/dispatcher-usage';
 import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
@@ -35,7 +35,9 @@ import { moveRadio, useRadioGroupFocus } from '../../components/radioGroup';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useModelOptions } from '../../hooks/useModelOptions';
 import { useContextWindowOptions } from '../../hooks/useContextWindowOptions';
-import { useSaving } from '../../hooks/useSaving';
+import { useBusy, useSaving } from '../../hooks/useSaving';
+import { reportChromeActionFailed } from '../../chrome/telemetry';
+import { ipcErrorMessage } from '../../utils/ipc-error';
 import { readThen, useRead } from '../../hooks/useRead';
 import { ContextWindowSelect, contextWindowHelp } from '../agents/ContextWindowField';
 import { EffortSelect, effortHelp, useModelEfforts } from '../managed/settings-fields';
@@ -621,17 +623,24 @@ function OtherMachinesSection() {
 
 function ResetSection({ state }: { state: DispatcherState }) {
   const [confirming, setConfirming] = useState(false);
-  const { saving: busy, error, run } = useSaving();
+  const { busy, error, run } = useBusy();
   const [done, setDone] = useState<string | null>(null);
   const name = dispatcherName(state);
 
   const forget = async () => {
     setConfirming(false);
     setDone(null);
-    await run('dispatcher_forget', 'Couldn’t forget everything.', async () => {
+    await run(async () => {
       const result = await window.clubhouse.dispatcher.forgetEverything();
       const message = `${name} starts over with an empty memory.`;
       setDone(result?.damagedCopiesKept === true ? `${message} Clubhouse left some old copies in place because it couldn’t remove them safely.` : message);
+    }, (err) => {
+      // A filesystem error can contain a private path.
+      reportChromeActionFailed('dispatcher_forget', err);
+      if (ipcErrorMessage(err).startsWith('The Clubhouse folder changed while Dispatcher news was unsaved.')) {
+        return 'Restore the original Clubhouse data folder before trying again. Restarting now would lose unsaved news.';
+      }
+      return 'Couldn’t finish the reset. Choose Forget everything again to retry.';
     });
   };
 
@@ -639,7 +648,7 @@ function ResetSection({ state }: { state: DispatcherState }) {
     <SettingsSection title="Reset">
       <SettingsField
         label="Forget everything"
-        help="Clears its notes, timeline and any news waiting for the next check-in, including old damaged copies. Your agents, connections, Actions, settings and chat stay."
+        help={`Clears its notes, timeline and any news waiting for the next check-in. ${damagedCopyNotice} Your agents, connections, Actions, settings and chat stay.`}
       >
         <Button kind="danger" disabled={busy} onClick={() => { setDone(null); setConfirming(true); }} data-testid="dispatcher-forget">
           Forget everything…
@@ -650,7 +659,7 @@ function ResetSection({ state }: { state: DispatcherState }) {
       <ConfirmDestructiveAction
         open={confirming}
         title="Forget everything?"
-        description={`${name} forgets its notes on your agents and your work, its timeline, and any news waiting for the next check-in, including old damaged copies. This can’t be undone. Your agents, connections, Actions, settings and its chat stay. To start the chat over too, use Start new chat in its menu.`}
+        description={`${name} forgets its notes on your agents and your work, its timeline, and any news waiting for the next check-in. ${damagedCopyNotice} This can’t be undone. Your agents, connections, Actions, settings and its chat stay. To start the chat over too, use Start new chat in its menu.`}
         confirmLabel="Forget everything"
         onCancel={() => setConfirming(false)}
         onConfirm={() => void forget()}

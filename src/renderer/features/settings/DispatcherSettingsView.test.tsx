@@ -711,7 +711,7 @@ describe('DispatcherSettingsView', () => {
       await screen.findByRole('list', { name: 'Connected agents' });
       fireEvent.click(screen.getByTestId('dispatcher-forget'));
       expect(screen.getByRole('heading', { name: 'Forget everything?' })).toBeInTheDocument();
-      expect(screen.getByText(/Rosie forgets its notes on your agents and your work, its timeline, and any news waiting for the next check-in, including old damaged copies/)).toBeInTheDocument();
+      expect(screen.getByText(/Rosie forgets its notes on your agents and your work, its timeline, and any news waiting for the next check-in\. Clubhouse removes old damaged copies when it’s safe and tells you if any remain\./)).toBeInTheDocument();
       expect(screen.getByText(/To start the chat over too, use Start new chat in its menu/)).toBeInTheDocument();
       expect(screen.getByText(/This can’t be undone\. Your agents, connections, Actions, settings and its chat stay\./)).toBeInTheDocument();
       expect(window.clubhouse.dispatcher.forgetEverything).not.toHaveBeenCalled();
@@ -731,7 +731,7 @@ describe('DispatcherSettingsView', () => {
     it('reports protected old copies only after a completed reset and clears the notice on retry', async () => {
       vi.mocked(window.clubhouse.dispatcher.forgetEverything).mockResolvedValueOnce({ removed: 1, heldNews: 0, damagedCopiesKept: true });
       await renderOn();
-      expect(screen.getByText(/Clears its notes, timeline and any news waiting for the next check-in, including old damaged copies/)).toBeVisible();
+      expect(screen.getByText(/Clears its notes, timeline and any news waiting for the next check-in\. Clubhouse removes old damaged copies when it’s safe and tells you if any remain\./)).toBeVisible();
       fireEvent.click(screen.getByTestId('dispatcher-forget'));
       expect(screen.queryByText(/left some old copies/)).toBeNull();
       await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-confirm')); });
@@ -751,12 +751,23 @@ describe('DispatcherSettingsView', () => {
       expect(screen.queryByTestId('dispatcher-forget-done')).toBeNull();
     });
 
-    it('shows a failure as an alert', async () => {
-      window.clubhouse.dispatcher.forgetEverything = vi.fn().mockRejectedValue(new Error('busy'));
+    it('explains how to keep unsaved news when the data folder changes', async () => {
+      window.clubhouse.dispatcher.forgetEverything = vi.fn().mockRejectedValue(
+        new Error("Error invoking remote method 'dispatcher:forget': Error: The Clubhouse folder changed while Dispatcher news was unsaved. /private/example"),
+      );
       await renderOn();
       fireEvent.click(screen.getByTestId('dispatcher-forget'));
       await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-confirm')); });
-      expect((await screen.findByTestId('dispatcher-forget-error')).textContent).toBe('Couldn’t forget everything. busy');
+      expect((await screen.findByTestId('dispatcher-forget-error')).textContent).toBe('Restore the original Clubhouse data folder before trying again. Restarting now would lose unsaved news.');
+      expect(screen.queryByTestId('dispatcher-forget-done')).toBeNull();
+    });
+
+    it('offers a retry without showing private filesystem details', async () => {
+      window.clubhouse.dispatcher.forgetEverything = vi.fn().mockRejectedValue(new Error('EPERM /private/example/dispatcher-news.json'));
+      await renderOn();
+      fireEvent.click(screen.getByTestId('dispatcher-forget'));
+      await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-confirm')); });
+      expect((await screen.findByTestId('dispatcher-forget-error')).textContent).toBe('Couldn’t finish the reset. Choose Forget everything again to retry.');
     });
   });
 

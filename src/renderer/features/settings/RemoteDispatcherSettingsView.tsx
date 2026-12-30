@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useBusy } from '../../hooks/useSaving';
+import { damagedCopyNotice } from '../../../shared/dispatcher-settings-page';
 import type { MobileDispatcherSettings } from '../../../main/services/mobile-dispatcher-settings';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { remoteCommand, remoteRead } from '../../services/remote-commands';
@@ -391,7 +392,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
           <SettingsField
             label="Forget everything"
             help={forgetToken
-              ? 'Clears the Dispatcher’s memory on that computer and any news waiting for its next check-in, including old damaged copies.'
+              ? `Clears the Dispatcher’s memory on that computer and any news waiting for its next check-in. ${damagedCopyNotice}`
               : 'Forget everything is currently unavailable. Refresh host settings to check again.'}
           >
             <Button
@@ -410,7 +411,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
         title={confirm?.action === 'clearChat' ? 'Clear this Dispatcher chat?' : 'Forget this Dispatcher memory?'}
         description={confirm?.action === 'clearChat'
           ? 'The host starts a new chat. Its memory and agents stay.'
-          : 'This removes the Dispatcher’s memory and any news waiting for the next check-in, including old damaged copies, from that computer. This cannot be undone. Agents, connections, Actions, settings and chat stay.'}
+          : `This removes the Dispatcher’s memory and any news waiting for the next check-in from that computer. ${damagedCopyNotice} This cannot be undone. Agents, connections, Actions, settings and chat stay.`}
         confirmLabel={confirm?.action === 'clearChat' ? 'Clear chat' : 'Forget everything'}
         onCancel={() => setConfirm(null)}
         onConfirm={runConfirmed}

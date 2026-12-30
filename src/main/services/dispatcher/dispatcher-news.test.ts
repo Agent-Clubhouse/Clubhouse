@@ -457,6 +457,101 @@ describe('state', () => {
   });
 });
 
+describe('the data folder changes under the news in memory', () => {
+  const root = h.base;
+  afterEach(() => { h.base = root; });
+  const held = () => heldNews().map((n) => n.text);
+  const file = (dir: string) => path.join(dir, 'dispatcher-news.json');
+  let n = 0;
+
+  /** The configured path is an alias of `first`; `second` has news of its own. */
+  function folders() {
+    const first = fs.mkdtempSync(path.join(root, 'first-'));
+    const second = fs.mkdtempSync(path.join(root, 'second-'));
+    const alias = path.join(root, `alias-${++n}`);
+    fs.writeFileSync(file(second), JSON.stringify({ held: [{ text: 'B held.', at: T0 }], shown: [] }));
+    fs.symlinkSync(first, alias, 'junction');
+    h.base = alias;
+    const pointTo = (target: string) => {
+      fs.unlinkSync(alias);
+      fs.symlinkSync(target, alias, 'junction');
+    };
+    return { first, second, swap: () => pointTo(second), restore: () => pointTo(first) };
+  }
+
+  it('takes no report or check-in while it holds another folder\'s unsaved news', async () => {
+    const { first, second, swap, restore } = folders();
+    const deliver = createGroupChatDelivery(deps().deps);
+    const saved = (dir: string) => (JSON.parse(fs.readFileSync(file(dir), 'utf8')) as { held: Array<{ text: string }> }).held.map((n) => n.text);
+    const rename = fs.promises.rename;
+    const spy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (path.basename(String(to)) === 'dispatcher-news.json') throw new Error('disk full');
+      await rename(from, to);
+    });
+    try {
+      await deliver({ message: 'A held.', from: 'api-lead', kind: 'routine' });
+      await _whenNewsSavedForTesting();
+    } finally {
+      spy.mockRestore();
+    }
+    const before = fs.readFileSync(file(second), 'utf8');
+    swap();
+
+    await expect(deliver({ message: 'For the second folder.', from: 'api-lead', kind: 'routine' })).rejects.toThrow('folder changed');
+    await expect(deliver({ message: 'What changed.', kind: 'check_in' })).rejects.toThrow('folder changed');
+    await _whenNewsSavedForTesting();
+    expect(held()).toEqual(['A held.']);
+    expect(fs.readFileSync(file(second), 'utf8')).toBe(before);
+    expect(fs.existsSync(file(first))).toBe(false);
+
+    // Restored, the next report saves the first folder's own news and nothing else.
+    restore();
+    await deliver({ message: 'Back.', from: 'api-lead', kind: 'routine' });
+    await _whenNewsSavedForTesting();
+    expect(saved(first)).toEqual(['A held.', 'Back.']);
+    expect(fs.readFileSync(file(second), 'utf8')).toBe(before);
+  });
+
+  it('reads the new folder and writes only there', async () => {
+    const { first, second, swap } = folders();
+    const deliver = createGroupChatDelivery(deps().deps);
+    await deliver({ message: 'A held.', from: 'api-lead', kind: 'routine' });
+    await _whenNewsSavedForTesting();
+    const before = fs.readFileSync(file(first), 'utf8');
+    swap();
+
+    await deliver({ message: 'New report.', from: 'api-lead', kind: 'routine' });
+    await _whenNewsSavedForTesting();
+    expect(held()).toEqual(['B held.', 'New report.']);
+    expect(JSON.parse(fs.readFileSync(file(second), 'utf8')).held).toHaveLength(2);
+    expect(fs.readFileSync(file(first), 'utf8')).toBe(before);
+  });
+
+  it('doesn\'t put back into the new folder what a check-in took from the old one', async () => {
+    const { second, swap } = folders();
+    const deliver = createGroupChatDelivery(deps().deps);
+    await deliver({ message: 'A held.', from: 'api-lead', kind: 'routine' });
+    const checkIn = shown(await deliver({ message: 'One thing changed.', kind: 'check_in' }));
+    await _whenNewsSavedForTesting();
+    const before = fs.readFileSync(file(second), 'utf8');
+    swap();
+
+    checkIn.notDelivered!();
+    await _whenNewsSavedForTesting();
+    expect(held()).toEqual(['B held.']);
+    expect(fs.readFileSync(file(second), 'utf8')).toBe(before);
+  });
+
+  it('makes a folder that isn\'t there yet', async () => {
+    h.base = path.join(root, 'not-yet');
+    expect(held()).toEqual([]);
+    await createGroupChatDelivery(deps().deps)({ message: 'Lint is green.', from: 'api-lead', kind: 'routine' });
+    await _whenNewsSavedForTesting();
+    expect(JSON.parse(fs.readFileSync(file(h.base), 'utf8')).held).toHaveLength(1);
+    expect(held()).toEqual(['Lint is green.']);
+  });
+});
+
 describe('triage telemetry (#3052)', () => {
   let capture: EventCapture | null = null;
   afterEach(() => { capture?.stop(); capture = null; });

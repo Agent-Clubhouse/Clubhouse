@@ -61,7 +61,7 @@ It keeps memory as plain markdown files in `~/.clubhouse/dispatcher/memory/`, so
 
 It searches its memory and your agents' transcripts when it needs something older. Upkeep runs on its own: it rolls up the timeline, fixes links that moved and sets aside stale unconfirmed notes. There's no view or editor for memory in the app.
 
-**Forget everything** is at the bottom of **Settings > Dispatcher**. After you confirm, it clears the Dispatcher’s notes, timeline and any news waiting for the next check-in, including old damaged copies. Your agents, connections, Actions, settings and chat stay. To start the chat over too, use **Start new chat**. Clubhouse tells you after the reset if it left any old copies in place for safety. If the reset fails, choose **Forget everything** again to finish.
+**Forget everything** is at the bottom of **Settings > Dispatcher**. After you confirm, it clears the Dispatcher’s notes, timeline and any news waiting for the next check-in. Clubhouse removes old damaged copies when it’s safe and tells you if any remain. Your agents, connections, Actions, settings and chat stay. To start the chat over too, use **Start new chat**. If the reset fails, choose **Forget everything** again to finish.
 
 ## Your agents
 

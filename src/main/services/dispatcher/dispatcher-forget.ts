@@ -39,7 +39,7 @@ import { getDispatcherMemoryPath, getDispatcherNotesPath, getDispatcherPath } fr
 import { ensureMemoryLayout, MEMORY_HISTORY_DIR, memoryAccessPath } from './dispatcher-memory';
 import { withMemoryReset } from './dispatcher-memory-gate';
 import { listNotesArchives } from './dispatcher-memory-migration';
-import { cachedHeldNews, forgetHeldNews, getNewsStatePath, heldNews } from './dispatcher-news';
+import { assertHeldNewsFolder, cachedHeldNews, forgetHeldNews, getNewsStatePath, heldNews } from './dispatcher-news';
 import { refreshDispatcherInstructions } from './dispatcher-service';
 import { callJournalPath, drainCallJournal, forgetCallJournal, prepareForgetCallJournal } from './dispatcher-voice-call-log';
 import type { ForgetEverythingResult } from '../../../shared/dispatcher-settings-page';
@@ -437,6 +437,10 @@ export async function forgetEverything(
       if (phoneReset) await phoneReset;
       forgetGeneration++;
       const root = await resolveNewsRoot();
+      // Refuse before erasing anything when this folder's held news couldn't be cleared.
+      await assertHeldNewsFolder();
+      // That can wait for a save, so the folder is checked again right before the journal cleanup.
+      assertRootNow(root);
       // The journal queue can hold a save that needs the memory gate.
       try {
         await forgetCallJournal(callJournalPath(memory));

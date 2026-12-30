@@ -31,10 +31,17 @@
  * `dispatcher-news.json` beside the Dispatcher's folders, not in memory, and
  * survives a restart. Clear chat leaves it alone; Forget everything drops the
  * held news (forgetHeldNews).
+ *
+ * The copy in memory belongs to the folder it was read from, told apart on disk
+ * rather than by path: the data folder can be an alias that is pointed
+ * elsewhere, or be replaced under the same name (followFolder). While it holds
+ * another folder's unsaved news, no report or check-in is taken.
  */
+import * as fs from 'fs';
 import * as path from 'path';
 import { serialQueue } from '../../util/serial-queue';
-import { openStateFileSync, saveStateFile } from '../../util/state-file-backup';
+import { replaceFile } from '../../util/atomic-file';
+import { openStateFileSync } from '../../util/state-file-backup';
 import { getBaseDirPath } from '../base-dir';
 import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
@@ -108,6 +115,12 @@ let heldForgotten = false;
 let forgets = 0;
 /** Why the last save failed: the file still holds what it held before. */
 let unsaved: { error: unknown } | null = null;
+/** Saves asked for and not finished. */
+let pending = 0;
+/** The folder `state` belongs to: null when there was none, undefined when it couldn't be told. */
+let origin: string | null | undefined;
+/** Bumped each time the state is dropped for another folder's, so nothing of one is put into the other. */
+let moves = 0;
 const saves = serialQueue();
 
 export function getNewsStatePath(): string {
@@ -129,15 +142,65 @@ function parseState(text: string): TriageState {
   };
 }
 
-/** Not marked loaded while the file can't be read or set aside, so nothing is saved over it. */
+/** A folder's identity on disk: null when there is none, undefined when it can't be told. */
+function folderIdentity(folder = getBaseDirPath()): string | null | undefined {
+  try {
+    const stat = fs.statSync(folder, { bigint: true, throwIfNoEntry: false });
+    return stat ? `${stat.dev}:${stat.ino}` : null;
+  } catch {
+    // telemetry-exempt: a folder that can't be told apart is never taken for the state's own.
+    return undefined;
+  }
+}
+
+function inOrigin(folder?: string): boolean {
+  const identity = folderIdentity(folder);
+  return identity !== undefined && identity === origin;
+}
+
+/** News only this process has: a save waiting or failed, or news taken while the file couldn't be read. */
+function onlyInMemory(): boolean {
+  return pending > 0 || unsaved !== null
+    || (!loaded && !!state && (state.held.length > 0 || state.shown.length > 0 || state.lastCheckInAt !== undefined));
+}
+
+/**
+ * Keep the state to the data folder the configured path leads to now. State that
+ * is all on disk in its own folder is dropped, so the other folder's file is
+ * read. News only this process has is neither copied there nor dropped. False
+ * while the state isn't the current folder's.
+ */
+function followFolder(): boolean {
+  const identity = folderIdentity();
+  if (state) {
+    if (identity === undefined) return false;
+    if (identity === origin) return true;
+    if (onlyInMemory()) return false;
+    state = null;
+    loaded = false;
+    heldForgotten = false;
+    moves++;
+  }
+  origin = identity;
+  return identity !== undefined;
+}
+
 function readState(): TriageState {
+  followFolder();
+  return loadState();
+}
+
+/** Not marked loaded while the file can't be read or set aside, so nothing is saved over it. */
+function loadState(): TriageState {
   if (loaded && state) return state;
+  if (!inOrigin()) return (state ??= emptyTriageState());
   const opened = openStateFileSync(getNewsStatePath(), parseState, {
     unreadable: 'Dispatcher news state not read',
     damaged: 'Dispatcher news state is damaged; setting it aside',
     notSetAside: 'Damaged Dispatcher news state not set aside',
   }, (message, error) => appLog(NS, 'warn', message, { meta: { error } }));
-  if (!opened) return (state ??= emptyTriageState());
+  // A folder swapped during the read leaves no telling whose news this is.
+  if (!opened || !inOrigin()) return (state ??= emptyTriageState());
   loaded = true;
   const saved = opened.saved ?? emptyTriageState();
   if (!state) return (state = saved);
@@ -152,21 +215,57 @@ function readState(): TriageState {
   return state;
 }
 
+/** `next` was made from what readState just returned, so it is for the same folder. */
 function writeState(next: TriageState): void {
   state = next;
-  const current = readState();
+  const current = loadState();
   if (loaded) persist(current);
 }
 
-function persist(next: TriageState): void {
+const otherFolder = () => new Error('The Clubhouse folder changed while Dispatcher news was unsaved. Restore the original folder before trying again; restarting now would lose that news.');
+
+/** True only when both folders are known and the unsaved news held here belongs to the other one. */
+function holdsOtherFolder(): boolean {
+  const identity = folderIdentity();
+  if (identity === undefined || origin === undefined || identity === origin) return false;
+  // News taken while there was no folder goes in one made since, unless that has news of its own (writeNews).
+  return origin !== null || fs.existsSync(getNewsStatePath());
+}
+
+/**
+ * Write into the state's own folder, never one the configured path has since
+ * been pointed at: the save fails instead, and stays unsaved. The file is named
+ * through the real folder, so an alias moved during the write can't redirect it.
+ */
+async function writeNews(body: string): Promise<void> {
   const file = getNewsStatePath();
+  const folder = path.dirname(file);
+  if (origin === null) {
+    // There was no folder to read. One made meanwhile is used only if it has no news of its own.
+    const made = await fs.promises.mkdir(folder, { recursive: true });
+    if (made === undefined && fs.existsSync(file)) throw otherFolder();
+    origin = folderIdentity();
+  }
+  const real = fs.realpathSync.native(folder);
+  await replaceFile(path.join(real, path.basename(file)), body, undefined, {
+    prepare: async () => {},
+    check: () => { if (!inOrigin(real) || !inOrigin(folder)) throw otherFolder(); },
+  });
+}
+
+function persist(next: TriageState): void {
   const body = JSON.stringify(next, null, 2);
+  pending++;
   void saves(async () => {
     unsaved = null;
-    await saveStateFile(file, body, (error) => {
+    try {
+      await writeNews(body);
+    } catch (error) {
       unsaved = { error };
       logFailure(NS, 'Dispatcher news state not saved', error);
-    });
+    } finally {
+      pending--;
+    }
   });
 }
 
@@ -177,7 +276,16 @@ export function heldNews(): readonly HeldNews[] {
 
 /** Observe reports during confirmation without retrying a read that could set a file aside. */
 export function cachedHeldNews(): { loaded: boolean; held: readonly HeldNews[] } {
-  return { loaded, held: state?.held ?? [] };
+  return { loaded: loaded && inOrigin(), held: state?.held ?? [] };
+}
+
+/**
+ * Before Forget everything erases anything: rejects when the current folder's
+ * held news couldn't be cleared, because another folder's news is still unsaved.
+ */
+export async function assertHeldNewsFolder(): Promise<void> {
+  await saves.settled();
+  if (!followFolder()) throw otherFolder();
 }
 
 /**
@@ -188,6 +296,8 @@ export function cachedHeldNews(): { loaded: boolean; held: readonly HeldNews[] }
  */
 export async function forgetHeldNews(): Promise<number> {
   const current = readState();
+  // Still holding another folder's unsaved news: neither it nor this folder's file is touched.
+  if (!inOrigin()) throw otherFolder();
   forgets++;
   if (!loaded) heldForgotten = true;
   const dropped = current.held.length;
@@ -315,6 +425,9 @@ export function createGroupChatDelivery(deps: GroupChatDeps = {}): (report: Chat
   const decisions = serialQueue();
 
   const decide = async (report: ChatReport): Promise<ChatDecision> => {
+    const before = readState();
+    // Refused before anything changes: another folder's news is neither shown here nor added to.
+    if (holdsOtherFolder()) throw otherFolder();
     const at = now();
     const kind = report.kind ?? 'needs_user';
     let sender: MessageSender | null = report.from ? findInInbox(report.from, at) ?? findAgent(report.from) : null;
@@ -339,7 +452,6 @@ export function createGroupChatDelivery(deps: GroupChatDeps = {}): (report: Chat
       ...(sender && { fromName: sender.name }),
       ...(request && { request: request.id }),
     };
-    const before = readState();
     const decision = triageNews(item, before, at);
     appLog(NS, 'info', 'Dispatcher news triage', { meta: { kind, show: decision.show, reason: 'reason' in decision ? decision.reason : undefined, fromAgent: !!sender, request: request?.id } });
     recordNewsTriage({
@@ -353,13 +465,16 @@ export function createGroupChatDelivery(deps: GroupChatDeps = {}): (report: Chat
     // News to show is remembered as shown now, so a repeat sent meanwhile is caught, and undone if it never reaches the chat.
     writeState(applyTriage(before, item, decision, at));
     const forgetsThen = forgets;
+    const movesThen = moves;
     if (decision.show === 'never') return { hold: 'never', reason: NEVER_REASONS[decision.reason] };
     if (decision.show === 'later') return { hold: 'later', reason: LATER_REASONS[decision.reason] };
     const settled = request && decision.show === 'now' ? settleRequest(request.id, decision.reason, at) : null;
     const notDelivered = () => {
       // What a check-in took is held again, unless it was forgotten meanwhile.
       const undo = decision.show === 'check_in' && forgets !== forgetsThen ? { ...decision, held: [] } : decision;
-      writeState(revertShown(readState(), item, undo));
+      const current = readState();
+      // Nothing from one folder's news goes back into another's.
+      if (moves === movesThen) writeState(revertShown(current, item, undo));
       if (settled) restoreRequest(settled, now());
     };
     if (decision.show === 'check_in') return { ...checkInMessage(cleaned, decision.held), notDelivered };
@@ -391,6 +506,8 @@ export async function _resetDispatcherNewsForTesting(): Promise<void> {
   state = null;
   loaded = false;
   heldForgotten = false;
+  unsaved = null;
+  origin = undefined;
 }
 
 /** For tests: wait for the state file to be written. */
