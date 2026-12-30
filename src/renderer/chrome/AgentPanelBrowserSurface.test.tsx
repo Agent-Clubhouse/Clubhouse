@@ -124,21 +124,69 @@ it('separates tab.title from tab.url and updates the tab title on page-title-upd
   expect(tab).toMatchObject({ url: 'https://other.example/docs', title: 'https://other.example/docs' });
 });
 
-it('falls back to view.getTitle() on page-title-updated and uses a bounded title for registerTab', () => {
+it('falls back to view.getTitle() on page-title-updated and keeps registerTab label derived from host (N1, N2)', () => {
   const view = render(<AgentPanelBrowserSurface scope={scope} />);
   const guest = view.container.querySelector('webview')!;
-  const longTitle = `${'A'.repeat(240)}`;
-  Object.assign(guest, { getWebContentsId: () => 99, getTitle: () => longTitle, getURL: () => 'https://example.com' });
+  const longTitle = `${'A'.repeat(199)}🚀\u202E\u200B${'B'.repeat(40)}`;
+  Object.assign(guest, { getWebContentsId: () => 99, getTitle: () => longTitle, getURL: () => 'https://example.com/path?secret=1' });
   fireEvent(guest, new Event('page-title-updated'));
   const tab = useAgentPanelStore.getState().panels[panelScopeKey(scope)].innerTabs.browser!.tabs[0];
-  expect(tab.title).toHaveLength(200);
+  expect(Array.from(tab.title)).toHaveLength(200);
+  expect(tab.title.endsWith('🚀')).toBe(true);
+  expect(tab.title).not.toContain('\u202E');
+  expect(tab.title).not.toContain('\u200B');
   expect(tab.url).toBe('https://example.com');
   fireEvent(guest, new Event('dom-ready'));
   expect(api.registerTab).toHaveBeenCalledWith(expect.objectContaining({
     agentId: 'agent',
     webContentsId: 99,
-    label: 'A'.repeat(200),
+    label: 'example.com',
   }));
+});
+
+it('backfills tab.url on legacy title-only tabs when page-title-updated arrives (N3)', () => {
+  useAgentPanelStore.setState({
+    panels: {
+      [panelScopeKey(scope)]: {
+        ...DEFAULT_PANEL,
+        open: true,
+        surface: 'browser',
+        innerTabs: {
+          browser: {
+            activeTab: 'legacy',
+            tabs: [{ id: 'legacy', title: 'https://example.com/legacy' }],
+          },
+        },
+      },
+    },
+  });
+  const view = render(<AgentPanelBrowserSurface scope={scope} />);
+  const guest = view.container.querySelector('webview')!;
+  Object.assign(guest, { getTitle: () => 'Legacy Page', getURL: () => 'https://example.com/legacy' });
+  fireEvent(guest, new Event('page-title-updated'));
+  const tab = useAgentPanelStore.getState().panels[panelScopeKey(scope)].innerTabs.browser!.tabs[0];
+  expect(tab).toMatchObject({ id: 'legacy', title: 'Legacy Page', url: 'https://example.com/legacy' });
+});
+
+it('calls view.loadURL when re-entering the initial url and ignores subframe did-navigate-in-page events (N4)', () => {
+  const view = render(<AgentPanelBrowserSurface scope={scope} />);
+  const guest = view.container.querySelector('webview')!;
+  const loadURL = vi.fn().mockResolvedValue(undefined);
+  Object.assign(guest, { loadURL });
+  fireEvent(guest, Object.assign(new Event('did-navigate'), { url: 'https://other.example/docs' }));
+  expect(screen.getByLabelText('Address')).toHaveValue('https://other.example/docs');
+
+  // Subframe in-page navigation must neither overwrite tab.url nor block the tab.
+  fireEvent(guest, Object.assign(new Event('did-navigate-in-page'), { url: 'https://ads.example/#frame', isMainFrame: false }));
+  fireEvent(guest, Object.assign(new Event('did-navigate-in-page'), { url: 'file:///etc/passwd', isMainFrame: false }));
+  expect(screen.getByLabelText('Address')).toHaveValue('https://other.example/docs');
+  expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)].innerTabs.browser!.tabs[0].url).toBe('https://other.example/docs');
+  expect(screen.queryByRole('alert')).toBeNull();
+
+  // Re-entering the original src url invokes loadURL so the webview navigates back.
+  fireEvent.change(screen.getByLabelText('Address'), { target: { value: 'https://example.com' } });
+  fireEvent.click(screen.getByText('Go'));
+  expect(loadURL).toHaveBeenCalledWith('https://example.com');
 });
 
 it('sets a normalized desktop Chromium useragent attribute on webview without Clubhouse or Electron tokens', () => {

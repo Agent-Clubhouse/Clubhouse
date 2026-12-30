@@ -35,12 +35,79 @@ it.each([true, false])('replays unmounted browser commands on current Follow=%s 
  const commands = syncPaneState('caller', human);
  const hydrated = commands.reduce((state, command) => applyPaneRequest(state, command.request), human);
  expect(hydrated).toMatchObject({ open: true, follow, surface: follow ? 'browser' : 'terminal', changed: { browser: !follow } });
- expect(hydrated.innerTabs.browser?.tabs[0]).toMatchObject({ id: 'pane-browser-1', title: 'https://example.com/a' });
+ expect(hydrated.innerTabs.browser?.tabs[0]).toMatchObject({ id: 'pane-browser-1', title: 'https://example.com/a', url: 'https://example.com/a' });
  expect(syncPaneState('caller', human)).toEqual(commands);
  publishPaneState('caller', hydrated, commands[commands.length - 1].seq);
  expect(syncPaneState('caller', hydrated)).toEqual([]);
  expect(paneState('victim')).toEqual(emptyPane());
 });
+it('reuses a published browser tab matched by url without overwriting its page title (B1)', () => {
+ publishPaneState('caller', {
+  ...emptyPane(),
+  open: true,
+  surface: 'files',
+  innerTabs: {
+   browser: {
+    activeTab: 'pane-browser-1',
+    tabs: [{ id: 'pane-browser-1', title: 'Example Domain', url: 'https://example.com' }],
+   },
+  },
+ });
+ const next = commandPane('caller', { surface: 'browser', url: 'https://example.com' });
+ expect(next.innerTabs.browser?.tabs).toHaveLength(1);
+ expect(next.innerTabs.browser?.activeTab).toBe('pane-browser-1');
+ expect(next.innerTabs.browser?.tabs[0]).toMatchObject({
+  id: 'pane-browser-1',
+  title: 'Example Domain',
+  url: 'https://example.com',
+ });
+});
+
+it('opens a fresh tab instead of matching a tab whose title spoofs another url (B2)', () => {
+ publishPaneState('caller', {
+  ...emptyPane(),
+  open: true,
+  surface: 'files',
+  innerTabs: {
+   browser: {
+    activeTab: 'evil',
+    tabs: [{ id: 'evil', title: 'https://bank.example/', url: 'https://evil.example/' }],
+   },
+  },
+ });
+ const next = commandPane('caller', { surface: 'browser', url: 'https://bank.example/' });
+ expect(next.innerTabs.browser?.tabs).toHaveLength(2);
+ expect(next.innerTabs.browser?.tabs[0]).toMatchObject({
+  id: 'evil',
+  title: 'https://bank.example/',
+  url: 'https://evil.example/',
+ });
+ expect(next.innerTabs.browser?.activeTab).toBe('pane-browser-2');
+ expect(next.innerTabs.browser?.tabs[1]).toMatchObject({
+  id: 'pane-browser-2',
+  title: 'https://bank.example/',
+  url: 'https://bank.example/',
+ });
+});
+
+it('sanitizes invalid published browser tab urls so commands cannot match spoofed titles', () => {
+ publishPaneState('caller', {
+  ...emptyPane(),
+  open: true,
+  surface: 'files',
+  innerTabs: {
+   browser: {
+    activeTab: 'bad',
+    tabs: [{ id: 'bad', title: 'https://bank.example/', url: 'javascript:alert(1)' }],
+   },
+  },
+ });
+ expect(paneState('caller').innerTabs.browser?.tabs[0].url).toBe('');
+ const next = commandPane('caller', { surface: 'browser', url: 'https://bank.example/' });
+ expect(next.innerTabs.browser?.tabs).toHaveLength(2);
+ expect(next.innerTabs.browser?.activeTab).toBe('pane-browser-2');
+});
+
 it('preserves queued ordering through stale state publications, including close', () => {
  commandPane('caller', { surface: 'terminal' });
  commandPane('caller', { surface: 'browser', url: 'https://example.com/a' });

@@ -5,7 +5,6 @@ import { normalizeAddress, validateUrl } from '../plugins/builtin/browser/url-va
 import { usePluginStore } from '../plugins/plugin-store';
 import { tel } from '../telemetry';
 import {
-  BROWSER_TAB_TITLE_MAX_LENGTH,
   DEFAULT_PANEL,
   cleanTabFallbackTitle,
   isPlaceholderBrowserTabTitle,
@@ -28,6 +27,7 @@ type BrowserGuestElement = HTMLWebViewElement & {
   goBack?: () => void;
   goForward?: () => void;
   reload?: () => void;
+  loadURL?: (url: string) => Promise<void> | void;
 };
 
 const navIcons = {
@@ -97,8 +97,21 @@ function updateBrowserTab(
   store.update(scope, { innerTabs: { ...panel.innerTabs, browser: { ...tabs, tabs: nextTabs } } });
 }
 
-function Page({ scope, id, initialUrl, initialTitle, focused, state, activity }: {
-  scope: AgentPanelScope; id: string; initialUrl: string; initialTitle: string; focused: boolean;
+function browserTabRegistrationLabel(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return sanitizeBrowserTabTitle(parsed.host) || cleanTabFallbackTitle(url);
+    }
+    return parsed.protocol === 'file:' ? 'Local file' : cleanTabFallbackTitle(url);
+  } catch {
+    // telemetry-exempt: non-URL strings fall back to sanitized text.
+    return cleanTabFallbackTitle(url);
+  }
+}
+
+function Page({ scope, id, initialUrl, focused, state, activity }: {
+  scope: AgentPanelScope; id: string; initialUrl: string; focused: boolean;
   state?: PanelBrowserState; activity: (id: string) => void;
 }) {
   const settings = usePluginStore(s => s.pluginSettings[`${scope.projectId}:browser`]);
@@ -114,7 +127,6 @@ function Page({ scope, id, initialUrl, initialTitle, focused, state, activity }:
   const scopeRef = useRef(scope); scopeRef.current = scope;
   const protocolsRef = useRef(protocols); protocolsRef.current = protocols;
   const pageUrlRef = useRef(initialUrl);
-  const titleRef = useRef(initialTitle && !isPlaceholderBrowserTabTitle(initialTitle) ? initialTitle : '');
   const lastTitledUrlRef = useRef('');
   const guest = useRef<HTMLWebViewElement>(null);
   const activityRef = useRef(activity); activityRef.current = activity;
@@ -141,7 +153,7 @@ function Page({ scope, id, initialUrl, initialTitle, focused, state, activity }:
       // dom-ready recurs after navigation; registering again would reset take over.
       if (registered) return;
       registered = true;
-      const label = sanitizeBrowserTabTitle(titleRef.current || url) || url.slice(0, BROWSER_TAB_TITLE_MAX_LENGTH);
+      const label = browserTabRegistrationLabel(pageUrlRef.current || url);
       void window.clubhouse.panelBrowser.registerTab({ agentId: scopeRef.current.agentId, tabId: id, webContentsId: view.getWebContentsId(), label })
         .then(() => { if (!active) void window.clubhouse.panelBrowser.unregisterTab(scopeRef.current.agentId, id).catch(report); }).catch(report);
     };
@@ -164,6 +176,13 @@ function Page({ scope, id, initialUrl, initialTitle, focused, state, activity }:
     const willNavigate = (event: Event) => { checkNavigation(event); };
     const redirect = (event: Event) => { checkNavigation(event); };
     const navigate = (event: Event) => {
+      if (
+        event.type === 'did-navigate-in-page'
+        && 'isMainFrame' in event
+        && (event as Event & { isMainFrame?: boolean }).isMainFrame === false
+      ) {
+        return;
+      }
       if (!checkNavigation(event)) return;
       const currentUrl = destination(event);
       setError('');
@@ -191,10 +210,13 @@ function Page({ scope, id, initialUrl, initialTitle, focused, state, activity }:
         || (typeof view.getTitle === 'function' ? view.getTitle() : '');
       const nextTitle = sanitizeBrowserTabTitle(rawTitle);
       if (!nextTitle) return;
-      titleRef.current = nextTitle;
       const titledUrl = (typeof view.getURL === 'function' ? view.getURL() : '') || pageUrlRef.current;
       if (titledUrl) lastTitledUrlRef.current = titledUrl;
-      updateBrowserTab(scopeRef.current, id, tab => ({ ...tab, title: nextTitle }));
+      updateBrowserTab(scopeRef.current, id, tab => ({
+        ...tab,
+        title: nextTitle,
+        ...(tab.url === undefined && titledUrl ? { url: titledUrl } : {}),
+      }));
     };
     view.addEventListener('dom-ready', ready);
     view.addEventListener('will-navigate', willNavigate);
@@ -217,6 +239,7 @@ function Page({ scope, id, initialUrl, initialTitle, focused, state, activity }:
     const next = normalizeAddress(address), result = validateUrl(next, protocols);
     setError(result.error ?? '');
     if (result.valid) {
+      const wasBlocked = blockedRef.current;
       blockedRef.current = false;
       setBlocked(false);
       setAddress(next);
@@ -232,6 +255,12 @@ function Page({ scope, id, initialUrl, initialTitle, focused, state, activity }:
           title: keepTitle ? tab.title : cleanTabFallbackTitle(next),
         };
       });
+      if (!wasBlocked && next === url && next !== pageUrl) {
+        const view = guest.current as BrowserGuestElement | null;
+        if (typeof view?.loadURL === 'function') {
+          void Promise.resolve(view.loadURL(next)).catch(report);
+        }
+      }
     }
   };
   return <div hidden={!focused} className={`h-full flex-col text-xs ${focused ? 'flex' : 'hidden'}`}>
@@ -285,6 +314,6 @@ export function AgentPanelBrowserSurface({ scope, allowedTabIds }: { scope: Agen
     <EmptyState title="No browser tabs open" description="Open a tab to preview a page."
       action={<button type="button" className={`${panelButton} text-xs`} onClick={() => useAgentPanelStore.getState().addTab(scope, 'browser')}>New browser tab</button>} />
   </div>;
-  return <div className="h-full">{panel.innerTabs.browser.tabs.filter(tab => !allowedTabIds || allowedTabIds.includes(tab.id)).map(tab => <Page key={tab.id} scope={scope} id={tab.id} initialUrl={resolveBrowserTabUrl(tab)} initialTitle={tab.title}
+  return <div className="h-full">{panel.innerTabs.browser.tabs.filter(tab => !allowedTabIds || allowedTabIds.includes(tab.id)).map(tab => <Page key={tab.id} scope={scope} id={tab.id} initialUrl={resolveBrowserTabUrl(tab)}
     focused={panel.innerTabs.browser?.activeTab === tab.id} state={states.find(state => state.tabId === tab.id)} activity={activity} />)}</div>;
 }

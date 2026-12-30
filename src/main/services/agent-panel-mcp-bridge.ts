@@ -1,5 +1,5 @@
 import { agentRegistry } from './agent-registry';
-import { emptyPane, applyPaneRequest, type PaneState, type PaneOpen, type PaneCommand, type QueuedPaneCommand } from '../../shared/agent-panel-mcp';
+import { emptyPane, applyPaneRequest, normalizePaneState, type PaneState, type PaneOpen, type PaneCommand, type QueuedPaneCommand } from '../../shared/agent-panel-mcp';
 const states = new Map<string, PaneState>();
 const pending = new Map<string, QueuedPaneCommand[]>();
 let nextSeq = 0;
@@ -32,8 +32,9 @@ export function publishPaneState(agentId: string, state: PaneState, ackedSeq = 0
  const remaining = (pending.get(agentId) ?? []).filter(command => command.seq > ackedSeq);
  if (remaining.length) pending.set(agentId, remaining);
  else pending.delete(agentId);
- const latest = remaining.reduce((current, command) => applyPaneRequest(current, command.request), state);
- states.set(agentId, JSON.parse(JSON.stringify(latest)) as PaneState);
+ const normalized = normalizePaneState(state);
+ const latest = remaining.reduce((current, command) => applyPaneRequest(current, command.request), normalized);
+ states.set(agentId, JSON.parse(JSON.stringify(normalizePaneState(latest))) as PaneState);
 }
 export function paneState(agentId: string): PaneState {
  startAgentPanelBridge();
