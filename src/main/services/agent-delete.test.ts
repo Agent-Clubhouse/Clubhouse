@@ -44,7 +44,7 @@ import * as agentConfig from './agent-config';
 import { isAgentRunning, killAgent } from './agent-system';
 import { listHelpersEverywhere } from './helper-index';
 import { settleHelpers } from './orchestration-policy';
-import { AGENT_DELETE_MODES, deleteAgent, isDeleteRefusal } from './agent-delete';
+import { AGENT_DELETE_MODES, assertNoQuickAgentsIn, deleteAgent, isDeleteRefusal } from './agent-delete';
 import { setProducingRuntime } from '../telemetry/__test-utils__/producing-runtime';
 import type { Classification, TelemetryRuntime } from '../telemetry/types';
 import { ATTR } from '../../shared/telemetry/attributes';
@@ -58,6 +58,16 @@ const helperRows = [
 ];
 const clean: WorktreeStatus = { isValid: true, branch: 'lead/standby', uncommittedFiles: [], unpushedCommits: [], hasRemote: true };
 
+function mockRunningAgents(...ids: string[]): Set<string> {
+  const running = new Set(ids);
+  vi.mocked(isAgentRunning).mockImplementation((id) => running.has(id));
+  vi.mocked(killAgent).mockImplementation(async (id) => {
+    calls.push(`kill:${id}`);
+    running.delete(id);
+  });
+  return running;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   calls.length = 0;
@@ -67,7 +77,7 @@ beforeEach(() => {
   vi.mocked(agentConfig.getWorktreeStatus).mockResolvedValue(clean);
   vi.mocked(listHelpersEverywhere).mockResolvedValue([]);
   vi.mocked(isAgentRunning).mockReturnValue(false);
-  // Stopping the agent being deleted stops it; quick agents stopping first don't.
+  // The default stop succeeds for the main agent. Quick-agent cases track each exit separately.
   vi.mocked(killAgent).mockImplementation(async (id: string) => {
     calls.push(`kill:${id}`);
     if (id === 'orch') vi.mocked(isAgentRunning).mockReturnValue(false);
@@ -206,26 +216,68 @@ describe('deleteAgent (#3182)', () => {
 
   describe('quick agents in its worktree', () => {
     const wt = orchestrator.worktreePath;
+    let running: Set<string>;
     beforeEach(() => {
       registrations.set('quick_1_child', { projectPath: PROJECT, cwd: wt });
-      registrations.set('quick_2_nested', { projectPath: PROJECT, cwd: `${wt}/packages/web` });
+      registrations.set('quick_2_nested', { projectPath: OTHER, cwd: `${wt}/packages/web` });
       registrations.set('quick_3_root', { projectPath: PROJECT, cwd: PROJECT });
       registrations.set('quick_4_sibling', { projectPath: PROJECT, cwd: `${wt}-other` });
       registrations.set('quick_5_exited', { projectPath: PROJECT, cwd: wt });
       registrations.set('durable_6_inside', { projectPath: PROJECT, cwd: wt });
-      vi.mocked(isAgentRunning).mockImplementation((id: string) => id !== 'quick_5_exited');
+      running = mockRunningAgents('orch', 'quick_1_child', 'quick_2_nested', 'quick_3_root', 'quick_4_sibling', 'durable_6_inside');
     });
 
     it('stops the running ones before the agent, waiting for each to exit, and says which', async () => {
       const result = await deleteAgent(PROJECT, 'orch', { mode: 'force' });
       expect(calls).toEqual(['lock:orch', 'kill:quick_1_child', 'kill:quick_2_nested', 'kill:orch', 'delete:force']);
-      expect(killAgent).toHaveBeenCalledWith('quick_1_child', PROJECT, undefined, 'user', { waitForExit: true });
-      expect(result.stoppedQuickAgents).toEqual(['quick_1_child', 'quick_2_nested']);
+      expect(killAgent).toHaveBeenNthCalledWith(1, 'quick_1_child', PROJECT, undefined, 'user', { waitForExit: true, throwOnFailure: true });
+      expect(killAgent).toHaveBeenNthCalledWith(2, 'quick_2_nested', OTHER, undefined, 'user', { waitForExit: true, throwOnFailure: true });
+      expect(result).toMatchObject({ ok: true, deleted: true, stoppedQuickAgents: ['quick_1_child', 'quick_2_nested'] });
     });
 
     it('stops them when the files stay on disk too, as the dialog does', async () => {
-      await deleteAgent(PROJECT, 'orch', { mode: 'unregister' });
+      const result = await deleteAgent(PROJECT, 'orch', { mode: 'unregister' });
       expect(calls).toEqual(['lock:orch', 'kill:quick_1_child', 'kill:quick_2_nested', 'kill:orch', 'delete:unregister']);
+      expect(killAgent).toHaveBeenNthCalledWith(1, 'quick_1_child', PROJECT, undefined, 'user', { waitForExit: true });
+      expect(result).toMatchObject({ ok: true, stoppedQuickAgents: ['quick_1_child', 'quick_2_nested'] });
+    });
+
+    it('leaves a quick agent that is still running out of the unregister receipt', async () => {
+      vi.mocked(killAgent).mockImplementationOnce(async (id) => { calls.push(`kill:${id}`); });
+      const result = await deleteAgent(PROJECT, 'orch', { mode: 'unregister' });
+      expect(result).toMatchObject({ ok: true, stoppedQuickAgents: ['quick_2_nested'] });
+      expect(running.has('quick_1_child')).toBe(true);
+      expect(calls).toEqual(['lock:orch', 'kill:quick_1_child', 'kill:quick_2_nested', 'kill:orch', 'delete:unregister']);
+    });
+
+    it.each([
+      { outcome: 'throws', error: new Error('Provider missing'), stopFailed: 'stop_failed' },
+      { outcome: 'returns before exit', error: undefined, stopFailed: 'agent_still_running' },
+    ])('refuses removal and reports earlier progress when a quick stop $outcome', async ({ error, stopFailed }) => {
+      gate.open.set('orch', { crossProject: false });
+      vi.mocked(listHelpersEverywhere).mockResolvedValueOnce(helperRows as never);
+      vi.mocked(killAgent).mockImplementation(async (id) => {
+        calls.push(`kill:${id}`);
+        if (id === 'quick_2_nested') {
+          if (error) throw error;
+          return;
+        }
+        running.delete(id);
+      });
+      const result = await deleteAgent(PROJECT, 'orch', { mode: 'force', helpers: 'dispose', forceWorktree: true, forceHelpers: true });
+      expect(result).toMatchObject({ ok: false, stopFailed, helpers: { helperIds: ['h1', 'h2'] }, stoppedQuickAgents: ['quick_1_child'] });
+      expect(calls).toEqual(['lock:orch', 'settle:dispose', 'kill:quick_1_child', 'kill:quick_2_nested']);
+      expect(agentConfig.deleteForce).not.toHaveBeenCalled();
+      expect(gate.open.has('orch')).toBe(true);
+    });
+
+    it('propagates remote authority refusal from an unreviewed quick stop', async () => {
+      const { RemoteManagementAuthorityError } = await import('./remote-management-authority');
+      const refusal = new RemoteManagementAuthorityError();
+      vi.mocked(killAgent).mockRejectedValueOnce(refusal);
+      await expect(deleteAgent(PROJECT, 'orch', { mode: 'force' })).rejects.toBe(refusal);
+      expect(killAgent).toHaveBeenCalledTimes(1);
+      expect(agentConfig.deleteForce).not.toHaveBeenCalled();
     });
 
     it('leaves them running when the helpers stop the delete', async () => {
@@ -341,7 +393,7 @@ describe('deleteAgent (#3182)', () => {
     beforeEach(() => {
       vi.mocked(listHelpersEverywhere).mockResolvedValueOnce(helperRows as never);
       registrations.set('quick_1_child', { projectPath: PROJECT, cwd: orchestrator.worktreePath });
-      vi.mocked(isAgentRunning).mockReturnValue(true);
+      mockRunningAgents('orch', 'quick_1_child');
       // Clean before anything stops; the agent wrote a file while it stopped.
       vi.mocked(agentConfig.getWorktreeStatus).mockResolvedValueOnce(clean).mockResolvedValueOnce(dirty);
     });
@@ -440,21 +492,25 @@ it('keeps helper receipts when a batch deletion writer fails after the final che
   expect(result).toMatchObject({ ok: false, message: 'Late writer failure', helpers: { helperIds: ['h1', 'h2'] } });
 });
 
-describe('stops under a delete review', () => {
+describe('deletion under review', () => {
   const EXPIRED = 'This batch approval expired.';
+  const QUICK_IN_WORKTREE = 'A quick agent is running in the worktree. Stop it before removing the worktree.';
   const wt = orchestrator.worktreePath;
   let lapsed: string | undefined;
   let onEffect: ReturnType<typeof vi.fn<() => void>>;
+  let running: Set<string>;
 
-  const reviewedDelete = async (request: Parameters<typeof deleteAgent>[2]) => {
+  const reviewedDelete = async (request: Parameters<typeof deleteAgent>[2], guard = async () => {}) => {
     const { withDeleteReview } = await import('./delete-review-guard');
-    return withDeleteReview(async () => {}, () => deleteAgent(PROJECT, 'orch', request), onEffect,
+    return withDeleteReview(guard, () => deleteAgent(PROJECT, 'orch', request), onEffect,
       () => { if (lapsed) throw new Error(lapsed); });
   };
+  const startQuick = (id: string, cwd = wt, projectPath = PROJECT) => {
+    registrations.set(id, { projectPath, cwd });
+    running.add(id);
+  };
   /** As killAgent does: asks `beforeStop`, waits, then asks again right before the stop. */
-  const stopAfter = (wait: (id: string) => void, stopped: (id: string) => void = () => {}) => {
-    const running = new Set(['orch', 'quick_1', 'quick_2']);
-    vi.mocked(isAgentRunning).mockImplementation((id: string) => running.has(id));
+  const stopAfter = (wait: (id: string) => void) => {
     vi.mocked(killAgent).mockImplementation(async (id, _project, _orchestrator, _trigger, opts) => {
       opts?.beforeStop?.();
       await Promise.resolve();
@@ -462,7 +518,6 @@ describe('stops under a delete review', () => {
       opts?.beforeStop?.();
       calls.push(`kill:${id}`);
       running.delete(id);
-      stopped(id);
     });
   };
 
@@ -470,21 +525,110 @@ describe('stops under a delete review', () => {
     lapsed = undefined;
     onEffect = vi.fn<() => void>();
     gate.open.set('orch', { crossProject: false });
-    registrations.set('quick_1', { projectPath: PROJECT, cwd: wt });
-    registrations.set('quick_2', { projectPath: PROJECT, cwd: wt });
+    running = mockRunningAgents('orch');
     stopAfter(() => {});
   });
 
-  it('stops and deletes while the approval holds, recording one effect for each stop', async () => {
+  it('unregisters and keeps the quick agents running', async () => {
+    startQuick('quick_1');
+    startQuick('quick_2', `${wt}/packages/web`, OTHER);
+    startQuick('quick_unrelated', OTHER, OTHER);
+    vi.mocked(listHelpersEverywhere).mockResolvedValueOnce(helperRows as never);
+    const result = await reviewedDelete({ mode: 'unregister', helpers: 'keep' });
+    expect(result).toMatchObject({ ok: true, deleted: true, helpers: { helperIds: ['h1', 'h2'] } });
+    expect(result.stoppedQuickAgents).toBeUndefined();
+    expect(calls).toEqual(['lock:orch', 'settle:keep', 'kill:orch', 'delete:unregister']);
+    expect(running).toEqual(new Set(['quick_1', 'quick_2', 'quick_unrelated']));
+    expect(onEffect).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { location: 'at the worktree root', cwd: wt, projectPath: PROJECT, force: false },
+    { location: 'in a nested directory from another project', cwd: `${wt}/packages/web`, projectPath: OTHER, force: true },
+    { location: 'in a child named ..notes', cwd: `${wt}/..notes`, projectPath: OTHER, force: true },
+  ])('refuses a running quick agent $location with force $force', async ({ cwd, projectPath, force }) => {
+    startQuick('quick_inside', cwd, projectPath);
+    vi.mocked(listHelpersEverywhere).mockResolvedValue(helperRows as never);
+
+    expect(() => assertNoQuickAgentsIn(wt)).toThrow(QUICK_IN_WORKTREE);
+    expect(() => assertNoQuickAgentsIn(undefined)).not.toThrow();
+    const result = await reviewedDelete({ mode: 'force', helpers: 'dispose', checkWorktree: true, forceWorktree: force, forceHelpers: force });
+    expect(result).toEqual({ ok: false, message: QUICK_IN_WORKTREE });
+    expect(isDeleteRefusal(result)).toBe(true);
+    expect(calls).toEqual(['lock:orch']);
+    expect(running).toEqual(new Set(['orch', 'quick_inside']));
+    expect(onEffect).not.toHaveBeenCalled();
+    expect(gate.open.has('orch')).toBe(true);
+  });
+
+  it('allows removal with exited quick agents and running quick agents outside the worktree', async () => {
+    registrations.set('quick_exited', { projectPath: PROJECT, cwd: wt });
+    startQuick('quick_root', PROJECT);
+    startQuick('quick_sibling', `${wt}/../sibling`, OTHER);
+    startQuick('quick_prefixed_sibling', `${wt}-other`, OTHER);
+
+    expect(() => assertNoQuickAgentsIn(wt)).not.toThrow();
     const result = await reviewedDelete({ mode: 'force' });
-    expect(result).toMatchObject({ ok: true, deleted: true, stoppedQuickAgents: ['quick_1', 'quick_2'] });
-    expect(calls).toEqual(['lock:orch', 'kill:quick_1', 'kill:quick_2', 'kill:orch', 'delete:force']);
-    expect(onEffect).toHaveBeenCalledTimes(3);
-    expect(vi.mocked(killAgent).mock.calls.map((call) => call[4])).toStrictEqual([
-      { waitForExit: true, beforeStop: expect.any(Function) },
-      { waitForExit: true, beforeStop: expect.any(Function) },
-      { waitForExit: true, throwOnFailure: true, beforeStop: expect.any(Function) },
-    ]);
+    expect(result).toMatchObject({ ok: true, deleted: true });
+    expect(result.stoppedQuickAgents).toBeUndefined();
+    expect(calls).toEqual(['lock:orch', 'kill:orch', 'delete:force']);
+    expect(onEffect).toHaveBeenCalledTimes(1);
+    expect(killAgent).toHaveBeenCalledWith('orch', PROJECT, undefined, 'user', {
+      waitForExit: true, throwOnFailure: true, beforeStop: expect.any(Function),
+    });
+  });
+
+  it('refuses before settling helpers if a quick agent starts during the worktree check', async () => {
+    vi.mocked(listHelpersEverywhere).mockResolvedValueOnce(helperRows as never);
+    vi.mocked(agentConfig.getWorktreeStatus).mockImplementationOnce(async () => {
+      await Promise.resolve();
+      startQuick('quick_late');
+      return clean;
+    });
+    const result = await reviewedDelete({ mode: 'force', helpers: 'dispose', checkWorktree: true, forceWorktree: true });
+    expect(result).toEqual({ ok: false, message: QUICK_IN_WORKTREE });
+    expect(calls).toEqual(['lock:orch']);
+    expect(onEffect).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { next: 'the main agent stop', remainingHelpers: [] },
+    { next: 'the second helper pass', remainingHelpers: [helperRows[0]] },
+  ])('refuses before $next if a quick agent starts after helpers settled', async ({ remainingHelpers }) => {
+    vi.mocked(listHelpersEverywhere).mockResolvedValueOnce(helperRows as never).mockImplementationOnce(async () => {
+      await Promise.resolve();
+      startQuick('quick_late', `${wt}/subdir`, OTHER);
+      return remainingHelpers as never;
+    });
+    const result = await reviewedDelete({ mode: 'force', helpers: 'dispose', forceWorktree: true });
+    expect(result).toEqual({ ok: false, message: QUICK_IN_WORKTREE, helpers: { ok: true, message: 'Deleted 2 helper(s)', helperIds: ['h1', 'h2'] } });
+    expect(calls).toEqual(['lock:orch', 'settle:dispose']);
+    expect(running.has('orch')).toBe(true);
+    expect(gate.open.has('orch')).toBe(true);
+  });
+
+  it('keeps the main agent running if a quick agent starts while its stop waits', async () => {
+    stopAfter(() => startQuick('quick_late'));
+    const result = await reviewedDelete({ mode: 'force', forceWorktree: true });
+    expect(result).toEqual({ ok: false, message: QUICK_IN_WORKTREE });
+    expect(calls).toEqual(['lock:orch']);
+    expect(running).toEqual(new Set(['orch', 'quick_late']));
+    expect(agentConfig.deleteForce).not.toHaveBeenCalled();
+    expect(gate.open.has('orch')).toBe(true);
+  });
+
+  it('refuses the writer if a quick agent starts while the final review check waits', async () => {
+    let checks = 0;
+    const result = await reviewedDelete({ mode: 'force', forceWorktree: true }, async () => {
+      if (++checks === 2) {
+        await Promise.resolve();
+        startQuick('quick_late');
+      }
+    });
+    expect(result).toEqual({ ok: false, message: QUICK_IN_WORKTREE });
+    expect(calls).toEqual(['lock:orch', 'kill:orch']);
+    expect(running).toEqual(new Set(['quick_late']));
+    expect(agentConfig.deleteForce).not.toHaveBeenCalled();
   });
 
   it('keeps the agent running when the approval lapses while its stop waits', async () => {
@@ -492,46 +636,26 @@ describe('stops under a delete review', () => {
     stopAfter((id) => { if (id === 'orch') lapsed = EXPIRED; });
     const result = await reviewedDelete({ mode: 'force', helpers: 'dispose' });
     expect(result).toMatchObject({
-      ok: false, stopFailed: 'stop_failed', helpers: { helperIds: ['h1', 'h2'] }, stoppedQuickAgents: ['quick_1', 'quick_2'],
+      ok: false, stopFailed: 'stop_failed', helpers: { helperIds: ['h1', 'h2'] },
     });
+    expect(result.stoppedQuickAgents).toBeUndefined();
     expect(result.message).toContain(EXPIRED);
     expect(calls).not.toContain('kill:orch');
+    expect(running.has('orch')).toBe(true);
     expect(agentConfig.deleteForce).not.toHaveBeenCalled();
     expect(gate.open.has('orch')).toBe(true);
   });
 
-  it.each([
-    ['while its stop waits', () => stopAfter((id) => { if (id === 'quick_2') lapsed = EXPIRED; }), 2],
-    ['after the stop before it', () => stopAfter(() => {}, (id) => { if (id === 'quick_1') lapsed = EXPIRED; }), 1],
-  ])('ends at a quick agent whose approval lapsed %s, reporting what had happened', async (_when, arrange, effects) => {
-    vi.mocked(listHelpersEverywhere).mockResolvedValueOnce(helperRows as never);
-    arrange();
-    const result = await reviewedDelete({ mode: 'force', helpers: 'dispose' });
-    expect(result).toEqual({
-      ok: false, message: EXPIRED,
-      helpers: { ok: true, message: 'Deleted 2 helper(s)', helperIds: ['h1', 'h2'] },
-      stoppedQuickAgents: ['quick_1'],
-    });
-    expect(calls).toEqual(['lock:orch', 'settle:dispose', 'kill:quick_1']);
-    expect(onEffect).toHaveBeenCalledTimes(effects);
-    expect(gate.open.has('orch')).toBe(true);
-  });
-
-  it('passes a remote authority refusal from a quick stop through to the receipt', async () => {
+  it('retains a remote authority refusal from the main stop', async () => {
     const { RemoteManagementAuthorityError } = await import('./remote-management-authority');
     const refusal = new RemoteManagementAuthorityError();
     vi.mocked(killAgent).mockRejectedValueOnce(refusal);
     const result = await reviewedDelete({ mode: 'force' });
-    expect(result).toEqual({ ok: false, message: refusal.message });
+    expect(result).toMatchObject({ ok: false, stopFailed: 'stop_failed' });
+    expect(result.message).toContain(refusal.message);
+    expect(calls).toEqual(['lock:orch']);
     expect(killAgent).toHaveBeenCalledTimes(1);
     expect(onEffect).toHaveBeenCalledTimes(1);
-  });
-
-  it('carries on past a quick agent that fails to stop', async () => {
-    vi.mocked(killAgent).mockRejectedValueOnce(new Error('provider missing'));
-    const result = await reviewedDelete({ mode: 'force' });
-    expect(result).toMatchObject({ ok: true, deleted: true, stoppedQuickAgents: ['quick_1', 'quick_2'] });
-    expect(calls).toEqual(['lock:orch', 'kill:quick_2', 'kill:orch', 'delete:force']);
   });
 
   describe('a late helper the second pass refuses', () => {

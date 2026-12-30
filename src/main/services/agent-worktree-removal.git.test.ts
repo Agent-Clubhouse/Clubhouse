@@ -674,7 +674,9 @@ describe('a checkout removed after an interrupted creation', () => {
   it('holds the present checkout, then finishes once it is backed up and removed with Git', async () => {
     const record = interrupted(agent);
     fs.writeFileSync(path.join(checkout, 'draft.txt'), 'keep');
-    expect(await statusOf(record)).toEqual({ ...nothingLost, isValid: true, checkError: 'Cleanup was incomplete.' });
+    expect(await statusOf(record)).toEqual({ ...nothingLost, isValid: true,
+      checkError: 'The interrupted checkout was preserved. Back it up before removing it with Git, or choose Leave files.',
+    });
     await expect(removeAgentWorktree(project, record)).rejects.toThrow('interrupted checkout was preserved');
     expect(fs.readFileSync(path.join(checkout, 'draft.txt'), 'utf8')).toBe('keep');
 
@@ -1375,6 +1377,67 @@ describe('a present checkout that is not removed', () => {
     expect(await failure()).toContain('still exists after removal');
 
     expect(fs.readFileSync(replacement, 'utf8')).toBe('keep');
+    expectBranch();
+  });
+});
+
+describe('reviewed removal of a present checkout', () => {
+  const refused = 'Git did not remove the agent worktree completely.';
+
+  it.each(['tracked.txt', 'draft.txt'])('preserves late edits to %s even when Git status hides untracked files', async name => {
+    git('config', 'status.showUntrackedFiles', 'no');
+    const before = registrations();
+    const file = path.join(checkout, name);
+    const effect = () => { fs.writeFileSync(file, 'Late work'); };
+
+    await expect(withDeleteReview(async () => {}, () => removeAgentWorktree(project, agent), effect)).rejects.toThrow(refused);
+
+    expect(fs.readFileSync(file, 'utf8')).toBe('Late work');
+    expect(registrations()).toBe(before);
+    expectBranch();
+  });
+
+  it('refuses new work in the final force review before submitting Git', async () => {
+    const before = registrations();
+    const tracked = path.join(checkout, 'tracked.txt');
+    const refusal = new Error('Work changed after review');
+    const guard = vi.fn(async () => {
+      if (fs.readFileSync(tracked, 'utf8') !== 'original') throw refusal;
+      fs.writeFileSync(tracked, 'Late work');
+    });
+    const effect = vi.fn();
+
+    await expect(withDeleteReview(guard, () => removeAgentWorktree(project, agent), effect, undefined, { force: true }))
+      .rejects.toBe(refusal);
+
+    expect(guard.mock.calls).toEqual([[project, agent.id], [project, agent.id]]);
+    expect(effect).not.toHaveBeenCalled();
+    expect(fs.readFileSync(tracked, 'utf8')).toBe('Late work');
+    expect(registrations()).toBe(before);
+    expectBranch();
+  });
+
+  it('removes a dirty checkout when the exact review allows force', async () => {
+    fs.writeFileSync(path.join(checkout, 'tracked.txt'), 'Approved work');
+
+    await expect(withDeleteReview(async () => {}, () => removeAgentWorktree(project, agent), undefined, undefined, { force: true }))
+      .resolves.toEqual({ status: 'removed' });
+
+    expect(fs.existsSync(checkout)).toBe(false);
+    expect(registrations()).not.toContain(registrationPath(checkout));
+    expect(() => git('rev-parse', '--verify', `refs/heads/${branch}`)).toThrow();
+  });
+
+  it('keeps a checkout locked just before an approved force removal', async () => {
+    const tracked = path.join(checkout, 'tracked.txt');
+    fs.writeFileSync(tracked, 'Approved work');
+    const effect = () => { git('worktree', 'lock', '--reason', 'Fixture lock', '--', checkout); };
+
+    await expect(withDeleteReview(async () => {}, () => removeAgentWorktree(project, agent), effect, undefined, { force: true }))
+      .rejects.toThrow(refused);
+
+    expect(fs.readFileSync(tracked, 'utf8')).toBe('Approved work');
+    expect(registrations()).toContain(registrationPath(checkout));
     expectBranch();
   });
 });

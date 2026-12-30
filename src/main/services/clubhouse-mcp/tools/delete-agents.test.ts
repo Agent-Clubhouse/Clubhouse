@@ -13,8 +13,12 @@ import {
   takeGrantRequest,
   type CallApprovalScope,
 } from '../../grant-requests';
-import { assertDeleteReview, assertDeleteReviewCurrent, noteDeleteReviewEffect } from '../../delete-review-guard';
+import {
+  assertDeleteReview, assertDeleteReviewCurrent, assertDeleteReviewRecords, deleteReviewForceAllowed,
+  noteDeleteReviewEffect, noteDeleteReviewProgress,
+} from '../../delete-review-guard';
 import { RemoteManagementAuthorityError, withRemoteManagementAuthority } from '../../remote-management-authority';
+import { QuickAgentInWorktreeError } from '../../agent-delete';
 import { registerDeleteAgentsTool } from './delete-agents';
 
 interface MockProject {
@@ -44,6 +48,7 @@ const env = vi.hoisted(() => ({
   checkToolGrant: vi.fn<(..._args: unknown[]) => { ok: true } | { ok: false; reason: string; message: string }>(),
   isDispatcher: vi.fn<(_caller: string) => boolean>(),
   deleteAgent: vi.fn(),
+  assertNoQuickAgentsIn: vi.fn<(_path?: string) => void>(),
   isDeleteRefusal: vi.fn<(res: { ok: boolean; code?: string }) => boolean>(),
   registryGet: vi.fn<(_id: string) => { projectPath: string } | undefined>(),
   agentNameOf: vi.fn<(_id: string, _projectPath: string) => Promise<string>>(),
@@ -95,6 +100,8 @@ vi.mock('../dispatcher-gate', () => ({
 
 vi.mock('../../agent-delete', () => ({
   deleteAgent: (...args: unknown[]) => env.deleteAgent(...args),
+  assertNoQuickAgentsIn: (path?: string) => env.assertNoQuickAgentsIn(path),
+  QuickAgentInWorktreeError: class extends Error { constructor() { super('A quick agent is running.'); } },
   isDeleteRefusal: (res: { ok: boolean; code?: string }) => env.isDeleteRefusal(res),
 }));
 
@@ -180,6 +187,7 @@ beforeEach(() => {
     ['/other', []],
   ]);
   env.helpersByKey = new Map();
+  env.assertNoQuickAgentsIn.mockReset();
   env.listHelpersEverywhere.mockImplementation(async (projectPath, agentId) => [...(env.helpersByKey.get(`${projectPath}\0${agentId}`) ?? [])]);
   env.worktreeStatus.mockResolvedValue(cleanWork());
   env.fingerprint.mockImplementation(async (config, work) => `fp:${config.id}:${work?.uncommittedFiles.length ?? 0}:${work?.unpushedCommits.length ?? 0}`);
@@ -952,6 +960,124 @@ describe('delete_agents authority at each effect', () => {
       () => callDeleteAgents(args),
     );
   }
+
+  it.each([false, true])('uses the approved force value at the removal step (%s)', async force => {
+    const args = { items: [makeItem({ force })] };
+    await approve(args);
+    const allowed: boolean[] = [];
+    env.deleteAgent.mockImplementationOnce(async () => {
+      allowed.push(deleteReviewForceAllowed());
+      return { ok: true, message: 'Deleted' };
+    });
+    expect((await callDeleteAgents(args)).body.status).toBe('done');
+    expect(allowed).toEqual([force]);
+  });
+
+  it.each(['root', 'helper'])('blocks a new quick agent inside the %s folder at the actual effect', async where => {
+    const helper = makeAgent({ id: 'h', parentAgentId: 'agent_1', worktreePath: '/repo/helper' });
+    env.helpersByKey.set('/repo\0agent_1', [{ projectPath: '/repo', config: helper }]);
+    env.durableByProject.get('/repo')!.push(helper);
+    const args = { items: [makeItem({ force: true })] };
+    await approve(args);
+    let submitted = false;
+    env.deleteAgent.mockImplementationOnce(async () => {
+      await assertDeleteReview('/repo', 'agent_1');
+      env.assertNoQuickAgentsIn.mockImplementation(folder => {
+        if (folder === (where === 'root' ? makeAgent().worktreePath : helper.worktreePath)) throw new Error('/private/quick');
+      });
+      noteDeleteReviewEffect();
+      submitted = true;
+      return { ok: true, message: 'Deleted' };
+    });
+    const { body } = await callDeleteAgents(args);
+    expect(body.status).toBe('refused');
+    expect((body.items as unknown[])[0]).toMatchObject({ reason: expect.stringContaining('quick agent') });
+    expect(JSON.stringify(body)).not.toContain('/private/quick');
+    expect(submitted).toBe(false);
+  });
+
+  it('latches a quick-agent refusal even if the agent exits before the next effect', async () => {
+    const args = { items: [makeItem()] };
+    await approve(args);
+    let original: unknown;
+    const refusal = new QuickAgentInWorktreeError();
+    env.deleteAgent.mockImplementationOnce(async () => {
+      await assertDeleteReview('/repo', 'agent_1');
+      env.assertNoQuickAgentsIn.mockImplementationOnce(() => { throw refusal; });
+      try { noteDeleteReviewEffect(); } catch (error) { original = error; }
+      noteDeleteReviewEffect();
+      return { ok: true, message: 'Unexpected' };
+    });
+    const { body } = await callDeleteAgents(args);
+    expect(original).toBe(refusal);
+    expect(body.status).toBe('refused');
+    expect((body.items as { effectsStarted?: boolean }[])[0].effectsStarted).toBeUndefined();
+  });
+
+  it('leaves a quick agent in a kept folder outside the request', async () => {
+    env.assertNoQuickAgentsIn.mockImplementation(() => { throw new Error('would refuse'); });
+    const args = { items: [makeItem({ worktree: 'keep', helpers: 'keep' })] };
+    await approve(args);
+    env.deleteAgent.mockImplementationOnce(async () => {
+      noteDeleteReviewEffect();
+      return { ok: true, message: 'Kept' };
+    });
+    expect((await callDeleteAgents(args)).body.status).toBe('done');
+    expect(env.assertNoQuickAgentsIn).not.toHaveBeenCalled();
+  });
+
+  it.each(['added', 'replaced', 'moved', 'detached', 'not kept', 'different project', 'duplicate', 'unchanged'])(
+    'checks the actual row to release at the write (%s)', async change => {
+      const helper = makeAgent({ id: 'h', parentAgentId: 'agent_1', worktreePath: '/repo/helper' });
+      env.helpersByKey.set('/repo\0agent_1', [{ projectPath: '/repo', config: helper }]);
+      env.durableByProject.get('/repo')!.push(helper);
+      const args = { items: [makeItem({ helpers: change === 'not kept' ? 'dispose' : 'keep' })] };
+      await approve(args);
+      let wrote = false;
+      env.deleteAgent.mockImplementationOnce(async () => {
+        await assertDeleteReview('/repo', 'agent_1');
+        const current = { ...helper };
+        if (change === 'added') current.id = 'late';
+        if (change === 'replaced') current.createdAt = '2026-02-12';
+        if (change === 'moved') current.worktreePath = '/repo/moved';
+        if (change === 'detached') delete current.parentAgentId;
+        assertDeleteReviewRecords(change === 'different project' ? '/other' : '/repo',
+          change === 'duplicate' ? [current, helper] : [current], { release: [current.id] });
+        noteDeleteReviewEffect();
+        wrote = true;
+        return { ok: true, message: 'Kept' };
+      });
+      const { body } = await callDeleteAgents(args);
+      expect(wrote).toBe(change === 'unchanged');
+      expect(body.status === 'done').toBe(wrote);
+      if (!wrote) expect((body.items as { effectsStarted?: boolean }[])[0].effectsStarted).toBeUndefined();
+    },
+  );
+
+  it.each(['returned', 'thrown'])('retains completed steps across a later %s failure', async failure => {
+    const args = { items: [makeItem()] };
+    await approve(args);
+    env.deleteAgent.mockImplementationOnce(async () => {
+      noteDeleteReviewEffect();
+      noteDeleteReviewProgress('trash');
+      noteDeleteReviewProgress('registration');
+      noteDeleteReviewProgress('checkout');
+      noteDeleteReviewProgress('branch');
+      noteDeleteReviewProgress('disposed');
+      noteDeleteReviewProgress('removed');
+      vi.setSystemTime(BASE_NOW + GRANT_REQUEST_TTL_MS);
+      if (failure === 'thrown') assertDeleteReviewCurrent();
+      return { ok: false, message: 'Cleanup stopped.' };
+    });
+    const { body } = await callDeleteAgents(args);
+    const [receipt] = body.items as { status: string; reason: string; result?: { message: string } }[];
+    expect(receipt).toMatchObject({ status: 'failed', effectsStarted: true });
+    expect(receipt.reason).toContain(failure === 'thrown' ? 'approval expired' : 'Cleanup stopped.');
+    for (const word of ['Trash', 'registration', 'folders', 'branch', 'disposed', 'removed from the list']) {
+      expect(receipt.reason).toContain(word);
+    }
+    if (failure === 'returned') expect(receipt.result?.message).toBe(receipt.reason);
+  });
 
   const lapses: Array<{ name: string; lapse: () => void; reason: string }> = [
     { name: 'the approval expiring', lapse: () => { vi.setSystemTime(BASE_NOW + GRANT_REQUEST_TTL_MS); }, reason: 'This batch approval expired.' },

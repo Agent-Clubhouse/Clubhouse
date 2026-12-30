@@ -13,7 +13,7 @@ import { branchesDisposedWith, hasWorkAtRisk, removeScratchWorktrees, workLostWi
 import { cleanAgentScratch } from './agent-scratch-cleanup';
 import { assertAgentFolderRemovalReady, removeAgentWorktree, type AgentFolderWitness } from './agent-worktree-removal';
 import { witnessWorktree } from './clubhouse-delivered-files';
-import { assertDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
+import { assertDeleteReview, assertDeleteReviewRecords, noteDeleteReviewEffect, noteDeleteReviewProgress } from './delete-review-guard';
 import { dropGrantRequestsFor } from './grant-requests';
 import { captureHelperUsage } from './helper-evals-capture';
 import { captureHelperEval } from './helper-evals-store';
@@ -157,6 +157,7 @@ async function disposeAgent(projectPath: string, agentId: string, options: { exp
   // Re-read: the cache may have been replaced while git ran.
   const { agents, agentsById: current } = await readAgentsEntry(projectPath);
   const row = current.get(agentId);
+  assertDeleteReviewRecords(projectPath, agents, { dispose: agentId });
   if (!row) return;
   // Check before changing the cached row, including when the helper was released.
   noteDeleteReviewEffect();
@@ -172,6 +173,7 @@ async function disposeAgent(projectPath: string, agentId: string, options: { exp
   row.disposedAt = new Date().toISOString();
   delete row.worktreePath;
   await writeAgents(projectPath, agents);
+  noteDeleteReviewProgress('disposed');
   try {
     if (scratch) await cleanAgentScratch(scratch);
   } finally {
@@ -299,8 +301,11 @@ export async function resolveHelpersForDelete(
     // so its merge baseline still includes the helper links being removed.
     if (!await getDurableConfig(projectPath, agentId, { forLaunch: true })) throw new AgentNotFoundError();
     const current = await readAgents(projectPath);
+    const remaining = releaseHelpersOf(current, agentId, kept);
+    assertDeleteReviewRecords(projectPath, current, { remove: agentId, release: kept });
     noteDeleteReviewEffect();
-    await writeAgents(projectPath, releaseHelpersOf(current, agentId, kept));
+    await writeAgents(projectPath, remaining);
+    if (kept.length) noteDeleteReviewProgress('released');
     helpersEnded(kept);
     await releaseForeignHelpersOf(projectPath, agentId);
     return { ok: true, message: `Kept ${released.length} helper(s)`, helperIds: ids };

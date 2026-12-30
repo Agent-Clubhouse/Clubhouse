@@ -31,6 +31,8 @@ const mocks = vi.hoisted(() => ({
   witnessWorktree: vi.fn<(wt: string) => Promise<WorktreeWitness | null>>(),
   assertDeleteReview: vi.fn<(projectPath: string, agentId: string) => Promise<void>>(),
   noteDeleteReviewEffect: vi.fn<() => void>(),
+  assertDeleteReviewRecords: vi.fn<typeof import('./delete-review-guard').assertDeleteReviewRecords>(),
+  noteDeleteReviewProgress: vi.fn<typeof import('./delete-review-guard').noteDeleteReviewProgress>(),
   dropGrantRequestsFor: vi.fn<(agentId: string) => void>(),
   captureHelperUsage: vi.fn<(agentId: string, opts?: { final?: boolean }) => void>(),
   captureHelperEval: vi.fn<(fn: (store: { dispose: (...args: unknown[]) => void }) => void) => void>(),
@@ -85,6 +87,8 @@ vi.mock('./clubhouse-delivered-files', () => ({
 vi.mock('./delete-review-guard', () => ({
   assertDeleteReview: mocks.assertDeleteReview,
   noteDeleteReviewEffect: mocks.noteDeleteReviewEffect,
+  assertDeleteReviewRecords: mocks.assertDeleteReviewRecords,
+  noteDeleteReviewProgress: mocks.noteDeleteReviewProgress,
 }));
 vi.mock('./grant-requests', () => ({
   dropGrantRequestsFor: mocks.dropGrantRequestsFor,
@@ -856,6 +860,22 @@ describe('resolveHelpersForDelete', () => {
       expect(mocks.writeAgents).not.toHaveBeenCalled();
     });
 
+    it('checks the actual list again before releasing any local helper added after review', async () => {
+      const late = makeAgent({ id: 'late', parentAgentId: 'orch' });
+      mocks.peekDurableConfigs.mockResolvedValue([parent, h1]);
+      mocks.listHelpersEverywhere.mockResolvedValue([{ projectPath: PROJECT, config: h1 }]);
+      mocks.getDurableConfig.mockResolvedValue(parent);
+      mocks.readAgents.mockResolvedValue([parent, h1, late]);
+      mocks.assertDeleteReviewRecords.mockImplementationOnce((_project, _rows, changes) => {
+        if (changes.release?.includes(late.id)) throw new Error('helper not approved');
+      });
+      await expect(resolveHelpersForDelete(PROJECT, 'orch', 'keep')).rejects.toThrow('helper not approved');
+      expect(mocks.writeAgents).not.toHaveBeenCalled();
+      expect(mocks.noteDeleteReviewEffect).not.toHaveBeenCalled();
+      expect(mocks.releaseForeignHelpersOf).not.toHaveBeenCalled();
+      expect(late.parentAgentId).toBe('orch');
+    });
+
     it('releases local and foreign helpers in order, persists unlinked helper rows while preserving others, and notifies review effect and helpersEnded', async () => {
       const order: string[] = [];
       const unrelated = makeAgent({ id: 'other-h', parentAgentId: 'other-parent' });
@@ -879,6 +899,8 @@ describe('resolveHelpersForDelete', () => {
 
       expect(res).toEqual({ ok: true, message: 'Kept 2 helper(s)', helperIds: ['h1', 'h2'] });
       expect(order).toEqual(['noteDeleteReviewEffect', 'writeAgents', 'helpersEnded', 'releaseForeignHelpersOf']);
+      expect(mocks.assertDeleteReviewRecords).toHaveBeenCalledWith(PROJECT, [parent, h1, unrelated], { remove: 'orch', release: ['h1'] });
+      expect(mocks.noteDeleteReviewProgress).toHaveBeenCalledWith('released');
       expect(writtenAgents).toHaveLength(3);
       expect(writtenAgents![0]).toEqual(parent);
       expect(writtenAgents![1].id).toBe('h1');

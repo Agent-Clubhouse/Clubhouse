@@ -4,9 +4,9 @@ import { isDisposedAgent } from '../../../../shared/agent-helpers';
 import type { GrantCallTarget } from '../../../../shared/agent-grants';
 import * as agentConfig from '../../agent-config';
 import { agentRegistry } from '../../agent-registry';
-import { deleteAgent, isDeleteRefusal } from '../../agent-delete';
+import { assertNoQuickAgentsIn, deleteAgent, isDeleteRefusal, QuickAgentInWorktreeError } from '../../agent-delete';
 import { deleteReviewFingerprint } from '../../delete-review-state';
-import { withDeleteReview } from '../../delete-review-guard';
+import { deleteRecordKey, withDeleteReview, type DeleteReviewProgress, type DeleteRecordAction } from '../../delete-review-guard';
 import { assertRemoteManagementAuthority, RemoteManagementAuthorityError } from '../../remote-management-authority';
 import { listHelpersEverywhere } from '../../helper-index';
 import * as projects from '../../project-store';
@@ -23,7 +23,7 @@ import { jsonResult } from '../tool-result';
 
 // Resolution and approval belong to this operation, as for template pushes.
 const GRANT: ToolGrantDeclaration = { actions: ['agent.dispose'], target: 'agent_arg' };
-interface TargetSnapshot { review: DeleteAgentReviewTarget; fingerprint: string; grant: GrantCallTarget; projectId: string; excludedBranches: string[] }
+interface TargetSnapshot { review: DeleteAgentReviewTarget; recordKey: string; fingerprint: string; grant: GrantCallTarget; projectId: string; excludedBranches: string[] }
 interface PlanItem { review: DeleteAgentsReviewItem; target?: TargetSnapshot; helpers: TargetSnapshot[] }
 interface Plan { kind: 'delete_agents'; version: number; until: number; context: string; items: PlanItem[] }
 
@@ -33,6 +33,7 @@ function context(caller: string, args: Record<string, unknown>, items: PlanItem[
 }
 
 async function snapshot(caller: string, project: string, config: import('../../../../shared/types').DurableAgentConfig, excludedBranches: string[] = []): Promise<TargetSnapshot> {
+  const recordKey = deleteRecordKey(config);
   const refusal = checkDeleteAgentsTarget(caller, config.id);
   if (refusal) throw new Error(refusal);
   if (isDisposedAgent(config)) throw new Error('This agent is disposed.');
@@ -42,8 +43,8 @@ async function snapshot(caller: string, project: string, config: import('../../.
   const work = config.worktreePath ? await agentConfig.getWorktreeStatus(project, config.id, excludedBranches) : undefined;
   return {
     review: { project, agentId: config.id, name: config.name, worktreePath: config.worktreePath, branch: config.branch, work },
-    fingerprint: await deleteReviewFingerprint(config, work),
     grant: await resolvedAgentGrantTarget(caller, config, project),
+    recordKey, fingerprint: await deleteReviewFingerprint(config, work),
     projectId: registered[0].id, excludedBranches,
   };
 }
@@ -121,6 +122,7 @@ async function prepare(caller: string, values: unknown[]): Promise<PlanItem[]> {
       row.review.helperTargets = row.helpers.map((h) => h.review);
       const deleting = [...(row.review.worktree === 'delete' ? [row.target] : []), ...(row.review.helpers === 'dispose' ? row.helpers : [])];
       for (const target of deleting) {
+        if (target.review.worktreePath) assertNoQuickAgentsIn(target.review.worktreePath);
         const work = target.review.work;
         if (work?.checkError) throw new Error(`${target.review.name} could not be checked. ${work.checkError}`);
         if (!row.review.force && work && (work.uncommittedFiles.length || work.unpushedCommits.length)) throw new Error(`${target.review.name} has uncommitted or unpushed work. Keep its files or explicitly set force for this item.`);
@@ -131,6 +133,20 @@ async function prepare(caller: string, values: unknown[]): Promise<PlanItem[]> {
     }
   }
   return rows;
+}
+
+/** Keep completed steps visible even if a later branch, record or chat operation fails. */
+function progressMessage(message: string, done: ReadonlySet<DeleteReviewProgress>): string {
+  if (!done.size) return message;
+  const notes: string[] = [message];
+  if (done.has('trash') && !message.includes('Trash')) notes.push('Some deliveries already moved to Trash. You can restore them there.');
+  if (done.has('registration')) notes.push('A missing worktree’s Git registration was already removed.');
+  if (done.has('checkout') || done.has('plain')) notes.push('One or more agent folders were already removed.');
+  if (done.has('branch')) notes.push('A Git branch was already deleted.');
+  if (done.has('released')) notes.push('One or more helpers were already kept as ordinary agents.');
+  if (done.has('disposed')) notes.push('One or more helpers were already disposed.');
+  if (done.has('removed')) notes.push('The agent was already removed from the list.');
+  return notes.join(' ');
 }
 
 async function execute(caller: string, args: Record<string, unknown>, plan: Plan): Promise<McpToolResult> {
@@ -146,6 +162,10 @@ async function execute(caller: string, args: Record<string, unknown>, plan: Plan
     }
     let refusal: string | undefined;
     let effects = false;
+    const progress = new Set<DeleteReviewProgress>();
+    // Only folders the item will remove matter. A quick agent is never an approved target.
+    const removing = [...(row.review.worktree === 'delete' ? [row.target] : []),
+      ...(row.review.helpers === 'dispose' ? row.helpers : [])];
     /** The registry generation the last passing guard saw; unset after a failing one. */
     let checkedGeneration: number | undefined;
     /** A refusal at an effect stays for this item, even if the condition comes back. */
@@ -162,6 +182,15 @@ async function execute(caller: string, args: Record<string, unknown>, plan: Plan
         const protectedTarget = checkDeleteAgentsTarget(caller, pinned.review.agentId);
         if (protectedTarget) return protectedTarget;
       }
+      try {
+        for (const target of removing) {
+          if (target.review.worktreePath) assertNoQuickAgentsIn(target.review.worktreePath);
+        }
+      } catch (error) {
+        if (error instanceof QuickAgentInWorktreeError) throw error;
+        // telemetry-exempt: no quick-agent identity or untrusted error text belongs in a delete receipt.
+        return 'A quick agent may be running in a worktree. Check it before removing the worktree.';
+      }
       const check = checkToolGrant(caller, GRANT, args, undefined, new Map([[GRANT, [row.target!.grant]]]));
       if (check.ok === false && check.reason !== 'ask_first') return check.message;
       return Date.now() >= plan.until ? 'This batch approval expired.' : undefined;
@@ -173,6 +202,10 @@ async function execute(caller: string, args: Record<string, unknown>, plan: Plan
         reason ??= currentRefusal();
       } catch (error) {
         // telemetry-exempt: retained in the individual receipt; unexpected details are not.
+        if (error instanceof QuickAgentInWorktreeError) {
+          lapsed = refusal = error.message;
+          throw error;
+        }
         if (error instanceof RemoteManagementAuthorityError) {
           refusal = error.message;
           throw error;
@@ -182,6 +215,15 @@ async function execute(caller: string, args: Record<string, unknown>, plan: Plan
       if (reason === undefined) return;
       lapsed = refusal = reason;
       throw new Error(reason);
+    };
+    const checkRecord = (project: string, agent: import('../../../../shared/types').DurableAgentConfig, action: DeleteRecordAction) => {
+      const candidates = action === 'remove' ? [row.target!]
+        : action === (row.review.helpers === 'keep' ? 'release' : 'dispose') ? row.helpers : [];
+      const match = candidates.find(item => item.review.project === project && item.review.agentId === agent.id);
+      if (!match || match.recordKey !== deleteRecordKey(agent)) {
+        lapsed = refusal = 'An agent or helper record changed after approval. Review the agents again.';
+        throw new Error(refusal);
+      }
     };
     const guard = async (project: string, id: string) => {
       try {
@@ -193,14 +235,15 @@ async function execute(caller: string, args: Record<string, unknown>, plan: Plan
         if (!(await projects.peekProjects()).some((p) => p.path === project)) throw new Error('The registered project was removed.');
         const pinned = [row.target!, ...row.helpers].find((target) => target.review.project === project && target.review.agentId === id);
         if (!pinned) throw new Error('This target was not in the approved review.');
-        const config = await agentConfig.getDurableConfig(project, id);
-        if (!config) throw new Error('This agent was removed after review.');
-        const fresh = await snapshot(caller, project, config, pinned.excludedBranches);
-        if (fresh.projectId !== pinned.projectId || fresh.fingerprint !== pinned.fingerprint || JSON.stringify(fresh.grant) !== JSON.stringify(pinned.grant)) throw new Error(`${pinned.review.name} or its worktree changed after review.`);
         if (id === row.target!.review.agentId && project === row.target!.review.project) {
           const currentHelpers = await listHelpersEverywhere(project, id, { recursive: true });
           if (currentHelpers.some((helper) => !row.helpers.some((original) => original.review.project === helper.projectPath && original.review.agentId === helper.config.id))) throw new Error('A helper was added after review.');
         }
+        // Finish on the target fingerprint, with no subsequent wait for helper discovery.
+        const config = await agentConfig.getDurableConfig(project, id);
+        if (!config) throw new Error('This agent was removed after review.');
+        const fresh = await snapshot(caller, project, config, pinned.excludedBranches);
+        if (fresh.recordKey !== pinned.recordKey || fresh.projectId !== pinned.projectId || fresh.fingerprint !== pinned.fingerprint || JSON.stringify(fresh.grant) !== JSON.stringify(pinned.grant)) throw new Error(`${pinned.review.name} or its worktree changed after review.`);
         const check = checkToolGrant(caller, GRANT, args, undefined, new Map([[GRANT, [row.target!.grant]]]));
         if (check.ok === false && check.reason !== 'ask_first') throw new Error(check.message);
         const after = projects.projectRegistryMutationState();
@@ -224,14 +267,17 @@ async function execute(caller: string, args: Record<string, unknown>, plan: Plan
       const deleted = await withDeleteReview(guard, () => deleteAgent(target.project, target.agentId, {
         mode: row.review.worktree === 'keep' ? 'unregister' : 'force', helpers: row.review.helpers,
         checkWorktree: true, forceWorktree: row.review.force, forceHelpers: row.review.force,
-      }), () => { effects = true; }, checkCurrent);
-      effects ||= !!deleted.helpers?.helperIds?.length || !!deleted.stoppedQuickAgents?.length;
+      }), () => { effects = true; }, checkCurrent, { force: row.review.force, progress, checkRecord });
+      effects ||= progress.size > 0 || !!deleted.helpers?.helperIds?.length || !!deleted.stoppedQuickAgents?.length;
       // The file operation may have appended recovery advice to the approval refusal.
-      const reason = effects && refusal && deleted.message?.startsWith(`${refusal} `) ? deleted.message : refusal ?? deleted.message;
-      receipts.push({ ...base, status: deleted.ok ? 'done' : effects ? 'failed' : refusal || isDeleteRefusal(deleted) ? 'refused' : 'failed', reason, ...(effects && { effectsStarted: true }), result: deleted });
+      const detail = effects && refusal && deleted.message?.startsWith(`${refusal} `) ? deleted.message : refusal ?? deleted.message;
+      const reason = deleted.ok ? detail : progressMessage(detail, progress);
+      const result = !deleted.ok && progress.size ? { ...deleted, message: reason } : deleted;
+      receipts.push({ ...base, status: deleted.ok ? 'done' : effects ? 'failed' : refusal || isDeleteRefusal(deleted) ? 'refused' : 'failed', reason, ...(effects && { effectsStarted: true }), result });
     } catch (error) {
       // telemetry-exempt: an individual failure never silently skips the remaining targets.
-      receipts.push({ ...base, status: !effects && refusal ? 'refused' : 'failed', reason: errorText(error), ...(effects && { effectsStarted: true }) });
+      effects ||= progress.size > 0;
+      receipts.push({ ...base, status: !effects && refusal ? 'refused' : 'failed', reason: progressMessage(errorText(error), progress), ...(effects && { effectsStarted: true }) });
     }
   }
   const status = receipts.every((row) => row.status === 'done') ? 'done'

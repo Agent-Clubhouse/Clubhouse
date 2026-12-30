@@ -15,7 +15,10 @@ import { removeAgentChatMedia } from './agent-runtime/chat-media-retention';
 import { removeAgentTranscripts } from './agent-runtime/chat-transcript';
 import { asAgentActivity } from './agent-transition';
 import { assertAgentFolderRemovalReady, removeAgentWorktree, savePatchScope } from './agent-worktree-removal';
-import { assertDeleteReview, assertDeleteReviewCurrent, noteDeleteReviewEffect } from './delete-review-guard';
+import {
+  assertDeleteReview, assertDeleteReviewCurrent, assertDeleteReviewRecords, hasDeleteReview,
+  noteDeleteReviewEffect, noteDeleteReviewProgress,
+} from './delete-review-guard';
 import { dropGrantRequestsFor } from './grant-requests';
 import { captureHelperUsage } from './helper-evals-capture';
 import { captureHelperEval } from './helper-evals-store';
@@ -88,8 +91,12 @@ async function deleteDurableGuardedInner(projectPath: string, agentId: string, r
   patch?.check(projectPath, agentId, agents.find((row) => row.id === agentId) ?? null);
   if (patch && !patch.worktreeRemoved) throw new SavePatchError('removal_not_observed');
   const released: string[] = [];
+  const remaining = releaseHelpersOf(agents.filter((a) => a.id !== agentId), agentId, released);
+  assertDeleteReviewRecords(projectPath, agents, { remove: agentId, release: released });
   noteDeleteReviewEffect();
-  await writeAgents(projectPath, releaseHelpersOf(agents.filter((a) => a.id !== agentId), agentId, released));
+  await writeAgents(projectPath, remaining);
+  noteDeleteReviewProgress('removed');
+  if (released.length) noteDeleteReviewProgress('released');
   if (patch) patch.recordRemoved = true;
   if (agent.parentAgentId && !isDisposedAgent(agent)) {
     const checks: HelperDisposeChecks = { dirty: 0, unpushed: 0, unmerged: null };
@@ -113,9 +120,11 @@ async function deleteDurableGuardedInner(projectPath: string, agentId: string, r
 // Removing chat files (#2828, #4485) is separate from retiring a deleted agent's access.
 async function removeDeletedAgentChat(agentId: string): Promise<void> {
   assertDeleteReviewCurrent();
-  await removeAgentChatMedia(agentId);
+  if (hasDeleteReview()) await removeAgentChatMedia(agentId, assertDeleteReviewCurrent);
+  else await removeAgentChatMedia(agentId);
   assertDeleteReviewCurrent();
-  await removeAgentTranscripts(agentId);
+  if (hasDeleteReview()) await removeAgentTranscripts(agentId, assertDeleteReviewCurrent);
+  else await removeAgentTranscripts(agentId);
 }
 
 /** The worktree a delete has to save first. With nothing to save, the agent is deleted here and the result comes back instead. */
@@ -267,6 +276,7 @@ async function deleteUnregisterGuardedInner(projectPath: string, agentId: string
   // "Remove from list" keeps the files, which a creation in progress cannot promise (#2226).
   const creating = creationInProgressResult(agentId);
   if (creating) return creating;
+  await assertDeleteReview(projectPath, agentId);
   const agents = await readAgents(projectPath);
   const creatingElsewhere = agents.find((a) => a.id === agentId);
   if (creatingElsewhere?.creation?.state === 'creating' && isCreationOwnedElsewhere(creatingElsewhere.creation)) {
@@ -274,10 +284,15 @@ async function deleteUnregisterGuardedInner(projectPath: string, agentId: string
   }
   const filtered = agents.filter((a) => a.id !== agentId);
   const released: string[] = [];
-  await assertDeleteReview(projectPath, agentId);
+  const remaining = releaseHelpersOf(filtered, agentId, released);
+  assertDeleteReviewRecords(projectPath, agents, { remove: agentId, release: released });
   noteDeleteReviewEffect();
-  await writeAgents(projectPath, releaseHelpersOf(filtered, agentId, released));
-  if (filtered.length < agents.length) dropGrantRequestsFor(agentId);
+  await writeAgents(projectPath, remaining);
+  if (released.length) noteDeleteReviewProgress('released');
+  if (filtered.length < agents.length) {
+    noteDeleteReviewProgress('removed');
+    dropGrantRequestsFor(agentId);
+  }
   helpersEnded([agentId, ...released]);
   forgetDelivery(agentId);
   const agent = agents.find((a) => a.id === agentId);

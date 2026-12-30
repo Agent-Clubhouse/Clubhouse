@@ -43,7 +43,6 @@ vi.mock('./log-failure', () => ({
 import * as agentGit from './agent-git';
 import { agentScratchDir } from './agent-scratch';
 import { withDeleteReview } from './delete-review-guard';
-import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { withRemoteManagementAuthority } from './remote-management-authority';
 import {
@@ -538,11 +537,11 @@ describe('agent-loss-checks', () => {
       git(repo, 'push', '-q', 'origin', 'main');
 
       // Without handoff.landingCommit, tip conflicts (exit code 1) -> treated as unpushed without logging an error
-      vi.mocked(logFailure).mockClear();
+      vi.mocked(appLog).mockClear();
       const withoutHint = await workLostWith(repo, makeAgent({ branch: 'agent/feat', worktreePath: wt }), undefined, []);
       expect(withoutHint.unpushed).toBe(2);
       expect(withoutHint.landedProof).toBeUndefined();
-      expect(logFailure).not.toHaveBeenCalled();
+      expect(appLog).not.toHaveBeenCalled();
 
       // With valid handoff.landingCommit (ancestor of origin/main) -> still proven landed!
       const withHint = await workLostWith(repo, makeAgent({
@@ -935,7 +934,7 @@ describe('agent-loss-checks', () => {
       vi.restoreAllMocks();
 
       // 3. listUnsaved failure is logged and does NOT weaken blocking unpushed count
-      vi.mocked(logFailure).mockClear();
+      vi.mocked(appLog).mockClear();
       vi.spyOn(agentGit, 'execGitFileAsync').mockImplementation(async (args, cwd) => {
         if (args[0] === 'log') throw new Error('log failed');
         return realExec(args, cwd);
@@ -943,7 +942,8 @@ describe('agent-loss-checks', () => {
       const withLogErr = await workLostWith(repo, agent, undefined, []);
       expect(withLogErr.unpushed).toBe(1);
       expect(withLogErr.unpushedCommits).toBeUndefined();
-      expect(logFailure).toHaveBeenCalled();
+      expect(appLog).toHaveBeenCalled();
+      expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toMatch(/log failed|corrupt tree|unknown option --write-tree/);
       vi.restoreAllMocks();
 
       // 3b. listUnsaved ignores malformed lines missing the \x1f separator
@@ -979,7 +979,7 @@ describe('agent-loss-checks', () => {
       vi.restoreAllMocks();
 
       // treeSha failure logs and refuses landedProof
-      vi.mocked(logFailure).mockClear();
+      vi.mocked(appLog).mockClear();
       vi.spyOn(agentGit, 'execGitFileAsync').mockImplementation(async (args, cwd) => {
         if (args[0] === 'rev-parse' && args.some((a) => a.endsWith('^{tree}'))) throw new Error('corrupt tree');
         return realExec(args, cwd);
@@ -987,11 +987,12 @@ describe('agent-loss-checks', () => {
       const treeErr = await workLostWith(repo, agent, undefined, []);
       expect(treeErr.unpushed).toBe(1);
       expect(treeErr.landedProof).toBeUndefined();
-      expect(logFailure).toHaveBeenCalled();
+      expect(appLog).toHaveBeenCalled();
+      expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toMatch(/log failed|corrupt tree|unknown option --write-tree/);
       vi.restoreAllMocks();
 
       // merge-tree exit 129 logs and refuses landedProof
-      vi.mocked(logFailure).mockClear();
+      vi.mocked(appLog).mockClear();
       vi.spyOn(agentGit, 'execGitFileAsync').mockImplementation(async (args, cwd) => {
         if (args[0] === 'merge-tree') throw Object.assign(new Error('unknown option --write-tree'), { code: 129 });
         return realExec(args, cwd);
@@ -999,7 +1000,8 @@ describe('agent-loss-checks', () => {
       const mergeTreeErr = await workLostWith(repo, agent, undefined, []);
       expect(mergeTreeErr.unpushed).toBe(1);
       expect(mergeTreeErr.landedProof).toBeUndefined();
-      expect(logFailure).toHaveBeenCalled();
+      expect(appLog).toHaveBeenCalled();
+      expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toMatch(/log failed|corrupt tree|unknown option --write-tree/);
       vi.restoreAllMocks();
 
       // abbreviateSha uses rev-parse --short (lowercased) when valid and falls back to 7-char prefix on error

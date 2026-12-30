@@ -1315,17 +1315,17 @@ describe('getWorktreeStatus', () => {
     mockGitBy({ 'status': new Error('git failed') });
 
     const status = await getWorktreeStatus(PROJECT_PATH, 'durable_fail');
-    expect(status.checkError).toBe("couldn't read its uncommitted files: git failed");
+    expect(status.checkError).toBe("couldn't read its uncommitted files");
     expect(status.uncommittedFiles).toHaveLength(0);
     expect(status.unpushedCommits).toHaveLength(0);
   });
 
-  it('reports a failed commit listing with the reason', async () => {
+  it('reports a failed commit listing without exposing Git output', async () => {
     mockWorktree('durable_logfail', true);
     mockGitBy({ 'log': new Error('fatal: bad object') });
 
     const status = await getWorktreeStatus(PROJECT_PATH, 'durable_logfail');
-    expect(status.checkError).toBe("couldn't list the commits deleting it would lose: fatal: bad object");
+    expect(status.checkError).toBe("couldn't list the commits deleting it would lose");
     expect(status.unpushedCommits).toEqual([]);
   });
 

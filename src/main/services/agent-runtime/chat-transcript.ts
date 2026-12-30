@@ -587,11 +587,19 @@ export async function flushAllTranscripts(): Promise<void> {
  * refused rather than followed or removed, as is anything that isn't the
  * expected kind. False when it was refused; a missing entry is already removed.
  */
-async function removeFromRoot(target: string, kind: 'folder' | 'file'): Promise<boolean> {
-  if (path.dirname(path.resolve(target)) !== path.resolve(chatTranscriptRoot())) return false;
-  const stat = await orIfMissing(fsp.lstat(target), undefined);
-  if (!stat) return true;
-  if (kind === 'folder' ? !stat.isDirectory() : !stat.isFile()) return false;
+async function removeFromRoot(
+  target: string, kind: 'folder' | 'file', check?: () => void, afterInspection?: () => void,
+): Promise<boolean> {
+  try {
+    if (path.dirname(path.resolve(target)) !== path.resolve(chatTranscriptRoot())) return false;
+    const stat = await orIfMissing(fsp.lstat(target), undefined);
+    if (!stat) return true;
+    if (kind === 'folder' ? !stat.isDirectory() : !stat.isFile()) return false;
+  } finally {
+    // The transcript fence also applies when an entry is missing or inspection fails.
+    afterInspection?.();
+  }
+  check?.();
   await fsp.rm(target, { recursive: kind === 'folder', force: true, maxRetries: 3 });
   return true;
 }
@@ -611,32 +619,41 @@ export async function isRemovableAgentFolder(agentId: string): Promise<boolean> 
 /**
  * Removes a deleted agent's transcript folder (media included) and its legacy
  * log (#4485). Waits for the agent's queued writes first, and drops any later
- * ones. Never throws: a failure is logged and the agent is still deleted.
+ * ones. I/O failures are logged. A refusal from the optional review check
+ * is passed back to the caller.
  */
-export async function removeAgentTranscripts(agentId: string): Promise<void> {
+export async function removeAgentTranscripts(agentId: string, check?: () => void): Promise<void> {
+  let reviewRefused = false;
+  const checkCurrent = check && (() => {
+    try { check(); } catch (error) { reviewRefused = true; throw error; }
+  });
   try {
     const dir = sessionDir(agentId);
     await serialized(dir, async () => {
-      if (!await isRemovableAgentFolder(agentId)) {
+      const removable = await isRemovableAgentFolder(agentId);
+      checkCurrent?.();
+      if (!removable) {
         appLog('core:chat', 'warn', 'Not removing chat transcripts: the agent id isn\'t a plain name, or its folder isn\'t an ordinary folder', { meta: { agentId } });
         return;
       }
-      // Set here, in the queue: only what was queued after the removal is
-      // fenced off, so a start queued before it can't lift the fence.
-      removedDirs.add(dir);
-      discardState(dir);
-      migrationRetryAt.delete(dir);
       const refused: string[] = [];
-      if (!await removeFromRoot(dir, 'folder')) refused.push('folder');
+      if (!await removeFromRoot(dir, 'folder', checkCurrent, () => {
+        checkCurrent?.();
+        // Fence later work in the queue once the folder inspection finishes.
+        removedDirs.add(dir);
+        discardState(dir);
+        migrationRetryAt.delete(dir);
+      })) refused.push('folder');
       // The legacy name replaces other characters, so it is only this agent's
       // when nothing was replaced.
       const legacy = transcriptPath(agentId);
-      if (path.basename(legacy) === `${agentId}.jsonl` && !await removeFromRoot(legacy, 'file')) refused.push('legacy log');
+      if (path.basename(legacy) === `${agentId}.jsonl` && !await removeFromRoot(legacy, 'file', checkCurrent)) refused.push('legacy log');
       if (refused.length) {
         appLog('core:chat', 'warn', 'Left a deleted agent\'s chat transcripts that aren\'t ordinary files', { meta: { agentId, refused } });
       }
     });
   } catch (error) {
+    if (reviewRefused) throw error;
     // telemetry-exempt: best-effort cleanup; the agent is deleted either way.
     logFailure('core:chat', 'Could not remove a deleted agent\'s chat transcripts', error, { agentId });
   }

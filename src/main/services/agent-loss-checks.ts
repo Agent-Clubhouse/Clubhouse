@@ -18,7 +18,6 @@ import { uncommittedPorcelain } from './clubhouse-owned-files';
 import { assertDeleteReview, hasDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
 import { pathExists } from './fs-utils';
 import { appLog } from './log-service';
-import { logFailure } from './log-failure';
 import { insideWithoutLinks, isWithin } from './managed-agents/worktree-paths';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
 
@@ -182,8 +181,9 @@ async function listUnsaved(targets: DoomedRef[], s: Survivors, cwd: string): Pro
         }
       }
     }
-  } catch (err) {
-    logFailure('core:agent-config', 'Could not list unpushed commit details for dispose check', err);
+  } catch {
+    // telemetry-exempt: keep the warning without Git output, which can include paths.
+    appLog('core:agent-config', 'warn', 'Could not list unpushed commit details for dispose check');
   }
   return [...result.values()];
 }
@@ -232,8 +232,9 @@ async function treeSha(commit: string, cwd: string): Promise<string | null> {
   try {
     const sha = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', `${commit}^{tree}`], cwd)).trim();
     return SHA_PATTERN.test(sha) ? sha.toLowerCase() : null;
-  } catch (err) {
-    logFailure('core:agent-config', 'Could not resolve tree SHA for landing commit proof', err, { commitSha: commit });
+  } catch {
+    // telemetry-exempt: only the verified commit id belongs in the warning.
+    appLog('core:agent-config', 'warn', 'Could not resolve tree SHA for landing commit proof', { meta: { commitSha: commit } });
     return null;
   }
 }
@@ -250,7 +251,9 @@ async function isLandedIn(landing: { sha: string; tree: string }, refSha: string
   } catch (err) {
     // telemetry-exempt: exit 1 is a merge conflict, so not proved; anything else is logged.
     if ((err as { code?: unknown } | null)?.code !== 1) {
-      logFailure('core:agent-config', 'Could not verify landed content with git merge-tree; treating commits as unpushed', err, { landingSha: landing.sha, refSha });
+      appLog('core:agent-config', 'warn', 'Could not verify landed content with Git. Treating commits as unpushed.', {
+        meta: { landingSha: landing.sha, refSha },
+      });
     }
     return false;
   }
@@ -515,7 +518,7 @@ export async function removeScratchWorktrees(
   const keptPaths: string[] = [];
   const kept = (worktreePath: string, reason: string) => {
     keptPaths.push(worktreePath);
-    appLog('core:agent-config', 'warn', 'Kept a temporary worktree', { meta: { agentId: agent.id, worktreePath, reason } });
+    appLog('core:agent-config', 'warn', 'Kept a temporary worktree', { meta: { agentId: agent.id, reason } });
   };
   let worktrees: ScratchWorktree[];
   let doomed: string[];
@@ -526,9 +529,9 @@ export async function removeScratchWorktrees(
     worktrees = await listScratchWorktrees(gitRoot, agent.id);
     if (worktrees.length === 0) return scratch;
     doomed = await branchesDisposedWith(agent, projectPath);
-  } catch (err) {
-    // telemetry-exempt: logged; nothing is removed
-    kept(dir, errorText(err));
+  } catch {
+    // telemetry-exempt: logged in fixed words. Nothing is removed.
+    kept(dir, 'could not verify temporary worktrees');
     return;
   }
   // An ignored nested worktree can be invisible to its parent's cleanliness check.
@@ -549,9 +552,9 @@ export async function removeScratchWorktrees(
       noteDeleteReviewEffect();
       // git's own cleanliness check must see untracked files whatever the user's config says.
       await execGitFileAsync(['-c', 'status.showUntrackedFiles=normal', 'worktree', 'remove', '--', worktree.path], gitRoot);
-    } catch (err) {
-      // telemetry-exempt: logged; the worktree stays on disk
-      kept(worktree.path, errorText(err));
+    } catch {
+      // telemetry-exempt: logged in fixed words. The worktree stays on disk.
+      kept(worktree.path, 'could not verify or remove a temporary worktree');
     }
   }
   // Leave non-worktree contents until the agent has actually been disposed.
@@ -559,9 +562,9 @@ export async function removeScratchWorktrees(
   try {
     if (!await sameScratchDirectory(scratch) || scratchInUse(scratch, projectPath)) return;
     if ((await fsp.readdir(dir)).length) return scratch;
-  } catch (err) {
+  } catch {
     // telemetry-exempt: best effort only, nothing more will be removed.
-    kept(dir, errorText(err));
+    kept(dir, 'could not finish temporary folder cleanup');
     return;
   }
   // Outside the catches, so a refusal ends the delete. Nothing is awaited between this and the removal.
@@ -569,8 +572,8 @@ export async function removeScratchWorktrees(
   try {
     assertRemoteManagementAuthority();
     await fsp.rmdir(dir);
-  } catch (err) {
+  } catch {
     // telemetry-exempt: best effort only, nothing more will be removed.
-    kept(dir, errorText(err));
+    kept(dir, 'could not finish temporary folder cleanup');
   }
 }

@@ -120,6 +120,20 @@ describe('releaseForeignHelpersOf in a reviewed delete', () => {
     expect(vi.mocked(forgetAutoHelper).mock.calls).toEqual([['a'], ['b'], ['c']]);
   });
 
+  it('checks the record from the project read before releasing a foreign helper', async () => {
+    const replacement = agent('b', { ...fields, createdAt: '2026-12-20' });
+    vi.mocked(readAgents).mockResolvedValueOnce([agent('a', fields), replacement]);
+    const checkRecord = vi.fn((_project: string, row: DurableAgentConfig) => {
+      if (row.createdAt === replacement.createdAt) throw lapse;
+    });
+    await expect(withDeleteReview(guard, () => releaseForeignHelpersOf('/home', 'parent'), onEffect, undefined,
+      { force: false, checkRecord })).rejects.toBe(lapse);
+    expect(checkRecord).toHaveBeenCalledWith('/one', replacement, 'release');
+    expect(onEffect).not.toHaveBeenCalled();
+    expect(writeAgents).not.toHaveBeenCalled();
+    expect(replacement.parentAgentId).toBe('parent');
+  });
+
   it('releases nothing when approval lapses during the read', async () => {
     vi.mocked(readAgents).mockImplementationOnce(async () => { lapsed = true; return [agent('a', fields)]; });
     await expect(release()).rejects.toBe(lapse);

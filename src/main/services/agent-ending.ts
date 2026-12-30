@@ -9,7 +9,7 @@ import { logFailure } from './log-failure';
 import { forgetAutoHelper } from './helper-auto-state';
 import { projectKey } from './agent-ids';
 import { clearHelperLink, readAgents, writeAgents } from './agent-config-store';
-import { assertDeleteReview, hasDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
+import { assertDeleteReview, assertDeleteReviewRecords, hasDeleteReview, noteDeleteReviewEffect, noteDeleteReviewProgress } from './delete-review-guard';
 
 /**
  * Release the live helpers of a deleted agent so none is left pointing at a
@@ -81,10 +81,14 @@ export async function releaseForeignHelpersOf(projectPath: string, deletedId: st
       continue;
     }
     // Approval can lapse during the read. Nothing is awaited between this and the write.
-    if (reviewed) noteDeleteReviewEffect();
+    if (reviewed) {
+      assertDeleteReviewRecords(helperPath, agents, { release: [...ids] });
+      noteDeleteReviewEffect();
+    }
     try {
       const released: string[] = [];
       await writeAgents(helperPath, releaseHelpers(agents, deletedId, (agent) => ids.has(agent.id), released));
+      if (released.length) noteDeleteReviewProgress('released');
       helpersEnded(released);
     } catch (err) {
       // telemetry-exempt: logged by `failed`.

@@ -23,8 +23,10 @@ import { existingScratchDirectory } from './agent-scratch';
 import { scratchInUse } from './agent-scratch-cleanup';
 import { isWithin } from './managed-agents/worktree-paths';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { assertDeleteReview, assertDeleteReviewCurrent, noteDeleteReviewEffect } from './delete-review-guard';
-import { errorText } from '../../shared/error-text';
+import {
+  assertDeleteReview, assertDeleteReviewCurrent, deleteReviewForceAllowed, hasDeleteReview, noteDeleteReviewEffect,
+  noteDeleteReviewProgress,
+} from './delete-review-guard';
 import { ownsAgentBranch, execGitFileAsync } from './agent-git';
 import { agentsDir, isInsideDispatcherHelpersDir } from './agent-worktree-plan';
 import { orIfMissing } from '../util/missing-file';
@@ -145,6 +147,7 @@ export async function deleteAgentBranch(
     check();
     if (removal) check(removal.beforeDelete);
     await execGitFileAsync(['branch', agent.branchStartSha ? '-D' : '-d', '--', branch], projectPath);
+    if (removal) noteDeleteReviewProgress('branch');
     report?.({ status: 'removed' });
     return true;
   } catch (err) {
@@ -712,6 +715,7 @@ async function removeMissingWorktree(
         // Submit Git's exact spelling directly after the absence check. Git
         // has no atomic absent-only option for concurrent external changes.
         await execGitFileAsync(['worktree', 'remove', '--', registration.gitPath], gitRoot);
+        noteDeleteReviewProgress('registration');
       } catch {
         throw new MissingWorktreeRefusal(missingRegistrationReview);
       }
@@ -846,7 +850,9 @@ async function removeAgentWorktreeFiles(
           throw new Error('A verified delivery could not be moved to Trash. Review the remaining files and try again, or choose Leave files.');
         }
         trashed += 1;
+        noteDeleteReviewProgress('trash');
       });
+      noteDeleteReviewProgress('plain');
     } catch (error) {
       const failure = error as NodeJS.ErrnoException | undefined;
       if (['ENOTEMPTY', 'EEXIST'].includes(failure?.code ?? '')) {
@@ -885,12 +891,17 @@ async function removeAgentWorktreeFiles(
     await assertSameWorktree(witness, worktreePath);
     let submitted = false;
     try {
-      // One --force: Git still refuses a locked worktree.
-      await stepUnderFlow('clubhouse.git.worktree_remove', () => {
+      await stepUnderFlow('clubhouse.git.worktree_remove', async () => {
+        if (hasDeleteReview()) await assertDeleteReview(projectPath, agentId);
+        // One --force still honors locks. Otherwise Git checks for changes, including untracked files.
+        const args = deleteReviewForceAllowed()
+          ? ['worktree', 'remove', '--force', '--', worktreePath]
+          : ['-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', '--', worktreePath];
         noteDeleteReviewEffect();
         if (patch) patch.removalAttempted = true;
         submitted = true;
-        return execGitFileAsync(['worktree', 'remove', '--force', '--', worktreePath], gitRoot);
+        await execGitFileAsync(args, gitRoot);
+        noteDeleteReviewProgress('checkout');
       });
     } catch (error) {
       if (!submitted) throw error;
@@ -1012,9 +1023,10 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
   const nothing = { branch, uncommittedFiles: [] as GitStatusFile[], unpushedCommits: [] as GitLogEntry[], hasRemote: false };
   const couldNotCheck = (why: string, err: unknown): WorktreeStatus => {
     if (!wtExists) return { isValid: false, ...nothing, worktreeMissing: true, checkError: missingReviewMessage(agentId, err) };
-    const error = errorText(err);
-    appLog('core:agent-config', 'warn', 'Could not check worktree before delete', { meta: { agentId, error } });
-    return { isValid: true, ...nothing, checkError: `${why}: ${error}` };
+    appLog('core:agent-config', 'warn', 'Could not check worktree before delete', { meta: { agentId } });
+    const checkError = err instanceof MissingWorktreeRefusal ? err.message
+      : err instanceof FolderInspectionRefusal ? `${why}: ${err.message}` : why;
+    return { isValid: true, ...nothing, checkError };
   };
   const gitRoot = agent.controllerHelper && agent.targetProjectPath ? agent.targetProjectPath : projectPath;
   try {
@@ -1031,7 +1043,7 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
       };
     }
     if (kind === 'git' && agent.creation?.cleanupPending) {
-      return { ...nothing, isValid: true, checkError: agent.creation.reason ?? 'This interrupted checkout requires manual review.' };
+      return { ...nothing, isValid: true, checkError: interruptedCheckoutReview };
     }
     wtExists = kind === 'git';
   } catch (error) {

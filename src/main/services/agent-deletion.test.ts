@@ -7,7 +7,7 @@ import {
 } from './agent-deletion';
 import { withRemoteManagementAuthority } from './remote-management-authority';
 import { prepareSaveAsPatch } from './agent-patch-delete';
-import { withDeleteReview } from './delete-review-guard';
+import { withDeleteReview, type DeleteReviewProgress } from './delete-review-guard';
 import { savePatchScope, type SavePatchScope } from './agent-worktree-removal';
 import { execGitFileAsync } from './agent-git';
 import * as save from './save-worktree-before-delete';
@@ -145,6 +145,43 @@ describe('durable deletion', () => {
     expect(effects.removeScratchWorktrees).not.toHaveBeenCalled();
     expect(effects.removeAgentWorktree).not.toHaveBeenCalled();
     expect(store.writeAgents).not.toHaveBeenCalled();
+  });
+
+  it.each(['force', 'unregister'] as const)('checks every local release after waiting (%s)', async mode => {
+    const late = { ...agent, id: 'late', parentAgentId: id };
+    const current = [agent, late];
+    store.readAgents.mockResolvedValue(current);
+    const checkRecord = vi.fn((_project: string, row: DurableAgentConfig) => {
+      if (row.id === 'late') throw new Error('not approved');
+    });
+    const progress = new Set<DeleteReviewProgress>();
+    const remove = () => withDeleteReview(vi.fn(), () => mode === 'force' ? deleteForce(project, id) : deleteUnregister(project, id),
+      undefined, undefined, { force: true, progress, checkRecord });
+    if (mode === 'force') expect(await remove()).toEqual({ ok: false, message: 'not approved' });
+    else await expect(remove()).rejects.toThrow('not approved');
+    expect(checkRecord).toHaveBeenCalledWith(project, agent, 'remove');
+    expect(checkRecord).toHaveBeenCalledWith(project, late, 'release');
+    expect(store.writeAgents).not.toHaveBeenCalled();
+    expect(effects.helpersEnded).not.toHaveBeenCalled();
+    expect(late.parentAgentId).toBe(id);
+    expect(progress.size).toBe(0);
+  });
+
+  it.each(['media', 'transcript'] as const)('keeps the completed record removal if the %s operation later loses approval', async phase => {
+    let live = true;
+    const stop = async (_id: string, check: () => void) => {
+      await Promise.resolve();
+      live = false;
+      check();
+    };
+    (phase === 'media' ? effects.removeAgentChatMedia : effects.removeAgentTranscripts).mockImplementationOnce(stop);
+    const progress = new Set<DeleteReviewProgress>();
+    const result = await withDeleteReview(vi.fn(), () => deleteForce(project, id), undefined,
+      () => { if (!live) throw new Error('expired'); }, { force: false, progress });
+    expect(result).toEqual({ ok: false, message: 'expired' });
+    expect(progress.has('removed')).toBe(true);
+    if (phase === 'media') expect(effects.removeAgentTranscripts).not.toHaveBeenCalled();
+    expect(effects.afterDeletion).toHaveBeenCalledExactlyOnceWith(id);
   });
 
   it('preserves concurrent additions, releases helpers and reports the branch after forced disposal', async () => {
@@ -290,8 +327,8 @@ describe('creation and membership boundaries', () => {
     expect(effects.releaseForeignHelpersOf).toHaveBeenCalledWith(project, id);
     expect(effects.dispose).toHaveBeenCalledWith(id, false, { dirty: 0, unpushed: 0, unmerged: null });
     expect(effects.captureHelperUsage).toHaveBeenCalledWith(id, { final: true });
-    expect(effects.removeAgentChatMedia).toHaveBeenCalledWith(id);
-    expect(effects.removeAgentTranscripts).toHaveBeenCalledWith(id);
+    expect(effects.removeAgentChatMedia).toHaveBeenCalledWith(id, expect.any(Function));
+    expect(effects.removeAgentTranscripts).toHaveBeenCalledWith(id, expect.any(Function));
     expect(effects.afterDeletion).toHaveBeenCalledWith(id);
   });
 
@@ -315,7 +352,7 @@ describe('creation and membership boundaries', () => {
       if (!live) throw new Error('approval expired');
     });
     expect(result).toEqual({ ok: false, message: 'approval expired' });
-    expect(effects.removeAgentChatMedia).toHaveBeenCalledExactlyOnceWith(id);
+    expect(effects.removeAgentChatMedia).toHaveBeenCalledExactlyOnceWith(id, expect.any(Function));
     expect(effects.removeAgentTranscripts).not.toHaveBeenCalled();
     expect(effects.afterDeletion).toHaveBeenCalledExactlyOnceWith(id);
   });

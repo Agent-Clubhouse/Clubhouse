@@ -131,14 +131,18 @@ export async function touchChatMedia(file: string): Promise<boolean> {
 }
 
 /** Remove a deleted agent's media. Its transcripts go with removeAgentTranscripts. */
-export async function removeAgentChatMedia(agentId: string): Promise<void> {
+export async function removeAgentChatMedia(agentId: string, check?: () => void): Promise<void> {
+  let reviewRefused = false;
   try {
     if (!await isRemovableAgentFolder(agentId)) {
       appLog('core:chat', 'warn', 'Not removing chat media: the agent id isn\'t a plain name, or its folder isn\'t an ordinary folder', { meta: { agentId } });
       return;
     }
-    await fsp.rm(agentMediaDir(agentId), { recursive: true, force: true, maxRetries: 3 });
+    const dir = agentMediaDir(agentId);
+    try { check?.(); } catch (error) { reviewRefused = true; throw error; }
+    await fsp.rm(dir, { recursive: true, force: true, maxRetries: 3 });
   } catch (error) {
+    if (reviewRefused) throw error;
     // telemetry-exempt: best-effort cleanup; the size cap removes it later.
     logFailure('core:chat', 'Could not remove a deleted agent\'s chat media', error, { agentId });
   }
