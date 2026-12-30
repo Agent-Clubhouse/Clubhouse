@@ -887,28 +887,27 @@ async function removeAgentWorktreeFiles(
   if (kind === 'missing' && hasGit && agent.branch) {
     throw new MissingWorktreeRefusal(missingRegistrationReview);
   }
+  let checkout: LinkedWorktreeWitness | undefined;
   if (hasGit && kind === 'git') {
     const reviewed = hasDeleteReview();
-    let checkout: LinkedWorktreeWitness | undefined;
-    const confirmed = reviewed
-      ? await agentFolderKind(projectPath, agent, 'managed', value => { checkout = value; })
-      : await agentFolderKind(projectPath, agent);
-    if (confirmed !== 'git' || (reviewed && !checkout)) throw new FolderInspectionRefusal(WORKTREE_CHANGED);
+    const confirmed = await agentFolderKind(projectPath, agent, 'managed', value => { checkout = value; });
+    if (confirmed !== 'git' || !checkout) throw new FolderInspectionRefusal(WORKTREE_CHANGED);
+    const pinned = checkout;
     await assertSameWorktree(witness, worktreePath);
     let submitted = false;
     try {
       await stepUnderFlow('clubhouse.git.worktree_remove', async () => {
-        if (checkout) {
-          await checkDeleteReviewCheckout(projectPath, agentId, checkout, () => assertDeleteReview(projectPath, agentId));
+        if (reviewed) {
+          await checkDeleteReviewCheckout(projectPath, agentId, pinned, () => assertDeleteReview(projectPath, agentId));
         }
         // One --force still honors locks. Otherwise Git checks for changes, including untracked files.
         const args = deleteReviewForceAllowed()
           ? ['worktree', 'remove', '--force', '--', worktreePath]
           : ['-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', '--', worktreePath];
-        checkout?.assertCurrent();
+        pinned.assertCurrent();
         noteDeleteReviewEffect();
         // The synchronous observer can run code before Git sees the path.
-        checkout?.assertCurrent();
+        pinned.assertCurrent();
         if (patch) patch.removalAttempted = true;
         submitted = true;
         await execGitFileAsync(args, gitRoot);
@@ -953,12 +952,18 @@ async function removeAgentWorktreeFiles(
   // not checked out anywhere (#2226). A retired approval stops the deletion.
   if (hasGit && agent.branch) {
     let outcome: DeleteResult['branch'];
+    // The checkout and its registration are gone. The project alias, Git discovery
+    // path and repository must still be the ones that owned that checkout.
+    checkout?.assertRepositoryCurrent();
     await deleteAgentBranch(gitRoot, agent, (value) => {
       outcome = value;
       if (patch) patch.branch = value;
     }, patch && (() => patch.check(projectPath, agentId, agent)), {
       missing: false,
-      beforeDelete: assertDeleteReviewCurrent,
+      beforeDelete: () => {
+        assertDeleteReviewCurrent();
+        checkout?.assertRepositoryCurrent();
+      },
     });
     return outcome;
   }

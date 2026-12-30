@@ -1257,8 +1257,8 @@ function isInterruptedCreation(agent: DurableAgentConfig): boolean {
 
 /**
  * Clean up creations a previous run of the app left in the 'creating' state
- * (it quit mid-create): remove the partial worktree and the branch if
- * Clubhouse made it, mark the agent failed and report a 'failed' event.
+ * (it quit mid-create): remove the partial worktree and branch where ownership
+ * can be verified, mark the agent failed and report a 'failed' event.
  * Creations running in this process, or in another live Clubhouse instance,
  * are left alone. Returns the ids it marked failed.
  */
@@ -1281,22 +1281,27 @@ export async function recoverInterruptedCreations(projectPath: string): Promise<
       }
       continue;
     }
-    appLog('core:agent-config', 'warn', 'Cleaning up an agent creation interrupted by a quit', {
+    const folderOwned = agent.creation?.folderOwned === true;
+    const branchOwned = agent.branchOwned === true;
+    // After a restart, the saved target path may name a different repository with the same branch and tip.
+    const preserveTarget = agent.controllerHelper && !!agent.targetProjectPath && (folderOwned || branchOwned);
+    appLog('core:agent-config', 'warn', preserveTarget
+      ? 'Preserving an interrupted controller helper for review'
+      : 'Cleaning up an agent creation interrupted by a quit', {
       meta: { projectPath, agentId: id, worktreePath, branch },
     });
-    const ownsFolder = agent.creation?.folderOwned === true && !!worktreePath && isOwnAgentFolder(projectPath, worktreePath);
+    const ownsFolder = folderOwned && !!worktreePath && isOwnAgentFolder(projectPath, worktreePath);
     const stillCurrent = () => {
       const record = configCache.get(projectPath)?.agentsById.get(id);
       if (record !== agent || !isInterruptedCreation(record)) throw new Error('The interrupted creation changed.');
     };
-    const cleaned = (agent.creation?.folderOwned !== true || ownsFolder) && await cleanupPartialWorktree(
-      agent.controllerHelper && agent.targetProjectPath ? agent.targetProjectPath : projectPath, {
+    const cleaned = !preserveTarget && (!folderOwned || ownsFolder) && await cleanupPartialWorktree(projectPath, {
       id,
       wtPath: worktreePath,
       ownsFolder,
       folderIdentity: agent.creation?.folderIdentity,
       branch,
-      branchOwned: agent.branchOwned === true,
+      branchOwned,
       branchStartSha: agent.branchStartSha,
     }, stillCurrent);
     const reason = cleaned ? INTERRUPTED_CREATION_REASON

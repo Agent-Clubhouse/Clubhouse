@@ -40,6 +40,7 @@ const folderReviewMocks = vi.hoisted(() => ({
   agentFolderIdentity: vi.fn((): string | undefined => '1:2:3'),
   agentFolderKind: vi.fn(),
   assertCheckoutCurrent: vi.fn<() => void>(),
+  assertRepositoryCurrent: vi.fn<() => void>(),
   removeReviewedPlainAgentFolder: vi.fn(),
   pinAgentStorage: vi.fn(),
   WORKTREE_CHANGED: 'The worktree changed during review.',
@@ -444,10 +445,14 @@ describe('deleteAgentBranch', () => {
 describe('removeAgentWorktree', () => {
   beforeEach(() => {
     folderReviewMocks.assertCheckoutCurrent.mockReset();
+    folderReviewMocks.assertRepositoryCurrent.mockReset();
     folderReviewMocks.agentFolderKind.mockImplementation(async (_root, agent: DurableAgentConfig, _purpose, capture?: (value: LinkedWorktreeWitness) => void) => {
       if (!agent.worktreePath) return 'missing';
       if (agent.controllerHelper && !agent.targetProjectPath && !agent.branch) return 'plain';
-      capture?.({ evidence: 'checkout', assertCurrent: folderReviewMocks.assertCheckoutCurrent });
+      capture?.({
+        evidence: 'checkout', assertCurrent: folderReviewMocks.assertCheckoutCurrent,
+        assertRepositoryCurrent: folderReviewMocks.assertRepositoryCurrent,
+      });
       return 'git';
     });
     folderReviewMocks.removeReviewedPlainAgentFolder.mockImplementation(async (_dir, _review, check) => check());
@@ -747,7 +752,10 @@ describe('removeAgentWorktree', () => {
       mocks.deleteReviewForceAllowed.mockReturnValue(false);
       folderReviewMocks.agentFolderKind.mockImplementation(async (_root, _agent, _purpose, capture?: (value: LinkedWorktreeWitness) => void) => {
         order.push('classify');
-        capture?.({ evidence: 'checkout', assertCurrent: () => { order.push('identity'); } });
+        capture?.({
+          evidence: 'checkout', assertCurrent: () => { order.push('identity'); },
+          assertRepositoryCurrent: () => { order.push('repository'); },
+        });
         return 'git';
       });
       mocks.assertDeleteReview.mockImplementation(async () => { order.push('review'); });
@@ -767,7 +775,7 @@ describe('removeAgentWorktree', () => {
 
       expect(order).toEqual([
         'classify', 'review', 'witness', 'classify', 'witness', 'step', 'review', 'identity', 'effect', 'identity', 'git remove',
-        'after effect', 'checkout', 'git rev-parse', 'git branch', 'branch',
+        'after effect', 'checkout', 'repository', 'git rev-parse', 'repository', 'git branch', 'branch',
       ]);
       expect(mocks.assertDeleteReview.mock.calls).toEqual([[PROJECT, agent.id], [PROJECT, agent.id]]);
       expect(mocks.execGitFileAsync).toHaveBeenNthCalledWith(1,

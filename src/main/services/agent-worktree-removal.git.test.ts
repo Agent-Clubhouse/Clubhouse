@@ -10,7 +10,7 @@ import { FolderInspectionRefusal } from './agent-errors';
 import { agentScratchDir } from './agent-scratch';
 import { removeScratchWorktrees } from './agent-loss-checks';
 import { assertAgentFolderRemovalReady, getWorktreeStatus, removeAgentWorktree } from './agent-worktree-removal';
-import { withDeleteReview } from './delete-review-guard';
+import { withDeleteReview, type DeleteReviewProgress } from './delete-review-guard';
 import { deleteReviewFingerprint } from './delete-review-state';
 import { getControllerHelperWorktreePath, getDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
 import { projectGitEnv } from './project-git-env';
@@ -1531,6 +1531,50 @@ describe('reviewed removal of a present checkout', () => {
     expect(commands).toEqual([]);
     expect(registrations()).toContain(registrationPath(checkout));
     expectBranch();
+  });
+
+  it.each([
+    { reviewed: true, when: 'after checkout removal' },
+    { reviewed: true, when: 'after reading the branch tip' },
+    { reviewed: false, when: 'after reading the branch tip' },
+  ])('keeps both branches if the project is redirected $when (reviewed=$reviewed)', async ({ reviewed, when }) => {
+    const alias = path.join(root, 'selected');
+    const other = path.join(root, 'replacement');
+    fs.symlinkSync(project, alias, linkType);
+    git('clone', '-q', '--no-hardlinks', '--no-checkout', '--', project, other);
+    git('-C', other, 'branch', '--create-reflog', branch, agent.branchStartSha!);
+    const ref = `refs/heads/${branch}`;
+    const log = () => git('-C', other, 'reflog', 'show', ref);
+    const before = log();
+    expect(before).not.toBe('');
+    const approved = await fingerprint(alias);
+    const guard = async () => { expect(await fingerprint(alias)).toBe(approved); };
+    const progress = new Set<DeleteReviewProgress>();
+    const commands: string[] = [];
+    let redirected = false;
+    gitSeam.intercept = async (command, run) => {
+      commands.push(command);
+      const answer = await run();
+      const boundary = when === 'after checkout removal' ? command.includes('worktree remove')
+        : command === `rev-parse --verify --quiet ${ref}`;
+      if (boundary && !fs.existsSync(checkout) && !redirected) {
+        fs.unlinkSync(alias);
+        fs.symlinkSync(other, alias, linkType);
+        redirected = true;
+      }
+      return answer;
+    };
+
+    const remove = () => removeAgentWorktree(alias, agent);
+    await expect(reviewed ? withDeleteReview(guard, remove, undefined, undefined, { force: true, progress }) : remove())
+      .rejects.toThrow('The project repository changed.');
+    expect(redirected).toBe(true);
+    expect(fs.existsSync(checkout)).toBe(false);
+    if (reviewed) expect([...progress]).toEqual(['checkout']);
+    expect(commands.some(command => command.startsWith('branch -'))).toBe(false);
+    expectBranch();
+    expect(git('-C', other, 'rev-parse', '--verify', ref).trim()).toBe(agent.branchStartSha);
+    expect(log()).toBe(before);
   });
 
   it('keeps a checkout locked just before an approved force removal', async () => {

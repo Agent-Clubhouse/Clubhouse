@@ -144,6 +144,23 @@ describe('disposing a helper with temporary worktrees', () => {
     expect(fs.existsSync(path.join(cwd, '.git'))).toBe(true);
   });
 
+  it('preserves a clean scratch checkout and its sibling files when a quick agent uses a cwd alias', async ({ onTestFinished }) => {
+    const checkout = scratch('aliased');
+    const alias = path.join(root, 'checkout-alias');
+    fs.symlinkSync(checkout, alias, 'junction');
+    const log = path.join(agentScratchDir(HELPER)!, 'build.log');
+    fs.writeFileSync(log, 'kept');
+    const runId = 'quick_9_alias';
+    agentRegistry.register(runId, { projectPath: project, cwd: alias, orchestrator: 'claude-code', runtime: 'pty' });
+    onTestFinished(() => agentRegistry.untrack(runId));
+
+    expect((await disposeHelper(project, HELPER)).ok).toBe(true);
+    expect(agentRegistry.get(runId)?.cwd).toBe(alias);
+    expect(listed()).toContain('aliased');
+    expect(fs.readFileSync(path.join(alias, 'README.md'), 'utf8')).toBe('README.md\n');
+    expect(fs.readFileSync(log, 'utf8')).toBe('kept');
+  });
+
   it('leaves files alone for unregister, which explicitly keeps files on disk', async () => {
     const dir = scratch('keep');
     expect((await deleteUnregister(project, HELPER)).ok).toBe(true);
@@ -365,6 +382,27 @@ describe('a reviewed deletion whose approval lapses during scratch cleanup', () 
     expect(fs.existsSync(worktree())).toBe(true);
     expect([...progress]).toEqual(['scratch']);
     expect((await saved())[0].disposedAt).toBeUndefined();
+  });
+
+  it('keeps the empty scratch folder when a run registers through an alias during the final listing', async ({ onTestFinished }) => {
+    const dir = agentScratchDir(HELPER)!;
+    const temporary = scratch('clean');
+    const alias = path.join(root, 'scratch-alias');
+    fs.symlinkSync(dir, alias, 'junction');
+    const [helper] = await saved();
+    const runId = 'quick_9_late';
+    onTestFinished(() => agentRegistry.untrack(runId));
+    base.listed = listing => {
+      if (listing === dir) agentRegistry.register(runId, { projectPath: project, cwd: alias, orchestrator: 'claude-code', runtime: 'pty' });
+    };
+    const effect = vi.fn();
+    await withDeleteReview(async () => {}, () => removeScratchWorktrees(project, helper), effect, undefined, { force: false, progress });
+
+    expect(agentRegistry.get(runId)?.cwd).toBe(alias);
+    expect(fs.existsSync(temporary)).toBe(false);
+    expect(fs.readdirSync(alias)).toEqual([]);
+    expect(effect).toHaveBeenCalledTimes(1);
+    expect([...progress]).toEqual(['scratch']);
   });
 
   it.each(['disposal', 'deletion'])('reports a failed %s, keeping the files not yet removed', async (operation) => {

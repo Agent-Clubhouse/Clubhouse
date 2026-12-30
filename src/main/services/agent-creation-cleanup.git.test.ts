@@ -6,9 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { removeTestTempDir } from '../../../test/temp-dir';
 import type { DurableAgentConfig, DurableCreationEvent } from '../../shared/types';
 import { cancelDurableCreation, onDurableCreationEvent, startDurableCreation } from './agent-creation';
-import { clearAgentConfigCache, deleteDurable, deleteUnregister, flushAgentConfig } from './agent-config';
+import {
+  clearAgentConfigCache, deleteDurable, deleteUnregister, flushAgentConfig, initializeDurableProject, INTERRUPTED_CREATION_REASON,
+  recoverInterruptedCreations,
+} from './agent-config';
 import { captureCreatedCheckout, captureCreationBranch, pinCreationRepository, removeCreatedCheckout } from './agent-durable-creation-cleanup';
 import { agentFolderIdentity, pinAgentStorage } from './agent-folder-review';
+import { getControllerHelperWorktreePath, getDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
 import { projectGitEnv } from './project-git-env';
 
 const execCalls = vi.hoisted(() => [] as unknown[][]);
@@ -57,6 +61,13 @@ const registeredCheckout = () => `worktree ${checkout.split(path.sep).join('/')}
 const tracked = () => path.join(checkout, 'tracked.txt');
 const diskAgents = (folder = path.join(project, '.clubhouse')) =>
   JSON.parse(fs.readFileSync(path.join(folder, 'agents.json'), 'utf8')) as DurableAgentConfig[];
+
+function seedInterruptedAgent(store: string, agent: DurableAgentConfig): string {
+  const configDir = path.join(store, '.clubhouse');
+  fs.mkdirSync(configDir, { recursive: true });
+  fs.writeFileSync(path.join(configDir, 'agents.json'), JSON.stringify([agent]));
+  return configDir;
+}
 
 beforeEach(() => {
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-create-rollback-')));
@@ -268,6 +279,90 @@ describe('creation rollback of a real linked checkout', () => {
     expect(diskAgents(moved)[0].creation?.state).toBe('creating');
     expect(fs.readFileSync(path.join(moved, 'agents', params.name, 'tracked.txt'), 'utf8')).toBe('initial content\n');
     expect(git('show-ref', '--verify', ref)).toContain(ref);
+  });
+});
+
+describe('startup recovery of interrupted creation', () => {
+  const id = 'durable_1_interrupted';
+  const startedAt = '2025-01-01T00:00:00.000Z';
+
+  it.each([
+    { claim: 'a branch and an empty checkout folder', branchOwned: true, folderOwned: true },
+    { claim: 'a branch before claiming a folder', branchOwned: true, folderOwned: false },
+    { claim: 'an empty checkout folder on a reused branch', branchOwned: false, folderOwned: true },
+  ])('preserves $claim when a controller helper target is replaced', async ({ branchOwned, folderOwned }) => {
+    const original = path.join(root, 'original');
+    const replacement = path.join(root, 'replacement');
+    git('clone', '-q', '--local', '--no-hardlinks', '--', project, replacement);
+    git('update-ref', '--create-reflog', '-m', 'Original branch', ref, start);
+    git('-C', replacement, '-c', 'user.name=Replacement Fixture', '-c', 'user.email=replacement@example.invalid',
+      'update-ref', '--create-reflog', '-m', 'Replacement branch', ref, start);
+    const branchState = (repo: string) => ({
+      tip: git('-C', repo, 'rev-parse', '--verify', ref).trim(),
+      reflog: git('-C', repo, 'reflog', 'show', '--format=%H %gs', ref),
+    });
+    const originalBranch = branchState(project);
+    const replacementBranch = branchState(replacement);
+    expect(originalBranch).toEqual({ tip: start, reflog: expect.stringContaining('Original branch') });
+    expect(replacementBranch).toEqual({ tip: start, reflog: expect.stringContaining('Replacement branch') });
+
+    const helpers = getDispatcherHelpersPath();
+    const worktreePath = getControllerHelperWorktreePath(id);
+    if (folderOwned) fs.mkdirSync(worktreePath, { recursive: true });
+    const folderIdentity = folderOwned ? agentFolderIdentity(worktreePath) : undefined;
+    if (folderOwned) expect(folderIdentity).toBeDefined();
+    const claim = { startedAt, requestId: 'interrupted-request', ...(folderOwned && { folderOwned, folderIdentity }) };
+    const record: DurableAgentConfig = {
+      ...params, id, createdAt: startedAt, controllerHelper: true, targetProjectPath: project, worktreePath,
+      branch, branchOwned, ...(branchOwned && { branchStartSha: start }), createdFromCommit: start,
+      creation: { ...claim, state: 'creating', stage: 'config_created', owner: { pid: process.pid, instanceId: 'old' }, heartbeatAt: startedAt },
+    };
+    const configDir = seedInterruptedAgent(helpers, record);
+    fs.renameSync(project, original);
+    fs.renameSync(replacement, project);
+
+    const gitCallCount = execCalls.length;
+    await initializeDurableProject(helpers);
+
+    const reason = 'Agent creation was interrupted. Cleanup was incomplete. Review the retained folder and branch before trying again.';
+    const failed = { ...record, creation: { ...claim, state: 'failed', stage: 'failed', reason, cleanupPending: true } };
+    expect(execCalls.slice(gitCallCount)).toEqual([]);
+    expect(diskAgents(configDir)).toStrictEqual([failed]);
+    expect(events).toEqual([expect.objectContaining({ agentId: id, stage: 'failed', reason, config: failed })]);
+
+    clearAgentConfigCache(helpers);
+    await expect(recoverInterruptedCreations(helpers)).resolves.toEqual([]);
+    await expect(startDurableCreation(helpers, { ...params, controllerHelper: true, targetProjectPath: project }))
+      .rejects.toThrow(/already uses the branch/);
+    expect(execCalls.slice(gitCallCount)).toEqual([]);
+    expect(events).toHaveLength(1);
+    expect(diskAgents(configDir)).toStrictEqual([failed]);
+    expect(fs.existsSync(worktreePath)).toBe(folderOwned);
+    if (folderOwned) expect(agentFolderIdentity(worktreePath)).toBe(folderIdentity);
+    expect(branchState(original)).toEqual(originalBranch);
+    expect(branchState(project)).toEqual(replacementBranch);
+  });
+
+  it('still removes a claimed empty folder and owned branch for an ordinary agent', async () => {
+    git('branch', '--', branch, start);
+    fs.mkdirSync(checkout, { recursive: true });
+    const folderIdentity = agentFolderIdentity(checkout);
+    expect(folderIdentity).toBeDefined();
+    const record: DurableAgentConfig = {
+      ...params, id, createdAt: startedAt, worktreePath: checkout, branch, branchOwned: true,
+      branchStartSha: start, createdFromCommit: start,
+      creation: { state: 'creating', startedAt, stage: 'config_created', folderOwned: true, folderIdentity },
+    };
+    seedInterruptedAgent(project, record);
+
+    await initializeDurableProject(project);
+
+    expectCheckoutRemoved();
+    expect(() => git('show-ref', '--verify', ref)).toThrow();
+    expect(diskAgents()).toStrictEqual([{
+      ...params, id, createdAt: startedAt,
+      creation: { startedAt, state: 'failed', stage: 'failed', reason: INTERRUPTED_CREATION_REASON },
+    }]);
   });
 });
 

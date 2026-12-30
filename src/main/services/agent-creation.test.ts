@@ -88,8 +88,13 @@ vi.mock('./agent-folder-review', () => ({
     if ([...files.keys()].some(file => file.startsWith(folder + path.sep))) throw new Error('Folder is not empty');
     dirs.delete(folder);
   },
-  agentFolderKind: async (_project: string, config: DurableAgentConfig) =>
-    !config.worktreePath || !dirs.has(config.worktreePath) ? 'missing' : config.branch ? 'git' : 'plain',
+  agentFolderKind: async (_project: string, config: DurableAgentConfig, _purpose?: string,
+    capture?: (witness: import('./agent-folder-review').LinkedWorktreeWitness) => void) => {
+    if (!config.worktreePath || !dirs.has(config.worktreePath)) return 'missing';
+    if (!config.branch) return 'plain';
+    capture?.({ evidence: 'checkout', assertCurrent: () => {}, assertRepositoryCurrent: () => {} });
+    return 'git';
+  },
   reviewPlainAgentFolder: async (folder: string) => ({
     complete: ![...files.keys()].some(file => file.startsWith(folder + path.sep)),
     entries: [],

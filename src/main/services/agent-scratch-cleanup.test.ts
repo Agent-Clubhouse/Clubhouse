@@ -89,6 +89,29 @@ describe('scratch ownership', () => {
     expect(scratchInUse(scratch)).toBe(true);
   });
 
+  it('retains scratch for a project with a missing tail under an alias and cleans up once it is released', async () => {
+    const keep = write();
+    const alias = path.join(state.base, 'scratch-alias');
+    fs.symlinkSync(dir, alias, 'junction');
+    state.runs.set('other', { projectPath: path.join(alias, 'unavailable') });
+
+    const sibling = `${dir}-other`;
+    const siblingAlias = path.join(state.base, 'sibling-alias');
+    fs.mkdirSync(sibling);
+    const siblingFile = write(sibling);
+    fs.symlinkSync(sibling, siblingAlias, 'junction');
+    state.runs.set('sibling', { projectPath: siblingAlias });
+
+    await cleanAgentScratch(scratch);
+    expect(state.unlinking).not.toHaveBeenCalled();
+    expect(fs.readFileSync(keep, 'utf8')).toBe('data');
+
+    state.runs.delete('other');
+    await cleanAgentScratch(scratch);
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(fs.readFileSync(siblingFile, 'utf8')).toBe('data');
+  });
+
   it('exempts the disposing project and tombstones, but protects a live copy elsewhere', async () => {
     state.projects.set('first', { agentsById: new Map([[id, {}]]) });
     state.projects.set('second', { agentsById: new Map([[id, { disposedAt: 'yesterday' }]]) });
@@ -286,6 +309,23 @@ describe('changes between inspection and deletion', () => {
     });
     await cleanAgentScratch(scratch);
     expect(fs.existsSync(keep)).toBe(true);
+  });
+
+  it('keeps a leaf when a cwd alias is registered during the final folder check', async () => {
+    const keep = write();
+    const alias = path.join(state.base, 'scratch-alias');
+    fs.symlinkSync(dir, alias, 'junction');
+    state.observed.mockImplementation(file => {
+      if (file !== keep) return;
+      state.observed.mockImplementationOnce(folder => {
+        if (folder === dir) state.runs.set('quick_late', { projectPath: state.base, cwd: alias });
+      });
+    });
+
+    await cleanAgentScratch(scratch);
+    expect(state.runs.has('quick_late')).toBe(true);
+    expect(state.unlinking).not.toHaveBeenCalled();
+    expect(fs.readFileSync(keep, 'utf8')).toBe('data');
   });
 
   it('rechecks orphan status after listing the files to delete', async () => {

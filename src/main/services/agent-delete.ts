@@ -29,7 +29,7 @@ import { assertRemoteManagementAuthority, RemoteManagementAuthorityError } from 
  * Each call is one `clubhouse.agent.delete` flow: a refusal is `skipped`.
  */
 
-import { lstatSync, realpathSync } from 'node:fs';
+import { currentDirectory, directoryLocation, type DirectoryLocation } from './agent-directory-location';
 import * as path from 'path';
 import {
   assertDeleteReview, assertDeleteReviewCurrent, hasDeleteReview,
@@ -77,36 +77,6 @@ export interface AgentDeleteRequest {
 function isWithin(root: string, child: string): boolean {
   const rel = path.relative(pathKey(root), pathKey(child));
   return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
-}
-
-function currentDirectory(dir: string): string | undefined {
-  if (!path.isAbsolute(dir)) return;
-  try {
-    const real = realpathSync.native(dir);
-    if (lstatSync(real).isDirectory()) return real;
-  } catch {
-    // telemetry-exempt: a native lookup failure is not evidence of containment.
-  }
-}
-
-type DirectoryLocation = { path: string; current: boolean };
-
-/** A resolved ancestor can reveal a possible match when the whole path is unavailable. */
-function directoryLocation(dir: string): DirectoryLocation | undefined {
-  const current = currentDirectory(dir);
-  if (current) return { path: current, current: true };
-  // Preserve the OS interpretation of paths containing links and `..`.
-  // Only a normalized spelling can be projected from an ancestor.
-  const native = process.platform === 'win32' ? dir.split('/').join(path.sep) : dir;
-  if (native !== path.resolve(native)) return;
-  let ancestor = native;
-  for (;;) {
-    const parent = path.dirname(ancestor);
-    if (parent === ancestor) return;
-    ancestor = parent;
-    const physical = currentDirectory(ancestor);
-    if (physical) return { path: path.join(physical, path.relative(ancestor, native)), current: false };
-  }
 }
 
 type RunningQuickAgent = { id: string; registration: AgentRegistration; cwd: string; nonce?: string; uncertain: boolean };
@@ -353,7 +323,8 @@ async function deleteLocked(projectPath: string, agentId: string, request: Agent
 
     // A stop that fails, or leaves it running, refuses the delete: the worktree
     // isn't removed under a running agent. Settled helpers are still reported (#3199).
-    if (isAgentRunning(agentId)) {
+    const stoppingMain = isAgentRunning(agentId);
+    if (stoppingMain) {
       let stopFailed: AgentDeleteResult['stopFailed'];
       let refusal: string | undefined;
       let stopCheckFailure: { error: unknown } | undefined;
@@ -400,8 +371,13 @@ async function deleteLocked(projectPath: string, agentId: string, request: Agent
     if (checksWorktree) {
       const status = await agentConfig.getWorktreeStatus(projectPath, agentId);
       assertNoQuickAgentsIn(reviewedWorktree);
+      // Report only what this refusal kept. A reviewed batch adds its own
+      // receipt for completed stops and helper changes.
+      const helperNote = !reviewed && cascade?.helperIds?.length
+        ? (request.helpers === 'dispose' ? 'Its helpers were deleted. ' : 'Its helpers were kept. ') : '';
+      const stopNote = !reviewed && stoppingMain ? 'It was stopped. ' : '';
       const refused = worktreeRefusal(agent.name, status, request,
-        `${cascade ? 'Its helpers were settled and it' : 'It'} was stopped, but nothing was deleted.`);
+        `${stopNote}${helperNote}The agent and its worktree were kept.`);
       if (refused) return { ...refused, ...stopped };
     }
 

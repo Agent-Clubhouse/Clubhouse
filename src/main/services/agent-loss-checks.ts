@@ -547,11 +547,12 @@ export async function removeScratchWorktrees(
       checkingReview = hasDeleteReview();
       await assertDeleteReview(projectPath, agent.id);
       checkingReview = false;
-      if (!await sameScratchDirectory(scratch) || scratchInUse(scratch, projectPath)) return;
+      if (!await sameScratchDirectory(scratch)) return;
       if (!await insideWithoutLinks(await fsp.realpath(dir), worktree.path)) {
         kept(worktree.path, 'worktree path changed');
         continue;
       }
+      if (scratchInUse(scratch, projectPath)) return;
       checkingReview = hasDeleteReview();
       noteDeleteReviewEffect();
       checkingReview = false;
@@ -567,8 +568,10 @@ export async function removeScratchWorktrees(
   // Leave non-worktree contents until the agent has actually been disposed.
   if (keptPaths.length) return;
   try {
-    if (!await sameScratchDirectory(scratch) || scratchInUse(scratch, projectPath)) return;
-    if ((await fsp.readdir(dir)).length) return scratch;
+    if (!await sameScratchDirectory(scratch)) return;
+    const entries = await fsp.readdir(dir);
+    if (scratchInUse(scratch, projectPath)) return;
+    if (entries.length) return scratch;
   } catch {
     // telemetry-exempt: best effort only, nothing more will be removed.
     kept(dir, 'could not finish temporary folder cleanup');

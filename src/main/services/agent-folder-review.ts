@@ -129,6 +129,7 @@ export interface LinkedWorktreeWitness {
   /** A digest of the physical checkout and the metadata which connects it to the project. */
   readonly evidence: string;
   assertCurrent(): void;
+  assertRepositoryCurrent(): void;
 }
 
 type GitLocationPin = { facts: string; assertCurrent(): void };
@@ -315,6 +316,13 @@ async function inspectFolderKind(
         } catch {
           // telemetry-exempt: filesystem errors name private paths.
           throw changedWorktree();
+        }
+      },
+      assertRepositoryCurrent() {
+        try {
+          projectPin.assertCurrent();
+        } catch {
+          throw new FolderInspectionRefusal('The project repository changed. Check the project and its branch before retrying.');
         }
       },
     };
@@ -515,6 +523,45 @@ export async function removeReviewedPlainAgentFolder(
   fs.rmdirSync(storage.resolve(folder));
 }
 
+type TrackedInventoryFolders = {
+  paths: Map<string, string | undefined>;
+  identities: Set<string>;
+  root: FolderStat | undefined;
+};
+
+function sameInventoryRoot(before: FolderStat | undefined, now: FolderStat | undefined): boolean {
+  return before ? sameSnapshot(now, before) : !now;
+}
+
+function readTrackedInventoryFolders(
+  storage: AgentStorage, root: string, tracked: ReadonlySet<string>, until: number,
+): TrackedInventoryFolders | null {
+  try {
+    const physical = storage.resolve(root);
+    const before = storage.read(root);
+    const paths = new Map<string, string | undefined>();
+    const identities = new Set<string>();
+    for (const folder of tracked) {
+      const parent = path.dirname(folder);
+      if (Date.now() > until || folder !== path.resolve(folder) || (parent !== root && parent !== physical)) return null;
+      const name = path.basename(folder);
+      if (process.platform === 'win32' && (name.includes(':') || /[. ]$/.test(name))) return null;
+      // The pinned parent permits a no-follow lookup of this spelling. A link
+      // or a path with an unverified parent could name any candidate.
+      const stat = before && directoryStat(path.toNamespacedPath(path.join(physical, name)));
+      if (stat && (!stat.isDirectory() || !sameDirectory(stat, stat))) return null;
+      const identity = stat && directoryIdentity(stat);
+      paths.set(folder, identity);
+      if (identity) identities.add(identity);
+    }
+    if (!sameInventoryRoot(before, storage.read(root))) return null;
+    return { paths, identities, root: before };
+  } catch {
+    // telemetry-exempt: filesystem errors can contain private paths.
+    return null;
+  }
+}
+
 /** The file walk never leaves the selected project's ordinary agent storage. */
 export async function reviewUntrackedAgentFolders(
   projectPath: string, trackedPaths: () => Promise<ReadonlySet<string> | null>,
@@ -530,13 +577,18 @@ export async function reviewUntrackedAgentFolders(
   } catch {
     return { rows, complete: false };
   }
-  const isTracked = (tracked: ReadonlySet<string>, name: string) =>
-    tracked.has(path.join(root, name)) || tracked.has(storage.resolve(path.join(root, name)));
-  const tracked = await trackedPaths();
-  if (!tracked) return { rows, complete: false };
+  const physicalRoot = storage.resolve(root);
+  const isTracked = (tracked: TrackedInventoryFolders, name: string, stat: FolderStat) =>
+    tracked.paths.has(path.join(root, name)) || tracked.paths.has(path.join(physicalRoot, name))
+    || tracked.identities.has(directoryIdentity(stat));
+  const originalPaths = await trackedPaths();
+  if (!originalPaths) return { rows, complete: false };
+  const original = new Set(originalPaths);
   const children = await inspectAgentFolder(root, folderWalkBudget(2000), true, false, storage);
-  let complete = children.complete;
-  const candidates = children.entries.filter(entry => entry.kind === 'folder' && !isTracked(tracked, entry.name));
+  const tracked = readTrackedInventoryFolders(storage, root, original, Date.now() + 4000);
+  if (!tracked) return { rows, complete: false };
+  let complete = children.complete && sameInventoryRoot(children.root, tracked.root);
+  const candidates = children.entries.filter(entry => entry.kind === 'folder' && !isTracked(tracked, entry.name, entry.stat));
   candidates.sort((a, b) => a.name.localeCompare(b.name));
   const sizeBudget = folderWalkBudget(limits.totalSizeEntries ?? 80_000, Date.now() + 6000);
   const measuredDirectories = new Map<string, FolderEntry[]>();
@@ -559,40 +611,66 @@ export async function reviewUntrackedAgentFolders(
     if (row.bytes === null || row.partial) complete = false;
     rows.push(row);
   }
-  const latest = await trackedPaths();
-  if (!latest) return { rows: [], complete: false };
+  const afterSizing = await trackedPaths();
+  if (!afterSizing) return { rows: [], complete: false };
   try {
     storage.read(root);
   } catch {
     return { rows: [], complete: false };
   }
-  if (latest.size !== tracked.size || [...latest].some(folder => !tracked.has(folder))) complete = false;
+  if (afterSizing.size !== original.size || [...afterSizing].some(folder => !original.has(folder))) complete = false;
   // A nested directory can change without changing the candidate root's timestamps.
   const verifyUntil = Date.now() + 4000;
   for (const row of rows) {
     const directories = measuredDirectories.get(row.name);
-    if (directories && !await observedDirectoriesStillCurrent(path.join(root, row.name), directories, verifyUntil)) {
+    if (directories && !await observedDirectoriesStillCurrent(path.join(physicalRoot, row.name), directories, verifyUntil)) {
       row.bytes = null;
       delete row.partial;
       complete = false;
     }
   }
-  const previouslyRead = new Map(children.entries.map(entry => [entry.name, entry]));
+  const previouslyRead = new Map(candidates.map(entry => [entry.name, entry]));
   const after = await inspectAgentFolder(root, folderWalkBudget(2000), true, false, storage);
-  const rootChanged = children.root ? !sameSnapshot(after.root, children.root) : !!after.root;
-  if (!after.complete || rootChanged || after.entries.length !== children.entries.length) complete = false;
+  if (!after.complete || !sameInventoryRoot(children.root, after.root) || after.entries.length !== children.entries.length) complete = false;
   const currentDirectories = new Map(after.entries.filter(entry => entry.kind === 'folder').map(entry => [entry.name, entry]));
-  for (const row of rows) {
-    const current = currentDirectories.get(row.name);
-    const before = previouslyRead.get(row.name);
-    if (!current || !before || !sameSnapshot(current.stat, before.stat)) {
-      row.bytes = null;
-      delete row.partial;
-      complete = false;
+  // Reading records can wait on I/O too. Check the final set and the directory
+  // identities together after the last await, before returning any rows.
+  const latestPaths = await trackedPaths();
+  if (!latestPaths) return { rows: [], complete: false };
+  const until = Date.now() + 4000;
+  const latest = readTrackedInventoryFolders(storage, root, latestPaths, until);
+  if (!latest) return { rows: [], complete: false };
+  if (!sameInventoryRoot(after.root, latest.root) || latest.paths.size !== tracked.paths.size
+    || [...latest.paths].some(([folder, identity]) => !tracked.paths.has(folder) || tracked.paths.get(folder) !== identity)) complete = false;
+
+  const verified: AgentFolderInventory['rows'] = [];
+  try {
+    for (const row of rows) {
+      if (Date.now() > until) {
+        complete = false;
+        break;
+      }
+      const before = previouslyRead.get(row.name)!;
+      const observed = currentDirectories.get(row.name);
+      const current = latest.root && directoryStat(path.join(physicalRoot, row.name));
+      if (!current?.isDirectory() || !sameDirectory(current, before.stat)) {
+        complete = false;
+        continue;
+      }
+      if (isTracked(latest, row.name, current)) continue;
+      if (!sameSnapshot(observed?.stat, before.stat) || !sameSnapshot(current, before.stat)) {
+        row.bytes = null;
+        delete row.partial;
+        complete = false;
+      }
+      verified.push(row);
     }
+    if (!sameInventoryRoot(latest.root, storage.read(root))) {
+      return { rows: [], complete: false };
+    }
+  } catch {
+    // telemetry-exempt: a failed metadata lookup makes the inventory incomplete.
+    return { rows: [], complete: false };
   }
-  return {
-    rows: rows.filter(row => !isTracked(latest, row.name)).sort((a, b) => a.name.localeCompare(b.name)),
-    complete,
-  };
+  return { rows: verified, complete };
 }

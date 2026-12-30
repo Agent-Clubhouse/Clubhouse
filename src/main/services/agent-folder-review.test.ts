@@ -8,6 +8,7 @@ import { agentFolderKind, plainFolderReviewMessage, removeEmptyAgentFolder, remo
 import { creationInsideGitRepo } from './agent-git';
 
 const fixtures = vi.hoisted(() => ({ baseDir: '' }));
+vi.mock('node:fs', async original => ({ ...await original<typeof import('node:fs')>() }));
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => fixtures.baseDir }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./clubhouse-delivered-files', async original => ({
@@ -203,7 +204,7 @@ describe('plain agent folder review', () => {
     const nested = path.join(folders, 'changed', 'nested');
     fs.mkdirSync(nested, { recursive: true });
     fs.writeFileSync(path.join(nested, 'notes'), 'data');
-    const tracked = vi.fn<() => Promise<ReadonlySet<string> | null>>()
+    const tracked = vi.fn(async () => new Set<string>())
       .mockResolvedValueOnce(new Set())
       .mockImplementationOnce(async () => {
         fs.mkdirSync(path.join(nested, 'late-empty'));
@@ -231,6 +232,77 @@ describe('plain agent folder review', () => {
     }
     await removeReviewedPlainAgentFolder(wt, await reviewPlainAgentFolder(wt), () => {}, vi.fn());
     expect(await agentFolderKind(alias, config)).toBe('missing');
+  });
+
+  it.each(['project', 'folder'] as const)('withholds candidates for a tracked path through an unverified %s alias', async kind => {
+    const tracked = path.join(folders, 'tracked');
+    fs.mkdirSync(tracked);
+    fs.mkdirSync(path.join(folders, 'stray'));
+    const alias = kind === 'project' ? path.join(root, 'alternate-project') : path.join(folders, 'alternate-folder');
+    fs.symlinkSync(kind === 'project' ? project : tracked, alias, 'junction');
+    const recorded = kind === 'project' ? path.join(alias, '.clubhouse', 'agents', 'tracked') : alias;
+    expect(fs.realpathSync.native(recorded)).toBe(tracked);
+    expect(await reviewUntrackedAgentFolders(project, async () => new Set([recorded]))).toEqual({ complete: false, rows: [] });
+  });
+
+  it('uses filesystem identity for case variants and allows an ordinary missing direct record', async () => {
+    const observed = path.join(folders, 'Tracked');
+    const recorded = path.join(folders, 'tracked');
+    const stray = path.join(folders, 'stray');
+    fs.mkdirSync(observed);
+    fs.mkdirSync(stray);
+    fs.writeFileSync(path.join(stray, 'notes'), 'data');
+    const sameFolder = fs.existsSync(recorded);
+    if (!sameFolder) fs.mkdirSync(recorded);
+    const tracked = async () => new Set([recorded, path.join(folders, 'missing')]);
+    const expected = [{ name: 'stray', bytes: 4 }];
+    if (!sameFolder) expected.push({ name: 'Tracked', bytes: 0 });
+    expect(await reviewUntrackedAgentFolders(project, tracked)).toEqual({ complete: true, rows: expected });
+  });
+
+  it('withholds candidates if a saved direct path cannot be looked up', async () => {
+    const tracked = path.join(folders, 'tracked');
+    fs.mkdirSync(tracked);
+    fs.mkdirSync(path.join(folders, 'stray'));
+    const recorded = path.toNamespacedPath(tracked);
+    const lstat = fs.lstatSync;
+    const probe = vi.spyOn(fs, 'lstatSync').mockImplementation((file, options) => {
+      if (file === recorded) throw Object.assign(new Error('Cannot access folder'), { code: 'EACCES' });
+      return lstat(file, options);
+    });
+    try {
+      expect(await reviewUntrackedAgentFolders(project, async () => new Set([tracked]))).toEqual({ complete: false, rows: [] });
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
+  it('excludes a newly tracked folder and a replaced candidate after the final records read', async () => {
+    const registered = path.join(folders, 'registered');
+    const replaced = path.join(folders, 'replaced');
+    fs.mkdirSync(registered);
+    fs.mkdirSync(replaced);
+    fs.mkdirSync(path.join(folders, 'stray'));
+    const tracked = vi.fn(async () => {
+      fs.renameSync(replaced, path.join(root, 'moved'));
+      fs.mkdirSync(replaced);
+      return new Set([registered]);
+    }).mockResolvedValueOnce(new Set()).mockResolvedValueOnce(new Set());
+    expect(await reviewUntrackedAgentFolders(project, tracked)).toEqual({
+      complete: false, rows: [{ name: 'stray', bytes: 0 }],
+    });
+  });
+
+  it('rechecks the identity of a previously missing saved path even when its spelling stays fixed', async () => {
+    const candidate = path.join(folders, 'candidate');
+    fs.mkdirSync(candidate);
+    const alias = path.join(folders, 'recorded');
+    const paths = new Set([alias]);
+    const tracked = vi.fn(async () => {
+      fs.symlinkSync(candidate, alias, 'junction');
+      return paths;
+    }).mockResolvedValueOnce(paths).mockResolvedValueOnce(paths);
+    expect(await reviewUntrackedAgentFolders(project, tracked)).toEqual({ complete: false, rows: [] });
   });
 
   it('rejects a replaced storage component even if its new link reaches the reviewed folder', async () => {

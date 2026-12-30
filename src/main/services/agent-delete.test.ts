@@ -475,7 +475,7 @@ describe('deleteAgent (#3182)', () => {
     it('refuses with the facts once everything has stopped, and loses nothing', async () => {
       const result = await deleteAgent(fixture.project, 'orch', { mode: 'force', helpers: 'dispose', checkWorktree: true });
       expect(result.ok).toBe(false);
-      expect(result.message).toBe('Lead\'s worktree has unsaved work that deleting it would lose. Its helpers were settled and it was stopped, but nothing was deleted.');
+      expect(result.message).toBe('Lead\'s worktree has unsaved work that deleting it would lose. It was stopped. Its helpers were deleted. The agent and its worktree were kept.');
       expect(result.worktree).toBe(dirty);
       expect(result.helpers).toMatchObject({ ok: true, helperIds: ['h1', 'h2'] });
       expect(result.stoppedQuickAgents).toEqual(['quick_1_child']);
@@ -862,6 +862,31 @@ describe('deletion under review', () => {
     expect(result).toEqual({ ok: false, stopFailed: 'stop_failed', message: "Lead couldn't be stopped. It was not deleted." });
     expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(STOP_DETAIL);
     expect(progress.size).toBe(0);
+    expect(agentConfig.deleteForce).not.toHaveBeenCalled();
+  });
+
+  it.each(['keep', 'dispose'] as const)('only claims to keep the parent on a late refusal after helper %s', async helpers => {
+    vi.mocked(listHelpersEverywhere).mockResolvedValueOnce(helperRows as never);
+    const late = { ...clean, uncommittedFiles: [{ path: 'notes.md', status: '??', staged: false }] };
+    vi.mocked(agentConfig.getWorktreeStatus).mockResolvedValueOnce(clean).mockResolvedValueOnce(late);
+    const result = await reviewedDelete({ mode: 'force', helpers, checkWorktree: true });
+    expect(result).toMatchObject({
+      ok: false, worktree: late, helpers: { ok: true, helperIds: ['h1', 'h2'] },
+      message: "Lead's worktree has unsaved work that deleting it would lose. The agent and its worktree were kept.",
+    });
+    expect(progress).toEqual(new Set(['stopped']));
+    expect(agentConfig.deleteForce).not.toHaveBeenCalled();
+  });
+
+  it('does not claim a stop when a sleeping agent fails the final check', async () => {
+    running.clear();
+    vi.mocked(agentConfig.getWorktreeStatus).mockResolvedValueOnce(clean)
+      .mockResolvedValueOnce({ ...clean, checkError: 'Folder changed.' });
+    const result = await deleteAgent(PROJECT, 'orch', { mode: 'force', checkWorktree: true });
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain('The agent and its worktree were kept.');
+    expect(result.message).not.toMatch(/stopped|nothing was deleted/i);
+    expect(killAgent).not.toHaveBeenCalled();
     expect(agentConfig.deleteForce).not.toHaveBeenCalled();
   });
 

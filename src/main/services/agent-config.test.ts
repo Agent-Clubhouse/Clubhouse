@@ -93,10 +93,14 @@ vi.mock('./agent-folder-review', () => ({
   removeEmptyAgentFolder: vi.fn(),
   reviewPlainAgentFolder: vi.fn(),
   plainFolderReviewMessage: (review: { complete: boolean }) => review.complete ? undefined : 'The agent folder review is incomplete.',
-  agentFolderKind: async (_root: string, agent: DurableAgentConfig) => {
+  agentFolderKind: async (_root: string, agent: DurableAgentConfig, _purpose?: string,
+    capture?: (witness: import('./agent-folder-review').LinkedWorktreeWitness) => void) => {
     const folder = agent.worktreePath;
     if (!folder) return 'missing';
-    if (await pathExists(path.join(folder, '.git'))) return 'git';
+    if (await pathExists(path.join(folder, '.git'))) {
+      capture?.({ evidence: 'checkout', assertCurrent: () => {}, assertRepositoryCurrent: () => {} });
+      return 'git';
+    }
     return await pathExists(folder) ? 'plain' : 'missing';
   },
 }));

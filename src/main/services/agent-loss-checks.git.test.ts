@@ -41,6 +41,7 @@ vi.mock('./log-failure', () => ({
 }));
 
 import * as agentGit from './agent-git';
+import { agentRegistry } from './agent-registry';
 import { agentScratchDir } from './agent-scratch';
 import { withDeleteReview } from './delete-review-guard';
 import { appLog } from './log-service';
@@ -863,6 +864,40 @@ describe('agent-loss-checks', () => {
       await withRemoteManagementAuthority(() => { throw new Error('authority revoked'); }, () => removeScratchWorktrees(repo, agent));
       expect(fs.existsSync(cleanWt)).toBe(true);
       expect(appLog).toHaveBeenCalled();
+    });
+
+    it('keeps a worktree claimed through an alias during the final path lookup and removes it after release', async ({ onTestFinished }) => {
+      const root = mkTempDir('alc-late-run-');
+      const repo = cloneSeedLocal(root);
+      const agent = makeAgent({ id: 'helper_late' });
+      const scratchRoot = agentScratchDir(agent.id)!;
+      const checkout = path.join(scratchRoot, 'clean');
+      const alias = path.join(root, 'checkout-alias');
+      fs.mkdirSync(scratchRoot, { recursive: true });
+      git(repo, 'worktree', 'add', '-q', '--detach', checkout, 'main');
+      fs.symlinkSync(checkout, alias, 'junction');
+
+      let reviewed = false;
+      const runId = 'quick_9_late';
+      onTestFinished(() => agentRegistry.untrack(runId));
+      realpathHook = p => {
+        if (reviewed && p === checkout) {
+          agentRegistry.register(runId, { projectPath: repo, cwd: alias, orchestrator: 'claude-code', runtime: 'pty' });
+        }
+        return undefined;
+      };
+      const effect = vi.fn();
+      await withDeleteReview(async () => { reviewed = true; }, () => removeScratchWorktrees(repo, agent), effect);
+
+      expect(agentRegistry.get(runId)?.cwd).toBe(alias);
+      expect(effect).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(checkout, '.git'))).toBe(true);
+      expect(fs.readFileSync(path.join(checkout, 'README.md'), 'utf8')).toBe('base\n');
+
+      realpathHook = null;
+      agentRegistry.untrack(runId);
+      await removeScratchWorktrees(repo, agent);
+      expect(fs.existsSync(scratchRoot)).toBe(false);
     });
 
     it.skipIf(process.platform === 'win32')('refuses to follow a symlinked scratch folder or symlinked worktree escape (POSIX)', async () => {

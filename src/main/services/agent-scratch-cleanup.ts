@@ -3,6 +3,7 @@ import * as path from 'path';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { errorText } from '../../shared/error-text';
 import { configCache } from './agent-config-cache';
+import { currentDirectory, directoryLocation } from './agent-directory-location';
 import { agentRegistry } from './agent-registry';
 import { sameScratchDirectory, type ScratchDirectory } from './agent-scratch';
 import { hasDeleteReview, noteDeleteReviewEffect, noteDeleteReviewProgress } from './delete-review-guard';
@@ -48,14 +49,27 @@ function hasGitMetadata(names: string[]): boolean {
 
 /** Before disposal the target row still exists. A different project's copy must never lose its files. */
 export function scratchInUse({ agentId, dir }: ScratchDirectory, disposingIn?: string): boolean {
+  const owner = agentId.toLowerCase();
+  const registeredPaths = new Set<string>();
   for (const [id, run] of agentRegistry.getAllRegistrations()) {
-    if (id.toLowerCase() === agentId.toLowerCase() || isWithin(dir, run.projectPath)
+    if (id.toLowerCase() === owner || isWithin(dir, run.projectPath)
       || (run.cwd && isWithin(dir, run.cwd))) return true;
+    registeredPaths.add(run.projectPath);
+    if (run.cwd) registeredPaths.add(run.cwd);
   }
   for (const [project, entry] of configCache) {
     if (project === disposingIn) continue;
     const agent = entry.agentsById.get(agentId);
     if (agent && !isDisposedAgent(agent)) return true;
+  }
+  if (!registeredPaths.size) return false;
+  const physicalRoot = currentDirectory(dir);
+  if (!physicalRoot) return true;
+  // Resolve each spelling once per check. A resolved ancestor inside scratch
+  // can still put an unavailable registration inside it.
+  for (const registeredPath of registeredPaths) {
+    const location = directoryLocation(registeredPath);
+    if (!location || isWithin(physicalRoot, location.path)) return true;
   }
   return false;
 }
@@ -103,7 +117,7 @@ export async function cleanAgentScratch(scratch: ScratchDirectory, sweep?: Sweep
         const entry = await fsp.lstat(file);
         if (entry.isDirectory() || (sweep && (!entry.isFile() || entry.mtimeMs >= sweep.before))) return;
         // A directory replaced by a link between entries must not redirect the next unlink.
-        if (!await sameFolder() || agentRegistry.get(agentId) || (sweep && !sweep.stillOrphan())) return;
+        if (!await sameFolder() || !current()) return;
         submit();
         await fsp.unlink(file);
         noteDeleteReviewProgress('scratch');
