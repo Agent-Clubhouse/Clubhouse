@@ -28,6 +28,8 @@ global:add_scribe_note readOnly=false destructive=false openWorld=false
 global:add_to_group_project readOnly=false destructive=false openWorld=false
 global:answer_group_project_auto_join_offer readOnly=false destructive=false openWorld=false
 global:answer_helper_question readOnly=false destructive=false openWorld=false
+global:artifact_comment_reply readOnly=false destructive=false openWorld=false
+global:artifact_comments_list readOnly=true destructive=false openWorld=false
 global:artifact_data_get readOnly=true destructive=false openWorld=false
 global:artifact_data_list readOnly=true destructive=false openWorld=false
 global:artifact_data_set readOnly=false destructive=false openWorld=false

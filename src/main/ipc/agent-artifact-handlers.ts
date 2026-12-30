@@ -1,4 +1,5 @@
 import type { Rectangle, WebContents } from 'electron';
+import { AGENT_ARTIFACT_COMMENT_CAPS, type AgentArtifactCommentOptions } from '../../shared/agent-artifact-types';
 import { IPC } from '../../shared/ipc-channels';
 import { artifactHostInput } from '../services/agent-artifact/host-input';
 import type { AgentArtifactManager } from '../services/agent-artifact/manager';
@@ -22,6 +23,38 @@ const viewport: ArgValidator<Rectangle | null> = value => {
 const coordinate: ArgValidator<number> = value => {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 8192) throw new Error('agent-artifact:anchor');
   return value;
+};
+const ALLOWED_COMMENT_OPTION_KEYS = new Set(['mentions', 'assignToDispatcher', 'authorName']);
+const optionalCommentOptions: ArgValidator<AgentArtifactCommentOptions | undefined> = value => {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('agent-artifact:comment');
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!ALLOWED_COMMENT_OPTION_KEYS.has(key)) throw new Error('agent-artifact:comment');
+  }
+  const out: AgentArtifactCommentOptions = {};
+  if (record.mentions !== undefined) {
+    if (!Array.isArray(record.mentions) || record.mentions.length > AGENT_ARTIFACT_COMMENT_CAPS.mentionsPerMessage) {
+      throw new Error('agent-artifact:comment-budget');
+    }
+    const mentions: string[] = [];
+    for (const item of record.mentions) {
+      if (typeof item !== 'string' || !item || item.length > 256) throw new Error('agent-artifact:comment');
+      mentions.push(item);
+    }
+    out.mentions = mentions;
+  }
+  if (record.assignToDispatcher !== undefined) {
+    if (typeof record.assignToDispatcher !== 'boolean') throw new Error('agent-artifact:comment');
+    out.assignToDispatcher = record.assignToDispatcher;
+  }
+  if (record.authorName !== undefined) {
+    if (typeof record.authorName !== 'string' || Buffer.byteLength(record.authorName, 'utf8') > 256) {
+      throw new Error('agent-artifact:comment');
+    }
+    out.authorName = record.authorName;
+  }
+  return out;
 };
 
 const loadManager = lazyService(() => import(/* webpackChunkName: "agent-artifact-manager" */ '../services/agent-artifact/manager'));
@@ -53,9 +86,12 @@ export function registerAgentArtifactHandlers(): void {
   handleArtifact(IPC.AGENT_ARTIFACT.CLOSE, [id], (manager, owner, view) => manager.close(owner, view));
   handleArtifact(IPC.AGENT_ARTIFACT.CONSENT, [id, booleanArg()], (manager, owner, view, enabled) => manager.consent(owner, view, enabled));
   handleArtifact(IPC.AGENT_ARTIFACT.OBSERVE, [id, coordinate, coordinate], (manager, owner, view, x, y) => manager.observe(owner, view, x, y));
-  handleArtifact(IPC.AGENT_ARTIFACT.PREVIEW_COMMENT, [id, id, stringArg({ maxLength: 8192 })], (manager, owner, view, observationToken, comment) =>
-    manager.preview(owner, view, { observationToken, comment }));
+  handleArtifact(IPC.AGENT_ARTIFACT.PREVIEW_COMMENT, [id, id, stringArg({ maxLength: 8192 }), optionalCommentOptions], (manager, owner, view, observationToken, comment, options) =>
+    manager.preview(owner, view, options === undefined ? { observationToken, comment } : { observationToken, comment, options }));
+  handleArtifact(IPC.AGENT_ARTIFACT.PREVIEW_REPLY, [id, id, stringArg({ maxLength: 8192 }), optionalCommentOptions], (manager, owner, view, threadId, comment, options) =>
+    manager.previewReply(owner, view, threadId, comment, options));
   handleArtifact(IPC.AGENT_ARTIFACT.PREVIEW_CHANGES, [id], (manager, owner, view) => manager.preview(owner, view));
+  handleArtifact(IPC.AGENT_ARTIFACT.MENTION_TARGETS, [], manager => manager.mentionTargets());
   handleArtifact(IPC.AGENT_ARTIFACT.PINS, [id], (manager, owner, view) => manager.pins(owner, view));
   handleArtifact(IPC.AGENT_ARTIFACT.CONFIRM, [id], (manager, owner, token) => manager.confirmations.consume(owner.id, token));
   handleArtifact(IPC.AGENT_ARTIFACT.STORAGE, [], manager => manager.storage());

@@ -551,7 +551,7 @@ export const ATTR = {
   mcpTool: enumAttr('clubhouse.mcp.tool', [
     // Closed tool inventory, alphabetized for review.
     'action_history', 'add_group_project_member', 'add_project', 'add_scribe_note', 'add_to_group_project', 'answer_group_project_auto_join_offer',
-    'answer_helper_question', 'artifact_data_get', 'artifact_data_list', 'artifact_data_set',
+    'answer_helper_question', 'artifact_comment_reply', 'artifact_comments_list', 'artifact_data_get', 'artifact_data_list', 'artifact_data_set',
     'artifact_list', 'artifact_show', 'call_wire_tool', 'cancel_delivery', 'cancel_handoff',
     'cancel_repository_import', 'change_provider', 'change_remote_agent_provider', 'check_app_update', 'check_connectivity',
     'check_handoff', 'clear_agent', 'clear_group_project_board', 'clear_topic',

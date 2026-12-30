@@ -153,6 +153,59 @@ describe('artifact host presentation and confirmation boundary', () => {
     await expect(f.manager.confirmations.consume(f.owner.id, unavailable.token)).rejects.toThrow('unavailable');
     expect(f.send).not.toHaveBeenCalled();
   });
+  it('supports threaded replies, mention-scoped bot reads, and authorized bot replies while refusing unmentioned foreign agents', async () => {
+    const observation = await f.manager.observe(f.owner, 'view', 15, 25);
+    const preview = await f.manager.preview(f.owner, 'view', {
+      observationToken: observation!.token,
+      comment: 'Check this chart',
+      options: { mentions: ['collaborator'], authorName: 'Mason' },
+    });
+    expect(preview.payload).toContain('Untrusted artifact content');
+    expect(preview.payload).toContain('threadId');
+    await f.manager.confirmations.consume(f.owner.id, preview.token);
+
+    const pins = f.comments.list();
+    expect(pins).toHaveLength(1);
+    const threadId = pins[0].id;
+    expect(pins[0].mentions).toEqual(['collaborator']);
+
+    const replyPreview = await f.manager.previewReply(f.owner, 'view', threadId, 'Follow-up note', { authorName: 'Mason' });
+    await f.manager.confirmations.consume(f.owner.id, replyPreview.token);
+    expect(f.comments.get(threadId)?.replies).toHaveLength(1);
+
+    Object.assign(f.manager, {
+      host: 'host',
+      snapshots: {
+        identities: () => [f.view.identity],
+        versions: (): Array<import('../../../shared/agent-artifact-types').AgentArtifactVersion> => [{ ...f.view.identity, version: 1, title: 'Report', createdAt: 100, digest: 'a'.repeat(64), bytes: 10, entries: [] }],
+      },
+      store: () => f.data,
+    });
+    const registrations: Record<string, { nonce: string; cwd: string; projectPath: string }> = {
+      agent: { nonce: 'nonce-agent', cwd: '/w', projectPath: '/project' },
+      collaborator: { nonce: 'nonce-collaborator', cwd: '/w', projectPath: '/project' },
+      foreign: { nonce: 'nonce-foreign', cwd: '/w', projectPath: '/project' },
+    };
+    mocks.get.mockImplementation((id: string) => registrations[id]);
+
+    // Owner sees all threads and can reply.
+    const ownerList = f.manager.agentCommentsList('agent', 'nonce-agent', 'report');
+    expect(ownerList.untrusted).toBe(true);
+    expect(ownerList.content).toContain(threadId);
+    const ownerReply = await f.manager.agentCommentReply('agent', 'nonce-agent', 'report', threadId, 'Fixed in v2');
+    expect(ownerReply).toMatchObject({ artifactId: 'report', threadId });
+
+    // Human-mentioned collaborator sees only the mentioned thread and can reply.
+    const collabList = f.manager.agentCommentsList('collaborator', 'nonce-collaborator', 'report');
+    expect(collabList.untrusted).toBe(true);
+    expect(collabList.content).toContain(threadId);
+    const collabReply = await f.manager.agentCommentReply('collaborator', 'nonce-collaborator', 'report', threadId, 'Verified design');
+    expect(collabReply).toMatchObject({ artifactId: 'report', threadId });
+
+    // Unmentioned foreign agent is refused for both list and reply.
+    expect(() => f.manager.agentCommentsList('foreign', 'nonce-foreign', 'report')).toThrow('denied');
+    await expect(f.manager.agentCommentReply('foreign', 'nonce-foreign', 'report', threadId, 'Sneaky')).rejects.toThrow('denied');
+  });
 });
 
 

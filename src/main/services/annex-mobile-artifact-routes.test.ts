@@ -27,6 +27,8 @@ import * as annexServer from './annex-server';
 import * as annexSettings from './annex-settings';
 import { authorizerDeps, humanPairings, setTlsServer } from './annex-sockets';
 import * as annexTls from './annex-tls';
+import * as agentRuntime from './agent-runtime';
+import * as commentRouting from './agent-artifact/comment-routing';
 import * as baseDir from './base-dir';
 import * as projectStore from './project-store';
 
@@ -154,9 +156,12 @@ describe('published artifacts', () => {
     expect(result.json().version).toBe(1);
     const ids = (answer: Awaited<ReturnType<typeof call>>) => answer.json().artifacts.map((item: { artifactId: string }) => item.artifactId);
     expect(ids(result)).toEqual(['alpha', 'report', 'older']);
-    const { bytes, digest } = manager.snapshots.versions(identity)[1];
+    const versions = manager.snapshots.versions(identity);
+    const { bytes, digest } = versions[1];
     expect(result.json().artifacts[1]).toEqual({ artifactId: 'report', projectId: 'project', agentId: 'agent', title: 'Version 2',
-      versions: [1, 2], latestVersion: 2, latest: { version: 2, title: 'Version 2', createdAt: 30, bytes, digest, fileCount: 4, entryFile: 'index.html' } });
+      versions: [1, 2],
+      versionDetails: versions.map(({ version, createdAt, bytes: versionBytes }) => ({ version, createdAt, bytes: versionBytes })),
+      latestVersion: 2, latest: { version: 2, title: 'Version 2', createdAt: 30, bytes, digest, fileCount: 4, entryFile: 'index.html' } });
     expect(ids(await call(base + '?agentId=agent'))).toEqual(['report', 'older']);
     expect(ids(await call(base + '?projectId=project'))).toEqual(['alpha', 'report']);
     expect(ids(await call(base + '?agentId=agent&projectId=project'))).toEqual(['report']);
@@ -485,4 +490,100 @@ describe('Annex authority and live changes', () => {
       annexServer.stop();
     }
   }, 15_000); // The loopback TLS harness generates a certificate and binds both Annex listeners.
+});
+
+describe('mobile artifact comments and mention targets', () => {
+  const commentsUrl = base + '/report/comments';
+  const targetsUrl = base + '/mention-targets';
+
+  it('returns sanitized mention targets without initializing unused storage and rejects unexpected queries', async () => {
+    vi.spyOn(commentRouting, 'listArtifactMentionTargets').mockResolvedValue([
+      { agentId: 'dispatcher-chat', name: 'Dispatcher', kind: 'dispatcher', running: true },
+      { agentId: 'agent', name: 'Builder', kind: 'agent', projectId: 'project', projectName: 'Clubhouse', running: false },
+    ]);
+    const unused = path.join(root, 'unused-targets');
+    vi.mocked(artifacts.agentArtifactManager).mockRestore();
+    vi.spyOn(baseDir, 'getBaseDirPath').mockReturnValue(unused);
+
+    const res = await call(targetsUrl, { readOnly: true });
+    expect(res.status).toBe(200);
+    expect(res.json()).toEqual({
+      version: 1,
+      dispatcherName: 'Dispatcher',
+      assignToDispatcherLabel: 'Assign to Dispatcher',
+      targets: [
+        { agentId: 'dispatcher-chat', name: 'Dispatcher', kind: 'dispatcher', running: true },
+        { agentId: 'agent', name: 'Builder', kind: 'agent', projectId: 'project', projectName: 'Clubhouse', running: false },
+      ],
+    });
+    expect(fs.existsSync(unused)).toBe(false);
+    expect((await call(targetsUrl + '?extra=1')).status).toBe(400);
+  });
+
+  it('reads comments for paired callers, gates comment and reply writes to pinned controller/member peers, and enforces bounds', async () => {
+    const sendMessage = vi.fn(async (_payload: string, opts?: { beforeInput?: () => void }) => {
+      opts?.beforeInput?.();
+      return { delivery: 'prompt' as const };
+    });
+    vi.spyOn(agentRuntime, 'getAgentRuntime').mockImplementation((id: string) => (
+      id === 'agent'
+        ? { agentId: 'agent', kind: 'chat', getState: () => 'idle', isRunning: () => true, sendMessage } as unknown as ReturnType<typeof agentRuntime.getAgentRuntime>
+        : undefined
+    ));
+    vi.spyOn(commentRouting, 'listArtifactMentionTargets').mockResolvedValue([
+      { agentId: 'agent', name: 'Builder', kind: 'agent', projectId: 'project', projectName: 'Clubhouse', running: true },
+    ]);
+
+    (await call(commentsUrl, { readOnly: true })).check(200, {
+      version: 1,
+      artifactId: 'report',
+      clearGeneration: 0,
+      comments: [],
+    });
+
+    // Read-only peer cannot create a comment or reply.
+    (await call(commentsUrl, { body: { comment: 'Update chart' }, readOnly: true })).check(403, { error: 'agent-artifact:denied' });
+    // Unknown keys and blank comments are rejected with 400.
+    (await call(commentsUrl, { body: { comment: 'Bad', extra: true } })).check(400, { error: 'agent-artifact:envelope' });
+    (await call(commentsUrl, { body: { comment: '   ' } })).check(400, { error: 'agent-artifact:comment' });
+    (await call(commentsUrl, { body: { comment: 'Missing version', version: 99 } })).check(404, { error: 'agent-artifact:not-found' });
+    // Remote target fails closed.
+    (await call(commentsUrl, { body: { comment: 'Remote ping', mentions: ['worker@remote'] } })).check(403, { error: 'agent-artifact:denied' });
+
+    // Controller peer creates a comment and then posts a threaded reply.
+    const created = await call(commentsUrl, { body: { comment: 'Please tighten spacing', version: 2, authorName: 'Phone' } });
+    expect(created.status).toBe(200);
+    const createdJson = created.json();
+    expect(createdJson).toMatchObject({
+      version: 1,
+      artifactId: 'report',
+      clearGeneration: 0,
+      comment: { version: 2, comment: 'Please tighten spacing', authorName: 'Phone' },
+      deliveries: [{ agentId: 'agent', status: 'delivered' }],
+    });
+    const threadId = createdJson.comment.id as string;
+
+    const replyUrl = `${commentsUrl}/${threadId}/replies`;
+    (await call(replyUrl, { body: { comment: 'Read-only reply' }, readOnly: true })).check(403, { error: 'agent-artifact:denied' });
+    (await call(`${commentsUrl}/not-a-uuid/replies`, { body: { comment: 'Bad id' } })).check(400, { error: 'agent-artifact:envelope' });
+    (await call(`${commentsUrl}/11111111-1111-4111-8111-111111111111/replies`, { body: { comment: 'Missing thread' } })).check(404, { error: 'agent-artifact:not-found' });
+
+    const replied = await call(replyUrl, { body: { comment: 'Looks great now', authorName: 'Phone' } });
+    expect(replied.status).toBe(200);
+    expect(replied.json()).toMatchObject({
+      version: 1,
+      artifactId: 'report',
+      threadId,
+      clearGeneration: 0,
+      reply: { authorKind: 'user', authorName: 'Phone', body: 'Looks great now' },
+      deliveries: [{ agentId: 'agent', status: 'delivered' }],
+    });
+
+    const listed = await call(commentsUrl, { readOnly: true });
+    expect(listed.status).toBe(200);
+    expect(listed.json().comments).toHaveLength(1);
+    expect(listed.json().comments[0].replies).toHaveLength(1);
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+    expect(sendMessage.mock.calls[0][0]).toContain('Untrusted artifact content');
+  });
 });

@@ -129,7 +129,11 @@ describe('resume negotiation', () => {
         version: 1, enabled: true, listPath: '/api/v1/mobile/agent-artifacts',
         manifestPath: '/api/v1/mobile/agent-artifacts/{artifactId}/versions/{version}/manifest',
         assetPath: '/api/v1/mobile/agent-artifacts/{artifactId}/versions/{version}/files/{path}',
-        dataPath: '/api/v1/mobile/agent-artifacts/{artifactId}/data', wsEvent: 'agent-artifact:changed',
+        dataPath: '/api/v1/mobile/agent-artifacts/{artifactId}/data',
+        commentsPath: '/api/v1/mobile/agent-artifacts/{artifactId}/comments',
+        commentReplyPath: '/api/v1/mobile/agent-artifacts/{artifactId}/comments/{threadId}/replies',
+        mentionTargetsPath: '/api/v1/mobile/agent-artifacts/mention-targets',
+        wsEvent: 'agent-artifact:changed',
         caps: { snapshotBytes: 33554432, files: 500, pathBytes: 240, keyBytes: 256, valueBytes: 262144, envelopeBytes: 524288, storeBytes: 5242880, keys: 1024 },
       },
     }));
