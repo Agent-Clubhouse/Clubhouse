@@ -22,7 +22,7 @@ export const SPRING_THEMES = completeThemes('Spring', [
       mantle: '#fceef2',
       crust: '#fae5ec',
       text: '#3d2233',
-      subtext0: '#846b78',
+      subtext0: '#735a67',
       subtext1: '#6e5462',
       surface0: '#f5d5df',
       surface1: '#f0c5d2',
@@ -36,8 +36,8 @@ export const SPRING_THEMES = completeThemes('Spring', [
       accent2: '#5c7fa8',
       emphasis: '#a02461',
       overlay: '#a67f8d',
-      overlay0: '#c397a6',
-      overlay1: '#a2808e',
+      overlay0: '#9b7180',
+      overlay1: '#896976',
     },
     hljs: {
       keyword: '#b85e8a',
@@ -57,6 +57,8 @@ export const SPRING_THEMES = completeThemes('Spring', [
       brightBlue: '#5c7fa6',
       brightMagenta: '#b85f8b',
       brightCyan: '#3f8788',
+      white: '#7d6b71',
+      brightWhite: '#817a7c',
     },
   },
   {
@@ -82,6 +84,8 @@ export const SPRING_THEMES = completeThemes('Spring', [
       accent2: '#5080b0',
       emphasis: '#24642c',
       overlay: '#879e83',
+      overlay1: '#6f856c',
+      overlay0: '#7b9176',
     },
     hljs: {
       keyword: '#7b60a8',
@@ -100,6 +104,8 @@ export const SPRING_THEMES = completeThemes('Spring', [
       brightBlue: '#6090c0',
       brightMagenta: '#8b70b8',
       brightCyan: '#469c95',
+      white: '#798576',
+      brightWhite: '#8c9089',
     },
   },
   {
@@ -115,7 +121,7 @@ export const SPRING_THEMES = completeThemes('Spring', [
       mantle: '#f2ecf8',
       crust: '#e9e0f2',
       text: '#2a1f3d',
-      subtext0: '#6e5f88',
+      subtext0: '#6d5e87',
       subtext1: '#584a72',
       surface0: '#ddd2ec',
       surface1: '#d0c4e2',
@@ -129,6 +135,8 @@ export const SPRING_THEMES = completeThemes('Spring', [
       accent2: '#5c83b6',
       emphasis: '#682f98',
       overlay: '#9688ae',
+      overlay1: '#7d6f96',
+      overlay0: '#887b9d',
     },
     hljs: {
       keyword: '#8a5cb5',
@@ -149,6 +157,8 @@ export const SPRING_THEMES = completeThemes('Spring', [
       brightBlue: '#5d83b5',
       brightMagenta: '#9a6cc5',
       brightCyan: '#488a92',
+      white: '#797181',
+      brightWhite: '#837f86',
     },
   },
   {
@@ -174,6 +184,8 @@ export const SPRING_THEMES = completeThemes('Spring', [
       accent2: '#5080b0',
       emphasis: '#785600',
       overlay: '#a99d7c',
+      overlay1: '#8c8061',
+      overlay0: '#988c6b',
     },
     hljs: {
       keyword: '#9858a0',
@@ -192,6 +204,8 @@ export const SPRING_THEMES = completeThemes('Spring', [
       brightBlue: '#6090c0',
       brightMagenta: '#a868b0',
       brightCyan: '#4a9888',
+      white: '#898270',
+      brightWhite: '#939087',
     },
   },
   {
@@ -221,6 +235,7 @@ export const SPRING_THEMES = completeThemes('Spring', [
       accent2: '#88c0d8',
       emphasis: '#c8a0e0',
       overlay: '#626b8a',
+      overlay0: '#5d6787',
     },
     hljs: {
       keyword: '#c8a0e0',
@@ -237,6 +252,8 @@ export const SPRING_THEMES = completeThemes('Spring', [
       brightBlue: '#88c0e0',
       brightMagenta: '#d8b0f0',
       brightCyan: '#78d8d0',
+      black: '#5f6782',
+      brightBlack: '#6c7c95',
     },
   },
 ]);

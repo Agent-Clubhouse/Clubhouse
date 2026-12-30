@@ -20,7 +20,7 @@ export const SUMMER_THEMES = completeThemes('Summer', [
       mantle: '#faeee4',
       crust: '#f5e4d6',
       text: '#3a2518',
-      subtext0: '#886858',
+      subtext0: '#7c5c4d',
       subtext1: '#6e5040',
       surface0: '#eedaca',
       surface1: '#e8d0bc',
@@ -34,7 +34,8 @@ export const SUMMER_THEMES = completeThemes('Summer', [
       accent2: '#5483ab',
       emphasis: '#953c0d',
       overlay: '#a48674',
-      overlay0: '#bea08d',
+      overlay0: '#967967',
+      overlay1: '#8b6e5d',
     },
     hljs: {
       keyword: '#b06090',
@@ -54,6 +55,8 @@ export const SUMMER_THEMES = completeThemes('Summer', [
       brightBlue: '#5483ab',
       brightMagenta: '#b46595',
       brightCyan: '#3d8b84',
+      white: '#7e7063',
+      brightWhite: '#847e79',
     },
   },
   {
@@ -79,6 +82,8 @@ export const SUMMER_THEMES = completeThemes('Summer', [
       accent2: '#489070',
       emphasis: '#005f6f',
       overlay: '#839ca6',
+      overlay1: '#69808a',
+      overlay0: '#738c96',
     },
     hljs: {
       keyword: '#6868b0',
@@ -102,6 +107,8 @@ export const SUMMER_THEMES = completeThemes('Summer', [
       brightBlue: '#5090c0',
       brightMagenta: '#7878c0',
       brightCyan: '#279bab',
+      white: '#738389',
+      brightWhite: '#888f91',
     },
   },
   {
@@ -130,6 +137,8 @@ export const SUMMER_THEMES = completeThemes('Summer', [
       accent2: '#3090b8',
       emphasis: '#a62550',
       overlay: '#809f78',
+      overlay1: '#6a8662',
+      overlay0: '#72926a',
     },
     hljs: {
       keyword: '#e05880',
@@ -152,6 +161,8 @@ export const SUMMER_THEMES = completeThemes('Summer', [
       brightBlue: '#3798c0',
       brightMagenta: '#e76089',
       brightCyan: '#299da5',
+      white: '#71876d',
+      brightWhite: '#899087',
     },
   },
   {
@@ -163,7 +174,7 @@ export const SUMMER_THEMES = completeThemes('Summer', [
       mantle: '#faf2e0',
       crust: '#f5ead2',
       text: '#382c18',
-      subtext0: '#807050',
+      subtext0: '#7c6c4c',
       subtext1: '#685838',
       surface0: '#ede0c2',
       surface1: '#e5d6b4',
@@ -177,6 +188,8 @@ export const SUMMER_THEMES = completeThemes('Summer', [
       accent2: '#4888b0',
       emphasis: '#834d00',
       overlay: '#ae9d7a',
+      overlay1: '#8f7e5c',
+      overlay0: '#9a8966',
     },
     hljs: {
       keyword: '#9060a0',
@@ -195,6 +208,8 @@ export const SUMMER_THEMES = completeThemes('Summer', [
       brightBlue: '#5696be',
       brightMagenta: '#a070b0',
       brightCyan: '#409888',
+      white: '#8a816b',
+      brightWhite: '#938e85',
     },
   },
   {
@@ -223,6 +238,7 @@ export const SUMMER_THEMES = completeThemes('Summer', [
       accent2: '#50c080',
       emphasis: '#6ddfee',
       overlay: '#4e6480',
+      overlay0: '#516785',
     },
     hljs: {
       keyword: '#d080b0',
@@ -240,6 +256,8 @@ export const SUMMER_THEMES = completeThemes('Summer', [
       brightBlue: '#50a0d8',
       brightMagenta: '#e090c0',
       brightCyan: '#50c8d8',
+      black: '#54677e',
+      brightBlack: '#637c8c',
     },
   },
 ]);

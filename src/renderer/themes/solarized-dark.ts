@@ -9,7 +9,7 @@ export const solarizedDark = completeTheme({
     mantle: '#00212b',
     crust: '#001b24',
     text: '#93a1a1',
-    subtext0: '#657b83',
+    subtext0: '#7b929a',
     subtext1: '#839496',
     surface0: '#073642',
     surface1: '#0a4050',
@@ -21,8 +21,8 @@ export const solarizedDark = completeTheme({
     success: '#859900',
     accent2: '#2aa198',
     emphasis: '#50c0b5',
-    overlay0: '#475b62',
-    overlay1: '#586e75',
+    overlay0: '#5f747b',
+    overlay1: '#687f86',
   },
   hljs: {
     keyword: '#859900',
@@ -51,5 +51,7 @@ export const solarizedDark = completeTheme({
     brightMagenta: '#6c71c4',
     brightCyan: '#2aa198',
     brightWhite: '#fdf6e3',
+    black: '#4c7784',
+    brightBlack: '#718990',
   },
 });

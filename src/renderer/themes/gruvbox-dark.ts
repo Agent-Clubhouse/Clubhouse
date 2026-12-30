@@ -43,7 +43,7 @@ export const gruvboxDark = completeTheme({
     selectionBackground: '#665c5466',
     magenta: '#d3869b',
     white: '#d5c4a1',
-    brightBlack: '#665c54',
+    brightBlack: '#8f857c',
     brightRed: '#fb4934',
     brightGreen: '#b8bb26',
     brightYellow: '#fabd2f',
@@ -51,5 +51,6 @@ export const gruvboxDark = completeTheme({
     brightMagenta: '#d3869b',
     brightCyan: '#8ec07c',
     brightWhite: '#fbf1c7',
+    black: '#76716f',
   },
 });

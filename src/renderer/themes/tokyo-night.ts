@@ -9,7 +9,7 @@ export const tokyoNight = completeTheme({
     mantle: '#16161e',
     crust: '#101014',
     text: '#a9b1d6',
-    subtext0: '#737aa2',
+    subtext0: '#7b82aa',
     subtext1: '#9aa5ce',
     surface0: '#24283b',
     surface1: '#2f3549',
@@ -20,8 +20,8 @@ export const tokyoNight = completeTheme({
     success: '#9ece6a',
     accent2: '#bb9af7',
     emphasis: '#88b4ff',
-    overlay0: '#444b6a',
-    overlay1: '#565f89',
+    overlay0: '#5f6787',
+    overlay1: '#67709b',
   },
   hljs: {
     keyword: '#bb9af7',
@@ -38,7 +38,7 @@ export const tokyoNight = completeTheme({
   terminal: {
     cursor: '#c0caf5',
     selectionBackground: '#3b426166',
-    black: '#414868',
+    black: '#5f6789',
     magenta: '#bb9af7',
     cyan: '#7dcfff',
     white: '#c0caf5',
@@ -49,5 +49,6 @@ export const tokyoNight = completeTheme({
     brightMagenta: '#bb9af7',
     brightCyan: '#7dcfff',
     brightWhite: '#c0caf5',
+    brightBlack: '#707aa5',
   },
 });
