@@ -354,6 +354,27 @@ describe('creation discovery with synthetic repositories', () => {
     expect(await creationInsideGitRepo(project)).toBe(false);
   });
 
+  it('requires the original common directory and an unlocked registration on each inspection', async () => {
+    git(project, 'init', '-b', 'main');
+    git(project, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'Seed');
+    const wt = path.join(folders, 'checked');
+    const config = { id: 'checked', name: 'checked', color: '', createdAt: '', branch: 'checked/standby', worktreePath: wt };
+    git(project, 'worktree', 'add', '-b', config.branch, wt);
+    const admin = git(wt, 'rev-parse', '--absolute-git-dir');
+    const common = path.join(admin, 'commondir');
+    const original = fs.readFileSync(common);
+    fs.writeFileSync(common, '../../../somewhere-else\n');
+    await expect(agentFolderKind(project, config)).rejects.toThrow('Git link could not be verified');
+    await expect(agentFolderKind(project, config, 'inspect-linked')).rejects.toThrow('Git link could not be verified');
+    fs.unlinkSync(common);
+    await expect(agentFolderKind(project, config)).rejects.toThrow('Git link could not be verified');
+    fs.writeFileSync(common, original);
+    git(project, 'worktree', 'lock', '--reason', 'test', '--', wt);
+    await expect(agentFolderKind(project, config)).rejects.toThrow('locked worktree');
+    git(project, 'worktree', 'unlock', '--', wt);
+    expect(await agentFolderKind(project, config)).toBe('git');
+  });
+
   it('accepts a linked checkout and subdirectory through a parent Git file', async () => {
     git(project, 'init', '-b', 'main');
     git(project, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'Seed');

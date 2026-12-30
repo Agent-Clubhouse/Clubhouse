@@ -344,6 +344,7 @@ function withWorktree(id: string, repo: Partial<FakeRepo> = {}, extra: Partial<D
   }
   gitLinks.set(path.join(wt, '.git'), `gitdir: ${gitDir}\n`);
   gitBackLinks.set(path.join(gitDir, 'gitdir'), `${path.join(wt, '.git')}\n`);
+  gitBackLinks.set(path.join(gitDir, 'commondir'), '../..\n');
   branches.add(branch);
   const fake: FakeRepo = { branch, dirty: 0, unpushed: 0, unmerged: 0, ...repo };
   repoByWorktree.set(wt, fake);
@@ -1443,7 +1444,7 @@ describe('delete cascade', () => {
     expect(result.ok).toBe(false);
     expect(result.helperIds).toEqual(['durable_2_ok', 'durable_4_ok']);
     expect(result.failed).toEqual([
-      { agentId: 'durable_3_busy', name: 'durable_3_busy', reason: expect.stringMatching(/EBUSY/) },
+      { agentId: 'durable_3_busy', name: 'durable_3_busy', reason: expect.stringMatching(/Git did not remove the agent worktree/) },
     ]);
     expect(onDisk('durable_2_ok')?.disposedAt).toEqual(expect.any(String));
     expect(onDisk('durable_4_ok')?.disposedAt).toEqual(expect.any(String));
@@ -1704,7 +1705,7 @@ describe('delete cascade', () => {
   it('a failed folder removal keeps the branch on a plain delete too', async () => {
     seed([withWorktree('durable_1_a')]);
     rmFailures.add(worktree('durable_1_a'));
-    await expect(deleteDurable(PROJECT_PATH, 'durable_1_a')).rejects.toThrow(/EBUSY/);
+    await expect(deleteDurable(PROJECT_PATH, 'durable_1_a')).rejects.toThrow(/Git did not remove the agent worktree/);
     expect(branchDeletions()).toEqual([]);
   });
 });

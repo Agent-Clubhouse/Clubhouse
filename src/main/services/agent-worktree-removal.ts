@@ -7,12 +7,11 @@ import { agentFolderIdentity, agentFolderKind, pinAgentStorage, reviewPlainAgent
 import { shell } from 'electron';
 import { assertHandoffControlAuthority } from './handoff-control-authority';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, readdirSync, realpathSync } from 'node:fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { DurableAgentConfig, WorktreeStatus, DeleteResult, GitStatusFile, GitLogEntry } from '../../shared/types';
 import { appLog } from './log-service';
-import { logFailure } from './log-failure';
 import { pathExists } from './fs-utils';
 import { isInsideGitRepo } from './git-service';
 import { stepUnderFlow } from '../telemetry/workspace';
@@ -128,6 +127,8 @@ const missingIndexReview = 'The missing worktree index could not be verified as 
 const reappearedReview = 'The agent folder appeared during removal. Review it again.';
 const uncheckedMissingReview = 'The missing worktree could not be checked. Review it in the project repository, or choose Leave files.';
 const interruptedCheckoutReview = 'The interrupted checkout was preserved. Back it up before removing it with Git, or choose Leave files.';
+const missingHistoryReview = 'The missing worktree registration holds Git history or state that removing it could drop. Back it up, or remove the worktree with Git in the project repository and delete again, or choose Leave files.';
+const gitRemovalRefused = 'Git did not remove the agent worktree, so the agent and its branch were kept. Unlock the worktree or close programs using it, review its folder and try again, or choose Leave files.';
 
 /** A missing-folder refusal in one of the fixed messages above, safe to show as it is. */
 class MissingWorktreeRefusal extends Error {}
@@ -201,6 +202,79 @@ function gitLocationStamp(file: string): string | undefined {
 }
 
 type WorktreeRegistration = { dir: string; gitPath: string; attributes: string[] };
+
+/**
+ * What Git keeps for an ordinary linked checkout. Anything else in its registration may be its own work: a
+ * merge or rebase under way, refs of its own, submodule repositories or settings.
+ */
+const ADMIN_FILES = new Set(['HEAD', 'ORIG_HEAD', 'FETCH_HEAD', 'COMMIT_EDITMSG', 'commondir', 'gitdir', 'index', 'logs/HEAD']);
+const ADMIN_ENTRY_LIMIT = 64;
+
+/** Stamps every entry of a registration without following links, and refuses any that is not ordinary. */
+function adminInventory(adminDir: string): string {
+  const refuse = () => new MissingWorktreeRefusal(missingHistoryReview);
+  const stamps: string[] = [];
+  const files = new Set<string>();
+  let entries = 0;
+  const visit = (relative: string) => {
+    if (++entries > ADMIN_ENTRY_LIMIT) throw refuse();
+    const full = path.join(adminDir, relative);
+    const stat = lstatSync(full, { bigint: true });
+    if (stat.isDirectory()) {
+      // Git leaves empty folders for refs and their logs; any file in them must be listed above.
+      if (relative && !['refs', 'logs'].includes(relative.split('/')[0])) throw refuse();
+      stamps.push(`${relative}:${stat.dev}:${stat.ino}`);
+      for (const name of readdirSync(full).sort()) visit(relative ? `${relative}/${name}` : name);
+      return;
+    }
+    if (!stat.isFile() || stat.nlink !== 1n || !ADMIN_FILES.has(relative)) throw refuse();
+    files.add(relative);
+    stamps.push(`${relative}:${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.mtimeNs}:${stat.size}`);
+  };
+  try {
+    visit('');
+  } catch {
+    // telemetry-exempt: filesystem errors name paths, so only the fixed refusal leaves.
+    throw refuse();
+  }
+  if (!['HEAD', 'gitdir', 'commondir', 'index'].every(file => files.has(file))) throw refuse();
+  return stamps.join('\0');
+}
+
+const HISTORY_BYTES = 4 * 1024 * 1024;
+const HISTORY_BATCH = 200;
+const OBJECT_ID = '([0-9a-f]{64}|[0-9a-f]{40})';
+/** The line format of each registration file that names commits. */
+const historyFiles = {
+  reflog: ['logs/HEAD', new RegExp(`^${OBJECT_ID} ${OBJECT_ID} `)],
+  previous: ['ORIG_HEAD', new RegExp(`^${OBJECT_ID}$`)],
+  fetched: ['FETCH_HEAD', new RegExp(`^${OBJECT_ID}\\t`)],
+} as const;
+
+/** The commits one of those files names. Throws unless every line of it was read and understood. */
+async function registrationCommits(worktrees: string, id: string, [name, format]: readonly [string, RegExp]): Promise<string[]> {
+  const file = await readOnlyWorktreeFile(worktrees, `${id}/${name}`, HISTORY_BYTES, { strictMissing: true });
+  if (file.state === 'missing') return [];
+  if (file.state !== 'ok') throw new MissingWorktreeRefusal(missingHistoryReview);
+  // Names and messages may be in any encoding; only the leading object ids are read.
+  const lines = file.bytes.toString('latin1').split('\n');
+  if (lines.pop() !== '') throw new MissingWorktreeRefusal(missingHistoryReview);
+  return lines.flatMap(line => {
+    const match = format.exec(line);
+    if (!match) throw new MissingWorktreeRefusal(missingHistoryReview);
+    return match.slice(1).filter(oid => !/^0+$/.test(oid));
+  });
+}
+
+/** Throws unless every one of these commits is still reachable from the refs that `kept` names. */
+async function assertCommitsKept(gitRoot: string, commits: string[], kept: string[]): Promise<void> {
+  const ids = [...new Set(commits)];
+  for (let start = 0; start < ids.length; start += HISTORY_BATCH) {
+    const lost = await execGitFileAsync(['--no-replace-objects', 'rev-list', '--max-count=1', ...ids.slice(start, start + HISTORY_BATCH),
+      '--not', ...kept, '--'], gitRoot);
+    if (lost.trim()) throw new MissingWorktreeRefusal(missingHistoryReview);
+  }
+}
 
 /**
  * What a check made before a delete may also allow for. The delete itself passes nothing: it runs after
@@ -461,11 +535,7 @@ async function inspectMissingWorktree(
   const adminSnapshot = () => {
     assertAdmin();
     if (lstatSync(path.join(adminDir, 'locked'), { throwIfNoEntry: false })) throw new MissingWorktreeRefusal(missingRegistrationReview);
-    return ['HEAD', 'gitdir', 'commondir', 'index'].map(file => {
-      const stat = lstatSync(path.join(adminDir, file), { bigint: true });
-      if (!stat.isFile()) throw new MissingWorktreeRefusal(missingRegistrationReview);
-      return `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.mtimeNs}:${stat.size}`;
-    }).join('/');
+    return adminInventory(adminDir);
   };
   const checkIndex = async () => {
     const before = adminSnapshot();
@@ -490,6 +560,25 @@ async function inspectMissingWorktree(
       throw new MissingWorktreeRefusal(missingIndexReview);
     }
   };
+  // Removing the registration also drops its reflog and the other records of where its HEAD has been.
+  const checkHistory = async (expected: string | undefined) => {
+    try {
+      const remotes = (await execGitFileAsync(['remote'], gitRoot)).trim();
+      const branches = [...[branch, ...alsoDeletedBranches].map(name => `--exclude=${name}`), '--branches'];
+      // Commits held by this repository are judged as the branch's are: pushed, or without a remote on a branch that stays.
+      await assertCommitsKept(gitRoot, [
+        ...await registrationCommits(worktrees, id, historyFiles.reflog),
+        ...await registrationCommits(worktrees, id, historyFiles.previous),
+      ], remotes ? ['--remotes'] : branches);
+      // A fetch record names what another repository held, so any ref that stays may be what keeps it.
+      await assertCommitsKept(gitRoot, await registrationCommits(worktrees, id, historyFiles.fetched), ['--tags', '--remotes', ...branches]);
+      if (expected !== adminSnapshot()) throw new MissingWorktreeRefusal(missingHistoryReview);
+    } catch {
+      // A retired authority is reported as itself. Other errors can name paths or quote Git.
+      assertCurrent();
+      throw new MissingWorktreeRefusal(missingHistoryReview);
+    }
+  };
   const assertNoAdmin = () => {
     if (lstatSync(adminDir, { throwIfNoEntry: false })) throw new MissingWorktreeRefusal(missingRegistrationReview);
   };
@@ -497,13 +586,17 @@ async function inspectMissingWorktree(
   if (!registration) assertNoAdmin();
   const loss = unproven ? null : await commitsLostWith(agent, gitRoot, false, alsoDeletedBranches);
   if ((registration && !loss) || loss?.commits.length) throw new MissingWorktreeRefusal(missingCommitsReview);
+  if (registration) await checkHistory(snapshot);
   await review();
   await assertRepository();
   if (JSON.stringify(registration) !== JSON.stringify(await readRegistration())) {
     throw new MissingWorktreeRefusal(missingRegistrationReview);
   }
   assertCurrent();
-  return { unproven, gitRoot, loss, registration, snapshot, checkIndex, adminSnapshot, readRegistration, assertNoAdmin, assertCurrent, assertRepository };
+  return {
+    unproven, gitRoot, loss, registration, snapshot, checkIndex, checkHistory, adminSnapshot, readRegistration, assertNoAdmin,
+    assertCurrent, assertRepository,
+  };
 }
 
 /** Delete what a missing folder left in Git: its registration and, only with proof of ownership, its branch. */
@@ -511,11 +604,13 @@ async function removeMissingWorktree(
   projectPath: string, selectedProject: string, agent: DurableAgentConfig, worktreePath: string, branch: string,
 ): Promise<NonNullable<DeleteResult['branch']> | undefined> {
   const {
-    unproven, gitRoot, loss, registration, snapshot, checkIndex, adminSnapshot, readRegistration, assertNoAdmin, assertCurrent, assertRepository,
+    unproven, gitRoot, loss, registration, snapshot, checkIndex, checkHistory, adminSnapshot, readRegistration, assertNoAdmin,
+    assertCurrent, assertRepository,
   } = await inspectMissingWorktree(selectedProject, agent, worktreePath, branch, () => assertDeleteReview(projectPath, agent.id));
   if (registration) {
     noteDeleteReviewEffect();
     await assertRepository();
+    await checkHistory(snapshot);
     if (snapshot !== await checkIndex() || snapshot !== adminSnapshot()) throw new MissingWorktreeRefusal(missingRegistrationReview);
     assertCurrent();
     try {
@@ -683,30 +778,24 @@ async function removeAgentWorktreeFiles(
     noteDeleteReviewEffect();
     if (patch) patch.removalAttempted = true;
     try {
+      // One --force: Git still refuses a locked worktree.
       await stepUnderFlow('clubhouse.git.worktree_remove', () => execGitFileAsync(['worktree', 'remove', '--force', '--', worktreePath], gitRoot));
-    } catch (err) {
-      logFailure('core:agent-config', 'Git worktree removal failed, will clean up manually', err, { agentId, worktreePath });
+    } catch (error) {
+      // A retired authority is reported as itself.
+      assertHandoffControlAuthority();
+      assertRemoteManagementAuthority();
+      // Git's refusal is final for this attempt: the branch and record stay. Its text names paths.
+      const code = (error as { code?: unknown } | null)?.code;
+      appLog('core:agent-config', 'warn', 'Git did not remove an agent worktree', { meta: { agentId, code } });
+      throw new Error(gitRemovalRefused);
     }
   }
 
-  // Remove the folder if it is still there. A failure (EBUSY on Windows)
-  // throws before the branch goes, so a half-removed agent keeps its branch.
-  if (kind === 'git' && await pathExists(worktreePath)) {
-    await assertDeleteReview(projectPath, agentId);
-    // If Git removed the link but left content, stop. The remaining folder
-    // no longer has verified worktree identity.
-    await patch?.beforeRemoval();
-    if (await agentFolderKind(projectPath, agent) !== 'git') throw new Error('Git left a residual agent folder. Review its contents before retrying.');
-    await assertSameWorktree(witness, worktreePath, { folderOnly: true });
-    noteDeleteReviewEffect();
-    assertRemoteManagementAuthority();
-    if (patch) patch.removalAttempted = true;
-    await fsp.rm(worktreePath, { recursive: true, force: true });
-  }
+  // A linked checkout is never deleted by hand: what is still here, left behind or put there since, needs review.
   if (await orIfMissing(fsp.lstat(worktreePath), null)) {
     throw new Error(kind === 'missing'
       ? 'The agent folder appeared during removal. Review it again.'
-      : 'The worktree still exists after removal. Review its contents before retrying.');
+      : 'The worktree still exists after removal. Review its contents before retrying, or choose Leave files.');
   }
   if (patch) patch.worktreeRemoved = true;
 

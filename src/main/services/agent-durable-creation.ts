@@ -283,7 +283,7 @@ async function mutateAgentRecord(
   scope?.assertFilesystem();
   assertAgentMutationAuthority();
   if (persistence) persistence.check();
-  const before = scope || persistence ? cloneAgent(agent) : undefined;
+  const before = scope || persistence || writePrecondition ? cloneAgent(agent) : undefined;
   fn(agent);
   await writeCreationMutation(projectPath, agents, agent, before, { deferFlush: activeCreations.get(agentId)?.deferWritesUntilReady, writePrecondition, persistence });
   if (flush) await flushAgentConfig(projectPath);
@@ -647,7 +647,8 @@ export async function beginDurableCreation(
   const snapshot = cloneAgent(config);
   // Started here, never left to the caller, so a reservation cannot leak.
   const done = runDurableCreation(projectPath, snapshot, plan, active, options,
-    !!plan?.gitRepoPath || agents.some(agent => !!(agent.branchStartSha || agent.createdFromCommit)), storage, targetStorage, checkStorage).finally(release);
+    !!plan?.gitRepoPath || agents.some(agent => !agent.disposedAt && !!(agent.branchStartSha || agent.createdFromCommit)),
+    storage, targetStorage, checkStorage).finally(release);
   // A caller that only wants the id need not handle `done`; failures are logged and reported as events.
   done.catch(() => { /* telemetry-exempt: reported by the creation itself */ });
   return { config: snapshot, done };
@@ -827,8 +828,8 @@ async function runDurableCreation(
     if (ownsFolder && plan) storage?.read(plan.wtPath);
   };
   /** Update the record; a missing record means it was removed mid-create. */
-  const update = async (fn: (agent: DurableAgentConfig) => void, flush = false, writePrecondition?: AgentConfigWritePrecondition) => {
-    const updated = await mutateAgentRecord(projectPath, id, fn, writePrecondition ? { flush, writePrecondition } : { flush });
+  const update = async (fn: (agent: DurableAgentConfig) => void, flush = false) => {
+    const updated = await mutateAgentRecord(projectPath, id, fn, { flush });
     if (!updated) throw new DurableCreationCancelledError();
     return updated;
   };
@@ -1052,8 +1053,14 @@ async function runDurableCreation(
     emit('config_injected', await reachStage('config_injected'));
 
     checkCancelled();
-    // Flushed when a worktree was made, so a quit right after ready is not mistaken for an interrupted creation.
-    const ready = await update((agent) => { delete agent.creation; }, !!plan, options.writePrecondition);
+    // Own the ready mutation through persistence. If admission or the primary
+    // write fails, cleanup needs the original creating record, including its
+    // folder claim. Keep the ordinary debounced path for unguarded, folderless agents.
+    const ready = await mutateAgentRecord(projectPath, id, agent => { delete agent.creation; }, {
+      writePrecondition: options.writePrecondition,
+      persistence: plan ? { prepare: async () => checkRecordWrite(), check: checkRecordWrite } : undefined,
+    });
+    if (!ready) throw new DurableCreationCancelledError();
     emit('ready', ready);
     return ready;
   } catch (err) {

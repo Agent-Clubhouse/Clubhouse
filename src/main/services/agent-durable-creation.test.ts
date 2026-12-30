@@ -463,6 +463,33 @@ describe('commit fences and write ownership', () => {
     expect(writes.map(call => !!call[2])).toEqual([false, false, false, true, true, true]);
   });
 
+  it('restores the creation claim if the ready write itself refuses admission', async () => {
+    let refused = false;
+    const committed = vi.fn();
+    const handle = await beginDurableCreation(project, request, {
+      emitEvents: true,
+      writePrecondition: {
+        check: () => {
+          if (entry().agents.some(record => !record.creation)) refused = true;
+          if (refused) throw new Error('ready admission refused');
+        },
+        committed,
+      },
+    });
+    await expect(handle.done).rejects.toThrow('Cleanup was incomplete');
+    expect(refused).toBe(true);
+    expect(committed).not.toHaveBeenCalled();
+    const retained = {
+      worktreePath: worktree('Pilot'), branchStartSha: sha,
+      creation: { state: 'failed', cleanupPending: true, folderOwned: true, folderIdentity: '1:2:3' },
+    };
+    expect(entry().agents[0]).toMatchObject(retained);
+    expect(flushed.at(-1)?.[0]).toMatchObject(retained);
+    expect(events.some(event => event.stage === 'ready')).toBe(false);
+    expect(events.at(-1)?.stage).toBe('failed');
+    expect(deleteAgentBranch).not.toHaveBeenCalled();
+  });
+
   it('honors a revoked precondition between base probing and branch creation', async () => {
     let revoked = false;
     const check = () => { if (revoked) throw new Error('revoked'); };
@@ -677,6 +704,28 @@ describe('Git fallbacks', () => {
     expect(ready).toHaveProperty('worktreePath', worktree('Pilot'));
     expect(git).not.toHaveBeenCalled();
     expect(probeGitRepo).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows a plain project when only disposed helpers remember a checkout', async () => {
+    seed(project, agent('old', {
+      name: 'Retired helper', parentAgentId: 'past-parent', branchStartSha: sha, createdFromCommit: sha, disposedAt: createdAt,
+    }));
+    vi.mocked(probeGitRepo).mockResolvedValue({ inside: false });
+    const ready = await (await beginDurableCreation(project, request)).done;
+    expect(ready).not.toHaveProperty('branch');
+    expect(ready.worktreePath).toBe(worktree('Pilot'));
+    expect(probeGitRepo).toHaveBeenCalledOnce();
+    expect(git).not.toHaveBeenCalled();
+    expect(entry().agentsById.get('old')?.disposedAt).toBe(createdAt);
+  });
+
+  it.each(['branchStartSha', 'createdFromCommit'])('still requires Git for a live record with %s', async field => {
+    seed(project, agent('other', { name: 'Other', [field]: sha }));
+    vi.mocked(probeGitRepo).mockResolvedValue({ inside: false });
+    await expect((await beginDurableCreation(project, request)).done).rejects.toThrow('could not find the expected checkout');
+    expect(probeGitRepo).toHaveBeenCalledTimes(2);
+    expect(git).not.toHaveBeenCalled();
+    expect(entry().agents.map(record => record.id)).toEqual(['other']);
   });
 
   it('retries a failed probe exactly once and refuses fallback', async () => {

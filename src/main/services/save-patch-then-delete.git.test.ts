@@ -196,11 +196,13 @@ describe('deleting after the patch is saved', () => {
     expect(read(patch)).toContain('+while open');
   });
 
-  it('removes the folder itself when git could not remove any of it', async () => {
+  it('keeps the patch, record, folder and branch if Git refuses removal', async () => {
     write('new.txt', 'new\n');
     m.removal = async () => { throw new Error('git could not remove it'); };
-    expect(await deleteFromDialog()).toMatchObject({ ok: true, deleted: true });
-    expect(fs.existsSync(wt)).toBe(false);
+    const result = await deleteFromDialog();
+    await expectKept(result, 'The worktree was not removed completely');
+    expect(result.message).toContain('is complete');
+    expect(read(path.join(wt, 'new.txt'))).toBe('new\n');
     expect(read(patch)).toContain('+new');
   });
 

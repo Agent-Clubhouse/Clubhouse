@@ -156,7 +156,14 @@ export async function agentFolderKind(projectPath: string, agent: DurableAgentCo
   if (!link || !worktrees || path.dirname(gitDir) !== worktrees || !metadata?.read(gitDir)) {
     throw new Error('The folder’s Git link does not match a worktree of the project. Leave files to preserve it.');
   }
-  const back = await readOnlyWorktreeFile(worktrees, `${path.basename(gitDir)}/gitdir`, 4096, { strictMissing: true });
+  // The backlink identifies the checkout. The second pointer determines
+  // which repository Git will use when a command starts in that checkout.
+  const [back, shared] = await Promise.all(['gitdir', 'commondir'].map(file =>
+    readOnlyWorktreeFile(worktrees, `${path.basename(gitDir)}/${file}`, 4096, { strictMissing: true })));
+  const pointer = shared.state === 'ok' ? shared.bytes.toString('utf8').replace(/\r?\n$/, '') : '';
+  if (pointer !== '../..' && pointer !== path.join('..', '..')) {
+    throw new Error('The folder’s Git link could not be verified. Leave files to preserve it.');
+  }
   const backlink = back.state === 'ok' ? path.resolve(gitDir, back.bytes.toString('utf8').trimEnd()) : '';
   const repoRelative = descendant(repository.canonical, physical);
   const selectedBacklink = repoRelative === undefined ? '' : path.join(path.resolve(repo), repoRelative, '.git');
@@ -166,6 +173,9 @@ export async function agentFolderKind(projectPath: string, agent: DurableAgentCo
     || !sameSnapshot(storage.read(wt), folder)
     || !sameSnapshot(directoryStat(path.join(physical, '.git')), marker)) {
     throw new Error('The folder’s Git link could not be verified. Leave files to preserve it.');
+  }
+  if (directoryStat(path.join(gitDir, 'locked'))) {
+    throw new Error('The locked worktree was preserved. Review its lock in Git before retrying, or choose Leave files.');
   }
   return 'git';
 }

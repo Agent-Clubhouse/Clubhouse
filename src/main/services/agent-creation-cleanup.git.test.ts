@@ -7,11 +7,15 @@ import { removeTestTempDir } from '../../../test/temp-dir';
 import type { DurableAgentConfig, DurableCreationEvent } from '../../shared/types';
 import { cancelDurableCreation, onDurableCreationEvent, startDurableCreation } from './agent-creation';
 import { clearAgentConfigCache, deleteDurable, deleteUnregister, flushAgentConfig } from './agent-config';
+import { captureCreatedCheckout, captureCreationBranch, pinCreationRepository, removeCreatedCheckout } from './agent-durable-creation-cleanup';
+import { agentFolderIdentity, pinAgentStorage } from './agent-folder-review';
 import { projectGitEnv } from './project-git-env';
 
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => path.join(root, 'home', '.clubhouse-test') }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./log-failure', () => ({ logFailure: vi.fn() }));
+
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
 const params = { name: 'candidate', color: 'blue' };
 const branch = 'candidate/standby';
@@ -20,6 +24,7 @@ const setupError = 'fixture setup failed';
 let root: string;
 let project: string;
 let checkout: string;
+let common: string;
 let start: string;
 let originalRegistrations: string;
 let unsubscribe: () => void;
@@ -44,6 +49,7 @@ beforeEach(() => {
   vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
   vi.stubEnv('GIT_CONFIG_GLOBAL', path.join(home, 'gitconfig'));
   project = path.join(root, 'project');
+  common = path.join(project, '.git');
   checkout = path.join(project, '.clubhouse', 'agents', params.name);
   fs.mkdirSync(project);
   git('init', '-q', '-b', 'main');
@@ -84,7 +90,7 @@ async function failAfterAdd(change: () => void = () => {}) {
 
 function expectCheckoutRemoved() {
   expect(fs.existsSync(checkout)).toBe(false);
-  expect(fs.existsSync(path.join(project, '.git', 'worktrees', params.name))).toBe(false);
+  expect(fs.existsSync(path.join(common, 'worktrees', params.name))).toBe(false);
   expect(registrations()).toBe(originalRegistrations);
   expect(git('rev-parse', 'HEAD').trim()).toBe(start);
 }
@@ -242,5 +248,206 @@ describe('creation rollback of a real linked checkout', () => {
     expect(diskAgents(moved)[0].creation?.state).toBe('creating');
     expect(fs.readFileSync(path.join(moved, 'agents', params.name, 'tracked.txt'), 'utf8')).toBe('initial content\n');
     expect(git('show-ref', '--verify', ref)).toContain(ref);
+  });
+});
+
+/** Select the project a different way; `top` and `gitDir` are what Git itself uses for it. */
+type Layout = () => { top: string; gitDir: string };
+
+const select = (folder: string) => {
+  project = folder;
+  checkout = path.join(project, '.clubhouse', 'agents', params.name);
+  originalRegistrations = registrations();
+};
+
+function linkedWorktree(below = ''): ReturnType<Layout> {
+  const top = path.join(root, 'linked');
+  git('worktree', 'add', '-q', '-b', 'selected', '--', top);
+  const gitDir = path.join(common, 'worktrees', 'linked');
+  select(path.join(top, below));
+  return { top, gitDir };
+}
+
+function separateGitDirectory(below = ''): ReturnType<Layout> {
+  const top = project;
+  common = path.join(root, 'store.git');
+  git('init', '-q', `--separate-git-dir=${common}`);
+  select(path.join(top, below));
+  return { top, gitDir: common };
+}
+
+const layouts: ReadonlyArray<readonly [string, Layout]> = [
+  ['the Git root', () => ({ top: project, gitDir: common })],
+  ['a folder below the Git root', () => {
+    const top = project;
+    select(path.join(top, 'nested'));
+    return { top, gitDir: common };
+  }],
+  ['a linked worktree', () => linkedWorktree()],
+  ['a folder below a linked worktree', () => linkedWorktree('nested')],
+  ['a separate Git directory', () => separateGitDirectory()],
+  ['a folder below a separate Git directory work tree', () => separateGitDirectory('nested')],
+  ['a separate Git directory that names its work tree', () => {
+    const layout = separateGitDirectory();
+    git('config', 'core.worktree', layout.top);
+    return layout;
+  }],
+];
+
+function pinProject() {
+  const storage = pinAgentStorage(project);
+  return pinCreationRepository(storage.canonical, storage);
+}
+
+/** Drive the evidence directly, so a test controls what changes between each capture. */
+function addCapturedCheckout(prepare: (admin: string) => void = () => {}) {
+  const repository = pinProject()!;
+  expect(repository).toBeDefined();
+  git('branch', '--no-track', '--', branch, start);
+  const captured = captureCreationBranch(repository, branch, start);
+  fs.mkdirSync(path.dirname(checkout), { recursive: true });
+  git('worktree', 'add', '-q', '--', checkout, branch);
+  prepare(path.join(common, 'worktrees', params.name));
+  return captureCreatedCheckout(repository, checkout, agentFolderIdentity(checkout)!, captured);
+}
+
+function expectHeld() {
+  expect(fs.existsSync(tracked())).toBe(true);
+  expect(registrations()).toContain(registeredCheckout());
+  expect(git('show-ref', '--verify', ref)).toContain(ref);
+  expect(diskAgents()[0]).toMatchObject({ worktreePath: checkout, branch, creation: { state: 'failed', cleanupPending: true } });
+}
+
+describe.each(layouts)('creation rollback for %s', (_layout, arrange) => {
+  let layout: ReturnType<Layout>;
+  beforeEach(() => { layout = arrange(); });
+
+  it('pins the locations Git itself reports', () => {
+    expect(pinProject()).toMatchObject({ root: project, top: layout.top, gitDir: layout.gitDir, common });
+  });
+
+  it('removes a pristine checkout and its new branch after a required setup failure', async () => {
+    let added = false;
+    await failAfterAdd(() => { added = fs.existsSync(tracked()) && registrations().includes(registeredCheckout()); });
+    expect(added).toBe(true);
+    expectCheckoutRemoved();
+    expect(() => git('show-ref', '--verify', ref)).toThrow();
+    expect(diskAgents()[0].creation?.cleanupPending).toBeUndefined();
+    expect(diskAgents()[0].worktreePath).toBeUndefined();
+  });
+
+  it('removes a pristine checkout after cancellation and frees the folder and branch', async () => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const started = await startDurableCreation(project, params, { inject: async () => { enter(); await gate; } });
+    let cancelled: Promise<boolean> | undefined;
+    try {
+      await Promise.race([entered, started.done.then(() => { throw new Error('Creation ended before injection'); })]);
+      cancelled = cancelDurableCreation(project, started.agentId);
+    } finally {
+      release();
+    }
+    await expect(cancelled).resolves.toBe(true);
+    expect(await started.done).toBe('cancelled');
+    expectCheckoutRemoved();
+    expect(() => git('show-ref', '--verify', ref)).toThrow();
+    expect(diskAgents()).toEqual([]);
+  });
+
+  it('holds a checkout with an ignored file', async () => {
+    const ignored = () => path.join(checkout, 'ignored.cache');
+    await failAfterAdd(() => { fs.writeFileSync(ignored(), 'ignored local work'); });
+    expect(fs.readFileSync(ignored(), 'utf8')).toBe('ignored local work');
+    expectHeld();
+  });
+
+  it('holds a checkout whose branch tip moved', async () => {
+    await failAfterAdd(() => { git('-C', checkout, 'commit', '--allow-empty', '-qm', 'Local commit'); });
+    expect(git('rev-parse', ref).trim()).not.toBe(start);
+    expectHeld();
+  });
+
+  it('accepts an empty refs folder in the checkout registration', async () => {
+    const captured = addCapturedCheckout(admin => fs.mkdirSync(path.join(admin, 'refs'), { recursive: true }));
+    await removeCreatedCheckout(captured, () => {});
+    expectCheckoutRemoved();
+  });
+});
+
+describe('creation rollback when Git locations change after capture', () => {
+  const rewrite = (file: string, content = fs.readFileSync(file, 'utf8')) => {
+    fs.chmodSync(file, 0o600);
+    fs.rmSync(file);
+    fs.writeFileSync(file, content);
+  };
+
+  it.each([
+    ['a nearer Git entry below the root', () => {
+      select(path.join(project, 'nested'));
+      return () => { fs.mkdirSync(path.join(project, '.git')); };
+    }],
+    ['a replaced project marker of a linked worktree', () => {
+      linkedWorktree();
+      return () => rewrite(path.join(project, '.git'));
+    }],
+    ['a replaced common pointer that resolves to the same place', () => {
+      const { gitDir } = linkedWorktree();
+      return () => rewrite(path.join(gitDir, 'commondir'), `${common}\n`);
+    }],
+    ['a replaced back pointer', () => {
+      const { gitDir } = linkedWorktree();
+      return () => rewrite(path.join(gitDir, 'gitdir'));
+    }],
+    ['a replaced marker of a separate Git directory', () => {
+      separateGitDirectory();
+      return () => rewrite(path.join(project, '.git'));
+    }],
+    ['a new common pointer in a separate Git directory', () => {
+      separateGitDirectory();
+      return () => fs.writeFileSync(path.join(common, 'commondir'), '.\n');
+    }],
+    ['a redirected work tree setting', () => {
+      separateGitDirectory();
+      return () => { git('config', 'core.worktree', path.join(root, 'elsewhere')); };
+    }],
+  ] as const)('refuses removal after %s', async (_description, arrange) => {
+    const change = arrange();
+    const captured = addCapturedCheckout();
+    change();
+    await expect(removeCreatedCheckout(captured, () => {})).rejects.toThrow(/could not be verified|not a trusted directory/);
+    expect(fs.readFileSync(tracked(), 'utf8')).toBe('initial content\n');
+    expect(fs.existsSync(path.join(common, 'worktrees', params.name, 'HEAD'))).toBe(true);
+  });
+
+  it('holds the checkout when the project marker is replaced during setup', async () => {
+    linkedWorktree();
+    await failAfterAdd(() => rewrite(path.join(project, '.git')));
+    expectHeld();
+  });
+
+  it('holds an ordinary repository that names its own work tree', async () => {
+    git('config', 'core.worktree', project);
+    await failAfterAdd();
+    expectHeld();
+  });
+
+  it('gives no evidence for a submodule-style Git directory', () => {
+    const modules = path.join(root, 'super', '.git', 'modules');
+    fs.mkdirSync(modules, { recursive: true });
+    git('init', '-q', `--separate-git-dir=${path.join(modules, 'store')}`);
+    expect(pinProject()).toBeUndefined();
+  });
+});
+
+// Removal compares the files with the committed bytes, so converted line endings are never taken as unchanged.
+describe('creation rollback with global line-ending conversion', () => {
+  it('holds the converted checkout for an explicit retry', async () => {
+    git('config', '--unset', 'core.autocrlf');
+    git('config', '--global', 'core.autocrlf', 'true');
+    await failAfterAdd();
+    expect(fs.readFileSync(tracked(), 'utf8')).toBe('initial content\r\n');
+    expectHeld();
   });
 });

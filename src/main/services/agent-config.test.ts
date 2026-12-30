@@ -929,7 +929,7 @@ describe('deleteDurable', () => {
     });
   });
 
-  it('continues if git commands fail', async () => {
+  it('keeps the linked folder and branch if Git refuses removal', async () => {
     const agents = [{ id: 'durable_fail', name: 'fail', color: 'indigo', branch: 'fail/standby', worktreePath: '/test/wt', createdAt: '2024-01-01' }];
     vi.mocked(pathExists).mockImplementation(async (p: any) => {
       const s = String(p);
@@ -945,10 +945,12 @@ describe('deleteDurable', () => {
       return {} as any;
     });
 
-    await expect(deleteDurable(PROJECT_PATH, 'durable_fail')).resolves.toBeUndefined();
+    await expect(deleteDurable(PROJECT_PATH, 'durable_fail')).rejects.toThrow('Git did not remove the agent worktree');
+    expect(fsp.rm).not.toHaveBeenCalled();
+    expect(vi.mocked(execFile).mock.calls.some((c) => c[1][0] === 'branch')).toBe(false);
   });
 
-  it('rm if worktree still exists after git', async () => {
+  it('leaves a remaining folder in place after Git reports success', async () => {
     const agents = [{ id: 'durable_rm', name: 'rm', color: 'indigo', branch: 'rm/standby', worktreePath: '/test/wt', createdAt: '2024-01-01' }];
     vi.mocked(pathExists).mockImplementation(async (p: any) => {
       const s = String(p);
@@ -966,8 +968,18 @@ describe('deleteDurable', () => {
       return {} as any;
     });
 
-    await deleteDurable(PROJECT_PATH, 'durable_rm');
-    expect(vi.mocked(fsp.rm)).toHaveBeenCalledWith('/test/wt', { recursive: true, force: true });
+    const lstat = vi.mocked(fsp.lstat).getMockImplementation()!;
+    vi.mocked(fsp.lstat).mockImplementation((async (...args: Parameters<typeof lstat>) => {
+      if (String(args[0]) === '/test/wt') return { isDirectory: () => true };
+      return lstat(...args);
+    }) as typeof lstat);
+    try {
+      await expect(deleteDurable(PROJECT_PATH, 'durable_rm')).rejects.toThrow('worktree still exists');
+      expect(fsp.rm).not.toHaveBeenCalled();
+      expect(vi.mocked(execFile).mock.calls.some((c) => c[1][0] === 'branch')).toBe(false);
+    } finally {
+      vi.mocked(fsp.lstat).mockImplementation(lstat);
+    }
   });
 
   it('no-op for unknown agentId', async () => {

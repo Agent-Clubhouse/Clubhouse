@@ -1146,3 +1146,227 @@ describe('with a Git that cannot list worktrees with NUL fields', () => {
     expectBranch();
   });
 });
+
+describe('a present checkout that is not removed', () => {
+  const refused = 'Git did not remove the agent worktree';
+  const removal = () => `worktree remove --force -- ${checkout}`;
+  const failure = () => removeAgentWorktree(project, agent).then(() => '', (error: Error) => error.message);
+
+  it('keeps a locked checkout, its registration and its work, then removes it once unlocked', async () => {
+    const draft = path.join(checkout, 'draft.txt');
+    fs.writeFileSync(draft, 'keep');
+    git('worktree', 'lock', '--reason', 'Fixture lock', '--', checkout);
+    const before = registrations();
+
+    const message = await failure();
+
+    expect(message).toMatch(/lock/i);
+    expect(message).not.toContain(root);
+    expect(fs.readFileSync(draft, 'utf8')).toBe('keep');
+    expect(fs.readFileSync(path.join(checkout, 'tracked.txt'), 'utf8')).toBe('original');
+    expect(registrations()).toBe(before);
+    expectBranch();
+
+    git('worktree', 'unlock', '--', checkout);
+    await expect(removeAgentWorktree(project, agent)).resolves.toEqual({ status: 'removed' });
+    expect(fs.existsSync(checkout)).toBe(false);
+    expect(registrations()).not.toContain(registrationPath(checkout));
+  });
+
+  it('keeps the branch when Git fails after the folder is gone, and finishes on the next attempt', async () => {
+    gitSeam.intercept = async (command, run) => {
+      if (command !== removal()) return run();
+      removeTestTempDirSync(checkout);
+      throw new Error(`fatal: ${root}`);
+    };
+
+    const message = await failure();
+
+    expect(message).toContain(refused);
+    expect(message).not.toContain(root);
+    expect(registrations()).toContain(registrationPath(checkout));
+    expectBranch();
+
+    gitSeam.intercept = undefined;
+    await expect(removeAgentWorktree(project, agent)).resolves.toEqual({ status: 'removed' });
+    expect(registrations()).not.toContain(registrationPath(checkout));
+  });
+
+  it('keeps what stands at the path after a Git removal that succeeded', async () => {
+    const replacement = path.join(checkout, 'replacement.txt');
+    gitSeam.intercept = async (command, run) => {
+      const out = await run();
+      if (command === removal()) {
+        fs.mkdirSync(checkout);
+        fs.writeFileSync(replacement, 'keep');
+      }
+      return out;
+    };
+
+    expect(await failure()).toContain('still exists after removal');
+
+    expect(fs.readFileSync(replacement, 'utf8')).toBe('keep');
+    expectBranch();
+  });
+});
+
+describe('what only a missing checkout\'s registration holds', () => {
+  const held = 'holds Git history or state';
+  const admin = () => path.join(project, '.git', 'worktrees', 'helper');
+  const start = () => agent.branchStartSha!;
+  /** A commit that no ref holds. */
+  const loneCommit = () => git('commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'Only here').trim();
+  const contents = () => (fs.readdirSync(admin(), { recursive: true }) as string[]).sort();
+
+  async function expectHeld() {
+    const before = registrations();
+    const kept = contents();
+    expect((await statusOf(agent)).checkError).toContain(held);
+    await expect(assertAgentFolderRemovalReady(project, agent)).rejects.toThrow(held);
+    const message = await removeAgentWorktree(project, agent, null).then(() => '', (error: Error) => error.message);
+    expect(message).toContain(held);
+    expect(message).not.toContain(root);
+    expect(registrations()).toBe(before);
+    expect(contents()).toEqual(kept);
+    expectBranch();
+  }
+
+  async function expectRemoved() {
+    expect((await statusOf(agent)).checkError).toBeUndefined();
+    await expect(removeAgentWorktree(project, agent, null)).resolves.toEqual({ status: 'removed' });
+    expect(registrations()).not.toContain(registrationPath(checkout));
+    expect(fs.existsSync(admin())).toBe(false);
+  }
+
+  /** The branch is back at its start, so only the reflog and ORIG_HEAD still name the commit. */
+  function resetAwayACommit(): string {
+    const lost = commitInCheckout('Reset away');
+    git('-C', checkout, 'reset', '-q', '--hard', start());
+    removeTestTempDirSync(checkout);
+    return lost;
+  }
+
+  it.each(['with ORIG_HEAD', 'in the reflog alone'])('holds a commit %s until a branch keeps it', async where => {
+    const lost = resetAwayACommit();
+    if (where === 'in the reflog alone') fs.rmSync(path.join(admin(), 'ORIG_HEAD'));
+
+    await expectHeld();
+
+    git('branch', 'saved', lost);
+    await expectRemoved();
+  });
+
+  it('holds a commit that only ORIG_HEAD names', async () => {
+    removeTestTempDirSync(checkout);
+    const lost = loneCommit();
+    fs.writeFileSync(path.join(admin(), 'ORIG_HEAD'), `${lost}\n`);
+
+    await expectHeld();
+
+    git('branch', 'saved', lost);
+    await expectRemoved();
+  });
+
+  it('holds a fetched commit that no ref keeps, and accepts one a tag keeps', async () => {
+    removeTestTempDirSync(checkout);
+    const fetched = loneCommit();
+    fs.writeFileSync(path.join(admin(), 'FETCH_HEAD'), `${fetched}\t\tbranch 'topic' of elsewhere\n`);
+
+    await expectHeld();
+
+    git('tag', 'kept', fetched);
+    await expectRemoved();
+  });
+
+  /** Adds one entry to the registration and returns how to take it away again. */
+  function added(name: string, write: (file: string) => void): () => void {
+    const file = path.join(admin(), name);
+    write(file);
+    return () => fs.rmSync(file, { recursive: true });
+  }
+
+  it.each<[string, () => () => void]>([
+    ['a ref of its own', () => {
+      git('-C', checkout, 'update-ref', 'refs/worktree/keep', start());
+      return () => fs.rmSync(path.join(admin(), 'refs', 'worktree', 'keep'));
+    }],
+    ['a merge under way', () => added('MERGE_HEAD', file => fs.writeFileSync(file, `${start()}\n`))],
+    ['a rebase under way', () => added('rebase-merge', dir => fs.mkdirSync(dir))],
+    ['a submodule repository', () => added('modules', dir => fs.mkdirSync(path.join(dir, 'library'), { recursive: true }))],
+    ['an unknown file', () => added('notes', file => fs.writeFileSync(file, 'keep'))],
+    ['a reflog with an unreadable line', () => {
+      const file = path.join(admin(), 'logs', 'HEAD');
+      const original = fs.readFileSync(file);
+      fs.appendFileSync(file, 'not a reflog line\n');
+      return () => fs.writeFileSync(file, original);
+    }],
+  ])('holds %s', async (_name, arrange) => {
+    const undo = arrange();
+    removeTestTempDirSync(checkout);
+
+    await expectHeld();
+
+    undo();
+    await expectRemoved();
+  });
+
+  // File symlinks need extra privileges on Windows.
+  it.skipIf(process.platform === 'win32')('does not follow a linked history file', async () => {
+    removeTestTempDirSync(checkout);
+    const file = path.join(admin(), 'ORIG_HEAD');
+    fs.renameSync(file, path.join(root, 'elsewhere'));
+    fs.symlinkSync(path.join(root, 'elsewhere'), file);
+
+    await expectHeld();
+  });
+
+  it('holds state that appears after the checks, just before removal', async () => {
+    removeTestTempDirSync(checkout);
+    const before = registrations();
+    const appear = () => fs.writeFileSync(path.join(admin(), 'MERGE_HEAD'), `${start()}\n`);
+
+    await expect(withDeleteReview(async () => {}, () => removeAgentWorktree(project, agent, null), appear)).rejects.toThrow(held);
+
+    expect(registrations()).toBe(before);
+    expectBranch();
+  });
+
+  it('removes a registration with ordinary history, fetch records and empty folders', async () => {
+    const tip = commitInCheckout('Merged work');
+    git('merge', '-q', '--ff-only', branch);
+    git('-C', checkout, 'fetch', '-q', '.', 'main');
+    fs.mkdirSync(path.join(admin(), 'refs', 'worktree'), { recursive: true });
+    fs.mkdirSync(path.join(admin(), 'logs', 'refs'), { recursive: true });
+    for (const name of ['COMMIT_EDITMSG', 'FETCH_HEAD', 'ORIG_HEAD', path.join('logs', 'HEAD')]) {
+      expect(fs.existsSync(path.join(admin(), name))).toBe(true);
+    }
+    removeTestTempDirSync(checkout);
+
+    expect((await statusOf(agent)).checkError).toBeUndefined();
+    await expect(removeAgentWorktree(project, agent, null)).resolves.toMatchObject({ status: 'kept' });
+
+    expect(registrations()).not.toContain(registrationPath(checkout));
+    expect(git('rev-parse', `refs/heads/${branch}`).trim()).toBe(tip);
+  });
+
+  it('with a remote, removes pushed history and holds a commit amended away before the push', async () => {
+    const remote = path.join(root, 'remote.git');
+    git('init', '--bare', '-q', remote);
+    git('remote', 'add', 'origin', remote);
+    git('push', '-q', 'origin', 'main');
+    const first = commitInCheckout('First try');
+    git('-C', checkout, 'commit', '-q', '--amend', '-m', 'Second try');
+    const tip = git('rev-parse', `refs/heads/${branch}`).trim();
+    git('-C', checkout, 'push', '-q', '-u', 'origin', branch);
+    removeTestTempDirSync(checkout);
+    const before = registrations();
+
+    await expect(removeAgentWorktree(project, agent, null)).rejects.toThrow(held);
+    expect(registrations()).toBe(before);
+    expect(git('rev-parse', `refs/heads/${branch}`).trim()).toBe(tip);
+
+    git('push', '-q', 'origin', `${first}:refs/heads/first-try`);
+    await expect(removeAgentWorktree(project, agent, null)).resolves.toEqual({ status: 'removed' });
+    expect(registrations()).not.toContain(registrationPath(checkout));
+  });
+});

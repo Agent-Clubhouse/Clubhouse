@@ -14,6 +14,7 @@ const MAX_FILES = 16_000;
 const MAX_FILE_BYTES = 32 * 1024 * 1024;
 const MAX_CONTENT_BYTES = 256 * 1024 * 1024;
 const MAX_CONFIG_BYTES = 1024 * 1024;
+const MAX_PARENT_WALK = 64;
 const refuse = () => new Error('The newly created checkout could not be verified for cleanup.');
 const stat = (file: string) => fs.lstatSync(file, { bigint: true });
 const exists = (file: string) => !!fs.lstatSync(file, { throwIfNoEntry: false });
@@ -49,31 +50,110 @@ function readGitMetadata(file: string): string {
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readStableFile(file, 4096)).replace(/\r?\n$/, '');
 }
 
-type Repository = {
-  root: string; common: string; storage: ReturnType<typeof pinAgentStorage>; check(): void;
+function gitPathName(value: string): string {
+  return process.platform === 'win32' ? value.split('/').join(path.sep) : value;
+}
+
+/** A location pointer must stay the same file, untouched. */
+function pinPointer(file: string): { value: string; check(): void } {
+  const pinned = stat(file);
+  const value = readGitMetadata(file);
+  return { value, check: () => { if (!sameSnapshot(pinned, stat(file))) throw refuse(); } };
+}
+
+function pinDirectory(dir: string): ReturnType<typeof pinAgentStorage> {
+  const pinned = pinAgentStorage(dir);
+  if (pinned.canonical !== dir) throw refuse();
+  return pinned;
+}
+
+/** Read Git's locations for the project from metadata alone. Cleanup later makes Git prove each one. */
+function pinGitLocations(root: string) {
+  // Nothing may appear between the project and its work tree that names another repository.
+  const nested: string[] = [];
+  let top = root;
+  let marker = fs.lstatSync(path.join(top, '.git'), { throwIfNoEntry: false });
+  while (!marker) {
+    const parent = path.dirname(top);
+    if (parent === top || nested.length >= MAX_PARENT_WALK) throw refuse();
+    nested.push(path.join(top, '.git'));
+    top = parent;
+    marker = fs.lstatSync(path.join(top, '.git'), { throwIfNoEntry: false });
+  }
+  const dotGit = path.join(top, '.git');
+  const pointers: Array<() => void> = [];
+  let gitDir = dotGit;
+  if (!marker.isDirectory()) {
+    const link = pinPointer(dotGit);
+    if (!link.value.startsWith('gitdir: ')) throw refuse();
+    gitDir = path.resolve(top, gitPathName(link.value.slice(8)));
+    pointers.push(link.check);
+  }
+  let common = gitDir;
+  const commonLink = path.join(gitDir, 'commondir');
+  const linked = exists(commonLink);
+  if (linked) {
+    if (marker.isDirectory()) throw refuse();
+    const shared = pinPointer(commonLink);
+    const back = pinPointer(path.join(gitDir, 'gitdir'));
+    common = path.resolve(gitDir, gitPathName(shared.value));
+    if (path.dirname(gitDir) !== path.join(common, 'worktrees') || path.resolve(gitDir, gitPathName(back.value)) !== dotGit) throw refuse();
+    pointers.push(shared.check, back.check);
+  }
+  const separate = !marker.isDirectory() && !linked;
+  // A submodule's Git directory belongs to its superproject, not to a separate-directory project.
+  if (separate && common.includes(`${path.sep}.git${path.sep}modules${path.sep}`)) throw refuse();
+  const tree = pinDirectory(top);
+  const own = pinDirectory(gitDir);
+  const storage = pinDirectory(common);
+  const check = () => {
+    if (!tree.read(root) || !own.read(gitDir) || !storage.read(common)
+      || nested.some(exists) || (!linked && exists(commonLink))) throw refuse();
+    for (const pointer of pointers) pointer();
+  };
+  check();
+  return { top, gitDir, common, separate, storage, check };
+}
+
+type Repository = ReturnType<typeof pinGitLocations> & {
+  /** The selected project, which may sit below the Git work tree. */
+  root: string;
   /** Call only after Clubhouse's own branch deletion succeeded. */
   acceptBranchDeletion(): void;
 };
 
-/** Pin the actual Git directory before making the branch. Other layouts still have the empty-folder rollback. */
+/**
+ * Pin the actual Git locations before making the branch: the work tree at or above the selected project,
+ * its private and common directories and the pointers between them. Without them, only the empty-folder
+ * rollback applies. `storage` keeps the selected project pinned.
+ */
 export function pinCreationRepository(root: string, storage: ReturnType<typeof pinAgentStorage>): Repository | undefined {
   try {
-    const common = path.join(root, '.git');
-    if (!storage.read(common)) return;
+    if (!storage.read(root)) return;
+    const locations = pinGitLocations(root);
+    const { common } = locations;
+    // Reftable has no loose branch to prove. Outside a plain root `.git`, keep the rollback without evidence.
+    if (common !== path.join(root, '.git') && exists(path.join(common, 'reftable'))) return;
     const config = path.join(common, 'config');
     let pinned = stat(config);
     const content = readStableFile(config, MAX_CONFIG_BYTES);
+    const checkLocations = () => {
+      if (!storage.read(root)) throw refuse();
+      locations.check();
+    };
     const check = () => {
-      if (!storage.read(common) || !sameSnapshot(pinned, stat(config))) throw refuse();
+      checkLocations();
+      if (!sameSnapshot(pinned, stat(config))) throw refuse();
     };
     check();
     return {
-      root, common, storage, check,
+      ...locations, root, check,
       // `git branch -D` can replace the config file with no section to remove.
       // Accept that replacement only with the original bytes and mode.
       acceptBranchDeletion: () => {
         const next = stat(config);
-        if (!storage.read(common) || next.mode !== pinned.mode || !readStableFile(config, MAX_CONFIG_BYTES).equals(content)) throw refuse();
+        checkLocations();
+        if (next.mode !== pinned.mode || !readStableFile(config, MAX_CONFIG_BYTES).equals(content)) throw refuse();
         pinned = next;
         check();
       },
@@ -86,10 +166,6 @@ export function pinCreationRepository(root: string, storage: ReturnType<typeof p
 
 type Branch = { ref: string; start: string; check(): void };
 type Checkout = Branch & { repo: Repository; dir: string; admin: string; checkFolder(): void; checkBranch(): void };
-
-function gitPathName(value: string): string {
-  return process.platform === 'win32' ? value.split('/').join(path.sep) : value;
-}
 
 export function captureCreationBranch(repo: Repository, branch: string, start: string): Branch {
   repo.check();
@@ -278,11 +354,17 @@ export async function removeCreatedCheckout(checkout: Checkout, authorize: () =>
     return output;
   };
   const config = nulFields(await read(repo.root, ['config', '--local', '--no-includes', '--name-only', '-z', '--list']));
-  if (config.some(key => /^(?:include(?:if)?\.|filter\.|core\.worktree$|extensions\.(?!objectformat$)|remote\.[\s\S]*\.(?:promisor|partialclonefilter)$)/i.test(key))) throw refuse();
-  const repository = await read(repo.root, ['rev-parse', '--show-toplevel', '--absolute-git-dir']);
+  if (config.some(key => /^(?:include(?:if)?\.|filter\.|extensions\.(?!objectformat$)|remote\.[\s\S]*\.(?:promisor|partialclonefilter)$)/i.test(key))) throw refuse();
+  if (config.some(key => key.toLowerCase() === 'core.worktree')) {
+    // Only a separate Git directory may name its work tree, and only as the one already pinned.
+    if (!repo.separate) throw refuse();
+    const values = nulFields(await read(repo.root, ['config', '--local', '--no-includes', '-z', '--get-all', 'core.worktree']));
+    if (values.length !== 1 || path.resolve(repo.common, gitPathName(values[0])) !== repo.top) throw refuse();
+  }
+  const repository = await read(repo.root, ['rev-parse', '--show-toplevel', '--absolute-git-dir', '--path-format=absolute', '--git-common-dir']);
   const linked = await read(dir, ['rev-parse', '--show-toplevel', '--absolute-git-dir', '--path-format=absolute', '--git-common-dir', 'HEAD']);
   const lines = (output: string) => output.replace(/\r?\n$/, '').split(/\r?\n/).map(gitPathName);
-  if (lines(repository).join('\0') !== [repo.root, repo.common].join('\0')
+  if (lines(repository).join('\0') !== [repo.top, repo.gitDir, repo.common].join('\0')
     || lines(linked).join('\0') !== [dir, admin, repo.common, start].join('\0')) throw refuse();
   const index = await read(dir, ['ls-files', '--stage', '-v', '-z']);
   // Compare the stored index with the original commit. With both intent-to-add
