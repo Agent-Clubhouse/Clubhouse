@@ -92,7 +92,7 @@ function assertPluginDataAccess(
   return refuse(required, manifest ? 'permission denied' : 'unregistered or disabled');
 }
 
-export function registerPluginHandlers(): void {
+export function registerPluginHandlers(): Promise<void> {
   // Community discovery is asynchronous; data calls must wait for its trusted
   // manifests rather than intermittently refusing plugins during startup.
   const manifestsReady = pluginManifestRegistry.initializeTrustedManifests();
@@ -186,4 +186,5 @@ export function registerPluginHandlers(): void {
     await pluginManifestRegistry.refreshManifest(pluginId);
     return pluginManifestRegistry.getManifest(pluginId) ?? null;
   });
+  return manifestsReady;
 }

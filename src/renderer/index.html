@@ -36,22 +36,30 @@
           // Main sends a built-in palette when the cache may be for a theme it has
           // since replaced. Once per window: after a reload the cache is newer.
           var boot = typeof window !== 'undefined' && window.clubhouse && window.clubhouse.bootTheme;
-          if (boot && sessionStorage.getItem('clubhouse-theme-booted')) boot = null;
-          if (boot) sessionStorage.setItem('clubhouse-theme-booted', '1');
           var current = typeof window !== 'undefined' && window.clubhouse && window.clubhouse.currentBootTheme;
           // The host supplies the current palette or a fallback of the saved
           // polarity. A stale plugin cache may still carry the same theme ID.
-          if (current) boot = current.vars;
+          if (current) {
+            boot = current.vars;
+          } else {
+            if (boot && sessionStorage.getItem('clubhouse-theme-booted')) boot = null;
+            if (boot) sessionStorage.setItem('clubhouse-theme-booted', '1');
+          }
           var cached = boot ? JSON.stringify(boot) : localStorage.getItem('clubhouse-theme-vars');
           if (cached) {
             var vars = JSON.parse(cached);
+            if (!vars || typeof vars !== 'object' || Array.isArray(vars)) return;
             var s = document.documentElement.style;
+            function gradient(value) {
+              return typeof value === 'string' && !!value && value.length <= 8192 &&
+                /^\s*(?:(?:repeating-)?(?:linear|radial|conic)-gradient)\(/i.test(value) &&
+                !/(?:url|var|env|attr)\s*\(|[;{}\\]/i.test(value) && CSS.supports('background-image', value);
+            }
             // Old caches can contain browser-valid layers or stop lists that
             // the palette cannot score. Wait for applyTheme to validate them.
             var background = vars['--theme-gradient-bg'];
             if ('--theme-gradient-bg' in vars && (vars.gradientVersion !== '1' ||
-                typeof background !== 'string' || !background || background.length > 8192 ||
-                !CSS.supports('background-image', background))) {
+                !gradient(background))) {
               delete vars['--theme-gradient-bg'];
               delete vars['--ctp-emphasis'];
               delete vars['--ctp-tool-link'];
@@ -66,19 +74,34 @@
               if (!Object.prototype.hasOwnProperty.call(vars, k)) continue;
               // Invalid channel lists mask CSS fallbacks. Older caches without
               // emphasis use their own text until the full theme is applied.
-              if (k.indexOf('--ctp-') === 0 && (typeof vars[k] !== 'string' ||
+              if (typeof vars[k] !== 'string') continue;
+              if (/^--(?:ctp|brand)-[a-z0-9-]+$/.test(k) && (
                   !/^\d{1,3} \d{1,3} \d{1,3}$/.test(vars[k]) ||
                   vars[k].split(' ').some(function(channel) { return Number(channel) > 255; }))) continue;
+              if (!boot) {
+                var value = vars[k];
+                if (/^--theme-font-(?:ui|mono)$/.test(k)) {
+                  if (!/^[\w "' ,.-]{1,256}$/.test(value)) { delete vars[k]; continue; }
+                } else if (/^--theme-gradient-(?:surface|accent)$/.test(k)) {
+                  if (!gradient(value)) continue;
+                } else if (k === 'color-scheme') {
+                  if (value !== 'light' && value !== 'dark') continue;
+                } else if (/^--hljs-[a-z]+$/.test(k)) {
+                  if (!/^#[0-9a-f]{6}$/i.test(value)) continue;
+                } else if (k !== '--theme-gradient-bg' && !/^--(?:ctp|brand)-[a-z0-9-]+$/.test(k)) {
+                  continue;
+                }
+              }
               s.setProperty(k, vars[k]);
             }
           }
-          var font = boot ? bootMono : localStorage.getItem('clubhouse-theme-font');
+          var font = boot ? bootMono : /^[\w "' ,.-]{1,256}$/.test(localStorage.getItem('clubhouse-theme-font') || '');
           if (font) {
             document.documentElement.classList.add('theme-mono');
           }
           // Restore font/gradient classes from cached vars. applyTheme only caches them with the feature on.
-          if (vars && vars['--theme-font-ui']) document.documentElement.classList.add('theme-font-ui');
-          if (vars && vars['--theme-font-mono']) document.documentElement.classList.add('theme-font-mono');
+          if (vars && typeof vars['--theme-font-ui'] === 'string' && vars['--theme-font-ui']) document.documentElement.classList.add('theme-font-ui');
+          if (vars && typeof vars['--theme-font-mono'] === 'string' && vars['--theme-font-mono']) document.documentElement.classList.add('theme-font-mono');
           if (vars && vars['--theme-gradient-bg']) document.documentElement.classList.add('theme-gradient-bg');
         } catch(e) {}
       })();

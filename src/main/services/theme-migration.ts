@@ -2,14 +2,16 @@ import { BUILTIN_THEMES } from '../../renderer/themes';
 import { bootThemeVars } from '../../renderer/themes/apply-theme';
 import { bootThemeArg, type BootThemePalette } from '../../shared/boot-theme';
 import { isGraduatedFlagOn } from '../../shared/graduated-flags';
-import type { BuiltinThemeId } from '../../shared/types';
+import type { BuiltinThemeId, ThemeDefinition } from '../../shared/types';
+import { checkedGradients } from '../../shared/theme-colors';
+import { isValidPluginId } from '../../shared/manifest-validator';
 import { resolveThemeSide, themeSidePalette } from '../../shared/theme-pairs';
 import { resolveThemeReplacement } from '../../shared/theme-replacements';
 import * as experimentalSettings from './experimental-settings';
 import { appLog } from './log-service';
 import { postNotice } from './one-time-notices';
 import { peekStoredSettingsSync } from './settings-store';
-import { getActiveThemeDefinition } from './active-theme-store';
+import { getBootThemePack } from './plugin-manifest-registry';
 import { getSettings, getSettingsAfterPendingChanges, updateSettings } from './theme-service';
 
 /** Set when this run found an old id saved: the window's cached palette may be for anything. */
@@ -34,12 +36,56 @@ export function bootThemeArgs(): string[] {
   }
 }
 
+function themePackSelection(themeId: string): RegExpExecArray | null {
+  const match = /^plugin:([^:]+):([\s\S]+)$/.exec(themeId);
+  return match && isValidPluginId(match[1]) ? match : null;
+}
+
+/** Use existing discovery with a small budget, only for the saved single plugin palette. */
+export async function waitForBootThemePack(manifestsReady: Promise<void>): Promise<void> {
+  const { themeId, paired } = getSettings();
+  if (paired || !themePackSelection(themeId)) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([manifestsReady, new Promise<void>((resolve) => { timer = setTimeout(resolve, 150); })]);
+  } catch {
+    // telemetry-exempt: failed discovery leaves the plugin palette unverified.
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function bootThemePack(themeId: string): ThemeDefinition | undefined {
+  const match = themePackSelection(themeId);
+  if (!match) return undefined;
+  const declarations = getBootThemePack(match[1])?.contributes?.themes;
+  const matches = declarations?.filter((theme) => theme.id === match[2]);
+  if (matches?.length !== 1) return undefined;
+  const theme = matches[0];
+  const font = (value: string | undefined) => value && /^[\w "' ,.-]{1,256}$/.test(value) ? value : undefined;
+  const gradient = (value: string | undefined) => checkedGradients({ background: value }, '#000000')?.background;
+  return {
+    id: themeId,
+    name: theme.name,
+    type: theme.type,
+    colors: theme.colors,
+    terminal: theme.terminal,
+    hljs: theme.hljs,
+    fonts: { ui: font(theme.fonts?.ui), mono: font(theme.fonts?.mono) },
+    gradients: {
+      background: gradient(theme.gradients?.background),
+      surface: gradient(theme.gradients?.surface),
+      accent: gradient(theme.gradients?.accent),
+    },
+  };
+}
+
 /** Read on each document load, even when the window's launch arguments are stale. */
 export function currentBootTheme(): BootThemePalette {
   const { themeId, themeType, paired } = getSettings();
   const builtin = Object.prototype.hasOwnProperty.call(BUILTIN_THEMES, themeId) ? BUILTIN_THEMES[themeId as BuiltinThemeId] : undefined;
   const reference = paired?.pairId ? resolveThemeSide(paired.pairId, paired.side) : undefined;
-  const available = builtin && reference ? themeSidePalette(reference, builtin) : builtin ?? getActiveThemeDefinition(themeId);
+  const available = builtin && reference ? themeSidePalette(reference, builtin) : builtin ?? bootThemePack(themeId);
   const fallback = BUILTIN_THEMES[themeType === 'light' ? 'catppuccin-latte' : 'catppuccin-mocha'];
   const gradients = isGraduatedFlagOn(experimentalSettings.getSettings(), 'themeGradients');
   return { themeId, vars: bootThemeVars(available ?? fallback, gradients) };

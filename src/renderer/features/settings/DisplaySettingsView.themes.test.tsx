@@ -67,7 +67,15 @@ describe('theme picker with 56 built-ins and plugin themes (#2754)', () => {
       expect(screen.getByTestId('theme-card-pair:daffodil')).toHaveAttribute('aria-pressed', 'false');
       fireEvent.change(search(), { target: { value: 'Polar Night' } });
       expect(cards()).toEqual([screen.getByTestId('theme-card-pair:frost')]);
-      fireEvent.click(cards()[0]);
+      const user = userEvent.setup();
+      await user.click(search());
+      await user.tab();
+      expect(screen.getByRole('combobox', { name: 'Appearance' })).toHaveFocus();
+      await user.tab();
+      expect(screen.getByRole('button', { name: 'Show all themes' })).toHaveFocus();
+      await user.tab();
+      expect(cards()[0]).toHaveFocus();
+      await user.keyboard('{Enter}');
       expect(changeSelection).toHaveBeenCalledWith({ pairId: 'frost' });
       fireEvent.change(search(), { target: { value: 'Seattle' } });
       expect(cards()).toEqual([screen.getByTestId('theme-card-pair:seattle')]);

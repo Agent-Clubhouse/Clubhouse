@@ -21,7 +21,7 @@ vi.mock('../telemetry/feature-events', () => ({ settingsChanged: vi.fn() }));
 vi.mock('../telemetry/facade', () => ({ tel: { count: vi.fn(), event: vi.fn() } }));
 vi.mock('../ipc/app-handlers', () => ({ runExperimentalSettingsFollowUps: vi.fn(async () => undefined) }));
 import { resetAllSettingsStoresForTests } from './settings-store';
-import { getStoredSettings, setStoredFlag } from './experimental-settings';
+import { getStoredSettings, saveSettings as saveExperimentalSettings, setStoredFlag } from './experimental-settings';
 import { patchRemoteAppSettings, readRemoteAppSettings, remoteAppSettingsFence, remoteAppSettingsReply, RemoteAppSettingsError } from './remote-app-settings';
 import * as annexSettings from './annex-settings';
 import * as settingsStore from './settings-store';
@@ -121,6 +121,42 @@ describe('human remote app settings, temporary settings only', () => {
     await expect(setStoredFlag('themeGradients', true)).rejects.toThrow('disk full');
     expect(getStoredSettings()).toEqual({ themeGradients: false, other: false });
     expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ themeGradients: false, other: false });
+  });
+  it.each(['Display', 'Annex'] as const)('keeps the %s gradient commit when a stale debug save queues behind it', async (source) => {
+    state.preview = true;
+    fs.writeFileSync(file(), '{"themeGradients":true,"dispatcherDebug":false,"telemetry":false}');
+    const writeGradient = (on: boolean) => source === 'Display'
+      ? setStoredFlag('themeGradients', on)
+      : patchRemoteAppSettings({
+        version: 1, key: 'experimental.themeGradients', value: on,
+        expectedRevision: readRemoteAppSettings().catalog!.find(row => row.key === 'experimental.themeGradients')!.revision,
+      }, () => {});
+    const debugSnapshot = getStoredSettings();
+    const open = fs.promises.open.bind(fs.promises);
+    let release!: () => void;
+    let reached!: () => void;
+    const staged = new Promise<void>((resolve) => { reached = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    vi.spyOn(fs.promises, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await open(...args);
+      const sync = handle.sync.bind(handle);
+      vi.spyOn(handle, 'sync').mockImplementationOnce(async () => { await sync(); reached(); await gate; });
+      return handle;
+    });
+    const gradient = writeGradient(false);
+    await staged;
+    const debug = saveExperimentalSettings({ ...debugSnapshot, dispatcherDebug: true }, { preserveThemeGradients: true });
+    release();
+    await Promise.all([gradient, debug]);
+    expect(getStoredSettings()).toEqual({ themeGradients: false, dispatcherDebug: true, telemetry: false });
+
+    vi.spyOn(fs.promises, 'open').mockRejectedValueOnce(new Error('disk full'));
+    await expect(writeGradient(true)).rejects.toThrow();
+    vi.spyOn(fs.promises, 'open').mockRejectedValueOnce(new Error('disk full'));
+    await expect(saveExperimentalSettings({ ...debugSnapshot, dispatcherDebug: false }, { preserveThemeGradients: true })).rejects.toThrow('disk full');
+    expect(getStoredSettings()).toEqual({ themeGradients: false, dispatcherDebug: true, telemetry: false });
+    await saveExperimentalSettings({ ...debugSnapshot, dispatcherDebug: false }, { preserveThemeGradients: true });
+    expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ themeGradients: false, dispatcherDebug: false, telemetry: false });
   });
   it('does not commit when the original pairing/request retires during file IO', async () => {
     fs.writeFileSync(file(), '{"richChatContent":true}');

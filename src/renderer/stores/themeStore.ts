@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { ThemeId, ThemeDefinition } from '../../shared/types';
 import { emphasisSourceForSync, withCompletePalette, type SyncedEmphasis } from '../../shared/theme-colors';
-import { resolveThemeSide, themeSidePalette, type PairedAppearance, type ThemeSelectionChange } from '../../shared/theme-pairs';
+import { THEME_PREVIEW_CHANGED_MESSAGE, resolveThemeSide, themeSidePalette, type PairedAppearance, type ThemeSelectionChange } from '../../shared/theme-pairs';
 import { resolveThemeReplacement } from '../../shared/theme-replacements';
 import { getTheme, getAllThemeIds, getAllThemes, BUILTIN_THEMES, onRegistryChange } from '../themes';
 import { applyTheme } from '../themes/apply-theme';
@@ -136,8 +136,10 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
       const id = resolveThemeReplacement(settings?.themeId || 'catppuccin-mocha') as ThemeId;
       const popout = isPopoutWindow();
       // A pop-out has no plugin themes: it applies the one main synced (#5635).
-      const fromMain = popout && !getTheme(id) ? syncedThemeFor(id, settings?.activeTheme) : undefined;
-      const theme = pairedPalette(fromMain ?? getTheme(id) ?? fallbackTheme(settings?.themeType), settings?.paired);
+      const local = getTheme(id);
+      const manifest = !local ? syncedThemeFor(id, settings?.manifestTheme) : undefined;
+      const fromMain = popout && !local ? syncedThemeFor(id, settings?.activeTheme) : undefined;
+      const theme = pairedPalette(local ?? manifest ?? fromMain ?? fallbackTheme(settings?.themeType), settings?.paired);
       const experimentalGradients = isGraduatedFlagOn(experimental, 'themeGradients');
       // localStorage is shared with the main window: a pop-out never rewrites the
       // caches the next launch's first paint reads, least of all with a fallback.
@@ -158,7 +160,13 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
   },
 
   changeSelection: async (change) => {
-    await window.clubhouse.app.saveTheme(change);
+    try {
+      await window.clubhouse.app.saveTheme(change);
+    } catch (err) {
+      // telemetry-exempt: the failed save is shown by the caller.
+      if (err instanceof Error && err.message.includes(THEME_PREVIEW_CHANGED_MESSAGE)) await get().loadTheme();
+      throw err;
+    }
     await get().loadTheme();
   },
 
@@ -168,7 +176,13 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
     if (!theme) return;
     const version = ++themeLoadVersion;
     const themeId = resolveThemeReplacement(id);
-    await window.clubhouse.app.saveTheme({ themeId });
+    try {
+      await window.clubhouse.app.saveTheme({ themeId });
+    } catch (err) {
+      // telemetry-exempt: refresh the host selection before showing the save failure.
+      if (version === themeLoadVersion && err instanceof Error && err.message.includes(THEME_PREVIEW_CHANGED_MESSAGE)) await get().loadTheme();
+      throw err;
+    }
     if (version !== themeLoadVersion) {
       // A concurrent load or selection can supersede this write. Ask the host
       // which choice actually committed before repainting.

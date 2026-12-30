@@ -4,6 +4,8 @@ import { resolveThemeReplacement } from './theme-replacements';
 export const THEME_MOOD_GROUPS = ['Classics', 'Garden', 'Firelight', 'Sky', 'Water', 'Workspace', 'Neon'] as const;
 export type ThemeSide = 'light' | 'dark';
 export type ThemeAppearance = ThemeSide | 'system';
+export const THEME_PREVIEW_CHANGED_MESSAGE = 'Preview changed while saving the theme. Refresh the selection and try again.';
+
 export const THEME_APPEARANCES = ['light', 'dark', 'system'] as const;
 
 export interface PairSide {

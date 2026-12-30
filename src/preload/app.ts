@@ -36,7 +36,7 @@ export const app = {
   onOpenAbout: subscription(IPC.APP.OPEN_ABOUT),
   onNotice: subscription<[notice: AppNotice]>(IPC.APP.NOTICE),
 
-  getTheme: (): Promise<{ themeId: string; themeType?: string; paired?: PairedAppearance; activeTheme?: ThemeDefinition }> =>
+  getTheme: (): Promise<{ themeId: string; themeType?: string; paired?: PairedAppearance; activeTheme?: ThemeDefinition; manifestTheme?: ThemeDefinition }> =>
     ipcRenderer.invoke(IPC.APP.GET_THEME),
   saveTheme: (settings: ThemeSelectionChange) =>
     ipcRenderer.invoke(IPC.APP.SAVE_THEME, settings),

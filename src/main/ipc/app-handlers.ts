@@ -8,7 +8,7 @@ import { IPC } from '../../shared/ipc-channels';
 import { ArchInfo, BadgeSettings, LoggingSettings, NotificationSettings } from '../../shared/types';
 import { getCliInstallStatus, installCli, uninstallCli } from '../services/cli-install';
 import * as notificationService from '../services/notification-service';
-import { currentBootTheme } from '../services/theme-migration';
+import { bootThemePack, currentBootTheme } from '../services/theme-migration';
 import * as themeService from '../services/theme-service';
 import { THEME_APPEARANCES, type ThemeSelectionChange } from '../../shared/theme-pairs';
 import { resolveThemeReplacement } from '../../shared/theme-replacements';
@@ -194,14 +194,15 @@ export function registerAppHandlers(): void {
   ));
 
   handleNoArgs(IPC.APP.GET_THEME, () => {
-    // Only the ID is persisted. Never resurrect a saved palette in a pop-out
-    // after the selected plugin has been removed or replaced.
+    // The saved selection contains identifiers and polarity. The startup
+    // definition comes from the currently verified pack.
     const { themeId, themeType, paired } = themeService.getSettings();
     // Plugin and custom themes live only in the main window's registry, so a
     // pop-out can't look them up: it gets the full theme the main window synced (#5635).
     const activeTheme = getActiveThemeDefinition(themeId);
     const settings = { themeId, ...(themeType ? { themeType } : {}), ...(paired ? { paired } : {}) };
-    return activeTheme ? { ...settings, activeTheme } : settings;
+    const manifestTheme = bootThemePack(themeId);
+    return { ...settings, ...(activeTheme && { activeTheme }), ...(manifestTheme && { manifestTheme }) };
   });
 
   handle(IPC.APP.SAVE_THEME, [objectArg<ThemeSelectionChange>({
@@ -480,15 +481,9 @@ export function registerAppHandlers(): void {
   });
 
   handle(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS, [objectArg<ExperimentalSettings>()], async (settings) => {
-    const gradientsWereOn = isGraduatedFlagOn(experimentalSettings.getSettings(), THEME_GRADIENTS_FLAG);
-    await experimentalSettings.saveSettings(settings);
+    // Generic maps can predate a Display or Annex write. Only the dedicated gradient action edits that flag.
+    await experimentalSettings.saveSettings(settings, { preserveThemeGradients: true });
     settingsChanged('experimental');
-    // Windows that apply themes themselves read the flag again, so open pop-outs follow
-    // "Theme gradients & fonts". Sent after the save commits, so none reads the old value (#5635).
-    if (isGraduatedFlagOn(experimentalSettings.getSettings(), THEME_GRADIENTS_FLAG) !== gradientsWereOn) {
-      broadcastToAllWindows(IPC.APP.THEME_CHANGED);
-      annexServer.broadcastThemeChanged();
-    }
     // The save is committed: a follow-up that fails is logged, not thrown.
     await runExperimentalSettingsFollowUps();
   });

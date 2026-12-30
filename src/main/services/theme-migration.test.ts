@@ -7,15 +7,19 @@ import { removeTestTempDirSync } from '../../../test/temp-dir';
 const data = vi.hoisted(() => ({ dir: '', nativeTheme: { shouldUseDarkColors: false }, postNotice: vi.fn() }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => data.dir }, BrowserWindow: { getAllWindows: () => [] }, nativeTheme: data.nativeTheme }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
-vi.mock('./one-time-notices', () => ({ postNotice: data.postNotice }));
+vi.mock('./one-time-notices', () => ({ postNotice: data.postNotice, notices: { isKnown: () => false } }));
 
 import { resetAllSettingsStoresForTests } from './settings-store';
-import { bootThemeArgs, currentBootTheme, migrateStoredTheme } from './theme-migration';
+import { bootThemeArgs, currentBootTheme, migrateStoredTheme, waitForBootThemePack } from './theme-migration';
 import { parseBootThemeArg } from '../../shared/boot-theme';
 import { BUILTIN_THEMES } from '../../renderer/themes';
 import { bootThemeVars } from '../../renderer/themes/apply-theme';
 import { changeSelection, getSettings, rememberThemeType, saveSettings, updateSettings } from './theme-service';
 import { _reset, syncPluginThemes } from './plugin-theme-store';
+import { clear, initializeTrustedManifests, refreshManifest } from './plugin-manifest-registry';
+import { _reset as resetActive, syncActiveTheme } from './active-theme-store';
+import { saveSettings as saveUpdateSettings, getSettings as getUpdateSettings } from './update-settings';
+import type { ThemeSelectionChange } from '../../shared/theme-pairs';
 
 const file = () => path.join(data.dir, 'theme-settings.json');
 const write = (settings: object) => fs.writeFileSync(file(), JSON.stringify(settings));
@@ -26,8 +30,11 @@ beforeEach(() => {
   vi.clearAllMocks();
   resetAllSettingsStoresForTests();
   _reset();
+  clear();
+  resetActive();
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   removeTestTempDirSync(data.dir);
 });
@@ -209,5 +216,180 @@ describe('paired selection', () => {
     expect(currentBootTheme().vars).toEqual(bootThemeVars(BUILTIN_THEMES['golden-hour'], true));
     await changeSelection({ pairedThemes: false });
     expect(getSettings()).toEqual({ themeId: 'daffodil' });
+  });
+});
+
+describe('cold theme-pack palette', () => {
+  const themeId = 'plugin:acme:dawn';
+  const stock = BUILTIN_THEMES['catppuccin-latte'];
+  const fallback = () => bootThemeVars(stock, true);
+
+  function install() {
+    const kv = path.join(data.dir, '.clubhouse', 'plugin-data', '_system', 'kv');
+    const plugins = path.join(data.dir, '.clubhouse', 'plugins');
+    const owner = path.join(plugins, 'first-folder');
+    const declare = (base = '#aabbcc') => ({
+      id: 'acme', name: 'Acme', version: '1.0.0', scope: 'app', kind: 'pack', engine: { api: 0.7 }, permissions: [],
+      contributes: { themes: [{ id: 'dawn', name: 'Dawn', type: 'light', colors: { ...stock.colors, base }, terminal: stock.terminal, hljs: stock.hljs,
+        fonts: { ui: 'Test Sans' }, gradients: { accent: 'url(https://invalid.example/)', background: 'linear-gradient(#fff, #eee)' } }] },
+    });
+    const manifest = path.join(owner, 'manifest.json');
+    const key = (name: string, value: unknown) => fs.writeFileSync(path.join(kv, name + '.json'), JSON.stringify(value));
+    fs.mkdirSync(kv, { recursive: true });
+    fs.mkdirSync(owner, { recursive: true });
+    key('external-plugins-enabled', true);
+    key('app-enabled', ['acme']);
+    fs.writeFileSync(manifest, JSON.stringify(declare()));
+    write({ themeId, themeType: 'light' });
+    return { declare, manifest, key, plugins };
+  }
+
+  it('uses the unchanged installed pack before renderer registration and honors extras off', async () => {
+    install();
+    const discovery = initializeTrustedManifests();
+    expect(currentBootTheme().vars).toEqual(fallback());
+    await waitForBootThemePack(discovery);
+    expect(currentBootTheme().vars).toMatchObject({
+      '--ctp-base': '170 187 204',
+      '--theme-font-ui': 'Test Sans',
+      '--theme-gradient-bg': 'linear-gradient(#fff, #eee)',
+    });
+    expect(currentBootTheme().vars).not.toHaveProperty('--theme-gradient-accent');
+    expect(currentBootTheme().vars).not.toHaveProperty('themeMono');
+    fs.writeFileSync(path.join(data.dir, 'experimental-settings.json'), '{"themeGradients":false}');
+    resetAllSettingsStoresForTests();
+    const palette = currentBootTheme().vars;
+    expect(palette['--ctp-base']).toBe('170 187 204');
+    expect(palette).not.toHaveProperty('--theme-gradient-bg');
+    expect(palette).not.toHaveProperty('--theme-font-ui');
+  });
+
+  it('falls back for a disabled, changed or removed owner even with an active cache of the same ID', async () => {
+    const { declare, manifest, key, plugins } = install();
+    await initializeTrustedManifests();
+    syncActiveTheme({ ...stock, id: themeId, definition: { ...stock, id: themeId, type: 'dark' } });
+    key('app-enabled', []);
+    expect(currentBootTheme().vars).toEqual(fallback());
+    key('app-enabled', ['acme']);
+    key('external-plugins-enabled', false);
+    expect(currentBootTheme().vars).toEqual(fallback());
+    key('external-plugins-enabled', true);
+    vi.stubEnv('CLUBHOUSE_SAFE_MODE', '1');
+    expect(currentBootTheme().vars).toEqual(fallback());
+    vi.unstubAllEnvs();
+    fs.writeFileSync(manifest, JSON.stringify(declare('#112233')));
+    expect(currentBootTheme().vars).toEqual(fallback());
+    fs.rmSync(manifest);
+    const duplicate = path.join(plugins, 'second-folder');
+    fs.mkdirSync(duplicate);
+    fs.writeFileSync(path.join(duplicate, 'manifest.json'), JSON.stringify(declare('#112233')));
+    expect(currentBootTheme().vars).toEqual(fallback());
+    await refreshManifest('acme');
+    expect(currentBootTheme().vars['--ctp-base']).toBe('17 34 51');
+  });
+
+  it('requires a supported manifest and recorded approval for elevated pack permissions', async () => {
+    const { declare, manifest, key } = install();
+    fs.writeFileSync(manifest, JSON.stringify({ ...declare(), permissions: ['files', 'files.external'],
+      externalRoots: [{ settingKey: 'paletteDirectory', root: 'palettes' }],
+    }));
+    await initializeTrustedManifests();
+    expect(currentBootTheme().vars).toEqual(fallback());
+    key('accepted-plugin-permissions', { plugins: { acme: { accepted: ['files', 'files.external'] } } });
+    expect(currentBootTheme().vars['--ctp-base']).toBe('170 187 204');
+    fs.writeFileSync(manifest, JSON.stringify({ ...declare(), engine: { api: 0.6 } }));
+    await initializeTrustedManifests();
+    expect(currentBootTheme().vars).toEqual(fallback());
+  });
+
+  it('falls back for a mismatched declaration and a code-registered custom theme', async () => {
+    install();
+    await initializeTrustedManifests();
+    await saveSettings({ themeId: 'plugin:acme:unknown' });
+    const dark = BUILTIN_THEMES['catppuccin-mocha'];
+    expect(currentBootTheme().vars).toEqual(bootThemeVars(dark, true));
+    await saveSettings({ themeId: 'arbitrary' });
+    syncActiveTheme({ ...stock, id: 'arbitrary', definition: { ...stock, id: 'arbitrary' } });
+    expect(currentBootTheme().vars).toEqual(bootThemeVars(dark, true));
+  });
+
+  it('waits at most 150 ms only for a saved plugin selection', async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = new Promise<void>(() => {});
+      await waitForBootThemePack(pending);
+      write({ themeId });
+      resetAllSettingsStoresForTests();
+      const waiting = waitForBootThemePack(pending);
+      let settled = false;
+      void waiting.then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(149);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await waiting;
+      expect(settled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('Preview flips during a staged theme write', () => {
+  const paired = { themeId: 'moonrise', paired: { restore: { themeId: 'dracula' }, appearance: 'dark', pairId: 'horizon' } };
+  const cases: [string, boolean, boolean, ThemeSelectionChange][] = [
+    ['local concrete', true, true, { themeId: 'nord' }],
+    ['conditional concrete', false, true, { themeId: 'nord' }],
+    ['appearance', true, true, { appearance: 'light' }],
+    ['pair', true, true, { pairId: 'graphite' }],
+    ['opt-in', true, false, { pairedThemes: true }],
+    ['opt-out', false, true, { pairedThemes: false }],
+  ];
+  it.each(cases)('refuses %s with no hidden-slot write and recovers', async (name, preview, hasPair, change) => {
+    vi.stubEnv('CLUBHOUSE_TEST_STABLE_BUILD', '1');
+    write(hasPair ? paired : { themeId: 'dracula' });
+    const setPreview = (previewChannel: boolean) => saveUpdateSettings({ ...getUpdateSettings(), previewChannel });
+    await setPreview(preview);
+    const before = fs.readFileSync(file(), 'utf8');
+    let reached!: () => void;
+    let release!: () => void;
+    const staged = new Promise<void>((resolve) => { reached = resolve; });
+    const resume = new Promise<void>((resolve) => { release = resolve; });
+    const open = fs.promises.open.bind(fs.promises);
+    vi.spyOn(fs.promises, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await open(...args);
+      const sync = handle.sync.bind(handle);
+      vi.spyOn(handle, 'sync').mockImplementationOnce(async () => { await sync(); reached(); await resume; });
+      return handle;
+    });
+    const fence = { prepare: vi.fn(async () => {}), check: vi.fn(), atomicCommitted: vi.fn() };
+    const saving = 'themeId' in change
+      ? saveSettings(change, name === 'conditional concrete' ? fence : undefined)
+      : changeSelection(change);
+    const refused = expect(saving).rejects.toThrow('Preview changed');
+    await staged;
+    try { await setPreview(!preview); } finally { release(); }
+    await refused;
+    expect(fence.atomicCommitted).not.toHaveBeenCalled();
+    if (name === 'conditional concrete') {
+      expect(fence.prepare).toHaveBeenCalled();
+      expect(fence.check).toHaveBeenCalled();
+    }
+    expect(fs.readFileSync(file(), 'utf8')).toBe(before);
+    await saveSettings({ themeId: 'nord' });
+    expect(getSettings().themeId).toBe('nord');
+    if (hasPair && preview) expect(onDisk()).toMatchObject({ themeId: 'moonrise', paired: { restore: { themeId: 'nord' } } });
+    if (hasPair && !preview) expect(onDisk()).toMatchObject({ themeId: 'nord', paired: { restore: { themeId: 'dracula' } } });
+  });
+
+  it('keeps unpaired concrete, no-op and legacy identity paths available outside Preview', async () => {
+    vi.stubEnv('CLUBHOUSE_TEST_STABLE_BUILD', '1');
+    write({ themeId: 'plugin:fall-themes:maple' });
+    const rename = vi.spyOn(fs.promises, 'rename');
+    await changeSelection({ pairedThemes: false });
+    expect(rename).not.toHaveBeenCalled();
+    await updateSettings((current) => current);
+    expect(onDisk()).toEqual({ themeId: 'maple' });
+    await saveSettings({ themeId: 'nord' });
+    expect(onDisk()).toEqual({ themeId: 'nord' });
   });
 });

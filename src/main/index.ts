@@ -12,7 +12,7 @@ import { scheduleOrphanScratchSweep } from './services/agent-scratch-orphans';
 import { scheduleOrphanTranscriptSweep } from './services/agent-runtime/chat-transcript-orphans';
 import { registerAllHandlers } from './ipc';
 import { getSettings as getThemeSelection } from './services/theme-service';
-import { bootThemeArgs, migrateStoredTheme } from './services/theme-migration';
+import { bootThemeArgs, migrateStoredTheme, waitForBootThemePack } from './services/theme-migration';
 import { setHostEntryUrl } from './ipc/host-sender';
 import { stopPeerNetworks } from './ipc/mcp-binding-handlers';
 import { startStaleSweep as startPtyStaleSweep, stopStaleSweep as stopPtyStaleSweep } from './services/pty-manager';
@@ -322,7 +322,7 @@ app.on('ready', async () => {
   setChatFileExpiryCheck(isExpiredMessageFile);
   setHostEntryUrl(MAIN_WINDOW_WEBPACK_ENTRY);
   markStartup('register_ipc_start');
-  registerAllHandlers();
+  const manifestsReady = registerAllHandlers();
   nativeTheme.on('updated', () => {
     if (getThemeSelection().paired?.appearance !== 'system') return;
     broadcastToAllWindows(IPC.APP.THEME_CHANGED);
@@ -463,6 +463,8 @@ app.on('ready', async () => {
   }
   // Before the window, so no delete there is too early to end the agent's connections (#4598).
   setDeletionCleanup(async (agentId) => (await import('./services/disposed-helper-cleanup')).endConnectionsOf(agentId));
+  if (startupLifetime.signal.aborted) return;
+  await waitForBootThemePack(manifestsReady);
   if (startupLifetime.signal.aborted) return;
   startupCanCreateWindow = true;
   createWindow();

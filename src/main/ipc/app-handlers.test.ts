@@ -467,50 +467,13 @@ describe('app-handlers', () => {
     await expect(handleHandlers.get(IPC.APP.SET_DEFAULT_ACCESS)!({}, 'bypass')).rejects.toThrow(/level must be one of/);
   });
 
-  describe('SAVE_EXPERIMENTAL_SETTINGS and "Theme gradients & fonts" (#5635)', () => {
-    // getSettings reads: before the save, after it, then the voice follow-up.
-    const saveWithFlag = async (before: Record<string, boolean>, after: Record<string, boolean>) => {
-      const experimental = await import('../services/experimental-settings');
-      vi.mocked(experimental.getSettings).mockReturnValueOnce(before as never).mockReturnValueOnce(after as never);
-      await handleHandlers.get(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS)!({}, after);
-    };
-    const themeBroadcasts = () => orchestrationBroadcast.mock.calls.filter(([channel]) => channel === IPC.APP.THEME_CHANGED);
-
-    it('tells every window, once, when the flag is turned off, so open pop-outs re-apply the theme', async () => {
-      await saveWithFlag({}, { themeGradients: false });
-      expect(themeBroadcasts()).toEqual([[IPC.APP.THEME_CHANGED]]);
-    });
-
-    it('tells every window when the flag is turned back on', async () => {
-      await saveWithFlag({ themeGradients: false }, { themeGradients: true });
-      expect(themeBroadcasts()).toHaveLength(1);
-    });
-
-    it('does not, when the flag is unchanged or an explicit on replaces a missing key', async () => {
-      await saveWithFlag({ themeGradients: false }, { themeGradients: false, chat: true });
-      await saveWithFlag({}, { themeGradients: true });
-      await saveWithFlag({}, { goobers: true });
-      expect(themeBroadcasts()).toHaveLength(0);
-    });
-
-    it('sends it only after the save commits, and not at all when the save fails', async () => {
-      const experimental = await import('../services/experimental-settings');
-      const order: string[] = [];
-      vi.mocked(experimental.saveSettings).mockImplementationOnce((async () => { order.push('save'); }) as never);
-      orchestrationBroadcast.mockImplementation((channel: string) => { if (channel === IPC.APP.THEME_CHANGED) order.push('broadcast'); });
-      try {
-        await saveWithFlag({}, { themeGradients: false });
-        expect(order).toEqual(['save', 'broadcast']);
-
-        orchestrationBroadcast.mockClear();
-        vi.mocked(experimental.getSettings).mockReturnValueOnce({} as never); // only the read before the save happens
-        vi.mocked(experimental.saveSettings).mockRejectedValueOnce(new Error('disk full'));
-        await expect(handleHandlers.get(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS)!({}, { themeGradients: false })).rejects.toThrow('disk full');
-        expect(themeBroadcasts()).toHaveLength(0);
-      } finally {
-        orchestrationBroadcast.mockReset();
-      }
-    });
+  it('preserves the graduated gradient flag for an old renderer sending a stale full map', async () => {
+    const experimental = await import('../services/experimental-settings');
+    const settings = { dispatcherDebug: true, themeGradients: true };
+    await handleHandlers.get(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS)!({}, settings);
+    expect(experimental.saveSettings).toHaveBeenCalledExactlyOnceWith(settings, { preserveThemeGradients: true });
+    expect(orchestrationBroadcast.mock.calls.filter(([channel]) => channel === IPC.APP.THEME_CHANGED)).toEqual([]);
+    expect(annexServer.broadcastThemeChanged).not.toHaveBeenCalled();
   });
 
   it('SAVE_EXPERIMENTAL_SETTINGS lets the Dispatcher follow its flag (#2535)', async () => {

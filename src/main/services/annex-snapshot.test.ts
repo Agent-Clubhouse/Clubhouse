@@ -18,6 +18,7 @@ const store = vi.hoisted(() => ({
   projects: vi.fn(), cachedProjects: vi.fn(), agents: vi.fn(), cachedAgents: vi.fn(),
   image: vi.fn(), update: vi.fn(), running: vi.fn(), runtime: vi.fn(), capture: vi.fn(),
   pluginList: vi.fn(() => [] as object[]), policy: vi.fn(async () => new Map()),
+  experimental: vi.fn<() => Record<string, boolean>>(),
   durablePath: vi.fn(() => '/p'), listeners: new Map<string, () => void>(),
   revisions: new Map<string, number>(), paths: new Map<string, string>(), observationEpoch: 0,
 }));
@@ -106,7 +107,14 @@ vi.mock('./pty-manager', () => ({}));
 vi.mock('./remote-agent-event-feed', () => ({ REMOTE_AGENT_OBSERVATION_VERSION: 1 }));
 vi.mock('../util/ipc-broadcast', () => ({}));
 vi.mock('../util/windows-pty', () => ({ detectWindowsPty: () => undefined }));
-vi.mock('../telemetry/facade', () => ({ currentRequestTraceparent: () => undefined }));
+vi.mock('../telemetry/facade', async (original) => ({
+  ...await original<typeof import('../telemetry/facade')>(),
+  currentRequestTraceparent: () => undefined,
+}));
+vi.mock('./experimental-settings', async (original) => ({
+  ...await original<typeof import('./experimental-settings')>(),
+  getSettings: store.experimental,
+}));
 vi.mock('../telemetry/annex-telemetry', () => ({
   recordSnapshotBuild: vi.fn(), recordSnapshotFailure: vi.fn(), recordSnapshot: vi.fn(),
   recordBroadcast: vi.fn(), recordFrameOverLimit: vi.fn(),
@@ -152,6 +160,7 @@ beforeEach(() => {
   store.capture.mockResolvedValue(null);
   store.running.mockImplementation(id => id === 'a');
   store.update.mockReturnValue(update);
+  store.experimental.mockReturnValue({});
 });
 
 afterEach(() => {
@@ -198,6 +207,20 @@ describe('first snapshot', () => {
     expect(live.wsDeliveredSeq.get(a.ws)).toBe(1);
     expect(live.phoneVisibleAgents).toEqual(new Set([live.agentKey('p', 'a')]));
     expect(store.capture).not.toHaveBeenCalled();
+  });
+
+  it('omits a synced plugin gradient from both snapshot formats when the host turns it off', async () => {
+    store.experimental.mockReturnValue({ themeGradients: false });
+    const full = connect('alice');
+    const progressive = connect('bob', true);
+    full.start();
+    progressive.start();
+    await tick();
+
+    expect(full.frames()[0]).toMatchObject({ type: 'snapshot', payload: { theme: { accent: '#123456' } } });
+    expect(full.frames()[0].payload.theme).not.toHaveProperty('gradients');
+    expect(progressive.frames()[1]).toMatchObject({ type: 'snapshot:tier2', payload: { theme: { accent: '#123456' } } });
+    expect(progressive.frames()[1].payload.theme).not.toHaveProperty('gradients');
   });
 
   it('delivers matching cold tiers, with active rows first and a receipt only after write completion', async () => {

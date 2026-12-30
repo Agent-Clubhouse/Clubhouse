@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { THEME_PREVIEW_CHANGED_MESSAGE } from '../../shared/theme-pairs';
 import type { ThemeId, ThemeDefinition } from '../../shared/types';
 
 // ---------- mock applyTheme before importing store ----------
@@ -135,6 +136,27 @@ describe('themeStore', () => {
       expect(mockApp.syncActiveTheme).toHaveBeenCalledTimes(1);
       expect(mockApp.syncActiveTheme).toHaveBeenCalledWith(expect.objectContaining({ id: 'nord' }));
       expect(mockApp.updateTitleBarOverlay).toHaveBeenCalledTimes(1);
+    });
+
+    it('retains a verified first-paint palette until its pack registers', async () => {
+      const themeId = 'plugin:acme:dawn';
+      const manifest = { ...THEMES['catppuccin-latte'], id: themeId, colors: { ...THEMES['catppuccin-latte'].colors, base: '#aabbcc' } };
+      const saved = { themeId, themeType: 'light', manifestTheme: manifest };
+      mockApp.getTheme.mockResolvedValue(saved);
+      await getState().loadTheme();
+      expect(getState().theme.colors.base).toBe('#aabbcc');
+
+      const mismatched = { ...saved, manifestTheme: { ...manifest, id: 'plugin:acme:old' } };
+      mockApp.getTheme.mockResolvedValue(mismatched);
+      await getState().loadTheme();
+      expect(getState().theme.id).toBe('catppuccin-latte');
+    });
+
+    it('refreshes the host theme after a refused selection and still reports the refusal', async () => {
+      mockApp.getTheme.mockResolvedValue({ themeId: 'dracula' });
+      mockApp.saveTheme.mockRejectedValueOnce(new Error(THEME_PREVIEW_CHANGED_MESSAGE));
+      await expect(getState().changeSelection({ appearance: 'light' })).rejects.toThrow('Preview changed');
+      expect(getState().themeId).toBe('dracula');
     });
 
     it('does not apply a stale error fallback over a newer theme', async () => {

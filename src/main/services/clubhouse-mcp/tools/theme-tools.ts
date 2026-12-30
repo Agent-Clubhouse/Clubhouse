@@ -36,7 +36,6 @@ export function registerThemeTools(): void {
         theme_id: { type: 'string', description: 'Installed built-in, plugin or custom theme id.' },
         pair_id: { type: 'string', description: 'Built-in pair id, such as horizon or graphite. Requires the paired themes experiment.' },
       },
-      additionalProperties: false,
     },
   }, async (agentId, args) => {
     try {
@@ -44,12 +43,14 @@ export function registerThemeTools(): void {
       const themeId = typeof args.theme_id === 'string' ? resolveThemeReplacement(args.theme_id) : args.theme_id;
       const pairId = typeof args.pair_id === 'string' ? args.pair_id : undefined;
       const validate = () => {
-        if (Object.keys(args).length === 1 && pairId && getThemePair(pairId)) {
+        const keys = Object.keys(args);
+        const field = keys.length === 1 ? keys[0] : undefined;
+        if (field === 'pair_id' && pairId && getThemePair(pairId)) {
           if (!themeService.getSettings().paired) throw new Error('Enable Paired themes in Settings > Experimental first.');
           return;
         }
         const ids = installedIds();
-        if (Object.keys(args).some((key) => key !== 'theme_id') || typeof themeId !== 'string' || !ids.includes(themeId)) {
+        if (field !== 'theme_id' || typeof themeId !== 'string' || !ids.includes(themeId)) {
           const pairs = themeService.getSettings().paired ? ` Valid pair_ids: ${THEME_PAIRS.map((pair) => pair.id).join(', ')}.` : '';
           throw new Error(`Give an installed theme_id or an enabled pair_id. Valid theme ids: ${ids.join(', ')}.${pairs}`);
         }
@@ -85,6 +86,7 @@ export function registerThemeTools(): void {
           if (pairId) await themeService.changeSelection({ pairId }, precondition);
           else await themeService.saveSettings({ themeId: themeId as string }, precondition);
         } catch (err) {
+          if (err instanceof themeService.ThemePreviewChangedError) throw new Refused(err.message);
           if (err instanceof Refused || err instanceof ApprovalNeeded) throw err;
           throw new SaveOutcomeUnknown(`The theme change may or may not have been saved: ${err instanceof Error ? err.message : String(err)}`);
         }

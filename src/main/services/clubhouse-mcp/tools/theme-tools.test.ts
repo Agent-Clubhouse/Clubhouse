@@ -24,6 +24,7 @@ import { _resetGrantRequestsForTesting, callKey, dropCallApprovalsFor, hasCallAp
 import { GRANT_REQUEST_TTL_MS } from '../../../../shared/grant-requests';
 import { updateAgentGrantChanges } from '../../agent-grants-store';
 import { IPC } from '../../../../shared/ipc-channels';
+import * as updates from '../../update-settings';
 
 const invoke = (id = 'dispatcher', theme_id = 'nord') => callTool(id, 'set_theme', { theme_id });
 
@@ -39,6 +40,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   _resetGrantRequestsForTesting();
   await updateAgentGrantChanges('plain', () => undefined);
   for (const id of ['dispatcher', 'plain']) agentRegistry.untrack(id);
@@ -75,6 +77,39 @@ describe('set_theme', () => {
     expect(JSON.stringify(await invoke())).toContain('Needs you');
   });
 
+  it('reports a Preview flip during an approved concrete write as a refusal', async () => {
+    vi.stubEnv('CLUBHOUSE_TEST_STABLE_BUILD', '1');
+    const setPreview = (previewChannel: boolean) => updates.updateSettings((current) => ({ ...current, previewChannel }));
+    await setPreview(true);
+    await changeSelection({ pairedThemes: true });
+    expect(JSON.stringify(await invoke())).toContain('Needs you');
+    takeGrantRequest(listGrantRequests()[0].requestId, true);
+    const file = path.join(data.dir, 'theme-settings.json');
+    const before = fs.readFileSync(file, 'utf8');
+    const open = fs.promises.open.bind(fs.promises);
+    const spy = vi.spyOn(fs.promises, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await open(...args);
+      const sync = handle.sync.bind(handle);
+      vi.spyOn(handle, 'sync').mockImplementationOnce(async () => { await sync(); await setPreview(false); });
+      return handle;
+    });
+    try {
+      const refused = await invoke();
+      expect(refused.isError).toBe(true);
+      expect(JSON.stringify(refused)).toContain('Preview changed while saving');
+      expect(fs.readFileSync(file, 'utf8')).toBe(before);
+      expect(data.annexBroadcast).not.toHaveBeenCalled();
+      expect(JSON.stringify(await invoke())).toContain('Needs you');
+      takeGrantRequest(listGrantRequests()[0].requestId, true);
+      expect((await invoke()).isError).toBeFalsy();
+      expect(getSettings()).toEqual({ themeId: 'nord' });
+      await setPreview(true);
+      expect(getSettings()).toMatchObject({ themeId: 'catppuccin-mocha', paired: { pairId: 'catppuccin' } });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('uses the chosen original side in pair mode only after approval, then restores the previous single', async () => {
     await saveSettings({ themeId: 'daffodil' });
     await changeSelection({ pairedThemes: true });
@@ -99,6 +134,27 @@ describe('set_theme', () => {
     takeGrantRequest(listGrantRequests()[0].requestId, true);
     expect(JSON.stringify(await invokePair())).toContain('redmond');
     expect(getSettings()).toMatchObject({ themeId: 'redmond', paired: { pairId: 'graphite', appearance: 'system' } });
+  });
+
+  it('refuses missing, unknown and combined operands without consuming an exact approval', async () => {
+    await changeSelection({ pairedThemes: true });
+    expect(JSON.stringify(await invoke())).toContain('Needs you');
+    takeGrantRequest(listGrantRequests()[0].requestId, true);
+    for (const args of [
+      {},
+      { theme_id: 'nord', extra: true },
+      { pair_id: 'graphite', extra: true },
+      { theme_id: 'nord', pair_id: 'graphite' },
+    ]) {
+      const result = await callTool('dispatcher', 'set_theme', args);
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result)).not.toContain('Needs you');
+    }
+    expect(listGrantRequests()).toEqual([]);
+    expect(data.annexBroadcast).not.toHaveBeenCalled();
+    expect(getSettings().themeId).toBe('catppuccin-mocha');
+    expect((await invoke()).isError).toBeFalsy();
+    expect(getSettings().themeId).toBe('nord');
   });
 
   it('rejects unknown ids before asking, listing built-in, plugin and custom ids', async () => {

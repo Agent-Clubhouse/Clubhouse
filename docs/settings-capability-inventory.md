@@ -135,7 +135,9 @@ add controls that nobody reviewed.
 
 - Theme gradients & fonts (`themeGradients`) is a graduated flag in
   `experimental-settings.json`. It already has a paired-host read and a
-  revisioned write through the app settings catalog, which is unchanged.
+  revisioned write through the app settings catalog. Display changes this flag
+  through a one-key action. Main keeps the committed value during generic
+  renderer saves, including legacy full-map saves that include the flag.
 - The Classic layout switch and its Restart Clubhouse action were removed
   (#3983). The new layout always opens. A saved `newChrome` stays on disk, and
   its catalog key `experimental.newChrome` stays readable and writable by a
@@ -147,6 +149,16 @@ add controls that nobody reviewed.
   set it with the existing `set_theme` tool, which needs an Ask-first
   `settings.app.write` grant. Agents can't read it. Paired clients get the
   applied theme for display through the theme broadcast.
+- A saved theme pack can paint before plugin activation when main can verify
+  the enabled, admitted manifest and its selected declaration. Startup gives
+  existing discovery a brief head start for a saved single plugin theme.
+  Missing, disabled, changed or otherwise unverified palettes, including
+  code-registered custom themes, use the saved light or dark fallback until
+  the selected theme is available. A paired built-in paints the host's current
+  side, including after a reload.
+- A theme edit whose destination depends on Preview is refused if Preview
+  changes during the write. The desktop rereads the host selection so a retry
+  applies to the visible choice.
 - The theme search and filter are component state and are not saved.
 
 This review adds no new

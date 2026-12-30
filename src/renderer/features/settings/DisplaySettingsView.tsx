@@ -138,10 +138,11 @@ function ThemePicker({ themeId, applied, availableThemeIds, gradientsEnabled, on
           placeholder="Search themes"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          className={`${settingsInput} flex-1 min-w-[10rem]`}
+          className={`${settingsInput} flex-1 basis-40 min-w-0 max-w-full`}
         />
         {paired ? <SettingsSelect
           aria-label="Appearance"
+          className="min-w-0 max-w-full"
           value={paired.appearance}
           onChange={(value) => onChange({ appearance: value as ThemeAppearance })}
           options={[
@@ -153,7 +154,7 @@ function ThemePicker({ themeId, applied, availableThemeIds, gradientsEnabled, on
           aria-label="Show"
           value={kind}
           onChange={(value) => setKind(value as ThemeKindFilter)}
-          className="cursor-pointer"
+          className="cursor-pointer min-w-0 max-w-full"
           options={Object.entries(KIND_LABELS).map(([value, label]) => ({ value, label }))}
         />}
       </div>
@@ -189,7 +190,7 @@ function ThemePicker({ themeId, applied, availableThemeIds, gradientsEnabled, on
             return (
               <section key={group.key} aria-labelledby={headingId} data-testid={`theme-group-${group.key}`}>
                 <h4 id={headingId} className={`${textRole.subheading} text-ctp-subtext1 mb-1.5`}>{group.label}</h4>
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-2">
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(min(8.5rem,100%),1fr))] gap-2">
                   {group.themes.map((theme) => {
                     const pair = group.key.startsWith('mood:') ? getThemePair(theme.id.slice('pair:'.length)) : undefined;
                     const borrowed = pair && themePairStandIn(pair);
