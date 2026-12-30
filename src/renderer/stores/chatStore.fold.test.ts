@@ -191,3 +191,21 @@ describe('foldChatEvents', () => {
     expect(t50 / t25).toBeLessThan(3);
   });
 });
+
+describe('a limit status in the meter (#6830)', () => {
+  const HOUR = 3_600_000;
+  const usage = (seq: number, ts: number, limit: ChatEventDataMap['usage']['limits'] & object): ChatEvent =>
+    ({ agentId: 'a', sessionId: 's', seq, ts, type: 'usage', data: { scope: 'session', limits: limit } }) as ChatEvent;
+  const reached = usage(1, 0, [{ window: '5h', status: 'exceeded', utilization: 1, resetsAt: HOUR }]);
+  const after = (next: ChatEvent) => foldChatEvents(undefined, 'a', [reached, next]).usage.limits[0].status;
+
+  it('ends when a reading names a later reset, or its own reset has passed', () => {
+    expect(after(usage(2, 1, [{ window: '5h', utilization: 0.2, resetsAt: 6 * HOUR }]))).toBeUndefined();
+    expect(after(usage(2, HOUR, [{ window: '5h', utilization: 0.2, resetsAt: HOUR }]))).toBeUndefined();
+  });
+
+  it('stays within its window, and through a late reading of an earlier one', () => {
+    expect(after(usage(2, 1, [{ window: '5h', utilization: 0.9, resetsAt: HOUR }]))).toBe('exceeded');
+    expect(after(usage(2, 1, [{ window: '5h', utilization: 0.2, resetsAt: HOUR / 4 }]))).toBe('exceeded');
+  });
+});

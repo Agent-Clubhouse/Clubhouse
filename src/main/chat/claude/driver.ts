@@ -47,6 +47,8 @@ import { CLAUDE_EFFORTS, ClaudeStartupTimeoutError, type ClaudeEffort, type Clau
 import { safeMcpErrorLine } from '../../services/mcp-error-text';
 import { isTelemetryExportTool } from '../../services/agent-runtime/telemetry-export-tool-display';
 import { isRecord } from '../../../shared/records';
+import { QUOTA_NEAR_LIMIT_PERCENT } from '../../../shared/helper-routing';
+import { sameReset } from '../../../shared/quota-pace';
 
 const PROVIDER = 'claude-code';
 const DRIVER_ID = 'claude_agent_sdk';
@@ -599,7 +601,9 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   /** A compaction-started notice went out and nothing has settled it yet. */
   private compacting = false;
   /** Status per window from rate_limit_event, kept on get_usage's windows (which have none). */
-  private limitStatus = new Map<string, UsageLimit['status']>();
+  private limitStatus = new Map<string, { status: UsageLimit['status']; resetsAt?: number; utilization?: number }>();
+  /** The last get_usage reading per window: its reset stands in for an event that names none. */
+  private planWindows = new Map<string, UsageLimit>();
   private planUsageAt = 0;
   private planUsageInFlight = false;
   /** False once get_usage said plan limits don't apply, or the CLI doesn't answer it. */
@@ -702,6 +706,38 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     }
   }
 
+  /**
+   * A get_usage window with the warning or limit rate_limit_event last gave it,
+   * while that still holds. It ends with its window (the reset has passed or
+   * moved on), or when the percent it was set at shows room again, which says
+   * `ok` once so earlier readings aren't kept (#6830). The percent it was set at is
+   * the event's, or the first reading after it. A limit reached while that
+   * already showed room has another cause and stays until the reset.
+   */
+  private withKeptStatus(limit: UsageLimit): UsageLimit {
+    this.planWindows.set(limit.window, limit);
+    const kept = this.limitStatus.get(limit.window);
+    if (!kept) return limit;
+    const hasRoom = (utilization: number | undefined) => utilization !== undefined && utilization * 100 < QUOTA_NEAR_LIMIT_PERCENT;
+    const otherReset = kept.resetsAt !== undefined && limit.resetsAt !== undefined && !sameReset(kept.resetsAt, limit.resetsAt);
+    const passed = kept.resetsAt !== undefined && kept.resetsAt <= Date.now();
+    // A late reply about the window before says nothing about this one.
+    if (!passed && otherReset && limit.resetsAt! < kept.resetsAt!) return limit;
+    // No `ok` for a window that ended: it could clear a limit another session
+    // has since reached. The next window's reset says enough.
+    if (passed || otherReset) {
+      this.limitStatus.delete(limit.window);
+      return limit;
+    }
+    if (kept.utilization !== undefined && !hasRoom(kept.utilization) && hasRoom(limit.utilization)) {
+      this.limitStatus.delete(limit.window);
+      return { ...limit, status: 'ok' };
+    }
+    kept.utilization ??= limit.utilization;
+    if (limit.resetsAt !== undefined && limit.resetsAt > Date.now()) kept.resetsAt ??= limit.resetsAt;
+    return { ...limit, status: kept.status };
+  }
+
   /** Read every plan window (5-hour, weekly, per-model) from get_usage; best-effort. */
   private async refreshPlanUsage(): Promise<void> {
     if (!this.planUsageAvailable || this.planUsageInFlight || !this.transport.planUsage || this.closing) return;
@@ -718,7 +754,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
       }
       this.push({
         type: 'usage',
-        data: { scope: 'session', limits: limits.map((l) => (this.limitStatus.has(l.window) ? { ...l, status: this.limitStatus.get(l.window) } : l)) },
+        data: { scope: 'session', limits: limits.map((l) => this.withKeptStatus(l)) },
       });
     } catch (err) {
       // telemetry-exempt: optional data; the rate_limit_event windows still arrive.
@@ -1298,7 +1334,20 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         if (overage && window !== 'overage') {
           limits.push({ window: 'overage', status: overage, ...(epochMs(ev.overageResetsAt) !== undefined && { resetsAt: epochMs(ev.overageResetsAt) }) });
         }
-        for (const l of limits) if (l.status) this.limitStatus.set(l.window, l.status);
+        for (const l of limits) {
+          if (!l.status) continue;
+          if (l.status === 'ok') {
+            // Not kept: repeated on later readings it would clear a limit another session saw.
+            this.limitStatus.delete(l.window);
+            continue;
+          }
+          const read = this.planWindows.get(l.window)?.resetsAt;
+          this.limitStatus.set(l.window, {
+            status: l.status,
+            resetsAt: l.resetsAt ?? (read !== undefined && read > Date.now() ? read : undefined),
+            utilization: l.utilization,
+          });
+        }
         this.push({ type: 'usage', data: { scope: 'session', limits } });
         if (ev.status === 'rejected') {
           this.push({ type: 'notice', data: { level: 'warn', code: 'rate_limited', message: 'Plan usage limit reached' } });
