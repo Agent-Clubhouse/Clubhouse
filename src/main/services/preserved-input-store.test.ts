@@ -1,3 +1,4 @@
+import { constants } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -35,7 +36,10 @@ beforeEach(async () => {
   files = preservedInputFiles();
   store = new PreservedInputStore(files);
 });
-afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await rm(dir, { recursive: true, force: true });
+});
 
 async function saved() {
   const staged = await store.change(owner, null, stage);
@@ -46,6 +50,87 @@ async function attempting() {
   return store.change(owner, ready.generation, { type: 'attempt', intent });
 }
 const restart = () => new PreservedInputStore().recover(owner);
+
+async function failDirectoryAfter(phase: string, fault: 'open' | 'witness' | 'sync', atRoot = false) {
+  const root = await fsp.realpath(dir);
+  const journal = join(root, owner.agentId, 'preserved-input-v2.json');
+  const targetDir = atRoot ? root : join(root, owner.agentId);
+  const open = fsp.open;
+  const error = new Error('Directory unavailable');
+  const hit = vi.fn();
+  const spy = vi.spyOn(fsp, 'open').mockImplementation(async (target, ...args) => {
+    const shouldFail = target === targetDir && (Number(args[0]) & constants.O_DIRECTORY) !== 0
+      && JSON.parse(await readFile(journal, 'utf8')).state.phase === phase;
+    if (shouldFail) {
+      hit();
+      if (fault === 'open') throw error;
+    }
+    const handle = await open(target, ...args);
+    if (shouldFail && fault === 'sync') vi.spyOn(handle, 'sync').mockRejectedValueOnce(error);
+    if (shouldFail && fault === 'witness') {
+      const actual = await handle.stat({ bigint: true });
+      vi.spyOn(handle, 'stat').mockResolvedValueOnce(Object.assign(actual, { ino: actual.ino + 1n }));
+    }
+    return handle;
+  });
+  return { spy, hit };
+}
+
+describe.skipIf(process.platform === 'win32')('journal directory publication barriers', () => {
+  it.each(['open', 'witness', 'sync'] as const)('fences attempt authority after a post-rename directory %s failure', async fault => {
+    const ready = await saved();
+    const { spy, hit } = await failDirectoryAfter('attempting', fault);
+    await expect(store.change(owner, ready.generation, { type: 'attempt', intent })).rejects.toThrow();
+    expect(hit).toHaveBeenCalledTimes(1);
+    const visible = JSON.parse((await files.current.read(owner.agentId))!);
+    expect(visible.state.phase).toBe('attempting');
+    await expect(store.change(owner, visible.generation, { type: 'settle', result })).rejects.toThrow();
+    await expect(restart()).rejects.toThrow();
+    spy.mockRestore();
+    expect(await restart()).toMatchObject({ generation: visible.generation, disposition: 'held' });
+    await expect(store.change(owner, ready.generation, { type: 'attempt', intent })).rejects.toThrow();
+  });
+
+  it('requires the trusted root flush before acknowledging newly created directories', async () => {
+    const { spy, hit } = await failDirectoryAfter('staged', 'sync', true);
+    await expect(store.change(owner, null, stage)).rejects.toThrow();
+    expect(hit).toHaveBeenCalledTimes(1);
+    await expect(restart()).rejects.toThrow();
+    spy.mockRestore();
+    expect(await restart()).toMatchObject({ disposition: 'reconcile', state: { phase: 'staged' } });
+  });
+
+  it('acknowledges only the identical pinned result after verifying the visible outcome', async () => {
+    const pending = await attempting();
+    const settlement = { type: 'settle', result: { ...result, status: 'unsent' } } as const;
+    const { spy, hit } = await failDirectoryAfter('unsent', 'sync');
+    await expect(store.change(owner, pending.generation, settlement)).rejects.toThrow();
+    const visible = await files.current.read(owner.agentId);
+    await expect(store.change(owner, pending.generation, settlement)).rejects.toThrow();
+    await expect(restart()).rejects.toThrow();
+    expect(hit).toHaveBeenCalledTimes(3);
+    spy.mockRestore();
+    await expect(store.change(owner, pending.generation, { type: 'settle', result })).rejects.toThrow();
+    const acknowledged = await store.change(owner, pending.generation, settlement);
+    expect(acknowledged).toMatchObject({ disposition: 'ready', state: { outcomeOf: pending.generation } });
+    expect(await files.current.read(owner.agentId)).toBe(visible);
+    expect(await restart()).toEqual(acknowledged);
+  });
+
+  it('confirms a visible projected tombstone on identical retry or recovery', async () => {
+    const pending = await attempting();
+    const done = await store.change(owner, pending.generation, { type: 'settle', result });
+    const projection = { type: 'projected', moveId: move.moveId } as const;
+    const { spy, hit } = await failDirectoryAfter('idle', 'sync');
+    await expect(store.change(owner, done.generation, projection)).rejects.toThrow();
+    await expect(restart()).rejects.toThrow();
+    expect(hit).toHaveBeenCalledTimes(2);
+    spy.mockRestore();
+    const recovered = await restart();
+    expect(recovered).toMatchObject({ disposition: 'idle' });
+    expect(await store.change(owner, done.generation, projection)).toEqual(recovered);
+  });
+});
 
 describe('inactive saved input journal', () => {
   it('commits an empty Auto config without inventing a chat attempt', async () => {

@@ -5,7 +5,7 @@
  */
 import { isDeepStrictEqual } from 'node:util';
 import type { SavedChatOutcome } from './agent-runtime/saved-chat-admission';
-import { agentOwnedFile } from './agent-owned-file';
+import { agentOwnedFile, JournalPublicationError } from './agent-owned-file';
 import {
   check, decodeRecord, digest, legacyState, nextRecord, RECORD_BYTES, recordFor, recovered, references, validateOwner, validateSettlement,
   type InputChange, type InputOwner, type InputRecord,
@@ -44,6 +44,12 @@ export class PreservedInputStore {
   // manufacture a refusal after restart. Only the preparing owner can settle.
   private readonly liveAttempts = new Map<string, { attempt: InputRecord; result?: SavedChatOutcome }>();
 
+  private readonly incomplete = new Map<string, {
+    previous: string | null;
+    command: InputChange;
+    raw: string;
+  }>();
+
   constructor(private readonly files = preservedInputFiles()) {}
 
   /** The caller fences new starts before draining on quit. */
@@ -51,12 +57,11 @@ export class PreservedInputStore {
     await Promise.allSettled(active.values());
   }
 
-  private async load(owner: InputOwner, expected?: string | null) {
+  private async load(owner: InputOwner) {
     const id = owner.agentId;
     check(await this.files.legacy.read(id, strict) === null);
-    const raw = await this.files.current.read(id, strict);
+    const raw = await this.files.current.read(id, { durable: true });
     const record = raw === null ? null : decodeRecord(raw, owner);
-    if (expected !== undefined) check((record?.generation ?? null) === expected);
     const quarantine = await this.files.quarantine.read(id, strict);
     if (record?.state.phase === 'legacy') {
       check(quarantine !== null && digest(quarantine) === record.state.quarantineDigest);
@@ -94,7 +99,16 @@ export class PreservedInputStore {
     }
     return claim(owner, async () => {
       check(expected !== undefined);
-      const { record: current, raw: previous } = await this.load(owner, expected);
+      const { record: current, raw: previous } = await this.load(owner);
+      const incomplete = this.incomplete.get(owner.agentId);
+      if (incomplete && current && previous === incomplete.raw && expected === incomplete.previous
+        && isDeepStrictEqual(command, incomplete.command)) {
+        // load has verified the exact visible publication and flushed it.
+        this.incomplete.delete(owner.agentId);
+        if (command.type === 'settle') this.liveAttempts.delete(owner.agentId);
+        return recovered(current);
+      }
+      check((current?.generation ?? null) === expected);
       if (command.type === 'settle') {
         check(previous === JSON.stringify(this.liveAttempts.get(owner.agentId)?.attempt));
       }
@@ -106,6 +120,14 @@ export class PreservedInputStore {
           apply();
         } : undefined, previous);
       } catch (cause) {
+        if (cause instanceof JournalPublicationError) {
+          // The replacement is visible. Keep it in place and never hand
+          // out attempt authority or substitute a fallback outcome here.
+          if (command.type !== 'attempt' && command.type !== 'rollback') {
+            this.incomplete.set(owner.agentId, { previous: expected, command, raw });
+          }
+          throw cause;
+        }
         if (command.type !== 'settle' || current?.state.phase !== 'attempting') throw cause;
         // The original attempting barrier is itself a hold if neither write lands.
         const held = nextRecord(owner, current, {
@@ -119,6 +141,7 @@ export class PreservedInputStore {
         }
         throw cause;
       }
+      this.incomplete.delete(owner.agentId);
       if (command.type === 'settle') this.liveAttempts.delete(owner.agentId);
       if (command.type === 'attempt') this.liveAttempts.set(owner.agentId, { attempt: structuredClone(next) });
       return recovered(next);
@@ -155,7 +178,7 @@ export class PreservedInputStore {
   retireLegacy(owner: InputOwner, expected: string) {
     owner = { ...owner };
     return claim(owner, async () => {
-      const { record, raw } = await this.load(owner, expected);
+      const { record, raw } = await this.load(owner);
       check(record?.state.phase === 'legacy' && record.generation === expected);
       const { quarantineDigest } = record.state;
       const id = owner.agentId;

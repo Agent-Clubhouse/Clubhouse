@@ -16,18 +16,26 @@ import { chatTranscriptRoot } from './agent-runtime/chat-transcript';
 // in one event-loop turn. All preparation and directory syncing stay async.
 export type FileCommit = (apply: () => void) => void;
 
+export class JournalPublicationError extends Error {
+  constructor(cause: unknown) {
+    super('Could not confirm journal publication');
+    Object.defineProperty(this, 'cause', { value: cause, configurable: true, writable: true });
+  }
+}
+
 export interface AgentOwnedFile {
   /** Never writes through links. Supply expected contents (null for absence)
    * to recheck the destination after preparing the replacement. */
   write(agentId: string, payload: string, commit?: FileCommit, expected?: string | null): Promise<void>;
   /** Missing files return null. Strict reads throw on unreadable, oversized or unsafe files. */
-  read(agentId: string, options?: { strict?: boolean }): Promise<string | null>;
+  read(agentId: string, options?: { strict?: boolean; durable?: boolean }): Promise<string | null>;
   /** Removes it if `matches` accepts. Strict removal reports errors other than a missing file. */
   remove(agentId: string, matches?: (contents: string) => boolean, options?: { strict?: boolean; commit?: FileCommit }): Promise<void>;
 }
 
 interface VerifiedDirChain {
   dir: string;
+  configuredRoot: string;
   entries: Array<{ path: string; stat: fs.BigIntStats }>;
 }
 
@@ -46,6 +54,28 @@ function isOwnedByCurrentUser(st: fs.BigIntStats): boolean {
 
 function sameInode(a: fs.BigIntStats, b: fs.BigIntStats): boolean {
   return a.dev === b.dev && a.ino === b.ino;
+}
+
+function sameFileSnapshot(a: fs.BigIntStats, b: fs.BigIntStats, expectedCtime = b.ctimeNs): boolean {
+  return sameInode(a, b) && a.mode === b.mode && a.uid === b.uid && a.gid === b.gid
+    && a.nlink === b.nlink && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === expectedCtime;
+}
+
+async function assertMissingRoot(root: string): Promise<void> {
+  // A missing suffix can sit below a valid alias (for example /tmp).
+  // Resolve the nearest existing prefix, including any symlink itself.
+  let prefix = root;
+  while (!(await orIfMissing(fsp.lstat(prefix, { bigint: true }), null))) {
+    const parent = path.dirname(prefix);
+    if (prefix === parent) throw new Error('Could not witness missing userData root');
+    prefix = parent;
+  }
+  const canonical = await fsp.realpath(prefix);
+  if (!(await fsp.lstat(canonical)).isDirectory()) throw new Error('Refusing unsafe userData ancestor');
+  if (prefix === root) throw new Error('userData root appeared during the check');
+  const firstMissing = path.relative(prefix, root).split(path.sep)[0];
+  if (await orIfMissing(fsp.lstat(path.join(canonical, firstMissing), { bigint: true }), null)
+    || await fsp.realpath(prefix) !== canonical) throw new Error('userData root changed during the check');
 }
 
 function chainSegmentsForAgent(agentId: string): { userData: string; segments: string[] } | null {
@@ -68,6 +98,10 @@ async function verifyOwnedDirChain(agentId: string, createMissing: boolean, stri
 
   let trustedRoot = await orIfMissing(fsp.realpath(spec.userData), null);
   if (trustedRoot === null) {
+    if (strict) {
+      await assertMissingRoot(spec.userData);
+      if (createMissing) throw new Error('Missing trusted userData directory');
+    }
     if (!createMissing) return null;
     await fsp.mkdir(spec.userData, { recursive: true, mode: 0o700 });
     trustedRoot = await fsp.realpath(spec.userData);
@@ -83,7 +117,7 @@ async function verifyOwnedDirChain(agentId: string, createMissing: boolean, stri
     let st = await orIfMissing(fsp.lstat(current, { bigint: true }), null);
     if (!st) {
       if (!createMissing) {
-        if (strict) await assertDirChainUnchanged(entries);
+        if (strict) await assertDirChainUnchanged(entries, spec.userData);
         return null;
       }
       try {
@@ -99,10 +133,13 @@ async function verifyOwnedDirChain(agentId: string, createMissing: boolean, stri
 
   if (await fsp.realpath(current) !== current) return refuse('Refusing redirected agent directory');
 
-  return { dir: current, entries };
+  return { dir: current, entries, configuredRoot: spec.userData };
 }
 
-async function assertDirChainUnchanged(entries: VerifiedDirChain['entries']): Promise<void> {
+async function assertDirChainUnchanged(entries: VerifiedDirChain['entries'], configuredRoot?: string): Promise<void> {
+  if (configuredRoot !== undefined && await fsp.realpath(configuredRoot) !== entries[0].path) {
+    throw new Error('userData root changed during an agent file operation');
+  }
   for (const entry of entries) {
     const st = await fsp.lstat(entry.path, { bigint: true });
     if (!st.isDirectory() || st.isSymbolicLink() || !isOwnedByCurrentUser(st) || !sameInode(st, entry.stat)) {
@@ -111,18 +148,34 @@ async function assertDirChainUnchanged(entries: VerifiedDirChain['entries']): Pr
   }
 }
 
-async function syncDirectoryBestEffort(dir: string, expectedStat: fs.BigIntStats): Promise<void> {
+async function syncDirectory(dir: string, expectedStat: fs.BigIntStats): Promise<void> {
   if (process.platform === 'win32') return;
-  let dirHandle: fsp.FileHandle | undefined;
+  const handle = await fsp.open(dir, fs.constants.O_RDONLY | (fs.constants.O_DIRECTORY ?? 0) | (fs.constants.O_NOFOLLOW ?? 0));
   try {
-    dirHandle = await fsp.open(dir, fs.constants.O_RDONLY | (fs.constants.O_DIRECTORY ?? 0) | (fs.constants.O_NOFOLLOW ?? 0));
-    const st = await dirHandle.stat({ bigint: true });
-    if (sameInode(st, expectedStat)) await dirHandle.sync();
-  } catch {
-    // telemetry-exempt: directory fsync is best-effort on filesystems that disallow it.
+    const st = await handle.stat({ bigint: true });
+    if (!st.isDirectory() || !isOwnedByCurrentUser(st) || !sameInode(st, expectedStat)) {
+      throw new Error('Directory changed before flush');
+    }
+    await handle.sync();
   } finally {
-    await dirHandle?.close().catch((): void => undefined);
+    await handle.close().catch((): void => undefined);
   }
+}
+
+async function syncDirectoryBestEffort(dir: string, expectedStat: fs.BigIntStats): Promise<void> {
+  try {
+    await syncDirectory(dir, expectedStat);
+  } catch {
+    // telemetry-exempt: directory fsync is best-effort for ordinary agent files.
+  }
+}
+
+async function syncJournalDirectories(chain: VerifiedDirChain): Promise<void> {
+  // Flush from the journal outward. Each parent must persist the child
+  // entry, including directories left visible by an interrupted operation.
+  await assertDirChainUnchanged(chain.entries, chain.configuredRoot);
+  for (const entry of [...chain.entries].reverse()) await syncDirectory(entry.path, entry.stat);
+  await assertDirChainUnchanged(chain.entries, chain.configuredRoot);
 }
 
 /** `what` names the file in errors. */
@@ -148,8 +201,7 @@ export function agentOwnedFile(
   function assertUnchanged(file: string, expected: fs.BigIntStats | null) {
     const actual = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
     if (!expected && !actual) return;
-    if (!actual || !expected || !sameInode(actual, expected) || actual.ctimeNs !== expected.ctimeNs
-      || actual.mtimeNs !== expected.mtimeNs || actual.size !== expected.size) {
+    if (!actual || !expected || !sameFileSnapshot(actual, expected)) {
       throw new Error('Journal destination changed before commit');
     }
   }
@@ -162,7 +214,7 @@ export function agentOwnedFile(
   }
 
   /** Strict callers distinguish a missing file from an unsafe or unreadable one. */
-  async function withFile<T>(agentId: string, run: (open: { chain: VerifiedDirChain; file: string; stat: fs.BigIntStats; contents(): Promise<string | null>; close(): Promise<void> }) => Promise<T>, strict = false): Promise<T | null> {
+  async function withFile<T>(agentId: string, run: (open: { chain: VerifiedDirChain; file: string; stat: fs.BigIntStats; contents(): Promise<string | null>; close(): Promise<void> }) => Promise<T>, strict = false, durable = false): Promise<T | null> {
     let handle: fsp.FileHandle | undefined;
     try {
       const chain = await verifyOwnedDirChain(agentId, false, strict);
@@ -172,7 +224,7 @@ export function agentOwnedFile(
       // following links so strict callers can distinguish absence from a failed open.
       const initial = strict ? await orIfMissing(fsp.lstat(file, { bigint: true }), null) : null;
       if (strict && !initial) {
-        await assertDirChainUnchanged(chain.entries);
+        await assertDirChainUnchanged(chain.entries, chain.configuredRoot);
         return null;
       }
       if (initial) assertOwnedRegularFile(initial, initial);
@@ -181,16 +233,31 @@ export function agentOwnedFile(
       if (!opened) return null;
       handle = opened;
       const [lst, stat] = await Promise.all([fsp.lstat(file, { bigint: true }), opened.stat({ bigint: true })]);
-      if (initial && !sameInode(initial, stat)) throw new Error(`The ${what} file changed during the check`);
+      if (initial && (!sameFileSnapshot(initial, stat) || !sameFileSnapshot(lst, stat))) throw new Error(`The ${what} file changed during the check`);
       assertOwnedRegularFile(lst, stat);
       if (journal && process.platform !== 'win32' && (stat.mode & 0o077n) !== 0n) {
         throw new Error('Refusing non-private journal file');
       }
       if (strict && stat.size > BigInt(maxBytes)) throw new Error(`Oversized ${what} file`);
-      await assertDirChainUnchanged(chain.entries);
+      await assertDirChainUnchanged(chain.entries, strict ? chain.configuredRoot : undefined);
       return await run({
         chain, file, stat,
-        contents: async () => stat.size > BigInt(maxBytes) ? null : journal ? readJournal(opened, stat) : opened.readFile('utf8'),
+        contents: async () => {
+          if (stat.size > BigInt(maxBytes)) return null;
+          const contents = await (journal ? readJournal(opened, stat) : opened.readFile('utf8'));
+          if (durable) {
+            if (process.platform !== 'win32') await opened.sync();
+            await syncJournalDirectories(chain);
+          } else if (strict) await assertDirChainUnchanged(chain.entries, chain.configuredRoot);
+          if (strict) {
+            const after = await opened.stat({ bigint: true });
+            const leaf = await fsp.lstat(file, { bigint: true });
+            if (!sameFileSnapshot(stat, after) || !sameFileSnapshot(stat, leaf)) {
+              throw new Error(`The ${what} file changed while reading`);
+            }
+          }
+          return contents;
+        },
         close: async () => { await opened.close(); handle = undefined; },
       });
     } catch (error) {
@@ -203,7 +270,10 @@ export function agentOwnedFile(
   }
 
   return {
-    read: (agentId, options) => withFile(agentId, ({ contents }) => contents(), options?.strict),
+    read: (agentId, options) => {
+      const durable = journal && options?.durable;
+      return withFile(agentId, ({ contents }) => contents(), durable || options?.strict, durable);
+    },
 
     async remove(agentId, matches, options) {
       await withFile(agentId, async ({ chain, file, stat, contents, close }) => {
@@ -221,12 +291,15 @@ export function agentOwnedFile(
         if (options?.commit) options.commit(apply);
         else if (journal) apply();
         else await fsp.unlink(file);
-        await syncDirectoryBestEffort(chain.dir, chain.entries[chain.entries.length - 1].stat);
+        if (journal) {
+          await syncJournalDirectories(chain);
+          assertUnchanged(file, null);
+        } else await syncDirectoryBestEffort(chain.dir, chain.entries[chain.entries.length - 1].stat);
       }, options?.strict);
     },
 
     async write(agentId, payload, commit, expected) {
-      const chain = await verifyOwnedDirChain(agentId, true);
+      const chain = await verifyOwnedDirChain(agentId, true, journal);
       if (!chain) throw new Error(`Could not verify owned directory for ${what}`);
       const file = path.join(chain.dir, name);
       const existing = await orIfMissing(fsp.lstat(file, { bigint: true }), null);
@@ -248,9 +321,11 @@ export function agentOwnedFile(
         if (process.platform !== 'win32') await handle.chmod(0o600);
         await handle.writeFile(payload, 'utf8');
         await handle.sync();
-        await assertDirChainUnchanged(chain.entries);
+        const stagedStat = journal ? await handle.stat({ bigint: true }) : tmpStat;
+        await assertDirChainUnchanged(chain.entries, journal ? chain.configuredRoot : undefined);
         const tmpLinkStat = await fsp.lstat(tmp, { bigint: true });
-        assertOwnedRegularFile(tmpLinkStat, tmpStat);
+        assertOwnedRegularFile(tmpLinkStat, stagedStat);
+        if (journal && !sameFileSnapshot(tmpLinkStat, stagedStat)) throw new Error('Journal temp file changed before commit');
         await handle.close();
         handle = undefined;
 
@@ -260,7 +335,7 @@ export function agentOwnedFile(
             return open.stat;
           }, true);
           if (!snapshot && expected !== null) throw new Error('Missing journal destination');
-          await assertDirChainUnchanged(chain.entries);
+          await assertDirChainUnchanged(chain.entries, journal ? chain.configuredRoot : undefined);
           const apply = () => {
             assertUnchanged(tmp, tmpLinkStat);
             assertUnchanged(file, snapshot);
@@ -274,7 +349,21 @@ export function agentOwnedFile(
           await fsp.rename(tmp, file);
           renamed = true;
         }
-        await syncDirectoryBestEffort(chain.dir, chain.entries[chain.entries.length - 1].stat);
+        if (journal) {
+          if (!renamed) throw new Error('Journal commit did not publish');
+          try {
+            const published = await fsp.lstat(file, { bigint: true });
+            assertOwnedRegularFile(published, stagedStat);
+            // Rename may change ctime. All other staged attributes still agree.
+            if (!sameFileSnapshot(published, stagedStat, published.ctimeNs)) {
+              throw new Error('Journal changed during publication');
+            }
+            await syncJournalDirectories(chain);
+            assertUnchanged(file, published);
+          } catch (cause) {
+            throw new JournalPublicationError(cause);
+          }
+        } else await syncDirectoryBestEffort(chain.dir, chain.entries[chain.entries.length - 1].stat);
       } finally {
         if (handle) await handle.close().catch((): void => undefined);
         if (!renamed && tmpStat) {
