@@ -1,10 +1,11 @@
-import { constants } from 'node:fs';
+import { chmodSync, constants, existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agentOwnedFile } from './agent-owned-file';
 import { PreservedInputStore, preservedInputFiles } from './preserved-input-store';
+import * as journalFlush from './windows-journal-flush';
 
 let dir: string;
 vi.mock('electron', () => ({ app: { getPath: () => dir } }));
@@ -31,8 +32,19 @@ const legacy = agentOwnedFile('preserved-queue.json', 'legacy', 32768);
 const payload = JSON.stringify({ version: 1, messages: [row] });
 let files: ReturnType<typeof preservedInputFiles>;
 let store: PreservedInputStore;
+const witness: journalFlush.WindowsJournalFlush = (target, expected) => {
+  const actual = lstatSync(target, { bigint: true });
+  expect([actual.dev, actual.ino]).toEqual([expected.dev, expected.ino]);
+};
+const injectFlush = (flush: journalFlush.WindowsJournalFlush = witness) =>
+  vi.spyOn(journalFlush, 'windowsJournalFlush').mockReturnValue(flush);
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'preserved-test-'));
+  // This unit suite uses synthetic Windows witnesses. The packaged Windows job uses real handles.
+  if (process.platform === 'win32') {
+    vi.spyOn(journalFlush, 'windowsJournalAccess').mockReturnValue(undefined);
+    injectFlush();
+  }
   files = preservedInputFiles();
   store = new PreservedInputStore(files);
 });
@@ -75,6 +87,81 @@ async function failDirectoryAfter(phase: string, fault: 'open' | 'witness' | 'sy
   });
   return { spy, hit };
 }
+
+describe('Windows journal durability with a synthetic adapter', () => {
+  it.each(['unavailable', 'flush'])('refuses a %s adapter before creating journal directories', async fault => {
+    const adapter = injectFlush(() => { throw new Error(fault); });
+    if (fault === 'unavailable') adapter.mockImplementation(() => { throw new Error(fault); });
+    await expect(store.change(owner, null, stage)).rejects.toThrow();
+    expect(await fsp.readdir(dir)).toEqual([]);
+  });
+
+  it('fences a visible attempt after failed publication and flushes its file before recovery', async () => {
+    const ready = await saved();
+    const journal = join(dir, owner.agentId, 'preserved-input-v2.json');
+    const calls: string[] = [];
+    const adapter = injectFlush((target, expected) => {
+      witness(target, expected);
+      calls.push(basename(target));
+      if (JSON.parse(readFileSync(journal, 'utf8')).state.phase === 'attempting') throw new Error('flush');
+    });
+    const attempt = { type: 'attempt', intent } as const;
+    await expect(store.change(owner, ready.generation, attempt)).rejects.toThrow();
+    const visible = JSON.parse(readFileSync(journal, 'utf8'));
+    expect(visible.state.phase).toBe('attempting');
+    await expect(store.change(owner, ready.generation, attempt)).rejects.toThrow();
+    expect(calls.at(-1)).toBe(basename(journal));
+    adapter.mockReturnValue((target, expected) => { witness(target, expected); calls.push(basename(target)); });
+    calls.length = 0;
+    await expect(restart()).resolves.toMatchObject({ generation: visible.generation, disposition: 'held' });
+    expect(calls).toEqual([basename(journal), owner.agentId, basename(dir)]);
+    await expect(store.change(owner, ready.generation, attempt)).rejects.toThrow();
+    await expect(store.change(owner, visible.generation, { type: 'settle', result })).rejects.toThrow();
+  });
+
+  it('re-acknowledges an identical settlement only after confirming its visible publication', async () => {
+    const pending = await attempting();
+    const journal = join(dir, owner.agentId, 'preserved-input-v2.json');
+    const settlement = { type: 'settle', result: { ...result, status: 'unsent' } } as const;
+    const adapter = injectFlush((target, expected) => {
+      witness(target, expected);
+      if (JSON.parse(readFileSync(journal, 'utf8')).state.phase === 'unsent') throw new Error('flush');
+    });
+    await expect(store.change(owner, pending.generation, settlement)).rejects.toThrow();
+    const visible = readFileSync(journal, 'utf8');
+    expect(JSON.parse(visible).state.phase).toBe('unsent');
+    await expect(store.change(owner, pending.generation, settlement)).rejects.toThrow();
+
+    adapter.mockReturnValue(witness);
+    await expect(store.change(owner, pending.generation, settlement)).resolves.toMatchObject({ disposition: 'ready' });
+    expect(readFileSync(journal, 'utf8')).toBe(visible);
+  });
+
+  it('preserves legacy bytes if the quarantine changes after its durability check', async () => {
+    await legacy.write(owner.agentId, payload);
+    injectFlush();
+    const quarantine = join(dir, owner.agentId, 'preserved-queue.v1.quarantine');
+    const remove = files.legacy.remove;
+    vi.spyOn(files.legacy, 'remove').mockImplementationOnce(async (...args) => {
+      await writeFile(quarantine, '{}');
+      return remove(...args);
+    });
+    await expect(store.importLegacy(owner)).rejects.toThrow();
+    await expect(legacy.read(owner.agentId)).resolves.toBe(payload);
+  });
+
+  it('keeps the original legacy file when the visible quarantine cannot be confirmed', async () => {
+    await legacy.write(owner.agentId, payload);
+    injectFlush((target, expected) => {
+      witness(target, expected);
+      if (basename(target) === 'preserved-queue.v1.quarantine') throw new Error('flush');
+    });
+    await expect(store.importLegacy(owner)).rejects.toThrow();
+    expect(existsSync(join(dir, owner.agentId, 'preserved-queue.v1.quarantine'))).toBe(true);
+    await expect(legacy.read(owner.agentId)).resolves.toBe(payload);
+    await expect(restart()).rejects.toThrow();
+  });
+});
 
 describe.skipIf(process.platform === 'win32')('journal directory publication barriers', () => {
   it.each(['open', 'witness', 'sync'] as const)('fences attempt authority after a post-rename directory %s failure', async fault => {
@@ -447,6 +534,39 @@ describe('private journal integrity', () => {
     expect(await readFile(path)).toEqual(changed);
   });
 
+  it('keeps the original quarantine if the current generation changes inside the deletion commit', async () => {
+    await legacy.write(owner.agentId, payload);
+    const held = await store.importLegacy(owner);
+    const current = join(dir, owner.agentId, 'preserved-input-v2.json');
+    const quarantine = join(dir, owner.agentId, 'preserved-queue.v1.quarantine');
+    const original = await stat(quarantine, { bigint: true });
+    const replacement = JSON.parse(await readFile(current, 'utf8'));
+    replacement.generation = 'f814a316-df70-4df3-b5c5-07a5e2a42ec8';
+    const remove = files.quarantine.remove;
+    const replace = vi.fn(() => writeFileSync(current, JSON.stringify(replacement)));
+    vi.spyOn(files.quarantine, 'remove').mockImplementationOnce((id, matches, options) =>
+      remove(id, matches, {
+        ...options,
+        commit: apply => {
+          replace();
+          options?.commit?.(apply);
+        },
+      }));
+
+    await expect(store.retireLegacy(owner, held.generation)).rejects.toThrow();
+    expect(replace).toHaveBeenCalledOnce();
+    expect(await readFile(quarantine, 'utf8')).toBe(payload);
+    expect((await stat(quarantine, { bigint: true })).ino).toBe(original.ino);
+    await expect(restart()).resolves.toMatchObject({ generation: replacement.generation, disposition: 'held' });
+  });
+
+  it('imports and retires a valid legacy record with zero queued messages', async () => {
+    await legacy.write(owner.agentId, JSON.stringify({ version: 1, messages: [] }));
+    const held = await store.importLegacy(owner);
+    await store.retireLegacy(owner, held.generation);
+    await expect(restart()).resolves.toMatchObject({ disposition: 'idle' });
+  });
+
   it('fences interrupted retirement instead of treating it as an empty queue', async () => {
     await legacy.write('agent', payload);
     const held = await store.importLegacy(owner);
@@ -481,6 +601,33 @@ describe('private journal integrity', () => {
     await saved();
     await chmod(join(dir, 'agent', 'preserved-input-v2.json'), 0o666);
     await expect(restart()).rejects.toThrow();
+  });
+
+  it.runIf(process.platform !== 'win32')('refuses to stage or retire through a writable journal directory', async () => {
+    await legacy.write(owner.agentId, payload);
+    const held = await store.importLegacy(owner);
+    const agent = join(dir, owner.agentId);
+    await chmod(agent, 0o770);
+    await expect(files.current.write(owner.agentId, 'replacement')).rejects.toThrow('writable journal directory');
+    await expect(store.retireLegacy(owner, held.generation)).rejects.toThrow();
+    expect(await fsp.readdir(agent)).toEqual(['preserved-input-v2.json', 'preserved-queue.v1.quarantine']);
+    expect(await readFile(join(agent, 'preserved-queue.v1.quarantine'), 'utf8')).toBe(payload);
+  });
+
+  it.runIf(process.platform !== 'win32')('rechecks quarantine permissions inside the retirement commit', async () => {
+    await legacy.write(owner.agentId, payload);
+    const held = await store.importLegacy(owner);
+    const quarantine = join(dir, owner.agentId, 'preserved-queue.v1.quarantine');
+    await expect(files.quarantine.remove(owner.agentId, raw => raw === payload, {
+      commit: apply => {
+        chmodSync(quarantine, 0o644);
+        apply();
+      },
+    })).rejects.toThrow();
+    expect(await readFile(quarantine, 'utf8')).toBe(payload);
+    expect((await stat(quarantine)).mode & 0o777).toBe(0o644);
+    await chmod(quarantine, 0o600);
+    await expect(restart()).resolves.toEqual(held);
   });
 
   it('does not overwrite a replacement after loading the expected generation', async () => {

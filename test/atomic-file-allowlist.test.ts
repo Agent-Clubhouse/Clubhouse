@@ -21,7 +21,7 @@ const ALLOWLIST: Record<string, { calls: number; reason: string }> = {
   'src/main/services/agent-artifact/snapshot-store.ts': { calls: 1, reason: 'Seals a witnessed immutable artifact snapshot before its directory publication.' },
   'src/main/services/agent-owned-file.ts': {
     calls: 3,
-    reason: 'Ordinary publication uses rename. Queue rollback uses renameSync so the live custody check, replacement and thaw cannot interleave. Expected-content journal publication uses renameSync immediately after rechecking the staged file and destination. All three verify owner, descriptor, staging inode and parent chain, then sync the witnessed directory.',
+    reason: 'Ordinary publication uses rename. Queue rollback uses renameSync so the live custody check, replacement and thaw cannot interleave. Expected-content publication uses renameSync after rechecking the staged file and destination. Private journals also verify file privacy and write-restricted parents, then require a witnessed directory flush.',
   },
   'src/main/services/agent-provider-mcp-files.ts': { calls: 1, reason: 'Witnessed provider-config transaction; chooses replacement or exclusive hard-link publication.' },
   'src/main/services/agent-provider-skills-files.ts': { calls: 1, reason: 'Witnessed skills-file edits retain original-byte and directory identity checks.' },

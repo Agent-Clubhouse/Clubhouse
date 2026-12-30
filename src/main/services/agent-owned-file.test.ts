@@ -14,6 +14,7 @@ vi.mock('./agent-runtime/chat-transcript', async (original) => {
 });
 import { agentOwnedFile, isSafeAgentId } from './agent-owned-file';
 import * as chatTranscript from './agent-runtime/chat-transcript';
+import * as journalFlush from './windows-journal-flush';
 
 const file = agentOwnedFile('note.json', 'test note', 64);
 let root: string, due = false;
@@ -24,6 +25,14 @@ beforeEach(() => {
   // The full name: Windows can give its temp folder as RUNNER~1, and the paths below are compared.
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-owned-file-')));
   vi.spyOn(app, 'getPath').mockReturnValue(root);
+  // Unit tests supply a witness-only adapter. The Windows native suite tests actual flushing.
+  if (process.platform === 'win32') {
+    vi.spyOn(journalFlush, 'windowsJournalAccess').mockReturnValue(undefined);
+    vi.spyOn(journalFlush, 'windowsJournalFlush').mockReturnValue((target, expected) => {
+      const actual = fs.lstatSync(target, { bigint: true });
+      expect([actual.dev, actual.ino]).toEqual([expected.dev, expected.ino]);
+    });
+  }
 });
 afterEach(() => { vi.restoreAllMocks(); removeTestTempDirSync(root); const missed = due; due = false; expect(missed, 'the planned change never happened').toBe(false); });
 

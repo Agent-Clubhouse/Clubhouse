@@ -23,6 +23,7 @@ export function preservedInputFiles() {
 
 const active = new Map<string, Promise<unknown>>();
 const strict = { strict: true };
+const durable = { durable: true };
 
 async function claim<T>(owner: InputOwner, operation: () => Promise<T>): Promise<T> {
   validateOwner(owner);
@@ -60,14 +61,23 @@ export class PreservedInputStore {
   private async load(owner: InputOwner) {
     const id = owner.agentId;
     check(await this.files.legacy.read(id, strict) === null);
-    const raw = await this.files.current.read(id, { durable: true });
+    let confirmCurrent: (() => void) | undefined;
+    const raw = await this.files.current.read(id, { ...durable, witness: assert => { confirmCurrent = assert; } });
     const record = raw === null ? null : decodeRecord(raw, owner);
-    const quarantine = await this.files.quarantine.read(id, strict);
+    let confirmQuarantine: (() => void) | undefined;
+    const quarantine = await this.files.quarantine.read(id, record?.state.phase === 'legacy'
+      ? { ...durable, witness: assert => { confirmQuarantine = assert; } } : strict);
     if (record?.state.phase === 'legacy') {
       check(quarantine !== null && digest(quarantine) === record.state.quarantineDigest);
       check(isDeepStrictEqual(legacyState(quarantine), record.state));
+      check(confirmQuarantine);
+      confirmQuarantine();
     } else check(quarantine === null);
-    return { record, raw };
+    if (record) {
+      check(confirmCurrent);
+      confirmCurrent();
+    }
+    return { record, raw, confirmCurrent };
   }
 
   /** Supply the outstanding config reference when one exists. */
@@ -165,9 +175,19 @@ export class PreservedInputStore {
       check(verified === payload);
       decodeRecord(verified, owner);
       await quarantine.write(id, raw, undefined, null);
-      check(await quarantine.read(id, strict) === raw);
-      check(await current.read(id, strict) === payload);
-      await legacy.remove(id, contents => contents === raw, strict);
+      let confirmCurrent: (() => void) | undefined;
+      let confirmQuarantine: (() => void) | undefined;
+      check(await current.read(id, { ...durable, witness: assert => { confirmCurrent = assert; } }) === payload);
+      check(await quarantine.read(id, { ...durable, witness: assert => { confirmQuarantine = assert; } }) === raw);
+      await legacy.remove(id, contents => contents === raw, {
+        ...strict,
+        commit: apply => {
+          check(confirmCurrent && confirmQuarantine);
+          confirmCurrent();
+          confirmQuarantine();
+          apply();
+        },
+      });
       check(await legacy.read(id, strict) === null);
       return recovered(record);
     });
@@ -178,13 +198,21 @@ export class PreservedInputStore {
   retireLegacy(owner: InputOwner, expected: string) {
     owner = { ...owner };
     return claim(owner, async () => {
-      const { record, raw } = await this.load(owner);
-      check(record?.state.phase === 'legacy' && record.generation === expected);
+      const { record, raw, confirmCurrent } = await this.load(owner);
+      check(record?.state.phase === 'legacy' && record.generation === expected && confirmCurrent);
       const { quarantineDigest } = record.state;
       const id = owner.agentId;
       const { quarantine, current } = this.files;
-      await quarantine.remove(id, contents => digest(contents) === quarantineDigest, strict);
-      check(await quarantine.read(id, strict) === null);
+      let removed = false;
+      await quarantine.remove(id, contents => digest(contents) === quarantineDigest, {
+        ...strict,
+        commit: apply => {
+          confirmCurrent();
+          apply();
+          removed = true;
+        },
+      });
+      check(removed && await quarantine.read(id, strict) === null);
       const idle = recordFor(owner, { phase: 'idle' });
       await current.write(id, JSON.stringify(idle), undefined, raw);
       return recovered(idle);

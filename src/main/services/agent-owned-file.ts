@@ -11,9 +11,10 @@ import * as path from 'node:path';
 import { app } from 'electron';
 import { orIfMissing } from '../util/missing-file';
 import { chatTranscriptRoot } from './agent-runtime/chat-transcript';
+import { windowsJournalAccess, windowsJournalFlush, type WindowsJournalAccess, type WindowsJournalFlush } from './windows-journal-flush';
 
-// Rollback alone needs the final metadata change and a live-custody check
-// in one event-loop turn. All preparation and directory syncing stay async.
+// Rollback and legacy import check custody in the same turn as the final
+// metadata change. Durability barriers run outside the commit callback.
 export type FileCommit = (apply: () => void) => void;
 
 export class JournalPublicationError extends Error {
@@ -23,12 +24,19 @@ export class JournalPublicationError extends Error {
   }
 }
 
+interface JournalReadOptions {
+  strict?: boolean;
+  durable?: boolean;
+  /** Captures the durable leaf and directory witnesses for a later synchronous commit fence. */
+  witness?: (assertCurrent: () => void) => void;
+}
+
 export interface AgentOwnedFile {
   /** Never writes through links. Supply expected contents (null for absence)
    * to recheck the destination after preparing the replacement. */
   write(agentId: string, payload: string, commit?: FileCommit, expected?: string | null): Promise<void>;
   /** Missing files return null. Strict reads throw on unreadable, oversized or unsafe files. */
-  read(agentId: string, options?: { strict?: boolean; durable?: boolean }): Promise<string | null>;
+  read(agentId: string, options?: JournalReadOptions): Promise<string | null>;
   /** Removes it if `matches` accepts. Strict removal reports errors other than a missing file. */
   remove(agentId: string, matches?: (contents: string) => boolean, options?: { strict?: boolean; commit?: FileCommit }): Promise<void>;
 }
@@ -36,6 +44,7 @@ export interface AgentOwnedFile {
 interface VerifiedDirChain {
   dir: string;
   configuredRoot: string;
+  windows?: WindowsJournalAccess;
   entries: Array<{ path: string; stat: fs.BigIntStats }>;
 }
 
@@ -88,7 +97,7 @@ function chainSegmentsForAgent(agentId: string): { userData: string; segments: s
   return { userData, segments: [...rootParts, segment(agentId)] };
 }
 
-async function verifyOwnedDirChain(agentId: string, createMissing: boolean, strict = false): Promise<VerifiedDirChain | null> {
+async function verifyOwnedDirChain(agentId: string, createMissing: boolean, strict = false, preflight?: WindowsJournalFlush, journal = false, windows?: WindowsJournalAccess): Promise<VerifiedDirChain | null> {
   const refuse = (why: string): null => {
     if (createMissing || strict) throw new Error(why);
     return null;
@@ -111,29 +120,36 @@ async function verifyOwnedDirChain(agentId: string, createMissing: boolean, stri
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || !isOwnedByCurrentUser(rootStat)) return refuse('Refusing unsafe userData directory');
 
   const entries: Array<{ path: string; stat: fs.BigIntStats }> = [{ path: trustedRoot, stat: rootStat }];
+  if (journal) assertJournalDirectory(trustedRoot, rootStat, windows);
+  preflight?.(trustedRoot, rootStat);
   let current = trustedRoot;
   for (const part of spec.segments) {
     current = path.join(current, part);
     let st = await orIfMissing(fsp.lstat(current, { bigint: true }), null);
     if (!st) {
       if (!createMissing) {
-        if (strict) await assertDirChainUnchanged(entries, spec.userData);
+        if (journal) assertJournalDirChain({ entries, configuredRoot: spec.userData, windows });
+        else if (strict) await assertDirChainUnchanged(entries, spec.userData);
         return null;
       }
+      if (journal) assertJournalDirChain({ entries, configuredRoot: spec.userData, windows });
       try {
-        await fsp.mkdir(current, { mode: 0o700 });
+        if (windows) windows.mkdir(current);
+        else await fsp.mkdir(current, { mode: 0o700 });
       } catch (mkdirErr) {
         if ((mkdirErr as NodeJS.ErrnoException).code !== 'EEXIST') throw mkdirErr;
       }
       st = await fsp.lstat(current, { bigint: true });
     }
     if (!st.isDirectory() || st.isSymbolicLink() || !isOwnedByCurrentUser(st)) return refuse('Refusing symlinked or unsafe parent directory');
+    if (journal) assertJournalDirectory(current, st, windows);
+    preflight?.(current, st);
     entries.push({ path: current, stat: st });
   }
 
   if (await fsp.realpath(current) !== current) return refuse('Refusing redirected agent directory');
 
-  return { dir: current, entries, configuredRoot: spec.userData };
+  return { dir: current, entries, configuredRoot: spec.userData, windows };
 }
 
 async function assertDirChainUnchanged(entries: VerifiedDirChain['entries'], configuredRoot?: string): Promise<void> {
@@ -148,8 +164,27 @@ async function assertDirChainUnchanged(entries: VerifiedDirChain['entries'], con
   }
 }
 
+function assertJournalDirectory(target: string, stat: fs.BigIntStats, windows?: WindowsJournalAccess) {
+  if (windows) windows.inspect(target, stat);
+  else if (process.platform !== 'win32' && (stat.mode & 0o022n) !== 0n) {
+    throw new Error('Refusing writable journal directory');
+  }
+}
+
+function assertJournalDirChain({ entries, configuredRoot, windows }: Omit<VerifiedDirChain, 'dir'>): void {
+  if (fs.realpathSync.native(configuredRoot) !== entries[0].path) {
+    throw new Error('userData root changed during an agent file operation');
+  }
+  for (const entry of entries) {
+    const st = fs.lstatSync(entry.path, { bigint: true });
+    if (!st.isDirectory() || st.isSymbolicLink() || !isOwnedByCurrentUser(st) || !sameInode(st, entry.stat)) {
+      throw new Error('Parent directory chain changed during an agent file operation');
+    }
+    assertJournalDirectory(entry.path, st, windows);
+  }
+}
+
 async function syncDirectory(dir: string, expectedStat: fs.BigIntStats): Promise<void> {
-  if (process.platform === 'win32') return;
   const handle = await fsp.open(dir, fs.constants.O_RDONLY | (fs.constants.O_DIRECTORY ?? 0) | (fs.constants.O_NOFOLLOW ?? 0));
   try {
     const st = await handle.stat({ bigint: true });
@@ -163,6 +198,7 @@ async function syncDirectory(dir: string, expectedStat: fs.BigIntStats): Promise
 }
 
 async function syncDirectoryBestEffort(dir: string, expectedStat: fs.BigIntStats): Promise<void> {
+  if (process.platform === 'win32') return;
   try {
     await syncDirectory(dir, expectedStat);
   } catch {
@@ -170,12 +206,15 @@ async function syncDirectoryBestEffort(dir: string, expectedStat: fs.BigIntStats
   }
 }
 
-async function syncJournalDirectories(chain: VerifiedDirChain): Promise<void> {
+async function syncJournalDirectories(chain: VerifiedDirChain, flush?: WindowsJournalFlush): Promise<void> {
   // Flush from the journal outward. Each parent must persist the child
   // entry, including directories left visible by an interrupted operation.
-  await assertDirChainUnchanged(chain.entries, chain.configuredRoot);
-  for (const entry of [...chain.entries].reverse()) await syncDirectory(entry.path, entry.stat);
-  await assertDirChainUnchanged(chain.entries, chain.configuredRoot);
+  assertJournalDirChain(chain);
+  for (const entry of [...chain.entries].reverse()) {
+    if (flush) flush(entry.path, entry.stat);
+    else await syncDirectory(entry.path, entry.stat);
+  }
+  assertJournalDirChain(chain);
 }
 
 /** `what` names the file in errors. */
@@ -198,11 +237,23 @@ export function agentOwnedFile(
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size));
   }
 
-  function assertUnchanged(file: string, expected: fs.BigIntStats | null) {
+  function journalWitness(file: string, stat: fs.BigIntStats, windows?: WindowsJournalAccess) {
+    if (windows) return windows.inspect(file, stat);
+    if (process.platform !== 'win32' && (stat.mode & 0o077n) !== 0n) {
+      throw new Error('Refusing non-private journal file');
+    }
+    return undefined;
+  }
+
+  function assertUnchanged(file: string, expected: fs.BigIntStats | null, windows?: WindowsJournalAccess, witness?: string) {
     const actual = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
     if (!expected && !actual) return;
     if (!actual || !expected || !sameFileSnapshot(actual, expected)) {
       throw new Error('Journal destination changed before commit');
+    }
+    if (journal) {
+      const current = journalWitness(file, actual, windows);
+      if (witness !== undefined && current !== witness) throw new Error('Journal destination changed before commit');
     }
   }
 
@@ -214,40 +265,55 @@ export function agentOwnedFile(
   }
 
   /** Strict callers distinguish a missing file from an unsafe or unreadable one. */
-  async function withFile<T>(agentId: string, run: (open: { chain: VerifiedDirChain; file: string; stat: fs.BigIntStats; contents(): Promise<string | null>; close(): Promise<void> }) => Promise<T>, strict = false, durable = false): Promise<T | null> {
+  async function withFile<T>(agentId: string, run: (open: { chain: VerifiedDirChain; file: string; stat: fs.BigIntStats; witness?: string; contents(): Promise<string | null>; close(): Promise<void> }) => Promise<T>, strict = false, durable = false): Promise<T | null> {
     let handle: fsp.FileHandle | undefined;
     try {
-      const chain = await verifyOwnedDirChain(agentId, false, strict);
+      const flush = durable ? windowsJournalFlush() : undefined;
+      const windows = journal ? windowsJournalAccess() : undefined;
+      const chain = await verifyOwnedDirChain(agentId, false, strict, undefined, journal, windows);
       if (!chain) return null;
       const file = path.join(chain.dir, name);
       // A dangling link can give ENOENT on open. Witness the leaf without
       // following links so strict callers can distinguish absence from a failed open.
       const initial = strict ? await orIfMissing(fsp.lstat(file, { bigint: true }), null) : null;
       if (strict && !initial) {
-        await assertDirChainUnchanged(chain.entries, chain.configuredRoot);
+        if (journal) {
+          assertJournalDirChain(chain);
+          assertUnchanged(file, null);
+        } else await assertDirChainUnchanged(chain.entries, chain.configuredRoot);
         return null;
       }
       if (initial) assertOwnedRegularFile(initial, initial);
-      const opening = fsp.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+      const access = durable && !flush ? fs.constants.O_RDWR : fs.constants.O_RDONLY;
+      const opening = fsp.open(file, access | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
       const opened = await (strict ? opening : orIfMissing(opening, null));
       if (!opened) return null;
       handle = opened;
       const [lst, stat] = await Promise.all([fsp.lstat(file, { bigint: true }), opened.stat({ bigint: true })]);
       if (initial && (!sameFileSnapshot(initial, stat) || !sameFileSnapshot(lst, stat))) throw new Error(`The ${what} file changed during the check`);
       assertOwnedRegularFile(lst, stat);
-      if (journal && process.platform !== 'win32' && (stat.mode & 0o077n) !== 0n) {
-        throw new Error('Refusing non-private journal file');
-      }
       if (strict && stat.size > BigInt(maxBytes)) throw new Error(`Oversized ${what} file`);
       await assertDirChainUnchanged(chain.entries, strict ? chain.configuredRoot : undefined);
+      const witness = journal ? journalWitness(file, stat, windows) : undefined;
       return await run({
-        chain, file, stat,
+        chain, file, stat, witness,
         contents: async () => {
           if (stat.size > BigInt(maxBytes)) return null;
-          const contents = await (journal ? readJournal(opened, stat) : opened.readFile('utf8'));
+          if (journal) {
+            assertJournalDirChain(chain);
+            assertUnchanged(file, stat, windows, witness);
+          }
+          const contents = windows
+            ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(windows.read(file, stat, witness))
+            : await (journal ? readJournal(opened, stat) : opened.readFile('utf8'));
           if (durable) {
-            if (process.platform !== 'win32') await opened.sync();
-            await syncJournalDirectories(chain);
+            if (flush) {
+              assertJournalDirChain(chain);
+              assertUnchanged(file, stat, windows, witness);
+              flush(file, stat);
+              assertUnchanged(file, stat, windows, witness);
+            } else await opened.sync();
+            await syncJournalDirectories(chain, flush);
           } else if (strict) await assertDirChainUnchanged(chain.entries, chain.configuredRoot);
           if (strict) {
             const after = await opened.stat({ bigint: true });
@@ -255,6 +321,10 @@ export function agentOwnedFile(
             if (!sameFileSnapshot(stat, after) || !sameFileSnapshot(stat, leaf)) {
               throw new Error(`The ${what} file changed while reading`);
             }
+          }
+          if (journal) {
+            assertJournalDirChain(chain);
+            assertUnchanged(file, stat, windows, witness);
           }
           return contents;
         },
@@ -272,34 +342,49 @@ export function agentOwnedFile(
   return {
     read: (agentId, options) => {
       const durable = journal && options?.durable;
-      return withFile(agentId, ({ contents }) => contents(), durable || options?.strict, durable);
+      return withFile(agentId, async ({ chain, file, stat, witness, contents }) => {
+        const text = await contents();
+        if (durable && text !== null) options?.witness?.(() => {
+          assertJournalDirChain(chain);
+          assertUnchanged(file, stat, chain.windows, witness);
+        });
+        return text;
+      }, journal || options?.strict, durable);
     },
 
     async remove(agentId, matches, options) {
-      await withFile(agentId, async ({ chain, file, stat, contents, close }) => {
+      await withFile(agentId, async ({ chain, file, stat, witness, contents, close }) => {
         if (matches) {
           const text = await contents();
           if (text === null || !matches(text)) return;
         }
+        const flush = journal ? windowsJournalFlush() : undefined;
+        if (flush) await syncJournalDirectories(chain, flush);
         await close();
         assertOwnedRegularFile(await fsp.lstat(file, { bigint: true }), stat);
         await assertDirChainUnchanged(chain.entries);
         const apply = () => {
-          if (journal) assertUnchanged(file, stat);
+          if (journal) {
+            assertJournalDirChain(chain);
+            assertUnchanged(file, stat, chain.windows, witness);
+          }
           fs.unlinkSync(file);
         };
         if (options?.commit) options.commit(apply);
         else if (journal) apply();
         else await fsp.unlink(file);
         if (journal) {
-          await syncJournalDirectories(chain);
+          await syncJournalDirectories(chain, flush);
           assertUnchanged(file, null);
         } else await syncDirectoryBestEffort(chain.dir, chain.entries[chain.entries.length - 1].stat);
-      }, options?.strict);
+      }, journal || options?.strict);
     },
 
     async write(agentId, payload, commit, expected) {
-      const chain = await verifyOwnedDirChain(agentId, true, journal);
+      const flush = journal ? windowsJournalFlush() : undefined;
+      const windows = journal ? windowsJournalAccess() : undefined;
+      if (windows && !flush) throw new Error('Windows journal durability is unavailable');
+      const chain = await verifyOwnedDirChain(agentId, true, journal, flush, journal, windows);
       if (!chain) throw new Error(`Could not verify owned directory for ${what}`);
       const file = path.join(chain.dir, name);
       const existing = await orIfMissing(fsp.lstat(file, { bigint: true }), null);
@@ -307,38 +392,59 @@ export function agentOwnedFile(
         throw new Error(`Refusing unsafe existing ${what} destination`);
       }
 
+      if (journal) {
+        assertJournalDirChain(chain);
+        assertUnchanged(file, existing, windows);
+      }
+
       const tmp = path.join(chain.dir, `${name}.${process.pid}.${crypto.randomBytes(12).toString('hex')}.tmp`);
       let handle: fsp.FileHandle | undefined;
       let tmpStat: fs.BigIntStats | undefined;
       let renamed = false;
       try {
-        const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
-        handle = await fsp.open(tmp, flags, 0o600);
-        tmpStat = await handle.stat({ bigint: true });
-        if (!tmpStat.isFile() || tmpStat.nlink !== 1n || !isOwnedByCurrentUser(tmpStat)) {
-          throw new Error('Refusing unexpected temp file descriptor');
+        let stagedStat: fs.BigIntStats;
+        if (windows && flush) {
+          assertJournalDirChain(chain);
+          tmpStat = windows.stage(tmp, payload, () => assertJournalDirChain(chain));
+          flush(tmp, tmpStat);
+          stagedStat = tmpStat;
+        } else {
+          const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
+          if (journal) assertJournalDirChain(chain);
+          handle = await fsp.open(tmp, flags, 0o600);
+          tmpStat = await handle.stat({ bigint: true });
+          if (!tmpStat.isFile() || tmpStat.nlink !== 1n || !isOwnedByCurrentUser(tmpStat)) {
+            throw new Error('Refusing unexpected temp file descriptor');
+          }
+          if (process.platform !== 'win32') await handle.chmod(0o600);
+          if (journal) {
+            assertJournalDirChain(chain);
+            const privateStage = await handle.stat({ bigint: true });
+            assertUnchanged(tmp, privateStage);
+          }
+          await handle.writeFile(payload, 'utf8');
+          await handle.sync();
+          stagedStat = journal ? await handle.stat({ bigint: true }) : tmpStat;
         }
-        if (process.platform !== 'win32') await handle.chmod(0o600);
-        await handle.writeFile(payload, 'utf8');
-        await handle.sync();
-        const stagedStat = journal ? await handle.stat({ bigint: true }) : tmpStat;
         await assertDirChainUnchanged(chain.entries, journal ? chain.configuredRoot : undefined);
         const tmpLinkStat = await fsp.lstat(tmp, { bigint: true });
         assertOwnedRegularFile(tmpLinkStat, stagedStat);
         if (journal && !sameFileSnapshot(tmpLinkStat, stagedStat)) throw new Error('Journal temp file changed before commit');
-        await handle.close();
+        await handle?.close();
         handle = undefined;
 
-        if (expected !== undefined) {
-          const snapshot = await withFile(agentId, async open => {
+        const stageWitness = journal ? journalWitness(tmp, tmpLinkStat, windows) : undefined;
+        if (journal || expected !== undefined) {
+          const snapshot = expected === undefined ? (existing && { stat: existing, witness: undefined }) : await withFile(agentId, async open => {
             if (await open.contents() !== expected) throw new Error('Journal contents changed before commit');
-            return open.stat;
+            return { stat: open.stat, witness: open.witness };
           }, true);
-          if (!snapshot && expected !== null) throw new Error('Missing journal destination');
+          if (!snapshot && typeof expected === 'string') throw new Error('Missing journal destination');
           await assertDirChainUnchanged(chain.entries, journal ? chain.configuredRoot : undefined);
           const apply = () => {
-            assertUnchanged(tmp, tmpLinkStat);
-            assertUnchanged(file, snapshot);
+            if (journal) assertJournalDirChain(chain);
+            assertUnchanged(tmp, tmpLinkStat, windows, stageWitness);
+            assertUnchanged(file, snapshot?.stat ?? null, windows, snapshot?.witness);
             fs.renameSync(tmp, file);
             renamed = true;
           };
@@ -358,8 +464,8 @@ export function agentOwnedFile(
             if (!sameFileSnapshot(published, stagedStat, published.ctimeNs)) {
               throw new Error('Journal changed during publication');
             }
-            await syncJournalDirectories(chain);
-            assertUnchanged(file, published);
+            await syncJournalDirectories(chain, flush);
+            assertUnchanged(file, published, windows);
           } catch (cause) {
             throw new JournalPublicationError(cause);
           }
@@ -368,9 +474,17 @@ export function agentOwnedFile(
         if (handle) await handle.close().catch((): void => undefined);
         if (!renamed && tmpStat) {
           try {
-            const cur = await fsp.lstat(tmp, { bigint: true });
-            if (cur.isFile() && !cur.isSymbolicLink() && cur.nlink === 1n && sameInode(cur, tmpStat)) {
-              await fsp.unlink(tmp);
+            if (journal) {
+              assertJournalDirChain(chain);
+              const cur = fs.lstatSync(tmp, { bigint: true });
+              assertOwnedRegularFile(cur, tmpStat);
+              journalWitness(tmp, cur, windows);
+              fs.unlinkSync(tmp);
+            } else {
+              const cur = await fsp.lstat(tmp, { bigint: true });
+              if (cur.isFile() && !cur.isSymbolicLink() && cur.nlink === 1n && sameInode(cur, tmpStat)) {
+                await fsp.unlink(tmp);
+              }
             }
           } catch {
             // telemetry-exempt: temp cleanup best-effort.
