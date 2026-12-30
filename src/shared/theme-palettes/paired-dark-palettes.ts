@@ -6,6 +6,8 @@ interface DarkPalette {
   surface: string;
   text: string;
   muted: string;
+  overlay0?: string;
+  overlay1?: string;
   accent: string;
   emphasis: string;
   red: string;
@@ -38,8 +40,8 @@ function darkPalette(id: string, name: string, palette: DarkPalette): BuiltinThe
       text,
       subtext0: muted,
       subtext1: mixColors(muted, text, 0.38),
-      overlay0: mixColors(surface, muted, 0.43),
-      overlay1: mixColors(surface, muted, 0.78),
+      overlay0: palette.overlay0 ?? mixColors(surface, muted, 0.43),
+      overlay1: palette.overlay1 ?? mixColors(surface, muted, 0.78),
       accent,
       accent2: cyan,
       link: bright(blue),
@@ -102,6 +104,14 @@ export const PAIRED_DARK_PALETTES = {
     red: '#ffa294', green: '#b4d988', yellow: '#f1cf86',
     blue: '#a0c7ff', magenta: '#dcb6e2', cyan: '#95d9ce',
   }),
+  // Lemon petals against lightly warmed charcoal.
+  daffodil: darkPalette('daffodil-dark', 'Daffodil', {
+    base: '#242322', surface: '#3c3a38', text: '#fff7d3', muted: '#d1cabc',
+    overlay0: '#c5bfb3', overlay1: '#cbc4b8',
+    accent: '#f9ed76', emphasis: '#fff4a5',
+    red: '#ffab99', green: '#bbda90', yellow: '#f3cd73',
+    blue: '#b6c7fc', magenta: '#e4bde6', cyan: '#a8d4bb',
+  }),
   // The light side’s sage and lavender, carried through the background and accent.
   mist: darkPalette('mist-dark', 'Mist', {
     base: '#211e2d', surface: '#322d40', text: '#efebf7', muted: '#b5afc4',
@@ -135,6 +145,14 @@ export const PAIRED_DARK_PALETTES = {
     red: '#eca696', green: '#b6ce92', yellow: '#e5ba78',
     blue: '#a3bdd2', magenta: '#d6aeca', cyan: '#a1c9bf',
     fonts: { ui: "'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif" },
+  }),
+  // Bright pumpkin and cinnamon over deep burnt orange.
+  'pumpkin-spice': darkPalette('pumpkin-spice-dark', 'Pumpkin Spice', {
+    base: '#352113', surface: '#4c2b15', text: '#ffebe2', muted: '#dbc0ab',
+    overlay0: '#cbaf9b', overlay1: '#d3b7a3',
+    accent: '#ff975b', emphasis: '#ffbd90',
+    red: '#ffa4a7', green: '#b5d097', yellow: '#f5c57c',
+    blue: '#adbef4', magenta: '#edabcf', cyan: '#add8cf',
   }),
   // Resin amber with fern highlights on almost black pine.
   'amber-forest': darkPalette('amber-forest-dark', 'Amber Forest', {

@@ -120,6 +120,8 @@ describe('useXtermHost', () => {
       const term = terminals()[0];
       expect(term.initialOptions.theme).toBe(PAIRED_DARK_PALETTES['golden-hour'].terminal);
       view.rerender(createElement(View, { zoneThemeId: 'daffodil' }));
+      expect(term.options.theme).toBe(PAIRED_DARK_PALETTES.daffodil.terminal);
+      view.rerender(createElement(View, { zoneThemeId: 'seattle' }));
       expect(term.options.theme).toBe(getTheme('seattle')!.terminal);
       view.rerender(createElement(View, { zoneThemeId: 'golden-hour' }));
       expect(term.options.theme?.green).toBe(PAIRED_DARK_PALETTES['golden-hour'].terminal.green);

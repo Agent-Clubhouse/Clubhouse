@@ -296,7 +296,11 @@ describe('paired selection', () => {
     expect(currentBootTheme().vars).toEqual(bootThemeVars(authored, true));
     expect(currentBootTheme().vars['--ctp-base']).toBe('23 32 57');
     expect(parseBootThemeArg(bootThemeArgs())).toEqual(currentBootTheme().vars);
-    expect(resolveStartupTheme({ themeId: 'seattle', paired: { pairId: 'daffodil', side: 'dark', appearance: 'dark' } })).toBe(BUILTIN_THEMES.seattle);
+    const daffodil = themeSidePalette(getThemePair('daffodil')!.dark, BUILTIN_THEMES.seattle);
+    expect(daffodil).not.toBe(BUILTIN_THEMES.seattle);
+    expect(daffodil.colors.base).not.toBe(authored.colors.base);
+    expect(resolveStartupTheme({ themeId: 'seattle', paired: { pairId: 'daffodil', side: 'dark', appearance: 'dark' } })).toBe(daffodil);
+    expect(resolveStartupTheme({ themeId: 'seattle', paired: { pairId: 'seattle', side: 'dark', appearance: 'dark' } })).toBe(BUILTIN_THEMES.seattle);
     data.nativeTheme.shouldUseDarkColors = false;
     expect(currentBootTheme().vars).toEqual(bootThemeVars(BUILTIN_THEMES['golden-hour'], true));
     await changeSelection({ pairedThemes: false });

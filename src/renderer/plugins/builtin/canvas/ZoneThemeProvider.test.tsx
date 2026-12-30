@@ -38,7 +38,7 @@ describe('Canvas zone theme snapshots', () => {
     try {
       const original = view.result.current;
       expect(original?.id).toBe('seattle');
-      expect(original?.colors.accent).toBe(overridden ? seattle.colors.text : originalAccent);
+      expect(original?.colors.accent).toBe(overridden ? seattle.colors.text : PAIRED_DARK_PALETTES.daffodil.colors.accent);
       expect(seattle.colors.accent).toBe(originalAccent);
 
       view.rerender({ id: 'daffodil', unrelatedUpdate: 1 });
@@ -106,7 +106,7 @@ describe('zone chat colours', () => {
     try {
       fireEvent.change(first, { target: { value: 'edited' } });
       act(() => useThemeStore.setState({ paired: { appearance: 'dark', side: 'dark' } }));
-      expect(background(first)).toBe(hexToRgbChannels(BUILTIN_THEMES.seattle.colors.base));
+      expect(background(first)).toBe(hexToRgbChannels(PAIRED_DARK_PALETTES.daffodil.colors.base));
       expect(background(second)).toBe(hexToRgbChannels(PAIRED_DARK_PALETTES['golden-hour'].colors.base));
       act(() => useThemeStore.setState({ paired: { appearance: 'light', side: 'light' } }));
       expect(background(first)).toBe(hexToRgbChannels(BUILTIN_THEMES.daffodil.colors.base));

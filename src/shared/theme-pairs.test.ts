@@ -6,11 +6,11 @@ import { BUILTIN_THEME_IDS } from './types';
 import { canvasPairSelection, getThemePair, resolveCanvasThemeId, THEME_MOOD_GROUPS, THEME_PAIRS, originalThemePair, resolveThemeSide, themeSidePalette } from './theme-pairs';
 
 describe('experimental theme catalog', () => {
-  it('covers every original exactly once with seven ordered moods and 15 explicit stand-ins', () => {
+  it('covers every original exactly once with seven ordered moods and 13 explicit stand-ins', () => {
     expect(THEME_MOOD_GROUPS).toEqual(['Classics', 'Garden', 'Firelight', 'Sky', 'Water', 'Workspace', 'Neon']);
     expect(THEME_PAIRS).toHaveLength(39);
     const sides = THEME_PAIRS.flatMap((pair) => [pair.light, pair.dark]);
-    expect(sides.filter((side) => side.standIn)).toHaveLength(15);
+    expect(sides.filter((side) => side.standIn)).toHaveLength(13);
     expect(sides.filter((side) => !side.standIn && !side.palette).map((side) => side.id).sort()).toEqual([...BUILTIN_THEME_IDS].sort());
   });
 
@@ -53,6 +53,13 @@ describe('experimental theme catalog', () => {
 
 describe('authored dark palettes', () => {
   const palettes = Object.entries(PAIRED_DARK_PALETTES);
+
+  it('keeps warm charcoal and pumpkin separate from the other Garden and Firelight backgrounds', () => {
+    expect(PAIRED_DARK_PALETTES.daffodil.colors.base).toBe('#242322');
+    expect(PAIRED_DARK_PALETTES['pumpkin-spice'].colors.base).toBe('#352113');
+    expect(PAIRED_DARK_PALETTES['pumpkin-spice'].colors.base).not.toBe(PAIRED_DARK_PALETTES.harvest.colors.base);
+  });
+
   it.each(palettes)('%s ships a complete palette with AA text and status colors', (pairId, palette) => {
     const pair = getThemePair(pairId)!;
     const fallback = BUILTIN_THEMES[pair.dark.id];

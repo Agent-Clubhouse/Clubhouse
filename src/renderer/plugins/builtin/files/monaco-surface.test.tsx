@@ -46,7 +46,11 @@ it('defines the effective paired palette before creation and follows palette cha
     const stockDefinitions = () => editor.defineTheme.mock.calls.filter(([name]) => name === monacoThemeName('seattle'));
     expect(stockDefinitions().every(([, data]) => data.colors['editor.background'] === seattle.colors.base)).toBe(true);
 
-    act(() => useThemeStore.setState({ theme: seattle, paired: pair('daffodil') }));
+    const daffodil = themeSidePalette(resolveThemeSide('daffodil', 'dark')!, seattle);
+    act(() => useThemeStore.setState({ theme: daffodil, paired: pair('daffodil') }));
+    expect(editor.setTheme).toHaveBeenLastCalledWith('paired-side-dark-daffodil');
+    expect(editor.defineTheme).toHaveBeenCalledWith('paired-side-dark-daffodil', generateMonacoTheme(daffodil));
+    act(() => useThemeStore.setState({ theme: seattle, paired: pair('seattle') }));
     expect(editor.setTheme).toHaveBeenLastCalledWith(monacoThemeName('seattle'));
     act(() => useThemeStore.setState({ theme: golden, paired: pair('golden-hour') }));
     expect(editor.setTheme).toHaveBeenLastCalledWith(editorName);
