@@ -1,18 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, fireEvent } from '@testing-library/react';
+import { render, fireEvent, within } from '@testing-library/react';
 import { ZoneCard } from './ZoneCard';
 import type { ZoneCanvasView } from './canvas-types';
-
-vi.mock('../../../themes', async (original) => ({
-  ...await original<typeof import('../../../themes')>(),
-  getTheme: (id: string) =>
-    id === 'catppuccin-mocha'
-      ? { name: 'Mocha', colors: { base: '#1e1e2e', mantle: '#181825', text: '#cdd6f4', accent: '#89b4fa' } }
-      : id === 'catppuccin-latte'
-        ? { name: 'Latte', colors: { base: '#eff1f5', mantle: '#e6e9ef', text: '#4c4f69', accent: '#1e66f5' } }
-        : undefined,
-  getAllThemeIds: () => ['catppuccin-mocha', 'catppuccin-latte'],
-}));
 
 vi.mock('./InlineRename', () => ({
   InlineRename: ({ value }: { value: string }) => <span data-testid="inline-rename">{value}</span>,
@@ -143,9 +132,7 @@ describe('ZoneCard', () => {
       fireEvent.click(getByRole('button', { name: 'Zone theme' }));
 
       const picker = document.querySelector('[data-testid="zone-theme-picker"]') as HTMLElement;
-      const buttons = picker.querySelectorAll('button');
-      // Click the second theme (catppuccin-latte)
-      fireEvent.click(buttons[1]);
+      fireEvent.click(within(picker).getByRole('button', { name: 'Catppuccin Latte' }));
 
       expect(onThemeChange).toHaveBeenCalledWith('catppuccin-latte');
     });
@@ -156,8 +143,7 @@ describe('ZoneCard', () => {
       expect(document.querySelector('[data-testid="zone-theme-picker"]')).toBeTruthy();
 
       const picker = document.querySelector('[data-testid="zone-theme-picker"]') as HTMLElement;
-      const buttons = picker.querySelectorAll('button');
-      fireEvent.click(buttons[0]);
+      fireEvent.click(within(picker).getByRole('button', { name: 'Catppuccin Mocha' }));
 
       expect(document.querySelector('[data-testid="zone-theme-picker"]')).toBeNull();
     });
