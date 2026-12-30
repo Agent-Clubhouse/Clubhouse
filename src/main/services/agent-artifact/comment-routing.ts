@@ -11,7 +11,7 @@ import { parseAgentAddress } from '../../../shared/agent-address';
 import { isDisposedAgent } from '../../../shared/agent-helpers';
 import { DEFAULT_DISPATCHER_NAME } from '../../../shared/dispatcher-name';
 import * as agentRuntime from '../agent-runtime';
-import { isAgentWaitingError } from '../agent-runtime/terminal-input-guard';
+import { isAgentWaitingError, mayHaveLanded } from '../agent-runtime/terminal-input-guard';
 import * as deliverRuntime from '../deliver-with-runtime';
 import * as projectStore from '../project-store';
 
@@ -344,6 +344,7 @@ export interface ArtifactCommentDeliveryRequest {
 
 export interface ArtifactCommentDeliveryResult {
   deliveredCount: number;
+  unconfirmedCount: number;
   outcomes: ArtifactDeliveryOutcome[];
   /** Preserved original error when a single target failed directly (e.g., terminal waiting or stopping). */
   firstError?: unknown;
@@ -364,6 +365,7 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
   const deliver = deps.deliverWithRuntime ?? ((...args: Parameters<typeof deliverRuntime.deliverWithRuntime>) => deliverRuntime.deliverWithRuntime(...args));
   const outcomes: ArtifactDeliveryOutcome[] = [];
   let deliveredCount = 0;
+  let unconfirmedCount = 0;
   let firstError: unknown;
 
   for (const target of request.targets) {
@@ -406,7 +408,10 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
         outcomes.push({ agentId: target.agentId, name: target.name, status: 'delivered' });
       } catch (error) {
         // telemetry-exempt: delivery error is preserved in firstError and bounded outcome.
-        if (isAgentWaitingError(error)) {
+        if (mayHaveLanded(error)) {
+          unconfirmedCount++;
+          outcomes.push({ agentId: target.agentId, name: target.name, status: 'unconfirmed', reason: 'delivery_unconfirmed' });
+        } else if (isAgentWaitingError(error)) {
           const waitingError = new Error(AGENT_ARTIFACT_AGENT_WAITING);
           if (firstError === undefined) firstError = waitingError;
           outcomes.push({ agentId: target.agentId, name: target.name, status: 'waiting', reason: AGENT_ARTIFACT_AGENT_WAITING });
@@ -520,7 +525,10 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
       recordWakeOutcome(parseWakeToolResult(wakeResult));
     } catch (error) {
       // telemetry-exempt: guarded wake failure is captured in bounded outcome without leaking host paths.
-      if (isAgentWaitingError(error)) {
+      if (mayHaveLanded(error)) {
+        unconfirmedCount++;
+        outcomes.push({ agentId: target.agentId, name: target.name, status: 'unconfirmed', reason: 'delivery_unconfirmed' });
+      } else if (isAgentWaitingError(error)) {
         const waitingError = new Error(AGENT_ARTIFACT_AGENT_WAITING);
         if (firstError === undefined) firstError = waitingError;
         outcomes.push({ agentId: target.agentId, name: target.name, status: 'waiting', reason: AGENT_ARTIFACT_AGENT_WAITING });
@@ -531,5 +539,5 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
     }
   }
 
-  return { deliveredCount, outcomes, ...(firstError !== undefined ? { firstError } : {}) };
+  return { deliveredCount, unconfirmedCount, outcomes, ...(firstError !== undefined ? { firstError } : {}) };
 }

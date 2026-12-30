@@ -317,7 +317,7 @@ export class AgentArtifactComments {
   removePinIfUnmodified(threadId: string): boolean {
     const index = this.pins.findIndex((pin) => pin.id === threadId);
     if (index < 0 || (this.pins[index].replies?.length ?? 0) > 0) return false;
-    this.commit(this.pins.filter((pin) => pin.id !== threadId), false);
+    this.commit(this.pins.filter((pin) => pin.id !== threadId), true);
     return true;
   }
   /** Guarded rollback for a reply whose delivery failed completely. */
@@ -330,7 +330,7 @@ export class AgentArtifactComments {
     const nextPin: AgentArtifactPin = filtered.length > 0
       ? { ...this.pins[index], replies: filtered }
       : (({ replies: _removed, ...rest }) => rest)(this.pins[index]);
-    this.commit(this.pins.map((pin, idx) => (idx === index ? nextPin : pin)), false);
+    this.commit(this.pins.map((pin, idx) => (idx === index ? nextPin : pin)), true);
     return true;
   }
   clear(): void { this.commit([], false); }

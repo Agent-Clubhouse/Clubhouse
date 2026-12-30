@@ -186,10 +186,13 @@ function sanitizeMobilePin(pin: AgentArtifactPin): AgentArtifactPin {
 }
 
 function sanitizeMobileDeliveries(deliveries: readonly AgentArtifactDeliveryOutcome[]): AgentArtifactDeliveryOutcome[] {
-  return deliveries.map((item) => ({
-    ...item,
-    name: sanitizeEmbeddedPaths(item.name),
-  }));
+  return deliveries.map((item) => {
+    const sanitizedName = sanitizeEmbeddedPaths(item.name);
+    const agentId = item.agentId.startsWith('ambiguous:')
+      ? `ambiguous:${sanitizedName.toLowerCase()}`
+      : sanitizeEmbeddedPaths(item.agentId);
+    return { ...item, agentId, name: sanitizedName };
+  });
 }
 
 function commentCreateOf(bytes: Buffer, validVersions: readonly number[], latestVersion: number): {
@@ -350,6 +353,7 @@ async function commentsCreate(
       anchor: parsed.anchor,
       comment: parsed.comment,
       options: parsed.options,
+      callerScope: JSON.stringify([fingerprint, caller.pairingKey]),
       ...(parsed.clientRequestId ? { clientRequestId: parsed.clientRequestId } : {}),
     }, authorized);
     authorized();
@@ -390,6 +394,7 @@ async function commentsReply(
     const result = await manager.submitMobileReply(identity, threadId, {
       comment: parsed.comment,
       options: parsed.options,
+      callerScope: JSON.stringify([fingerprint, caller.pairingKey]),
       ...(parsed.clientRequestId ? { clientRequestId: parsed.clientRequestId } : {}),
     }, authorized);
     authorized();

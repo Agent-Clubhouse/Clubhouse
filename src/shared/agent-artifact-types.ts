@@ -79,6 +79,7 @@ export type AgentArtifactInput = { type: 'click'; x: number; y: number } | { typ
 export type AgentArtifactDeliveryStatus =
   | 'delivered'
   | 'woken_and_delivered'
+  | 'unconfirmed'
   | 'waiting'
   | 'refused'
   | 'unavailable'

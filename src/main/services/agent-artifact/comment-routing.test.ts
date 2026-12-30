@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentArtifactMentionTarget } from '../../../shared/agent-artifact-types';
-import { AgentWaitingError } from '../agent-runtime/terminal-input-guard';
+import { AgentWaitingError, TypedNotSubmittedError } from '../agent-runtime/terminal-input-guard';
 import {
   deliverArtifactComment,
   listArtifactMentionTargets,
@@ -211,5 +211,35 @@ describe('deliverArtifactComment', () => {
     });
     expect(result.deliveredCount).toBe(0);
     expect(result.outcomes).toEqual([{ agentId: 'agent-1', name: 'Builder', status: 'waiting', reason: 'agent-artifact:agent-waiting' }]);
+  });
+
+  it('reports unconfirmed delivery when awake send or sleeping wake mayHaveLanded (R2)', async () => {
+    const ptyRuntime = { agentId: 'agent-1', kind: 'pty' as const, isRunning: () => true, sendMessage: vi.fn() };
+    const awakeDeps = makeDeps({
+      getRuntime: vi.fn(() => ptyRuntime) as unknown as CommentRoutingDeps['getRuntime'],
+      deliverWithRuntime: vi.fn(async () => { throw new TypedNotSubmittedError('agent-1'); }),
+    });
+    const awakeResult = await deliverArtifactComment({
+      payload: 'framed',
+      targets: [{ agentId: 'agent-1', name: 'Builder', kind: 'agent' }],
+      deps: awakeDeps,
+    });
+    expect(awakeResult.deliveredCount).toBe(0);
+    expect(awakeResult.unconfirmedCount).toBe(1);
+    expect(awakeResult.outcomes).toEqual([{ agentId: 'agent-1', name: 'Builder', status: 'unconfirmed', reason: 'delivery_unconfirmed' }]);
+
+    const located = { agentConfig: { id: 'agent-1', name: 'Builder', color: 'blue', createdAt: '2026-01-01T00:00:00Z' }, projectPath: '/work/clubhouse' };
+    const wakeDeps = makeDeps({
+      findDurableAgentConfig: vi.fn(async () => located),
+      wakeWiredAgent: vi.fn(async () => { throw Object.assign(new Error('unknown'), { code: 'chat_input_outcome_unknown' }); }),
+    });
+    const wakeResult = await deliverArtifactComment({
+      payload: 'framed',
+      targets: [{ agentId: 'agent-1', name: 'Builder', kind: 'agent' }],
+      deps: wakeDeps,
+    });
+    expect(wakeResult.deliveredCount).toBe(0);
+    expect(wakeResult.unconfirmedCount).toBe(1);
+    expect(wakeResult.outcomes).toEqual([{ agentId: 'agent-1', name: 'Builder', status: 'unconfirmed', reason: 'delivery_unconfirmed' }]);
   });
 });

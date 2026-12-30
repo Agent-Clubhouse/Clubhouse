@@ -95,6 +95,15 @@ describe('threaded comment persistence, bounds, and mention authorization', () =
 
     store.clear();
     expect(onChange).toHaveBeenCalledTimes(1);
+
+    // Rollback helpers emit onCommentChange so connected mobile clients drop rolled-back items immediately.
+    const added = store.add(1, anchor, 'Rollback pin');
+    const addedReply = store.addReply(added.id, { authorKind: 'user', authorName: 'Mason', body: 'Rollback reply' });
+    expect(onChange).toHaveBeenCalledTimes(3);
+    expect(store.removeReply(added.id, addedReply.id)).toBe(true);
+    expect(onChange).toHaveBeenCalledTimes(4);
+    expect(store.removePinIfUnmodified(added.id)).toBe(true);
+    expect(onChange).toHaveBeenCalledTimes(5);
   });
 
   it('enforces pin, reply, body, mention, and unknown-key bounds', () => {

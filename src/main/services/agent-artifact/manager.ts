@@ -2,7 +2,7 @@ import { deliverWithRuntime } from '../deliver-with-runtime';
 import { replaceFileSync } from '../../util/atomic-file';
 import * as fs from 'fs';
 import * as path from 'path';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { nativeImage, nativeTheme, type WebContents } from 'electron';
 import { AGENT_ARTIFACT_AGENT_WAITING, AGENT_ARTIFACT_CAPTURE_INTERVAL_MS, AGENT_ARTIFACT_COMMENT_CAPS, AGENT_ARTIFACT_REMOTE_DISCLOSURE, AGENT_ARTIFACT_CAPS as CAPS, type AgentArtifactFrame, type AgentArtifactStatus, type AgentArtifactVersion, type AgentArtifactInput, type AgentArtifactIdentity, type AgentArtifactMetadata, type AgentArtifactFence, type AgentArtifactAnchor, type AgentArtifactObservation, type AgentArtifactConsent, type AgentArtifactStorageRow, type AgentArtifactDataOperation, type AgentArtifactPin, type AgentArtifactCommentOptions, type AgentArtifactCommentReply, type AgentArtifactConfirmResult, type AgentArtifactMentionTarget } from '../../../shared/agent-artifact-types';
 import { sortArtifactsByRecent } from '../../../shared/agent-artifact-ordering';
@@ -43,7 +43,7 @@ export class AgentArtifactManager {
   private readonly comments = new Map<string, AgentArtifactComments>();
   private readonly views = new Map<string, View>();
   private readonly clearing = new Set<string>();
-  private mobileCommentIdempotency?: Map<string, { artifactKey: string; expiresAt: number; promise: Promise<unknown> }>;
+  private mobileCommentIdempotency?: Map<string, { artifactKey: string; payloadDigest: string; expiresAt: number; promise: Promise<unknown> }>;
   private readonly host: string;
   constructor(private readonly baseDir: string, private readonly preload: string) {
     this.snapshots = new AgentArtifactSnapshotStore(baseDir);
@@ -209,9 +209,11 @@ export class AgentArtifactManager {
   private withMobileIdempotency<T>(
     identity: AgentArtifactIdentity,
     clearGeneration: number,
+    callerScope: string,
     kind: 'comment' | 'reply',
     threadId: string,
     clientRequestId: string | undefined,
+    payloadDigest: string,
     run: () => Promise<T>,
   ): Promise<T> {
     if (!clientRequestId) return run();
@@ -221,9 +223,14 @@ export class AgentArtifactManager {
       if (entry.expiresAt <= now) cache.delete(k);
     }
     const artifactKey = artifactIdentityKey(identity);
-    const key = JSON.stringify([artifactKey, clearGeneration, kind, threadId, clientRequestId]);
+    const key = JSON.stringify([artifactKey, clearGeneration, callerScope, kind, threadId, clientRequestId]);
     const existing = cache.get(key);
-    if (existing) return existing.promise as Promise<T>;
+    if (existing) {
+      if (existing.payloadDigest !== payloadDigest) {
+        return Promise.reject(new Error('agent-artifact:version-mismatch'));
+      }
+      return existing.promise as Promise<T>;
+    }
     if (cache.size >= 256) {
       const oldestKey = cache.keys().next().value;
       if (oldestKey !== undefined) cache.delete(oldestKey);
@@ -232,7 +239,7 @@ export class AgentArtifactManager {
       if (cache.get(key)?.promise === promise) cache.delete(key);
       throw error;
     });
-    cache.set(key, { artifactKey, expiresAt: now + 10 * 60_000, promise });
+    cache.set(key, { artifactKey, payloadDigest, expiresAt: now + 10 * 60_000, promise });
     return promise;
   }
   private clearMobileIdempotency(identity: AgentArtifactIdentity): void {
@@ -290,40 +297,48 @@ export class AgentArtifactManager {
         connectionGeneration: 'local',
         agentGeneration: nonce,
       };
-      const framePage = (page: AgentArtifactPin[], hasMore: boolean, truncatedReplies = false): string => {
+      const tryFramePage = (page: AgentArtifactPin[], hasMore: boolean, truncatedReplies = false): string | null => {
         const nextCursor = hasMore && page.length > 0 ? page[page.length - 1].id : null;
-        return frameArtifactContent(fence, store.dataRevision, {
+        const body = {
           artifactId,
           threads: page,
           nextCursor,
           hasMore,
           totalCount: filtered.length,
           ...(truncatedReplies ? { truncatedReplies: true } : {}),
-        });
+        };
+        if (Buffer.byteLength(JSON.stringify(body)) > 450_000) return null;
+        try {
+          const framed = frameArtifactContent(fence, store.dataRevision, body);
+          return Buffer.byteLength(framed) <= CAPS.envelopeBytes ? framed : null;
+        } catch {
+          // telemetry-exempt: oversized frame triggers bounded pagination shrink / reply trimming below.
+          return null;
+        }
       };
 
       let page = filtered.slice(startIndex, startIndex + limit);
       let hasMore = startIndex + page.length < filtered.length;
-      let content = framePage(page, hasMore);
+      let content = tryFramePage(page, hasMore);
 
       // Shrink page count while keeping progress if combined threads exceed the envelope budget.
-      while (Buffer.byteLength(content) > CAPS.envelopeBytes && page.length > 1) {
+      while (content === null && page.length > 1) {
         page = page.slice(0, Math.max(1, Math.floor(page.length / 2)));
         hasMore = startIndex + page.length < filtered.length;
-        content = framePage(page, hasMore);
+        content = tryFramePage(page, hasMore);
       }
 
       // If a single thread's reply history alone exceeds the envelope budget, keep the newest replies that fit.
-      if (Buffer.byteLength(content) > CAPS.envelopeBytes && page.length === 1 && page[0].replies && page[0].replies.length > 0) {
+      if (content === null && page.length === 1 && page[0].replies && page[0].replies.length > 0) {
         let replies = [...page[0].replies];
-        while (replies.length > 0 && Buffer.byteLength(content) > CAPS.envelopeBytes) {
+        while (content === null && replies.length > 0) {
           replies = replies.slice(Math.max(1, Math.ceil(replies.length / 2)));
           page = [{ ...page[0], replies }];
-          content = framePage(page, hasMore, true);
+          content = tryFramePage(page, hasMore, true);
         }
       }
 
-      if (Buffer.byteLength(content) > CAPS.envelopeBytes) throw new Error('agent-artifact:bounds');
+      if (content === null) throw new Error('agent-artifact:bounds');
       return { untrusted: true, content };
     } finally { release(); }
   }
@@ -569,7 +584,7 @@ export class AgentArtifactManager {
         mentions: routing!.recordedMentions,
       });
       const delivery = await deliverArtifactComment({ payload, targets: routing!.targets, beforeInput });
-      if (delivery.deliveredCount === 0) {
+      if (delivery.deliveredCount === 0 && delivery.unconfirmedCount === 0) {
         if (view.data.clearGeneration === savedClearGeneration) {
           comments.removePinIfUnmodified(threadId!);
         }
@@ -619,7 +634,7 @@ export class AgentArtifactManager {
         mentions: routing.recordedMentions,
       });
       const delivery = await deliverArtifactComment({ payload, targets: routing.targets, beforeInput });
-      if (delivery.deliveredCount === 0) {
+      if (delivery.deliveredCount === 0 && delivery.unconfirmedCount === 0) {
         if (view.data.clearGeneration === savedClearGeneration) {
           comments.removeReply(existing.id, replyId);
         }
@@ -630,13 +645,22 @@ export class AgentArtifactManager {
   }
   async submitMobileComment(
     identity: AgentArtifactIdentity,
-    input: { version: number; anchor: AgentArtifactAnchor; comment: string; options?: AgentArtifactCommentOptions; clientRequestId?: string },
+    input: { version: number; anchor: AgentArtifactAnchor; comment: string; options?: AgentArtifactCommentOptions; clientRequestId?: string; callerScope?: string },
     authorized: () => void,
   ): Promise<{ comment: AgentArtifactPin; deliveries: ArtifactDeliveryOutcome[] }> {
     authorized();
     const store = this.store(identity);
     const savedClearGeneration = store.clearGeneration;
-    return this.withMobileIdempotency(identity, savedClearGeneration, 'comment', '', input.clientRequestId, async () => {
+    const callerScope = input.callerScope ?? 'mobile';
+    const payloadDigest = createHash('sha256').update(JSON.stringify({
+      version: input.version,
+      anchor: input.anchor,
+      comment: input.comment,
+      mentions: input.options?.mentions ?? null,
+      assignToDispatcher: input.options?.assignToDispatcher ?? false,
+      authorName: input.options?.authorName ?? null,
+    })).digest('hex');
+    return this.withMobileIdempotency(identity, savedClearGeneration, callerScope, 'comment', '', input.clientRequestId, payloadDigest, async () => {
       authorized();
       if (typeof input.comment !== 'string' || !input.comment.trim() || Buffer.byteLength(input.comment, 'utf8') > AGENT_ARTIFACT_COMMENT_CAPS.bodyBytes) {
         throw new Error('agent-artifact:comment');
@@ -668,7 +692,7 @@ export class AgentArtifactManager {
         mentions: routing.recordedMentions,
       });
       const delivery = await deliverArtifactComment({ payload, targets: routing.targets, beforeInput: authorized });
-      if (delivery.deliveredCount === 0) {
+      if (delivery.deliveredCount === 0 && delivery.unconfirmedCount === 0) {
         if (store.clearGeneration === savedClearGeneration) {
           comments.removePinIfUnmodified(threadId);
         }
@@ -680,13 +704,21 @@ export class AgentArtifactManager {
   async submitMobileReply(
     identity: AgentArtifactIdentity,
     threadId: string,
-    input: { comment: string; options?: AgentArtifactCommentOptions; clientRequestId?: string },
+    input: { comment: string; options?: AgentArtifactCommentOptions; clientRequestId?: string; callerScope?: string },
     authorized: () => void,
   ): Promise<{ reply: AgentArtifactCommentReply; deliveries: ArtifactDeliveryOutcome[] }> {
     authorized();
     const store = this.store(identity);
     const savedClearGeneration = store.clearGeneration;
-    return this.withMobileIdempotency(identity, savedClearGeneration, 'reply', threadId, input.clientRequestId, async () => {
+    const callerScope = input.callerScope ?? 'mobile';
+    const payloadDigest = createHash('sha256').update(JSON.stringify({
+      threadId,
+      comment: input.comment,
+      mentions: input.options?.mentions ?? null,
+      assignToDispatcher: input.options?.assignToDispatcher ?? false,
+      authorName: input.options?.authorName ?? null,
+    })).digest('hex');
+    return this.withMobileIdempotency(identity, savedClearGeneration, callerScope, 'reply', threadId, input.clientRequestId, payloadDigest, async () => {
       authorized();
       const comments = this.commentStore(identity);
       const existing = comments.get(threadId);
@@ -724,7 +756,7 @@ export class AgentArtifactManager {
         mentions: routing.recordedMentions,
       });
       const delivery = await deliverArtifactComment({ payload, targets: routing.targets, beforeInput: authorized });
-      if (delivery.deliveredCount === 0) {
+      if (delivery.deliveredCount === 0 && delivery.unconfirmedCount === 0) {
         if (store.clearGeneration === savedClearGeneration) {
           comments.removeReply(existing.id, replyId);
         }

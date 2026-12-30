@@ -17,7 +17,7 @@ vi.mock('../clubhouse-mcp/dispatcher-gate', () => ({ isTrackedDispatcherChat: (i
 vi.mock('../project-store', () => ({ list: mocks.projects }));
 vi.mock('../agent-artifact-sandbox', () => ({ openAgentArtifactSandbox: vi.fn() }));
 import { AgentArtifactManager } from './manager';
-import { AgentWaitingError } from '../agent-runtime/terminal-input-guard';
+import { AgentWaitingError, TypedNotSubmittedError } from '../agent-runtime/terminal-input-guard';
 import { AGENT_ARTIFACT_AGENT_WAITING } from '../../../shared/agent-artifact-types';
 interface Raster { getScaleFactors(): number[]; isEmpty(): boolean; getSize(): { width: number; height: number }; resize(size: { width: number; height: number }): Raster; toPNG(): Buffer }
 const anchor = { selector: '#chart', textQuote: 'Chart', offset: 0, rect: { x: 10, y: 20, width: 40, height: 50 } };
@@ -281,6 +281,75 @@ describe('artifact host presentation and confirmation boundary', () => {
     const preview3 = await f.manager.preview(f.owner, 'view', { observationToken: obs3!.token, comment: 'During clear' });
     await expect(f.manager.confirmations.consume(f.owner.id, preview3.token)).rejects.toThrow('delivery_failed');
     expect(clearedComments.list()).toEqual([]);
+  });
+
+  it('shrinks multi-thread pages and trims single-thread replies when raw threads exceed pre-frame bounds (R1)', () => {
+    mocks.get.mockReturnValue(f.view.registration);
+    Object.assign(f.manager, {
+      host: 'host',
+      snapshots: {
+        identities: () => [f.view.identity],
+        versions: (): Array<import('../../../shared/agent-artifact-types').AgentArtifactVersion> => [{ ...f.view.identity, version: 1, title: 'Report', createdAt: 100, digest: 'a'.repeat(64), bytes: 10, entries: [] }],
+      },
+      store: () => f.data,
+    });
+
+    // Case 1: Single thread with 64 replies x 8,192 B succeeds via default, threadId, and limit: 1 without throwing bounds.
+    const hugeSingleStore = new AgentArtifactComments();
+    const hugePin = hugeSingleStore.add(1, anchor, 'Huge thread');
+    const maxBody = 'a'.repeat(8192);
+    for (let i = 0; i < 64; i++) {
+      hugeSingleStore.addReply(hugePin.id, { authorKind: 'agent', authorId: 'agent', authorName: 'Agent', body: maxBody, createdAt: i });
+    }
+    Object.assign(f.manager, { commentStore: () => hugeSingleStore });
+
+    for (const opts of [undefined, { threadId: hugePin.id }, { limit: 1 }] as const) {
+      const res = f.manager.agentCommentsList('agent', 'nonce', 'report', opts);
+      expect(res.untrusted).toBe(true);
+      expect(Buffer.byteLength(res.content)).toBeLessThanOrEqual(512 * 1024);
+      expect(res.content).toContain(hugePin.id);
+      expect(res.content).toContain('truncatedReplies');
+    }
+
+    // Case 2: 20 threads x 4 replies x 8,000 B succeeds via default call with a valid nextCursor and hasMore.
+    const manyThreadsStore = new AgentArtifactComments();
+    const body8k = 'b'.repeat(8000);
+    const threadIds: string[] = [];
+    for (let t = 0; t < 20; t++) {
+      const pin = manyThreadsStore.add(1, anchor, `Thread ${t}`);
+      threadIds.push(pin.id);
+      for (let r = 0; r < 4; r++) {
+        manyThreadsStore.addReply(pin.id, { authorKind: 'agent', authorId: 'agent', authorName: 'Agent', body: body8k, createdAt: r });
+      }
+    }
+    Object.assign(f.manager, { commentStore: () => manyThreadsStore });
+
+    const page = f.manager.agentCommentsList('agent', 'nonce', 'report');
+    expect(page.untrusted).toBe(true);
+    expect(Buffer.byteLength(page.content)).toBeLessThanOrEqual(512 * 1024);
+    expect(page.content).toContain(threadIds[0]);
+    expect(page.content).toContain('hasMore');
+    expect(page.content).not.toContain(threadIds[19]);
+  });
+
+  it('preserves saved comment and reports unconfirmed outcome when delivery mayHaveLanded (R2)', async () => {
+    mocks.get.mockReturnValue(f.view.registration);
+    for (const unconfirmedError of [
+      new TypedNotSubmittedError('agent'),
+      Object.assign(new Error('restart cut off send'), { code: 'chat_input_outcome_unknown' }),
+    ]) {
+      const comments = new AgentArtifactComments();
+      Object.assign(f.manager, { commentStore: () => comments });
+      f.send.mockRejectedValueOnce(unconfirmedError);
+      const obs = await f.manager.observe(f.owner, 'view', 15, 25);
+      const preview = await f.manager.preview(f.owner, 'view', { observationToken: obs!.token, comment: 'May have landed' });
+      const result = await f.manager.confirmations.consume(f.owner.id, preview.token);
+      expect(comments.list()).toHaveLength(1);
+      expect(result).toMatchObject({
+        threadId: comments.list()[0].id,
+        deliveries: [{ agentId: 'agent', status: 'unconfirmed', reason: 'delivery_unconfirmed' }],
+      });
+    }
   });
 });
 
