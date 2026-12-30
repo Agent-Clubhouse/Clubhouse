@@ -351,8 +351,15 @@ export function ArtifactCommentCard({ anchor, pin, frame, targets, dispatcherNam
     ? (preview.draftRecipients.length ? `To ${preview.draftRecipients.join(', ')}` : 'To nobody') : reviewed.recipients;
   // Move focus to the card, not to Confirm, so a held Enter cannot send.
   useEffect(() => { if (preview) card.current?.focus({ preventScroll: true }); }, [preview]);
-  // A long thread must not leave the message and its recipients out of sight.
-  useLayoutEffect(() => { if (preview && !changes && body.current && review.current) body.current.scrollTop = review.current.offsetTop; }, [preview, changes]);
+  // Keep the focused reply or the start of its review in view after a long thread.
+  // Scroll this card only. focus() deliberately leaves the surrounding panel alone.
+  const replying = !!pin || !!editor?.reply;
+  useLayoutEffect(() => {
+    const region = body.current;
+    if (!region || changes) return;
+    const start = preview ? review.current : replying && region.querySelector('textarea');
+    if (start) region.scrollTop = start.offsetTop;
+  }, [preview, changes, replying, editor?.key, editor?.loading, footer, container.height, container.width]);
   return <div ref={layer} data-artifact-overlay className="absolute inset-0 pointer-events-none">
     <div ref={card} role="dialog" aria-label={title} tabIndex={-1} style={cardPosition(anchor?.rect, container, size, frameScale(container, frame))}
       className="absolute z-raised flex w-72 max-w-[calc(100%-16px)] max-h-[calc(100%-16px)] flex-col gap-1.5 overflow-hidden pointer-events-auto cursor-auto rounded-lg border border-surface-1 bg-ctp-base shadow-lg p-2 text-xs text-ctp-text outline-none"
@@ -368,7 +375,7 @@ export function ArtifactCommentCard({ anchor, pin, frame, targets, dispatcherNam
         {pin && <Thread pin={pin} />}
         {notice && <p role="status" className="break-words rounded border border-surface-1 px-2 py-1 text-ctp-warning">{notice}</p>}
         {full && !preview && <p className="text-ctp-subtext0">This thread is full. Add a new comment to continue.</p>}
-        {composer && <Composer key={`${draft}:${editor?.key}`} reply={!!pin || !!editor?.reply} targets={targets} dispatcherName={dispatcherName} busy={busy}
+        {composer && <Composer key={`${draft}:${editor?.key}`} reply={replying} targets={targets} dispatcherName={dispatcherName} busy={busy}
           hidden={!!preview} editor={editor && full ? { ...editor, blocked: editor.blocked ?? 'This thread is full.' } : editor} footer={footer} onCancel={onClose}
           onReview={(text, options, recipients) => { setReviewed({ text, recipients }); onReview(text, options); }} />}
         {preview && <div ref={review} className="space-y-1.5">

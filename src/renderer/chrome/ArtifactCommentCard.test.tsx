@@ -249,6 +249,21 @@ describe('saved draft', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove draft' }));
     expect(draft.onRemove).toHaveBeenCalledTimes(1);
   });
+  it('reveals a reopened reply inside the card, without chasing the user as they scroll the thread', () => {
+    const props = show({ pin, editor: editor({ loading: true }) });
+    const body = screen.getByTestId('artifact-card-body');
+    const field = screen.getByRole('textbox', { name: 'Reply text' });
+    Object.defineProperty(field, 'offsetTop', { value: 180 });
+    props.update({ editor: editor() });
+    expect(body.scrollTop).toBe(180);
+    body.scrollTop = 32;
+    props.update({ editor: editor({ status: 'saving' }) });
+    expect(body.scrollTop).toBe(32);
+    props.update({ preview: { token: 't', kind: 'comment', payload: 'exact', expiresAt: 1 } });
+    props.update({ preview: null, editor: editor() });
+    expect(body.scrollTop).toBe(180);
+    expect(screen.getByRole('dialog').scrollTop).toBe(0);
+  });
   it('keeps Review and Send outside the part that scrolls', () => {
     const props = show({ pin, editor: editor() });
     const body = screen.getByTestId('artifact-card-body'), footer = screen.getByTestId('artifact-card-footer');
