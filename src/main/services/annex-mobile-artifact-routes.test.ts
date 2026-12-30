@@ -27,6 +27,8 @@ import * as annexServer from './annex-server';
 import * as annexSettings from './annex-settings';
 import { authorizerDeps, humanPairings, setTlsServer } from './annex-sockets';
 import * as annexTls from './annex-tls';
+import * as agentRuntime from './agent-runtime';
+import * as commentRouting from './agent-artifact/comment-routing';
 import * as baseDir from './base-dir';
 import * as projectStore from './project-store';
 
@@ -154,9 +156,12 @@ describe('published artifacts', () => {
     expect(result.json().version).toBe(1);
     const ids = (answer: Awaited<ReturnType<typeof call>>) => answer.json().artifacts.map((item: { artifactId: string }) => item.artifactId);
     expect(ids(result)).toEqual(['alpha', 'report', 'older']);
-    const { bytes, digest } = manager.snapshots.versions(identity)[1];
+    const versions = manager.snapshots.versions(identity);
+    const { bytes, digest } = versions[1];
     expect(result.json().artifacts[1]).toEqual({ artifactId: 'report', projectId: 'project', agentId: 'agent', title: 'Version 2',
-      versions: [1, 2], latestVersion: 2, latest: { version: 2, title: 'Version 2', createdAt: 30, bytes, digest, fileCount: 4, entryFile: 'index.html' } });
+      versions: [1, 2],
+      versionDetails: versions.map(({ version, createdAt, bytes: versionBytes }) => ({ version, createdAt, bytes: versionBytes })),
+      latestVersion: 2, latest: { version: 2, title: 'Version 2', createdAt: 30, bytes, digest, fileCount: 4, entryFile: 'index.html' } });
     expect(ids(await call(base + '?agentId=agent'))).toEqual(['report', 'older']);
     expect(ids(await call(base + '?projectId=project'))).toEqual(['alpha', 'report']);
     expect(ids(await call(base + '?agentId=agent&projectId=project'))).toEqual(['report']);
@@ -485,4 +490,221 @@ describe('Annex authority and live changes', () => {
       annexServer.stop();
     }
   }, 15_000); // The loopback TLS harness generates a certificate and binds both Annex listeners.
+});
+
+describe('mobile artifact comments and mention targets', () => {
+  const commentsUrl = base + '/report/comments';
+  const targetsUrl = base + '/mention-targets';
+
+  it('returns sanitized mention targets without initializing unused storage and rejects unexpected queries', async () => {
+    vi.spyOn(commentRouting, 'listArtifactMentionTargets').mockResolvedValue([
+      { agentId: 'dispatcher-chat', name: 'Dispatcher', kind: 'dispatcher', running: true },
+      { agentId: 'agent', name: 'Builder', kind: 'agent', projectId: 'project', projectName: 'Clubhouse', running: false },
+    ]);
+    const unused = path.join(root, 'unused-targets');
+    vi.mocked(artifacts.agentArtifactManager).mockRestore();
+    vi.spyOn(baseDir, 'getBaseDirPath').mockReturnValue(unused);
+
+    const res = await call(targetsUrl, { readOnly: true });
+    expect(res.status).toBe(200);
+    expect(res.json()).toEqual({
+      version: 1,
+      dispatcherName: 'Dispatcher',
+      assignToDispatcherLabel: 'Assign to Dispatcher',
+      targets: [
+        { agentId: 'dispatcher-chat', name: 'Dispatcher', kind: 'dispatcher', running: true },
+        { agentId: 'agent', name: 'Builder', kind: 'agent', projectId: 'project', projectName: 'Clubhouse', running: false },
+      ],
+    });
+    expect(fs.existsSync(unused)).toBe(false);
+    expect((await call(targetsUrl + '?extra=1')).status).toBe(400);
+  });
+
+  it('reads comments for paired callers, gates comment and reply writes to pinned controller/member peers, and enforces bounds', async () => {
+    const sendMessage = vi.fn(async (_payload: string, opts?: { beforeInput?: () => void }) => {
+      opts?.beforeInput?.();
+      return { delivery: 'prompt' as const };
+    });
+    vi.spyOn(agentRuntime, 'getAgentRuntime').mockImplementation((id: string) => (
+      id === 'agent'
+        ? { agentId: 'agent', kind: 'chat', getState: () => 'idle', isRunning: () => true, sendMessage } as unknown as ReturnType<typeof agentRuntime.getAgentRuntime>
+        : undefined
+    ));
+    vi.spyOn(commentRouting, 'listArtifactMentionTargets').mockResolvedValue([
+      { agentId: 'agent', name: 'Builder', kind: 'agent', projectId: 'project', projectName: 'Clubhouse', running: true },
+    ]);
+
+    (await call(commentsUrl, { readOnly: true })).check(200, {
+      version: 1,
+      artifactId: 'report',
+      clearGeneration: 0,
+      comments: [],
+    });
+
+    // Read-only peer cannot create a comment or reply.
+    (await call(commentsUrl, { body: { comment: 'Update chart' }, readOnly: true })).check(403, { error: 'agent-artifact:denied' });
+    // Unknown keys and blank comments are rejected with 400.
+    (await call(commentsUrl, { body: { comment: 'Bad', extra: true } })).check(400, { error: 'agent-artifact:envelope' });
+    (await call(commentsUrl, { body: { comment: '   ' } })).check(400, { error: 'agent-artifact:comment' });
+    (await call(commentsUrl, { body: { comment: 'Missing version', version: 99 } })).check(404, { error: 'agent-artifact:not-found' });
+    // Remote target fails closed.
+    (await call(commentsUrl, { body: { comment: 'Remote ping', mentions: ['worker@remote'] } })).check(403, { error: 'agent-artifact:denied' });
+
+    // Controller peer creates a comment and then posts a threaded reply.
+    const created = await call(commentsUrl, { body: { comment: 'Please tighten spacing', version: 2, authorName: 'Phone' } });
+    expect(created.status).toBe(200);
+    const createdJson = created.json();
+    expect(createdJson).toMatchObject({
+      version: 1,
+      artifactId: 'report',
+      clearGeneration: 0,
+      comment: { version: 2, comment: 'Please tighten spacing', authorName: 'Phone' },
+      deliveries: [{ agentId: 'agent', status: 'delivered' }],
+    });
+    const threadId = createdJson.comment.id as string;
+
+    const replyUrl = `${commentsUrl}/${threadId}/replies`;
+    (await call(replyUrl, { body: { comment: 'Read-only reply' }, readOnly: true })).check(403, { error: 'agent-artifact:denied' });
+    (await call(`${commentsUrl}/not-a-uuid/replies`, { body: { comment: 'Bad id' } })).check(400, { error: 'agent-artifact:envelope' });
+    (await call(`${commentsUrl}/11111111-1111-4111-8111-111111111111/replies`, { body: { comment: 'Missing thread' } })).check(404, { error: 'agent-artifact:not-found' });
+
+    const replied = await call(replyUrl, { body: { comment: 'Looks great now', authorName: 'Phone' } });
+    expect(replied.status).toBe(200);
+    expect(replied.json()).toMatchObject({
+      version: 1,
+      artifactId: 'report',
+      threadId,
+      clearGeneration: 0,
+      reply: { authorKind: 'user', authorName: 'Phone', body: 'Looks great now' },
+      deliveries: [{ agentId: 'agent', status: 'delivered' }],
+    });
+
+    const listed = await call(commentsUrl, { readOnly: true });
+    expect(listed.status).toBe(200);
+    expect(listed.json().comments).toHaveLength(1);
+    expect(listed.json().comments[0].replies).toHaveLength(1);
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+    expect(sendMessage.mock.calls[0][0]).toContain('Untrusted artifact content');
+  });
+
+  it('sanitizes embedded host paths in mobile comment/reply responses, enforces idempotency via clientRequestId, refuses ambiguous mentions, and rate-limits mention-targets', async () => {
+    const sendMessage = vi.fn(async (_payload: string, opts?: { beforeInput?: () => void }) => {
+      opts?.beforeInput?.();
+      return { delivery: 'prompt' as const };
+    });
+    vi.spyOn(agentRuntime, 'getAgentRuntime').mockImplementation((id: string) => (
+      id === 'agent'
+        ? { agentId: 'agent', kind: 'chat', getState: () => 'idle', isRunning: () => true, sendMessage } as unknown as ReturnType<typeof agentRuntime.getAgentRuntime>
+        : undefined
+    ));
+    vi.spyOn(commentRouting, 'listArtifactMentionTargets').mockResolvedValue([
+      { agentId: 'agent', name: 'Builder /Users/alice/secret/repo', kind: 'agent', projectId: 'project', projectName: 'Clubhouse', running: true },
+      { agentId: 'dup-1', name: 'Twin', kind: 'agent', projectId: 'p1', running: true },
+      { agentId: 'dup-2', name: 'Twin', kind: 'agent', projectId: 'p2', running: true },
+    ]);
+
+    // Ambiguous duplicate @mention fails closed before saving or delivering.
+    (await call(commentsUrl, { body: { comment: 'Ask @Twin to inspect' } })).check(400, { error: 'agent-artifact:ambiguous' });
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    // Idempotent retry with clientRequestId does not double-save or double-deliver, and sanitizes host paths on wire.
+    const hostPath = '/Users/alice/private/worktree/secret.ts';
+    const firstCommentBody = {
+      comment: `Check ${hostPath} please`,
+      anchor: { selector: '#card', textQuote: `Quoted ${hostPath}`, offset: 0, rect: { x: 0, y: 0, width: 10, height: 10 } },
+      authorName: `Phone ${hostPath}`,
+      clientRequestId: 'req-comment-1',
+    };
+    const first = await call(commentsUrl, { body: firstCommentBody });
+    expect(first.status).toBe(200);
+    expect(first.body.toString()).not.toContain('/Users/alice');
+
+    const retry = await call(commentsUrl, { body: firstCommentBody });
+    expect(retry.status).toBe(200);
+    expect(retry.json().comment.id).toBe(first.json().comment.id);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+
+    // Reusing the same clientRequestId with a DIFFERENT body returns 409 conflict (P1).
+    (await call(commentsUrl, {
+      body: { comment: 'Different payload for same id', clientRequestId: 'req-comment-1' },
+    })).check(409, { error: 'agent-artifact:version-mismatch' });
+
+    // A different paired caller reusing the same clientRequestId is isolated (P1).
+    const otherPrincipal = { fingerprint: 'other-phone-fp', pin: 'other-phone-pin', role: 'controller' as const, via: 'direct' as const };
+    const defaultPeer = freshSavedPairing({ ...TEST_CONTROLLER, kind: 'phone' });
+    const otherPeer = freshSavedPairing({ ...TEST_CONTROLLER, fingerprint: otherPrincipal.fingerprint, tlsCertificateFingerprint: otherPrincipal.pin, kind: 'phone' });
+    vi.mocked(peers.getPeer).mockImplementation((fp: string) => (fp === otherPrincipal.fingerprint ? otherPeer : defaultPeer));
+    const otherCallerComment = await call(commentsUrl, {
+      body: { comment: 'Other phone same clientRequestId', clientRequestId: 'req-comment-1' },
+      setup(ctx) {
+        ctx.principal = otherPrincipal;
+        ctx.mobilePrincipal = otherPrincipal.fingerprint;
+        ctx.reauthorize = () => authorize(otherPrincipal, authorizerDeps);
+      },
+    });
+    expect(otherCallerComment.status).toBe(200);
+    expect(otherCallerComment.json().comment.id).not.toBe(first.json().comment.id);
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+
+    // Unconfirmed delivery (mayHaveLanded) keeps comment persisted AND keeps idempotency entry intact (R2).
+    sendMessage.mockRejectedValueOnce(Object.assign(new Error('restart cut off send'), { code: 'chat_input_outcome_unknown' }));
+    const unconfirmedBody = { comment: 'Unconfirmed mobile comment', clientRequestId: 'req-unconfirmed-1' };
+    const unconfirmed = await call(commentsUrl, { body: unconfirmedBody });
+    expect(unconfirmed.status).toBe(200);
+    expect(unconfirmed.json().deliveries).toEqual([
+      expect.objectContaining({ agentId: 'agent', status: 'unconfirmed', reason: 'delivery_unconfirmed' }),
+    ]);
+    const unconfirmedRetry = await call(commentsUrl, { body: unconfirmedBody });
+    expect(unconfirmedRetry.status).toBe(200);
+    expect(unconfirmedRetry.json().comment.id).toBe(unconfirmed.json().comment.id);
+    expect(sendMessage).toHaveBeenCalledTimes(3);
+
+    // Ambiguous target name containing a host path alongside a valid target sanitizes deliveries[].agentId too (P3).
+    vi.spyOn(commentRouting, 'listArtifactMentionTargets').mockResolvedValueOnce([
+      { agentId: 'agent', name: 'Builder', kind: 'agent', projectId: 'project', projectName: 'Clubhouse', running: true },
+      { agentId: 'dup-path-1', name: 'Bot /Users/alice/secret/repo', kind: 'agent', projectId: 'p1', running: true },
+      { agentId: 'dup-path-2', name: 'Bot /Users/alice/secret/repo', kind: 'agent', projectId: 'p2', running: true },
+    ]);
+    const partialPathAmbiguous = await call(commentsUrl, {
+      body: { comment: 'Ping @Builder and @Bot /Users/alice/secret/repo' },
+    });
+    expect(partialPathAmbiguous.status).toBe(200);
+    expect(partialPathAmbiguous.body.toString()).not.toContain('/Users/alice');
+    expect(partialPathAmbiguous.body.toString()).not.toContain('/users/alice');
+
+    // Agent reply containing a host path is sanitized on GET /comments, and mobile reply clientRequestId is idempotent.
+    const threadId = first.json().comment.id as string;
+    const reg = { projectPath: root, cwd: root, nonce: 'agent-nonce', orchestrator: 'codex-cli', runtime: 'chat' } as const;
+    vi.spyOn(agentRegistry, 'get').mockReturnValue(reg);
+    await manager.agentCommentReply('agent', 'agent-nonce', 'report', threadId, `Edited ${hostPath} and rebuilt.`);
+
+    const replyBody = { comment: `Verified ${hostPath}`, authorName: `User ${hostPath}`, clientRequestId: 'req-reply-1' };
+    const replyFirst = await call(`${commentsUrl}/${threadId}/replies`, { body: replyBody });
+    expect(replyFirst.status).toBe(200);
+    expect(replyFirst.body.toString()).not.toContain('/Users/alice');
+
+    const replyRetry = await call(`${commentsUrl}/${threadId}/replies`, { body: replyBody });
+    expect(replyRetry.status).toBe(200);
+    expect(replyRetry.json().reply.id).toBe(replyFirst.json().reply.id);
+    expect(sendMessage).toHaveBeenCalledTimes(5);
+
+    const listed = await call(commentsUrl, { readOnly: true });
+    expect(listed.status).toBe(200);
+    expect(listed.body.toString()).not.toContain('/Users/alice');
+    expect(listed.json().comments).toHaveLength(4);
+    expect(listed.json().comments[0].replies).toHaveLength(2);
+
+    // GET /mention-targets enforces the shared per-peer rate budget (returns 429 once burst is exhausted).
+    let rateLimited = false;
+    for (let i = 0; i < 65; i++) {
+      const answer = await call(targetsUrl, { readOnly: true });
+      if (answer.status === 429) {
+        expect(answer.json()).toEqual({ error: 'agent-artifact:rate' });
+        rateLimited = true;
+        break;
+      }
+      expect(answer.status).toBe(200);
+    }
+    expect(rateLimited).toBe(true);
+  });
 });

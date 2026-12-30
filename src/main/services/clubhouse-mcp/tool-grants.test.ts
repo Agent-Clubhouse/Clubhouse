@@ -66,7 +66,7 @@ describe('tool grant declarations (#2967)', () => {
   it('every declaration names known actions and a known target', () => {
     for (const tool of registerAll()) {
       if (isToolGrantPassThrough(tool.grant)) continue;
-      if (tool.kind === 'global' && ['artifact_data_get', 'artifact_data_list', 'artifact_data_set', 'artifact_list', 'artifact_show', 'pane_close', 'pane_open', 'pane_state'].includes(tool.name)) {
+      if (tool.kind === 'global' && ['artifact_comment_reply', 'artifact_comments_list', 'artifact_data_get', 'artifact_data_list', 'artifact_data_set', 'artifact_list', 'artifact_show', 'pane_close', 'pane_open', 'pane_state'].includes(tool.name)) {
         expect(tool.grant).toEqual([]);
         continue;
       }
@@ -184,6 +184,8 @@ describe('tool grant declarations (#2967)', () => {
       agent wake_agent: agent.wake on bound; agent.message on bound if message
       answer_group_project_auto_join_offer: group_project.admin on group_project_arg
       answer_helper_question: agent.message on my_helpers
+      artifact_comment_reply:
+      artifact_comments_list:
       artifact_data_get:
       artifact_data_list:
       artifact_data_set:

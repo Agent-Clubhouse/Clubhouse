@@ -23,7 +23,7 @@ vi.mock('../agent-config', async (original) => ({
   isSameProject: async (a: string, b: string) => a === b,
 }));
 // start_work's one effect: filing the request with the Dispatcher (#3578).
-const panelArtifacts = vi.hoisted(() => ({ publish: vi.fn(), list: vi.fn(), agentData: vi.fn(), present: vi.fn(), report: vi.fn() }));
+const panelArtifacts = vi.hoisted(() => ({ publish: vi.fn(), list: vi.fn(), agentData: vi.fn(), agentCommentsList: vi.fn(), agentCommentReply: vi.fn(), present: vi.fn(), report: vi.fn() }));
 vi.mock('../agent-artifact/manager', () => ({ agentArtifactManager: () => panelArtifacts }));
 const handOff = vi.hoisted(() => vi.fn(async (): Promise<unknown> => ({ outcome: 'delivered', requestId: 'req_1' })));
 vi.mock('../dispatcher/dispatcher-channel', async (original) => ({
@@ -88,6 +88,8 @@ beforeEach(() => {
   panelArtifacts.publish.mockImplementation(vi.fn(async () => ({ artifactId: 'summary', version: 1, title: 'Plan' })));
   panelArtifacts.list.mockImplementation(vi.fn(() => [{ agentId: 'chat', artifactId: 'summary' }, { agentId: 'foreign', artifactId: 'secret' }]));
   panelArtifacts.agentData.mockImplementation(vi.fn(() => ({ untrusted: true, content: 'saved' })));
+  panelArtifacts.agentCommentsList.mockImplementation(vi.fn(() => ({ untrusted: true, content: 'threads' })));
+  panelArtifacts.agentCommentReply.mockImplementation(vi.fn(async () => ({ artifactId: 'summary', threadId: 't1', replyId: 'r1', createdAt: 1 })));
   panelArtifacts.present.mockImplementation(vi.fn(async () => ({ outcome: 'delivered' })));
   panelArtifacts.report.mockImplementation(vi.fn(async () => ({ outcome: 'delivered' })));
   reports.granted = false; reports.configure = false; reports.fetch.mockReset(); reports.cache.mockReset();
@@ -107,7 +109,7 @@ describe('the Dispatcher\'s chat', () => {
   it('is offered reading, own-panel tools and start_work, and nothing that acts on other agents', () => {
     // update_agent and update_project name their target in the arguments, so a listing can't
     // check it; the call is refused (below: the chat holds no agent.display or project.display).
-    expect(names('chat')).toEqual(['artifact_data_get', 'artifact_data_list', 'artifact_data_set', 'artifact_list', 'artifact_show', 'get_annex_link_health', 'get_annex_network_settings', 'get_annex_peer', 'get_annex_peer_report_cached', 'get_annex_status', 'get_annex_versions', 'get_delivery', 'get_telemetry_export', 'get_voice_settings', 'inspect_helper', 'list_abilities', 'list_agents', 'list_annex_discovered', 'list_annex_links', 'list_annex_peers', 'list_group_projects', 'list_other_dispatchers', 'list_projects', 'list_settings', 'pane_close', 'pane_open', 'pane_state', 'read_agent_config', 'read_helper_auto_rules', 'read_helper_presets', 'read_memory', 'read_provider_usage', 'read_settings', 'search_memory', 'start_work', 'update_agent', 'update_project']);
+    expect(names('chat')).toEqual(['artifact_comment_reply', 'artifact_comments_list', 'artifact_data_get', 'artifact_data_list', 'artifact_data_set', 'artifact_list', 'artifact_show', 'get_annex_link_health', 'get_annex_network_settings', 'get_annex_peer', 'get_annex_peer_report_cached', 'get_annex_status', 'get_annex_versions', 'get_delivery', 'get_telemetry_export', 'get_voice_settings', 'inspect_helper', 'list_abilities', 'list_agents', 'list_annex_discovered', 'list_annex_links', 'list_annex_peers', 'list_group_projects', 'list_other_dispatchers', 'list_projects', 'list_settings', 'pane_close', 'pane_open', 'pane_state', 'read_agent_config', 'read_helper_auto_rules', 'read_helper_presets', 'read_memory', 'read_provider_usage', 'read_settings', 'search_memory', 'start_work', 'update_agent', 'update_project']);
     expect(names('dispatcher')).toContain('voice_call_context');
     expect(names('chat')).not.toContain('fetch_annex_peer_report');
     expect(names('chat')).not.toContain('update_telemetry_export');
@@ -311,7 +313,7 @@ describe('a relayed merge or release go-ahead (#3578)', () => {
 
 
 describe('own-panel authority for Dispatcher Chat, controller, scribes and helpers', () => {
-  const paneTools = ['artifact_data_get', 'artifact_data_list', 'artifact_data_set', 'artifact_list', 'artifact_show', 'pane_close', 'pane_open', 'pane_state'];
+  const paneTools = ['artifact_comment_reply', 'artifact_comments_list', 'artifact_data_get', 'artifact_data_list', 'artifact_data_set', 'artifact_list', 'artifact_show', 'pane_close', 'pane_open', 'pane_state'];
   beforeEach(() => {
     for (const id of ['chat', 'dispatcher', 'panel-scribe', 'panel-normal', 'dispatcher-helper']) {
       setMcpCaller(id, PROJECT, id === 'panel-scribe' ? { scribe: true } : {});
@@ -376,6 +378,8 @@ describe('own-panel authority for Dispatcher Chat, controller, scribes and helpe
       ['artifact_show', { path: 'report', title: 'Plan' }], ['artifact_list', {}],
       ['artifact_data_list', { artifactId: 'summary' }], ['artifact_data_get', { artifactId: 'summary', key: 'plan' }],
       ['artifact_data_set', { artifactId: 'summary', key: 'plan', valueJson: 'true' }],
+      ['artifact_comments_list', { artifactId: 'summary' }],
+      ['artifact_comment_reply', { artifactId: 'summary', threadId: 't1', message: 'Updated.' }],
     ];
     for (const [name, args] of cases) expect((await callTool('chat', name, args)).isError).not.toBe(true);
     expect(panelArtifacts.publish).toHaveBeenCalledWith('chat', 'live', 'report', 'Plan', undefined);

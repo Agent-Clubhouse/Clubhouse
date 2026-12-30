@@ -8619,10 +8619,13 @@
             "storeBytes": 5242880,
             "valueBytes": 262144
           },
+          "commentReplyPath": "/api/v1/mobile/agent-artifacts/{artifactId}/comments/{threadId}/replies",
+          "commentsPath": "/api/v1/mobile/agent-artifacts/{artifactId}/comments",
           "dataPath": "/api/v1/mobile/agent-artifacts/{artifactId}/data",
           "enabled": true,
           "listPath": "/api/v1/mobile/agent-artifacts",
           "manifestPath": "/api/v1/mobile/agent-artifacts/{artifactId}/versions/{version}/manifest",
+          "mentionTargetsPath": "/api/v1/mobile/agent-artifacts/mention-targets",
           "version": 1,
           "wsEvent": "agent-artifact:changed"
         },

@@ -12,7 +12,7 @@ vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 const calls = {
   list: vi.fn(() => []), open: vi.fn(async () => ({ view: 'v', documentGeneration: 'd' })),
   setBounds: vi.fn(), status: vi.fn(), clear: vi.fn(), frame: vi.fn(), input: vi.fn(), confirmations: { consume: vi.fn() },
-  close: vi.fn(), consent: vi.fn(), observe: vi.fn(), preview: vi.fn(), pins: vi.fn(), storage: vi.fn(), deleteSnapshots: vi.fn(),
+  close: vi.fn(), consent: vi.fn(), observe: vi.fn(), preview: vi.fn(), previewReply: vi.fn(), mentionTargets: vi.fn(), pins: vi.fn(), storage: vi.fn(), deleteSnapshots: vi.fn(),
 };
 const load = vi.fn(() => ({ agentArtifactManager: () => calls }));
 
@@ -96,6 +96,9 @@ describe('artifact human IPC', () => {
     await handles.get(channels.CONSENT)!(event, 'view', false);
     await handles.get(channels.OBSERVE)!(event, 'view', 12, 34);
     await handles.get(channels.PREVIEW_COMMENT)!(event, 'view', 'token', 'comment');
+    await handles.get(channels.PREVIEW_COMMENT)!(event, 'view', 'token', 'comment @Navi', { mentions: ['navi'], assignToDispatcher: true, authorName: 'Mason' });
+    await handles.get(channels.PREVIEW_REPLY)!(event, 'view', 'thread-1', 'follow-up', { assignToDispatcher: true });
+    await handles.get(channels.MENTION_TARGETS)!(event);
     await handles.get(channels.PREVIEW_CHANGES)!(event, 'view');
     await handles.get(channels.PINS)!(event, 'view');
     await handles.get(channels.CONFIRM)!(event, 'token');
@@ -106,7 +109,12 @@ describe('artifact human IPC', () => {
     expect(calls.consent).toHaveBeenCalledWith(event.sender, 'view', false);
     expect(calls.observe).toHaveBeenCalledWith(event.sender, 'view', 12, 34);
     expect(calls.preview).toHaveBeenCalledWith(event.sender, 'view', { observationToken: 'token', comment: 'comment' });
+    expect(calls.preview).toHaveBeenCalledWith(event.sender, 'view', { observationToken: 'token', comment: 'comment @Navi', options: { mentions: ['navi'], assignToDispatcher: true, authorName: 'Mason' } });
+    expect(calls.previewReply).toHaveBeenCalledWith(event.sender, 'view', 'thread-1', 'follow-up', { assignToDispatcher: true });
+    expect(calls.mentionTargets).toHaveBeenCalledWith();
     expect(calls.preview).toHaveBeenCalledWith(event.sender, 'view');
+    expect(() => handles.get(channels.PREVIEW_COMMENT)!(event, 'view', 'token', 'bad', { unknown: true })).toThrow('comment');
+    expect(() => handles.get(channels.PREVIEW_REPLY)!(event, 'view', 'thread-1', 'bad', { mentions: Array(17).fill('a') })).toThrow('comment-budget');
     expect(calls.pins).toHaveBeenCalledWith(event.sender, 'view');
     expect(calls.confirmations.consume).toHaveBeenCalledWith(7, 'token');
     expect(calls.close).toHaveBeenCalledWith(event.sender, 'view');

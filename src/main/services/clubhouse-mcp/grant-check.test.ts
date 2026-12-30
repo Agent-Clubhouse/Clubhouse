@@ -966,9 +966,9 @@ describe('grant check parity (#2968)', () => {
   beforeEach(() => {
     setupCallers();
   });
-  it('keeps all eight own-panel tools zero-grant', () => {
+  it('keeps all ten own-panel tools zero-grant', () => {
     const tools = registerAll();
-    for (const name of ['artifact_data_get', 'artifact_data_list', 'artifact_data_set', 'artifact_list', 'artifact_show', 'pane_close', 'pane_open', 'pane_state']) {
+    for (const name of ['artifact_comment_reply', 'artifact_comments_list', 'artifact_data_get', 'artifact_data_list', 'artifact_data_set', 'artifact_list', 'artifact_show', 'pane_close', 'pane_open', 'pane_state']) {
       const tool = tools.find(item => item.kind === 'global' && item.name === name)!;
       expect(tool.grant).toEqual([]);
       expect(checkToolGrant('plain', tool.grant, {}).ok).toBe(true);

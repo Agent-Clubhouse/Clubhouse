@@ -13,7 +13,7 @@ export interface AgentArtifactSummary {
   createdAt: number;
 }
 export interface AgentArtifactChange extends AgentArtifactSummary {
-  action: 'published' | 'data' | 'cleared' | 'deleted';
+  action: 'published' | 'data' | 'cleared' | 'deleted' | 'comments';
   dataRevision: number;
   clearGeneration: number;
 }

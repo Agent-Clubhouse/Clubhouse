@@ -28,7 +28,47 @@ export interface AgentArtifactDiff { dataRevision: number; clearGeneration: numb
 export interface AgentArtifactRect { x: number; y: number; width: number; height: number }
 export interface AgentArtifactAnchor { selector: string; textQuote: string; offset: number; rect: AgentArtifactRect }
 export interface AgentArtifactObservation { token: string; anchor: AgentArtifactAnchor; documentGeneration: string }
-export interface AgentArtifactPin { id: string; version: number; anchor: AgentArtifactAnchor; detached: boolean; comment: string }
+export const AGENT_ARTIFACT_COMMENT_CAPS = Object.freeze({
+  pins: 256,
+  repliesPerThread: 64,
+  bodyBytes: 8192,
+  mentionsPerMessage: 16,
+  fileBytes: 2 * 1024 * 1024,
+});
+export interface AgentArtifactCommentReply {
+  id: string;
+  authorKind: 'user' | 'agent';
+  authorId?: string;
+  authorName: string;
+  body: string;
+  createdAt: number;
+  mentions?: readonly string[];
+}
+export interface AgentArtifactMentionTarget {
+  agentId: string;
+  name: string;
+  kind: 'agent' | 'dispatcher';
+  projectId?: string;
+  projectName?: string;
+  running: boolean;
+  remote?: boolean;
+}
+export interface AgentArtifactCommentOptions {
+  mentions?: readonly string[];
+  assignToDispatcher?: boolean;
+  authorName?: string;
+}
+export interface AgentArtifactPin {
+  id: string;
+  version: number;
+  anchor: AgentArtifactAnchor;
+  detached: boolean;
+  comment: string;
+  createdAt?: number;
+  authorName?: string;
+  mentions?: readonly string[];
+  replies?: readonly AgentArtifactCommentReply[];
+}
 /** Nothing was sent: the agent waits for an answer in its terminal. An error's message is all that reaches the renderer. */
 export const AGENT_ARTIFACT_AGENT_WAITING = 'agent-artifact:agent-waiting';
 /** Minimum interval after a native capture finishes, enforced independently by main. */
@@ -36,6 +76,25 @@ export const AGENT_ARTIFACT_CAPTURE_INTERVAL_MS = 200;
 export const AGENT_ARTIFACT_REMOTE_DISCLOSURE = 'External scripts can read and change this artifact’s saved clubhouse.data, including data shared across versions. Consent applies only to this artifact and version on this viewing desktop.';
 export interface AgentArtifactFrame { image: string; width: number; height: number; dirty: boolean; dataRevision: number; clearGeneration: number; documentGeneration: string }
 export type AgentArtifactInput = { type: 'click'; x: number; y: number } | { type: 'wheel'; x: number; y: number; deltaX: number; deltaY: number } | { type: 'keyDown' | 'keyUp' | 'char'; keyCode: string; modifiers: Array<'shift' | 'control' | 'alt' | 'meta'> };
+export type AgentArtifactDeliveryStatus =
+  | 'delivered'
+  | 'woken_and_delivered'
+  | 'unconfirmed'
+  | 'waiting'
+  | 'refused'
+  | 'unavailable'
+  | 'ambiguous';
+export interface AgentArtifactDeliveryOutcome {
+  agentId: string;
+  name: string;
+  status: AgentArtifactDeliveryStatus;
+  reason?: string;
+}
+export interface AgentArtifactConfirmResult {
+  threadId?: string;
+  replyId?: string;
+  deliveries?: readonly AgentArtifactDeliveryOutcome[];
+}
 export interface AgentArtifactConfirmation { image?: string; token: string; kind: 'comment' | 'send-changes'; payload: string; expiresAt: number }
 export interface AgentArtifactConsent { enabled: boolean; version: number; disclosure: string }
 export interface AgentArtifactStorageRow extends AgentArtifactIdentity { snapshotBytes: number; dataBytes: number; commentBytes: number; versions: number[]; clearGeneration: number }
@@ -51,10 +110,12 @@ export interface AgentArtifactApi {
   input(view: string, input: AgentArtifactInput): Promise<void>;
   consent(view: string, enabled: boolean): Promise<AgentArtifactConsent>;
   observe(view: string, x: number, y: number): Promise<AgentArtifactObservation | null>;
-  previewComment(view: string, observationToken: string, comment: string): Promise<AgentArtifactConfirmation>;
+  previewComment(view: string, observationToken: string, comment: string, options?: AgentArtifactCommentOptions): Promise<AgentArtifactConfirmation>;
+  previewReply(view: string, threadId: string, comment: string, options?: AgentArtifactCommentOptions): Promise<AgentArtifactConfirmation>;
   previewChanges(view: string): Promise<AgentArtifactConfirmation>;
+  mentionTargets(): Promise<AgentArtifactMentionTarget[]>;
   pins(view: string): Promise<AgentArtifactPin[]>;
-  confirm(token: string): Promise<void>;
+  confirm(token: string): Promise<AgentArtifactConfirmResult | void>;
   storage(): Promise<AgentArtifactStorageRow[]>;
   clear(artifactId: string): Promise<void>;
   deleteSnapshots(artifactId: string): Promise<void>;

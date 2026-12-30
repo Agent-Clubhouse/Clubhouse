@@ -208,6 +208,8 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     add_to_group_project: INTERNAL_WRITE,
     answer_group_project_auto_join_offer: INTERNAL_WRITE,
     answer_helper_question: INTERNAL_WRITE,
+    artifact_comment_reply: INTERNAL_WRITE,
+    artifact_comments_list: INTERNAL_READ,
     artifact_data_get: INTERNAL_READ,
     artifact_data_list: INTERNAL_READ,
     artifact_data_set: INTERNAL_WRITE,

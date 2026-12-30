@@ -63,3 +63,103 @@ describe('bounded isolated-world observations', () => {
     for (const denied of ['addEventListener', 'postMessage', 'ipcRenderer', 'dispatchEvent', 'enqueue', 'sendMessage']) expect(AGENT_ARTIFACT_ANCHOR_SCRIPT).not.toContain(denied);
   });
 });
+
+describe('threaded comment persistence, bounds, and mention authorization', () => {
+  it('loads legacy v1 pins without optional fields cleanly and preserves replies across reanchor', () => {
+    const v1Pin = {
+      id: '11111111-1111-4111-8111-111111111111',
+      version: 1,
+      anchor,
+      detached: false,
+      comment: 'Legacy v1 comment',
+    };
+    const onChange = vi.fn();
+    const store = new AgentArtifactComments(vi.fn(), [v1Pin], onChange);
+    expect(store.list()).toEqual([v1Pin]);
+    expect(onChange).not.toHaveBeenCalled();
+
+    const reply = store.addReply(v1Pin.id, {
+      authorKind: 'agent',
+      authorId: 'agent-1',
+      authorName: 'Writer',
+      body: 'Updated the chart.',
+      createdAt: 1234,
+    });
+    expect(reply).toMatchObject({ authorKind: 'agent', authorId: 'agent-1', authorName: 'Writer', body: 'Updated the chart.', createdAt: 1234 });
+    expect(onChange).toHaveBeenCalledTimes(1);
+
+    const reanchored = store.reanchor(2, []);
+    expect(reanchored[0].detached).toBe(true);
+    expect(reanchored[0].replies).toEqual([reply]);
+    expect(onChange).toHaveBeenCalledTimes(1);
+
+    store.clear();
+    expect(onChange).toHaveBeenCalledTimes(1);
+
+    // Rollback helpers emit onCommentChange so connected mobile clients drop rolled-back items immediately.
+    const added = store.add(1, anchor, 'Rollback pin');
+    const addedReply = store.addReply(added.id, { authorKind: 'user', authorName: 'Mason', body: 'Rollback reply' });
+    expect(onChange).toHaveBeenCalledTimes(3);
+    expect(store.removeReply(added.id, addedReply.id)).toBe(true);
+    expect(onChange).toHaveBeenCalledTimes(4);
+    expect(store.removePinIfUnmodified(added.id)).toBe(true);
+    expect(onChange).toHaveBeenCalledTimes(5);
+  });
+
+  it('enforces pin, reply, body, mention, and unknown-key bounds', () => {
+    const store = new AgentArtifactComments();
+    const created = store.add(1, anchor, 'Initial thread', { authorName: 'Mason', mentions: ['agent-a', 'agent-a'] });
+    expect(created.mentions).toEqual(['agent-a']);
+
+    expect(() => store.add(1, anchor, 'x'.repeat(8193))).toThrow('agent-artifact:comment');
+    expect(() => store.add(1, anchor, 'Too many mentions', {
+      mentions: Array.from({ length: 17 }, (_, idx) => `agent-${idx}`),
+    })).toThrow('agent-artifact:comment-budget');
+
+    expect(() => store.addReply(created.id, { authorKind: 'user', authorName: 'Mason', body: '   ' })).toThrow('agent-artifact:comment');
+    expect(() => store.addReply(created.id, { authorKind: 'user', authorName: 'Mason', body: 'x'.repeat(8193) })).toThrow('agent-artifact:comment');
+    expect(() => store.addReply('22222222-2222-4222-8222-222222222222', { authorKind: 'user', authorName: 'Mason', body: 'missing' })).toThrow('agent-artifact:not-found');
+
+    for (let i = 0; i < 64; i++) {
+      store.addReply(created.id, { authorKind: 'agent', authorId: 'agent-a', authorName: 'Agent A', body: `Reply ${i}`, createdAt: i });
+    }
+    expect(() => store.addReply(created.id, { authorKind: 'agent', authorId: 'agent-a', authorName: 'Agent A', body: 'Overflow' })).toThrow('agent-artifact:comment-budget');
+
+    expect(() => new AgentArtifactComments(undefined, [{
+      ...created,
+      unexpected: true,
+    } as unknown as import('../../../shared/agent-artifact-types').AgentArtifactPin])).toThrow('agent-artifact:comment');
+  });
+
+  it('grants thread access only to the owner or human-mentioned collaborators, never agent-injected mentions', () => {
+    const store = new AgentArtifactComments();
+    const t1 = store.add(1, anchor, 'Need @Navi', { authorName: 'Mason', mentions: ['navi'] });
+    const t2 = store.add(1, anchor, 'Private to owner', { authorName: 'Mason' });
+
+    // Agent reply attempting to pass mentions is stripped and never grants collaborator access.
+    const agentReply = store.addReply(t2.id, {
+      authorKind: 'agent',
+      authorId: 'owner',
+      authorName: 'Owner',
+      body: 'Trying to mention @outsider',
+      mentions: ['outsider'],
+    });
+    expect(agentReply.mentions).toBeUndefined();
+    expect(store.humanMentionedOnThread(t2.id, 'outsider')).toBe(false);
+
+    // Human reply explicitly mentioning a collaborator grants access to that thread only.
+    store.addReply(t2.id, {
+      authorKind: 'user',
+      authorName: 'Mason',
+      body: '@reviewer please inspect',
+      mentions: ['reviewer'],
+    });
+    expect(store.humanMentionedOnThread(t1.id, 'navi')).toBe(true);
+    expect(store.humanMentionedOnThread(t2.id, 'navi')).toBe(false);
+    expect(store.humanMentionedOnThread(t2.id, 'reviewer')).toBe(true);
+    expect(store.threadsForAgent('owner', true).map((p) => p.id)).toEqual([t1.id, t2.id]);
+    expect(store.threadsForAgent('navi', false).map((p) => p.id)).toEqual([t1.id]);
+    expect(store.threadsForAgent('reviewer', false).map((p) => p.id)).toEqual([t2.id]);
+    expect(store.threadsForAgent('outsider', false)).toEqual([]);
+  });
+});

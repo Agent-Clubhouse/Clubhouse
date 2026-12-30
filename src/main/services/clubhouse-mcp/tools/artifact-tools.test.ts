@@ -4,15 +4,15 @@ import { AGENT_ARTIFACT_CAPS } from '../../../../shared/agent-artifact-types';
 import type { McpToolDefinition } from '../types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { McpToolResult } from '../types';
-const mocks = vi.hoisted(() => ({ register: vi.fn(), get: vi.fn(), publish: vi.fn(), list: vi.fn(), data: vi.fn(), command: vi.fn() }));
+const mocks = vi.hoisted(() => ({ register: vi.fn(), get: vi.fn(), publish: vi.fn(), list: vi.fn(), data: vi.fn(), commentsList: vi.fn(), commentReply: vi.fn(), command: vi.fn() }));
 vi.mock('../tool-registry', () => ({ registerGlobalTool: mocks.register }));
 vi.mock('../../agent-registry', () => ({ agentRegistry: { get: mocks.get } }));
-vi.mock('../../agent-artifact/manager', () => ({ agentArtifactManager: () => ({ publish: mocks.publish, list: mocks.list, agentData: mocks.data }) }));
+vi.mock('../../agent-artifact/manager', () => ({ agentArtifactManager: () => ({ publish: mocks.publish, list: mocks.list, agentData: mocks.data, agentCommentsList: mocks.commentsList, agentCommentReply: mocks.commentReply }) }));
 vi.mock('../../agent-panel-mcp-bridge', () => ({ commandPane: mocks.command }));
 import { registerArtifactTools } from './artifact-tools';
 type Handler = (agentId: string, args: Record<string, unknown>) => Promise<McpToolResult>;
 function handler(name: string): Handler { return mocks.register.mock.calls.find(call => call[0] === name)![2] as Handler; }
-const names = ['artifact_show', 'artifact_list', 'artifact_data_list', 'artifact_data_get', 'artifact_data_set'];
+const names = ['artifact_show', 'artifact_list', 'artifact_data_list', 'artifact_data_get', 'artifact_data_set', 'artifact_comments_list', 'artifact_comment_reply'];
 describe('own-agent artifact tools', () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -20,10 +20,12 @@ describe('own-agent artifact tools', () => {
     mocks.publish.mockResolvedValue({ artifactId: 'own', version: 2, title: 'Chart', bytes: 200, fileCount: 3 });
     mocks.list.mockReturnValue([{ agentId: 'caller', artifactId: 'own' }, { agentId: 'foreign', artifactId: 'secret' }]);
     mocks.data.mockReturnValue({ untrusted: true, content: 'framed revision and value' });
+    mocks.commentsList.mockReturnValue({ untrusted: true, content: 'framed threads' });
+    mocks.commentReply.mockResolvedValue({ artifactId: 'own', threadId: '11111111-1111-4111-8111-111111111111', replyId: '22222222-2222-4222-8222-222222222222', createdAt: 42 });
     mocks.command.mockReturnValue({ open: true });
     registerArtifactTools();
   });
-  it('registers five closed own-agent tools without grants in the existing restricted panel group', () => {
+  it('registers seven closed own-agent tools without grants in the existing restricted panel group', () => {
     expect(mocks.register.mock.calls.map(call => call[0])).toEqual(names);
     for (const call of mocks.register.mock.calls) {
       expect(call[3]).toEqual({ grant: [], group: 'agentPanel' });
@@ -120,5 +122,46 @@ describe('own-agent artifact tools', () => {
   it('refuses the legacy untyped value field before it reaches storage', async () => {
     expect((await handler('artifact_data_set')('caller', { artifactId: 'own', key: 'one', value: NaN })).isError).toBe(true);
     expect(mocks.data).not.toHaveBeenCalled();
+  });
+  it('lists framed comments with optional pagination and posts bounded replies through authenticated manager methods', async () => {
+    const listed = await handler('artifact_comments_list')('caller', { artifactId: 'own' });
+    expect(listed.isError).toBeFalsy();
+    expect(mocks.commentsList).toHaveBeenCalledWith('caller', 'live', 'own');
+    expect(JSON.parse(listed.content[0].text!)).toEqual({ untrusted: true, content: 'framed threads' });
+
+    const paged = await handler('artifact_comments_list')('caller', {
+      artifactId: 'own',
+      threadId: '11111111-1111-4111-8111-111111111111',
+      cursor: '11111111-1111-4111-8111-111111111111',
+      limit: 10,
+    });
+    expect(paged.isError).toBeFalsy();
+    expect(mocks.commentsList).toHaveBeenLastCalledWith('caller', 'live', 'own', {
+      threadId: '11111111-1111-4111-8111-111111111111',
+      cursor: '11111111-1111-4111-8111-111111111111',
+      limit: 10,
+    });
+    expect((await handler('artifact_comments_list')('caller', { artifactId: 'own', limit: 51 })).isError).toBe(true);
+
+    // Comment tool descriptions accurately reflect both owner and human-mentioned collaborator access.
+    for (const commentTool of ['artifact_comments_list', 'artifact_comment_reply']) {
+      const desc = mocks.register.mock.calls.find(call => call[0] === commentTool)![1].description as string;
+      expect(desc).toContain('@mentioned');
+      expect(desc).not.toContain('ONLY on the calling agent');
+    }
+
+    const replied = await handler('artifact_comment_reply')('caller', {
+      artifactId: 'own',
+      threadId: '11111111-1111-4111-8111-111111111111',
+      message: 'Updated spacing and published v2.',
+    });
+    expect(replied.isError).toBeFalsy();
+    expect(mocks.commentReply).toHaveBeenCalledWith('caller', 'live', 'own', '11111111-1111-4111-8111-111111111111', 'Updated spacing and published v2.');
+    expect(JSON.parse(replied.content[0].text!)).toMatchObject({ artifactId: 'own', replyId: '22222222-2222-4222-8222-222222222222' });
+
+    expect((await handler('artifact_comment_reply')('caller', { artifactId: 'own', threadId: 't1', message: '   ' })).isError).toBe(true);
+    expect((await handler('artifact_comment_reply')('caller', { artifactId: 'own', threadId: 't1', message: 'x'.repeat(8193) })).isError).toBe(true);
+    expect((await handler('artifact_comment_reply')('caller', { artifactId: 'own', threadId: 't1', message: 'hi', mentions: ['victim'] })).isError).toBe(true);
+    expect(mocks.commentReply).toHaveBeenCalledTimes(1);
   });
 });

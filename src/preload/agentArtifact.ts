@@ -12,8 +12,14 @@ export const agentArtifact: AgentArtifactApi = {
   close: view => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.CLOSE, view),
   consent: (view, enabled) => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.CONSENT, view, enabled),
   observe: (view, x, y) => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.OBSERVE, view, x, y),
-  previewComment: (view, observationToken, comment) => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.PREVIEW_COMMENT, view, observationToken, comment),
+  previewComment: (view, observationToken, comment, options) => options === undefined
+    ? ipcRenderer.invoke(IPC.AGENT_ARTIFACT.PREVIEW_COMMENT, view, observationToken, comment)
+    : ipcRenderer.invoke(IPC.AGENT_ARTIFACT.PREVIEW_COMMENT, view, observationToken, comment, options),
+  previewReply: (view, threadId, comment, options) => options === undefined
+    ? ipcRenderer.invoke(IPC.AGENT_ARTIFACT.PREVIEW_REPLY, view, threadId, comment)
+    : ipcRenderer.invoke(IPC.AGENT_ARTIFACT.PREVIEW_REPLY, view, threadId, comment, options),
   previewChanges: view => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.PREVIEW_CHANGES, view),
+  mentionTargets: () => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.MENTION_TARGETS),
   pins: view => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.PINS, view),
   confirm: token => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.CONFIRM, token),
   storage: () => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.STORAGE),

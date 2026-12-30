@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "ordering": {
+    "scenario": "Artifact and version pickers list the newest edits first",
+    "artifacts": [
+      {
+        "artifactId": "beta",
+        "latestVersion": 1,
+        "versionDetails": [
+          { "version": 1, "createdAt": 200, "bytes": 128 }
+        ]
+      },
+      {
+        "artifactId": "alpha",
+        "latestVersion": 1,
+        "versionDetails": [
+          { "version": 1, "createdAt": 200, "bytes": 128 }
+        ]
+      },
+      {
+        "artifactId": "gamma",
+        "latestVersion": 3,
+        "versionDetails": [
+          { "version": 1, "createdAt": 50, "bytes": 64 },
+          { "version": 3, "createdAt": 200, "bytes": 256 }
+        ]
+      },
+      {
+        "artifactId": "newest",
+        "latestVersion": 2,
+        "versionDetails": [
+          { "version": 1, "createdAt": 100, "bytes": 100 },
+          { "version": 2, "createdAt": 500, "bytes": 300 }
+        ]
+      }
+    ],
+    "versions": [1, 10, 2, 3],
+    "expectedArtifactOrder": ["newest", "gamma", "alpha", "beta"],
+    "expectedVersionOrder": [10, 3, 2, 1]
+  },
+  "anchorDisplay": {
+    "scenario": "Comment cards hide raw page selectors",
+    "maxLength": 40,
+    "cases": [
+      {
+        "selector": "#revenue-card",
+        "textQuote": "  Quarterly   Revenue Summary  ",
+        "expected": "Quarterly Revenue Summary"
+      },
+      {
+        "selector": "div:nth-child(2) > span:nth-child(1)",
+        "textQuote": "",
+        "expected": ""
+      },
+      {
+        "selector": "#hero",
+        "textQuote": "#hero",
+        "expected": ""
+      },
+      {
+        "selector": "[data-testid=\"kpi\"]",
+        "textQuote": "[data-testid=\"kpi\"]",
+        "expected": ""
+      },
+      {
+        "selector": "section:nth-child(1) > p:nth-child(2)",
+        "textQuote": "section:nth-child(1) > p:nth-child(2)",
+        "expected": ""
+      }
+    ]
+  },
+  "dispatcherAssignment": {
+    "scenario": "Quick assignment uses the configured Dispatcher name or falls back to Dispatcher",
+    "cases": [
+      {
+        "configuredName": "Navi",
+        "expectedLabel": "Assign to Navi",
+        "expectedMention": "@Navi"
+      },
+      {
+        "configuredName": "  Atlas  ",
+        "expectedLabel": "Assign to Atlas",
+        "expectedMention": "@Atlas"
+      },
+      {
+        "configuredName": "",
+        "expectedLabel": "Assign to Dispatcher",
+        "expectedMention": "@Dispatcher"
+      },
+      {
+        "configuredName": "   ",
+        "expectedLabel": "Assign to Dispatcher",
+        "expectedMention": "@Dispatcher"
+      }
+    ]
+  },
+  "threadReplies": {
+    "scenario": "Mentioned agents and artifact owners reply inside the comment thread",
+    "artifactId": "plan-board",
+    "ownerAgentId": "owner-agent",
+    "mentionedAgentId": "collab-agent",
+    "foreignAgentId": "foreign-agent",
+    "initialComment": "Please adjust spacing and confirm with @Collab",
+    "ownerReply": "Updated layout in v2.",
+    "collaboratorReply": "Spacing looks crisp now."
+  },
+  "mentionRouting": {
+    "scenario": "Human mentions wake local durable agents under host gates and refuse remote targets",
+    "targets": [
+      { "agentId": "dispatcher-chat", "name": "Navi", "kind": "dispatcher", "running": true, "remote": false },
+      { "agentId": "navi-pro", "name": "Navi Pro", "kind": "agent", "running": false, "remote": false },
+      { "agentId": "remote-worker", "name": "RemoteBot", "kind": "agent", "running": false, "remote": true }
+    ],
+    "humanComment": "Email foo@Navi.com is not a mention; ask @Navi Pro and @RemoteBot to check.",
+    "expectedParsedMentions": ["navi-pro", "remote-worker"],
+    "expectedRecordedMentions": ["navi-pro"],
+    "expectedDeliveredStatuses": [
+      { "agentId": "navi-pro", "status": "woken_and_delivered" },
+      { "agentId": "remote-worker", "status": "refused", "reason": "remote_target_refused" }
+    ],
+    "selfAssignComment": "Handle this @Navi",
+    "expectedSelfAssignTargetIds": ["dispatcher-chat"]
+  },
+  "mobileContract": {
+    "scenario": "Paired mobile clients use additive artifact comments and mention routes",
+    "capabilityVersion": 1,
+    "expectedCommentsPath": "/api/v1/mobile/agent-artifacts/{artifactId}/comments",
+    "expectedCommentReplyPath": "/api/v1/mobile/agent-artifacts/{artifactId}/comments/{threadId}/replies",
+    "expectedMentionTargetsPath": "/api/v1/mobile/agent-artifacts/mention-targets",
+    "commentText": "Looks good on mobile, please adjust chart title."
+  }
+}
