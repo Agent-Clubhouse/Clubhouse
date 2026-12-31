@@ -38,7 +38,8 @@ const text = (v, fallback) => (typeof v === 'string' && v ? v : fallback);
 const PROJECT_ID = /^[A-Za-z0-9][\w.:+()[\]-]{0,127}$/;
 function projectOf(m) {
   if (m.role === 'dispatcher') return 'dispatcher';
-  return typeof m.projectId === 'string' && PROJECT_ID.test(m.projectId) ? `project:${m.projectId}` : 'unattributed';
+  const id = m.projectId;
+  return typeof id === 'string' && PROJECT_ID.test(id) && !id.includes('..') && !/^[A-Za-z]:/.test(id) ? `project:${id}` : 'unattributed';
 }
 
 function emptyTotals() {

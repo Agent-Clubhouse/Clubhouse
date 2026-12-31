@@ -6,13 +6,13 @@
 import { useId, useState } from 'react';
 import { dispatcherName } from '../../../shared/dispatcher-card-presentation';
 import { DEFAULT_DISPATCHER_NAME } from '../../../shared/dispatcher-name';
-import { tokenShare, type UsageProjectRow } from '../../../shared/usage-projects';
+import { tokensPartial, tokenShare, type UsageProjectRow } from '../../../shared/usage-projects';
 import type { UsageSummaryDays } from '../../../shared/usage-summary';
 import type { UsageRollupFigure, UsageRollupTotals } from '../../../shared/usage-rollup.mjs';
 import { textRole } from '../../components/typography';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
 import { SettingsSection } from './SettingsLayout';
-import { inputSplit, knownTokensText, mostlyText, partialText, projectRoleName, shareText, turnedOffText } from './usage-format';
+import { figure, inputSplit, knownTokensText, mostlyText, partialText, projectRoleName, shareText, turnedOffText } from './usage-format';
 import { TOKEN_KINDS } from './UsageTokenBars';
 
 const KINDS = {
@@ -32,31 +32,31 @@ function segments(t: UsageRollupTotals): Array<{ kind: Kind; value: number }> {
 }
 
 /** An exact figure. Some turn leaving it out makes it a lower bound. */
-function exact(t: UsageRollupTotals, key: UsageRollupFigure): string {
+function exact(t: UsageRollupTotals, key: UsageRollupFigure, partialHistory: boolean): string {
   const n = t[key];
-  if (n === null) return 'unknown';
-  return `${(t.missing[key] ?? 0) > 0 ? 'At least ' : ''}${n.toLocaleString()}`;
+  if (!figure(n)) return 'unknown';
+  return `${partialHistory || (t.missing[key] ?? 0) > 0 ? 'At least ' : ''}${n.toLocaleString()}`;
 }
 
 const cell = 'py-1.5 pl-3.5 text-right';
 
-function FigureCells({ totals: t }: { totals: UsageRollupTotals }) {
+function FigureCells({ totals: t, partialHistory }: { totals: UsageRollupTotals; partialHistory: boolean }) {
   const split = inputSplit(t);
-  const least = (t.missing.input ?? 0) > 0 ? 'At least ' : '';
-  const reused = t.cachedInput === null ? ' (reuse not reported)' : `, ${exact(t, 'cachedInput').toLowerCase()} reused`;
+  const least = partialHistory || (t.missing.input ?? 0) > 0 ? 'At least ' : '';
+  const reused = t.cachedInput === null ? ' (reuse not reported)' : `, ${exact(t, 'cachedInput', partialHistory).toLowerCase()} reused`;
   return (
     <>
-      <td className={cell}>{knownTokensText(t, (n) => n.toLocaleString())}</td>
+      <td className={cell}>{knownTokensText(t, (n) => n.toLocaleString(), false, partialHistory)}</td>
       {split
         ? <><td className={cell}>{least}{split.fresh.toLocaleString()}</td><td className={cell}>{least}{split.reused.toLocaleString()}</td></>
-        : <td className={cell} colSpan={2}>{exact(t, 'input')}{t.input !== null && reused}</td>}
-      <td className={cell}>{exact(t, 'output')}</td>
-      <td className={cell}>{t.turns.toLocaleString()}</td>
+        : <td className={cell} colSpan={2}>{exact(t, 'input', partialHistory)}{t.input !== null && reused}</td>}
+      <td className={cell}>{exact(t, 'output', partialHistory)}</td>
+      <td className={cell}>{partialHistory && 'At least '}{t.turns.toLocaleString()}</td>
     </>
   );
 }
 
-function RoleTable({ label, row }: { label: string; row: UsageProjectRow }) {
+function RoleTable({ label, row, partialHistory }: { label: string; row: UsageProjectRow; partialHistory: boolean }) {
   return (
     // Exact figures can be wider than a narrow window: the table scrolls, also from the keyboard,
     // and its scrollbar shows without hovering so the hidden columns aren't missed.
@@ -73,13 +73,13 @@ function RoleTable({ label, row }: { label: string; row: UsageProjectRow }) {
           {row.roles.map((r) => (
             <tr key={r.role} className="border-t border-surface-0">
               <td role="rowheader" className="py-1.5 text-left">{projectRoleName(r.role)}</td>
-              <FigureCells totals={r} />
+              <FigureCells totals={r} partialHistory={partialHistory} />
             </tr>
           ))}
         </tbody>
         {row.roles.length > 1 && (
           <tfoot className={textRole.emphasis}>
-            <tr className="border-t border-surface-0"><td role="rowheader" className="py-1.5 text-left">All</td><FigureCells totals={row} /></tr>
+            <tr className="border-t border-surface-0"><td role="rowheader" className="py-1.5 text-left">All</td><FigureCells totals={row} partialHistory={partialHistory} /></tr>
           </tfoot>
         )}
       </table>
@@ -87,11 +87,12 @@ function RoleTable({ label, row }: { label: string; row: UsageProjectRow }) {
   );
 }
 
-function ProjectRow({ row, label, total }: { row: UsageProjectRow; label: string; total: UsageRollupTotals }) {
+function ProjectRow({ row, label, total, partialHistory }: { row: UsageProjectRow; label: string; total: UsageRollupTotals; partialHistory: boolean }) {
   const [open, setOpen] = useState(false);
   const detailsId = useId();
   const share = tokenShare(row, total);
-  const notes = [mostlyText(row), partialText(row)].filter(Boolean);
+  const notes = [!partialHistory && mostlyText(row), partialText(row)].filter(Boolean);
+  const partialShare = partialHistory || tokensPartial(total) || tokensPartial(row);
   return (
     <li className="border-t border-surface-0" data-testid={`usage-project-${row.project}`}>
       <button type="button" aria-expanded={open} aria-controls={detailsId} onClick={() => setOpen((was) => !was)} className="block w-full px-1.5 py-2.5 text-left rounded cursor-pointer focus-ring-inset">
@@ -103,8 +104,8 @@ function ProjectRow({ row, label, total }: { row: UsageProjectRow; label: string
             <span className={`min-w-0 break-words ${textRole.label} ${textRole.emphasis}`}>{label}</span>
           </span>
           <span className="flex items-baseline gap-x-3 ml-auto whitespace-nowrap">
-            <span className={textRole.caption}>{knownTokensText(row)}</span>
-            {share !== null && <span className={`min-w-11 text-right tabular-nums ${textRole.headline} ${textRole.emphasis}`}>{shareText(share)}</span>}
+            <span className={textRole.caption}>{knownTokensText(row, undefined, true, partialHistory)}</span>
+            {share !== null && <span className={`min-w-11 text-right tabular-nums ${textRole.headline} ${textRole.emphasis}`}>{shareText(share)}{partialShare && <span className={textRole.caption}> of reported tokens</span>}</span>}
           </span>
         </span>
         {share !== null && (
@@ -117,37 +118,41 @@ function ProjectRow({ row, label, total }: { row: UsageProjectRow; label: string
         )}
         {notes.map((note) => <span key={note} className={`block mt-1 ml-[18px] ${textRole.caption}`}>{note}</span>)}
       </button>
-      <div id={detailsId} hidden={!open}>{open && <RoleTable label={label} row={row} />}</div>
+      <div id={detailsId} hidden={!open}>{open && <RoleTable label={label} row={row} partialHistory={partialHistory} />}</div>
     </li>
   );
 }
 
-export function UsageByProject({ rows, total, days, turnedOff }: {
+export function UsageByProject({ rows, total, days, turnedOff, partialHistory = false }: {
   /** Ranked, from the same providers as `total`. */
   rows: readonly UsageProjectRow[];
   total: UsageRollupTotals;
   days: UsageSummaryDays;
+  /** Some turns in this period may not have been recorded. */
+  partialHistory?: boolean;
   /** Names of turned-off providers whose turns in the period are left out. */
   turnedOff: readonly string[];
 }) {
   const dispatcher = useDispatcherStore((s) => dispatcherName(s.state));
   const labelOf = (row: UsageProjectRow) => (row.project === 'dispatcher' && dispatcher !== DEFAULT_DISPATCHER_NAME ? `${dispatcher} (Dispatcher)` : row.label);
   const used = new Set(rows.flatMap((row) => (tokenShare(row, total) === null ? [] : segments(row).map((part) => part.kind))));
+  const reusePartlyReported = rows.some((row) => !inputSplit(row) && row.cachedInput !== null);
   return (
     <SettingsSection title="By project">
+      {partialHistory && <p className={`${textRole.caption} py-1.5`}>Partial history: some turns may be missing. These counts are lower bounds.</p>}
       {used.size > 0 && (
         <ul aria-label="Bar colors" className={`flex flex-wrap gap-x-3 gap-y-1 py-1.5 ${textRole.caption}`}>
           {(Object.keys(KINDS) as Kind[]).filter((kind) => used.has(kind)).map((kind) => (
-            <li key={kind} className="flex items-center gap-1.5"><span aria-hidden="true" className={`w-2.5 h-2.5 rounded-sm ${KINDS[kind].color}`} />{KINDS[kind].name}</li>
+            <li key={kind} className="flex items-center gap-1.5"><span aria-hidden="true" className={`w-2.5 h-2.5 rounded-sm ${KINDS[kind].color}`} />{kind === 'input' && reusePartlyReported ? 'Input (reuse partly reported)' : KINDS[kind].name}</li>
           ))}
         </ul>
       )}
-      {rows.length === 0 ? <p className={`${textRole.caption} py-2`}>No usage recorded in this period.</p> : (
+      {rows.length === 0 ? <p className={`${textRole.caption} py-2`}>{turnedOff.length > 0 ? 'No usage from the providers that are turned on in this period.' : 'No usage recorded in this period.'}</p> : (
         <>
-          <ul aria-label="Projects">{rows.map((row) => <ProjectRow key={row.project} row={row} label={labelOf(row)} total={total} />)}</ul>
+          <ul aria-label="Projects">{rows.map((row) => <ProjectRow key={row.project} row={row} label={labelOf(row)} total={total} partialHistory={partialHistory} />)}</ul>
           <div className={`flex flex-wrap justify-between gap-x-3 py-2.5 pl-6 pr-1.5 border-t border-surface-0 ${textRole.label} ${textRole.emphasis}`} data-testid="usage-project-total">
             <span>Total, {days === 1 ? 'today' : `last ${days} days`}</span>
-            <span className="tabular-nums">{knownTokensText(total, (n) => n.toLocaleString(), true)}</span>
+            <span className="tabular-nums">{knownTokensText(total, (n) => n.toLocaleString(), true, partialHistory)}</span>
           </div>
         </>
       )}

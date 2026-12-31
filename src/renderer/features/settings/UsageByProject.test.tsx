@@ -63,7 +63,7 @@ describe('Settings › Usage, By project', () => {
     expect(order()).toEqual(fixture.expected.all.rows.map((r) => r.project));
     expect(row(ALPHA)).toHaveTextContent(/^Alpha180 tokens72%/);
     expect(row('dispatcher')).toHaveTextContent(/^Dispatcher45 tokens18%/);
-    expect(row(BETA)).toHaveTextContent(/^BetaAt least 15 tokens6%Partial: 1 turn didn’t report input/);
+    expect(row(BETA)).toHaveTextContent(/^BetaAt least 15 tokens6% of reported tokensPartial: 1 turn didn’t report input/);
     expect(row('unattributed')).toHaveTextContent(/^Unknown project11 tokens4%/);
     expect(total()).toHaveTextContent('Total, todayAt least 251 tokens');
   });
@@ -177,8 +177,58 @@ describe('Settings › Usage, By project', () => {
     useOrchestratorStore.setState({ enabled: ['copilot-cli'] });
     await shown(fixture.store);
     expect(order()).toEqual([]);
-    expect(screen.getByText('No usage recorded in this period.')).toBeVisible();
+    expect(screen.getByText('No usage from the providers that are turned on in this period.')).toBeVisible();
     expect(screen.getByTestId('usage-project-off')).toHaveTextContent('Claude Code and Codex are turned off, so their usage isn’t included here.');
+  });
+
+  it.each([
+    ['recording is off', false], ['a recorded line is damaged', true],
+  ])('Missing history is not presented as complete (%s)', async (_reason, linesRecorded) => {
+    const turns = [turn('a', { role: 'helper', input: 90, output: 10 }), turn('b', { role: 'quick', input: 20, output: 0 })];
+    mount(async () => ({ ...summaryOf(turns), partialHistory: true, linesRecorded }));
+    await screen.findByRole('heading', { name: 'By project' });
+    expect(row(ALPHA)).toHaveTextContent('At least 120 tokens100% of reported tokens');
+    expect(row(ALPHA)).not.toHaveTextContent('Mostly');
+    expect(total()).toHaveTextContent('At least 120 tokens');
+    fireEvent.click(within(row(ALPHA)).getByRole('button'));
+    const cells = within(row(ALPHA)).getAllByRole('row').map((r) => [...r.querySelectorAll('td')].map((c) => c.textContent));
+    expect(cells.slice(1)).toEqual([
+      ['Helpers', 'At least 100', 'At least 90', 'At least 0', 'At least 10', 'At least 1'],
+      ['Quick agents', 'At least 20', 'At least 20', 'At least 0', 'At least 0', 'At least 1'],
+      ['All', 'At least 120', 'At least 110', 'At least 0', 'At least 10', 'At least 2'],
+    ]);
+    cleanup();
+    mount(async () => ({ ...summaryOf([turn('unknown', {})]), partialHistory: true, linesRecorded }));
+    await screen.findByRole('heading', { name: 'By project' });
+    expect(row(ALPHA)).toHaveTextContent('Tokens unknown');
+    expect(row(ALPHA).textContent).not.toContain('%');
+    expect(bar(ALPHA)).toBeNull();
+    cleanup();
+    mount(async () => ({ ...summaryOf([]), partialHistory: true, linesRecorded }));
+    await screen.findByTestId('usage-no-lines');
+    expect(screen.queryByRole('heading', { name: 'By project' })).toBeNull();
+  });
+
+  it.each([
+    [turn('a', { input: 1e308, output: 1e308 })],
+    [turn('a', { input: 1e308, output: 0 }), turn('b', { input: 1e308, output: 0 })],
+    [turn('a', { input: 1e308, output: 0 }), turn('b', { provider: 'codex-cli', input: 1e308, output: 0 })],
+  ])('keeps overflowed token totals unknown with no percentage (%#)', async (...turns) => {
+    await shown(turns);
+    expect(row(ALPHA)).toHaveTextContent('Tokens unknown');
+    expect(total()).toHaveTextContent('Tokens unknown');
+    expect(row(ALPHA).textContent).not.toMatch(/%|Infinity|NaN/);
+    expect(bar(ALPHA)).toBeNull();
+    fireEvent.click(within(row(ALPHA)).getByRole('button'));
+    expect(row(ALPHA).textContent).not.toMatch(/Infinity|NaN/);
+  });
+
+  it('names reuse as partly reported for mixed project input', async () => {
+    await shown(fixture.store);
+    expect(screen.getByRole('list', { name: 'Bar colors' })).toHaveTextContent('Input (reuse partly reported)');
+    cleanup();
+    await shown([{ ...turn('a', { input: 50, output: 10 }), cachedInput: undefined }]);
+    expect(screen.getByRole('list', { name: 'Bar colors' })).toHaveTextContent('Input (reuse not reported)');
   });
 
   it('A late answer for an earlier period is not shown', async () => {

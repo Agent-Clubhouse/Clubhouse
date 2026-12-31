@@ -268,6 +268,7 @@ export function UsageSettingsView() {
           rows={combineProjectRows([...shownProviders, ...otherProviders].flatMap((p) => p.projects ?? []))}
           total={sumUsage([...shownProviders.flatMap((p) => (p.usage ? [p.usage] : [])), ...otherProviders])}
           days={summary.days}
+          partialHistory={summary.partialHistory}
           turnedOff={active === 'summary' ? summary.providers.filter((p) => !enabled.includes(p.id) && (p.usage?.turns ?? 0) > 0).map((p) => p.name) : []}
         />
       )}

@@ -244,10 +244,10 @@ export function inputSplit(t: UsageRollupTotals): { fresh: number; reused: numbe
 }
 
 /** "4.2M tokens", "At least 15 tokens" when a turn left some out, or "Tokens unknown". A custom `format` gives the bare figure unless `unit` is set. */
-export function knownTokensText(t: UsageRollupTotals, format?: (n: number) => string, unit = !format): string {
+export function knownTokensText(t: UsageRollupTotals, format?: (n: number) => string, unit = !format, partialHistory = false): string {
   const n = knownTokens(t);
   if (n === null) return unit ? 'Tokens unknown' : 'unknown';
-  return `${tokensPartial(t) ? 'At least ' : ''}${(format ?? formatTokenCount)(n)}${unit ? (n === 1 ? ' token' : ' tokens') : ''}`;
+  return `${partialHistory || tokensPartial(t) ? 'At least ' : ''}${(format ?? formatTokenCount)(n)}${unit ? (n === 1 ? ' token' : ' tokens') : ''}`;
 }
 
 /** "Partial: 2 turns reported no usage, 1 turn didn’t report input", or nothing when every turn reported both sides. */

@@ -21,9 +21,13 @@ export interface UsageProjectRow extends UsageRollupTotals {
 const PROJECT = 'project:';
 const BUCKETS: Readonly<Record<string, string>> = { dispatcher: 'Dispatcher', unattributed: 'Unknown project' };
 
-/** Reported input plus output. Cached input, cache writes and reasoning are parts of those. Null when neither was reported. */
+/** Reported input plus output. Null when neither was reported or the sum cannot be represented as a finite count. */
 export function knownTokens(t: Pick<UsageRollupTotals, 'input' | 'output'>): number | null {
-  return t.input === null && t.output === null ? null : (t.input ?? 0) + (t.output ?? 0);
+  if (t.input === null && t.output === null) return null;
+  const valid = (n: number | null) => n === null || (Number.isFinite(n) && n >= 0);
+  if (!valid(t.input) || !valid(t.output)) return null;
+  const n = (t.input ?? 0) + (t.output ?? 0);
+  return Number.isFinite(n) ? n : null;
 }
 
 /** Some turn left out its input or output, so `knownTokens` is a lower bound. */
@@ -31,11 +35,13 @@ export function tokensPartial(t: Pick<UsageRollupTotals, 'missing'>): boolean {
   return (t.missing.input ?? 0) > 0 || (t.missing.output ?? 0) > 0;
 }
 
-/** Percent of the total's reported tokens, unrounded. Null when either is unknown or the total is zero. */
+/** Percent of reported tokens, unrounded. No percentage without a finite, positive denominator and a finite result. */
 export function tokenShare(t: UsageRollupTotals, total: UsageRollupTotals | undefined): number | null {
   const part = knownTokens(t);
   const whole = total ? knownTokens(total) : null;
-  return part === null || !whole ? null : (part / whole) * 100;
+  if (part === null || whole === null || whole <= 0) return null;
+  const share = (part / whole) * 100;
+  return Number.isFinite(share) ? share : null;
 }
 
 /** Most reported tokens first, unknown last. Ties keep one order whatever a project is called. */

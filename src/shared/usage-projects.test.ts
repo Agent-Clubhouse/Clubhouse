@@ -13,12 +13,12 @@ describe('usage by project', () => {
   it('takes the Dispatcher first, then the recorded project, and anything else as unattributed', () => {
     const out = rollupUsage([
       turn({ role: 'dispatcher', projectId: 'p1' }), turn({ projectId: 'p1' }), turn({}),
-      ...['', 7, null, '/a/path', 'two words', '..', 'x'.repeat(129)].map((projectId) => turn({ projectId })),
+      ...['', 7, null, '/a/path', 'two words', '..', 'a..b', 'C:secret', 'c:', 'x'.repeat(129)].map((projectId) => turn({ projectId })),
       // Ids that spell a bucket's name stay projects.
       turn({ projectId: 'dispatcher' }), turn({ projectId: 'unattributed' }),
     ], { groupBy: ['project'] });
     expect(out.rows.map((r) => [r.project, r.turns])).toEqual([
-      ['dispatcher', 1], ['project:dispatcher', 1], ['project:p1', 1], ['project:unattributed', 1], ['unattributed', 8],
+      ['dispatcher', 1], ['project:dispatcher', 1], ['project:p1', 1], ['project:unattributed', 1], ['unattributed', 11],
     ]);
   });
 
@@ -76,5 +76,21 @@ describe('usage by project', () => {
     expect(tokenShare(zero, undefined)).toBeNull();
     // Turns that said nothing at all still make a total a lower bound.
     expect(tokensPartial(totals([{ input: 1, output: 1 }, {}]))).toBe(true);
+  });
+
+  it('does not present overflowed totals or invalid denominators as token shares', () => {
+    const totals = (metas: Array<Record<string, unknown>>) => rollupUsage(metas.map(turn)).totals;
+    const huge = totals([{ input: 1e308, output: 1e308 }]);
+    const repeated = totals([{ input: 1e308, output: 0 }, { input: 1e308, output: 0 }]);
+    const combined = sumUsage([totals([{ input: 1e308 }]), totals([{ input: 1e308 }])]);
+    for (const total of [huge, repeated, combined]) {
+      expect(knownTokens(total)).toBeNull();
+      expect(tokenShare(total, total)).toBeNull();
+      expect(tokenShare(totals([{ input: 1 }]), total)).toBeNull();
+    }
+    const small = totals([{ input: 1, output: 0 }]);
+    expect(tokenShare(small, { ...small, input: NaN })).toBeNull();
+    expect(tokenShare(small, { ...small, input: -1 })).toBeNull();
+    expect(tokenShare({ ...small, input: 1e308 }, { ...small, input: 1e-308 })).toBeNull();
   });
 });
