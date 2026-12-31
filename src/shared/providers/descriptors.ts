@@ -14,6 +14,7 @@
  * table edit.
  */
 
+import type { UsageCacheSemantics } from '../usage-ledger';
 import type { PermissionLevel } from '../chat/capabilities';
 import { ANTIGRAVITY_PROVIDER_ID } from './antigravity';
 
@@ -44,6 +45,7 @@ export type ProviderQuotaKind = 'reader' | 'unknown';
 
 /** The session-file format terminal usage is read from (main/services/terminal-usage.ts). */
 export type TerminalUsageFormat = 'claude' | 'codex';
+export type UsageHistoryFormat = 'claude_jsonl' | 'codex_rollout' | 'copilot_events' | 'antigravity_usage';
 
 /** Mascot art keys; the renderer owns the drawings. A provider without one gets the generic robot. */
 export type ProviderMascot = 'claude' | 'codex' | 'copilot';
@@ -98,6 +100,8 @@ export interface ProviderDescriptor {
   terminalUsageFormat?: TerminalUsageFormat;
   /** The variable that moves the CLI's state folder, and the folder's default under home. */
   stateDir?: { env: string; fallback: string };
+  /** Provider convention for stored token figures and the format of local usage evidence. */
+  usageLedger?: { cacheSemantics: UsageCacheSemantics; historyFormat: UsageHistoryFormat };
   /** What Usage says this provider doesn't report, shown on its tab. */
   usageNote?: string;
   /** Fixed ordinary provider-local MCP file supported by the reviewed editor.
@@ -199,6 +203,7 @@ const ALL_LEVELS: readonly PermissionLevel[] = ['plan', 'ask', 'auto_edit', 'aut
 
 const CLAUDE_CODE = {
   id: 'claude-code',
+  usageLedger: { cacheSemantics: 'anthropic_additive', historyFormat: 'claude_jsonl' },
   mcpIsolation: 'strict_config',
   displayName: 'Claude Code',
   shortName: 'Claude Code',
@@ -237,6 +242,7 @@ const CLAUDE_CODE = {
 
 const CODEX_CLI = {
   id: 'codex-cli',
+  usageLedger: { cacheSemantics: 'openai_inclusive', historyFormat: 'codex_rollout' },
   mcpIsolation: 'feature_flags',
   displayName: 'Codex',
   shortName: 'Codex',
@@ -272,6 +278,7 @@ const CODEX_CLI = {
 
 const COPILOT_CLI = {
   id: 'copilot-cli',
+  usageLedger: { cacheSemantics: 'unknown', historyFormat: 'copilot_events' },
   mcpIsolation: 'server_denylist',
   displayName: 'GitHub Copilot',
   shortName: 'Copilot',
@@ -329,6 +336,7 @@ const ANTIGRAVITY_DOCS = 'https://antigravity.google/docs';
  */
 const ANTIGRAVITY_CLI = {
   id: ANTIGRAVITY_PROVIDER_ID,
+  usageLedger: { cacheSemantics: 'unknown', historyFormat: 'antigravity_usage' },
   mcpIsolation: 'unsupported',
   displayName: 'Antigravity CLI',
   shortName: 'Antigravity',

@@ -1,15 +1,13 @@
 /**
  * The durable record of what each turn used (docs/usage-attribution.md): one
- * file per UTC day, `~/.clubhouse/usage/usage-YYYY-MM-DD.jsonl`, kept for
- * USAGE_STORE_RETENTION_DAYS. The same turns also go to the diagnostic log, but
- * there they share rotation, an hourly byte budget and size limits with every
- * other line, so a busy day pushes them out within hours. Nothing but age
- * removes them here.
+ * file per UTC day, `~/.clubhouse/usage/usage-YYYY-MM-DD.jsonl`. Retention is
+ * unbounded by default. The diagnostic log's live copy shares rotation and a
+ * byte budget with other lines, so a busy day can rotate it out within hours.
  *
  * It holds only ids, labels and counts (the field lists below), each checked,
  * never free text. It is written under the same logging settings as the
  * `core:usage` lines, so turning those off stops this too. The Logging
- * retention tier doesn't apply to it. It is never exported.
+ * retention tier doesn't apply to it. Exports are explicit local actions.
  *
  * `tracking.json` says since when every turn has been recorded without a
  * break, so a day with no turns can be told from a day nobody recorded. When a
@@ -24,12 +22,16 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { createInterface } from 'readline';
+import { createHash } from 'crypto';
+import { isBuiltinProviderId, PROVIDER_DESCRIPTORS } from '../../shared/providers/descriptors';
+import { isRecord } from '../../shared/records';
+import { isUsageIdentifier, USAGE_CACHE_SEMANTICS, type UsageCacheSemantics, type UsageLedgerTurn, type UsageRetentionDays } from '../../shared/usage-ledger';
 import { LOG_LEVEL_PRIORITY, type LoggingSettings } from '../../shared/types';
 import { replaceFileSync } from '../util/atomic-file';
 import { appLog } from './log-service';
 import { every } from './timing';
-import { keptUsageFiles, oldestKeptUsageDay, openPlainFile, removePlainFile, requirePlainDir, USAGE_DAY_FILE_MAX_BYTES, usageFileDay } from './usage-store-files.mjs';
+import { keptUsageFiles, oldestKeptUsageDay, openPlainFile, readUsageFilePolicy, removePlainFile, requirePlainDir, USAGE_BACKFILL_STATE_FILE, USAGE_DAY_FILE_MAX_BYTES, USAGE_PREFERENCES_FILE, usageFileDay } from './usage-store-files.mjs';
+import { UsageLedgerLines } from './usage-ledger-lines';
 import { listenerSet } from '../util/listener-set';
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -41,16 +43,7 @@ const TEXT_FIELDS = [
   'recordId', 'agentId', 'role', 'parentAgentId', 'projectId', 'sessionId', 'nativeSessionId', 'turnId',
   'driver', 'provider', 'model', 'effort', 'kind', 'source', 'scope', 'completeness', 'coverage', 'stopReason',
 ] as const;
-const COUNT_FIELDS = ['input', 'cachedInput', 'cacheWrite', 'output', 'reasoning'] as const;
-/** One id or label: no slash, backslash, space, `~` or control character, so no path and no sentence. */
-const TOKEN = /^[A-Za-z0-9][\w.:+()[\]-]*$/;
-
-/** The only words that may come before a slash, in a model id (`github-copilot/gpt-5`): any other could be a folder. */
-const MODEL_VENDORS: ReadonlySet<string> = new Set([
-  'amazon', 'anthropic', 'azure', 'bedrock', 'cohere', 'copilot', 'deepseek', 'github-copilot', 'google',
-  'meta-llama', 'mistralai', 'openai', 'openrouter', 'qwen', 'vertex', 'x-ai',
-]);
-const MAX_TEXT_CHARS = 128;
+const COUNT_FIELDS = ['input', 'cachedInput', 'cacheWrite', 'output', 'reasoning', 'durationMs', 'turns'] as const;
 
 export interface UsageStoreOptions {
   dir: string;
@@ -81,6 +74,39 @@ let broken = false;
 let breakSaved = false;
 let pruneTimer: ReturnType<typeof every> | null = null;
 const turnListeners = listenerSet<[agentId: string]>();
+let persistedIds: Set<string> | undefined;
+
+export const readUsageLedgerPreferences = readUsageFilePolicy;
+
+export function replaceUsageStoreMetadata(dir: string, name: string, body: string): void {
+  ensureDir(dir);
+  const file = path.join(dir, name);
+  if (fs.lstatSync(file, { throwIfNoEntry: false })) fs.closeSync(openPlainFile(file, { maxBytes: MAX_TRACKING_BYTES }));
+  replaceFileSync(file, body, 0o600, { syncDirectory: true });
+}
+
+export async function setUsageRetentionDays(dir: string, retentionDays: UsageRetentionDays, now = Date.now()): Promise<void> {
+  replaceUsageStoreMetadata(dir, USAGE_PREFERENCES_FILE, JSON.stringify({ ...readUsageLedgerPreferences(dir), retentionDays }));
+  await pruneUsageStore(dir, now);
+}
+
+export function clearUsageHistory(dir: string, now = Date.now()): void {
+  // Save the privacy cutoff first. If one removal fails, even an older reader
+  // in this process must not resurrect cleared rows from the legacy log.
+  replaceUsageStoreMetadata(dir, USAGE_PREFERENCES_FILE, JSON.stringify({ ...readUsageLedgerPreferences(dir), clearedAt: now }));
+  persistedIds = undefined;
+  let failures = 0;
+  for (const name of fs.readdirSync(dir)) {
+    if (!usageFileDay(name) && name !== USAGE_BACKFILL_STATE_FILE) continue;
+    try { removePlainFile(path.join(dir, name)); }
+    catch (err) {
+      // telemetry-exempt: return a static partial-failure message after the other days are removed.
+      if (codeOf(err) !== 'ENOENT') failures++;
+    }
+  }
+  syncDir(dir);
+  if (failures) throw new Error('Some usage files could not be removed safely.');
+}
 
 const codeOf = (err: unknown): string => (err as NodeJS.ErrnoException)?.code ?? 'error';
 
@@ -120,7 +146,7 @@ function ensureDir(dir: string): void {
   if (tooOpen(requirePlainDir(dir))) withDir(dir, (fd) => fs.fchmodSync(fd, 0o700));
 }
 
-function appendLine(file: string, line: string, maxBytes: number): void {
+function appendLines(file: string, lines: string[], maxBytes: number): void {
   const fd = openPlainFile(file, { maxBytes, flags: fs.constants.O_RDWR | fs.constants.O_APPEND | fs.constants.O_CREAT, mode: 0o600 });
   try {
     const stat = fs.fstatSync(fd);
@@ -128,7 +154,7 @@ function appendLine(file: string, line: string, maxBytes: number): void {
     // A crash or a full disk can leave half a line at the end: never add to it.
     const last = Buffer.alloc(1);
     const torn = stat.size > 0 && (fs.readSync(fd, last, 0, 1, stat.size - 1) !== 1 || last[0] !== 0x0a);
-    const data = Buffer.from(`${torn ? '\n' : ''}${line}\n`, 'utf-8');
+    const data = Buffer.from(`${torn ? '\n' : ''}${lines.join('\n')}\n`, 'utf-8');
     // A file past the limit would be refused whole by every reader: lose this turn, not the day.
     if (stat.size + data.byteLength > maxBytes) throw Object.assign(new Error('Usage file full'), { code: 'EFBIG' });
     fs.writeFileSync(fd, data);
@@ -234,8 +260,9 @@ function dropMarker(dir: string): void {
 export async function pruneUsageStore(dir: string, now: number): Promise<void> {
   try {
     requirePlainDir(dir);
-    const oldest = oldestKeptUsageDay(now);
-    for (const name of await fs.promises.readdir(dir)) {
+    const oldest = oldestKeptUsageDay(now, readUsageLedgerPreferences(dir).retentionDays);
+    if (!oldest) return;
+    for (const name of fs.readdirSync(dir)) {
       const day = usageFileDay(name);
       if (!day || day >= oldest) continue;
       try {
@@ -271,25 +298,75 @@ export function startUsageStore(options: UsageStoreOptions): void {
   void sweep();
 }
 
-/** A model id after the vendor it may name. Any other slash stays, and is refused. */
-function withoutVendor(model: string): string {
-  const slash = model.indexOf('/');
-  return slash > 0 && MODEL_VENDORS.has(model.slice(0, slash).toLowerCase()) ? model.slice(slash + 1) : model;
+export function usageCacheSemantics(provider: unknown): UsageCacheSemantics {
+  return isBuiltinProviderId(provider) ? PROVIDER_DESCRIPTORS[provider].usageLedger.cacheSemantics : 'unknown';
 }
 
 function storedMeta(meta: Record<string, unknown>, redact: (text: string) => string): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const key of TEXT_FIELDS) {
     const value = meta[key];
-    // Left out, not cut or cleaned: part of a path is still a path. The rollup reads a missing one as unknown.
-    if (typeof value === 'string' && value.length <= MAX_TEXT_CHARS && TOKEN.test(key === 'model' ? withoutVendor(value) : value) && !value.includes('..') && !/^[A-Za-z]:/.test(value) && redact(value) === value) out[key] = value;
+    if (isUsageIdentifier(value, key === 'model') && redact(value) === value) out[key] = value;
   }
   for (const key of COUNT_FIELDS) {
     const value = meta[key];
-    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) out[key] = value;
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) out[key] = value;
   }
+  const cost = meta.costUsdEquiv;
+  if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) out.costUsdEquiv = cost;
+  if (USAGE_CACHE_SEMANTICS.some((item) => item === meta.cacheSemantics)) out.cacheSemantics = meta.cacheSemantics;
+  if (meta.sourceKind === 'live' || meta.sourceKind === 'backfill') out.sourceKind = meta.sourceKind;
   if (meta.partial === true) out.partial = true;
   return out;
+}
+
+const identity = (value: string): string => value;
+
+export function usageRecordId(meta: Record<string, unknown>, ts: string): string {
+  if (isUsageIdentifier(meta.recordId)) return meta.recordId;
+  const key = [meta.provider, meta.nativeSessionId ?? meta.sessionId ?? meta.agentId, meta.turnId ?? ts, meta.sourceKind ?? 'live'];
+  return `u-${createHash('sha256').update(JSON.stringify(key)).digest('base64url')}`;
+}
+
+function readDayIds(file: string, maxBytes: number): Set<string> {
+  const ids = new Set<string>();
+  const fd = openPlainFile(file, { maxBytes });
+  try {
+    const accept = (line: string | null) => {
+      if (!line) return;
+      const record = storedTurn(line);
+      if (record) ids.add(usageRecordId(record.meta, record.ts));
+    };
+    const chunk = Buffer.alloc(64 * 1024);
+    const lines = new UsageLedgerLines();
+    let remaining = fs.fstatSync(fd).size;
+    while (remaining > 0) {
+      const length = fs.readSync(fd, chunk, 0, Math.min(remaining, chunk.length), null);
+      if (!length) break;
+      remaining -= length;
+      for (const line of lines.push(chunk.subarray(0, length))) accept(line);
+    }
+    accept(lines.finish());
+  } finally {
+    fs.closeSync(fd);
+  }
+  return ids;
+}
+
+/** Rebuild the process-wide membership index from the ledger, never from an auxiliary on-disk index. */
+function usageIds(dir: string): Set<string> {
+  if (persistedIds) return persistedIds;
+  const ids = new Set<string>();
+  for (const file of usageStoreFiles(dir, undefined, store?.now?.() ?? Date.now()) ?? []) {
+    try {
+      for (const id of readDayIds(file, USAGE_DAY_FILE_MAX_BYTES)) ids.add(id);
+    } catch (err) {
+      // telemetry-exempt: unreadable files affect coverage but don't stop writes to other days.
+      warn('Could not index a usage file', err);
+    }
+  }
+  persistedIds = ids;
+  return ids;
 }
 
 /**
@@ -307,17 +384,14 @@ export function recordUsageTurn(meta: Record<string, unknown>, at: number): void
 export const onUsageTurn = turnListeners.on;
 
 function keepTurn(options: UsageStoreOptions, meta: Record<string, unknown>, at: number): void {
-  const { dir, recording, redact, maxFileBytes } = options;
+  const { dir, recording, redact } = options;
   try {
     if (!recording()) {
       dropMarker(dir);
       return;
     }
-    ensureDir(dir);
-    const ts = new Date(at).toISOString();
-    appendLine(path.join(dir, `usage-${ts.slice(0, 10)}.jsonl`), JSON.stringify({ ts, ns: 'core:usage', msg: 'Usage turn', meta: storedMeta(meta, redact ?? ((text) => text)) }), maxFileBytes ?? USAGE_DAY_FILE_MAX_BYTES);
-    // After the turn is kept, so a failing write never first claims a new unbroken start.
-    track(dir, at);
+    const clean = storedMeta(meta, redact ?? identity);
+    if (appendUsageTurn(options, clean, at)) track(dir, at);
   } catch (err) {
     // telemetry-exempt: logged; a usage record never affects the turn it describes
     warn('Could not write the usage record', err);
@@ -325,10 +399,52 @@ function keepTurn(options: UsageStoreOptions, meta: Record<string, unknown>, at:
   }
 }
 
+function appendUsageTurn(options: UsageStoreOptions, clean: Record<string, unknown>, at: number): boolean {
+  const { dir, maxFileBytes = USAGE_DAY_FILE_MAX_BYTES } = options;
+  ensureDir(dir);
+  const ts = new Date(at).toISOString();
+  const file = path.join(dir, `usage-${ts.slice(0, 10)}.jsonl`);
+  const all = usageIds(dir);
+  const id = usageRecordId(clean, ts);
+  if (all.has(id)) return false;
+  appendLines(file, [JSON.stringify({ ts, ns: 'core:usage', msg: 'Usage turn', meta: clean })], maxFileBytes);
+  all.add(id);
+  return true;
+}
+
+export function recordingUsageLedger(): boolean {
+  return store?.recording() === true;
+}
+
+/** A bounded same-day import batch, with one durability barrier. It never marks live coverage. */
+export function recordBackfilledTurns(turns: readonly UsageLedgerTurn[]): void {
+  const options = store;
+  if (!options?.recording() || turns.length === 0) return;
+  const maxBytes = options.maxFileBytes ?? USAGE_DAY_FILE_MAX_BYTES;
+  const day = turns[0].timestamp.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('Invalid usage day.');
+  ensureDir(options.dir);
+  const file = path.join(options.dir, `usage-${day}.jsonl`);
+  const all = usageIds(options.dir);
+  const newIds = new Set<string>();
+  const lines = [];
+  for (const turn of turns) {
+    if (!turn.timestamp.startsWith(day)) throw new Error('Invalid usage batch.');
+    const meta = storedMeta({ ...turn, sourceKind: 'backfill' }, options.redact ?? identity);
+    const id = usageRecordId(meta, turn.timestamp);
+    if (all.has(id) || newIds.has(id)) continue;
+    newIds.add(id);
+    lines.push(JSON.stringify({ ts: turn.timestamp, ns: 'core:usage', msg: 'Usage turn', meta: { ...meta, recordId: id } }));
+  }
+  if (!lines.length) return;
+  appendLines(file, lines, maxBytes);
+  for (const id of newIds) all.add(id);
+}
+
 /** The day files in retention from `since` (a UTC day) on, oldest first. `undefined` when they can't be listed. */
 export function usageStoreFiles(dir: string, since?: string, now = Date.now()): string[] | undefined {
   try {
-    return keptUsageFiles(dir, since, now);
+    return keptUsageFiles(dir, since, now, readUsageLedgerPreferences(dir).retentionDays);
   } catch (err) {
     // telemetry-exempt: no store yet has no files; anything else is logged and reported to the caller
     if (codeOf(err) === 'ENOENT') return [];
@@ -345,15 +461,50 @@ export function usageTurnTime(record: unknown): number | undefined {
   return Number.isNaN(at) ? undefined : at;
 }
 
-/** A line of the usage store, or `null` for one that isn't a whole turn: a write was cut short, or it was changed. */
-function storedTurn(line: string): unknown {
+interface StoredUsageRecord {
+  ts: string;
+  ns: 'core:usage';
+  msg: 'Usage turn';
+  meta: Record<string, unknown>;
+}
+
+/** Reconstruct the allowlist on read, including for manually altered files. */
+function storedTurn(line: string): StoredUsageRecord | null {
   try {
     const record: unknown = JSON.parse(line);
-    return usageTurnTime(record) === undefined ? null : record;
+    const at = usageTurnTime(record);
+    if (at === undefined || !isRecord(record) || !isRecord(record.meta)) return null;
+    return {
+      ts: new Date(at).toISOString(), ns: 'core:usage', msg: 'Usage turn',
+      meta: storedMeta(record.meta, store?.redact ?? identity),
+    };
   } catch {
     // telemetry-exempt: the caller marks the day damaged
     return null;
   }
+}
+
+export function projectLedgerTurn(record: unknown): UsageLedgerTurn | undefined {
+  if (!isRecord(record) || !isRecord(record.meta) || typeof record.ts !== 'string') return undefined;
+  const m = record.meta;
+  const { provider, model, sessionId, nativeSessionId, projectId, agentId, turnId } = m as Partial<UsageLedgerTurn>;
+  const cacheSemantics = (m.cacheSemantics as UsageCacheSemantics | undefined) ?? usageCacheSemantics(provider);
+  const count = (key: keyof UsageLedgerTurn): number | undefined => typeof m[key] === 'number' ? m[key] : undefined;
+  const cachedInput = count('cachedInput');
+  const cacheWrite = count('cacheWrite');
+  const reportedInput = count('input');
+  // Before the cache semantics marker, Claude input already included both cache parts.
+  const input = reportedInput !== undefined && cacheSemantics === 'anthropic_additive' && m.cacheSemantics === undefined
+    ? Math.max(0, reportedInput - (cachedInput ?? 0) - (cacheWrite ?? 0)) : reportedInput;
+  const hasTokens = ['input', 'output', 'cachedInput', 'cacheWrite', 'reasoning'].some((key) => m[key] !== undefined);
+  const completeness = !hasTokens ? 'unreported' : m.completeness === 'complete' && m.partial !== true ? 'complete' : 'partial';
+  return {
+    timestamp: record.ts, provider, model, sessionId, nativeSessionId, projectId, agentId, turnId,
+    recordId: usageRecordId(m, record.ts), kind: m.kind === 'run' ? 'run' : 'turn',
+    turns: count('turns') || 1, cacheSemantics, completeness, sourceKind: m.sourceKind === 'backfill' ? 'backfill' : 'live',
+    input, output: count('output'), cachedInput, cacheWrite,
+    reasoning: count('reasoning'), durationMs: count('durationMs'), costUsdEquiv: count('costUsdEquiv'),
+  };
 }
 
 /**
@@ -361,18 +512,34 @@ function storedTurn(line: string): unknown {
  * record, or `null` for a damaged one. `damagedDay` is the latest day with a
  * damaged line or a file that couldn't be read: history is whole only after it.
  */
-export async function readStoredUsage(files: readonly string[], each: (record: unknown) => void): Promise<{ damagedDay?: string }> {
+export async function readStoredUsage(files: readonly string[], each: (record: unknown) => void, includeBackfill = false): Promise<{ damagedDay?: string }> {
   let damagedDay: string | undefined;
+  let directory: string | undefined;
+  let clearedAt = -Infinity;
   for (const file of files) {
     let whole = true;
     try {
-      const fd = openPlainFile(file, { maxBytes: USAGE_DAY_FILE_MAX_BYTES });
-      for await (const line of createInterface({ input: fs.createReadStream(file, { fd, encoding: 'utf-8' }), crlfDelay: Infinity })) {
-        if (!line) continue;
-        const record = storedTurn(line);
-        each(record);
-        if (!record) whole = false;
+      if (path.dirname(file) !== directory) {
+        clearedAt = readUsageLedgerPreferences(path.dirname(file)).clearedAt ?? -Infinity;
+        directory = path.dirname(file);
       }
+      const fd = openPlainFile(file, { maxBytes: USAGE_DAY_FILE_MAX_BYTES });
+      const size = fs.fstatSync(fd).size;
+      if (size === 0) { fs.closeSync(fd); continue; }
+      const lines = new UsageLedgerLines();
+      const day = usageFileDay(path.basename(file));
+      const accept = (line: string | null) => {
+        if (line === '') return;
+        const decoded = line === null ? null : storedTurn(line);
+        const record = decoded && decoded.ts.slice(0, 10) === day ? decoded : null;
+        if (!record) whole = false;
+        if (record && Date.parse(record.ts) <= clearedAt) return;
+        if (includeBackfill || record?.meta.sourceKind !== 'backfill') each(record);
+      };
+      const input = fs.createReadStream(file, { fd, end: size - 1 });
+      for await (const chunk of input) for (const line of lines.push(chunk as Buffer)) accept(line);
+      accept(lines.finish());
+      if (input.bytesRead !== size) whole = false;
     } catch (err) {
       // telemetry-exempt: logged; the other days still count, and the period isn't called whole
       warn('Could not read a usage file', err);
@@ -399,11 +566,15 @@ export interface UsageStoreCoverage {
 /** What the store can vouch for. A break this process knows of counts even if it couldn't be saved. */
 export function readUsageStoreCoverage(dir: string, now: number): UsageStoreCoverage {
   if (broken && store && path.resolve(store.dir) === path.resolve(dir)) return { joinsLogs: false };
+  let preferences: ReturnType<typeof readUsageLedgerPreferences>;
+  try { preferences = readUsageLedgerPreferences(dir); }
+  catch { /* telemetry-exempt: failed policy reads cannot establish continuous coverage */ return { joinsLogs: false }; }
   const saved = readTrackingSync(dir, now);
   if (typeof saved === 'string') return { joinsLogs: saved === 'none' };
+  const oldest = oldestKeptUsageDay(now, preferences.retentionDays);
   return {
-    startMs: Math.max(Date.parse(saved.since), Date.parse(`${oldestKeptUsageDay(now)}T00:00:00.000Z`)),
-    joinsLogs: !saved.resumed,
+    startMs: Math.max(Date.parse(saved.since), oldest ? Date.parse(oldest) : 0, preferences.clearedAt ?? 0),
+    joinsLogs: !saved.resumed && preferences.clearedAt === undefined,
   };
 }
 
@@ -414,4 +585,5 @@ export function _resetUsageStoreForTesting(): void {
   tracking = undefined;
   broken = false;
   breakSaved = false;
+  persistedIds = undefined;
 }

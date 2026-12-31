@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const USAGE_STORE_RETENTION_DAYS = 90;
+export const USAGE_STORE_RETENTION_DAYS = null;
 /** Far past any real day (about 400,000 turns). The app writes no larger file, and no reader takes one. */
 export const USAGE_DAY_FILE_MAX_BYTES = 256 * 1024 * 1024;
 const DAY_MS = 24 * 60 * 60_000;
@@ -27,7 +27,8 @@ const same = (a, b) => windows || (a.dev === b.dev && a.ino === b.ino);
 /** The UTC day a day file's name says, or undefined for any other name. */
 export const usageFileDay = (name) => DAY_FILE.exec(name)?.[1];
 
-export const oldestKeptUsageDay = (now) => new Date(now - (USAGE_STORE_RETENTION_DAYS - 1) * DAY_MS).toISOString().slice(0, 10);
+export const oldestKeptUsageDay = (now, retentionDays = USAGE_STORE_RETENTION_DAYS) =>
+  retentionDays === null ? undefined : new Date(now - (retentionDays - 1) * DAY_MS).toISOString().slice(0, 10);
 
 /** The stat of a real folder of this user's. Throws for a link or anything else. */
 export function requirePlainDir(dir) {
@@ -71,12 +72,33 @@ export function removePlainFile(file) {
   fs.unlinkSync(file);
 }
 
+export const USAGE_PREFERENCES_FILE = 'ledger-preferences.json';
+export const USAGE_BACKFILL_STATE_FILE = 'backfill-state.json';
+
+/** Missing preferences mean unbounded. A present, invalid privacy marker fails closed. */
+export function readUsageFilePolicy(dir) {
+  let fd;
+  try {
+    fd = openPlainFile(path.join(dir, USAGE_PREFERENCES_FILE), { maxBytes: 4096 });
+    const raw = JSON.parse(fs.readFileSync(fd, 'utf8'));
+    if (raw && [null, 30, 90, 365].includes(raw.retentionDays)
+      && (raw.clearedAt === undefined || (Number.isSafeInteger(raw.clearedAt) && raw.clearedAt >= 0))) {
+      return { retentionDays: raw.retentionDays, clearedAt: raw.clearedAt };
+    }
+  } catch (err) {
+    if (err.code === 'ENOENT') return { retentionDays: USAGE_STORE_RETENTION_DAYS };
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+  throw Object.assign(new Error('Usage ledger preferences are unreadable.'), { code: 'EUSAGEPOLICY' });
+}
+
 /** The day files in retention from `since` (a UTC day) on, oldest first. Throws when the folder can't be read. */
-export function keptUsageFiles(dir, since, now = Date.now()) {
+export function keptUsageFiles(dir, since, now = Date.now(), retentionDays = readUsageFilePolicy(dir).retentionDays) {
   requirePlainDir(dir);
-  const oldest = oldestKeptUsageDay(now);
+  const oldest = oldestKeptUsageDay(now, retentionDays);
   return fs.readdirSync(dir)
-    .filter((name) => { const day = usageFileDay(name); return !!day && day >= oldest && (!since || day >= since); })
+    .filter((name) => { const day = usageFileDay(name); return !!day && (!oldest || day >= oldest) && (!since || day >= since); })
     .sort()
     .map((name) => path.join(dir, name));
 }

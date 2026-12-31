@@ -1,3 +1,4 @@
+import { registerUsageLedgerHandler } from './usage-ledger-handlers';
 import { setRemoteAppRestartHost } from '../services/remote-app-settings-host';
 import { readUsageSummary } from '../services/usage-summary';
 import { USAGE_SUMMARY_DAYS, type UsageSummaryDays, type UsageSummaryOptions } from '../../shared/usage-summary';
@@ -327,6 +328,8 @@ export function registerAppHandlers(): void {
     if (!(USAGE_SUMMARY_DAYS as readonly number[]).includes(days)) throw new Error('days must be 1 or 7');
     return readUsageSummary(days as UsageSummaryDays, options);
   });
+
+  registerUsageLedgerHandler();
 
   handle(IPC.APP.UPDATE_HELPER_ROUTING, [objectArg<HelperRoutingUpdate>()], async (update): Promise<HelperRoutingUpdateResult> => {
     try {

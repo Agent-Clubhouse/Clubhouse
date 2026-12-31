@@ -375,6 +375,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "app:orchestration-settings-changed": {"kind": "host-only", "reason": "Main-to-renderer notification to refresh this desktop UI; remote subscribers use the Annex snapshot and event stream."},
   "app:get-helper-routing": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/mobile/helper-routing' } }, reason: 'Reads host helper routing through readHelperRouting, including optional ?refresh=true to force provider model and quota reads (#4140, #4674).' },
   "app:update-helper-routing": {"kind":"remote","equivalent":{"command":"helperRouting.update"},"reason":"Remote app-wide preset update carries the revision and scope through the host helper routing command."},
+  "app:usage-ledger": { kind: 'host-only', reason: 'App-window ledger dashboard and explicit local retention, import, clear and native save dialog. The bounded metadata-only read is available via the existing read_provider_usage Annex Dispatcher read.' },
   "app:get-usage-summary": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/app/usage-summary' } }, reason: 'Reads readUsageSummary on the selected host for days=1 or 7 with optional refreshQuota=true, masking synthetic cooldown resets (#4140, #4674).' },
   "app:set-dock-badge": {"kind":"host-only","reason":"Sets this desktop\u2019s native dock/taskbar badge."},
   "app:get-badge-settings": {"kind":"host-only","reason":"Reads this desktop\u2019s native badge preferences."},

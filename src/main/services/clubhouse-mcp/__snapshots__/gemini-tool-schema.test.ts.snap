@@ -266,6 +266,7 @@ exports[`entire registered Clubhouse MCP schema inventory (#4537) > checks every
   "global:read_provider_usage": [
     "$.additionalProperties: unsupported keyword",
     "$.days.enum: needs nonempty strings",
+    "$.insights.additionalProperties: unsupported keyword",
   ],
   "global:read_settings": [
     "$.schema_version.enum: needs nonempty strings",

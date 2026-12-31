@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-const state = vi.hoisted(() => ({ enabled: true, read: vi.fn() }));
+const state = vi.hoisted(() => ({ enabled: true, read: vi.fn(), insights: vi.fn() }));
+vi.mock('../../usage-insights', () => ({ readUsageInsights: state.insights }));
 vi.mock('../../provider-usage', () => ({ readProviderUsage: state.read }));
 vi.mock('../../dispatcher/dispatcher-settings', async (original) => ({ ...await original<typeof import('../../dispatcher/dispatcher-settings')>(), isDispatcherEnabled: () => state.enabled }));
 vi.mock('../mcp-call-gate', async (original) => ({ ...await original<typeof import('../mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
@@ -12,6 +13,7 @@ import { PROVIDER_USAGE_MAX_BYTES } from '../../../../shared/provider-usage';
 beforeEach(() => {
   vi.clearAllMocks();
   state.enabled = true;
+  state.insights.mockResolvedValue({ version: 1, breakdowns: {}, advisorySignals: {} });
   state.read.mockResolvedValue({ version: 1, providers: [] });
   _resetForTesting();
   _resetDispatcherGateForTesting();
@@ -32,7 +34,7 @@ it('registers for both Dispatcher roles with the existing app-read grant, bounde
           machine: { type: 'string', description: expect.any(String) },
         }
       : { days: { type: 'number', enum: [1, 7], description: expect.any(String) } };
-    expect(tool.inputSchema).toEqual({ type: 'object', properties: expectedProperties, additionalProperties: false });
+    expect(tool.inputSchema).toEqual({ type: 'object', properties: { ...expectedProperties, insights: expect.objectContaining({ type: 'object', additionalProperties: false }) }, additionalProperties: false });
   }
   expect(listToolGrants()).toMatchObject([{ name: 'read_provider_usage', group: ['dispatcher', 'dispatcherChat'],
     grant: { actions: ['settings.app.read'], target: 'app' }, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true } }]);
@@ -72,4 +74,24 @@ it('returns where usage history starts and whether it is partial', async () => {
   state.read.mockResolvedValueOnce({ version: 1, since: '2026-12-16', coverageStart: '2026-12-22', partialHistory: true, providers: [] });
   const result = await callTool('dispatcher', 'read_provider_usage', {});
   expect(JSON.parse(result.content[0].text!)).toMatchObject({ since: '2026-12-16', coverageStart: '2026-12-22', partialHistory: true });
+});
+
+it('uses opt-in ledger insights with a closed query and preserves the legacy response', async () => {
+  const query = { timeframe: 'ytd', provider: 'codex-cli', model: 'openai/gpt-5', projectId: 'p-1', agentId: 'a-1', sessionId: 's-1' };
+  const answer = await callTool('dispatcher', 'read_provider_usage', { insights: query });
+  expect(answer.isError).toBeFalsy();
+  expect(state.insights).toHaveBeenCalledWith(query);
+  expect(state.read).not.toHaveBeenCalled();
+  for (const args of [
+    { days: 7, insights: {} }, { insights: { projectId: '/private/path' } }, { insights: { timeframe: 'tomorrow' } },
+    { insights: { prompt: 'private' } }, { insights: [] }, { insights: undefined },
+  ]) expect((await callTool('dispatcher', 'read_provider_usage', args)).isError).toBe(true);
+  expect(state.insights).toHaveBeenCalledTimes(1);
+});
+
+it('applies the same output limit to ledger insights', async () => {
+  state.insights.mockResolvedValue({ raw: 'x'.repeat(PROVIDER_USAGE_MAX_BYTES) });
+  const result = await callTool('dispatcher', 'read_provider_usage', { insights: { timeframe: 'all' } });
+  expect(result.isError).toBe(true);
+  expect(result.content[0].text).toBe('{"error":"provider_usage_unavailable"}');
 });

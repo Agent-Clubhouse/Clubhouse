@@ -166,9 +166,9 @@ export function queryQuotaHistory(
  * `lookback`. Only readings of the same window count, and only since the last
  * time used went down (a reset, or another login).
  */
-export function projectQuota(
+export function measureQuotaBurn(
   samples: readonly QuotaSample[], resetsAt: number, now: number, lookback: (typeof PROJECTION_LOOKBACKS)[number],
-): QuotaProjection | undefined {
+): { lastAt: number; lastUsed: number; perMs: number } | undefined {
   const recent = samples
     .filter(([at, , reset]) => at <= now && at >= now - lookback.ms && reset !== null && sameReset(reset, resetsAt))
     .sort((a, b) => a[0] - b[0]);
@@ -180,7 +180,15 @@ export function projectQuota(
   const [lastAt, lastUsed] = run[run.length - 1];
   if (lastAt - firstAt < lookback.minSpanMs || !isProjectionCurrent({ newestAt: lastAt }, now)) return undefined;
   if (lastUsed >= 100 || resetsAt <= now) return undefined;
-  const perMs = (lastUsed - firstUsed) / (lastAt - firstAt);
+  return { lastAt, lastUsed, perMs: (lastUsed - firstUsed) / (lastAt - firstAt) };
+}
+
+export function projectQuota(
+  samples: readonly QuotaSample[], resetsAt: number, now: number, lookback: (typeof PROJECTION_LOOKBACKS)[number],
+): QuotaProjection | undefined {
+  const measured = measureQuotaBurn(samples, resetsAt, now, lookback);
+  if (!measured) return undefined;
+  const { lastAt, lastUsed, perMs } = measured;
   const atReset = lastUsed + perMs * (resetsAt - lastAt);
   const basis = { lookback: lookback.id, newestAt: lastAt };
   if (atReset >= 100) return { ...basis, outcome: 'runs_out', earlyMs: Math.max(0, resetsAt - (lastAt + (100 - lastUsed) / perMs)) };

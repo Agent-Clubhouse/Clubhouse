@@ -31,7 +31,6 @@
  *
  * No message text, tool input or output, prompt or credential is read.
  */
-import { randomUUID } from 'crypto';
 import type { TokenUsage } from '../../../shared/chat';
 import type { ChatDriverId } from '../../../shared/chat/capabilities';
 import type { UsageSample } from '../../telemetry/helper-usage-accounting';
@@ -39,7 +38,7 @@ import { USAGE_FIGURE_KEYS, usageCompleteness, type UsageDedup, type UsageFigure
 import type { HeadlessRunUsage } from '../headless-usage';
 import { appLog } from '../log-service';
 import * as projectStore from '../project-store';
-import { recordUsageTurn } from '../usage-attribution-store';
+import { recordUsageTurn, usageCacheSemantics, usageRecordId } from '../usage-attribution-store';
 import { subscribeRunUsage, type RunUsageEvent } from './run-usage-meter';
 
 export const USAGE_LOG_NS = 'core:usage';
@@ -115,8 +114,12 @@ function write(msg: string, meta: Record<string, unknown>): void {
 /** A finished turn or run. The store has no hourly limit: a line dropped from the log is still counted. */
 function writeTurn(turn: Record<string, unknown>): void {
   const at = now();
-  const meta = { recordId: randomUUID(), at: new Date(at).toISOString(), ...turn };
-  recordUsageTurn(meta, at);
+  const ts = new Date(at).toISOString();
+  const meta = { recordId: usageRecordId({ ...turn, nativeSessionId: undefined }, ts), at: ts, ...turn };
+  const cacheSemantics = usageCacheSemantics(turn.provider);
+  const input = cacheSemantics === 'anthropic_additive' && typeof turn.input === 'number'
+    ? Math.max(0, turn.input - Number(turn.cachedInput ?? 0) - Number(turn.cacheWrite ?? 0)) : turn.input;
+  recordUsageTurn({ ...meta, input, cacheSemantics, sourceKind: 'live' }, at);
   write('Usage turn', meta);
 }
 
@@ -198,7 +201,7 @@ function logRunUsage({ event, samples }: RunUsageEvent): void {
       return;
     case 'turn_ended': {
       const [sample] = samples;
-      if (sample) writeTurn({ ...who(s), ...(event.turnId && { turnId: event.turnId }), stopReason: event.data.stopReason, ...sampleMeta(sample) });
+      if (sample) writeTurn({ ...who(s), ...(event.turnId && { turnId: event.turnId }), stopReason: event.data.stopReason, ...sampleMeta(sample), durationMs: event.data.durationMs ?? sample.durationMs, costUsdEquiv: event.data.costUsd });
       return;
     }
     case 'session_ended': {

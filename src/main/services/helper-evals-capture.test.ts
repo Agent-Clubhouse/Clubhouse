@@ -267,6 +267,7 @@ describe('helper usage capture', () => {
 
   it('carries figures over when their day has aged out of the store, and adds only newer turns', async () => {
     openStore(365);
+    await usageStore.setUsageRetentionDays(usageDir, 90, clock);
     await startHelper();
     turn();
     await capture();
@@ -282,6 +283,7 @@ describe('helper usage capture', () => {
 
   it('is partial for a helper older than the store reaches', async () => {
     openStore(365);
+    await usageStore.setUsageRetentionDays(usageDir, 90, clock);
     await startHelper();
     turn();
     clock += 95 * DAY;
