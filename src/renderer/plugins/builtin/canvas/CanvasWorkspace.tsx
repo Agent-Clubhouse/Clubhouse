@@ -14,7 +14,7 @@ import { CanvasLinkTargets, CanvasViewComponent, type CanvasViewComponentProps }
 import { CanvasControls } from './CanvasControls';
 import { CanvasContextMenu } from './CanvasContextMenu';
 import { CanvasAttentionIndicators } from './CanvasAttentionIndicators';
-import { useCanvasAttention, computeOffScreenIndicators } from './canvas-attention';
+import { useCanvasAttention } from './canvas-attention';
 import { isSleeping, useCanvasAgents } from './canvas-agents';
 import { WireOverlay } from './WireOverlay';
 import { WireDragOverlay } from './WireDragOverlay';
@@ -331,8 +331,6 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps) {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-
-  const offScreenIndicators = computeOffScreenIndicators(views, attentionMap, viewport, containerSize);
 
   const controls = useViewportControls(props, containerRef);
   const { panStartRef } = controls;
@@ -659,7 +657,10 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps) {
       )}
 
       <CanvasAttentionIndicators
-        indicators={offScreenIndicators}
+        views={views}
+        attentionMap={attentionMap}
+        viewport={viewport}
+        containerSize={containerSize}
         onNavigate={controls.handleSearchSelect}
       />
 

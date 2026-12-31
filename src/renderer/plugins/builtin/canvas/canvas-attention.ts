@@ -108,21 +108,40 @@ export function computeIndicatorPosition(
   };
 }
 
+interface AttentionTarget {
+  viewId: string;
+  attention: CanvasViewAttention;
+  view: CanvasView;
+}
+
+/** Keep alert order and the first matching card, independently of viewport changes. */
+export function matchAttentionViews(views: CanvasView[], attentionMap: Map<string, CanvasViewAttention>) {
+  if (!attentionMap.size) return [];
+  const byId = new Map<string, CanvasView>();
+  for (const view of views) {
+    if (byId.size === attentionMap.size) break;
+    const id = view.id;
+    if (attentionMap.has(id) && !byId.has(id)) byId.set(id, view);
+  }
+  const targets: AttentionTarget[] = [];
+  for (const [viewId, attention] of attentionMap) {
+    const view = byId.get(viewId);
+    if (view) targets.push({ viewId, attention, view });
+  }
+  return targets;
+}
+
 /**
  * Compute off-screen indicators for all views that need attention.
  */
 export function computeOffScreenIndicators(
-  views: CanvasView[],
-  attentionMap: Map<string, CanvasViewAttention>,
+  targets: AttentionTarget[],
   viewport: Viewport,
   containerSize: Size,
 ): OffScreenIndicator[] {
   const indicators: OffScreenIndicator[] = [];
 
-  for (const [viewId, attention] of attentionMap) {
-    const view = views.find((v) => v.id === viewId);
-    if (!view) continue;
-
+  for (const { viewId, attention, view } of targets) {
     const screenRect = viewToScreenRect(view, viewport);
     if (!isViewOffScreen(screenRect, containerSize)) continue;
 
