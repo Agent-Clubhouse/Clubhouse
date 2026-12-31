@@ -59,9 +59,8 @@ async function focusEditorOnExportToken() {
     expect(box).not.toBeNull();
     // Dispatch a real pointer click at the visible token's coordinates rather
     // than locator.click(): when Monaco's presentation caret (`.cursors-layer
-    // > .cursor`) is already parked on the token's center (Ln 2, Col 4 after
-    // the prior Cmd+D test), Playwright's hit-target check rejects the click
-    // even though Monaco handles the pointer event normally.
+    // > .cursor`) is already parked on the token's center, Playwright's
+    // hit-target check rejects the click even though Monaco handles it.
     await window.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
     await expect(window.locator('.monaco-editor.focused').first()).toBeVisible({ timeout: 2_000 });
     await window.evaluate(
@@ -70,6 +69,25 @@ async function focusEditorOnExportToken() {
     expect(await cursor.textContent()).toMatch(/^Ln 2, Col [1-7]$/);
   }).toPass({ intervals: [20, 50, 50, 100], timeout: 10_000 });
   await expect(window.locator('.monaco-editor .cursors-layer > .cursor')).toHaveCount(1, { timeout: 3_000 });
+  await expect(window.locator('.monaco-editor .selected-text')).toHaveCount(0, { timeout: 3_000 });
+}
+
+/** Each `export` in sample.ts fits on a single line with one selection highlight. */
+async function assertMultiCursorAndReset() {
+  const cursors = window.locator('.monaco-editor .cursors-layer > .cursor');
+  const selections = window.locator('.monaco-editor .selected-text');
+  await expect(cursors).toHaveCount(2, { timeout: 3_000 });
+  await expect(selections).toHaveCount(2, { timeout: 3_000 });
+  await assertNotBlankScreen(window);
+
+  // Escape removes secondary cursors but keeps the primary selection. A click
+  // inside it can start a drag, so clear it before the next shortcut test.
+  await window.keyboard.press('Escape');
+  await expect(window.locator('.monaco-editor.focused').first()).toBeVisible({ timeout: 3_000 });
+  await expect(cursors).toHaveCount(1, { timeout: 3_000 });
+  await expect(selections).toHaveCount(1, { timeout: 3_000 });
+  await window.keyboard.press('Escape');
+  await expect(selections).toHaveCount(0, { timeout: 3_000 });
 }
 
 /** Open find widget via Cmd+F after focusing editor. */
@@ -342,42 +360,25 @@ test.describe('Multi-cursor Find Keybindings', () => {
     await focusEditorOnExportToken();
     const findInput = window.locator('.find-widget .find-part textarea.input').first();
     const ariaStatus = window.locator('.monaco-aria-container');
-    const cursors = window.locator('.monaco-editor .cursors-layer > .cursor');
 
-    // Assert the synchronous find-seed and ARIA cursor announcement proving
-    // Cmd+D executed on `export`, then exercise the second Cmd+D press and
-    // Escape cleanup without crashing.
     await window.keyboard.press('ControlOrMeta+d');
     await expect(findInput).toHaveValue('export', { timeout: 3_000 });
     await expect(ariaStatus).toContainText('Cursor added: line 2 column 7', { timeout: 3_000 });
 
     await window.keyboard.press('ControlOrMeta+d');
-    await assertNotBlankScreen(window);
-
-    // Escape returns focus cleanly to a single cursor
-    await window.keyboard.press('Escape');
-    await expect(window.locator('.monaco-editor.focused').first()).toBeVisible({ timeout: 3_000 });
-    await expect(cursors).toHaveCount(1, { timeout: 3_000 });
+    await expect(ariaStatus).toContainText('Cursor added: line 6 column 7', { timeout: 3_000 });
+    await assertMultiCursorAndReset();
   });
 
   test('Cmd+Shift+L selects all occurrences without crashing', async () => {
     await focusEditorOnExportToken();
     const ariaStatus = window.locator('.monaco-aria-container');
-    const cursors = window.locator('.monaco-editor .cursors-layer > .cursor');
 
-    // Selects both `export` occurrences in sample.ts (lines 2 and 6, ending at
-    // column 7). Assert the plural multi-cursor ARIA announcement, distinct from
-    // Cmd+D's singular announcement (see #3638 note above regarding next-frame
-    // selection collapse).
+    // Monaco announces only changed cursor states. Starting with a collapsed
+    // caret makes both selections new, including the one on line 2.
     await window.keyboard.press('ControlOrMeta+Shift+l');
     await expect(ariaStatus).toContainText('Cursors added: line 2 column 7, line 6 column 7', { timeout: 3_000 });
-
-    await assertNotBlankScreen(window);
-
-    // Escape returns focus cleanly to a single cursor
-    await window.keyboard.press('Escape');
-    await expect(window.locator('.monaco-editor.focused').first()).toBeVisible({ timeout: 3_000 });
-    await expect(cursors).toHaveCount(1, { timeout: 3_000 });
+    await assertMultiCursorAndReset();
   });
 });
 
