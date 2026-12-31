@@ -9,5 +9,7 @@ export interface AppNotice {
   /** A grouped migration notice records each affected plugin independently. */
   onceIds?: string[];
   mainOnly?: boolean;
+  /** Stays until dismissed, for something the person has to act on. */
+  sticky?: true;
   action?: { type: 'smart-routing' } | { type: 'action'; payload: ActionNotice };
 }

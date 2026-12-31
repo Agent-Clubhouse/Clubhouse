@@ -61,7 +61,9 @@ export interface OrchestratorInfo {
 
 export interface AgentFolderInventory {
   /** A partial total counts only the files observed before a measurement limit. */
-  rows: Array<{ name: string; bytes: number | null; partial?: true }>;
+  /** `changed` is the newest change found, in ms; `changedPartial` when not all of the folder was looked at. */
+  /** `link`: a link stands in the folder's place. Only the link would be deleted. */
+  rows: Array<{ name: string; bytes: number | null; partial?: true; changed?: number; changedPartial?: true; link?: true }>;
   complete: boolean;
 }
 
@@ -580,9 +582,12 @@ export interface HelperDisposeLandedProof {
   remoteDefaultBranch: string;
 }
 
+/** A Git operation that was started and not finished. */
+export type GitOperation = 'rebase' | 'merge' | 'cherry-pick' | 'revert' | 'bisect' | 'git am';
+
 /**
  * What disposing a helper would lose (#2224). It blocks on dirty files,
- * unpushed commits or a check that couldn't run; `unmerged` is information
+ * unpushed commits, an unfinished Git operation or a check that couldn't run; `unmerged` is information
  * only, since disposing never deletes a remote branch.
  */
 export interface HelperDisposeChecks {
@@ -595,18 +600,28 @@ export interface HelperDisposeChecks {
    * starting-branch history still held by another surviving ref (#5883).
    */
   unpushed: number;
+  /** A Git operation left unfinished. Git can hold changes for it that no file or commit shows. */
+  unfinished?: GitOperation;
   /** Commits not merged into the base branch; null when no base could be found. */
   unmerged: number | null;
   /** Short name of the base branch `unmerged` was compared against (e.g. `origin/main`, `main`). */
   unmergedBase?: string;
   /** Set when a check couldn't run, or the helper is still being created. Blocks disposal. */
   error?: string;
+  /** With `error`: a person can still confirm moving the whole folder to the Trash. */
+  canDeleteAll?: true;
   /**
    * Temporary worktrees in the agent's scratch folder that hold work (#5269).
    * Their counts are included in `dirty` and `unpushed`. Disposing never
    * removes them, forced or not.
    */
   scratch?: ScratchWorktreeAtRisk[];
+  /**
+   * Other Git worktrees of the project inside the agent's folder that hold work, by their path in it. `git status` in
+   * the folder misses one in a place Git ignores. Their counts are included in `dirty` and `unpushed`, and they go
+   * with the folder.
+   */
+  nested?: ScratchWorktreeAtRisk[];
   /**
    * Present when unpushed commits on the helper's refs were proven via
    * `git merge-tree --write-tree` to have their final content already in the
@@ -624,6 +639,7 @@ export interface ScratchWorktreeAtRisk {
   path: string;
   dirty: number;
   unpushed: number;
+  unfinished?: GitOperation;
 }
 
 export interface HelperDisposeBlock {
@@ -644,6 +660,10 @@ export interface HelperDisposeResult {
   changed?: boolean;
   /** The helper was running and was stopped, whatever the outcome. */
   stopped?: boolean;
+  /** The Trash would not take the folder. A permanent delete can be offered. */
+  trashFailed?: true;
+  /** What is left for the person to act on, to show after the dialog closes. */
+  notice?: string;
 }
 
 /** What the user decided about an orchestrator's dispose request (#2232). */
@@ -741,6 +761,8 @@ export interface HelperCascadeResult {
   disposedAgents?: Array<{ projectPath: string; agentId: string }>;
   /** Helpers whose disposal failed part way; the ones in `helperIds` were disposed. */
   failed?: Array<{ agentId: string; name: string; reason: string }>;
+  /** Disposed helpers whose folder or Git record was left behind, by name, with what to do about it. */
+  folderNotes?: string;
 }
 
 /** Persisted creation state of a durable agent (#2226). */
@@ -2033,12 +2055,24 @@ export interface WorktreeStatus {
   branch: string;
   uncommittedFiles: GitStatusFile[];
   unpushedCommits: GitLogEntry[];
+  /** A Git operation left unfinished. Git can hold changes for it that no file or commit shows. */
+  unfinished?: GitOperation;
+  /** Other Git worktrees of the project inside the folder that hold work, by their path in it. Not in the lists above. */
+  nested?: ScratchWorktreeAtRisk[];
   hasRemote: boolean;
   /**
    * Set when a check could not run: the worktree is not known to be clean,
    * and the delete dialog blocks deleting it (#2245).
    */
   checkError?: string;
+  /** The delete would be refused as things are, so only leaving the files is offered. */
+  blocked?: true;
+  /** A plain folder held more than could be listed. */
+  unlisted?: true;
+  /** The agent's folder has been replaced by a link. Deleting removes only the link. */
+  folderIsLink?: true;
+  /** Set for a paired computer: deleting there moves the folder to the Trash. An older one erases it. */
+  trashOnDelete?: true;
   /**
    * The worktree folder is gone. The agent's branch was checked from the
    * project instead, so `unpushedCommits` are the ones deleting it would lose.
@@ -2056,10 +2090,25 @@ export interface DeleteResult {
   branch?: { status: 'removed' | 'kept'; reason?: string };
   ok: boolean;
   message: string;
+  /** The agent's folder could not be moved to the Trash. It is still there, and a permanent delete can be offered. */
+  trashFailed?: true;
+  /** What happened to the folder when it was not simply erased. Already part of `message`. */
+  folderNote?: string;
+  /** The folder is still on disk, for the leftover folders list. */
+  folderKept?: true;
+  /**
+   * What is left for the person to act on, to show after the dialog closes: a folder or Git record left behind, or a
+   * commit that may be lost. Already part of `message`.
+   */
+  notice?: string;
 }
 
-/** How a durable agent is deleted: what happens to its worktree and branch. */
-export type AgentDeleteMode = 'commit-push' | 'cleanup-branch' | 'save-patch' | 'force' | 'unregister';
+/**
+ * How a durable agent is deleted: what happens to its worktree and branch. `trash` and `erase` mean a person saw
+ * the unsaved work and confirmed deleting it all; `force` moves a folder with uncommitted files to the Trash
+ * instead of erasing them, since no person confirmed that way.
+ */
+export type AgentDeleteMode = 'commit-push' | 'cleanup-branch' | 'save-patch' | 'force' | 'unregister' | 'trash' | 'erase';
 
 /** The result of deleting a durable agent with its helpers (#3182). */
 export interface AgentDeleteResult extends DeleteResult {
@@ -2210,3 +2259,7 @@ export type UpdateAgentActionResult =
   | { status: 'resolved'; isWorking: boolean }
   | { status: 'timeout' | 'error'; isWorking: boolean; message: string };
 
+/** Said wherever a delete moves a folder to the Trash: Git's index is not part of the folder. */
+export const STAGED_NOT_RESTORED = "Changes that were only staged in Git can't be restored from the Trash.";
+/** What a delete keeps when the folder has no branch checked out. */
+export const LOOSE_COMMIT_KEPT = 'A checked-out commit that is on no branch gets a clubhouse-kept branch, along with its history.';

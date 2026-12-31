@@ -80,8 +80,8 @@ export const agent = {
    * and disposes. `force` overrides work at risk only. `seen` is what the user
    * confirmed: more at risk after the stop returns `changed` and disposes nothing.
    */
-  disposeHelper: request<[projectPath: string, agentId: string, force?: boolean, seen?: HelperDisposeChecks], HelperDisposeResult>(
-    IPC.AGENT.DISPOSE_HELPER, 4),
+  disposeHelper: request<[projectPath: string, agentId: string, force?: boolean, seen?: HelperDisposeChecks, erase?: boolean], HelperDisposeResult>(
+    IPC.AGENT.DISPOSE_HELPER, 5),
   /**
    * Tell a helper's orchestrator what the user decided about its dispose
    * request. Main refuses unless that request is pending, and answers it once.

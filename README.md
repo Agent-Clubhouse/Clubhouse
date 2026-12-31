@@ -106,6 +106,8 @@ Agents can run in a structured chat view (streaming turns, tool calls, permissio
 
 The Dispatcher is an app-level agent that coordinates work across your projects. You can ask it for status across agents, delegate Tasks to connected agents, set up scheduled or event-driven Actions, and keep persistent notes. The Dispatcher only reaches agents that you explicitly connect to it.
 
+When you delete an agent and choose to remove everything, Clubhouse moves its folder to the system Trash, including unsaved work, so files can be restored. See [deleting an agent and its folder](docs/agent-folder-review.md#deleting-an-agent-and-its-folder).
+
 ### Managed agents
 
 Managed agents compose their setup from reusable library parts (instruction blocks, skills, MCP servers, and templates) rather than hand-edited per-worktree files. On each start, Clubhouse joins the agent's instruction blocks into the file its CLI reads (`CLAUDE.md`, `AGENTS.md`, or `.github/copilot-instructions.md`), copies its skills, and writes its MCP configuration. Updating a shared part reaches every agent that uses it on its next start, or you can fork a part for one agent.

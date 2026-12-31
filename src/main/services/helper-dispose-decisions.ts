@@ -3,6 +3,7 @@
  * a paired phone, and telling the orchestrator that asked what was decided.
  */
 
+import { folderRemoval } from './agent-folder-removal';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import * as agentConfig from './agent-config';
 import * as agentSystem from './agent-system';
@@ -13,16 +14,18 @@ import { captureHelperTurnCutOff, captureHelperUsage, isHelperMidTurn } from './
 import { deliverToAgent } from './deliver-to-agent';
 import { mayHaveLanded } from './agent-runtime/terminal-input-guard';
 import { takeDisposeRequest, findDisposeRequest } from './helper-dispose-requests';
+import { wouldLoseWork } from '../../shared/helper-work-summary';
 import type { HelperDisposeChecks, HelperDisposeDecision, HelperDisposeResult } from '../../shared/types';
 
 /** Work disposing would lose. A check that couldn't run is handled on its own: force never overrides it. */
 export function workAtRisk(checks: HelperDisposeChecks): boolean {
-  return checks.dirty > 0 || checks.unpushed > 0;
+  return wouldLoseWork(checks);
 }
 
-/** More at risk now than the user saw: a failed check, or more dirty files or unpushed commits. */
+/** More at risk now than the user saw: a failed check, more dirty files or unpushed commits, or another unfinished Git operation. */
 export function worseThan(now: HelperDisposeChecks, seen: HelperDisposeChecks): boolean {
-  return (!!now.error && !seen.error) || now.dirty > seen.dirty || now.unpushed > seen.unpushed;
+  return (!!now.error && !seen.error) || now.dirty > seen.dirty || now.unpushed > seen.unpushed
+    || (!!now.unfinished && now.unfinished !== seen.unfinished);
 }
 
 /**
@@ -36,6 +39,16 @@ export function worseThan(now: HelperDisposeChecks, seen: HelperDisposeChecks): 
 export async function disposeHelperForUser(
   projectPath: string,
   helperId: string,
+  options: { force: boolean; seen?: HelperDisposeChecks; erase?: boolean },
+): Promise<HelperDisposeResult> {
+  // A person asked for this one, so its folder is moved to the Trash whole, or erased once that has failed.
+  return folderRemoval.run({ person: { agentId: helperId, ...(options.erase && { erase: true as const }) } },
+    () => disposeForUser(projectPath, helperId, options));
+}
+
+async function disposeForUser(
+  projectPath: string,
+  helperId: string,
   options: { force: boolean; seen?: HelperDisposeChecks },
 ): Promise<HelperDisposeResult> {
   const config = await agentConfig.getDurableConfig(projectPath, helperId);
@@ -44,7 +57,9 @@ export async function disposeHelperForUser(
   if (!parentId) return { ok: false, message: `${config.name} isn't a helper` };
   return orchestrationPolicy.withAgentLock(projectPath, parentId, async () => {
     const checks = await agentConfig.getDisposeChecks(projectPath, helperId);
-    if (checks.error) {
+    // A failed check stops it, unless they confirmed deleting everything in a folder that can be moved.
+    const blocks = (found: HelperDisposeChecks) => !!found.error && !(options.force && found.canDeleteAll);
+    if (blocks(checks)) {
       return { ok: false, message: `${config.name} wasn't deleted (${checks.error})`, checks };
     }
     if (workAtRisk(checks) && !options.force) {
@@ -63,7 +78,7 @@ export async function disposeHelperForUser(
       if (midTurn) captureHelperTurnCutOff(helperId);
       stopped = true;
       const after = await agentConfig.getDisposeChecks(projectPath, helperId);
-      if (after.error || worseThan(after, seen)) {
+      if (blocks(after) || worseThan(after, seen)) {
         return {
           ok: false,
           changed: true,
@@ -82,7 +97,8 @@ export async function disposeHelperForUser(
       captureHelperEval((store) => store.dispose(helperId, options.force && workAtRisk(final), final));
       captureHelperUsage(helperId, { final: true });
     }
-    return { ok: result.ok, message: result.message, ...(result.checks ? { checks: result.checks } : {}), ...(stopped ? { stopped } : {}) };
+    return { ok: result.ok, message: result.message, ...(result.checks ? { checks: result.checks } : {}), ...(stopped ? { stopped } : {}),
+      ...(result.trashFailed && { trashFailed: true as const }), ...(result.notice && { notice: result.notice }) };
   });
 }
 

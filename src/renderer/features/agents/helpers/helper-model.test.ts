@@ -67,6 +67,18 @@ describe('dispose checks', () => {
       '1 file not committed',
       'Every commit is pushed or on another branch',
     ]);
+    // Git may hold files it set aside, so this is never "No uncommitted files".
+    const paused = { dirty: 0, unpushed: 0, unmerged: null, unfinished: 'rebase' as const };
+    expect(hasWorkAtRisk(paused)).toBe(true);
+    expect(checkLines(paused).map((l) => [l.kind, l.text])).toEqual([
+      ['risk', 'Unfinished rebase. Git may hold changes for it that aren’t counted here'],
+      ['ok', 'Every commit is pushed or on another branch'],
+    ]);
+    expect(checkLines({ dirty: 1, unpushed: 0, unmerged: null, nested: [{ path: '.clubhouse/tmp', dirty: 1, unpushed: 0 }] }).map((l) => [l.kind, l.text])).toEqual([
+      ['risk', '1 file not committed'],
+      ['risk', 'The Git worktree inside it, .clubhouse/tmp, has 1 uncommitted file'],
+      ['ok', 'Every commit is pushed or on another branch'],
+    ]);
     const landed = checkLines({
       dirty: 0,
       unpushed: 0,

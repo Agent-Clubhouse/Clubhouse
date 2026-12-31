@@ -26,10 +26,8 @@ describe('delete review effects', () => {
     expect(reviewedDeleteMessage(refusal)).toContain('Check its status and files');
   });
 
-  it.each([
-    ' Earlier deliveries were already moved to Trash and can be restored from there.',
-    ' Git removal may be incomplete. Check the folder and its Git registration.',
-  ])('retains only exact recovery advice on the recorded refusal (%s)', async (advice) => {
+  it('retains only exact recovery advice on the recorded refusal', async () => {
+    const advice = ' Earlier deliveries were already moved to Trash and can be restored from there.';
     const original = 'This approval expired.';
     const refusal = new Error(original);
     await withDeleteReview(async () => { throw refusal; }, async () => {

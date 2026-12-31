@@ -5,8 +5,13 @@ import { agentFolderIdentity, agentFolderKind, pinAgentStorage, reviewPlainAgent
  * Import these from `agent-config.ts`.
  */
 import { shell } from 'electron';
-import { FolderInspectionRefusal, GIT_REMOVAL_RECOVERY, hasUnverifiedHelperTarget, INTERRUPTED_HELPER_TARGET, TRASH_RECOVERY } from './agent-errors';
+import {
+  FOLDER_CHANGED, folderRemoval, holdsUnsaved, isFolderLink, LEFT_IN_PLACE, LINK_ONLY, noteFolder, projectFolderHome, REAPPEARED, removeAgentFolder, removeFolderLink,
+  TRASHED, TrashFailedError, type FolderHome, type FolderRemoval,
+} from './agent-folder-removal';
+import { FolderInspectionRefusal, hasUnverifiedHelperTarget, INTERRUPTED_HELPER_TARGET, TRASH_RECOVERY } from './agent-errors';
 import { assertHandoffControlAuthority } from './handoff-control-authority';
+import { unfinishedGitOperation } from './unfinished-git-operation';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
 import * as fsp from 'fs/promises';
@@ -18,7 +23,7 @@ import { isInsideGitRepo } from './git-service';
 import { stepUnderFlow } from '../telemetry/workspace';
 import { uncommittedChanges, type UncommittedChange } from './clubhouse-owned-files';
 import { assertSameWorktree, forgetDeliveredFiles, witnessWorktree, type WorktreeWitness } from './clubhouse-delivered-files';
-import { commitsLostWith, probeGitWorkTree, SHA_PATTERN, workLostWith } from './agent-loss-checks';
+import { commitsLostWith, nestedWorkAtRisk, probeGitWorkTree, SHA_PATTERN, workLostWith } from './agent-loss-checks';
 import { existingScratchDirectory } from './agent-scratch';
 import { scratchInUse } from './agent-scratch-cleanup';
 import { isWithin } from './managed-agents/worktree-paths';
@@ -177,9 +182,9 @@ const reappearedReview = 'The agent folder appeared during removal. Review it ag
 const uncheckedMissingReview = 'The missing worktree could not be checked. Review it in the project repository, or choose Leave files.';
 const interruptedCheckoutReview = 'The interrupted checkout was preserved. Back it up before removing it with Git, or choose Leave files.';
 const missingHistoryReview = 'The missing worktree registration holds Git history or state that removing it could drop. Back it up, or remove the worktree with Git in the project repository and delete again, or choose Leave files.';
-const gitRemovalRefused = 'Git did not remove the agent worktree completely. Some files may already be gone. The agent and its branch were kept. Check the folder and its Git registration before retrying, or choose Leave files.';
+const unsavedReview = 'The agent worktree has uncommitted changes or an unfinished Git operation, so nothing was deleted. Save that work, or choose Leave files.';
 
-const gitRemovalUnverified = 'Clubhouse could not verify what remains after Git removal. Some files may already be gone. The agent and its branch were kept. Check the folder and its Git registration, or choose Leave files.';
+const removalUnverified = 'Clubhouse moved the agent folder to the Trash but could not check that nothing is left at its path. The agent and its branch were kept. Check that path, then try again, or choose Leave files.';
 
 /** Retain the authority error and any data the caller uses to classify it. */
 function withRemovalProgress(error: unknown, progress: string): never {
@@ -753,7 +758,7 @@ export async function assertAgentFolderRemovalReady(
   projectPath: string, agent: DurableAgentConfig, alsoDeletedBranches: string[] = [],
 ): Promise<void> {
   const worktreePath = agent.worktreePath;
-  if (!worktreePath) return;
+  if (!worktreePath || isFolderLink(worktreePath) || personMovesFolder(agent)) return;
   const kind = await agentFolderKind(projectPath, agent);
   if (kind === 'git') {
     if (agent.creation?.cleanupPending) throw new FolderInspectionRefusal(interruptedCheckoutReview);
@@ -780,6 +785,10 @@ export async function assertAgentFolderRemovalReady(
 export async function removeAgentWorktree(
   projectPath: string, agent: DurableAgentConfig, admitted?: AgentFolderWitness | null,
 ): Promise<DeleteResult['branch']> {
+  // A link put in the folder's place is all that goes, whoever asked: nothing behind it is touched.
+  if (!admitted && agent.worktreePath && isFolderLink(agent.worktreePath)) return removeLink(projectPath, agent);
+  const removal = personMovesFolder(agent);
+  if (removal) return removeForPerson(projectPath, agent, removal);
   const kind = await agentFolderKind(projectPath, agent).catch(async (error: unknown) => {
     // An invalid Git link may be the first symptom of a replaced folder.
     // Keep the earlier witness authoritative when reporting the refusal.
@@ -794,7 +803,7 @@ export async function removeAgentWorktree(
   }
   const plain = admitted && 'plainIdentity' in admitted ? admitted : undefined;
   if ((plain && kind !== 'plain') || (admitted === null && kind === 'plain')) {
-    throw new FolderInspectionRefusal('The agent folder changed during review. Review it again or choose Leave files.');
+    throw new FolderInspectionRefusal(FOLDER_CHANGED);
   }
   const plainIdentity = plain?.plainIdentity ?? (kind === 'plain' ? agentFolderIdentity(agent.worktreePath!) : undefined);
   const witness = admitted && 'identity' in admitted ? admitted
@@ -807,6 +816,51 @@ export async function removeAgentWorktree(
   }
 }
 
+const folderHome = (projectPath: string, agent: DurableAgentConfig): FolderHome => agent.controllerHelper
+  ? { root: getBaseDirPath(), within: path.dirname(getControllerHelperWorktreePath(agent.id)) }
+  : projectFolderHome(projectPath);
+
+async function removeLink(projectPath: string, agent: DurableAgentConfig): Promise<DeleteResult['branch']> {
+  await assertDeleteReview(projectPath, agent.id);
+  if (!await removeFolderLink(folderHome(projectPath, agent), agent.worktreePath!, noteDeleteReviewEffect)) throw new FolderInspectionRefusal(FOLDER_CHANGED);
+  noteDeleteReviewProgress('checkout');
+  noteFolder(LINK_ONLY);
+  return agent.branch ? { status: 'kept', reason: 'only a link was removed' } : undefined;
+}
+
+/** The delete a person confirmed, when this agent's folder is there to remove. */
+function personMovesFolder(agent: DurableAgentConfig): FolderRemoval | undefined {
+  const removal = folderRemoval.getStore();
+  if (removal?.person?.agentId !== agent.id || !agent.worktreePath || agent.controllerHelper) return;
+  return lstatSync(agent.worktreePath, { throwIfNoEntry: false }) ? removal : undefined;
+}
+
+async function removeForPerson(projectPath: string, agent: DurableAgentConfig, removal: FolderRemoval): Promise<DeleteResult['branch']> {
+  await assertDeleteReview(projectPath, agent.id);
+  // Only to drop what was recorded about the files once the folder is gone.
+  const witness = await witnessWorktree(agent.worktreePath!).catch((): null => null);
+  const permanent = !!removal.person!.erase;
+  const { worktree, keptNote, recordLeft, commitWarning } = await removeAgentFolder(projectPath, agent.worktreePath!, {
+    home: projectFolderHome(projectPath),
+    permanent,
+    confirmed: true,
+    authorize: () => {
+      assertHandoffControlAuthority();
+      assertRemoteManagementAuthority();
+      noteDeleteReviewEffect();
+    },
+  });
+  noteDeleteReviewProgress('checkout');
+  noteFolder(`${permanent ? 'Its folder was permanently deleted.' : TRASHED}${keptNote}${commitWarning ? ` ${commitWarning}` : ''}`, { act: recordLeft || !!commitWarning });
+  await forgetDeliveredFiles(witness);
+  if (!agent.branch) return;
+  if (!worktree) return { status: 'kept', reason: 'its folder was not a Git worktree' };
+  let outcome: DeleteResult['branch'];
+  await deleteAgentBranch(projectPath, agent, value => { outcome = value; }, undefined,
+    { missing: false, beforeDelete: assertDeleteReviewCurrent });
+  return outcome;
+}
+
 async function removeAgentWorktreeFiles(
   projectPath: string, agent: DurableAgentConfig, witness: WorktreeWitness | null, kind: 'plain' | 'git' | 'missing',
   plainIdentity: string | undefined,
@@ -816,7 +870,7 @@ async function removeAgentWorktreeFiles(
   const agentId = agent.id;
   const stillHere = () => orIfMissing(fsp.lstat(worktreePath), null).catch((error: unknown) => {
     if (kind === 'missing') missingRemovalFailure(agentId, error);
-    throw new FolderInspectionRefusal(gitRemovalUnverified);
+    throw new FolderInspectionRefusal(removalUnverified);
   });
   if (kind === 'missing' && !agent.branch) {
     if (await stillHere()) throw new FolderInspectionRefusal(reappearedReview);
@@ -894,46 +948,42 @@ async function removeAgentWorktreeFiles(
     if (confirmed !== 'git' || !checkout) throw new FolderInspectionRefusal(WORKTREE_CHANGED);
     const pinned = checkout;
     await assertSameWorktree(witness, worktreePath);
-    let submitted = false;
     try {
       await stepUnderFlow('clubhouse.git.worktree_remove', async () => {
         if (reviewed) {
           await checkDeleteReviewCheckout(projectPath, agentId, pinned, () => assertDeleteReview(projectPath, agentId));
         }
-        // One --force still honors locks. Otherwise Git checks for changes, including untracked files.
-        const args = deleteReviewForceAllowed()
-          ? ['worktree', 'remove', '--force', '--', worktreePath]
-          : ['-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', '--', worktreePath];
-        pinned.assertCurrent();
-        noteDeleteReviewEffect();
-        // The synchronous observer can run code before Git sees the path.
-        pinned.assertCurrent();
-        if (patch) patch.removalAttempted = true;
-        submitted = true;
-        await execGitFileAsync(args, gitRoot);
+        if (!deleteReviewForceAllowed() && await holdsUnsaved(worktreePath)) throw new FolderInspectionRefusal(unsavedReview);
+        // Always to the Trash, never erased by Git: a file saved after the checks goes along with the rest.
+        const { keptNote, recordLeft } = await removeAgentFolder(gitRoot, worktreePath, {
+          home: folderHome(projectPath, agent),
+          permanent: false,
+          confirmed: false,
+          authorize: () => {
+            assertHandoffControlAuthority();
+            assertRemoteManagementAuthority();
+            pinned.assertCurrent();
+            noteDeleteReviewEffect();
+            // The synchronous observer can run code before the folder is moved.
+            pinned.assertCurrent();
+            if (patch) patch.removalAttempted = true;
+          },
+        });
+        noteFolder(`${TRASHED}${keptNote}`, { act: recordLeft });
         noteDeleteReviewProgress('checkout');
       });
     } catch (error) {
-      if (!submitted) throw error;
-      // Git may already have removed files by the time authority lapses.
-      try {
-        assertHandoffControlAuthority();
-        assertRemoteManagementAuthority();
-      } catch (refusal) {
-        withRemovalProgress(refusal, GIT_REMOVAL_RECOVERY);
-      }
-      // Git's refusal is final for this attempt: the branch and record stay. Its text names paths.
-      const code = (error as { code?: unknown } | null)?.code;
-      appLog('core:agent-config', 'warn', 'Git did not remove an agent worktree', { meta: { agentId, code } });
-      throw new FolderInspectionRefusal(gitRemovalRefused);
+      // The Trash would not take it. Nothing is erased: the folder stays, listed as a leftover once its agent is
+      // gone. A controller helper's folder is in no list, so its agent stays too, as one being saved as a patch does.
+      if (!(error instanceof TrashFailedError) || agent.controllerHelper || patch) throw error;
+      noteFolder(LEFT_IN_PLACE, { kept: true });
+      return agent.branch ? { status: 'kept', reason: 'its folder was kept' } : undefined;
     }
   }
 
   // A linked checkout is never deleted by hand: what is still here, left behind or put there since, needs review.
   if (await stillHere()) {
-    throw new FolderInspectionRefusal(kind === 'missing'
-      ? reappearedReview
-      : 'The worktree still exists after removal. Some files may already be gone. Review its contents before retrying, or choose Leave files.');
+    throw new FolderInspectionRefusal(kind === 'missing' ? reappearedReview : REAPPEARED);
   }
   if (patch) patch.worktreeRemoved = true;
 
@@ -1028,7 +1078,7 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
   const agent = agentsById.get(agentId);
   if (agent && hasUnverifiedHelperTarget(agent)) {
     return { isValid: !!agent.worktreePath, branch: agent.branch || '', uncommittedFiles: [], unpushedCommits: [],
-      hasRemote: false, checkError: INTERRUPTED_HELPER_TARGET };
+      hasRemote: false, checkError: INTERRUPTED_HELPER_TARGET, blocked: true };
   }
   // Non-worktree agents have no worktree to inspect
   if (!agent?.worktreePath) {
@@ -1049,6 +1099,8 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
     return { isValid: true, ...nothing, checkError };
   };
   const gitRoot = agent.controllerHelper && agent.targetProjectPath ? agent.targetProjectPath : projectPath;
+  // Removing a link loses nothing behind it.
+  if (isFolderLink(wt)) return { ...nothing, isValid: true, folderIsLink: true };
   try {
     const kind = await agentFolderKind(projectPath, agent);
     if (kind === 'plain') {
@@ -1060,6 +1112,7 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
           path: plainFolderDisplayName(name), status: '??', staged: false,
         })),
         ...(problem && { checkError: problem }),
+        ...(!review.complete && { unlisted: true as const }),
       };
     }
     if (kind === 'git' && agent.creation?.cleanupPending) {
@@ -1086,12 +1139,16 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
   }
 
   // Clubhouse's own config in the worktree is not the agent's work.
-  const [statusResult, commitsResult] = await Promise.allSettled([
+  const [statusResult, commitsResult, operationResult, nestedResult] = await Promise.allSettled([
     uncommittedChanges(wt),
     commitsLostWith(agent, wt, true, alsoDeletedBranches),
+    (async () => unfinishedGitOperation(wt))(),
+    nestedWorkAtRisk(gitRoot, wt),
   ]);
   if (statusResult.status === 'rejected') return couldNotCheck("couldn't read its uncommitted files", statusResult.reason);
   if (commitsResult.status === 'rejected') return couldNotCheck("couldn't list the commits deleting it would lose", commitsResult.reason);
+  if (operationResult.status === 'rejected') return couldNotCheck("couldn't check for an unfinished Git operation", operationResult.reason);
+  if (nestedResult.status === 'rejected') return couldNotCheck("couldn't check the other Git worktrees inside it", nestedResult.reason);
   if (!commitsResult.value) return { isValid: false, ...nothing };
 
   return {
@@ -1099,6 +1156,8 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
     branch,
     uncommittedFiles: statusResult.value.map(toGitStatusFile),
     unpushedCommits: commitsResult.value.commits,
+    ...(operationResult.value && { unfinished: operationResult.value }),
+    ...(nestedResult.value.length > 0 && { nested: nestedResult.value }),
     hasRemote: commitsResult.value.hasRemote,
   };
 }

@@ -36,6 +36,7 @@ import {
   noteDeleteReviewEffect, noteDeleteReviewProgress, reviewedDeleteMessage,
 } from './delete-review-guard';
 import * as agentConfig from './agent-config';
+import { folderRemoval, type FolderRemoval } from './agent-folder-removal';
 import { FolderInspectionRefusal, hasUnverifiedHelperTarget, INTERRUPTED_HELPER_TARGET } from './agent-errors';
 import { agentRegistry, type AgentRegistration } from './agent-registry';
 import { isAgentRunning, killAgent } from './agent-system';
@@ -44,8 +45,12 @@ import { listHelpersEverywhere } from './helper-index';
 import { settleHelpers, withAgentLock } from './orchestration-policy';
 import * as dispatcher from './dispatcher/dispatcher-service';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
+import { postNotice } from './one-time-notices';
 import { isCrossProjectEnabled, isOrchestrationEnabled, orchestrationControl, setOrchestrationEnabled } from './clubhouse-mcp/orchestration-gate';
 import { tel, withErrorType } from '../telemetry/facade';
+import { errorText } from '../../shared/error-text';
+import { worktreeHasWork } from '../../shared/helper-work-summary';
 import { ATTR } from '../../shared/telemetry/attributes';
 import type { AgentDeleteMode, AgentDeleteResult, DeleteResult, HelperCascadeResult, HelperDeleteChoice, WorktreeStatus } from '../../shared/types';
 import { SavePatchError, savePatchRefusal } from './save-patch-before-delete';
@@ -53,7 +58,7 @@ import { pathKey, samePath } from '../util/same-path';
 
 export type { AgentDeleteMode, AgentDeleteResult };
 
-export const AGENT_DELETE_MODES: readonly AgentDeleteMode[] = ['commit-push', 'cleanup-branch', 'save-patch', 'force', 'unregister'];
+export const AGENT_DELETE_MODES: readonly AgentDeleteMode[] = ['commit-push', 'cleanup-branch', 'save-patch', 'force', 'unregister', 'trash', 'erase'];
 
 export function isAgentDeleteMode(value: unknown): value is AgentDeleteMode {
   return (AGENT_DELETE_MODES as readonly unknown[]).includes(value);
@@ -113,7 +118,7 @@ const QUICK_AGENT_LOCATION_UNVERIFIED = "Clubhouse couldn't confirm where a quic
 const QUICK_STOP_UNVERIFIED = "Clubhouse couldn't verify that it can stop a quick agent in this worktree. Stop the quick agent before removing the worktree, or choose Leave files.";
 const QUICK_STOP_CHANGED = "A quick agent's session or working folder changed while preparing to stop it. Review again or choose Leave files.";
 
-export class QuickAgentInWorktreeError extends Error {
+export class QuickAgentInWorktreeError extends FolderInspectionRefusal {
   constructor() { super(QUICK_AGENT_IN_WORKTREE); }
 }
 
@@ -157,6 +162,8 @@ const MODE_ATTR: Record<AgentDeleteMode, Parameters<typeof ATTR.deleteMode>[0]> 
   'save-patch': 'save_patch',
   force: 'force',
   unregister: 'unregister',
+  trash: 'force',
+  erase: 'force',
 };
 
 /**
@@ -173,11 +180,13 @@ export function isDeleteRefusal(result: AgentDeleteResult): boolean {
 
 /** Modes that remove the worktree with whatever is in it. */
 function losesWorktree(mode: AgentDeleteMode): boolean {
-  return mode === 'force';
+  return mode === 'force' || mode === 'trash' || mode === 'erase';
 }
 
-function worktreeHasWork(status: WorktreeStatus): boolean {
-  return status.uncommittedFiles.length > 0 || status.unpushedCommits.length > 0;
+/** A delete a person confirmed: the folder is moved to the Trash, or erased after the Trash would not take it. */
+function removalFor(agentId: string, mode: AgentDeleteMode): FolderRemoval | undefined {
+  if (mode === 'trash') return { person: { agentId } };
+  if (mode === 'erase') return { person: { agentId, erase: true } };
 }
 
 export async function deleteAgent(projectPath: string, agentId: string, request: AgentDeleteRequest): Promise<AgentDeleteResult> {
@@ -186,9 +195,11 @@ export async function deleteAgent(projectPath: string, agentId: string, request:
   if (dispatcher.isDispatcherPath(projectPath) || dispatcher.isDispatcherIdentityAgentId(agentId)) {
     return { ok: false, message: 'The Dispatcher can\'t be deleted.' };
   }
-  return tel.flow('clubhouse.agent.delete', { attrs: [ATTR.deleteMode(MODE_ATTR[request.mode])] },
+  const run = () => tel.flow('clubhouse.agent.delete', { attrs: [ATTR.deleteMode(MODE_ATTR[request.mode])] },
     () => withErrorType('delete_failed', () => withAgentLock(projectPath, agentId, () => deleteLocked(projectPath, agentId, request))),
     { classify: (r) => (r.ok ? 'ok' : isDeleteRefusal(r) ? { outcome: 'skipped' } : { error: 'delete_failed' }) });
+  const removal = removalFor(agentId, request.mode);
+  return removal ? folderRemoval.run(removal, run) : run();
 }
 
 /** Its orchestration gate as it is, to close while helpers settle and open again if the agent stays. */
@@ -271,8 +282,10 @@ async function deleteLocked(projectPath: string, agentId: string, request: Agent
           if (!reviewed || isQuickAgentRefusal(err)) throw err;
           return { ok: false, message: reviewedDeleteMessage(err), ...stopped };
         }
+        const folderNotes = [cascade.folderNotes, again.folderNotes].filter(Boolean).join(' ');
         cascade = {
           ...again,
+          ...(folderNotes && { folderNotes }),
           helperIds: [...(cascade.helperIds ?? []), ...(again.helperIds ?? [])],
           ...((cascade.disposedAgents || again.disposedAgents) && { disposedAgents: [...(cascade.disposedAgents ?? []), ...(again.disposedAgents ?? [])] }),
         };
@@ -403,7 +416,18 @@ async function deleteLocked(projectPath: string, agentId: string, request: Agent
     deleted = result.ok;
     return { ...result, ...(result.ok && { deleted: true }), ...stopped };
   } catch (err) {
-    if (!isQuickAgentRefusal(err)) throw err;
+    if (!isQuickAgentRefusal(err)) {
+      const helperNotes = stopped.helpers?.folderNotes;
+      if (!helperNotes) throw err;
+      // Helpers are gone by now, with something left of them, and a thrown error can't say so.
+      if (err instanceof RemoteManagementAuthorityError) {
+        // Its caller may not be told any more, so this computer is.
+        postNotice({ id: `helpers-deleted:${agentId}:${Date.now()}`, text: `${agent.name} was not deleted, but some of its helpers were. ${helperNotes}`, kind: 'error', once: false, mainOnly: true, sticky: true });
+        throw err;
+      }
+      logFailure('core:agent-config', 'Agent delete failed after its helpers were deleted', err, { agentId }, 'error');
+      return { ok: false, message: errorText(err), ...stopped };
+    }
     // telemetry-exempt: the refusal and any completed helper settlement are in the receipt.
     return { ok: false, message: err.message, ...stopped };
   } finally {
@@ -433,7 +457,9 @@ async function deleteInMode(projectPath: string, agentId: string, request: Agent
     case 'cleanup-branch': result = await agentConfig.deleteWithCleanupBranch(projectPath, agentId); break;
     case 'save-patch': result = patch ? await patch.run(() => agentConfig.deleteSaveAsPatch(projectPath, agentId, request.savePath!))
       : await agentConfig.deleteSaveAsPatch(projectPath, agentId, request.savePath!); break;
-    case 'force': result = await agentConfig.deleteForce(projectPath, agentId); break;
+    case 'force':
+    case 'trash':
+    case 'erase': result = await agentConfig.deleteForce(projectPath, agentId); break;
     case 'unregister': result = await agentConfig.deleteUnregister(projectPath, agentId); break;
   }
   return result;

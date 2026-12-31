@@ -8,9 +8,10 @@
  * - dispose_helper always runs the delete status checks (#2241). If work would
  *   be lost it changes nothing and returns the facts as a held result, and the
  *   orchestrator decides. `force` overrides uncommitted and unpushed work, but
- *   never a check that couldn't run or a creation another window owns. Under
- *   the "ask-everything" control level nothing is disposed here: the request
- *   goes to the user (force is refused).
+ *   never a check that couldn't run or a creation another window owns. The
+ *   folder always goes to the Trash whole, never erased. Under the
+ *   "ask-everything" control level nothing is disposed here: the request goes
+ *   to the user (force is refused).
  *
  * Disposing stops the helper, removes its worktree folder and its local
  * branch (only a branch Clubhouse created and that has not moved, see
@@ -50,7 +51,7 @@ import {
   type HelperDisposeRequest,
   type HelperHandoffHow,
 } from '../../../../shared/types';
-import { formatLandedProofNote } from '../../../../shared/helper-work-summary';
+import { formatLandedProofNote, wouldLoseWork } from '../../../../shared/helper-work-summary';
 import { errorText } from '../../../../shared/error-text';
 import { HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS, HELPER_VERDICTS, type HelperVerdict } from '../../../../shared/helper-evals';
 
@@ -97,6 +98,8 @@ interface DisposeFacts {
   unpushedCommits: number;
   /** Up to 10 unpushed commits causing `unpushedCommits > 0` (#5883). */
   unpushedCommitDetails?: HelperDisposeChecks['unpushedCommits'];
+  /** A Git operation left unfinished, which can hold changes the counts don't show. */
+  unfinishedGitOperation?: HelperDisposeChecks['unfinished'];
   unmergedCommits: number | null;
   /** Short name of the base branch `unmergedCommits` was compared against (#5883). */
   unmergedBase?: string;
@@ -105,6 +108,8 @@ interface DisposeFacts {
   errors: string[];
   /** Temporary worktrees with work. Disposing never removes them. */
   scratchWorktrees?: HelperDisposeChecks['scratch'];
+  /** Other Git worktrees with work inside the helper's folder. They go with it. */
+  nestedWorktrees?: HelperDisposeChecks['nested'];
 }
 
 /** The facts from `checks`, plus the uncommitted paths while the worktree is still there. */
@@ -113,11 +118,13 @@ async function factsFor(projectPath: string, helperId: string, checks: HelperDis
     uncommittedFiles: checks.dirty,
     unpushedCommits: checks.unpushed,
     ...(checks.unpushedCommits && checks.unpushedCommits.length > 0 && { unpushedCommitDetails: checks.unpushedCommits }),
+    ...(checks.unfinished && { unfinishedGitOperation: checks.unfinished }),
     unmergedCommits: checks.unmerged,
     ...(checks.unmergedBase && { unmergedBase: checks.unmergedBase }),
     ...(checks.landedProof && { landedProof: checks.landedProof }),
     errors: checks.error ? [checks.error] : [],
     ...(checks.scratch && { scratchWorktrees: checks.scratch }),
+    ...(checks.nested && { nestedWorktrees: checks.nested }),
   };
   if (listPaths && checks.dirty > 0) {
     try {
@@ -133,7 +140,7 @@ async function factsFor(projectPath: string, helperId: string, checks: HelperDis
 }
 
 function workAtRisk(checks: HelperDisposeChecks): boolean {
-  return checks.dirty > 0 || checks.unpushed > 0;
+  return wouldLoseWork(checks);
 }
 
 /**
@@ -392,7 +399,7 @@ async function disposeLocked(homePath: string, callerId: string, ref: string, fo
       helper: who,
       forced,
       ...(await factsFor(helperPath, helper.id, final, false)),
-      message: `${helper.name} was ${wasRunning ? 'stopped and ' : ''}disposed. Its worktree folder and local branch are gone; any pushed remote branch was kept.`
+      message: `${helper.name} was ${wasRunning ? 'stopped and ' : ''}disposed. ${result.folderNote ?? 'Its worktree folder is gone.'} Any pushed remote branch was kept.`
         + (final.landedProof ? ` ${formatLandedProofNote(final.landedProof)}` : '')
         + (final.scratch ? ` Temporary worktrees with work were kept: ${final.scratch.map((entry) => entry.path).join(', ')}.` : ''),
     });
@@ -434,6 +441,8 @@ export function registerHelperDisposeTools(): void {
         'unpushed commits and unmerged commits. If work would be lost, nothing changes and the result ' +
         'has status "held" with the facts; decide whether to save the work, ask the user, or call ' +
         'again with force: true. force overrides lost work, never a check that couldn\'t run. ' +
+        'Its folder is moved to the Trash whole, files Git ignores included, and never erased; if it can\'t be moved, it is kept. ' +
+        'A checked-out commit that is on no branch is kept, with its history, on a clubhouse-kept branch. ' +
         'If the user asked to approve everything, the request goes to the user and force is refused.',
       inputSchema: objectSchema({
         helper: stringField('The helper\'s agent id or name. Only your own direct helpers.'),

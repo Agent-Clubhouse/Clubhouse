@@ -12,23 +12,25 @@ export interface Toast {
   action?: ToastAction;
   /** Distinguish operations whose messages match but whose actions target different agents. */
   dedupeKey?: string;
+  /** Stays until dismissed, for something the person has to act on. */
+  sticky?: true;
 }
 
 interface ToastStoreState {
   toasts: Toast[];
-  addToast: (message: string, type: Toast['type'], action?: ToastAction, dedupeKey?: string) => void;
+  addToast: (message: string, type: Toast['type'], action?: ToastAction, dedupeKey?: string, sticky?: true) => void;
   removeToast: (id: string) => void;
 }
 
 export const useToastStore = create<ToastStoreState>((set) => ({
   toasts: [],
-  addToast: (message, type, action, dedupeKey) => {
+  addToast: (message, type, action, dedupeKey, sticky) => {
     set((s) => {
       if (s.toasts.some((t) => dedupeKey !== undefined
         ? t.dedupeKey === dedupeKey
         : t.dedupeKey === undefined && t.message === message && t.type === type)) return s;
       const id = crypto.randomUUID();
-      return { toasts: [...s.toasts, { id, message, type, ...(action && { action }), ...(dedupeKey !== undefined && { dedupeKey }) }] };
+      return { toasts: [...s.toasts, { id, message, type, ...(action && { action }), ...(dedupeKey !== undefined && { dedupeKey }), ...(sticky && { sticky }) }] };
     });
   },
   removeToast: (id) => {

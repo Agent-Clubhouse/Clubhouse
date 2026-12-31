@@ -121,7 +121,28 @@ function readGitPointer(file: string, expected: FolderStat): Buffer {
   }
 }
 
+/** Windows contacts another computer just to look at a path like `\\server\share`. */
+export const isNetworkPath = (file: string, platform: NodeJS.Platform = process.platform) => platform === 'win32' && /^[\\/]{2}/.test(file);
+
 const gitLinkTarget = (text: string) => /^gitdir: ([^\r\n]+)\r?\n?$/.exec(text)?.[1] ?? '';
+
+/**
+ * The Git directory a folder's `.git` file names, read without following a link. It is only a claim: verify it before
+ * use. A folder on this computer can't name one on another.
+ */
+export function claimedGitDir(folder: string): string | undefined {
+  const marker = path.join(folder, '.git');
+  try {
+    const stat = directoryStat(marker);
+    const target = stat?.isFile() && gitLinkTarget(readGitPointer(marker, stat).toString('utf8'));
+    const claimed = target ? path.resolve(folder, target) : undefined;
+    return claimed && isNetworkPath(claimed) && !isNetworkPath(folder) ? undefined : claimed;
+  } catch {
+    // telemetry-exempt: an unreadable link names nothing.
+    return undefined;
+  }
+}
+
 const gitPointerDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const directoryIdentity = (stat: FolderStat) => `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
 
@@ -301,7 +322,7 @@ async function inspectFolderKind(
   }
   const assertUnlocked = () => {
     if (directoryStat(path.join(gitDir, 'locked'))) {
-      throw new FolderInspectionRefusal('The locked worktree was preserved. Review its lock in Git before retrying, or choose Leave files.');
+      throw new FolderInspectionRefusal('This worktree is locked in Git, so it was preserved. Check why, then run "git worktree unlock" with its folder and try again, or choose Leave files.');
     }
   };
   assertUnlocked();
@@ -363,6 +384,11 @@ async function inspectAgentFolder(root: string, budget = folderWalkBudget(), inc
         const name = prefix + entry.name;
         const full = path.join(storage!.resolve(dir), entry.name);
         const stat = await fsp.lstat(full, { bigint: true });
+        if (!descend && stat.isSymbolicLink()) {
+          // Listed by itself. Nothing behind it is looked at, so it leaves nothing unknown.
+          entries.push({ name, kind: 'unsafe', stat });
+          continue;
+        }
         if (stat.dev !== device || stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory())) {
           entries.push({ name, kind: 'unsafe', stat });
           scan.outcome = 'unknown';
@@ -665,6 +691,11 @@ export async function reviewUntrackedAgentFolders(
         complete = false;
       }
       verified.push(row);
+    }
+    // A link where an agent's folder was. No agent uses the name, or reading the tracked folders would have failed.
+    for (const { name, stat } of after.entries) {
+      const used = [root, physicalRoot].some(parent => latest.paths.has(path.join(parent, name)));
+      if (stat.isSymbolicLink() && !used) verified.push({ name, bytes: null, link: true });
     }
     if (!sameInventoryRoot(latest.root, storage.read(root))) {
       return { rows: [], complete: false };

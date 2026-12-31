@@ -35,6 +35,7 @@ vi.mock('./dispatcher/dispatcher-service', () => ({
   isDispatcherIdentityAgentId: (id: string) => id === 'disp',
 }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+vi.mock('./one-time-notices', () => ({ postNotice: vi.fn() }));
 const gate = vi.hoisted(() => ({ open: new Map<string, { crossProject: boolean; control?: string }>() }));
 vi.mock('./clubhouse-mcp/orchestration-gate', () => ({
   isOrchestrationEnabled: (id: string) => gate.open.has(id),
@@ -52,6 +53,7 @@ import { isAgentRunning, killAgent } from './agent-system';
 import { assertDeleteReview, assertDeleteReviewCurrent, withDeleteReview, type DeleteReviewProgress } from './delete-review-guard';
 import { listHelpersEverywhere } from './helper-index';
 import { appLog } from './log-service';
+import { postNotice } from './one-time-notices';
 import { settleHelpers } from './orchestration-policy';
 import { AGENT_DELETE_MODES, assertNoQuickAgentsIn, deleteAgent, isDeleteRefusal, QuickAgentInWorktreeError } from './agent-delete';
 import { RemoteManagementAuthorityError } from './remote-management-authority';
@@ -410,6 +412,13 @@ describe('deleteAgent (#3182)', () => {
       expect(agentConfig.deleteForce).toHaveBeenCalled();
     });
 
+    it.each(['trash', 'erase'] as const)('a person\'s %s delete goes through with unsaved work', async (mode) => {
+      vi.mocked(agentConfig.getWorktreeStatus).mockResolvedValue(dirty);
+      const result = await deleteAgent(PROJECT, 'orch', { mode, checkWorktree: true, forceWorktree: true });
+      expect(result.ok).toBe(true);
+      expect(agentConfig.deleteForce).toHaveBeenCalled();
+    });
+
     it('a check that couldn\'t run refuses even with forceWorktree', async () => {
       vi.mocked(agentConfig.getWorktreeStatus).mockResolvedValue({ ...clean, checkError: 'git couldn\'t read it: fatal: bad object' });
       const result = await deleteAgent(PROJECT, 'orch', { mode: 'force', checkWorktree: true, forceWorktree: true });
@@ -467,13 +476,45 @@ describe('deleteAgent (#3182)', () => {
         .mockResolvedValueOnce([{ projectPath: PROJECT, config: { id: 'h3', name: 'late', color: 'teal', createdAt: 'x', parentAgentId: 'orch' } }] as never)
         .mockResolvedValue([]);
       vi.mocked(settleHelpers)
-        .mockResolvedValueOnce({ ok: true, message: 'Deleted 2 helper(s)', helperIds: ['h1', 'h2'], disposedAgents: [{ projectPath: PROJECT, agentId: 'h1' }, { projectPath: '/other', agentId: 'h2' }] })
-        .mockResolvedValueOnce({ ok: true, message: 'Deleted 1 helper(s)', helperIds: ['h3'], disposedAgents: [{ projectPath: PROJECT, agentId: 'h3' }] });
+        .mockResolvedValueOnce({ ok: true, message: 'Deleted 2 helper(s)', helperIds: ['h1', 'h2'], disposedAgents: [{ projectPath: PROJECT, agentId: 'h1' }, { projectPath: '/other', agentId: 'h2' }], folderNotes: 'scout: kept.' })
+        .mockResolvedValueOnce({ ok: true, message: 'Deleted 1 helper(s)', helperIds: ['h3'], disposedAgents: [{ projectPath: PROJECT, agentId: 'h3' }], folderNotes: 'late: kept.' });
       const result = await deleteAgent(PROJECT, 'orch', { mode: 'force', helpers: 'dispose' });
       expect(settleHelpers).toHaveBeenCalledTimes(2);
       expect(result.helpers?.helperIds).toEqual(['h1', 'h2', 'h3']);
+      expect(result.helpers?.folderNotes).toBe('scout: kept. late: kept.');
       expect(result.helpers?.disposedAgents).toEqual([[PROJECT, 'h1'], ['/other', 'h2'], [PROJECT, 'h3']].map(([projectPath, agentId]) => ({ projectPath, agentId })));
       expect(result.ok).toBe(true);
+    });
+  });
+
+  describe('a failure after helpers with something left were deleted', () => {
+    const gone: HelperCascadeResult = { ok: true, message: 'Deleted 2 helper(s)', helperIds: ['h1', 'h2'], folderNotes: 'scout: Its folder was kept.' };
+    beforeEach(() => {
+      vi.mocked(postNotice).mockClear();
+      vi.mocked(listHelpersEverywhere).mockResolvedValueOnce(helperRows as never);
+    });
+
+    it('answers with the reason and the notes, instead of an error that has no room for them', async () => {
+      vi.mocked(settleHelpers).mockResolvedValueOnce(gone);
+      vi.mocked(agentConfig.deleteForce).mockRejectedValueOnce(new Error('EIO: disk'));
+      expect(await deleteAgent(PROJECT, 'orch', { mode: 'force', helpers: 'dispose' }))
+        .toMatchObject({ ok: false, message: 'EIO: disk', helpers: { helperIds: ['h1', 'h2'], folderNotes: 'scout: Its folder was kept.' } });
+      expect(postNotice).not.toHaveBeenCalled();
+    });
+
+    it('still throws when nothing is left of them', async () => {
+      vi.mocked(settleHelpers).mockResolvedValueOnce({ ...gone, folderNotes: undefined });
+      vi.mocked(agentConfig.deleteForce).mockRejectedValueOnce(new Error('EIO: disk'));
+      await expect(deleteAgent(PROJECT, 'orch', { mode: 'force', helpers: 'dispose' })).rejects.toThrow('EIO: disk');
+    });
+
+    it('still throws when the caller lost its access, and tells this computer', async () => {
+      vi.mocked(settleHelpers).mockResolvedValueOnce(gone);
+      vi.mocked(agentConfig.deleteForce).mockRejectedValueOnce(new RemoteManagementAuthorityError());
+      await expect(deleteAgent(PROJECT, 'orch', { mode: 'force', helpers: 'dispose' })).rejects.toBeInstanceOf(RemoteManagementAuthorityError);
+      expect(postNotice).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        text: 'Lead was not deleted, but some of its helpers were. scout: Its folder was kept.', kind: 'error', sticky: true, once: false,
+      }));
     });
   });
 
@@ -586,6 +627,8 @@ describe('physical quick-agent worktree paths', () => {
       registrations.set('quick_alias', { projectPath: OTHER, cwd });
 
       expect(() => assertNoQuickAgentsIn(recorded)).toThrow(QuickAgentInWorktreeError);
+      // So deleting a leftover folder answers with this message instead of failing.
+      expect(() => assertNoQuickAgentsIn(recorded)).toThrow(FolderInspectionRefusal);
       const result = await withDeleteReview(async () => {}, () => deleteAgent(project, 'orch', { mode: 'force', forceWorktree: true }));
       expect(result).toEqual({ ok: false, message: QUICK_IN_WORKTREE });
       expect(isDeleteRefusal(result)).toBe(true);

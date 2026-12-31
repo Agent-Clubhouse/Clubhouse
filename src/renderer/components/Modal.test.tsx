@@ -114,6 +114,8 @@ describe('Modal', () => {
     render(<Modal open onClose={vi.fn()} footer={<button>OK</button>}><span>content</span></Modal>);
     const footer = screen.getByRole('button', { name: 'OK' }).parentElement!;
     expect(footer.className).toContain('justify-end');
+    // Long button rows wrap on narrow windows instead of being cut off.
+    expect(footer.className).toContain('flex-wrap');
   });
 
   it('pads the body by default and not with padding="none"', () => {

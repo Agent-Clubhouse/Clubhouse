@@ -8,6 +8,7 @@ import { readAgents, readAgentsEntry, settleCreationRecovery, writeAgents } from
 import { activeCreations, creationInProgressResult, isCreationOwnedElsewhere, isDurableCreationActive, stopDurableCreation } from './agent-durable-creation';
 import { afterDeletion, helpersEnded, releaseForeignHelpersOf, releaseHelpersOf } from './agent-ending';
 import { execGitFileAsync } from './agent-git';
+import { TrashFailedError, withFolderNote, type FolderRemoval } from './agent-folder-removal';
 import { removeScratchWorktrees } from './agent-loss-checks';
 import { cleanAgentScratch } from './agent-scratch-cleanup';
 import { assertNotReviewed, prepareSaveAsPatch, savePatchFailure } from './agent-patch-delete';
@@ -149,6 +150,14 @@ async function worktreeToSave(projectPath: string, agentId: string): Promise<Del
   return { agent, wt };
 }
 
+/** The work is saved by now. Say where the folder went, and what Git still holds. */
+const withFolder = (message: string, folder: Omit<FolderRemoval, 'person'>) => ({
+  ok: true, message: folder.note ? `${message}. ${folder.note}` : message, ...folderFacts(folder),
+});
+
+const folderFacts = ({ note, kept, notice }: Omit<FolderRemoval, 'person'>): Partial<DeleteResult> =>
+  ({ ...(note && { folderNote: note }), ...(kept && { folderKept: true as const }), ...(notice && { notice }) });
+
 async function deleteCommitAndPushGuardedInner(projectPath: string, agentId: string): Promise<DeleteResult> {
   const target = await worktreeToSave(projectPath, agentId);
   if ('ok' in target) return target;
@@ -164,8 +173,8 @@ async function deleteCommitAndPushGuardedInner(projectPath: string, agentId: str
     return { ok: false, message: saveRefusedMessage(err.message || 'Failed to commit') };
   }
 
-  await deleteDurable(projectPath, agentId);
-  return { ok: true, message: savedDeleteMessage(saved) };
+  const folder = await withFolderNote(() => deleteDurable(projectPath, agentId));
+  return withFolder(savedDeleteMessage(saved), folder);
 }
 
 /**
@@ -239,8 +248,8 @@ async function deleteWithCleanupBranchGuardedInner(projectPath: string, agentId:
     return { ok: false, message: saveRefusedMessage(err.message || 'Failed to create cleanup branch', where) };
   }
 
-  await deleteDurable(projectPath, agentId);
-  return { ok: true, message: savedDeleteMessage(saved, cleanupBranch) };
+  const folder = await withFolderNote(() => deleteDurable(projectPath, agentId));
+  return withFolder(savedDeleteMessage(saved, cleanupBranch), folder);
 }
 
 async function deleteSaveAsPatchGuardedInner(projectPath: string, agentId: string, savePath: string): Promise<DeleteResult> {
@@ -253,9 +262,9 @@ async function deleteSaveAsPatchGuardedInner(projectPath: string, agentId: strin
     assertNotReviewed();
     if (scope.savePath !== savePath) throw new SavePatchError('patch_changed');
     let branch: DeleteResult['branch'];
-    await deleteDurable(projectPath, agentId, (value) => { branch = value; });
+    const folder = await withFolderNote(() => deleteDurable(projectPath, agentId, (value) => { branch = value; }));
     if (!scope.worktreeRemoved || !scope.recordRemoved) throw new SavePatchError('removal_not_observed');
-    return { ok: true, message: `Patch saved to ${savePath}`, ...(branch && { branch }) };
+    return { ...withFolder(`Patch saved to ${savePath}`, folder), ...(branch && { branch }) };
   } catch (error) {
     return savePatchFailure(error, scope);
   }
@@ -265,11 +274,13 @@ async function deleteForceGuardedInner(projectPath: string, agentId: string): Pr
   try {
     const agent = await getDurableConfig(projectPath, agentId);
     let branch: DeleteResult['branch'];
-    await deleteDurable(projectPath, agentId, (value) => { branch = value; }, true);
-    return { ok: true, message: agent?.worktreePath ? 'Deleted the agent and its worktree' : 'Deleted the agent', ...(branch && { branch }) };
+    const folder = await withFolderNote(() => deleteDurable(projectPath, agentId, (value) => { branch = value; }, true));
+    const done = folder.note ? `Deleted the agent. ${folder.note}` : agent?.worktreePath ? 'Deleted the agent and its worktree' : 'Deleted the agent';
+    return { ok: true, message: done, ...(branch && { branch }), ...folderFacts(folder) };
   } catch (err: any) {
     // telemetry-exempt: the caller receives a refusal, never raw diagnostics on a reviewed delete.
-    return { ok: false, message: hasDeleteReview() ? reviewedDeleteMessage(err) : err.message || 'Failed to force delete' };
+    return { ok: false, message: hasDeleteReview() ? reviewedDeleteMessage(err) : err.message || 'Failed to force delete',
+      ...(err instanceof TrashFailedError && { trashFailed: true as const }) };
   }
 }
 

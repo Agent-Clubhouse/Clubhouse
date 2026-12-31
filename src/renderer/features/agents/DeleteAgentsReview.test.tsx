@@ -10,7 +10,7 @@ it('explains that quick agents keep running and offers no automatic answer or su
   const paragraphs = Array.from(container.querySelectorAll(':scope > div > p')).map(value => value.textContent);
   expect(paragraphs).toEqual([
     'Allow approves all ready targets together. Refused targets stay. Clubhouse stops running agents selected for deletion. Quick agents keep running. Stop them before removing a worktree they use. This approval expires after 24 hours.',
-    'Ignored files and work inside untracked nested repositories are not checked and can be deleted even without force. Git can also omit edits hidden by skip-worktree or assume-unchanged flags from the work list. Their flags and contents are fingerprinted to detect later changes, but existing hidden edits are not listed.',
+    'Ignored files and work inside untracked nested repositories are not checked, so they can go to the Trash with the folder even without force. Git can also omit edits hidden by skip-worktree or assume-unchanged flags from the work list. Their flags and contents are fingerprinted to detect later changes, but existing hidden edits are not listed.',
   ]);
   const html = container.innerHTML; rerender(<DeleteAgentsReview review={structuredClone(review)} />); expect(container.innerHTML).toBe(html);
   expect(screen.queryByRole('button')).toBeNull(); expect(container.querySelector('time')).toBeNull();
@@ -54,4 +54,10 @@ it('labels uncommitted files hidden by Git skip-worktree or assume-unchanged in 
   render(<DeleteAgentsReview review={withHidden} />);
   expect(screen.getByText('local.env (M, hidden by Git: skip-worktree)')).toBeInTheDocument();
   expect(screen.getByText('dev.cfg (M, hidden by Git: assume-unchanged)')).toBeInTheDocument();
+});
+it('lists work in another Git worktree inside the folder', () => {
+  render(<DeleteAgentsReview review={{ items: [{ ...review.items[0], target: { ...review.items[0].target!, work: {
+    isValid: true, branch: 'original', hasRemote: true, unpushedCommits: [], uncommittedFiles: [], nested: [{ path: '.clubhouse/tmp', dirty: 0, unpushed: 1 }],
+  } } }] }} />);
+  expect(screen.getByText('The Git worktree inside it, .clubhouse/tmp, has 1 commit on no branch.')).toBeInTheDocument();
 });

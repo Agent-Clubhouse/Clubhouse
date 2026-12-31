@@ -719,6 +719,24 @@ describe('agent-loss-checks', () => {
       expect(dirtyOnlyChecks.scratch).toEqual([{ path: dirtyOnlyScratch, dirty: 1, unpushed: 0 }]);
     });
 
+    it('counts a scratch worktree with an unfinished Git operation as work, and keeps it', async () => {
+      const root = mkTempDir('alc-scratch-unfinished-');
+      const { repo } = cloneSeedWithOrigin(root);
+      const wt = path.join(root, 'agent-wt');
+      git(repo, 'worktree', 'add', '-q', '-b', 'agent/s3', wt);
+      const agent = makeAgent({ id: 'helper_s3', branch: 'agent/s3', worktreePath: wt });
+      const scratch = path.join(agentScratchDir(agent.id)!, 'bisecting');
+      fs.mkdirSync(path.dirname(scratch), { recursive: true });
+      git(repo, 'worktree', 'add', '-q', '-b', 'tmp/bisecting', scratch);
+      git(scratch, 'bisect', 'start');
+
+      expect(await workLostWith(repo, agent, undefined, [])).toMatchObject({
+        dirty: 0, unpushed: 0, unfinished: 'bisect', scratch: [{ path: scratch, dirty: 0, unpushed: 0, unfinished: 'bisect' }],
+      });
+      await removeScratchWorktrees(repo, agent);
+      expect(fs.existsSync(scratch)).toBe(true);
+    });
+
     it('checks deleted, corrupt, no-remote, and unsafe-id scratch worktrees safely', async () => {
       const root = mkTempDir('alc-scratch-edge-');
       const { repo } = cloneSeedWithOrigin(root);

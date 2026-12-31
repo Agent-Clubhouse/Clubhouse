@@ -119,7 +119,7 @@ export async function deleteReviewFingerprint(config: DurableAgentConfig, work?:
       submission.mismatch ||= submission.evidence !== witness?.evidence;
     }
   };
-  if (!config.worktreePath || !work?.isValid || work.worktreeMissing || work.checkError) {
+  if (!config.worktreePath || !work?.isValid || work.worktreeMissing || work.checkError || work.folderIsLink) {
     observe();
     return hash.digest('hex');
   }

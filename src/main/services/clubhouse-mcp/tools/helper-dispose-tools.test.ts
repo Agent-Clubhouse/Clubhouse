@@ -190,6 +190,14 @@ describe('gating', () => {
   });
 });
 
+describe('what the tools say happens to a folder', () => {
+  it('is that it goes to the Trash whole, also when it is clean', () => {
+    const about = getScopedToolList('orch').find((t) => t.name === 'dispose_helper')?.description ?? '';
+    expect(about).toContain('Its folder is moved to the Trash whole, files Git ignores included, and never erased');
+    expect(about).not.toMatch(/erased along with/);
+  });
+});
+
 describe('dispose_helper', () => {
   it('disposes a clean helper: stops it first, then refreshes the rail', async () => {
     mocks.running.add('helper');
@@ -236,6 +244,13 @@ describe('dispose_helper', () => {
       errors: [],
     });
     expect(mocks.killAgent).not.toHaveBeenCalled();
+    expect(mocks.disposeHelper).not.toHaveBeenCalled();
+  });
+
+  it('holds a helper whose only work is an unfinished Git operation, and names it', async () => {
+    mocks.checks.set('helper', { dirty: 0, unpushed: 0, unmerged: 0, unfinished: 'rebase' });
+    const { json } = await call('dispose_helper', { helper: 'helper' });
+    expect(json).toMatchObject({ status: 'held', reason: 'work-at-risk', canForce: true, unfinishedGitOperation: 'rebase' });
     expect(mocks.disposeHelper).not.toHaveBeenCalled();
   });
 

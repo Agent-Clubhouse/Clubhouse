@@ -553,7 +553,7 @@ describe('delete_agents prepare validation, resolution, cascades, and worktree s
     env.worktreeStatus.mockImplementation(async (_project, id) => {
       if (id === 'a2') return cleanWork({ uncommittedFiles: [dirtyFile('dirty.ts')] });
       if (id === 'a3') return cleanWork({ checkError: 'git index corrupt' });
-      if (id === 'h1') return cleanWork({ unpushedCommits: [unpushedCommit('abc1234567')] });
+      if (id === 'h1') return cleanWork({ unpushedCommits: [unpushedCommit('abc1234567')], nested: [{ path: '.clubhouse/tmp', dirty: 0, unpushed: 1 }] });
       return cleanWork();
     });
 
@@ -568,6 +568,7 @@ describe('delete_agents prepare validation, resolution, cascades, and worktree s
     const rows = body.items as Array<{ status: string; reason?: string }>;
     expect(rows[0].status).toBe('refused');
     expect(rows[0].reason).toContain('uncommitted or unpushed work');
+    expect(rows[0].reason).toContain('The Git worktree inside it, .clubhouse/tmp, has 1 commit on no branch. Keep its files or');
     expect(rows[1].status).toBe('ready');
     expect(rows[2].status).toBe('refused');
     expect(rows[2].reason).toContain('could not be checked');
@@ -576,6 +577,14 @@ describe('delete_agents prepare validation, resolution, cascades, and worktree s
     const secondPassA2 = env.worktreeStatus.mock.calls.filter((c) => c[1] === 'a2' && (c[2]?.length ?? 0) > 0);
     expect(secondPassA2.length).toBe(1);
     expect(secondPassA2[0][2]).toEqual(expect.arrayContaining(['b1', 'hb1', 'b2', 'b3']));
+  });
+
+  it('refuses a clean worktree with an unfinished Git operation unless force is set', async () => {
+    env.worktreeStatus.mockResolvedValue(cleanWork({ unfinished: 'rebase' }));
+    const refused = await callDeleteAgents({ items: [makeItem({ worktree: 'delete', helpers: 'keep', force: false })] });
+    expect(refused.body.items).toMatchObject([{ status: 'refused', reason: expect.stringContaining('has an unfinished rebase.') }]);
+    const forced = await callDeleteAgents({ items: [makeItem({ worktree: 'delete', helpers: 'keep', force: true })] });
+    expect(forced.body.items).toMatchObject([{ status: 'ready' }]);
   });
 
   it('allows dirty worktree when worktree is keep and helpers are keep', async () => {

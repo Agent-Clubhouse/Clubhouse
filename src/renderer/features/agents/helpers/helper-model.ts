@@ -9,6 +9,7 @@ import type { AgentAccessLevel, OrchestrationControl } from '../../../../shared/
 import { ACCESS_LEVELS } from '../../../../shared/orchestration-policy';
 import { isDisposedAgent } from '../../../../shared/agent-helpers';
 import { plural } from '../../../../shared/helper-request-copy';
+import { nestedWorkText, wouldLoseWork } from '../../../../shared/helper-work-summary';
 import type { AgentDot } from '../agent-status';
 
 export { ACCESS_LEVEL_LABELS, CONTROL_LABELS, accessLabel } from '../../../../shared/helper-policy-display';
@@ -98,7 +99,7 @@ function commits(n: number, what: string): string {
 
 /** Work disposing would lose. A check that couldn't run is not "at risk": it can never be forced. */
 export function hasWorkAtRisk(checks: HelperDisposeChecks): boolean {
-  return checks.dirty > 0 || checks.unpushed > 0;
+  return wouldLoseWork(checks);
 }
 
 /** True when disposing is blocked for good until the check can run. */
@@ -157,9 +158,10 @@ export function checkLines(checks: HelperDisposeChecks): CheckLine[] {
     return [{ kind: 'failed', text: `Couldn’t be checked because ${reason.text}`, ...(reason.detail && { detail: reason.detail }) }];
   }
   const lines: CheckLine[] = [
-    checks.dirty > 0
-      ? { kind: 'risk', text: `${plural(checks.dirty, 'file', 'files')} not committed` }
-      : { kind: 'ok', text: 'No uncommitted files' },
+    ...(checks.dirty > 0 ? [{ kind: 'risk' as const, text: `${plural(checks.dirty, 'file', 'files')} not committed` }] : []),
+    // Never "no uncommitted files" here: Git may have set some aside for it.
+    ...(checks.unfinished ? [{ kind: 'risk' as const, text: `Unfinished ${checks.unfinished}. Git may hold changes for it that aren’t counted here` }] : []),
+    ...(checks.dirty > 0 || checks.unfinished ? [] : [{ kind: 'ok' as const, text: 'No uncommitted files' }]),
     checks.unpushed > 0
       ? {
           kind: 'risk',
@@ -182,6 +184,7 @@ export function checkLines(checks: HelperDisposeChecks): CheckLine[] {
       ? { kind: 'info', text: commits(checks.unmerged, `not merged into ${baseLabel}`) }
       : { kind: 'ok', text: `Merged into ${baseLabel}` });
   }
+  for (const entry of checks.nested ?? []) lines.push({ kind: 'risk', text: nestedWorkText(entry) });
   for (const entry of checks.scratch ?? []) {
     lines.push({ kind: 'risk', text: `Temporary worktree ${entry.path} has work and stays on disk` });
   }

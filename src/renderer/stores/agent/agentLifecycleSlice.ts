@@ -14,6 +14,7 @@ import { createRunGit } from '../../features/agents/states/run-git';
 import { tel } from '../../telemetry';
 import { joinNames } from '../../../shared/join-names';
 import { plural } from '../../../shared/helper-request-copy';
+import { showDeleteNotice } from '../delete-notice';
 
 // Exit completion owns the quick row while its summary/transcript read is pending.
 const pendingQuickDeleteFallbacks = new Map<string, ReturnType<typeof setTimeout>>();
@@ -368,10 +369,11 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
         for (const helperId of result.helpers?.helperIds ?? []) get().removeAgent(helperId);
       }
 
+      showDeleteNotice(agent?.name ?? 'The agent', result);
       if (!result.ok) {
         // The orchestrator stays unless every helper was settled.
         if (result.helpers && !result.helpers.ok) return { ok: false, message: describeHelperBlock(result.helpers) };
-        return { ok: false, message: result.message };
+        return { ok: false, message: result.message, ...(result.trashFailed && { trashFailed: true as const }) };
       }
       const failedStops: string[] = [];
       if (agent?.kind === 'durable') {
@@ -445,6 +447,8 @@ function describeBlock(block: HelperDisposeBlock): string {
   if (block.checks.dirty > 0) parts.push(plural(block.checks.dirty, 'uncommitted file', 'uncommitted files'));
   if (block.checks.unpushed > MAX_LISTED_COMMITS) parts.push(`more than ${MAX_LISTED_COMMITS} unpushed commits`);
   else if (block.checks.unpushed > 0) parts.push(plural(block.checks.unpushed, 'unpushed commit', 'unpushed commits'));
+  if (block.checks.unfinished) parts.push(`an unfinished ${block.checks.unfinished}`);
+  if (block.checks.nested) parts.push(`including in ${block.checks.nested.map((entry) => entry.path).join(', ')}, inside its folder`);
   if (block.checks.scratch) parts.push(`in ${block.checks.scratch.map((entry) => entry.path).join(', ')}`);
   return `${block.name} (${parts.join(', ')})`;
 }

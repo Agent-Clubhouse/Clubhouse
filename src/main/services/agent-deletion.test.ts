@@ -482,7 +482,7 @@ describe('save as patch', () => {
   it('keeps the record and discloses incomplete worktree removal', async () => {
     scope.removalAttempted = true;
     const result = await remove();
-    expect(result).toMatchObject({ ok: false, message: expect.stringContaining('not removed completely') });
+    expect(result).toMatchObject({ ok: false, message: expect.stringContaining('could not be moved to the Trash') });
     expect(effects.removeAgentWorktree).toHaveBeenCalledWith(project, agent, scope.witness);
     expect(store.writeAgents).not.toHaveBeenCalled();
     expect(scope.recordRemoved).toBe(false);

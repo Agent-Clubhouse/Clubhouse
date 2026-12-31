@@ -39,6 +39,7 @@ export const project = {
   pickImage: request<[]>(IPC.PROJECT.PICK_IMAGE, 0),
   saveCroppedIcon: request<[projectId: string, dataUrl: string]>(IPC.PROJECT.SAVE_CROPPED_ICON, 2),
   reviewAgentFolders: request<[projectId: string], IpcResponse<typeof IPC.PROJECT.REVIEW_AGENT_FOLDERS>>(IPC.PROJECT.REVIEW_AGENT_FOLDERS, 1),
+  deleteAgentFolder: request<[projectId: string, name: string, permanent: boolean], IpcResponse<typeof IPC.PROJECT.DELETE_AGENT_FOLDER>>(IPC.PROJECT.DELETE_AGENT_FOLDER, 3),
   listClubhouseFiles: request<[projectPath: string], string[]>(IPC.PROJECT.LIST_CLUBHOUSE_FILES, 1),
   resetProject: request<[projectPath: string], boolean>(IPC.PROJECT.RESET_PROJECT, 1),
   readLaunchWrapper: request<[projectPath: string]>(IPC.PROJECT.READ_LAUNCH_WRAPPER, 1),

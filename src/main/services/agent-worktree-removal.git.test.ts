@@ -15,7 +15,15 @@ import { deleteReviewFingerprint } from './delete-review-state';
 import { getControllerHelperWorktreePath, getDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
 import { projectGitEnv } from './project-git-env';
 
-vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => root }, shell: { trashItem: vi.fn() } }));
+vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => root }, shell: { trashItem: (file: string) => trashSeam.intercept ? trashSeam.intercept(() => moveToTrash(file)) : moveToTrash(file) } }));
+/** Where the last folder went. */
+let trashed = '';
+/** Lets a test stand in for the move to the Trash. */
+const trashSeam: { intercept?: (move: () => Promise<void>) => Promise<void> } = {};
+const moveToTrash = async (file: string) => {
+  trashed = path.join(fs.mkdtempSync(`${root}-trash-`), 'item');
+  fs.renameSync(file, trashed);
+};
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./log-failure', () => ({ logFailure: vi.fn() }));
 /** Lets a test stand in for one Git answer; with no interception every call reaches the installed Git. */
@@ -151,6 +159,7 @@ function useGitWithoutNulListing(rewrite: (output: string) => string = output =>
 
 afterEach(() => {
   gitSeam.intercept = undefined;
+  trashSeam.intercept = undefined;
   // Another test's project must not look like a second owner of this agent's scratch folder.
   clearAgentConfigCache();
   vi.unstubAllEnvs();
@@ -1321,8 +1330,6 @@ describe('with a Git that cannot list worktrees with NUL fields', () => {
 });
 
 describe('a present checkout that is not removed', () => {
-  const refused = 'Git did not remove the agent worktree';
-  const removal = () => `worktree remove --force -- ${checkout}`;
   const failure = () => removeAgentWorktree(project, agent).then(() => '', (error: Error) => error.message);
 
   it('keeps a locked checkout, its registration and its work, then removes it once unlocked', async () => {
@@ -1346,45 +1353,34 @@ describe('a present checkout that is not removed', () => {
     expect(registrations()).not.toContain(registrationPath(checkout));
   });
 
-  it('keeps the branch when Git fails after the folder is gone, and finishes on the next attempt', async () => {
-    gitSeam.intercept = async (command, run) => {
-      if (command !== removal()) return run();
-      removeTestTempDirSync(checkout);
-      throw new Error(`fatal: ${root}`);
-    };
+  it('keeps the folder, its registration and the branch when the Trash refuses it', async () => {
+    trashSeam.intercept = async () => { throw new Error(`no Trash for ${root}`); };
+    const before = registrations();
 
-    const message = await failure();
+    await expect(removeAgentWorktree(project, agent)).resolves.toEqual({ status: 'kept', reason: 'its folder was kept' });
 
-    expect(message).toContain(refused);
-    expect(message).not.toContain(root);
-    expect(registrations()).toContain(registrationPath(checkout));
+    expect(fs.readFileSync(path.join(checkout, 'tracked.txt'), 'utf8')).toBe('original');
+    expect(registrations()).toBe(before);
     expectBranch();
-
-    gitSeam.intercept = undefined;
-    await expect(removeAgentWorktree(project, agent)).resolves.toEqual({ status: 'removed' });
-    expect(registrations()).not.toContain(registrationPath(checkout));
   });
 
-  it('keeps what stands at the path after a Git removal that succeeded', async () => {
+  it('keeps what stands at the path after the folder was moved', async () => {
     const replacement = path.join(checkout, 'replacement.txt');
-    gitSeam.intercept = async (command, run) => {
-      const out = await run();
-      if (command === removal()) {
-        fs.mkdirSync(checkout);
-        fs.writeFileSync(replacement, 'keep');
-      }
-      return out;
+    trashSeam.intercept = async move => {
+      await move();
+      fs.mkdirSync(checkout);
+      fs.writeFileSync(replacement, 'keep');
     };
 
-    expect(await failure()).toContain('still exists after removal');
+    expect(await failure()).toContain('something new is at its path');
 
     expect(fs.readFileSync(replacement, 'utf8')).toBe('keep');
+    expect(fs.readFileSync(path.join(trashed, 'tracked.txt'), 'utf8')).toBe('original');
     expectBranch();
   });
 });
 
 describe('reviewed removal of a present checkout', () => {
-  const refused = 'Git did not remove the agent worktree completely.';
   const changed = 'The worktree changed during review.';
   const fingerprint = (selected = project) => deleteReviewFingerprint(agent, { ...nothingLost, isValid: true, hasRemote: false }, selected);
 
@@ -1397,21 +1393,38 @@ describe('reviewed removal of a present checkout', () => {
   function watchRemoval() {
     const commands: string[] = [];
     gitSeam.intercept = async (command, run) => {
-      if (command.includes('worktree remove') || command.startsWith('branch -')) commands.push(command);
+      if (command.startsWith('branch -')) commands.push(command);
       return run();
     };
+    trashSeam.intercept = move => { commands.push('move to the Trash'); return move(); };
     return commands;
   }
 
-  it.each(['tracked.txt', 'draft.txt'])('preserves late edits to %s even when Git status hides untracked files', async name => {
-    git('config', 'status.showUntrackedFiles', 'no');
+  it.each(['tracked.txt', 'draft.txt'])('moves a late edit to %s to the Trash with the folder', async name => {
+    const effect = () => { fs.writeFileSync(path.join(checkout, name), 'Late work'); };
+
+    await expect(withDeleteReview(async () => {}, () => removeAgentWorktree(project, agent), effect)).resolves.toEqual({ status: 'removed' });
+
+    expect(fs.readFileSync(path.join(trashed, name), 'utf8')).toBe('Late work');
+  });
+
+  it.each([
+    ['an edit', () => fs.writeFileSync(path.join(checkout, 'tracked.txt'), 'Unsaved')],
+    ['an untracked file, even when Git status hides those', () => {
+      git('config', 'status.showUntrackedFiles', 'no');
+      fs.writeFileSync(path.join(checkout, 'draft.txt'), 'Unsaved');
+    }],
+    ['an unfinished merge', () => fs.writeFileSync(path.join(git('-C', checkout, 'rev-parse', '--absolute-git-dir').trim(), 'MERGE_HEAD'), `${agent.branchStartSha}\n`)],
+  ])('refuses without force, before any effect, when there is %s', async (_what, change) => {
+    change();
     const before = registrations();
-    const file = path.join(checkout, name);
-    const effect = () => { fs.writeFileSync(file, 'Late work'); };
+    const effect = vi.fn();
+    const commands = watchRemoval();
 
-    await expect(withDeleteReview(async () => {}, () => removeAgentWorktree(project, agent), effect)).rejects.toThrow(refused);
+    await expect(withDeleteReview(async () => {}, () => removeAgentWorktree(project, agent), effect)).rejects.toThrow('so nothing was deleted');
 
-    expect(fs.readFileSync(file, 'utf8')).toBe('Late work');
+    expect(effect).not.toHaveBeenCalled();
+    expect(commands).toEqual([]);
     expect(registrations()).toBe(before);
     expectBranch();
   });
@@ -1552,18 +1565,19 @@ describe('reviewed removal of a present checkout', () => {
     const progress = new Set<DeleteReviewProgress>();
     const commands: string[] = [];
     let redirected = false;
+    const redirect = () => {
+      if (redirected) return;
+      fs.unlinkSync(alias);
+      fs.symlinkSync(other, alias, linkType);
+      redirected = true;
+    };
     gitSeam.intercept = async (command, run) => {
       commands.push(command);
       const answer = await run();
-      const boundary = when === 'after checkout removal' ? command.includes('worktree remove')
-        : command === `rev-parse --verify --quiet ${ref}`;
-      if (boundary && !fs.existsSync(checkout) && !redirected) {
-        fs.unlinkSync(alias);
-        fs.symlinkSync(other, alias, linkType);
-        redirected = true;
-      }
+      if (when !== 'after checkout removal' && command === `rev-parse --verify --quiet ${ref}` && !fs.existsSync(checkout)) redirect();
       return answer;
     };
+    if (when === 'after checkout removal') trashSeam.intercept = async move => { await move(); redirect(); };
 
     const remove = () => removeAgentWorktree(alias, agent);
     await expect(reviewed ? withDeleteReview(guard, remove, undefined, undefined, { force: true, progress }) : remove())

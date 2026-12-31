@@ -144,7 +144,7 @@ function OpenModal({
           {typeof children === 'function' ? children(requestClose) : children}
         </div>
         {footer && (
-          <div className="flex-shrink-0 flex items-center justify-end gap-2 px-4 py-2.5 border-t border-surface-0 bg-ctp-mantle">
+          <div className="flex-shrink-0 flex flex-wrap items-center justify-end gap-2 px-4 py-2.5 border-t border-surface-0 bg-ctp-mantle">
             {typeof footer === 'function' ? footer(requestClose) : footer}
           </div>
         )}

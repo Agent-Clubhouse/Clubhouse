@@ -6,9 +6,11 @@ import { agentFolderKind, reviewPlainAgentFolder, plainFolderReviewMessage } fro
  * answer, it throws, and the caller doesn't delete.
  */
 
+import { innerWorktrees, isFolderLink } from './agent-folder-removal';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { errorText } from '../../shared/error-text';
+import { wouldLoseWork } from '../../shared/helper-work-summary';
 import type { DurableAgentConfig, GitLogEntry, HelperDisposeChecks, HelperDisposeCommit, ScratchWorktreeAtRisk } from '../../shared/types';
 import { FolderInspectionRefusal, hasUnverifiedHelperTarget, INTERRUPTED_HELPER_TARGET } from './agent-errors';
 import { execGitFileAsync } from './agent-git';
@@ -20,6 +22,7 @@ import { pathExists } from './fs-utils';
 import { appLog } from './log-service';
 import { insideWithoutLinks, isWithin } from './managed-agents/worktree-paths';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
+import { unfinishedGitOperation, unfinishedInRecord } from './unfinished-git-operation';
 
 /** A full commit SHA. */
 export const SHA_PATTERN = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/i;
@@ -28,9 +31,9 @@ export const LANDING_COMMIT_PATTERN = /^[0-9a-f]{7,64}$/i;
 
 const nothingLost = (): HelperDisposeChecks => ({ dirty: 0, unpushed: 0, unmerged: 0 });
 
-/** Deleting loses nothing only when the worktree is clean, all work is saved and every check ran. */
+/** Deleting loses nothing only when the worktree is clean, no Git operation is unfinished, all work is saved and every check ran. */
 export function hasWorkAtRisk(checks: HelperDisposeChecks): boolean {
-  return checks.dirty > 0 || checks.unpushed > 0 || !!checks.error;
+  return wouldLoseWork(checks) || !!checks.error;
 }
 
 // --- Asking git ---
@@ -371,6 +374,7 @@ async function ownWork(gitRoot: string, agent: DurableAgentConfig, wtExists: boo
   const { refs, own, targets } = await refsDeletedWith(agent, cwd, wtExists);
   // Without Clubhouse's own config (clubhouse-owned-files.ts); throws, and so blocks, if git fails.
   const dirty = wtExists ? (await uncommittedPorcelain(cwd)).length : 0;
+  const unfinished = wtExists ? unfinishedGitOperation(cwd) : undefined;
   // The worktree folder and the branch are both gone already.
   if (refs.length === 0) return nothingLost();
 
@@ -380,7 +384,7 @@ async function ownWork(gitRoot: string, agent: DurableAgentConfig, wtExists: boo
   // Information only.
   const base = await mergeBase(remoteDefault, parentBranch, cwd);
   const unmerged = base ? await countCommits([...refs, '--not', base.ref], cwd) : null;
-  return { dirty, ...unpushed, unmerged, ...(base && { unmergedBase: base.name }) };
+  return { dirty, ...unpushed, ...(unfinished && { unfinished }), unmerged, ...(base && { unmergedBase: base.name }) };
 }
 
 /**
@@ -395,7 +399,9 @@ export async function workLostWith(
   projectPath: string, agent: DurableAgentConfig, parentBranch: string | undefined, alsoDisposed: string[],
 ): Promise<HelperDisposeChecks> {
   const gitRoot = agentGitRoot(projectPath, agent);
-  const kind = await agentFolderKind(projectPath, agent, 'inspect-linked');
+  // Only a link would be removed, so nothing behind it is at risk.
+  const link = !!agent.worktreePath && isFolderLink(agent.worktreePath);
+  const kind = link ? 'link' : await agentFolderKind(projectPath, agent, 'inspect-linked');
   if (kind === 'git' && agent.creation?.cleanupPending) {
     return { ...nothingLost(), error: agent.creation.reason ?? 'This interrupted checkout requires manual review.' };
   }
@@ -403,22 +409,47 @@ export async function workLostWith(
   const blocked = plain && plainFolderReviewMessage(plain);
   if (blocked) return { dirty: plain!.entries.length, unpushed: 0, unmerged: null, error: blocked };
   if (!gitRoot) return nothingLost();
-  const checks = kind === 'plain' ? nothingLost() : await ownWork(gitRoot, agent, kind === 'git', parentBranch, alsoDisposed);
+  let checks = kind === 'plain' || kind === 'link' ? nothingLost() : await ownWork(gitRoot, agent, kind === 'git', parentBranch, alsoDisposed);
+  const nested = kind === 'git' ? await nestedWorkAtRisk(gitRoot, agent.worktreePath!) : [];
+  if (nested.length) checks = { ...withWorkIn(checks, nested), nested };
   const worktrees = await listScratchWorktrees(gitRoot, agent.id);
   if (worktrees.length === 0) return checks;
   const doomed = [...await branchesDisposedWith(agent, projectPath), ...alsoDisposed];
   const scratch: ScratchWorktreeAtRisk[] = [];
   for (const worktree of worktrees) {
     const found = await scratchWorkAtRisk(worktree, gitRoot, doomed);
-    if (found.dirty > 0 || found.unpushed > 0) scratch.push(found);
+    if (wouldLoseWork(found)) scratch.push(found);
   }
   if (scratch.length === 0) return checks;
+  return { ...withWorkIn(checks, scratch), scratch };
+}
+
+/** The checks with the work in these other worktrees counted too. */
+function withWorkIn(checks: HelperDisposeChecks, others: ScratchWorktreeAtRisk[]): HelperDisposeChecks {
+  const unfinished = checks.unfinished ?? others.find(entry => entry.unfinished)?.unfinished;
   return {
     ...checks,
-    dirty: scratch.reduce((sum, entry) => sum + entry.dirty, checks.dirty),
-    unpushed: scratch.reduce((sum, entry) => sum + entry.unpushed, checks.unpushed),
-    scratch,
+    ...(unfinished && { unfinished }),
+    dirty: others.reduce((sum, entry) => sum + entry.dirty, checks.dirty),
+    unpushed: others.reduce((sum, entry) => sum + entry.unpushed, checks.unpushed),
   };
+}
+
+/**
+ * Work in the project's other Git worktrees inside the agent's folder, which go with it. Commits count only when no
+ * ref holds them: their branches stay. Throws when Git can't answer.
+ */
+export async function nestedWorkAtRisk(gitRoot: string, folder: string): Promise<ScratchWorktreeAtRisk[]> {
+  const found: ScratchWorktreeAtRisk[] = [];
+  for (const { id, dir, checkout, inside, linked, onBranch } of await innerWorktrees(gitRoot, folder)) {
+    // With a `.git` file that names something else, what is there is not this worktree, and Git isn't run in it.
+    const dirty = linked ? (await uncommittedPorcelain(checkout)).length : 0;
+    const unpushed = onBranch ? 0 : await countCommits([`worktrees/${id}/HEAD`, '--not', '--branches', '--remotes', '--tags'], gitRoot);
+    const unfinished = unfinishedInRecord(dir);
+    const entry = { path: inside, dirty, unpushed, ...(unfinished && { unfinished }) };
+    if (wouldLoseWork(entry)) found.push(entry);
+  }
+  return found;
 }
 
 // --- Temporary worktrees in the agent's scratch folder (#5269) ---
@@ -489,6 +520,7 @@ async function scratchWorkAtRisk(worktree: ScratchWorktree, gitRoot: string, doo
   }
   const cwd = exists ? worktree.path : gitRoot;
   const dirty = exists ? (await uncommittedPorcelain(cwd)).length : 0;
+  const unfinished = exists ? unfinishedGitOperation(cwd) : undefined;
   const ref = exists ? 'HEAD' : worktree.head;
   const survivors = await survivorsIn(cwd, [...(worktree.branch ? [worktree.branch] : []), ...doomed]);
   // With a remote, commits merged into local main/master are also kept unless
@@ -497,7 +529,7 @@ async function scratchWorkAtRisk(worktree: ScratchWorktree, gitRoot: string, doo
   const base = survivors.remotes.length ? await localBaseBranch(cwd) : null;
   const kept = base && !survivors.doomed.includes(base) ? [`refs/heads/${base}`] : [];
   const unpushed = await countCommits([ref, '--not', ...savedRefs(survivors)[0], ...kept], cwd);
-  return { path: worktree.path, dirty, unpushed };
+  return { path: worktree.path, dirty, unpushed, ...(unfinished && { unfinished }) };
 }
 
 /**
@@ -545,7 +577,7 @@ export async function removeScratchWorktrees(
     let checkingReview = false;
     try {
       const found = await scratchWorkAtRisk(worktree, gitRoot, doomed);
-      if (found.dirty > 0 || found.unpushed > 0) { kept(worktree.path, 'has uncommitted or unpushed work'); continue; }
+      if (wouldLoseWork(found)) { kept(worktree.path, 'has uncommitted or unpushed work, or an unfinished Git operation'); continue; }
       checkingReview = hasDeleteReview();
       await assertDeleteReview(projectPath, agent.id);
       checkingReview = false;

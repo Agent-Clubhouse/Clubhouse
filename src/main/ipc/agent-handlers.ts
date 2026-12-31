@@ -423,8 +423,8 @@ export function registerAgentHandlers(): void {
     validate: (v, name) => {
       if (!Number.isInteger(v.dirty) || !Number.isInteger(v.unpushed)) throw new Error(`${name} must have whole-number dirty and unpushed counts`);
     },
-  })], async (projectPath, agentId, force, seen) => {
-    const result = await disposeHelperForUser(projectPath, agentId, { force: force === true, seen });
+  }), booleanArg({ optional: true })], async (projectPath, agentId, force, seen, erase) => {
+    const result = await disposeHelperForUser(projectPath, agentId, { force: force === true, seen, ...(erase && { erase }) });
     if (result.ok) broadcastSnapshotRefresh();
     return result;
   });

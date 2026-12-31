@@ -1,7 +1,8 @@
 import * as path from 'path';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import type { DurableAgentConfig, GitLogEntry } from '../../shared/types';
+import type { DurableAgentConfig, GitLogEntry, GitOperation } from '../../shared/types';
 import { FolderInspectionRefusal } from './agent-errors';
+import { REAPPEARED, TrashFailedError } from './agent-folder-removal';
 import type { LinkedWorktreeWitness } from './agent-folder-review';
 import type { UncommittedChange } from './clubhouse-owned-files';
 import type { WorktreeWitness } from './clubhouse-delivered-files';
@@ -15,7 +16,6 @@ const fspMocks = vi.hoisted(() => ({
 const mocks = vi.hoisted(() => ({
   assertRemoteManagementAuthority: vi.fn<() => void>(),
   appLog: vi.fn(),
-  logFailure: vi.fn(),
   pathExists: vi.fn<(p: string) => Promise<boolean>>(),
   isInsideGitRepo: vi.fn<(p: string) => Promise<boolean>>(),
   stepUnderFlow: vi.fn<(_name: string, fn: () => Promise<unknown>) => Promise<unknown>>(),
@@ -34,6 +34,9 @@ const mocks = vi.hoisted(() => ({
   execGitFileAsync: vi.fn<(args: string[], cwd: string) => Promise<string>>(),
   isInsideDispatcherHelpersDir: vi.fn<(dir: string) => boolean>(),
   peekDurableConfigs: vi.fn<(projectPath: string) => Promise<DurableAgentConfig[]>>(),
+  holdsUnsaved: vi.fn<(folder: string) => Promise<boolean>>(),
+  removeAgentFolder: vi.fn<typeof import('./agent-folder-removal').removeAgentFolder>(),
+  unfinishedGitOperation: vi.fn<(folder: string) => GitOperation | undefined>(),
 }));
 
 const folderReviewMocks = vi.hoisted(() => ({
@@ -57,11 +60,15 @@ vi.mock('./remote-management-authority', () => ({ assertRemoteManagementAuthorit
 vi.mock('./log-service', () => ({ appLog: mocks.appLog }));
 vi.mock('./agent-scratch', () => ({ existingScratchDirectory: vi.fn() }));
 vi.mock('./agent-scratch-cleanup', () => ({ scratchInUse: vi.fn() }));
-vi.mock('./log-failure', () => ({ logFailure: mocks.logFailure }));
 vi.mock('./fs-utils', () => ({ pathExists: mocks.pathExists }));
 vi.mock('./git-service', () => ({ isInsideGitRepo: mocks.isInsideGitRepo }));
 vi.mock('../telemetry/workspace', () => ({ stepUnderFlow: mocks.stepUnderFlow }));
 vi.mock('./clubhouse-owned-files', () => ({ uncommittedChanges: mocks.uncommittedChanges }));
+// The mocked Git answers every call alike; the real move is covered in agent-folder-removal.git.test.ts.
+vi.mock('./agent-folder-removal', async importOriginal => ({
+  ...await importOriginal<typeof import('./agent-folder-removal')>(), holdsUnsaved: mocks.holdsUnsaved, removeAgentFolder: mocks.removeAgentFolder,
+}));
+vi.mock('./unfinished-git-operation', () => ({ unfinishedGitOperation: mocks.unfinishedGitOperation, unfinishedInRecord: vi.fn() }));
 vi.mock('./clubhouse-delivered-files', () => ({
   assertSameWorktree: mocks.assertSameWorktree,
   forgetDeliveredFiles: mocks.forgetDeliveredFiles,
@@ -69,6 +76,7 @@ vi.mock('./clubhouse-delivered-files', () => ({
 }));
 vi.mock('./agent-loss-checks', () => ({
   commitsLostWith: mocks.commitsLostWith,
+  nestedWorkAtRisk: vi.fn(async () => []),
   probeGitWorkTree: mocks.probeGitWorkTree,
   SHA_PATTERN: /^[0-9a-f]{40}$|^[0-9a-f]{64}$/i,
 }));
@@ -109,7 +117,8 @@ const SHA_A = 'a'.repeat(40);
 const SHA_B = 'b'.repeat(40);
 const SHA_C = 'c'.repeat(40);
 const SHA_64 = 'd'.repeat(64);
-const REFUSED = 'Git did not remove the agent worktree completely. Some files may already be gone. The agent and its branch were kept. Check the folder and its Git registration before retrying, or choose Leave files.';
+const moved = { link: false, worktree: true, keptNote: '' };
+const unconfirmed = { permanent: false, confirmed: false, home: expect.anything(), authorize: expect.any(Function) };
 
 function makeAgent(overrides: Partial<DurableAgentConfig> = {}): DurableAgentConfig {
   return {
@@ -170,6 +179,9 @@ beforeEach(() => {
   mocks.execGitFileAsync.mockResolvedValue('');
   mocks.isInsideDispatcherHelpersDir.mockReturnValue(false);
   mocks.peekDurableConfigs.mockResolvedValue([]);
+  mocks.holdsUnsaved.mockResolvedValue(false);
+  mocks.unfinishedGitOperation.mockReturnValue(undefined);
+  mocks.removeAgentFolder.mockImplementation(async (_gitRoot, _folder, { authorize }) => { authorize(); return moved; });
   trashItem.mockResolvedValue(undefined);
   // These paths are not real. Real-Git suites cover what a verified missing folder allows.
   folderReviewMocks.pinAgentStorage.mockImplementation(() => { throw new Error('Agent storage is not a trusted directory.'); });
@@ -549,23 +561,21 @@ describe('removeAgentWorktree', () => {
     expect(fspMocks.rm).not.toHaveBeenCalled();
   });
 
-  it('keeps the content a failed Git removal leaves behind', async () => {
-    mocks.pathExists.mockResolvedValue(true);
+  it('keeps the agent and its branch when something new is at the path after the move', async () => {
     fspMocks.lstat.mockResolvedValue({ isDirectory: () => true });
-    mocks.execGitFileAsync.mockRejectedValue(new Error('could not remove'));
 
-    await expect(removeAgentWorktree(PROJECT, makeAgent(), makeWitness())).rejects.toHaveProperty('message', REFUSED);
+    await expect(removeAgentWorktree(PROJECT, makeAgent(), makeWitness())).rejects.toHaveProperty('message', REAPPEARED);
 
+    expect(mocks.removeAgentFolder).toHaveBeenCalledTimes(1);
     expect(fspMocks.rm).not.toHaveBeenCalled();
-    expect(mocks.execGitFileAsync).toHaveBeenCalledTimes(1);
+    expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
   });
 
-  it('reports uncertain progress without the path when checking the folder after Git fails', async () => {
-    mocks.execGitFileAsync.mockResolvedValueOnce('');
+  it('says so, without the path, when it cannot check the path after the move', async () => {
     fspMocks.lstat.mockRejectedValueOnce(Object.assign(new Error('EACCES /private/host/path'), { code: 'EACCES' }));
     await expect(removeAgentWorktree(PROJECT, makeAgent(), makeWitness())).rejects.toHaveProperty('message',
-      'Clubhouse could not verify what remains after Git removal. Some files may already be gone. The agent and its branch were kept. Check the folder and its Git registration, or choose Leave files.');
-    expect(mocks.execGitFileAsync).toHaveBeenCalledTimes(1);
+      'Clubhouse moved the agent folder to the Trash but could not check that nothing is left at its path. The agent and its branch were kept. Check that path, then try again, or choose Leave files.');
+    expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
     expect(mocks.noteDeleteReviewProgress).toHaveBeenCalledExactlyOnceWith('checkout');
     expect(fspMocks.rm).not.toHaveBeenCalled();
     expect(JSON.stringify(mocks.appLog.mock.calls)).not.toContain('/private/host/path');
@@ -715,13 +725,14 @@ describe('removeAgentWorktree', () => {
   });
 
   describe('git worktree removal and branch cleanup', () => {
-    it('uses git worktree remove --force and deletes the owned branch outside review', async () => {
+    it('moves the folder to the Trash and deletes the owned branch outside review', async () => {
       const order: string[] = [];
       mocks.isInsideGitRepo.mockResolvedValue(true);
       mocks.pathExists.mockResolvedValue(false);
       mocks.assertDeleteReview.mockImplementation(async () => { order.push('assertDeleteReview'); });
       mocks.assertSameWorktree.mockImplementation(async () => { order.push('assertSameWorktree'); });
       mocks.noteDeleteReviewEffect.mockImplementation(() => { order.push('noteDeleteReviewEffect'); });
+      mocks.removeAgentFolder.mockImplementation(async (_gitRoot, _folder, { authorize }) => { authorize(); order.push('move'); return moved; });
       mocks.execGitFileAsync.mockImplementation(async (args) => {
         order.push(`git:${args[0]}`);
         if (args[0] === 'rev-parse') return `${SHA_A}\n`;
@@ -736,16 +747,16 @@ describe('removeAgentWorktree', () => {
         'assertSameWorktree',
         'assertSameWorktree',
         'noteDeleteReviewEffect',
-        'git:worktree',
+        'move',
         'git:rev-parse',
         'git:branch',
       ]);
-      expect(mocks.execGitFileAsync).toHaveBeenCalledWith(['worktree', 'remove', '--force', '--', WORKTREE], PROJECT);
+      expect(mocks.removeAgentFolder.mock.calls).toEqual([[PROJECT, WORKTREE, unconfirmed]]);
+      expect(mocks.holdsUnsaved).not.toHaveBeenCalled();
       expect(fspMocks.rm).not.toHaveBeenCalled();
-      expect(mocks.assertRemoteManagementAuthority).not.toHaveBeenCalled();
     });
 
-    it('checks a reviewed checkout inside the removal step and submits non-force Git synchronously after the effect', async () => {
+    it('checks a reviewed checkout inside the removal step and moves it synchronously after the effect', async () => {
       const order: string[] = [];
       const agent = makeAgent();
       mocks.hasDeleteReview.mockReturnValue(true);
@@ -765,8 +776,15 @@ describe('removeAgentWorktree', () => {
         order.push('effect');
         queueMicrotask(() => { order.push('after effect'); });
       });
+      mocks.holdsUnsaved.mockImplementation(async () => { order.push('unsaved?'); return false; });
+      mocks.removeAgentFolder.mockImplementation(async (_gitRoot, _folder, { authorize }) => {
+        authorize();
+        order.push('move');
+        await Promise.resolve();
+        return moved;
+      });
       mocks.execGitFileAsync.mockImplementation(async args => {
-        order.push(args.includes('worktree') ? 'git remove' : `git ${args[0]}`);
+        order.push(`git ${args[0]}`);
         return args[0] === 'rev-parse' ? `${SHA_A}\n` : '';
       });
       mocks.noteDeleteReviewProgress.mockImplementation(progress => { order.push(progress); });
@@ -774,13 +792,23 @@ describe('removeAgentWorktree', () => {
       await expect(removeAgentWorktree(PROJECT, agent, makeWitness())).resolves.toEqual({ status: 'removed' });
 
       expect(order).toEqual([
-        'classify', 'review', 'witness', 'classify', 'witness', 'step', 'review', 'identity', 'effect', 'identity', 'git remove',
+        'classify', 'review', 'witness', 'classify', 'witness', 'step', 'review', 'unsaved?', 'identity', 'effect', 'identity', 'move',
         'after effect', 'checkout', 'repository', 'git rev-parse', 'repository', 'git branch', 'branch',
       ]);
       expect(mocks.assertDeleteReview.mock.calls).toEqual([[PROJECT, agent.id], [PROJECT, agent.id]]);
-      expect(mocks.execGitFileAsync).toHaveBeenNthCalledWith(1,
-        ['-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', '--', WORKTREE], PROJECT);
       expect(fspMocks.rm).not.toHaveBeenCalled();
+    });
+
+    it('refuses unsaved work in a review without force, before the effect', async () => {
+      mocks.hasDeleteReview.mockReturnValue(true);
+      mocks.deleteReviewForceAllowed.mockReturnValue(false);
+      mocks.holdsUnsaved.mockResolvedValue(true);
+
+      await expect(removeAgentWorktree(PROJECT, makeAgent(), makeWitness())).rejects.toThrow('so nothing was deleted');
+
+      expect(mocks.noteDeleteReviewEffect).not.toHaveBeenCalled();
+      expect(mocks.removeAgentFolder).not.toHaveBeenCalled();
+      expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
     });
 
     it('refuses before the effect when the checkout changes inside the telemetry step', async () => {
@@ -799,59 +827,37 @@ describe('removeAgentWorktree', () => {
       expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
     });
 
-    it('treats a Git refusal as final: no manual removal, no branch deletion, fixed words', async () => {
-      const order: string[] = [];
-      mocks.pathExists.mockResolvedValue(true);
-      mocks.assertDeleteReview.mockImplementation(async () => { order.push('assertDeleteReview'); });
-      mocks.assertSameWorktree.mockImplementation(async (_w, _wt, opts) => {
-        order.push(`assertSameWorktree:${opts?.folderOnly ? 'folderOnly' : 'full'}:${opts?.goneIsFine}`);
-      });
-      mocks.noteDeleteReviewEffect.mockImplementation(() => { order.push('noteDeleteReviewEffect'); });
-      mocks.execGitFileAsync.mockImplementation(async (args) => {
-        order.push(`git:${args[0]}`);
-        throw Object.assign(new Error(`fatal: cannot remove a locked working tree ${WORKTREE}`), { code: 128 });
-      });
+    it('keeps the branch and still forgets delivered files when the folder can\'t be removed', async () => {
+      const refusal = new FolderInspectionRefusal('Its commits could not be kept.');
+      mocks.removeAgentFolder.mockRejectedValue(refusal);
       const witness = makeWitness();
 
-      await expect(removeAgentWorktree(PROJECT, makeAgent(), witness)).rejects.toHaveProperty('message', REFUSED);
+      await expect(removeAgentWorktree(PROJECT, makeAgent(), witness)).rejects.toBe(refusal);
 
-      expect(order).toEqual([
-        'assertDeleteReview',
-        'assertSameWorktree:full:true',
-        'assertSameWorktree:full:undefined',
-        'noteDeleteReviewEffect',
-        'git:worktree',
-      ]);
-      expect(fspMocks.rm).not.toHaveBeenCalled();
-      expect(mocks.logFailure).not.toHaveBeenCalled();
+      expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
       expect(mocks.noteDeleteReviewProgress).not.toHaveBeenCalled();
-      // The log carries the exit code only, never Git's text or a path.
-      expect(mocks.appLog.mock.calls).toEqual([
-        ['core:agent-config', 'warn', 'Git did not remove an agent worktree', { meta: { agentId: 'agent-1', code: 128 } }],
-      ]);
       expect(mocks.forgetDeliveredFiles).toHaveBeenCalledWith(witness);
     });
 
-    it.each(['EBUSY', 'EPERM'])('keeps the branch when Git fails with %s, and still forgets delivered files', async code => {
-      mocks.pathExists.mockResolvedValue(true);
-      mocks.execGitFileAsync.mockRejectedValue(Object.assign(new Error(code), { code }));
-      const witness = makeWitness();
+    it.each([
+      ['an agent, whose folder is then listed as a leftover', {}, true],
+      ['no controller helper, whose folder is in no list', { controllerHelper: true, targetProjectPath: TARGET_PROJECT, worktreePath: CONTROLLER_WT }, false],
+    ] as const)('when the Trash refuses, lets go of %s', async (_who, fields, removed) => {
+      mocks.removeAgentFolder.mockRejectedValue(new TrashFailedError('no Trash'));
+      const result = removeAgentWorktree(PROJECT, makeAgent(fields), makeWitness());
 
-      await expect(removeAgentWorktree(PROJECT, makeAgent(), witness)).rejects.toHaveProperty('message', REFUSED);
-
-      expect(fspMocks.rm).not.toHaveBeenCalled();
-      expect(mocks.execGitFileAsync).toHaveBeenCalledTimes(1);
-      expect(mocks.forgetDeliveredFiles).toHaveBeenCalledWith(witness);
+      if (removed) await expect(result).resolves.toEqual({ status: 'kept', reason: 'its folder was kept' });
+      else await expect(result).rejects.toThrow('no Trash');
+      expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
     });
 
-    it('reports retired authority as itself when the Git removal fails', async () => {
-      mocks.execGitFileAsync.mockRejectedValue(new Error('could not remove'));
+    it('moves nothing once authority is retired', async () => {
       mocks.assertRemoteManagementAuthority.mockImplementation(() => { throw new Error('authority retired'); });
 
-      await expect(removeAgentWorktree(PROJECT, makeAgent(), makeWitness())).rejects.toThrow('authority retired Git removal may be incomplete.');
+      await expect(removeAgentWorktree(PROJECT, makeAgent(), makeWitness())).rejects.toThrow('authority retired');
 
-      expect(mocks.execGitFileAsync).toHaveBeenCalledTimes(1);
-      expect(fspMocks.rm).not.toHaveBeenCalled();
+      expect(mocks.noteDeleteReviewEffect).not.toHaveBeenCalled();
+      expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
     });
 
     it('preserves a Git checkout when its repository becomes unavailable', async () => {
@@ -869,8 +875,8 @@ describe('removeAgentWorktree', () => {
       const result = await removeAgentWorktree(PROJECT, makeAgent({ branch: '' }), makeWitness());
 
       expect(result).toBeUndefined();
-      expect(mocks.execGitFileAsync).toHaveBeenCalledTimes(1);
-      expect(mocks.execGitFileAsync).toHaveBeenCalledWith(['worktree', 'remove', '--force', '--', WORKTREE], PROJECT);
+      expect(mocks.removeAgentFolder).toHaveBeenCalledTimes(1);
+      expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
     });
 
     it('uses targetProjectPath as gitRoot and removes empty enclosing dispatcher-helpers dir for project-targeted controller helpers', async () => {
@@ -891,7 +897,7 @@ describe('removeAgentWorktree', () => {
 
       expect(result).toEqual({ status: 'removed' });
       expect(mocks.isInsideGitRepo).toHaveBeenCalledWith(TARGET_PROJECT, true);
-      expect(mocks.execGitFileAsync).toHaveBeenCalledWith(['worktree', 'remove', '--force', '--', CONTROLLER_WT], TARGET_PROJECT);
+      expect(mocks.removeAgentFolder).toHaveBeenCalledWith(TARGET_PROJECT, CONTROLLER_WT, unconfirmed);
       expect(mocks.execGitFileAsync).toHaveBeenCalledWith(['branch', '-D', '--', 'helper-1/standby'], TARGET_PROJECT);
       expect(fspMocks.rmdir).toHaveBeenCalledWith(SCRATCH_DIR);
     });
@@ -947,7 +953,7 @@ describe('removeAgentWorktree', () => {
   describe('savePatchScope integration', () => {
     it('enforces patch.check, patch.beforeRemoval, removalAttempted, worktreeRemoved, and branch fence', async () => {
       const order: string[] = [];
-      let attemptedBeforeGitWorktree = false;
+      let attemptedBeforeMove = false;
       const patch = makePatchScope({
         check: vi.fn(() => { order.push('patch.check'); }),
         beforeRemoval: vi.fn(async () => { order.push('patch.beforeRemoval'); }),
@@ -955,12 +961,13 @@ describe('removeAgentWorktree', () => {
       mocks.isInsideGitRepo.mockResolvedValue(true);
       mocks.pathExists.mockResolvedValue(false);
       fspMocks.lstat.mockRejectedValue(enoent());
+      mocks.removeAgentFolder.mockImplementation(async (_gitRoot, _folder, { authorize }) => {
+        authorize();
+        order.push('move');
+        attemptedBeforeMove = patch.removalAttempted;
+        return moved;
+      });
       mocks.execGitFileAsync.mockImplementation(async (args) => {
-        if (args[0] === 'worktree') {
-          order.push('git.worktree');
-          attemptedBeforeGitWorktree = patch.removalAttempted;
-          return '';
-        }
         if (args[0] === 'rev-parse') return `${SHA_A}\n`;
         return '';
       });
@@ -970,7 +977,7 @@ describe('removeAgentWorktree', () => {
       const result = await savePatchScope.run(patch, () => removeAgentWorktree(PROJECT, agent, makeWitness()));
 
       expect(result).toEqual({ status: 'removed' });
-      expect(attemptedBeforeGitWorktree).toBe(true);
+      expect(attemptedBeforeMove).toBe(true);
       expect(patch.removalAttempted).toBe(true);
       expect(patch.worktreeRemoved).toBe(true);
       expect(patch.branch).toEqual({ status: 'removed' });
@@ -979,10 +986,10 @@ describe('removeAgentWorktree', () => {
       expect(patch.check).toHaveBeenCalledTimes(3);
       expect(patch.beforeRemoval).toHaveBeenCalledTimes(1);
       expect(order.indexOf('patch.check')).toBe(0);
-      expect(order.indexOf('patch.beforeRemoval')).toBeLessThan(order.indexOf('git.worktree'));
+      expect(order.indexOf('patch.beforeRemoval')).toBeLessThan(order.indexOf('move'));
     });
 
-    it('does not report a removal attempt when approval expires before Git submission', async () => {
+    it('does not report a removal attempt when approval expires before the move', async () => {
       const patch = makePatchScope();
       const refusal = new Error('Approval expired');
       mocks.noteDeleteReviewEffect.mockImplementationOnce(() => { throw refusal; });
@@ -995,21 +1002,20 @@ describe('removeAgentWorktree', () => {
       expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
     });
 
-    it('keeps the patch accounting and the branch when Git refuses the removal', async () => {
+    it('keeps the patch accounting, the agent and the branch when the Trash refuses', async () => {
       const patch = makePatchScope();
       mocks.pathExists.mockResolvedValue(true);
-      mocks.execGitFileAsync.mockRejectedValue(new Error('locked'));
+      mocks.removeAgentFolder.mockImplementation(async (_gitRoot, _folder, { authorize }) => { authorize(); throw new TrashFailedError('no Trash'); });
 
       await expect(
         savePatchScope.run(patch, () => removeAgentWorktree(PROJECT, makeAgent(), makeWitness())),
-      ).rejects.toHaveProperty('message', REFUSED);
+      ).rejects.toThrow('no Trash');
 
       expect(patch.beforeRemoval).toHaveBeenCalledTimes(1);
       expect(patch.removalAttempted).toBe(true);
       expect(patch.worktreeRemoved).toBe(false);
       expect(patch.branch).toBeUndefined();
-      expect(fspMocks.rm).not.toHaveBeenCalled();
-      expect(mocks.execGitFileAsync).toHaveBeenCalledTimes(1);
+      expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
     });
 
     it('records worktreeRemoved=false when lstat still sees the worktree path', async () => {
@@ -1019,13 +1025,13 @@ describe('removeAgentWorktree', () => {
       fspMocks.lstat.mockResolvedValue({ isDirectory: () => true });
 
       await expect(savePatchScope.run(patch, () => removeAgentWorktree(PROJECT, makeAgent(), makeWitness())))
-        .rejects.toThrow('The worktree still exists after removal');
+        .rejects.toThrow('something new is at its path');
       expect(patch.worktreeRemoved).toBe(false);
       expect(patch.removalAttempted).toBe(true);
       expect(mocks.execGitFileAsync).not.toHaveBeenCalledWith(expect.arrayContaining(['branch']), expect.anything());
     });
 
-    it('aborts before git worktree remove if patch.beforeRemoval throws', async () => {
+    it('aborts before the move if patch.beforeRemoval throws', async () => {
       const patch = makePatchScope({
         beforeRemoval: vi.fn(async () => { throw new Error('worktree_changed'); }),
       });
@@ -1035,7 +1041,7 @@ describe('removeAgentWorktree', () => {
         savePatchScope.run(patch, () => removeAgentWorktree(PROJECT, makeAgent(), makeWitness())),
       ).rejects.toThrow('worktree_changed');
       expect(patch.removalAttempted).toBe(false);
-      expect(mocks.execGitFileAsync).not.toHaveBeenCalled();
+      expect(mocks.removeAgentFolder).not.toHaveBeenCalled();
     });
 
     it('aborts before any removal if initial patch.check throws', async () => {
@@ -1250,6 +1256,17 @@ describe('getWorktreeStatus', () => {
     });
     expect('hiddenByGit' in status.uncommittedFiles[0]).toBe(false);
     expect('worktreeMissing' in status).toBe(false);
+    expect('unfinished' in status).toBe(false);
+  });
+
+  it('reports an unfinished Git operation, and fails closed when that can\'t be checked', async () => {
+    mocks.peekDurableConfigs.mockResolvedValue([makeAgent()]);
+    mocks.pathExists.mockResolvedValue(true);
+    mocks.unfinishedGitOperation.mockReturnValue('rebase');
+    expect(await getWorktreeStatus(PROJECT, 'agent-1')).toMatchObject({ uncommittedFiles: [], unfinished: 'rebase' });
+
+    mocks.unfinishedGitOperation.mockImplementation(() => { throw new Error(`EACCES ${privatePath}`); });
+    expect(await getWorktreeStatus(PROJECT, 'agent-1')).toMatchObject({ checkError: "couldn't check for an unfinished Git operation" });
   });
 
   it('fails closed without exposing a Git status error', async () => {

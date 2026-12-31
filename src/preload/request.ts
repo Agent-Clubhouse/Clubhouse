@@ -10,7 +10,7 @@ type InvokeResult = Awaited<ReturnType<typeof ipcRenderer.invoke>>;
  * forwards exactly its declared slots, including undefined for omitted options.
  * An extra argument from the renderer must never reach the handler.
  */
-export function request<Args extends [unknown?, unknown?, unknown?, unknown?], Result = InvokeResult>(
+export function request<Args extends [unknown?, unknown?, unknown?, unknown?, unknown?], Result = InvokeResult>(
   channel: Channel,
   arity: Required<Args>['length'],
 ): (...args: Args) => Promise<Result>;
@@ -21,6 +21,7 @@ export function request(channel: string, arity: number) {
     case 2: return (a: unknown, b: unknown) => ipcRenderer.invoke(channel, a, b);
     case 3: return (a: unknown, b: unknown, c: unknown) => ipcRenderer.invoke(channel, a, b, c);
     case 4: return (a: unknown, b: unknown, c: unknown, d: unknown) => ipcRenderer.invoke(channel, a, b, c, d);
+    case 5: return (a: unknown, b: unknown, c: unknown, d: unknown, e: unknown) => ipcRenderer.invoke(channel, a, b, c, d, e);
     default: throw new RangeError('Unsupported IPC request arity');
   }
 }

@@ -32,6 +32,7 @@ vi.stubGlobal('window', {
   },
 });
 
+import { useToastStore } from './toastStore';
 import { useAgentStore } from './agentStore';
 import { Agent, AgentHookEvent, DurableAgentConfig } from '../../shared/types';
 
@@ -1653,6 +1654,50 @@ describe('agentStore', () => {
       });
     });
 
+    it('tells the person about a commit the delete could not keep, and nothing otherwise', async () => {
+      useToastStore.setState({ toasts: [] });
+      const { name } = getState().agents.target;
+      seedAgent({ id: 'other', projectId: 'proj_1', status: 'sleeping', kind: 'durable' });
+      await getState().executeDelete('other', 'trash', projectPath);
+      expect(useToastStore.getState().toasts).toEqual([]);
+
+      vi.mocked(window.clubhouse.agent.deleteAgent).mockResolvedValueOnce({ ok: true, message: '', notice: 'Its commit abc is on no branch.' });
+      await getState().executeDelete('target', 'trash', projectPath);
+      expect(useToastStore.getState().toasts).toMatchObject([{ message: `${name} was deleted. Its commit abc is on no branch.`, type: 'error', sticky: true }]);
+    });
+
+    it.each(['commit-push', 'cleanup-branch', 'save-patch'] as const)('tells the person that a folder was kept after %s', async mode => {
+      useToastStore.setState({ toasts: [] });
+      const { name } = getState().agents.target;
+      vi.mocked(window.clubhouse.agent.deleteAgent).mockResolvedValueOnce({ ok: true, message: 'Pushed. Its folder was kept.', notice: 'Its folder was kept.' });
+      await getState().executeDelete('target', mode, projectPath);
+      expect(useToastStore.getState().toasts).toMatchObject([{ message: `${name} was deleted. Its folder was kept.`, sticky: true }]);
+    });
+
+    it('tells the person what is left of the folders of helpers deleted with it', async () => {
+      useToastStore.setState({ toasts: [] });
+      const { name } = getState().agents.target;
+      vi.mocked(window.clubhouse.agent.deleteAgent).mockResolvedValueOnce({
+        ok: true, message: '', helpers: { ok: true, message: 'Deleted 1 helper(s)', helperIds: ['h1'], folderNotes: 'scout: Its folder was kept.' },
+      });
+      await getState().executeDelete('target', 'trash', projectPath, 'dispose');
+      expect(useToastStore.getState().toasts).toMatchObject([{ message: `${name} was deleted. scout: Its folder was kept.`, sticky: true }]);
+    });
+
+    it.each([
+      ['a helper could not go', { ok: false, message: 'Deleted 1 of 2 helpers', helperIds: ['h1'], failed: [{ agentId: 'h2', name: 'fixer', reason: 'EBUSY' }], folderNotes: 'scout: Its folder was kept.' }],
+      ['the agent itself could not go', { ok: true, message: 'Deleted 1 helper(s)', helperIds: ['h1'], folderNotes: 'scout: Its folder was kept.' }],
+    ])('tells the person what is left of the folders of helpers when %s', async (_why, helpers) => {
+      useToastStore.setState({ toasts: [] });
+      const { name } = getState().agents.target;
+      vi.mocked(window.clubhouse.agent.deleteAgent).mockResolvedValueOnce({ ok: false, message: 'Not deleted.', helpers });
+      expect((await getState().executeDelete('target', 'trash', projectPath, 'dispose')).ok).toBe(false);
+      expect(getState().agents.target).toBeDefined();
+      expect(useToastStore.getState().toasts).toMatchObject([
+        { message: `${name} was not deleted, but some of its helpers were. scout: Its folder was kept.`, type: 'error', sticky: true },
+      ]);
+    });
+
     it('leaves stopping the agent itself to main', async () => {
       useAgentStore.setState({
         agents: { target: { ...getState().agents['target'], status: 'running' } as Agent },
@@ -1822,7 +1867,7 @@ describe('agentStore', () => {
           message: 'blocked',
           blocked: [
             { agentId: 'helper_1', name: 'scout', checks: { dirty: 2, unpushed: 0, unmerged: 0 } },
-            { agentId: 'helper_2', name: 'fixer', checks: { dirty: 0, unpushed: 1, unmerged: 4 } },
+            { agentId: 'helper_2', name: 'fixer', checks: { dirty: 0, unpushed: 1, unmerged: 4, unfinished: 'rebase', nested: [{ path: '.clubhouse/tmp', dirty: 0, unpushed: 1 }] } },
             { agentId: 'helper_4', name: 'mover', checks: { dirty: 0, unpushed: 4210, unmerged: 4210 } },
             { agentId: 'helper_3', name: 'mapper', checks: { dirty: 0, unpushed: 0, unmerged: null, error: "couldn't check, fatal: bad object" } },
           ],
@@ -1832,7 +1877,7 @@ describe('agentStore', () => {
 
         expect(result.ok).toBe(false);
         expect(result.message).toBe(
-          "Nothing was deleted. Deleting would lose work in scout (2 uncommitted files), fixer (1 unpushed commit), mover (more than 99 unpushed commits) and mapper (couldn't check, fatal: bad object). Keep the helpers, or commit and push their work first.",
+          "Nothing was deleted. Deleting would lose work in scout (2 uncommitted files), fixer (1 unpushed commit, an unfinished rebase, including in .clubhouse/tmp, inside its folder), mover (more than 99 unpushed commits) and mapper (couldn't check, fatal: bad object). Keep the helpers, or commit and push their work first.",
         );
         expect(window.clubhouse.agent.killAgent).not.toHaveBeenCalled();
         expect(window.clubhouse.agent.deleteAgent).not.toHaveBeenCalled();

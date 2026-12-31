@@ -27,6 +27,7 @@ import { findDisposeRequest, listDisposeRequests, updateDisposeRequestChecks } f
 import { disposeHelperForUser, reportDisposeDecision, sleepDisposeRequest, workAtRisk } from './helper-dispose-decisions';
 import { approveHelperStart, declineHelperStart } from './clubhouse-mcp/tools/helper-tools';
 import * as agentConfig from './agent-config';
+import { postNotice } from './one-time-notices';
 import { samePath } from '../util/same-path';
 
 /** Refusals from routing, before anything is created (#2671). */
@@ -209,6 +210,10 @@ export async function runHelperCommand(command: HelperCommand, deps: HelperComma
     throw new MobileControlError('helper_dispose_failed', 409, 'failed', `${message}.${stopped}`);
   }
   deps.reloadProject(projectPath);
+  // The reply has no field for it, so what is left to act on shows on this computer.
+  if (result.notice) {
+    postNotice({ id: `helper-delete:${requestId}`, text: `${helper.name} was deleted. ${result.notice}`, kind: 'error', once: false, mainOnly: true, sticky: true });
+  }
   await reportDisposeDecision(projectPath, helperId, 'disposed');
   return { requestId, kind: 'dispose', approved: true, stopped: result.stopped === true };
 }

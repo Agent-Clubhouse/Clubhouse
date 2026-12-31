@@ -997,14 +997,15 @@ async function runDurableCreation(
             await stepUnderFlow('clubhouse.git.worktree_add', () => trackOperation('git worktree add', () => execGitFileAsync(['worktree', 'add', '--', storage?.resolve(wtPath) ?? wtPath, branch], gitRoot, undefined, signal)));
           } catch (err) {
             checkCancelled();
-            const errMsg = gitCreationFailureDetail(err) ?? 'Git refused to add the worktree.';
+            const detail = gitCreationFailureDetail(err);
+            const errMsg = detail ?? 'Git refused to add the worktree.';
             appLog('core:agent-config', 'error', 'Git worktree creation failed', {
               meta: { agentId: id, reason: errMsg },
             });
             throw tagError(new Error(
-              `Failed to create git worktree for "${plan.folder}": ${errMsg}. ` +
-              `The branch "${branch}" may already be checked out elsewhere, or the path may conflict with an existing worktree. ` +
-              'Run `git worktree list` to investigate.'
+              `Failed to create git worktree for "${plan.folder}": ${errMsg}` +
+              // Guesses only when Git's answer named no reason.
+              (detail ? '' : ` The branch "${branch}" may already be checked out elsewhere, or the path may conflict with an existing worktree. Run \`git worktree list\` to investigate.`)
             ), 'worktree_failed');
           }
           try {

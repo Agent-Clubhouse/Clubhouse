@@ -54,6 +54,15 @@ describe('unified notice listener', () => {
     cleanup();
     expect(remove).toHaveBeenCalledOnce();
   });
+  it('keeps a sticky notice on screen until it is dismissed', () => {
+    const cleanup = initNoticeListener();
+    handler({ id: 'stays', text: 'Save this commit', kind: 'error', once: false, sticky: true });
+    handler({ id: 'goes', text: 'Failure', kind: 'error', once: false });
+    const [stays, goes] = useToastStore.getState().toasts;
+    expect(stays).toMatchObject({ message: 'Save this commit', sticky: true });
+    expect(goes.sticky).toBeFalsy();
+    cleanup();
+  });
   it('deduplicates a push racing the initial take and ignores a late take after cleanup', async () => {
     const initial: AppNotice = { id: 'initial', text: 'Initial', kind: 'info', once: true };
     take.mockResolvedValue([initial]);

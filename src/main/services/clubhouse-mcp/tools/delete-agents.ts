@@ -1,6 +1,7 @@
 import type { DeleteAgentReviewTarget, DeleteAgentsReview, DeleteAgentsReviewItem } from '../../../../shared/delete-agents';
 import { GRANT_REQUEST_DETAILS_MAX, GRANT_REQUEST_TTL_MS } from '../../../../shared/grant-requests';
 import { isDisposedAgent } from '../../../../shared/agent-helpers';
+import { nestedWorkText, worktreeHasWork } from '../../../../shared/helper-work-summary';
 import type { GrantCallTarget } from '../../../../shared/agent-grants';
 import * as agentConfig from '../../agent-config';
 import { agentRegistry } from '../../agent-registry';
@@ -135,7 +136,7 @@ async function prepare(caller: string, values: unknown[]): Promise<PlanItem[]> {
         if (target.review.worktreePath) assertNoQuickAgentsIn(target.review.worktreePath);
         const work = target.review.work;
         if (work?.checkError) throw new ReviewRefusal(`${target.review.name} could not be checked. ${work.checkError}`);
-        if (!row.review.force && work && (work.uncommittedFiles.length || work.unpushedCommits.length)) throw new ReviewRefusal(`${target.review.name} has uncommitted or unpushed work. Keep its files or explicitly set force for this item.`);
+        if (!row.review.force && work && worktreeHasWork(work)) throw new ReviewRefusal(`${target.review.name} has ${work.unfinished ? `an unfinished ${work.unfinished}` : 'uncommitted or unpushed work'}.${(work.nested ?? []).map((entry) => ` ${nestedWorkText(entry)}.`).join('')} Keep its files or explicitly set force for this item.`);
       }
     } catch (error) {
       // telemetry-exempt: included as a refused review row.
@@ -304,7 +305,7 @@ async function execute(caller: string, args: Record<string, unknown>, plan: Plan
 
 export function registerDeleteAgentsTool(): void {
   registerGlobalTool('delete_agents', {
-    description: 'Delete several named local agents with one exact Needs you review on this computer. Each item needs project, agent, worktree (delete or keep), helpers (dispose or keep), and optional force. Invalid or changed targets are refused before side effects; later problems are failed with consequences. Quick agents stay running. Stop quick agents in any worktree being removed before you ask. Force covers Git-reported work in that item, including its helpers. Ignored files and work inside untracked nested repositories are not checked and can be deleted even without force. A branch is deleted only if Clubhouse created it, it has not moved, and it is not checked out anywhere; otherwise the result reports why it was kept. Never yourself or the Dispatcher. Repeat identical arguments after human approval; expires after 24 hours.',
+    description: 'Delete several named local agents with one exact Needs you review on this computer. Each item needs project, agent, worktree (delete or keep), helpers (dispose or keep), and optional force. Invalid or changed targets are refused before side effects; later problems are failed with consequences. Quick agents stay running. Stop quick agents in any worktree being removed before you ask. Force covers Git-reported work in that item, including its helpers. A folder is always moved to the Trash whole, never erased, and kept if it cannot be moved. Ignored files and work inside untracked nested repositories are not checked, so they can go to the Trash even without force. A branch is deleted only if Clubhouse created it, it has not moved, and it is not checked out anywhere; otherwise the result reports why it was kept. Never yourself or the Dispatcher. Repeat identical arguments after human approval; expires after 24 hours.',
     inputSchema: { type: 'object', required: ['items'], properties: { items: { type: 'array', minItems: 1, maxItems: 50, items: {
       type: 'object', required: ['project', 'agent', 'worktree', 'helpers'], properties: {
         project: { type: 'string' }, agent: { type: 'string' }, worktree: { type: 'string', enum: ['delete', 'keep'] },
