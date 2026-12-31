@@ -5,11 +5,11 @@ import { useAgentStore, DeleteMode } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useRemoteProjectStore, isRemoteAgentId, parseNamespacedId, isRemoteProjectId } from '../../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { warnAboutCommit } from '../../stores/commit-warning';
+import { showDeleteNotice } from '../../stores/delete-notice';
 import { worktreeHasWork } from '../../../shared/helper-work-summary';
 import { LOOSE_COMMIT_KEPT, STAGED_NOT_RESTORED } from '../../../shared/types';
 import { useArmed } from '../../hooks/useArmed';
-import type { AgentDeleteResult, HelperDeleteChoice, HelperInProject, WorktreeStatus } from '../../../shared/types';
+import type { AgentDeleteResult, GitOperation, HelperDeleteChoice, HelperInProject, WorktreeStatus } from '../../../shared/types';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { glyphText, textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
@@ -67,6 +67,19 @@ const DIRTY_OPTIONS: OptionCard[] = [
     icon: '\u21A9',
   },
 ];
+
+/** What saving does while an operation is unfinished. In a rebase no branch is checked out, so Commit & push refuses by itself. */
+function unfinishedNote(operation: GitOperation, filesListed: boolean): string {
+  const savers = operation === 'rebase' ? 'Cleanup branch commits' : 'Commit & push and Cleanup branch commit';
+  const heldElsewhere = !['merge', 'cherry-pick', 'revert'].includes(operation);
+  return [
+    `This worktree has an unfinished ${operation}.`,
+    heldElsewhere && 'Git may hold changes for it that are not listed here, and saving below does not include them.',
+    operation === 'merge' && 'Changes Git set aside when it started, if any, are not listed here.',
+    operation !== 'bisect' && filesListed && `${savers} the listed files as they are now, including any conflict markers.`,
+    'To keep it as it is, choose Leave files, then finish or abort it.',
+  ].filter(Boolean).join(' ');
+}
 
 const HELPER_OPTIONS: Array<{ choice: HelperDeleteChoice; label: string; description: string }> = [
   {
@@ -256,7 +269,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
           choice ?? undefined,
         ), (result: AgentDeleteResult) => {
           if (result.ok) {
-            warnAboutCommit(agent.name, result.commitWarning, result.helpers?.folderNotes);
+            showDeleteNotice(agent.name, result);
             // Remove from local remote agents store and close dialog
             useRemoteProjectStore.getState().removeRemoteAgent(remoteParts.satelliteId, remoteParts.agentId);
             closeDeleteDialog();
@@ -555,7 +568,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
           <div className="space-y-3">
             {status.unfinished && (
               <p className={`px-2.5 py-2 rounded border border-ctp-warning/30 ${textRole.caption}`} data-testid="delete-unfinished-note">
-                A Git {status.unfinished} was started here and not finished. Git may hold changes for it that are not listed here, and saving below does not include them. To keep them, choose Leave files, then finish or abort it.
+                {unfinishedNote(status.unfinished, status.uncommittedFiles.length > 0)}
               </p>
             )}
 

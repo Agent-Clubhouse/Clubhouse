@@ -68,10 +68,10 @@ describe('deleting a helper from its dialog', () => {
   });
 
   it('passes on a warning about a commit that could not be kept', async () => {
-    vi.mocked(agentConfig.disposeHelper).mockResolvedValueOnce({ ok: true, message: 'Deleted', commitWarning: 'Its commit abc is on no branch.' });
+    vi.mocked(agentConfig.disposeHelper).mockResolvedValueOnce({ ok: true, message: 'Deleted', notice: 'Its commit abc is on no branch.' });
     expect(await disposeHelperForUser(helperProject, 'durable_far', { force: false }))
-      .toMatchObject({ ok: true, commitWarning: 'Its commit abc is on no branch.' });
-    expect(await disposeHelperForUser(helperProject, 'durable_far', { force: false })).not.toHaveProperty('commitWarning');
+      .toMatchObject({ ok: true, notice: 'Its commit abc is on no branch.' });
+    expect(await disposeHelperForUser(helperProject, 'durable_far', { force: false })).not.toHaveProperty('notice');
   });
 });
 

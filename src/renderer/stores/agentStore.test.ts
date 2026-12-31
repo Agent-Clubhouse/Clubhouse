@@ -1661,9 +1661,17 @@ describe('agentStore', () => {
       await getState().executeDelete('other', 'trash', projectPath);
       expect(useToastStore.getState().toasts).toEqual([]);
 
-      vi.mocked(window.clubhouse.agent.deleteAgent).mockResolvedValueOnce({ ok: true, message: '', commitWarning: 'Its commit abc is on no branch.' });
+      vi.mocked(window.clubhouse.agent.deleteAgent).mockResolvedValueOnce({ ok: true, message: '', notice: 'Its commit abc is on no branch.' });
       await getState().executeDelete('target', 'trash', projectPath);
       expect(useToastStore.getState().toasts).toMatchObject([{ message: `${name} was deleted. Its commit abc is on no branch.`, type: 'error', sticky: true }]);
+    });
+
+    it.each(['commit-push', 'cleanup-branch', 'save-patch'] as const)('tells the person that a folder was kept after %s', async mode => {
+      useToastStore.setState({ toasts: [] });
+      const { name } = getState().agents.target;
+      vi.mocked(window.clubhouse.agent.deleteAgent).mockResolvedValueOnce({ ok: true, message: 'Pushed. Its folder was kept.', notice: 'Its folder was kept.' });
+      await getState().executeDelete('target', mode, projectPath);
+      expect(useToastStore.getState().toasts).toMatchObject([{ message: `${name} was deleted. Its folder was kept.`, sticky: true }]);
     });
 
     it('tells the person what is left of the folders of helpers deleted with it', async () => {

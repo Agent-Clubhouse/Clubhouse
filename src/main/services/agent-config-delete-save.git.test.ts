@@ -16,7 +16,9 @@ vi.mock('./agent-settings-service', () => ({
 vi.mock('./agent-system', () => ({ resolveOrchestrator: vi.fn() }));
 vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
 
+import { shell } from 'electron';
 import { clearAgentConfigCache, deleteCommitAndPush, deleteWithCleanupBranch, flushAllAgentConfigs } from './agent-config';
+import { LEFT_IN_PLACE, TRASHED } from './agent-folder-removal';
 import type { DeleteResult, DurableAgentConfig } from '../../shared/types';
 
 const AGENT_ID = 'durable_1_saver';
@@ -205,6 +207,21 @@ describe.each(MODES)('$mode against a real repository (#4348)', ({ run, branch }
     if (tip) expect(tip).toBe(main);
   });
 
+  it('has a notice for the person when the Trash refuses the folder, and none when it takes it', async () => {
+    writeWork();
+    const trash = vi.spyOn(shell, 'trashItem').mockRejectedValueOnce(new Error('no Trash'));
+    try {
+      expect(await run(project, AGENT_ID)).toMatchObject({
+        ok: true, folderKept: true, folderNote: LEFT_IN_PLACE, notice: LEFT_IN_PLACE, message: expect.stringContaining(LEFT_IN_PLACE),
+      });
+    } finally {
+      trash.mockRestore();
+    }
+    await flushAllAgentConfigs();
+    expect(fs.readFileSync(path.join(wt, 'work.txt'), 'utf-8')).toBe('unsaved work\n');
+    expect(agentRow()).toBeUndefined();
+  });
+
   it('commits, pushes and deletes dirty work, keeping the commit on the branch', async () => {
     const remote = bareRemote();
     addRemote(remote);
@@ -215,6 +232,8 @@ describe.each(MODES)('$mode against a real repository (#4348)', ({ run, branch }
 
     expect(result.ok).toBe(true);
     expect(result.message).not.toMatch(/no remote|failed/);
+    expect(result).toMatchObject({ folderNote: TRASHED });
+    expect(result.notice).toBeUndefined();
     expect(fs.existsSync(wt)).toBe(false);
     expect(agentRow()).toBeUndefined();
     // The remote-tracking ref preserves the saved work. The owned standby
@@ -225,6 +244,55 @@ describe.each(MODES)('$mode against a real repository (#4348)', ({ run, branch }
     expect(revOrNull(`refs/heads/${branch}`, remote)).toBe(tip);
     expect(revOrNull(`${NAME}/standby`)).toBeNull();
     expect(revOrNull(branch)).toBe(branch.endsWith('/cleanup') ? tip : null);
+  });
+});
+
+describe('an unfinished Git operation in the worktree', () => {
+  /** Stops on a conflict in README.md. */
+  function conflict(start: (theirs: string) => string[]): void {
+    const change = (text: string) => { fs.writeFileSync(path.join(wt, 'README.md'), `${text}\n`); git(['commit', '-qam', text], wt); };
+    git(['checkout', '-q', '-b', 'theirs'], wt);
+    change('theirs');
+    git(['checkout', '-q', `${NAME}/standby`], wt);
+    change('mine');
+    expect(() => git(start('theirs'), wt)).toThrow();
+    expect(git(['status', '--porcelain', '--untracked-files=no'], wt)).toBe('UU README.md');
+  }
+  const patch = (from: string) => {
+    fs.writeFileSync(path.join(root, 'theirs.patch'), `${git(['format-patch', '-1', '--stdout', from], wt)}\n`);
+    return ['am', '-3', path.join(root, 'theirs.patch')];
+  };
+
+  const OPERATIONS = {
+    merge: from => ['merge', from], 'cherry-pick': from => ['cherry-pick', from], 'git am': patch, rebase: from => ['rebase', from],
+  } satisfies Record<string, (from: string) => string[]>;
+
+  // The delete dialog says so.
+  it.each([
+    ['commit-push', 'merge'], ['commit-push', 'cherry-pick'], ['commit-push', 'git am'],
+    ['cleanup-branch', 'merge'], ['cleanup-branch', 'cherry-pick'], ['cleanup-branch', 'git am'], ['cleanup-branch', 'rebase'],
+  ] as const)('%s commits the files of a %s as they are, conflict markers included', async (mode, operation) => {
+    conflict(OPERATIONS[operation]);
+    const [run, branch] = mode === 'commit-push' ? [deleteCommitAndPush, 'standby'] : [deleteWithCleanupBranch, 'cleanup'];
+
+    const result = await run(project, AGENT_ID);
+
+    expect(result.ok).toBe(true);
+    expect(git(['show', `${NAME}/${branch}:README.md`])).toMatch(/^<<<<<<< /);
+    // Committing ends the others. The rest of these two stays in Git's record.
+    if (operation === 'git am' || operation === 'rebase') expect(result.notice).toContain(`Git's record of it holds an unfinished ${operation}`);
+    else expect(result.notice).toBeUndefined();
+  });
+
+  it.each([
+    ['commit-push, with no branch checked out', deleteCommitAndPush, 'rebase'],
+    ['cleanup-branch, when that branch is already there', deleteWithCleanupBranch, 'merge'],
+  ] as const)('deletes nothing on %s', async (_when, run, operation) => {
+    git(['branch', `${NAME}/cleanup`]);
+    conflict(OPERATIONS[operation]);
+    expect(await run(project, AGENT_ID)).toMatchObject({ ok: false, message: expect.stringContaining('Nothing was deleted') });
+    expect(fs.readFileSync(path.join(wt, 'README.md'), 'utf-8')).toMatch(/^<<<<<<< /);
+    expect(agentRow()).toBeDefined();
   });
 });
 

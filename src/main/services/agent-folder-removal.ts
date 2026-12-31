@@ -31,8 +31,8 @@ export interface FolderRemoval {
   note?: string;
   /** The folder is still on disk after its agent is gone. */
   kept?: true;
-  /** A commit the delete could not make sure of. Also part of the note, and shown to the person by itself. */
-  commitWarning?: string;
+  /** The note, when it says something to act on: a folder or Git record left behind, or a commit that may be lost. */
+  notice?: string;
 }
 
 export const folderRemoval = new AsyncLocalStorage<FolderRemoval>();
@@ -41,16 +41,16 @@ export const TRASHED = 'Its folder is in the Trash.';
 export const LEFT_IN_PLACE = "Its folder couldn't be moved to the Trash, so it was kept. Delete it in Clubhouse under Project Settings > Agent folders.";
 export const LINK_ONLY = 'Its folder was a link, so only the link was removed. What it pointed to was not touched, and the branch was kept.';
 
-export function noteFolder(note: string, more: Pick<FolderRemoval, 'kept' | 'commitWarning'> = {}): void {
+export function noteFolder(note: string, { kept, act }: { kept?: true; act?: boolean } = {}): void {
   const removal = folderRemoval.getStore();
-  if (removal) Object.assign(removal, { note }, more);
+  if (removal) Object.assign(removal, { note }, kept && { kept }, (kept || act) && { notice: note });
 }
 
 /** Run a delete and report what it noted about the folder. */
 export async function withFolderNote<T>(run: () => Promise<T>): Promise<{ result: T } & Omit<FolderRemoval, 'person'>> {
   const removal = folderRemoval.getStore() ?? {};
   const result = await folderRemoval.run(removal, run);
-  return { result, note: removal.note, kept: removal.kept, commitWarning: removal.commitWarning };
+  return { result, note: removal.note, kept: removal.kept, notice: removal.notice };
 }
 
 export const TRASH_FAILED = "Clubhouse couldn't move this folder to the Trash, so it was not deleted.";
@@ -326,7 +326,7 @@ const recordLeftNote = (work: string, folder: string) => ` Git's record of it ho
 export async function removeAgentFolder(
   gitRoot: string, folder: string,
   { home, permanent, confirmed, authorize }: { home: FolderHome; permanent: boolean; confirmed: boolean; authorize: () => void },
-): Promise<{ link: boolean; worktree: boolean; keptNote: string; commitWarning?: string }> {
+): Promise<{ link: boolean; worktree: boolean; keptNote: string; recordLeft?: true; commitWarning?: string }> {
   const target = ownAgentFolder(home, folder);
   if (isFolderLink(target)) {
     authorize();
@@ -394,7 +394,7 @@ export async function removeAgentFolder(
   }
   const commitWarning = [...warnings].join(' ');
   if (commitWarning) appLog('core:agent-config', 'warn', `Deleted an agent folder without making sure of its commits. ${commitWarning}`);
-  return { link: false, worktree: found.length > 0, keptNote: keptNote + recordNote, ...(commitWarning && { commitWarning }) };
+  return { link: false, worktree: found.length > 0, keptNote: keptNote + recordNote, ...(work && { recordLeft: true as const }), ...(commitWarning && { commitWarning }) };
 }
 
 /** The newest change anywhere in a folder, without following links. `more` when not all of it was looked at. */

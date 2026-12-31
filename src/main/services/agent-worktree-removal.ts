@@ -856,8 +856,7 @@ async function removeForPerson(projectPath: string, agent: DurableAgentConfig, r
     },
   });
   noteDeleteReviewProgress('checkout');
-  noteFolder(`${permanent ? 'Its folder was permanently deleted.' : TRASHED}${keptNote}${commitWarning ? ` ${commitWarning}` : ''}`,
-    commitWarning ? { commitWarning } : {});
+  noteFolder(`${permanent ? 'Its folder was permanently deleted.' : TRASHED}${keptNote}${commitWarning ? ` ${commitWarning}` : ''}`, { act: !!commitWarning });
   await forgetDeliveredFiles(witness);
   if (!agent.branch) return;
   if (!worktree) return { status: 'kept', reason: 'its folder was not a Git worktree' };
@@ -961,7 +960,7 @@ async function removeAgentWorktreeFiles(
         }
         if (!deleteReviewForceAllowed() && await holdsUnsaved(worktreePath)) throw new FolderInspectionRefusal(unsavedReview);
         // Always to the Trash, never erased by Git: a file saved after the checks goes along with the rest.
-        const { keptNote } = await removeAgentFolder(gitRoot, worktreePath, {
+        const { keptNote, recordLeft } = await removeAgentFolder(gitRoot, worktreePath, {
           home: folderHome(projectPath, agent),
           permanent: false,
           confirmed: false,
@@ -975,7 +974,7 @@ async function removeAgentWorktreeFiles(
             if (patch) patch.removalAttempted = true;
           },
         });
-        noteFolder(`${TRASHED}${keptNote}`);
+        noteFolder(`${TRASHED}${keptNote}`, { act: recordLeft });
         noteDeleteReviewProgress('checkout');
       });
     } catch (error) {

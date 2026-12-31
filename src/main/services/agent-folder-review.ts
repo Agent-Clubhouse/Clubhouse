@@ -322,7 +322,7 @@ async function inspectFolderKind(
   }
   const assertUnlocked = () => {
     if (directoryStat(path.join(gitDir, 'locked'))) {
-      throw new FolderInspectionRefusal('This worktree is locked in Git. Check why, then run "git worktree unlock" with its folder and try again, or choose Leave files.');
+      throw new FolderInspectionRefusal('This worktree is locked in Git, so it was preserved. Check why, then run "git worktree unlock" with its folder and try again, or choose Leave files.');
     }
   };
   assertUnlocked();

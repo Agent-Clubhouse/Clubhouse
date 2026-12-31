@@ -55,6 +55,7 @@ import {
   TRASHED,
 } from './agent-folder-removal';
 import { disposeHelper, getDisposeChecks, resolveHelpersForDelete } from './agent-helper-dispose';
+import { beginDurableCreation } from './agent-durable-creation';
 import type { DurableAgentConfig } from '../../shared/types';
 
 const ID = 'durable_1_trashme';
@@ -618,7 +619,7 @@ describe('a folder that belongs to another repository', () => {
     const result = await run();
 
     expect(result).toMatchObject({ ok: true });
-    expect('commitWarning' in result ? result.commitWarning : result.message).toContain('doesn\'t lead to a record in this project');
+    expect('notice' in result ? result.notice : result.message).toContain('doesn\'t lead to a record in this project');
     expect(fs.existsSync(wt)).toBe(false);
     expect(trashed()).toBeDefined();
     expect(asked.filter(({ args, cwd }) => [...args, cwd].some(part => part.includes(other)))).toEqual([]);
@@ -648,7 +649,7 @@ describe('a checked-out commit that can\'t be kept', () => {
       const result = await run();
 
       expect(result).toMatchObject({ ok: true });
-      expect('commitWarning' in result ? result.commitWarning : result.message).toContain(`commit ${head.slice(0, 12)} is on no branch`);
+      expect('notice' in result ? result.notice : result.message).toContain(`commit ${head.slice(0, 12)} is on no branch`);
       expect(fs.existsSync(wt)).toBe(false);
       // Git's record stays, so Git still has the commit.
       expect(headIn(record)).toBe(head);
@@ -658,7 +659,7 @@ describe('a checked-out commit that can\'t be kept', () => {
     const record = recordOf(wt);
     fs.writeFileSync(path.join(record, 'HEAD'), 'damaged\n');
 
-    expect(await person()).toMatchObject({ ok: true, commitWarning: expect.stringContaining('couldn\'t read which commit') });
+    expect(await person()).toMatchObject({ ok: true, notice: expect.stringContaining('couldn\'t read which commit') });
     expect(fs.existsSync(wt)).toBe(false);
     expect(fs.existsSync(record)).toBe(true);
   });
@@ -842,7 +843,11 @@ describe('work that only Git\'s record of the folder holds', () => {
   it('is dropped, and the folder name free again, by the commands the message gives', async () => {
     stageOnly('AD');
     const { folderNote } = await deleteForce(project, ID);
-    expect(() => git(['worktree', 'add', '-q', '--detach', wt, 'main'])).toThrow('locked');
+    // Making an agent with that name says what is in the way.
+    const { done } = await beginDurableCreation(project, { name: NAME, color: 'blue' });
+    await expect(done).rejects.toThrow('Git still has a record of a deleted folder with this name. Choose another name, or put that folder back.');
+    expect(git(['worktree', 'list', '--porcelain'])).toContain('locked');
+    fs.rmSync(wt, { recursive: true, force: true });
 
     const commands = [...folderNote!.matchAll(/"git ([^"]+)"/g)].map(([, command]) => command.split(' '));
     expect(commands).toEqual([['worktree', 'unlock', `.clubhouse/agents/${NAME}`], ['worktree', 'prune']]);

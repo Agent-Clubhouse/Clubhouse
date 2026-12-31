@@ -185,7 +185,7 @@ describe('Delete helper dialog (#2232)', () => {
 
   it('tells the person about a commit the delete could not keep', async () => {
     useToastStore.setState({ toasts: [] });
-    window.clubhouse.agent.disposeHelper = vi.fn(async () => ({ ok: true, message: 'Deleted', commitWarning: 'Its commit abc is on no branch.' }));
+    window.clubhouse.agent.disposeHelper = vi.fn(async () => ({ ok: true, message: 'Deleted', notice: 'Its commit abc is on no branch.' }));
     const { onClose } = renderDialog();
     await screen.findByTestId('dispose-checks');
     fireEvent.click(screen.getByTestId('dispose-confirm'));

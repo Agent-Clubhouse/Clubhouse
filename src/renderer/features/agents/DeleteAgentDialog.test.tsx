@@ -68,9 +68,28 @@ describe('DeleteAgentDialog', () => {
       isValid: true, branch: 'b', uncommittedFiles: [], unpushedCommits: [], hasRemote: true, trashOnDelete: true, unfinished: 'rebase',
     });
     render(<DeleteAgentDialog />);
-    expect(await screen.findByTestId('delete-unfinished-note')).toHaveTextContent('A Git rebase was started here and not finished.');
+    expect(await screen.findByTestId('delete-unfinished-note')).toHaveTextContent('This worktree has an unfinished rebase.');
     expect(screen.queryByText(/No unsaved changes were found/)).not.toBeInTheDocument();
     expect(screen.getByText('Delete everything, including unsaved work')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['rebase', 'Cleanup branch commits the', true],
+    ['bisect', '', true],
+    ['git am', 'Commit & push and Cleanup branch commit the', true],
+    ['merge', 'Commit & push and Cleanup branch commit the', false],
+    ['cherry-pick', 'Commit & push and Cleanup branch commit the', false],
+    ['revert', 'Commit & push and Cleanup branch commit the', false],
+  ] as const)('says what saving does with an unfinished %s', async (unfinished, commits, notSaved) => {
+    window.clubhouse.agent.getWorktreeStatus = vi.fn().mockResolvedValue({
+      isValid: true, branch: 'b', uncommittedFiles: [{ path: 'a.ts', status: 'UU', staged: false }], unpushedCommits: [], hasRemote: true, trashOnDelete: true, unfinished,
+    });
+    render(<DeleteAgentDialog />);
+    const note = (await screen.findByTestId('delete-unfinished-note')).textContent!;
+    expect(note).toContain(`This worktree has an unfinished ${unfinished}.`);
+    expect(note.match(/[^.]* listed files as they are now, including any conflict markers\./)?.[0].trim() ?? '')
+      .toBe(commits && `${commits} listed files as they are now, including any conflict markers.`);
+    expect(note.includes('saving below does not include them')).toBe(notSaved);
   });
 
   it('says some files could not be listed and still allows deleting everything', async () => {
@@ -589,6 +608,27 @@ describe('DeleteAgentDialog', () => {
       await waitFor(() => expect(screen.getByTestId('delete-check-note')).toHaveTextContent('Some files may already be gone.'));
     });
 
+    it.each(['Commit & push', 'Cleanup branch'])('tells the person that a satellite kept the folder after %s', async (label) => {
+      const { useRemoteProjectStore, namespacedAgentId, namespacedProjectId } = await import('../../stores/remoteProjectStore');
+      const { useAnnexClientStore } = await import('../../stores/annexClientStore');
+      const { useToastStore } = await import('../../stores/toastStore');
+      useToastStore.setState({ toasts: [] });
+      const ra = namespacedAgentId('sat-1', 'bold-owl');
+      const requestWorktreeStatus = vi.fn().mockResolvedValue({
+        isValid: true, branch: 'b', uncommittedFiles: [{ path: 'a.ts', status: 'M', staged: false }], unpushedCommits: [], hasRemote: true, trashOnDelete: true,
+      });
+      const sendAgentDeleteDurable = vi.fn().mockResolvedValue({ ok: true, message: 'Pushed. Its folder was kept.', notice: 'Its folder was kept.' });
+      useAnnexClientStore.setState({ requestWorktreeStatus, sendAgentDeleteDurable, satellites: [{ id: 'sat-1', alias: 'Studio' }] } as never);
+      useRemoteProjectStore.setState({
+        remoteAgents: { [ra]: { id: ra, projectId: namespacedProjectId('sat-1', 'site'), name: 'bold-owl', kind: 'durable', status: 'sleeping', color: 'blue', worktreePath: '/srv/site/wt' } as never },
+      });
+      useProjectStore.setState({ activeProjectId: null });
+      useAgentStore.setState({ deleteDialogAgent: ra });
+      render(<DeleteAgentDialog />);
+      fireEvent.click(await screen.findByText(label));
+      await waitFor(() => expect(useToastStore.getState().toasts).toMatchObject([{ message: 'bold-owl was deleted. Its folder was kept.', sticky: true }]));
+    });
+
     it('tells the person about a commit a satellite could not keep', async () => {
       const { useRemoteProjectStore, namespacedAgentId, namespacedProjectId } = await import('../../stores/remoteProjectStore');
       const { useAnnexClientStore } = await import('../../stores/annexClientStore');
@@ -596,7 +636,7 @@ describe('DeleteAgentDialog', () => {
       useToastStore.setState({ toasts: [] });
       const ra = namespacedAgentId('sat-1', 'bold-owl');
       const requestWorktreeStatus = vi.fn().mockResolvedValue({ isValid: true, uncommittedFiles: [], unpushedCommits: [], hasRemote: true, trashOnDelete: true });
-      const sendAgentDeleteDurable = vi.fn().mockResolvedValue({ ok: true, message: '', commitWarning: 'Its commit abc is on no branch.' });
+      const sendAgentDeleteDurable = vi.fn().mockResolvedValue({ ok: true, message: '', notice: 'Its commit abc is on no branch.' });
       useAnnexClientStore.setState({ requestWorktreeStatus, sendAgentDeleteDurable, satellites: [{ id: 'sat-1', alias: 'Studio' }] } as never);
       useRemoteProjectStore.setState({
         remoteAgents: { [ra]: { id: ra, projectId: namespacedProjectId('sat-1', 'site'), name: 'bold-owl', kind: 'durable', status: 'sleeping', color: 'blue', worktreePath: '/srv/site/wt' } as never },
