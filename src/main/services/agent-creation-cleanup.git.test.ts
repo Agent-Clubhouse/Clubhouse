@@ -1,3 +1,4 @@
+import { copyGitFixture, GIT_FIXTURE_FORMAT } from '../../../test/git-fixture';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -52,7 +53,7 @@ let checkout: string;
 let common: string;
 let start: string;
 let originalRegistrations: string;
-let unsubscribe: () => void;
+let unsubscribe: (() => void) | undefined;
 const events: DurableCreationEvent[] = [];
 
 function git(...args: string[]): string {
@@ -72,7 +73,7 @@ function seedInterruptedAgent(store: string, agent: DurableAgentConfig): string 
   return configDir;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-create-rollback-')));
   const home = path.join(root, 'home');
   fs.mkdirSync(home);
@@ -83,25 +84,19 @@ beforeEach(() => {
   project = path.join(root, 'project');
   common = path.join(project, '.git');
   checkout = path.join(project, '.clubhouse', 'agents', params.name);
-  fs.mkdirSync(project);
-  git('init', '-q', '-b', 'main');
-  git('config', 'user.name', 'Fixture User');
-  git('config', 'user.email', 'fixture@example.invalid');
+  await copyGitFixture(project, {
+    files: { 'tracked.txt': 'initial content\n', 'nested/tracked.txt': 'nested content\n', '.gitignore': 'ignored.cache\n' },
+    message: 'Initial commit',
+  });
   git('config', 'commit.gpgsign', 'false');
-  git('config', 'core.autocrlf', 'false');
-  fs.mkdirSync(path.join(project, 'nested'));
-  fs.writeFileSync(path.join(project, 'nested', 'tracked.txt'), 'nested content\n');
-  fs.writeFileSync(path.join(project, 'tracked.txt'), 'initial content\n');
-  fs.writeFileSync(path.join(project, '.gitignore'), 'ignored.cache\n');
-  git('add', '--', 'tracked.txt', 'nested/tracked.txt', '.gitignore');
-  git('commit', '-qm', 'Initial commit');
   start = git('rev-parse', 'HEAD').trim();
   originalRegistrations = registrations();
   unsubscribe = onDurableCreationEvent(event => events.push(event));
 });
 
 afterEach(async () => {
-  unsubscribe();
+  unsubscribe?.();
+  unsubscribe = undefined;
   events.length = 0;
   clearAgentConfigCache();
   vi.unstubAllEnvs();
@@ -464,7 +459,7 @@ function linkedWorktree(below = ''): ReturnType<Layout> {
 function separateGitDirectory(below = ''): ReturnType<Layout> {
   const top = project;
   common = path.join(root, 'store.git');
-  git('init', '-q', `--separate-git-dir=${common}`);
+  git('init', '-q', GIT_FIXTURE_FORMAT, `--separate-git-dir=${common}`);
   select(path.join(top, below));
   return { top, gitDir: common };
 }
@@ -629,7 +624,7 @@ describe('creation rollback when Git locations change after capture', () => {
   it('gives no evidence for a submodule-style Git directory', () => {
     const modules = path.join(root, 'super', '.git', 'modules');
     fs.mkdirSync(modules, { recursive: true });
-    git('init', '-q', `--separate-git-dir=${path.join(modules, 'store')}`);
+    git('init', '-q', GIT_FIXTURE_FORMAT, `--separate-git-dir=${path.join(modules, 'store')}`);
     expect(pinProject()).toBeUndefined();
   });
 });
