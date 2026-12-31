@@ -8,7 +8,7 @@ import { VOICE_CALL_CARD_CODE } from '../../shared/chat/events';
 import { readProviderSkills } from '../../shared/chat/provider-skills';
 import { addTokenUsage } from '../../shared/provider-usage';
 import { sameReset } from '../../shared/quota-pace';
-import { appendItems, findItemIndex, foldDraft, mapLiveItems, setItem, someLiveItem, upsertItem, withFoldDraft, writableItems } from './chatItems';
+import { appendItems, appendToolOutput, findItemIndex, foldDraft, mapLiveItems, setItem, someLiveItem, upsertItem, withFoldDraft, writableItems } from './chatItems';
 import {
   type AgentMessageItem, type ChatItem, type ChatItemBase, type ChatRun, type ChatUsage, type ChatViewState, createChatViewState, type ErrorItem,
   MAX_CHAT_RUNS, type NoticeItem, type PendingPermission, type PendingQuestion, type PermissionItem, type PlanDocumentItem, type QuestionItem,
@@ -511,7 +511,7 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
         if (d.status !== undefined) next.status = d.status;
         if (d.title !== undefined) next.title = d.title;
         if (d.content !== undefined) {
-          next.content = d.contentMode === 'append' ? [...existing.content, ...d.content] : d.content;
+          next.content = d.contentMode === 'append' ? appendToolOutput(existing.content, d.content) : d.content;
         }
         if (d.media?.length) next.media = mergeMedia(existing.media, d.media);
         if (d.rawOutput !== undefined) next.rawOutput = d.rawOutput;
