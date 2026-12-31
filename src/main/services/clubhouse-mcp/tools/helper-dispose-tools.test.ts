@@ -239,6 +239,13 @@ describe('dispose_helper', () => {
     expect(mocks.disposeHelper).not.toHaveBeenCalled();
   });
 
+  it('holds a helper whose only work is an unfinished Git operation, and names it', async () => {
+    mocks.checks.set('helper', { dirty: 0, unpushed: 0, unmerged: 0, unfinished: 'rebase' });
+    const { json } = await call('dispose_helper', { helper: 'helper' });
+    expect(json).toMatchObject({ status: 'held', reason: 'work-at-risk', canForce: true, unfinishedGitOperation: 'rebase' });
+    expect(mocks.disposeHelper).not.toHaveBeenCalled();
+  });
+
   it('force disposes a helper with work at risk', async () => {
     mocks.checks.set('helper', { dirty: 1, unpushed: 1, unmerged: 1 });
     const { json } = await call('dispose_helper', { helper: 'helper', force: true });

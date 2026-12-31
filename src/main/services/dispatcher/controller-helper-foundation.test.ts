@@ -13,11 +13,13 @@ const state = vi.hoisted(() => ({
   projects: [] as Array<{ id: string; name: string; path: string; displayName?: string }>,
 }));
 
-vi.mock('electron', () => ({
+vi.mock('electron', async original => ({
   app: {
     isPackaged: false,
     getPath: (name: string) => (name === 'home' ? path.dirname(state.baseDir) : state.userData),
   },
+  // Its Trash is a throwaway folder.
+  shell: (await original<typeof import('electron')>()).shell,
 }));
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => state.baseDir }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));

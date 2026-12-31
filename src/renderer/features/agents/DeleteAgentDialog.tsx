@@ -6,6 +6,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useRemoteProjectStore, isRemoteAgentId, parseNamespacedId, isRemoteProjectId } from '../../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { warnAboutCommit } from '../../stores/commit-warning';
+import { worktreeHasWork } from '../../../shared/helper-work-summary';
 import { LOOSE_COMMIT_KEPT, STAGED_NOT_RESTORED } from '../../../shared/types';
 import { useArmed } from '../../hooks/useArmed';
 import type { AgentDeleteResult, HelperDeleteChoice, HelperInProject, WorktreeStatus } from '../../../shared/types';
@@ -71,7 +72,7 @@ const HELPER_OPTIONS: Array<{ choice: HelperDeleteChoice; label: string; descrip
   {
     choice: 'dispose',
     label: 'Delete helpers',
-    description: 'Remove their worktrees and branches, and those of their own helpers. Stops if any has uncommitted or unpushed work. Files that Git ignores in a clean helper\u2019s folder are erased.',
+    description: 'Remove their worktrees and branches, and those of their own helpers. Stops if any has uncommitted or unpushed work.',
   },
   {
     choice: 'keep',
@@ -389,7 +390,11 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
               className="w-full text-left px-3 py-2.5 rounded-lg border border-surface-0 hover:border-surface-2 hover:bg-surface-0 transition-colors cursor-pointer"
             >
               <div className={`${textRole.label} ${textRole.emphasis}`}>{opt.label}</div>
-              <div className={`${textRole.caption} mt-0.5`}>{opt.description}</div>
+              <div className={`${textRole.caption} mt-0.5`}>
+                {opt.description}{opt.choice === 'dispose' && (isRemote && !status?.trashOnDelete
+                  ? ' Files that Git ignores in a clean helper\u2019s folder are erased.'
+                  : ' Their folders move to the Trash.')}
+              </div>
             </button>
           ))}
         </div>
@@ -470,7 +475,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
   // A plain folder's files are its unsaved work, listed beside the reason agents may not delete it.
   const listed = !checkFailed || (trashes && !status?.blocked && !!status?.plainFolder);
   const isDirty = !unlisted && !folderIsLink && listed && !!status?.isValid &&
-    (status.uncommittedFiles.length > 0 || status.unpushedCommits.length > 0);
+    worktreeHasWork(status);
   const deleteMode: DeleteMode = trashes ? 'trash' : 'force';
   const hiddenFiles = status?.uncommittedFiles.filter((f) => f.hiddenByGit) ?? [];
   const hiddenFlags = [...new Set(hiddenFiles.map((f) => f.hiddenByGit!))];
@@ -548,6 +553,12 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
           {outcome('mb-3')}
 
           <div className="space-y-3">
+            {status.unfinished && (
+              <p className={`px-2.5 py-2 rounded border border-ctp-warning/30 ${textRole.caption}`} data-testid="delete-unfinished-note">
+                A Git {status.unfinished} was started here and not finished. Git may hold changes for it that are not listed here, and saving below does not include them. To keep them, choose Leave files, then finish or abort it.
+              </p>
+            )}
+
             {/* Uncommitted files */}
             {status.uncommittedFiles.length > 0 && (
               <div>

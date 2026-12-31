@@ -210,6 +210,14 @@ describe('a helper that fell asleep', () => {
     expect(acts.remove).not.toHaveBeenCalled();
   });
 
+  it('taps for an unfinished Git operation in an otherwise clean worktree', async () => {
+    live = null;
+    worktree = { isValid: true, branch: 'b', hasRemote: true, uncommittedFiles: [], unpushedCommits: [], unfinished: 'rebase' };
+    handleAppEvent(ev({ type: 'agent.asleep', agentId: 'h1' }));
+    await advance(0);
+    expect(delivered.map(({ text }) => text)).toEqual([expect.stringContaining('is asleep with an unfinished rebase.')]);
+  });
+
   it('stays quiet for a clean helper', async () => {
     live = null;
     worktree = { isValid: true, branch: 'b', hasRemote: true, uncommittedFiles: [], unpushedCommits: [] };

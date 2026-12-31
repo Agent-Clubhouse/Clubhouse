@@ -74,13 +74,15 @@ vi.mock('node-pty', () => ({
     return native;
   },
 }));
-vi.mock('electron', () => ({
+vi.mock('electron', async original => ({
   app: { getPath: () => fixture.dir, isPackaged: false, getVersion: () => '0.0.0-parity', getName: () => 'annex-parity', on() {} },
   BrowserWindow: { getAllWindows: (): unknown[] => [], fromWebContents: (sender: object) => fixture.humanWindows.get(sender) },
   safeStorage: { isEncryptionAvailable: () => false },
   ipcMain: { handle() {}, on() {} },
   nativeImage: { createFromBuffer: () => ({ isEmpty: () => true }) },
-  shell: {}, dialog: {}, Notification: class {},
+  // Its Trash is a throwaway folder.
+  shell: (await original<typeof import('electron')>()).shell,
+  dialog: {}, Notification: class {},
 }));
 vi.mock('../../src/main/services/log-service', () => ({
   appLog: (...args: unknown[]) => { fixture.logs.push(args); },

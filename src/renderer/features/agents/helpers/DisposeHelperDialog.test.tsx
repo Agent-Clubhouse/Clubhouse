@@ -115,6 +115,8 @@ describe('Delete helper dialog (#2232)', () => {
     expect(list).toHaveTextContent('Couldn’t be checked because its remote has never been fetched');
     expect(screen.queryByTestId('dispose-confirm')).not.toBeInTheDocument();
     expect(screen.getByTestId('dispose-blocked-note')).toBeInTheDocument();
+    // Nothing moves until the check runs.
+    expect(screen.getByTestId('dispose-helper-dialog')).not.toHaveTextContent('Trash');
 
     // Check again runs the checks once more; once they pass, Dispose is back.
     checks = { dirty: 0, unpushed: 0, unmerged: 0 };
@@ -148,6 +150,37 @@ describe('Delete helper dialog (#2232)', () => {
     fireEvent.click(final);
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(window.clubhouse.agent.disposeHelper).toHaveBeenLastCalledWith(PROJECT, 'h1', undefined, { dirty: 0, unpushed: 0, unmerged: 0 }, true);
+  });
+
+  it.each([
+    ['refuses', () => Promise.resolve({ ok: false, message: 'impl-ipc is changing state. Try again.' }), 'impl-ipc is changing state. Try again.'],
+    ['fails', () => Promise.reject(new Error('Error invoking remote method')), 'Some files may already be gone.'],
+  ])('says so when the permanent delete itself %s', async (_how, answer, text) => {
+    window.clubhouse.agent.disposeHelper = vi.fn()
+      .mockResolvedValueOnce({ ok: false, message: 'Not moved to the Trash.', trashFailed: true })
+      .mockImplementationOnce(answer) as never;
+    const { onClose } = renderDialog();
+    await screen.findByTestId('dispose-checks');
+    fireEvent.click(screen.getByTestId('dispose-confirm'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete permanently\u2026' }));
+    const final = screen.getByRole('button', { name: 'Delete permanently' });
+    await waitFor(() => expect(final).toBeEnabled(), { timeout: 3000 });
+    fireEvent.click(final);
+    const error = await screen.findByTestId('dispose-error');
+    expect(error).toHaveTextContent(text);
+    // Erasing can stop part way.
+    expect(error).not.toHaveTextContent('Nothing was deleted');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('lists an unfinished Git operation as work that would be lost', async () => {
+    checks = { dirty: 0, unpushed: 0, unmerged: 0, unfinished: 'rebase' };
+    renderDialog();
+    const list = await screen.findByTestId('dispose-checks');
+    expect(list).toHaveTextContent('Unfinished rebase');
+    expect(list).not.toHaveTextContent('No uncommitted files');
+    fireEvent.click(screen.getByRole('button', { name: 'Delete everything, including unsaved work' }));
+    await waitFor(() => expect(window.clubhouse.agent.disposeHelper).toHaveBeenCalledWith(PROJECT, 'h1', true, checks));
   });
 
   it('tells the person about a commit the delete could not keep', async () => {

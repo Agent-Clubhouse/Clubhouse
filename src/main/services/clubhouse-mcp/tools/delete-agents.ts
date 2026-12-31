@@ -1,6 +1,7 @@
 import type { DeleteAgentReviewTarget, DeleteAgentsReview, DeleteAgentsReviewItem } from '../../../../shared/delete-agents';
 import { GRANT_REQUEST_DETAILS_MAX, GRANT_REQUEST_TTL_MS } from '../../../../shared/grant-requests';
 import { isDisposedAgent } from '../../../../shared/agent-helpers';
+import { worktreeHasWork } from '../../../../shared/helper-work-summary';
 import type { GrantCallTarget } from '../../../../shared/agent-grants';
 import * as agentConfig from '../../agent-config';
 import { agentRegistry } from '../../agent-registry';
@@ -135,7 +136,7 @@ async function prepare(caller: string, values: unknown[]): Promise<PlanItem[]> {
         if (target.review.worktreePath) assertNoQuickAgentsIn(target.review.worktreePath);
         const work = target.review.work;
         if (work?.checkError) throw new ReviewRefusal(`${target.review.name} could not be checked. ${work.checkError}`);
-        if (!row.review.force && work && (work.uncommittedFiles.length || work.unpushedCommits.length)) throw new ReviewRefusal(`${target.review.name} has uncommitted or unpushed work. Keep its files or explicitly set force for this item.`);
+        if (!row.review.force && work && worktreeHasWork(work)) throw new ReviewRefusal(`${target.review.name} has ${work.unfinished ? `an unfinished ${work.unfinished}` : 'uncommitted or unpushed work'}. Keep its files or explicitly set force for this item.`);
       }
     } catch (error) {
       // telemetry-exempt: included as a refused review row.

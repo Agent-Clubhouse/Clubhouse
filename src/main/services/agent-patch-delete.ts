@@ -33,7 +33,7 @@ export function savePatchFailure(error: unknown, scope?: SavePatchScope): Delete
   if (scope?.removalAttempted && !scope.worktreeRemoved && scope.patchIntact()) {
     return {
       ok: false,
-      message: `The patch at ${scope.savePath} is complete: it holds everything that was in the worktree when the removal started, except ignored files. The worktree was not removed completely; a file in it may still be open in another program. `
+      message: `The patch at ${scope.savePath} is complete: it holds everything that was in the worktree when the removal started, except ignored files. The folder could not be moved to the Trash, or something new is at its path, so the agent was kept. `
         + 'Anything written there since then is not in the patch.',
     };
   }

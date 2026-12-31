@@ -404,7 +404,8 @@ export async function resolveHelpersForDelete(
   const failed: NonNullable<HelperCascadeResult['failed']> = [];
   for (const { projectPath: helperPath, config: helper } of helpers) {
     try {
-      await disposeAgent(helperPath, helper.id, { admitted: admitted.get(helper.id) });
+      // In a scope of its own: what happens to its folder is not what happens to the orchestrator's.
+      await folderRemoval.run({}, () => disposeAgent(helperPath, helper.id, { admitted: admitted.get(helper.id) }));
       const checks = checksById.get(helper.id) ?? { dirty: 0, unpushed: 0, unmerged: null };
       captureHelperEval((store) => store.dispose(helper.id, options.force === true && hasWorkAtRisk(checks), checks));
       captureHelperUsage(helper.id, { final: true });

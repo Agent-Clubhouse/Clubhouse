@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
-import { agentFolderKind, plainFolderReviewMessage, removeEmptyAgentFolder, removeReviewedPlainAgentFolder, reviewPlainAgentFolder, reviewUntrackedAgentFolders } from './agent-folder-review';
+import { agentFolderKind, isNetworkPath, plainFolderReviewMessage, removeEmptyAgentFolder, removeReviewedPlainAgentFolder, reviewPlainAgentFolder, reviewUntrackedAgentFolders } from './agent-folder-review';
 import { creationInsideGitRepo } from './agent-git';
 
 const fixtures = vi.hoisted(() => ({ baseDir: '' }));
@@ -243,6 +243,29 @@ describe('plain agent folder review', () => {
     const recorded = kind === 'project' ? path.join(alias, '.clubhouse', 'agents', 'tracked') : alias;
     expect(fs.realpathSync.native(recorded)).toBe(tracked);
     expect(await reviewUntrackedAgentFolders(project, async () => new Set([recorded]))).toEqual({ complete: false, rows: [] });
+  });
+
+  it('lists a link no agent uses by name only, whatever it points to', async () => {
+    fs.mkdirSync(path.join(folders, 'stray'));
+    fs.writeFileSync(path.join(root, 'outside.txt'), 'data');
+    fs.symlinkSync(root, path.join(folders, 'swapped'), 'junction');
+    fs.symlinkSync(path.join(root, 'gone'), path.join(folders, 'broken'), 'junction');
+
+    const { complete, rows } = await reviewUntrackedAgentFolders(project, async () => new Set());
+
+    expect(complete).toBe(true);
+    expect(rows).toHaveLength(3);
+    expect(rows).toEqual(expect.arrayContaining([
+      { name: 'stray', bytes: 0 }, { name: 'swapped', bytes: null, link: true }, { name: 'broken', bytes: null, link: true },
+    ]));
+  });
+
+  it('takes only Windows paths with two leading slashes for another computer\'s', () => {
+    for (const file of ['\\\\server\\share', '//server/share', '\\/server/share', '\\\\?\\UNC\\server\\share']) {
+      expect(isNetworkPath(file, 'win32')).toBe(true);
+      expect(isNetworkPath(file, 'darwin')).toBe(false);
+    }
+    for (const file of ['C:\\project', '\\project', '/project', 'server\\\\share']) expect(isNetworkPath(file, 'win32')).toBe(false);
   });
 
   it('uses filesystem identity for case variants and allows an ordinary missing direct record', async () => {

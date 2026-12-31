@@ -137,13 +137,6 @@ function gitOutput(args: string[], cwd: string): string {
     }
     return output;
   }
-  if (cmd.startsWith('worktree remove')) {
-    const wt = args[args.length - 1];
-    if (rmFailures.has(wt)) throw exitError(128, 'fatal: busy');
-    dirs.delete(wt);
-    gitLinks.delete(path.join(wt, '.git'));
-    return '';
-  }
   if (cmd.startsWith('branch -D') || cmd.startsWith('branch -d')) {
     branches.delete(args[args.length - 1]);
     return '';
@@ -281,9 +274,18 @@ vi.mock('./settings-audit', async (importOriginal) => ({
 }));
 vi.mock('./context-window', () => ({ contextWindowCheck: contextCheck }));
 vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
-// The mocked Git answers every call alike; the real check is covered in agent-folder-removal.git.test.ts.
+/** Folders moved to the Trash, in order. The real move is covered in agent-folder-removal.git.test.ts. */
+const trashed = vi.hoisted(() => [] as string[]);
 vi.mock('./agent-folder-removal', async importOriginal => ({
-  ...await importOriginal<typeof import('./agent-folder-removal')>(), holdsUnsaved: async () => false, keepCommitsIn: async () => undefined,
+  ...await importOriginal<typeof import('./agent-folder-removal')>(),
+  removeAgentFolder: async (_gitRoot: string, folder: string, { authorize }: { authorize: () => void }) => {
+    authorize();
+    trashed.push(folder);
+    if (rmFailures.has(folder)) throw new Error('The folder could not be moved.');
+    dirs.delete(folder);
+    gitLinks.delete(path.join(folder, '.git'));
+    return { link: false, worktree: true, keptNote: '' };
+  },
 }));
 /** Project paths the project store lists (#2511). */
 const registeredProjects: string[] = [];
@@ -375,9 +377,7 @@ function onDisk(id: string): DurableAgentConfig | undefined {
 }
 
 function worktreeRemovals(): string[] {
-  return gitCalls
-    .filter((c) => c.args[0] === 'worktree' && c.args[1] === 'remove')
-    .map((c) => c.args[c.args.length - 1]);
+  return [...trashed];
 }
 
 beforeEach(() => {
@@ -400,6 +400,7 @@ beforeEach(() => {
   remoteFetched = true;
   probeError = null;
   gitCalls.length = 0;
+  trashed.length = 0;
   registeredProjects.length = 0;
 });
 
@@ -1455,7 +1456,7 @@ describe('delete cascade', () => {
     expect(result.ok).toBe(false);
     expect(result.helperIds).toEqual(['durable_2_ok', 'durable_4_ok']);
     expect(result.failed).toEqual([
-      { agentId: 'durable_3_busy', name: 'durable_3_busy', reason: expect.stringMatching(/Git did not remove the agent worktree/) },
+      { agentId: 'durable_3_busy', name: 'durable_3_busy', reason: 'The folder could not be moved.' },
     ]);
     expect(onDisk('durable_2_ok')?.disposedAt).toEqual(expect.any(String));
     expect(onDisk('durable_4_ok')?.disposedAt).toEqual(expect.any(String));
@@ -1606,7 +1607,7 @@ describe('delete cascade', () => {
       const undo = setDeletionCleanup(async () => { throw new Error('ENOSPC'); });
       try {
         seedFamily({ durable_2_h: {} });
-        expect(await disposeHelper(PROJECT_PATH, 'durable_2_h')).toMatchObject({ ok: true, message: 'Deleted' });
+        expect(await disposeHelper(PROJECT_PATH, 'durable_2_h')).toMatchObject({ ok: true, message: 'Deleted. Its folder is in the Trash.' });
         expect((await getDurableConfig(PROJECT_PATH, 'durable_2_h'))?.disposedAt).toEqual(expect.any(String));
       } finally { undo(); }
     });
@@ -1716,7 +1717,7 @@ describe('delete cascade', () => {
   it('a failed folder removal keeps the branch on a plain delete too', async () => {
     seed([withWorktree('durable_1_a')]);
     rmFailures.add(worktree('durable_1_a'));
-    await expect(deleteDurable(PROJECT_PATH, 'durable_1_a')).rejects.toThrow(/Git did not remove the agent worktree/);
+    await expect(deleteDurable(PROJECT_PATH, 'durable_1_a')).rejects.toThrow('The folder could not be moved.');
     expect(branchDeletions()).toEqual([]);
   });
 });

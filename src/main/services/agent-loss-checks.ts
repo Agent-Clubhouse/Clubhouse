@@ -10,6 +10,7 @@ import { isFolderLink } from './agent-folder-removal';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { errorText } from '../../shared/error-text';
+import { wouldLoseWork } from '../../shared/helper-work-summary';
 import type { DurableAgentConfig, GitLogEntry, HelperDisposeChecks, HelperDisposeCommit, ScratchWorktreeAtRisk } from '../../shared/types';
 import { FolderInspectionRefusal, hasUnverifiedHelperTarget, INTERRUPTED_HELPER_TARGET } from './agent-errors';
 import { execGitFileAsync } from './agent-git';
@@ -21,6 +22,7 @@ import { pathExists } from './fs-utils';
 import { appLog } from './log-service';
 import { insideWithoutLinks, isWithin } from './managed-agents/worktree-paths';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
+import { unfinishedGitOperation } from './unfinished-git-operation';
 
 /** A full commit SHA. */
 export const SHA_PATTERN = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/i;
@@ -29,9 +31,9 @@ export const LANDING_COMMIT_PATTERN = /^[0-9a-f]{7,64}$/i;
 
 const nothingLost = (): HelperDisposeChecks => ({ dirty: 0, unpushed: 0, unmerged: 0 });
 
-/** Deleting loses nothing only when the worktree is clean, all work is saved and every check ran. */
+/** Deleting loses nothing only when the worktree is clean, no Git operation is unfinished, all work is saved and every check ran. */
 export function hasWorkAtRisk(checks: HelperDisposeChecks): boolean {
-  return checks.dirty > 0 || checks.unpushed > 0 || !!checks.error;
+  return wouldLoseWork(checks) || !!checks.error;
 }
 
 // --- Asking git ---
@@ -372,6 +374,7 @@ async function ownWork(gitRoot: string, agent: DurableAgentConfig, wtExists: boo
   const { refs, own, targets } = await refsDeletedWith(agent, cwd, wtExists);
   // Without Clubhouse's own config (clubhouse-owned-files.ts); throws, and so blocks, if git fails.
   const dirty = wtExists ? (await uncommittedPorcelain(cwd)).length : 0;
+  const unfinished = wtExists ? unfinishedGitOperation(cwd) : undefined;
   // The worktree folder and the branch are both gone already.
   if (refs.length === 0) return nothingLost();
 
@@ -381,7 +384,7 @@ async function ownWork(gitRoot: string, agent: DurableAgentConfig, wtExists: boo
   // Information only.
   const base = await mergeBase(remoteDefault, parentBranch, cwd);
   const unmerged = base ? await countCommits([...refs, '--not', base.ref], cwd) : null;
-  return { dirty, ...unpushed, unmerged, ...(base && { unmergedBase: base.name }) };
+  return { dirty, ...unpushed, ...(unfinished && { unfinished }), unmerged, ...(base && { unmergedBase: base.name }) };
 }
 
 /**
@@ -413,11 +416,13 @@ export async function workLostWith(
   const scratch: ScratchWorktreeAtRisk[] = [];
   for (const worktree of worktrees) {
     const found = await scratchWorkAtRisk(worktree, gitRoot, doomed);
-    if (found.dirty > 0 || found.unpushed > 0) scratch.push(found);
+    if (wouldLoseWork(found)) scratch.push(found);
   }
   if (scratch.length === 0) return checks;
+  const unfinished = checks.unfinished ?? scratch.find(entry => entry.unfinished)?.unfinished;
   return {
     ...checks,
+    ...(unfinished && { unfinished }),
     dirty: scratch.reduce((sum, entry) => sum + entry.dirty, checks.dirty),
     unpushed: scratch.reduce((sum, entry) => sum + entry.unpushed, checks.unpushed),
     scratch,
@@ -492,6 +497,7 @@ async function scratchWorkAtRisk(worktree: ScratchWorktree, gitRoot: string, doo
   }
   const cwd = exists ? worktree.path : gitRoot;
   const dirty = exists ? (await uncommittedPorcelain(cwd)).length : 0;
+  const unfinished = exists ? unfinishedGitOperation(cwd) : undefined;
   const ref = exists ? 'HEAD' : worktree.head;
   const survivors = await survivorsIn(cwd, [...(worktree.branch ? [worktree.branch] : []), ...doomed]);
   // With a remote, commits merged into local main/master are also kept unless
@@ -500,7 +506,7 @@ async function scratchWorkAtRisk(worktree: ScratchWorktree, gitRoot: string, doo
   const base = survivors.remotes.length ? await localBaseBranch(cwd) : null;
   const kept = base && !survivors.doomed.includes(base) ? [`refs/heads/${base}`] : [];
   const unpushed = await countCommits([ref, '--not', ...savedRefs(survivors)[0], ...kept], cwd);
-  return { path: worktree.path, dirty, unpushed };
+  return { path: worktree.path, dirty, unpushed, ...(unfinished && { unfinished }) };
 }
 
 /**
@@ -548,7 +554,7 @@ export async function removeScratchWorktrees(
     let checkingReview = false;
     try {
       const found = await scratchWorkAtRisk(worktree, gitRoot, doomed);
-      if (found.dirty > 0 || found.unpushed > 0) { kept(worktree.path, 'has uncommitted or unpushed work'); continue; }
+      if (wouldLoseWork(found)) { kept(worktree.path, 'has uncommitted or unpushed work, or an unfinished Git operation'); continue; }
       checkingReview = hasDeleteReview();
       await assertDeleteReview(projectPath, agent.id);
       checkingReview = false;

@@ -160,6 +160,35 @@ describe('ProjectSettings', () => {
     expect(screen.getByText('The folder was permanently deleted.')).toBeInTheDocument();
   });
 
+  it('keeps keyboard focus with the question, its answer and the row it came from', async () => {
+    const remove = vi.fn().mockResolvedValue({ ok: true, message: 'The folder is in the Trash.' });
+    await askToDelete(remove);
+    expect(screen.getByRole('group', { name: 'Delete old-agent' })).toHaveFocus();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    const again = screen.getByRole('button', { name: 'Delete old-agent…' });
+    expect(again).toHaveFocus();
+
+    fireEvent.click(again);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Delete everything, including unsaved work' })); });
+    expect(screen.getByText('The folder is in the Trash.')).toHaveFocus();
+  });
+
+  it('offers to remove only the link where a folder was swapped for one', async () => {
+    resetStores();
+    window.clubhouse.project.reviewAgentFolders = vi.fn().mockResolvedValue({ rows: [{ name: 'swapped', bytes: null, link: true }], complete: true });
+    const remove = vi.fn().mockResolvedValue({ ok: true, message: 'Only the link was removed.' });
+    window.clubhouse.project.deleteAgentFolder = remove as never;
+    await renderSettled(<ProjectSettings />);
+    fireEvent.click(screen.getByRole('button', { name: 'Review folders' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete swapped…' }));
+    expect(screen.getByText('A link in place of a folder')).toBeInTheDocument();
+    expect(screen.getByText(/What it points to is not touched/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /including unsaved work/ })).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Remove the link' })); });
+    expect(remove).toHaveBeenCalledWith(baseProject.id, 'swapped', false);
+  });
+
   describe('no project selected', () => {
     it('shows fallback message when no project found', async () => {
       await act(async () => { useProjectStore.setState({ projects: [], activeProjectId: null }); });

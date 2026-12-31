@@ -6,7 +6,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-const trash = vi.hoisted(() => ({ dir: '', works: true }));
+const trash = vi.hoisted(() => ({ dir: '', works: true, before: undefined as (() => void) | undefined, after: undefined as (() => void) | undefined }));
 vi.mock('electron', async importOriginal => {
   const original = await importOriginal<typeof import('electron')>();
   const nodeFs = await import('node:fs');
@@ -17,8 +17,10 @@ vi.mock('electron', async importOriginal => {
       ...original.shell,
       // Moves into a throwaway folder, as the real call moves to the Trash.
       trashItem: async (file: string) => {
+        trash.before?.();
         if (!trash.works) throw new Error('no Trash here');
         nodeFs.renameSync(file, nodePath.join(nodeFs.mkdtempSync(`${trash.dir}/item-`), nodePath.basename(file)));
+        trash.after?.();
       },
     },
   };
@@ -26,13 +28,19 @@ vi.mock('electron', async importOriginal => {
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 /** Every Git command these services run, as asked. */
 const asked = vi.hoisted(() => [] as { args: string[]; cwd: string; env?: NodeJS.ProcessEnv }[]);
+/** Runs once a Git command has answered. */
+const answered = vi.hoisted(() => ({ hook: undefined as ((args: string[]) => void) | undefined }));
 vi.mock('./agent-git', async importOriginal => {
   const actual = await importOriginal<typeof import('./agent-git')>();
   return {
     ...actual,
-    execGitFileAsync: (...params: Parameters<typeof actual.execGitFileAsync>) => {
+    execGitFileAsync: async (...params: Parameters<typeof actual.execGitFileAsync>) => {
       asked.push({ args: params[0], cwd: params[1], env: params[4] });
-      return actual.execGitFileAsync(...params);
+      try {
+        return await actual.execGitFileAsync(...params);
+      } finally {
+        answered.hook?.(params[0]);
+      }
     },
   };
 });
@@ -41,8 +49,12 @@ vi.mock('./agent-system', () => ({ resolveOrchestrator: vi.fn() }));
 vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
 
 import { clearAgentConfigCache, deleteForce, flushAllAgentConfigs, getWorktreeStatus } from './agent-config';
-import { deleteLeftoverFolder, folderRemoval, keepCommitsIn, lastChanged, LEFT_IN_PLACE, LINK_ONLY, TRASH_FAILED, TRASHED_UNSAVED } from './agent-folder-removal';
-import { disposeHelper, getDisposeChecks } from './agent-helper-dispose';
+import { FolderInspectionRefusal } from './agent-errors';
+import {
+  deleteLeftoverFolder, folderRemoval, lastChanged, LEFT_IN_PLACE, LINK_ONLY, projectFolderHome, REAPPEARED, removeAgentFolder, TRASH_FAILED,
+  TRASHED,
+} from './agent-folder-removal';
+import { disposeHelper, getDisposeChecks, resolveHelpersForDelete } from './agent-helper-dispose';
 import type { DurableAgentConfig } from '../../shared/types';
 
 const ID = 'durable_1_trashme';
@@ -96,6 +108,9 @@ beforeEach(async () => {
   root = fs.mkdtempSync(path.join(base, 'case-'));
   trash.dir = path.join(root, 'trash');
   trash.works = true;
+  trash.before = undefined;
+  trash.after = undefined;
+  answered.hook = undefined;
   fs.mkdirSync(trash.dir);
   project = path.join(root, 'project');
   await copyGitFixture(project, { message: 'init', files: { 'README.md': 'readme\n', '.gitignore': '.clubhouse/\n' } });
@@ -202,8 +217,8 @@ describe('a folder swapped for a link', () => {
 
 describe('a leftover folder', () => {
   const nothingInUse = async () => new Set<string>();
-  const remove = (name = NAME, permanent = false, inUse: () => Promise<Set<string> | null> = nothingInUse) =>
-    deleteLeftoverFolder(project, name, permanent, inUse);
+  const remove = (name = NAME, permanent = false, inUse: () => Promise<Set<string> | null> = nothingInUse, assertUnused: (folder: string) => void = () => {}) =>
+    deleteLeftoverFolder(project, name, permanent, inUse, assertUnused);
 
   it('goes to the Trash with its Git record cleared and its branch kept', async () => {
     write('draft.txt', 'draft\n');
@@ -236,6 +251,27 @@ describe('a leftover folder', () => {
     expect(fs.existsSync(wt)).toBe(true);
   });
 
+  it.each([['when asked', 1], ['by the time it would be moved', 2]] as const)('stays when something runs in it %s', async (_when, refuseAt) => {
+    const running = vi.fn((_folder: string) => {
+      if (running.mock.calls.length === refuseAt) throw new FolderInspectionRefusal('A quick agent is running in the worktree.');
+    });
+
+    expect(await remove(NAME, false, nothingInUse, running)).toEqual({ ok: false, message: 'A quick agent is running in the worktree.' });
+    expect(running).toHaveBeenCalledWith(wt);
+    expect(fs.existsSync(wt)).toBe(true);
+    expect(registered()).toBe(true);
+  });
+
+  it('that is a link can go while something runs in what it points to', async () => {
+    const target = path.join(root, 'elsewhere');
+    fs.renameSync(wt, target);
+    fs.symlinkSync(target, wt, 'junction');
+    const running = vi.fn(() => { throw new FolderInspectionRefusal('A quick agent is running in the worktree.'); });
+
+    expect(await remove(NAME, false, nothingInUse, running)).toMatchObject({ ok: true, message: expect.stringContaining('only the link was removed') });
+    expect(fs.existsSync(path.join(target, 'README.md'))).toBe(true);
+  });
+
   it.each(['', '.', '..', `..${path.sep}agents`, `${NAME}${path.sep}sub`])('is never named by %j', async name => {
     expect(await remove(name, true)).toMatchObject({ ok: false });
     expect(fs.existsSync(wt)).toBe(true);
@@ -252,12 +288,32 @@ describe('a leftover folder', () => {
 });
 
 describe('a delete no person confirmed', () => {
-  it('leaves a clean folder to Git', async () => {
+  it('moves a clean folder to the Trash too, and says so', async () => {
     const result = await deleteForce(project, ID);
 
-    expect(result).toEqual({ ok: true, message: 'Deleted the agent and its worktree', branch: { status: 'removed' } });
+    expect(result).toEqual({ ok: true, message: `Deleted the agent. ${TRASHED}`, folderNote: TRASHED, branch: { status: 'removed' } });
     expect(fs.existsSync(wt)).toBe(false);
-    expect(fs.readdirSync(trash.dir)).toEqual([]);
+    expect(fs.existsSync(path.join(trashed()!, 'README.md'))).toBe(true);
+    expect(registered()).toBe(false);
+  });
+
+  describe.each([
+    ['an agent is deleted', () => deleteForce(project, ID)],
+    ['a helper is disposed without force', () => disposeHelper(project, ID)],
+    ['a helper is disposed with force', () => disposeHelper(project, ID, { force: true })],
+  ] as const)('when %s', (_what, run) => {
+    it.each(['after the last check', 'right before the move'])('never erases a file saved %s', async when => {
+      const save = () => write('late.txt', 'late\n');
+      if (when === 'right before the move') trash.before = save;
+      // Git's last answer about the folder's commits, after every look at its files.
+      else answered.hook = args => { if (args.includes('symbolic-ref') && args.some(arg => arg.startsWith('worktrees/'))) save(); };
+
+      expect(await run()).toMatchObject({ ok: true });
+
+      expect(fs.existsSync(wt)).toBe(false);
+      expect(fs.readFileSync(path.join(trashed()!, 'late.txt'), 'utf-8')).toBe('late\n');
+      expect(asked.filter(({ args }) => args.includes('remove'))).toEqual([]);
+    });
   });
 
   it('moves uncommitted files to the Trash instead of erasing them', async () => {
@@ -266,7 +322,7 @@ describe('a delete no person confirmed', () => {
 
     const result = await deleteForce(project, ID);
 
-    expect(result).toMatchObject({ ok: true, message: `Deleted the agent. ${TRASHED_UNSAVED}` });
+    expect(result).toMatchObject({ ok: true, message: `Deleted the agent. ${TRASHED}` });
     expect(fs.readFileSync(path.join(trashed()!, 'draft.txt'), 'utf-8')).toBe('draft\n');
     expect(fs.readFileSync(path.join(trashed()!, 'README.md'), 'utf-8')).toBe('changed\n');
     expect(registered()).toBe(false);
@@ -278,7 +334,7 @@ describe('a delete no person confirmed', () => {
     fs.mkdirSync(path.join(record, 'modules', 'lib'), { recursive: true });
     fs.writeFileSync(path.join(record, 'modules', 'lib', 'HEAD'), 'ref: refs/heads/main\n');
 
-    expect(await deleteForce(project, ID)).toMatchObject({ ok: true, folderNote: TRASHED_UNSAVED });
+    expect(await deleteForce(project, ID)).toMatchObject({ ok: true, folderNote: TRASHED });
     const moved = fs.readdirSync(trash.dir).map(item => path.join(trash.dir, item, path.basename(record), 'modules', 'lib', 'HEAD'));
     expect(moved.some(fs.existsSync)).toBe(true);
     expect(registered()).toBe(false);
@@ -296,12 +352,24 @@ describe('a delete no person confirmed', () => {
     expect(branchExists()).toBe(true);
   });
 
+  it('keeps the agent, and what a program wrote at the path right after the move', async () => {
+    write('draft.txt', 'draft\n');
+    trash.after = () => write('again.log', 'still running\n');
+
+    expect(await deleteForce(project, ID)).toEqual({ ok: false, message: REAPPEARED });
+
+    expect(fs.readFileSync(path.join(wt, 'again.log'), 'utf-8')).toBe('still running\n');
+    expect(fs.readFileSync(path.join(trashed()!, 'draft.txt'), 'utf-8')).toBe('draft\n');
+    expect(await agentRow()).toBeDefined();
+    expect(branchExists()).toBe(true);
+  });
+
   it('moves a forced helper disposal to the Trash and says so', async () => {
     write('draft.txt', 'draft\n');
 
     const result = await disposeHelper(project, ID, { force: true });
 
-    expect(result).toMatchObject({ ok: true, message: `Deleted. ${TRASHED_UNSAVED}` });
+    expect(result).toMatchObject({ ok: true, message: `Deleted. ${TRASHED}` });
     expect(fs.readFileSync(path.join(trashed()!, 'draft.txt'), 'utf-8')).toBe('draft\n');
   });
 });
@@ -314,6 +382,7 @@ function commitOnNoBranch(folder = wt, name = 'loose'): string {
   git(['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', name], folder);
   return git(['rev-parse', 'HEAD'], folder);
 }
+const leftover = () => deleteLeftoverFolder(project, NAME, false, async () => new Set(), () => {});
 const recordOf = (folder: string) => git(['rev-parse', '--absolute-git-dir'], folder);
 const headIn = (record: string) => fs.readFileSync(path.join(record, 'HEAD'), 'utf-8').trim();
 
@@ -321,7 +390,7 @@ describe('commits on no branch', () => {
   it.each([
     ['an agent deletes a clean folder', () => deleteForce(project, ID)],
     ['a person deletes', () => person()],
-    ['a leftover folder is deleted', () => deleteLeftoverFolder(project, NAME, false, async () => new Set())],
+    ['a leftover folder is deleted', () => leftover()],
   ] as const)('are kept on a branch, and said so, when %s', async (_when, run) => {
     const head = commitOnNoBranch();
 
@@ -382,7 +451,9 @@ describe('keeping the checked-out commit', () => {
     commitOnNoBranch();
     detachRecordFromFolder();
 
-    await expect(keepCommitsIn(project, wt)).rejects.toThrow('couldn\'t find Git\'s record');
+    await expect(removeAgentFolder(project, wt, { home: projectFolderHome(project), permanent: false, confirmed: false, authorize: () => {} }))
+      .rejects.toThrow('couldn\'t find Git\'s record');
+    expect(fs.existsSync(wt)).toBe(true);
   });
 
   it('uses the project\'s repository when Clubhouse was started with another in its environment', async () => {
@@ -403,7 +474,7 @@ describe('keeping the checked-out commit', () => {
     const head = commitOnNoBranch();
     detachRecordFromFolder();
 
-    expect(await deleteLeftoverFolder(project, NAME, false, async () => new Set())).toMatchObject({ ok: true });
+    expect(await leftover()).toMatchObject({ ok: true });
     expect(git(['rev-parse', keptName(head)])).toBe(head);
   });
 
@@ -430,7 +501,6 @@ describe('keeping the checked-out commit', () => {
   });
 });
 
-const leftover = () => deleteLeftoverFolder(project, NAME, false, async () => new Set());
 const helper = () => folderRemoval.run({ person: { agentId: ID } }, () => disposeHelper(project, ID, { force: true }));
 
 describe('when another agent\'s folder was replaced by a link to the folder being deleted', () => {
@@ -454,6 +524,7 @@ describe('when another agent\'s folder was replaced by a link to the folder bein
     ['an agent deletes', () => deleteForce(project, ID), false],
     ['a person deletes', () => person(), false],
     ['a leftover folder is deleted', leftover, false],
+    ['an agent deletes and Git records relative paths', () => deleteForce(project, ID), true],
     ['a person deletes and Git records relative paths', () => person(), true],
     ['a leftover folder is deleted and Git records relative paths', leftover, true],
   ] as const)('keeps this folder\'s commit and leaves the other record alone, when %s', async (_when, run, relative) => {
@@ -590,8 +661,10 @@ describe('reading the checked-out commit', () => {
   it('asks only the project\'s repository, with nothing fetched', async () => {
     commitOnNoBranch();
     await person();
-    const reads = asked.filter(({ args }) => ['symbolic-ref', 'rev-parse', 'for-each-ref', 'update-ref'].includes(args[1]) && args[0] === '--no-replace-objects');
-    expect(reads.map(({ args }) => args[1])).toEqual(['symbolic-ref', 'rev-parse', 'for-each-ref', 'update-ref']);
+    const options = ['-c', 'core.hooksPath=/dev/null', '--no-replace-objects'];
+    const reads = asked.filter(({ args }) => args.some(arg => arg.startsWith('worktrees/') || arg.includes('clubhouse-kept') || arg.startsWith('--contains')));
+    expect(reads.map(({ args }) => args.slice(0, 4))).toEqual(
+      ['symbolic-ref', 'rev-parse', 'for-each-ref', 'update-ref'].map(command => [...options, command]));
     for (const { args, cwd, env } of reads) {
       expect(cwd).toBe(project);
       expect(args.some(arg => arg.startsWith('--git-dir'))).toBe(false);
@@ -610,13 +683,27 @@ describe('reading the checked-out commit', () => {
 });
 
 describe('a person deleting helpers', () => {
-  it('leaves a clean helper they did not single out to Git, so no Trash is needed', async () => {
+  it('never erases a helper they did not single out, even when they chose to erase and the Trash refuses', async () => {
     trash.works = false;
 
-    const result = await folderRemoval.run({ person: { agentId: 'durable_parent' } }, () => disposeHelper(project, ID));
+    const result = await folderRemoval.run({ person: { agentId: 'durable_parent', erase: true } }, () => disposeHelper(project, ID));
 
-    expect(result).toMatchObject({ ok: true });
-    expect(fs.existsSync(wt)).toBe(false);
+    expect(result).toMatchObject({ ok: true, folderNote: LEFT_IN_PLACE });
+    expect(fs.existsSync(wt)).toBe(true);
+  });
+
+  it('keeps what happened to a helper\'s folder out of its orchestrator\'s own result', async () => {
+    trash.works = false;
+    const parent = { id: 'durable_parent', name: 'parent', color: 'blue', createdAt: '2026-12-05T00:00:00.000Z' };
+    fs.writeFileSync(path.join(project, '.clubhouse', 'agents.json'), JSON.stringify([parent, await agentRow()], null, 2));
+    clearAgentConfigCache();
+    const removal = { person: { agentId: 'durable_parent' } };
+
+    expect(await folderRemoval.run(removal, () => resolveHelpersForDelete(project, 'durable_parent', 'dispose')))
+      .toMatchObject({ ok: true, helperIds: [ID] });
+
+    expect(fs.existsSync(wt)).toBe(true);
+    expect(removal).toEqual({ person: { agentId: 'durable_parent' } });
   });
 
   it('can delete a helper that cannot be checked, after confirming', async () => {
@@ -639,5 +726,97 @@ describe('a person deleting helpers', () => {
     expect(fs.existsSync(wt)).toBe(true);
     expect(await run(true)).toMatchObject({ ok: true });
     expect(fs.existsSync(wt)).toBe(false);
+  });
+});
+
+describe('work that only Git\'s record of the folder holds', () => {
+  const RECORD_LEFT = 'that record was left in the project';
+  const identity = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid'];
+  const unconfirmed = [
+    ['an agent is deleted', () => deleteForce(project, ID)],
+    ['a helper is disposed with force', () => disposeHelper(project, ID, { force: true })],
+  ] as const;
+
+  /** Staged, then gone from the folder, or staged with a later edit on top. */
+  function stageOnly(kind: 'AD' | 'MM') {
+    const file = kind === 'AD' ? 'only.txt' : 'README.md';
+    write(file, 'staged only\n');
+    git(['add', file], wt);
+    if (kind === 'AD') fs.rmSync(path.join(wt, file));
+    else write(file, 'later\n');
+    expect(git(['status', '--porcelain'], wt)).toBe(`${kind} ${file}`);
+    return file;
+  }
+
+  /** `git status` is clean here: the edit is in a commit that only the record names. */
+  function pauseRebase() {
+    write('work.txt', 'work\n');
+    git(['add', 'work.txt'], wt);
+    git([...identity, 'commit', '-qm', 'work'], wt);
+    write('README.md', 'set aside\n');
+    expect(() => git([...identity, '-c', 'sequence.editor=true', 'rebase', '--autostash', '-i', '--exec', 'false', 'HEAD~1'], wt)).toThrow();
+    expect(git(['status', '--porcelain'], wt)).toBe('');
+  }
+
+  /** Whatever nothing holds is dropped, then the folder is put back from the Trash. */
+  function cleanUpAndRestore() {
+    git(['reflog', 'expire', '--expire=now', '--all']);
+    git(['gc', '-q', '--prune=now']);
+    fs.renameSync(trashed()!, wt);
+  }
+
+  describe.each(unconfirmed)('when %s with no person confirming', (_what, run) => {
+    it.each(['AD', 'MM'] as const)('survives as staged content that is not in the files (%s)', async kind => {
+      const file = stageOnly(kind);
+
+      const result = await run();
+
+      expect(result).toMatchObject({ ok: true, folderNote: expect.stringContaining(RECORD_LEFT) });
+      expect(result.folderNote).toContain('staged changes that are not in its files');
+      cleanUpAndRestore();
+      expect(git(['show', `:${file}`], wt)).toBe('staged only');
+    });
+
+    it('survives as changes a paused rebase set aside', async () => {
+      pauseRebase();
+
+      const result = await run();
+
+      expect(result).toMatchObject({ ok: true, folderNote: expect.stringContaining('an unfinished rebase') });
+      cleanUpAndRestore();
+      git(['rebase', '--abort'], wt);
+      expect(fs.readFileSync(path.join(wt, 'README.md'), 'utf-8')).toBe('set aside\n');
+      expect(git(['log', '-1', '--format=%s'], wt)).toBe('work');
+    });
+
+    it('leaves no record behind when the staged content is also in the files', async () => {
+      write('draft.txt', 'draft\n');
+      git(['add', 'draft.txt'], wt);
+
+      expect(await run()).toMatchObject({ ok: true, folderNote: TRASHED });
+      expect(registered()).toBe(false);
+    });
+  });
+
+  it('is reported, and stops a disposal without force', async () => {
+    pauseRebase();
+
+    expect(await getWorktreeStatus(project, ID)).toMatchObject({ uncommittedFiles: [], unfinished: 'rebase' });
+    expect(await getDisposeChecks(project, ID)).toMatchObject({ dirty: 0, unfinished: 'rebase' });
+    expect(await disposeHelper(project, ID)).toMatchObject({ ok: false, checks: { unfinished: 'rebase' } });
+    expect(fs.existsSync(wt)).toBe(true);
+    expect(await agentRow()).toBeDefined();
+  });
+
+  it('goes to the Trash with the folder when a person confirmed, so the name can be used again', async () => {
+    pauseRebase();
+    const record = recordOf(wt);
+
+    expect(await person()).toMatchObject({ ok: true });
+
+    const moved = fs.readdirSync(trash.dir).map(item => path.join(trash.dir, item, path.basename(record), 'rebase-merge', 'autostash'));
+    expect(moved.some(fs.existsSync)).toBe(true);
+    expect(registered()).toBe(false);
+    git(['worktree', 'add', '-q', '--detach', wt, 'main']);
   });
 });

@@ -593,6 +593,8 @@ describe('physical quick-agent worktree paths', () => {
       registrations.set('quick_alias', { projectPath: OTHER, cwd });
 
       expect(() => assertNoQuickAgentsIn(recorded)).toThrow(QuickAgentInWorktreeError);
+      // So deleting a leftover folder answers with this message instead of failing.
+      expect(() => assertNoQuickAgentsIn(recorded)).toThrow(FolderInspectionRefusal);
       const result = await withDeleteReview(async () => {}, () => deleteAgent(project, 'orch', { mode: 'force', forceWorktree: true }));
       expect(result).toEqual({ ok: false, message: QUICK_IN_WORKTREE });
       expect(isDeleteRefusal(result)).toBe(true);

@@ -106,9 +106,16 @@ vi.mock('./agent-folder-review', () => ({
     dirs.delete(folder);
   },
 }));
-// Git is mocked here, so there is no worktree record to find; agent-folder-removal.git.test.ts covers it.
+/** Folders moved to the Trash, in order. The real move is covered in agent-folder-removal.git.test.ts. */
+const trashed = vi.hoisted(() => [] as string[]);
 vi.mock('./agent-folder-removal', async importOriginal => ({
-  ...await importOriginal<typeof import('./agent-folder-removal')>(), keepCommitsIn: async () => undefined,
+  ...await importOriginal<typeof import('./agent-folder-removal')>(),
+  removeAgentFolder: async (_gitRoot: string, folder: string, { authorize }: { authorize: () => void }) => {
+    authorize();
+    trashed.push(folder);
+    dirs.delete(folder);
+    return { link: false, worktree: true, keptNote: '' };
+  },
 }));
 vi.mock('./agent-settings-service', async (importOriginal) => ({
   readProjectAgentDefaults: vi.fn(async () => ({})),
@@ -179,7 +186,6 @@ const branchDeletes = () => gitArgv().filter((a) => a[0] === 'branch' && (a[1] =
 function defaultGit(args: string[], _opts: { signal?: AbortSignal }, cb: GitCallback): void {
   if (isResolve(args)) return cb(null, `${SHA}\n`);
   if (isWorktreeAdd(args)) dirs.add(args[3]);
-  if (args.length === 5 && args.slice(0, 4).join(' ') === 'worktree remove --force --') dirs.delete(args[4]);
   cb(null, '');
 }
 
@@ -614,7 +620,7 @@ describe('startDurableCreation (#2226)', () => {
     expect(await cancelled).toBe(true);
     off();
     expect(await listDurable(PROJECT_PATH)).toEqual([]);
-    expect(gitArgv()).toContainEqual(['worktree', 'remove', '--force', '--', agentPath('late')]);
+    expect(trashed).toContain(agentPath('late'));
     expect(dirs.has(agentPath('late'))).toBe(false);
     expect(branchDeletes()).toEqual([['branch', '-D', '--', 'late/standby']]);
   });

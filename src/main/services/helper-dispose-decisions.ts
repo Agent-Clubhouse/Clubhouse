@@ -14,16 +14,18 @@ import { captureHelperTurnCutOff, captureHelperUsage, isHelperMidTurn } from './
 import { deliverToAgent } from './deliver-to-agent';
 import { mayHaveLanded } from './agent-runtime/terminal-input-guard';
 import { takeDisposeRequest, findDisposeRequest } from './helper-dispose-requests';
+import { wouldLoseWork } from '../../shared/helper-work-summary';
 import type { HelperDisposeChecks, HelperDisposeDecision, HelperDisposeResult } from '../../shared/types';
 
 /** Work disposing would lose. A check that couldn't run is handled on its own: force never overrides it. */
 export function workAtRisk(checks: HelperDisposeChecks): boolean {
-  return checks.dirty > 0 || checks.unpushed > 0;
+  return wouldLoseWork(checks);
 }
 
-/** More at risk now than the user saw: a failed check, or more dirty files or unpushed commits. */
+/** More at risk now than the user saw: a failed check, more dirty files or unpushed commits, or another unfinished Git operation. */
 export function worseThan(now: HelperDisposeChecks, seen: HelperDisposeChecks): boolean {
-  return (!!now.error && !seen.error) || now.dirty > seen.dirty || now.unpushed > seen.unpushed;
+  return (!!now.error && !seen.error) || now.dirty > seen.dirty || now.unpushed > seen.unpushed
+    || (!!now.unfinished && now.unfinished !== seen.unfinished);
 }
 
 /**

@@ -1,7 +1,6 @@
 /**
  * Removing an agent folder by moving it whole to the Trash, so nothing needs to be listed or measured first and
- * late edits can be restored. A delete a person confirmed always moves the folder. Any other removal moves it
- * when Git would otherwise be forced to erase uncommitted files.
+ * a file saved at any moment before the move can be restored. Only a person can have a folder erased instead.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { lstatSync, realpathSync, type Dirent } from 'node:fs';
@@ -11,13 +10,14 @@ import { shell } from 'electron';
 import type { DeleteResult } from '../../shared/types';
 import { sameExactFileIdentity } from '../util/exact-file-identity';
 import { FolderInspectionRefusal } from './agent-errors';
-import { claimedGitDir } from './agent-folder-review';
+import { claimedGitDir, isNetworkPath } from './agent-folder-review';
 import { assertAgentMutationAuthority, execGitFileAsync } from './agent-git';
 import { agentsDir } from './agent-worktree-plan';
 import { uncommittedChanges } from './clubhouse-owned-files';
 import { findGitCommonDir } from './git-repo';
 import { appLog } from './log-service';
 import { readOnlyWorktreeFile } from './read-only-worktree-file';
+import { unfinishedGitOperation, unfinishedInRecord } from './unfinished-git-operation';
 
 export interface FolderRemoval {
   /** A person saw the unsaved work, or was told it couldn't be listed, and confirmed deleting it all. */
@@ -37,7 +37,7 @@ export interface FolderRemoval {
 
 export const folderRemoval = new AsyncLocalStorage<FolderRemoval>();
 
-export const TRASHED_UNSAVED = 'Its folder had uncommitted files, so it was moved to the Trash.';
+export const TRASHED = 'Its folder is in the Trash.';
 export const LEFT_IN_PLACE = "Its folder couldn't be moved to the Trash, so it was kept. Delete it in Clubhouse under Project Settings > Agent folders.";
 export const LINK_ONLY = 'Its folder was a link, so only the link was removed. What it pointed to was not touched, and the branch was kept.';
 
@@ -55,6 +55,7 @@ export async function withFolderNote<T>(run: () => Promise<T>): Promise<{ result
 
 export const TRASH_FAILED = "Clubhouse couldn't move this folder to the Trash, so it was not deleted.";
 const ERASE_FAILED = "Clubhouse couldn't delete all of this folder. Some files may already be gone.";
+export const REAPPEARED = 'The agent folder is in the Trash, but something new is at its path. Review it before retrying, or choose Leave files.';
 const OUTSIDE = "This folder is not directly inside the project's agent folders, so Clubhouse won't delete it. Choose Leave files to keep it.";
 
 /** The folder was left in place because the Trash, or the permanent delete, failed. */
@@ -87,16 +88,27 @@ function ownAgentFolder({ root, within }: FolderHome, folder: string): string {
 }
 
 /**
- * Whether a forced Git removal would erase something for good: uncommitted files, or submodule repositories in
- * Git's record. When Git can't say, it counts as yes.
+ * Whether the worktree has work no commit holds: uncommitted files, an unfinished Git operation, or submodule
+ * repositories in Git's record. When Git can't say, it counts as yes.
  */
 export async function holdsUnsaved(worktreePath: string): Promise<boolean> {
   try {
-    if ((await uncommittedChanges(worktreePath)).length) return true;
+    if ((await uncommittedChanges(worktreePath)).length || unfinishedGitOperation(worktreePath)) return true;
     const record = (await execGitFileAsync(['rev-parse', '--absolute-git-dir'], worktreePath)).trim();
     return await hasEntries(path.join(record, 'modules'));
   } catch {
-    // telemetry-exempt: the folder is moved to the Trash instead, which loses nothing.
+    // telemetry-exempt: the delete is refused, which loses nothing.
+    return true;
+  }
+}
+
+/** Whether staged content differs from the file on disk, so only Git's record has it. When Git can't say, yes. */
+async function onlyStaged(worktreePath: string): Promise<boolean> {
+  try {
+    // Two status letters: one for what is staged, one for how the file differs from that.
+    return (await uncommittedChanges(worktreePath)).some(({ staged, status, hiddenByGit }) => staged && (status.length > 1 || !!hiddenByGit));
+  } catch {
+    // telemetry-exempt: the record is left in place, which loses nothing.
     return true;
   }
 }
@@ -115,7 +127,7 @@ const KEEP_FAILED = "Clubhouse couldn't make sure this folder's checked-out comm
 const NO_RECORD = "Clubhouse couldn't find Git's record of this folder, so it couldn't make sure its commits are kept. It was not deleted.";
 const SEVERAL_RECORDS = "Git has more than one record of this folder, so Clubhouse couldn't tell which commits are its own. It was not deleted.";
 
-export const keptCommitsNote = (branch: string | undefined) =>
+const keptCommitsNote = (branch: string | undefined) =>
   branch ? ` The checked-out commit was on no branch. It and its history are kept on the branch ${branch}.` : '';
 
 const UNREAD_COMMIT = "Clubhouse couldn't read which commit it had checked out. Git's record of the folder was left in the project, but if that commit is on no branch, Git can drop it later.";
@@ -130,6 +142,7 @@ class UnkeptCommitError extends FolderInspectionRefusal {
 const KEPT_REF = /^refs\/heads\/clubhouse-kept[/-]/;
 /** Everything asked here is on disk, so Git never has to fetch. */
 const OFFLINE = { GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' };
+const PLAIN_GIT = ['-c', 'core.hooksPath=/dev/null', '--no-replace-objects'];
 
 /**
  * Removing a worktree drops the only hold on a commit checked out with no branch. Put a branch on it first, and
@@ -138,7 +151,7 @@ const OFFLINE = { GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' };
  * so nothing in the folder or the record chooses what Git reads.
  */
 async function keepLooseCommits(gitRoot: string, recordId: string): Promise<string | undefined> {
-  const git = (...args: string[]) => execGitFileAsync(['--no-replace-objects', ...args], gitRoot, undefined, undefined, OFFLINE);
+  const git = (...args: string[]) => execGitFileAsync([...PLAIN_GIT, ...args], gitRoot, undefined, undefined, OFFLINE);
   const read = (...args: string[]) => git(...args).then(out => out.trim(), (): undefined => undefined);
   const recordHead = `worktrees/${recordId}/HEAD`;
   if ((await read('symbolic-ref', '--quiet', recordHead))?.startsWith('refs/heads/')) return;
@@ -195,6 +208,7 @@ async function gitRecordsOf(records: string, folder: string): Promise<GitRecord[
     // Git records an absolute path, or one relative to the record.
     const checkout = path.dirname(path.resolve(record.dir, link));
     if (checkout === folder) exact.push(record);
+    else if (isNetworkPath(checkout)) continue;
     else if (sameExactFileIdentity(await placeOf(checkout), place)) same.push(record);
   }
   return exact.length ? exact : same;
@@ -203,8 +217,9 @@ async function gitRecordsOf(records: string, folder: string): Promise<GitRecord[
 /** The record a folder's `.git` file names, only when it really is one of this project's. */
 async function namedRecord(records: string, folder: string): Promise<string | undefined> {
   const claimed = claimedGitDir(folder);
-  const dir = claimed && await resolved(claimed);
-  return dir && path.dirname(dir) === records && (await placeOf(dir))?.isDirectory() ? path.basename(dir) : undefined;
+  if (!claimed || (isNetworkPath(claimed) && path.dirname(claimed) !== records)) return;
+  const dir = await resolved(claimed);
+  return path.dirname(dir) === records && (await placeOf(dir))?.isDirectory() ? path.basename(dir) : undefined;
 }
 
 /**
@@ -214,8 +229,9 @@ async function namedRecord(records: string, folder: string): Promise<string | un
 async function clearGitRecord(record: GitRecord, permanent: boolean): Promise<void> {
   try {
     assertAgentMutationAuthority();
-    // A submodule's repository lives in the record, with any commits only it has.
-    if (!permanent && lstatSync(path.join(record.dir, 'modules'), { throwIfNoEntry: false })) await shell.trashItem(record.dir);
+    // A submodule's repository lives in the record, with any commits only it has. So does an unfinished operation.
+    const holdsMore = lstatSync(path.join(record.dir, 'modules'), { throwIfNoEntry: false }) || unfinishedInRecord(record.dir);
+    if (!permanent && holdsMore) await shell.trashItem(record.dir);
     else await fsp.rm(record.dir, { recursive: true, force: true });
   } catch {
     // telemetry-exempt: the error names paths; logged in fixed words.
@@ -223,22 +239,32 @@ async function clearGitRecord(record: GitRecord, permanent: boolean): Promise<vo
   }
 }
 
-/** Keep the checked-out commit of a folder no person confirmed deleting. Throws, so nothing is removed, when it can't. */
-export async function keepCommitsIn(gitRoot: string, folder: string): Promise<string | undefined> {
-  const records = await recordsFolder(gitRoot);
-  const found = records ? await gitRecordsOf(records, path.join(await resolved(path.dirname(folder)), path.basename(folder))) : [];
-  if (found.length !== 1) throw new FolderInspectionRefusal(found.length ? SEVERAL_RECORDS : NO_RECORD);
-  return keepLooseCommits(gitRoot, found[0].id);
+/** Uncommitted work that only this record has, in words, or undefined. */
+function workOnlyIn(record: GitRecord, staged: boolean): string | undefined {
+  try {
+    const operation = unfinishedInRecord(record.dir);
+    if (operation) return `an unfinished ${operation}`;
+  } catch {
+    // telemetry-exempt: a record that can't be read is left in place.
+    return 'state Clubhouse could not read';
+  }
+  return staged ? 'staged changes that are not in its files' : undefined;
 }
+
+const recordLeftNote = (work: string) => ` Git's record of it holds ${work}, so that record was left in the project. Put the folder back where it was to continue. `
+  + 'Until then, a new agent can\'t use the same folder name. To drop the record instead, run "git worktree prune" in the project folder.';
 
 /**
  * Move an agent folder to the Trash, or erase it with `permanent`, then clear Git's record of it. A link in the
  * folder's place is removed by itself: what it points to, and the record, are left alone.
- * A commit that can't be kept is warned about and its record left in place, since a person's delete must go through.
- * With no person confirming, call `keepCommitsIn` first. `authorize` runs with no wait before the removal.
+ * With `confirmed`, a commit that can't be kept is warned about and its record left in place, since a person's delete
+ * must go through. Without it, that refuses the delete, and a record holding uncommitted work is left in place: Git
+ * drops staged content and changes a rebase set aside once no record names them.
+ * `authorize` runs with no wait before the removal.
  */
 export async function removeAgentFolder(
-  gitRoot: string, folder: string, { home, permanent, authorize }: { home: FolderHome; permanent: boolean; authorize: () => void },
+  gitRoot: string, folder: string,
+  { home, permanent, confirmed, authorize }: { home: FolderHome; permanent: boolean; confirmed: boolean; authorize: () => void },
 ): Promise<{ link: boolean; worktree: boolean; keptNote: string; commitWarning?: string }> {
   const target = ownAgentFolder(home, folder);
   if (isFolderLink(target)) {
@@ -248,7 +274,8 @@ export async function removeAgentFolder(
   }
   const records = await recordsFolder(gitRoot);
   const found = records ? await gitRecordsOf(records, target) : [];
-  const named = records && await namedRecord(records, target);
+  if (!confirmed && found.length !== 1) throw new FolderInspectionRefusal(found.length ? SEVERAL_RECORDS : NO_RECORD);
+  const named = confirmed && records ? await namedRecord(records, target) : found[0]?.id;
   const kept = new Set<string>();
   const warnings = new Set<string>();
   const unkept = new Set<string>();
@@ -257,12 +284,14 @@ export async function removeAgentFolder(
       const branch = await keepLooseCommits(gitRoot, id);
       if (branch) kept.add(branch);
     } catch (error) {
-      if (!(error instanceof UnkeptCommitError)) throw error;
+      if (!confirmed || !(error instanceof UnkeptCommitError)) throw error;
       unkept.add(id);
       warnings.add(error.warning);
     }
   }
+  const staged = !confirmed && await onlyStaged(target);
   const marker = await placeOf(path.join(target, '.git'));
+  const moving = await placeOf(target);
   if (marker && !marker.isDirectory() && !named) warnings.add(UNLINKED);
   authorize();
   const failed = () => new TrashFailedError(permanent ? ERASE_FAILED : TRASH_FAILED);
@@ -274,11 +303,18 @@ export async function removeAgentFolder(
     // telemetry-exempt: the error names the folder; the refusal says what happened.
     throw failed();
   }
-  if (lstatSync(target, { throwIfNoEntry: false })) throw failed();
-  for (const record of found) if (!unkept.has(record.id)) await clearGitRecord(record, permanent);
+  const left = lstatSync(target, { bigint: true, throwIfNoEntry: false });
+  // A program still at work can make the folder again at once. That is not a folder the Trash refused.
+  if (left) throw sameExactFileIdentity(left, moving) ? failed() : new FolderInspectionRefusal(REAPPEARED);
+  let recordNote = '';
+  for (const record of found) {
+    const work = confirmed ? undefined : workOnlyIn(record, staged);
+    if (work) recordNote = recordLeftNote(work);
+    else if (!unkept.has(record.id)) await clearGitRecord(record, permanent);
+  }
   const commitWarning = [...warnings].join(' ');
   if (commitWarning) appLog('core:agent-config', 'warn', `Deleted an agent folder without making sure of its commits. ${commitWarning}`);
-  return { link: false, worktree: found.length > 0, keptNote: [...kept].map(keptCommitsNote).join(''), ...(commitWarning && { commitWarning }) };
+  return { link: false, worktree: found.length > 0, keptNote: [...kept].map(keptCommitsNote).join('') + recordNote, ...(commitWarning && { commitWarning }) };
 }
 
 /** The newest change anywhere in a folder, without following links. `more` when not all of it was looked at. */
@@ -308,9 +344,13 @@ const fileIdentity = async (file: string) => {
   return stat && `${stat.dev}:${stat.ino}`;
 };
 
-/** Delete, for a person, a folder in the project's agent storage that no agent uses. Its branch is kept. */
+/**
+ * Delete, for a person, a folder in the project's agent storage that no agent uses. Its branch is kept.
+ * `assertUnused` throws, to refuse, while something still runs in it.
+ */
 export async function deleteLeftoverFolder(
   projectPath: string, name: string, permanent: boolean, trackedPaths: () => Promise<ReadonlySet<string> | null>,
+  assertUnused: (folder: string) => void,
 ): Promise<DeleteResult> {
   if (!name || name === '.' || name === '..' || name !== path.basename(name)) return { ok: false, message: OUTSIDE };
   const home = projectFolderHome(projectPath);
@@ -327,8 +367,11 @@ export async function deleteLeftoverFolder(
       return { ok: false, message: IN_USE };
     }
   }
+  // What works behind a link is not affected by removing the link.
+  const authorize = () => { if (!found.isSymbolicLink()) assertUnused(folder); };
   try {
-    const { link, keptNote, commitWarning } = await removeAgentFolder(projectPath, folder, { home, permanent, authorize: () => {} });
+    authorize();
+    const { link, keptNote, commitWarning } = await removeAgentFolder(projectPath, folder, { home, permanent, confirmed: true, authorize });
     if (link) return { ok: true, message: 'That was a link, so only the link was removed. What it pointed to was not touched.' };
     const done = permanent ? 'The folder was permanently deleted.' : 'The folder is in the Trash.';
     return { ok: true, message: `${done}${keptNote}${commitWarning ? ` ${commitWarning}` : ''}` };

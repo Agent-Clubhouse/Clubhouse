@@ -47,6 +47,7 @@ import * as dispatcher from './dispatcher/dispatcher-service';
 import { appLog } from './log-service';
 import { isCrossProjectEnabled, isOrchestrationEnabled, orchestrationControl, setOrchestrationEnabled } from './clubhouse-mcp/orchestration-gate';
 import { tel, withErrorType } from '../telemetry/facade';
+import { worktreeHasWork } from '../../shared/helper-work-summary';
 import { ATTR } from '../../shared/telemetry/attributes';
 import type { AgentDeleteMode, AgentDeleteResult, DeleteResult, HelperCascadeResult, HelperDeleteChoice, WorktreeStatus } from '../../shared/types';
 import { SavePatchError, savePatchRefusal } from './save-patch-before-delete';
@@ -114,7 +115,7 @@ const QUICK_AGENT_LOCATION_UNVERIFIED = "Clubhouse couldn't confirm where a quic
 const QUICK_STOP_UNVERIFIED = "Clubhouse couldn't verify that it can stop a quick agent in this worktree. Stop the quick agent before removing the worktree, or choose Leave files.";
 const QUICK_STOP_CHANGED = "A quick agent's session or working folder changed while preparing to stop it. Review again or choose Leave files.";
 
-export class QuickAgentInWorktreeError extends Error {
+export class QuickAgentInWorktreeError extends FolderInspectionRefusal {
   constructor() { super(QUICK_AGENT_IN_WORKTREE); }
 }
 
@@ -183,10 +184,6 @@ function losesWorktree(mode: AgentDeleteMode): boolean {
 function removalFor(agentId: string, mode: AgentDeleteMode): FolderRemoval | undefined {
   if (mode === 'trash') return { person: { agentId } };
   if (mode === 'erase') return { person: { agentId, erase: true } };
-}
-
-function worktreeHasWork(status: WorktreeStatus): boolean {
-  return status.uncommittedFiles.length > 0 || status.unpushedCommits.length > 0;
 }
 
 export async function deleteAgent(projectPath: string, agentId: string, request: AgentDeleteRequest): Promise<AgentDeleteResult> {

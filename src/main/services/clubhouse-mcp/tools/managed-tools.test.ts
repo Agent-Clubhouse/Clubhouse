@@ -1701,11 +1701,12 @@ describe('delete_agent (#3182)', () => {
           isValid: true, branch: 'lead/standby', hasRemote: true,
           uncommittedFiles: [{ path: 'a.ts', status: 'M', staged: false }],
           unpushedCommits: [],
+          unfinished: 'rebase',
         },
       });
       const r = await call('delete_agent', { project: 'Clubhouse', agent: 'Lead', worktree: 'delete' });
       expect(r.isError).toBe(true);
-      expect(r.json.worktree).toEqual({ branch: 'lead/standby', uncommittedFiles: 1, unpushedCommits: 0 });
+      expect(r.json.worktree).toEqual({ branch: 'lead/standby', uncommittedFiles: 1, unpushedCommits: 0, unfinishedGitOperation: 'rebase' });
       expect(r.json.next).toMatch(/worktree: keep/);
     });
 

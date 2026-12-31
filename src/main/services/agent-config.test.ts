@@ -105,10 +105,17 @@ vi.mock('./agent-folder-review', () => ({
   },
 }));
 
-// Git is mocked here, so there is no worktree record to find; agent-folder-removal.git.test.ts covers it.
+// Git is mocked here, so there is no worktree record to find; agent-folder-removal.git.test.ts covers the move.
+const moveToTrash = vi.hoisted(() => vi.fn(async (_folder: string) => {}));
 vi.mock('./agent-folder-removal', async importOriginal => ({
-  ...await importOriginal<typeof import('./agent-folder-removal')>(), keepCommitsIn: async () => undefined,
+  ...await importOriginal<typeof import('./agent-folder-removal')>(),
+  removeAgentFolder: async (_gitRoot: string, folder: string, { authorize }: { authorize: () => void }) => {
+    authorize();
+    await moveToTrash(folder);
+    return { link: false, worktree: true, keptNote: '' };
+  },
 }));
+vi.mock('./unfinished-git-operation', () => ({ unfinishedGitOperation: vi.fn(), unfinishedInRecord: vi.fn() }));
 vi.mock('./chat-idle-settings', () => ({
   setAgentIdleSleep: vi.fn(),
 }));
@@ -854,7 +861,7 @@ describe('deleteDurable', () => {
     expect(result[0].id).toBe('durable_keep');
   });
 
-  it('calls git worktree remove + branch -d via async exec for a pre-#2226 <folder>/standby branch', async () => {
+  it('moves the folder to the Trash and runs branch -d via async exec for a pre-#2226 <folder>/standby branch', async () => {
     const agents = [{ id: 'durable_git', name: 'git', color: 'indigo', branch: 'git/standby', worktreePath: '/test/git', createdAt: '2024-01-01' }];
     vi.mocked(pathExists).mockImplementation(async (p: any) => {
       const s = String(p);
@@ -872,7 +879,8 @@ describe('deleteDurable', () => {
 
     await deleteDurable(PROJECT_PATH, 'durable_git');
     const calls = vi.mocked(execFile).mock.calls.map((c) => c[1].join(' '));
-    expect(calls.some((c) => c.includes('worktree remove'))).toBe(true);
+    expect(moveToTrash).toHaveBeenCalledWith('/test/git');
+    expect(calls.some((c) => c.includes('worktree remove'))).toBe(false);
     expect(calls.some((c) => c.includes('branch -d -- git/standby'))).toBe(true);
   });
 
@@ -937,7 +945,7 @@ describe('deleteDurable', () => {
     });
   });
 
-  it('keeps the linked folder and branch if Git refuses removal', async () => {
+  it('keeps the branch if the folder can\'t be moved', async () => {
     const agents = [{ id: 'durable_fail', name: 'fail', color: 'indigo', branch: 'fail/standby', worktreePath: '/test/wt', createdAt: '2024-01-01' }];
     vi.mocked(pathExists).mockImplementation(async (p: any) => {
       const s = String(p);
@@ -948,17 +956,14 @@ describe('deleteDurable', () => {
     vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify(agents));
     vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
     vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
-    vi.mocked(execFile).mockImplementation((_file: any, _args: any, _opts: any, cb: any) => {
-      cb(new Error('git fail'), '', '');
-      return {} as any;
-    });
+    moveToTrash.mockRejectedValueOnce(new Error('The folder could not be moved.'));
 
-    await expect(deleteDurable(PROJECT_PATH, 'durable_fail')).rejects.toThrow('Git did not remove the agent worktree');
+    await expect(deleteDurable(PROJECT_PATH, 'durable_fail')).rejects.toThrow('The folder could not be moved.');
     expect(fsp.rm).not.toHaveBeenCalled();
     expect(vi.mocked(execFile).mock.calls.some((c) => c[1][0] === 'branch')).toBe(false);
   });
 
-  it('leaves a remaining folder in place after Git reports success', async () => {
+  it('leaves a folder that appeared at the path after the move', async () => {
     const agents = [{ id: 'durable_rm', name: 'rm', color: 'indigo', branch: 'rm/standby', worktreePath: '/test/wt', createdAt: '2024-01-01' }];
     vi.mocked(pathExists).mockImplementation(async (p: any) => {
       const s = String(p);
@@ -982,7 +987,7 @@ describe('deleteDurable', () => {
       return lstat(...args);
     }) as typeof lstat);
     try {
-      await expect(deleteDurable(PROJECT_PATH, 'durable_rm')).rejects.toThrow('worktree still exists');
+      await expect(deleteDurable(PROJECT_PATH, 'durable_rm')).rejects.toThrow('something new is at its path');
       expect(fsp.rm).not.toHaveBeenCalled();
       expect(vi.mocked(execFile).mock.calls.some((c) => c[1][0] === 'branch')).toBe(false);
     } finally {
@@ -1471,7 +1476,7 @@ describe('deleteForce', () => {
 
     vi.mocked(isInsideGitRepo).mockResolvedValue(true);
     const result = await deleteForce(PROJECT_PATH, 'durable_force');
-    expect(result.message).toBe(hasWorktree ? 'Deleted the agent and its worktree' : 'Deleted the agent');
+    expect(result.message).toBe(hasWorktree ? 'Deleted the agent. Its folder is in the Trash.' : 'Deleted the agent');
     expect(result.ok).toBe(true);
   });
 });

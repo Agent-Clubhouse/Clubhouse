@@ -37,6 +37,8 @@ const folderInventory = vi.hoisted(() => ({
 }));
 const leftovers = vi.hoisted(() => ({ remove: vi.fn(), changed: vi.fn(async () => ({})) }));
 vi.mock('../services/agent-folder-removal', () => ({ deleteLeftoverFolder: leftovers.remove, lastChanged: leftovers.changed }));
+const assertNoQuickAgentsIn = vi.hoisted(() => vi.fn());
+vi.mock('../services/agent-delete', () => ({ assertNoQuickAgentsIn }));
 vi.mock('../services/agent-folder-review', () => ({ reviewUntrackedAgentFolders: folderInventory.review }));
 vi.mock('../services/agent-durable-creation', () => ({ reservedAgentFolders: folderInventory.reserved }));
 vi.mock('../services/agent-config-queries', () => ({
@@ -571,7 +573,7 @@ describe('project-handlers', () => {
     await expect(handler({}, '/synthetic/unregistered', 'old', false)).rejects.toThrow('local project could not be verified');
     expect(leftovers.remove).not.toHaveBeenCalled();
     await expect(handler({}, project.id, 'old', false)).resolves.toEqual({ ok: true, message: 'done' });
-    expect(leftovers.remove).toHaveBeenCalledWith(project.path, 'old', false, expect.any(Function));
+    expect(leftovers.remove).toHaveBeenCalledWith(project.path, 'old', false, expect.any(Function), assertNoQuickAgentsIn);
   });
 
   // --- LIST_CLUBHOUSE_FILES ---

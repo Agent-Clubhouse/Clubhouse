@@ -81,6 +81,7 @@ export function DisposeHelperDialog({ helper, projectPath, requestedBy, onClose,
   const atRisk = !!checks && !failed && hasWorkAtRisk(checks);
   // Not checked, but the folder is there to move whole.
   const unlisted = failed && !!checks?.canDeleteAll;
+  const blocked = failed && !unlisted;
   const folder = relativeFolder(helper.worktreePath, projectPath) ?? helper.worktreePath;
 
   const close = () => {
@@ -114,7 +115,8 @@ export function DisposeHelperDialog({ helper, projectPath, requestedBy, onClose,
         setPhase('ready');
         return;
       }
-      const stopped = result.stopped ? ` ${helper.name} is stopped and nothing was deleted.` : ' Nothing was deleted.';
+      // Erasing can stop part way, so nothing is promised about the files then.
+      const stopped = erase ? '' : result.stopped ? ` ${helper.name} is stopped and nothing was deleted.` : ' Nothing was deleted.';
       // A failed check's git output is in the check line's tooltip, not the sentence.
       const message = result.checks?.error
         ? `${helper.name} wasn’t deleted because it couldn’t be checked`
@@ -124,7 +126,9 @@ export function DisposeHelperDialog({ helper, projectPath, requestedBy, onClose,
         : `${message}.${stopped}`);
     } catch (err) {
       // telemetry-exempt: shown in the dialog.
-      setError(plainFailure(err instanceof Error ? err.message : String(err), `Couldn’t delete ${helper.name}. Nothing was deleted.`).text);
+      setError(erase
+        ? `Couldn’t finish deleting ${helper.name}. Some files may already be gone.`
+        : plainFailure(err instanceof Error ? err.message : String(err), `Couldn’t delete ${helper.name}. Nothing was deleted.`).text);
     }
     setPhase('ready');
   };
@@ -142,10 +146,12 @@ export function DisposeHelperDialog({ helper, projectPath, requestedBy, onClose,
     }
   };
 
+  const errorLine = error && <p className={textRole.error} role="alert" data-testid="dispose-error">{error}</p>;
   const intro = requestedBy
     ? atRisk
       ? `${requestedBy} asked to delete ${helper.name}, but it has work that would be lost.`
       : `${requestedBy} asked to delete ${helper.name}.`
+    : blocked ? null
     : `This stops ${helper.name} and moves its folder to the Trash. Its local branch is deleted only if no work would be lost. Anything already pushed stays on the remote.`;
 
   if (trashFailed) {
@@ -171,6 +177,7 @@ export function DisposeHelperDialog({ helper, projectPath, requestedBy, onClose,
             ? `Permanently delete ${folder}? Everything in it is erased, including unsaved work. This can't be undone.`
             : trashFailed}
         </p>
+        {errorLine}
       </Modal>
     );
   }
@@ -197,7 +204,7 @@ export function DisposeHelperDialog({ helper, projectPath, requestedBy, onClose,
   return (
     <Modal open onClose={close} title={`Delete ${helper.name}?`} width="w-[520px]" testId="dispose-helper-dialog" footer={footer}>
       <div className={`flex flex-col gap-2 ${textRole.body} text-ctp-subtext1 leading-normal`}>
-        <p>{intro}</p>
+        {intro && <p>{intro}</p>}
         {phase === 'checking' || !checks ? (
           <p className={textRole.help} data-testid="dispose-checking">Checking for uncommitted and unpushed work…</p>
         ) : (
@@ -215,11 +222,13 @@ export function DisposeHelperDialog({ helper, projectPath, requestedBy, onClose,
             This moves {helper.name}’s folder to the Trash, where you can restore files. {STAGED_NOT_RESTORED} Commits on its branch stay in your project.
           </p>
         )}
-        <p className={textRole.help}>
-          {folder ? <>Moves <span className="font-mono break-all">{folder}</span> to the Trash. </> : null}
-          {helper.name} stays in the Helpers card as deleted until you remove it.
-        </p>
-        {error && <p className={textRole.error} role="alert" data-testid="dispose-error">{error}</p>}
+        {!blocked && (
+          <p className={textRole.help}>
+            {folder ? <>Moves <span className="font-mono break-all">{folder}</span> to the Trash. </> : null}
+            {helper.name} stays in the Helpers card as deleted until you remove it.
+          </p>
+        )}
+        {errorLine}
       </div>
     </Modal>
   );

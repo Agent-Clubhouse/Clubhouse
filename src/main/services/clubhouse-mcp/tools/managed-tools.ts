@@ -489,6 +489,7 @@ function refusalFacts(name: string, result: AgentDeleteResult): Record<string, u
       branch: w.branch,
       uncommittedFiles: w.uncommittedFiles.length,
       unpushedCommits: w.unpushedCommits.length,
+      ...(w.unfinished && { unfinishedGitOperation: w.unfinished }),
       ...(w.checkError && { checkError: w.checkError }),
     };
     facts.next = w.checkError

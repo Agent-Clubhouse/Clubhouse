@@ -62,7 +62,8 @@ export interface OrchestratorInfo {
 export interface AgentFolderInventory {
   /** A partial total counts only the files observed before a measurement limit. */
   /** `changed` is the newest change found, in ms; `changedPartial` when not all of the folder was looked at. */
-  rows: Array<{ name: string; bytes: number | null; partial?: true; changed?: number; changedPartial?: true }>;
+  /** `link`: a link stands in the folder's place. Only the link would be deleted. */
+  rows: Array<{ name: string; bytes: number | null; partial?: true; changed?: number; changedPartial?: true; link?: true }>;
   complete: boolean;
 }
 
@@ -581,9 +582,12 @@ export interface HelperDisposeLandedProof {
   remoteDefaultBranch: string;
 }
 
+/** A Git operation that was started and not finished. */
+export type GitOperation = 'rebase' | 'merge' | 'cherry-pick' | 'revert' | 'bisect' | 'git am';
+
 /**
  * What disposing a helper would lose (#2224). It blocks on dirty files,
- * unpushed commits or a check that couldn't run; `unmerged` is information
+ * unpushed commits, an unfinished Git operation or a check that couldn't run; `unmerged` is information
  * only, since disposing never deletes a remote branch.
  */
 export interface HelperDisposeChecks {
@@ -596,6 +600,8 @@ export interface HelperDisposeChecks {
    * starting-branch history still held by another surviving ref (#5883).
    */
   unpushed: number;
+  /** A Git operation left unfinished. Git can hold changes for it that no file or commit shows. */
+  unfinished?: GitOperation;
   /** Commits not merged into the base branch; null when no base could be found. */
   unmerged: number | null;
   /** Short name of the base branch `unmerged` was compared against (e.g. `origin/main`, `main`). */
@@ -627,6 +633,7 @@ export interface ScratchWorktreeAtRisk {
   path: string;
   dirty: number;
   unpushed: number;
+  unfinished?: GitOperation;
 }
 
 export interface HelperDisposeBlock {
@@ -2040,6 +2047,8 @@ export interface WorktreeStatus {
   branch: string;
   uncommittedFiles: GitStatusFile[];
   unpushedCommits: GitLogEntry[];
+  /** A Git operation left unfinished. Git can hold changes for it that no file or commit shows. */
+  unfinished?: GitOperation;
   hasRemote: boolean;
   /**
    * Set when a check could not run: the worktree is not known to be clean,

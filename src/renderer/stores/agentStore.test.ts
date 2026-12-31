@@ -1835,7 +1835,7 @@ describe('agentStore', () => {
           message: 'blocked',
           blocked: [
             { agentId: 'helper_1', name: 'scout', checks: { dirty: 2, unpushed: 0, unmerged: 0 } },
-            { agentId: 'helper_2', name: 'fixer', checks: { dirty: 0, unpushed: 1, unmerged: 4 } },
+            { agentId: 'helper_2', name: 'fixer', checks: { dirty: 0, unpushed: 1, unmerged: 4, unfinished: 'rebase' } },
             { agentId: 'helper_4', name: 'mover', checks: { dirty: 0, unpushed: 4210, unmerged: 4210 } },
             { agentId: 'helper_3', name: 'mapper', checks: { dirty: 0, unpushed: 0, unmerged: null, error: "couldn't check, fatal: bad object" } },
           ],
@@ -1845,7 +1845,7 @@ describe('agentStore', () => {
 
         expect(result.ok).toBe(false);
         expect(result.message).toBe(
-          "Nothing was deleted. Deleting would lose work in scout (2 uncommitted files), fixer (1 unpushed commit), mover (more than 99 unpushed commits) and mapper (couldn't check, fatal: bad object). Keep the helpers, or commit and push their work first.",
+          "Nothing was deleted. Deleting would lose work in scout (2 uncommitted files), fixer (1 unpushed commit, an unfinished rebase), mover (more than 99 unpushed commits) and mapper (couldn't check, fatal: bad object). Keep the helpers, or commit and push their work first.",
         );
         expect(window.clubhouse.agent.killAgent).not.toHaveBeenCalled();
         expect(window.clubhouse.agent.deleteAgent).not.toHaveBeenCalled();

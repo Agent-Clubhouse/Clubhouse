@@ -578,6 +578,14 @@ describe('delete_agents prepare validation, resolution, cascades, and worktree s
     expect(secondPassA2[0][2]).toEqual(expect.arrayContaining(['b1', 'hb1', 'b2', 'b3']));
   });
 
+  it('refuses a clean worktree with an unfinished Git operation unless force is set', async () => {
+    env.worktreeStatus.mockResolvedValue(cleanWork({ unfinished: 'rebase' }));
+    const refused = await callDeleteAgents({ items: [makeItem({ worktree: 'delete', helpers: 'keep', force: false })] });
+    expect(refused.body.items).toMatchObject([{ status: 'refused', reason: expect.stringContaining('has an unfinished rebase.') }]);
+    const forced = await callDeleteAgents({ items: [makeItem({ worktree: 'delete', helpers: 'keep', force: true })] });
+    expect(forced.body.items).toMatchObject([{ status: 'ready' }]);
+  });
+
   it('allows dirty worktree when worktree is keep and helpers are keep', async () => {
     env.worktreeStatus.mockResolvedValue(cleanWork({ uncommittedFiles: [dirtyFile('wip.ts')], checkError: 'err' }));
     const { body } = await callDeleteAgents({

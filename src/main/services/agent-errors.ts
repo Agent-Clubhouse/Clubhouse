@@ -11,9 +11,8 @@ export function hasUnverifiedHelperTarget(agent: DurableAgentConfig): boolean {
   return !!(agent.controllerHelper && agent.targetProjectPath && agent.creation?.cleanupPending);
 }
 
-// Only these two fixed additions may extend a recorded approval refusal.
+// Only this fixed addition may extend a recorded approval refusal.
 export const TRASH_RECOVERY = ' Earlier deliveries were already moved to Trash and can be restored from there.';
-export const GIT_REMOVAL_RECOVERY = ' Git removal may be incomplete. Check the folder and its Git registration.';
 
 export class AgentNotFoundError extends Error {
   constructor() {

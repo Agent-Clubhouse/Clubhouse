@@ -224,10 +224,11 @@ async function check(watch: Watch, helper: DurableAgentConfig): Promise<Finding>
       const status = await deps.worktreeStatus(watch.helperId);
       const dirty = status?.uncommittedFiles.length ?? 0;
       const unpushed = status?.unpushedCommits.length ?? 0;
-      if (dirty === 0 && unpushed === 0) return null;
+      if (dirty === 0 && unpushed === 0 && !status?.unfinished) return null;
       const parts = [
         dirty > 0 && `${dirty} uncommitted file${dirty === 1 ? '' : 's'}`,
         unpushed > 0 && `${unpushed} unpushed commit${unpushed === 1 ? '' : 's'}`,
+        status?.unfinished && `an unfinished ${status.unfinished}`,
       ].filter(Boolean).join(' and ');
       return { tap: `is asleep with ${parts}. Wake it to finish, take its changes and hand_off, or leave it as it is on purpose. Nothing is deleted automatically.` };
     }

@@ -12,27 +12,25 @@ const m = vi.hoisted(() => ({
   root: '',
   isAgentRunning: vi.fn(() => false),
   helpers: [] as unknown[],
-  /** Stands in for `git worktree remove`. */
-  removal: undefined as undefined | ((run: () => Promise<string>) => Promise<string | void>),
+  /** Stands in for the move to the Trash. */
+  removal: undefined as undefined | ((run: () => void) => Promise<void>),
 }));
-vi.mock('electron', () => ({ app: { getPath: () => m.root, isPackaged: false, on: vi.fn(), once: vi.fn() } }));
+// Inject faults at the move itself, after the real approval and patch accounting.
+vi.mock('electron', () => ({
+  app: { getPath: () => m.root, isPackaged: false, on: vi.fn(), once: vi.fn() },
+  shell: {
+    trashItem: async (file: string) => {
+      const move = () => fs.renameSync(file, path.join(fs.mkdtempSync(path.join(m.root, 'trash-')), path.basename(file)));
+      if (m.removal) await m.removal(move);
+      else move();
+    },
+  },
+}));
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => m.root }));
 vi.mock('fs', async (original) => ({
   ...await original<typeof import('fs')>(),
   watch: vi.fn(() => ({ on: vi.fn().mockReturnThis(), close: vi.fn() })),
 }));
-// Inject faults at Git submission, after the real approval and patch accounting.
-vi.mock('./agent-git', async (original) => {
-  const actual = await original<typeof import('./agent-git')>();
-  return {
-    ...actual,
-    execGitFileAsync: async (...args: Parameters<typeof actual.execGitFileAsync>) => {
-      const run = () => actual.execGitFileAsync(...args);
-      if (args[0][0] !== 'worktree' || args[0][1] !== 'remove' || !m.removal) return run();
-      return (await m.removal(run)) ?? '';
-    },
-  };
-});
 vi.mock('./agent-running', () => ({ isAgentRunning: m.isAgentRunning }));
 vi.mock('./agent-system', () => ({
   resolveOrchestrator: vi.fn(), isAgentRunning: m.isAgentRunning, killAgent: vi.fn(() => { throw new Error('Nothing may be stopped'); }),
@@ -179,8 +177,10 @@ describe('deleting after the patch is saved', () => {
 
     const result = await deleteFromDialog();
 
-    expect(result).toMatchObject({ ok: true, deleted: true, message: `Patch saved to ${patch}`, branch: { status: 'kept', reason: 'it has moved since the agent was created' } });
+    expect(result).toMatchObject({ ok: true, deleted: true, message: `Patch saved to ${patch}. Its folder is in the Trash.`, branch: { status: 'kept', reason: 'it has moved since the agent was created' } });
     expect(fs.existsSync(wt)).toBe(false);
+    const inTrash = fs.readdirSync(m.root).filter((item) => item.startsWith('trash-')).map((item) => path.join(m.root, item, 'worktree', '.env'));
+    expect(inTrash.map(read)).toEqual(['ignored private\n']);
     expect(await savedAgents()).toEqual([]);
     expect(branches()).toEqual(['agent', 'main']);
     expect(read(patch)).not.toContain('ignored private');
@@ -200,11 +200,11 @@ describe('deleting after the patch is saved', () => {
     expect(read(patch)).toContain('+while open');
   });
 
-  it('keeps the patch, record, folder and branch if Git refuses removal', async () => {
+  it('keeps the patch, record, folder and branch if the Trash refuses the folder', async () => {
     write('new.txt', 'new\n');
-    m.removal = async () => { throw new Error('git could not remove it'); };
+    m.removal = async () => { throw new Error('no Trash here'); };
     const result = await deleteFromDialog();
-    await expectKept(result, 'The worktree was not removed completely');
+    await expectKept(result, 'The folder could not be moved to the Trash');
     expect(result.message).toContain('is complete');
     expect(read(path.join(wt, 'new.txt'))).toBe('new\n');
     expect(read(patch)).toContain('+new');
@@ -249,21 +249,21 @@ describe('a worktree that changes between saving and deleting', () => {
   });
 
   it.each([
-    ['removed only some of it', () => fs.rmSync(path.join(wt, 'other.txt'))],
-    ['removed its .git and could not go on', () => fs.rmSync(path.join(wt, '.git'))],
+    ['took only some of it', () => fs.rmSync(path.join(wt, 'other.txt'))],
+    ['took its .git and could not go on', () => fs.rmSync(path.join(wt, '.git'))],
     ['failed and something was written', () => write('later.txt', 'later\n')],
-  ])('is kept when git %s', async (_what, change) => {
+  ])('is kept when the Trash %s', async (_what, change) => {
     write('tracked.txt', 'saved\n');
-    m.removal = async () => { change(); throw new Error('git stopped'); };
+    m.removal = async () => { change(); throw new Error('the Trash stopped'); };
     await expectKept(await deleteFromDialog(), `The patch at ${patch} is complete: it holds everything that was in the worktree when the removal started, except ignored files. `
-      + 'The worktree was not removed completely; a file in it may still be open in another program. Anything written there since then is not in the patch.');
+      + 'The folder could not be moved to the Trash, or something new is at its path, so the agent was kept. Anything written there since then is not in the patch.');
     expect(read(patch)).toContain('+saved');
     expect(read(path.join(wt, 'tracked.txt'))).toBe('saved\n');
   });
 
   it('does not call the patch complete when that was changed as well', async () => {
     write('tracked.txt', 'saved\n');
-    m.removal = async () => { fs.appendFileSync(patch, 'edited'); throw new Error('git stopped'); };
+    m.removal = async () => { fs.appendFileSync(patch, 'edited'); throw new Error('the Trash stopped'); };
     await expectKept(await deleteFromDialog(), 'Removal was attempted; the original worktree disposition is unknown. Any saved patch was kept.');
   });
 
@@ -326,7 +326,7 @@ describe('a saved patch or agent that changes before the delete', () => {
 
   it('keeps the agent record when it changed while the worktree was removed', async () => {
     write('tracked.txt', 'saved\n');
-    m.removal = async (run) => { await run(); await updateDurableConfig(project, 'agent', { helperTemplateId: 'later' }); };
+    m.removal = async (move) => { move(); await updateDurableConfig(project, 'agent', { helperTemplateId: 'later' }); };
     const result = await deleteFromDialog();
     expect(result.ok).toBe(false);
     expect(result.message).toContain('Worktree removal was observed; agent membership cleanup remains pending.');

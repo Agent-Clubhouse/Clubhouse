@@ -33,7 +33,7 @@ vi.mock('./agent-runtime/registry', () => ({
 
 import * as agentConfig from './agent-config';
 import * as agentSystem from './agent-system';
-import { disposeHelperForUser, reportDisposeDecision, sleepDisposeRequest } from './helper-dispose-decisions';
+import { disposeHelperForUser, reportDisposeDecision, sleepDisposeRequest, worseThan } from './helper-dispose-decisions';
 import { _setHelperEvalsStoreForTesting, type HelperEvalsStore } from './helper-evals-store';
 import { listDisposeRequests, recordDisposeRequest, _resetDisposeRequestsForTesting } from './helper-dispose-requests';
 
@@ -60,6 +60,13 @@ afterEach(() => {
 });
 
 describe('deleting a helper from its dialog', () => {
+  it('asks again when a Git operation the user did not see is unfinished', () => {
+    const rebase = { ...clean, unfinished: 'rebase' as const };
+    expect(worseThan(rebase, clean)).toBe(true);
+    expect(worseThan({ ...clean, unfinished: 'merge' }, rebase)).toBe(true);
+    expect([worseThan(rebase, rebase), worseThan(clean, rebase)]).toEqual([false, false]);
+  });
+
   it('passes on a warning about a commit that could not be kept', async () => {
     vi.mocked(agentConfig.disposeHelper).mockResolvedValueOnce({ ok: true, message: 'Deleted', commitWarning: 'Its commit abc is on no branch.' });
     expect(await disposeHelperForUser(helperProject, 'durable_far', { force: false }))

@@ -150,8 +150,8 @@ async function worktreeToSave(projectPath: string, agentId: string): Promise<Del
   return { agent, wt };
 }
 
-// The work is saved by now, so a folder that went to the Trash needs no mention. One that stayed does.
-const withKeptFolder = (message: string, { note, kept }: { note?: string; kept?: true }) => kept ? `${message}. ${note}` : message;
+/** The work is saved by now. Say where the folder went, and what Git still holds. */
+const withFolder = (message: string, { note }: { note?: string }) => note ? `${message}. ${note}` : message;
 
 async function deleteCommitAndPushGuardedInner(projectPath: string, agentId: string): Promise<DeleteResult> {
   const target = await worktreeToSave(projectPath, agentId);
@@ -169,7 +169,7 @@ async function deleteCommitAndPushGuardedInner(projectPath: string, agentId: str
   }
 
   const folder = await withFolderNote(() => deleteDurable(projectPath, agentId));
-  return { ok: true, message: withKeptFolder(savedDeleteMessage(saved), folder) };
+  return { ok: true, message: withFolder(savedDeleteMessage(saved), folder) };
 }
 
 /**
@@ -244,7 +244,7 @@ async function deleteWithCleanupBranchGuardedInner(projectPath: string, agentId:
   }
 
   const folder = await withFolderNote(() => deleteDurable(projectPath, agentId));
-  return { ok: true, message: withKeptFolder(savedDeleteMessage(saved, cleanupBranch), folder) };
+  return { ok: true, message: withFolder(savedDeleteMessage(saved, cleanupBranch), folder) };
 }
 
 async function deleteSaveAsPatchGuardedInner(projectPath: string, agentId: string, savePath: string): Promise<DeleteResult> {
@@ -257,9 +257,9 @@ async function deleteSaveAsPatchGuardedInner(projectPath: string, agentId: strin
     assertNotReviewed();
     if (scope.savePath !== savePath) throw new SavePatchError('patch_changed');
     let branch: DeleteResult['branch'];
-    await deleteDurable(projectPath, agentId, (value) => { branch = value; });
+    const folder = await withFolderNote(() => deleteDurable(projectPath, agentId, (value) => { branch = value; }));
     if (!scope.worktreeRemoved || !scope.recordRemoved) throw new SavePatchError('removal_not_observed');
-    return { ok: true, message: `Patch saved to ${savePath}`, ...(branch && { branch }) };
+    return { ok: true, message: withFolder(`Patch saved to ${savePath}`, folder), ...(branch && { branch }) };
   } catch (error) {
     return savePatchFailure(error, scope);
   }

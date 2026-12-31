@@ -14,6 +14,7 @@ export function describeHelperDisposeRequest(orchestratorName: string, request: 
   const facts: string[] = [];
   if (checks.dirty > 0) facts.push(plural(checks.dirty, 'uncommitted file', 'uncommitted files'));
   if (checks.unpushed > 0) facts.push(plural(checks.unpushed, 'unpushed commit', 'unpushed commits'));
+  if (checks.unfinished) facts.push(`an unfinished ${checks.unfinished}`);
   if (checks.unmerged) facts.push(plural(checks.unmerged, 'unmerged commit', 'unmerged commits'));
   if (checks.error) facts.push(checks.error);
   const what = facts.length > 0 ? facts.join(', ') : 'nothing would be lost';

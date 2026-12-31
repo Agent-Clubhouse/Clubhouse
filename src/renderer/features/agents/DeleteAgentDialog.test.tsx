@@ -63,6 +63,16 @@ describe('DeleteAgentDialog', () => {
     expect(screen.getByText(/No unsaved changes were found/)).toBeInTheDocument();
   });
 
+  it('shows an unfinished Git operation as unsaved work, also when no file is listed', async () => {
+    window.clubhouse.agent.getWorktreeStatus = vi.fn().mockResolvedValue({
+      isValid: true, branch: 'b', uncommittedFiles: [], unpushedCommits: [], hasRemote: true, trashOnDelete: true, unfinished: 'rebase',
+    });
+    render(<DeleteAgentDialog />);
+    expect(await screen.findByTestId('delete-unfinished-note')).toHaveTextContent('A Git rebase was started here and not finished.');
+    expect(screen.queryByText(/No unsaved changes were found/)).not.toBeInTheDocument();
+    expect(screen.getByText('Delete everything, including unsaved work')).toBeInTheDocument();
+  });
+
   it('says some files could not be listed and still allows deleting everything', async () => {
     window.clubhouse.agent.getWorktreeStatus = vi.fn().mockResolvedValue({
       isValid: true,
@@ -431,6 +441,7 @@ describe('DeleteAgentDialog', () => {
       // The count is of direct helpers, the ones Keep releases.
       expect(window.clubhouse.agent.listHelpers).toHaveBeenCalledWith('/home/user/project', 'agent-1', false);
       expect(screen.getByText(/bold-falcon has 2 helpers/)).toBeInTheDocument();
+      expect(screen.getByTestId('delete-agent-helpers-dispose')).toHaveTextContent('Their folders move to the Trash.');
       expect(screen.queryByText(/No unsaved changes were found/)).not.toBeInTheDocument();
     });
 

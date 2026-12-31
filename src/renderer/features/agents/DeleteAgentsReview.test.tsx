@@ -10,7 +10,7 @@ it('explains that quick agents keep running and offers no automatic answer or su
   const paragraphs = Array.from(container.querySelectorAll(':scope > div > p')).map(value => value.textContent);
   expect(paragraphs).toEqual([
     'Allow approves all ready targets together. Refused targets stay. Clubhouse stops running agents selected for deletion. Quick agents keep running. Stop them before removing a worktree they use. This approval expires after 24 hours.',
-    'Ignored files and work inside untracked nested repositories are not checked and can be deleted even without force. Git can also omit edits hidden by skip-worktree or assume-unchanged flags from the work list. Their flags and contents are fingerprinted to detect later changes, but existing hidden edits are not listed.',
+    'Ignored files and work inside untracked nested repositories are not checked, so they can go to the Trash with the folder even without force. Git can also omit edits hidden by skip-worktree or assume-unchanged flags from the work list. Their flags and contents are fingerprinted to detect later changes, but existing hidden edits are not listed.',
   ]);
   const html = container.innerHTML; rerender(<DeleteAgentsReview review={structuredClone(review)} />); expect(container.innerHTML).toBe(html);
   expect(screen.queryByRole('button')).toBeNull(); expect(container.querySelector('time')).toBeNull();

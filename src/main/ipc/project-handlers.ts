@@ -12,6 +12,7 @@ import { ICON_DATA_URL_MAX_LENGTH } from '../../shared/icon-limits';
 import { reservedAgentFolders } from '../services/agent-durable-creation';
 import { reviewUntrackedAgentFolders } from '../services/agent-folder-review';
 import { deleteLeftoverFolder, lastChanged } from '../services/agent-folder-removal';
+import { assertNoQuickAgentsIn } from '../services/agent-delete';
 import { agentsDir } from '../services/agent-worktree-plan';
 import { peekDurableConfigsChecked, peekCachedDurableConfigs } from '../services/agent-config-queries';
 import * as projectStore from '../services/project-store';
@@ -173,7 +174,7 @@ export function registerProjectHandlers(): void {
   handle(IPC.PROJECT.DELETE_AGENT_FOLDER, [stringArg({ maxLength: 128 }), stringArg({ maxLength: 1024 }), booleanArg()],
     async (projectId, name, permanent): Promise<IpcResponse<typeof IPC.PROJECT.DELETE_AGENT_FOLDER>> => {
       const project = await localProject(projectId);
-      return deleteLeftoverFolder(project.path, name, permanent, agentFoldersInUse(project));
+      return deleteLeftoverFolder(project.path, name, permanent, agentFoldersInUse(project), assertNoQuickAgentsIn);
     });
 
   handle(IPC.PROJECT.LIST_CLUBHOUSE_FILES, [stringArg()], async (projectPath) => {

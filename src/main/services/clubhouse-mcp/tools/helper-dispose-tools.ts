@@ -50,7 +50,7 @@ import {
   type HelperDisposeRequest,
   type HelperHandoffHow,
 } from '../../../../shared/types';
-import { formatLandedProofNote } from '../../../../shared/helper-work-summary';
+import { formatLandedProofNote, wouldLoseWork } from '../../../../shared/helper-work-summary';
 import { errorText } from '../../../../shared/error-text';
 import { HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS, HELPER_VERDICTS, type HelperVerdict } from '../../../../shared/helper-evals';
 
@@ -97,6 +97,8 @@ interface DisposeFacts {
   unpushedCommits: number;
   /** Up to 10 unpushed commits causing `unpushedCommits > 0` (#5883). */
   unpushedCommitDetails?: HelperDisposeChecks['unpushedCommits'];
+  /** A Git operation left unfinished, which can hold changes the counts don't show. */
+  unfinishedGitOperation?: HelperDisposeChecks['unfinished'];
   unmergedCommits: number | null;
   /** Short name of the base branch `unmergedCommits` was compared against (#5883). */
   unmergedBase?: string;
@@ -113,6 +115,7 @@ async function factsFor(projectPath: string, helperId: string, checks: HelperDis
     uncommittedFiles: checks.dirty,
     unpushedCommits: checks.unpushed,
     ...(checks.unpushedCommits && checks.unpushedCommits.length > 0 && { unpushedCommitDetails: checks.unpushedCommits }),
+    ...(checks.unfinished && { unfinishedGitOperation: checks.unfinished }),
     unmergedCommits: checks.unmerged,
     ...(checks.unmergedBase && { unmergedBase: checks.unmergedBase }),
     ...(checks.landedProof && { landedProof: checks.landedProof }),
@@ -133,7 +136,7 @@ async function factsFor(projectPath: string, helperId: string, checks: HelperDis
 }
 
 function workAtRisk(checks: HelperDisposeChecks): boolean {
-  return checks.dirty > 0 || checks.unpushed > 0;
+  return wouldLoseWork(checks);
 }
 
 /**
@@ -392,7 +395,7 @@ async function disposeLocked(homePath: string, callerId: string, ref: string, fo
       helper: who,
       forced,
       ...(await factsFor(helperPath, helper.id, final, false)),
-      message: `${helper.name} was ${wasRunning ? 'stopped and ' : ''}disposed. ${result.folderNote ?? 'Its worktree folder and local branch are gone; any pushed remote branch was kept.'}`
+      message: `${helper.name} was ${wasRunning ? 'stopped and ' : ''}disposed. ${result.folderNote ?? 'Its worktree folder is gone.'} Any pushed remote branch was kept.`
         + (final.landedProof ? ` ${formatLandedProofNote(final.landedProof)}` : '')
         + (final.scratch ? ` Temporary worktrees with work were kept: ${final.scratch.map((entry) => entry.path).join(', ')}.` : ''),
     });
