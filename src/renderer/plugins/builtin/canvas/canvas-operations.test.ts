@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   generateViewId,
   snapToGrid,
@@ -504,6 +504,17 @@ describe('canvas-operations', () => {
   });
 
   describe('updateViewSize for zones', () => {
+    it('uses all views matching the member IDs for bounds without repeated array scans', () => {
+      const zone = makeZone({ containedViewIds: ['a', 'missing', 'a'] });
+      const scan = vi.spyOn(zone.containedViewIds, 'includes');
+      const first = makeAgentView({ id: 'a', position: { x: 0, y: 0 } });
+      const last = makeAgentView({ id: 'a', position: { x: 1800, y: 900 } });
+      const outside = makeAgentView({ id: 'b', position: { x: 4000, y: 4000 } });
+      const [resized] = updateViewSize([zone, first, outside, last], zone.id, { width: 1, height: 1 });
+      expect(resized.size).toEqual(computeZoneBounds(zone, [first, last]).size);
+      expect(scan).not.toHaveBeenCalled();
+    });
+
     it('enforces minimum zone dimensions', () => {
       const zone = makeZone({ size: { width: 600, height: 400 } });
       const result = updateViewSize([zone], zone.id, { width: 100, height: 50 });

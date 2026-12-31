@@ -13,7 +13,7 @@ import { trackWindowDrag } from '../../../utils/window-drag';
 
 export interface ZoneDragState {
   zoneId: string;
-  containedViewIds: string[];
+  containedViewIds: ReadonlySet<string>;
 }
 
 export interface ZoneResizeState {
@@ -56,16 +56,25 @@ export function useZoneManager(
 
     zoneDragCleanupRef.current?.();
 
-    setZoneDrag({ zoneId, containedViewIds: [...zone.containedViewIds] });
+    const containedViewIds = new Set(zone.containedViewIds);
+    setZoneDrag({ zoneId, containedViewIds });
     setZoneDragDelta({ dx: 0, dy: 0 });
 
     const startMouseX = e.clientX;
     const startMouseY = e.clientY;
     const startPositions = new Map<string, Position>();
     startPositions.set(zone.id, zone.position);
-    for (const viewId of zone.containedViewIds) {
-      const view = views.find((v) => v.id === viewId);
-      if (view) startPositions.set(viewId, view.position);
+    if (containedViewIds.size) {
+      // First matching view wins. Publish positions in zone membership order.
+      const firstPositions = new Map<string, Position>();
+      for (const view of views) {
+        const id = view.id;
+        if (containedViewIds.has(id) && !firstPositions.has(id)) firstPositions.set(id, view.position);
+      }
+      for (const id of containedViewIds) {
+        const position = firstPositions.get(id);
+        if (position) startPositions.set(id, position);
+      }
     }
 
     const cleanup = () => {

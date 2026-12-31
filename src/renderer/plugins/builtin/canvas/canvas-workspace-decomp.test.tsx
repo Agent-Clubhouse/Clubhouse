@@ -232,6 +232,33 @@ describe('useZoneManager', () => {
     expect(onMoveViews).not.toHaveBeenCalled();
   });
 
+  it('starts a zone drag in member order with the first matching position in one pass', () => {
+    let reads = 0;
+    const members = Array.from({ length: 100 }, (_, i) => ({
+      ...makeAgentView({ position: { x: i * 20, y: 40 } }),
+      get id() { reads++; return 'm' + i; },
+    }));
+    const ids = members.map((v) => v.id).reverse();
+    const zone = makeZone({ containedViewIds: ['missing', 'm99', ...ids] });
+    const onMoveViews = vi.fn();
+    const props = workspaceProps({
+      views: [zone, ...members, makeAgentView({ id: 'm99' })],
+      viewport: { ...DEFAULT_VIEWPORT, zoom: 2 }, onMoveViews,
+    });
+    const { result } = renderHook(() => useZoneManager(props, [zone], vi.fn()));
+    reads = 0;
+    act(() => result.current.handleZoneDragStart(zone.id, {
+      clientX: 0, clientY: 0, preventDefault: vi.fn(), stopPropagation: vi.fn(),
+    } as unknown as React.MouseEvent));
+    const startReads = reads;
+    fireEvent.mouseUp(window, { clientX: 78, clientY: 42 });
+    expect(onMoveViews).toHaveBeenCalledTimes(1);
+    const moved = onMoveViews.mock.calls[0][0] as Map<string, Position>;
+    expect([...moved.keys()]).toEqual([zone.id, ...ids]);
+    expect(moved.get('m99')).toEqual({ x: 2020, y: 60 });
+    expect(startReads).toBeLessThan(members.length * 5);
+  });
+
   it('clamps zone resize to MIN_VIEW_WIDTH and MIN_VIEW_HEIGHT', () => {
     const zone = makeZone({ id: 'z1', position: { x: 100, y: 100 }, size: { width: 400, height: 400 } });
     const onResizeView = vi.fn();

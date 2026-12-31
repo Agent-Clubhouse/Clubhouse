@@ -536,7 +536,7 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps) {
                 dragOffset={
                   (multiDrag != null && isMultiSelected && view.id !== multiDrag.dragViewId)
                     ? multiDragDelta
-                    : (zoneDrag != null && zoneDrag.containedViewIds.includes(view.id))
+                    : zoneDrag?.containedViewIds.has(view.id)
                       ? zoneDragDelta
                       : undefined
                 }

@@ -554,13 +554,21 @@ describe('CanvasWorkspace — multi-drag and zone-drag visual offsets', () => {
       makeAgentView({ id: 'v2', position: { x: 300, y: 40 } }),
       makeAgentView({ id: 'v3', position: { x: 900, y: 40 } }),
     ];
-    const { onMoveViews } = renderWorkspaceForDrag(views);
+    const onMoveViews = vi.fn();
+    const props = workspaceProps({ api: stubApi(), views, onMoveViews });
+    const { rerender } = render(<CanvasWorkspace {...props} />);
 
     fireEvent.mouseDown(screen.getByTestId('zone-drag-handle-z1'), { button: 0, clientX: 100, clientY: 100 });
     fireEvent.mouseMove(window, { clientX: 160, clientY: 140 });
 
     expect(screen.getByTestId('canvas-view-v1').style.transform).toBe('translate(60px, 40px)');
     expect(screen.getByTestId('canvas-view-v2').style.transform).toBe('translate(60px, 40px)');
+    expect(screen.getByTestId('canvas-view-v3').style.transform).toBe('');
+
+    // The next board snapshot changes membership, but the current drag keeps its original set.
+    rerender(<CanvasWorkspace {...props} views={[{ ...zone, containedViewIds: ['v3'] }, ...views.slice(1)]} />);
+    fireEvent.mouseMove(window, { clientX: 180, clientY: 140 });
+    expect(screen.getByTestId('canvas-view-v1').style.transform).toBe('translate(80px, 40px)');
     expect(screen.getByTestId('canvas-view-v3').style.transform).toBe('');
 
     fireEvent.mouseUp(window, { clientX: 160, clientY: 140 });
