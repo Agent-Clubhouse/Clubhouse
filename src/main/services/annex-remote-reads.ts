@@ -7,6 +7,7 @@
  * are retained, queued or replayed. Both sides capture the authority a read
  * started with and check it again before they hand over a byte.
  */
+import { isUsageInsightsQuery } from '../../shared/usage-ledger';
 import { isRecord, onlyKeys } from '../../shared/records';
 import { closedRecord, line, oneOf, optional, whole, type Check } from '../../shared/shapes';
 import { AsyncLocalStorage } from 'async_hooks';
@@ -68,7 +69,9 @@ const DISPATCHER_READ_ARGS: Readonly<Record<string, Check<unknown>>> = {
   list_projects: closedRecord({}),
   list_handoffs: closedRecord({ direction: optional(oneOf('sent', 'received')), state: optional(oneOf(...HANDOFF_STATES)) }),
   inspect_helper: closedRecord({ helper: isLocalId, lines: optional(whole(1, 200)) }),
-  read_provider_usage: closedRecord({ days: optional(oneOf(1, 7)) }),
+  read_provider_usage: (value): value is Record<string, unknown> =>
+    closedRecord({ days: optional(oneOf(1, 7)) })(value)
+    || (isRecord(value) && Object.keys(value).length === 1 && isUsageInsightsQuery(value.insights)),
 };
 
 /** Plain, bounded arguments from each tool's exact allowlist. No machine, reason or other key. */

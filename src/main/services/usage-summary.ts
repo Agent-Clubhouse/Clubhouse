@@ -26,7 +26,7 @@ import * as logSettings from './log-settings';
 import { forceProviderQuota, peekQuotaWindowTimes, readProviderQuota } from './provider-quota';
 import { mixedPoolSummary } from './provider-quota-summary';
 import * as quotaHistoryService from './quota-history';
-import { readStoredUsage, readUsageStoreCoverage, usageRecordingAllowed, usageStoreDir, usageStoreFiles, usageTurnTime, type UsageStoreCoverage } from './usage-attribution-store';
+import { readStoredUsage, readUsageLedgerPreferences, readUsageStoreCoverage, usageRecordingAllowed, usageStoreDir, usageStoreFiles, usageTurnTime, type UsageStoreCoverage } from './usage-attribution-store';
 
 const DAY_MS = 24 * 60 * 60_000;
 const HISTORY_LOOKBACK_MS = 15 * DAY_MS;
@@ -43,7 +43,13 @@ const MAX_HISTORY_SAMPLES_PER_SERIES = 360;
  */
 export async function readUsageRecords(dir: string, since?: string, storeDir?: string): Promise<unknown[]> {
   const stored = storeDir ? usageStoreFiles(storeDir, since) : [];
-  return (await readUsageFiles(stored ?? [], await logFiles(dir, since), since)).records;
+  return (await readUsageFiles(stored ?? [], await logFiles(dir, since), since, clearedAt(storeDir))).records;
+}
+
+function clearedAt(storeDir: string | undefined): number {
+  if (!storeDir) return -Infinity;
+  try { return readUsageLedgerPreferences(storeDir).clearedAt ?? -Infinity; }
+  catch { /* telemetry-exempt: an unreadable privacy marker must not revive old history */ return Infinity; }
 }
 
 interface LogFile {
@@ -108,7 +114,7 @@ function logsStart(marks: readonly LogMark[], before = Infinity): number | undef
   return start;
 }
 
-async function readUsageFiles(stored: readonly string[], logs: readonly LogFile[], since?: string): Promise<{ records: unknown[]; marks: LogMark[]; damagedDay?: string }> {
+async function readUsageFiles(stored: readonly string[], logs: readonly LogFile[], since?: string, clearedAtMs = -Infinity): Promise<{ records: unknown[]; marks: LogMark[]; damagedDay?: string }> {
   const records: unknown[] = [];
   const marks: LogMark[] = [];
   const readLog = async (file: string): Promise<void> => {
@@ -129,9 +135,10 @@ async function readUsageFiles(stored: readonly string[], logs: readonly LogFile[
         }
         try {
           const record = JSON.parse(line) as { ns?: unknown; msg?: unknown } | null;
+          const turnAt = usageTurnTime(record);
+          if ((turnAt ?? at) <= clearedAtMs) continue;
           records.push(record);
           if (record?.ns === 'core:usage' && typeof record.msg === 'string' && record.msg.startsWith('Usage lines dropped')) marks.push({ at, hole: true });
-          const turnAt = usageTurnTime(record);
           if (turnAt !== undefined && !(since && turnAt < Date.parse(`${since}T00:00:00.000Z`))) marks.push({ at: turnAt, hole: false });
         } catch {
           // telemetry-exempt: counted by the rollup as malformed
@@ -145,7 +152,9 @@ async function readUsageFiles(stored: readonly string[], logs: readonly LogFile[
       marks.push({ at: 0, hole: true });
     }
   };
-  const { damagedDay } = await readStoredUsage(stored, (record) => records.push(record));
+  const { damagedDay } = await readStoredUsage(stored, (record) => {
+    if ((usageTurnTime(record) ?? Infinity) > clearedAtMs) records.push(record);
+  });
   let previous: LogFile | undefined;
   for (const log of logs) {
     // A run's files are numbered from 0; a missing number was rotated away.
@@ -304,7 +313,8 @@ export async function readUsageSummary(days: UsageSummaryDays, deps: { dir?: str
   const storeDir = deps.storeDir ?? (deps.dir === undefined ? usageStoreDir(dir) : undefined);
   const sinceMs = Date.parse(`${since}T00:00:00.000Z`);
   const stored = storeDir ? usageStoreFiles(storeDir, since, now) : [];
-  const { records, marks, damagedDay } = await readUsageFiles(stored ?? [], await logFiles(dir, since), since);
+  const cutoff = clearedAt(storeDir);
+  const { records, marks, damagedDay } = await readUsageFiles(stored ?? [], await logFiles(dir, since), since, cutoff);
   const coverage = storeCoverage(stored ? storeDir : undefined, damagedDay, now);
   if (!stored) coverage.joinsLogs = false;
   const coverageStartMs = (coverage.joinsLogs ? logsStart(marks, coverage.startMs) : undefined) ?? coverage.startMs;
@@ -370,6 +380,7 @@ export async function readUsageSummary(days: UsageSummaryDays, deps: { dir?: str
       settingsRead = false;
     }
   }
+  if (cutoff !== clearedAt(storeDir)) throw new Error('Usage history changed during the read.');
   return {
     days, since,
     ...(coverageStartMs !== undefined && { coverageStart: new Date(coverageStartMs).toISOString().slice(0, 10) }),

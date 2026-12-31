@@ -10,7 +10,10 @@ vi.mock('../project-store', () => ({
 }));
 
 const kept = vi.hoisted(() => ({ turns: [] as Array<Record<string, unknown>>, at: [] as number[] }));
-vi.mock('../usage-attribution-store', () => ({ recordUsageTurn: (meta: Record<string, unknown>, at: number) => { kept.turns.push(meta); kept.at.push(at); } }));
+vi.mock('../usage-attribution-store', async (original) => ({
+  ...await original<typeof import('../usage-attribution-store')>(),
+  recordUsageTurn: (meta: Record<string, unknown>, at: number) => { kept.turns.push(meta); kept.at.push(at); },
+}));
 
 import type { ChatEvent } from '../../../shared/chat';
 import { knownAgent } from '../app-event-sources';

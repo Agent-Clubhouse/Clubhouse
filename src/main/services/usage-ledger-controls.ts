@@ -1,0 +1,110 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { homedir } from 'os';
+import { randomUUID } from 'crypto';
+import { Readable } from 'stream';
+import { pipeline } from 'stream/promises';
+import { renameWithRetry, syncRecoveryDirectory } from '../util/atomic-file';
+import type { UsageExportFormat, UsageLedgerReply, UsageLedgerTurn, UsageInsightsQuery } from '../../shared/usage-ledger';
+import { runUsageBackfill, readUsageBackfillState } from './usage-backfill';
+import { clearUsageHistory, readUsageLedgerPreferences, setUsageRetentionDays } from './usage-attribution-store';
+import { defaultUsageLedgerDir, readLedgerWindow, readUsageInsights } from './usage-insights';
+import { openPlainFile, removePlainFile, requirePlainDir } from './usage-store-files.mjs';
+
+let pending: Promise<unknown> = Promise.resolve();
+
+/** Serializes retention, import, clear, export and dashboard reads with one another. */
+export function withUsageLedger<T>(operation: () => Promise<T>): Promise<T> {
+  const next = pending.then(operation);
+  pending = next.catch((): undefined => undefined);
+  return next;
+}
+
+export async function readUsageDashboard(query: UsageInsightsQuery): Promise<UsageLedgerReply> {
+  const dir = defaultUsageLedgerDir();
+  return { dashboard: {
+    insights: await readUsageInsights(query, dir), retentionDays: readUsageLedgerPreferences(dir).retentionDays,
+    backfill: readUsageBackfillState(dir),
+  } };
+}
+
+export async function backfillUsageOnce(): Promise<void> {
+  const dir = defaultUsageLedgerDir();
+  // Development and isolated test profiles must never import the user's provider history.
+  if (path.resolve(dir) !== path.join(homedir(), '.clubhouse', 'usage')) return;
+  await withUsageLedger(async () => {
+    if (readUsageLedgerPreferences(dir).clearedAt === undefined && !readUsageBackfillState(dir)) await runUsageBackfill();
+  });
+}
+
+export const updateUsageRetention = (days: Parameters<typeof setUsageRetentionDays>[1]): Promise<void> =>
+  setUsageRetentionDays(defaultUsageLedgerDir(), days);
+
+export function clearLocalUsageHistory(): void {
+  clearUsageHistory(defaultUsageLedgerDir());
+}
+
+const EXPORT_COLUMNS = [
+  'timestamp', 'recordId', 'provider', 'model', 'sessionId', 'nativeSessionId', 'projectId', 'agentId', 'turnId', 'kind', 'turns',
+  'input', 'output', 'cachedInput', 'cacheWrite', 'reasoning', 'durationMs', 'costUsdEquiv', 'cacheSemantics', 'sourceKind', 'completeness',
+] as const;
+
+export function usageCsvField(value: string | number | undefined): string {
+  if (value === undefined) return '';
+  if (typeof value === 'number') return String(value);
+  // eslint-disable-next-line no-control-regex -- Spreadsheet formula guards must catch leading control characters.
+  const safe = /^[\s\u0000-\u001f]*[=+@-]|^[\t\r\n]/.test(value) ? `'${value}` : value;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+export function* usageExportRows(format: UsageExportFormat, turns: readonly UsageLedgerTurn[]): Iterable<string> {
+  if (format === 'csv') {
+    yield EXPORT_COLUMNS.join(',') + '\r\n';
+    for (const turn of turns) yield EXPORT_COLUMNS.map((key) => usageCsvField(turn[key])).join(',') + '\r\n';
+    return;
+  }
+  yield '{"version":1,"turns":[\n';
+  for (const [index, turn] of turns.entries()) {
+    const exact = Object.fromEntries(EXPORT_COLUMNS.map((key) => [key, turn[key]]));
+    yield `${index ? ',\n' : ''}${JSON.stringify(exact)}`;
+  }
+  yield '\n]}\n';
+}
+
+function within(directory: string, candidate: string): boolean {
+  const relative = path.relative(directory, candidate);
+  return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep));
+}
+
+export async function exportUsageLedger(file: string, format: UsageExportFormat, query: UsageInsightsQuery): Promise<void> {
+  const dir = defaultUsageLedgerDir();
+  const parent = fs.realpathSync(path.dirname(file));
+  const destination = path.join(parent, path.basename(file));
+  const blocked = [dir, ...['.claude', '.codex', '.copilot', '.gemini'].map((name) => path.join(homedir(), name))];
+  if (blocked.some((folder) => within(folder, destination) || (fs.existsSync(folder) && within(fs.realpathSync(folder), destination)))) {
+    throw new Error('Choose a location outside usage and provider storage.');
+  }
+  const parentStat = requirePlainDir(parent);
+  const { turns } = await readLedgerWindow(query, dir);
+  const temp = path.join(parent, `.usage-export-${randomUUID()}.tmp`);
+  const fd = openPlainFile(temp, { flags: fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, mode: 0o600 });
+  try {
+    const output = fs.createWriteStream(temp, { fd, flush: true });
+    await pipeline(Readable.from(usageExportRows(format, turns)), output);
+    // Publish the already flushed stream without buffering the export as text.
+    await renameWithRetry(temp, destination, {
+      prepare: () => Promise.resolve(),
+      check: () => {
+        const current = requirePlainDir(parent);
+        if (current.dev !== parentStat.dev || current.ino !== parentStat.ino) throw new Error('Export destination changed.');
+        fs.closeSync(openPlainFile(temp));
+        if (fs.lstatSync(destination, { throwIfNoEntry: false })) fs.closeSync(openPlainFile(destination));
+      },
+    });
+    syncRecoveryDirectory(parent);
+  } catch (err) {
+    // telemetry-exempt: the caller returns a static error; discard only this staging file.
+    try { removePlainFile(temp); } catch { /* telemetry-exempt: no additional cleanup on an unsafe path */ }
+    throw err;
+  }
+}

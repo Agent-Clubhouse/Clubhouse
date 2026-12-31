@@ -314,6 +314,14 @@ app.on('ready', async () => {
     appLog('core:safe-mode', 'error', 'Startup is blocked; a local safe-mode decision or status teardown did not complete.');
     return;
   }
+  if (app.isPackaged) {
+    const usageBackfillTimer = setTimeout(() => {
+      void import('./services/usage-ledger-controls')
+        .then(({ backfillUsageOnce }) => backfillUsageOnce())
+        .catch(() => appLog('core:usage', 'warn', 'Initial usage history import did not complete.'));
+    }, 45_000);
+    usageBackfillTimer.unref();
+  }
   recordAppSession();
   checkPreviousSession(crashLoop);
   installHealthTelemetry();

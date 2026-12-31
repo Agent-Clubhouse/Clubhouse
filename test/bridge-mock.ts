@@ -368,6 +368,7 @@ export function createBridgeMock() {
       onNotice: () => noop,
       syncActiveTheme: async () => undefined,
       getUsageSummary: async () => undefined,
+      usageLedger: async () => ({}),
       isChatTipReadUncertain: async () => undefined,
     },
     annex: {

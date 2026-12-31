@@ -40,3 +40,39 @@ export function summarizeActionUsage(actions: Action[], runs: ActionRun[], now =
   }
   return [...groups.values()];
 }
+
+/** Numeric, read-only evidence for an Action's quota condition. Epochs are UTC ms. */
+export interface ActionUsageThresholdSignal {
+  metric: 'quota_used_percent';
+  provider: string;
+  window: 'weekly' | 'fiveHour';
+  value: number;
+  observedAt: number;
+  resetsAt: number;
+}
+
+export interface ActionUsageThreshold {
+  metric: ActionUsageThresholdSignal['metric'];
+  provider: string;
+  window: ActionUsageThresholdSignal['window'];
+  atLeast: number;
+}
+
+const USAGE_SIGNAL_MAX_AGE_MS = 30 * 60_000;
+const percent = (value: number): boolean => Number.isFinite(value) && value >= 0 && value <= 100;
+
+/** Return null when current evidence is missing. This evaluator never schedules or mutates an Action. */
+export function evaluateActionUsageThreshold(
+  threshold: ActionUsageThreshold, signals: readonly ActionUsageThresholdSignal[], now = Date.now(),
+): boolean | null {
+  if (!percent(threshold.atLeast) || !Number.isFinite(now)) return null;
+  let latest: ActionUsageThresholdSignal | undefined;
+  for (const signal of signals) {
+    if (signal.metric !== threshold.metric || signal.provider !== threshold.provider || signal.window !== threshold.window
+      || !percent(signal.value) || !Number.isFinite(signal.observedAt) || signal.observedAt > now
+      || now - signal.observedAt > USAGE_SIGNAL_MAX_AGE_MS || !Number.isFinite(signal.resetsAt)
+      || signal.resetsAt <= now) continue;
+    if (!latest || signal.observedAt > latest.observedAt) latest = signal;
+  }
+  return latest ? latest.value >= threshold.atLeast : null;
+}

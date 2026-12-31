@@ -8,13 +8,15 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 import { appLog } from './log-service';
 import { createDiagRedactor } from '../telemetry/diag-redaction';
 import {
-  onUsageTurn, pruneUsageStore, readStoredUsage, readUsageStoreCoverage, recordUsageTurn, startUsageStore, usageRecordingAllowed, usageStoreDir,
+  onUsageTurn, pruneUsageStore, readStoredUsage, readUsageStoreCoverage, recordUsageTurn, startUsageStore, setUsageRetentionDays, usageRecordingAllowed, usageStoreDir,
   usageStoreFiles, usageTurnTime, _resetUsageStoreForTesting,
 } from './usage-attribution-store';
-import { openPlainFile, USAGE_STORE_RETENTION_DAYS } from './usage-store-files.mjs';
+import { openPlainFile } from './usage-store-files.mjs';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 
 const DAY = 24 * 60 * 60_000;
+const RETENTION_DAYS = 90;
+const configureRetention = () => fs.writeFileSync(path.join(dir, 'ledger-preferences.json'), '{"retentionDays":90}');
 let root: string;
 let dir: string;
 let now: number;
@@ -51,6 +53,17 @@ describe('usage store', () => {
     record({ recordId: 'r2', agentId: 'a', input: 4 });
     expect(lines('2026-12-22')).toEqual([{ ts: '2026-12-22T10:00:00.000Z', ns: 'core:usage', msg: 'Usage turn', meta: { recordId: 'r1', agentId: 'a', input: 3, output: 0 } }]);
     expect(lines('2026-12-23').map((l) => l.meta.recordId)).toEqual(['r2']);
+  });
+
+  it('indexes the active UTC day without opening older retained files on a live write', () => {
+    start();
+    fs.mkdirSync(path.join(dir, 'usage-2000-01-01.jsonl'));
+    record({ recordId: 'r1' });
+    start();
+    record({ recordId: 'r1' });
+    record({ recordId: 'r2' });
+    expect(lines('2026-12-22').map((line) => line.meta.recordId)).toEqual(['r1', 'r2']);
+    expect(appLog).not.toHaveBeenCalled();
   });
 
   it('keeps only its own fields', () => {
@@ -127,8 +140,9 @@ describe('usage store', () => {
 
   it('removes files by age only, and nothing it did not write', async () => {
     fs.mkdirSync(dir);
-    const oldest = new Date(now - (USAGE_STORE_RETENTION_DAYS - 1) * DAY).toISOString().slice(0, 10);
-    const expired = new Date(now - USAGE_STORE_RETENTION_DAYS * DAY).toISOString().slice(0, 10);
+    configureRetention();
+    const oldest = new Date(now - (RETENTION_DAYS - 1) * DAY).toISOString().slice(0, 10);
+    const expired = new Date(now - RETENTION_DAYS * DAY).toISOString().slice(0, 10);
     for (const name of [`usage-${oldest}.jsonl`, `usage-${expired}.jsonl`, 'usage-notes.jsonl']) fs.writeFileSync(path.join(dir, name), '');
     start();
     await vi.waitFor(() => expect(fs.existsSync(path.join(dir, `usage-${expired}.jsonl`))).toBe(false));
@@ -275,6 +289,8 @@ describe('usage store', () => {
   it('does not read files past retention, even before they are removed', async () => {
     start();
     record({ recordId: 'r1' });
+    expect(usageStoreFiles(dir, undefined, now + 730 * DAY)).toHaveLength(1);
+    await setUsageRetentionDays(dir, 90, now);
     expect(usageStoreFiles(dir, undefined, now + 89 * DAY)).toHaveLength(1);
     expect(usageStoreFiles(dir, undefined, now + 90 * DAY)).toEqual([]);
   });
@@ -285,7 +301,8 @@ describe('usage store', () => {
       start();
       record({ recordId: 'r1' });
       recording = false;
-      now += USAGE_STORE_RETENTION_DAYS * DAY;
+      configureRetention();
+      now += RETENTION_DAYS * DAY;
       vi.advanceTimersByTime(DAY);
       const file = path.join(dir, 'usage-2026-12-22.jsonl');
       await vi.waitFor(() => expect(fs.existsSync(file)).toBe(false));
@@ -346,9 +363,10 @@ describe('usage store', () => {
       fs.writeFileSync(target, 'theirs');
       fs.mkdirSync(dir);
       fs.linkSync(target, path.join(dir, 'usage-2020-01-01.jsonl'));
+      configureRetention();
       fs.writeFileSync(path.join(dir, 'usage-2020-01-02.jsonl'), '');
       await pruneUsageStore(dir, now);
-      expect(fs.readdirSync(dir)).toEqual(['usage-2020-01-01.jsonl']);
+      expect(fs.readdirSync(dir).filter((name) => name.endsWith('.jsonl'))).toEqual(['usage-2020-01-01.jsonl']);
     });
 
     it('makes what it writes to private', () => {
@@ -453,6 +471,7 @@ describe('usage store', () => {
     fs.rmSync(dir);
     fs.mkdirSync(dir);
     fs.mkdirSync(path.join(dir, 'usage-2020-01-01.jsonl'));
+    configureRetention();
     fs.writeFileSync(path.join(dir, 'usage-2020-01-02.jsonl'), '');
     vi.mocked(appLog).mockClear();
     await pruneUsageStore(dir, now);
@@ -504,7 +523,7 @@ describe('usage store', () => {
     fs.rmSync(day3);
     fs.mkdirSync(day3);
     const afterMissing: unknown[] = [];
-    expect(await readStoredUsage([day1, day2, day3], (r) => afterMissing.push(r))).toEqual({ damagedDay: '2026-12-22' });
+    expect(await readStoredUsage([day1, day2, day3], (r) => afterMissing.push(r))).toEqual({ damagedDay: '2026-12-22', unreadableDays: 1 });
     expect(afterMissing).toHaveLength(4);
   });
 

@@ -73,7 +73,10 @@ export function rollupUsage(records, options = {}) {
       continue;
     }
     if (r.msg !== TURN) continue;
-    const m = r.meta;
+    const raw = r.meta;
+    const m = raw?.cacheSemantics === 'anthropic_additive' && valid(raw.input)
+      ? { ...raw, input: raw.input + (valid(raw.cachedInput) ? raw.cachedInput : 0) + (valid(raw.cacheWrite) ? raw.cacheWrite : 0) }
+      : raw;
     const ts = typeof m?.at === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(m.at) ? m.at : r.ts;
     const day = typeof ts === 'string' ? ts.slice(0, 10) : '';
     if (!m || typeof m !== 'object' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) {

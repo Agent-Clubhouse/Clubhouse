@@ -11,6 +11,7 @@ vi.mock('../project-store', () => ({ list: async (): Promise<[]> => [], projectP
 import type { ChatEvent } from '../../../shared/chat';
 import { rollupUsage } from '../../../shared/usage-rollup.mjs';
 import { storeLines, usageRecords } from '../../../../scripts/usage-rollup.mjs';
+import { USAGE_PREFERENCES_FILE } from '../usage-store-files.mjs';
 import { publishChatEvent } from './chat-event-bus';
 import { _resetUsageAttributionForTesting, startUsageAttributionLog } from './usage-attribution-log';
 
@@ -75,17 +76,23 @@ describe('usage log to rollup', () => {
 describe('usage store lines for the script', () => {
   const file = (day: string) => path.join(tmp, `usage-${day}.jsonl`);
   const today = new Date().toISOString().slice(0, 10);
-  const record = (recordId: string) => `${JSON.stringify({ ts: `${today}T00:00:00.000Z`, ns: 'core:usage', msg: 'Usage turn', meta: { recordId, output: 1 } })}\n`;
+  const record = (recordId: string, day = today) => `${JSON.stringify({ ts: `${day}T00:00:00.000Z`, ns: 'core:usage', msg: 'Usage turn', meta: { recordId, output: 1 } })}\n`;
   const read = () => {
     const failed: string[] = [];
     const lines = [...storeLines(tmp, (name: string) => failed.push(path.basename(name)))];
     return { lines, failed };
   };
 
-  it('leaves out files past retention', () => {
-    fs.writeFileSync(file(today), record('r1'));
-    fs.writeFileSync(file('2020-01-01'), record('old'));
-    expect(read()).toEqual({ lines: [record('r1').trimEnd()], failed: [] });
+  it('retains older files by default and excludes them with configured retention', () => {
+    const oldDay = '2020-01-01';
+    const old = record('old', oldDay);
+    const recent = record('r1');
+    fs.writeFileSync(file(today), recent);
+    fs.writeFileSync(file(oldDay), old);
+    expect(read()).toEqual({ lines: [old.trimEnd(), recent.trimEnd()], failed: [] });
+
+    fs.writeFileSync(path.join(tmp, USAGE_PREFERENCES_FILE), JSON.stringify({ retentionDays: 90 }));
+    expect(read()).toEqual({ lines: [recent.trimEnd()], failed: [] });
   });
 
   it.skipIf(process.platform === 'win32').each(['symlinkSync', 'linkSync'] as const)('refuses a file made with %s, and says so', (link) => {

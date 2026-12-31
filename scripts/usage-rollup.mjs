@@ -15,7 +15,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { rollupUsage, USAGE_ROLLUP_DIMENSIONS } from '../src/shared/usage-rollup.mjs';
-import { keptUsageFiles, openPlainFile, USAGE_DAY_FILE_MAX_BYTES } from '../src/main/services/usage-store-files.mjs';
+import { keptUsageFiles, openPlainFile, readUsageFilePolicy, USAGE_DAY_FILE_MAX_BYTES } from '../src/main/services/usage-store-files.mjs';
 import { readLines } from './codex-usage-summary.mjs';
 
 /** Parsed `core:usage` lines from the log files, skipping everything else unparsed. */
@@ -89,7 +89,23 @@ function main(argv) {
   };
   // The store is one source: its files are opened one at a time, as they are read.
   const sources = [...(store ? [store] : []), ...logs];
-  const result = rollupUsage(usageRecords(sources, (file) => (file === store ? storeLines(store, failed, arg('--since')) : readLines(file))), { groupBy: by, since: arg('--since'), until: arg('--until') });
+  let clearedAt = -Infinity;
+  try {
+    if (store) clearedAt = readUsageFilePolicy(store).clearedAt ?? -Infinity;
+  } catch (err) {
+    failed(store, err);
+    clearedAt = Infinity;
+  }
+  const raw = usageRecords(sources, (file) => (file === store ? storeLines(store, failed, arg('--since')) : readLines(file)));
+  const records = function* () {
+    if (clearedAt === Infinity) return;
+    for (const record of raw) {
+      if (record?.meta?.sourceKind === 'backfill') continue;
+      if (record && Date.parse(record.meta?.at ?? record.ts) <= clearedAt) continue;
+      yield record;
+    }
+  };
+  const result = rollupUsage(records(), { groupBy: by, since: arg('--since'), until: arg('--until') });
   if (argv.includes('--json')) {
     process.stdout.write(`${JSON.stringify({ files: logs.length, unreadable, ...result }, null, 2)}\n`);
     return;

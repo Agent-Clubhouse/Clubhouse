@@ -15,6 +15,7 @@ import type { UsageSummary, UsageSummaryDays } from '../../../shared/usage-summa
 import { SettingsField, SettingsPage, SettingsSection, settingsError, settingsHelp } from './SettingsLayout';
 import { isQuotaAnswer, loadShownQuotas, nextShownQuota, saveShownQuotas } from './usage-quota-cache';
 import { partialHistoryText, periodText, providerUsageText, roleName, tokenMix, usageText } from './usage-format';
+import { UsageLedgerDashboard } from './UsageLedgerDashboard';
 import { UsageBurnChart } from './UsageBurnChart';
 import { UsageBurnOverview } from './UsageBurnOverview';
 import { ProviderShareBar, TokenLegend, TokenMixBar } from './UsageTokenBars';
@@ -48,6 +49,7 @@ function RoleRows({ roles }: { roles: UsageSummary['roles'] }) {
  */
 function useUsage(days: UsageSummaryDays) {
   const [refreshId, setRefreshId] = useState(0);
+  const [tokenRevision, setTokenRevision] = useState(0);
   const [quotas, setQuotas] = useState(loadShownQuotas);
   const [refreshing, setRefreshing] = useState(true);
   const [missed, setMissed] = useState<ReadonlySet<string>>(new Set());
@@ -133,10 +135,11 @@ function useUsage(days: UsageSummaryDays) {
       (err: unknown) => { if (alive) read.fail(err); },
     );
     return () => { alive = false; };
-  }, [days, take, askTokens]);
+  }, [days, take, askTokens, tokenRevision]);
 
   const refresh = () => { setError(null); setRefreshing(true); setRefreshId((id) => id + 1); };
-  return { quotas, refreshing, missed, summary, error, refresh };
+  const refreshTokens = () => { setSummary(null); setTokenRevision((id) => id + 1); };
+  return { quotas, refreshing, missed, summary, error, refresh, refreshTokens };
 }
 
 export function UsageSettingsView() {
@@ -157,7 +160,7 @@ export function UsageSettingsView() {
   const active = tabs.some((t) => t.id === selected) ? selected : 'summary';
   const visibleIds = active === 'summary' ? enabled : [active];
   const [days, setDays] = useState<UsageSummaryDays>(1);
-  const { quotas, refreshing, missed, summary, error, refresh } = useUsage(days);
+  const { quotas, refreshing, missed, summary, error, refresh, refreshTokens } = useUsage(days);
 
   const period = (
     <select
@@ -192,6 +195,7 @@ export function UsageSettingsView() {
       testId="usage-settings"
     >
       {error && <p className={settingsError}>{error}</p>}
+      <UsageLedgerDashboard quotaRefreshing={refreshing} onHistoryChanged={refreshTokens} />
 
       <TabList
         label="Usage providers"

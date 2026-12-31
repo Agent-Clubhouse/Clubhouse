@@ -9,8 +9,9 @@ Where token use goes, per agent, from what providers report. Two parts:
   agent writes one line per finished turn: the Dispatcher, orchestrators,
   helpers, quick agents and plain agents, on any provider. The same turns are
   kept in a durable usage store (below), which totals are read from.
-- **After the fact, Codex only:** `scripts/codex-usage-summary.mjs` reads the
-  rollout files Codex keeps under `~/.codex/sessions`.
+- **Local provider history:** Settings › Usage imports supported usage metadata
+  from local provider files. The separate `scripts/codex-usage-summary.mjs`
+  diagnostic reads Codex rollouts directly.
 
 ## The log lines
 
@@ -31,25 +32,38 @@ out within hours. Each finished turn or run is therefore also kept in
 - **Logging settings.** It is written only while `core:usage` lines would be:
   logging on, the namespace on, level `info` or lower. Turning any of those off
   stops it. The Logging retention tier does not apply to it.
-- **Retention.** 90 days, by date only, so the log's
-  2,000-lines-an-hour cap and byte budget don't drop turns here. Old files are
-  removed at startup and daily, also with logging off, and never read. Turning
-  logging off keeps the rest; delete the folder to clear them.
+- **Retention.** Unbounded by default. Settings › Usage can retain the current
+  UTC day and the preceding 29, 89 or 364 days. Startup and daily pruning apply
+  the configured limit even with logging off. Clear history requires confirmation
+  and saves a UTC cutoff before removing day files and the import watermark. The
+  cutoff excludes old diagnostic turns and prevents the same provider history
+  from being imported again.
 - **Content.** A fixed list of the fields below: ids, provider, model, effort,
   role, provenance and counts. A text must be one short token with no slash,
   backslash or space, and pass the log's redaction unchanged. A model id may
   have one slash, after a known vendor (`github-copilot/gpt-5`; the list is
-  `MODEL_VENDORS`). Any other text is
-  left out and reads as `unknown`. No prompt, path or credential. It is never
-  exported.
+  `MODEL_VENDORS`). Other text is omitted. Project and agent names are resolved
+  from the current local catalog for display. JSON and CSV export the selected
+  period and filters through the local Save dialog. The export contains only
+  ledger metadata and never enters feedback or telemetry.
 - **Files.** The folder and files are private to the user. A link, a file with
   a second hard link, or anything but a plain file is refused, by the app
   (reads, writes and removal) and the script. On macOS and Linux both must also
   belong to the user, files are opened with `O_NOFOLLOW`, and what was opened
   must be what was checked (device and inode). Windows has no owner, device or
   inode check, so a file swapped between the check and the open isn't detected.
-- **Writes.** Each turn is flushed to disk. A day file holds at most 256 MB,
-  about 400,000 turns: a turn past that is not kept, and counts as a break.
+- **Writes.** Each live turn is flushed to disk. Imports flush bounded batches
+  to the same store. The live writer checks record IDs from the active UTC day
+  after restart and remembers IDs it writes for the life of the process.
+  Backfill indexes retained days asynchronously. A day file can hold up to 256 MiB. A live write beyond
+  that limit marks a coverage break.
+- **Storage.** A representative fully attributed live turn with cache, cost,
+  duration and UUIDs measures 806 UTF-8 bytes with its newline, or 80.6 MB
+  (76.87 MiB) per 100,000 turns. A representative imported Claude request
+  without Clubhouse attribution measures 456 bytes, or 45.6 MB (43.49 MiB).
+  Record length varies with the metadata present. Rollups are derived on read,
+  so they use 0 bytes of additional disk space. Preferences, tracking and
+  backfill watermark files total less than 12 KiB.
 - **Session totals** and session starts stay in the log only.
 - **`tracking.json`** holds the time since when recording has had no known
   break. When a write fails, it is replaced at once by a note that recording
@@ -67,7 +81,9 @@ Each line carries:
 | `sessionId`, `nativeSessionId`, `resumed` | The Clubhouse chat session, the provider's session or thread id, and whether this run continues an earlier native session |
 | `driver`, `provider`, `model`, `effort` | `unknown` when not established. A model change that names no effort (a model without effort levels, or a Codex server reroute) leaves effort `unknown` rather than carrying the earlier one |
 | `kind` | `turn`: one finished turn. `final`: a session's running total when it ends |
-| `input`, `cachedInput`, `cacheWrite`, `output`, `reasoning` | Tokens, in the convention below. A figure the provider didn't report is absent |
+| `input`, `cachedInput`, `cacheWrite`, `output`, `reasoning` | Tokens, in the convention below. An unreported figure is absent |
+| `cacheSemantics`, `sourceKind` | Ledger-only metadata. Cache semantics are `anthropic_additive`, `openai_inclusive` or `unknown`. Source is `live` or `backfill` |
+| `turns`, `durationMs`, `costUsdEquiv` | One observation by default. Optional elapsed milliseconds and provider-reported USD equivalent. Cost coverage counts only observations with a USD figure |
 | `source`, `scope`, `dedup`, `completeness`, `baseline` | Provenance, from `RunUsageTracker` (`src/main/telemetry/helper-usage-accounting.ts`) |
 
 To total usage, add the `turn` lines. `final` lines are a cross-check. A
@@ -100,8 +116,10 @@ hand-off and disposal. See [Helper evals](helper-evals.md).
 
 ### Settings › Usage
 
-The Usage page (`src/renderer/features/settings/UsageSettingsView.tsx`) shows
-the same totals inside the app, for today or the last 7 days (UTC). The main
+The legacy token and plan views on the Usage page show live totals for today
+or the last 7 days (UTC). The ledger dashboard on the same page includes
+backfill, six UTC timeframes and provider, model, project, agent and session
+filters. The main
 process reads them from the usage store and the local log through the same
 aggregator (`src/main/services/usage-summary.ts`).
 
@@ -293,7 +311,8 @@ node scripts/codex-usage-summary.mjs [--since YYYY-MM-DD] [--until YYYY-MM-DD] [
 
 `read_provider_usage` is a local read for the enabled Dispatcher and its chat,
 using the existing `settings.app.read` app grant. `days` is 1 or 7 (default 7),
-the same UTC periods as Usage settings. No remote-machine argument is added.
+the legacy UTC periods in Usage settings. A Dispatcher controller can pass
+`machine` for the existing paired-computer read path.
 
 The tool calls `readUsageSummary` once. That service uses `readProviderQuota`,
 including Smart routing's shared five-minute cache, one in-flight read per
@@ -328,3 +347,104 @@ There are no credentials, account names/IDs, arbitrary provider labels, raw
 responses, paths, role records, unknown-provider records or raw error messages.
 Output is capped at 64 KiB, with at most 20 model and 8 other windows per provider;
 `truncated` marks omitted windows. Unexpected errors return a fixed refusal.
+
+
+### Ledger insights and Annex read contract
+
+`read_provider_usage({ insights: { timeframe: "30d", provider: "codex-cli" } })`
+selects the additive version 1 `UsageInsights` response from
+`src/shared/usage-ledger.ts`. Pass either `insights` or `days`. The default
+timeframe is `7d`; supported values are `today`, `7d`, `30d`, `90d`, `ytd`
+and `all`. All intervals end at the read time and begin at midnight UTC on the
+first included day. Optional exact metadata filters are `provider`, `model`,
+`projectId`, `agentId` and `sessionId`; the latter matches a Clubhouse or
+provider session ID. The same optional `machine` uses the existing Annex
+Dispatcher read envelope, authority checks and app-read grant. An older host
+can reject `insights` and continue to support the existing `days` request.
+
+The response contains numeric totals, up to 60 time buckets, 12 rows per
+breakdown, eight outliers, and current weekly and five-hour provider pacing
+where those windows are available. `truncated` flags omitted ranked rows
+while totals still cover the selection. `partialHistory` and `coverageStart`
+describe continuous live collection evidence. A null value means the
+associated count, rate or forecast was unreported. Counts of unreported,
+partially reported and imported observations qualify the totals. The response
+is capped at 64 KiB. Neither the legacy mobile fixtures nor the
+`GET /api/v1/app/usage-summary?days=1|7` body acquire any new fields. Desktop
+data maintenance and exports are app-window operations.
+
+For Claude, ledger input is uncached input. Total input is
+`input + cachedInput + cacheWrite`, with absent optional cache figures
+contributing no reported tokens. Cache-hit and write ratios divide the
+respective count by that total. Before the cache-semantics marker, Claude
+input was stored inclusive and is converted on read. For Codex, ledger input
+already includes cache reads, uncached input is `max(0, input - cachedInput)`,
+and each cache rate divides the reported cache count by the inclusive input.
+In either case, a ratio sums numerator and denominator over observations with
+the relevant cache count and positive input evidence. An unknown cache
+convention has no inferred ratio or uncached count. Token totals use
+input plus output; reasoning is displayed separately. Per-turn token and
+cost averages use the turns with their respective figures reported.
+
+A session is flagged at 50 observations, at cache writes of at least 30% of
+covered input with hits below 20%, or for at least 50,000 tokens per turn and
+at least three times the selected mean. Imported provider requests and
+aggregated terminal or headless runs count as one observation where native
+chat turn boundaries are unavailable.
+
+Pacing uses the continuous linear weekly target from #6849 and the existing
+recent same-reset burn forecast, in percentage points per hour. Reset-relative
+forecast evidence requires recent usable provider readings and never forces a
+provider refresh. `advisorySignals.autoRuleHints` can suggest reviewing an
+Auto preference at 90% weekly utilization or considering a pool with more
+than 20% projected headroom within 48 hours of reset. The pure
+`evaluateActionUsageThreshold` hook in `src/shared/actions/usage.ts` evaluates
+a typed `quota_used_percent` condition against the newest fresh matching window.
+It returns `null` for unavailable, stale or reset evidence. Neither read changes
+an Action, Auto rule, provider selection or schedule.
+
+### Local history import
+
+Once per default local profile, while usage recording is on, Clubhouse scans
+local provider history in the background. **Backfill from local history** runs
+the same bounded import again. The source files are opened read-only, checked
+for links and ownership, and never written. The scanner walks JSON syntax and
+decodes only allowlisted scalar metadata. It does not decode message, prompt,
+tool or response-content fields. Imports are limited by directory depth,
+entries, files, bytes per file and provider, event size and number of
+observations. Unreadable and capped sources show partial coverage. The
+watermark records the last scan status per provider and latest eligible time.
+
+- Claude uses assistant usage blocks from `~/.claude/projects/**/*.jsonl`.
+  Copied messages in forked sessions share a message or request ID, so they
+  count once. The receipt counts excluded sidechain usage records.
+  `~/.claude/stats-cache.json` can establish that history exists. Its
+  account-level totals are excluded to avoid duplication.
+- Codex uses `token_usage_record` in `~/.codex/sessions/**/rollout-*.jsonl`,
+  or `token_count` last-request evidence from older rollouts. Repeated
+  cumulative watermarks are skipped and cumulative counters are never summed.
+  The receipt counts excluded subagent rollouts.
+- Copilot uses recognized `assistant.usage` events in
+  `~/.copilot/session-state/*/events.jsonl`, when present. On macOS and Linux,
+  the bundled Node SQLite reader can also select known usage columns from
+  `assistant_usage_events` in `session-store.db`. It uses a checked file
+  descriptor, an immutable read-only snapshot, and at most 5,000 rows ordered
+  by the rowid key. A WAL is never opened; pending WAL data makes coverage
+  partial. Unsupported runtimes or schemas fall back to recognized JSONL
+  usage. AI units and general session or transcript tables are excluded.
+- Antigravity uses explicit usage records from its local history or
+  conversation JSONL when present. Native database-only history is reported
+  unsupported, and missing usage is shown as unavailable or skipped.
+
+Each live emission has a unique ID shared by its diagnostic and ledger copies.
+Resumed drivers can reuse turn IDs, and agents can finish runs at the same
+time. Imports use deterministic provider request or session/event IDs across
+rescans. The import receipt counts malformed ledger rows skipped while
+indexing existing records, including a torn line left by a crash. An attributed live record takes
+precedence over imported records for the same native session, since a
+Clubhouse run can already include several of the provider's requests. Where
+a live record has no native session ID, the import conservatively excludes
+that provider's candidate records through the last unattributed live
+observation. The ledger dashboard and exports read this combined history.
+Legacy role summaries and the diagnostic CLI report their original live
+scope.

@@ -84,6 +84,10 @@ describe('Dispatcher reads', () => {
     expect(validDispatcherReadArgs('list_handoffs', { state: 'invented' })).toBe(false);
     expect(validDispatcherReadArgs('read_provider_usage', { days: 7 })).toBe(true);
     expect(validDispatcherReadArgs('read_provider_usage', { days: 2 })).toBe(false);
+    expect(validDispatcherReadArgs('read_provider_usage', { insights: { timeframe: 'all', sessionId: 'session-1' } })).toBe(true);
+    expect(validDispatcherReadArgs('read_provider_usage', { days: 1, insights: {} })).toBe(false);
+    expect(validDispatcherReadArgs('read_provider_usage', { insights: { sessionId: '/home/person' } })).toBe(false);
+    expect(validDispatcherReadArgs('read_provider_usage', { insights: { cache: true } })).toBe(false);
     expect(validDispatcherReadArgs('delete_agent', {})).toBe(false);
   });
 
