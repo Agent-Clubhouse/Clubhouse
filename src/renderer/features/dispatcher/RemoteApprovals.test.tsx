@@ -114,7 +114,8 @@ describe('approvals from other computers (#3354)', () => {
     useAnnexClientStore.setState({ satellites: [satellite([{ ...REQUEST, reviewUnavailable: true, answers: [] }])] } as never);
     render(<><RemoteApprovals /><NeedsYou items={[]} projectNames={{}} activeAgentId={null} onSelectItem={vi.fn()} /></>);
     expect(screen.getAllByText('Answer on Laptop.')).toHaveLength(2);
-    expect(screen.queryAllByRole('button')).toHaveLength(0);
+    // Reading the call is still possible; answering it isn't.
+    expect(screen.getAllByRole('button').map((b) => b.dataset.testid)).toEqual(['dispatcher-remote-approval-raw-toggle', 'dispatcher-remote-approval-raw-toggle']);
   });
 
   it('opens a local Dispatcher wait while a remote card exists, and scrolls only its remote wait', () => {
@@ -157,7 +158,10 @@ describe('approvals from other computers (#3354)', () => {
     expect(row.textContent).toContain('Laptop: docs-agent wants to run set_app_setting, which needs:');
     expect(row.textContent).toContain('Its reason: The user asked for updates to install themselves.');
     expect(row.textContent).toContain('Turns on auto-update.');
-    expect(screen.getByTestId('dispatcher-remote-approval-arguments').textContent).toContain('"key": "autoUpdate"');
+    expect(screen.getByTestId('dispatcher-remote-approval-structured-fields')).toHaveTextContent('KeyautoUpdateValueYes');
+    expect(screen.queryByTestId('dispatcher-remote-approval-arguments')).toBeNull();
+    fireEvent.click(screen.getByTestId('dispatcher-remote-approval-raw-toggle'));
+    expect(screen.getByTestId('dispatcher-remote-approval-arguments').textContent).toBe(REQUEST.arguments);
     fireEvent.click(screen.getByTestId('dispatcher-remote-approval-allow_once'));
     await waitFor(() => expect(window.clubhouse.dispatcher.answerRemoteApproval).toHaveBeenCalledWith('laptop', 'gr_1', 'allow_once'));
     expect(screen.queryByTestId('dispatcher-remote-approval-allow_lasting')).toBeNull();
@@ -404,10 +408,11 @@ describe('a queue of approvals from other computers answers the one acted on (#3
     expect(screen.getByTestId('dispatcher-remote-approval-count')).toHaveTextContent('1 of 2');
     expect(rows()[0].textContent).toContain('docs-agent wants to run set_app_setting');
     const buttons = within(rows()[0]).getAllByRole('button');
-    expect(buttons.map((b) => b.getAttribute('data-testid'))).toEqual(['dispatcher-remote-approval-allow_once', 'dispatcher-remote-approval-decline']);
-    expect(rows()[0].lastElementChild).toContainElement(buttons[1]);
+    expect(buttons.map((b) => b.getAttribute('data-testid'))).toEqual(['dispatcher-remote-approval-raw-toggle', 'dispatcher-remote-approval-allow_once', 'dispatcher-remote-approval-decline']);
+    expect(rows()[0].lastElementChild).toContainElement(buttons[2]);
+    expect(rows()[0].lastElementChild).not.toContainElement(buttons[0]);
     const user = userEvent.setup();
-    buttons[0].focus();
+    buttons[1].focus();
     await user.keyboard(' ');
     await waitFor(() => expect(window.clubhouse.dispatcher.answerRemoteApproval).toHaveBeenCalledExactlyOnceWith('laptop', 'gr_1', 'allow_once'));
   });
@@ -441,5 +446,6 @@ it('shows a newer-client fallback with no answer control', () => {
   useAnnexClientStore.setState({ satellites: [satellite([{ ...REQUEST, deleteReview: undefined, reviewUnavailable: true, reviewUnavailableReason: 'newer_client', answers: [] }])] } as never);
   render(<RemoteApprovals />);
   expect(screen.getByText('Review on a newer Clubhouse.')).toBeInTheDocument();
-  expect(screen.queryAllByRole('button')).toHaveLength(0);
+  // Reading the call is still possible; answering it isn't.
+  expect(screen.getAllByRole('button').map((b) => b.dataset.testid)).toEqual(['dispatcher-remote-approval-raw-toggle']);
 });

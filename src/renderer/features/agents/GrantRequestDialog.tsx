@@ -44,6 +44,8 @@ export function GrantRequestDialog() {
       width="w-[460px]"
       height="h-[min(520px,calc(100vh-48px))]"
       testId="grant-request-dialog"
+      // Not an answer, so a stray Enter allows nothing; not the raw JSON toggle, which would scroll what is asked out of view.
+      initialFocusRef={status}
       footer={(
         <div className="flex w-full flex-col gap-1.5">
           <GrantRequestError r={first} answering={answering} />

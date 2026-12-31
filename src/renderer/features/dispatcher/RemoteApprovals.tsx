@@ -1,7 +1,4 @@
-import { ImportAgentReview, ImportReview } from '../projects/ImportReview';
-import { BrowserEvaluateReview } from '../agents/BrowserEvaluateReview';
-import { DeleteAgentsReview } from '../agents/DeleteAgentsReview';
-import { GrantChangeReviewCard } from '../agents/GrantRequestList';
+import { GrantRequestReviewSummary, reviewedRemoteRequest } from '../agents/GrantRequestReviewSummary';
 import { useEffect, useRef, useState } from 'react';
 import type { MobileGrantAnswer } from '../../../shared/mobile-control';
 import { Button } from '../../components/Button';
@@ -10,8 +7,7 @@ import { ipcErrorMessage } from '../../utils/ipc-error';
 import { followerApprovalId, followerApprovalTime, isFollowerApprovalPending, useFollowerApprovals, type FollowerApproval } from './remoteApprovalRows';
 import type { GrantRequest } from '../../../shared/grant-requests';
 import { describeGrantRequests } from '../../stores/grantRequestStore';
-import { connectionApprovalView, reviewApprovalView, type ConnectionApprovalView } from '../../../shared/approval-routing';
-import { CONNECTION_SWITCHES, NEW_CONNECTION_DISABLED_TOOLS } from '../../../shared/connection-grants';
+import { connectionApprovalView, reviewApprovalView } from '../../../shared/approval-routing';
 
 /** What each answer is called on its button. */
 const ANSWER_LABELS: Record<MobileGrantAnswer, string> = { allow_once: 'Allow once', allow_lasting: 'Allow', decline: 'Decline' };
@@ -57,24 +53,6 @@ function answersHere(item: FollowerApproval): MobileGrantAnswer[] {
 
 function offeredAnswers(item: FollowerApproval): MobileGrantAnswer[] {
   return !item.request || item.request.reviewUnavailable || (item.request.arguments?.length ?? 0) > ARGUMENTS_SHOWN || (item.request.details?.length ?? 0) > ARGUMENTS_SHOWN ? [] : (item.request.answers ?? []).filter((a): a is MobileGrantAnswer => a in ANSWER_LABELS);
-}
-
-/** All operation-bearing fields stay visible, even when an unsafe row cannot be answered here. */
-function ConnectionDetails({ view }: { view: ConnectionApprovalView }) {
-  const tools = (allow: string[] | undefined) => allow === undefined
-    ? `New direction defaults: ${CONNECTION_SWITCHES.filter((s) => !NEW_CONNECTION_DISABLED_TOOLS.includes(s.tool)).map((s) => s.tool).join(', ')}. Existing direction switches stay as saved.`
-    : `Allowed: ${allow.join(', ') || 'none'}. Disabled: ${CONNECTION_SWITCHES.filter((s) => !allow.includes(s.tool)).map((s) => s.tool).join(', ') || 'none'}.`;
-  return (
-    <dl className="break-words text-ctp-subtext1" data-testid="dispatcher-remote-connection-details">
-      <dt>Tool</dt><dd>{view.tool}</dd>
-      <dt>from</dt><dd>{view.from ?? 'Unreadable'}</dd>
-      <dt>to</dt><dd>{view.to ?? 'Unreadable'}</dd>
-      <dt>Direction (twoWay)</dt><dd>{view.twoWay === undefined ? 'Unreadable' : view.twoWay ? 'true — both directions' : 'false — from → to only'}</dd>
-      <dt>Tools</dt><dd>{view.tool === 'disconnect_agents' ? "Removes this agent's connection source; other sources and saved tool settings stay." : tools(view.allow)}</dd>
-      {view.tool !== 'disconnect_agents' && (view.twoWay || view.allowBack) && <><dt>Reverse tools (when twoWay)</dt><dd>{tools(view.allowBack ?? view.allow)}</dd></>}
-      {view.tool === 'disconnect_agents' && (view.allow || view.allowBack) && <dd>Unexpected tools: {[...(view.allow ?? []), ...(view.allowBack ?? [])].join(', ')}</dd>}
-    </dl>
-  );
 }
 
 /**
@@ -187,30 +165,13 @@ export function RemoteApproval({ item, onAnswered }: { item: FollowerApproval & 
     <div className="flex flex-col gap-1.5 rounded-lg border border-surface-0 px-3 py-2 text-sm" data-testid="dispatcher-remote-approval" data-machine={item.machine} tabIndex={-1}>
       <span className="min-w-0 break-words">{approvalLine(item)}</span>
       <div className="flex max-h-[min(24vh,180px)] min-h-0 flex-col gap-1 overflow-y-auto" data-testid="dispatcher-remote-approval-details">
-        {connectionApprovalView(item.request) && <ConnectionDetails view={connectionApprovalView(item.request)!} />}
-        {item.request.update && <div className="text-ctp-subtext1">
-          <p>Update Clubhouse to {item.request.update.version} on {item.machineName}.</p>
-          {(item.request.update.workingAgents?.length ?? 0) > 0 && <p>Working agents: {item.request.update.workingAgents.map((agent) => agent.name).join(', ')}.</p>}
-        </div>}
-        {item.request.importReview && <ImportReview plan={item.request.importReview} />}
-        {item.request.agentReview && <ImportAgentReview review={item.request.agentReview} />}
-        {item.request.details && <pre className="max-h-40 overflow-auto text-xs whitespace-pre-wrap break-words">{item.request.details}</pre>}
-        {item.request.browserEvaluateReview && <BrowserEvaluateReview review={item.request.browserEvaluateReview} expiresAt={item.request.expiresAt} />}
-        {item.request.deleteReview && <DeleteAgentsReview review={item.request.deleteReview} />}
-        {item.request.grantChangeReview && <GrantChangeReviewCard review={item.request.grantChangeReview} />}
-        {item.request.remoteCreateReview && <div className="text-ctp-subtext1">
-          <p>{item.request.remoteCreateReview.machineName} asks to create {item.request.remoteCreateReview.name}.</p>
-          <p>Scope: {item.request.remoteCreateReview.scopeLabel}</p>
-          <p>Members: {item.request.remoteCreateReview.membershipLabel}</p>
-          <p>Excluded: {item.request.remoteCreateReview.excluded.join(', ') || 'None'}</p>
-        </div>}
-        {item.request.reason && <p className="text-ctp-subtext1">Its reason: {item.request.reason}</p>}
-        {item.request.detail && <p className="text-ctp-subtext1">{item.request.detail}</p>}
-        {item.request.arguments && (
-          <pre className="rounded bg-ctp-mantle p-2 text-xs text-ctp-subtext1 whitespace-pre-wrap break-words" data-testid="dispatcher-remote-approval-arguments">
-            {item.request.arguments.length > ARGUMENTS_SHOWN ? `${item.request.arguments.slice(0, ARGUMENTS_SHOWN)}\n… (the rest is on ${item.machineName})` : item.request.arguments}
-          </pre>
-        )}
+        <GrantRequestReviewSummary
+          request={reviewedRemoteRequest(item.request)}
+          headline={approvalLine(item)}
+          surface="remote"
+          machineName={item.machineName}
+          shorten={(text) => (text.length > ARGUMENTS_SHOWN ? `${text.slice(0, ARGUMENTS_SHOWN)}\n… (the rest is on ${item.machineName})` : text)}
+        />
         {item.request.allowEffect && <p className="text-xs text-ctp-overlay1">{item.request.allowEffect}</p>}
       </div>
       {error && <p className="text-xs text-ctp-error" role="alert" data-testid="dispatcher-remote-approval-error">{error}</p>}
