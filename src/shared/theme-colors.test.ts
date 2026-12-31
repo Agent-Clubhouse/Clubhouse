@@ -245,17 +245,17 @@ describe('mixColors', () => {
 describe('the built-in themes, which leave out what the rules give them', () => {
   /** One per theme, over its whole palette. If a rule changed on purpose, look at each theme listed here before you update it. */
   const PALETTES: Record<string, string> = {
-    'catppuccin-mocha': 'af5a8baa', 'catppuccin-latte': '6926f397', 'solarized-dark': '39946c07', 'terminal': 'e2151b93',
+    'catppuccin-mocha': 'af5a8baa', 'catppuccin-latte': '3927165a', 'solarized-dark': '39946c07', 'terminal': 'e2151b93',
     'nord': '6779cde4', 'dracula': 'f3694949', 'tokyo-night': '6c15fd57', 'gruvbox-dark': '3970265b', 'cyberpunk': '24624448',
-    'aurora': '172defc3', 'canyon': '821b25b4', 'daybreak': '9c016707', 'mist': '3570b089', 'nightbloom': 'c84f950a', 'orchid-dusk': '832afb0e', 'mulberry': 'dbd146dc', 'moonrise': 'd4bb35f9', 'seaglass': '543f1714', 'peony': '47c222fe', 'sweet-pea': 'cd32bd5b', 'bluebell': '4cd73271', 'maple': '0d3d2286', 'harvest': 'f24ef717',
-    'pumpkin-spice': '265dbd38', 'amber-forest': 'e256c7ee', 'twilight-ember': '5786b304', 'frost': '8212cf35', 'evergreen': '3c701f5c',
-    'northern-lights': 'dc54c18e', 'snowfall': 'a4d69620', 'polar-night': 'e545b3f0', 'cherry-blossom': 'e64756fd',
-    'spring-meadow': '2966eac7', 'wisteria': '4a2194e5', 'daffodil': '98eaf6e0', 'moonlit-garden': '1963ae00',
-    'sunset-beach': '9e91d96b', 'ocean-breeze': '7ca9a530', 'tropical': '69c10be7', 'golden-hour': '909734c9',
-    'midnight-swim': 'd18f8904', 'coral-reef': '1e89edfd', 'tide-pool': '4a84179f', 'pacific': '06625a95', 'deep-sea': 'ce3cb159',
-    'abyssal': '76078c57', 'redmond': 'e4765216', 'mountain-view': '43e62327', 'cupertino': '80aacf63', 'ai-lab': '7a74bb16',
+    'aurora': '172defc3', 'canyon': '821b25b4', 'daybreak': '66d05b12', 'mist': 'e0f57a6f', 'nightbloom': 'c84f950a', 'orchid-dusk': '832afb0e', 'mulberry': 'dbd146dc', 'moonrise': 'd4bb35f9', 'seaglass': '56e2e823', 'peony': '32c9f26f', 'sweet-pea': '0318749b', 'bluebell': '801772f5', 'maple': '30dc886f', 'harvest': '9f0de965',
+    'pumpkin-spice': '8a3148a8', 'amber-forest': '5b7e2ba1', 'twilight-ember': '5786b304', 'frost': '70bd183a', 'evergreen': '25b946c5',
+    'northern-lights': 'dc54c18e', 'snowfall': 'de08c4f5', 'polar-night': 'e545b3f0', 'cherry-blossom': '2bec5f5d',
+    'spring-meadow': 'c709072b', 'wisteria': '8b22c0b4', 'daffodil': '356a142e', 'moonlit-garden': '1963ae00',
+    'sunset-beach': '6a5f3ed2', 'ocean-breeze': 'fbb6d165', 'tropical': '916ca039', 'golden-hour': '4a7ab3ae',
+    'midnight-swim': 'd18f8904', 'coral-reef': 'a14fec3b', 'tide-pool': 'cd4247fc', 'pacific': '46abe651', 'deep-sea': 'ce3cb159',
+    'abyssal': '76078c57', 'redmond': 'e4765216', 'mountain-view': '67185cae', 'cupertino': 'a25fe836', 'ai-lab': 'beeef88f',
     'seattle': 'b83d3a9a', 'neon-cyberpunk': 'bc438032', 'synthwave': 'bae756dc', 'neon-tokyo': '99e62363', 'electric': '1dd4efdc',
-    'vaporwave': '45861164',
+    'vaporwave': '1791d141',
   };
   const fingerprint = (theme: object) => {
     const { colors, hljs, terminal } = theme as Record<string, object>;

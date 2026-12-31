@@ -53,8 +53,6 @@ export const OCEAN_THEMES = completeThemes('Ocean', [
       brightBlue: '#6090c8',
       brightMagenta: '#b070b8',
       brightCyan: '#259ab2',
-      white: '#948b86',
-      brightWhite: '#918c8a',
     },
   },
   {
@@ -99,8 +97,6 @@ export const OCEAN_THEMES = completeThemes('Ocean', [
       brightBlue: '#5090b8',
       brightMagenta: '#7868b0',
       brightCyan: '#339a9b',
-      white: '#809089',
-      brightWhite: '#888d8b',
     },
   },
   {
@@ -151,8 +147,6 @@ export const OCEAN_THEMES = completeThemes('Ocean', [
       brightBlue: '#4888c0',
       brightMagenta: '#8070b0',
       brightCyan: '#2e98a8',
-      white: '#858c94',
-      brightWhite: '#898c90',
     },
   },
   {

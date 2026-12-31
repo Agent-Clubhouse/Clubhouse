@@ -53,8 +53,6 @@ export const WINTER_THEMES = completeThemes('Winter', [
       brightBlue: '#4c92ca',
       brightMagenta: '#7080c0',
       brightCyan: '#3b9a93',
-      white: '#848d98',
-      brightWhite: '#888d91',
     },
   },
   {
@@ -97,8 +95,6 @@ export const WINTER_THEMES = completeThemes('Winter', [
       brightBlue: '#5a90b8',
       brightMagenta: '#7a68a8',
       brightCyan: '#3a9888',
-      white: '#868f81',
-      brightWhite: '#8a8d88',
     },
   },
   {
@@ -192,8 +188,6 @@ export const WINTER_THEMES = completeThemes('Winter', [
       brightBlue: '#6394c8',
       brightMagenta: '#7878bb',
       brightCyan: '#559999',
-      white: '#8e9196',
-      brightWhite: '#909191',
     },
   },
   {

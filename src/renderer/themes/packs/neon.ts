@@ -246,8 +246,6 @@ export const NEON_THEMES = completeThemes('Neon', [
       brightBlue: '#5281d0',
       brightMagenta: '#d15495',
       brightCyan: '#0c9091',
-      white: '#897d91',
-      brightWhite: '#867f88',
     },
   },
 ]);

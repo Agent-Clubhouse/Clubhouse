@@ -57,8 +57,6 @@ export const SPRING_THEMES = completeThemes('Spring', [
       brightBlue: '#5c7fa6',
       brightMagenta: '#b85f8b',
       brightCyan: '#3f8788',
-      white: '#8a787e',
-      brightWhite: '#817a7c',
     },
   },
   {
@@ -102,8 +100,6 @@ export const SPRING_THEMES = completeThemes('Spring', [
       brightBlue: '#6090c0',
       brightMagenta: '#8b70b8',
       brightCyan: '#469c95',
-      white: '#869283',
-      brightWhite: '#8c9089',
     },
   },
   {
@@ -153,8 +149,6 @@ export const SPRING_THEMES = completeThemes('Spring', [
       brightBlue: '#5d83b5',
       brightMagenta: '#9a6cc5',
       brightCyan: '#488a92',
-      white: '#857d8d',
-      brightWhite: '#837f86',
     },
   },
   {
@@ -198,8 +192,6 @@ export const SPRING_THEMES = completeThemes('Spring', [
       brightBlue: '#6090c0',
       brightMagenta: '#a868b0',
       brightCyan: '#4a9888',
-      white: '#96907e',
-      brightWhite: '#939087',
     },
   },
   {

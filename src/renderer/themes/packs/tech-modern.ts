@@ -104,8 +104,6 @@ export const TECH_MODERN_THEMES = completeThemes('Tech Modern', [
       brightBlue: '#4285f4',
       brightMagenta: '#b162f5',
       brightCyan: '#0d97a6',
-      white: '#7e899c',
-      brightWhite: '#828996',
     },
   },
   {
@@ -166,8 +164,6 @@ export const TECH_MODERN_THEMES = completeThemes('Tech Modern', [
       brightBlue: '#1a8aff',
       brightMagenta: '#bf62ee',
       brightCyan: '#389ec5',
-      white: '#939398',
-      brightWhite: '#939393',
     },
   },
   {
@@ -217,8 +213,6 @@ export const TECH_MODERN_THEMES = completeThemes('Tech Modern', [
       brightBlue: '#2a7de2',
       brightMagenta: '#a070b0',
       brightCyan: '#29a093',
-      white: '#968f85',
-      brightWhite: '#90908c',
     },
   },
   {

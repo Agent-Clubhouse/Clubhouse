@@ -393,7 +393,7 @@ export const seaglass = completeTheme({
     yellow: '#785000',
     magenta: '#5b4ca0',
     cyan: '#0f6569',
-    white: '#728683',
+    white: '#cbe1dd',
     brightBlack: '#617a76',
     brightRed: '#b23a3a',
     brightGreen: '#2d7039',
@@ -401,7 +401,7 @@ export const seaglass = completeTheme({
     brightBlue: '#246a9c',
     brightMagenta: '#6a5ab0',
     brightCyan: '#187175',
-    brightWhite: '#798582',
+    brightWhite: '#e5f2ef',
   },
 });
 
@@ -453,7 +453,7 @@ export const daybreak = completeTheme({
     yellow: '#8a5800',
     magenta: '#7a4fa6',
     cyan: '#1d7373',
-    white: '#8e7c6f',
+    white: '#e8d5c6',
     brightBlack: '#8c7a74',
     brightRed: '#b52a4a',
     brightGreen: '#357f4a',
@@ -461,7 +461,7 @@ export const daybreak = completeTheme({
     brightBlue: '#2a74ad',
     brightMagenta: '#8458b0',
     brightCyan: '#227979',
-    brightWhite: '#887e74',
+    brightWhite: '#f8ece1',
   },
 });
 
@@ -513,7 +513,7 @@ export const peony = completeTheme({
     yellow: '#754c00',
     magenta: '#93307f',
     cyan: '#1b666b',
-    white: '#8f7586',
+    white: '#ecd0e2',
     brightBlack: '#88687f',
     brightRed: '#b23626',
     brightGreen: '#2f6f47',
@@ -521,7 +521,7 @@ export const peony = completeTheme({
     brightBlue: '#2a69a6',
     brightMagenta: '#a23d8e',
     brightCyan: '#227278',
-    brightWhite: '#867880',
+    brightWhite: '#faeaf3',
   },
 });
 
@@ -573,7 +573,7 @@ export const sweetPea = completeTheme({
     yellow: '#724a00',
     magenta: '#8c3080',
     cyan: '#1a646a',
-    white: '#837794',
+    white: '#d9cdec',
     brightBlack: '#76688f',
     brightRed: '#b03428',
     brightGreen: '#2d6d47',
@@ -581,7 +581,7 @@ export const sweetPea = completeTheme({
     brightBlue: '#2a67a2',
     brightMagenta: '#9a3d8e',
     brightCyan: '#217076',
-    brightWhite: '#7f7a89',
+    brightWhite: '#ede8f9',
   },
 });
 
@@ -633,7 +633,7 @@ export const mist = completeTheme({
     yellow: '#7a5800',
     magenta: '#6d5fa6',
     cyan: '#2a7175',
-    white: '#7a827d',
+    white: '#d6dfd9',
     brightBlack: '#7f8b84',
     brightRed: '#bd4242',
     brightGreen: '#348055',
@@ -641,7 +641,7 @@ export const mist = completeTheme({
     brightBlue: '#3570a0',
     brightMagenta: '#7466ad',
     brightCyan: '#2f777b',
-    brightWhite: '#7e817f',
+    brightWhite: '#eaeeeb',
   },
 });
 
@@ -693,7 +693,7 @@ export const bluebell = completeTheme({
     yellow: '#745000',
     magenta: '#6a429c',
     cyan: '#146668',
-    white: '#737c91',
+    white: '#ccd7ee',
     brightBlack: '#687391',
     brightRed: '#b23850',
     brightGreen: '#2d7049',
@@ -701,6 +701,6 @@ export const bluebell = completeTheme({
     brightBlue: '#1a6e97',
     brightMagenta: '#7850ac',
     brightCyan: '#1c7274',
-    brightWhite: '#777d87',
+    brightWhite: '#e8eefa',
   },
 });

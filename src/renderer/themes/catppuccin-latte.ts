@@ -58,7 +58,7 @@ export const catppuccinLatte: BuiltinTheme = {
     blue: '#1e66f5',
     magenta: '#ea76cb',
     cyan: '#179299',
-    white: '#9194a2',
+    white: '#acb0be',
     brightBlack: '#6c6f85',
     brightRed: '#d20f39',
     brightGreen: '#40a02b',
@@ -66,6 +66,6 @@ export const catppuccinLatte: BuiltinTheme = {
     brightBlue: '#1e66f5',
     brightMagenta: '#ea76cb',
     brightCyan: '#179299',
-    brightWhite: '#9195a0',
+    brightWhite: '#bcc0cc',
   },
 };

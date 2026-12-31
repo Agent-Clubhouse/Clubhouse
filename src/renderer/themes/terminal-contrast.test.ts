@@ -29,10 +29,14 @@ const COLORS = [
 ] as const;
 
 /**
- * The one deliberate exception. Programs paint blocks with plain black, so on a
- * dark theme it stays close to the background, and black text there is dim.
+ * The deliberate exceptions. Programs paint blocks with these colors, so they
+ * are not held to the text floor: plain black on a dark theme, and white and
+ * bright white on a light one, where white text stays hard to see (#6843).
  */
-const DIM_BY_DESIGN_ON_DARK: readonly string[] = ['black'];
+const BLOCK_COLORS: Record<ThemeDefinition['type'], readonly string[]> = {
+  dark: ['black'],
+  light: ['white', 'brightWhite'],
+};
 
 /**
  * Contrast of normal text on a black and on a white block, `[black, white]`, as
@@ -115,6 +119,10 @@ const BLOCKS_BEFORE: Record<string, readonly [number, number]> = {
   'mountain-view dark side': [15.57, 1],
   'ai-lab dark side': [15.63, 1],
   'retrowave light side': [1, 11.98],
+  'electric light side': [1, 2.59],
+  'neon-tokyo light side': [1, 2.55],
+  'cyberpunk light side': [1, 2.76],
+  'neon-cyberpunk light side': [1, 2.76],
 };
 
 describe.each(PALETTES)('%s contrast', (name, theme) => {
@@ -126,7 +134,7 @@ describe.each(PALETTES)('%s contrast', (name, theme) => {
   it('reads terminal text colors on the terminal background', () => {
     expect(lowest(terminal.foreground, backgrounds), 'foreground').toBeGreaterThanOrEqual(4.5);
     for (const key of COLORS) {
-      if (type === 'dark' && DIM_BY_DESIGN_ON_DARK.includes(key)) continue;
+      if (BLOCK_COLORS[type].includes(key)) continue;
       expect(lowest(terminal[key], backgrounds), `${key} ${terminal[key]}`).toBeGreaterThanOrEqual(TEXT_FLOOR);
     }
   });
@@ -134,13 +142,7 @@ describe.each(PALETTES)('%s contrast', (name, theme) => {
   it('keeps normal text readable on black and white blocks', () => {
     const [black, white] = BLOCKS_BEFORE[name];
     expect(contrastRatio(terminal.foreground, terminal.black), 'on black').toBeGreaterThanOrEqual(black);
-    // A light theme's white had to move off the background to read as text, which
-    // costs its blocks some contrast: they keep 3:1, or an even split of the
-    // theme's own text contrast where that is too low for both.
-    const floor = type === 'light'
-      ? Math.min(white, 3, Math.sqrt(lowest(terminal.foreground, backgrounds)) - 0.1)
-      : white;
-    expect(contrastRatio(terminal.foreground, terminal.white), 'on white').toBeGreaterThanOrEqual(floor);
+    expect(contrastRatio(terminal.foreground, terminal.white), 'on white').toBeGreaterThanOrEqual(white);
   });
 
   it('reads faint app text', () => {
