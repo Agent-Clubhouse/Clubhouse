@@ -720,6 +720,8 @@ export interface HelperStartRequest {
   orchestratorId: string;
   orchestratorName: string;
   args: HelperStartArgs;
+  /** Effective launch setting held with the reviewed managed template. */
+  isolateMcps?: boolean;
   /** ISO times. */
   createdAt: string;
   expiresAt: string;

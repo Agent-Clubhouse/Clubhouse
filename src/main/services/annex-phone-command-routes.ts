@@ -5,7 +5,7 @@ import { isDisposedAgent } from '../../shared/agent-helpers';
 import { SNAPSHOT_VERSIONS } from '../../shared/annex-snapshot-protocol';
 import { summarizeUpdateRecoveryAgents, type UpdateRecovery } from '../../shared/annex-update-recovery';
 import { APPROVAL_FEATURES_HEADER, approvalFeatures } from '../../shared/approval-features';
-import { MOBILE_COMMAND_TYPES, type MobileCommand, type MobileResponse } from '../../shared/mobile-control';
+import { MOBILE_COMMAND_TYPES, needsMobileSettingsReview, type MobileAgentUpdate, type MobileCommand, type MobileResponse } from '../../shared/mobile-control';
 import { findMobileAgent, findProjectById } from './annex-agent-lookup';
 import { stopAgentForAnnex } from './annex-agent-start-stop';
 import { isAgentRunning } from './annex-agent-status';
@@ -27,7 +27,6 @@ import { appLog } from './log-service';
 import { buildCreateOptions } from './mobile-agents';
 import { readCappedBody } from './mobile-attachments';
 import { MobileControlError } from './mobile-control';
-import { namesExecutionPolicy } from './mobile-execution-policy';
 import { buildMobileGrantRequests, type GrantRequestPlaces } from './mobile-grant-requests';
 import { manageRemoteProject } from './remote-project-management';
 
@@ -136,7 +135,9 @@ export async function handleMobileCommandReceiptRoute(ctx: AnnexRouteContext): P
   const response = mobileCommands.lookup(pairing ? ctx.mobilePrincipal : undefined, query.get('epoch'), query.get('commandId'), pairing, ctx.mobilePrincipal ? humanPairings.capture(ctx.mobilePrincipal).key : undefined);
   ctx.assertRecoveryCurrent = current;
   try { current(); sendPrivateJson(ctx.res, response.statusCode, response.body, current); }
-  catch { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); }
+  catch { // telemetry-exempt: the caller receives a bounded authorization refusal.
+    sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+  }
 }
 
 /** Host-derived menu eligibility and turn state, with no mutation. */
@@ -163,6 +164,7 @@ export async function handleManagedRemoteRoute(ctx: AnnexRouteContext): Promise<
     assertAuthorized();
     sendJson(ctx.res, 200, { ok: true, value });
   } catch (error) {
+    // telemetry-exempt: the failure is returned to the paired caller.
     sendJson(ctx.res, 200, { ok: false, code: 'failed', message: restartInspection ? 'Restart status is unavailable. No lifecycle action was taken.' : error instanceof Error ? error.message : 'Managed operation failed.' });
   }
 }
@@ -228,7 +230,7 @@ export async function handleMobileCommandRoute(ctx: AnnexRouteContext): Promise<
     const input: unknown = JSON.parse((await readCappedBody(ctx.req, MAX_BODY_SIZE)).toString());
     if (!!input && typeof input === 'object' && (input as MobileCommand).type === 'group.create') ctx.res.setHeader('Cache-Control', 'no-store');
     const quickV2 = !!input && typeof input === 'object' && (input as MobileCommand).type === 'agent.spawn' && (input as { contractVersion?: unknown }).contractVersion === 2;
-    const policyUpdate = !!input && typeof input === 'object' && (input as MobileCommand).type === 'agent.update' && namesExecutionPolicy(input as import('../../shared/mobile-control').MobileAgentUpdate);
+    const policyUpdate = !!input && typeof input === 'object' && (input as MobileCommand).type === 'agent.update' && needsMobileSettingsReview(input as MobileAgentUpdate);
     const handoff = !!input && typeof input === 'object' && typeof (input as MobileCommand).type === 'string' && (input as MobileCommand).type.startsWith('handoff.');
     const groupCreate = !!input && typeof input === 'object' && (input as MobileCommand).type === 'group.create';
     const originalLifetime = quickV2 || policyUpdate || handoff || groupCreate;

@@ -81,11 +81,12 @@ export function recordStartRequest(
   args: HelperStartArgs,
   now = Date.now(),
   warning?: HelperStartRequest['warning'],
+  isolateMcps?: boolean,
 ): RecordStartResult {
   sweep(now);
   const result = pending.record({
     mine: (r) => r.orchestratorId === orchestratorId && norm(r.projectPath) === norm(projectPath),
-    duplicate: (r) => sameArgs(r.args, args),
+    duplicate: (r) => sameArgs(r.args, args) && r.isolateMcps === isolateMcps,
     reuse: () => true,
     limit: MAX_PENDING_STARTS_PER_ORCHESTRATOR,
     create: () => ({
@@ -95,6 +96,7 @@ export function recordStartRequest(
       createdAt: new Date(now).toISOString(),
       expiresAt: new Date(now + START_REQUEST_TTL_MS).toISOString(),
       ...(warning && { warning }),
+      ...(isolateMcps !== undefined && { isolateMcps }),
     }),
   });
   if (result.ok === false) return result;

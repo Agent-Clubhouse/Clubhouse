@@ -26,7 +26,7 @@ import { getShellEnvironment, waitForShellEnvironment } from '../util/shell';
 import { getDurableConfig, initializeDurableProject, updateDurableConfig } from './agent-config';
 import { broadcastAgentExit } from './agent-exit-broadcast';
 import { announceAwake, assertDispatcherCanStart, capHelperLaunch, prepareMcpBridge, runtimePreference, unverifiedPolicyError } from './agent-launch-checks';
-import { agentSpawnEnv, mcpLaunchArgs, quickClaudeMcpConfigPath, refuseAntigravityMcpCollisions, resolveCommandPrefix, wrapLaunch } from './agent-launch-command';
+import { agentSpawnEnv, mcpLaunchArgs, refuseAntigravityMcpCollisions, resolveCommandPrefix, wrapLaunch } from './agent-launch-command';
 import { agentRegistry, type LaunchAccess, readProjectOrchestrator, resolveOrchestrator, untrackAgent } from './agent-registry';
 import { isAgentRunning } from './agent-running';
 import { getAgentRuntime } from './agent-runtime';
@@ -42,7 +42,7 @@ import { AgentResumeError } from './agent-transition';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { waitReady as waitMcpBridgeReady } from './clubhouse-mcp/bridge-server';
 import { isDispatcherAgent, isTrackedDispatcherChat, syncDispatcherGate } from './clubhouse-mcp/dispatcher-gate';
-import { injectClubhouseMcp, writeStrictClaudeMcpConfig } from './clubhouse-mcp/injection';
+import { injectClubhouseMcp, quickClaudeMcpConfig } from './clubhouse-mcp/injection';
 import { setMcpCaller, setMcpCallerQuick } from './clubhouse-mcp/mcp-call-gate';
 import * as configPipeline from './config-pipeline';
 import { contextWindowForLaunch } from './context-window';
@@ -64,6 +64,7 @@ import { isManagedStartRefused } from './managed-agents/start-refused';
 import { assertManagedProviderPlatform } from './managed-provider-platform';
 import { managedProviderStartGuard, usesReadOnlyManagedLane } from './managed-provider-transition';
 import { MobileControlError } from './mobile-control';
+import { assertWorkspaceConfigPath, UnsafeWorkspaceConfigError } from './workspace-config-path';
 import { syncOrchestrationGate } from './orchestration-policy';
 import * as orchestratorSettings from './orchestrator-settings';
 import { getProviderRecovery, noteProviderRecovery } from './provider-recovery';
@@ -478,12 +479,18 @@ export class AgentLaunch {
     // Clean up stale JSON in TOML config files (e.g. Codex .codex/config.toml)
     // This handles files created before TOML-aware guards were added.
     if (this.provider.conventions.settingsFormat === 'toml' && !this.assertReadOnlyManaged) {
+      const { conventions } = this.provider;
+      const hooksPath = isHookCapable(this.provider) && this.provider.buildHookArgs ? configPipeline.getHooksConfigPath(this.provider, this.params.cwd) : null;
+      if (this.params.kind === 'quick') {
+        assertWorkspaceConfigPath(this.params.cwd, path.join(this.params.cwd, conventions.mcpConfigFile));
+        assertWorkspaceConfigPath(this.params.cwd, path.join(this.params.cwd, conventions.configDir, conventions.localSettingsFile));
+        if (hooksPath) assertWorkspaceConfigPath(this.params.cwd, hooksPath);
+      }
       try {
         await cleanupStaleJsonInTomlConfigs(this.params.cwd, this.provider.conventions);
         await stripLegacyClubhouseBridgeToml(this.params.cwd, this.provider.conventions);
         // Every Codex start, whatever the runtime or hook setting: hook entries an
         // older Clubhouse wrote, and a .codex folder that leaves empty (#1728).
-        const hooksPath = isHookCapable(this.provider) && this.provider.buildHookArgs ? configPipeline.getHooksConfigPath(this.provider, this.params.cwd) : null;
         if (hooksPath) await configPipeline.stripClubhouseHooksFromFile(hooksPath);
       } catch (err) {
         // telemetry-exempt: logFailure records the cleanup failure with the agent id.
@@ -851,9 +858,9 @@ export class AgentLaunch {
         this.facts.runtime = 'headless';
         let { binary: headlessBin, args: headlessArgs } = headlessResult;
         const isolateMcps = this.quickManaged?.isolateMcps === true;
-        const explicitClaude = !!this.quickManaged && providerDescriptor(this.provider.id)?.mcpIsolation === 'strict_config';
-        const mcpConfigPath = explicitClaude ? quickClaudeMcpConfigPath(this.params.agentId)
-          : path.join(this.params.cwd, this.provider.conventions.mcpConfigFile || '.mcp.json');
+        const runMcp = this.quickManaged && providerDescriptor(this.provider.id)?.mcpIsolation === 'strict_config'
+          ? quickClaudeMcpConfig(this.params.agentId, this.quickManaged.servers) : undefined;
+        const mcpConfigPath = runMcp?.file ?? path.join(this.params.cwd, this.provider.conventions.mcpConfigFile || '.mcp.json');
         const isolation = await buildMcpIsolation(this.provider.id, {
           isolateMcps, managedServerNames: Object.keys(this.quickManaged?.servers ?? {}),
           env: { ...(isolateMcps ? getShellEnvironment() : {}), ...headlessResult.env, ...this.wrapperConfig?.env }, cwd: this.params.cwd, mcpConfigPath,
@@ -864,15 +871,16 @@ export class AgentLaunch {
         // for CLIs that take MCP servers only that way (Codex, Copilot).
         const mcpPort = this.provider.getCapabilities().headlessClubhouseTools === false ? 0 : await waitMcpBridgeReady().catch(() => 0);
         if (providerDescriptor(this.provider.id)?.managedMcpMergeModel === 'shared_user_file') await refuseAntigravityMcpCollisions(this.params.projectPath, undefined, this.quickManaged);
-        if (explicitClaude && mcpPort <= 0) throw new Error('Could not start the Clubhouse MCP bridge for this isolated agent.');
+        if (isolateMcps && mcpPort <= 0) throw new MobileControlError('managed_mcp_unavailable');
         // Not for a TOML CLI (Codex): the launch flags below are its only path (#1728).
-        if (mcpPort > 0 && this.provider.conventions.settingsFormat !== 'toml') {
-          await configPipeline.snapshotFile(this.params.agentId, mcpConfigPath);
-          await tel.step('clubhouse.mcp.inject', () => explicitClaude
-            ? writeStrictClaudeMcpConfig(mcpConfigPath, this.params.agentId, mcpPort, this.quickManaged?.servers ?? {})
-            : injectClubhouseMcp(this.params.cwd, this.params.agentId, mcpPort, this.provider.conventions)).catch((err) => {
+        if (!runMcp && mcpPort > 0 && this.provider.conventions.settingsFormat !== 'toml') {
+          assertWorkspaceConfigPath(this.params.cwd, mcpConfigPath);
+          await configPipeline.snapshotFile(this.params.agentId, mcpConfigPath, this.params.cwd);
+          await tel.step('clubhouse.mcp.inject', () =>
+            injectClubhouseMcp(this.params.cwd, this.params.agentId, mcpPort, this.provider.conventions)).catch((err) => {
             // Antigravity refused its config (#3793): launching would run an unintended MCP setup.
-            if (explicitClaude || err instanceof AntigravityMcpConfigError) throw err;
+            if (err instanceof AntigravityMcpConfigError || err instanceof UnsafeWorkspaceConfigError) throw err;
+            if (isolateMcps) throw new MobileControlError('managed_mcp_unavailable');
             logFailure('core:mcp', 'MCP bridge injection skipped', err, { agentId: this.params.agentId });
           });
         }
@@ -880,8 +888,8 @@ export class AgentLaunch {
         // passes them. Only CLIs with launch flags have template servers here
         // (quickLaunchFor empties them otherwise), and their headless commands take
         // options after the prompt.
-        const mcpConfigArgs = explicitClaude && !isolateMcps ? ['--mcp-config', mcpConfigPath] : [];
-        headlessArgs = [...isolation.extraArgs, ...mcpConfigArgs, ...headlessArgs, ...mcpLaunchArgs(this.provider, this.params.agentId, mcpPort, this.quickManaged?.servers)];
+        const mcpConfigArgs = runMcp && !isolateMcps ? ['--mcp-config', mcpConfigPath] : [];
+        headlessArgs = [...isolation.extraArgs, ...mcpConfigArgs, ...headlessArgs, ...mcpLaunchArgs(this.provider, this.params.agentId, mcpPort, this.quickManaged?.servers, isolateMcps)];
         const wrapped = wrapLaunch(this.wrapperConfig, this.provider, this.params.agentId, headlessBin, headlessArgs, this.resolvedMcpIds, this.resolvedMcpConfigs);
         ({ binary: headlessBin, args: headlessArgs } = wrapped);
         this.facts.wrapperApplied = wrapped.applied;
@@ -897,29 +905,39 @@ export class AgentLaunch {
         }
         const spawnEnv = agentSpawnEnv({ ...headlessResult.env, ...wrapped.env, ...isolation.env }, this.params.agentId, nonce, mcpPort);
         noteSpawnKind(this.params.agentId, this.params.kind);
-        assertLaunchesOpen();
-        await tel.step('clubhouse.headless.spawn', () => outsideRemoteManagementCall(() => headlessManager.spawnHeadless(
-          this.params.agentId,
-          this.params.cwd,
-          headlessBin,
-          headlessArgs,
-          spawnEnv,
-          headlessResult.outputKind || 'stream-json',
-          (exitAgentId) => outsideRemoteManagementCall(() => {
-            configPipeline.restoreForAgent(exitAgentId);
-            if (this.params.kind !== 'durable') bindingManager.unbindAgent(exitAgentId);
-            untrackAgent(exitAgentId);
-            takeKillRequest(exitAgentId);
-          }),
-          this.commandPrefix,
-          headlessResult.createEventNormalizer,
-          // The caller's fence, after the spawn's own awaits and just before the process starts (#3613).
-          this.params.beforeCreate,
-          this.quickRun ? this.observeQuickRuntime : undefined,
-          { provider: this.provider.id, ...(this.params.model && { model: this.params.model }), ...(this.params.effort && { effort: this.params.effort }),
-            ...(headlessResult.processGroup && { processGroup: true }),
-            ...(headlessResult.requireSuccessfulResult && { requireSuccessfulResult: true }) },
-        )));
+        const cleanupRunMcp = () => runMcp?.cleanup().catch((err) => {
+          logFailure('core:mcp', 'Could not remove the quick run MCP file', err, { agentId: this.params.agentId });
+        });
+        try {
+          assertLaunchesOpen();
+          await runMcp?.write(mcpPort > 0);
+          await tel.step('clubhouse.headless.spawn', () => outsideRemoteManagementCall(() => headlessManager.spawnHeadless(
+            this.params.agentId,
+            this.params.cwd,
+            headlessBin,
+            headlessArgs,
+            spawnEnv,
+            headlessResult.outputKind || 'stream-json',
+            (exitAgentId) => outsideRemoteManagementCall(() => {
+              configPipeline.restoreForAgent(exitAgentId);
+              if (this.params.kind !== 'durable') bindingManager.unbindAgent(exitAgentId);
+              untrackAgent(exitAgentId);
+              takeKillRequest(exitAgentId);
+            }),
+            this.commandPrefix,
+            headlessResult.createEventNormalizer,
+            // The caller's fence, after the spawn's own awaits and just before the process starts (#3613).
+            runMcp ? () => { assertLaunchesOpen(); this.params.beforeCreate?.(); } : this.params.beforeCreate,
+            this.quickRun ? this.observeQuickRuntime : undefined,
+            { provider: this.provider.id, ...(this.params.model && { model: this.params.model }), ...(this.params.effort && { effort: this.params.effort }),
+              ...(headlessResult.processGroup && { processGroup: true }),
+              ...(headlessResult.requireSuccessfulResult && { requireSuccessfulResult: true }),
+              ...(runMcp && { onRunExit: () => { void cleanupRunMcp(); } }) },
+          )));
+        } catch (err) {
+          await cleanupRunMcp();
+          throw err;
+        }
         this.facts.noPid = !headlessManager.hasPid(this.params.agentId);
         announceAwake(this.params.agentId);
         this.reportOutcome('headless');

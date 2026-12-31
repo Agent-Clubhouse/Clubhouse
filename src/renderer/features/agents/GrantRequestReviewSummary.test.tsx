@@ -73,6 +73,17 @@ it.each(SURFACES)('shows MCP isolation opt-out as Off on %s', (_, show, ids) => 
   expect(fields.getByText('Model: opus')).toBeInTheDocument();
 });
 
+it.each(SURFACES)('shows an Off push and the reviewed consumers on %s', (_, show, ids) => {
+  show({ toolName: 'push_agent_template', argumentsText: JSON.stringify({
+    settings: { isolateMcps: false }, isolationOptOutAgents: [{ name: 'Inbox helper', project: 'Personal' }],
+  }) });
+  const fields = within(screen.getByTestId(ids.fields));
+  expect(fields.getByText('Isolate MCPs')).toBeInTheDocument();
+  expect(fields.getByText('Off')).toBeInTheDocument();
+  expect(fields.getByText('Agents turning isolation off')).toBeInTheDocument();
+  expect(fields.getByText(/Inbox helper/)).toBeInTheDocument();
+});
+
 describe('structured fields', () => {
   it.each([['projectPath', 'Project path'], ['project_path', 'Project path'], ['twoWay', 'Two way'], ['remoteURL', 'Remote URL'], ['templateId', 'Template ID'], ['mcps', 'MCPs'], ['', '(unnamed)']])('labels %s as %s', (key, label) => {
     expect(humanizeKey(key)).toBe(label);

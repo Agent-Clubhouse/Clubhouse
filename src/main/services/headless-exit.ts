@@ -60,6 +60,7 @@ export function setupExitHandlers(
   finishStdout: () => void,
   finishStderr: () => void,
   detachParser: () => void,
+  onRunExit?: () => void,
 ): void {
   let finalized = false;
   const noteExit = () => { session.exitedAt ??= Date.now(); };
@@ -68,6 +69,7 @@ export function setupExitHandlers(
   const finalize: NonNullable<HeadlessSession['finalize']> = async (code, signal, error) => {
     if (finalized) return;
     finalized = true;
+    if (onRunExit) runFinalizationStep(agentId, 'run cleanup', onRunExit);
     if (session.processGroup && process.platform === 'win32') {
       try { await killStructuredChild(proc, { endStdin: false, processGroup: true, force: true }); }
       catch (cleanupError) { /* telemetry-exempt: preserve the existing best-effort cleanup or partial transcript fallback */ error = structuredTreeCleanupError(cleanupError); }

@@ -29,6 +29,7 @@ import {
 import { BaseProvider, knownHookEvent, nodeManagerPaths, packageManagerPaths } from './base-provider';
 import type { ModelProbeContext } from './model-probes';
 import { cliStateDir, homePath, promptText, validateHookUrl, buildHookCurlCommand, writeTerminalHooksConfig, resolveEncodedPathDir } from './shared';
+import { assertWorkspaceConfigPath } from '../services/workspace-config-path';
 import { isClubhouseHookEntry, preserveUnchangedSnapshot } from '../services/config-pipeline';
 import { logFailure } from '../services/log-failure';
 import { stripTerminalEscapes } from '../../shared/terminal-text';
@@ -231,11 +232,14 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
 
     const claudeDir = path.join(cwd, '.claude');
     const settingsPath = path.join(claudeDir, 'settings.local.json');
+    const checkPath = () => assertWorkspaceConfigPath(cwd, settingsPath);
+    checkPath();
 
     try {
       assertRemoteManagementAuthority();
       await fsp.mkdir(claudeDir, { recursive: true });
-      await writeTerminalHooksConfig(settingsPath, hooks, isClubhouseHookEntry);
+      checkPath();
+      await writeTerminalHooksConfig(settingsPath, hooks, isClubhouseHookEntry, checkPath);
     } catch (err) {
       await preserveUnchangedSnapshot(settingsPath);
       throw err;

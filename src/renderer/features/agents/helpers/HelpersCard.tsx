@@ -203,6 +203,7 @@ export function HelpersCard({ agent, projectPath, helpers, maxHelpers, orchestra
                   </span>
                 </div>
                 {r.warning && <p className={textRole.help} data-testid="helper-request-warning">{r.warning.message}</p>}
+                {r.isolateMcps === false && <p className={textRole.help}>Isolate MCPs: Off</p>}
               </li>
             ))}
             {live.map((entry) => {

@@ -808,6 +808,22 @@ describe('start_helper with Clubhouse-managed agents (#2899)', () => {
     await withSettingsSurface('ui', undefined, () => managedAgents().setHelperTemplateChoice(false));
   });
 
+  it('holds the template’s isolation opt-out for review and refuses a changed isolation setting at approval', async () => {
+    mockGetPolicy.mockResolvedValue({ orchestrate: true, access: 'same', control: 'ask-before-start', maxHelpers: 5 });
+    const service = managedAgents();
+    const template = await withSettingsSurface('ui', undefined, () => service.saveTemplate({
+      name: 'Reviewed helper MCP isolation', description: '', setup: { blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] },
+      settings: { isolateMcps: false },
+    }));
+    expect(parse(await callTool('orch', 'start_helper', { name: 'isolation-helper', task: 'Fixture task', template: template.id })))
+      .toMatchObject({ state: 'needs_approval' });
+    const request = listStartRequests()[0];
+    expect(request.isolateMcps).toBe(false);
+    await withSettingsSurface('ui', undefined, () => service.saveTemplate({ ...template, settings: { isolateMcps: true } }));
+    expect(await approveHelperStart(PROJECT, request.requestId)).toMatchObject({ ok: false, message: expect.stringContaining('Isolate MCPs') });
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+  });
+
   it('with the choice off, refuses another template or part changes and points to Settings, creating nothing', async () => {
     await withSettingsSurface('ui', undefined, () => managedAgents().setHelperTemplateChoice(false));
     for (const args of [{ template: 'builtin-template-quality-assurance' }, { addParts: [CLUBHOUSE_MCP_PART_ID] }, { removeParts: ['builtin-block-clubhouse-basics'] }]) {

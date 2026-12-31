@@ -783,7 +783,7 @@ function startScribeRun({ durationMinutes, ...watch }: ScribeStart): ScribeRun {
  * held request and the launch access. The helper's project (`target.path`)
  * gets the creation, with `parentProjectPath` when it is another project.
  */
-async function runHelperStart(orchestratorId: string, args: HelperStartArgs, approvedIn?: string, binding?: StartApprovalBinding): Promise<StartOutcome> {
+async function runHelperStart(orchestratorId: string, args: HelperStartArgs, approvedIn?: string, binding?: StartApprovalBinding, reviewedIsolation?: boolean): Promise<StartOutcome> {
   const causalInputs = structuredClone(hasFederationInputScope() ? captureFederationInputs() : localCallInputs());
   validateStartArgs(args);
   // Clubhouse-managed helpers (#2899): every helper is built from a template
@@ -821,6 +821,8 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
     return refused(`Could not start helper "${args.name}": ${errorText(err)}`);
   }
   const managedHelper = prepared;
+  const isolateMcps = managedHelper && managedHelper.settings.isolateMcps !== false;
+  if (approvedIn && reviewedIsolation !== isolateMcps) return refused('The helper template’s Isolate MCPs setting changed. Request a new helper start for review.');
   // No model or difficulty asked for: the helper template's, when it is for the CLI the helper runs on (D52).
   // Managed helpers have no persona, so that CLI is the one asked for, else the orchestrator's; Auto decides later.
   const orchestratorCli = orchestrator.orchestrator ?? agentRegistry.get(orchestratorId)?.orchestrator;
@@ -928,7 +930,7 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
       // The project is held by path, so an approval finds the same one.
       const { project: _asked, ...rest } = args;
       const held: HelperStartArgs = target.cross ? { ...rest, project: target.targetProjectPath ?? target.path } : rest;
-      const recorded = recordStartRequest(homePath, orchestratorId, orchestrator.name, held, undefined, quotaWarning);
+      const recorded = recordStartRequest(homePath, orchestratorId, orchestrator.name, held, undefined, quotaWarning, isolateMcps);
       if (recorded.ok === false) return { kind: 'too_many', waiting: recorded.waiting };
       if (!recorded.reused) heldCausalInputs.set(recorded.request.requestId, causalInputs);
       // A Dispatcher's approval answers this request under the permissions as they are now; the latest ask sets them.
@@ -1252,7 +1254,7 @@ export async function approveHelperStart(projectPath: string, requestId: string)
   const { orchestratorId, args } = request;
   let outcome: StartOutcome;
   try {
-    outcome = await withFederationInputs(causalInputs, () => runHelperStart(orchestratorId, args, request.projectPath, binding));
+    outcome = await withFederationInputs(causalInputs, () => runHelperStart(orchestratorId, args, request.projectPath, binding, request.isolateMcps));
   } catch (err) {
     // telemetry-exempt: the reason reaches the user and the orchestrator
     outcome = refused(errorText(err));

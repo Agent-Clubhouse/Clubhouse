@@ -78,6 +78,19 @@ describe('MCP Injection', () => {
   });
 
   describe('injectClubhouseMcp', () => {
+    it.each(['file', 'parent'] as const)('refuses a symlinked workspace %s before touching its target', async (kind) => {
+      const outside = path.join(tmpDir, 'outside');
+      const cwd = path.join(tmpDir, 'workspace');
+      await fsp.mkdir(outside);
+      await fsp.mkdir(cwd);
+      const target = path.join(outside, 'mcp.json');
+      await fsp.writeFile(target, '{}');
+      const mcpConfigFile = kind === 'file' ? '.mcp.json' : '.config/mcp.json';
+      if (kind === 'file') await fsp.symlink(target, path.join(cwd, mcpConfigFile));
+      else await fsp.symlink(outside, path.join(cwd, '.config'), 'dir');
+      await expect(injectClubhouseMcp(cwd, 'agent-1', 12345, { mcpConfigFile })).rejects.toThrow('safely prepare a workspace config');
+      expect(await fsp.readFile(target, 'utf8')).toBe('{}');
+    });
     it('creates .mcp.json with the clubhouse entry: every agent gets it', async () => {
       await injectClubhouseMcp(tmpDir, 'agent-1', 12345);
 

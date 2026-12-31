@@ -28,6 +28,7 @@ import { agentRegistry, getAgentNonce, untrackAgent } from '../agent-registry';
 import * as configPipeline from '../config-pipeline';
 import { agentEndpointUrl, NONCE_HEADER, waitReady as waitMcpBridgeReady } from '../clubhouse-mcp/bridge-server';
 import { injectClubhouseMcp, buildClubhouseMcpDef, CLUBHOUSE_NONCE_ENV, isClubhouseMcpEntry } from '../clubhouse-mcp/injection';
+import { assertWorkspaceConfigPath, UnsafeWorkspaceConfigError } from '../workspace-config-path';
 import { getCurrentAgentConnection } from '../clubhouse-mcp/bridge-server';
 import { onAgentMcpConnected } from '../clubhouse-mcp/connection-events';
 import { ANTIGRAVITY_BRIDGE_AUTH_DEADLINE_MS, AntigravityMcpConfigError, awaitAuthenticatedBridge, checkClubhouseCollisions, FENCE_REASONS } from '../../orchestrators/antigravity/mcp-config';
@@ -756,19 +757,21 @@ async function runChatStart(
     // Antigravity chat gets the bridge only in session/new: the workspace file
     // too would put two `clubhouse` servers in one session.
     const injectFile = provider.conventions.settingsFormat !== 'toml' && !explicitMcp && !isolation.claudeStrictMcpConfig;
-    if (injectFile) await configPipeline.snapshotFile(params.agentId, mcpJsonPath);
+    const requireBridge = params.strictManagedMcp || isolateMcps;
+    if (injectFile && params.kind === 'quick') assertWorkspaceConfigPath(params.cwd, mcpJsonPath);
+    if (injectFile) await configPipeline.snapshotFile(params.agentId, mcpJsonPath, ...(params.kind === 'quick' ? [params.cwd] as const : [] as const));
     let mcpPort = 0;
     try {
       // A cancel ends the wait at once; the shared bridge keeps starting for everyone else.
       mcpPort = await untilCancelled(waitMcpBridgeReady(), signal);
       // A newer start has its own nonce: don't overwrite its MCP config with this one.
       checkpoint();
-      if (params.strictManagedMcp && mcpPort <= 0) throw new MobileControlError('managed_mcp_unavailable');
+      if (requireBridge && mcpPort <= 0) throw new MobileControlError('managed_mcp_unavailable');
       if (injectFile) await injectClubhouseMcp(params.cwd, params.agentId, mcpPort, provider.conventions);
     } catch (err) {
       // Antigravity refused its config (#3793): starting would run an unintended MCP setup.
-      if (err instanceof ChatStartCancelledError || err instanceof RemoteManagementAuthorityError || err instanceof AntigravityMcpConfigError) throw err;
-      if (err instanceof MobileControlError || params.strictManagedMcp) {
+      if (err instanceof ChatStartCancelledError || err instanceof RemoteManagementAuthorityError || err instanceof AntigravityMcpConfigError || err instanceof UnsafeWorkspaceConfigError) throw err;
+      if (err instanceof MobileControlError || requireBridge) {
         if (injectFile) configPipeline.restoreForAgent(params.agentId);
         throw err instanceof MobileControlError ? err : new MobileControlError('managed_mcp_unavailable');
       }

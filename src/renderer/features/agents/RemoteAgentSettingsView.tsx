@@ -19,7 +19,7 @@ import { RemoteAgentHelperTemplate } from './RemoteAgentHelperTemplate';
 import { IsolateMcpsField } from '../managed/settings-fields';
 import { ExecutionPolicyFields } from './ExecutionPolicyFields';
 import { SANDBOX_MODES, APPROVAL_POLICIES, type AgentSandbox, type AgentApprovalPolicy } from '../../../shared/execution-policy';
-import type { MobileExecutionPolicyCapability } from '../../../shared/mobile-control';
+import type { MobileExecutionPolicyCapability, MobileMcpIsolationCapability } from '../../../shared/mobile-control';
 import { useRemoteHumanLifetime, remoteHumanLifetime } from '../actions/remoteHumanLifetime';
 import { RemoteAgentIcon } from './RemoteAgentIcon';
 import { RemoteAgentInstructions } from './RemoteAgentInstructions';
@@ -39,7 +39,7 @@ const helperKeys = ['orchestrate', 'access', 'control', 'maxHelpers', 'crossProj
 type HelperValue = string | number | boolean | null;
 type Helpers = Record<typeof helperKeys[number], HelperValue> & { maxHelpersCap: number; controls: string[]; accessLevels: string[]; sources?: Record<string, string> };
 type HelperDraft = Partial<Record<typeof helperKeys[number], HelperValue>>;
-type Settings = { epoch?: string; executionPolicy?: MobileExecutionPolicyCapability; agentId: string; sleeping: boolean; settings: Record<string, Setting>; orchestration: Helpers | null };
+type Settings = { epoch?: string; executionPolicy?: MobileExecutionPolicyCapability; mcpIsolation?: MobileMcpIsolationCapability; agentId: string; sleeping: boolean; settings: Record<string, Setting>; orchestration: Helpers | null };
 type Preview = { compatibility?: ManagedCompatibilityReceipt; carryOver?: ManagedPluginCarryOverDiff; agentId: string; provider: string; expectedState: string; canSave: boolean; blocked: string | null; settingsReset: string[]; nextStart: string };
 const keys = ['name', 'color', 'emoji', 'model', 'runtime', 'access', 'idleSleep', 'contextWindow'] as const;
 const policyKeys = ['sandbox', 'approvalPolicy'] as const;
@@ -88,7 +88,15 @@ function settingsFrom(value: unknown, agentId: string, projectId?: string): Sett
     }
     settings.isolateMcps = isolation as Setting;
   }
-  return { agentId, sleeping: value.sleeping, settings, orchestration, ...(executionPolicy && { executionPolicy, epoch: value.epoch as string }) };
+  let mcpIsolation: MobileMcpIsolationCapability | undefined;
+  if (value.mcpIsolation !== undefined) {
+    const capability = value.mcpIsolation;
+    if (!settings.isolateMcps || !projectId || value.projectId !== projectId || !isRecord(capability) || capability.version !== 1
+      || typeof capability.expectedState !== 'string' || !/^[a-f0-9]{48}$/.test(capability.expectedState)
+      || typeof value.epoch !== 'string' || !value.epoch || value.epoch.length > 128) throw new Error('The host MCP isolation review is unavailable. Reload settings.');
+    mcpIsolation = { version: 1, expectedState: capability.expectedState };
+  }
+  return { agentId, sleeping: value.sleeping, settings, orchestration, executionPolicy, mcpIsolation, ...(executionPolicy || mcpIsolation ? { epoch: value.epoch as string } : {}) };
 }
 const draftFrom = (value: Settings): Draft => Object.fromEntries([...keys, ...(value.executionPolicy ? policyKeys : []), ...(value.settings.isolateMcps ? ['isolateMcps'] : [])].map((key) => [key, String(value.settings[key].value ?? '')]));
 const helpersFrom = (value: Settings): HelperDraft => value.orchestration ? Object.fromEntries(helperKeys.map((key) => [key, value.orchestration![key]])) : {};
@@ -191,6 +199,11 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
         }
       }
       if (policyKeys.some(key => key in update)) { update.epoch = baseline.epoch; update.expectedState = baseline.executionPolicy!.expectedState; }
+      if (update.isolateMcps === false) {
+        if (!baseline.mcpIsolation) throw new Error('The host could not verify this change. Reload settings or turn off Isolate MCPs directly on the host.');
+        update.epoch = baseline.epoch;
+        update.expectedState = baseline.mcpIsolation.expectedState;
+      }
       await remoteCommand(satelliteId, update);
       if (!live()) return;
       const saved = await readBack();

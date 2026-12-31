@@ -7,7 +7,7 @@ import { OrchestratorProvider } from '../orchestrators';
 import { AntigravityMcpConfigError, checkClubhouseCollisions } from '../orchestrators/antigravity/mcp-config';
 import { applyLaunchWrapper, wrapperProblem } from '../orchestrators/shared';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
-import { agentScratchDir, setAgentScratchEnv } from './agent-scratch';
+import { setAgentScratchEnv } from './agent-scratch';
 import { readProjectAgentDefaults } from './agent-settings-service';
 import { buildClubhouseMcpDef } from './clubhouse-mcp/injection';
 import { portEnv as hookPortEnv } from './hook-server';
@@ -56,13 +56,6 @@ export function wrapLaunch(
   }
   const wrapped = applyLaunchWrapper(wrapperConfig, provider.id, args, mcpIds, mcpConfigs);
   return { binary: wrapped.binary, args: wrapped.args, env: wrapperConfig.env, applied: true };
-}
-
-/** Quick agents share a working directory. Their explicit Claude MCP file belongs to the run. */
-export function quickClaudeMcpConfigPath(agentId: string): string {
-  const scratch = agentScratchDir(agentId);
-  if (!scratch) throw new Error('Could not assign a scratch directory for this quick agent.');
-  return path.join(scratch, '.mcp.json');
 }
 
 /** The launch flags that hand a CLI its MCP servers, for one that takes them that way. With `strict`, a server that can't be passed refuses the start. */

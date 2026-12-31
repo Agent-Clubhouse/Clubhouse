@@ -113,6 +113,10 @@ export interface MobileExecutionPolicyCapability {
   runtime: 'chat' | 'terminal' | 'headless';
   cliVersion?: string;
 }
+export interface MobileMcpIsolationCapability {
+  version: 1;
+  expectedState: string;
+}
 /** Settings a phone may change; null clears. */
 export interface MobileAgentUpdate {
   /** Managed agents only. Applies on the next start. */
@@ -126,11 +130,13 @@ export interface MobileAgentUpdate {
   /** Omitted preserves the saved axis; null clears only this explicit override. Access is independent. */
   sandbox?: AgentSandbox | null;
   approvalPolicy?: AgentApprovalPolicy | null;
-  /** Original host-issued execution-policy read handle; required only for a named axis. */
+  /** Original host-issued settings read handle for execution-policy changes or MCP isolation opt-out. */
   expectedState?: string;
   /** Orchestration policy fields; a field set to null, or the whole object null, goes back to the default. A `persona` value is refused (409 managed_agent) and `null` is a no-op: personas were retired (#2901). */
   orchestration?: OrchestrationPolicyPatch | null;
 }
+export const needsMobileSettingsReview = (command: { sandbox?: unknown; approvalPolicy?: unknown; isolateMcps?: unknown }): boolean =>
+  command.sandbox !== undefined || command.approvalPolicy !== undefined || command.isolateMcps === false;
 /** dispatcher.update (#3206): what Settings > Dispatcher's Identity and Behavior sections change. */
 export interface MobileDispatcherUpdate {
   behavior?: string;

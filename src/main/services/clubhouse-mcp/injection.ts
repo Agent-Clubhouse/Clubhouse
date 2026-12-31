@@ -23,6 +23,7 @@ import { assertRemoteManagementAuthority } from '../remote-management-authority'
 
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'fs';
 import { replaceFile } from '../../util/atomic-file';
 import { serialQueue } from '../../util/serial-queue';
@@ -32,6 +33,9 @@ import { injectMcpServerSection, stripMcpServerSection } from '../toml-utils';
 import type { McpServerDef } from '../../../shared/types';
 import { getBridgeScriptPath } from './bridge-script';
 import { isAntigravityWorkspaceMcpPath, mergeAntigravityWorkspaceMcp } from '../../orchestrators/antigravity/mcp-config';
+import { agentScratchDir, existingScratchDirectory, existingScratchRoot, sameScratchDirectory, type ScratchDirectory } from '../agent-scratch';
+import { assertWorkspaceConfigPath } from '../workspace-config-path';
+import { pickFields } from '../../../shared/records';
 
 export { getBridgeScriptPath, isInjectedClubhouseBridge } from './bridge-script';
 
@@ -125,6 +129,55 @@ export function writeStrictClaudeMcpConfig(file: string, agentId: string, mcpPor
   return withInjectionLock(() => writeMcpConfig(file, JSON.stringify({ mcpServers }, null, 2), 0o600));
 }
 
+/** One private Claude MCP file per quick run. Its bridge identity travels in
+ * the process environment, and the run owns the entire file until it exits. */
+export function quickClaudeMcpConfig(agentId: string, servers: Record<string, McpServerDef>) {
+  const directory = agentScratchDir(agentId);
+  if (!directory) throw new Error('Could not assign a scratch directory for this quick agent.');
+  const file = path.join(directory, `mcp-${randomUUID()}.json`);
+  let owner: ScratchDirectory | undefined;
+  const cleanup = async () => {
+    const scratch = owner;
+    if (!scratch || !await sameScratchDirectory(scratch)) return;
+    try {
+      await fsp.unlink(file);
+      owner = undefined;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      owner = undefined;
+    }
+  };
+  const write = async (includeBridge: boolean) => {
+    if (includeBridge) validateBridgeScript();
+    assertRemoteManagementAuthority();
+    const root = path.dirname(directory);
+    // The base directory is Clubhouse-owned. Create its direct children one
+    // at a time so a replaced scratch root never receives a write.
+    if (!(await fsp.lstat(path.dirname(root))).isDirectory()) throw new Error('Could not verify Clubhouse scratch.');
+    for (const dir of [root, directory]) {
+      try { await fsp.mkdir(dir, { mode: 0o700 }); } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      }
+      if (dir === root && !await existingScratchRoot()) throw new Error('Could not verify Clubhouse scratch.');
+    }
+    const scratch = await existingScratchDirectory(agentId);
+    if (!scratch) throw new Error('Could not verify scratch for this quick agent.');
+    const mcpServers = {
+      ...Object.fromEntries(Object.entries(servers).map(([name, server]) =>
+        [name, pickFields(server, ['command', 'args', 'env_vars', 'type', 'url'])])),
+      ...(includeBridge && { clubhouse: { command: 'node', args: [getBridgeScriptPath()], env_vars: [...CLUBHOUSE_BRIDGE_ENV_VARS] } }),
+    };
+    const handle = await fsp.open(file, 'wx', 0o600);
+    owner = scratch;
+    try {
+      await handle.writeFile(JSON.stringify({ mcpServers }, null, 2));
+    } finally {
+      await handle.close();
+    }
+  };
+  return { file, write, cleanup };
+}
+
 async function injectClubhouseMcpImpl(
   cwd: string,
   agentId: string,
@@ -140,6 +193,8 @@ async function injectClubhouseMcpImpl(
 
   // Determine the MCP config file path
   const mcpConfigPath = path.join(cwd, conv.mcpConfigFile);
+  const checkPath = () => assertWorkspaceConfigPath(cwd, mcpConfigPath);
+  checkPath();
 
   // Antigravity's workspace file is merged as text, never re-serialized, and
   // its entry carries no fallback identity (#3793). A refusal throws
@@ -153,21 +208,22 @@ async function injectClubhouseMcpImpl(
   }
 
   if (conv.settingsFormat === 'toml') {
-    await injectTomlMcp(mcpConfigPath, agentId, serverDef);
+    await injectTomlMcp(mcpConfigPath, agentId, serverDef, checkPath);
   } else {
-    await injectJsonMcp(mcpConfigPath, agentId, serverDef);
+    await injectJsonMcp(mcpConfigPath, agentId, serverDef, checkPath);
   }
 }
 
-async function writeMcpConfig(mcpConfigPath: string, content: string, mode?: number): Promise<void> {
+async function writeMcpConfig(mcpConfigPath: string, content: string, mode?: number, checkPath?: () => void): Promise<void> {
+  const check = () => { assertRemoteManagementAuthority(); checkPath?.(); };
   const dir = path.dirname(mcpConfigPath);
   if (!(await pathExists(dir))) {
-    assertRemoteManagementAuthority();
+    check();
     await fsp.mkdir(dir, { recursive: true });
   }
   await replaceFile(mcpConfigPath, content, mode, {
-    prepare: async (): Promise<void> => { assertRemoteManagementAuthority(); },
-    check: assertRemoteManagementAuthority,
+    prepare: async () => check(),
+    check,
   });
 }
 
@@ -175,6 +231,7 @@ async function injectTomlMcp(
   mcpConfigPath: string,
   agentId: string,
   serverDef: McpServerDef,
+  checkPath: () => void,
 ): Promise<void> {
   // Read existing TOML content (if any)
   let existing = '';
@@ -188,7 +245,7 @@ async function injectTomlMcp(
   // included), and drop nonces an older Clubhouse left elsewhere in the file.
   const updated = injectMcpServerSection(scrubClubhouseNonceToml(existing), 'clubhouse', serverDef);
 
-  await writeMcpConfig(mcpConfigPath, updated);
+  await writeMcpConfig(mcpConfigPath, updated, undefined, checkPath);
 
   appLog('core:mcp', 'info', 'Injected Clubhouse MCP into TOML config', {
     meta: { agentId, configPath: mcpConfigPath },
@@ -199,6 +256,7 @@ async function injectJsonMcp(
   mcpConfigPath: string,
   agentId: string,
   serverDef: McpServerDef,
+  checkPath: () => void,
 ): Promise<void> {
   // Read existing config
   let config: Record<string, unknown> = {};
@@ -220,7 +278,7 @@ async function injectJsonMcp(
   const mcpServers = config.mcpServers as Record<string, McpServerDef>;
   mcpServers['clubhouse'] = serverDef;
 
-  await writeMcpConfig(mcpConfigPath, JSON.stringify(config, null, 2));
+  await writeMcpConfig(mcpConfigPath, JSON.stringify(config, null, 2), undefined, checkPath);
 
   appLog('core:mcp', 'info', 'Injected Clubhouse MCP into config', {
     meta: { agentId, configPath: mcpConfigPath },

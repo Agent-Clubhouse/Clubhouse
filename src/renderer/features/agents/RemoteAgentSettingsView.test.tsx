@@ -370,6 +370,22 @@ function policySettings(sandbox: string | null = 'read-only', approvalPolicy: st
   return { ...base, epoch: 'original-policy-epoch', executionPolicy: { version: 1, expectedState: 'a'.repeat(48), provider: 'codex-cli', runtime: 'chat', cliVersion: '0.163.0' },
     settings: { ...base.settings, sandbox: field(sandbox, editable), approvalPolicy: field(approvalPolicy, editable) } };
 }
+
+it('saves an MCP opt-out with its original host and paired review handle', async () => {
+  const base = settings();
+  const isolation = (value: boolean) => ({
+    ...base, epoch: 'isolation-epoch', mcpIsolation: { version: 1, expectedState: 'b'.repeat(48) },
+    settings: { ...base.settings, isolateMcps: { value, editable: 'always' } },
+  });
+  read.mockResolvedValueOnce(isolation(true)).mockResolvedValue(isolation(false));
+  show();
+  fireEvent.click(await screen.findByRole('switch', { name: 'Isolate MCPs' }));
+  await clickReadyButton('Save settings');
+  await screen.findByText('Saved on Studio. Values below were read back from that computer.');
+  expect(command).toHaveBeenCalledExactlyOnceWith('sat', {
+    type: 'agent.update', agentId: 'a1', isolateMcps: false, epoch: 'isolation-epoch', expectedState: 'b'.repeat(48),
+  });
+});
 describe('PHONE16 execution-policy fields', () => {
   it('hides policy controls for old hosts, even when legacy values are otherwise editable', async () => {
     read.mockResolvedValue(settings()); show(); await readyControl('Name');

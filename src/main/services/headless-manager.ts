@@ -117,7 +117,7 @@ export async function spawnHeadless(
   /** Main-private display observation of this particular created session, with no launch effect. */
   observeCreated?: (isCurrent: () => boolean) => void,
   /** Display fallback plus opt-in lifecycle and result requirements from the provider command. */
-  runSettings?: { provider: string; model?: string; effort?: string; processGroup?: boolean; requireSuccessfulResult?: boolean },
+  runSettings?: { provider: string; model?: string; effort?: string; processGroup?: boolean; requireSuccessfulResult?: boolean; onRunExit?: () => void },
 ): Promise<void> {
   const quickRun = knownQuickAgents().get(agentId);
   await validateSpawnCwd(cwd);
@@ -184,7 +184,7 @@ export async function spawnHeadless(
   emitTextModeNotification(agentId, outputKind);
   const finishStdout = setupStdoutHandler(proc, session, agentId, io);
   const finishStderr = setupStderrHandler(proc, session, agentId, io);
-  setupExitHandlers(proc, session, logStream, agentId, outputKind, io, finishStdout, finishStderr, detachParser);
+  setupExitHandlers(proc, session, logStream, agentId, outputKind, io, finishStdout, finishStderr, detachParser, runSettings?.onRunExit);
 }
 
 /** @internal — exported for testing only */
@@ -242,6 +242,7 @@ export function kill(agentId: string): void {
             .catch((error) => proc.emit('error', structuredTreeCleanupError(error)));
         } else if (proc.kill('SIGKILL') === false) throw new Error('Kill signal was not delivered');
       } catch (error) {
+        // telemetry-exempt: the warning below records this failed stop and the session stays available for retry.
         appLog('core:headless', 'warn', 'Failed to kill headless process', {
           meta: { agentId, error: error instanceof Error ? error.message : String(error) },
         });

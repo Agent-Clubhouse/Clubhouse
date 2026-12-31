@@ -45,6 +45,22 @@ describe('Codex hook directory cleanup', () => {
     await expect(fsp.stat(codexDir)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('leaves a hook file untouched if a quick run’s config directory becomes a symlink before cleanup', async () => {
+    const workspace = path.join(cwd, 'workspace');
+    const config = path.join(workspace, '.claude');
+    const file = path.join(config, 'settings.local.json');
+    const external = path.join(cwd, 'external');
+    await fsp.mkdir(config, { recursive: true });
+    await fsp.mkdir(external);
+    await snapshotFile('quick', file, workspace);
+    const original = JSON.stringify({ hooks: { Stop: [legacyGroup()] } });
+    await fsp.writeFile(path.join(external, 'settings.local.json'), original);
+    await fsp.rmdir(config);
+    await fsp.symlink(external, config, 'dir');
+    await restoreForAgent('quick');
+    expect(await fsp.readFile(path.join(external, 'settings.local.json'), 'utf-8')).toBe(original);
+  });
+
   it('keeps the user\'s hooks, settings and other files when stripping older entries', async () => {
     await fsp.mkdir(codexDir);
     const configPath = path.join(codexDir, 'config.toml');

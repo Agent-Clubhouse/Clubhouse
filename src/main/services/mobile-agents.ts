@@ -16,7 +16,7 @@ import { mobileHelperRoutingDetail } from './mobile-helper-routing';
 import { CONTEXT_WINDOW_APPLIES, type ContextWindowOptions } from '../../shared/context-window';
 import { contextWindowCheck, contextWindowOptionsFor } from './context-window';
 import type { DurableAgentConfig, DurableConfigUpdates, McpCatalogEntry, OrchestratorId, StartDurableCreationParams } from '../../shared/types';
-import { dispatcherNotHonored, type MobileAccess, type MobileAccessLevel, type MobileAgentCreate, type MobileAgentUpdate, type MobileContextWindow, type MobileSettingEditable } from '../../shared/mobile-control';
+import { dispatcherNotHonored, needsMobileSettingsReview, type MobileAccess, type MobileAccessLevel, type MobileAgentCreate, type MobileAgentUpdate, type MobileContextWindow, type MobileSettingEditable } from '../../shared/mobile-control';
 import {
   ACCESS_DESCRIPTIONS, ACCESS_LEVELS as AGENT_ACCESS_LEVELS, accessLabel, accessLevelsFor, startableAccess, type AccessLevel, type AccessRuntime,
 } from '../../shared/agent-access';
@@ -377,6 +377,7 @@ export async function buildAgentSettings(
   return {
     ...(routing && { routing }),
     ...(!dispatcher && policyRead && providerVerified && Boolean(providerDescriptor(orchestrator)?.independentExecutionPolicy) && { executionPolicy: { ...mobileExecutionPolicyFacts(config, orchestrator), resolved: mobileResolvedPolicy(config, project.path, orchestrator) } }),
+    ...(!dispatcher && policyRead && providerVerified && config.managed && { mcpIsolationFacts: mobileExecutionPolicyFacts(config, orchestrator) }),
     agentId: config.id,
     projectId: project.id,
     ...(dispatcher && { isDispatcher: true as const }),
@@ -732,8 +733,8 @@ export async function updateMobileAgent(
   assertAuthorized();
   const hadSession = !!config.lastSessionId;
   const previousChoice = config.contextWindow;
-  if (namesExecutionPolicy(command)) {
-    if (!policy) throw new MobileControlError('execution_policy_stale', 409);
+  if (needsMobileSettingsReview(command)) {
+    if (!policy) throw new MobileControlError('mcp_isolation_review_required', 409, 'rejected', 'Read the host settings again before turning off Isolate MCPs.');
     const runtimeMode = command.runtime === undefined ? config.runtimeMode : command.runtime === 'default' ? undefined : command.runtime;
     if (orchestrator !== policy.facts.provider) throw new MobileControlError('execution_policy_stale', 409);
     const checkedRuntime = () => {
@@ -744,7 +745,9 @@ export async function updateMobileAgent(
     const runtime = checkedRuntime();
     const validatePolicy = () => {
       if (checkedRuntime() !== runtime) throw new MobileControlError('execution_policy_stale', 409);
-      return policyUpdates(config, command, { ...policy.facts, ...mobileExecutionPolicyFacts(config, orchestrator), runtime });
+      return namesExecutionPolicy(command)
+        ? policyUpdates(config, command, { ...policy.facts, ...mobileExecutionPolicyFacts(config, orchestrator), runtime })
+        : {};
     };
     Object.assign(updates, validatePolicy());
     let acceptedSnapshot: Readonly<DurableAgentConfig> | undefined;
@@ -792,6 +795,7 @@ export async function updateMobileAgent(
       for (const axis of ['sandbox', 'approvalPolicy'] as const) {
         if (command[axis] !== undefined && (saved[axis] ?? null) !== command[axis]) throw new Error('Saved execution policy could not be confirmed.');
       }
+      if (command.isolateMcps !== undefined && saved.isolateMcps !== command.isolateMcps) throw new Error('Saved MCP isolation could not be confirmed.');
       return { ...await buildAgentSettings(project, saved, live), ...sessionReset(command, hadSession, saved), ...contextWindowReset(previousChoice, saved, command) };
     } catch (error) {
       // Cache acceptance may precede a failed disk flush or reply. Never call it an unapplied refusal.

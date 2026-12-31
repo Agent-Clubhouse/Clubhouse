@@ -104,6 +104,38 @@ describe('managed MCP isolation', () => {
     await expect(buildMcpIsolation('codex-cli', opts())).rejects.toThrow(/^Could not verify Codex MCP configuration for Isolate MCPs\./);
   });
 
+  it('refuses symlinked files and config directories in the user and workspace inventories', async () => {
+    const target = await write('outside/config.toml', '[mcp_servers.private]\ncommand="fixture"');
+    const userConfig = path.join(root, '.codex');
+    await fs.mkdir(userConfig);
+    await fs.symlink(target, path.join(userConfig, 'config.toml'));
+    await expect(buildMcpIsolation('codex-cli', opts())).rejects.toThrow('without symbolic links');
+
+    await write('outside/mcp.json', '{"mcpServers":{"personal":{}}}');
+    await fs.symlink(path.dirname(target), path.join(cwd, '.github'), 'dir');
+    await expect(buildMcpIsolation('copilot-cli', opts())).rejects.toThrow('without symbolic links');
+  });
+
+  it('refuses oversized config, aggregate inventories and argv without echoing private data', async () => {
+    const makeEntries = (count: number, prefix: string) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`${prefix}${i}`, {}]));
+    await write('.copilot/mcp-config.json', ' '.repeat(256 * 1024) + '{}');
+    await expect(buildMcpIsolation('copilot-cli', opts())).rejects.toThrow('256 KiB');
+    await write('.copilot/mcp-config.json', JSON.stringify({ mcpServers: makeEntries(129, 'user') }));
+    await expect(buildMcpIsolation('copilot-cli', opts())).rejects.toThrow('128 server names');
+    await write('.copilot/mcp-config.json', JSON.stringify({ mcpServers: makeEntries(80, 'user') }));
+    await write('project/.mcp.json', JSON.stringify(makeEntries(80, 'workspace')));
+    await expect(buildMcpIsolation('copilot-cli', opts())).rejects.toThrow('128 server names');
+    await write('.codex/config.toml', `[mcp_servers.${'name'.repeat(6400)}]\ncommand="fixture"`);
+    await expect(buildMcpIsolation('codex-cli', opts())).rejects.toThrow('launch argument limit');
+  });
+
+  it('reads valid workspace JSONC and refuses malformed JSONC', async () => {
+    await write('project/.github/mcp.json', '{ /* comment */ "mcpServers": { "project": {}, // comment\n }, }');
+    expect((await buildMcpIsolation('copilot-cli', opts())).copilotDisabledMcpServers).toContain('project');
+    await write('project/.github/mcp.json', '{ "mcpServers": { /* unclosed');
+    await expect(buildMcpIsolation('copilot-cli', opts())).rejects.toThrow('valid config files');
+  });
+
   it('surfaces Antigravity’s provider limitation without changing its config or environment', async () => {
     expect(await buildMcpIsolation(ANTIGRAVITY_PROVIDER_ID, opts())).toEqual({
       env: {}, extraArgs: [], limitationNote: ANTIGRAVITY_MCP_ISOLATION_NOTE,

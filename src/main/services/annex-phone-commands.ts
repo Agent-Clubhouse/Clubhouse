@@ -6,7 +6,7 @@ import * as path from 'path';
 import { parseAgentAddress, routeOf } from '../../shared/agent-address';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { IPC } from '../../shared/ipc-channels';
-import type { AnnexAgentUpdate, MobileCommand } from '../../shared/mobile-control';
+import { needsMobileSettingsReview, type AnnexAgentUpdate, type MobileCommand } from '../../shared/mobile-control';
 import type { DurableAgentConfig, Project } from '../../shared/types';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import * as agentConfig from './agent-config';
@@ -38,7 +38,7 @@ import {
   setDispatcherModelsFromPhone,
   updateDispatcherFromPhone,
 } from './mobile-dispatcher-settings';
-import { mobileExecutionPolicies, namesExecutionPolicy } from './mobile-execution-policy';
+import { mobileExecutionPolicies } from './mobile-execution-policy';
 import { runGrantCommand } from './mobile-grant-requests';
 import { runMobileGroupCreate } from './mobile-group-create';
 import { runMobileHandoff } from './mobile-handoffs';
@@ -171,7 +171,7 @@ export function createPhoneCommands({
     assertAuthorized();
     // Settings > Dispatcher's rules for the Dispatcher, the Settings card's for every other agent.
     const updateAgent = durable.project.id === DISPATCHER_PROJECT_ID ? updateMobileDispatcher : updateMobileAgent;
-    const policy = namesExecutionPolicy(command) ? mobileExecutionPolicies.take(command.expectedState, durable.project, durable.config, executionPolicyOwner(principal, command.epoch)) : undefined;
+    const policy = needsMobileSettingsReview(command) ? mobileExecutionPolicies.take(command.expectedState, durable.project, durable.config, executionPolicyOwner(principal, command.epoch)) : undefined;
     let updated: Awaited<ReturnType<typeof updateMobileAgent>>;
     try {
       updated = await updateAgent({ id: durable.project.id, path: durable.project.path }, durable.config, command,

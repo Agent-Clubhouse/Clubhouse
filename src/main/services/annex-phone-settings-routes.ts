@@ -87,11 +87,12 @@ export function createPhoneSettingsRoutes({
         buildAgentDetails(project, selected, { dispatcher }),
       ]);
       readCurrent();
-      const { executionPolicy: policyFacts, ...baseSettings } = settings;
+      const { executionPolicy: policyFacts, mcpIsolationFacts, ...baseSettings } = settings;
+      const reviewFacts = policyFacts ?? mcpIsolationFacts;
       let expectedState: string | undefined;
-      if (policyFacts) {
+      if (reviewFacts) {
         try {
-          expectedState = await mobileExecutionPolicies.issue(project, selected, policyFacts,
+          expectedState = await mobileExecutionPolicies.issue(project, selected, reviewFacts,
             executionPolicyOwner(principal!, epoch), current, principal!.toLowerCase());
         } catch (error) {
           // Optional edit-handle admission must not disable the existing settings read.
@@ -101,9 +102,13 @@ export function createPhoneSettingsRoutes({
       }
       readCurrent();
       const body = { version: 1, epoch, ...baseSettings, options, details };
-      if (policyFacts && expectedState) {
+      if (expectedState) {
         // A one-use handle is never kept, versioned or compressed: a whole answer each time, under the `no-store` set above.
-        sendJson(ctx.res, 200, { ...body, executionPolicy: { ...policyFacts, expectedState } });
+        sendJson(ctx.res, 200, {
+          ...body,
+          ...(policyFacts && { executionPolicy: { ...policyFacts, expectedState } }),
+          ...(mcpIsolationFacts && { mcpIsolation: { version: 1, expectedState } }),
+        });
         return;
       }
       sendConditionalJson(ctx, caller.waiting, body);

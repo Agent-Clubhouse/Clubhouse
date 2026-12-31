@@ -162,6 +162,7 @@ import * as setupProjects from '../../project-store';
 import { dropCallApprovalsFor, listGrantRequests, takeGrantRequest, _resetGrantRequestsForTesting } from '../../grant-requests';
 import { resolveOrchestrator } from '../../agent-system';
 import { describeDeleteCall } from './managed-tools';
+import { registerAppearanceTools } from './appearance-tools';
 import { _resetDispatcherBootstrapForTesting } from '../dispatcher-bootstrap';
 import { getOrchestrationPolicy, setOrchestrationPolicy } from '../../orchestration-policy';
 
@@ -2071,6 +2072,78 @@ describe('template pushes respect per-consumer configuration approval (#3480)', 
     await updateAgentGrantChanges('dispatcher', () => undefined);
     agentRegistry.untrack('dispatcher');
     _resetGrantRequestsForTesting();
+  });
+
+  it('requires separate one-use human approvals to save an Off template and create an agent from it under Allow grants', async () => {
+    grantMock.granted = true;
+    const save = { name: `Opt-out ${path.basename(state.base)}`, settings: { isolateMcps: false } };
+    expect((await call('save_agent_template', save)).content[0].text).toContain('Needs you');
+    expect(listGrantRequests()).toMatchObject([{ agentId: 'dispatcher', argumentsText: expect.stringContaining('"isolateMcps": false') }]);
+    expect((await managedAgents().listTemplates()).some((template) => template.name === save.name)).toBe(false);
+    approve();
+    const template = (await call('save_agent_template', save)).json;
+    expect(template.settings.isolateMcps).toBe(false);
+    const create = { project: 'Clubhouse', name: 'personal-assistant', templateId: template.id };
+    expect((await call('create_managed_agent', create)).json.status).toBe('needs_approval');
+    expect(listGrantRequests()).toMatchObject([{ agentId: 'dispatcher', argumentsText: expect.stringContaining('"isolateMcps": false') }]);
+    expect(state.agents.size).toBe(0);
+    approve();
+    const made = await call('create_managed_agent', create);
+    expect(made.isError, made.content[0].text).toBeFalsy();
+    expect(state.agents.get(made.json.id)?.isolateMcps).toBe(false);
+    expect((await call('create_managed_agent', create)).json.status).toBe('needs_approval');
+  });
+
+  it('pins template isolation On before a later setup read could substitute Off', async () => {
+    grantMock.granted = true;
+    const { args } = await fixture();
+    const service = managedAgents();
+    const read = service.setupFromTemplate.bind(service);
+    const race = vi.spyOn(service, 'setupFromTemplate').mockImplementationOnce(async (id) => {
+      const setup = await read(id);
+      return { ...setup, settings: { ...setup.settings, isolateMcps: false } };
+    });
+    try {
+      const made = await call('create_managed_agent', { project: 'Clubhouse', name: 'pinned-on', templateId: args.id });
+      expect(made.isError, made.content[0].text).toBeFalsy();
+      expect(state.agents.get(made.json.id)?.isolateMcps).toBe(true);
+      expect(listGrantRequests()).toEqual([]);
+    } finally { race.mockRestore(); }
+  });
+
+  it('keeps both a connected consumer and its template isolated until the Off push is approved', async () => {
+    grantMock.granted = true;
+    const { agent, args } = await fixture({ isolateMcps: true });
+    agent.orchestration = { connectToDispatcher: true };
+    const input = await confirmed({ ...args, settings: { isolateMcps: false } });
+    expect((await call('push_agent_template', input)).content[0].text).toContain('Needs you');
+    const requests = listGrantRequests();
+    expect(requests).toMatchObject([{ agentId: 'dispatcher', argumentsText: expect.stringContaining('"isolateMcps": false') }]);
+    expect(requests[0].argumentsText).toContain(agent.id);
+    expect(agent.isolateMcps).toBe(true);
+    expect((await managedAgents().getTemplate(args.id)).settings.isolateMcps).toBe(true);
+    approve();
+    const applied = await call('push_agent_template', input);
+    expect(applied.json).toMatchObject({ applied: 1, failed: [] });
+    expect(agent.isolateMcps).toBe(false);
+    expect((await managedAgents().getTemplate(args.id)).settings.isolateMcps).toBe(false);
+  });
+
+  it('requires fresh human approval before an allowed agent can turn off its own isolation', async () => {
+    grantMock.granted = true;
+    registerAppearanceTools();
+    const agent = managedAgent('self-change', {});
+    agentRegistry.register(agent.id, { projectPath: '/proj', orchestrator: 'claude-code', runtime: 'chat' });
+    try {
+      const args = { isolateMcps: false };
+      expect((await call('update_agent', args, agent.id)).content[0].text).toContain('Needs you');
+      const request = listGrantRequests().find(({ agentId }) => agentId === agent.id)!;
+      expect(request.argumentsText).toContain('"isolateMcps": false');
+      expect(agent.isolateMcps).toBeUndefined();
+      takeGrantRequest(request.requestId, true);
+      expect((await call('update_agent', args, agent.id)).json).toMatchObject({ agent: { isolateMcps: false } });
+      expect(agent.isolateMcps).toBe(false);
+    } finally { agentRegistry.untrack(agent.id); }
   });
 
   it.each([

@@ -1241,6 +1241,20 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
     expect(driver.sessions).toHaveLength(0);
   });
 
+  it.each([true, false])('requires a ready bridge for a managed chat when Isolate MCPs is %s', async (isolateMcps) => {
+    const driver = new FakeChatDriver();
+    registerChatDriver(driver);
+    vi.mocked(waitMcpBridgeReady).mockResolvedValueOnce(0);
+    const launched = tryStartChatAgent(params, provider, undefined, { managed: {}, isolateMcps } as DurableAgentConfig);
+    if (isolateMcps) {
+      await expect(launched).rejects.toMatchObject({ code: 'managed_mcp_unavailable' });
+      expect(driver.sessions).toHaveLength(0);
+    } else {
+      await expect(launched).resolves.toBe('chat');
+      expect(driver.last.startOptions?.mcpServers).not.toHaveProperty('clubhouse');
+    }
+  });
+
   it('with a bridge, the agent gets the bridge\'s port over one from its base env (#2620)', async () => {
     const driver = new FakeChatDriver();
     registerChatDriver(driver);

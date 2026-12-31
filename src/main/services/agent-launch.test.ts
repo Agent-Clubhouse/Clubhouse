@@ -1,4 +1,6 @@
 import * as path from 'node:path';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC } from '../../shared/ipc-channels';
 import { AgentLaunch } from './agent-launch';
@@ -11,6 +13,7 @@ import { createGroupWakeRegistrationFence } from './group-wake-registration';
 // Keep AgentStart, policy resolution, provider descriptors and launch argument construction real.
 // Stop at the host boundaries so no case opens a process, writes settings or connects to MCP.
 const host = vi.hoisted(() => ({
+  scratchBase: '',
   read: vi.fn(), initialize: vi.fn(), update: vi.fn(), shell: vi.fn(), resolve: vi.fn(), available: vi.fn(),
   register: vi.fn(), get: vi.fn(), untrack: vi.fn(), cap: vi.fn(), nonce: vi.fn(), running: vi.fn(), runtime: vi.fn(),
   chat: vi.fn(), terminal: vi.fn(), headless: vi.fn(), build: vi.fn(), mode: vi.fn(), exit: vi.fn(), awake: vi.fn(),
@@ -33,7 +36,7 @@ vi.mock('../telemetry/feature-events', () => ({ durableAgentAutoSwitched: vi.fn(
 vi.mock('../telemetry/session-telemetry', () => ({ recordResumeOutcome: vi.fn() }));
 vi.mock('../telemetry/spawn-telemetry', () => ({ recordChatStart: vi.fn() }));
 vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: host.broadcast }));
-vi.mock('../util/shell', () => ({ waitForShellEnvironment: host.shell }));
+vi.mock('../util/shell', () => ({ waitForShellEnvironment: host.shell, getShellEnvironment: () => ({}) }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./log-failure', () => ({ logFailure: vi.fn() }));
 vi.mock('./agent-config', () => ({
@@ -74,7 +77,13 @@ vi.mock('./clubhouse-mcp/dispatcher-gate', () => ({
   syncDispatcherGate: host.dispatcherGate, isTrackedDispatcherChat: host.tracked, isDispatcherAgent: () => false,
 }));
 vi.mock('./clubhouse-mcp/mcp-call-gate', () => ({ setMcpCaller: host.caller, setMcpCallerQuick: host.quickCaller }));
-vi.mock('./clubhouse-mcp/injection', () => ({
+vi.mock('./base-dir', () => ({ getBaseDirPath: () => host.scratchBase }));
+vi.mock('./clubhouse-mcp/bridge-script', async (original) => ({
+  ...await original<typeof import('./clubhouse-mcp/bridge-script')>(),
+  getBridgeScriptPath: () => path.join(host.scratchBase, 'bridge.js'),
+}));
+vi.mock('./clubhouse-mcp/injection', async (original) => ({
+  ...await original<typeof import('./clubhouse-mcp/injection')>(),
   injectClubhouseMcp: host.inject, buildClubhouseMcpDef: (port: number) => ({ port }),
 }));
 vi.mock('./clubhouse-mcp/tools/helper-tools', () => ({ rerouteAutoHelperOnWake: host.reroute, settleAutoHelperWake: host.settle }));
@@ -130,7 +139,7 @@ const quick = { kind: 'quick' } as const;
 function provider(cli: string) {
   return {
     id: cli, displayName: cli, checkAvailability: host.available,
-    conventions: { settingsFormat: cli === codex ? 'toml' : 'json', mcpConfigFile: '.mcp.json' },
+    conventions: { settingsFormat: cli === codex ? 'toml' : 'json', configDir: '.config', localSettingsFile: 'settings', mcpConfigFile: '.mcp.json' },
     getCapabilities: () => ({}), getDefaultPermissions: () => ['Read', 'Edit', 'Bash'],
     buildHeadlessCommand: host.build, buildMcpArgs: host.mcpArgs,
     nativeSubagentsOffArgs: () => ['--no-children'], desktopControlOffArgs: () => ['--no-desktop'],
@@ -726,7 +735,7 @@ describe('quick runtime boundaries', () => {
 
   it('snapshots JSON before MCP injection and releases bindings and files only at exit', async () => {
     await launch({ ...quick, headless: true, orchestrator: 'claude-code' });
-    expect(host.snapshot).toHaveBeenCalledWith(id, path.join(cwd, '.mcp.json'));
+    expect(host.snapshot).toHaveBeenCalledWith(id, path.join(cwd, '.mcp.json'), cwd);
     expect(host.snapshot).toHaveBeenCalledBefore(host.inject);
     expect(host.inject).toHaveBeenCalledBefore(host.headless);
     expect(host.restore).not.toHaveBeenCalled();
@@ -736,6 +745,64 @@ describe('quick runtime boundaries', () => {
     expect(host.unbind).toHaveBeenCalledWith(id);
     expect(host.untrack).toHaveBeenCalledWith(id);
     expect(host.takeKill).toHaveBeenCalledTimes(2);
+  });
+
+  describe('managed quick Claude MCP files', () => {
+    const managedTemplate = { id: 'template', agentName: 'Quick' };
+    beforeEach(async () => {
+      host.scratchBase = await fs.mkdtemp(path.join(process.env.CLUBHOUSE_SCRATCH_DIR ?? os.tmpdir(), 'quick-claude-'));
+      await fs.writeFile(path.join(host.scratchBase, 'bridge.js'), '');
+      host.template.mockResolvedValue({
+        isolateMcps: true, instructions: '', servers: { docs: { command: 'docs', env_vars: ['DOCS_KEY'], env: { DOCS_KEY: 'fixture-secret' } } },
+      });
+    });
+    afterEach(async () => {
+      await fs.rm(host.scratchBase, { recursive: true, force: true });
+      host.scratchBase = '';
+    });
+
+    it.each(['exit', 'failure', 'cancellation'] as const)('unlinks the whole run-owned MCP file on %s', async (outcome) => {
+      const failure = new Error(outcome);
+      const beforeCreate = () => { if (outcome === 'cancellation') throw failure; };
+      let file = '';
+      host.headless.mockImplementationOnce(async (_id, _cwd, _binary, args: string[], _env, _kind, onExit, _prefix, _normalize, fence, _observe, runSettings) => {
+        file = args[args.indexOf('--mcp-config') + 1];
+        expect(path.dirname(file)).toBe(agentScratchDir(id));
+        expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+        const content = await fs.readFile(file, 'utf8');
+        expect(content).not.toContain('fixture-secret');
+        expect(JSON.parse(content).mcpServers).toEqual({
+          docs: { command: 'docs', env_vars: ['DOCS_KEY'] },
+          clubhouse: { command: 'node', args: [path.join(host.scratchBase, 'bridge.js')], env_vars: ['CLUBHOUSE_AGENT_ID', 'CLUBHOUSE_HOOK_NONCE', 'CLUBHOUSE_MCP_PORT'] },
+        });
+        fence();
+        if (outcome === 'failure') throw failure;
+        runSettings.onRunExit();
+        onExit(id);
+      });
+      const started = launch({ ...quick, headless: true, orchestrator: 'claude-code', managedTemplate, beforeCreate });
+      if (outcome === 'exit') await started;
+      else await expect(started).rejects.toBe(failure);
+      expect(file).toMatch(/mcp-[\w-]+\.json$/);
+      await vi.waitFor(() => expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' }));
+      expect(host.snapshot).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])('requires a ready bridge in headless mode when Isolate MCPs is %s', async (isolateMcps) => {
+      host.template.mockResolvedValue({ isolateMcps, instructions: '', servers: {} });
+      host.bridge.mockResolvedValue(0);
+      const started = launch({ ...quick, headless: true, orchestrator: 'claude-code', managedTemplate });
+      if (isolateMcps) {
+        await expect(started).rejects.toThrow('managed_mcp_unavailable');
+        expect(host.headless).not.toHaveBeenCalled();
+      } else {
+        await started;
+        expect(host.headless).toHaveBeenCalledOnce();
+        const options = host.headless.mock.calls[0][11];
+        options.onRunExit();
+        host.headless.mock.calls[0][6](id);
+      }
+    });
   });
 
   it('rechecks shutdown after command preparation', async () => {

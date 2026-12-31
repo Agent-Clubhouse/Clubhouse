@@ -6,6 +6,8 @@ Epic: #2819. Sub-issues: #2893 (New agent), #2894 (parts library), #2895 (builde
 
 **Isolate MCPs** starts on for managed agents, helpers and quick runs from managed templates. Existing managed records that omit `isolateMcps` pick up isolation the next time they start. Every built-in managed template sets it to On. Turn it off in agent settings or on a custom template to let the CLI load its personal connectors and ambient MCPs. A running durable agent shows **Setup changed** until its next start. Template pushes list the change as **Isolate MCPs** with **On** and **Off** values. Plain agents follow their CLI's settings.
 
+Agent-initiated opt-outs ask for human approval even when the caller's ordinary create, configure or template grants are set to Allow. A helper start awaiting approval shows **Isolate MCPs: Off** when its template opts out. A paired settings edit that turns isolation off uses a fresh host settings read tied to the original human pairing. Existing Clubhouse Go commands for other settings keep their wire format.
+
 Personal and account connectors include Quicken, Wallet, Microsoft 365 (Outlook and SharePoint), Thumbtack, Uber Eats, Redfin, Seats.aero, Agora, and browser or computer use. Ambient MCPs can also provide docs and dev tooling, such as Claude Docs, Playwright and Azure DevOps. Attach the dev MCPs you need to the managed setup. The Clubhouse bridge and explicitly attached MCPs are passed separately on supported launches. Opt out when the workflow needs the CLI's own plugins or account connectors. The app applies launch flags, environment overrides or SDK settings and reads user MCP configuration without rewriting it.
 
 | Provider tested | Per-launch behavior | Live verification |
@@ -16,6 +18,10 @@ Personal and account connectors include Quicken, Wallet, Microsoft 365 (Outlook 
 | Antigravity CLI 1.6.7 | **Provider limitation.** User and workspace MCPs still load. The agent shows a notice at launch. An alternate Gemini directory also changes where user state is read. | In scratch HOME, `agy mcp list` showed `unmanaged_fixture`. Session `--settings` rejected `mcpServers` and `disabledMcpServers`. ACP initialized the global fixture both by default and with `--include-default-customizations=false`. `--gemini-dir` suppressed the fixture with a new state directory, but the scratch ACP returned authentication required (`-32000`) before managed MCP delivery. There is no verified session-only isolation flag that preserves sign-in and the managed MCPs. |
 
 Provider references [Claude Code CLI](https://code.claude.com/docs/en/cli-reference), [Codex configuration](https://developers.openai.com/codex/config-basic/), [Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference), [Copilot SDK MCP](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/mcp), [Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/) and [Antigravity MCP](https://antigravity.google/docs/mcp/).
+
+Claude Code still enforces enterprise MCP allowlists and denylists. A valid exclusive `managed-mcp.json` causes Claude to refuse strict MCP startup. Claude can also load the built-in `claude-artifacts` server under strict MCP config when Artifacts is enabled. [Claude managed MCP documentation](https://code.claude.com/docs/en/managed-mcp)
+
+Codex inventory covers the regular system, user and workspace config files using the default Git root boundary. Active non-default profiles, cloud defaults, custom project root markers and custom launch wrappers can supply configuration outside those files. Clubhouse refuses unreadable, malformed, symlinked or oversized Codex and Copilot MCP inventories. With isolation on, a launch requires a ready Clubhouse MCP bridge. [Codex advanced configuration](https://developers.openai.com/codex/config-advanced/)
 
 ## Model
 

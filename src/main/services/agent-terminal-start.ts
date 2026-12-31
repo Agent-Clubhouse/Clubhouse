@@ -16,7 +16,7 @@ import { getShellEnvironment } from '../util/shell';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { getDurableConfig } from './agent-config';
 import { assertDispatcherCanStart, helperMcpError, unverifiedPolicyError } from './agent-launch-checks';
-import { agentSpawnEnv, expandHome, mcpLaunchArgs, quickClaudeMcpConfigPath, refuseAntigravityMcpCollisions, wrapLaunch } from './agent-launch-command';
+import { agentSpawnEnv, expandHome, mcpLaunchArgs, refuseAntigravityMcpCollisions, wrapLaunch } from './agent-launch-command';
 import { agentRegistry, untrackAgent } from './agent-registry';
 import { isAgentRunning } from './agent-running';
 import { recordSleep, sleepInfoForExit, takeKillRequest, terminalStartFailure } from './agent-runtime/sleep-reason';
@@ -27,7 +27,7 @@ import { recordBreadcrumb } from './breadcrumbs';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { getCurrentAgentConnection, waitReady as waitMcpBridgeReady } from './clubhouse-mcp/bridge-server';
 import { onAgentMcpConnected } from './clubhouse-mcp/connection-events';
-import { injectClubhouseMcp, writeStrictClaudeMcpConfig } from './clubhouse-mcp/injection';
+import { injectClubhouseMcp, quickClaudeMcpConfig, writeStrictClaudeMcpConfig } from './clubhouse-mcp/injection';
 import * as configPipeline from './config-pipeline';
 import { captureFederationInputs, prepareFederationInputs } from './dispatcher-federation-context';
 import { activateLocalCausalInput } from './dispatcher-federation-local-work';
@@ -45,6 +45,7 @@ import { noteProviderRecovery } from './provider-recovery';
 import * as ptyManager from './pty-manager';
 import { assertRemoteManagementAuthority, outsideRemoteManagementCall } from './remote-management-authority';
 import { trackSessionCapture } from './session-capture-barrier';
+import { assertWorkspaceConfigPath, UnsafeWorkspaceConfigError } from './workspace-config-path';
 
 /**
  * A managed agent starting in the terminal: its MCP servers whose variables
@@ -106,13 +107,7 @@ export async function spawnPtyAgent(
   const nonce = randomUUID();
   agentRegistry.setNonce(params.agentId, nonce);
 
-  // Snapshot hooks config before writing so we can restore on exit
   const hookConfigPath = configPipeline.getHooksConfigPath(provider, params.cwd);
-  // Hooks that go in as launch flags (Codex) leave no file to restore, and a
-  // snapshot would put back the old entries writeHooksConfig strips.
-  if (hookConfigPath && !(isHookCapable(provider) && provider.buildHookArgs)) {
-    await configPipeline.snapshotFile(params.agentId, hookConfigPath);
-  }
 
   // Snapshot MCP config before injection so we can restore on exit.
   // The Clubhouse MCP always runs, so every agent gets the bridge.
@@ -131,10 +126,13 @@ export async function spawnPtyAgent(
   // Codex asks the user to trust (#1728).
   const isolateMcps = quickManaged?.isolateMcps ?? effectiveIsolateMcps(durableConfig);
   const explicitClaude = providerDescriptor(provider.id)?.mcpIsolation === 'strict_config' && (isolateMcps || !!quickManaged);
-  const mcpJsonPath = explicitClaude && quickManaged
-    ? quickClaudeMcpConfigPath(params.agentId)
-    : path.join(params.cwd, provider.conventions.mcpConfigFile || '.mcp.json');
-  const injectMcpFile = provider.conventions.settingsFormat !== 'toml';
+  const runMcp = explicitClaude && quickManaged ? quickClaudeMcpConfig(params.agentId, quickManaged.servers) : undefined;
+  const mcpJsonPath = runMcp?.file ?? path.join(params.cwd, provider.conventions.mcpConfigFile || '.mcp.json');
+  const injectMcpFile = !runMcp && provider.conventions.settingsFormat !== 'toml';
+  if (params.kind === 'quick') {
+    if (hookConfigPath) assertWorkspaceConfigPath(params.cwd, hookConfigPath);
+    if (injectMcpFile) assertWorkspaceConfigPath(params.cwd, mcpJsonPath);
+  }
   const projectServers = quickManaged?.servers ?? (provider.buildMcpArgs || explicitClaude
     ? await (await import('./agent-mcp-servers')).resolveProjectMcpServers(params.projectPath, durableConfig ?? undefined, (message) => {
       broadcastToAllWindows(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, params.agentId, message);
@@ -148,15 +146,15 @@ export async function spawnPtyAgent(
     mcpConfigPath: mcpJsonPath,
   });
   if (providerDescriptor(provider.id)?.managedMcpMergeModel === 'shared_user_file') {
-    await refuseAntigravityMcpCollisions(params.projectPath, durableConfig, quickManaged).catch(async (err) => {
-      // Release the hooks snapshot taken above without a cleanup write: nothing was written yet.
-      if (hookConfigPath) await configPipeline.preserveUnchangedSnapshot(hookConfigPath);
-      await configPipeline.restoreForAgent(params.agentId);
-      throw err;
-    });
+    await refuseAntigravityMcpCollisions(params.projectPath, durableConfig, quickManaged);
+  }
+  // Hooks passed as launch flags leave no file to restore.
+  const quickWorkspace = params.kind === 'quick' ? [params.cwd] as const : [] as const;
+  if (hookConfigPath && !(isHookCapable(provider) && provider.buildHookArgs)) {
+    await configPipeline.snapshotFile(params.agentId, hookConfigPath, ...quickWorkspace);
   }
   if (injectMcpFile) {
-    await configPipeline.snapshotFile(params.agentId, mcpJsonPath);
+    await configPipeline.snapshotFile(params.agentId, mcpJsonPath, ...quickWorkspace);
   }
 
   // Resolve the free-agent permission mode (auto vs skip-all) from settings,
@@ -169,8 +167,9 @@ export async function spawnPtyAgent(
   // connected before exiting with an error, never started (#4619).
   let bridgeOffered = false;
   let hookArgs: string[] = [];
-  const [, , spawnCmd] = await tel.step('clubhouse.agent.prepare_pty', () => Promise.all([
-    waitHookServerReady().then((port) => tel.step('clubhouse.hooks.configure', async () => {
+  const strictManagedMcp = isolateMcps || !!(durableConfig?.providerTransition || (params.strictManagedDelivery && durableConfig?.managed));
+  const [hooks, bridge, command] = await tel.step('clubhouse.agent.prepare_pty', () => Promise.allSettled([
+    Promise.resolve().then(waitHookServerReady).then((port) => tel.step('clubhouse.hooks.configure', async () => {
       // Inject Clubhouse hooks only when the provider supports them AND the
       // user has opted this orchestrator into the hook server (app-level).
       // Default: on for Claude Code, off for every other orchestrator.
@@ -179,27 +178,29 @@ export async function spawnPtyAgent(
       if (durableConfig?.clubhouseFeatures !== false && isHookCapable(provider) && orchestratorSettings.isHookServerEnabled(provider.id)) {
         facts.hooksEnabled = true;
         const hookUrl = `http://127.0.0.1:${port}/hook`;
+        if (params.kind === 'quick' && hookConfigPath) assertWorkspaceConfigPath(params.cwd, hookConfigPath);
         await provider.writeHooksConfig(params.cwd, hookUrl);
         hookArgs = provider.buildHookArgs?.(hookUrl) ?? [];
       }
     })),
-    waitMcpBridgeReady().then((port) => tel.step('clubhouse.mcp.inject', async () => {
+    Promise.resolve().then(waitMcpBridgeReady).then((port) => tel.step('clubhouse.mcp.inject', async () => {
       mcpPort = port;
+      if (strictManagedMcp && port <= 0) throw new MobileControlError('managed_mcp_unavailable');
       if (explicitClaude) {
-        if (port <= 0) throw new MobileControlError('managed_mcp_unavailable');
-        await writeStrictClaudeMcpConfig(mcpJsonPath, params.agentId, port, projectServers ?? {});
+        if (!runMcp) await writeStrictClaudeMcpConfig(mcpJsonPath, params.agentId, port, projectServers ?? {});
       } else if (injectMcpFile) {
         await injectClubhouseMcp(params.cwd, params.agentId, port, provider.conventions);
       }
       bridgeOffered = port > 0;
     })).catch((err) => {
       // Antigravity refused its config (#3793): launching would run an unintended MCP setup.
-      if (explicitClaude || err instanceof AntigravityMcpConfigError) throw err;
+      if (err instanceof AntigravityMcpConfigError || err instanceof UnsafeWorkspaceConfigError || err instanceof MobileControlError) throw err;
+      if (strictManagedMcp) throw new MobileControlError('managed_mcp_unavailable');
       // A helper without the bridge couldn't report to its parent, so it doesn't start (#2610).
       if (durableConfig?.parentAgentId) throw helperMcpError(err);
       logFailure('core:mcp', 'MCP bridge injection skipped', err, { agentId: params.agentId });
     }),
-    tel.step('clubhouse.provider.build_command', () => provider.buildSpawnCommand({
+    Promise.resolve().then(() => tel.step('clubhouse.provider.build_command', () => provider.buildSpawnCommand({
       ...pickFields(params, ['agentId', 'cwd', 'model', 'contextWindow', 'effort', 'mission', 'systemPrompt', 'freeAgentMode',
         'access', 'sandbox', 'approvalPolicy', 'resume', 'sessionId', 'agentFile']),
       allowedTools,
@@ -209,8 +210,15 @@ export async function spawnPtyAgent(
       interactive: params.kind === 'durable' || !!params.interactive,
       ...(isDispatcherPath(params.projectPath) && { noDesktopControl: true }),
       ...(params.nativeSubagentsOff && { noNativeSubagents: true }),
-    })),
+    }))),
   ]));
+  if (hooks.status === 'rejected' || bridge.status === 'rejected' || command.status === 'rejected') {
+    await configPipeline.restoreForAgent(params.agentId);
+    if (bridge.status === 'rejected') throw bridge.reason;
+    if (hooks.status === 'rejected') throw hooks.reason;
+    if (command.status === 'rejected') throw command.reason;
+  }
+  const spawnCmd = command.value;
 
   // Inject MCP args for providers that need CLI-based MCP config (e.g. Copilot CLI)
   let { binary, args } = spawnCmd;
@@ -218,8 +226,6 @@ export async function spawnPtyAgent(
   // Every agent gets the bridge (the Clubhouse MCP always runs) and its MCP
   // servers: the project's, a managed agent's setup (#2896), or a quick agent's
   // template servers in place of the project's (D25).
-  const strictManagedMcp = !!(durableConfig?.providerTransition || (params.strictManagedDelivery && durableConfig?.managed));
-  if (strictManagedMcp && mcpPort <= 0) throw new MobileControlError('managed_mcp_unavailable');
   const mcpConfigArgs = explicitClaude && !isolateMcps ? ['--mcp-config', mcpJsonPath] : [];
   args = [...isolation.extraArgs, ...mcpConfigArgs, ...args];
   if (provider.buildMcpArgs) args.push(...mcpLaunchArgs(provider, params.agentId, mcpPort, projectServers, strictManagedMcp));
@@ -266,12 +272,16 @@ export async function spawnPtyAgent(
   noteSpawnKind(params.agentId, params.kind);
   const spawnedAt = Date.now();
   let createdIdentity: string | undefined;
+  const cleanupRunMcp = () => runMcp?.cleanup().catch((err) => {
+    logFailure('core:mcp', 'Could not remove the quick run MCP file', err, { agentId: params.agentId });
+  });
   // This run's CLI reached Clubhouse (its MCP handshake with this run's nonce).
   let connected = false;
   const stopWatchingConnect = params.kind === 'durable' && bridgeOffered
     ? onAgentMcpConnected((id) => { if (id === params.agentId && agentRegistry.get(id)?.nonce === nonce) connected = true; })
     : undefined;
   const spawnArgs: Parameters<typeof ptyManager.spawn> = [params.agentId, params.cwd, binary, args, spawnEnv, (exitAgentId, exitCode, buffer, killed, replaced) => outsideRemoteManagementCall(() => {
+    void cleanupRunMcp();
     stopWatchingConnect?.();
     reportRecovery('terminal_closed');
     // Replaced by a second start (#4354): the registration, bindings, config
@@ -318,6 +328,7 @@ export async function spawnPtyAgent(
     const inputs = captureFederationInputs();
     rollbackAssignment = await activateLocalCausalInput(params.agentId, inputs);
     federation = prepareFederationInputs(params.agentId, inputs);
+    await runMcp?.write(mcpPort > 0);
     await tel.step('clubhouse.pty.spawn', () => withErrorType('pty_spawn_failed', () => outsideRemoteManagementCall(() => ptyManager.spawn(...spawnArgs))));
     reportRecovery(ptyManager.isRunning(params.agentId) ? 'terminal_ready' : 'terminal_closed');
     if (providerDescriptor(provider.id)?.managedMcpMergeModel === 'shared_user_file') {
@@ -332,6 +343,7 @@ export async function spawnPtyAgent(
     }
     for (const context of federation) context?.accepted('prompt');
   } catch (err) {
+    if (!createdIdentity) await cleanupRunMcp();
     reportRecovery('terminal_failed');
     for (const context of federation) context?.refused();
     // No process, so no exit will stop the watch.
