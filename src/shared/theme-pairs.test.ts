@@ -1,6 +1,6 @@
 import { BUILTIN_THEMES, getTheme } from '../renderer/themes';
 import { PAIRED_DARK_PALETTES } from './theme-palettes/paired-dark-palettes';
-import { contrastRatio, gradientBackdrops, mixColors, rgbDistance } from './theme-colors';
+import { CALLOUT_FILL_ALPHA, contrastRatio, gradientBackdrops, mixColors, rgbDistance } from './theme-colors';
 import { onAccentColor, selectionColors } from '../renderer/themes/theme-contrast';
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_THEME_IDS, type BuiltinThemeId } from './types';
@@ -215,6 +215,14 @@ describe('authored light palettes', () => {
       for (const bg of [light.mantle, light.base]) {
         expect(contrastRatio(light[role], mixColors(bg, light[role], 0.1)), `${role} line on ${bg}`).toBeGreaterThanOrEqual(4.5);
       }
+    }
+    // Diff line numbers and callouts use emphasis: the rule themes.test.ts has for every built-in.
+    const callouts = [light.base, light.mantle, light.crust, light.surface0, ...stops]
+      .map((bg) => mixColors(bg, light.warning, CALLOUT_FILL_ALPHA));
+    const diff = [light.base, light.mantle, ...stops]
+      .flatMap((bg) => [light.success, light.error].map((tint) => mixColors(bg, tint, 0.1)));
+    for (const bg of [...callouts, ...diff]) {
+      expect(contrastRatio(light.emphasis, bg), `emphasis on ${bg}`).toBeGreaterThanOrEqual(4.5);
     }
     for (const role of ['accent', 'info', 'success', 'warning', 'error'] as const) {
       expect(contrastRatio(light[role], mixColors(light.base, light[role], 0.2)), `${role} tint`).toBeGreaterThanOrEqual(4.5);
