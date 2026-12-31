@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { gifFixture, JPEG_2X3, pngFixture } from '../../../shared/chat/media.fixtures';
+import { ANIMATED_PNG_2X3, INCOMPLETE_APNG_2X3, gifFixture, JPEG_2X3, padPng, pngFixture } from '../../../shared/chat/media.fixtures';
 import type { ChatCapabilities } from '../../../shared/chat';
 import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_SOURCE_MAX_BYTES, MINIMAL_CHAT_CAPABILITIES, safeStagedAttachmentExtension } from '../../../shared/chat';
 
@@ -162,6 +162,26 @@ describe('staging', () => {
     expect(fs.existsSync(attachmentsDir('agent-1'))).toBe(false);
   });
 
+  it('rejects a 10 MiB APNG missing its second frame before file fallback', async () => {
+    const original = file('incomplete.png', padPng(INCOMPLETE_APNG_2X3, 10 * 1024 * 1024));
+    await expect(stageAttachmentPath('agent-1', original)).rejects.toMatchObject({ code: 'invalid_image' });
+    expect(paths.decodeImage).not.toHaveBeenCalled();
+    expect(fs.existsSync(attachmentsDir('agent-1'))).toBe(false);
+  });
+
+  it('stages a complete 10 MiB APNG as its original file without decoding it', async () => {
+    const size = 10 * 1024 * 1024;
+    const original = file('animated.png', padPng(ANIMATED_PNG_2X3, size));
+    const staged = await stageAttachmentPath('agent-1', original);
+    expect(staged).toMatchObject({ kind: 'file', size, pasted: false });
+    for (const caps of [withImages, noImages]) {
+      await expect(resolveAttachments('agent-1', [staged.id], caps))
+        .resolves.toEqual([{ type: 'file', path: original, name: 'animated.png' }]);
+    }
+    expect(paths.decodeImage).not.toHaveBeenCalled();
+    expect(fs.existsSync(attachmentsDir('agent-1'))).toBe(false);
+  });
+
   it('refuses to use a 22 MiB original as an ordinary file after fitting it as an image', async () => {
     const original = file('large.png', pngFixture(2, 3, 22 * 1024 * 1024));
     paths.decodeImage.mockReturnValue({
@@ -221,14 +241,16 @@ describe('resolveAttachments', () => {
 
 describe('P6 staging fences inside real filesystem awaits', () => {
   it.each(['mkdir', 'readdir', 'writeFile', 'rename', 'realpath'] as const)('revoked while real %s finishes: no staged id or saved file survives', async (boundary) => {
-    const original = fs.promises[boundary].bind(fs.promises);
+    type FileOperation = (...args: unknown[]) => Promise<unknown>;
+    const original = fs.promises[boundary].bind(fs.promises) as FileOperation;
+    const operation = vi.mocked(fsp[boundary] as unknown as FileOperation);
     let entered!: () => void; let release!: () => void;
     const ready = new Promise<void>((r) => { entered = r; });
     const gate = new Promise<void>((r) => { release = r; });
-    vi.mocked(fsp[boundary]).mockImplementationOnce((async (...args: unknown[]) => {
-      const result = await (original as (...args: unknown[]) => Promise<unknown>)(...args);
+    operation.mockImplementationOnce(async (...args) => {
+      const result = await original(...args);
       entered(); await gate; return result;
-    }) as any);
+    });
     vi.mocked(fsp.writeFile).mockClear();
     let authorized = true;
     const result = stageAttachmentData('a', PNG, 'phone-image', () => { if (!authorized) throw new Error('revoked'); }).catch((e) => e);

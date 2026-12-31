@@ -243,7 +243,12 @@ export function mediaFrames(b: Uint8Array, mimeType: string, size: Dimensions): 
   if (mimeType === 'image/webp') return webpFrames(b, size);
   if (mimeType === 'image/jpeg') return jpegFrames(b, size);
   if (mimeType === 'image/png') {
-    let animated = false;
+    let declaredFrames = 0;
+    let frames = 0;
+    let nextSequence = 0;
+    let frameData: 'IDAT' | 'fdAT' | undefined;
+    let frameHasData = false;
+    let idat: 'before' | 'open' | 'closed' = 'before';
     let imageData = false;
     for (let offset = 8; offset + 12 <= b.length;) {
       const length = u32be(b, offset);
@@ -252,18 +257,37 @@ export function mediaFrames(b: Uint8Array, mimeType: string, size: Dimensions): 
       const payload = offset + 8;
       offset = payload + length + 4;
       if (offset > b.length) return 'invalid';
+      if (idat === 'open' && chunk !== 'IDAT') idat = 'closed';
       if (chunk === 'acTL') {
-        if (length !== 8 || animated || imageData || !u32be(b, payload)) return 'invalid';
-        animated = true;
+        if (length !== 8 || declaredFrames || idat !== 'before') return 'invalid';
+        declaredFrames = u32be(b, payload);
+        if (!declaredFrames) return 'invalid';
       } else if (chunk === 'fcTL') {
-        if (length !== 26 || !animated) return 'invalid';
+        if (length !== 26 || frames >= declaredFrames || (frameData && !frameHasData) || u32be(b, payload) !== nextSequence) return 'invalid';
+        nextSequence++;
         const width = u32be(b, payload + 4), height = u32be(b, payload + 8);
-        if (!width || !height || u32be(b, payload + 12) + width > size.width || u32be(b, payload + 16) + height > size.height) return 'invalid';
-      } else if (chunk === 'fdAT' && (!animated || length < 4)) return 'invalid';
-      if (chunk === 'IDAT' && length > 0) imageData = true;
-      if (chunk === 'IEND') {
+        const x = u32be(b, payload + 12), y = u32be(b, payload + 16);
+        if (!width || !height || x + width > size.width || y + height > size.height) return 'invalid';
+        // Only a frame defined before the default image uses its IDAT stream.
+        if (idat === 'before' && (x || y || width !== size.width || height !== size.height)) return 'invalid';
+        frameData = idat === 'before' ? 'IDAT' : 'fdAT';
+        frameHasData = false;
+        frames++;
+      } else if (chunk === 'fdAT') {
+        if (length < 4 || frameData !== 'fdAT' || u32be(b, payload) !== nextSequence) return 'invalid';
+        nextSequence++;
+        if (length > 4) frameHasData = true;
+      } else if (chunk === 'IDAT') {
+        if (declaredFrames && idat === 'closed') return 'invalid';
+        idat = 'open';
+        if (length > 0) {
+          imageData = true;
+          if (frameData === 'IDAT') frameHasData = true;
+        }
+      } else if (chunk === 'IEND') {
         if (length !== 0 || offset !== b.length || !imageData) return 'invalid';
-        return animated ? 'animated' : 'single';
+        if (!declaredFrames) return 'single';
+        return frames === declaredFrames && frameHasData ? 'animated' : 'invalid';
       }
     }
   }

@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ANIMATED_WEBP_2X3, gifFixture, JPEG_2X3, padPng, pngFixture, WEBP_2X3 } from '../../../shared/chat/media.fixtures';
+import { ANIMATED_PNG_2X3, ANIMATED_PNG_WITH_POSTER_2X3, INCOMPLETE_APNG_2X3, ANIMATED_WEBP_2X3, gifFixture, JPEG_2X3, padPng, pngFixture, WEBP_2X3 } from '../../../shared/chat/media.fixtures';
 import { CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_SOURCE_MAX_BYTES } from '../../../shared/chat';
 import { fitChatImage } from './chat-image-fit';
 
@@ -156,13 +156,17 @@ describe('chat image fitting', () => {
 
   it('rejects oversized GIF, WebP and PNG animation and preserves the small originals', async () => {
     const gif = gifFixture(2);
-    const apng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAYAAAC56t6BAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAACAAAAAwAAAAAAAAAAAAEACgAAUa8H6AAAABVJREFUeJxj1Ki41MDAwMDABCJQGAAvZAH4HjkzsQAAABpmY1RMAAAAAQAAAAIAAAADAAAAAAAAAAAAAQAKAADK3O08AAAAGWZkQVQAAAACeJxjTKng+s/AwMDABCJQGAAuJQHrPz3nvAAAAABJRU5ErkJggg==', 'base64');
-    for (const original of [gif, ANIMATED_WEBP_2X3, apng, JPEG_2X3, WEBP_2X3]) {
+    for (const original of [gif, ANIMATED_WEBP_2X3, ANIMATED_PNG_2X3, ANIMATED_PNG_WITH_POSTER_2X3, JPEG_2X3, WEBP_2X3]) {
       expect((await fitChatImage(original, noDecode)).data).toBe(original);
     }
-    for (const oversized of [gifFixture(2, CHAT_IMAGE_MAX_BYTES + 1), padWebp(ANIMATED_WEBP_2X3), padPng(apng, CHAT_IMAGE_MAX_BYTES + 1)]) {
+    for (const oversized of [gifFixture(2, CHAT_IMAGE_MAX_BYTES + 1), padWebp(ANIMATED_WEBP_2X3), padPng(ANIMATED_PNG_2X3, CHAT_IMAGE_MAX_BYTES + 1)]) {
       await expect(fitChatImage(oversized, noDecode)).rejects.toMatchObject({ code: 'animated_image_too_large', statusCode: 422 });
     }
+    expect(noDecode).not.toHaveBeenCalled();
+  });
+
+  it('rejects a small APNG missing its advertised second frame before passthrough', async () => {
+    await expect(fitChatImage(INCOMPLETE_APNG_2X3, noDecode)).rejects.toMatchObject({ code: 'invalid_image' });
     expect(noDecode).not.toHaveBeenCalled();
   });
 
