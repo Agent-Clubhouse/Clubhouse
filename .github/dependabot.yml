@@ -29,10 +29,12 @@ updates:
     # broke CI when dependabot proposed it. Remove an entry once its blocker
     # is cleared.
     ignore:
-      # typescript-eslint peer-requires typescript <6.1.0, and TS 6 makes our
-      # baseUrl + moduleResolution=node10 tsconfig options hard errors.
+      # typescript-eslint 8.77.0 requires TypeScript >=4.8.4 <6.1.0.
       - dependency-name: "typescript"
-        versions: [">=6.0.0"]
+        versions: [">=6.1.0"]
+      # ts-loader 10 needs TypeScript >=7.1.2, outside that peer range (#6731).
+      - dependency-name: "ts-loader"
+        versions: [">=10.0.0"]
       # jsdom 30's selector engine stops matching camelCase SVG attributes
       # (svg[viewBox=...], animate[attributeName=...]) used by our tests.
       - dependency-name: "jsdom"
@@ -48,14 +50,6 @@ updates:
       # (also comment-ignored on the PR; kept here for visibility).
       - dependency-name: "@electron/fuses"
         versions: [">=2.0.0"]
-      # monaco-editor 0.56's typings field points at a file missing from the
-      # published tarball, so it typechecks as untyped under our
-      # moduleResolution=node; this also defers the dompurify XSS advisory fix,
-      # because `npm audit fix --force` pulls in monaco-editor@0.56.0 and needs
-      # the exports-aware resolution migration (same work as the TypeScript 6
-      # move).
-      - dependency-name: "monaco-editor"
-        versions: [">=0.56.0"]
       # The electron-forge webpack template pins this exact version for a
       # reason: newer releases inject `__webpack_require__.ab = __dirname +
       # "/native_modules/"` unguarded into web-target bundles, which throws
@@ -66,6 +60,8 @@ updates:
       # module, and packaging migrations before adopting a new major version.
       - dependency-name: "electron"
         update-types: ["version-update:semver-major"]
+      # plugin-fuses 8.1.2 requires @electron/fuses ^2.1.3. Upgrade the
+      # Forge plugins and fuses together after verifying packaging (#6829).
       - dependency-name: "@electron-forge/*"
         versions: [">=8.0.0"]
       # @types/node follows the Node embedded in Electron (Electron 45 ships

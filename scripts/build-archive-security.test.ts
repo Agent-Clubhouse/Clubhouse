@@ -20,8 +20,8 @@ afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: tru
 
 describe('patched Forge tar extraction', () => {
   it('resolves the patched tar for rebuild and node-gyp', () => {
-    expect(rebuildRequire('tar/package.json').version).toBe('8.0.2');
-    expect(gypRequire('tar/package.json').version).toBe('8.0.2');
+    expect(rebuildRequire('tar/package.json').version).toBe('8.2.3');
+    expect(gypRequire('tar/package.json').version).toBe('8.2.3');
   });
 
   it('gives rebuild a node-gyp that supports the patched tar', () => {
