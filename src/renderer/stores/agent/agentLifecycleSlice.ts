@@ -374,7 +374,7 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
         if (result.helpers && !result.helpers.ok) return { ok: false, message: describeHelperBlock(result.helpers) };
         return { ok: false, message: result.message, ...(result.trashFailed && { trashFailed: true as const }) };
       }
-      warnAboutCommit(agent?.name ?? 'The agent', result.commitWarning);
+      warnAboutCommit(agent?.name ?? 'The agent', result.commitWarning, result.helpers?.folderNotes);
       const failedStops: string[] = [];
       if (agent?.kind === 'durable') {
         // Main already stops quick runs inside the worktree. Only after it

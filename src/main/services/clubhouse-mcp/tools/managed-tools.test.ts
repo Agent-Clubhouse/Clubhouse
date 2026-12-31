@@ -1688,10 +1688,20 @@ describe('delete_agent (#3182)', () => {
     it('returns a helper that failed part way, with the ones that were disposed', async () => {
       vi.mocked(deleteAgent).mockResolvedValueOnce({
         ok: false, message: 'Disposed 1 of 2 helpers',
-        helpers: { ok: false, message: 'Disposed 1 of 2 helpers', helperIds: ['h2'], failed: [{ agentId: 'h1', name: 'scout', reason: 'EBUSY' }] },
+        helpers: { ok: false, message: 'Disposed 1 of 2 helpers', helperIds: ['h2'], failed: [{ agentId: 'h1', name: 'scout', reason: 'EBUSY' }], folderNotes: 'fixer: Its folder was kept.' },
       });
       const r = await call('delete_agent', { project: 'Clubhouse', agent: 'Lead', helpers: 'dispose', worktree: 'delete' });
-      expect(r.json).toMatchObject({ disposedHelpers: ['h2'], failedHelpers: [{ agentId: 'h1', name: 'scout', reason: 'EBUSY' }] });
+      expect(r.json).toMatchObject({
+        disposedHelpers: ['h2'], failedHelpers: [{ agentId: 'h1', name: 'scout', reason: 'EBUSY' }], helperFolderNotes: 'fixer: Its folder was kept.',
+      });
+    });
+
+    it('says what is left of a deleted helper\'s folder', async () => {
+      vi.mocked(deleteAgent).mockResolvedValueOnce({
+        ok: true, message: 'Deleted the agent.', helpers: { ok: true, message: 'Deleted 1 helper(s)', helperIds: ['h1'], folderNotes: 'scout: Its folder was kept.' },
+      });
+      const r = await call('delete_agent', { project: 'Clubhouse', agent: 'Lead', helpers: 'dispose', worktree: 'delete' });
+      expect(r.json.helpers).toEqual({ message: 'Deleted 1 helper(s)', ids: ['h1'], folderNotes: 'scout: Its folder was kept.' });
     });
 
     it('returns unsaved work in its worktree as facts', async () => {

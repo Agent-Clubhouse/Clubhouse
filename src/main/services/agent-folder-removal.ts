@@ -3,7 +3,7 @@
  * a file saved at any moment before the move can be restored. Only a person can have a folder erased instead.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { lstatSync, realpathSync, type Dirent } from 'node:fs';
+import { lstatSync, realpathSync, unlinkSync, writeFileSync, type Dirent } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { shell } from 'electron';
@@ -123,12 +123,15 @@ async function hasEntries(dir: string): Promise<boolean> {
   }
 }
 
-const KEEP_FAILED = "Clubhouse couldn't make sure this folder's checked-out commit is kept on a branch, so it was not deleted.";
+const KEEP_FAILED = "Clubhouse couldn't make sure this folder's commits are kept on a branch, so it was not deleted.";
+const LOCK_FAILED = "Clubhouse couldn't lock Git's record of this folder, which has work that isn't in its files, so it was not deleted.";
 const NO_RECORD = "Clubhouse couldn't find Git's record of this folder, so it couldn't make sure its commits are kept. It was not deleted.";
 const SEVERAL_RECORDS = "Git has more than one record of this folder, so Clubhouse couldn't tell which commits are its own. It was not deleted.";
 
 const keptCommitsNote = (branch: string | undefined) =>
   branch ? ` The checked-out commit was on no branch. It and its history are kept on the branch ${branch}.` : '';
+
+const keptOperationNote = (branch: string) => ` Commits its unfinished Git operation needs, such as changes it set aside, are kept on the branch ${branch}.`;
 
 const UNREAD_COMMIT = "Clubhouse couldn't read which commit it had checked out. Git's record of the folder was left in the project, but if that commit is on no branch, Git can drop it later.";
 const unkeptCommit = (id: string) => `Its checked-out commit ${id} is on no branch, and Clubhouse couldn't put one on it. Git still has the commit, but can drop it later. To keep it, run "git branch <name> ${id}" in the project folder.`;
@@ -140,6 +143,7 @@ class UnkeptCommitError extends FolderInspectionRefusal {
 }
 
 const KEPT_REF = /^refs\/heads\/clubhouse-kept[/-]/;
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** Everything asked here is on disk, so Git never has to fetch. */
 const OFFLINE = { GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' };
 const PLAIN_GIT = ['-c', 'core.hooksPath=/dev/null', '--no-replace-objects'];
@@ -151,13 +155,43 @@ const PLAIN_GIT = ['-c', 'core.hooksPath=/dev/null', '--no-replace-objects'];
  * so nothing in the folder or the record chooses what Git reads.
  */
 async function keepLooseCommits(gitRoot: string, recordId: string): Promise<string | undefined> {
-  const git = (...args: string[]) => execGitFileAsync([...PLAIN_GIT, ...args], gitRoot, undefined, undefined, OFFLINE);
-  const read = (...args: string[]) => git(...args).then(out => out.trim(), (): undefined => undefined);
   const recordHead = `worktrees/${recordId}/HEAD`;
-  if ((await read('symbolic-ref', '--quiet', recordHead))?.startsWith('refs/heads/')) return;
-  const head = await read('rev-parse', '--quiet', '--verify', `${recordHead}^{commit}`);
+  if ((await readGit(gitRoot, 'symbolic-ref', '--quiet', recordHead))?.startsWith('refs/heads/')) return;
+  const head = await readGit(gitRoot, 'rev-parse', '--quiet', '--verify', `${recordHead}^{commit}`);
   if (!head) throw new UnkeptCommitError(UNREAD_COMMIT);
-  const holders = await read('for-each-ref', `--contains=${head}`, '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags');
+  return keepCommit(gitRoot, head);
+}
+
+/** Where an unfinished operation names commits it still needs, first the changes it set aside. */
+const OPERATION_COMMITS = [
+  'rebase-merge/autostash', 'rebase-apply/autostash', 'MERGE_AUTOSTASH',
+  'rebase-merge/orig-head', 'rebase-apply/orig-head', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD',
+];
+
+/**
+ * The same for the commits an unfinished operation needs to go on. Git's cleanup drops those within weeks, changes set
+ * aside among them, even while the record that names them is there.
+ */
+async function keepOperationCommits(gitRoot: string, record: GitRecord): Promise<string[]> {
+  const branches: string[] = [];
+  for (const file of OPERATION_COMMITS) {
+    const named = await readOnlyWorktreeFile(path.dirname(record.dir), `${record.id}/${file}`, 4096);
+    for (const id of named.state === 'ok' ? named.bytes.toString('utf8').split('\n') : []) {
+      const commit = OBJECT_ID.test(id) && await readGit(gitRoot, 'rev-parse', '--quiet', '--verify', `${id}^{commit}`);
+      // One that is already gone can't be kept, and is no reason to refuse.
+      const branch = commit && await keepCommit(gitRoot, commit);
+      if (branch) branches.push(branch);
+    }
+  }
+  return branches;
+}
+
+const projectGit = (gitRoot: string, ...args: string[]) => execGitFileAsync([...PLAIN_GIT, ...args], gitRoot, undefined, undefined, OFFLINE);
+const readGit = (gitRoot: string, ...args: string[]) => projectGit(gitRoot, ...args).then(out => out.trim(), (): undefined => undefined);
+
+/** Put a branch on a commit that no ref holds. Returns that branch, also when an earlier try made it. */
+async function keepCommit(gitRoot: string, head: string): Promise<string | undefined> {
+  const holders = await readGit(gitRoot, 'for-each-ref', `--contains=${head}`, '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags');
   if (holders) {
     const refs = holders.split('\n');
     return refs.every(ref => KEPT_REF.test(ref)) ? refs[0].slice('refs/heads/'.length) : undefined;
@@ -167,7 +201,7 @@ async function keepLooseCommits(gitRoot: string, recordId: string): Promise<stri
   for (const branch of [`clubhouse-kept/${id}`, `clubhouse-kept/${id}-2`, `clubhouse-kept-${id}`, `clubhouse-kept-${id}-2`]) {
     try {
       // The empty old value makes Git refuse a name that is taken.
-      await git('update-ref', `refs/heads/${branch}`, head, '');
+      await projectGit(gitRoot, 'update-ref', `refs/heads/${branch}`, head, '');
       return branch;
     } catch {
       // telemetry-exempt: the next name is tried, and the error below says what happened.
@@ -251,15 +285,42 @@ function workOnlyIn(record: GitRecord, staged: boolean): string | undefined {
   return staged ? 'staged changes that are not in its files' : undefined;
 }
 
-const recordLeftNote = (work: string) => ` Git's record of it holds ${work}, so that record was left in the project. Put the folder back where it was to continue. `
-  + 'Until then, a new agent can\'t use the same folder name. To drop the record instead, run "git worktree prune" in the project folder.';
+const lockOf = (record: GitRecord) => path.join(record.dir, 'locked');
+
+/**
+ * Lock a record that has to outlive its folder. Without that, `git gc` drops it once its index is three months old,
+ * which it can be already, and another agent's `git worktree prune` drops it at once.
+ */
+function lockRecord(record: GitRecord): boolean {
+  try {
+    writeFileSync(lockOf(record), 'Clubhouse moved this folder to the Trash. Unfinished work for it is kept here.\n', { flag: 'wx' });
+    return true;
+  } catch {
+    // telemetry-exempt: the error names paths; logged in fixed words.
+    appLog('core:agent-config', 'warn', 'Could not lock the Git record of an agent folder');
+    return false;
+  }
+}
+
+function unlockRecord(record: GitRecord): void {
+  try {
+    unlinkSync(lockOf(record));
+  } catch {
+    // telemetry-exempt: the error names paths; logged in fixed words.
+    appLog('core:agent-config', 'warn', 'Could not unlock the Git record of an agent folder that was not deleted');
+  }
+}
+
+/** `folder` is relative to the project. Git finds the record by it, also with the folder gone. */
+const recordLeftNote = (work: string, folder: string) => ` Git's record of it holds ${work}, so that record was left in the project and locked. Put the folder back where it was to continue. `
+  + `Until then, a new agent can't use the same folder name. To drop the record, and what only it holds, run "git worktree unlock ${folder}" and then "git worktree prune" in the project folder.`;
 
 /**
  * Move an agent folder to the Trash, or erase it with `permanent`, then clear Git's record of it. A link in the
  * folder's place is removed by itself: what it points to, and the record, are left alone.
  * With `confirmed`, a commit that can't be kept is warned about and its record left in place, since a person's delete
- * must go through. Without it, that refuses the delete, and a record holding uncommitted work is left in place: Git
- * drops staged content and changes a rebase set aside once no record names them.
+ * must go through. Without it, that refuses the delete, and a record holding uncommitted work is left in place,
+ * locked: Git drops staged content and changes a rebase set aside once no record names them.
  * `authorize` runs with no wait before the removal.
  */
 export async function removeAgentFolder(
@@ -276,25 +337,38 @@ export async function removeAgentFolder(
   const found = records ? await gitRecordsOf(records, target) : [];
   if (!confirmed && found.length !== 1) throw new FolderInspectionRefusal(found.length ? SEVERAL_RECORDS : NO_RECORD);
   const named = confirmed && records ? await namedRecord(records, target) : found[0]?.id;
+  const only = confirmed ? undefined : found[0];
   const kept = new Set<string>();
+  const keptForOperation = new Set<string>();
   const warnings = new Set<string>();
   const unkept = new Set<string>();
-  for (const id of new Set([...found.map(record => record.id), ...(named ? [named] : [])])) {
-    try {
-      const branch = await keepLooseCommits(gitRoot, id);
-      if (branch) kept.add(branch);
-    } catch (error) {
-      if (!confirmed || !(error instanceof UnkeptCommitError)) throw error;
-      unkept.add(id);
-      warnings.add(error.warning);
+  const keepCommits = async (mustKeep: boolean) => {
+    for (const id of new Set([...found.map(record => record.id), ...(named ? [named] : [])])) {
+      try {
+        const branch = await keepLooseCommits(gitRoot, id);
+        if (branch) kept.add(branch);
+        // Not after a person chose to delete unsaved work.
+        for (const other of only ? await keepOperationCommits(gitRoot, only) : []) keptForOperation.add(other);
+      } catch (error) {
+        if (mustKeep || !(error instanceof UnkeptCommitError)) throw error;
+        unkept.add(id);
+        warnings.add(error.warning);
+      }
     }
-  }
+  };
+  await keepCommits(!confirmed);
   const staged = !confirmed && await onlyStaged(target);
   const marker = await placeOf(path.join(target, '.git'));
   const moving = await placeOf(target);
   if (marker && !marker.isDirectory() && !named) warnings.add(UNLINKED);
   authorize();
-  const failed = () => new TrashFailedError(permanent ? ERASE_FAILED : TRASH_FAILED);
+  let work = only && workOnlyIn(only, staged);
+  // Before the move: from the moment the folder is gone, Git may drop its record.
+  if (only && work && !lockRecord(only)) throw new FolderInspectionRefusal(LOCK_FAILED);
+  const failed = () => {
+    if (only && work) unlockRecord(only);
+    return new TrashFailedError(permanent ? ERASE_FAILED : TRASH_FAILED);
+  };
   try {
     // Neither call follows a link inside the folder.
     if (permanent) await fsp.rm(target, { recursive: true, force: true });
@@ -305,16 +379,22 @@ export async function removeAgentFolder(
   }
   const left = lstatSync(target, { bigint: true, throwIfNoEntry: false });
   // A program still at work can make the folder again at once. That is not a folder the Trash refused.
-  if (left) throw sameExactFileIdentity(left, moving) ? failed() : new FolderInspectionRefusal(REAPPEARED);
-  let recordNote = '';
-  for (const record of found) {
-    const work = confirmed ? undefined : workOnlyIn(record, staged);
-    if (work) recordNote = recordLeftNote(work);
-    else if (!unkept.has(record.id)) await clearGitRecord(record, permanent);
+  if (left && sameExactFileIdentity(left, moving)) throw failed();
+  // Again while the record still names it: a commit can have been made since.
+  await keepCommits(false);
+  if (only && !work) {
+    work = unkept.size ? 'a commit that is on no branch' : workOnlyIn(only, false);
+    if (work) lockRecord(only);
+  }
+  const recordNote = work ? recordLeftNote(work, path.relative(home.root, folder).split(path.sep).join('/')) : '';
+  const keptNote = [...[...kept].map(keptCommitsNote), ...[...keptForOperation].filter(branch => !kept.has(branch)).map(keptOperationNote)].join('');
+  if (left) throw new FolderInspectionRefusal(REAPPEARED + keptNote + recordNote);
+  for (const record of work ? [] : found) {
+    if (!unkept.has(record.id)) await clearGitRecord(record, permanent);
   }
   const commitWarning = [...warnings].join(' ');
   if (commitWarning) appLog('core:agent-config', 'warn', `Deleted an agent folder without making sure of its commits. ${commitWarning}`);
-  return { link: false, worktree: found.length > 0, keptNote: [...kept].map(keptCommitsNote).join('') + recordNote, ...(commitWarning && { commitWarning }) };
+  return { link: false, worktree: found.length > 0, keptNote: keptNote + recordNote, ...(commitWarning && { commitWarning }) };
 }
 
 /** The newest change anywhere in a folder, without following links. `more` when not all of it was looked at. */

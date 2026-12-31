@@ -256,7 +256,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
           choice ?? undefined,
         ), (result: AgentDeleteResult) => {
           if (result.ok) {
-            warnAboutCommit(agent.name, result.commitWarning);
+            warnAboutCommit(agent.name, result.commitWarning, result.helpers?.folderNotes);
             // Remove from local remote agents store and close dialog
             useRemoteProjectStore.getState().removeRemoteAgent(remoteParts.satelliteId, remoteParts.agentId);
             closeDeleteDialog();

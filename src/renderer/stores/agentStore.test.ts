@@ -1666,6 +1666,16 @@ describe('agentStore', () => {
       expect(useToastStore.getState().toasts).toMatchObject([{ message: `${name} was deleted. Its commit abc is on no branch.`, type: 'error', sticky: true }]);
     });
 
+    it('tells the person what is left of the folders of helpers deleted with it', async () => {
+      useToastStore.setState({ toasts: [] });
+      const { name } = getState().agents.target;
+      vi.mocked(window.clubhouse.agent.deleteAgent).mockResolvedValueOnce({
+        ok: true, message: '', helpers: { ok: true, message: 'Deleted 1 helper(s)', helperIds: ['h1'], folderNotes: 'scout: Its folder was kept.' },
+      });
+      await getState().executeDelete('target', 'trash', projectPath, 'dispose');
+      expect(useToastStore.getState().toasts).toMatchObject([{ message: `${name} was deleted. scout: Its folder was kept.`, sticky: true }]);
+    });
+
     it('leaves stopping the agent itself to main', async () => {
       useAgentStore.setState({
         agents: { target: { ...getState().agents['target'], status: 'running' } as Agent },

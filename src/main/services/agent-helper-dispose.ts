@@ -12,7 +12,7 @@ import { AgentNotFoundError, FolderInspectionRefusal } from './agent-errors';
 import { ownsAgentBranch } from './agent-git';
 import { branchesDisposedWith, hasWorkAtRisk, removeScratchWorktrees, workLostWith } from './agent-loss-checks';
 import { cleanAgentScratch } from './agent-scratch-cleanup';
-import { folderRemoval, isFolderLink, TrashFailedError, withFolderNote } from './agent-folder-removal';
+import { folderRemoval, isFolderLink, TRASHED, TrashFailedError, withFolderNote } from './agent-folder-removal';
 import { assertAgentFolderRemovalReady, removeAgentWorktree, type AgentFolderWitness } from './agent-worktree-removal';
 import { witnessWorktree } from './clubhouse-delivered-files';
 import {
@@ -402,10 +402,12 @@ export async function resolveHelpersForDelete(
   const disposed: string[] = [];
   const disposedAgents: NonNullable<HelperCascadeResult['disposedAgents']> = [];
   const failed: NonNullable<HelperCascadeResult['failed']> = [];
+  const notes: string[] = [];
   for (const { projectPath: helperPath, config: helper } of helpers) {
     try {
       // In a scope of its own: what happens to its folder is not what happens to the orchestrator's.
-      await folderRemoval.run({}, () => disposeAgent(helperPath, helper.id, { admitted: admitted.get(helper.id) }));
+      const { note } = await folderRemoval.run({}, () => withFolderNote(() => disposeAgent(helperPath, helper.id, { admitted: admitted.get(helper.id) })));
+      if (note && note !== TRASHED) notes.push(`${helper.name}: ${note}`);
       const checks = checksById.get(helper.id) ?? { dirty: 0, unpushed: 0, unmerged: null };
       captureHelperEval((store) => store.dispose(helper.id, options.force === true && hasWorkAtRisk(checks), checks));
       captureHelperUsage(helper.id, { final: true });
@@ -428,7 +430,11 @@ export async function resolveHelpersForDelete(
       helperIds: disposed,
       disposedAgents,
       failed,
+      ...(notes.length > 0 && { folderNotes: notes.join(' ') }),
     };
   }
-  return { ok: true, message: `Deleted ${helpers.length} helper(s)`, helperIds: disposed, disposedAgents };
+  return {
+    ok: true, message: `Deleted ${helpers.length} helper(s)`, helperIds: disposed, disposedAgents,
+    ...(notes.length > 0 && { folderNotes: notes.join(' ') }),
+  };
 }

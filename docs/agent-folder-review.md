@@ -45,7 +45,7 @@ A delete that no person confirms this way, such as one an agent runs, automatic 
 
 Folders deleted this way use disk space until you empty the Trash, including installed packages and build output. The agent's temporary scratch folder is separate: it is still erased with the agent, unless a worktree in it has work.
 
-If Git's record of the folder holds work that its files don't, such as an unfinished rebase or staged changes that were edited again or deleted, the record stays in the project. Put the folder back at its old path to continue. Until then a new agent can't use the same folder name; `git worktree prune` in the project folder drops the record, and that work with it.
+If Git's record of the folder holds work that its files don't, such as an unfinished rebase or staged changes that were edited again or deleted, the record stays in the project. Clubhouse locks it, because Git otherwise drops the record of a missing folder during its own cleanup. Commits an unfinished operation needs, such as changes a rebase set aside, get a `clubhouse-kept/` branch if they are on none, because Git drops those after a few weeks even with the record in place. Put the folder back at its old path to continue; it then shows up in the leftover folders list, where you can still delete it. Until it is back, a new agent can't use the same folder name. To drop the record, and that work with it, run `git worktree unlock .clubhouse/agents/<folder>` and then `git worktree prune` in the project folder.
 
 A delete no person confirms is refused when Clubhouse can't make sure of the folder's checked-out commit. Approving an agent's request on a phone counts as one of these: it doesn't offer a permanent delete.
 

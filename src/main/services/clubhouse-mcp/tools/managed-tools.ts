@@ -458,7 +458,10 @@ function deletedFacts(name: string, worktree: string, result: AgentDeleteResult)
     status: 'deleted',
     agent: name,
     worktree: worktree === 'keep' || result.folderKept ? 'kept on disk' : 'removed',
-    ...(result.helpers && { helpers: { message: result.helpers.message, ids: result.helpers.helperIds ?? [] } }),
+    ...(result.helpers && { helpers: {
+      message: result.helpers.message, ids: result.helpers.helperIds ?? [],
+      ...(result.helpers.folderNotes && { folderNotes: result.helpers.folderNotes }),
+    } }),
     ...(result.stoppedQuickAgents && { stoppedQuickAgents: result.stoppedQuickAgents }),
     message: result.message,
   };
@@ -481,6 +484,7 @@ function refusalFacts(name: string, result: AgentDeleteResult): Record<string, u
     if (result.helpers.failed?.length) {
       facts.disposedHelpers = result.helpers.helperIds ?? [];
       facts.failedHelpers = result.helpers.failed;
+      if (result.helpers.folderNotes) facts.helperFolderNotes = result.helpers.folderNotes;
     }
   }
   if (result.worktree) {

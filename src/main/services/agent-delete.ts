@@ -279,8 +279,10 @@ async function deleteLocked(projectPath: string, agentId: string, request: Agent
           if (!reviewed || isQuickAgentRefusal(err)) throw err;
           return { ok: false, message: reviewedDeleteMessage(err), ...stopped };
         }
+        const folderNotes = [cascade.folderNotes, again.folderNotes].filter(Boolean).join(' ');
         cascade = {
           ...again,
+          ...(folderNotes && { folderNotes }),
           helperIds: [...(cascade.helperIds ?? []), ...(again.helperIds ?? [])],
           ...((cascade.disposedAgents || again.disposedAgents) && { disposedAgents: [...(cascade.disposedAgents ?? []), ...(again.disposedAgents ?? [])] }),
         };

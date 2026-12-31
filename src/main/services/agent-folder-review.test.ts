@@ -465,7 +465,7 @@ describe('creation discovery with synthetic repositories', () => {
     await expect(agentFolderKind(project, config)).rejects.toThrow('Git link could not be verified');
     fs.writeFileSync(common, original);
     git(project, 'worktree', 'lock', '--reason', 'test', '--', wt);
-    await expect(agentFolderKind(project, config)).rejects.toThrow('locked worktree');
+    await expect(agentFolderKind(project, config)).rejects.toThrow('worktree is locked in Git');
     git(project, 'worktree', 'unlock', '--', wt);
     expect(await agentFolderKind(project, config)).toBe('git');
   });

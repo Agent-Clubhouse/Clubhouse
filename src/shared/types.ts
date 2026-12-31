@@ -755,6 +755,8 @@ export interface HelperCascadeResult {
   disposedAgents?: Array<{ projectPath: string; agentId: string }>;
   /** Helpers whose disposal failed part way; the ones in `helperIds` were disposed. */
   failed?: Array<{ agentId: string; name: string; reason: string }>;
+  /** Disposed helpers whose folder or Git record was left behind, by name, with what to do about it. */
+  folderNotes?: string;
 }
 
 /** Persisted creation state of a durable agent (#2226). */
