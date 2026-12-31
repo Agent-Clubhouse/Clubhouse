@@ -16,13 +16,15 @@ import {
   quotaBars, quotaProjections, sameReset,
   type QuotaBar, type QuotaHistorySampleV2, type QuotaProjection,
 } from '../../shared/quota-pace';
-import { rollupUsage } from '../../shared/usage-rollup.mjs';
+import { projectUsageRows, type UsageProjectName } from '../../shared/usage-projects';
+import { rollupUsage, type UsageRollupRow } from '../../shared/usage-rollup.mjs';
 import type {
   ProviderQuotaHistorySeries, UsageRoleRow, UsageSummary, UsageSummaryDays, UsageSummaryProvider,
 } from '../../shared/usage-summary';
 import { getLogDir } from '../telemetry/local-control';
 import { appLog } from './log-service';
 import * as logSettings from './log-settings';
+import * as projectStore from './project-store';
 import { forceProviderQuota, peekQuotaWindowTimes, readProviderQuota } from './provider-quota';
 import { mixedPoolSummary } from './provider-quota-summary';
 import * as quotaHistoryService from './quota-history';
@@ -297,7 +299,18 @@ function storeCoverage(storeDir: string | undefined, damagedDay: string | undefi
   };
 }
 
-export async function readUsageSummary(days: UsageSummaryDays, deps: { dir?: string; storeDir?: string; now?: number; refreshQuota?: boolean; readQuota?: typeof readProviderQuota; windowTimes?: typeof peekQuotaWindowTimes; history?: typeof quotaHistoryService.quotaHistory; historyV2?: typeof quotaHistoryService.quotaHistoryV2; linesRecorded?: boolean } = {}): Promise<UsageSummary> {
+/** The project list's names, read without changing it, and only when a recorded project needs one. */
+async function namesFor(rows: readonly UsageRollupRow[], read: () => Promise<readonly UsageProjectName[]>): Promise<readonly UsageProjectName[]> {
+  if (!rows.some((r) => r.project?.startsWith('project:'))) return [];
+  try {
+    return await read();
+  } catch {
+    // telemetry-exempt: the rows and figures stay, labeled as unavailable projects
+    return [];
+  }
+}
+
+export async function readUsageSummary(days: UsageSummaryDays, deps: { dir?: string; storeDir?: string; now?: number; refreshQuota?: boolean; readQuota?: typeof readProviderQuota; windowTimes?: typeof peekQuotaWindowTimes; history?: typeof quotaHistoryService.quotaHistory; historyV2?: typeof quotaHistoryService.quotaHistoryV2; linesRecorded?: boolean; projectNames?: () => Promise<readonly UsageProjectName[]> } = {}): Promise<UsageSummary> {
   const now = deps.now ?? Date.now();
   const since = new Date(now - (days - 1) * DAY_MS).toISOString().slice(0, 10);
   const dir = deps.dir ?? getLogDir();
@@ -308,10 +321,14 @@ export async function readUsageSummary(days: UsageSummaryDays, deps: { dir?: str
   const coverage = storeCoverage(stored ? storeDir : undefined, damagedDay, now);
   if (!stored) coverage.joinsLogs = false;
   const coverageStartMs = (coverage.joinsLogs ? logsStart(marks, coverage.startMs) : undefined) ?? coverage.startMs;
-  // One pass: by provider, by global role, and by (provider, role).
-  const byProvider = rollupUsage(records, { groupBy: ['provider'], alsoGroupBy: [['role'], ['provider', 'role']], since });
-  const roleRows = byProvider.also[0] ?? [];
-  const providerRoleRows = byProvider.also[1] ?? [];
+  // One pass: by provider, role and project, over all providers and within each.
+  const byProvider = rollupUsage(records, {
+    groupBy: ['provider'],
+    alsoGroupBy: [['role'], ['provider', 'role'], ['project'], ['project', 'role'], ['provider', 'project'], ['provider', 'project', 'role']],
+    since,
+  });
+  const [roleRows, providerRoleRows, projectRows, projectRoleRows, providerProjectRows, providerProjectRoleRows] = byProvider.also;
+  const names = await namesFor(projectRows, deps.projectNames ?? (() => projectStore.peekProjects()));
   // `refreshQuota` is the page just opened: ask each CLI now, and wait longer for the answer.
   const readQuota = deps.readQuota ?? (deps.refreshQuota ? async (id: string): Promise<QuotaView> => {
     const { quota, outcome } = await forceProviderQuota(id);
@@ -355,6 +372,7 @@ export async function readUsageSummary(days: UsageSummaryDays, deps: { dir?: str
       ...(series.length > 0 && { quotaHistory: series }),
       ...(row && { usage: usage as UsageSummaryProvider['usage'] }),
       roles: providerRoles,
+      projects: projectUsageRows(providerProjectRows.filter((r) => r.provider === d.id), providerProjectRoleRows.filter((r) => r.provider === d.id), names),
     };
   }));
   const otherProviders = byProvider.rows.filter((r) => !known.has(r.provider ?? '')).map(({ provider, ...t }) => ({ provider: provider ?? 'unknown', ...t }));
@@ -375,6 +393,6 @@ export async function readUsageSummary(days: UsageSummaryDays, deps: { dir?: str
     ...(coverageStartMs !== undefined && { coverageStart: new Date(coverageStartMs).toISOString().slice(0, 10) }),
     // Only the store can vouch for a whole period, and only while turns are being recorded.
     partialHistory: !linesRecorded || !settingsRead || coverage.startMs === undefined || coverage.startMs > sinceMs,
-    providers, roles, otherProviders, noLines: byProvider.noLines, linesRecorded,
+    providers, roles, projects: projectUsageRows(projectRows, projectRoleRows, names), totals: byProvider.totals, otherProviders, noLines: byProvider.noLines, linesRecorded,
   };
 }

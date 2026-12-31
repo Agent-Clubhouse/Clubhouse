@@ -86,7 +86,10 @@ node scripts/usage-rollup.mjs [--by day,provider,role,agentId] [--since YYYY-MM-
 - **How it adds.** It sums the turn lines (`src/shared/usage-rollup.mjs`). Session totals are counted but never added. A turn read twice is added once, by its `recordId`. An older line is told by agent, session, turn id and time: Claude and Copilot number turns from 1 again when a session resumes, so the turn id alone would drop a resumed session's turns as repeats. A line with neither id is added too, but counted in `turnsWithoutId`, since a repeat of it can't be detected.
 - **Unknown stays unknown.** A figure no turn reported is `null` in `--json` and `unknown` in the table, never 0; a reported 0 stays 0. `noLines` (or the message without `--json`) means no turn line was found, not zero use. Unreadable usage lines are counted in `malformed`.
 - **What it shows separately.** Total, uncached and cached input, cache writes, turns that reported no usage, the turns missing each figure, and the turns per source.
-- **Grouping.** `--by` picks any of `day`, `provider`, `driver`, `model`, `effort`, `role`, `agentId`, `parentAgentId` and `source`.
+- **Grouping.** `--by` picks any of `day`, `provider`, `driver`, `model`, `effort`, `role`, `agentId`, `parentAgentId`, `source` and `project`.
+  `project` is `dispatcher` for the Dispatcher's own turns, else `project:<id>` with
+  the project id recorded on the turn, else `unattributed`. It is never inferred from
+  a path, a worktree, a parent or an agent's current project.
 - **Limits.**
   - It covers only what the logging settings let through and retention kept.
   - Turns from before the usage store are covered only if they fit the
@@ -164,6 +167,18 @@ aggregator (`src/main/services/usage-summary.ts`).
   rows.
 - **By role.** Turns by role, covering the Dispatcher, orchestrators,
   helpers, quick agents and other agents.
+- **By project (data only so far).** The summary also carries rows by project, over
+  all providers and within each, from the same pass (`src/shared/usage-projects.ts`,
+  scenarios in `specs/usage-by-project.feature`). The page doesn't show them yet.
+  - **Figures.** Tokens are reported input plus output; cached input, cache writes
+    and reasoning are parts of those. A row where some turn left one out is a lower
+    bound. A share is of reported tokens, and there is none when that is unknown or zero.
+  - **Reconciling.** A project's roles add up to its row, and the rows to the total,
+    for every figure, missing count and turn count.
+  - **Names.** They come from the local project list. A project no longer in it reads
+    "Unavailable project" with part of its id. Names two rows share get part of theirs too.
+  - **Privacy.** Project rows are left out of what a paired computer or phone gets,
+    and of `read_provider_usage`.
 - **No lines for the period.** The page says so, and says whether the
   logging settings let usage lines be written. It never shows zeros.
 

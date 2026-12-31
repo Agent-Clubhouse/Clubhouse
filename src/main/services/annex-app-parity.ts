@@ -578,8 +578,9 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
     const asked = queryValues(query, ['days', 'refreshQuota']);
     const days = USAGE_SUMMARY_DAYS.find((count) => String(count) === asked.days) ?? invalidQuery();
     if (asked.refreshQuota !== undefined && !['true', 'false'].includes(asked.refreshQuota)) return invalidQuery();
-    const raw = await step(() => (asked.refreshQuota === 'true' ? deps.readUsageSummary(days, { refreshQuota: true }) : deps.readUsageSummary(days)));
-    const providers = raw.providers.map(({ projections: _unmasked, ...provider }) => {
+    // Project names and ids stay on this computer.
+    const { projects: _projects, ...raw } = await step(() => (asked.refreshQuota === 'true' ? deps.readUsageSummary(days, { refreshQuota: true }) : deps.readUsageSummary(days)));
+    const providers = raw.providers.map(({ projections: _unmasked, projects: _providerProjects, ...provider }) => {
       if (provider.quota === undefined) return provider;
       const quota = deps.maskSyntheticQuotaView(provider.id, provider.quota);
       // Again from the masked view: the host's were made from the reading as it is.

@@ -1,0 +1,483 @@
+{
+  "now": "2026-12-30T12:00:00.000Z",
+  "since": "2026-12-30",
+  "projects": [
+    {
+      "id": "proj_1700000000001_alpha1",
+      "name": "Alpha"
+    },
+    {
+      "id": "proj_1700000000002_beta22",
+      "name": "Beta"
+    }
+  ],
+  "store": [
+    {
+      "at": "2026-12-30T10:00:00.000Z",
+      "recordId": "lead",
+      "agentId": "agent-lead",
+      "sessionId": "session-lead",
+      "kind": "turn",
+      "source": "provider_turn",
+      "role": "orchestrator",
+      "projectId": "proj_1700000000001_alpha1",
+      "provider": "claude-code",
+      "model": "model-a",
+      "input": 100,
+      "cachedInput": 30,
+      "output": 20,
+      "reasoning": 10
+    },
+    {
+      "at": "2026-12-30T10:00:00.000Z",
+      "recordId": "helper",
+      "agentId": "agent-helper",
+      "sessionId": "session-helper",
+      "kind": "turn",
+      "source": "provider_turn",
+      "role": "helper",
+      "parentAgentId": "agent-lead",
+      "projectId": "proj_1700000000001_alpha1",
+      "provider": "claude-code",
+      "model": "model-b",
+      "input": 50,
+      "output": 10
+    },
+    {
+      "at": "2026-12-30T10:00:00.000Z",
+      "recordId": "dispatcher",
+      "agentId": "agent-dispatcher",
+      "sessionId": "session-dispatcher",
+      "kind": "turn",
+      "source": "provider_turn",
+      "role": "dispatcher",
+      "projectId": "proj_1700000000001_alpha1",
+      "provider": "claude-code",
+      "model": "model-a",
+      "input": 40,
+      "output": 5
+    },
+    {
+      "at": "2026-12-30T10:00:00.000Z",
+      "recordId": "unattributed",
+      "agentId": "agent-unattributed",
+      "sessionId": "session-unattributed",
+      "kind": "turn",
+      "source": "provider_turn",
+      "role": "agent",
+      "provider": "codex-cli",
+      "model": "model-c",
+      "input": 10,
+      "output": 1
+    },
+    {
+      "at": "2026-12-30T10:00:00.000Z",
+      "recordId": "beta",
+      "agentId": "agent-beta",
+      "sessionId": "session-beta",
+      "kind": "turn",
+      "source": "provider_turn",
+      "role": "agent",
+      "projectId": "proj_1700000000002_beta22",
+      "provider": "codex-cli",
+      "model": "model-c",
+      "output": 15
+    }
+  ],
+  "log": {
+    "turns": [
+      {
+        "at": "2026-12-30T10:00:00.000Z",
+        "recordId": "lead",
+        "agentId": "agent-lead",
+        "sessionId": "session-lead",
+        "kind": "turn",
+        "source": "provider_turn",
+        "role": "orchestrator",
+        "projectId": "proj_1700000000001_alpha1",
+        "provider": "claude-code",
+        "model": "model-a",
+        "input": 100,
+        "cachedInput": 30,
+        "output": 20,
+        "reasoning": 10
+      }
+    ],
+    "finals": [
+      {
+        "agentId": "agent-lead",
+        "sessionId": "session-lead",
+        "kind": "final",
+        "source": "provider_turn",
+        "role": "orchestrator",
+        "projectId": "proj_1700000000001_alpha1",
+        "provider": "claude-code",
+        "model": "model-a",
+        "input": 90000,
+        "cachedInput": 30,
+        "output": 9000,
+        "reasoning": 10,
+        "baseline": "lifetime"
+      }
+    ]
+  },
+  "expected": {
+    "all": {
+      "tokens": 251,
+      "partial": true,
+      "turns": 5,
+      "rows": [
+        {
+          "project": "project:proj_1700000000001_alpha1",
+          "label": "Alpha",
+          "tokens": 180,
+          "partial": false,
+          "turns": 2,
+          "input": 150,
+          "output": 30,
+          "sharePercent": 71.71314741035857,
+          "roles": [
+            {
+              "role": "orchestrator",
+              "tokens": 120,
+              "turns": 1
+            },
+            {
+              "role": "helper",
+              "tokens": 60,
+              "turns": 1
+            }
+          ]
+        },
+        {
+          "project": "dispatcher",
+          "label": "Dispatcher (direct)",
+          "tokens": 45,
+          "partial": false,
+          "turns": 1,
+          "input": 40,
+          "output": 5,
+          "sharePercent": 17.928286852589643,
+          "roles": [
+            {
+              "role": "dispatcher",
+              "tokens": 45,
+              "turns": 1
+            }
+          ]
+        },
+        {
+          "project": "project:proj_1700000000002_beta22",
+          "label": "Beta",
+          "tokens": 15,
+          "partial": true,
+          "turns": 1,
+          "input": null,
+          "output": 15,
+          "sharePercent": 5.9760956175298805,
+          "roles": [
+            {
+              "role": "agent",
+              "tokens": 15,
+              "turns": 1
+            }
+          ]
+        },
+        {
+          "project": "unattributed",
+          "label": "Unattributed",
+          "tokens": 11,
+          "partial": false,
+          "turns": 1,
+          "input": 10,
+          "output": 1,
+          "sharePercent": 4.382470119521913,
+          "roles": [
+            {
+              "role": "agent",
+              "tokens": 11,
+              "turns": 1
+            }
+          ]
+        }
+      ]
+    },
+    "claude-code": {
+      "tokens": 225,
+      "partial": false,
+      "turns": 3,
+      "rows": [
+        {
+          "project": "project:proj_1700000000001_alpha1",
+          "label": "Alpha",
+          "tokens": 180,
+          "partial": false,
+          "turns": 2,
+          "input": 150,
+          "output": 30,
+          "sharePercent": 80,
+          "roles": [
+            {
+              "role": "orchestrator",
+              "tokens": 120,
+              "turns": 1
+            },
+            {
+              "role": "helper",
+              "tokens": 60,
+              "turns": 1
+            }
+          ]
+        },
+        {
+          "project": "dispatcher",
+          "label": "Dispatcher (direct)",
+          "tokens": 45,
+          "partial": false,
+          "turns": 1,
+          "input": 40,
+          "output": 5,
+          "sharePercent": 20,
+          "roles": [
+            {
+              "role": "dispatcher",
+              "tokens": 45,
+              "turns": 1
+            }
+          ]
+        }
+      ]
+    },
+    "codex-cli": {
+      "tokens": 26,
+      "partial": true,
+      "turns": 2,
+      "rows": [
+        {
+          "project": "project:proj_1700000000002_beta22",
+          "label": "Beta",
+          "tokens": 15,
+          "partial": true,
+          "turns": 1,
+          "input": null,
+          "output": 15,
+          "sharePercent": 57.692307692307686,
+          "roles": [
+            {
+              "role": "agent",
+              "tokens": 15,
+              "turns": 1
+            }
+          ]
+        },
+        {
+          "project": "unattributed",
+          "label": "Unattributed",
+          "tokens": 11,
+          "partial": false,
+          "turns": 1,
+          "input": 10,
+          "output": 1,
+          "sharePercent": 42.30769230769231,
+          "roles": [
+            {
+              "role": "agent",
+              "tokens": 11,
+              "turns": 1
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "identity": {
+    "turns": [
+      {
+        "at": "2026-12-30T10:00:00.000Z",
+        "recordId": "renamed",
+        "agentId": "agent-renamed",
+        "sessionId": "session-renamed",
+        "kind": "turn",
+        "source": "provider_turn",
+        "role": "agent",
+        "projectId": "proj_1700000000003_renam3",
+        "provider": "claude-code",
+        "input": 50,
+        "output": 0
+      },
+      {
+        "at": "2026-12-30T10:00:00.000Z",
+        "recordId": "removed",
+        "agentId": "agent-removed",
+        "sessionId": "session-removed",
+        "kind": "turn",
+        "source": "provider_turn",
+        "role": "agent",
+        "projectId": "proj_1700000000004_gone44",
+        "provider": "claude-code",
+        "input": 40,
+        "output": 0
+      },
+      {
+        "at": "2026-12-30T10:00:00.000Z",
+        "recordId": "same-a",
+        "agentId": "agent-same-a",
+        "sessionId": "session-same-a",
+        "kind": "turn",
+        "source": "provider_turn",
+        "role": "agent",
+        "projectId": "proj_1700000000005_same55",
+        "provider": "claude-code",
+        "input": 30,
+        "output": 0
+      },
+      {
+        "at": "2026-12-30T10:00:00.000Z",
+        "recordId": "same-b",
+        "agentId": "agent-same-b",
+        "sessionId": "session-same-b",
+        "kind": "turn",
+        "source": "provider_turn",
+        "role": "agent",
+        "projectId": "proj_1700000000006_same66",
+        "provider": "claude-code",
+        "input": 20,
+        "output": 0
+      },
+      {
+        "at": "2026-12-30T10:00:00.000Z",
+        "recordId": "reserved",
+        "agentId": "agent-reserved",
+        "sessionId": "session-reserved",
+        "kind": "turn",
+        "source": "provider_turn",
+        "role": "agent",
+        "projectId": "proj_1700000000007_resv77",
+        "provider": "claude-code",
+        "input": 10,
+        "output": 0
+      },
+      {
+        "at": "2026-12-30T10:00:00.000Z",
+        "recordId": "orphan",
+        "agentId": "agent-orphan",
+        "sessionId": "session-orphan",
+        "kind": "turn",
+        "source": "provider_turn",
+        "role": "helper",
+        "parentAgentId": "agent-renamed",
+        "provider": "claude-code",
+        "input": 5,
+        "output": 0
+      },
+      {
+        "at": "2026-12-30T10:00:00.000Z",
+        "recordId": "path-like",
+        "agentId": "agent-path-like",
+        "sessionId": "session-path-like",
+        "kind": "turn",
+        "source": "provider_turn",
+        "role": "agent",
+        "projectId": "/spec/not-an-id",
+        "provider": "claude-code",
+        "input": 4,
+        "output": 0
+      }
+    ],
+    "projects": [
+      {
+        "id": "proj_1700000000003_renam3",
+        "name": "old-folder",
+        "displayName": "New name"
+      },
+      {
+        "id": "proj_1700000000005_same55",
+        "name": "Twin"
+      },
+      {
+        "id": "proj_1700000000006_same66",
+        "name": "twin-folder",
+        "displayName": "Twin"
+      },
+      {
+        "id": "proj_1700000000007_resv77",
+        "name": "Unattributed"
+      }
+    ],
+    "expected": [
+      [
+        "project:proj_1700000000003_renam3",
+        "New name",
+        50
+      ],
+      [
+        "project:proj_1700000000004_gone44",
+        "Unavailable project (gone44)",
+        40
+      ],
+      [
+        "project:proj_1700000000005_same55",
+        "Twin (same55)",
+        30
+      ],
+      [
+        "project:proj_1700000000006_same66",
+        "Twin (same66)",
+        20
+      ],
+      [
+        "project:proj_1700000000007_resv77",
+        "Unattributed (resv77)",
+        10
+      ],
+      [
+        "unattributed",
+        "Unattributed",
+        9
+      ]
+    ]
+  },
+  "unknownAndZero": {
+    "turns": [
+      {
+        "at": "2026-12-30T10:00:00.000Z",
+        "recordId": "silent",
+        "agentId": "agent-silent",
+        "sessionId": "session-silent",
+        "kind": "turn",
+        "source": "provider_turn",
+        "role": "agent",
+        "projectId": "proj_1700000000001_alpha1",
+        "provider": "claude-code",
+        "completeness": "none"
+      },
+      {
+        "at": "2026-12-30T10:00:00.000Z",
+        "recordId": "zero",
+        "agentId": "agent-zero",
+        "sessionId": "session-zero",
+        "kind": "turn",
+        "source": "provider_turn",
+        "role": "agent",
+        "projectId": "proj_1700000000002_beta22",
+        "provider": "claude-code",
+        "input": 0,
+        "output": 0
+      }
+    ],
+    "expected": [
+      {
+        "project": "project:proj_1700000000002_beta22",
+        "tokens": 0,
+        "partial": false,
+        "sharePercent": null
+      },
+      {
+        "project": "project:proj_1700000000001_alpha1",
+        "tokens": null,
+        "partial": true,
+        "sharePercent": null
+      }
+    ]
+  }
+}

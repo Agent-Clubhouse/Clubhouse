@@ -1,0 +1,155 @@
+/** Binds specs/usage-by-project.feature to the usage reader, from files like the ones the app writes. */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import fixture from '../../../specs/fixtures/usage-by-project.json';
+
+vi.mock('../telemetry/local-control', () => ({ getLogDir: () => '/nonexistent-log-dir' }));
+vi.mock('../services/log-settings', () => ({ getSettings: () => ({ enabled: true, namespaces: {}, minLogLevel: 'info' }) }));
+vi.mock('../services/provider-quota', () => ({ readProviderQuota: vi.fn(), forceProviderQuota: vi.fn(), peekQuotaWindowTimes: vi.fn(() => ({})) }));
+vi.mock('../services/quota-history', () => ({ quotaHistory: vi.fn(() => ({})), quotaHistoryV2: vi.fn(() => ({})) }));
+vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
+
+import { rollupUsage, USAGE_ROLLUP_FIGURES, type UsageRollupTotals } from '../../shared/usage-rollup.mjs';
+import { knownTokens, tokenShare, tokensPartial, type UsageProjectName, type UsageProjectRow } from '../../shared/usage-projects';
+import type { UsageSummary } from '../../shared/usage-summary';
+import { readUsageSummary } from '../services/usage-summary';
+
+type Meta = Record<string, unknown>;
+const NOW = Date.parse(fixture.now);
+const { all, 'claude-code': claude, 'codex-cli': codex } = fixture.expected;
+
+let dir: string;
+let storeDir: string;
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-by-project-'));
+  storeDir = path.join(dir, 'usage');
+  fs.mkdirSync(storeDir);
+});
+afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+const line = (meta: Meta, msg = 'Usage turn') => JSON.stringify({ t: 'diag', ts: meta.at ?? fixture.now, ns: 'core:usage', level: 'info', msg, meta });
+function record({ store = [], log = [], raw = [] }: { store?: Meta[]; log?: string[]; raw?: string[] }): void {
+  if (store.length + raw.length > 0) fs.writeFileSync(path.join(storeDir, `usage-${fixture.since}.jsonl`), `${[...store.map((m) => line(m)), ...raw].join('\n')}\n`);
+  if (log.length > 0) fs.writeFileSync(path.join(dir, 'telemetry-a.jsonl'), `${log.join('\n')}\n`);
+}
+const recordMain = () => record({
+  store: fixture.store,
+  log: [...fixture.log.turns.map((m) => line(m)), ...fixture.log.finals.map((m) => line(m, 'Usage session total'))],
+});
+const read = (deps: { projects?: UsageProjectName[]; linesRecorded?: boolean } = {}) => readUsageSummary(1, {
+  dir, storeDir, now: NOW, readQuota: async () => { throw new Error('not read here'); }, linesRecorded: deps.linesRecorded ?? true,
+  projectNames: async () => deps.projects ?? fixture.projects,
+});
+
+const rowsOf = (summary: UsageSummary, provider?: string): UsageProjectRow[] => {
+  const rows = provider ? summary.providers.find((p) => p.id === provider)?.projects : summary.projects;
+  if (!rows) throw new Error('No project rows');
+  return rows;
+};
+const shown = (rows: UsageProjectRow[], total: UsageRollupTotals | undefined) => rows.map((r) => ({
+  project: r.project, label: r.label, tokens: knownTokens(r), partial: tokensPartial(r), turns: r.turns, input: r.input, output: r.output,
+  sharePercent: tokenShare(r, total), roles: r.roles.map((role) => ({ role: role.role, tokens: knownTokens(role), turns: role.turns })),
+}));
+const near = (rows: ReadonlyArray<{ sharePercent: number }>) => rows.map((r) => ({ ...r, sharePercent: expect.closeTo(r.sharePercent, 8) }));
+
+/** Every figure, missing count and turn count of the parts adds up to the whole, unrounded. */
+function expectReconciled(parts: UsageRollupTotals[], whole: UsageRollupTotals): void {
+  const sum = (of: (t: UsageRollupTotals) => number | null | undefined) => parts.reduce((n, t) => n + (of(t) ?? 0), 0);
+  for (const key of ['turns', 'turnsWithoutUsage', 'turnsWithoutId'] as const) expect(sum((t) => t[key]), key).toBe(whole[key]);
+  for (const key of [...USAGE_ROLLUP_FIGURES, 'uncachedInput'] as const) {
+    expect(sum((t) => t[key]), key).toBe(whole[key] ?? 0);
+    expect(parts.every((t) => t[key] === null), `${key} unknown`).toBe(whole[key] === null);
+  }
+  for (const key of USAGE_ROLLUP_FIGURES) expect(sum((t) => t.missing[key]), `missing ${key}`).toBe(whole.missing[key] ?? 0);
+}
+
+describe('Usage by project', () => {
+  it('Projects are ranked by reported tokens and reconcile to the total', async () => {
+    recordMain();
+    const summary = await read();
+    const rows = rowsOf(summary);
+    expect(shown(rows, summary.totals)).toEqual(near(all.rows));
+    expect(knownTokens(summary.totals!)).toBe(all.tokens);
+    expect(tokensPartial(summary.totals!)).toBe(all.partial);
+    expect(summary.totals!.turns).toBe(all.turns);
+    expectReconciled(rows, summary.totals!);
+    expectReconciled(summary.roles, summary.totals!);
+    for (const row of rows) expectReconciled(row.roles, row);
+    // The parts are kept as parts: 30 cached and 10 reasoning are inside Alpha's 180.
+    expect(rows[0]).toMatchObject({ cachedInput: 30, reasoning: 10 });
+  });
+
+  it('counts the repeated turn and the session total as skipped, not as use', () => {
+    const lines = [...fixture.store, ...fixture.log.turns].map((m) => JSON.parse(line(m)) as unknown);
+    const finals = fixture.log.finals.map((m) => JSON.parse(line(m, 'Usage session total')) as unknown);
+    const out = rollupUsage([...lines, ...finals], { groupBy: ['project'] });
+    expect(out).toMatchObject({ repeats: 1, sessionTotalsSkipped: 1, totals: { turns: all.turns } });
+  });
+
+  it('A provider filter uses the same turns and its own denominator', async () => {
+    recordMain();
+    const summary = await read();
+    for (const [id, expected] of [['claude-code', claude], ['codex-cli', codex]] as const) {
+      const total = summary.providers.find((p) => p.id === id)!.usage!;
+      const rows = rowsOf(summary, id);
+      expect(shown(rows, total)).toEqual(near(expected.rows));
+      expect([knownTokens(total), tokensPartial(total), total.turns]).toEqual([expected.tokens, expected.partial, expected.turns]);
+      expectReconciled(rows, total);
+      for (const row of rows) expectReconciled(row.roles, row);
+    }
+    expectReconciled(summary.providers.flatMap((p) => p.projects ?? []), summary.totals!);
+    expect(rowsOf(summary, 'copilot-cli')).toEqual([]);
+  });
+
+  it('groups by model and project over the same turns', () => {
+    const out = rollupUsage(fixture.store.map((m) => JSON.parse(line(m)) as unknown), { groupBy: ['model', 'project'] });
+    expectReconciled(out.rows, out.totals);
+  });
+
+  it('Usage stays with the project recorded for the turn', async () => {
+    record({ store: fixture.identity.turns });
+    const summary = await read({ projects: fixture.identity.projects });
+    const rows = rowsOf(summary);
+    expect(rows.map((r) => [r.project, r.label, knownTokens(r)])).toEqual(fixture.identity.expected);
+    expectReconciled(rows, summary.totals!);
+    expect(JSON.stringify(summary)).not.toContain('not-an-id');
+  });
+
+  it('keeps every row and figure when project names can’t be read', async () => {
+    recordMain();
+    const summary = await readUsageSummary(1, {
+      dir, storeDir, now: NOW, readQuota: async () => { throw new Error('not read here'); }, linesRecorded: true,
+      projectNames: async () => { throw new Error('unreadable'); },
+    });
+    expect(rowsOf(summary).map((r) => [r.project, r.label, knownTokens(r)])).toEqual([
+      [all.rows[0].project, 'Unavailable project (alpha1)', 180], ['dispatcher', 'Dispatcher (direct)', 45],
+      [all.rows[2].project, 'Unavailable project (beta22)', 15], ['unattributed', 'Unattributed', 11],
+    ]);
+  });
+
+  it('Unknown use is not shown as zero', async () => {
+    record({ store: fixture.unknownAndZero.turns });
+    const summary = await read();
+    const rows = rowsOf(summary);
+    expect(rows.map((r) => ({ project: r.project, tokens: knownTokens(r), partial: tokensPartial(r), sharePercent: tokenShare(r, summary.totals) })))
+      .toEqual(fixture.unknownAndZero.expected);
+    expectReconciled(rows, summary.totals!);
+  });
+
+  it.each([
+    ['usage recording is off', { linesRecorded: false }, []],
+    ['a recorded line is damaged', {}, ['{"ts":"2026-12-30T09']],
+  ])('Missing history is not presented as complete: %s', async (_what, deps, raw) => {
+    record({ store: fixture.store, raw });
+    fs.writeFileSync(path.join(storeDir, 'tracking.json'), JSON.stringify({ version: 1, since: '2026-12-01T00:00:00.000Z' }));
+    const summary = await read(deps);
+    expect(summary.partialHistory).toBe(true);
+    expect(rowsOf(summary).map((r) => knownTokens(r))).toEqual(all.rows.map((r) => r.tokens));
+  });
+
+  it('A period with no recorded turns has no project rows', async () => {
+    expect(await read()).toMatchObject({ noLines: true, projects: [] });
+  });
+});

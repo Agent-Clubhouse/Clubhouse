@@ -20,8 +20,11 @@
 //   counted in `malformed`. `noLines` says no turn line was found at all.
 // - Days are UTC, from the turn's own time (`at`), else its line's: the log and
 //   the store stamp their lines apart, so midnight could fall between them.
+// - `project` is `dispatcher` for the Dispatcher's own turns, else `project:<id>`
+//   with the project id the turn was recorded with, else `unattributed`. An id
+//   that isn't one short token (a path, say) counts as none. Nothing is inferred.
 
-export const USAGE_ROLLUP_DIMENSIONS = ['day', 'provider', 'driver', 'model', 'effort', 'role', 'agentId', 'parentAgentId', 'source'];
+export const USAGE_ROLLUP_DIMENSIONS = ['day', 'provider', 'driver', 'model', 'effort', 'role', 'agentId', 'parentAgentId', 'source', 'project'];
 export const USAGE_ROLLUP_FIGURES = ['input', 'cachedInput', 'cacheWrite', 'output', 'reasoning'];
 
 const NS = 'core:usage';
@@ -30,6 +33,13 @@ const FINAL = 'Usage session total';
 
 const valid = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
 const text = (v, fallback) => (typeof v === 'string' && v ? v : fallback);
+
+/** The same shape of id the usage store keeps (usage-attribution-store.ts). */
+const PROJECT_ID = /^[A-Za-z0-9][\w.:+()[\]-]{0,127}$/;
+function projectOf(m) {
+  if (m.role === 'dispatcher') return 'dispatcher';
+  return typeof m.projectId === 'string' && PROJECT_ID.test(m.projectId) ? `project:${m.projectId}` : 'unattributed';
+}
 
 function emptyTotals() {
   const t = { turns: 0, turnsWithoutUsage: 0, turnsWithoutId: 0, uncachedInput: 0, uncachedTurns: 0, missing: {}, sources: {} };
@@ -101,6 +111,7 @@ export function rollupUsage(records, options = {}) {
       agentId: text(m.agentId, 'unknown'),
       parentAgentId: text(m.parentAgentId, 'none'),
       source: text(m.source, 'unknown'),
+      project: projectOf(m),
     };
     const targets = [totals];
     groupings.forEach((dimsList, i) => {

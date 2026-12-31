@@ -7,6 +7,7 @@
  */
 import type { QuotaView } from './helper-routing';
 import type { QuotaHistorySampleV2, QuotaProjection } from './quota-pace';
+import type { UsageProjectRow } from './usage-projects';
 import type { UsageRollupTotals } from './usage-rollup.mjs';
 
 /** Days of usage the page can ask for: today (UTC) or the last seven. */
@@ -48,6 +49,8 @@ export interface UsageSummaryProvider {
   usage?: UsageRollupTotals;
   /** Turns by agent role scoped to this provider. Empty when none were logged; absent on older hosts. */
   roles?: UsageRoleRow[];
+  /** Its turns by project, most tokens first. This computer only: never sent to a paired one. */
+  projects?: UsageProjectRow[];
 }
 
 export interface UsageSummary {
@@ -71,6 +74,10 @@ export interface UsageSummary {
   providers: UsageSummaryProvider[];
   /** Turns by agent role (dispatcher, orchestrator, helper, quick, agent, unknown). */
   roles: UsageRoleRow[];
+  /** Turns by project, most tokens first. This computer only: never sent to a paired one. */
+  projects?: UsageProjectRow[];
+  /** Every turn in the period: what `roles` and `projects` each add up to. Absent on older hosts. */
+  totals?: UsageRollupTotals;
   /** Usage from providers with no descriptor (an id Clubhouse doesn't know). */
   otherProviders: Array<{ provider: string } & UsageRollupTotals>;
   /** No usage line was found for the period: logging off, nothing ran, or older builds. Not zero use. */

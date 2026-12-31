@@ -1802,6 +1802,13 @@ describe('annex-app-parity access, saves and changes', () => {
     expect(new Set(revisions.map(({ revision }) => revision)).size).toBe(4);
   });
 
+  it('sends a paired computer no project rows, names or ids (specs/usage-by-project.feature)', async () => {
+    const projects = [{ project: 'project:proj_secret_1', label: 'Private name', turns: 1, roles: [] }];
+    const deps = makeDeps({ readUsageSummary: async () => ({ days: 7, projects, providers: [{ id: 'x', projects }], roles: [] }) as never });
+    const { body } = await createAnnexAppParityHost(deps).readUsageSummary(new URLSearchParams('days=7'), yes);
+    expect(body).toEqual({ days: 7, providers: [{ id: 'x' }], roles: [] });
+  });
+
   it('leaves a provider without a quota as it is, but for its unmasked projections', async () => {
     const deps = makeDeps({ readUsageSummary: async () => ({ days: 7, providers: [{ id: 'x', projections: { session: 1 } }] }) as never });
     expect((await createAnnexAppParityHost(deps).readUsageSummary(new URLSearchParams('days=7'), yes)).body).toEqual({ days: 7, providers: [{ id: 'x' }] });

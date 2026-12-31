@@ -1,6 +1,6 @@
 // Typings for usage-rollup.mjs.
 
-export type UsageRollupDimension = 'day' | 'provider' | 'driver' | 'model' | 'effort' | 'role' | 'agentId' | 'parentAgentId' | 'source';
+export type UsageRollupDimension = 'day' | 'provider' | 'driver' | 'model' | 'effort' | 'role' | 'agentId' | 'parentAgentId' | 'source' | 'project';
 export type UsageRollupFigure = 'input' | 'cachedInput' | 'cacheWrite' | 'output' | 'reasoning';
 
 export declare const USAGE_ROLLUP_DIMENSIONS: readonly UsageRollupDimension[];
