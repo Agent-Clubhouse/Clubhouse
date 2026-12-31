@@ -79,13 +79,30 @@ export interface CanvasViewComponentProps {
   isLayoutCenter?: boolean;
 }
 
-export const CanvasViewComponent = memo(function CanvasViewComponent({
+// Only the frame needs every external drag position. The card still sees the
+// start and end of the drag, and any changes to its ordinary props in between.
+const CardDragOffset = React.createContext<CanvasViewComponentProps['dragOffset']>(undefined);
+
+function CardFrame({ style, ...props }: React.HTMLAttributes<HTMLDivElement>) {
+  const offset = React.useContext(CardDragOffset);
+  return <div {...props} style={offset ? { ...style, transform: `translate(${offset.dx}px, ${offset.dy}px)` } : style} />;
+}
+
+export const CanvasViewComponent = memo(function CanvasViewComponent({ dragOffset, ...props }: CanvasViewComponentProps) {
+  return (
+    <CardDragOffset.Provider value={dragOffset}>
+      <CardContents {...props} externallyDragged={!!dragOffset} />
+    </CardDragOffset.Provider>
+  );
+});
+
+const CardContents = memo(function CardContents({
   view,
   api,
   isZoomed,
   isSelected,
   isMultiSelected,
-  dragOffset,
+  externallyDragged,
   attentionLevel,
   zoneThemeId,
   onStartWireDrag,
@@ -104,7 +121,7 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
   onFocusAgentCard,
   onViewContextMenu,
   isLayoutCenter,
-}: CanvasViewComponentProps) {
+}: Omit<CanvasViewComponentProps, 'dragOffset'> & { externallyDragged: boolean }) {
   const [dragPos, setDragPos] = useState<Position | null>(null);
   const [resizeState, setResizeState] = useState<ResizeState | null>(null);
   const [anchorHovered, setAnchorHovered] = useState(false);
@@ -432,7 +449,7 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
   const { AgentAvatar } = api.widgets;
 
   // ── Selection & drag highlight ──────────────────────────────────
-  const isDragActive = dragPos !== null || !!dragOffset;
+  const isDragActive = dragPos !== null || externallyDragged;
   const selectionShadow = isDragActive
     ? `var(--shadow-elevation), 0 0 0 2px rgb(var(--ctp-accent))`
     : isSelected || isMultiSelected
@@ -464,7 +481,7 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
     const visualWidth = isCollapsedVisually ? ANCHOR_HEIGHT : currentSize.width;
 
     return (
-      <div
+      <CardFrame
         className={`absolute flex items-center bg-ctp-mantle border ${attentionLevel ? borderClass : 'border-surface-0'} rounded-lg select-none group/titlebar overflow-hidden`}
         style={{
           left: currentPos.x,
@@ -475,7 +492,6 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
           transition: isDragActive ? 'box-shadow 0.15s ease' : 'width 150ms ease, box-shadow 0.15s ease',
           boxShadow: selectionShadow,
           ...(isDragActive && { willChange: 'transform' as const }),
-          ...(dragOffset && { transform: `translate(${dragOffset.dx}px, ${dragOffset.dy}px)` }),
         }}
         {...rootProps}
         onMouseEnter={() => setAnchorHovered(true)}
@@ -544,7 +560,7 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
         {!isCollapsedVisually && (
           <ResizeHandles corner={6} directions={['w', 'e']} testId={(direction) => `canvas-view-resize-${direction}`} onResizeStart={handleResizeStart} />
         )}
-      </div>
+      </CardFrame>
     );
   }
 
@@ -552,7 +568,7 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
   if ((view.metadata as CanvasWidgetMetadata).__pinnedToControls) return null;
 
   return (
-    <div
+    <CardFrame
       className={`absolute flex flex-col bg-ctp-base border ${borderClass} rounded-lg`}
       style={{
         left: currentPos.x,
@@ -563,7 +579,6 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
         transition: 'box-shadow 0.15s ease',
         boxShadow: selectionShadow,
         ...(isDragActive && { willChange: 'transform' as const }),
-        ...(dragOffset && { transform: `translate(${dragOffset.dx}px, ${dragOffset.dy}px)` }),
       }}
       {...rootProps}
     >
@@ -763,6 +778,6 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
         onResizeStart={handleResizeStart}
         grip={{ className: 'text-ctp-overlay0 absolute bottom-0 right-0' }}
       />
-    </div>
+    </CardFrame>
   );
 });
