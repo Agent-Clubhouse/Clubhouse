@@ -1,7 +1,9 @@
 import type { ExecutionPolicy } from '../../shared/execution-policy';
 import * as path from 'path';
 import { ACCESS_LEVELS as FIVE_LEVELS, type AccessLevel } from '../../shared/agent-access';
+import * as fs from 'fs';
 import * as fsp from 'fs/promises';
+import { promisify } from 'util';
 import { getProvider, OrchestratorId, OrchestratorProvider } from '../orchestrators';
 import { appLog } from './log-service';
 import type { FreeAgentPermissionMode } from '../../shared/types';
@@ -72,7 +74,9 @@ const FOLDER_WAIT_MS = 5_000;
 
 async function lookUpFolder(folder: string, paths: Set<string>): Promise<AgentFolder> {
   try {
+    // Both ways: on Windows only the first writes short folder names and mapped drives out in full.
     paths.add(cwdKey(await fsp.realpath(folder)));
+    paths.add(cwdKey(await promisify(fs.realpath)(folder)));
     const { dev, ino } = await fsp.stat(folder, { bigint: true });
     return { paths, identity: { dev, ino } };
   } catch {

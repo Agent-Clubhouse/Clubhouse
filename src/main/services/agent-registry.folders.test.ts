@@ -99,9 +99,10 @@ it('knows a folder that was renamed, and a new one under its old name', async ()
 
 it('keeps the paths a folder had when its agent started', async () => {
   const linked = run('a', 'link');
-  const paths = [path.join(root, 'link'), fs.realpathSync.native(path.join(root, 'one'))].map(name => cwdKey(name));
-  expect([...await agentRegistry.folderPaths(linked)]).toEqual(paths);
+  const one = path.join(root, 'one');
+  const paths = new Set([path.join(root, 'link'), fs.realpathSync(one), fs.realpathSync.native(one)].map(name => cwdKey(name)));
+  expect(await agentRegistry.folderPaths(linked)).toEqual(paths);
   fs.rmSync(path.join(root, 'link'), { recursive: true });
   fs.symlinkSync(path.join(root, 'two'), path.join(root, 'link'), 'junction');
-  expect([...await agentRegistry.folderPaths(linked)]).toEqual(paths);
+  expect(await agentRegistry.folderPaths(linked)).toEqual(paths);
 });

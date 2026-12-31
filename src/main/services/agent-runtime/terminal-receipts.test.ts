@@ -16,6 +16,8 @@ const never = vi.hoisted(() => new Promise<never>(() => {}));
 vi.mock('fs/promises', async (importActual) => ({ ...await importActual<typeof import('fs/promises')>(),
   realpath: vi.fn(async (name: string) => name === '/hung' ? never : name === '/link/one' ? '/work/one' : name),
   stat: vi.fn(async (name: string) => name === '/hung' ? never : name in folders ? { dev: 1n, ino: folders[name] } : { size: 0 }) }));
+vi.mock('fs', async (importActual) => ({ ...await importActual<typeof import('fs')>(),
+  realpath: (name: string, done: (error: null, resolved: string) => void) => done(null, name === '/link/one' ? '/work/one' : name) }));
 vi.mock('../transcript-cursor', () => ({ readTranscriptChunk: vi.fn() }));
 
 import * as fsp from 'fs/promises';
