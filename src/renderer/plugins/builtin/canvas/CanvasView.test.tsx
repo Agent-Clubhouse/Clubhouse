@@ -10,6 +10,7 @@ import { canvasApi, workspaceProps, type CanvasAgent } from './__test-utils__/ca
 import { CanvasViewComponent } from './CanvasView';
 import type { ResizeDirection } from './ResizeHandles';
 import { CanvasWorkspace } from './CanvasWorkspace';
+import * as minimap from './canvas-minimap';
 import {
   MIN_VIEW_WIDTH,
   MIN_VIEW_HEIGHT,
@@ -387,6 +388,50 @@ describe('CanvasWorkspace — zoom view toggle', () => {
   });
 });
 
+describe('CanvasWorkspace — minimap', () => {
+  it('updates only the minimap marker on a pan inside the board and reprojects when bounds change', () => {
+    const project = vi.spyOn(minimap, 'canvasToMinimap');
+    const views = [makeAgentView({ id: 'a' }), makeAgentView({ id: 'b', position: { x: 800, y: 100 } })];
+    const props = workspaceProps({ views, selectedViewIds: ['b'] });
+    const { rerender } = render(<CanvasWorkspace {...props} />);
+    const box = screen.getByTestId('minimap-view-b');
+    const marker = screen.getByTestId('minimap-viewport');
+    const before = marker.style.left;
+    const selected = box.style.backgroundColor;
+    expect(selected).toContain('--ctp-accent');
+    project.mockClear();
+    rerender(<CanvasWorkspace {...props} viewport={{ zoom: 1, panX: -40, panY: 0 }} />);
+    expect(marker.style.left).not.toBe(before);
+    expect(project).toHaveBeenCalledTimes(1);
+
+    rerender(<CanvasWorkspace {...props} selectedViewIds={['a']} />);
+    expect(box.style.backgroundColor).not.toBe(selected);
+    expect(screen.getByTestId('minimap-view-a').style.backgroundColor).toBe(selected);
+    rerender(<CanvasWorkspace {...props} />);
+    expect(screen.getByTestId('minimap-view-a').style.backgroundColor).not.toBe(selected);
+    rerender(<CanvasWorkspace {...props} selectedViewId="a" />);
+    expect(screen.getByTestId('minimap-view-a').style.backgroundColor).toBe(selected);
+    const left = box.style.left;
+    rerender(<CanvasWorkspace {...props} selectedViewId="a" viewport={{ zoom: 1, panX: -5000, panY: 0 }} />);
+    expect(box.style.left).not.toBe(left);
+  });
+
+  it('refreshes a selected minimap box when only its attention changes', () => {
+    const props = workspaceProps({ views: [makeAgentView()], selectedViewId: 'cv_1' });
+    let notify: () => void;
+    props.api.agents.onAnyChange = listener => {
+      notify = listener;
+      return { dispose: noop };
+    };
+    render(<CanvasWorkspace {...props} />);
+    const box = screen.getByTestId('minimap-view-cv_1');
+    expect(box.style.backgroundColor).toContain('--ctp-accent');
+    props.api.agents.getDetailedStatus = () => ({ state: 'tool_error', message: 'Error' });
+    act(() => notify());
+    expect(box.style.backgroundColor).toContain('--ctp-error');
+  });
+});
+
 describe('CanvasWorkspace — multi-drag and zone-drag visual offsets', () => {
   function renderWorkspaceForDrag(views: CanvasView[], selectedViewIds: string[] = []) {
     const onMoveViews = vi.fn();
@@ -402,7 +447,9 @@ describe('CanvasWorkspace — multi-drag and zone-drag visual offsets', () => {
       makeAgentView({ id: 'v2', position: { x: 400, y: 100 } }),
       makeAgentView({ id: 'v3', position: { x: 100, y: 400 } }),
     ];
-    const { onMoveViews, onClearSelection } = renderWorkspaceForDrag(views, ['v1', 'v2']);
+    const selected = ['v1', 'v2'];
+    const scan = vi.spyOn(selected, 'includes');
+    const { onMoveViews, onClearSelection } = renderWorkspaceForDrag(views, selected);
 
     const card1 = screen.getByTestId('canvas-view-v1');
     const card2 = screen.getByTestId('canvas-view-v2');
@@ -425,6 +472,7 @@ describe('CanvasWorkspace — multi-drag and zone-drag visual offsets', () => {
     const moved = onMoveViews.mock.calls[0][0] as Map<string, Position>;
     expect(Array.from(moved.keys()).sort()).toEqual(['v1', 'v2']);
     expect(onClearSelection).toHaveBeenCalledTimes(1);
+    expect(scan).not.toHaveBeenCalled();
   });
 
   it('applies translate dragOffset only to views contained in the dragged zone', () => {

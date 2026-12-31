@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CanvasView, CanvasViewAttention, Viewport, Size } from './canvas-types';
 import {
   computeMinimapBounds,
+  type MinimapBounds,
   canvasToMinimap,
   fitToMinimap,
   viewportToCanvasRect,
@@ -24,7 +25,7 @@ interface CanvasMinimapProps {
   viewport: Viewport;
   containerSize: Size;
   selectedViewId: string | null;
-  selectedViewIds: string[];
+  selectedIds: ReadonlySet<string>;
   attentionMap: Map<string, CanvasViewAttention>;
   onViewportChange: (viewport: Viewport) => void;
   autoHide: boolean;
@@ -93,12 +94,82 @@ function badgeShape(view: CanvasView): keyof typeof BADGE_SHAPES | null {
 
 // ── Component ────────────────────────────────────────────────────────
 
+const minimapSize: Size = { width: MINIMAP_WIDTH, height: MINIMAP_HEIGHT };
+
+// A pan inside the padded board changes the viewport marker but leaves every
+// box in place. Compare the four bounds as numbers so those pans skip the list.
+const ViewBoxes = React.memo(function ViewBoxes({
+  views, selectedViewId, selectedIds, attentionMap, ...worldBounds
+}: Pick<CanvasMinimapProps, 'views' | 'selectedViewId' | 'selectedIds' | 'attentionMap'> & MinimapBounds) {
+  return views.map((view) => {
+    const rect = canvasToMinimap(
+      { x: view.position.x, y: view.position.y, width: view.size.width, height: view.size.height },
+      worldBounds,
+      minimapSize,
+    );
+
+    // Determine highlight color
+    const isSelected = view.id === selectedViewId || selectedIds.has(view.id);
+    const attention = attentionMap.get(view.id);
+    const highlight = attention?.level ?? (isSelected ? 'accent' : null);
+    const borderColor = highlight ? `rgb(var(--ctp-${highlight}) / 0.9)` : 'rgb(var(--ctp-surface2) / 0.8)';
+    const bgColor = highlight ? `rgb(var(--ctp-${highlight}) / 0.15)` : 'rgb(var(--ctp-mantle) / 0.3)';
+
+    // Anchors render as small icons instead of boxes
+    if (view.type === 'anchor') {
+      return (
+        <div
+          key={view.id}
+          className="absolute flex items-center justify-center text-ctp-accent pointer-events-none"
+          style={{
+            left: rect.x,
+            top: rect.y,
+            width: Math.max(rect.width, 10),
+            height: Math.max(rect.height, 10),
+          }}
+          data-testid={`minimap-view-${view.id}`}
+        >
+          <AnchorIcon size={10} strokeWidth={2.5} />
+        </div>
+      );
+    }
+
+    // Minimum visible size for tiny views
+    const minW = 6;
+    const minH = 4;
+
+    return (
+      <div
+        key={view.id}
+        className="absolute flex items-center justify-center pointer-events-none"
+        style={{
+          left: rect.x,
+          top: rect.y,
+          width: Math.max(rect.width, minW),
+          height: Math.max(rect.height, minH),
+          border: `1px solid ${borderColor}`,
+          backgroundColor: bgColor,
+          borderRadius: 2,
+        }}
+        data-testid={`minimap-view-${view.id}`}
+      >
+        {/* Show icon only if the box is large enough */}
+        {rect.width >= 12 && rect.height >= 12 && (
+          <span className="text-ctp-overlay1 opacity-70">
+            <BadgeIcon view={view} />
+          </span>
+        )}
+      </div>
+    );
+  });
+});
+
 export function CanvasMinimap({
   views,
   viewport,
   containerSize,
   selectedViewId,
-  selectedViewIds,
+  selectedIds,
   attentionMap,
   onViewportChange,
   autoHide,
@@ -152,7 +223,6 @@ export function CanvasMinimap({
     scheduleHide(MINIMAP_INTERACTION_HIDE_DELAY);
   }, [autoHide, scheduleHide]);
 
-  const minimapSize: Size = { width: MINIMAP_WIDTH, height: MINIMAP_HEIGHT };
   const worldBounds = useMemo(
     () => computeMinimapBounds(views, viewport, containerSize),
     [views, viewport, containerSize],
@@ -172,7 +242,7 @@ export function CanvasMinimap({
     const canvasPos = minimapToCanvas(mx, my, worldBounds, minimapSize);
     const newPan = centerViewportOn(canvasPos, containerSize, viewport.zoom);
     onViewportChange({ ...viewport, ...newPan });
-  }, [worldBounds, minimapSize, containerSize, viewport, onViewportChange]);
+  }, [worldBounds, containerSize, viewport, onViewportChange]);
 
   // Drag to pan viewport indicator
   const [dragging, setDragging] = useState(false);
@@ -211,7 +281,7 @@ export function CanvasMinimap({
     };
     const handleMouseUp = () => setDragging(false);
     return trackWindowDrag(handleMouseMove, handleMouseUp);
-  }, [dragging, worldBounds, minimapSize, viewport.zoom, onViewportChange]);
+  }, [dragging, worldBounds, viewport.zoom, onViewportChange]);
 
   // Don't show minimap if no views and container is empty
   if (views.length === 0 && containerSize.width === 0) return null;
@@ -234,67 +304,13 @@ export function CanvasMinimap({
       data-testid="canvas-minimap"
     >
       {/* View boxes */}
-      {views.map((view) => {
-        const rect = canvasToMinimap(
-          { x: view.position.x, y: view.position.y, width: view.size.width, height: view.size.height },
-          worldBounds,
-          minimapSize,
-        );
-
-        // Determine highlight color
-        const isSelected = view.id === selectedViewId || selectedViewIds.includes(view.id);
-        const attention = attentionMap.get(view.id);
-        const highlight = attention?.level ?? (isSelected ? 'accent' : null);
-        const borderColor = highlight ? `rgb(var(--ctp-${highlight}) / 0.9)` : 'rgb(var(--ctp-surface2) / 0.8)';
-        const bgColor = highlight ? `rgb(var(--ctp-${highlight}) / 0.15)` : 'rgb(var(--ctp-mantle) / 0.3)';
-
-        // Anchors render as small icons instead of boxes
-        if (view.type === 'anchor') {
-          return (
-            <div
-              key={view.id}
-              className="absolute flex items-center justify-center text-ctp-accent pointer-events-none"
-              style={{
-                left: rect.x,
-                top: rect.y,
-                width: Math.max(rect.width, 10),
-                height: Math.max(rect.height, 10),
-              }}
-              data-testid={`minimap-view-${view.id}`}
-            >
-              <AnchorIcon size={10} strokeWidth={2.5} />
-            </div>
-          );
-        }
-
-        // Minimum visible size for tiny views
-        const minW = 6;
-        const minH = 4;
-
-        return (
-          <div
-            key={view.id}
-            className="absolute flex items-center justify-center pointer-events-none"
-            style={{
-              left: rect.x,
-              top: rect.y,
-              width: Math.max(rect.width, minW),
-              height: Math.max(rect.height, minH),
-              border: `1px solid ${borderColor}`,
-              backgroundColor: bgColor,
-              borderRadius: 2,
-            }}
-            data-testid={`minimap-view-${view.id}`}
-          >
-            {/* Show icon only if the box is large enough */}
-            {rect.width >= 12 && rect.height >= 12 && (
-              <span className="text-ctp-overlay1 opacity-70">
-                <BadgeIcon view={view} />
-              </span>
-            )}
-          </div>
-        );
-      })}
+      <ViewBoxes
+        {...worldBounds}
+        views={views}
+        selectedViewId={selectedViewId}
+        selectedIds={selectedIds}
+        attentionMap={attentionMap}
+      />
 
       {/* Viewport indicator */}
       <div

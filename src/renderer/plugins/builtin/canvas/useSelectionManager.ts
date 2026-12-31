@@ -5,7 +5,7 @@
  * full re-render of the viewport or zone layers.
  */
 
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useMemo } from 'react';
 import type { CanvasView, Viewport, Position } from './canvas-types';
 import { screenToCanvas, isViewFullyInRect, snapPosition } from './canvas-operations';
 import { trackWindowDrag } from '../../../utils/window-drag';
@@ -36,6 +36,8 @@ export function useSelectionManager(
   { views, viewport, selectedViewIds, onSetSelectedViewIds, onMoveViews, onClearSelection }: SelectionManagerOptions,
   containerRef: React.RefObject<HTMLDivElement | null>,
 ) {
+  // The cards, minimap and drag handlers all check the same selection.
+  const selectedIds = useMemo(() => new Set(selectedViewIds), [selectedViewIds]);
   const [selectionRect, setSelectionRect] = useState<SelectionRect | null>(null);
   const [multiDrag, setMultiDrag] = useState<MultiDragState | null>(null);
   const [multiDragDelta, setMultiDragDelta] = useState<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
@@ -77,11 +79,11 @@ export function useSelectionManager(
 
   // Multi-drag tracking
   const handleViewMultiDragStart = useCallback((viewId: string, mouseX: number, mouseY: number) => {
-    if (selectedViewIds.length > 1 && selectedViewIds.includes(viewId)) {
+    if (selectedViewIds.length > 1 && selectedIds.has(viewId)) {
       setMultiDrag({ dragViewId: viewId, startMouseX: mouseX, startMouseY: mouseY });
       setMultiDragDelta({ dx: 0, dy: 0 });
     }
-  }, [selectedViewIds]);
+  }, [selectedIds, selectedViewIds.length]);
 
   useEffect(() => {
     if (!multiDrag) return;
@@ -97,7 +99,7 @@ export function useSelectionManager(
       const { dx, dy } = deltaTo(e);
       const positions = new Map<string, Position>();
       for (const v of views) {
-        if (selectedViewIds.includes(v.id)) {
+        if (selectedIds.has(v.id)) {
           positions.set(v.id, snapPosition({ x: v.position.x + dx, y: v.position.y + dy }));
         }
       }
@@ -110,7 +112,7 @@ export function useSelectionManager(
     };
 
     return trackWindowDrag(handleMouseMove, handleMouseUp);
-  }, [multiDrag, viewport.zoom, views, selectedViewIds, onMoveViews, onClearSelection]);
+  }, [multiDrag, viewport.zoom, views, selectedIds, onMoveViews, onClearSelection]);
 
   const handleViewDragMove = useCallback((viewId: string, position: Position) => {
     setSingleDragPos((prev) => {
@@ -131,6 +133,7 @@ export function useSelectionManager(
   }, [multiDrag]);
 
   return {
+    selectedIds,
     selectionRect,
     multiDrag,
     multiDragDelta,
