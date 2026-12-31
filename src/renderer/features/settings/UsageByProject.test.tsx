@@ -91,6 +91,18 @@ describe('Settings › Usage, By project', () => {
     expect(row('unattributed').textContent).not.toContain('%');
   });
 
+  it('gives new, reused and output tokens the colors the other sections use', async () => {
+    await shown([turn('a', { input: 50, cachedInput: 30, output: 10 })]);
+    const colors = (list: HTMLElement) => within(list).getAllByRole('listitem').map((el) => /bg-\S+/.exec(el.firstElementChild!.className)![0]);
+    const others = screen.getAllByRole('list', { name: 'Token types' });
+    expect(others.length).toBeGreaterThan(0);
+    for (const list of others) {
+      expect(within(list).getAllByRole('listitem').map((el) => el.textContent)).toEqual(['Uncached input', 'Cached input', 'Output']);
+      expect(colors(screen.getByRole('list', { name: 'Bar colors' }))).toEqual(colors(list));
+    }
+    expect([...bar(ALPHA)!.children].map((el) => el.className)).toEqual(colors(others[0]));
+  });
+
   it('draws a small share without gaps, so the bar isn’t lost in them', async () => {
     await shown([turn('a', { input: 98, output: 0 }), turn('b', { projectId: fixture.projects[1].id, input: 1, output: 1 })]);
     expect(bar(BETA)!.style.width).toBe('2%');

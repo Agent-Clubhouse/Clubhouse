@@ -13,13 +13,13 @@ import { textRole } from '../../components/typography';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
 import { SettingsSection } from './SettingsLayout';
 import { inputSplit, knownTokensText, mostlyText, partialText, projectRoleName, shareText, turnedOffText } from './usage-format';
+import { TOKEN_KINDS } from './UsageTokenBars';
 
 const KINDS = {
-  new: { name: 'New input', color: 'bg-ctp-blue' },
-  reused: { name: 'Reused (cached) input', color: 'bg-ctp-blue/40' },
-  input: { name: 'Input (reuse not reported)', color: 'bg-ctp-peach' },
-  // The text color stays apart from the blues in far more themes, and for color-blind readers, than the green used above.
-  output: { name: 'Output', color: 'bg-ctp-text' },
+  new: { name: 'New input', color: TOKEN_KINDS.input.color },
+  reused: { name: 'Reused (cached) input', color: TOKEN_KINDS.cachedInput.color },
+  input: { name: 'Input (reuse not reported)', color: TOKEN_KINDS.allInput.color },
+  output: { name: 'Output', color: TOKEN_KINDS.output.color },
 } as const;
 type Kind = keyof typeof KINDS;
 

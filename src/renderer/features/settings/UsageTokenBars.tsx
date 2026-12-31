@@ -7,7 +7,8 @@ import { formatTokenCount } from '../../../shared/dispatcher-settings-page';
 import type { UsageRollupTotals } from '../../../shared/usage-rollup.mjs';
 import { complete, figure, tokenMix, WEIGHT, type TokenKind } from './usage-format';
 
-const KINDS: Record<TokenKind, { name: string; color: string }> = {
+/** By project reuses these colors, so each kind looks the same across the page. */
+export const TOKEN_KINDS: Record<TokenKind, { name: string; color: string }> = {
   allInput: { name: 'Input (cache not broken down)', color: 'bg-ctp-peach' },
   input: { name: 'Uncached input', color: 'bg-ctp-blue' },
   cachedInput: { name: 'Cached input', color: 'bg-ctp-blue/40' },
@@ -23,7 +24,7 @@ export function TokenLegend({ rows }: { rows: ReadonlyArray<UsageRollupTotals | 
   if (used.size === 0) return null;
   return (
     <ul className={`flex flex-wrap gap-x-3 gap-y-1 py-1.5 ${textRole.caption}`} aria-label="Token types" data-testid="usage-token-legend">
-      {Object.entries(KINDS).filter(([key]) => used.has(key as TokenKind)).map(([, kind]) => (
+      {Object.entries(TOKEN_KINDS).filter(([key]) => used.has(key as TokenKind)).map(([, kind]) => (
         <li key={kind.name} className="flex items-center gap-1.5">
           <span aria-hidden="true" className={`w-2 h-2 rounded-full ${kind.color}`} />
           {kind.name}
@@ -37,14 +38,14 @@ export function TokenLegend({ rows }: { rows: ReadonlyArray<UsageRollupTotals | 
 export function TokenMixBar({ name, totals, max, testId }: { name: string; totals: UsageRollupTotals | undefined; max: number; testId: string }) {
   const { parts, weight, unknown } = tokenMix(totals);
   if (weight === 0) return null;
-  const figures = parts.map((part) => `${KINDS[part.kind].name.toLowerCase()} ${formatTokenCount(part.value)}`);
+  const figures = parts.map((part) => `${TOKEN_KINDS[part.kind].name.toLowerCase()} ${formatTokenCount(part.value)}`);
   const missing = unknown.length > 0 ? `; unknown: ${unknown.join(', ')}` : '';
   const label = `${name} token mix: ${figures.join(', ')}${missing}`;
   return (
     <div role="img" aria-label={label} title={label} className="h-2 mt-1.5 rounded-full overflow-hidden bg-surface-0" data-testid={testId}>
       <div className="flex h-full" style={{ width: `${(weight / Math.max(weight, max)) * 100}%` }}>
         {parts.map((part) => (
-          <div key={part.kind} className={KINDS[part.kind].color} style={{ width: `${((part.value * WEIGHT) / weight) * 100}%` }} data-kind={part.kind} />
+          <div key={part.kind} className={TOKEN_KINDS[part.kind].color} style={{ width: `${((part.value * WEIGHT) / weight) * 100}%` }} data-kind={part.kind} />
         ))}
       </div>
     </div>
