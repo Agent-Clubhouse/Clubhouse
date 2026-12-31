@@ -1104,12 +1104,20 @@ describe('CodexCliProvider', () => {
       });
     });
 
-    it('emits type and url for remote servers', () => {
+    it('emits url for remote servers', () => {
       const args = provider.buildMcpArgs({
         docs: { type: 'http', url: 'https://example.com/mcp' },
       });
-      expect(args.some(a => a.includes('mcp_servers.docs.type="http"'))).toBe(true);
-      expect(args.some(a => a.includes('mcp_servers.docs.url="https://example.com/mcp"'))).toBe(true);
+      expect(args).toEqual(['-c', 'mcp_servers.docs.url="https://example.com/mcp"']);
+    });
+
+    it('never passes `type`, which Codex 0.176+ refuses to start on (#6840)', () => {
+      const args = provider.buildMcpArgs({
+        clubhouse: mockServerDef,
+        docs: { type: 'http', url: 'https://example.com/mcp' },
+        events: { type: 'sse', url: 'https://example.com/sse' },
+      });
+      expect(args.filter((a) => /^mcp_servers\.[^.=]+\.type=/.test(a))).toEqual([]);
     });
 
     it('skips a server whose name would not survive dot-notation keying', () => {

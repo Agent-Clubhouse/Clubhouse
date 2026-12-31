@@ -506,9 +506,8 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
         continue;
       }
 
-      if (def.type) {
-        args.push('-c', `mcp_servers.${name}.type=${tomlValue(def.type)}`);
-      }
+      // `def.type` stays out: Codex picks the transport from `command` or `url`,
+      // and 0.176+ fails to start on a `-c` key it doesn't know (#6840).
       if (def.command) {
         args.push('-c', `mcp_servers.${name}.command=${tomlValue(def.command)}`);
       }
