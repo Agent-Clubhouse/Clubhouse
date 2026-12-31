@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MOBILE_CONTENT_MAX_BASE64 } from '../../shared/annex-binary-limits';
 import { CONTROL_FRAME_MAX_BYTES } from '../../shared/annex-control-protocol';
-import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES } from '../../shared/chat';
+import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_SOURCE_MAX_BYTES } from '../../shared/chat';
 import { HANDOFF_TRANSFER_BODY_BYTES, HANDOFF_TRANSFER_ROUTE } from '../../shared/handoff-transfer';
 import { ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
 import {
@@ -60,7 +60,7 @@ describe('bulk routing', () => {
 
 describe('request bodies', () => {
   it('allows the image or file size only for the corresponding mobile upload', () => {
-    expect(requestBodyLimit(`${mobile}/a/attachments`)).toBe(CHAT_IMAGE_MAX_BYTES);
+    expect(requestBodyLimit(`${mobile}/a/attachments`)).toBe(CHAT_IMAGE_SOURCE_MAX_BYTES);
     expect(requestBodyLimit(`${mobile}/a/attachments?x`)).toBe(CONTROL_FRAME_MAX_BYTES);
     expect(requestBodyLimit(`${mobile}/a/file-attachments`)).toBe(CHAT_FILE_MAX_BYTES);
     expect(requestBodyLimit(`${mobile}/a/file-attachments?name=report`)).toBe(CHAT_FILE_MAX_BYTES);

@@ -27,6 +27,7 @@ import {
   setupArtifactPreviewFixture,
   setupHostPickFixture,
 } from './__fixtures__/annex-server-host-setup';
+import { pngFixture } from '../../shared/chat/media.fixtures';
 import { ANNEX_CONTRACT_RANGE } from '../../shared/annex-control-protocol';
 import { MINIMAL_CHAT_CAPABILITIES, type ChatEvent, type AgentRuntime } from '../../shared/chat';
 import { removeTestTempDir } from '../../../test/temp-dir';
@@ -3003,7 +3004,7 @@ describe('annex-server', () => {
       registerChatRuntime({ kind: 'chat', agentId: 'a', isRunning: () => true, getState: () => 'idle', getSessionId: () => 's',
         getCapabilities: () => ({ images }), sendMessage, readTranscript: async () => ({ events: [] }) } as any);
       try {
-        const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 3, 0, 0, 0, 2, 8, 6, 0, 0, 0]);
+        const png = pngFixture(3, 2);
         const route = '/api/v1/mobile/agents/a/attachments';
         const image = { headers: { 'Content-Type': 'image/png' } };
         // Auth: a bearer token alone is not enough, and a certificate must be the pinned one.
@@ -3016,7 +3017,7 @@ describe('annex-server', () => {
         // Over the cap: refused from the declared length, before the body is sent.
         const oversized = await new Promise<{ status: number; connection: unknown; body: any }>((resolve, reject) => {
           const req = https.request({ host: '127.0.0.1', port: status.port, path: route, method: 'POST', ...credentials, rejectUnauthorized: false, agent: false,
-            headers: { 'Content-Type': 'image/png', 'Content-Length': '3932161' } }, (res) => {
+            headers: { 'Content-Type': 'image/png', 'Content-Length': '26214401' } }, (res) => {
             let data = ''; res.on('data', (chunk) => { data += chunk; });
             res.on('end', () => { resolve({ status: res.statusCode!, connection: res.headers.connection, body: JSON.parse(data) }); req.destroy(); });
           }); req.on('error', reject); req.flushHeaders();
@@ -3122,7 +3123,7 @@ describe('annex-server', () => {
         expect(oversized).toEqual({ status: 413, connection: 'close', body: { version: 1, error: 'too_large' } });
 
         // 3. Full local parity: 0-byte empty file, shebang script (.sh -> .bin), binary bytes (.exe -> .bin), and disk PNG when images: false are all accepted and stored 0600
-        const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 3, 0, 0, 0, 2, 8, 6, 0, 0, 0]);
+        const png = pngFixture(3, 2);
         for (const [payload, rawName, expectedName] of [
           [Buffer.alloc(0), 'empty.txt', 'empty.txt'],
           [Buffer.from('#!/bin/sh\necho hi\n'), '../../evil/deploy.sh', 'deploy.sh'],
@@ -8617,7 +8618,7 @@ describe('annex-server', () => {
       const sendMessage = vi.fn().mockResolvedValue({ delivery: 'prompt', messageId: 'm1' });
       registerChatRuntime({ kind: 'chat', agentId: 'a', isRunning: () => true, getState: () => 'idle', getSessionId: () => 's', getCapabilities: () => ({ images: true }), sendMessage, readTranscript: async () => ({ events: [] }) } as any);
       try {
-        const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(65536)]);
+        const png = pngFixture(1, 1, 65_544);
         const uploaded = await annexControl.request(MEMBER.fingerprint, { method: 'POST', path: '/api/v1/mobile/agents/a/attachments', headers: { 'content-type': 'image/png' }, body: png });
         expect(uploaded.status).toBe(200);
         const image = JSON.parse(uploaded.body.toString());
@@ -8645,7 +8646,7 @@ describe('annex-server', () => {
         const result = await actual.readdir(...args); enter(); await gate; return result;
       }) as typeof fsp.readdir);
       const writes = vi.mocked(fsp.writeFile).mock.calls.length;
-      const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]);
+      const png = pngFixture();
       const pending = annexControl.request(MEMBER.fingerprint, { method: 'POST', path: '/api/v1/mobile/agents/a/attachments', headers: { 'content-type': 'image/png' }, body: png });
       try {
         await entered;

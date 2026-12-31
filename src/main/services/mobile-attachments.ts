@@ -2,7 +2,7 @@
  * Phone image uploads (#2453): POST /api/v1/mobile/agents/:id/attachments.
  *
  * The phone sends raw image bytes; they go through the composer's own
- * staging (stageAttachmentData: byte sniffing, the 3.75 MB cap, storage
+ * staging (stageAttachmentData: byte sniffing, fitting to the wire cap, storage
  * under `<userData>/chat-attachments/<agent>/`) and the phone gets an opaque
  * id back to put in chat.send's `attachmentIds`. Ids are bound to the peer
  * that uploaded them, so one phone can't send another's (or a desktop
@@ -15,7 +15,7 @@
 
 import type * as http from 'http';
 import type { ChatCapabilities, ContentBlock } from '../../shared/chat';
-import { CHAT_ATTACHMENTS_MAX, CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_TYPES, mediaDimensions } from '../../shared/chat';
+import { CHAT_ATTACHMENTS_MAX, CHAT_FILE_MAX_BYTES, CHAT_IMAGE_SOURCE_MAX_BYTES, CHAT_IMAGE_TYPES } from '../../shared/chat';
 import {
   AttachmentValidationError,
   discardStagedAttachment,
@@ -24,6 +24,7 @@ import {
   stageAttachmentFileData,
   STAGED_TTL_MS,
 } from './agent-runtime/chat-attachments';
+import { ChatImageFitError } from './agent-runtime/chat-image-fit';
 import { MobileControlError } from './mobile-control';
 import type { CommitFence } from '../util/open-file';
 
@@ -34,7 +35,7 @@ const UPLOAD_CONTENT_TYPES = [...CHAT_IMAGE_TYPES, 'application/octet-stream'];
 
 /** What `/mobile/capabilities` advertises as `attachments`. */
 export const MOBILE_ATTACHMENTS_CAPABILITY = {
-  version: 1, imageTypes: [...CHAT_IMAGE_TYPES], maxImageBytes: CHAT_IMAGE_MAX_BYTES, maxCount: CHAT_ATTACHMENTS_MAX,
+  version: 1, imageTypes: [...CHAT_IMAGE_TYPES], maxImageBytes: CHAT_IMAGE_SOURCE_MAX_BYTES, maxCount: CHAT_ATTACHMENTS_MAX,
 } as const;
 
 export class MobileUploadError extends Error {
@@ -122,20 +123,22 @@ export class MobileAttachmentService {
   async upload(principal: string, agentId: string, data: Uint8Array, beforeWrite?: () => void): Promise<MobileUploadResult> {
     this.checkLimits(principal, data.byteLength);
     if (!data.byteLength) throw new MobileUploadError('empty_body', 400);
-    if (data.byteLength > CHAT_IMAGE_MAX_BYTES) throw new MobileUploadError('too_large', 413);
+    if (data.byteLength > CHAT_IMAGE_SOURCE_MAX_BYTES) throw new MobileUploadError('too_large', 413);
     // Counted before staging: a refused (non-image) body still used the peer's allowance.
     this.uploads.get(principal)!.push({ at: this.now(), bytes: data.byteLength });
     let staged;
     try { staged = beforeWrite ? await this.stage(agentId, data, 'phone-image', beforeWrite) : await this.stage(agentId, data, 'phone-image'); }
-    catch (error) { // telemetry-exempt: the bytes weren't a supported image; the caller gets a bounded error, nothing is logged.
+    catch (error) { // telemetry-exempt: the caller gets a bounded error, nothing is logged.
       if (error instanceof MobileUploadError) throw error;
-      throw new MobileUploadError('unsupported_image', 415); }
+      if (error instanceof ChatImageFitError) throw new MobileUploadError(error.code, error.statusCode);
+      throw new MobileUploadError('upload_failed', 500);
+    }
     try { beforeWrite?.(); } catch (error) { await discardStagedAttachment(agentId, staged.id); throw error; }
     const now = this.now();
     for (const [id, o] of this.owned) if (now - o.at > STAGED_TTL_MS) this.owned.delete(id);
     this.owned.set(staged.id, { principal, agentId, kind: 'image', at: now });
-    const size = staged.mimeType ? mediaDimensions(data, staged.mimeType) : undefined;
-    return { version: 1, attachmentId: staged.id, mimeType: staged.mimeType!, bytes: staged.size, ...(size && { width: size.width, height: size.height }) };
+    return { version: 1, attachmentId: staged.id, mimeType: staged.mimeType!, bytes: staged.size,
+      ...(staged.width !== undefined && { width: staged.width, height: staged.height }) };
   }
 
   /**

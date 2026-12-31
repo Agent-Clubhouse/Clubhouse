@@ -6,6 +6,7 @@ import * as https from 'https';
 import { generateKeyPairSync, createHash } from 'crypto';
 import forge from 'node-forge';
 import { MINIMAL_CHAT_CAPABILITIES, type AgentRuntime } from '../../shared/chat';
+import { pngFixture } from '../../shared/chat/media.fixtures';
 import type { AnnexPeer, DurableAgentConfig, Project } from '../../shared/types';
 
 const fixture = vi.hoisted(() => ({
@@ -96,7 +97,7 @@ const agent: DurableAgentConfig = {
   id: 'durable_upload_registration', name: 'upload target', color: 'indigo',
   createdAt: '2026-11-20T00:00:00.000Z', sandbox: 'read-only', approvalPolicy: 'untrusted',
 };
-const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 3, 0, 0, 0, 2, 8, 6, 0, 0, 0]);
+const png = pngFixture(3, 2);
 const route = `/api/v1/mobile/agents/${agent.id}/attachments`;
 let project: Project;
 let primary: string;

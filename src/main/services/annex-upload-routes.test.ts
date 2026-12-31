@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { IncomingHttpHeaders } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES } from '../../shared/chat';
+import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_SOURCE_MAX_BYTES } from '../../shared/chat';
 import type { CommitFence } from '../util/open-file';
 import { ANNEX_CHAT_PARITY_LIMITS } from './annex-chat-parity';
 import { createUploadRoutes, type UploadRouteDeps } from './annex-upload-routes';
@@ -203,7 +203,7 @@ describe('upload admission', () => {
     expect(r.close).toHaveBeenCalledOnce();
   });
 
-  it.each([['file', CHAT_FILE_MAX_BYTES], ['image', CHAT_IMAGE_MAX_BYTES]] as const)(
+  it.each([['file', CHAT_FILE_MAX_BYTES], ['image', CHAT_IMAGE_SOURCE_MAX_BYTES]] as const)(
     'sends 413 and drains an oversized %s declaration', async (mode, cap) => {
       const r = request(mode);
       r.headers['content-length'] = String(cap + 1);
@@ -211,8 +211,8 @@ describe('upload admission', () => {
       r.refused(413, 'too_large');
       expect(r.res.writeHead).toHaveBeenCalledWith(413, expect.objectContaining({ Connection: 'close' }));
       expect(r.req.resume).toHaveBeenCalledOnce();
-      if (mode === 'file') expect(r.deps.findAgent).not.toHaveBeenCalled();
-      else expect(r.attachments.checkLimits).toHaveBeenCalledWith('phone', cap);
+      expect(r.deps.findAgent).not.toHaveBeenCalled();
+      expect(r.attachments.checkLimits).not.toHaveBeenCalled();
     },
   );
 
@@ -225,9 +225,20 @@ describe('upload admission', () => {
     expect(r.attachments.uploadFile.mock.calls[0][2].length).toBe(CHAT_FILE_MAX_BYTES);
   });
 
+  it('accepts the exact image source limit and returns the fitted metadata', async () => {
+    const r = request('image');
+    const fitted = { ...staged, bytes: 300, mimeType: 'image/jpeg', width: 2048, height: 1152 };
+    r.attachments.upload.mockResolvedValueOnce(fitted);
+    r.headers['content-length'] = String(CHAT_IMAGE_SOURCE_MAX_BYTES);
+    await r.send('a', Buffer.alloc(CHAT_IMAGE_SOURCE_MAX_BYTES));
+    r.reply(200, fitted);
+    expect(r.attachments.checkLimits).toHaveBeenCalledWith('phone', CHAT_IMAGE_SOURCE_MAX_BYTES);
+    expect(r.attachments.upload.mock.calls[0][2].length).toBe(CHAT_IMAGE_SOURCE_MAX_BYTES);
+  });
+
   it('pauses and drains when streamed bytes exceed the declared image length and cap', async () => {
     const r = request('image');
-    await r.send('a', Buffer.alloc(CHAT_IMAGE_MAX_BYTES + 1));
+    await r.send('a', Buffer.alloc(CHAT_IMAGE_SOURCE_MAX_BYTES + 1));
     r.refused(413, 'too_large');
     expect(r.req.pause).toHaveBeenCalledOnce();
     expect(r.res.writeHead).toHaveBeenCalledWith(413, expect.objectContaining({ Connection: 'close' }));

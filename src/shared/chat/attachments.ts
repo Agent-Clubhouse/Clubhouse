@@ -17,6 +17,13 @@
 export const CHAT_IMAGE_TYPES: readonly string[] = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 /** Claude rejects images over 5 MB once base64-encoded (+33%), so raw bytes stop at 3.75 MB. */
 export const CHAT_IMAGE_MAX_BYTES = Math.floor((5 * 1024 * 1024 * 3) / 4);
+/** Source bytes accepted before fitting to the staged/wire limit. */
+export const CHAT_IMAGE_SOURCE_MAX_BYTES = 25 * 1024 * 1024;
+/** Encoded dimensions are checked before decoding an attachment. */
+export const CHAT_IMAGE_MAX_DIMENSION = 16_384;
+export const CHAT_IMAGE_MAX_PIXELS = 64_000_000;
+export const CHAT_IMAGE_SOURCE_LIMIT_MESSAGE = 'Images must be 25 MB or smaller';
+export const CHAT_IMAGE_ANIMATION_LIMIT_MESSAGE = 'Animated images must be 3.75 MB or smaller';
 /** Other files go to the agent as paths; this keeps it to things an agent can sensibly read. */
 export const CHAT_FILE_MAX_BYTES = 20 * 1024 * 1024;
 export const CHAT_ATTACHMENTS_MAX = 10;

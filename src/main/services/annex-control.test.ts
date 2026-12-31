@@ -2394,7 +2394,7 @@ describe('binary bulk lane (P6)', () => {
 describe('P6 bulk negative controls', () => {
   it('attachment cap+1 returns the direct 413 without reading or dispatching bytes', async () => {
     const { requesterWs } = await connected();
-    const answer = await control.request(TARGET, { method: 'POST', path: '/api/v1/mobile/agents/a/attachments', body: Buffer.alloc(3932161) });
+    const answer = await control.request(TARGET, { method: 'POST', path: '/api/v1/mobile/agents/a/attachments', body: Buffer.alloc(26214401) });
     expect(answer.status).toBe(413); expect(JSON.parse(answer.body.toString())).toEqual({ version: 1, error: 'too_large' });
     expect(sentOfType(requesterWs, 'binary')).toHaveLength(0); expect(dispatch).not.toHaveBeenCalled();
   });

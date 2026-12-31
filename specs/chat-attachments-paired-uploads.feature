@@ -5,9 +5,10 @@ Feature: Paired chat uploads
   Scenario: The paired host enforces its advertised image size limit
     Given the paired host advertises a maximum image upload size
     And the destination agent accepts images
-    When a paired client uploads a supported image at that limit
+    When a paired client uploads a supported still image at that limit
     Then the host accepts the upload
-    And the image is available to attach to a message
+    And it reports the fitted image type, size, and dimensions
+    And the image is available to attach to a message at no more than 3.75 MiB
     When the paired client uploads a supported image one byte over that limit
     Then the host refuses the upload as too large
 

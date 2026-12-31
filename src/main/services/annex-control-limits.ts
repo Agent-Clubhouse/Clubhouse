@@ -1,7 +1,7 @@
 /** Times, counts and sizes the Annex control connection keeps to. */
 import { MOBILE_CONTENT_MAX_BASE64 } from '../../shared/annex-binary-limits';
 import { CONTROL_FRAME_MAX_BYTES, type ControlMethod } from '../../shared/annex-control-protocol';
-import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES } from '../../shared/chat';
+import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_SOURCE_MAX_BYTES } from '../../shared/chat';
 import { HANDOFF_TRANSFER_BODY_BYTES } from '../../shared/handoff-transfer';
 import { ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
 import { FULL_EVENT_MAX_BYTES } from './annex-full-events';
@@ -46,7 +46,7 @@ export function isAttachmentUploadPath(path: string): boolean {
   return /\/attachments$/.test(path) || /\/file-attachments(?:\?.*)?$/.test(path);
 }
 export function requestBodyLimit(path: string): number {
-  if (/^\/api\/v1\/mobile\/agents\/[^/?]+\/attachments$/.test(path)) return CHAT_IMAGE_MAX_BYTES;
+  if (/^\/api\/v1\/mobile\/agents\/[^/?]+\/attachments$/.test(path)) return CHAT_IMAGE_SOURCE_MAX_BYTES;
   if (/^\/api\/v1\/mobile\/agents\/[^/?]+\/file-attachments(?:\?.*)?$/.test(path)) return CHAT_FILE_MAX_BYTES;
   return CONTROL_FRAME_MAX_BYTES;
 }

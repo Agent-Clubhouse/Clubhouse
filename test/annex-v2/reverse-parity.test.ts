@@ -10,7 +10,7 @@ import {
   createInventoryPeer, LARGE_DIFF_BYTES, LARGE_TEXT_BYTES, type InventoryPeer, type InventoryPeerInfo, type WireAnswer,
 } from './reverse-inventory-peer';
 import { assertAcceptAudit, assertDialAudit, closeServer, rpcPeer, sentinel, sizedPng, transparentForward, type RpcPeer } from './reverse-parity-fixture';
-import { CHAT_IMAGE_MAX_BYTES, type ChatEventDraft } from '../../src/shared/chat';
+import { CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_SOURCE_MAX_BYTES, type ChatEventDraft } from '../../src/shared/chat';
 import type { GitOperationParams } from '../../src/main/services/annex-git-client';
 import type { BulletinMessage } from '../../src/shared/group-project-types';
 import type { HumanGroupRolesView } from '../../src/shared/human-group-roles';
@@ -891,7 +891,7 @@ describe('full-server audit inventory over one A to B forward', () => {
     });
     it('refuses one byte over the image cap without retiring the link or executing a send', async () => {
       const before = (await state()).sent;
-      const answer = await upload(CHAT_IMAGE_MAX_BYTES + 1);
+      const answer = await upload(CHAT_IMAGE_SOURCE_MAX_BYTES + 1);
       expect(answer.status).toBe(413);
       expect(JSON.parse(Buffer.from(answer.body, 'base64').toString('utf8'))).toMatchObject({ version: 1, error: 'too_large' });
       expect((await state()).sent).toBe(before);

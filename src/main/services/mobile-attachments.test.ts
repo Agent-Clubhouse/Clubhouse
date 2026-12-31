@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { EventEmitter } from 'events';
 import type * as http from 'http';
-import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, MINIMAL_CHAT_CAPABILITIES } from '../../shared/chat';
+import { pngFixture } from '../../shared/chat/media.fixtures';
+import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_SOURCE_MAX_BYTES, MINIMAL_CHAT_CAPABILITIES } from '../../shared/chat';
 
 vi.mock('./agent-runtime/chat-attachments', () => {
   class AttachmentValidationError extends Error {
@@ -17,13 +18,14 @@ vi.mock('./agent-runtime/chat-attachments', () => {
   };
 });
 
+import { ChatImageFitError } from './agent-runtime/chat-image-fit';
 import { AttachmentValidationError, resolveAttachments, stageAttachmentData, stageAttachmentFileData } from './agent-runtime/chat-attachments';
 import {
   MOBILE_ATTACHMENTS_CAPABILITY, MOBILE_UPLOAD_QUOTA, MOBILE_UPLOAD_RATE, MobileAttachmentService, MobileUploadError,
   isFileUploadContentType, isUploadContentType, readCappedBody,
 } from './mobile-attachments';
 
-const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 7, 0, 0, 0, 9, 8, 6, 0, 0, 0]);
+const PNG = pngFixture(7, 9);
 const caps = { ...MINIMAL_CHAT_CAPABILITIES, images: true };
 
 function fakeRequest(chunks: Buffer[], headers: Record<string, string> = {}) {
@@ -39,8 +41,8 @@ beforeEach(() => {
   clock = 1_000_000;
   nextId = 0;
   vi.mocked(stageAttachmentData).mockReset().mockImplementation(async (_agent, data) => {
-    if (data[0] !== 0x89) throw new Error('Only PNG, JPEG, GIF or WebP images can be pasted');
-    return { id: `id-${++nextId}`, name: 'phone-image', kind: 'image', mimeType: 'image/png', size: data.byteLength, pasted: true };
+    if (data[0] !== 0x89) throw new ChatImageFitError('unsupported_image', 415, 'Unsupported image');
+    return { id: `id-${++nextId}`, name: 'phone-image', kind: 'image', mimeType: 'image/png', size: data.byteLength, pasted: true, width: 7, height: 9 };
   });
   vi.mocked(stageAttachmentFileData).mockReset().mockImplementation(async (_agent, data, name) => ({
     id: `file-${++nextId}`, name: name ?? 'attachment.bin', kind: 'file', mimeType: 'application/octet-stream', size: data.byteLength, pasted: false,
@@ -54,8 +56,8 @@ describe('readCappedBody', () => {
     expect(await readCappedBody(fakeRequest([Buffer.from('ab'), Buffer.from('cd')]), 4)).toEqual(Buffer.from('abcd'));
   });
   it('refuses a declared Content-Length over the cap without reading', async () => {
-    const req = fakeRequest([], { 'content-length': String(CHAT_IMAGE_MAX_BYTES + 1) });
-    await expect(readCappedBody(req, CHAT_IMAGE_MAX_BYTES)).rejects.toMatchObject({ code: 'too_large', statusCode: 413 });
+    const req = fakeRequest([], { 'content-length': String(CHAT_IMAGE_SOURCE_MAX_BYTES + 1) });
+    await expect(readCappedBody(req, CHAT_IMAGE_SOURCE_MAX_BYTES)).rejects.toMatchObject({ code: 'too_large', statusCode: 413 });
     expect(req.listenerCount('data')).toBe(0);
   });
   it('stops a body that streams past the cap', async () => {
@@ -89,9 +91,32 @@ describe('MobileAttachmentService', () => {
     expect(stageAttachmentData).toHaveBeenCalledWith('agent', PNG, 'phone-image');
   });
 
+  it('reports the fitted image while charging the original bytes and refuses a decompression bomb', async () => {
+    const source = pngFixture(7, 9, CHAT_IMAGE_SOURCE_MAX_BYTES);
+    const beforeWrite = vi.fn();
+    vi.mocked(stageAttachmentData).mockResolvedValueOnce({
+      id: 'fitted', name: 'phone-image', kind: 'image', pasted: true,
+      size: CHAT_IMAGE_MAX_BYTES, mimeType: 'image/jpeg', width: 5, height: 6,
+    });
+    await expect(service.upload('phone', 'agent', source, beforeWrite)).resolves.toEqual({
+      version: 1, attachmentId: 'fitted', mimeType: 'image/jpeg', bytes: CHAT_IMAGE_MAX_BYTES, width: 5, height: 6,
+    });
+    expect(stageAttachmentData).toHaveBeenCalledOnce();
+    const [agent, original, name, commit] = vi.mocked(stageAttachmentData).mock.calls[0];
+    expect([agent, name, commit]).toEqual(['agent', 'phone-image', beforeWrite]);
+    // Deep mock argument matching enumerates the entire 25 MiB typed array.
+    expect(original).toBe(source);
+    expect(beforeWrite).toHaveBeenCalledOnce();
+    expect(() => service.checkLimits('phone', MOBILE_UPLOAD_QUOTA.maxBytes - source.byteLength + 1))
+      .toThrow(expect.objectContaining({ code: 'quota_exceeded' }));
+
+    vi.mocked(stageAttachmentData).mockRejectedValueOnce(new ChatImageFitError('image_dimensions_too_large', 413, 'Too many pixels'));
+    await expect(service.upload('phone', 'agent', PNG)).rejects.toMatchObject({ code: 'image_dimensions_too_large', statusCode: 413 });
+  });
+
   it('refuses empty, oversized and non-image bodies', async () => {
     await expect(service.upload('phone', 'agent', new Uint8Array())).rejects.toMatchObject({ code: 'empty_body', statusCode: 400 });
-    await expect(service.upload('phone', 'agent', new Uint8Array(CHAT_IMAGE_MAX_BYTES + 1))).rejects.toMatchObject({ code: 'too_large', statusCode: 413 });
+    await expect(service.upload('phone', 'agent', new Uint8Array(CHAT_IMAGE_SOURCE_MAX_BYTES + 1))).rejects.toMatchObject({ code: 'too_large', statusCode: 413 });
     await expect(service.upload('phone', 'agent', new TextEncoder().encode('<svg/>'))).rejects.toMatchObject({ code: 'unsupported_image', statusCode: 415 });
   });
 
@@ -131,7 +156,7 @@ describe('MobileAttachmentService', () => {
   });
 
   it('advertises the desktop image limits', () => {
-    expect(MOBILE_ATTACHMENTS_CAPABILITY).toEqual({ version: 1, imageTypes: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'], maxImageBytes: 3932160, maxCount: 10 });
+    expect(MOBILE_ATTACHMENTS_CAPABILITY).toEqual({ version: 1, imageTypes: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'], maxImageBytes: 26214400, maxCount: 10 });
   });
 
   it('stages any file from 0 to 20 MB, maps FS errors to 500 without charging quota, and shares the 256 MB/day cap (#4668)', async () => {

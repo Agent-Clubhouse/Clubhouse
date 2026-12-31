@@ -1,6 +1,9 @@
 /** Desktop remote chat images over the existing pinned mobile routes (#2398).
  * This seam accepts refs or bytes only; it never accepts a filesystem path or URL. */
-import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_TYPES, CHAT_MEDIA_TYPES, isMediaRef, sentFileName, sniffMediaType } from '../../shared/chat';
+import {
+  CHAT_FILE_MAX_BYTES, CHAT_IMAGE_ANIMATION_LIMIT_MESSAGE, CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_SOURCE_LIMIT_MESSAGE,
+  CHAT_IMAGE_SOURCE_MAX_BYTES, CHAT_IMAGE_TYPES, CHAT_MEDIA_TYPES, isMediaRef, sentFileName, sniffMediaType,
+} from '../../shared/chat';
 import { MOBILE_CONTENT_MAX_BASE64, MOBILE_CONTENT_MAX_BYTES } from '../../shared/annex-binary-limits';
 import { isRecord, onlyKeys } from '../../shared/records';
 import { contentBytes, isRemoteChatTarget, type ChatFilesTransport } from './annex-chat-files';
@@ -23,6 +26,14 @@ const FILE_UPLOAD_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   authorization_revoked: 'Remote access was revoked',
   peer_role_not_allowed: 'This computer does not control the remote host',
   upload_failed: 'Could not upload the attachment to the other computer',
+};
+const IMAGE_UPLOAD_ERROR_MESSAGES: Readonly<Record<string, string>> = {
+  too_large: CHAT_IMAGE_SOURCE_LIMIT_MESSAGE,
+  animated_image_too_large: CHAT_IMAGE_ANIMATION_LIMIT_MESSAGE,
+  image_dimensions_too_large: 'Images must be at most 16,384 pixels per side and 64 megapixels',
+  invalid_image: 'The image could not be read',
+  image_fit_failed: 'The image could not be fit to 3.75 MB',
+  image_fit_busy: 'Another image is being fitted. Try again in a moment',
 };
 
 function object(value: unknown): Record<string, unknown> {
@@ -64,7 +75,8 @@ export async function readRemoteChatMedia(request: ChatImageTransport, machine: 
 
 export async function uploadRemoteChatImage(request: ChatImageTransport, machine: string, agentId: string, data: Uint8Array): Promise<RemoteImageUpload> {
   target(machine, agentId);
-  if (!(data instanceof Uint8Array) || !data.byteLength || data.byteLength > CHAT_IMAGE_MAX_BYTES) throw new Error('Images must be nonempty and 3.75 MB or smaller');
+  if (!(data instanceof Uint8Array) || !data.byteLength) throw new Error('The image is empty');
+  if (data.byteLength > CHAT_IMAGE_SOURCE_MAX_BYTES) throw new Error(CHAT_IMAGE_SOURCE_LIMIT_MESSAGE);
   const body = Buffer.from(data);
   const mimeType = sniffMediaType(body);
   if (!mimeType || !CHAT_IMAGE_TYPES.includes(mimeType)) throw new Error('Remote chats take PNG, JPEG, GIF or WebP images only');
@@ -72,13 +84,25 @@ export async function uploadRemoteChatImage(request: ChatImageTransport, machine
   if (caps.version !== 1 || !Array.isArray(caps.imageTypes) || !caps.imageTypes.includes(mimeType)
     || !Number.isSafeInteger(caps.maxImageBytes) || Number(caps.maxImageBytes) < data.byteLength
     || !Number.isSafeInteger(caps.maxCount) || Number(caps.maxCount) < 1) throw new Error('Image attachments are unavailable on the other computer');
-  const result = json(await request(machine, {
+  const response = await request(machine, {
     method: 'POST', path: `/api/v1/mobile/agents/${encodeURIComponent(agentId)}/attachments`,
     body, headers: { 'content-type': mimeType }, timeoutMs: 30_000, maxResponseBytes: METADATA_MAX_BYTES,
-  }), METADATA_MAX_BYTES);
+  });
+  if (response.status !== 200 && response.body.byteLength <= METADATA_MAX_BYTES) {
+    const { error } = readParityRefusal(response);
+    if (typeof error === 'string' && Object.prototype.hasOwnProperty.call(IMAGE_UPLOAD_ERROR_MESSAGES, error)) {
+      throw new Error(IMAGE_UPLOAD_ERROR_MESSAGES[error]);
+    }
+  }
+  const result = json(response, METADATA_MAX_BYTES);
+  const fitted = data.byteLength > CHAT_IMAGE_MAX_BYTES;
   if (result.version !== 1 || typeof result.attachmentId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(result.attachmentId)
-    || result.mimeType !== mimeType || result.bytes !== data.byteLength) throw new Error('Invalid attachment response from the other computer');
-  return { attachmentId: result.attachmentId, mimeType, bytes: data.byteLength };
+    || typeof result.mimeType !== 'string' || typeof result.bytes !== 'number' || !Number.isSafeInteger(result.bytes)
+    || result.bytes <= 0 || result.bytes > CHAT_IMAGE_MAX_BYTES
+    || (fitted ? result.mimeType !== 'image/png' && result.mimeType !== 'image/jpeg' : result.mimeType !== mimeType || result.bytes !== data.byteLength)) {
+    throw new Error('Invalid attachment response from the other computer');
+  }
+  return { attachmentId: result.attachmentId, mimeType: result.mimeType, bytes: result.bytes };
 }
 
 function fileUploadError(response: ChatImageResponse): Error {

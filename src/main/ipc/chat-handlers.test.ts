@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { CHAT_IMAGE_MAX_BYTES, MINIMAL_CHAT_CAPABILITIES, type ChatModelSwitchResult, type ChatPendingAsksSnapshot } from '../../shared/chat';
+import { CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_SOURCE_MAX_BYTES, MINIMAL_CHAT_CAPABILITIES, type ChatModelSwitchResult, type ChatPendingAsksSnapshot } from '../../shared/chat';
 
 const paths = vi.hoisted(() => ({ userData: '' }));
 const runtime = vi.hoisted(() => ({
@@ -80,6 +80,7 @@ vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, bro
 import { retryAgentHandshake } from '../services/agent-runtime/handshake-retry';
 import { ipcMain } from 'electron';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
+import { pngFixture } from '../../shared/chat/media.fixtures';
 import { IPC } from '../../shared/ipc-channels';
 import { registerChatHandlers, RICH_CHAT_CALLS_GLOBAL, RICH_CHAT_CHANNELS } from './chat-handlers';
 import { HOST_SENDER_REFUSED_ERROR } from './validation';
@@ -89,7 +90,7 @@ import { clearStagedAttachments } from '../services/agent-runtime/chat-attachmen
 import { getAgentRuntimeInfo } from '../services/agent-runtime/runtime-info';
 import { _resetVoiceBusyForTesting, setDesktopVoiceBusy, setDispatcherChatIdCheck, setOtherVoiceBusy, VOICE_CALL_ACTIVE_MESSAGE } from '../services/voice/voice-busy';
 
-const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 9]);
+const PNG = pngFixture();
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
 let handlers: Map<string, Handler>;
 let dir: string;
@@ -255,7 +256,7 @@ describe('chat handlers: attachments', () => {
   });
 
   it('caps pasted bytes before staging, and saves nothing for a paste the agent cannot take', async () => {
-    await expect(call(IPC.CHAT.STAGE_ATTACHMENT, 'agent-1', { data: new Uint8Array(CHAT_IMAGE_MAX_BYTES + 1) })).rejects.toThrow(/3.75 MB/);
+    await expect(call(IPC.CHAT.STAGE_ATTACHMENT, 'agent-1', { data: new Uint8Array(CHAT_IMAGE_SOURCE_MAX_BYTES + 1) })).rejects.toThrow(/25 MB/);
     await expect(call(IPC.CHAT.STAGE_ATTACHMENT, 'agent-1', { data: new Uint8Array(PNG), imagesAllowed: false })).rejects.toThrow(/can't take pasted images/);
     expect(fs.existsSync(path.join(paths.userData, 'chat-attachments'))).toBe(false);
   });
@@ -416,12 +417,18 @@ describe('remote image IPC never resolves a controller-local path', () => {
       .resolves.toEqual({ id: 'satellite-file-id', name: 'shot.png', kind: 'file', mimeType: 'application/octet-stream', size: PNG.length, pasted: false });
     expect(remoteImages.upload).not.toHaveBeenCalled();
     expect(remoteImages.uploadFile).toHaveBeenLastCalledWith('host-a', 'agent', new Uint8Array(PNG), 'shot.png');
-    // Disk image > 3.75 MB (<= 20 MB) even when imagesAllowed: true -> /file-attachments as kind 'file'
-    const bigPng = new Uint8Array(CHAT_IMAGE_MAX_BYTES + 1);
-    bigPng.set(PNG);
-    await expect(call(IPC.CHAT.STAGE_ATTACHMENT, id, { data: bigPng, name: 'big.png', imagesAllowed: true, pasted: false }))
-      .resolves.toEqual({ id: 'satellite-file-id', name: 'big.png', kind: 'file', mimeType: 'application/octet-stream', size: bigPng.byteLength, pasted: false });
-    expect(remoteImages.upload).not.toHaveBeenCalled();
+    // An oversized disk image and clipboard image both use the remote fitter.
+    const bigPng = new Uint8Array(pngFixture(1, 1, CHAT_IMAGE_SOURCE_MAX_BYTES));
+    remoteImages.upload.mockResolvedValue({ attachmentId: 'fitted-id', mimeType: 'image/jpeg', bytes: CHAT_IMAGE_MAX_BYTES });
+    for (const [index, pasted] of [false, true].entries()) {
+      await expect(call(IPC.CHAT.STAGE_ATTACHMENT, id, { data: bigPng, name: 'big.png', imagesAllowed: true, pasted }))
+        .resolves.toEqual({ id: 'fitted-id', name: 'big.png', kind: 'image', mimeType: 'image/jpeg', size: CHAT_IMAGE_MAX_BYTES, pasted });
+      expect(remoteImages.upload).toHaveBeenCalledTimes(index + 1);
+      const [host, agent, forwarded] = remoteImages.upload.mock.calls[index];
+      expect([host, agent]).toEqual(['host-a', 'agent']);
+      // Deep mock argument matching enumerates the entire 25 MiB typed array.
+      expect(forwarded).toBe(bigPng);
+    }
     // 0-byte empty file and shebang script -> /file-attachments
     const empty = new Uint8Array(0);
     await expect(call(IPC.CHAT.STAGE_ATTACHMENT, id, { data: empty, name: 'empty.txt', imagesAllowed: false, pasted: false }))
@@ -445,7 +452,7 @@ describe('remote image IPC never resolves a controller-local path', () => {
     expect(fs.existsSync(path.join(paths.userData, 'chat-attachments'))).toBe(false);
   });
   it('refuses paths/both forms/unsupported pasted images/unknown keys before upload or local staging', async () => {
-    const bigPng = new Uint8Array(CHAT_IMAGE_MAX_BYTES + 1);
+    const bigPng = new Uint8Array(CHAT_IMAGE_SOURCE_MAX_BYTES + 1);
     bigPng.set(PNG);
     for (const input of [
       { path: '/controller/image.png' },

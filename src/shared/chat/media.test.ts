@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { isMediaRef, mediaDimensions, sniffMediaType } from './media';
+import { crc32 } from 'node:zlib';
+import { isMediaRef, mediaDimensions, mediaFrames, sniffMediaType } from './media';
+import { ANIMATED_PNG_2X3, ANIMATED_PNG_WITH_POSTER_2X3, INCOMPLETE_APNG_2X3, pngFixture } from './media.fixtures';
 
 const bytes = (...parts: Array<number[] | string>) => new Uint8Array(parts.flatMap((p) => (typeof p === 'string' ? [...p].map((c) => c.charCodeAt(0)) : p)));
 
@@ -54,6 +56,40 @@ describe('mediaDimensions', () => {
   it('says nothing for SVG or a truncated header', () => {
     expect(mediaDimensions(bytes('<svg>'), 'image/svg+xml')).toBeUndefined();
     expect(mediaDimensions(pngHeader(1, 1).subarray(0, 20), 'image/png')).toBeUndefined();
+  });
+});
+
+describe('APNG frame structure', () => {
+  function setChunkNumber(png: Buffer, type: string, value: number): Buffer {
+    const result = Buffer.from(png);
+    const chunk = result.indexOf(type);
+    const end = chunk + 4 + result.readUInt32BE(chunk - 4);
+    result.writeUInt32BE(value, chunk + 4);
+    result.writeUInt32BE(crc32(result.subarray(chunk, end)), end);
+    return result;
+  }
+
+  const frames = (png: Buffer) => mediaFrames(png, 'image/png', { width: 2, height: 3 });
+
+  it('accepts static PNG and APNG with the default image included or excluded', () => {
+    expect(frames(pngFixture(2, 3))).toBe('single');
+    expect(frames(ANIMATED_PNG_2X3)).toBe('animated');
+    expect(frames(ANIMATED_PNG_WITH_POSTER_2X3)).toBe('animated');
+    expect(frames(setChunkNumber(INCOMPLETE_APNG_2X3, 'acTL', 1))).toBe('animated');
+  });
+
+  it('rejects missing frames, empty frames, and sequence gaps or duplicates', () => {
+    const missingFrameData = Buffer.concat([
+      ANIMATED_PNG_2X3.subarray(0, ANIMATED_PNG_2X3.indexOf('fdAT') - 4),
+      ANIMATED_PNG_2X3.subarray(-12),
+    ]);
+    expect(frames(INCOMPLETE_APNG_2X3)).toBe('invalid');
+    expect(frames(missingFrameData)).toBe('invalid');
+    expect(frames(setChunkNumber(ANIMATED_PNG_2X3, 'acTL', 0))).toBe('invalid');
+    expect(frames(setChunkNumber(ANIMATED_PNG_2X3, 'acTL', 1))).toBe('invalid');
+    expect(frames(setChunkNumber(ANIMATED_PNG_2X3, 'fcTL', 1))).toBe('invalid');
+    expect(frames(setChunkNumber(ANIMATED_PNG_2X3, 'fdAT', 1))).toBe('invalid');
+    expect(frames(setChunkNumber(ANIMATED_PNG_2X3, 'fdAT', 3))).toBe('invalid');
   });
 });
 

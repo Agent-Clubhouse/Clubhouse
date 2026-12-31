@@ -45,7 +45,11 @@ Feature: Desktop chat attachments
     When I select an individual file from the folder
     Then the file can be attached if it fits the size limit
 
-  Scenario: A pasted image over the paste limit is refused
-    Given I have a supported image on the clipboard that exceeds 3.75 MiB
-    When I paste it into a Desktop chat
-    Then Desktop refuses the image and explains the paste size limit
+  Scenario: Desktop fits large still images and enforces the source limit
+    Given a running agent accepts images
+    And I have a supported still image larger than 3.75 MiB and no larger than 25 MiB
+    When I paste, drop, or select that image in Desktop chat
+    Then Desktop stages an image no larger than 3.75 MiB
+    And a selected or dropped original file stays intact
+    When I try to attach a supported image larger than 25 MiB
+    Then Desktop refuses the image and explains the source size limit

@@ -5,7 +5,7 @@ import { request } from './request';
 import { subscription } from './subscription';
 import type { CheckpointTurn, ChangesResult, RevertResult } from '../shared/chat-checkpoints';
 import type { ChatAgentRuntimeInfo, ChatEvent, ChatQuestionAnswers, ChatRuntimeSettings, MessageDelivery, PermissionLevel, PermissionResponseExtras, RuntimeSendResult, StagedChatAttachment } from '../shared/chat';
-import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, isChatImageType, sniffMediaType } from '../shared/chat';
+import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_SOURCE_LIMIT_MESSAGE, CHAT_IMAGE_SOURCE_MAX_BYTES, isChatImageType, sniffMediaType } from '../shared/chat';
 import type { ChatFileInfo, ChatFilePreview, ChatLocalImageResult, ChatSessionSummary } from '../shared/chat';
 import type { ResolvedProtocolAction } from '../shared/types';
 
@@ -33,9 +33,12 @@ export const chat = {
         if (pasted) {
           if (opts?.imagesAllowed === false) throw new Error("This agent's chat can't take pasted images");
           if (!file.size) throw new Error('The pasted image is empty');
-          if (file.size > CHAT_IMAGE_MAX_BYTES) throw new Error('Pasted images must be 3.75 MB or smaller');
+          if (file.size > CHAT_IMAGE_SOURCE_MAX_BYTES) throw new Error(CHAT_IMAGE_SOURCE_LIMIT_MESSAGE);
         } else if (file.size > CHAT_FILE_MAX_BYTES) {
-          throw new Error('Files must be 20 MB or smaller');
+          const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+          if (!isChatImageType(sniffMediaType(head) ?? '')) throw new Error('Files must be 20 MB or smaller');
+          if (file.size > CHAT_IMAGE_SOURCE_MAX_BYTES) throw new Error(CHAT_IMAGE_SOURCE_LIMIT_MESSAGE);
+          if (opts?.imagesAllowed !== true) throw new Error('Files must be 20 MB or smaller');
         }
         const data = new Uint8Array(await file.arrayBuffer());
         if (pasted) {
@@ -52,7 +55,7 @@ export const chat = {
       const filePath = webUtils.getPathForFile(file);
       if (filePath) return ipcRenderer.invoke(IPC.CHAT.STAGE_ATTACHMENT, agentId, { path: filePath, name: file.name });
       if (opts?.imagesAllowed === false) throw new Error("This agent's chat can't take pasted images");
-      if (file.size > CHAT_IMAGE_MAX_BYTES) throw new Error('Pasted images must be 3.75 MB or smaller');
+      if (file.size > CHAT_IMAGE_SOURCE_MAX_BYTES) throw new Error(CHAT_IMAGE_SOURCE_LIMIT_MESSAGE);
       return ipcRenderer.invoke(IPC.CHAT.STAGE_ATTACHMENT, agentId, {
         data: new Uint8Array(await file.arrayBuffer()),
         name: file.name,

@@ -106,7 +106,7 @@
           "image/webp"
         ],
         "maxCount": 10,
-        "maxImageBytes": 3932160,
+        "maxImageBytes": 26214400,
         "version": 1
       },
       "backgroundLease": {

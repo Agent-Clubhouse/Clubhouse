@@ -63,7 +63,7 @@ The same requests show in the session, where **Answer here** opens them.
 
 Attach files with the paperclip, by dragging them onto the chat, or by pasting.
 
-- Images can be PNG, JPEG, GIF or WebP, up to 3.75 MB each.
+- Images can be PNG, JPEG, GIF or WebP, up to 25 MB each. Chat automatically fits larger still images to the 3.75 MB sending limit. Animated images must already be 3.75 MB or smaller.
 - Other files go to the agent as paths, up to 20 MB each.
 - A message can carry up to 10 attachments.
 
