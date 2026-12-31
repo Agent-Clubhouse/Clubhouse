@@ -366,7 +366,11 @@ describe('Dispatcher Clubhouse approvals (#3282)', () => {
     expect(input).toHaveFocus();
     expect(screen.queryByTestId('grant-request-dialog')).not.toBeInTheDocument();
     await act(async () => { fireEvent.click(within(bar).getByRole('button', { name: 'Review' })); });
-    expect(screen.getByTestId('grant-request-dialog')).toHaveTextContent('{"path":"project-dir"}');
+    const dialog = screen.getByTestId('grant-request-dialog');
+    expect(within(dialog).getByTestId('grant-request-structured-fields')).toHaveTextContent('Pathproject-dir');
+    expect(dialog).not.toHaveTextContent('{"path":"project-dir"}');
+    fireEvent.click(within(dialog).getByTestId('grant-request-raw-toggle'));
+    expect(within(dialog).getByTestId('grant-request-raw-json').textContent).toBe('{"path":"project-dir"}');
     expect(useGrantRequestStore.getState().reviewing).toBe('dispatcher-controller');
   });
 

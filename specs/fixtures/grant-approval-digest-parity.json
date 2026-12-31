@@ -5,7 +5,9 @@
     "Every reviewed request has one digest on every device",
     "Allow counts only for the exact review I saw",
     "Decline works without a digest or with an old one",
-    "Older devices and requests without a digest keep their own rules"
+    "Older devices and requests without a digest keep their own rules",
+    "Reviews lead with readable facts",
+    "Raw JSON opens without changing the review"
   ],
   "vectors": [
     {

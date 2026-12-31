@@ -27,6 +27,8 @@ export function GrantRequestDialog() {
   const focusAfterAnswer = useRef(false);
   const answering = useGrantAnswering(() => { focusAfterAnswer.current = true; });
   const status = useRef<HTMLParagraphElement>(null);
+  // Opens on the first answer: the raw JSON toggle in the body would scroll what is asked out of view.
+  const firstAnswer = useRef<HTMLElement | null>(null);
   const headId = first?.requestId;
   useEffect(() => {
     if (!focusAfterAnswer.current) return;
@@ -44,10 +46,11 @@ export function GrantRequestDialog() {
       width="w-[460px]"
       height="h-[min(520px,calc(100vh-48px))]"
       testId="grant-request-dialog"
+      initialFocusRef={firstAnswer}
       footer={(
         <div className="flex w-full flex-col gap-1.5">
           <GrantRequestError r={first} answering={answering} />
-          <div className="flex justify-end"><GrantRequestActions r={first} answering={answering} /></div>
+          <div ref={(el) => { firstAnswer.current = el?.querySelector('button') ?? null; }} className="flex justify-end"><GrantRequestActions r={first} answering={answering} /></div>
         </div>
       )}
     >
