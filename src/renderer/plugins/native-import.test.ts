@@ -8,11 +8,11 @@ import ts from 'typescript';
 //   "Cannot find module 'clubhouse-plugin://plugin/v…/…/main.js'"
 //
 // Cause: a dynamic `import()` written in TypeScript and compiled under
-// tsconfig's `module: "commonjs"` is downleveled to `require()`, which dies on
+// the old `module: "commonjs"` setting is downleveled to `require()`, which dies on
 // the custom scheme and never reaches the protocol handler. The fix moves the
 // real `import()` into a plain `.js` file (native-import.js) that ts-loader does
-// not transform. webpack.rules.ts now overrides `module` to "esnext" so that the
-// app's own lazy loading works; the plain file keeps plugins safe without it.
+// not transform. Both tsconfig and webpack now preserve native imports, and
+// the plain file keeps plugins safe even if compiler settings change.
 // These tests fail if anyone reverts that.
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -21,9 +21,9 @@ const read = (rel: string) => readFileSync(path.join(here, rel), 'utf-8');
 describe('native dynamic import isolation', () => {
   // Read the project's real module setting so the test tracks tsconfig.
   const tsconfig = JSON.parse(read('../../../tsconfig.json'));
-  const projectModule: string = tsconfig.compilerOptions.module;
+  const { options } = ts.convertCompilerOptionsFromJson(tsconfig.compilerOptions, here);
 
-  it('documents the hazard: TS downlevels import() to require() under the project module setting', () => {
+  it('preserves import() under the project settings and reproduces the CommonJS hazard', () => {
     const src = 'export const f = (s: string) => import(/* webpackIgnore: true */ s);';
 
     const cjs = ts.transpileModule(src, {
@@ -33,13 +33,7 @@ describe('native dynamic import isolation', () => {
     expect(cjs).toMatch(/require\(/);
     expect(cjs).not.toMatch(/\bimport\(/);
 
-    // Sanity: the project is configured with the module kind that triggers this.
-    expect(projectModule.toLowerCase()).toBe('commonjs');
-
-    // Contrast: an ESM target preserves the native import().
-    const esm = ts.transpileModule(src, {
-      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
-    }).outputText;
+    const esm = ts.transpileModule(src, { compilerOptions: options }).outputText;
     expect(esm).toMatch(/\bimport\(/);
     expect(esm).not.toMatch(/require\(/);
   });
@@ -47,7 +41,7 @@ describe('native dynamic import isolation', () => {
   it('keeps the real dynamic import in a plain .js module webpack does not transform', () => {
     // The file must be .js (ts-loader rule is /\.tsx?$/), so webpack — not TS —
     // parses it and honors the webpackIgnore magic comment, leaving a native
-    // import(). A .ts here would re-introduce the require() downlevel.
+    // import() regardless of the TypeScript module setting.
     const js = read('./native-import.js');
     expect(js).toMatch(/\bimport\(/);
     expect(js).toMatch(/webpackIgnore/);

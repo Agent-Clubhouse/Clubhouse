@@ -46,7 +46,7 @@ export const rendererConfig: Configuration = {
   resolve: {
     extensions: ['.js', '.ts', '.jsx', '.tsx', '.css'],
     alias: {
-      'monaco-editor': 'monaco-editor/esm/vs/editor/editor.api',
+      'monaco-editor$': 'monaco-editor/editor/editor.api.js',
     },
   },
 };
