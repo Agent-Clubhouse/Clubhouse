@@ -92,6 +92,7 @@ describe('GroupProjectLifecycle', () => {
   });
 
   afterEach(() => {
+    agentRegistry.untrack('agent-1');
     vi.clearAllTimers();
     vi.useRealTimers();
   });
@@ -137,21 +138,47 @@ describe('GroupProjectLifecycle', () => {
     } finally { terminalPromptState.clear('agent-1'); }
   });
 
-  it('posts join event when agent binds to group project', async () => {
+  function bindMember(targetId = 'gp_123', agentName = 'robin') {
+    bindingManager.bind('agent-1', { targetId, targetKind: 'group-project', label: 'GP', agentName });
+  }
+
+  async function joinThenLeave() {
     initGroupProjectLifecycle();
+    bindMember();
+    await vi.advanceTimersByTimeAsync(50);
+    bindingManager.unbind('agent-1', 'gp_123');
+    await vi.advanceTimersByTimeAsync(50);
+  }
 
-    bindingManager.bind('agent-1', {
-      targetId: 'gp_123',
-      targetKind: 'group-project',
-      label: 'GP',
-      agentName: 'robin',
-    });
+  function systemMessages(projectId = 'gp_123') {
+    return getBulletinBoard(projectId).getTopicMessages('system');
+  }
 
-    // Drain the mocked lifecycle work without waiting on wall time.
+  async function rejoinAndCheckBulletins() {
+    bindMember();
     await vi.advanceTimersByTimeAsync(50);
 
-    const board = getBulletinBoard('gp_123');
-    const messages = await board.getTopicMessages('system');
+    const messages = await systemMessages();
+    expect(messages.map((m) => m.body)).toEqual([
+      expect.stringContaining('robin joined'),
+      expect.stringContaining('robin left'),
+      expect.stringContaining('robin joined'),
+    ]);
+  }
+
+  function expectNoWelcomeMessage() {
+    const welcomeCall = mockPtyWrite.mock.calls.find(
+      (c: unknown[]) => typeof c[1] === 'string' && (c[1] as string).includes('Group Project notification'),
+    );
+    expect(welcomeCall).toBeUndefined();
+  }
+
+  it('posts join event when agent binds to group project', async () => {
+    initGroupProjectLifecycle();
+    bindMember();
+    await vi.advanceTimersByTimeAsync(50);
+
+    const messages = await systemMessages();
     expect(messages).toHaveLength(1);
     expect(messages[0].sender).toBe('system');
     expect(messages[0].body).toContain('robin');
@@ -161,23 +188,9 @@ describe('GroupProjectLifecycle', () => {
   });
 
   it('posts leave event when agent unbinds from group project', async () => {
-    initGroupProjectLifecycle();
+    await joinThenLeave();
 
-    bindingManager.bind('agent-1', {
-      targetId: 'gp_123',
-      targetKind: 'group-project',
-      label: 'GP',
-      agentName: 'robin',
-    });
-
-    await vi.advanceTimersByTimeAsync(50);
-
-    bindingManager.unbind('agent-1', 'gp_123');
-
-    await vi.advanceTimersByTimeAsync(50);
-
-    const board = getBulletinBoard('gp_123');
-    const messages = await board.getTopicMessages('system');
+    const messages = await systemMessages();
     expect(messages).toHaveLength(2);
     expect(messages[1].body).toContain('robin');
     expect(messages[1].body).toContain('left');
@@ -189,40 +202,20 @@ describe('GroupProjectLifecycle', () => {
     initGroupProjectLifecycle();
     initGroupProjectLifecycle(); // second call should be no-op
 
-    bindingManager.bind('agent-1', {
-      targetId: 'gp_123',
-      targetKind: 'group-project',
-      label: 'GP',
-      agentName: 'robin',
-    });
-
+    bindMember();
     await vi.advanceTimersByTimeAsync(50);
 
-    const board = getBulletinBoard('gp_123');
-    const messages = await board.getTopicMessages('system');
+    const messages = await systemMessages();
     expect(messages).toHaveLength(1);
   });
 
   it('does not inject welcome message into agent PTY on join', async () => {
     initGroupProjectLifecycle();
-
-    bindingManager.bind('agent-1', {
-      targetId: 'gp_123',
-      targetKind: 'group-project',
-      label: 'GP',
-      agentName: 'robin',
-    });
-
+    bindMember();
     await vi.advanceTimersByTimeAsync(250);
 
-    // Should NOT inject any welcome message into the PTY
-    const calls = mockPtyWrite.mock.calls;
-    const welcomeCall = calls.find(
-      (c: unknown[]) => typeof c[1] === 'string' && (c[1] as string).includes('Group Project notification'),
-    );
-    expect(welcomeCall).toBeUndefined();
+    expectNoWelcomeMessage();
   });
-
 
   it('uses orchestrator-specific paste timing for PTY injection', async () => {
 
@@ -252,63 +245,26 @@ describe('GroupProjectLifecycle', () => {
     const project = await groupProjectRegistry.create('Alpha Squad');
 
     initGroupProjectLifecycle();
-
-    bindingManager.bind('agent-1', {
-      targetId: project.id,
-      targetKind: 'group-project',
-      label: 'GP',
-      agentName: 'robin',
-    });
-
+    bindMember(project.id);
     await vi.advanceTimersByTimeAsync(250);
 
-    // No welcome PTY message should be injected
-    const calls = mockPtyWrite.mock.calls;
-    const welcomeCall = calls.find(
-      (c: unknown[]) => typeof c[1] === 'string' && (c[1] as string).includes('Group Project notification'),
-    );
-    expect(welcomeCall).toBeUndefined();
+    expectNoWelcomeMessage();
 
     // Join bulletin message should include project name
-    const board = getBulletinBoard(project.id);
-    const messages = await board.getTopicMessages('system');
+    const messages = await systemMessages(project.id);
     expect(messages).toHaveLength(1);
     expect(messages[0].body).toContain('Alpha Squad');
   });
 
-
-
-
-
-
   it('suppresses spurious rejoin when agent is not running', async () => {
-    initGroupProjectLifecycle();
-
-    // Agent joins
-    bindingManager.bind('agent-1', {
-      targetId: 'gp_123',
-      targetKind: 'group-project',
-      label: 'GP',
-      agentName: 'robin',
-    });
-    await vi.advanceTimersByTimeAsync(50);
-
-    // Agent leaves
-    bindingManager.unbind('agent-1', 'gp_123');
-    await vi.advanceTimersByTimeAsync(50);
+    await joinThenLeave();
 
     // Spurious re-bind (e.g., from canvas wire restore) — agent is NOT running
     mockIsRunning.mockReturnValue(false);
-    bindingManager.bind('agent-1', {
-      targetId: 'gp_123',
-      targetKind: 'group-project',
-      label: 'GP',
-      agentName: 'robin',
-    });
+    bindMember();
     await vi.advanceTimersByTimeAsync(50);
 
-    const board = getBulletinBoard('gp_123');
-    const messages = await board.getTopicMessages('system');
+    const messages = await systemMessages();
     // Should have: joined, left — but NOT a second join
     expect(messages).toHaveLength(2);
     expect(messages[0].body).toContain('joined');
@@ -321,53 +277,15 @@ describe('GroupProjectLifecycle', () => {
   });
 
   it('allows rejoin when agent is verified running', async () => {
-    initGroupProjectLifecycle();
-
-    // Agent joins
-    bindingManager.bind('agent-1', {
-      targetId: 'gp_123',
-      targetKind: 'group-project',
-      label: 'GP',
-      agentName: 'robin',
-    });
-    await vi.advanceTimersByTimeAsync(50);
-
-    // Agent leaves
-    bindingManager.unbind('agent-1', 'gp_123');
-    await vi.advanceTimersByTimeAsync(50);
+    await joinThenLeave();
 
     // Re-bind — agent IS running (legitimate reconnect)
     mockIsRunning.mockReturnValue(true);
-    bindingManager.bind('agent-1', {
-      targetId: 'gp_123',
-      targetKind: 'group-project',
-      label: 'GP',
-      agentName: 'robin',
-    });
-    await vi.advanceTimersByTimeAsync(50);
-
-    const board = getBulletinBoard('gp_123');
-    const messages = await board.getTopicMessages('system');
-    // Should have: joined, left, joined (legitimate)
-    expect(messages).toHaveLength(3);
-    expect(messages[2].body).toContain('joined');
+    await rejoinAndCheckBulletins();
   });
 
   it('allows rejoin when agent has a registered runtime (headless)', async () => {
-    initGroupProjectLifecycle();
-
-    // Agent joins
-    bindingManager.bind('agent-1', {
-      targetId: 'gp_123',
-      targetKind: 'group-project',
-      label: 'GP',
-      agentName: 'robin',
-    });
-    await vi.advanceTimersByTimeAsync(50);
-
-    // Agent leaves
-    bindingManager.unbind('agent-1', 'gp_123');
-    await vi.advanceTimersByTimeAsync(50);
+    await joinThenLeave();
 
     // Re-bind — agent is in registry (headless mode, no PTY)
     mockIsRunning.mockReturnValue(false);
@@ -377,72 +295,22 @@ describe('GroupProjectLifecycle', () => {
       runtime: 'headless',
     });
 
-    bindingManager.bind('agent-1', {
-      targetId: 'gp_123',
-      targetKind: 'group-project',
-      label: 'GP',
-      agentName: 'robin',
-    });
-    await vi.advanceTimersByTimeAsync(50);
-
-    const board = getBulletinBoard('gp_123');
-    const messages = await board.getTopicMessages('system');
-    // Should have: joined, left, joined (agent is registered)
-    expect(messages).toHaveLength(3);
-    expect(messages[2].body).toContain('joined');
-
-    agentRegistry.untrack('agent-1');
+    await rejoinAndCheckBulletins();
   });
 
   it('allows rejoin after debounce window expires', async () => {
-    initGroupProjectLifecycle();
-
-    // Agent joins
-    bindingManager.bind('agent-1', {
-      targetId: 'gp_123',
-      targetKind: 'group-project',
-      label: 'GP',
-      agentName: 'robin',
-    });
-    await vi.advanceTimersByTimeAsync(50);
-
-    // Agent leaves
-    bindingManager.unbind('agent-1', 'gp_123');
-    await vi.advanceTimersByTimeAsync(50);
+    await joinThenLeave();
 
     // Simulate debounce window having expired by backdating the leave timestamp
     _recentLeavesForTesting.set('agent-1:gp_123', Date.now() - 60_000);
 
     // Re-bind — agent is NOT running, but debounce window expired
     mockIsRunning.mockReturnValue(false);
-    bindingManager.bind('agent-1', {
-      targetId: 'gp_123',
-      targetKind: 'group-project',
-      label: 'GP',
-      agentName: 'robin',
-    });
-    await vi.advanceTimersByTimeAsync(50);
-
-    const board = getBulletinBoard('gp_123');
-    const messages = await board.getTopicMessages('system');
-    // Should have: joined, left, joined (debounce window expired)
-    expect(messages).toHaveLength(3);
-    expect(messages[2].body).toContain('joined');
+    await rejoinAndCheckBulletins();
   });
 
   it('records leave timestamp for debouncing', async () => {
-    initGroupProjectLifecycle();
-
-    bindingManager.bind('agent-1', {
-      targetId: 'gp_123',
-      targetKind: 'group-project',
-      label: 'GP',
-      agentName: 'robin',
-    });
-    await vi.advanceTimersByTimeAsync(50);
-
-    bindingManager.unbind('agent-1', 'gp_123');
-    await vi.advanceTimersByTimeAsync(50);
+    await joinThenLeave();
 
     expect(_recentLeavesForTesting.has('agent-1:gp_123')).toBe(true);
     const ts = _recentLeavesForTesting.get('agent-1:gp_123')!;
@@ -451,14 +319,7 @@ describe('GroupProjectLifecycle', () => {
 
   it('auto-creates a protected inbox channel when an agent joins', async () => {
     initGroupProjectLifecycle();
-
-    bindingManager.bind('agent-1', {
-      targetId: 'gp_inbox',
-      targetKind: 'group-project',
-      label: 'GP',
-      agentName: 'Robin',
-    });
-
+    bindMember('gp_inbox', 'Robin');
     await vi.advanceTimersByTimeAsync(50);
 
     const board = getBulletinBoard('gp_inbox');
@@ -473,13 +334,7 @@ describe('GroupProjectLifecycle', () => {
 
     // Simulate a project that was created before the channel redesign — no
     // ensureProjectChannels has run because we're binding directly to a raw id.
-    bindingManager.bind('agent-1', {
-      targetId: 'gp_legacy',
-      targetKind: 'group-project',
-      label: 'GP',
-      agentName: 'robin',
-    });
-
+    bindMember('gp_legacy');
     await vi.advanceTimersByTimeAsync(50);
 
     const board = getBulletinBoard('gp_legacy');
@@ -489,11 +344,9 @@ describe('GroupProjectLifecycle', () => {
     expect(topics).toContain('control');
   });
 
-
   describe('bindings restored at startup (#1544)', () => {
     const restore = (agentId: string, projectId: string, agentName: string) =>
       applyPersistedBinding({ agentId, targetId: projectId, targetKind: 'group-project', label: 'GP', agentName });
-
 
     it('still announces a member the user draws afterwards', async () => {
       initGroupProjectLifecycle();
@@ -501,7 +354,7 @@ describe('GroupProjectLifecycle', () => {
       bindingManager.bind('agent-2', { targetId: 'gp_r', targetKind: 'group-project', label: 'GP', agentName: 'finch' });
       await vi.advanceTimersByTimeAsync(50);
 
-      const messages = await getBulletinBoard('gp_r').getTopicMessages('system');
+      const messages = await systemMessages('gp_r');
       expect(messages.map((m) => m.body)).toEqual([expect.stringContaining('finch joined')]);
     });
 
@@ -512,10 +365,10 @@ describe('GroupProjectLifecycle', () => {
       bindingManager.unbind('agent-1', 'gp_r');
       _recentLeavesForTesting.clear();
       await vi.advanceTimersByTimeAsync(50);
-      bindingManager.bind('agent-1', { targetId: 'gp_r', targetKind: 'group-project', label: 'GP', agentName: 'robin' });
+      bindMember('gp_r');
       await vi.advanceTimersByTimeAsync(50);
 
-      const bodies = (await getBulletinBoard('gp_r').getTopicMessages('system')).map((m) => m.body);
+      const bodies = (await systemMessages('gp_r')).map((m) => m.body);
       expect(bodies.filter((b) => b.includes('joined'))).toHaveLength(1);
     });
   });
