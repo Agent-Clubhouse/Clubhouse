@@ -427,6 +427,12 @@ function commitOnNoBranch(folder = wt, name = 'loose'): string {
   return git(['rev-parse', 'HEAD'], folder);
 }
 const leftover = () => deleteLeftoverFolder(project, NAME, false, async () => new Set(), () => {});
+/** Git hides a worktree's `.git` file on Windows, which refuses to overwrite a hidden file. */
+function replaceGitFile(content: string) {
+  const file = path.join(wt, '.git');
+  fs.rmSync(file);
+  fs.writeFileSync(file, content);
+}
 const recordOf = (folder: string) => git(['rev-parse', '--absolute-git-dir'], folder);
 const headIn = (record: string) => fs.readFileSync(path.join(record, 'HEAD'), 'utf-8').trim();
 
@@ -656,7 +662,7 @@ describe('a folder that belongs to another repository', () => {
       const link = path.join(project, '.git', 'worktrees', 'linked');
       fs.mkdirSync(path.dirname(link), { recursive: true });
       fs.symlinkSync(path.join(other, '.git', 'worktrees', 'other-checkout'), link, 'junction');
-      fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${link}\n`);
+      replaceGitFile(`gitdir: ${link}\n`);
     }
 
     const result = await run();
@@ -735,7 +741,7 @@ describe('reading the checked-out commit', () => {
   it('finds the record a folder names by another path to the project', async () => {
     const head = commitOnNoBranch();
     const linked = openThroughLink();
-    fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(linked, '.git', 'worktrees', path.basename(recordOf(wt)))}\n`);
+    replaceGitFile(`gitdir: ${path.join(linked, '.git', 'worktrees', path.basename(recordOf(wt)))}\n`);
     detachRecordFromFolder();
 
     expect((await leftover()).message).toBe(`The folder is in the Trash. The checked-out commit was on no branch. It and its history are kept on the branch ${keptName(head)}.`);
@@ -767,7 +773,7 @@ describe('a person deleting helpers', () => {
   });
 
   it('can delete a helper that cannot be checked, after confirming', async () => {
-    fs.writeFileSync(path.join(wt, '.git'), 'not a git file\n');
+    replaceGitFile('not a git file\n');
     const checks = await getDisposeChecks(project, ID);
     expect(checks).toMatchObject({ error: expect.any(String), canDeleteAll: true });
     expect((await disposeHelper(project, ID, { force: true })).ok).toBe(false);
