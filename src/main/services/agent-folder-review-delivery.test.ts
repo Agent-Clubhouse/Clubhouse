@@ -131,11 +131,15 @@ describe('plain agent folder delivery and stop restoration', () => {
   it('keeps the actual Copilot hook stub and unknown files after stop', async () => {
     const copilot = new CopilotCliProvider();
     const rel = copilot.conventions.mcpConfigFile;
-    const delivery = await beginClubhouseDelivery(folder, [rel]);
+    const workspaceMcp = path.join(folder, rel);
+    const workspaceMcpBytes = '{ /* user configuration */ "mcpServers": { "local": { "command": "fixture" }, }, }\n';
+    fs.mkdirSync(path.dirname(workspaceMcp), { recursive: true });
+    fs.writeFileSync(workspaceMcp, workspaceMcpBytes);
+    const delivery = await beginClubhouseDelivery(folder, []);
     await writeMcpFile(folder, copilot, servers, delivery);
     const hooks = getHooksConfigPath(copilot, folder)!;
     await snapshotFile(agentId, hooks);
-    await snapshotFile(agentId, path.join(folder, rel));
+    await snapshotFile(agentId, workspaceMcp);
     await copilot.writeHooksConfig(folder, hookUrl);
     await injectClubhouseMcp(folder, agentId, 9999, copilot.conventions);
     await restoreForAgent(agentId);
@@ -147,7 +151,8 @@ describe('plain agent folder delivery and stop restoration', () => {
     const other = 'nested/.mcp.json';
     fs.mkdirSync(path.join(folder, 'nested'));
     fs.writeFileSync(path.join(folder, other), managedContent);
-    expect((await reviewPlainAgentFolder(folder)).entries).toContainEqual(expect.objectContaining({ name: rel, kind: 'generated' }));
+    expect(fs.readFileSync(workspaceMcp, 'utf8')).toBe(workspaceMcpBytes);
+    await expectPreserved(rel);
     await expectPreserved('.github/hooks/hooks.json');
     await expectPreserved(skills);
     await expectPreserved(other);

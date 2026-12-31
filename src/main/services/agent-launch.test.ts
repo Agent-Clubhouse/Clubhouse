@@ -1,5 +1,5 @@
 import * as path from 'node:path';
-import * as fs from 'node:fs/promises';
+import * as fs from 'fs/promises';
 import * as os from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC } from '../../shared/ipc-channels';
@@ -26,6 +26,11 @@ const host = vi.hoisted(() => ({
   reroute: vi.fn(), settle: vi.fn(), ceiling: vi.fn(), outcome: vi.fn(), access: vi.fn(), takeKill: vi.fn(),
   bootstrap: vi.fn(), preservedQueue: vi.fn(), removePreserved: vi.fn(),
 }));
+
+vi.mock('fs/promises', async (original) => {
+  const actual = await original<typeof import('fs/promises')>();
+  return { ...actual, open: vi.fn(actual.open) };
+});
 
 vi.mock('../telemetry/facade', () => {
   const run = (_name: string, fn: () => unknown) => fn();
@@ -768,7 +773,8 @@ describe('quick runtime boundaries', () => {
       host.headless.mockImplementationOnce(async (_id, _cwd, _binary, args: string[], _env, _kind, onExit, _prefix, _normalize, fence, _observe, runSettings) => {
         file = args[args.indexOf('--mcp-config') + 1];
         expect(path.dirname(file)).toBe(agentScratchDir(id));
-        expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+        expect(fs.open).toHaveBeenCalledWith(file, 'wx', 0o600);
+        if (process.platform !== 'win32') expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
         const content = await fs.readFile(file, 'utf8');
         expect(content).not.toContain('fixture-secret');
         expect(JSON.parse(content).mcpServers).toEqual({

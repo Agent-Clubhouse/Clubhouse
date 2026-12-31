@@ -544,11 +544,12 @@ describe('agent-terminal-start (spawnPtyAgent)', () => {
 
     it('writes the exact managed Claude MCP file before the isolated CLI starts', async () => {
       const provider = makeProvider();
+      const mcpConfig = path.join('/repo/worktree', '.mcp.json');
       mocks.getDurableConfig.mockResolvedValue({ id: 'agent-1', managed: true } as unknown as DurableAgentConfig);
       await spawnPtyAgent(makeParams(), provider, undefined);
-      expect(mocks.writeStrictClaudeMcpConfig).toHaveBeenCalledWith('/repo/worktree/.mcp.json', 'agent-1', 4567, { fs: { command: 'node' } });
+      expect(mocks.writeStrictClaudeMcpConfig).toHaveBeenCalledWith(mcpConfig, 'agent-1', 4567, { fs: { command: 'node' } });
       expect(mocks.writeStrictClaudeMcpConfig).toHaveBeenCalledBefore(mocks.ptySpawn);
-      expect(mocks.ptySpawn.mock.calls[0][3]).toEqual(['--strict-mcp-config', '--no-chrome', '--mcp-config', '/repo/worktree/.mcp.json', '--model', 'sonnet']);
+      expect(mocks.ptySpawn.mock.calls[0][3]).toEqual(['--strict-mcp-config', '--no-chrome', '--mcp-config', mcpConfig, '--model', 'sonnet']);
       expect(mocks.ptySpawn.mock.calls[0][4]).toHaveProperty('ENABLE_CLAUDEAI_MCP_SERVERS', 'false');
     });
 

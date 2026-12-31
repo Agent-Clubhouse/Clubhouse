@@ -360,7 +360,7 @@ describe('tool grant declarations (#2967)', () => {
       triage_remote_request: agent.message on self
       unlink_project: project.link on project_arg
       update_action: action.write on action_arg; group_project.admin on action_group_project; agent.watch on app if any-agent source
-      update_agent: agent.display on agent_arg
+      update_agent: agent.display on agent_arg; agent.configure on agent_arg if isolateMcps
       update_agent_part: library.write on library
       update_annex_network_settings: settings.app.write on app
       update_group_project: group_project.admin on group_project_arg

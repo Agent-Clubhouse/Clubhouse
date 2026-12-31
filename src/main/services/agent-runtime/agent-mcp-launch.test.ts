@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach as rawBeforeEach, describe, expect, it as rawIt, vi } from 'vitest';
+import { execFileSync } from 'child_process';
 import { existsSync, promises as fs, rmSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -81,7 +82,10 @@ vi.mock('../clubhouse-mcp/injection', async (importOriginal) => ({
   buildClubhouseMcpDef: vi.fn(() => ({ command: 'synthetic-live-bridge' })), CLUBHOUSE_NONCE_ENV: 'CLUBHOUSE_HOOK_NONCE',
 }));
 vi.mock('../chat-runtime-settings', () => ({ isChatEnabled: () => true, getSettings: () => ({}) }));
-vi.mock('../../util/shell', async (actual) => ({ ...await actual<typeof import('../../util/shell')>(), getShellEnvironment: () => ({ PATH: '/synthetic' }) }));
+vi.mock('../../util/shell', async (actual) => ({
+  ...await actual<typeof import('../../util/shell')>(),
+  getShellEnvironment: () => ({ PATH: '/synthetic', COPILOT_HOME: path.join(clubhouseBase.dir, 'copilot') }),
+}));
 vi.mock('./chat-transcript', () => ({ appendChatEvent: vi.fn(async () => {}), listChatSessions: vi.fn(async () => []), readChatTranscript: vi.fn(async () => []) }));
 vi.mock('../agent-exit-broadcast', () => ({ broadcastAgentExit: vi.fn() }));
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
@@ -199,6 +203,20 @@ describe('#2849 effective-provider file → chat prepare (no provider/server)', 
   });
 
   describe('#2855 managed import → add → restart → remove (fixture SDK, no paid probe)', () => {
+    beforeEach(async () => {
+      // Give isolation a real Git boundary and a complete, fixture-owned inventory.
+      execFileSync('git', ['init', '-q'], { cwd: root });
+      const copilotHome = path.join(clubhouseBase.dir, 'copilot');
+      await fs.mkdir(copilotHome, { recursive: true });
+      await fs.writeFile(path.join(copilotHome, 'mcp-config.json'), raw({ 'fixture-personal': { command: 'never-run-personal' } }));
+      for (const directory of [root, cwd]) {
+        const workspaceMcp = path.join(directory, conventions.mcpConfigFile);
+        await fs.mkdir(path.dirname(workspaceMcp), { recursive: true });
+        await fs.writeFile(workspaceMcp, raw({}));
+        await fs.writeFile(path.join(directory, '.mcp.json'), raw({}));
+      }
+    });
+
     it('runs real stop and spawn with their owned sleep bookkeeping and no provider probe', async () => {
       copyBuiltinsSeed(seed, root);
       const service = createManagedAgentsService({
@@ -264,6 +282,7 @@ describe('#2849 effective-provider file → chat prepare (no provider/server)', 
       });
 
       it.each(['model', 'access', 'provider', 'session', 'managed', 'cache'] as const)('refuses %s drift during the inner driver probe', async (field) => {
+        clearDriverHealth();
         const actualStart = vi.spyOn(FakeChatDriver.prototype, 'start');
         const probe = vi.spyOn(FakeChatDriver.prototype, 'probe').mockImplementationOnce(async () => {
           await Promise.resolve();
@@ -336,6 +355,7 @@ describe('#2849 effective-provider file → chat prepare (no provider/server)', 
       await fs.writeFile(workspaceMcp, workspaceMcpBytes);
       await deliverForSpawn(root, agent, copilot);
       expect(await start()).toMatchObject({ unrelated: { command: 'never-run-unrelated' }, clubhouse: { command: 'synthetic-live-bridge' } });
+      expect(fixture.starts[0].copilotDisabledMcpServers).toEqual(expect.arrayContaining(['fixture-personal', 'workspace']));
       fixture.running = true;
 
       const sourceRoot = path.join(root, 'plain-source');

@@ -3606,7 +3606,7 @@ describe('agent-system', () => {
         kind: 'durable',
       });
 
-      expect(mockSnapshotFile).toHaveBeenCalledWith('agent-1', '/project/.claude/settings.local.json');
+      expect(mockSnapshotFile).toHaveBeenCalledWith('agent-1', path.join('/project', '.claude', 'settings.local.json'));
       expect(callOrder.filter((c) => c !== 'snapshot-mcp')).toEqual(['snapshot', 'writeHooks']);
     });
 
