@@ -290,7 +290,11 @@ it.each(['home/.clubhouse', 'home/.clubhouse-dev', 'project/.clubhouse'])(
   },
 );
 
-it.each(['%2Eclubhouse/index.html#bad%zz', encodeURIComponent('file:///selected/%2Eclubhouse-dev/index.html')])(
+it.each([
+  '%2Eclubhouse/index.html#bad%zz',
+  encodeURIComponent('file:///selected/%2Eclubhouse-dev/index.html'),
+  encodeURIComponent('file:///C:/selected/%2Eclubhouse-dev/index.html'),
+])(
   'uses snapshot-only HTTPS for encoded metadata selection %s', async (selectedPath) => {
     const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'html-preview-selection-host-')));
     try {

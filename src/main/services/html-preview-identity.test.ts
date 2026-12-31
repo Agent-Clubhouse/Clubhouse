@@ -7,8 +7,17 @@ const f = vi.hoisted(() => ({
   peer: { epoch: 1 } as { epoch: number } | undefined,
   projects: [] as FixtureProject[],
   registrations: new Map(),
+  fileUrlsUseWindows: undefined as boolean | undefined,
   snapshot: { projects: [] as FixtureProject[], agents: {} as Record<string, unknown[]> },
 }));
+vi.mock('url', async (original) => {
+  const actual = await original<typeof import('url')>();
+  return {
+    ...actual,
+    fileURLToPath: (value: string | URL, options?: Parameters<typeof actual.fileURLToPath>[1]) =>
+      actual.fileURLToPath(value, f.fileUrlsUseWindows === undefined ? options : { ...options, windows: f.fileUrlsUseWindows }),
+  };
+});
 vi.mock('fs/promises', () => ({
   stat: vi.fn(async () => ({ isFile: () => true })),
   realpath: vi.fn(async (value: string) => value),
@@ -29,11 +38,12 @@ vi.mock('./html-preview-permissions', async () => {
   };
 });
 import { resolveHtmlPreviewScope } from './html-preview-identity';
-import { resolveChatFile } from './agent-runtime/chat-files';
+import { chatLinkPathCandidates, resolveChatFile } from './agent-runtime/chat-files';
 beforeEach(() => {
   f.peer = { epoch: 1 };
   f.projects = [];
   f.registrations.clear();
+  f.fileUrlsUseWindows = undefined;
   f.snapshot = {
     projects: [{ id: 'project', path: '/remote/project', name: 'Remote project' }],
     agents: { project: [{ id: 'agent' }] },
@@ -95,6 +105,17 @@ it('keeps a raw metadata symlink snapshot-only even when its resolved file is in
 it('denies companions when a regular-looking selection resolves into metadata', async () => {
   vi.mocked(resolveChatFile).mockResolvedValueOnce(path.resolve('/project/.clubhouse-dev/private/index.html'));
   expect(await resolveHtmlPreviewScope({ path: path.resolve('/documents/report.html') })).not.toHaveProperty('localFile');
+});
+it.each([false, true])('detects encoded file URL metadata with Windows path conversion set to %s', async (windows) => {
+  f.fileUrlsUseWindows = windows;
+  const file = path.resolve('/ordinary/index.html');
+  expect((await resolveHtmlPreviewScope({ path: file })).localFile).toBe(file);
+  for (const pathname of ['/selected/%2Eclubhouse-dev/index.html', '/C:/selected/%2Eclubhouse-dev/index.html']) {
+    const selectedPath = encodeURIComponent('file://' + pathname);
+    const candidate = [...chatLinkPathCandidates(selectedPath)].find(({ candidate }) => candidate.startsWith('file:'));
+    expect(candidate?.cleaned === '').toBe(windows && pathname.startsWith('/selected/'));
+    expect(await resolveHtmlPreviewScope({ path: file, selectedPath })).not.toHaveProperty('localFile');
+  }
 });
 it('does not admit companion roots outside the file viewer’s supplied root', async () => {
   const root = path.resolve('/project');

@@ -17,9 +17,29 @@ const label = (value: string) =>
 
 function isMetadataSelection(selected: string): boolean {
   for (const { candidate, cleaned } of chatLinkPathCandidates(selected)) {
-    if (isHtmlPreviewMetadataPath(candidate) || isHtmlPreviewMetadataPath(cleaned)) return true;
+    if (isHtmlPreviewMetadataPath(candidate) || isHtmlPreviewMetadataPath(cleaned) || isMetadataFileUrl(candidate)) return true;
   }
   return false;
+}
+
+/** A file URL can name metadata even when it has no native path on this host. */
+function isMetadataFileUrl(candidate: string): boolean {
+  if (!/^\s*file:/i.test(candidate)) return false;
+  let pathname: string;
+  try {
+    pathname = new URL(candidate).pathname;
+  } catch {
+    // telemetry-exempt: the other candidate spellings are still checked.
+    return false;
+  }
+  return isHtmlPreviewMetadataPath(pathname) || pathname.split('/').some(segment => {
+    try {
+      return isHtmlPreviewMetadataPath(decodeURIComponent(segment));
+    } catch {
+      // telemetry-exempt: a malformed escape here cannot hide metadata in another segment.
+      return false;
+    }
+  });
 }
 
 /** Main-derived identities only; a remote path is never resolved on the receiving filesystem. */
