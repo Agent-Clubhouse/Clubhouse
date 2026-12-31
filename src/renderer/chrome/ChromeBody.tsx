@@ -14,6 +14,8 @@ import { AnnexDisabledView } from '../panels/AnnexDisabledView';
 import { HelpView } from '../features/help/LazyHelp';
 import { ChromeSidebar } from './ChromeSidebar';
 import { AgentPanelShell } from './AgentPanelShell';
+import { FilePreviewHost } from '../components/LazyFilePreviewHost';
+import { useFilePreviewStore } from '../stores/filePreviewStore';
 import { useAgentPanelScope } from './agentPanelScope';
 import { coreAppViewFor } from './coreAppViews';
 import { useChromeStore, syncProjectScopeWithActiveAgent, syncProjectActivityWithAgents, syncCollapsedAgentsWithAgents } from './chromeStore';
@@ -94,6 +96,7 @@ function useShowsStartPage(projectId: string | null): boolean {
 }
 
 export function ChromeBody() {
+  const previewOpen = useFilePreviewStore(s => s.target !== null);
   const panelScope = useAgentPanelScope();
   const projects = useProjectStore((s) => s.projects);
   const projectsLoaded = useProjectStore((s) => s.projectsLoaded);
@@ -263,7 +266,7 @@ export function ChromeBody() {
         collapsed={sidebarCollapsed}
       />
       <div className="flex-1 min-w-0 min-h-0 bg-ctp-base">
-        <AgentPanelShell scope={panelScope}>{content}</AgentPanelShell>
+        <AgentPanelShell scope={panelScope} preview={<FilePreviewHost />} previewOpen={previewOpen}>{content}</AgentPanelShell>
       </div>
     </div>
   );

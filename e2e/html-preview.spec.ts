@@ -11,6 +11,41 @@ import { classifyHtmlPreviewNetlog, htmlPreviewEvidenceFailures, htmlPreviewFixt
 type App = Awaited<ReturnType<typeof launchApp>>;
 async function start(): Promise<App> {
   const app = await launchApp();
+  const fixtureRoot = test.info().outputPath('html-preview-fixtures');
+  await fs.cp(path.resolve(__dirname, '../test/html-preview'), fixtureRoot, { recursive: true });
+  await fs.mkdir(path.join(fixtureRoot, 'preview-assets'));
+  await Promise.all([
+    fs.writeFile(path.join(fixtureRoot, 'local-companions.html'), `<!doctype html>
+      <link rel="stylesheet" href="./preview-assets/report.css">
+      <h1>Local report</h1><p id="status"></p>
+      <img id="vector" src="./preview-assets/report.svg" alt="Report chart">
+      <img id="raster" src="./preview-assets/pixel.png" alt="Report swatch">
+      <script src="./preview-assets/classic.js"></script>
+      <script type="module" src="./preview-assets/report.mjs"></script>`),
+    fs.writeFile(path.join(fixtureRoot, 'preview-assets/report.css'), 'body { background: rgb(18, 46, 42); color: white }'),
+    fs.writeFile(path.join(fixtureRoot, 'preview-assets/report.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="12" fill="teal"/></svg>'),
+    fs.writeFile(path.join(fixtureRoot, 'preview-assets/pixel.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQilr3HwAD9gIqlUKC4QAAAABJRU5ErkJggg==', 'base64')),
+    fs.writeFile(path.join(fixtureRoot, 'preview-assets/classic.js'), 'document.body.dataset.classic = "loaded";'),
+    fs.writeFile(path.join(fixtureRoot, 'preview-assets/report.json'), '{"message":"Companions loaded"}'),
+    fs.writeFile(path.join(fixtureRoot, '..', 'outside-root.json'), '{"message":"Outside the preview project"}'),
+    fs.writeFile(path.join(fixtureRoot, 'preview-assets/report.mjs'), `
+      const response = await fetch('./preview-assets/report.json', { credentials: 'omit' });
+      document.body.dataset.cors = response.type;
+      document.body.dataset.origin = self.origin;
+      document.getElementById('status').textContent = (await response.json()).message;
+      try { await fetch('./preview-assets/report.json', { credentials: 'include' }); }
+      catch { document.body.dataset.credentials = 'denied'; }
+      const denied = async url => {
+        try { return !(await fetch(url, { credentials: 'omit' })).ok; }
+        catch { return true; }
+      };
+      document.body.dataset.outsideRoot = await denied('../outside-root.json') ? 'denied' : 'loaded';
+      document.body.dataset.remote = await denied('https://local-report.html-preview-test.invalid/data.json') ? 'denied' : 'loaded';
+    `),
+    fs.writeFile(path.join(fixtureRoot, 'snapshot-only.html'), '<!doctype html><h1>Snapshot only</h1>'),
+  ]);
+  // The source remains previewable, while a multiply linked file cannot admit a companion root.
+  await fs.link(path.join(fixtureRoot, 'snapshot-only.html'), path.join(fixtureRoot, '.linked-snapshot'));
   await app.electronApp.evaluate(
     ({ dialog, BrowserWindow }, dir) => {
       const win =
@@ -19,7 +54,7 @@ async function start(): Promise<App> {
       BrowserWindow.getFocusedWindow = () => win;
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] });
     },
-    path.resolve(__dirname, '../test/html-preview'),
+    fixtureRoot,
   );
   await app.window.getByTestId('nav-add-project').click();
   await openCanvasFilePreview(app.window);
@@ -69,6 +104,41 @@ test.afterAll(async () => {
     await suiteApp.electronApp.close();
     suiteApp.profile.dispose();
   }
+});
+
+test('saved HTML loads local companions within the opaque-origin guest boundary', async () => {
+  const app = suiteApp;
+  await open(app, 'local-companions.html');
+  const preview = app.window.getByTestId('html-preview');
+  await expect(preview).toHaveAttribute('data-html-preview-state', 'ready', { timeout: 35_000 });
+  await expect(preview).toContainText('Local companion files available');
+  await expect(preview).toContainText('Remote content blocked');
+  await expect.poll(() => guest(app.electronApp, `({
+    text: document.getElementById('status')?.textContent,
+    background: getComputedStyle(document.body).backgroundColor,
+    vectorWidth: document.getElementById('vector')?.naturalWidth,
+    rasterWidth: document.getElementById('raster')?.naturalWidth,
+    classic: document.body.dataset.classic,
+    origin: document.body.dataset.origin,
+    cors: document.body.dataset.cors,
+    credentials: document.body.dataset.credentials,
+    outsideRoot: document.body.dataset.outsideRoot,
+    remote: document.body.dataset.remote,
+    bridge: typeof window.clubhouse,
+  })`), { timeout: 20_000 }).toEqual({
+    text: 'Companions loaded',
+    background: 'rgb(18, 46, 42)',
+    vectorWidth: 32,
+    rasterWidth: 1,
+    classic: 'loaded',
+    origin: 'null',
+    cors: 'cors',
+    credentials: 'denied',
+    outsideRoot: 'denied',
+    remote: 'denied',
+    bridge: 'undefined',
+  });
+  await shot(app, 'local-companions-default');
 });
 
 test('real-world a–d pages render in default and remote modes with screenshots and expected-versus-actual notes', async () => {
@@ -156,6 +226,11 @@ test('hostile fixtures keep an opaque origin and deny navigation, nested frames,
   let failure: unknown;
   try {
     await beginEvidence(app);
+    await open(app, 'snapshot-only.html');
+    const snapshot = app.window.getByTestId('html-preview');
+    await expect(snapshot).toHaveAttribute('data-html-preview-state', 'ready', { timeout: 35_000 });
+    await expect(snapshot).toContainText('Local companion files unavailable');
+    await expect.poll(() => guest(app.electronApp, 'location.href')).toMatch(/^https:\/\/[^/]+\.html-preview\.invalid\/document\?/);
     for (const mode of ['default', 'remote'] as const) {
       if (mode === 'remote') {
         // Human project consent is established on a benign page before a hostile
@@ -248,7 +323,8 @@ test('hostile fixtures keep an opaque origin and deny navigation, nested frames,
         expect(result.cookies).toBe(0);
         expect(result.proxy).toMatch(/PROXY 127\.0\.0\.1:/);
         expect(result.proxy).not.toContain('DIRECT');
-        expect(result.url).toMatch(/^https:\/\/[^/]+\.html-preview\.invalid\/document\?/);
+        await expect(preview).toContainText('Local companion files available');
+        expect(result.url).toMatch(/^http:\/\/[^/]+\.html-preview\.invalid\/document\?/);
         notes.push({ fixture: fixture.id, mode, actual: result.probe, separate: result.separate });
         completed.push(`${mode}:${fixture.id}`);
       }

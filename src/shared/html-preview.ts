@@ -10,9 +10,21 @@ export const HTML_PREVIEW_LIMITS = {
   sampleMs: 500,
   permissions: 256,
 } as const;
+export const HTML_PREVIEW_COMPANION_DATA_BYTES = 4 * 1024 * 1024;
 export const isHtmlFile = (path: string): boolean => /\.html?$/i.test(path);
+
+/** Match reserved directory segments in one path spelling. */
+export function isHtmlPreviewMetadataPath(path: string): boolean {
+  return path.split(/[\\/]/).some(segment => {
+    const directory = segment.toLowerCase().replace(/[. ]+$/, '');
+    return directory === '.clubhouse' || directory === '.clubhouse-dev';
+  });
+}
+
 export interface HtmlPreviewTarget {
   path: string;
+  /** Original selection before link/file resolution. Used only to deny companions. */
+  selectedPath?: string;
   projectId?: string;
   root?: string;
   agentId?: string;
@@ -28,6 +40,8 @@ export interface HtmlPreviewState {
   partition: string;
   url: string;
   remote: boolean;
+  /** Omitted by older bridges. Desktop reports availability for every live view. */
+  companionsAvailable?: boolean;
   state: 'starting' | 'ready' | 'unavailable';
   reason?: string;
   remembered?: string;

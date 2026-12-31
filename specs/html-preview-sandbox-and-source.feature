@@ -26,6 +26,13 @@ Feature: HTML Preview and Source
     And Desktop offers a choice to load remote content for the open view
     And I can return to the original Source
 
+  Scenario: Desktop loads bounded companions for a saved local HTML file
+    Given the saved local HTML snapshot matches its authorized file
+    When I open Preview on Desktop
+    Then allowed sibling scripts, styles, images, and data can load within the opaque-origin guest
+    And remote requests still require consent
+    And agent-scoped and unsaved snapshots have no local companion access
+
   Scenario: Desktop remote consent applies to the open view
     Given a Desktop HTML preview with public remote enhancements is blocked by default
     When I choose Load remote content without remembering the choice

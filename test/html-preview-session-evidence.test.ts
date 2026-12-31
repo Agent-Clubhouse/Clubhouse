@@ -2,7 +2,8 @@ import { expect, it } from 'vitest';
 import { htmlPreviewSessionEvidenceFailures, type HtmlPreviewSessionCounters } from '../e2e/html-preview-session-evidence';
 import { classifyHtmlPreviewNetlog } from '../e2e/html-preview-netlog';
 const observed = (): HtmlPreviewSessionCounters => ({
-  fixedProxy: true, proxyChecks: 1, unknownPolicy: 0, documents: 2, defaultExternalAllowed: 0, defaultProtocolSuccess: 0,
+  fixedProxy: true, proxyChecks: 1, unknownPolicy: 0, documents: 2, proxyDocuments: 1, protocolDocuments: 1,
+  defaultExternalAllowed: 0, defaultProtocolSuccess: 0,
   nativeProbeDenied: 1, nativeProbeAllowed: 0, nativeProbeRejected: 1,
   defaultProxyRequestAttempts: 1, defaultProxyConnectAttempts: 1, defaultProxyEstablishedTunnels: 0,
   defaultProxyEgressLookups: 0, defaultProxyEgressRequests: 0, defaultProxyEgressConnects: 0,
@@ -28,6 +29,10 @@ it('requires native/protocol coverage separately for every observed session', ()
   expect(htmlPreviewSessionEvidenceFailures([observed(), { ...observed(), documents: 0 }])).toContain('1:no-owned-document');
   expect(htmlPreviewSessionEvidenceFailures([observed(), { ...observed(), fixedProxy: false }])).toContain('1:proxy-not-verified');
   expect(htmlPreviewSessionEvidenceFailures([observed(), observed()])).toEqual([]);
+});
+it('requires document observations from both transports even when egress counters pass', () => {
+  expect(htmlPreviewSessionEvidenceFailures([{ ...observed(), proxyDocuments: 0 }])).toContain('no-native-proxy-document');
+  expect(htmlPreviewSessionEvidenceFailures([{ ...observed(), protocolDocuments: 0 }])).toContain('no-protocol-document');
 });
 it.each(['remoteLookups', 'remoteRequests', 'remoteConnects'] as const)(
   'does not accept a disconnected %s hook as a zero-egress proof', (key) => {

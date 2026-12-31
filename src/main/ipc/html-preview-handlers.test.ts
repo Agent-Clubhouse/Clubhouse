@@ -1,7 +1,8 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-const f = vi.hoisted(() => ({ handlers: new Map<string, (...args: any[]) => any>(), window: true }));
+type TestHandler = (...args: unknown[]) => unknown;
+const f = vi.hoisted(() => ({ handlers: new Map<string, TestHandler>(), window: true }));
 vi.mock('electron', () => ({
-  ipcMain: { handle: (key: string, fn: (...args: any[]) => any) => f.handlers.set(key, fn) },
+  ipcMain: { handle: (key: string, fn: TestHandler) => f.handlers.set(key, fn) },
   BrowserWindow: { fromWebContents: () => (f.window ? {} : null) },
 }));
 vi.mock('../services/settings-audit', () => ({
@@ -51,6 +52,8 @@ it.each(Object.values(IPC.HTML_PREVIEW))('%s refuses any non-app or subframe cal
 });
 it.each([
   { source: 'x', target: { path: 'a.html', grant: true } },
+  { source: 'x', target: { path: 'a.html', selectedPath: [] } },
+  { source: 'x', target: { path: 'a.html', selectedPath: 'x'.repeat(4097) } },
   { source: 'x', target: { path: 'a.html' }, preload: 'bad' },
   { source: {}, target: { path: 'a.html' } },
   { source: 'x', target: [] },
@@ -59,7 +62,7 @@ it.each([
   expect(openHtmlPreview).not.toHaveBeenCalled();
 });
 it('opens and enables content only after the explicit app-window calls, with a closed permission scope', async () => {
-  const input = { source: '<script>inline()</script>', target: { path: 'a.html' } };
+  const input = { source: '<script>inline()</script>', target: { path: 'a.html', selectedPath: '.clubhouse/a.html' } };
   await f.handlers.get(IPC.HTML_PREVIEW.OPEN)!(event(), input);
   expect(openHtmlPreview).toHaveBeenCalledWith(sender, input);
   await expect(async () => f.handlers.get(IPC.HTML_PREVIEW.ALLOW_REMOTE)!(event(), 'id', 'all')).rejects.toThrow();

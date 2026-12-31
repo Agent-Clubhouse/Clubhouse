@@ -43,6 +43,28 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 const shell = (child = <textarea aria-label="Chat draft" defaultValue="unsent" />) => <AgentPanelShell scope={scope}>{child}</AgentPanelShell>;
 describe('agent panel shell', () => {
+  it('keeps the same docked preview before the far-right rail and across scope changes', () => {
+    const preview = <aside aria-label="File preview">index.html</aside>;
+    const view = render(<AgentPanelShell scope={scope} preview={preview}>Chat</AgentPanelShell>);
+    const docked = screen.getByRole('complementary', { name: 'File preview' });
+    expect(docked.nextElementSibling).toBe(screen.getByTestId('agent-panel-rail'));
+    expect(screen.getByTestId('agent-panel-shell').lastElementChild).toBe(screen.getByTestId('agent-panel-rail'));
+    view.rerender(<AgentPanelShell scope={null} preview={preview}>Settings</AgentPanelShell>);
+    expect(screen.getByText('Settings')).toBeVisible();
+    expect(screen.getByRole('complementary', { name: 'File preview' })).toBe(docked);
+    expect(screen.queryByTestId('agent-panel-rail')).toBeNull();
+  });
+  it('keeps a docked preview reachable when an agent panel switches to a sheet beside it', () => {
+    render(<AgentPanelShell scope={scope} previewOpen preview={<button type="button">File action</button>}>Chat</AgentPanelShell>);
+    fireEvent.click(screen.getByRole('button', { name: /^Files$/ }));
+    const action = screen.getByRole('button', { name: 'File action' });
+    action.focus();
+    available = 400;
+    act(() => window.dispatchEvent(new Event('resize')));
+    expect(screen.getByRole('region', { name: 'Files panel' })).toHaveAttribute('data-mode', 'sheet');
+    expect(action).toHaveFocus();
+  });
+
   it('delegates all artifact chrome to one surface without a duplicate header or UUID tablist', () => {
     const id = '3beeabae-c842-44db-bbbd-e1fe094cf2fd';
     useAgentPanelStore.getState().update(scope, { open: true, surface: 'artifacts', innerTabs: {
@@ -213,14 +235,14 @@ describe('agent panel shell', () => {
     opener.focus(); fireEvent.click(opener);
     const composer = screen.getByRole('textbox', { name: 'Chat draft' });
     composer.focus();
-    available = 645; act(() => window.dispatchEvent(new Event('resize')));
+    available = 605; act(() => window.dispatchEvent(new Event('resize')));
     const sheet = screen.getByRole('dialog', { name: 'Files panel' });
     expect(within(sheet).getByRole('switch', { name: /^Follow$/ })).toHaveFocus();
     expect(composer.closest('[inert]')).not.toBeNull();
     available = 1000; act(() => window.dispatchEvent(new Event('resize')));
     expect(screen.getByTestId('agent-panel')).toHaveAttribute('data-mode', 'split');
     expect(composer).toHaveFocus();
-    available = 645; act(() => window.dispatchEvent(new Event('resize')));
+    available = 605; act(() => window.dispatchEvent(new Event('resize')));
     expect(within(screen.getByRole('dialog', { name: 'Files panel' })).getByRole('switch', { name: /^Follow$/ })).toHaveFocus();
     fireEvent.click(screen.getByRole('button', { name: 'Close panel' }));
     expect(opener).toHaveFocus();
@@ -233,11 +255,11 @@ describe('agent panel shell', () => {
     fireEvent.keyDown(divider, { key: 'ArrowLeft' });
     expect(divider).toHaveAttribute('aria-valuenow', '440');
     fireEvent.keyDown(divider, { key: 'End' });
-    expect(divider).toHaveAttribute('aria-valuenow', '634');
+    expect(divider).toHaveAttribute('aria-valuenow', '674');
     available = 600; act(() => window.dispatchEvent(new Event('resize')));
     expect(screen.getByTestId('agent-panel')).toHaveAttribute('data-mode', 'sheet');
     available = 1000; act(() => window.dispatchEvent(new Event('resize')));
-    expect(screen.getByRole('separator', { name: 'Resize agent panel' })).toHaveAttribute('aria-valuenow', '634');
+    expect(screen.getByRole('separator', { name: 'Resize agent panel' })).toHaveAttribute('aria-valuenow', '674');
   });
   it('hides rail and actions with no scope, restoring the selected agent state on return', () => {
     const view = render(shell());

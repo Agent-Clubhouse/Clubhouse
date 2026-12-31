@@ -84,7 +84,7 @@ function PreviewBodyContent({ preview, target, showOpenHint = true, allowLocalFi
   const [encodeFailedFor, setEncodeFailedFor] = useState<typeof preview | null>(null);
   useEffect(() => {
     // A PDF's bytes go to pdf.js, not a data: URL.
-    if (!preview.data || !preview.mimeType || preview.kind === 'pdf') return;
+    if (!preview.data || !preview.mimeType || preview.kind === 'pdf' || preview.kind === 'other') return;
     let cancelled = false;
     // A failure also drops what an earlier load drew, so it isn't left up as if it were current.
     // telemetry-exempt: a preview that won't encode shows a fixed message; the error and the bytes go nowhere.
@@ -108,15 +108,15 @@ function PreviewBodyContent({ preview, target, showOpenHint = true, allowLocalFi
         : preview.truncated ? `Showing the first ${formatSize(preview.text.length)}.${showOpenHint ? ' Open it in Files to see the rest.' : ''}` : null;
     return (
       <div className="flex flex-col min-h-0 min-w-0 flex-1">
-        {rendered && <div className="flex shrink-0 px-3 py-1 border-b border-surface-0">
-          <div className="flex items-center gap-0.5 p-0.5 rounded-md bg-surface-0 flex-shrink-0" role="group" aria-label={html ? 'HTML view' : 'Markdown view'}>
-            {(['preview', 'source'] as const).map((value) => <button
+        {rendered && <div className="flex shrink-0 px-3 py-1.5 border-b border-surface-0 bg-ctp-mantle">
+          <div className="inline-flex items-center gap-0.5 rounded-lg border border-surface-0 bg-ctp-base p-0.5" role="group" aria-label={html ? 'HTML view' : 'Markdown view'}>
+            {(['preview', 'source'] as const).map((value) => <Button
               key={value}
-              type="button"
-              className={`h-6 px-2 rounded text-xs transition-colors ${mode === value ? 'bg-surface-1 text-ctp-text' : 'text-ctp-subtext0 hover:text-ctp-text'}`}
+              kind={mode === value ? 'ghost' : 'quiet'}
+              className={`focus-ring h-6 ${mode === value ? 'bg-surface-0 text-ctp-text' : ''}`}
               aria-pressed={mode === value}
               onClick={() => setMode(value)}
-            >{value === 'preview' ? 'Preview' : 'Source'}</button>)}
+            >{value === 'preview' ? 'Preview' : 'Source'}</Button>)}
           </div>
         </div>}
         <div className="flex-1 min-h-0 overflow-hidden" data-testid="chat-file-preview-text">
@@ -137,7 +137,7 @@ function PreviewBodyContent({ preview, target, showOpenHint = true, allowLocalFi
   if (preview.data && encodeFailedFor === preview) {
     return <div className="p-4 text-[12.5px] text-ctp-subtext0" data-testid="chat-file-preview-unavailable">This file can&apos;t be previewed here.</div>;
   }
-  if (preview.data) return <div className="p-4 text-[12.5px] text-ctp-overlay1">Loading…</div>;
+  if (preview.data && preview.kind !== 'other') return <div className="p-4 text-[12.5px] text-ctp-overlay1">Loading…</div>;
   return (
     <div className="p-4 text-[12.5px] text-ctp-subtext0" data-testid="chat-file-preview-none">
       {preview.tooLarge ? 'This file is too large to preview here.' : 'No preview for this kind of file.'}

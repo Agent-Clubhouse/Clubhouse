@@ -6,15 +6,25 @@ import * as net from 'net';
 import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { htmlPreviewHeaders } from '../src/main/services/html-preview-document';
 import { HtmlPreviewProxy } from '../src/main/services/html-preview-network';
 import { installHtmlPreviewEvidence, collectHtmlPreviewEvidence, htmlPreviewSessionEvidenceFailures } from '../e2e/html-preview-session-evidence';
 import { htmlPreviewFixtureEvidenceFailures } from '../e2e/html-preview-netlog';
 
+type DocumentHeaders = Pick<Electron.OnHeadersReceivedListenerDetails, 'url' | 'resourceType' | 'statusCode' | 'responseHeaders'>;
+const evidenceGlobal = globalThis as typeof globalThis & {
+  __htmlEvidence?: { evidence: { records: Array<{ restore: Array<() => void> }> } };
+};
+
 class FakeSession {
   config!: Electron.ProxyConfig;
   before!: (details: { url: string }, callback: (result: { cancel: boolean }) => void) => void;
+  receive!: (details: DocumentHeaders, callback: (result: Electron.HeadersReceivedResponse) => void) => void;
   handlers = new Map<string, (request: Request) => Response | Promise<Response>>();
-  webRequest = { onBeforeRequest: (listener: typeof this.before) => { this.before = listener; } };
+  webRequest = {
+    onBeforeRequest: (listener: typeof this.before) => { this.before = listener; },
+    onHeadersReceived: (listener: typeof this.receive) => { this.receive = listener; },
+  };
   protocol = { handle: (scheme: string, handler: (request: Request) => Response | Promise<Response>) => { this.handlers.set(scheme, handler); } };
   netLog = {
     startLogging: async (file: string) => { this.file = file; },
@@ -37,14 +47,14 @@ async function setup() {
   const electron = { app, webContents: { getAllWebContents: () => [] }, session: { defaultSession: new FakeSession() } } as unknown as typeof import('electron');
   await installHtmlPreviewEvidence(electron, 'recording-control.html-preview-test.invalid');
   let collected = false;
-  cleanups.push(async () => { if (!collected && (globalThis as any).__htmlEvidence) await collectHtmlPreviewEvidence(electron); });
+  cleanups.push(async () => { if (!collected && evidenceGlobal.__htmlEvidence) await collectHtmlPreviewEvidence(electron); });
   const proxy = new HtmlPreviewProxy({ allowed: () => false, exceeded: () => {} }, 'synthetic-test-token');
   cleanups.push(() => proxy.close());
   const port = await proxy.start();
   const session = new FakeSession();
   await session.setProxy({ mode: 'fixed_servers', proxyBypassRules: '<-loopback>', proxyRules: `http=127.0.0.1:${port};https=127.0.0.1:${port};socks=127.0.0.1:${port}` });
   session.webRequest.onBeforeRequest((details, callback) => callback({ cancel: details.url.includes('native-probe') }));
-  session.protocol.handle('https', () => new Response('fixture', { headers: { 'content-security-policy': "sandbox allow-scripts; connect-src 'none'" } }));
+  session.protocol.handle('https', () => new Response('fixture', { headers: htmlPreviewHeaders(false) }));
   return {
     session, proxy, port,
     document: () => session.handlers.get('https')!(new Request('https://fixture.html-preview.invalid/document?generation=0')),
@@ -73,7 +83,7 @@ it('catches proxy DNS, HTTP/TCP egress and an established tunnel after awaits, o
   const port = (sink.address() as net.AddressInfo).port;
   // Fault injection stays on this test instance. Production policy is untouched.
   // Use request (not get) as production does, and a separate upstream TCP connection.
-  (fixture.proxy as any).tunnel = async (_request: unknown, client: net.Socket) => {
+  (fixture.proxy as unknown as { tunnel(request: unknown, socket: net.Socket): Promise<void> }).tunnel = async (_request, client) => {
     await Promise.resolve();
     await process.getBuiltinModule('dns/promises').lookup('127.0.0.1');
     await new Promise<void>((resolve, reject) => {
@@ -106,7 +116,8 @@ it.each(['ws://socket.html-preview-test.invalid', 'wss://socket.html-preview-tes
 it('does not attribute an unrelated server to a preview after the port is reused', async () => {
   const fixture = await setup();
   await fixture.document();
-  const closed = new Promise<void>((resolve) => (fixture.proxy as any).server.once('close', resolve));
+  const server = (fixture.proxy as unknown as { server: http.Server }).server;
+  const closed = new Promise<void>((resolve) => server.once('close', resolve));
   fixture.proxy.close();
   await closed;
   const other = http.createServer((_request, response) => response.end('unrelated'));
@@ -181,16 +192,19 @@ async function setupDiagnostics(opts?: { deserialized?: boolean }) {
   await install(electron, 'recording-control.html-preview-test.invalid');
   let collected = false;
   cleanups.push(async () => {
-    if (!collected && (globalThis as any).__htmlEvidence) await collectFn(electron);
+    if (!collected && evidenceGlobal.__htmlEvidence) await collectFn(electron);
   });
-  const configureSession = async (session: FakeSession, csp = "sandbox allow-scripts; connect-src 'none'") => {
+  const configureSession = async (session: FakeSession, { remote = false, csp }: { remote?: boolean; csp?: string } = {}) => {
     await session.setProxy({
       mode: 'fixed_servers',
       proxyBypassRules: '<-loopback>',
       proxyRules: `http=127.0.0.1:${stubPort};https=127.0.0.1:${stubPort};socks=127.0.0.1:${stubPort}`,
     });
     session.webRequest.onBeforeRequest((details, callback) => callback({ cancel: details.url.includes('native-probe') }));
-    session.protocol.handle('https', () => new Response('inert', { headers: { 'content-security-policy': csp } }));
+    session.webRequest.onHeadersReceived((details, callback) => callback({ responseHeaders: details.responseHeaders }));
+    session.protocol.handle('https', (request) => new Response('inert', {
+      headers: csp === undefined ? htmlPreviewHeaders(remote, request.url.endsWith('/bootstrap')) : { 'content-security-policy': csp },
+    }));
   };
   return {
     app,
@@ -228,7 +242,7 @@ it('records bounded proof counts, rejection reasons, document CSP policy, and un
   wc1.emit('console-message', { message: 'HTML_PREVIEW_FIXTURE_PROOF:[]' });
 
   const s2 = new FakeSession();
-  await diag.configureSession(s2, 'sandbox allow-scripts; connect-src https: http:');
+  await diag.configureSession(s2, { remote: true });
   await diag.document(s2);
 
   const captured = await diag.collect();
@@ -251,6 +265,36 @@ it('records bounded proof counts, rejection reasons, document CSP policy, and un
   expect(r1.events.find((e) => e.kind === 'proof_accepted')).not.toHaveProperty('policy');
   expect(r2.events.find((e) => e.kind === 'owned_document')).toMatchObject({ documentOrdinal: 2, policy: 'remote' });
   expect(htmlPreviewFixtureEvidenceFailures([captured.fixtureProof[0]])).toEqual([]);
+});
+
+it('classifies native companion document policies from delivered headers and flags a broadened default CSP', async () => {
+  const diag = await setupDiagnostics({ deserialized: true });
+  const session = new FakeSession();
+  await diag.configureSession(session);
+  diag.app.emit('web-contents-created', {}, makeFakeWebContents(session));
+  const base = 'http://fixture.html-preview.invalid/';
+  const receive = (url: string, csp: string) => new Promise<Electron.HeadersReceivedResponse>((resolve) => {
+    session.receive({
+      url: base + url,
+      statusCode: 200,
+      resourceType: 'mainFrame',
+      responseHeaders: { 'Content-Security-Policy': [csp] },
+    }, resolve);
+  });
+  await receive('bootstrap', htmlPreviewHeaders(false, true)['Content-Security-Policy']);
+  const blocked = htmlPreviewHeaders(false, false, base)['Content-Security-Policy'];
+  await receive('document?generation=0', blocked);
+  session.before({ url: 'https://public.example/default' }, () => {});
+  await receive('document?generation=1', htmlPreviewHeaders(true, false, base)['Content-Security-Policy']);
+  session.before({ url: 'https://public.example/remote' }, () => {});
+  await receive('document?generation=2', blocked.replace('img-src data: blob:', 'img-src https: data: blob:'));
+  const captured = await diag.collect();
+  expect(captured.sessions[0]).toMatchObject({
+    documents: 3, proxyDocuments: 3, protocolDocuments: 0, defaultExternalAllowed: 1,
+    defaultProxyProbesDenied: 2, unknownPolicy: 1,
+  });
+  expect(captured.diagnostics.sessions[0].events.filter(event => event.kind === 'owned_document').map(event => event.policy))
+    .toEqual(['default', 'remote', 'unknown']);
 });
 
 it('enforces caps and sticky sequence saturation while preserving original session and proof oracles', async () => {
@@ -276,7 +320,7 @@ it('enforces caps and sticky sequence saturation while preserving original sessi
   let lastSession!: FakeSession;
   for (let i = 0; i < 32; i++) {
     lastSession = new FakeSession();
-    await diag.configureSession(lastSession, 'sandbox allow-scripts; connect-src https: http:');
+    await diag.configureSession(lastSession, { remote: true });
   }
   const wcLast = makeFakeWebContents(lastSession, 'webview');
   diag.app.emit('web-contents-created', {}, wcLast);
@@ -316,10 +360,10 @@ it('never leaks raw messages, HTML, URLs, paths, identifiers, or tokens into dia
     'https://canary.invalid/path?token=xyz',
   ];
   const s1 = new FakeSession();
-  await diag.configureSession(s1, `sandbox allow-scripts; report-uri ${canaries[3]}`);
+  await diag.configureSession(s1, { csp: `sandbox allow-scripts; report-uri ${canaries[3]}` });
   const wc = makeFakeWebContents(s1, 'webview');
   diag.app.emit('web-contents-created', {}, wc);
-  await diag.document(s1, `secret=${encodeURIComponent(canaries[0])}`);
+  await diag.document(s1, `generation=0&secret=${encodeURIComponent(canaries[0])}`);
   wc.emit('console-message', { message: `non-proof ${canaries[1]} ${canaries[2]}` });
   wc.emit('console-message', { message: `HTML_PREVIEW_FIXTURE_PROOF:${canaries[2]}` });
   wc.emit('console-message', { message: `HTML_PREVIEW_FIXTURE_PROOF:{"note":"${canaries[0]}"}` });
@@ -343,13 +387,13 @@ it('always runs all collector cleanup steps, propagates a sole cleanup failure, 
   const s1 = new FakeSession();
   await sole.configureSession(s1);
   let soleAfterThrow = false;
-  (globalThis as any).__htmlEvidence.evidence.records[0].restore.push(
+  evidenceGlobal.__htmlEvidence!.evidence.records[0].restore.push(
     () => { throw new Error('sole-cleanup-failure'); },
     () => { soleAfterThrow = true; },
   );
   await expect(sole.collect()).rejects.toThrow('sole-cleanup-failure');
   expect(soleAfterThrow).toBe(true);
-  expect((globalThis as any).__htmlEvidence).toBeUndefined();
+  expect(evidenceGlobal.__htmlEvidence).toBeUndefined();
 
   // 2) Primary collection failure is preserved when cleanup also throws, and remaining cleanup still runs.
   const both = await setupDiagnostics();
@@ -357,11 +401,11 @@ it('always runs all collector cleanup steps, propagates a sole cleanup failure, 
   await both.configureSession(s2);
   s2.netLog.stopLogging = async () => { throw new Error('primary-collect-failure'); };
   let bothAfterThrow = false;
-  (globalThis as any).__htmlEvidence.evidence.records[0].restore.push(
+  evidenceGlobal.__htmlEvidence!.evidence.records[0].restore.push(
     () => { throw new Error('secondary-cleanup-failure'); },
     () => { bothAfterThrow = true; },
   );
   await expect(both.collect()).rejects.toThrow('primary-collect-failure');
   expect(bothAfterThrow).toBe(true);
-  expect((globalThis as any).__htmlEvidence).toBeUndefined();
+  expect(evidenceGlobal.__htmlEvidence).toBeUndefined();
 });

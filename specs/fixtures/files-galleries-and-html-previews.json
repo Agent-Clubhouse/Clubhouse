@@ -19,6 +19,22 @@
       }
     }
   ],
+  "desktopCompanions": [
+    {
+      "scenario": "Desktop loads bounded companions for a saved local HTML file",
+      "inputs": {
+        "source": "index.html",
+        "companions": ["report.mjs", "report.css", "report.svg", "report.json"]
+      },
+      "expected": {
+        "opaqueOrigin": true,
+        "remoteAllowedByDefault": false,
+        "savedLocalCompanions": true,
+        "agentScopedCompanions": false,
+        "unsavedCompanions": false
+      }
+    }
+  ],
   "imageTypes": [
     {
       "scenario": "An image is recognized from its contents",

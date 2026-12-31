@@ -228,7 +228,7 @@ async function openChatLink(agentId: string, href: string, remote: boolean): Pro
     const result = await window.clubhouse.chat.openLink(agentId, href);
     if (result.kind !== 'file') return;
     const location = wholeFilePath(href);
-    useFilePreviewStore.getState().open(result.path, location?.line, location?.col, remote ? agentId : undefined);
+    useFilePreviewStore.getState().open(result.path, location?.line, location?.col, remote ? agentId : undefined, remote ? undefined : href);
   } catch {
     // telemetry-exempt: a link to nothing stays a link to nothing; a remote one never falls back to a local file with the same path.
     if (!remote) openLocalFileLink(href);

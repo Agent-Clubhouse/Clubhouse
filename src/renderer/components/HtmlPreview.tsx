@@ -1,4 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
+import { Button } from './Button';
+import { GlobeIcon, ShieldIcon } from '../features/agents/chat/icons';
 import type { HtmlPreviewState, HtmlPreviewTarget } from '../../shared/html-preview';
 interface Props {
   content: string;
@@ -13,12 +15,13 @@ export function HtmlPreview(props: Props) {
 }
 function HtmlPreviewView({ content, target, partial }: Props) {
   const api = window.clubhouse?.htmlPreview;
+  const browserNote = useId();
   const [view, setView] = useState<HtmlPreviewState>();
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [remember, setRemember] = useState<'' | 'file' | 'project'>('');
   // Stable primitive dependencies: a newly allocated target must not reopen the guest.
-  const { path, root, projectId, agentId } = target;
+  const { path, root, projectId, agentId, selectedPath } = target;
   useEffect(() => {
     if (!api) return;
     let cancelled = false,
@@ -27,7 +30,7 @@ function HtmlPreviewView({ content, target, partial }: Props) {
     setView(undefined);
     setFailure(undefined);
     setRemember('');
-    void api.open({ source: content, target: { path, root, projectId, agentId } }).then(
+    void api.open({ source: content, target: { path, root, projectId, agentId, ...(selectedPath && { selectedPath }) } }).then(
       (next) => {
         id = next.id;
         if (cancelled) {
@@ -55,7 +58,7 @@ function HtmlPreviewView({ content, target, partial }: Props) {
       if (timer) clearInterval(timer);
       if (id) void api.close(id);
     };
-  }, [api, content, path, root, projectId, agentId]);
+  }, [api, content, path, root, projectId, agentId, selectedPath]);
   const reason = !api
     ? unavailable
     : failure || (view?.state === 'unavailable' ? view.reason || unavailable : undefined);
@@ -89,45 +92,55 @@ function HtmlPreviewView({ content, target, partial }: Props) {
       data-testid="html-preview"
       data-html-preview-state={reason ? 'unavailable' : view?.state || 'starting'}
     >
-      <div className="shrink-0 px-3 py-2 text-xs border-b border-surface-0 text-ctp-subtext0 flex flex-wrap items-center gap-2">
-        <span>
-          {view?.remote
-            ? 'Remote content is allowed. The preview stays isolated.'
-            : 'Remote content is blocked. Inline scripts and styles run in an isolated preview.'}
-        </span>
-        {!view?.remote && (
-          <>
-            <button type="button" onClick={() => void allowRemote()} disabled={!view || !!reason || busy}>
-              Load remote content
-            </button>
-            {(view?.canRememberFile || view?.canRememberProject) && (
-              <label>
-                Remember choice{' '}
-                <select
-                  aria-label="Remember remote content"
-                  value={remember}
-                  onChange={(event) => setRemember(event.target.value as typeof remember)}
-                >
-                  <option value="">This view only</option>
-                  {view.canRememberFile && <option value="file">Remember for this file</option>}
-                  {view.canRememberProject && <option value="project">Remember for this project</option>}
-                </select>
-              </label>
-            )}
-          </>
-        )}
-        {view?.remembered && <span>Remembered choice. Revoke it in Settings → External editor → HTML previews.</span>}
-      </div>
-      <div className="shrink-0 px-3 py-1 text-xs text-ctp-subtext0">
-        Loaded snapshot. Save Source edits to refresh Preview. Local companion files are unavailable.{' '}
-        <button type="button" disabled={!api || busy} onClick={() => void fullView()}>
-          Open in browser / full view (leaves sandbox)
-        </button>
-        <span>
-          {' '}
-          Opens a temporary HTML copy in your default browser.
-          {partial ? ' This snapshot and browser copy are partial.' : ''}
-        </span>
+      <div className="shrink-0 border-b border-surface-0 bg-ctp-mantle px-3 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span aria-live="polite" className="inline-flex items-center gap-1.5 rounded-md bg-surface-0 px-2 py-0.5 font-medium text-ctp-text">
+            <ShieldIcon size={13} />
+            Isolated preview · Remote content {view?.remote ? 'allowed' : 'blocked'}
+          </span>
+          {view && <span className="text-ctp-subtext0">
+            {view.companionsAvailable ? 'Local companion files available' : 'Local companion files unavailable'}
+          </span>}
+          {view?.remembered && <span className="text-ctp-subtext0" title="Revoke it in Settings → External editor → HTML previews.">
+            Remembered choice
+            <span className="sr-only">. Revoke it in Settings → External editor → HTML previews.</span>
+          </span>}
+        </div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+          {!view?.remote && (
+            <>
+              <Button onClick={() => void allowRemote()} disabled={!view || !!reason || busy}
+                title="Allows public resources to receive data from this preview">
+                Load remote content
+              </Button>
+              {(view?.canRememberFile || view?.canRememberProject) && (
+                <label className="inline-flex min-w-0 items-center">
+                  <span className="sr-only">Remember choice</span>
+                  <select
+                    aria-label="Remember remote content"
+                    className="focus-ring max-w-full cursor-pointer rounded-md border border-surface-1 bg-surface-0 px-2 py-1 text-xs text-ctp-text hover:bg-surface-1 [field-sizing:content]"
+                    value={remember}
+                    disabled={busy || !!reason}
+                    onChange={(event) => setRemember(event.target.value as typeof remember)}
+                  >
+                    <option value="">This view only</option>
+                    {view.canRememberFile && <option value="file">Remember for this file</option>}
+                    {view.canRememberProject && <option value="project">Remember for this project</option>}
+                  </select>
+                </label>
+              )}
+            </>
+          )}
+          <div className="flex min-w-0 items-center gap-1">
+            <Button kind="quiet" icon={<GlobeIcon />} aria-label="Open in browser / full view (leaves sandbox)"
+              aria-describedby={browserNote} disabled={!api || busy} onClick={() => void fullView()}>
+              Open in browser
+            </Button>
+            <span id={browserNote} className="min-w-0 text-[11px] leading-tight text-ctp-subtext0">
+              Leaves sandbox — opens a temporary {partial ? 'partial ' : ''}copy
+            </span>
+          </div>
+        </div>
       </div>
       {reason ? (
         <div role="status" className="p-3 text-xs text-ctp-subtext0">
@@ -139,7 +152,7 @@ function HtmlPreviewView({ content, target, partial }: Props) {
           title: 'HTML preview',
           partition: view.partition,
           src: view.url,
-          className: 'flex flex-1 min-h-[200px] w-full bg-white',
+          className: 'flex flex-1 min-h-[200px] w-full bg-ctp-base',
           'data-testid': 'html-preview-guest',
         })
       ) : (

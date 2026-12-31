@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import * as http from 'http';
+import type { RequestOptions } from 'https';
 import * as net from 'net';
 import { HtmlPreviewProxy, htmlPreviewNetworkUrl, htmlPreviewPublicAddress } from './html-preview-network';
 const owned: Array<() => void> = [];
@@ -122,8 +123,8 @@ async function broker(handler: http.RequestListener) {
   owned.push(() => server.close());
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = (server.address() as net.AddressInfo).port;
-  const seen: any[] = [];
-  const send = ((options: any, callback: any) => {
+  const seen: RequestOptions[] = [];
+  const send = ((options: RequestOptions, callback: (response: http.IncomingMessage) => void) => {
     seen.push(options);
     return http.request(
       { ...options, host: '127.0.0.1', port, agent: new http.Agent({ keepAlive: false, proxyEnv: {} }) },
@@ -160,9 +161,9 @@ it('brokers public pinned TLS requests without platform certificates, credential
   expect(response.headers.has('set-cookie')).toBe(false);
   expect(response.headers.has('www-authenticate')).toBe(false);
   expect(seen[0]).toMatchObject({ host: '8.8.8.8', servername: 'public.example', rejectUnauthorized: true });
-  expect(seen[0].agent.options.proxyEnv).toEqual({});
-  expect(seen[0].agent.options.maxCachedSessions).toBe(0);
-  for (const key of ['cert', 'key', 'pfx', 'auth', 'session']) expect(seen[0][key]).toBeUndefined();
+  expect(seen[0].agent).toHaveProperty('options.proxyEnv', {});
+  expect(seen[0].agent).toHaveProperty('options.maxCachedSessions', 0);
+  for (const key of ['cert', 'key', 'pfx', 'auth', 'session']) expect(seen[0]).not.toHaveProperty(key);
 });
 it('rechecks redirect destinations, refuses metadata hops and bounds redirect loops', async () => {
   const { proxy, seen } = await broker((req, res) => {
@@ -230,4 +231,37 @@ it('bounds decompressed response size and refuses oversized uploads before DNS',
   expect(resolve).not.toHaveBeenCalled();
   const response = await proxy.resource(new Request('https://public.example/large'), new AbortController().signal);
   await expect(response.arrayBuffer()).rejects.toThrow();
+});
+
+it('serves the private HTTP origin only through authenticated proxy requests while remote stays blocked', async () => {
+  const base = 'http://fixture.html-preview.invalid/';
+  const respond = vi.fn(async (_url: string, method: string) => new Response(method === 'HEAD' ? null : 'abc', {
+    status: 206, headers: { 'content-type': 'text/plain', 'content-length': '3', 'access-control-allow-origin': 'null' },
+  }));
+  const local = { base, live: () => true, respond };
+  const resolve = vi.fn();
+  const proxy = new HtmlPreviewProxy({ allowed: () => false, exceeded: vi.fn(), local, resolve }, 'token');
+  const port = await proxy.start();
+  owned.push(() => proxy.close());
+  const auth = 'Basic ' + Buffer.from('preview:token').toString('base64');
+  const requestLocal = (target: string, method: string, authorized: boolean) => new Promise<{ status?: number; text: string }>((done, fail) => {
+    const req = http.request({
+      hostname: '127.0.0.1', port, path: target, method,
+      headers: { host: new URL(target).host, range: 'bytes=0-2', ...(authorized && { 'proxy-authorization': auth }) },
+    }, res => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => done({ status: res.statusCode, text: Buffer.concat(chunks).toString() }));
+      res.on('error', fail);
+    });
+    req.on('error', fail);
+    req.end();
+  });
+  expect(await requestLocal(base + 'file.txt', 'GET', false)).toEqual({ status: 407, text: '' });
+  expect(respond).not.toHaveBeenCalled();
+  expect(await requestLocal(base + 'file.txt', 'GET', true)).toEqual({ status: 206, text: 'abc' });
+  expect(await requestLocal(base + 'file.txt', 'HEAD', true)).toEqual({ status: 206, text: '' });
+  expect(respond).toHaveBeenLastCalledWith(base + 'file.txt', 'HEAD', 'bytes=0-2');
+  expect(await requestLocal('http://fixture.example/file.txt', 'GET', true)).toEqual({ status: 403, text: '' });
+  expect(resolve).not.toHaveBeenCalled();
 });

@@ -2,6 +2,7 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Modal } from './Modal';
 import { FilePreviewHost } from './FilePreviewHost';
+import { FilePreviewRailWidth } from './FilePreviewPanel.layout';
 import { useFilePreviewStore } from '../stores/filePreviewStore';
 
 // Keep the preview component and routing real; Monaco/pdf.js need a browser engine.
@@ -72,6 +73,25 @@ it('opts a local HTML file into the isolated rendered preview', async () => {
   expect(screen.queryByTestId('readonly-editor')).toBeNull();
 });
 
+it.each([
+  ['file:///workspace/%2Eclubhouse/alias/report.html', undefined],
+  ['/resolved/report.html', '.clubhouse-dev/alias/report.html'],
+  ['/resolved/report.html', '%2Eclubhouse/alias/report.html#bad%zz'],
+  ['/resolved/report.html', encodeURIComponent('file:///workspace/%2Eclubhouse-dev/alias/report.html')],
+])('forwards the original selection with canonical HTML file %s', async (storePath, selectedPath) => {
+  const path = '/resolved/report.html';
+  const text = '<h1>Report</h1>';
+  const openHtml = vi.spyOn(window.clubhouse.htmlPreview, 'open');
+  preview.mockResolvedValue({ path, preview: { kind: 'text', size: text.length, name: 'report.html', text } });
+  render(<FilePreviewHost />);
+  act(() => useFilePreviewStore.getState().open(storePath, undefined, undefined, undefined, selectedPath));
+  await waitFor(() => expect(openHtml).toHaveBeenCalledWith({
+    source: text, target: { path, selectedPath: selectedPath ?? storePath, root: undefined, projectId: undefined, agentId: undefined },
+  }));
+  expect(preview).toHaveBeenCalledWith(storePath);
+  expect(screen.getByTitle(path)).toBeVisible();
+});
+
 it('reads a remote chat\'s file from its host, never this computer, with no rendered HTML (#4668)', async () => {
   const readFilePreview = vi.fn(async () => ({ kind: 'text' as const, size: 15, name: 'report.html', text: '<h1>Report</h1>' }));
   Object.assign(window.clubhouse.chat, { readFilePreview });
@@ -138,6 +158,18 @@ it('keeps the same document across the drawer breakpoint, traps Tab only there a
   changeWidth(800);
   fireEvent.click(screen.getByTestId('file-preview-backdrop'));
   expect(screen.queryByTestId('local-file-preview')).toBeNull();
+});
+
+it('leaves room for the rail in the drawer and accounts for it while dragging the docked splitter', async () => {
+  render(<FilePreviewRailWidth.Provider value={40}><FilePreviewHost /></FilePreviewRailWidth.Provider>);
+  await open();
+  const divider = screen.getByRole('separator');
+  Object.assign(divider, { hasPointerCapture: () => true });
+  fireEvent.pointerMove(divider, { pointerId: 2, clientX: 980 });
+  expect(divider).toHaveAttribute('aria-valuenow', '480');
+  vi.stubGlobal('innerWidth', 800);
+  fireEvent.resize(window);
+  expect(screen.getByRole('dialog', { name: 'File preview' })).toHaveStyle({ right: '40px' });
 });
 
 it.each([800, 1500])('lets a dialog above the preview handle Escape first at %ipx', async width => {

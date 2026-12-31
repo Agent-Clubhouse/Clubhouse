@@ -1,8 +1,8 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import type { HtmlPreviewTarget } from '../../shared/html-preview';
+import { isHtmlPreviewMetadataPath, type HtmlPreviewTarget } from '../../shared/html-preview';
 import { htmlScopeHash, type HtmlPreviewScope } from './html-preview-permissions';
-import { resolveChatFile } from './agent-runtime/chat-files';
+import { chatLinkPathCandidates, resolveChatFile } from './agent-runtime/chat-files';
 import { agentRegistry } from './agent-registry';
 import * as projectStore from './project-store';
 import * as annexPeers from './annex-peers';
@@ -14,8 +14,39 @@ const label = (value: string) =>
   Array.from(value, (char) => (char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127 ? ' ' : char))
     .join('')
     .slice(0, 160);
+
+function isMetadataSelection(selected: string): boolean {
+  for (const { candidate, cleaned } of chatLinkPathCandidates(selected)) {
+    if (isHtmlPreviewMetadataPath(candidate) || isHtmlPreviewMetadataPath(cleaned) || isMetadataFileUrl(candidate)) return true;
+  }
+  return false;
+}
+
+/** A file URL can name metadata even when it has no native path on this host. */
+function isMetadataFileUrl(candidate: string): boolean {
+  if (!/^\s*file:/i.test(candidate)) return false;
+  let pathname: string;
+  try {
+    pathname = new URL(candidate).pathname;
+  } catch {
+    // telemetry-exempt: the other candidate spellings are still checked.
+    return false;
+  }
+  return isHtmlPreviewMetadataPath(pathname) || pathname.split('/').some(segment => {
+    try {
+      return isHtmlPreviewMetadataPath(decodeURIComponent(segment));
+    } catch {
+      // telemetry-exempt: a malformed escape here cannot hide metadata in another segment.
+      return false;
+    }
+  });
+}
+
 /** Main-derived identities only; a remote path is never resolved on the receiving filesystem. */
-export async function resolveHtmlPreviewScope(target: HtmlPreviewTarget): Promise<HtmlPreviewScope> {
+export async function resolveHtmlPreviewScope(target: HtmlPreviewTarget): Promise<HtmlPreviewScope & {
+  localFile?: string;
+  projectMetadataDirectories?: string[];
+}> {
   const fallback = { fileLabel: label(target.path.split(/[\\/]/).pop() || 'HTML file') };
   const remoteProject = remoteId(target.projectId),
     remoteAgent = remoteId(target.agentId);
@@ -63,6 +94,9 @@ export async function resolveHtmlPreviewScope(target: HtmlPreviewTarget): Promis
     };
   }
   try {
+    const metadataSelection = [target.path, target.selectedPath, target.root].some(
+      selected => selected !== undefined && isMetadataSelection(selected),
+    );
     const candidate =
       path.isAbsolute(target.path) || /^file:/i.test(target.path) || /^~[\\/]/.test(target.path)
         ? target.path
@@ -92,11 +126,28 @@ export async function resolveHtmlPreviewScope(target: HtmlPreviewTarget): Promis
     const projectKey = admitted
       ? htmlScopeHash(['local-project', admitted.id, await fs.realpath(admitted.path)])
       : undefined;
+    const localRoot = target.agentId === undefined && target.root
+      ? await resolveChatFile('', target.root).catch((): undefined => undefined)
+      : undefined;
     return {
       fileLabel: label(path.basename(real)),
       fileKey: htmlScopeHash(['local-file', projectKey || 'external', real]),
       projectKey,
       projectLabel: admitted ? label(admitted.displayName || admitted.name) : undefined,
+      ...(target.agentId === undefined && !metadataSelection && !isHtmlPreviewMetadataPath(real)
+        && (!target.root || localRoot && localRoot !== real && contains(localRoot, real)) && {
+        localFile: real,
+        // A registered project's metadata or plugin storage can resolve outside the project.
+        projectMetadataDirectories: projects.flatMap(project => {
+          const metadata = path.join(project.path, '.clubhouse');
+          return [
+            metadata,
+            path.join(metadata, 'plugin-data'),
+            path.join(metadata, 'plugin-data-local'),
+            path.join(project.path, '.clubhouse-dev'),
+          ];
+        }),
+      }),
     };
   } catch {
     // telemetry-exempt: inability to bind an identity only disables optional remembering, never grants another scope.

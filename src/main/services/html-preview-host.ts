@@ -1,12 +1,16 @@
 import { app, webContents, type ProcessMetric, type WebContents, type WebFrameMain, type WebPreferences, type Session } from 'electron';
 import { randomUUID } from 'crypto';
 import { setMaxListeners } from 'events';
+import * as path from 'path';
 import { HtmlPreviewSessions, type HtmlPreviewSlot } from './html-preview-sessions';
 import { HTML_PREVIEW_LIMITS as LIMIT, type HtmlPreviewOpen, type HtmlPreviewState } from '../../shared/html-preview';
 import { HTML_PREVIEW_BOOTSTRAP, htmlPreviewHeaders, htmlPreviewPreparation } from './html-preview-document';
 import { HtmlPreviewBudget } from './html-preview-budget';
+import { openHtmlPreviewCompanions, type HtmlPreviewCompanions } from './html-preview-companion';
 import { HtmlPreviewProxy, htmlPreviewNetworkUrl } from './html-preview-network';
 import { resolveHtmlPreviewScope } from './html-preview-identity';
+import { getBaseDirPath } from './base-dir';
+import { getGlobalPluginDataDir } from './plugin-storage';
 import {
   htmlRememberedChoice,
   onHtmlPermissionRevoked,
@@ -28,6 +32,7 @@ interface View {
   url: string;
   source: string;
   prepared?: string;
+  companions?: HtmlPreviewCompanions;
   scope: HtmlPreviewScope;
   remembered?: string;
   remote: boolean;
@@ -61,6 +66,7 @@ const summary = (view: View): HtmlPreviewState => ({
   partition: view.partition,
   url: view.bootstrap,
   remote: view.remote,
+  companionsAvailable: !!view.companions && view.state !== 'unavailable',
   state: view.state,
   ...(view.reason && { reason: view.reason }),
   ...(view.remembered && { remembered: view.remembered }),
@@ -223,9 +229,13 @@ function requestAllowed(view: View, details: Electron.OnBeforeRequestListenerDet
   if (['subFrame', 'webSocket', 'ping', 'object', 'cspReport'].includes(details.resourceType)) return false;
   if (details.url.startsWith('data:') || details.url.startsWith('blob:'))
     return ['image', 'font', 'media'].includes(details.resourceType);
-  if (!view.remote || !htmlPreviewNetworkUrl(details.url) || details.url.startsWith(view.base)) return false;
   const types = ['script', 'stylesheet', 'image', 'font', 'media', 'xhr'];
   if (!types.includes(details.resourceType)) return false;
+  if (details.url.startsWith(view.base)) {
+    return !!view.companions && details.url !== view.url && details.url !== view.bootstrap &&
+      (details.method === 'GET' || details.method === 'HEAD');
+  }
+  if (!view.remote || !htmlPreviewNetworkUrl(details.url)) return false;
   const now = Date.now();
   if (now - view.requestsAt > 60_000) {
     view.requestsAt = now;
@@ -236,6 +246,17 @@ function requestAllowed(view: View, details: Electron.OnBeforeRequestListenerDet
     return false;
   }
   return true;
+}
+const canServe = (view: View) => live(view) && view.state !== 'unavailable';
+async function serveLocal(view: View, url: string, method: string, range: string | null): Promise<Response> {
+  if (!canServe(view)) return new Response(null, { status: 410 });
+  // Only the exact issued URLs resolve to documents. Relative assets still resolve at the origin root.
+  if (method === 'GET' && url === view.bootstrap)
+    return new Response(HTML_PREVIEW_BOOTSTRAP, { headers: htmlPreviewHeaders(false, true) });
+  if (method === 'GET' && url === view.url && view.prepared)
+    return new Response(view.prepared, { headers: htmlPreviewHeaders(view.remote, false, view.companions && view.base) });
+  return view.companions?.resource(view.base, url, method, range, view.resources.signal) ??
+    new Response(null, { status: 403 });
 }
 async function setupSession(view: View): Promise<void> {
   const ses = view.session;
@@ -266,14 +287,14 @@ async function setupSession(view: View): Promise<void> {
     for (const key of Object.keys(headers)) if (/^set-cookie2?$/i.test(key)) delete headers[key];
     callback({ responseHeaders: headers });
   });
-  for (const scheme of ['https', 'http'])
+  // When companions are present, HTTP stays on Chromium's network path for opaque-origin CORS.
+  // Snapshot-only views retain the existing HTTP(S) protocol handlers.
+  const schemes = view.companions ? ['https'] as const : ['https', 'http'] as const;
+  for (const scheme of schemes) {
     ses.protocol.handle(scheme, async (request) => {
-      if (!live(view) || view.state === 'unavailable') return new Response('', { status: 410 });
-      if (request.url === view.bootstrap)
-        return new Response(HTML_PREVIEW_BOOTSTRAP, { headers: htmlPreviewHeaders(false, true) });
-      if (request.url === view.url && view.prepared)
-        return new Response(view.prepared, { headers: htmlPreviewHeaders(view.remote) });
-      if (request.url.startsWith(view.base)) return new Response('', { status: 403 });
+      if (!canServe(view)) return new Response(null, { status: 410 });
+      if (request.url.startsWith(view.base))
+        return serveLocal(view, request.url, request.method, request.headers.get('range'));
       try {
         return await view.proxy.resource(request, view.resources.signal);
       } catch {
@@ -281,6 +302,8 @@ async function setupSession(view: View): Promise<void> {
         return new Response('', { status: 502 });
       } // telemetry-exempt: no URL/body/error leaves the private guest session.
     });
+    view.slot.protocols.push(scheme);
+  }
 }
 
 export async function openHtmlPreview(owner: WebContents, input: HtmlPreviewOpen): Promise<HtmlPreviewState> {
@@ -294,12 +317,21 @@ export async function openHtmlPreview(owner: WebContents, input: HtmlPreviewOpen
     const ownerFrame = owner.mainFrame,
       ownerPid = owner.getOSProcessId();
     const scope = await resolveHtmlPreviewScope(input.target);
+    const companions = scope.localFile && input.target.agentId === undefined
+      ? await openHtmlPreviewCompanions(scope.localFile, input.source, [
+        app.getPath('userData'),
+        getBaseDirPath(),
+        path.join(app.getPath('home'), app.isPackaged ? '.clubhouse-dev' : '.clubhouse'),
+        getGlobalPluginDataDir(),
+        ...(scope.projectMetadataDirectories ?? []),
+      ])
+      : undefined;
     if (owner.isDestroyed() || owner.mainFrame !== ownerFrame || owner.getOSProcessId() !== ownerPid)
       throw new Error('The file view changed before HTML Preview opened.');
     const slot = sessions.acquire();
     acquiredSlot = slot;
     const id = randomUUID(),
-      base = `https://${id}.html-preview.invalid/`;
+      base = `${companions ? 'http' : 'https'}://${id}.html-preview.invalid/`;
     const remembered = htmlRememberedChoice(scope);
     const view: View = {
       id,
@@ -313,6 +345,7 @@ export async function openHtmlPreview(owner: WebContents, input: HtmlPreviewOpen
       bootstrap: base + 'bootstrap',
       url: base + 'document?generation=0',
       source: input.source,
+      companions,
       scope,
       remembered,
       remote: !!remembered,
@@ -320,6 +353,11 @@ export async function openHtmlPreview(owner: WebContents, input: HtmlPreviewOpen
       proxy: new HtmlPreviewProxy({
         allowed: () => live(view) && view.remote && view.state !== 'unavailable',
         exceeded: () => retire(view, 'HTML Preview exceeded its network budget.'),
+        local: companions && {
+          base,
+          live: () => canServe(view),
+          respond: (url, method, range) => serveLocal(view, url, method, range),
+        },
       }, randomUUID()),
       port: 0,
       navigationCredit: base + 'bootstrap',
@@ -451,6 +489,12 @@ export function attachHtmlPreview(owner: WebContents, guest: WebContents): boole
     return true;
   }
   view.guest = guest;
+  if (view.companions) guest.on('login', (event, _details, auth, callback) => {
+    event.preventDefault();
+    if (canServe(view) && auth.isProxy && auth.host === '127.0.0.1' &&
+      auth.port === view.port && auth.scheme.toLowerCase() === 'basic') callback('preview', view.proxy.token);
+    else callback();
+  });
   guest.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
   const loadURL = guest.loadURL.bind(guest);
   guest.loadURL = ((url: string, options?: Electron.LoadURLOptions) =>

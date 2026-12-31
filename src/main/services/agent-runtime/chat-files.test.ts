@@ -41,6 +41,7 @@ import { ChatFileAccessError, setChatFileExpiryCheck, agentFolders, clearAgentFo
 import { readMobileChatContent } from '../annex-chat-content';
 import { agentMediaDir } from './chat-transcript';
 import { CHAT_FILE_PREVIEW_PDF_MAX_BYTES, CHAT_FILE_PREVIEW_TEXT_MAX_BYTES } from '../../../shared/chat';
+import { HTML_PREVIEW_COMPANION_DATA_BYTES } from '../../../shared/html-preview';
 import { execFileSync } from 'child_process';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]);
@@ -187,6 +188,63 @@ describe('readChatFilePreview', () => {
     expect(await readChatFilePreview('a1', 'shot.png')).toMatchObject({ kind: 'image', mimeType: 'image/png', data: new Uint8Array(PNG) });
     expect(await readChatFilePreview('a1', 'clip.mp4')).toMatchObject({ kind: 'video', mimeType: 'video/mp4' });
     expect(await readChatFilePreview('a1', 'blob.bin')).toEqual({ kind: 'other', name: 'blob.bin', size: 4, tooLarge: false });
+  });
+
+  it.each([
+    ['woff', 'wOFF', 'font/woff'],
+    ['woff2', 'wOF2', 'font/woff2'],
+    ['otf', 'OTTO', 'font/otf'],
+    ['ttf', '\x00\x01\x00\x00', 'font/ttf'],
+    ['TTF', 'true', 'font/ttf'],
+  ])('delivers verified %s bytes under the existing other kind and mobile envelope', async (extension, magic, mimeType) => {
+    const name = `glyphs.${extension}`;
+    const bytes = Buffer.concat([Buffer.from(magic), Buffer.alloc(12)]);
+    fs.writeFileSync(path.join(worktree, name), bytes);
+    const metadata = { kind: 'other', name, size: bytes.length };
+    expect(await statChatPaths('a1', [name])).toEqual([{ ...metadata, path: name, exists: true }]);
+    expect(await readChatFilePreview('a1', name)).toEqual({ ...metadata, mimeType, data: new Uint8Array(bytes) });
+    expect(await readMobileChatContent(new URLSearchParams({ path: name }), 'a1', () => true))
+      .toEqual({ ...metadata, mimeType, base64: bytes.toString('base64') });
+  });
+
+  it.each([['spoof.woff', 'plain text'], ['wrong.woff2', 'wOFF'], ['short.woff', 'wOF']])(
+    'withholds bytes and MIME for %s without matching magic', async (name, bytes) => {
+      fs.writeFileSync(path.join(worktree, name), bytes);
+      const expected = { kind: 'other', name, size: bytes.length, tooLarge: false };
+      expect(await readChatFilePreview('a1', name)).toEqual(expected);
+      expect(await readMobileChatContent(new URLSearchParams({ path: name }), 'a1', () => true)).toEqual(expected);
+    },
+  );
+
+  it('rechecks font magic in the full read', async () => {
+    const name = 'changed.woff';
+    const file = path.join(worktree, name);
+    fs.writeFileSync(file, 'wOFF');
+    const read = vi.fn()
+      .mockImplementationOnce(async (buf: Buffer) => ({ bytesRead: buf.write('wOFF') }))
+      .mockImplementationOnce(async (buf: Buffer) => ({ bytesRead: buf.write('wOF2') }));
+    const close = vi.fn(async () => {});
+    const open = vi.spyOn(fsp, 'open').mockResolvedValueOnce({
+      stat: async () => fs.statSync(file), read, close,
+    } as unknown as fsp.FileHandle);
+    try {
+      expect(await readChatFilePreview('a1', name)).toEqual({ kind: 'other', name, size: 4, tooLarge: false });
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('omits font bytes over the companion cap', async () => {
+    const name = 'large.woff';
+    const file = path.join(worktree, name);
+    const size = HTML_PREVIEW_COMPANION_DATA_BYTES + 1;
+    fs.writeFileSync(file, 'wOFF');
+    fs.truncateSync(file, size);
+    const expected = { kind: 'other', name, size, tooLarge: true };
+    expect(await readChatFilePreview('a1', name)).toEqual(expected);
+    expect(await readMobileChatContent(new URLSearchParams({ path: name }), 'a1', () => true)).toEqual(expected);
   });
 
   it('does not hand over an image whose header declares a huge canvas', async () => {

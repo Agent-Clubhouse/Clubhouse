@@ -188,7 +188,7 @@ test.describe('claude: file chips in one reply', () => {
     const textShown = async (marker: string, file: string) => {
       await expect(view).toBeVisible();
       await expect(view).toContainText(file);
-      await expect(view).toContainText('(Read-only)');
+      await expect(view.getByText('Read-only', { exact: true })).toBeVisible();
       await expect(view.locator('.view-lines')).toContainText(marker, { timeout: TURN_TIMEOUT });
       // Monaco 0.55 uses a native EditContext div when available, and a
       // textarea otherwise. Both derive this semantic attribute from readOnly.

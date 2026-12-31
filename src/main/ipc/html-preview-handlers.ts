@@ -33,10 +33,11 @@ const input: ArgValidator<HtmlPreviewOpen> = (value) => {
   )
     throw new Error('Invalid HTML snapshot.');
   const target = record.target as Record<string, unknown>;
-  if (Object.keys(target).some((key) => !['path', 'root', 'projectId', 'agentId'].includes(key)))
+  const optionalFields = ['selectedPath', 'root', 'projectId', 'agentId'];
+  if (Object.keys(target).some((key) => key !== 'path' && !optionalFields.includes(key)))
     throw new Error('Invalid HTML target.');
   stringArg({ maxLength: 4096 })(target.path, 'path');
-  for (const key of ['root', 'projectId', 'agentId']) stringArg({ maxLength: 4096, optional: true })(target[key], key);
+  for (const key of optionalFields) stringArg({ maxLength: 4096, optional: true })(target[key], key);
   return value as HtmlPreviewOpen;
 };
 const id = stringArg({ maxLength: 64 });
