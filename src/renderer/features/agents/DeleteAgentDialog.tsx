@@ -32,6 +32,7 @@ interface OptionCard {
   description: string;
   icon: string;
   destructive?: boolean;
+  /** Turned off, for the reason its description gives. */
   unavailable?: true;
 }
 
@@ -82,8 +83,11 @@ function unfinishedNote(operation: GitOperation, filesListed: boolean): string {
   ].filter(Boolean).join(' ');
 }
 
-/** Git checks out no branch during these, so there is none to commit to. */
-const WITHOUT_BRANCH: readonly GitOperation[] = ['rebase', 'bisect'];
+/** Why there may be no branch to commit to. A bisect that was only just started still has one checked out. */
+const WITHOUT_BRANCH: Partial<Record<GitOperation, string>> = {
+  rebase: 'no branch is checked out',
+  bisect: 'Git may have a commit checked out instead of a branch',
+};
 
 const HELPER_OPTIONS: Array<{ choice: HelperDeleteChoice; label: string; description: string }> = [
   {
@@ -503,9 +507,8 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
     return !isRemote || opt.mode !== 'save-patch';
   }).map((opt): OptionCard => {
     if (opt.mode === 'force' && trashes) return DELETE_EVERYTHING;
-    if (opt.mode === 'commit-push' && status?.unfinished && WITHOUT_BRANCH.includes(status.unfinished)) {
-      return { ...opt, unavailable: true, description: `Not possible during a ${status.unfinished}, because no branch is checked out. Cleanup branch can save instead.` };
-    }
+    const why = opt.mode === 'commit-push' && status?.unfinished && WITHOUT_BRANCH[status.unfinished];
+    if (why) return { ...opt, unavailable: true, description: `Not possible during a ${status.unfinished}, because ${why}. Cleanup branch can save instead.` };
     return opt;
   });
 
@@ -648,17 +651,20 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
                 <button
                   key={opt.mode}
                   type="button"
-                  onClick={() => handleExecute(opt.mode)}
-                  disabled={isBusy || opt.unavailable || opt.mode === 'save-patch' && !isRemote && !localPreview.preview}
-                  className={`w-full text-left px-3 py-2.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-50 flex items-start gap-3 ${
-                    opt.destructive
-                      ? 'border-ctp-error/20 hover:border-ctp-error/40 hover:bg-ctp-error/5'
-                      : 'border-surface-0 hover:border-surface-2 hover:bg-surface-0'
+                  onClick={() => { if (!opt.unavailable) handleExecute(opt.mode); }}
+                  // Not `disabled`, which would dim the reason and take it out of reach of the keyboard.
+                  aria-disabled={opt.unavailable}
+                  disabled={isBusy || opt.mode === 'save-patch' && !isRemote && !localPreview.preview}
+                  className={`w-full text-left px-3 py-2.5 rounded-lg border flex items-start gap-3 ${
+                    opt.unavailable ? 'border-surface-0 cursor-default'
+                      : `transition-colors cursor-pointer disabled:opacity-50 ${opt.destructive
+                        ? 'border-ctp-error/20 hover:border-ctp-error/40 hover:bg-ctp-error/5'
+                        : 'border-surface-0 hover:border-surface-2 hover:bg-surface-0'}`
                   }`}
                 >
-                  <span className={`${glyphText.emoji.md} flex-shrink-0 mt-0.5`}>{opt.icon}</span>
+                  <span className={`${glyphText.emoji.md} flex-shrink-0 mt-0.5 ${opt.unavailable ? 'opacity-50' : ''}`}>{opt.icon}</span>
                   <div className="min-w-0">
-                    <div className={`${textRole.body} ${textRole.emphasis} ${opt.destructive ? 'text-ctp-error' : 'text-ctp-text'}`}>
+                    <div className={`${textRole.body} ${textRole.emphasis} ${opt.destructive ? 'text-ctp-error' : 'text-ctp-text'} ${opt.unavailable ? 'opacity-50' : ''}`}>
                       {opt.label}
                     </div>
                     <div className={`${textRole.caption} mt-0.5`}>{opt.description}</div>

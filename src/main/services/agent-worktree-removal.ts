@@ -6,7 +6,7 @@ import { agentFolderIdentity, agentFolderKind, pinAgentStorage, reviewPlainAgent
  */
 import { shell } from 'electron';
 import {
-  folderRemoval, holdsUnsaved, isFolderLink, LEFT_IN_PLACE, LINK_ONLY, noteFolder, projectFolderHome, REAPPEARED, removeAgentFolder,
+  FOLDER_CHANGED, folderRemoval, holdsUnsaved, isFolderLink, LEFT_IN_PLACE, LINK_ONLY, noteFolder, projectFolderHome, REAPPEARED, removeAgentFolder, removeFolderLink,
   TRASHED, TrashFailedError, type FolderHome, type FolderRemoval,
 } from './agent-folder-removal';
 import { FolderInspectionRefusal, hasUnverifiedHelperTarget, INTERRUPTED_HELPER_TARGET, TRASH_RECOVERY } from './agent-errors';
@@ -803,7 +803,7 @@ export async function removeAgentWorktree(
   }
   const plain = admitted && 'plainIdentity' in admitted ? admitted : undefined;
   if ((plain && kind !== 'plain') || (admitted === null && kind === 'plain')) {
-    throw new FolderInspectionRefusal('The agent folder changed during review. Review it again or choose Leave files.');
+    throw new FolderInspectionRefusal(FOLDER_CHANGED);
   }
   const plainIdentity = plain?.plainIdentity ?? (kind === 'plain' ? agentFolderIdentity(agent.worktreePath!) : undefined);
   const witness = admitted && 'identity' in admitted ? admitted
@@ -816,18 +816,13 @@ export async function removeAgentWorktree(
   }
 }
 
-const agentGit = (projectPath: string, agent: DurableAgentConfig) =>
-  agent.controllerHelper && agent.targetProjectPath ? agent.targetProjectPath : projectPath;
-
 const folderHome = (projectPath: string, agent: DurableAgentConfig): FolderHome => agent.controllerHelper
   ? { root: getBaseDirPath(), within: path.dirname(getControllerHelperWorktreePath(agent.id)) }
   : projectFolderHome(projectPath);
 
 async function removeLink(projectPath: string, agent: DurableAgentConfig): Promise<DeleteResult['branch']> {
   await assertDeleteReview(projectPath, agent.id);
-  await removeAgentFolder(agentGit(projectPath, agent), agent.worktreePath!, {
-    home: folderHome(projectPath, agent), permanent: false, confirmed: true, authorize: noteDeleteReviewEffect,
-  });
+  if (!await removeFolderLink(folderHome(projectPath, agent), agent.worktreePath!, noteDeleteReviewEffect)) throw new FolderInspectionRefusal(FOLDER_CHANGED);
   noteDeleteReviewProgress('checkout');
   noteFolder(LINK_ONLY);
   return agent.branch ? { status: 'kept', reason: 'only a link was removed' } : undefined;

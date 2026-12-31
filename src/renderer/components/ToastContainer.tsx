@@ -1,11 +1,12 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useToastStore, type Toast } from '../stores/toastStore';
 import { Button } from './Button';
 
 const AUTO_DISMISS_MS = 8000;
 
-function ToastItem({ toast }: { toast: Toast }) {
+function ToastItem({ toast, onAdded }: { toast: Toast; onAdded: () => void }) {
   const removeToast = useToastStore((s) => s.removeToast);
+  useEffect(onAdded, [onAdded]);
   const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   useEffect(() => {
@@ -53,14 +54,20 @@ function ToastItem({ toast }: { toast: Toast }) {
 
 export function ToastContainer() {
   const toasts = useToastStore((s) => s.toasts);
+  const stack = useRef<HTMLDivElement>(null);
+  // The newest can be gone in seconds, so it comes into view also when someone scrolled up. Zero is the bottom here.
+  const showNewest = useCallback(() => { if (stack.current) stack.current.scrollTop = 0; }, []);
   if (toasts.length === 0) return null;
 
   return (
-    // Long notices that stay can outgrow the window, so the stack scrolls. The padding is room for their shadows.
-    <div className="fixed bottom-0 right-0 p-4 max-h-screen overflow-y-auto pointer-events-none z-toast flex flex-col gap-2" data-testid="toast-container">
-      {toasts.map((t) => (
-        <ToastItem key={t.id} toast={t} />
-      ))}
+    // Long notices that stay can outgrow the window, so the stack scrolls. The reversed column holds one child: it only
+    // anchors the scrolling at the bottom, where the newest is. The padding is room for their shadows.
+    <div ref={stack} className="fixed bottom-0 right-0 p-4 max-h-screen overflow-y-auto pointer-events-none z-toast flex flex-col-reverse" data-testid="toast-container">
+      <div className="flex flex-col gap-2">
+        {toasts.map((t) => (
+          <ToastItem key={t.id} toast={t} onAdded={showNewest} />
+        ))}
+      </div>
     </div>
   );
 }

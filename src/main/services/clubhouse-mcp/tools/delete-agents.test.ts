@@ -553,7 +553,7 @@ describe('delete_agents prepare validation, resolution, cascades, and worktree s
     env.worktreeStatus.mockImplementation(async (_project, id) => {
       if (id === 'a2') return cleanWork({ uncommittedFiles: [dirtyFile('dirty.ts')] });
       if (id === 'a3') return cleanWork({ checkError: 'git index corrupt' });
-      if (id === 'h1') return cleanWork({ unpushedCommits: [unpushedCommit('abc1234567')] });
+      if (id === 'h1') return cleanWork({ unpushedCommits: [unpushedCommit('abc1234567')], nested: [{ path: '.clubhouse/tmp', dirty: 0, unpushed: 1 }] });
       return cleanWork();
     });
 
@@ -568,6 +568,7 @@ describe('delete_agents prepare validation, resolution, cascades, and worktree s
     const rows = body.items as Array<{ status: string; reason?: string }>;
     expect(rows[0].status).toBe('refused');
     expect(rows[0].reason).toContain('uncommitted or unpushed work');
+    expect(rows[0].reason).toContain('The Git worktree inside it, .clubhouse/tmp, has 1 commit on no branch. Keep its files or');
     expect(rows[1].status).toBe('ready');
     expect(rows[2].status).toBe('refused');
     expect(rows[2].reason).toContain('could not be checked');

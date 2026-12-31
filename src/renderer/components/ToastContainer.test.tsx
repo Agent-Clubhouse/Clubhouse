@@ -64,6 +64,21 @@ describe('ToastContainer', () => {
     for (const toast of screen.getAllByTestId('toast-message')) expect(toast).toHaveClass('pointer-events-auto', 'flex-shrink-0');
   });
 
+  it('brings the newest notice into view when one is added, and stays put when one goes', () => {
+    act(() => { for (let i = 0; i < 3; i++) useToastStore.getState().addToast(`Notice ${i}`, 'error', undefined, undefined, true); });
+    render(<ToastContainer />);
+    const stack = screen.getByTestId('toast-container');
+    // It is anchored at its bottom, where the newest is, so scrolling up to an older one is negative.
+    expect(stack).toHaveClass('flex-col-reverse');
+    stack.scrollTop = -300;
+    fireEvent.click(screen.getAllByRole('button', { name: 'Dismiss notification' })[2]);
+    expect(stack.scrollTop).toBe(-300);
+    act(() => { useToastStore.getState().addToast('It broke', 'error'); });
+    expect(stack.scrollTop).toBe(0);
+    // Oldest first, for a screen reader too.
+    expect(screen.getAllByTestId('toast-message').map(toast => toast.textContent)).toEqual(['Notice 0', 'Notice 1', 'It broke']);
+  });
+
   it('dismisses from the close button', () => {
     act(() => { useToastStore.getState().addToast('Saved', 'info'); });
     render(<ToastContainer />);

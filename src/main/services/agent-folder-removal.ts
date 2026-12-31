@@ -57,6 +57,7 @@ export async function withFolderNote<T>(run: () => Promise<T>): Promise<{ result
 export const TRASH_FAILED = "Clubhouse couldn't move this folder to the Trash, so it was not deleted.";
 const ERASE_FAILED = "Clubhouse couldn't delete all of this folder. Some files may already be gone.";
 export const REAPPEARED = 'The agent folder is in the Trash, but something new is at its path. Review it before retrying, or choose Leave files.';
+export const FOLDER_CHANGED = 'The agent folder changed during review. Review it again or choose Leave files.';
 const OUTSIDE = "This folder is not directly inside the project's agent folders, so Clubhouse won't delete it. Choose Leave files to keep it.";
 
 /** The folder was left in place because the Trash, or the permanent delete, failed. */
@@ -418,8 +419,20 @@ const insideLeftNote = (work: string, inside: string, folder: string, locked: bo
   leftNote(`Git's record of the worktree inside it, ${inside},`, work, `${folder}/${inside}`, locked);
 
 /**
+ * Remove a link in an agent folder's place, by itself: what it points to, and Git's record, are left alone. False when
+ * it is not a link. A caller that only looked at a link must not remove a folder that has taken its place.
+ */
+export async function removeFolderLink(home: FolderHome, folder: string, authorize: () => void): Promise<boolean> {
+  const target = ownAgentFolder(home, folder);
+  if (!isFolderLink(target)) return false;
+  authorize();
+  await fsp.unlink(target);
+  return true;
+}
+
+/**
  * Move an agent folder to the Trash, or erase it with `permanent`, then clear Git's record of it. A link in the
- * folder's place is removed by itself: what it points to, and the record, are left alone.
+ * folder's place is removed by itself.
  * With `confirmed`, a commit that can't be kept is warned about and its record left in place, since a person's delete
  * must go through. Without it, that refuses the delete, and a record holding uncommitted work is left in place,
  * locked: Git drops staged content and changes a rebase set aside once no record names them.
@@ -431,12 +444,8 @@ export async function removeAgentFolder(
   gitRoot: string, folder: string,
   { home, permanent, confirmed, authorize }: { home: FolderHome; permanent: boolean; confirmed: boolean; authorize: () => void },
 ): Promise<{ link: boolean; worktree: boolean; keptNote: string; recordLeft?: true; commitWarning?: string }> {
+  if (await removeFolderLink(home, folder, authorize)) return { link: true, worktree: false, keptNote: '' };
   const target = ownAgentFolder(home, folder);
-  if (isFolderLink(target)) {
-    authorize();
-    await fsp.unlink(target);
-    return { link: true, worktree: false, keptNote: '' };
-  }
   const records = await recordsFolder(gitRoot);
   const all = await recordedWorktrees(records);
   const found = await gitRecordsOf(all, target);
@@ -526,7 +535,8 @@ export async function removeAgentFolder(
   await keepCommits(false);
   if (only && !work) {
     const now = await stagedIn(gitRoot, only);
-    work = unkept.has(only.id) ? UNKEPT : workOnlyIn(only, now !== '' && now !== stagedBefore && LATE_STAGED);
+    // Git can't say on a branch with no commit yet, for one. Something may have been staged, so the record stays.
+    work = unkept.has(only.id) ? UNKEPT : workOnlyIn(only, now === undefined ? UNREADABLE : now !== '' && now !== stagedBefore && LATE_STAGED);
     if (work) workLocked = !!lock(only);
   }
   for (const record of permanent ? [] : inner) {
@@ -596,12 +606,15 @@ export async function deleteLeftoverFolder(
       return { ok: false, message: IN_USE };
     }
   }
-  // What works behind a link is not affected by removing the link.
-  const authorize = () => { if (!found.isSymbolicLink()) assertUnused(folder); };
+  const linkRemoved = { ok: true, message: 'That was a link, so only the link was removed. What it pointed to was not touched.' };
+  const authorize = () => assertUnused(folder);
   try {
+    // What works behind a link is not affected by removing the link.
+    if (found.isSymbolicLink()) return await removeFolderLink(home, folder, () => {}) ? linkRemoved
+      : { ok: false, message: 'The folder changed while Clubhouse was checking it, so it was not deleted. Try again.' };
     authorize();
     const { link, keptNote, commitWarning } = await removeAgentFolder(projectPath, folder, { home, permanent, confirmed: true, authorize });
-    if (link) return { ok: true, message: 'That was a link, so only the link was removed. What it pointed to was not touched.' };
+    if (link) return linkRemoved;
     const done = permanent ? 'The folder was permanently deleted.' : 'The folder is in the Trash.';
     return { ok: true, message: `${done}${keptNote}${commitWarning ? ` ${commitWarning}` : ''}` };
   } catch (error) {

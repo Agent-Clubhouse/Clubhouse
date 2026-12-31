@@ -50,6 +50,7 @@ vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
 
 import { clearAgentConfigCache, deleteForce, flushAllAgentConfigs, getWorktreeStatus } from './agent-config';
 import { FolderInspectionRefusal } from './agent-errors';
+import { withDeleteReview } from './delete-review-guard';
 import {
   deleteLeftoverFolder, folderRemoval, lastChanged, LEFT_IN_PLACE, LINK_ONLY, projectFolderHome, REAPPEARED, removeAgentFolder, TRASH_FAILED,
   TRASHED,
@@ -214,6 +215,46 @@ describe('a folder swapped for a link', () => {
       expect(branchExists()).toBe(true);
       expect(await agentRow()).toBeUndefined();
     });
+});
+
+describe('a link swapped for a real folder after it was looked at', () => {
+  beforeEach(() => {
+    fs.renameSync(wt, path.join(root, 'elsewhere'));
+    fs.symlinkSync(path.join(root, 'elsewhere'), wt, 'junction');
+  });
+  const swap = () => { fs.unlinkSync(wt); fs.mkdirSync(wt); fs.writeFileSync(path.join(wt, 'new.txt'), 'new'); };
+
+  it('is not deleted with an agent, at whichever check of the delete it was swapped', async () => {
+    const replaced = fs.realpathSync(wt);
+    for (let at = 1; ; at++) {
+      let checks = 0;
+      let swapped = false;
+      const check = async () => {
+        if (++checks !== at || !fs.lstatSync(wt, { throwIfNoEntry: false })?.isSymbolicLink()) return;
+        swap();
+        swapped = true;
+      };
+      const result = await withDeleteReview(check, () => deleteForce(project, ID), undefined, undefined, { force: true });
+      if (!swapped) {
+        // Every check while the link was there has been tried, and this time the delete could finish.
+        expect(at).toBeGreaterThan(1);
+        expect(result).toMatchObject({ ok: true, folderNote: LINK_ONLY });
+        break;
+      }
+      expect(result.ok).toBe(false);
+      expect(fs.readFileSync(path.join(wt, 'new.txt'), 'utf-8')).toBe('new');
+      expect(await agentRow()).toBeDefined();
+      fs.rmSync(wt, { recursive: true });
+      fs.symlinkSync(replaced, wt, 'junction');
+    }
+  });
+
+  it('is not deleted as a leftover folder either', async () => {
+    const result = await deleteLeftoverFolder(project, NAME, false, async () => { swap(); return new Set<string>(); }, () => { throw new Error('in use'); });
+
+    expect(result).toMatchObject({ ok: false, message: expect.stringContaining('changed') });
+    expect(fs.readFileSync(path.join(wt, 'new.txt'), 'utf-8')).toBe('new');
+  });
 });
 
 describe('a leftover folder', () => {
@@ -788,6 +829,21 @@ describe('work that only Git\'s record of the folder holds', () => {
     expect(() => git([...identity, '-c', 'sequence.editor=true', 'rebase', '--autostash', '-i', '--exec', 'false', 'HEAD~1'], wt)).toThrow();
     expect(git(['status', '--porcelain'], wt)).toBe('');
   }
+
+  // A helper on such a branch is refused before this: its commits can't be checked.
+  it('survives as content staged during the move on a branch with no commit yet', async () => {
+    git(['checkout', '-q', '--orphan', 'fresh'], wt);
+    const record = recordOf(wt);
+    trash.before = () => {
+      write('README.md', 'staged only');
+      git(['add', 'README.md'], wt);
+      write('README.md', 'edited again');
+    };
+
+    expect(await deleteForce(project, ID)).toMatchObject({ ok: true, folderNote: expect.stringContaining('so that record was left in the project and locked') });
+    cleanUpAndRestore(record);
+    expect(git(['show', ':README.md'], wt)).toBe('staged only');
+  });
 
   describe.each(unconfirmed)('when %s with no person confirming', (_what, run) => {
     it.each(['AD', 'MM'] as const)('survives as staged content that is not in the files (%s)', async kind => {

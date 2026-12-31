@@ -218,6 +218,14 @@ describe('a helper that fell asleep', () => {
     expect(delivered.map(({ text }) => text)).toEqual([expect.stringContaining('is asleep with an unfinished rebase.')]);
   });
 
+  it('taps for work that is only in another Git worktree inside its folder, and names it', async () => {
+    live = null;
+    worktree = { isValid: true, branch: 'b', hasRemote: true, uncommittedFiles: [], unpushedCommits: [], nested: [{ path: '.clubhouse/tmp', dirty: 0, unpushed: 1 }] };
+    handleAppEvent(ev({ type: 'agent.asleep', agentId: 'h1' }));
+    await advance(0);
+    expect(delivered.map(({ text }) => text)).toEqual([expect.stringContaining('is asleep with work in .clubhouse/tmp, a Git worktree inside its folder.')]);
+  });
+
   it('stays quiet for a clean helper', async () => {
     live = null;
     worktree = { isValid: true, branch: 'b', hasRemote: true, uncommittedFiles: [], unpushedCommits: [] };

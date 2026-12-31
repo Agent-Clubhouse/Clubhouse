@@ -92,20 +92,31 @@ describe('DeleteAgentDialog', () => {
     expect(note.includes('saving below does not include them')).toBe(notSaved);
   });
 
-  it.each(['rebase', 'bisect', 'git am', 'merge'] as const)('offers Commit & push only where a branch is checked out, so with an unfinished %s it does or says why not', async unfinished => {
+  it.each([
+    ['rebase', 'Not possible during a rebase, because no branch is checked out. Cleanup branch can save instead.'],
+    ['bisect', 'Not possible during a bisect, because Git may have a commit checked out instead of a branch. Cleanup branch can save instead.'],
+    ['git am', undefined],
+    ['merge', undefined],
+  ] as const)('turns Commit & push off with a reason that can be read and reached only when it has no branch to commit to: %s', async (unfinished, reason) => {
     window.clubhouse.agent.getWorktreeStatus = vi.fn().mockResolvedValue({
       isValid: true, branch: 'b', uncommittedFiles: [{ path: 'a.ts', status: 'M', staged: false }], unpushedCommits: [], hasRemote: true, trashOnDelete: true, unfinished,
     });
     render(<DeleteAgentDialog />);
     const commit = (await screen.findByText('Commit & push')).closest('button')!;
-    if (unfinished === 'rebase' || unfinished === 'bisect') {
-      expect(commit).toBeDisabled();
-      expect(commit).toHaveTextContent(`Not possible during a ${unfinished}, because no branch is checked out. Cleanup branch can save instead.`);
-    } else {
-      expect(commit).toBeEnabled();
-      expect(commit).not.toHaveTextContent('Not possible');
+    expect(screen.getByText('Cleanup branch').closest('button')).not.toHaveAttribute('aria-disabled');
+    // Never the disabled attribute: it would take the reason out of reach of the keyboard.
+    expect(commit).toBeEnabled();
+    commit.focus();
+    expect(commit).toHaveFocus();
+    fireEvent.click(commit);
+    if (!reason) {
+      expect(commit).not.toHaveAttribute('aria-disabled');
+      await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalled());
+      return;
     }
-    expect(screen.getByText('Cleanup branch').closest('button')).toBeEnabled();
+    expect(commit).toHaveAttribute('aria-disabled', 'true');
+    for (let node: HTMLElement | null = screen.getByText(reason); node && node !== document.body; node = node.parentElement) expect(node.className).not.toMatch(/(^| )(disabled:)?opacity-/);
+    expect(mockExecuteDelete).not.toHaveBeenCalled();
   });
 
   it('shows work in another Git worktree inside the folder as unsaved work', async () => {
