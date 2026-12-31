@@ -4,7 +4,7 @@
  * listeners hear once per burst, so a reconnect storm sends one update.
  */
 import { listenerSet } from '../util/listener-set';
-import { pendingCall } from './timing';
+import { pendingCall } from '../util/timeouts';
 
 const DEBOUNCE_MS = 50;
 

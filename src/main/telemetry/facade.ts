@@ -1,4 +1,4 @@
-import { settleWithin } from '../services/timing';
+import { settleWithin } from '../util/timeouts';
 /**
  * The instrumentation API feature code calls (spec §6.5). Always loaded;
  * never imports OpenTelemetry.

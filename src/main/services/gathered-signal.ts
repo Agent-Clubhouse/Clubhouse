@@ -4,7 +4,7 @@
  */
 import { AsyncResource } from 'async_hooks';
 import { listenerSet } from '../util/listener-set';
-import { pendingCall } from './timing';
+import { pendingCall } from '../util/timeouts';
 
 /** How long a burst is gathered before it is told. */
 const GATHER_MS = 100;

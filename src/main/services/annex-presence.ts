@@ -1,6 +1,6 @@
 import type { AnnexDevice } from '../../shared/types';
 import type { AppEventInput, DevicePresence } from './app-event-bus';
-import { pendingCall } from './timing';
+import { pendingCall } from '../util/timeouts';
 
 export const DEVICE_STARTUP_SETTLE_MS = 2_000;
 // Allow an Annex reconnect round and the server's two heartbeat intervals.
