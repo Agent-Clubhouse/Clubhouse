@@ -22,8 +22,8 @@ export const dracula = completeTheme({
     success: '#50fa7b',
     accent2: '#ff79c6',
     emphasis: '#cda6ff',
-    overlay0: '#6273a4',
-    overlay1: '#6d7eb0',
+    overlay0: '#506090',
+    overlay1: '#6272a4',
   },
   hljs: {
     keyword: '#ff79c6',
@@ -46,7 +46,7 @@ export const dracula = completeTheme({
   terminal: {
     cursor: '#f8f8f2',
     selectionBackground: '#44475a99',
-    black: '#727480',
+    black: '#21222c',
     blue: '#bd93f9',
     magenta: '#ff79c6',
     cyan: '#8be9fd',
@@ -58,6 +58,5 @@ export const dracula = completeTheme({
     brightMagenta: '#ff92df',
     brightCyan: '#a4ffff',
     brightWhite: '#ffffff',
-    brightBlack: '#7788bb',
   },
 });
