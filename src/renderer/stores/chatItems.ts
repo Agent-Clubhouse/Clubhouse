@@ -1,4 +1,5 @@
 /** Reading and changing a transcript's items while a batch of events is folded, without copying the list for each one. */
+import type { ToolCallContent } from '../../shared/chat';
 import type { ChatItem } from './chatViewState';
 
 export function findItemIndex(items: ChatItem[], id: string): number {
@@ -27,6 +28,8 @@ export let foldDraft: {
   index: Map<string, number> | null;
   /** Indices in `owned` of live items (isLiveItem), built on first use. */
   live: Set<number> | null;
+  /** Only arrays created by appending in this fold, never an event or a previous page. */
+  toolOutputs?: WeakSet<ToolCallContent[]>;
 } | null = null;
 
 /** Runs one fold with an items array of its own, and puts back the fold around it, if any. */
@@ -88,6 +91,17 @@ export function writableItems(items: ChatItem[]): ChatItem[] {
   const copy = items.slice();
   if (foldDraft) { foldDraft.owned = copy; foldDraft.index = null; foldDraft.live = null; }
   return copy;
+}
+
+/** Copy the borrowed array on first append, then extend it for the rest of the replay. */
+export function appendToolOutput(content: ToolCallContent[], chunk: ToolCallContent[]): ToolCallContent[] {
+  if (foldDraft?.toolOutputs?.has(content)) {
+    for (const block of chunk) content.push(block);
+    return content;
+  }
+  const next = [...content, ...chunk];
+  if (foldDraft) (foldDraft.toolOutputs ??= new WeakSet()).add(next);
+  return next;
 }
 
 export function setItem(items: ChatItem[], i: number, item: ChatItem): ChatItem[] {

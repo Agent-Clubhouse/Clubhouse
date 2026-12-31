@@ -7,6 +7,7 @@ import { describe, it, expect } from 'vitest';
 import type { ChatEvent, ChatEventDataMap, ChatEventType } from '../../shared/chat';
 import { COMPACTION_SETTLED, COMPACTION_STARTED, MINIMAL_CHAT_CAPABILITIES } from '../../shared/chat';
 import { createChatViewState, foldChatEvents, reduceChatEvent, type ChatViewState } from './chatStore';
+import { withFoldDraft } from './chatItems';
 import queuedBurstsFixture from '../../../test/fixtures/annex-mobile/queued-bursts.json';
 
 const AGENT = 'agent-fold';
@@ -116,6 +117,43 @@ function syntheticSession(seed: number, targetEvents: number, chunksPerMessage =
 
 const oneByOne = (events: readonly ChatEvent[], initial?: ChatViewState): ChatViewState =>
   events.reduce<ChatViewState>((state, event) => (event.agentId === AGENT ? reduceChatEvent(state, event) : state), initial ?? createChatViewState(AGENT));
+
+describe('streamed tool output', () => {
+  function update(seq: number, toolCallId: string, mode: 'append' | 'replace' = 'append'): ChatEvent {
+    return {
+      v: 2, agentId: AGENT, sessionId: 's', seq, ts: seq, type: 'tool_call_update',
+      data: { toolCallId, contentMode: mode, content: [{ type: 'terminal', output: String(seq) }] },
+    };
+  }
+
+  it('builds one content array per interleaved stream in a replay', () => {
+    const events = Array.from({ length: 128 }, (_, i) => update(i + 1, i % 2 ? 'a' : 'b'));
+    const arrays = new Set();
+    let state = createChatViewState(AGENT);
+    withFoldDraft(() => {
+      for (const event of events) {
+        state = reduceChatEvent(state, event);
+        for (const item of state.items) if (item.kind === 'tool_call') arrays.add(item.content);
+      }
+    });
+    expect(arrays.size).toBe(2);
+    expect(state).toEqual(oneByOne(events));
+  });
+
+  it('leaves earlier pages, replacement events and completed folds unchanged on later appends', () => {
+    const first = [update(1, 'a'), update(2, 'a')];
+    const more = [update(3, 'a'), update(4, 'a'), update(5, 'a', 'replace'), update(6, 'a'), update(7, 'a')];
+    const events = structuredClone([...first, ...more]);
+    const page = foldChatEvents(undefined, AGENT, first);
+    const replay = foldChatEvents(page, AGENT, more);
+    const live = reduceChatEvent(replay, update(8, 'a'));
+
+    expect([...first, ...more]).toEqual(events);
+    expect(page).toEqual(oneByOne(events.slice(0, 2)));
+    expect(replay).toEqual(oneByOne(events));
+    expect(live).toEqual(oneByOne([...events, update(8, 'a')]));
+  });
+});
 
 describe('foldChatEvents', () => {
   it.each([1, 2, 3, 4, 5, 6, 7, 8])('equals folding one event at a time (seed %i)', (seed) => {
