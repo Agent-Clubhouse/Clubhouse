@@ -14,7 +14,7 @@ import { controlsFold, foldControls, foldPending, pendingFold, pendingOf, readRu
 import { createHash, randomUUID } from 'crypto';
 import type { AgentRuntime, ChatCapabilities, ChatEvent, ContentBlock } from '../../shared/chat';
 import { CHAT_ATTACHMENTS_MAX, PERMISSION_LEVELS, switchNote } from '../../shared/chat';
-import { MOBILE_COMMAND_TYPES, MOBILE_GRANT_ANSWERS, type MobileChatControls, type MobileCommand, type MobileResponse } from '../../shared/mobile-control';
+import { MOBILE_COMMAND_TYPES, MOBILE_GRANT_ANSWERS, needsMobileSettingsReview, type MobileChatControls, type MobileCommand, type MobileResponse } from '../../shared/mobile-control';
 import { AGENT_IDLE_SLEEP_MINUTES } from '../../shared/idle-sleep';
 import { boundPendingPermissions, hasSupportedDeny, isIncompletePermission } from './annex-chat-bounds';
 import { isDispatcherChatLockedByVoice, VOICE_CALL_ACTIVE_MESSAGE } from './voice/voice-busy';
@@ -56,7 +56,7 @@ export const MOBILE_COMMAND_FIELDS: Readonly<Record<MobileCommand['type'], reado
   'agent.providerChange': ['agentId', 'provider', 'expectedState', 'contractVersion', 'model', 'effort'],
   'agent.spawn': ['projectId', 'prompt', 'model', 'orchestrator', 'contractVersion', 'access', 'parentAgentId'],
   'agent.create': ['managed', 'templateId', 'blank', 'contextWindow', 'projectId', 'name', 'color', 'orchestrator', 'model', 'persona', 'freeAgentMode', 'access', 'useWorktree', 'mcpIds', 'branchName', 'branchFrom', 'folderName', 'orchestration'],
-  'agent.update': ['agentId', 'name', 'color', 'emoji', 'orchestrator', 'model', 'runtime', 'persona', 'clubhouseMode', 'freeAgentMode', 'access', 'idleSleep', 'contextWindow', 'orchestration', 'sandbox', 'approvalPolicy', 'expectedState'],
+  'agent.update': ['agentId', 'name', 'color', 'emoji', 'orchestrator', 'model', 'runtime', 'persona', 'clubhouseMode', 'freeAgentMode', 'access', 'idleSleep', 'isolateMcps', 'contextWindow', 'orchestration', 'sandbox', 'approvalPolicy', 'expectedState'],
   'group.create': ['name', 'scope', 'membership'],
   'project.setPinned': ['projectId', 'pinned'],
   'project.setInactive': ['projectId', 'inactive'],
@@ -86,7 +86,7 @@ export const isOptionalCommandField = (type: MobileCommand['type'], key: string)
     : type === 'agent.spawn' && ['access', 'parentAgentId'].includes(key) ? true
     : type === 'helperRouting.update' && ROUTING_OPTIONAL.has(key) ? true
       : OPTIONAL.has(key);
-const BOOLEAN_FIELDS = new Set(['managed', 'blank', 'fresh', 'whenTurnEnds', 'waitForStopped', 'resume', 'useWorktree', 'clubhouseMode', 'pinned', 'inactive', 'force', 'freeAgentMode', 'enabled', 'byHand', 'copilotAuto']);
+const BOOLEAN_FIELDS = new Set(['managed', 'blank', 'fresh', 'whenTurnEnds', 'waitForStopped', 'resume', 'useWorktree', 'clubhouseMode', 'pinned', 'inactive', 'force', 'freeAgentMode', 'isolateMcps', 'enabled', 'byHand', 'copilotAuto']);
 /** Fields agent.update clears with null. */
 export const NULLABLE_ON_UPDATE = new Set(['emoji', 'persona', 'orchestration', 'contextWindow', 'sandbox', 'approvalPolicy']);
 const text = (v: unknown, max = 256): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
@@ -180,8 +180,10 @@ export function parseMobileCommand(value: unknown): MobileCommand {
   }
   if (type === 'handoff.respond' && (value.accept === false && value.target_agent !== undefined || value.target_project !== undefined && value.target_agent !== 'new_helper')) throw new MobileControlError('invalid_command', 400);
   if (value.delivery !== undefined && !['auto', 'prompt', 'steer', 'queued'].includes(value.delivery as string)) throw new MobileControlError('invalid_command', 400);
-  if (type === 'agent.update' && (value.sandbox !== undefined || value.approvalPolicy !== undefined) && (!text(value.expectedState, 48) || !/^[a-f0-9]{48}$/.test(value.expectedState))) throw new MobileControlError('invalid_command', 400);
-  if (type === 'agent.update' && value.expectedState !== undefined && value.sandbox === undefined && value.approvalPolicy === undefined) throw new MobileControlError('invalid_command', 400);
+  if (type === 'agent.update') {
+    const review = needsMobileSettingsReview({ sandbox: value.sandbox, approvalPolicy: value.approvalPolicy, isolateMcps: value.isolateMcps });
+    if (review ? !text(value.expectedState, 48) || !/^[a-f0-9]{48}$/.test(value.expectedState) : value.expectedState !== undefined) throw new MobileControlError('invalid_command', 400);
+  }
   if ((type === 'agent.update' || ANY_OF.has(type)) && !fields.some((k) => k !== 'agentId' && value[k] !== undefined)) throw new MobileControlError('invalid_command', 400);
   if (type === 'helperRouting.update' && value.cells === undefined && value.reset === undefined && value.auto === undefined && value.copilotAuto === undefined && value.autoBudgetPolicy === undefined) throw new MobileControlError('invalid_command', 400);
   if (type === 'agent.start' && value.expectedSessionId !== undefined && (value.resume !== true || !text(value.expectedProvider))) throw new MobileControlError('invalid_command', 400);
@@ -243,7 +245,7 @@ export class MobileCommandService {
       const err = e as MobileControlError; return this.reject(err.code, err.statusCode); }
     if (command.epoch !== this.epoch) return this.reject('epoch_mismatch', 409, command.commandId);
     const quickV2 = command.type === 'agent.spawn' && command.contractVersion === 2;
-    const policyUpdate = command.type === 'agent.update' && (command.sandbox !== undefined || command.approvalPolicy !== undefined);
+    const policyUpdate = command.type === 'agent.update' && needsMobileSettingsReview(command);
     const handoff = command.type.startsWith('handoff.');
     const groupCreate = command.type === 'group.create';
     if ((quickV2 || policyUpdate || handoff || groupCreate) && !humanPairing) return this.reject('authorization_revoked', 403, command.commandId);

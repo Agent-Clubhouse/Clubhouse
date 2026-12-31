@@ -12,6 +12,7 @@ describe('managedSettingsSummary', () => {
       ['Effort', 'CLI default'],
       ['Context (saved)', 'CLI default'],
       ['Access', 'Ask first'],
+      ['Isolate MCPs', 'On'],
       ['Orchestration', 'Off'],
       ['Dispatcher', 'Not connected'],
     ]);

@@ -180,15 +180,14 @@ describe('managed delivery', () => {
     await deliverForSpawn(project, agent, selected);
     expect(host.before).toHaveBeenCalledWith(agent, selected);
     expect(host.before).toHaveBeenCalledBefore(host.begin);
-    expect(host.begin).toHaveBeenCalledWith(tree, cli === codex ? [file] : [file, mcp]);
+    expect(host.begin).toHaveBeenCalledWith(tree, [file]);
     expect(host.verify).toHaveBeenCalledBefore(host.record);
     const text = fs.readFileSync(path.join(tree, file), 'utf8');
     expect(text.trim()).toBe('You are Clara on topic in tree/.\n\nCheck every claim. @@Persona');
     expect(host.record).toHaveBeenCalledWith(file, text);
     expect(fs.readFileSync(path.join(tree, skills, 'review', 'SKILL.md'), 'utf8')).toBe('Review changes');
     expect(fs.readFileSync(path.join(owned, 'SKILL.md'), 'utf8')).toBe('project version');
-    if (cli === codex) expect(fs.existsSync(path.join(tree, mcp))).toBe(false);
-    else expect(JSON.parse(fs.readFileSync(path.join(tree, mcp), 'utf8'))).toEqual({ mcpServers: servers });
+    expect(fs.existsSync(path.join(tree, mcp))).toBe(false);
     expect(await managedMcpServersFor(agent)).toEqual(servers);
     expect(delivered.get(id)).toMatchObject({ provider: cli, deliveredSkillIds: ['review'], snapshot: { instructions: text } });
     expect(host.excludes).toHaveBeenCalledWith(project);

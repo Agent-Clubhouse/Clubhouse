@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import * as path from 'node:path';
 
 // Mock config-pipeline
 const mockSnapshotFile = vi.fn();
 const mockRestoreForAgent = vi.fn();
-const mockGetHooksConfigPath = vi.fn(() => '/project/.claude/settings.local.json');
+const mockGetHooksConfigPath = vi.fn((...args: unknown[]) =>
+  path.join(typeof args[1] === 'string' ? args[1] : '/project', '.claude/settings.local.json'));
 vi.mock('./config-pipeline', () => ({
   snapshotFile: (...args: unknown[]) => mockSnapshotFile(...args),
   restoreForAgent: (...args: unknown[]) => mockRestoreForAgent(...args),
@@ -80,7 +82,7 @@ const mockProvider = {
   parseHookEvent: vi.fn(),
   readInstructions: vi.fn(() => ''),
   writeInstructions: vi.fn(),
-  conventions: {} as any,
+  conventions: {},
   getModelOptions: vi.fn(() => []),
   getDefaultPermissions: vi.fn((kind: string) => kind === 'quick' ? ['Read', 'Write'] : []),
   toolVerb: vi.fn(),
@@ -89,13 +91,14 @@ const mockProvider = {
     sessionResume: true, permissions: true,
   })),
 };
+type MockHeadlessProvider = typeof mockProvider & { listSessions?: unknown };
 
 vi.mock('../orchestrators', () => ({
   getProvider: vi.fn(() => mockProvider),
   getAllProviders: vi.fn(() => [mockProvider]),
-  isHookCapable: vi.fn((p: any) => p.getCapabilities().hooks && typeof p.writeHooksConfig === 'function'),
-  isHeadlessCapable: vi.fn((p: any) => p.getCapabilities().headless && typeof p.buildHeadlessCommand === 'function'),
-  isSessionCapable: vi.fn((p: any) => p.getCapabilities().sessionResume && typeof p.listSessions === 'function'),
+  isHookCapable: vi.fn((p: MockHeadlessProvider) => p.getCapabilities().hooks && typeof p.writeHooksConfig === 'function'),
+  isHeadlessCapable: vi.fn((p: MockHeadlessProvider) => p.getCapabilities().headless && typeof p.buildHeadlessCommand === 'function'),
+  isSessionCapable: vi.fn((p: MockHeadlessProvider) => p.getCapabilities().sessionResume && typeof p.listSessions === 'function'),
 }));
 
 import {

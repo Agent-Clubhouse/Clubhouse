@@ -465,6 +465,11 @@ export interface McpHttpEndpoint {
   headersFromEnv?: Record<string, string>;
 }
 
+export interface CodexSessionMcpIsolation {
+  disabledServers: Readonly<Record<string, { enabled: false; command?: string; url?: string }>>;
+  disabledFeatures: readonly string[];
+}
+
 export interface ChatDriverStartOptions extends ExecutionPolicy {
   agentId: string;
   /** Orchestrator id, e.g. 'claude-code'. */
@@ -518,6 +523,12 @@ export interface ChatDriverStartOptions extends ExecutionPolicy {
    * SDK) ignore them and should log that they did.
    */
   extraArgs?: string[];
+  /** Use explicit-only MCP configuration in Claude Code's Agent SDK. */
+  claudeStrictMcpConfig?: boolean;
+  /** Codex must preserve process isolation when its thread config replaces the MCP table. */
+  codexMcpIsolation?: CodexSessionMcpIsolation;
+  /** Copilot applies its own per-session MCP denylist on create and cold resume. */
+  copilotDisabledMcpServers?: string[];
   /**
    * Aborted when the start is cancelled (the agent was killed or a newer
    * start replaced this one). Drivers should close their CLI right away; the
@@ -774,6 +785,12 @@ export interface ChatDriverProbe {
   versionTransient?: boolean;
 }
 
+export interface ChatDriverProbeOptions {
+  commandPrefix?: string;
+  /** A launch-time probe uses the same MCP isolation settings as the session it checks. */
+  isolation?: { cwd: string; extraArgs: string[]; claudeStrictMcpConfig?: boolean };
+}
+
 export interface ChatDriver {
   readonly id: ChatDriverId;
   readonly provider: string;
@@ -782,7 +799,7 @@ export interface ChatDriver {
    * the nightly smoke test. `commandPrefix` launches the CLI the same way
    * start() will.
    */
-  probe(binaryPath: string, env?: Record<string, string>, opts?: { commandPrefix?: string }): Promise<ChatDriverProbe>;
+  probe(binaryPath: string, env?: Record<string, string>, opts?: ChatDriverProbeOptions): Promise<ChatDriverProbe>;
   start(opts: ChatDriverStartOptions): Promise<ChatDriverSession>;
 }
 

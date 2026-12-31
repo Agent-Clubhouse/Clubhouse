@@ -46,7 +46,7 @@ import { isDispatcherAgent } from '../dispatcher-gate';
 import { isCrossProjectEnabled } from '../orchestration-gate';
 import { optionalBoolean, optionalString, requireString } from './validation';
 import { canonicalHash } from '../../asset-catalog/canonical-hash';
-import { CLUBHOUSE_MCP_PART_ID, CLUBHOUSE_PART_ALWAYS_ON, isListed, managedPluginSelections, type ManagedPartSummary, type InertManagedPartSummary, type ManagedPartContent, type ManagedPartKind, type ManagedPluginSelection, type ManagedTemplateSettings } from '../../../../shared/managed-agents-types';
+import { CLUBHOUSE_MCP_PART_ID, CLUBHOUSE_PART_ALWAYS_ON, effectiveIsolateMcps, isListed, managedPluginSelections, type ManagedPartSummary, type InertManagedPartSummary, type ManagedPartContent, type ManagedPartKind, type ManagedPluginSelection, type ManagedTemplateSettings } from '../../../../shared/managed-agents-types';
 import type { DurableAgentConfig, Project } from '../../../../shared/types';
 import { agentRegistry } from '../../agent-registry';
 import { capToHolder, checkSelfTarget, checkToolGrant, type GrantCheck } from '../grant-check';
@@ -61,6 +61,7 @@ import type { AgentDeleteResult, HelperDeleteChoice } from '../../../../shared/t
 import { createDispatcherManagedAgent } from '../dispatcher-bootstrap';
 import { registerDeleteAgentsTool } from './delete-agents';
 import { errorResult, jsonResult } from '../tool-result';
+import { IsolationReviewRefused, reviewIsolationChange } from '../isolation-review';
 
 const ACTOR = 'Dispatcher';
 const KINDS: ManagedPartKind[] = ['block', 'skill', 'mcp'];
@@ -138,6 +139,7 @@ function settingsArg(args: Record<string, unknown>, keep?: ManagedTemplateSettin
   // Older callers replacing other settings must not silently remove a sandbox.
   // Only an explicit null resets one of these new axes.
   const keptPolicy = {
+    ...(settings.isolateMcps === undefined && keep?.isolateMcps !== undefined && { isolateMcps: keep.isolateMcps }),
     ...(settings.sandbox === undefined && keep?.sandbox != null && { sandbox: keep.sandbox }),
     ...(settings.approvalPolicy === undefined && keep?.approvalPolicy != null && { approvalPolicy: keep.approvalPolicy }),
   };
@@ -277,7 +279,7 @@ function tool(name: string, grant: ToolGrant, description: string, properties: R
       return await handler(callerId, args);
     } catch (err) {
       // telemetry-exempt: the error reaches the Dispatcher as the tool result
-      if (err instanceof ArgError) return errorResult(err.message);
+      if (err instanceof ArgError || err instanceof IsolationReviewRefused) return errorResult(err.message);
       if (err instanceof ImportAgentReceiptError) return jsonResult({
         status: 'partial', reason: err.reason, message: err.message, importId: err.importId, projectId: err.projectId,
         id: err.config.id, name: err.config.name, agentCreated: true, agentStarted: false, connectedToDispatcher: 'not_confirmed',
@@ -353,20 +355,33 @@ async function authorizePushWrites(
   callerId: string, args: Record<string, unknown>, pinned: PinnedWriteTarget[],
   resolveFresh: () => Promise<PinnedWriteTarget[]>,
   settingsFor: Map<string, ManagedTemplateSettings>,
+  disablingTargets: ReadonlySet<string>,
+  disablesTemplate: boolean,
 ): Promise<{ asked: McpToolResult } | { checkTemplateWrite: () => void; guard: (projectPath: string, agentId: string, settings?: ManagedTemplateSettings) => agentConfig.ManagedSetupCommitPrecondition }> {
   const targetMap = async (rows: PinnedWriteTarget[]): Promise<ArgTargets> => new Map([
     [PUSH_AGENT_GRANT, await Promise.all(rows.map((row) => resolvedAgentGrantTarget(callerId, row.config, row.project.path)))],
   ]);
   let targets = await targetMap(pinned);
-  const context = grantApprovalContext(callerId, 'push_agent_template', args, PUSH_GRANTS, targets);
+  const force = disablesTemplate || disablingTargets.size > 0;
+  const optOutRows = pinned.filter((row) => disablingTargets.has(JSON.stringify([row.project.path, row.config.id])));
+  const reviewed = force ? {
+    ...args,
+    settings: { ...(args.settings as ManagedTemplateSettings | undefined), isolateMcps: false },
+    isolationOptOutAgents: optOutRows.map((row) => ({ name: row.config.name, id: row.config.id, project: row.project.name })),
+  } : args;
+  const choices = force ? { reviewed, records: optOutRows.map((row) => [row.project.id, row.config.id, row.config.createdAt]) } : reviewed;
+  const contextFor = () => grantApprovalContext(callerId, 'push_agent_template', choices, PUSH_GRANTS, targets);
   const version = callApprovalVersion(callerId);
-  const allowed = await allowedOrAsked(callerId, 'push_agent_template', args, PUSH_GRANTS, targets, context);
-  if (allowed.asked) return { asked: allowed.asked };
-  const { approval } = allowed;
+  const allowed = await reviewIsolationChange(callerId, 'push_agent_template', reviewed, contextFor(),
+    checkToolGrant(callerId, PUSH_GRANTS, args, undefined, targets), force ? { action: 'template.push', where: 'the reviewed managed template and consumers' } : undefined);
+  if ('asked' in allowed) return { asked: errorResult(allowed.asked) };
   const checkTemplateWrite = () => {
-    if (callApprovalVersion(callerId) !== version) throw new ArgError('Permissions changed after authorization. Request approval again.');
-    const libraryContext = grantApprovalContext(callerId, 'push_agent_template', args, PUSH_GRANTS, targets);
-    assertStillAllowed(checkToolGrant(callerId, PUSH_LIBRARY_GRANT, args), approval, libraryContext);
+    const check = checkToolGrant(callerId, PUSH_LIBRARY_GRANT, args);
+    if (force) allowed.assertAllowed(check, contextFor());
+    else {
+      if (callApprovalVersion(callerId) !== version) throw new ArgError('Permissions changed after authorization. Request approval again.');
+      assertStillAllowed(check, allowed.approval, contextFor());
+    }
   };
   return { checkTemplateWrite, guard: (projectPath, agentId, settings = {}) => {
     const original = pinned.find((row) => row.project.path === projectPath && row.config.id === agentId);
@@ -390,18 +405,20 @@ async function authorizePushWrites(
         const registry = projectStore.projectRegistryMutationState();
         const rows = targets.get(PUSH_AGENT_GRANT);
         const target = rows?.find((row) => row.agentId === agentId && row.projectPath === projectPath);
-        if (!target || rows?.length !== pinned.length || agent.id !== original.config.id || isDisposedAgent(agent)
+        if (!target || rows?.length !== pinned.length || agent.id !== original.config.id || agent.createdAt !== original.config.createdAt || isDisposedAgent(agent)
           || agent.name !== original.config.name || agent.managed?.templateId !== original.config.managed?.templateId
           || JSON.stringify(agent.orchestration) !== JSON.stringify(prepared.config.orchestration)
-          || registry.pending || registry.generation !== generation || callApprovalVersion(callerId) !== version
-          || grantApprovalContext(callerId, 'push_agent_template', args, PUSH_GRANTS, targets) !== context) {
+          || registry.pending || registry.generation !== generation) {
           throw new ArgError('The template consumer or permissions changed after authorization. Request approval again.');
         }
         if (needsConnection && !target.relations?.includes('connected')) {
           throw new ArgError('Template settings, including model and provider, require an existing connection. No settings were applied.');
         }
+        if (settings.isolateMcps === false && effectiveIsolateMcps(agent) && !disablingTargets.has(JSON.stringify([projectPath, agentId]))) {
+          throw new ArgError('Turning off Isolate MCPs for this consumer needs fresh human approval. Preview the push again.');
+        }
         checkConsumerExecutionPolicy(callerId, agent, settings, projectPath);
-        assertStillAllowed(checkToolGrant(callerId, PUSH_GRANTS, args, undefined, targets), approval, context);
+        allowed.assertAllowed(checkToolGrant(callerId, PUSH_GRANTS, args, undefined, targets), contextFor());
       },
     };
   } };
@@ -845,38 +862,44 @@ export function registerManagedTools(): void {
       return jsonResult((await svc().listTemplates()).filter(isListed).map(shownTemplate));
     });
 
-  tool('save_agent_template', { actions: ['template.write'], target: 'library' },
-    'Create a custom template (name required), or edit one by id. Editing an id keeps every field you leave out as saved; settings, when given, replaces the template\'s settings as a whole. Editing changes future agents only; use push_agent_template to apply it to agents made from it. settings: orchestrator, model, effort, contextWindow (an exact CLI/model Context choice id from list_models, null for CLI default; saved for next start, not proof of activation), access (plan, ask, auto_edit, auto or full_access), orchestration {...}, idleSleep (minutes or "never"), helperTemplateId, sandbox (read-only, workspace-write, danger-full-access) and approvalPolicy (untrusted, on-request, never) for Codex. These are independent, apply next start and must be supported on the target host; they never grant Clubhouse permissions. Editing while omitting these two axes preserves their saved overrides; explicit null resets an axis.',
+  tool('save_agent_template', { ...PUSH_LIBRARY_GRANT, askHandledByTool: true },
+    'Create a custom template (name required), or edit one by id. Editing an id keeps every field you leave out as saved; settings, when given, replaces the template\'s settings as a whole. Editing changes future agents only; use push_agent_template to apply it to agents made from it. settings: orchestrator, model, effort, contextWindow (an exact CLI/model Context choice id from list_models, null for CLI default; saved for next start, not proof of activation), access (plan, ask, auto_edit, auto or full_access), orchestration {...}, idleSleep (minutes or "never"), helperTemplateId, isolateMcps (boolean, defaults to true; false allows the CLI\'s personal and workspace MCPs on future launches), sandbox (read-only, workspace-write, danger-full-access) and approvalPolicy (untrusted, on-request, never) for Codex. These are independent, apply next start and must be supported on the target host; they never grant Clubhouse permissions. Editing while omitting these two axes preserves their saved overrides; explicit null resets an axis.',
     { id: S, name: S, description: S, blocks: IDS, skills: IDS, mcps: IDS, plugins: PLUGIN_SELECTIONS, settings: OBJ }, [],
     async (callerId, args) => {
       const id = optionalString(args, 'id');
-      if (!id) {
-        const settings = settingsArg(args);
-        const plugins = pluginSelectionsArg(args);
-        const input = {
-          name: requireString(args, 'name'), description: optionalString(args, 'description') ?? '',
-          setup: { ...(plugins !== undefined && { plugins }), blocks: idList(args, 'blocks'), skills: idList(args, 'skills'), mcps: idList(args, 'mcps') },
-          settings: settings ? sentSettings(settings, undefined) : {},
-        };
-        return jsonResult(keptClubhousePart(input.setup.mcps, shownTemplate(await asDispatcher(callerId, () => svc().saveTemplate(input)))));
-      }
       // An edit merges what the call gave into the saved template.
-      const current = await svc().getTemplate(id);
-      const settings = settingsArg(args, current.settings);
-      const plugins = pluginSelectionsArg(args, current.setup.plugins);
+      const current = id ? await svc().getTemplate(id) : undefined;
+      const settings = settingsArg(args, current?.settings);
+      const plugins = pluginSelectionsArg(args, current?.setup.plugins);
+      const expectedTemplateHash = current && canonicalHash(current);
       const input = {
         id,
-        name: optionalString(args, 'name') ?? current.name,
-        description: optionalString(args, 'description') ?? current.description,
+        expectedTemplateHash,
+        name: current ? optionalString(args, 'name') ?? current.name : requireString(args, 'name'),
+        description: optionalString(args, 'description') ?? current?.description ?? '',
         setup: {
           ...(plugins !== undefined && { plugins }),
-          blocks: idListOr(args, 'blocks', current.setup.blocks),
-          skills: idListOr(args, 'skills', current.setup.skills),
-          mcps: idListOr(args, 'mcps', current.setup.mcps),
+          blocks: idListOr(args, 'blocks', current?.setup.blocks ?? []),
+          skills: idListOr(args, 'skills', current?.setup.skills ?? []),
+          mcps: idListOr(args, 'mcps', current?.setup.mcps ?? []),
         },
-        settings: settings ? sentSettings(settings, current.settings) : current.settings,
+        settings: settings ? sentSettings(settings, current?.settings) : current?.settings ?? {},
       };
-      return jsonResult(keptClubhousePart(input.setup.mcps, shownTemplate(await asDispatcher(callerId, () => svc().saveTemplate(input)))));
+      const off = input.settings.isolateMcps === false;
+      const reviewed = off ? { ...args, name: input.name, settings: input.settings } : args;
+      const targets: ArgTargets = new Map();
+      const context = () => grantApprovalContext(callerId, 'save_agent_template', { reviewed, input }, PUSH_LIBRARY_GRANT, targets);
+      const grant = () => checkToolGrant(callerId, PUSH_LIBRARY_GRANT, args);
+      const approval = await reviewIsolationChange(callerId, 'save_agent_template', reviewed, context(), grant(),
+        off ? { action: 'template.write', where: input.name } : undefined);
+      if ('asked' in approval) return errorResult(approval.asked);
+      const check = () => {
+        if (!isDispatcherAgent(callerId)) throw new ArgError('Only the Dispatcher can save this template.');
+        approval.assertAllowed(grant(), context());
+      };
+      check();
+      const saved = await asDispatcher(callerId, () => svc().saveTemplate(input, undefined, { prepare: async () => check(), check }));
+      return jsonResult(keptClubhousePart(input.setup.mcps, shownTemplate(saved)));
     });
 
   tool('push_agent_template', PUSH_GRANTS.map((declaration) => ({ ...declaration, askHandledByTool: true })),
@@ -948,12 +971,17 @@ export function registerManagedTools(): void {
       const writing = allowed.filter((target) => target.applicable > 0);
       const pinned = resolved.filter((row) => writing.some((target) => target.agentId === row.config.id && target.projectPath === row.project.path));
       const settingsFor = new Map<string, ManagedTemplateSettings>();
-      const authorization = await authorizePushWrites(callerId, args, pinned, () => resolveConsumers(writing), settingsFor);
+      const disablingTargets = new Set(pinned.filter(({ config, project }) =>
+        effectiveIsolateMcps(config) && changesFor(config, project.path).settings.isolateMcps === false)
+        .map(({ config, project }) => JSON.stringify([project.path, config.id])));
+      const disablesTemplate = !current.builtin && current.settings.isolateMcps !== false && next.settings.isolateMcps === false;
+      const authorization = await authorizePushWrites(callerId, args, pinned, () => resolveConsumers(writing), settingsFor, disablingTargets, disablesTemplate);
       if ('asked' in authorization) return authorization.asked;
       redeemConfirm(callerId, given, digest);
       const targets = allowed.map((target) => ({ projectPath: target.projectPath, agentId: target.agentId }));
       const results = await asDispatcher(callerId, () => svc().pushTemplate(id, next, targets, {
         precondition: (target, settings) => authorization.guard(target.projectPath, target.agentId, settings),
+        expectedTemplateHash: canonicalHash(current),
         deferred,
         checkTemplateWrite: authorization.checkTemplateWrite,
         checkSettingsAccess: (target, agent, settings) => {
@@ -1010,6 +1038,7 @@ export function registerManagedTools(): void {
         contextWindow: { type: ['string', 'null'], description: 'Exact Context choice id offered by list_models for this CLI/model, e.g. long_context. Validated before creation and saved for first start; no activation claim. Unavailable catalogs refuse the request. Null uses the CLI default.' }, access: { type: 'string', enum: ['plan', 'ask', 'auto_edit', 'auto', 'full_access'] },
         sandbox: { type: 'string', enum: ['read-only', 'workspace-write', 'danger-full-access'], description: 'Explicit Codex sandbox, independent of approval policy. Omit to keep the existing level default. Never changes Clubhouse grants.' },
         approvalPolicy: { type: 'string', enum: ['untrusted', 'on-request', 'never'], description: 'Codex approvals, independent of sandbox. Never ask cannot escalate failures. Target runtime/version must support the choice.' },
+        isolateMcps: { type: 'boolean', description: 'On by default for managed agents. Off allows the CLI to load personal connectors and ambient MCPs next start.' },
         orchestration: OBJ, idleSleep: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', enum: ['never'] }, { type: 'null' }] },
         helperTemplateId: { type: ['string', 'null'] },
       },
@@ -1026,7 +1055,7 @@ export function registerManagedTools(): void {
       checkTemplateSettings(settings);
       const project = await resolveProject(requireString(args, 'project'));
       // From here on the call names the resolved project, so its check, its approval and the new agent stay on that one.
-      const pinnedArgs = { ...args, project: project.path };
+      const pinnedArgs: Record<string, unknown> = { ...args, project: project.path };
       const importId = optionalString(args, 'importId');
       if (importId) {
         const imported = await projectImportService.projectForAgent(callerId, importId);
@@ -1035,6 +1064,7 @@ export function registerManagedTools(): void {
       const hasSetup = ['blocks', 'skills', 'mcps', 'plugins'].some((k) => args[k] !== undefined);
       const plain = optionalBoolean(args, 'managed') === false;
       if (importId && plain) throw new ArgError('Imported-agent creation uses the managed builder so repository setup is not adopted. Choose a managed template or build from scratch.');
+      if (plain && settings?.isolateMcps !== undefined) throw new ArgError('Isolate MCPs applies to managed agents. Leave it out for a plain agent.');
       if (plain && (hasSetup || args.templateId !== undefined)) throw new ArgError('A plain agent has no template or parts. Leave out templateId, blocks, skills, mcps and plugins, or leave out managed: false.');
       const plugins = pluginSelectionsArg(args);
       const input = {
@@ -1052,10 +1082,12 @@ export function registerManagedTools(): void {
       const capGrants = (grants: readonly TemplateGrant[]) => capToHolder(callerId, grants, { elsewhere });
       if (input.templateId) {
         const template = await svc().getTemplate(input.templateId);
+        input.settings = { ...input.settings, isolateMcps: input.settings?.isolateMcps ?? template.settings.isolateMcps ?? true };
         if (template.settings.grants?.length) {
           input.settings = { ...(input.settings ?? {}), grants: capGrants(template.settings.grants) };
         }
       }
+      if (!plain) input.settings = { ...input.settings, isolateMcps: input.settings?.isolateMcps ?? true };
       // No agent makes another with more Access than it runs at (D126).
       const checkAccess = (level: AccessLevel, from: 'settings' | 'template' | 'default') => {
         const refused = from === 'settings'
@@ -1136,8 +1168,10 @@ export function registerManagedTools(): void {
             },
           });
       }
+      const prepared = input.settings.isolateMcps === false ? await prepareManagedAgentCreation(project.path, input, checkAccess) : undefined;
       return createDispatcherManagedAgent(callerId, pinnedArgs, project, CREATE_GRANTS,
-        () => asDispatcher(callerId, () => createManagedAgent(project.path, input, checkAccess, undefined, { capGrants })));
+        (writePrecondition) => asDispatcher(callerId, () => createManagedAgent(project.path, input, checkAccess, prepared, { capGrants, writePrecondition })),
+        undefined, undefined, prepared ? { settings: { ...prepared.settings }, choices: canonicalHash(prepared) } : undefined);
     });
 
   tool('restart_agent', RESTART_GRANTS,

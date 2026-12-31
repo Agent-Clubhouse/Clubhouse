@@ -1145,6 +1145,23 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
     expect(await tryStartChatAgent({ ...params, kind: 'quick', interactive: true }, provider, undefined, null)).toBe('chat');
   });
 
+  it('sends isolation through the Claude handshake and managed quick chat launch', async () => {
+    const driver = new FakeChatDriver('claude_agent_sdk');
+    const probe = vi.spyOn(driver, 'probe');
+    registerChatDriver(driver);
+    expect(await tryStartChatAgent({
+      ...params, kind: 'quick', interactive: true,
+      quickManaged: { isolateMcps: true, servers: { docs: { command: 'docs-mcp' } } },
+    }, provider, undefined, null)).toBe('chat');
+    expect(probe).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ ENABLE_CLAUDEAI_MCP_SERVERS: 'false' }),
+      expect.objectContaining({ isolation: expect.objectContaining({ claudeStrictMcpConfig: true }) }));
+    expect(driver.last.startOptions).toMatchObject({
+      claudeStrictMcpConfig: true,
+      mcpServers: { docs: { command: 'docs-mcp' }, clubhouse: expect.any(Object) },
+    });
+    expect(vi.mocked(injectClubhouseMcp)).not.toHaveBeenCalled();
+  });
+
   it('starts a chat runtime with the user binary, the Clubhouse MCP bridge and agent env', async () => {
     const driver = new FakeChatDriver();
     registerChatDriver(driver);
@@ -1222,6 +1239,20 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
     vi.mocked(waitMcpBridgeReady).mockResolvedValueOnce(0);
     await expect(tryStartChatAgent({ ...params, strictManagedMcp: true }, provider, undefined, null)).rejects.toMatchObject({ code: 'managed_mcp_unavailable' });
     expect(driver.sessions).toHaveLength(0);
+  });
+
+  it.each([true, false])('requires a ready bridge for a managed chat when Isolate MCPs is %s', async (isolateMcps) => {
+    const driver = new FakeChatDriver();
+    registerChatDriver(driver);
+    vi.mocked(waitMcpBridgeReady).mockResolvedValueOnce(0);
+    const launched = tryStartChatAgent(params, provider, undefined, { managed: {}, isolateMcps } as DurableAgentConfig);
+    if (isolateMcps) {
+      await expect(launched).rejects.toMatchObject({ code: 'managed_mcp_unavailable' });
+      expect(driver.sessions).toHaveLength(0);
+    } else {
+      await expect(launched).resolves.toBe('chat');
+      expect(driver.last.startOptions?.mcpServers).not.toHaveProperty('clubhouse');
+    }
   });
 
   it('with a bridge, the agent gets the bridge\'s port over one from its base env (#2620)', async () => {

@@ -260,7 +260,7 @@ export async function updateProjectAppearance(
 }
 
 /** The agent this change is for, within the actor's scope. `agentId` defaults to the actor itself. */
-async function resolveAgent(actor: AppearanceActor, agentId: string | undefined): Promise<{ projectPath: string; config: DurableAgentConfig }> {
+export async function resolveAgent(actor: AppearanceActor, agentId: string | undefined): Promise<{ projectPath: string; config: DurableAgentConfig }> {
   const id = agentId ?? actor.agentId;
   if (!id) throw new AppearanceError('not_found', 'Say which agent to change.');
   if (actor.scope === 'own' && id !== actor.agentId) throw new AppearanceError('out_of_scope', 'You can only change yourself.');

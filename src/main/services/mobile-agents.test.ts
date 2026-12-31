@@ -552,6 +552,16 @@ describe('agent details', () => {
 describe('agent.update', () => {
   const live = { live: undefined, assertAuthorized: allow };
 
+  it('requires a settings review to turn off isolation for a running managed agent', async () => {
+    const config = agent({ managed: { version: 1, blocks: [], skills: [], mcps: [] } });
+    expect((await buildAgentSettings(project, config, 'running')).settings.isolateMcps).toEqual({ value: true, editable: 'always' });
+    await expect(updateMobileAgent(project, config, { agentId: config.id, isolateMcps: false }, { ...live, live: 'running' }))
+      .rejects.toMatchObject({ code: 'mcp_isolation_review_required' });
+    await expect(updateMobileAgent(project, agent(), { agentId: config.id, isolateMcps: false }, live))
+      .rejects.toMatchObject({ code: 'managed_agent_required' });
+    expect(agentConfig.updateDurableConfig).not.toHaveBeenCalled();
+  });
+
   it('saves spawn settings through updateDurableConfig and identity through updateDurable', async () => {
     vi.mocked(agentConfig.getDurableConfig).mockResolvedValueOnce(agent({ name: 'calm-otter', model: 'opus', idleSleep: 'never' }));
     const result = await updateMobileAgent(project, agent(), { agentId: 'durable_1', name: ' calm-otter ', color: 'rose', emoji: '🦦',
@@ -1042,6 +1052,15 @@ describe('PHONE16 mobile service guarded acceptance', () => {
     });
     return { original, saved, policy };
   }
+  it('commits and reads back a paired MCP opt-out for a running managed agent', async () => {
+    const { original, saved, policy } = setup({ managed: { version: 1, blocks: [], skills: [], mcps: [] } });
+    const result = await updateMobileAgent(project, original, { agentId: original.id, isolateMcps: false }, { ...live, live: 'running', policy });
+    expect(result.settings.isolateMcps).toEqual({ value: false, editable: 'always' });
+    expect(saved.isolateMcps).toBe(false);
+    expect(policy.precondition.check).toHaveBeenCalledOnce();
+    expect(agentConfig.flushAgentConfig).toHaveBeenCalledOnce();
+    expect(policy.assertAuthorized).toHaveBeenCalled();
+  });
   it.each([false, true])('confirms mobile native settings after deterministic cache eviction (orchestration=%s)', async orchestration => {
     const { original, saved, policy } = setup();
     const accept = (guard?: import('./agent-config').ManagedSetupCommitPrecondition) => {

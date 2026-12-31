@@ -565,6 +565,7 @@ export async function writeTerminalHooksConfig(
   filePath: string,
   newHooks: Record<string, unknown[]>,
   isOwnEntry: (entry: unknown) => boolean,
+  checkPath?: () => void,
 ): Promise<void> {
   let contents: string | undefined;
   try {
@@ -612,6 +613,7 @@ export async function writeTerminalHooksConfig(
   const merged = { ...settings, hooks: mergedHooks };
   if (!isDeepStrictEqual(settings, merged)) {
     assertRemoteManagementAuthority();
+    checkPath?.();
     await fsp.writeFile(filePath, JSON.stringify(merged, null, 2), 'utf-8');
   }
 }

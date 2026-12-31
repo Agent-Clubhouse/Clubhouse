@@ -19,7 +19,7 @@ import { managed, unwrap, useManagedTemplates, useSetupProjection } from '../../
 import { settingsAccess } from '../../features/managed/create-managed-agent';
 import {
   EffortSelect, HelperSelectionHelp, HELPER_TEMPLATE_HELP, HelperSelectionSelect, HelperTemplateSelect, IDLE_SLEEP_HELP, IdleSleepSelect,
-  effortHelp, useModelEfforts,
+  effortHelp, IsolateMcpsField, useModelEfforts,
 } from '../../features/managed/settings-fields';
 import { AccessSelect, ControlSelect, DISPATCHER_HELP } from '../../features/agents/helpers/OrchestrationFields';
 import { controlHelp } from '../../features/agents/helpers/helper-model';
@@ -59,7 +59,7 @@ export const SCRATCH_SEED: BuilderSeed = {
   key: 'scratch',
   origin: 'from scratch',
   setup: { blocks: [IDENTITY_BLOCK_ID], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] },
-  settings: {},
+  settings: { isolateMcps: true },
 };
 
 export function templateSeed(t: ManagedTemplate): BuilderSeed {
@@ -232,7 +232,7 @@ function useManagedAgents(): { list: CopyCandidate[] | null } {
 }
 
 /** What Copy another agent reads from the picked agent's durable config, besides what the agent list has. */
-type CopiedSettings = Pick<ManagedTemplateSettings, 'access' | 'orchestration' | 'effort' | 'contextWindow' | 'idleSleep' | 'helperTemplateId' | 'grants'>;
+type CopiedSettings = Pick<ManagedTemplateSettings, 'access' | 'orchestration' | 'effort' | 'contextWindow' | 'isolateMcps' | 'idleSleep' | 'helperTemplateId' | 'grants'>;
 
 export function copySeed(c: { agent: Agent; setup: SetupDraft; orchestration?: OrchestrationPolicyConfig; config?: CopiedSettings }): BuilderSeed {
   const orchestration = c.config?.orchestration ?? c.orchestration;
@@ -247,6 +247,7 @@ export function copySeed(c: { agent: Agent; setup: SetupDraft; orchestration?: O
       ...(access && { access }),
       ...(orchestration && { orchestration: { ...orchestration } }),
       ...(c.config && pickTruthy(c.config, ['effort', 'contextWindow', 'idleSleep', 'helperTemplateId'])),
+      ...(c.config?.isolateMcps !== undefined && { isolateMcps: c.config.isolateMcps }),
       ...(c.config?.grants?.length && { grants: c.config.grants }),
     },
   };
@@ -266,6 +267,7 @@ async function copiedSettingsOf(c: CopyCandidate): Promise<CopiedSettings | unde
     return {
       ...(grants.length > 0 && { grants: grants.map((g) => ({ action: g.action, target: g.target, mode: g.mode })) }),
       ...pickTruthy(config, ['access', 'orchestration', 'effort', 'contextWindow', 'helperTemplateId']),
+      ...(config.isolateMcps !== undefined && { isolateMcps: config.isolateMcps }),
       ...(config.idleSleep !== undefined && { idleSleep: config.idleSleep }),
     };
   } catch {
@@ -340,6 +342,7 @@ export interface BuilderDraft {
   effort: string;
   contextWindow: string;
   idleSleep: AgentIdleSleep;
+  isolateMcps: boolean;
   /** Unset: the app setting. */
   autoHelpers?: boolean;
   /** Unset: follows orchestration. */
@@ -365,6 +368,7 @@ export function draftFromSeed(seed: BuilderSeed): BuilderDraft {
     effort: seed.settings.effort ?? '',
     contextWindow: seed.settings.contextWindow ?? '',
     idleSleep: normalizeIdleSleep(seed.settings.idleSleep),
+    isolateMcps: seed.settings.isolateMcps !== false,
     ...(o.autoHelpers !== undefined && { autoHelpers: o.autoHelpers }),
     ...(o.connectToDispatcher !== undefined && { connectToDispatcher: o.connectToDispatcher }),
     ...(o.control !== undefined && { control: o.control }),
@@ -390,6 +394,7 @@ export function builderSettings(draft: BuilderDraft, seed: BuilderSeed, opts: { 
   }
   return {
     orchestrator: opts.orchestrator,
+    isolateMcps: draft.isolateMcps,
     ...(draft.model !== 'default' ? { model: draft.model } : seed.settings.model ? { model: 'default' } : {}),
     ...(draft.effort && { effort: draft.effort }),
     ...((draft.contextWindow || seed.settings.contextWindow) && { contextWindow: draft.contextWindow || null }),
@@ -509,6 +514,7 @@ export function BuilderStep({ name, projectName, projectPath, seed, draft, onDra
                 className={`${selectClass} w-40`}
               />
             </SettingRow>
+            <IsolateMcpsField value={draft.isolateMcps} onChange={(isolateMcps) => change({ isolateMcps })} disabled={busy} />
             <SettingRow label="Workspace" help="Clubhouse managed agents always get their own worktree and branch, or their own folder outside git.">
               <span className="text-[13px] text-ctp-text">Its own worktree and branch</span>
             </SettingRow>

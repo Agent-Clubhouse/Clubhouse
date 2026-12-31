@@ -444,10 +444,9 @@ describe('Antigravity launch: MCP config refusals and the identity fence', () =>
     mockMcpWaitReady.mockResolvedValueOnce(23456);
     await expect(spawnAntigravity()).rejects.toMatchObject({ code: 'collision' });
     expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
-    expect(mockSnapshotFile).not.toHaveBeenCalledWith('agent-1', expect.stringContaining('mcp_config'));
-    // The hooks snapshot taken earlier is released without a cleanup write.
-    expect(mockPreserveUnchangedSnapshot).toHaveBeenCalled();
-    expect(mockRestoreForAgent).toHaveBeenCalledWith('agent-1');
+    expect(mockSnapshotFile).not.toHaveBeenCalled();
+    expect(mockPreserveUnchangedSnapshot).not.toHaveBeenCalled();
+    expect(mockRestoreForAgent).not.toHaveBeenCalled();
     expect(mockPtySpawn).not.toHaveBeenCalled();
   });
 

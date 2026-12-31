@@ -84,7 +84,10 @@ export function buildMobileHelperRequests(
       helper: { agentId: null, name: r.args.name },
       requestedAt: r.createdAt,
       expiresAt: r.expiresAt,
-      summary: describeHelperStart(r.args.name, startProjectName(projects, r.args.project)),
+      summary: [
+        describeHelperStart(r.args.name, startProjectName(projects, r.args.project)),
+        ...(r.isolateMcps === false ? ['Isolate MCPs: Off'] : []),
+      ].join('. '),
       start: {
         task: r.args.task,
         persona: r.args.persona ?? null,

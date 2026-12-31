@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
 import { isDispatcherAgent, useDispatcherStore } from '../../dispatcher/dispatcherStore';
 import { legacyUse } from '../../managed/legacy';
-import { ManagedEffortField, ManagedIdleSleepField } from '../../managed/ManagedAgentSettingsFields';
+import { ManagedEffortField, ManagedIdleSleepField, ManagedIsolateMcpsField } from '../../managed/ManagedAgentSettingsFields';
 import { ManagedGeneralSection } from '../../managed/ManagedGeneralSection';
 import { SectionHeading } from '../agentSettingsUi';
 import { HandshakeRetry } from '../HandshakeRetry';
@@ -98,6 +98,7 @@ export function AgentManagedSettings({ agentId, projectPath, runtimeFields, help
   return (
     <>
       {runtimeFields}
+      <ManagedIsolateMcpsField projectPath={projectPath} agentId={agentId} />
       <SectionHeading title="Sleep" />
       <ManagedIdleSleepField projectPath={projectPath} agentId={agentId} />
       {helpers}

@@ -125,6 +125,7 @@ const AGENT_AUDIT_KEYS: Record<keyof DurableConfigUpdates, AuditKeyFormat | 'boo
   approvalPolicy: 'value',
   runtimeMode: 'value',
   idleSleep: 'value',
+  isolateMcps: 'value',
   effort: 'value',
   helperTemplateId: 'value',
   mission: 'value',
@@ -253,7 +254,7 @@ async function updateDurableConfigInner(
   // A managed agent's setup-changed bar compares these with what its session started on.
   // Auto-sleep and the helper template apply at once, but Settings and Preview show them, so they refresh too.
   if (agent.managed && (updates.orchestrator !== undefined || updates.model !== undefined || updates.freeAgentMode !== undefined || updates.access !== undefined || updates.sandbox !== undefined || updates.approvalPolicy !== undefined
-    || updates.effort !== undefined || updates.idleSleep !== undefined || updates.helperTemplateId !== undefined
+    || updates.isolateMcps !== undefined || updates.effort !== undefined || updates.idleSleep !== undefined || updates.helperTemplateId !== undefined
     // The Setup card and the composer show what the next start uses (#2790).
     || updates.contextWindow !== undefined)) noteManagedSettingsChanged();
   await auditChanges('agent', 'agent', agentId, auditBefore, pickAudited(agent, AGENT_AUDIT_CATALOG), AGENT_AUDIT_CATALOG);

@@ -18,6 +18,7 @@ import {
   BROWSER_EVALUATE_WARNING, formatFileOfferSize, GRANT_MODE_LABELS,
   type FileOfferReview, type GrantChangeReview, type GrantRequest, type RemoteCreateReview,
 } from '../../../shared/grant-requests';
+import { isPlainRecord } from '../../../shared/records';
 import type { MobileGrantRequest } from '../../../shared/mobile-control';
 import type { ImportedAgentReview } from '../../../shared/project-import';
 import { textRole } from '../../components/typography';
@@ -277,7 +278,8 @@ function agentReviewFields(review: ImportedAgentReview): SummaryField[] {
   return [
     field('Import ID', review.importId),
     field('Project ID', review.projectId),
-    ...fieldsOf(settings, ['orchestrator', 'model', 'effort', 'access', 'freeAgentMode']),
+    field('Isolate MCPs', settings.isolateMcps === false ? 'Off' : 'On'),
+    ...fieldsOf(settings, ['orchestrator', 'model', 'effort', 'access', 'freeAgentMode', 'isolateMcps']),
     ...(grants ? [field('Clubhouse permissions', formatFieldValue(grants))] : []),
     ...(orchestration ? fieldsOf(orchestration, said).map((f) => ({ ...f, label: HELPER_LABELS.get(f.key) ?? f.label })) : []),
     ...(review.setup ? fieldsOf(review.setup, ['templateId']) : []),
@@ -376,6 +378,16 @@ export function GrantRequestReviewSummary({ request: r, headline, surface, machi
   const covered = coveredArguments(r, connection);
   // The first object is the call's arguments. Another one is more to read, whatever the card covers.
   const fields = json.map(({ value }, index) => {
+    if (index === 0 && !covered?.includes('settings') && isPlainRecord(value.settings) && typeof value.settings.isolateMcps === 'boolean') {
+      const { isolateMcps, ...otherSettings } = value.settings;
+      const { settings: _settings, isolationOptOutAgents, ...otherArgs } = value;
+      return [
+        field('Isolate MCPs', isolateMcps ? 'On' : 'Off'),
+        ...(Array.isArray(isolationOptOutAgents) && isolationOptOutAgents.length > 0
+          ? [field('Agents turning isolation off', formatFieldValue(isolationOptOutAgents))] : []),
+        ...fieldsOf({ ...otherArgs, ...(Object.keys(otherSettings).length && { settings: otherSettings }) }, covered ?? []),
+      ];
+    }
     if (index > 0 || !covered) return fieldsOf(value);
     const reasonSaid = typeof value.reason === 'string' && value.reason.trim() === r.reason;
     return fieldsOf(value, reasonSaid ? [...covered, 'reason'] : covered);

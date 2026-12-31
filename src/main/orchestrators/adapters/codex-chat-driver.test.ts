@@ -370,6 +370,24 @@ describe('CodexChatDriver', () => {
     await session.close();
   });
 
+  it.each(['thread/start', 'thread/resume'] as const)('sends the isolation overrides in %s alongside explicit MCPs', async (method) => {
+    const { session } = await startSession({
+      ...(method === 'thread/resume' && { resumeNativeSessionId: fx.THREAD_ID }),
+      codexMcpIsolation: { disabledFeatures: ['apps', 'plugins'], disabledServers: { personal: { enabled: false }, playwright: { enabled: false, command: '' } } },
+      mcpServers: { ologs: { command: 'node', args: ['ologs.js'] } },
+    });
+    expect(server.requests(method)[0].params).toMatchObject({
+      config: {
+        features: { apps: false, plugins: false },
+        mcp_servers: {
+          personal: { enabled: false }, playwright: { enabled: false, command: '' },
+          ologs: { command: 'node', args: ['ologs.js'] },
+        },
+      },
+    });
+    await session.close();
+  });
+
   it('sends no MCP config when there are no servers', async () => {
     await startSession();
     expect(server.requests('thread/start')[0].params).not.toHaveProperty('config');

@@ -795,6 +795,7 @@ describe('previewManagedSetup', () => {
       { key: 'contextWindow', label: 'Context (saved)', value: 'CLI default' },
       // Saved before #2761, with the old mode at its default (skip-all).
       { key: 'access', label: 'Access', value: 'Full access' },
+      { key: 'isolateMcps', label: 'Isolate MCPs', value: 'On' },
       { key: 'orchestration', label: 'Orchestration', value: 'Can start helpers' },
       { key: 'helpers', label: 'Helpers', value: 'Up to 3 at once, Smart routing, no approvals' },
       { key: 'helperTemplate', label: 'Helper template', value: 'Helper' },
@@ -990,7 +991,9 @@ describe('quickLaunchFor (D25)', () => {
       const withFlags = await user(() => quickLaunchFor(project, project, 'q1', { id: template.id, agentName: 'q' }, flags));
       expect(Object.keys(withFlags.servers)).toEqual(['workiq']);
       vi.mocked(appLog).mockClear();
-      const without = await user(() => quickLaunchFor(project, project, 'q2', { id: template.id, agentName: 'q' }, provider()));
+      const claude = await user(() => quickLaunchFor(project, project, 'q2', { id: template.id, agentName: 'q' }, provider()));
+      expect(claude).toMatchObject({ isolateMcps: true, servers: { workiq: { command: 'npx' } } });
+      const without = await user(() => quickLaunchFor(project, project, 'q3', { id: template.id, agentName: 'q' }, { ...provider(), id: 'other-cli' }));
       expect(without.servers).toEqual({});
       expect(appLog).toHaveBeenCalledWith('core:managed', 'warn', expect.stringContaining('not delivered'), expect.objectContaining({ meta: expect.objectContaining({ mcpServers: 1 }) }));
     } finally {
@@ -1034,11 +1037,17 @@ describe('rootFileExcludes (D16, D97)', () => {
     expect(ignored(wt, path.join('pkg', '.mcp.json'))).toBe(false);
   });
 
-  it('uses Copilot\'s paths in its config folder, and has no local settings for it', async () => {
+  it('excludes only Copilot\'s delivered instructions and preserves its existing workspace MCP config', async () => {
     const wt = agent.worktreePath!;
     git(wt, 'init', '-q');
     const copilot = provider({ configDir: '.github', legacyInstructionsFile: 'copilot-instructions.md', mcpConfigFile: '.github/mcp.json' }, 'copilot-cli');
-    expect(await rootFileExcludes(wt, copilot)).toEqual(['/.github/copilot-instructions.md', '/.github/mcp.json']);
+    expect(await rootFileExcludes(wt, copilot)).toEqual(['/.github/copilot-instructions.md']);
+    const file = path.join(wt, '.github', 'mcp.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const config = '{ /* workspace-owned */ "mcpServers": { "docs": { "command": "fixture" }, }, }\n';
+    fs.writeFileSync(file, config);
+    await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: copilot }));
+    expect(fs.readFileSync(file, 'utf8')).toBe(config);
   });
 
   it('lists no MCP file for a TOML CLI, which gets its servers as launch flags', async () => {

@@ -42,6 +42,7 @@ function selected(agentId: string, running: boolean) {
     if (launch !== undefined && (!launch || typeof launch !== 'object' || Array.isArray(launch))) invalid();
     if (launch && (![launch.model, launch.effort, launch.access].every((value) => text(value, true))
       || launch.contextWindow !== undefined && !text(launch.contextWindow, true)
+      || launch.isolateMcps !== undefined && typeof launch.isolateMcps !== 'boolean'
       || launch.freeAgentMode !== null && typeof launch.freeAgentMode !== 'boolean'
       || launch.sandbox !== undefined && !text(launch.sandbox) || launch.approvalPolicy !== undefined && !text(launch.approvalPolicy))) invalid();
     // Explicit allowlist: never copy source.snapshot, provider config, env, or unknown fields.
@@ -49,6 +50,7 @@ function selected(agentId: string, running: boolean) {
       ...(source.orchestrator !== undefined && { orchestrator: source.orchestrator }),
       ...(source.deliveredSkillIds !== undefined && { deliveredSkillIds: [...source.deliveredSkillIds] }),
       ...(launch && { launch: { ...(launch.contextWindow !== undefined && { contextWindow: launch.contextWindow }), model: launch.model, effort: launch.effort, access: launch.access, freeAgentMode: launch.freeAgentMode,
+        ...(launch.isolateMcps !== undefined && { isolateMcps: launch.isolateMcps }),
         ...(launch.sandbox !== undefined && { sandbox: launch.sandbox }), ...(launch.approvalPolicy !== undefined && { approvalPolicy: launch.approvalPolicy }) } }) };
   }
   if (failed !== undefined && typeof failed !== 'string') invalid();
@@ -74,7 +76,10 @@ function receiptFor(agentId: string, running: boolean, currentRunning: () => boo
     if (currentRunning() !== running) return false;
     const now = selected(agentId, running);
     return now.signature === expected.signature && now.recordIdentity === expected.recordIdentity && now.problemIdentity === expected.problemIdentity;
-  } catch { return false; } } };
+  } catch {
+    // telemetry-exempt: the display receipt is stale; the caller discards it.
+    return false;
+  } } };
 }
 
 export function readSelectedDeliveryForDisplay(agentId: string, running: boolean, currentRunning: () => boolean) {

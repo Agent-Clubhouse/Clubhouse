@@ -152,6 +152,7 @@ export const mockBuildClubhouseMcpDef = vi.fn((port: number) => ({
 }));
 vi.mock('../clubhouse-mcp/injection', () => ({
   injectClubhouseMcp: (...args: unknown[]) => mockInjectClubhouseMcp(...args),
+  writeStrictClaudeMcpConfig: vi.fn(async () => {}),
   buildClubhouseMcpDef: (...args: Parameters<typeof mockBuildClubhouseMcpDef>) => mockBuildClubhouseMcpDef(...args),
   CLUBHOUSE_NONCE_ENV: 'CLUBHOUSE_HOOK_NONCE',
 }));

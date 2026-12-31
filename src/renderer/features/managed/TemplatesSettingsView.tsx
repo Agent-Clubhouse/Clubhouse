@@ -22,7 +22,7 @@ import { reportChromeActionFailed, type ChromeAction } from '../../chrome/teleme
 import { useBusy } from '../../hooks/useSaving';
 import { changedLine } from './attribution';
 import {
-  EffortSelect, HelperSelectionHelp, HELPER_TEMPLATE_HELP, HelperSelectionSelect, HelperTemplateSelect, IDLE_SLEEP_HELP, IdleSleepSelect,
+  EffortSelect, HelperSelectionHelp, HELPER_TEMPLATE_HELP, HelperSelectionSelect, HelperTemplateSelect, IDLE_SLEEP_HELP, IdleSleepSelect, IsolateMcpsField,
   effortHelp, useModelEfforts,
 } from './settings-fields';
 import { AccessSelect, ControlSelect, DISPATCHER_HELP } from '../agents/helpers/OrchestrationFields';
@@ -277,6 +277,7 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
             ))}
           </select>
         </SettingsField>
+        <IsolateMcpsField value={settings.isolateMcps} onChange={(isolateMcps) => setSetting({ isolateMcps })} disabled={busy} />
         <ExecutionPolicyFields value={settings} provider={cli || undefined} onChange={(patch) => setSetting({
           ...('sandbox' in patch && { sandbox: patch.sandbox ?? undefined }),
           ...('approvalPolicy' in patch && { approvalPolicy: patch.approvalPolicy ?? undefined }),

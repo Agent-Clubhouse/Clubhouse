@@ -35,7 +35,8 @@ import { launchAccessFor, providerAccessLevel, resolveHelperAccess, type AgentLa
 // Mock config-pipeline
 const mockSnapshotFile = vi.fn();
 const mockRestoreForAgent = vi.fn();
-const mockGetHooksConfigPath = vi.fn(() => '/project/.claude/settings.local.json');
+const claudeHooksPath = (...args: unknown[]) => path.join(typeof args[1] === 'string' ? args[1] : '/project', '.claude/settings.local.json');
+const mockGetHooksConfigPath = vi.fn(claudeHooksPath);
 const mockStripClubhouseHooksFromFile = vi.fn(async () => false);
 vi.mock('./config-pipeline', () => ({
   stripClubhouseHooksFromFile: (...args: unknown[]) => mockStripClubhouseHooksFromFile(...args),
@@ -106,13 +107,24 @@ vi.mock('fs/promises', async () => {
     // The real pty-manager's cwd check.
     realpath: async (p: string) => p,
     stat: async () => ({ isDirectory: () => true }),
+    // Isolation sees a readable root and no ambient inventory in this fixture.
+    lstat: async (file: string) => {
+      if (file === path.parse(file).root) return { isSymbolicLink: () => false, dev: 1n, ino: 1n, mtimeNs: 1n, ctimeNs: 1n };
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    },
     readFile: (...args: unknown[]) => mockReadFile(...args),
     writeFile: (...args: Parameters<typeof mockWriteFile>) => mockWriteFile(...args),
     rename: (...args: Parameters<typeof mockRename>) => mockRename(...args),
   });
 });
 
-const { mockProvider, mockCodexProvider, mockCopilotProvider, mockClaudeConventions, mockCodexConventions } = launchProviders({});
+const { mockProvider: claudeProvider, mockCodexProvider, mockCopilotProvider, mockClaudeConventions, mockCodexConventions } = launchProviders({});
+const mockProvider: typeof claudeProvider & { buildHeadlessCommand?: unknown } = claudeProvider;
+type MockCapabilityProvider = Pick<OrchestratorProvider, 'getCapabilities'> & {
+  writeHooksConfig?: unknown;
+  buildHeadlessCommand?: unknown;
+  listSessions?: unknown;
+};
 
 // Mocks for the MCP bridge/injection path exercised when mcpPort > 0.
 // Default to the real module's "not started" rejection so existing tests
@@ -132,9 +144,9 @@ vi.mock('../orchestrators', () => ({
     return undefined;
   }),
   getAllProviders: vi.fn(() => [mockProvider, mockCodexProvider]),
-  isHookCapable: vi.fn((p: any) => p.getCapabilities().hooks && typeof p.writeHooksConfig === 'function'),
-  isHeadlessCapable: vi.fn((p: any) => p.getCapabilities().headless && typeof p.buildHeadlessCommand === 'function'),
-  isSessionCapable: vi.fn((p: any) => p.getCapabilities().sessionResume && typeof p.listSessions === 'function'),
+  isHookCapable: vi.fn((p: MockCapabilityProvider) => p.getCapabilities().hooks && typeof p.writeHooksConfig === 'function'),
+  isHeadlessCapable: vi.fn((p: MockCapabilityProvider) => p.getCapabilities().headless && typeof p.buildHeadlessCommand === 'function'),
+  isSessionCapable: vi.fn((p: MockCapabilityProvider) => p.getCapabilities().sessionResume && typeof p.listSessions === 'function'),
 }));
 
 // Per-orchestrator hook server gating. Defaults to enabled so existing
@@ -1491,7 +1503,7 @@ describe('agent-system', () => {
         owner: { kind: 'action', actionId: 'review' }, chain: ['review'],
       }]);
 
-      delete (mockProvider as any).buildHeadlessCommand;
+      delete mockProvider.buildHeadlessCommand;
     });
 
     it.each([
@@ -1504,7 +1516,7 @@ describe('agent-system', () => {
       mockProvider.buildHeadlessCommand = vi.fn(() => Promise.resolve(null)) as never;
       await spawnAgent({ agentId: 'hq', projectPath: '/project', cwd: '/project', kind: 'quick', mission: 'm', ...(access && { access }) }).catch(() => {});
       expect(mockProvider.buildHeadlessCommand).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: mode }));
-      delete (mockProvider as any).buildHeadlessCommand;
+      delete mockProvider.buildHeadlessCommand;
       untrackAgent('hq');
     });
 
@@ -1519,7 +1531,7 @@ describe('agent-system', () => {
       const opts = buildHeadless.mock.calls.at(-1)![0];
       if (off) expect(opts).toMatchObject({ noNativeSubagents: true });
       else expect(opts).not.toHaveProperty('noNativeSubagents');
-      delete (mockProvider as any).buildHeadlessCommand;
+      delete mockProvider.buildHeadlessCommand;
       untrackAgent('hq');
     });
 
@@ -1537,7 +1549,7 @@ describe('agent-system', () => {
       expect(mockProvider.buildHeadlessCommand).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: 'skip-all' }));
       expect(mockHeadlessSpawn).toHaveBeenCalled();
       expect(mockPtySpawn).not.toHaveBeenCalled();
-      delete (mockProvider as any).buildHeadlessCommand;
+      delete mockProvider.buildHeadlessCommand;
       untrackAgent('unattended');
     });
 
@@ -1549,7 +1561,7 @@ describe('agent-system', () => {
       ).rejects.toThrow('Claude Code can’t run without a window, so this quick agent can’t start unattended.');
       expect(mockPtySpawn).not.toHaveBeenCalled();
       expect(getAgentProjectPath('unattended')).toBeUndefined();
-      delete (mockProvider as any).buildHeadlessCommand;
+      delete mockProvider.buildHeadlessCommand;
     });
 
     it('propagates the original error after cleanup on spawn failure', async () => {
@@ -1616,7 +1628,7 @@ describe('agent-system', () => {
         env: {},
         outputKind: 'stream-json' as const,
       }));
-      (mockProvider as any).buildHeadlessCommand = mockBuildHeadlessCommand;
+      mockProvider.buildHeadlessCommand = mockBuildHeadlessCommand;
       try {
         await spawnAgent({
           agentId: 'agent-1',
@@ -1627,7 +1639,7 @@ describe('agent-system', () => {
         });
         expect(mockBroadcastToAllWindows).toHaveBeenCalledWith('agent:agent-awoke', 'agent-1');
       } finally {
-        delete (mockProvider as any).buildHeadlessCommand;
+        delete mockProvider.buildHeadlessCommand;
       }
     });
   });
@@ -1771,7 +1783,7 @@ describe('agent-system', () => {
         codex.getCapabilities = caps;
         delete codex.writeHooksConfig;
         delete codex.buildHookArgs;
-        mockGetHooksConfigPath.mockReturnValue('/project/.claude/settings.local.json');
+        mockGetHooksConfigPath.mockImplementation(claudeHooksPath);
       }
       expect(buildHookArgs).toHaveBeenCalledWith('http://127.0.0.1:12345/hook');
       // Older entries are stripped once per start, before the runtime is chosen.
@@ -1806,11 +1818,12 @@ describe('agent-system', () => {
         delete codex.buildHookArgs;
         delete codex.buildHeadlessCommand;
         mockIsHookServerEnabled.mockReturnValue(true);
-        mockGetHooksConfigPath.mockReturnValue('/project/.claude/settings.local.json');
+        mockGetHooksConfigPath.mockImplementation(claudeHooksPath);
         untrackAgent('agent-1');
       }
       expect(mockStripLegacyClubhouseBridgeToml).toHaveBeenCalledWith('/project', mockCodexProvider.conventions);
-      expect(mockStripClubhouseHooksFromFile).toHaveBeenCalledWith('/project/.codex/hooks.json');
+      expect(mockStripClubhouseHooksFromFile).toHaveBeenCalledWith('/project/.codex/hooks.json',
+        ...(mode === 'headless' ? [{ workspace: '/project' }] : []));
       // Before the runtime is chosen, so a chat start gets it too.
       if (mode === 'chat') {
         expect(mockTryStartChatAgent).toHaveBeenCalled();
@@ -2045,7 +2058,7 @@ describe('agent-system', () => {
 
     it('Claude: the bridge goes in the folder\'s MCP config, snapshotted first and restored on exit', async () => {
       await withHeadless(mockProvider as unknown as HeadlessMock, undefined, '/usr/local/bin/claude');
-      expect(mockSnapshotFile).toHaveBeenCalledWith('quick-1', path.join('/project/parent-wt', '.mcp.json'));
+      expect(mockSnapshotFile).toHaveBeenCalledWith('quick-1', path.join('/project/parent-wt', '.mcp.json'), '/project/parent-wt');
       expect(mockInjectClubhouseMcp).toHaveBeenCalledWith('/project/parent-wt', 'quick-1', 23456, mockClaudeConventions);
       expect(mockSnapshotFile.mock.invocationCallOrder[0]).toBeLessThan(mockInjectClubhouseMcp.mock.invocationCallOrder[0]);
       expect(mockHeadlessSpawn.mock.calls.at(-1)![3]).toEqual(['-p', 'mission']);
@@ -2059,7 +2072,7 @@ describe('agent-system', () => {
       let release!: () => void;
       mockSnapshotFile.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
       const started = withHeadless(mockProvider as unknown as HeadlessMock, undefined, '/usr/local/bin/claude');
-      await vi.waitFor(() => expect(mockSnapshotFile).toHaveBeenCalledWith('quick-1', path.join('/project/parent-wt', '.mcp.json')));
+      await vi.waitFor(() => expect(mockSnapshotFile).toHaveBeenCalledWith('quick-1', path.join('/project/parent-wt', '.mcp.json'), '/project/parent-wt'));
       // The snapshot is still pending: nothing may be written into the folder yet.
       for (let turn = 0; turn < 20; turn++) await Promise.resolve();
       expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
@@ -2405,7 +2418,7 @@ describe('agent-system', () => {
       expect(mockHeadlessKill).toHaveBeenCalledWith('test-headless');
       expect(mockPtyGracefulKill).not.toHaveBeenCalled();
 
-      delete (mockProvider as any).buildHeadlessCommand;
+      delete mockProvider.buildHeadlessCommand;
     });
 
     it('does not reject when gracefulKill throws (process already dead)', async () => {
@@ -2559,7 +2572,7 @@ describe('agent-system', () => {
     });
 
     it('does not reject for unknown orchestrator', async () => {
-      await expect(killAgent('agent-1', '/project', 'nonexistent' as any)).resolves.toBeUndefined();
+      await expect(killAgent('agent-1', '/project', 'nonexistent' as never)).resolves.toBeUndefined();
     });
   });
 
@@ -3593,7 +3606,7 @@ describe('agent-system', () => {
         kind: 'durable',
       });
 
-      expect(mockSnapshotFile).toHaveBeenCalledWith('agent-1', '/project/.claude/settings.local.json');
+      expect(mockSnapshotFile).toHaveBeenCalledWith('agent-1', path.join('/project', '.claude', 'settings.local.json'));
       expect(callOrder.filter((c) => c !== 'snapshot-mcp')).toEqual(['snapshot', 'writeHooks']);
     });
 
@@ -3795,7 +3808,7 @@ describe('agent-system', () => {
     });
 
     afterEach(() => {
-      delete (mockProvider as any).buildHeadlessCommand;
+      delete mockProvider.buildHeadlessCommand;
     });
 
     it('spawns via headless-manager when mode is headless and kind is quick', async () => {
@@ -3871,7 +3884,7 @@ describe('agent-system', () => {
     });
 
     it('falls back to PTY when provider lacks buildHeadlessCommand', async () => {
-      delete (mockProvider as any).buildHeadlessCommand;
+      delete mockProvider.buildHeadlessCommand;
 
       await spawnAgent({
         agentId: 'test-headless',
@@ -4185,6 +4198,7 @@ describe('agent-system', () => {
       } finally { Object.defineProperty(process, 'platform', platform); }
     });
     it('delivers a managed setup before the start', async () => {
+      mockMcpWaitReady.mockResolvedValueOnce(23456);
       mockDeliverForSpawn.mockClear();
       const config = {
         id: 'agent-1', name: 'agent-1', worktreePath: '/project/.clubhouse/agents/agent-1',
@@ -4196,6 +4210,7 @@ describe('agent-system', () => {
     });
 
     it('keeps starting when delivery fails, and says why', async () => {
+      mockMcpWaitReady.mockResolvedValueOnce(23456);
       mockDeliverForSpawn.mockRejectedValueOnce(new Error('disk full'));
       mockGetDurableConfig.mockReturnValue({
         id: 'agent-1', name: 'agent-1', worktreePath: '/project/.clubhouse/agents/agent-1',
@@ -4233,6 +4248,7 @@ describe('agent-system', () => {
     });
 
     it('still starts after a delivery error that is not a refusal', async () => {
+      mockMcpWaitReady.mockResolvedValueOnce(23456);
       mockDeliverForSpawn.mockRejectedValueOnce(Object.assign(new Error('EACCES'), { code: 'antigravity_instructions_too_large' }));
       mockPtySpawn.mockClear();
       mockGetDurableConfig.mockReturnValue({
@@ -4251,6 +4267,7 @@ describe('agent-system', () => {
       expect(mockDeliverForSpawn).not.toHaveBeenCalled();
 
       // Switch to managed saves a setup on the config and leaves the rest as it was.
+      mockMcpWaitReady.mockResolvedValueOnce(23456);
       mockGetDurableConfig.mockReturnValue({ ...legacy, managed: { version: 1, blocks: ['agent-1-notes'], skills: [], mcps: [] } });
       await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' });
       expect(mockDeliverForSpawn).toHaveBeenCalledTimes(1);
@@ -4292,7 +4309,7 @@ describe('agent-system', () => {
       expect(mockPtyGracefulKill).not.toHaveBeenCalled();
 
       // Clean up
-      delete (mockProvider as any).buildHeadlessCommand;
+      delete mockProvider.buildHeadlessCommand;
     });
 
     it('kills headless agent detected by headless-manager.isHeadless', async () => {
@@ -4331,7 +4348,7 @@ describe('agent-system', () => {
       expect(getAgentOrchestrator('test-headless')).toBeUndefined();
 
       // Clean up
-      delete (mockProvider as any).buildHeadlessCommand;
+      delete mockProvider.buildHeadlessCommand;
     });
 
     it('does not reject when headless kill throws', async () => {
@@ -4370,7 +4387,7 @@ describe('agent-system', () => {
       expect(getAgentOrchestrator('test-headless')).toBeUndefined();
 
       // Clean up
-      delete (mockProvider as any).buildHeadlessCommand;
+      delete mockProvider.buildHeadlessCommand;
     });
   });
 
@@ -4665,7 +4682,7 @@ describe('agent-system', () => {
       expect(warnCall).toBeDefined();
       expect(warnCall![2]).toContain('not available on PATH');
 
-      delete (mockProvider as any).buildHeadlessCommand;
+      delete mockProvider.buildHeadlessCommand;
     });
 
     it('passes mcpConfigs to applyLaunchWrapper (PTY)', async () => {

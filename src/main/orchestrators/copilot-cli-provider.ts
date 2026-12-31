@@ -2,6 +2,7 @@ import { protectedMandatoryHandlers } from './managed-hook-contract';
 import { tel } from '../telemetry/facade';
 import { assertRemoteManagementAuthority } from '../services/remote-management-authority';
 import { readCopilotHooksConfig } from './copilot-hooks-config';
+import { assertWorkspaceConfigPath } from '../services/workspace-config-path';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
@@ -233,11 +234,8 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
   // ── MCP CLI injection ──────────────────────────────────────────────────
 
   /**
-   * Copilot CLI reads MCP config from ~/.copilot/mcp-config.json, not from a
-   * project-level file — a `.github/mcp.json` in the repo is never read
-   * (verified: `copilot mcp list` in such a repo reports none configured).
-   * `--additional-mcp-config` augments the user-level config for this session
-   * only, without modifying it.
+   * Deliver the Clubhouse bridge and selected servers for this session with
+   * `--additional-mcp-config`. Copilot owns discovery of user and project config.
    */
   buildMcpArgs(servers: Record<string, McpServerDef>): string[] {
     if (Object.keys(servers).length === 0) return [];
@@ -259,12 +257,11 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
       ...quickHooks(['sessionStart', 'sessionEnd', 'userPromptSubmitted']),
     };
 
-    const githubDir = path.join(cwd, '.github');
-    const hooksDir = path.join(githubDir, 'hooks');
-    assertRemoteManagementAuthority();
-    await fsp.mkdir(hooksDir, { recursive: true });
-
+    const hooksDir = path.join(cwd, '.github', 'hooks');
     const settingsPath = path.join(hooksDir, 'hooks.json');
+    assertRemoteManagementAuthority();
+    assertWorkspaceConfigPath(cwd, settingsPath);
+    await fsp.mkdir(hooksDir, { recursive: true });
 
     const existing = await readCopilotHooksConfig(cwd) ?? { version: 1, hooks: {} };
 
@@ -272,6 +269,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
     const merged = { ...existing, hooks: mergedHooks };
     if (!isDeepStrictEqual(existing, merged)) {
       assertRemoteManagementAuthority();
+      assertWorkspaceConfigPath(cwd, settingsPath);
       await fsp.writeFile(settingsPath, JSON.stringify(merged, null, 2), 'utf-8');
     }
   }

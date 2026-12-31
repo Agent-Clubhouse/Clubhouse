@@ -15,10 +15,12 @@ import { isAntigravityWorkspaceMcpPath, restoreAntigravityWorkspaceMcp } from '.
 import { isAntigravityHooksPath, removeAntigravityHooks } from '../orchestrators/antigravity/hooks';
 import { scrubClubhouseNonce, scrubClubhouseNonceToml, stripClubhouseMcp, stripClubhouseMcpToml } from './clubhouse-mcp/injection';
 import { serialQueue } from '../util/serial-queue';
+import { assertWorkspaceConfigPath, isCopilotWorkspaceMcpPath } from './workspace-config-path';
 
 /** Optional observer for a cleanup that needs manual repair; existing callers need no changes. */
 export interface ConfigCleanupOptions {
   onRepairRequired?: (message: string) => void;
+  workspace?: string;
 }
 
 function isCopilotHooksPath(file: string): boolean {
@@ -33,6 +35,7 @@ export async function removeEmptyCodexHooksDirectory(file: string): Promise<void
     assertRemoteManagementAuthority();
     await fsp.rmdir(path.dirname(file));
   } catch (err) {
+    // telemetry-exempt: an absent or occupied directory is expected; unexpected failures are logged.
     const code = (err as NodeJS.ErrnoException).code;
     if (code !== 'ENOENT' && code !== 'ENOTEMPTY' && code !== 'EEXIST') {
       logFailure('core:config-pipeline', 'Could not remove empty Codex config directory', err, { filePath: file });
@@ -55,17 +58,18 @@ function reportCopilotRepair(file: string, detail: string, options?: ConfigClean
   reportRepair('Copilot', 'Copilot hooks require manual repair', { file, detail, message }, options);
 }
 
-async function cleanupCopilotHooksFile(file: string, options?: ConfigCleanupOptions): Promise<boolean> {
+async function cleanupCopilotHooksFile(file: string, options?: ConfigCleanupOptions, checkPath?: () => void): Promise<boolean> {
   let contents: string;
   try { contents = await fsp.readFile(file, 'utf-8'); }
   catch (err) {
+    // telemetry-exempt: report unreadable hooks without logging the user contents.
     if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') reportCopilotRepair(file, 'could not read current contents; left unchanged', options);
     return false;
   }
   let current: unknown;
   try { current = JSON.parse(contents); }
   catch {
-    // Preserve the current bytes even if a known-good snapshot exists.
+    // telemetry-exempt: the repair notice reports invalid JSON without exposing contents.
     reportCopilotRepair(file, 'invalid JSON; left unchanged', options);
     return false;
   }
@@ -81,10 +85,11 @@ async function cleanupCopilotHooksFile(file: string, options?: ConfigCleanupOpti
   }
   try {
     assertRemoteManagementAuthority();
+    checkPath?.();
     await fsp.writeFile(file, JSON.stringify({ ...current, hooks }, null, 2), 'utf-8');
     return true;
   } catch {
-    // A write failure is not evidence of success or of unchanged bytes.
+    // telemetry-exempt: the repair notice reports the unconfirmed cleanup.
     reportCopilotRepair(file, 'cleanup write failed; inspect current contents', options);
     return false;
   }
@@ -96,6 +101,7 @@ interface FileSnapshot {
   readFailed: boolean;
   refCount: number;
   preserveIfUnchanged?: boolean;
+  workspace?: string;
 }
 
 /** Keyed by absolute file path */
@@ -132,9 +138,14 @@ async function snapshotKey(filePath: string): Promise<string> {
  * refCount counts the agents referencing the file: one restore releases an
  * agent, however many times it took the snapshot (a replaced run, #4354).
  */
-export function snapshotFile(agentId: string, filePath: string): Promise<void> {
+export function snapshotFile(agentId: string, filePath: string, workspace?: string): Promise<void> {
+  // Copilot gets explicit MCP delivery. Its workspace JSONC belongs to the user.
+  if (isCopilotWorkspaceMcpPath(filePath)) return Promise.resolve();
   return withMutex(async () => {
+    if (workspace) assertWorkspaceConfigPath(workspace, filePath);
     const absPath = await snapshotKey(filePath);
+    const checkedWorkspace = workspace && (absPath === path.resolve(filePath) ? workspace : await fsp.realpath(workspace));
+    if (checkedWorkspace) assertWorkspaceConfigPath(checkedWorkspace, absPath);
 
     if (!snapshots.has(absPath)) {
       let originalContent: string | null = null;
@@ -142,6 +153,7 @@ export function snapshotFile(agentId: string, filePath: string): Promise<void> {
       try {
         originalContent = await fsp.readFile(absPath, 'utf-8');
       } catch (err) {
+        // telemetry-exempt: a file missing at snapshot time is expected; unreadable files are logged.
         // Only ENOENT means there is no file yet (restore may then delete ours).
         if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
           readFailed = true;
@@ -157,6 +169,7 @@ export function snapshotFile(agentId: string, filePath: string): Promise<void> {
     }
 
     const snapshot = snapshots.get(absPath)!;
+    if (checkedWorkspace) snapshot.workspace = checkedWorkspace;
     let files = agentFiles.get(agentId);
     if (!files) {
       files = new Set();
@@ -186,8 +199,7 @@ export function restoreForAgent(agentId: string, options?: ConfigCleanupOptions)
       snapshot.refCount--;
       if (snapshot.refCount <= 0) {
         snapshots.delete(absPath);
-        await restoreSnapshot(absPath, snapshot, options);
-        await removeEmptyCodexHooksDirectory(absPath);
+        await restoreConfigFile(absPath, snapshot, options);
       }
     }
   }));
@@ -199,8 +211,7 @@ export function restoreForAgent(agentId: string, options?: ConfigCleanupOptions)
 export function restoreAll(options?: ConfigCleanupOptions): Promise<void> {
   return outsideRemoteManagementCall(() => withMutex(async () => {
     for (const [absPath, snapshot] of snapshots) {
-      await restoreSnapshot(absPath, snapshot, options);
-      await removeEmptyCodexHooksDirectory(absPath);
+      await restoreConfigFile(absPath, snapshot, options);
     }
     snapshots.clear();
     agentFiles.clear();
@@ -306,9 +317,13 @@ export function stripClubhouseHooks(settings: Record<string, unknown>): Record<s
 export function stripClubhouseHooksFromFile(filePath: string, options?: ConfigCleanupOptions): Promise<boolean> {
   return withMutex(async () => {
     const absPath = path.resolve(filePath);
-    if (isCopilotHooksPath(absPath)) return cleanupCopilotHooksFile(absPath, options);
+    const workspace = options?.workspace;
+    const checkPath = workspace ? () => assertWorkspaceConfigPath(workspace, absPath) : undefined;
+    checkPath?.();
+    if (isCopilotHooksPath(absPath)) return cleanupCopilotHooksFile(absPath, options, checkPath);
     if (isAntigravityHooksPath(absPath)) return restoreAntigravityFile(absPath, options);
     if (!(await pathExists(absPath))) {
+      checkPath?.();
       await removeEmptyCodexHooksDirectory(absPath);
       return false;
     }
@@ -317,6 +332,7 @@ export function stripClubhouseHooksFromFile(filePath: string, options?: ConfigCl
     try {
       current = JSON.parse(await fsp.readFile(absPath, 'utf-8'));
     } catch {
+      // telemetry-exempt: inaccessible or invalid hooks are left untouched.
       return false; // unreadable / not valid JSON — leave it untouched
     }
     if (!isRecord(current) || !current.hooks || typeof current.hooks !== 'object') return false;
@@ -325,8 +341,10 @@ export function stripClubhouseHooksFromFile(filePath: string, options?: ConfigCl
     const cleaned = stripClubhouseHooks(current);
     try {
       assertRemoteManagementAuthority();
+      checkPath?.();
       if (Object.keys(cleaned).length === 0) {
         await fsp.unlink(absPath);
+        checkPath?.();
         await removeEmptyCodexHooksDirectory(absPath);
         appLog('core:config-pipeline', 'info', 'Stripped Clubhouse hooks from stopped agent (deleted, no remaining settings)', {
           meta: { filePath: absPath },
@@ -339,6 +357,7 @@ export function stripClubhouseHooksFromFile(filePath: string, options?: ConfigCl
       }
       return true;
     } catch (err) {
+      // telemetry-exempt: the operation's failure is already recorded in the app log below.
       appLog('core:config-pipeline', 'error', 'Failed to strip hooks from stopped agent config', {
         meta: { filePath: absPath, error: errorText(err) },
       });
@@ -352,7 +371,21 @@ function isTomlFile(filePath: string): boolean {
   return filePath.endsWith('.toml');
 }
 
-async function restoreSnapshot(absPath: string, snapshot: FileSnapshot, options?: ConfigCleanupOptions): Promise<void> {
+async function restoreConfigFile(absPath: string, snapshot: FileSnapshot, options?: ConfigCleanupOptions): Promise<void> {
+  const { workspace } = snapshot;
+  const checkPath = workspace ? () => assertWorkspaceConfigPath(workspace, absPath) : undefined;
+  try {
+    checkPath?.();
+    await restoreSnapshot(absPath, snapshot, options, checkPath);
+    checkPath?.();
+    await removeEmptyCodexHooksDirectory(absPath);
+  } catch (error) {
+    // telemetry-exempt: the refusal is recorded without attempting cleanup on the unsafe path.
+    logFailure('core:config-pipeline', 'Could not safely release workspace config', error, { filePath: absPath });
+  }
+}
+
+async function restoreSnapshot(absPath: string, snapshot: FileSnapshot, options?: ConfigCleanupOptions, checkPath?: () => void): Promise<void> {
   if (snapshot.preserveIfUnchanged) {
     if (snapshot.originalContent === null) return;
     try {
@@ -375,7 +408,7 @@ async function restoreSnapshot(absPath: string, snapshot: FileSnapshot, options?
   }
   // Keep Copilot out of generic corrupt-file unlink/snapshot-fallback recovery.
   if (isCopilotHooksPath(absPath)) {
-    await cleanupCopilotHooksFile(absPath, options);
+    await cleanupCopilotHooksFile(absPath, options, checkPath);
     return;
   }
   // Both restores work from the current bytes only. A read, write or delete
@@ -386,11 +419,12 @@ async function restoreSnapshot(absPath: string, snapshot: FileSnapshot, options?
     // A file we created may hold settings written since, so it is cleaned, not just deleted.
     if (!existed && !(await pathExists(absPath))) return;
     if (isTomlFile(absPath)) {
-      await restoreTomlSnapshot(absPath, existed);
+      await restoreTomlSnapshot(absPath, existed, checkPath);
     } else {
-      await restoreJsonSnapshot(absPath, existed);
+      await restoreJsonSnapshot(absPath, existed, checkPath);
     }
   } catch (err) {
+    // telemetry-exempt: the warning includes the restore-failure telemetry event.
     appLog('core:config-pipeline', 'warn', `Failed to restore`, {
       meta: { filePath: absPath, error: errorText(err) },
       telemetry: { event: 'clubhouse.config.restore_failed', attrs: [ATTR.configFormat(isTomlFile(absPath) ? 'toml' : 'json')] },
@@ -402,7 +436,13 @@ async function restoreSnapshot(absPath: string, snapshot: FileSnapshot, options?
 const readIfPresent = (absPath: string): Promise<string | null> => orIfMissing(fsp.readFile(absPath, 'utf-8'), null);
 
 /** Atomic, and written to a symlink's target so a linked config stays linked. */
-async function writeRestored(absPath: string, body: string): Promise<void> {
+async function writeRestored(absPath: string, body: string, checkPath?: () => void): Promise<void> {
+  if (checkPath) {
+    const check = () => { assertRemoteManagementAuthority(); checkPath(); };
+    check();
+    await replaceFile(absPath, body, undefined, { prepare: async () => check(), check });
+    return;
+  }
   const target = await fsp.realpath(absPath);
   assertRemoteManagementAuthority();
   await replaceFile(target, body, undefined);
@@ -430,7 +470,7 @@ async function restoreAntigravityFile(file: string, options?: ConfigCleanupOptio
   return false;
 }
 
-async function restoreJsonSnapshot(absPath: string, existed: boolean): Promise<void> {
+async function restoreJsonSnapshot(absPath: string, existed: boolean, checkPath?: () => void): Promise<void> {
   const text = await readIfPresent(absPath);
   if (text === null) return;
   let current: unknown;
@@ -454,16 +494,17 @@ async function restoreJsonSnapshot(absPath: string, existed: boolean): Promise<v
     }
     if (Object.keys(cleaned).length === 0) {
       assertRemoteManagementAuthority();
+      checkPath?.();
       await fsp.unlink(absPath);
       appLog('core:config-pipeline', 'info', `Restored (deleted, no remaining settings)`, { meta: { filePath: absPath } });
       return;
     }
   }
-  await writeRestored(absPath, JSON.stringify(cleaned, null, 2));
+  await writeRestored(absPath, JSON.stringify(cleaned, null, 2), checkPath);
   appLog('core:config-pipeline', 'info', `Restored (stripped Clubhouse entries)`, { meta: { filePath: absPath } });
 }
 
-async function restoreTomlSnapshot(absPath: string, existed: boolean): Promise<void> {
+async function restoreTomlSnapshot(absPath: string, existed: boolean, checkPath?: () => void): Promise<void> {
   const current = await readIfPresent(absPath);
   if (current === null) return;
   let cleaned = scrubClubhouseNonceToml(stripClubhouseMcpToml(current));
@@ -471,13 +512,14 @@ async function restoreTomlSnapshot(absPath: string, existed: boolean): Promise<v
     cleaned = cleaned.trim();
     if (cleaned.length === 0) {
       assertRemoteManagementAuthority();
+      checkPath?.();
       await fsp.unlink(absPath);
       appLog('core:config-pipeline', 'info', `Restored TOML (deleted, no remaining config)`, { meta: { filePath: absPath } });
       return;
     }
     cleaned += '\n';
   }
-  await writeRestored(absPath, cleaned);
+  await writeRestored(absPath, cleaned, checkPath);
   appLog('core:config-pipeline', 'info', `Restored TOML (stripped Clubhouse MCP)`, { meta: { filePath: absPath } });
 }
 

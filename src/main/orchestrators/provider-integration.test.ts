@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as path from 'path';
 import * as os from 'os';
 
-vi.mock('fs', () => ({
+vi.mock('fs', async (original) => ({
+  ...await original<typeof import('fs')>(),
   existsSync: vi.fn(() => false),
   readFileSync: vi.fn(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }),
   writeFileSync: vi.fn(),
@@ -565,7 +566,7 @@ describe('Provider integration tests', () => {
 
     it('CodexCli: implements HookCapable (writeHooksConfig)', () => {
       const provider = new CodexCliProvider();
-      expect(typeof (provider as any).writeHooksConfig).toBe('function');
+      expect(typeof provider.writeHooksConfig).toBe('function');
     });
 
     it('CodexCli: implements buildMcpArgs for CLI-arg MCP injection', () => {
@@ -680,7 +681,7 @@ describe('Provider integration tests', () => {
 
     it('CodexCli: implements HookCapable (parseHookEvent)', () => {
       const provider = new CodexCliProvider();
-      expect(typeof (provider as any).parseHookEvent).toBe('function');
+      expect(typeof provider.parseHookEvent).toBe('function');
       const event = provider.parseHookEvent({
         hook_event_name: 'PreToolUse',
         tool_name: 'shell',
@@ -765,12 +766,12 @@ describe('Provider integration tests', () => {
     });
 
     it('all providers return an object with all required keys', () => {
-      const requiredKeys = ['headless', 'structuredOutput', 'hooks', 'sessionResume', 'supportsPositionalMission', 'supportsAutoResumeAfterUpdate', 'permissions'];
+      const requiredKeys = ['headless', 'structuredOutput', 'hooks', 'sessionResume', 'supportsPositionalMission', 'supportsAutoResumeAfterUpdate', 'permissions'] as const;
       const providers = [new ClaudeCodeProvider(), new CopilotCliProvider(), new CodexCliProvider()];
       for (const p of providers) {
         const caps = p.getCapabilities();
         for (const key of requiredKeys) {
-          expect(typeof (caps as any)[key]).toBe('boolean');
+          expect(typeof caps[key]).toBe('boolean');
         }
       }
     });
@@ -1075,10 +1076,10 @@ describe('Provider integration tests', () => {
       const provider = new CodexCliProvider();
       // Codex runs --version check, so mock execFile to succeed
       vi.mocked(execFile).mockImplementation(
-        (_cmd: string, _args: string[], _opts: any, cb?: any) => {
+        ((_cmd: string, _args: string[], _opts: unknown, cb?: (error: null, result: { stdout: string; stderr: string }) => void) => {
           if (cb) cb(null, { stdout: 'codex v1.0', stderr: '' });
-          return {} as any;
-        },
+          return {};
+        }) as typeof execFile,
       );
       const envOverride = { CODEX_HOME: path.join(os.tmpdir(), 'custom-codex-home') };
       const result = await provider.checkAvailability(envOverride);

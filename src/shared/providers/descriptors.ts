@@ -167,6 +167,8 @@ export interface ProviderDescriptor {
   /** Managed MCP servers are merged into a file that also holds the person's own,
    * rather than written over it. Absent means Clubhouse writes the file or passes launch flags. */
   managedMcpMergeModel?: 'shared_user_file';
+  /** The launch-time method the provider offers for installed and account MCPs. */
+  mcpIsolation?: 'strict_config' | 'feature_flags' | 'server_denylist' | 'unsupported';
   /** Managed delivery writes `claudeMdExcludes` to keep parent CLAUDE.md files unread. */
   usesClaudeGitExcludes?: true;
   /** The CLI reads AGENTS.md, so a start never strips an earlier managed block from it. */
@@ -197,6 +199,7 @@ const ALL_LEVELS: readonly PermissionLevel[] = ['plan', 'ask', 'auto_edit', 'aut
 
 const CLAUDE_CODE = {
   id: 'claude-code',
+  mcpIsolation: 'strict_config',
   displayName: 'Claude Code',
   shortName: 'Claude Code',
   cliLabel: 'Claude Code',
@@ -234,6 +237,7 @@ const CLAUDE_CODE = {
 
 const CODEX_CLI = {
   id: 'codex-cli',
+  mcpIsolation: 'feature_flags',
   displayName: 'Codex',
   shortName: 'Codex',
   cliLabel: 'Codex',
@@ -268,6 +272,7 @@ const CODEX_CLI = {
 
 const COPILOT_CLI = {
   id: 'copilot-cli',
+  mcpIsolation: 'server_denylist',
   displayName: 'GitHub Copilot',
   shortName: 'Copilot',
   cliLabel: 'Copilot CLI',
@@ -324,6 +329,7 @@ const ANTIGRAVITY_DOCS = 'https://antigravity.google/docs';
  */
 const ANTIGRAVITY_CLI = {
   id: ANTIGRAVITY_PROVIDER_ID,
+  mcpIsolation: 'unsupported',
   displayName: 'Antigravity CLI',
   shortName: 'Antigravity',
   cliLabel: 'Antigravity CLI',

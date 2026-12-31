@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
 
-vi.mock('fs', () => ({
+vi.mock('fs', async (original) => ({
+  ...await original<typeof import('fs')>(),
   existsSync: vi.fn(() => false),
   readFileSync: vi.fn(() => { throw new Error('ENOENT'); }),
   writeFileSync: vi.fn(),
@@ -94,13 +95,13 @@ describe('ClaudeCodeProvider', () => {
     it('passes shell option to execFile on Windows for .cmd compatibility', async () => {
       const { execFile } = await import('child_process');
       vi.mocked(execFile).mockImplementation(
-        (_cmd: any, _args: any, opts: any, cb: any) => {
+        (_cmd, _args, opts, cb) => {
           // Verify shell option matches platform
           if (process.platform === 'win32') {
             expect(opts.shell).toBe(true);
           }
-          cb(null, '{}', '');
-          return {} as any;
+          cb?.(null, '{}', '');
+          return {} as ReturnType<typeof execFile>;
         }
       );
       await provider.checkAvailability();
@@ -112,10 +113,10 @@ describe('ClaudeCodeProvider', () => {
       const mockEnv = { PATH: '/custom/path:/usr/bin', HOME: '/home/user' };
       vi.mocked(getShellEnvironment).mockReturnValue(mockEnv);
       vi.mocked(execFile).mockImplementation(
-        (_cmd: any, _args: any, opts: any, cb: any) => {
+        (_cmd, _args, opts, cb) => {
           expect(opts.env).toEqual(mockEnv);
-          cb(null, '{}', '');
-          return {} as any;
+          cb?.(null, '{}', '');
+          return {} as ReturnType<typeof execFile>;
         }
       );
       await provider.checkAvailability();

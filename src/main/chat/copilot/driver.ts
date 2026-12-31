@@ -1,3 +1,4 @@
+import type { ChatDriverProbeOptions } from '../../../shared/chat/runtime';
 import { deferred, pendingCall, withTimeout, type Deferred } from '../../services/timing';
 import { tel } from '../../telemetry/facade';
 import { LogRedactor } from '../../../shared/log-redaction';
@@ -464,6 +465,13 @@ export class CopilotSdkChatSession implements ChatDriverSession {
       },
       ...this.overrides,
     };
+    if (this.opts.copilotDisabledMcpServers) {
+      // CLI launch flags alone do not carry into every SDK session.
+      config.mcp = {
+        ...config.mcp,
+        disabledServers: [...new Set([...(config.mcp?.disabledServers ?? []), ...this.opts.copilotDisabledMcpServers])],
+      };
+    }
     const excluded = config.tools?.excludedTools;
     this.baseExcludedTools = !excluded ? [] : 'toArray' in excluded ? excluded.toArray() : [...excluded];
     const resumeId = this.opts.resumeNativeSessionId;
@@ -1585,13 +1593,16 @@ export class CopilotSdkChatDriver implements ChatDriver {
   }
 
   /** Connect and read status and login: no session, no prompt, no tokens. */
-  async probe(binaryPath: string, env?: Record<string, string>, opts?: { commandPrefix?: string }): Promise<ChatDriverProbe> {
+  async probe(binaryPath: string, env?: Record<string, string>, opts?: ChatDriverProbeOptions): Promise<ChatDriverProbe> {
     const timeoutMs = this.options.probeTimeoutMs ?? COPILOT_PROBE_TIMEOUT_MS;
     let server: CopilotServer | undefined;
     let client: CopilotClient | undefined;
     try {
       const startedAt = Date.now();
-      server = await launchCopilotServer({ binary: binaryPath, env, commandPrefix: opts?.commandPrefix, timeoutMs });
+      server = await launchCopilotServer({
+        binary: binaryPath, env, commandPrefix: opts?.commandPrefix, timeoutMs,
+        ...(opts?.isolation && { extraArgs: opts.isolation.extraArgs, cwd: opts.isolation.cwd }),
+      });
       const running = server;
       const handshake = (async () => {
         client = await connect(running);

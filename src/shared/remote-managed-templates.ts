@@ -23,7 +23,7 @@ export const isTemplateTarget = (v: unknown): v is TemplateTarget => isRecord(v)
 export const sameTemplateTarget = (a: TemplateTarget, b: TemplateTarget) => a.templateId === b.templateId;
 export const isTemplateDraft = (v: unknown): v is TemplateDraft => isRecord(v) && onlyKeys(v, ['name', 'description', 'setup', 'settings'])
   && typeof v.name === 'string' && v.name.length <= 200 && typeof v.description === 'string'
-  && isManagedSetupSelection(v.setup) && !('templateId' in v.setup) && isRecord(v.settings) && templateFits(v);
+  && isManagedSetupSelection(v.setup) && !('templateId' in v.setup) && isRecord(v.settings) && (v.settings.isolateMcps === undefined || typeof v.settings.isolateMcps === 'boolean') && templateFits(v);
 const hostTemplate = (v: unknown): v is HostTemplate => isRecord(v) && onlyKeys(v, ['id', 'builtin', 'name', 'description', 'setup', 'settings'])
   && id(v.id) && typeof v.builtin === 'boolean' && isTemplateDraft({ name: v.name, description: v.description, setup: v.setup, settings: v.settings });
 const consumer = (v: unknown): v is TemplateConsumer => isRecord(v) && onlyKeys(v, ['projectId', 'agentId', 'name', 'project'])

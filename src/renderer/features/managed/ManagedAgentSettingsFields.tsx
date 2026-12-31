@@ -13,7 +13,7 @@ import type { ManagedTemplateSettings } from '../../../shared/managed-agents-typ
 import { Field, selectClass } from '../agents/agentSettingsUi';
 import { managed, unwrap, useLive, useManagedAction } from './managedApi';
 import {
-  EffortSelect, HELPER_TEMPLATE_HELP, HelperTemplateSelect, IDLE_SLEEP_HELP, IdleSleepSelect, effortHelp, useModelEfforts,
+  EffortSelect, HELPER_TEMPLATE_HELP, HelperTemplateSelect, IDLE_SLEEP_HELP, IdleSleepSelect, IsolateMcpsField, effortHelp, useModelEfforts,
 } from './settings-fields';
 
 /**
@@ -61,6 +61,11 @@ export function ManagedEffortField({ projectPath, agentId, orchestrator, model }
       />
     </Field>
   );
+}
+
+export function ManagedIsolateMcpsField({ projectPath, agentId }: { projectPath: string; agentId: string }) {
+  const { config, saving, error, save } = useLiveSetting(projectPath, agentId);
+  return <IsolateMcpsField value={config?.isolateMcps} disabled={!config} busy={saving} error={error} onChange={(isolateMcps) => void save({ isolateMcps })} />;
 }
 
 /** Auto-sleep: its own idle timeout, or the app's. */

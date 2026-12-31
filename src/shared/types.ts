@@ -334,6 +334,7 @@ export interface ProviderMoveProvenance {
   bootstrapPending?: boolean;
 }
 export interface DurableAgentConfig extends ExecutionPolicy {
+  isolateMcps?: boolean;
   id: string;
   /** Recovery association, not authority: retained after an imported builder finishes. */
   repositoryImportCreation?: {
@@ -719,6 +720,8 @@ export interface HelperStartRequest {
   orchestratorId: string;
   orchestratorName: string;
   args: HelperStartArgs;
+  /** Effective launch setting held with the reviewed managed template. */
+  isolateMcps?: boolean;
   /** ISO times. */
   createdAt: string;
   expiresAt: string;
@@ -923,6 +926,7 @@ export interface WrapperCatalogSnapshot {
 }
 
 export interface DurableConfigUpdates {
+  isolateMcps?: boolean;
   /** Main-only; rejected without the guided beforeCommit callback. Null clears an older marker during a guided transition. */
   providerTransition?: ManagedProviderTransition | null;
   /** Operational provenance for a Dispatcher-driven provider move (#4765); null clears it. */

@@ -52,7 +52,7 @@ describe('launch settings', () => {
 
   it('refuses a managed server that would shadow the Antigravity bridge', async () => {
     await expect(refuseAntigravityMcpCollisions(project, null, {
-      templateId: 'template', instructions: '', skippedSkills: 0, missing: 0,
+      templateId: 'template', isolateMcps: true, instructions: '', skippedSkills: 0, missing: 0,
       changes: { added: [], removed: [] }, servers: { clubhouse: { command: 'other' } },
     })).rejects.toMatchObject({
       name: 'AntigravityMcpConfigError', code: 'collision', message: expect.stringContaining('"clubhouse"'),

@@ -64,6 +64,11 @@ afterEach(() => {
 });
 
 describe('buildMobileHelperRequests', () => {
+  it('shows an opted-out helper in the same summary field older paired clients display', () => {
+    recordStartRequest('/p', 'orch', 'Planner', { name: 'inbox', task: 'Review the inbox' }, undefined, undefined, false);
+    expect(buildMobileHelperRequests(projects, agents)).toMatchObject([{ kind: 'start', summary: 'Wants to start the helper inbox. Isolate MCPs: Off' }]);
+  });
+
   it('lists starts and deletes, oldest first, with the desktop Needs you lines', () => {
     const disposeId = disposeRequest({ dirty: 2, unpushed: 1, unmerged: 3 }, true);
     const startId = startRequest();

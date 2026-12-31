@@ -28,6 +28,7 @@ import { agentRegistry, getAgentNonce, untrackAgent } from '../agent-registry';
 import * as configPipeline from '../config-pipeline';
 import { agentEndpointUrl, NONCE_HEADER, waitReady as waitMcpBridgeReady } from '../clubhouse-mcp/bridge-server';
 import { injectClubhouseMcp, buildClubhouseMcpDef, CLUBHOUSE_NONCE_ENV, isClubhouseMcpEntry } from '../clubhouse-mcp/injection';
+import { assertWorkspaceConfigPath, isCopilotWorkspaceMcpPath, UnsafeWorkspaceConfigError } from '../workspace-config-path';
 import { getCurrentAgentConnection } from '../clubhouse-mcp/bridge-server';
 import { onAgentMcpConnected } from '../clubhouse-mcp/connection-events';
 import { ANTIGRAVITY_BRIDGE_AUTH_DEADLINE_MS, AntigravityMcpConfigError, awaitAuthenticatedBridge, checkClubhouseCollisions, FENCE_REASONS } from '../../orchestrators/antigravity/mcp-config';
@@ -43,7 +44,7 @@ import { resolveLaunchRuntimePreference } from './launch-runtime-preference';
 import { isGraduatedFeatureOn } from '../experimental-settings';
 import { RICH_CHAT_CONTENT_FLAG } from '../../../shared/chat';
 import type { ChatDriver } from '../../../shared/chat';
-import type { ChatResumeTiming, McpHttpEndpoint } from '../../../shared/chat/runtime';
+import type { ChatDriverProbeOptions, ChatResumeTiming, McpHttpEndpoint } from '../../../shared/chat/runtime';
 import { IPC } from '../../../shared/ipc-channels';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { listChatDrivers, resolveChatDriver } from './chat-drivers';
@@ -66,6 +67,8 @@ import { chatIdleTimeoutMs, onAgentIdleSleepChange, setAgentIdleSleep } from '..
 import { codePart, recordBreadcrumb } from '../breadcrumbs';
 import { routeHelperQuestion } from '../clubhouse-mcp/tools/helper-question-tools';
 import { cleanSpawnEnv, getShellEnvironment, summarizeSpawnEnv } from '../../util/shell';
+import { effectiveIsolateMcps } from '../../../shared/managed-agents-types';
+import { buildMcpIsolation, type McpIsolationLaunch } from '../mcp-isolation';
 import { missingEnvNotice, missingMcpEnv } from '../../../shared/mcp-start-problems';
 import { MobileControlError } from '../mobile-control';
 
@@ -93,6 +96,7 @@ export interface ChatSpawnParams extends ExecutionPolicy {
   strictManagedMcp?: boolean;
   sessionId?: string;
   extraArgs?: string[];
+  quickManaged?: Pick<import('../managed-agents/quick-launch').QuickManagedLaunch, 'servers' | 'isolateMcps'>;
   /** Clubhouse MCP tools the CLI runs without its own check: the Dispatcher chat's own (#3578), else none. */
   preapprovedClubhouseTools?: readonly string[];
   /** Every tool up front instead of behind the CLI's tool search, up to the driver's ceiling: the Dispatcher's two agents (#3615), else none. */
@@ -245,10 +249,10 @@ interface DriverCheck {
 }
 
 /** Paused after repeated failures, handshake, then version policy. Never spends tokens. */
-async function checkDriver(driver: ChatDriver, key: string, binaryPath: string, env?: Record<string, string>, commandPrefix?: string): Promise<DriverCheck> {
+async function checkDriver(driver: ChatDriver, key: string, binaryPath: string, env?: Record<string, string>, commandPrefix?: string, isolation?: ChatDriverProbeOptions['isolation']): Promise<DriverCheck> {
   const paused = driverPausedReason(key, Date.now(), binaryPath);
   if (paused) return { ok: false, reason: `${driverLabel(driver)} chat is paused after repeated failures (${paused})`, why: 'paused', notices: [] };
-  const probe = await probeDriver(driver, binaryPath, env, commandPrefix);
+  const probe = await probeDriver(driver, binaryPath, env, commandPrefix, isolation && { isolation });
   if (!probe.handshakeOk) {
     return {
       ok: false,
@@ -502,6 +506,7 @@ async function startChat(
   try {
     binaryPath = provider.getBinaryPath();
   } catch (err) {
+    // telemetry-exempt: logFailure and the breadcrumb record the missing CLI.
     logFailure('core:chat', saved ? 'CLI binary not found for saved chat' : 'CLI binary not found for chat; using the terminal', err, { agentId: params.agentId, provider: provider.id });
     recordBreadcrumb('error', `chat.binary_missing.${codePart(provider.id)}`);
     facts.reason = 'binary_missing';
@@ -586,6 +591,23 @@ async function runChatStart(
   // the terminal launch and use the same effective env for probing, health
   // keys and the actual session.
   const launchEnv = chatLaunchEnvironment();
+  const isolateMcps = params.quickManaged?.isolateMcps ?? effectiveIsolateMcps(durableConfig);
+  const mcpNotices: ChatRuntimeNotice[] = [];
+  const configured = () => resolveAgentMcpServers(params.projectPath, durableConfig ?? undefined, {
+    cwd: params.cwd, conventions: provider.conventions, onNotice: (message) => mcpNotices.push({ level: 'warn', code: 'mcp_configuration', message }),
+  });
+  const preflightServers = params.quickManaged?.servers ?? (isolateMcps ? await configured() : undefined);
+  const isolation = await buildMcpIsolation(provider.id, {
+    isolateMcps,
+    managedServerNames: Object.keys(preflightServers ?? {}),
+    env: launchEnv,
+    cwd: params.cwd,
+  });
+  checkpoint();
+  const probeIsolation = isolation.extraArgs.length > 0
+    ? { cwd: params.cwd, extraArgs: isolation.extraArgs, claudeStrictMcpConfig: isolation.claudeStrictMcpConfig }
+    : undefined;
+  const probeEnv = { ...launchEnv, ...isolation.env };
   const level = params.access ?? levelForFreeAgent(params.freeAgentMode, params.permissionMode);
   const resumeNativeSessionId = params.resume ? params.sessionId : undefined;
   appLog('core:chat', 'info', 'Chat start requested', {
@@ -597,16 +619,16 @@ async function runChatStart(
       binaryPath,
     },
   });
-  let prepared: { env: Record<string, string>; mcpServers: Record<string, unknown>; mcpHttpEndpoints: Record<string, McpHttpEndpoint>; mcpNotices: ChatRuntimeNotice[]; nextStartNotices: ChatRuntimeNotice[]; continued?: { sessionId: string; lastSeq: number }; nonce: string } | undefined;
+  let prepared: { env: Record<string, string>; mcpServers: Record<string, unknown>; mcpHttpEndpoints: Record<string, McpHttpEndpoint>; mcpNotices: ChatRuntimeNotice[]; isolation: McpIsolationLaunch; nextStartNotices: ChatRuntimeNotice[]; continued?: { sessionId: string; lastSeq: number }; nonce: string } | undefined;
 
   // Probe lazily, in order, and stop at the first usable driver: the
   // preferred driver working means no other driver is probed or reported.
   const skipped: string[] = unavailablePreference ? [unavailablePreference] : [];
   let login: { hint?: string } | undefined;
   for (const [index, driver] of candidates.entries()) {
-    const key = driverHealthKey(driver, binaryPath, launchEnv, commandPrefix);
+    const key = driverHealthKey(driver, binaryPath, probeEnv, commandPrefix, probeIsolation);
     const checkStartedAt = Date.now();
-    const check = await checkDriver(driver, key, binaryPath, launchEnv, commandPrefix);
+    const check = await checkDriver(driver, key, binaryPath, probeEnv, commandPrefix, probeIsolation);
     checkpoint();
     const attempt: ChatDriverAttempt = {
       driver: driver.id,
@@ -715,8 +737,8 @@ async function runChatStart(
 
     // Every agent gets the bridge and its MCP servers: the Clubhouse MCP always runs.
     // Resolve before bridge injection or any write, including on a missing local file.
-    const mcpNotices: ChatRuntimeNotice[] = [];
-    const configuredServers = await resolveAgentMcpServers(params.projectPath, durableConfig ?? undefined, { cwd: params.cwd, conventions: provider.conventions, onNotice: (message) => mcpNotices.push({ level: 'warn', code: 'mcp_configuration', message }) });
+    const configuredServers = preflightServers ?? await configured();
+    if (isolation.limitationNote) mcpNotices.push({ level: 'warn', code: 'mcp_isolation_unavailable', message: isolation.limitationNote });
     checkpoint();
     const explicitMcp = chatFailsExplicitly(provider.id);
     if (explicitMcp) {
@@ -734,20 +756,22 @@ async function runChatStart(
     const mcpJsonPath = path.join(params.cwd, provider.conventions.mcpConfigFile || '.mcp.json');
     // Antigravity chat gets the bridge only in session/new: the workspace file
     // too would put two `clubhouse` servers in one session.
-    const injectFile = provider.conventions.settingsFormat !== 'toml' && !explicitMcp;
-    if (injectFile) await configPipeline.snapshotFile(params.agentId, mcpJsonPath);
+    const injectFile = provider.conventions.settingsFormat !== 'toml' && !explicitMcp && !isolation.claudeStrictMcpConfig && !isCopilotWorkspaceMcpPath(mcpJsonPath);
+    const requireBridge = params.strictManagedMcp || isolateMcps;
+    if (injectFile && params.kind === 'quick') assertWorkspaceConfigPath(params.cwd, mcpJsonPath);
+    if (injectFile) await configPipeline.snapshotFile(params.agentId, mcpJsonPath, ...(params.kind === 'quick' ? [params.cwd] as const : [] as const));
     let mcpPort = 0;
     try {
       // A cancel ends the wait at once; the shared bridge keeps starting for everyone else.
       mcpPort = await untilCancelled(waitMcpBridgeReady(), signal);
       // A newer start has its own nonce: don't overwrite its MCP config with this one.
       checkpoint();
-      if (params.strictManagedMcp && mcpPort <= 0) throw new MobileControlError('managed_mcp_unavailable');
+      if (requireBridge && mcpPort <= 0) throw new MobileControlError('managed_mcp_unavailable');
       if (injectFile) await injectClubhouseMcp(params.cwd, params.agentId, mcpPort, provider.conventions);
     } catch (err) {
       // Antigravity refused its config (#3793): starting would run an unintended MCP setup.
-      if (err instanceof ChatStartCancelledError || err instanceof RemoteManagementAuthorityError || err instanceof AntigravityMcpConfigError) throw err;
-      if (err instanceof MobileControlError || params.strictManagedMcp) {
+      if (err instanceof ChatStartCancelledError || err instanceof RemoteManagementAuthorityError || err instanceof AntigravityMcpConfigError || err instanceof UnsafeWorkspaceConfigError) throw err;
+      if (err instanceof MobileControlError || requireBridge) {
         if (injectFile) configPipeline.restoreForAgent(params.agentId);
         throw err instanceof MobileControlError ? err : new MobileControlError('managed_mcp_unavailable');
       }
@@ -767,6 +791,7 @@ async function runChatStart(
       : {};
     const env: Record<string, string> = {
       ...launchEnv,
+      ...isolation.env,
       CLUBHOUSE_AGENT_ID: params.agentId,
       // The only place the nonce goes: the bridge inherits it from the CLI
       // (Codex via env_vars, Copilot via the HTTP endpoint's header), never a file (#2222).
@@ -784,7 +809,7 @@ async function runChatStart(
     const continued = resumeNativeSessionId ? await findChatSessionFor(params.agentId, resumeNativeSessionId) : undefined;
     // Such as "started fresh" (#3240): said once, in whichever session starts.
     const nextStartNotices = takeNextStartNotices(params.agentId);
-    return { env, mcpServers, mcpHttpEndpoints, mcpNotices, nextStartNotices, continued, nonce };
+    return { env, mcpServers, mcpHttpEndpoints, mcpNotices, isolation, nextStartNotices, continued, nonce };
   }
 
   /**
@@ -794,7 +819,7 @@ async function runChatStart(
   async function startChatRuntime(
     driver: ChatDriver,
     startNotices: ChatRuntimeNotice[],
-    { env, mcpServers, mcpHttpEndpoints, continued, nonce }: NonNullable<typeof prepared>,
+    { env, mcpServers, mcpHttpEndpoints, isolation, continued, nonce }: NonNullable<typeof prepared>,
   ): Promise<{ ok: true } | { ok: false; error: string; errorCode?: string; sessionStarted: boolean }> {
     let sessionStarted = false;
     let guardPending = true;
@@ -900,7 +925,12 @@ async function runChatStart(
         resumeNativeSessionId: resumeId,
         mcpServers,
         mcpHttpEndpoints,
-        ...(params.extraArgs?.length ? { extraArgs: params.extraArgs } : {}),
+        ...(isolation.claudeStrictMcpConfig && { claudeStrictMcpConfig: true }),
+        ...(isolation.codexMcpIsolation && { codexMcpIsolation: isolation.codexMcpIsolation }),
+        ...(isolation.copilotDisabledMcpServers && { copilotDisabledMcpServers: isolation.copilotDisabledMcpServers }),
+        ...((params.extraArgs?.length || (!isolation.claudeStrictMcpConfig && isolation.extraArgs.length)) && {
+          extraArgs: [...(params.extraArgs ?? []), ...(isolation.claudeStrictMcpConfig ? [] : isolation.extraArgs)],
+        }),
         ...(params.preapprovedClubhouseTools?.length ? { preapprovedClubhouseTools: params.preapprovedClubhouseTools } : {}),
         ...(params.loadAllTools ? { loadAllTools: true } : {}),
         ...(startSignal ? { signal: startSignal } : {}),

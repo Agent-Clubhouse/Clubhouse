@@ -418,13 +418,15 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     return gone;
   }
 
+  const withCurrentAccess = (template: ManagedTemplate) => ({ ...template, settings: withAccess(template.settings, getPermissionMode()) });
+  const readCustomTemplate = (template: ManagedTemplate) => withCurrentAccess(withClubhousePartIn(template));
+
   async function allTemplates(): Promise<ManagedTemplate[]> {
     const s = await state.read();
     // A custom template saved before the Clubhouse part was required reads as having it.
     // Retired built-in templates are gone: what used one has its own copy (D99).
     // A template saved before #2761 keeps its level: Free Agent Mode on reads with the app's old mode.
-    return [...BUILTIN_TEMPLATES.values()].filter(isListed).concat(Object.values(s.templates).map(withClubhousePartIn))
-      .map((t) => ({ ...t, settings: withAccess(t.settings, getPermissionMode()) }));
+    return [...BUILTIN_TEMPLATES.values()].filter(isListed).map(withCurrentAccess).concat(Object.values(s.templates).map(readCustomTemplate));
   }
 
   async function summarize(entry: CatalogEntry, consumers?: ManagedPartConsumer[], templates?: ManagedTemplate[]): Promise<ManagedPartSummary> {
@@ -1065,7 +1067,13 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       if (options.receipts) {
         if (!fromBuiltin && !state.peekForDisplay) throw new ManagedError('failed', 'Managed template metadata receipt is unavailable.');
         const signature = JSON.stringify(result);
-        options.receipts.push({ current: () => { try { return JSON.stringify(fields(fromBuiltin ? BUILTIN_TEMPLATES.get(id) : own(state.peekForDisplay!().templates))) === signature; } catch { return false; } } });
+        options.receipts.push({ current: () => {
+          try { return JSON.stringify(fields(fromBuiltin ? BUILTIN_TEMPLATES.get(id) : own(state.peekForDisplay!().templates))) === signature; }
+          catch {
+            // telemetry-exempt: unavailable metadata invalidates the display receipt.
+            return false;
+          }
+        } });
       }
       return { ...result, observedAt: Date.now() };
     },
@@ -1082,7 +1090,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
      * whatever the caller sends.
      */
     async saveTemplate(
-      input: Omit<ManagedTemplate, 'builtin' | 'updatedAt' | 'updatedBy' | 'id' | 'source' | 'projectHash' | 'projectKeptHash' | 'projectName'> & { id?: string; actor?: string },
+      input: Omit<ManagedTemplate, 'builtin' | 'updatedAt' | 'updatedBy' | 'id' | 'source' | 'projectHash' | 'projectKeptHash' | 'projectName'> & { id?: string; actor?: string; expectedTemplateHash?: string },
       project?: { source: NonNullable<ManagedTemplate['source']>; projectHash: string },
       precondition?: SettingsCommitPrecondition,
       /** Agents whose pushed settings are now on them, cleared from the retry list in this same write. */
@@ -1110,6 +1118,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         const id = input.id ?? `template-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
         if (input.id && !s.templates[input.id]) throw new ManagedError('not_found');
         const was = input.id ? s.templates[input.id] : undefined;
+        if (input.expectedTemplateHash && (!was || canonicalHash(readCustomTemplate(was)) !== input.expectedTemplateHash)) throw new ManagedError('invalid', 'The template changed during review. Read it and request approval again.');
         const kept = project
           ? { source: project.source, projectHash: project.projectHash }
           : was?.source ? { source: was.source, ...(was.projectHash && { projectHash: was.projectHash }), ...(was.projectKeptHash && { projectKeptHash: was.projectKeptHash }) } : {};
@@ -1214,7 +1223,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         if (!(await state.read()).unapplied?.[id]) return;
         await state.update((s) => replaceMissed(s, id, applied, byAgent));
       } catch (err) {
-        // Left listed, a change the agent already has is not offered again.
+        // telemetry-exempt: the warning records the failed cleanup, and already-applied changes will not be offered again.
         appLog('core:managed', 'warn', 'Could not clear what a template push left to retry', { meta: { templateId: id, error: errorText(err) } });
       }
     },
@@ -1228,10 +1237,14 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
      * template are left out. `deferred` agents are not written: what they would
      * have got is kept for a later push.
      */
-    async pushTemplate(id: string, edited: Pick<ManagedTemplate, 'setup' | 'settings'>, agents: Array<{ projectPath: string; agentId: string }>, opts?: { precondition?: (target: { projectPath: string; agentId: string }, settings: ManagedTemplateSettings) => import('../agent-config').ManagedSetupCommitPrecondition; deferred?: readonly PushedAgent[]; checkTemplateWrite?: () => void; templatePrecondition?: SettingsCommitPrecondition; checkSettingsAccess?: (target: { projectPath: string; agentId: string }, agent: DurableAgentConfig, settings: ManagedTemplateSettings) => void }): Promise<TemplatePushResult[]> {
+    async pushTemplate(id: string, edited: Pick<ManagedTemplate, 'setup' | 'settings'>, agents: Array<{ projectPath: string; agentId: string }>, opts?: { precondition?: (target: { projectPath: string; agentId: string }, settings: ManagedTemplateSettings) => import('../agent-config').ManagedSetupCommitPrecondition; deferred?: readonly PushedAgent[]; expectedTemplateHash?: string; checkTemplateWrite?: () => void; templatePrecondition?: SettingsCommitPrecondition; checkSettingsAccess?: (target: { projectPath: string; agentId: string }, agent: DurableAgentConfig, settings: ManagedTemplateSettings) => void }): Promise<TemplatePushResult[]> {
       // Checked before any agent is written, so a bad setting never leaves agents half-updated.
       const plan = await openPush(id, edited);
       const { current, next, plugins, live } = plan;
+      const assertTemplate = (template: ManagedTemplate | undefined) => {
+        if (opts?.expectedTemplateHash && (!template || canonicalHash(template) !== opts.expectedTemplateHash)) throw new ManagedError('invalid', 'The template changed during review. Preview it and request approval again.');
+      };
+      assertTemplate(current);
       // Every part the edit names must still exist, as its kind.
       for (const kind of KINDS) {
         for (const pid of listOf(next.setup, kind)) {
@@ -1316,6 +1329,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         await state.update((s) => {
           opts?.checkTemplateWrite?.();
           const t = s.templates[id];
+          assertTemplate(t && readCustomTemplate(t));
           if (!t) return;
           const { updatedBy: _was, ...rest } = t;
           s.templates[id] = { ...rest, setup: { ...next.setup }, settings: templateSettingsToKeep(next.settings), updatedAt: new Date().toISOString(), ...(actor && { updatedBy: actor }) };

@@ -3,6 +3,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
 import { withRemoteManagementAuthority } from '../remote-management-authority';
+import { hasSnapshot, restoreForAgent, snapshotFile } from '../config-pipeline';
 
 vi.mock('electron', () => ({
   app: { getPath: () => '/tmp/clubhouse-test' },
@@ -78,6 +79,32 @@ describe('MCP Injection', () => {
   });
 
   describe('injectClubhouseMcp', () => {
+    it('leaves a Copilot workspace JSONC server and comments intact across injection and restore', async () => {
+      const mcpConfigFile = '.github/mcp.json';
+      const file = path.join(tmpDir, mcpConfigFile);
+      const original = '{ /* workspace-owned */ "mcpServers": { "docs": { "command": "fixture" }, }, }\n';
+      await fsp.mkdir(path.dirname(file));
+      await fsp.writeFile(file, original);
+      await snapshotFile('agent-1', file, tmpDir);
+      await injectClubhouseMcp(tmpDir, 'agent-1', 12345, { mcpConfigFile });
+      await restoreForAgent('agent-1');
+      expect(hasSnapshot(file)).toBe(false);
+      expect(await fsp.readFile(file, 'utf8')).toBe(original);
+    });
+
+    it.each(['file', 'parent'] as const)('refuses a symlinked workspace %s before touching its target', async (kind) => {
+      const outside = path.join(tmpDir, 'outside');
+      const cwd = path.join(tmpDir, 'workspace');
+      await fsp.mkdir(outside);
+      await fsp.mkdir(cwd);
+      const target = path.join(outside, 'mcp.json');
+      await fsp.writeFile(target, '{}');
+      const mcpConfigFile = kind === 'file' ? '.mcp.json' : '.config/mcp.json';
+      if (kind === 'file') await fsp.symlink(target, path.join(cwd, mcpConfigFile));
+      else await fsp.symlink(outside, path.join(cwd, '.config'), 'dir');
+      await expect(injectClubhouseMcp(cwd, 'agent-1', 12345, { mcpConfigFile })).rejects.toThrow('safely prepare a workspace config');
+      expect(await fsp.readFile(target, 'utf8')).toBe('{}');
+    });
     it('creates .mcp.json with the clubhouse entry: every agent gets it', async () => {
       await injectClubhouseMcp(tmpDir, 'agent-1', 12345);
 

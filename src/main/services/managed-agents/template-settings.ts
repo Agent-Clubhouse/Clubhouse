@@ -25,6 +25,7 @@ export function settingsOf(agent: DurableAgentConfig, projectPath?: string, gran
     ...pickTruthy(agent, ['orchestrator', 'model', 'effort', 'contextWindow', 'sandbox', 'approvalPolicy']),
     ...((agent.access !== undefined || agent.freeAgentMode !== undefined) && { access: agentAccess(agent, projectPath) }),
     ...(agent.orchestration && Object.keys(agent.orchestration).length > 0 && { orchestration: { ...agent.orchestration } }),
+    ...(agent.managed && agent.isolateMcps !== undefined && { isolateMcps: agent.isolateMcps }),
     ...(agent.idleSleep !== undefined && { idleSleep: agent.idleSleep }),
     ...(agent.helperTemplateId && { helperTemplateId: agent.helperTemplateId }),
   };
@@ -47,8 +48,9 @@ function grantsOf(agentId: string): GrantChange[] {
  */
 export function templateSettingsToKeep(settings: ManagedTemplateSettings): ManagedTemplateSettings {
   validateExecutionPolicy(settings);
-  const { effort, contextWindow, idleSleep, helperTemplateId, grants, sandbox, approvalPolicy, ...rest } = settings;
+  const { effort, contextWindow, idleSleep, helperTemplateId, grants, sandbox, approvalPolicy, isolateMcps, ...rest } = settings;
   const out: ManagedTemplateSettings = withAccess({ ...rest }, getPermissionMode());
+  if (typeof isolateMcps === 'boolean') out.isolateMcps = isolateMcps;
   if (sandbox != null) out.sandbox = sandbox;
   if (approvalPolicy != null) out.approvalPolicy = approvalPolicy;
   const kept = normalizeTemplateGrants(grants);
@@ -76,6 +78,7 @@ export function checkTemplateSettings(raw: unknown): ManagedTemplateSettings {
   if (s.model !== undefined && (typeof s.model !== 'string' || !s.model || s.model.length > 200)) bad('model isn\'t a model id');
   if (s.contextWindow != null && (typeof s.contextWindow !== 'string' || !s.contextWindow)) bad('contextWindow must be an offered Context choice id or null');
   if (s.effort !== undefined && s.effort !== null && !isEffortValue(s.effort)) bad('effort isn\'t an effort level such as low, medium or high');
+  if (s.isolateMcps !== undefined && typeof s.isolateMcps !== 'boolean') bad('Isolate MCPs must be true or false');
   if (s.freeAgentMode !== undefined && typeof s.freeAgentMode !== 'boolean') bad('freeAgentMode must be true or false');
   if (s.access !== undefined && !isAccessLevel(s.access)) bad(`access isn't one of ${ACCESS_LEVELS.join(', ')}`);
   if (s.idleSleep !== undefined && s.idleSleep !== null && s.idleSleep !== 'never'
@@ -106,7 +109,7 @@ function isDroppedQuietly(g: unknown): boolean {
 }
 
 export function flattenSettings(settings: ManagedTemplateSettings): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
+  const out: Record<string, unknown> = { isolateMcps: settings.isolateMcps !== false };
   if (settings.sandbox != null) out.sandbox = settings.sandbox;
   if (settings.approvalPolicy != null) out.approvalPolicy = settings.approvalPolicy;
   if (settings.orchestrator !== undefined) out.orchestrator = settings.orchestrator;
@@ -151,6 +154,7 @@ export function labelerFor(templateName: (id: string) => string | undefined): Se
     if (key === 'access' && (value === undefined || value === null)) return `${accessLabel(getDefaultAccess())} (Default access)`;
     if (key === 'helperTemplateId' && typeof value === 'string') return templateName(value) ?? value;
     if (key === 'contextWindow' && typeof value === 'string') return `${formatContextChoice(value)} (saved for next start)`;
+    if (key === 'isolateMcps') return value === false ? 'Off' : 'On';
     if (key === 'idleSleep' && typeof value === 'number') return `${value} min`;
     if (key === 'access' && isAccessLevel(value)) return accessLabel(value);
     if (key.startsWith('grants.')) return value === 'allow' ? 'Allow' : value === 'ask' ? 'Ask first' : value === 'off' ? 'Off' : 'default';

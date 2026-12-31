@@ -1,4 +1,6 @@
 import * as path from 'path';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC } from '../../shared/ipc-channels';
 import type { DurableAgentConfig, LaunchWrapperConfig } from '../../shared/types';
@@ -58,6 +60,9 @@ const mocks = vi.hoisted(() => {
     getCurrentAgentConnection: vi.fn(() => null as { connectedAt: number } | null),
     waitMcpBridgeReady: vi.fn(async () => 4567),
     injectClubhouseMcp: vi.fn(async () => {}),
+    writeStrictClaudeMcpConfig: vi.fn(async () => {}),
+    writeRunMcp: vi.fn(async (_bridge: boolean) => {}),
+    removeRunMcp: vi.fn(async () => {}),
     getHooksConfigPath: vi.fn((_p: unknown, cwd: string) => path.join(cwd, '.claude', 'settings.json') as string | null),
     snapshotFile: vi.fn(async () => {}),
     preserveUnchangedSnapshot: vi.fn(async () => {}),
@@ -108,7 +113,12 @@ const mocks = vi.hoisted(() => {
 
 vi.mock('../../shared/providers/descriptors', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../shared/providers/descriptors')>();
-  return { ...orig, providerDescriptor: mocks.providerDescriptor };
+  return { ...orig, providerDescriptor: (id: string) => ({
+    ...orig.providerDescriptor(id),
+    // Existing tests opt into the Antigravity merge model explicitly.
+    managedMcpMergeModel: undefined,
+    ...mocks.providerDescriptor(id),
+  }) };
 });
 vi.mock('../orchestrators', () => ({ isHookCapable: mocks.isHookCapable }));
 vi.mock('../orchestrators/antigravity/mcp-config', () => {
@@ -180,7 +190,11 @@ vi.mock('./clubhouse-mcp/bridge-server', () => ({
   waitReady: mocks.waitMcpBridgeReady,
 }));
 vi.mock('./clubhouse-mcp/connection-events', () => ({ onAgentMcpConnected: mocks.onAgentMcpConnected }));
-vi.mock('./clubhouse-mcp/injection', () => ({ injectClubhouseMcp: mocks.injectClubhouseMcp }));
+vi.mock('./clubhouse-mcp/injection', () => ({
+  injectClubhouseMcp: mocks.injectClubhouseMcp,
+  writeStrictClaudeMcpConfig: mocks.writeStrictClaudeMcpConfig,
+  quickClaudeMcpConfig: () => ({ file: '/scratch/agent-1/mcp-run.json', write: mocks.writeRunMcp, cleanup: mocks.removeRunMcp }),
+}));
 vi.mock('./config-pipeline', () => ({
   getHooksConfigPath: mocks.getHooksConfigPath,
   snapshotFile: mocks.snapshotFile,
@@ -483,11 +497,12 @@ describe('agent-terminal-start (spawnPtyAgent)', () => {
 
     it('skips MCP file snapshot/injection for TOML providers, skips hooks when clubhouseFeatures=false or hook server disabled, and uses quickManaged servers', async () => {
       const provider = makeProvider({
+        id: 'codex-cli',
         conventions: { mcpConfigFile: '', settingsFormat: 'toml' } as never,
         buildMcpArgs: vi.fn(() => []),
       });
       mocks.isHookServerEnabled.mockReturnValue(false);
-      const quickManaged = { servers: { custom: { command: 'srv' } } } as never;
+      const quickManaged = { isolateMcps: false, servers: { custom: { command: 'srv' } } } as never;
       const facts: SpawnFacts = {};
 
       await spawnPtyAgent(
@@ -506,7 +521,7 @@ describe('agent-terminal-start (spawnPtyAgent)', () => {
       expect(mocks.getDurableConfig).not.toHaveBeenCalled();
       expect(mocks.onAgentMcpConnected).not.toHaveBeenCalled(); // quick agent never watches durable connect
       expect(mocks.snapshotFile).toHaveBeenCalledTimes(1);
-      expect(mocks.snapshotFile).toHaveBeenCalledWith('agent-1', path.join('/repo/worktree', '.claude', 'settings.json'));
+      expect(mocks.snapshotFile).toHaveBeenCalledWith('agent-1', path.join('/repo/worktree', '.claude', 'settings.json'), '/repo/worktree');
       expect(mocks.injectClubhouseMcp).not.toHaveBeenCalled();
       expect(provider.writeHooksConfig).not.toHaveBeenCalled();
       expect(facts.hooksEnabled).toBe(false);
@@ -527,8 +542,76 @@ describe('agent-terminal-start (spawnPtyAgent)', () => {
       expect(facts2.hooksEnabled).toBe(false);
     });
 
-    it('reports managed terminal MCP missing env problems unless commandPrefix is set, and never fails start on check error', async () => {
+    it('writes the exact managed Claude MCP file before the isolated CLI starts', async () => {
+      const provider = makeProvider();
+      const mcpConfig = path.join('/repo/worktree', '.mcp.json');
       mocks.getDurableConfig.mockResolvedValue({ id: 'agent-1', managed: true } as unknown as DurableAgentConfig);
+      await spawnPtyAgent(makeParams(), provider, undefined);
+      expect(mocks.writeStrictClaudeMcpConfig).toHaveBeenCalledWith(mcpConfig, 'agent-1', 4567, { fs: { command: 'node' } });
+      expect(mocks.writeStrictClaudeMcpConfig).toHaveBeenCalledBefore(mocks.ptySpawn);
+      expect(mocks.ptySpawn.mock.calls[0][3]).toEqual(['--strict-mcp-config', '--no-chrome', '--mcp-config', mcpConfig, '--model', 'sonnet']);
+      expect(mocks.ptySpawn.mock.calls[0][4]).toHaveProperty('ENABLE_CLAUDEAI_MCP_SERVERS', 'false');
+    });
+
+    it.each([true, false])('requires a ready bridge in a terminal when Isolate MCPs is %s', async (isolateMcps) => {
+      mocks.getDurableConfig.mockResolvedValue({ id: 'agent-1', managed: {}, isolateMcps });
+      mocks.waitMcpBridgeReady.mockResolvedValueOnce(0);
+      const started = spawnPtyAgent(makeParams(), makeProvider(), undefined);
+      if (isolateMcps) {
+        await expect(started).rejects.toMatchObject({ code: 'managed_mcp_unavailable' });
+        expect(mocks.ptySpawn).not.toHaveBeenCalled();
+      } else {
+        await started;
+        expect(mocks.ptySpawn).toHaveBeenCalledOnce();
+      }
+    });
+
+    const quickManaged = { isolateMcps: true, servers: { docs: { command: 'docs' } } } as never;
+    const quickClaude = (provider: OrchestratorProvider) => spawnPtyAgent(
+      makeParams({ kind: 'quick' }), provider, undefined, undefined, undefined, undefined, undefined, {}, quickManaged,
+    );
+    it('waits for failed PTY preparation siblings before restoring files and never creates the run-owned file', async () => {
+      let finishHooks!: () => void;
+      const hooks = new Promise<void>((resolve) => { finishHooks = resolve; });
+      const provider = makeProvider({ writeHooksConfig: vi.fn(() => hooks) });
+      vi.mocked(provider.buildSpawnCommand).mockRejectedValueOnce(new Error('command failed'));
+      const started = expect(quickClaude(provider)).rejects.toThrow('command failed');
+      await vi.waitFor(() => expect(provider.writeHooksConfig).toHaveBeenCalledOnce());
+      expect(mocks.restoreForAgent).not.toHaveBeenCalled();
+      expect(mocks.writeRunMcp).not.toHaveBeenCalled();
+      finishHooks();
+      await started;
+      expect(mocks.restoreForAgent).toHaveBeenCalledOnce();
+      expect(mocks.writeRunMcp).not.toHaveBeenCalled();
+    });
+
+    it('releases a quick run MCP file on a replaced PTY exit without restoring the next run’s files', async () => {
+      await quickClaude(makeProvider());
+      expect(mocks.writeRunMcp).toHaveBeenCalledBefore(mocks.ptySpawn);
+      expect(mocks.snapshotFile).not.toHaveBeenCalledWith('agent-1', '/scratch/agent-1/mcp-run.json');
+      const onExit = mocks.ptySpawn.mock.calls[0][5] as (...args: unknown[]) => void;
+      onExit('agent-1', 0, '', false, true);
+      expect(mocks.removeRunMcp).toHaveBeenCalledOnce();
+      expect(mocks.restoreForAgent).not.toHaveBeenCalled();
+    });
+
+    it('refuses a symlinked hook directory before quick launch snapshots or writes the workspace', async () => {
+      const root = await fs.mkdtemp(path.join(process.env.CLUBHOUSE_SCRATCH_DIR ?? os.tmpdir(), 'pty-symlink-'));
+      try {
+        const cwd = path.join(root, 'workspace');
+        await fs.mkdir(cwd);
+        await fs.symlink(root, path.join(cwd, '.claude'), 'dir');
+        await expect(spawnPtyAgent(makeParams({ kind: 'quick', cwd }), makeProvider(), undefined)).rejects.toThrow('safely prepare a workspace config');
+        expect(mocks.snapshotFile).not.toHaveBeenCalled();
+        expect(mocks.injectClubhouseMcp).not.toHaveBeenCalled();
+        expect(mocks.ptySpawn).not.toHaveBeenCalled();
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    });
+
+    it('reports managed terminal MCP missing env problems unless commandPrefix is set, and never fails start on check error', async () => {
+      mocks.getDurableConfig.mockResolvedValue({ id: 'agent-1', managed: true, isolateMcps: false } as unknown as DurableAgentConfig);
       mocks.missingMcpEnv.mockReturnValue([{ server: 'github', missing: ['GITHUB_TOKEN'] }]);
 
       await spawnPtyAgent(makeParams(), makeProvider(), undefined);
@@ -559,14 +642,10 @@ describe('agent-terminal-start (spawnPtyAgent)', () => {
       expect(mocks.ptySpawn).not.toHaveBeenCalled();
     });
 
-    it('checks Antigravity collisions with exact inputs and preserves unchanged hooks snapshot strictly before restore on failure', async () => {
+    it('checks Antigravity collisions with exact inputs before taking workspace snapshots', async () => {
       mocks.providerDescriptor.mockReturnValue({ managedMcpMergeModel: 'shared_user_file' });
       const durableCfg = { id: 'agent-1', name: 'A1', managed: true } as unknown as DurableAgentConfig;
       mocks.getDurableConfig.mockResolvedValueOnce(durableCfg);
-      const order: string[] = [];
-      mocks.snapshotFile.mockImplementationOnce(async () => { order.push('snapshot'); });
-      mocks.preserveUnchangedSnapshot.mockImplementationOnce(async () => { order.push('preserve'); });
-      mocks.restoreForAgent.mockImplementationOnce(async () => { order.push('restore'); });
       mocks.refuseAntigravityMcpCollisions.mockRejectedValueOnce(new AntigravityMcpConfigError('collision', 'conflict'));
 
       const provider = makeProvider({ id: 'antigravity' });
@@ -575,10 +654,8 @@ describe('agent-terminal-start (spawnPtyAgent)', () => {
       ).rejects.toThrow(AntigravityMcpConfigError);
 
       expect(mocks.refuseAntigravityMcpCollisions).toHaveBeenCalledWith('/project-root', durableCfg, null);
-      expect(mocks.preserveUnchangedSnapshot).toHaveBeenCalledWith(path.join('/project-root/worktree', '.claude', 'settings.json'));
-      expect(mocks.restoreForAgent).toHaveBeenCalledWith('agent-1');
-      expect(order).toEqual(['snapshot', 'preserve', 'restore']);
-      expect(mocks.snapshotFile).toHaveBeenCalledTimes(1); // MCP file was never snapshotted
+      expect(mocks.snapshotFile).not.toHaveBeenCalled();
+      expect(mocks.restoreForAgent).not.toHaveBeenCalled();
       expect(provider.writeHooksConfig).not.toHaveBeenCalled();
       expect(mocks.injectClubhouseMcp).not.toHaveBeenCalled();
       expect(mocks.ptySpawn).not.toHaveBeenCalled();
@@ -605,7 +682,7 @@ describe('agent-terminal-start (spawnPtyAgent)', () => {
       ).rejects.toThrow(AntigravityMcpConfigError);
       expect(mocks.refuseAntigravityMcpCollisions).toHaveBeenCalledWith('/project-root', undefined, quickManaged);
       expect(mocks.preserveUnchangedSnapshot).not.toHaveBeenCalled();
-      expect(mocks.restoreForAgent).toHaveBeenCalledWith('agent-1');
+      expect(mocks.restoreForAgent).not.toHaveBeenCalled();
     });
 
     it('enforces MCP bridge failure rules: rethrows AntigravityMcpConfigError and helper errors, degrades gracefully for plain agents', async () => {

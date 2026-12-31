@@ -1,3 +1,4 @@
+import type { ChatDriverProbeOptions } from '../../../shared/chat/runtime';
 import { tel } from '../../telemetry/facade';
 import { codexLevelSettings } from '../../../shared/codex-policy-settings';
 import { assertExecutionPolicy, hasExecutionPolicy, supportsIndependentCodexPolicy } from '../../../shared/execution-policy';
@@ -210,11 +211,12 @@ export class CodexChatDriver implements ChatDriver {
 
   constructor(private readonly deps: { onLog?: LogFn } = {}) {}
 
-  async probe(binaryPath: string, env?: Record<string, string>, opts?: { commandPrefix?: string }): Promise<ChatDriverProbe> {
-    const spawnCmd = resolveStructuredSpawn(binaryPath, ['app-server'], opts?.commandPrefix);
+  async probe(binaryPath: string, env?: Record<string, string>, opts?: ChatDriverProbeOptions): Promise<ChatDriverProbe> {
+    const spawnCmd = resolveStructuredSpawn(binaryPath, ['app-server', ...(opts?.isolation?.extraArgs ?? [])], opts?.commandPrefix);
     const client = new CodexAppServerClient({
       ...spawnCmd,
       env,
+      ...(opts?.isolation && { cwd: opts.isolation.cwd }),
       rpcTimeoutMs: PROBE_TIMEOUT_MS,
       onLog: this.deps.onLog,
     });
@@ -398,10 +400,19 @@ class CodexChatSession implements ChatDriverSession {
         throw new Error('Independent sandbox and approval settings require verified Codex 0.163.0 or newer.');
       }
       mcp = toCodexMcpServers(opts.mcpServers, opts.cwd);
+      // thread/start and cold thread/resume can replace process-level MCP overrides
+      // when they supply their own table. Carry the denylist in the same table as
+      // the managed servers, so the thread doesn't reopen ambient MCPs.
+      const isolation = opts.codexMcpIsolation;
+      const mcpTable = {
+        ...isolation?.disabledServers,
+        ...mcp.servers,
+      };
       const contextWindow = Number(opts.contextWindow);
-      const config: Record<string, JsonValue> | undefined = Object.keys(mcp.servers).length > 0 || contextWindow > 0
+      const config: Record<string, JsonValue> | undefined = isolation || Object.keys(mcpTable).length > 0 || contextWindow > 0
         ? {
-          ...(Object.keys(mcp.servers).length > 0 && { mcp_servers: mcp.servers as unknown as JsonValue }),
+          ...(isolation && { features: Object.fromEntries(isolation.disabledFeatures.map((feature) => [feature, false])) }),
+          ...(Object.keys(mcpTable).length > 0 && { mcp_servers: mcpTable as unknown as JsonValue }),
           // Honoured by thread/start and a cold thread/resume; a loaded thread ignores it (#2660).
           ...(contextWindow > 0 && { model_context_window: contextWindow }),
         }

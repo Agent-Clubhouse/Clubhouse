@@ -142,6 +142,19 @@ describe('private agent settings', () => {
     expect(res.hasHeader('content-encoding')).toBe(false);
   });
 
+  it('issues the additive MCP isolation review for a managed Claude configuration', async () => {
+    const claude = { ...facts, provider: 'claude-code' };
+    services.settings.mockResolvedValue({ name: 'agent', mcpIsolationFacts: claude });
+    const { ctx, answer, res } = read();
+    await agent(ctx);
+    expect(services.issue).toHaveBeenCalledWith({ id: 'p', path: '/project' }, config, claude, 'PhOnE/epoch', expect.any(Function), 'phone');
+    expect(answer(200)).toEqual({
+      version: 1, epoch: 'epoch', name: 'agent', details: { id: config.id }, options: { models: [] },
+      mcpIsolation: { version: 1, expectedState: 'one-use' },
+    });
+    expect(res.getHeader('cache-control')).toBe('no-store');
+  });
+
   it('falls back to a conditional read without policy facts on optional admission failure', async () => {
     services.issue.mockRejectedValue(new Error('private handle'));
     const { ctx, answer, res } = read('?refresh=false');

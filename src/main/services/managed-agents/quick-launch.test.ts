@@ -450,6 +450,7 @@ describe('managed-agents/quick-launch', () => {
       expect(setupFromTemplate).toHaveBeenCalledWith('tpl-2');
       expect(res).toEqual({
         templateId: 'tpl-2',
+        isolateMcps: true,
         instructions: 'Agent swift-fox in packages/api/src/ on feat/quick (keep @@Mission)',
         servers: {
           docs: { command: 'npx', args: ['docs-mcp'], env_vars: ['DOCS_TOKEN'] },

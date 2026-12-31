@@ -128,6 +128,16 @@ describe('Claude SDK transport', () => {
     expect(open).toHaveBeenCalledOnce();
   });
 
+  it('uses strict MCP config and no Chrome without changing Claude settings sources', async () => {
+    const mcpServers = { clubhouse: { command: 'bridge' } };
+    const { transport, open } = harness({ strictMcpConfig: true, mcpServers, autocompact: '12000' });
+    await transport.start();
+    expect(open.mock.calls[0][0].options).toMatchObject({
+      strictMcpConfig: true, mcpServers, mcpServersDelivery: 'argv', extraArgs: { 'no-chrome': null, autocompact: '12000' },
+    });
+    expect(open.mock.calls[0][0].options).not.toHaveProperty('settingSources');
+  });
+
   it('does not spawn if cancelled during the SDK import', async () => {
     const controller = new AbortController();
     const { transport, open } = harness({ signal: controller.signal });

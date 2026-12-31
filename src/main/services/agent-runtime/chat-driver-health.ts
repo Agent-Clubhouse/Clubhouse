@@ -22,6 +22,7 @@ import { settleWithin } from '../timing';
 import { createHash } from 'crypto';
 import * as fs from 'fs';
 import { MINIMAL_CHAT_CAPABILITIES, type ChatDriver, type ChatDriverProbe } from '../../../shared/chat';
+import type { ChatDriverProbeOptions } from '../../../shared/chat/runtime';
 import { appLog } from '../log-service';
 import { errorText } from '../../../shared/error-text';
 import { ATTR } from '../../../shared/telemetry/attributes';
@@ -53,11 +54,12 @@ const probes = new Map<string, { identity: string; probe: ChatDriverProbe }>();
 const inFlight = new Map<string, { identity: string | undefined; probe: Promise<ChatDriverProbe>; cacheSuccess: boolean }>();
 
 /** Health and probe-cache key: driver, binary, the env it runs with and any command prefix it's launched through. */
-export function driverHealthKey(driver: Pick<ChatDriver, 'id'>, binaryPath: string, env?: Record<string, string>, commandPrefix?: string): string {
+export function driverHealthKey(driver: Pick<ChatDriver, 'id'>, binaryPath: string, env?: Record<string, string>, commandPrefix?: string, isolation?: ChatDriverProbeOptions['isolation']): string {
   const envHash = env && Object.keys(env).length
     ? createHash('sha1').update(JSON.stringify(Object.entries(env).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))).digest('hex').slice(0, 12)
     : '-';
-  return `${driver.id}\0${binaryPath}\0${envHash}${commandPrefix ? `\0${commandPrefix}` : ''}`;
+  const isolationHash = isolation ? createHash('sha256').update(JSON.stringify(isolation)).digest('hex') : '';
+  return `${driver.id}\0${binaryPath}\0${envHash}${commandPrefix ? `\0${commandPrefix}` : ''}${isolationHash ? `\0${isolationHash}` : ''}`;
 }
 
 /**
@@ -113,10 +115,10 @@ export function binaryIdentity(binaryPath: string): string | undefined {
   }
 }
 
-async function runProbe(driver: ChatDriver, binaryPath: string, env: Record<string, string> | undefined, commandPrefix: string | undefined): Promise<ChatDriverProbe> {
+async function runProbe(driver: ChatDriver, binaryPath: string, env: Record<string, string> | undefined, commandPrefix: string | undefined, isolation?: ChatDriverProbeOptions['isolation']): Promise<ChatDriverProbe> {
   try {
     // Launched the way start() will be, through the project's command prefix.
-    return await settleWithin(driver.probe(binaryPath, env, commandPrefix ? { commandPrefix } : undefined), PROBE_DEADLINE_MS, { handshakeOk: false, capabilities: MINIMAL_CHAT_CAPABILITIES, error: `probe did not finish within ${PROBE_DEADLINE_MS}ms`, errorCode: 'rpc_timeout' } as ChatDriverProbe);
+    return await settleWithin(driver.probe(binaryPath, env, (commandPrefix || isolation) ? { commandPrefix, ...(isolation && { isolation }) } : undefined), PROBE_DEADLINE_MS, { handshakeOk: false, capabilities: MINIMAL_CHAT_CAPABILITIES, error: `probe did not finish within ${PROBE_DEADLINE_MS}ms`, errorCode: 'rpc_timeout' } as ChatDriverProbe);
   } catch (err) { // telemetry-exempt: a throwing probe is a failed handshake, recorded by the caller and reported by chat-spawn
     return { handshakeOk: false, capabilities: MINIMAL_CHAT_CAPABILITIES, error: errorText(err) };
   }
@@ -128,8 +130,8 @@ async function runProbe(driver: ChatDriver, binaryPath: string, env: Record<stri
  * and counts one failure for the key. A probe past PROBE_DEADLINE_MS fails
  * for every caller sharing it and leaves nothing in flight or cached.
  */
-export function probeDriver(driver: ChatDriver, binaryPath: string, env?: Record<string, string>, commandPrefix?: string, options: { fresh?: boolean; cacheSuccess?: boolean } = {}): Promise<ChatDriverProbe> {
-  const key = driverHealthKey(driver, binaryPath, env, commandPrefix);
+export function probeDriver(driver: ChatDriver, binaryPath: string, env?: Record<string, string>, commandPrefix?: string, options: { fresh?: boolean; cacheSuccess?: boolean; isolation?: ChatDriverProbeOptions['isolation'] } = {}): Promise<ChatDriverProbe> {
+  const key = driverHealthKey(driver, binaryPath, env, commandPrefix, options.isolation);
   const identity = binaryIdentity(binaryPath);
   if (options.fresh) probes.delete(key);
   const cached = probes.get(key);
@@ -143,7 +145,7 @@ export function probeDriver(driver: ChatDriver, binaryPath: string, env?: Record
   }
 
   const startedAt = Date.now();
-  const probe = runProbe(driver, binaryPath, env, commandPrefix).then((result) => {
+  const probe = runProbe(driver, binaryPath, env, commandPrefix, options.isolation).then((result) => {
     // Superseded by a probe of a replacement binary: stale, so neither cached nor counted.
     if (inFlight.get(key)?.probe !== probe) return result;
     const cacheSuccess = inFlight.get(key)!.cacheSuccess;

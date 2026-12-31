@@ -477,6 +477,7 @@ describe('headless-exit', () => {
       const oldProc = makeProc();
       const newProc = makeProc();
       const oldOnExit = vi.fn();
+      const oldRunCleanup = vi.fn();
       const oldRedactor = new LogRedactor(['old-secret']);
       const oldEndRun = vi.spyOn(oldRedactor, 'endRun');
       const oldSession = makeSession(oldProc, {
@@ -490,7 +491,7 @@ describe('headless-exit', () => {
       const newSession = makeSession(newProc, { agentId: 'race-1' });
       sessions.set('race-1', newSession);
 
-      setupExitHandlers(oldProc, oldSession, logStream, 'race-1', 'text', makeIO(), vi.fn(), vi.fn(), vi.fn());
+      setupExitHandlers(oldProc, oldSession, logStream, 'race-1', 'text', makeIO(), vi.fn(), vi.fn(), vi.fn(), oldRunCleanup);
       oldProc.emit('close', 0, null);
       await oldSession.finalization;
 
@@ -498,6 +499,7 @@ describe('headless-exit', () => {
       expect(oldEndRun).toHaveBeenCalledTimes(1);
       expect(vi.getTimerCount()).toBe(0);
       expect(oldOnExit).not.toHaveBeenCalled();
+      expect(oldRunCleanup).toHaveBeenCalledOnce();
       expect(mocks.broadcastAgentExit).not.toHaveBeenCalled();
       expect(mocks.broadcastToAllWindows).not.toHaveBeenCalled();
       expect(mocks.emitHookEvent).not.toHaveBeenCalled();

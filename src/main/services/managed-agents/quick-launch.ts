@@ -13,6 +13,7 @@ import type { ManagedAgentsService } from './service';
 /** What a quick agent gets from a template (#2893, D25). */
 export interface QuickManagedLaunch {
   templateId: string;
+  isolateMcps: boolean;
   /** The template's blocks, joined and filled in for this quick agent. Goes in the system prompt. */
   instructions: string;
   /** The template's MCP servers, for the launch flags. The Clubhouse bridge is separate, and always added. */
@@ -126,6 +127,7 @@ export async function quickManagedLaunch(params: {
   if (!params.branch) ctx.standbyBranch = 'the checked-out branch';
   return {
     templateId: params.templateId,
+    isolateMcps: template.settings.isolateMcps !== false,
     instructions: replaceManagedWildcards(text, ctx),
     servers: mcpServersOf(resolved),
     skippedSkills: resolved.skills.length,

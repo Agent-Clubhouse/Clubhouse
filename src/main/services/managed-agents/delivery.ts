@@ -27,6 +27,7 @@ import { composeManagedText, grantedSkippedNote, managedSettingsRows, mcpServers
 import { removeManagedClaudeExcludes, writeClaudeExcludes } from './claude-excludes';
 import { projectOwnSkillNote, writeSkills } from './deliver-skills';
 import { mergeAntigravityMcp, planAntigravityMcpMerge, writeMcpFile } from './deliver-mcp';
+import { isCopilotWorkspaceMcpPath } from '../workspace-config-path';
 import { type DeliveryRecord, setupFingerprint } from './setup-fingerprint';
 
 export { builtinSkillStatus, resolveManagedSetupForDisplay, setupFingerprint } from './setup-fingerprint';
@@ -94,8 +95,8 @@ export async function deliverManagedSetup(params: {
   if (antigravity) await planAntigravityMcpMerge(worktree, servers);
   // Recorded before the first change to the folder: a start that can't record what it writes
   // changes nothing, and one that fails part way leaves these unverified.
-  const writesMcpFile = !antigravity && provider.conventions.settingsFormat !== 'toml';
   const { mcpConfigFile } = provider.conventions;
+  const writesMcpFile = !antigravity && provider.conventions.settingsFormat !== 'toml' && !isCopilotWorkspaceMcpPath(mcpConfigFile);
   const delivery = await beginClubhouseDelivery(worktree, [
     ...(agyInstructions ? [] : [instructionsFileRel(provider)]),
     ...(writesMcpFile && mcpConfigFile ? [forwardSlashes(mcpConfigFile)] : []),
