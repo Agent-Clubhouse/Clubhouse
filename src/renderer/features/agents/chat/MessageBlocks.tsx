@@ -13,12 +13,12 @@ import { stripTaskMarker, type ChatCapabilities } from '../../../../shared/chat'
 import { AlertIcon, BrainIcon, ChevronDown, ChevronRight, MicIcon, PlanIcon, QuestionIcon } from './icons';
 import { formatCost, formatDuration, formatTokens } from './view-model';
 import { rendererLog } from '../../../plugins/renderer-logger';
-import { formatAgo } from '../states/format';
+import { formatAgo, formatWhen } from '../states/format';
 import { ActionSummaryCard } from '../../actions/ActionSummaryCard';
 import { VoiceCallCard } from './VoiceCallCard';
 import { VOICE_CALL_CARD_CODE } from '../../../../shared/chat/events';
 
-export { Markdown };
+export { Markdown, formatWhen };
 
 /** How long "Copied" shows after a copy. */
 const COPIED_MS = 1500;
@@ -149,13 +149,6 @@ const ERROR_HINTS: Partial<Record<string, string>> = {
   context_overflow: 'The session no longer fits in the context window.',
   max_tokens: 'The reply hit the output token limit.',
 };
-
-/** "14:05", or "Nov 8, 14:05" when it isn't today. */
-export function formatWhen(at: number, now: number = Date.now()): string {
-  const d = new Date(at);
-  const time = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-  return d.toDateString() === new Date(now).toDateString() ? time : `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${time}`;
-}
 
 /**
  * `timing` (the Dispatcher controller view, #3242): when the error happened, and
