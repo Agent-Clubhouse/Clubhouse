@@ -29,6 +29,8 @@ export interface SimSubscription {
   fiveHourResetsAt?: number;
   /** Already used in the current 5-hour window, in work units. */
   fiveHourUsed?: number;
+  /** Recorded burn inputs for a replay. Usage still comes from each fresh reading. */
+  burnForecast?: AutoCandidate['burnForecast'];
   /** Optional plan class for ratio cohorting. */
   plan?: string;
   /** Its readings can't be had: the policy sees `unknown`. */
@@ -177,6 +179,16 @@ export function runReplay(config: SimConfig): SimResult {
           weekly: { usedPercent: reading.percent, resetsAtMs: reading.resetsAt },
           ...(hasFive && { fiveHour: { usedPercent: reading.fivePercent!, resetsAtMs: reading.fiveResetsAt! } }),
           ...(pacingRatio && { pacingRatio }),
+          ...(s.burnForecast && { burnForecast: s.burnForecast }),
+          ...(config.options?.budget && {
+            budgetQuota: {
+              complete: true, asOfMs: reading.at,
+              windows: [
+                { name: 'weekly' as const, usedBp: reading.percent * 100, resetsAtMs: reading.resetsAt },
+                ...(hasFive ? [{ name: 'fiveHour' as const, usedBp: reading.fivePercent! * 100, resetsAtMs: reading.fiveResetsAt }] : []),
+              ],
+            },
+          }),
         };
       });
       const decision = (config.select ?? decideAutoProvider)({ now: t, candidates, cursors, ...(config.options && { options: config.options }) });

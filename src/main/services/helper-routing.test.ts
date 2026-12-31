@@ -1038,8 +1038,14 @@ describe('Auto (#2671)', () => {
       { group: 'Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 82, resetsAt: new Date(now + 24 * 3600_000).toISOString() },
       { group: 'Models', bucket: 'Daily limit', window: 'daily', usedPercent: 100, resetsAt: new Date(now + 3600_000).toISOString() },
     ] });
-    expect((await decided()).provider).toBe('antigravity-cli');
+    // At 82% Antigravity is ahead of its 77.14% target. Claude is behind its 25.71% target.
+    const first = await decided();
+    expect(first.provider).toBe('claude-code');
+    expect(first.decision?.candidates.find(c => c.provider === 'antigravity-cli')?.score)
+      .toMatchObject({ basis: 'reset_schedule', pressureBp: 486 });
     const quota = W.quota.get('antigravity-cli') as { buckets: Array<{ usedPercent: number }> };
+    quota.buckets[0].usedPercent = 65;
+    expect((await decided()).provider).toBe('antigravity-cli');
     quota.buckets[0].usedPercent = 95;
     expect((await decided()).provider).toBe('claude-code');
     expect(JSON.stringify(W.saved)).toBe(saved);
@@ -1464,11 +1470,12 @@ describe('Auto (#2671)', () => {
         weekly: { usedPercent: used, resetsAt: new Date(now + 86_400_000).toISOString() } });
     }
     const chosenPlan = await decided({}, { taskProfile: 'review' });
+    const target = resetAware ? 7714 : 0; // 6/7 of the 90% ceiling
     expect(chosenPlan).toMatchObject({ provider: chosen, decision: {
       taskProfile: 'review',
       candidates: expect.arrayContaining([
-        expect.objectContaining({ provider: 'claude-code', score: expect.objectContaining({ pressureBp: claude * 100 }) }),
-        expect.objectContaining({ provider: 'codex-cli', score: expect.objectContaining({ pressureBp: codex * 100 }) }),
+        expect.objectContaining({ provider: 'claude-code', score: expect.objectContaining({ pressureBp: claude * 100 - target }) }),
+        expect.objectContaining({ provider: 'codex-cli', score: expect.objectContaining({ pressureBp: codex * 100 - target }) }),
       ]),
     } });
     for (const retired of ['pressure', 'calibration', 'calibrationIdentityReason']) expect(chosenPlan.decision).not.toHaveProperty(retired);

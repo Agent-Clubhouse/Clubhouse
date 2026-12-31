@@ -211,6 +211,21 @@ describe('decideAutoProvider', () => {
   describe('legacy usePacing and burnForecast receipts', () => {
     const HOUR = 3_600_000;
 
+    it('preserves the legacy weekly-only assessment with reset-aware budgeting off', () => {
+      const at = (hours: number) => cand(A, 67, { weekly: { usedPercent: 67, resetsAtMs: NOW + hours * HOUR } });
+      const codex = cand(B, 10, { weekly: { usedPercent: 10, resetsAtMs: NOW + 144 * HOUR } });
+      const options = { budget: undefined, usePacing: true };
+      const result = decide([at(48), codex], { options });
+      expect(result).toMatchObject({ key: B, basis: 'weekly_used', reason: 'lower_pressure' });
+      expect(result.evaluations[0].pacing).toEqual({
+        mode: 'weekly_only', ratioSource: 'none', usableWeeklyBp: 2800, atRiskWeeklyBp: 0, urgency: 'none',
+      });
+      expect(result.evaluations[1].pacing).toMatchObject({ atRiskWeeklyBp: 0, urgency: 'none' });
+      expect(decide([at(47), codex], { options })).toMatchObject({
+        key: A, pacing: { atRiskWeeklyBp: 2, urgency: 'medium', promoted: true },
+      });
+    });
+
     it('promotes urgent end-of-week candidates by urgency rank then earliest reset, respecting unverified and unreadable 5h guards', () => {
       // High urgency (10h left, 25% weekly, 10% 5h) beats mid-week lower weekly (10%) and sets pacing.promoted=true.
       const urgentA = cand(A, 25, {

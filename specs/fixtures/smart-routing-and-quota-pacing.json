@@ -705,6 +705,269 @@
         "ceilingBp": 9000,
         "demotedNoSteerableHeadroom": false
       }
+    },
+    {
+      "scenario": "A helper burst leaves the pool furthest behind weekly pace eligible",
+      "inputs": {
+        "candidates": [
+          {
+            "provider": "claude-code",
+            "key": "claude-code",
+            "quotaState": "known",
+            "verified": true,
+            "load": 6,
+            "weekly": {
+              "usedPercent": 61,
+              "resetsAtMs": 1767727800000
+            },
+            "budgetQuota": {
+              "asOfMs": 1767605400000,
+              "complete": true,
+              "windows": [
+                {
+                  "name": "weekly",
+                  "usedBp": 6100,
+                  "resetsAtMs": 1767727800000
+                },
+                {
+                  "name": "fiveHour",
+                  "usedBp": 1000,
+                  "resetsAtMs": 1767623400000
+                }
+              ]
+            },
+            "burnForecast": {
+              "pool": "default",
+              "confidence": "qualified",
+              "effectiveUsedBp": 6100,
+              "effectiveFiveHourUsedBp": 1000,
+              "activeFixedCount": 1,
+              "localFixedRateBpPerHr": 76,
+              "localHelperRateBpPerHr": 359,
+              "localResidualRateBpPerHr": null,
+              "localTotalRateBpPerHr": 307,
+              "combinedFixedRateBpPerHr": 76,
+              "combinedTotalRateBpPerHr": 307,
+              "combinedActiveHelperLoad": 6,
+              "peerCoverage": "local_only",
+              "matchedPeerCount": 0
+            }
+          },
+          {
+            "provider": "antigravity-cli",
+            "key": "antigravity-cli:pool:Gemini Models",
+            "quotaState": "known",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 51,
+              "resetsAtMs": 1767850200000
+            },
+            "budgetQuota": {
+              "asOfMs": 1767605400000,
+              "complete": true,
+              "windows": [
+                {
+                  "name": "weekly",
+                  "usedBp": 5100,
+                  "resetsAtMs": 1767850200000
+                },
+                {
+                  "name": "fiveHour",
+                  "usedBp": 1000,
+                  "resetsAtMs": 1767623400000
+                }
+              ]
+            },
+            "burnForecast": {
+              "pool": "Gemini Models",
+              "confidence": "qualified",
+              "effectiveUsedBp": 5100,
+              "effectiveFiveHourUsedBp": 1000,
+              "activeFixedCount": 0,
+              "localFixedRateBpPerHr": 0,
+              "localHelperRateBpPerHr": 0,
+              "localResidualRateBpPerHr": null,
+              "localTotalRateBpPerHr": 0,
+              "combinedFixedRateBpPerHr": 0,
+              "combinedTotalRateBpPerHr": 0,
+              "combinedActiveHelperLoad": 0,
+              "peerCoverage": "local_only",
+              "matchedPeerCount": 0
+            }
+          },
+          {
+            "provider": "codex-cli",
+            "key": "codex-cli",
+            "quotaState": "known",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 16,
+              "resetsAtMs": 1768123800000
+            },
+            "budgetQuota": {
+              "asOfMs": 1767605400000,
+              "complete": true,
+              "windows": [
+                {
+                  "name": "weekly",
+                  "usedBp": 1600,
+                  "resetsAtMs": 1768123800000
+                },
+                {
+                  "name": "fiveHour",
+                  "usedBp": 1000,
+                  "resetsAtMs": 1767623400000
+                }
+              ]
+            },
+            "burnForecast": {
+              "pool": "default",
+              "confidence": "qualified",
+              "effectiveUsedBp": 1600,
+              "effectiveFiveHourUsedBp": 1000,
+              "activeFixedCount": 0,
+              "localFixedRateBpPerHr": 0,
+              "localHelperRateBpPerHr": 0,
+              "localResidualRateBpPerHr": null,
+              "localTotalRateBpPerHr": 0,
+              "combinedFixedRateBpPerHr": 0,
+              "combinedTotalRateBpPerHr": 0,
+              "combinedActiveHelperLoad": 0,
+              "peerCoverage": "local_only",
+              "matchedPeerCount": 0
+            }
+          }
+        ],
+        "now": 1767605400000,
+        "cursors": {},
+        "options": {
+          "budget": {
+            "mode": "reset_aware",
+            "reserves": {
+              "claude-code": 10,
+              "codex-cli": 10,
+              "antigravity-cli": 10
+            }
+          },
+          "usePacing": true
+        }
+      },
+      "expected": {
+        "provider": "claude-code",
+        "key": "claude-code",
+        "reason": "pacing_end_of_week",
+        "ceilingBp": 9000,
+        "demotedNoSteerableHeadroom": false
+      }
+    },
+    {
+      "scenario": "A busy short window holds back the earliest reset even without burn history",
+      "inputs": {
+        "candidates": [
+          {
+            "provider": "claude-code",
+            "key": "claude-code",
+            "quotaState": "low",
+            "verified": true,
+            "load": 6,
+            "weekly": {
+              "usedPercent": 61,
+              "resetsAtMs": 1767727800000
+            },
+            "budgetQuota": {
+              "asOfMs": 1767605400000,
+              "complete": true,
+              "windows": [
+                {
+                  "name": "weekly",
+                  "usedBp": 6100,
+                  "resetsAtMs": 1767727800000
+                },
+                {
+                  "name": "fiveHour",
+                  "usedBp": 8000,
+                  "resetsAtMs": 1767623400000
+                }
+              ]
+            }
+          },
+          {
+            "provider": "antigravity-cli",
+            "key": "antigravity-cli:pool:Gemini Models",
+            "quotaState": "known",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 51,
+              "resetsAtMs": 1767850200000
+            },
+            "budgetQuota": {
+              "asOfMs": 1767605400000,
+              "complete": true,
+              "windows": [
+                {
+                  "name": "weekly",
+                  "usedBp": 5100,
+                  "resetsAtMs": 1767850200000
+                },
+                {
+                  "name": "fiveHour",
+                  "usedBp": 1000,
+                  "resetsAtMs": 1767623400000
+                }
+              ]
+            }
+          },
+          {
+            "provider": "codex-cli",
+            "key": "codex-cli",
+            "quotaState": "known",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 16,
+              "resetsAtMs": 1768123800000
+            },
+            "budgetQuota": {
+              "asOfMs": 1767605400000,
+              "complete": true,
+              "windows": [
+                {
+                  "name": "weekly",
+                  "usedBp": 1600,
+                  "resetsAtMs": 1768123800000
+                },
+                {
+                  "name": "fiveHour",
+                  "usedBp": 1000,
+                  "resetsAtMs": 1767623400000
+                }
+              ]
+            }
+          }
+        ],
+        "now": 1767605400000,
+        "cursors": {},
+        "options": {
+          "budget": {
+            "mode": "reset_aware",
+            "reserves": {
+              "claude-code": 10,
+              "codex-cli": 10,
+              "antigravity-cli": 10
+            }
+          },
+          "usePacing": true
+        }
+      },
+      "expected": {
+        "provider": "antigravity-cli",
+        "key": "antigravity-cli:pool:Gemini Models",
+        "reason": "better_quota_tier",
+        "ceilingBp": 9000
+      }
     }
   ],
   "pacing": [
@@ -774,6 +1037,57 @@
         "mode": "weekly_only",
         "ratioSource": "none",
         "urgency": "high"
+      }
+    },
+    {
+      "scenario": "Weekly slack grows steadily across the final two days",
+      "inputs": {
+        "now": 1767605400000,
+        "ceilingBp": 9000,
+        "weekly": {
+          "usedBp": 6000,
+          "resetsAtMs": 1767781800000
+        }
+      },
+      "expected": {
+        "mode": "weekly_only",
+        "ratioSource": "none",
+        "atRiskWeeklyBp": 375,
+        "urgency": "none"
+      }
+    },
+    {
+      "scenario": "Weekly slack grows steadily across the final two days",
+      "inputs": {
+        "now": 1767605400000,
+        "ceilingBp": 9000,
+        "weekly": {
+          "usedBp": 6000,
+          "resetsAtMs": 1767778200000
+        }
+      },
+      "expected": {
+        "mode": "weekly_only",
+        "ratioSource": "none",
+        "atRiskWeeklyBp": 429,
+        "urgency": "medium"
+      }
+    },
+    {
+      "scenario": "Weekly slack grows steadily across the final two days",
+      "inputs": {
+        "now": 1767605400000,
+        "ceilingBp": 9000,
+        "weekly": {
+          "usedBp": 6000,
+          "resetsAtMs": 1767774600000
+        }
+      },
+      "expected": {
+        "mode": "weekly_only",
+        "ratioSource": "none",
+        "atRiskWeeklyBp": 482,
+        "urgency": "medium"
       }
     }
   ],

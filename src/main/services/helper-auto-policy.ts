@@ -4,8 +4,8 @@ import { activeHelperAutoRules, type HelperAutoRule } from '../../shared/helper-
  * docs/helper-auto-routing.md). Pure and deterministic, with the clock and the
  * rotation state passed in, so a decision can be explained, replayed and tested.
  *
- * Auto balances plan consumption: the provider whose own plan shows less of its
- * weekly limit used is generally favored. Nothing here knows who asked, which
+ * Auto balances plan consumption. Reset-aware decisions compare usage against
+ * each plan's weekly schedule. Nothing here knows who asked, which
  * provider was chosen last, or the order providers were registered in.
  *
  * Every number here is a tunable starting proposal, not a measured value. Each
@@ -17,8 +17,11 @@ import { activeHelperAutoRules, type HelperAutoRule } from '../../shared/helper-
 
 import { QUOTA_LOW_PERCENT, QUOTA_NEAR_LIMIT_PERCENT, QUOTA_STALE_MS, isLastResortProvider, type HelperRoutingReason, type QuotaState, type QuotaUnknownReason, type QuotaWindowName } from '../../shared/helper-routing';
 import { autoReserve, isRetainedPercent, AUTO_RESERVE_PROVIDERS, type AutoBudgetQuota, type AutoBudgetReceipt, type AutoBudgetRules } from '../../shared/helper-auto-budget';
-import type { AutoBurnPacingReceipt, AutoPacingReceipt, QuotaPacingRatioEstimate } from '../../shared/helper-quota-pacing';
-import { computePacingAssessment } from './helper-quota-pacing';
+import {
+  MAX_BURN_PROJECTION_BP, PACING_END_OF_WEEK_MS, PACING_URGENT_END_OF_WEEK_MS,
+  type AutoBurnPacingReceipt, type AutoPacingReceipt, type QuotaPacingRatioEstimate,
+} from '../../shared/helper-quota-pacing';
+import { AUTO_WEEK_MS, computePacingAssessment, isQuotaBp, linearWeeklyTargetBp, toBp } from './helper-quota-pacing';
 
 export const AUTO_COOLDOWN_AUTH_MS = 10 * 60_000;
 export const AUTO_COOLDOWN_QUOTA_MS = 30 * 60_000;
@@ -29,18 +32,16 @@ export const AUTO_COOLDOWN_AVAILABILITY_MS = 5 * 60_000;
  * provider declares it seven days (Claude's `seven_day`, Codex's 10080 minutes),
  * so this is the provider's figure, not a guess.
  */
-export const AUTO_WEEK_MS = 7 * 24 * 60 * 60_000;
+export { AUTO_WEEK_MS };
 
 /** Pressures this close (basis points) count as a tie. 0: only an equal reading ties. */
 export const AUTO_TIE_BAND_BP = 0;
 
 /**
  * - `weekly_used`: lower weekly percent used wins.
- * - `reset_schedule`: lower weekly percent used, less the share of the week
- *   already gone, wins: a plan that resets sooner has more left to use before
- *   it's lost. Used only when every measured candidate has a reset inside one
- *   week from now; otherwise the decision falls back to `weekly_used`. With equal
- *   resets it orders exactly as `weekly_used` does.
+ * - `reset_schedule`: compare usage to the elapsed share of the week. Budget
+ *   mode scales the target to each reserve and limits spend-down to steerable
+ *   headroom. Legacy comparisons require a valid reset for every measured plan.
  */
 export type AutoScoreBasis = 'weekly_used' | 'reset_schedule';
 
@@ -188,7 +189,7 @@ function cyclePhaseBp(c: AutoCandidate, now: number): number | undefined {
   if (typeof resetsAt !== 'number' || !Number.isFinite(resetsAt)) return undefined;
   const left = resetsAt - now;
   if (left <= 0 || left > AUTO_WEEK_MS) return undefined;
-  return Math.round(10_000 * (1 - left / AUTO_WEEK_MS));
+  return linearWeeklyTargetBp(10_000, left);
 }
 
 function scoreOf(c: AutoCandidate, now: number, basis: AutoScoreBasis): AutoScore {
@@ -256,10 +257,16 @@ function pacingUrgencyRank(pacing: AutoPacingReceipt | undefined): number {
   return pacing?.urgency === 'high' ? 2 : pacing?.urgency === 'medium' ? 1 : 0;
 }
 
+function validForecastUsage(burn: AutoBurnInput): boolean {
+  return (burn.effectiveUsedBp === undefined || isQuotaBp(burn.effectiveUsedBp))
+    && (burn.effectiveFiveHourUsedBp === undefined || isQuotaBp(burn.effectiveFiveHourUsedBp));
+}
+
 function assessCandidatePacing(
   c: AutoCandidate,
   now: number,
   ceilingBp: number,
+  weeklyOnlyMode: 'linear' | 'legacy',
   effectiveWeeklyUsedBp?: number,
   effectiveFiveHourUsedBp?: number,
 ): AutoPacingReceipt | undefined {
@@ -286,9 +293,32 @@ function assessCandidatePacing(
     now,
     ceilingBp,
     weekly: { usedBp: weeklyBp, resetsAtMs },
+    weeklyOnlyMode,
     fiveHour,
     ratio: c.pacingRatio,
   });
+}
+
+/**
+ * Lower pressure wins. Credit only slack we can steer. A binding short-window
+ * cap can strand more than the linear gap, but the two estimates overlap.
+ * Never credit a held pool or turn ahead-of-schedule use into a spend-down.
+ */
+function resetPressureBp(
+  usedBp: number,
+  targetBp: number,
+  fiveHourLow: boolean,
+  pacing: AutoPacingReceipt | undefined,
+  steerableHeadroomBp: number,
+): number {
+  if (fiveHourLow) return usedBp;
+  const gap = targetBp - usedBp;
+  if (gap <= 0) return usedBp - targetBp;
+  if (steerableHeadroomBp === 0) return 0;
+  // Bound extra short-window credit by the gap itself so crossing the
+  // linear target by one bp cannot suddenly award a large ratio bonus.
+  const extraRisk = pacing?.mode === 'five_hour_ratio' ? Math.max(0, pacing.atRiskWeeklyBp - gap) : 0;
+  return -Math.min(steerableHeadroomBp, gap + Math.min(gap, extraRisk));
 }
 
 function buildBurnPacingReceipt(
@@ -370,29 +400,19 @@ function buildBurnPacingReceipt(
   const steerableHeadroomBp = Math.max(0, usableWeeklyBp - projectedFixedToResetBp);
   const demotedNoSteerableHeadroom = steerableHeadroomBp <= 0;
 
+  // Diagnostic only: what if today's total rate persisted? Helper work can be
+  // redirected on the next decision, so this extrapolation never ranks pools.
   const totalRate = bf.combinedTotalRateBpPerHr!;
-  const projectedUsedAtResetBp = Math.max(effectiveWeeklyUsedBp, Math.round(effectiveWeeklyUsedBp + totalRate * hoursLeft));
+  const projectedUsedAtResetBp = Math.min(MAX_BURN_PROJECTION_BP,
+    effectiveWeeklyUsedBp + Math.max(0, Math.round(totalRate * hoursLeft)));
   const projectedSurplusBp = Math.max(0, ceilingBp - projectedUsedAtResetBp);
   const projectedOvershootBp = Math.max(0, projectedUsedAtResetBp - ceilingBp);
 
-  // Five-hour >= 80% is never promoted for spend-down.
-  const fiveHourLow = effectiveFiveHourUsedBp !== undefined && effectiveFiveHourUsedBp >= QUOTA_LOW_PERCENT * 100;
-  const remaining5h = pacing?.remainingFiveHourWindows;
-  const needed5h = pacing?.neededFiveHourWindows;
-  const fiveHourSaturation = remaining5h !== undefined && needed5h !== undefined
-    ? (remaining5h > 0 ? Math.min(2, needed5h / remaining5h) : (needed5h > 0 ? 2 : 0))
-    : 0;
-  const timeUrgency = 1 + (1 - Math.min(1, Math.max(0, leftMs! / AUTO_WEEK_MS)));
-
-  let coastScoreBp: number;
-  if (fiveHourLow) {
-    coastScoreBp = projectedOvershootBp + effectiveWeeklyUsedBp;
-  } else {
-    const surplusCredit = Math.round(projectedSurplusBp * timeUrgency);
-    const fiveHourBoost = Math.round(projectedSurplusBp * Math.min(1, fiveHourSaturation) * 0.5)
-      + (pacing?.atRiskWeeklyBp ?? 0);
-    coastScoreBp = projectedOvershootBp - surplusCredit - fiveHourBoost;
-  }
+  const coastScoreBp = resetPressureBp(
+    effectiveWeeklyUsedBp, linearWeeklyTargetBp(ceilingBp, leftMs!),
+    effectiveFiveHourUsedBp !== undefined && effectiveFiveHourUsedBp >= QUOTA_LOW_PERCENT * 100,
+    pacing, steerableHeadroomBp,
+  );
 
   return {
     ...base,
@@ -445,10 +465,10 @@ function decideLegacyAutoProvider(input: AutoPolicyInput): AutoDecision {
     if (c.quotaState === 'near_limit') return { ...base, excluded: 'quota_near_limit' as const, ...(c.quotaLimitingWindow && { blockingWindow: c.quotaLimitingWindow }) };
     const tier = tierOf(c);
     const pacing = usePacing && (tier === 'headroom' || tier === 'low')
-      ? assessCandidatePacing(c, now, QUOTA_NEAR_LIMIT_PERCENT * 100)
+      ? assessCandidatePacing(c, now, QUOTA_NEAR_LIMIT_PERCENT * 100, 'legacy')
       : undefined;
     const used = weeklyUsed(c);
-    const burnPacing = c.burnForecast && used !== undefined && (tier === 'headroom' || tier === 'low')
+    const burnPacing = c.burnForecast && validForecastUsage(c.burnForecast) && used !== undefined && (tier === 'headroom' || tier === 'low')
       ? buildBurnPacingReceipt(
         c,
         now,
@@ -516,12 +536,11 @@ function decideLegacyAutoProvider(input: AutoPolicyInput): AutoDecision {
 
 /** Calendar- and burn-rate-aware opt-in policy (#5935 Phase 2). Sacred user reserves are strictly enforced first. */
 function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules): AutoDecision {
-  const validBp = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 10_000;
   const bandBp = Math.max(0, input.options?.tieBandBp ?? AUTO_TIE_BAND_BP);
   const invalid = rules.mode === 'invalid' || AUTO_RESERVE_PROVIDERS.some((p) => !isRetainedPercent(autoReserve(rules.reserves, p)));
   const evaluations: AutoEvaluation[] = [];
   const admitted: AutoCandidate[] = [];
-  const candidateByKey = new Map(input.candidates.map((c) => [c.key, c]));
+  const fiveHourHeld = new Set<string>();
   for (const c of input.candidates) {
     const e: AutoEvaluation = { key: c.key, provider: c.provider, verified: c.verified, load: c.load,
       score: scoreOf(c, input.now, 'weekly_used') };
@@ -543,33 +562,38 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
     if (isLastResortProvider(c.provider) && c.quotaState === 'unknown' && c.quotaUnknownReason === 'not_supported') {
       e.tier = 'last_resort'; e.score = { basis: 'unmeasured' }; admitted.push(c); continue;
     }
-    // An untried pool has no reading to hold against the reserve. It's admitted as unmeasured, never as headroom.
-    if (c.untried) {
-      e.tier = 'unmeasured'; e.score = { basis: 'unmeasured' }; admitted.push({ ...c, quotaState: 'unknown' }); continue;
-    }
     const provider = AUTO_RESERVE_PROVIDERS.find((p) => p === c.provider);
     const retained = provider ? autoReserve(rules.reserves, provider) : undefined;
     e.budget = { mode: rules.mode, ...(retained !== undefined && { retainedPercent: retained, ceilingBp: 10_000 - retained * 100 }),
       urgency: 'none', forecast: 'unavailable' };
+    // A fully retained plan has no trial budget even without a first reading.
+    if (c.untried && e.budget.ceilingBp === 0) {
+      e.excluded = 'auto_reserve'; e.budget.block = 'observed_reserve'; continue;
+    }
+    if (!Number.isFinite(input.now) || (c.burnForecast && !validForecastUsage(c.burnForecast))) {
+      e.excluded = 'quota_incomplete'; e.budget.block = 'incomplete_quota'; continue;
+    }
+    if (c.untried && provider) {
+      e.tier = 'unmeasured'; e.score = { basis: 'unmeasured' }; admitted.push({ ...c, quotaState: 'unknown' }); continue;
+    }
     if (!provider || !quota || !quota.complete || c.quotaState === 'unknown'
       || !Number.isFinite(quota.asOfMs) || quota.asOfMs! > input.now || input.now - quota.asOfMs! > QUOTA_STALE_MS
-      || !quota.windows.length || quota.windows.some((w) => !validBp(w.usedBp)
+      || !quota.windows.length || quota.windows.some((w) => !isQuotaBp(w.usedBp)
         || (w.resetsAtMs !== undefined && (!Number.isFinite(w.resetsAtMs) || w.resetsAtMs <= input.now)))) {
       e.excluded = 'quota_incomplete'; e.budget.block = 'incomplete_quota'; continue;
     }
     const ceiling = e.budget.ceilingBp!;
-    const effectiveWindowBp = (w: AutoBudgetQuota['windows'][number]): number => {
-      if (w.name === 'weekly' && c.burnForecast?.effectiveUsedBp !== undefined) {
-        return Math.max(w.usedBp!, c.burnForecast.effectiveUsedBp);
-      }
-      if (w.name === 'fiveHour' && c.burnForecast?.effectiveFiveHourUsedBp !== undefined) {
-        return Math.max(w.usedBp!, c.burnForecast.effectiveFiveHourUsedBp);
-      }
-      return w.usedBp!;
-    };
-    const observedChecks = quota.windows.map((w) => ({ name: w.name, pressure: effectiveWindowBp(w), resetsAtMs: w.resetsAtMs }));
-    if (!quota.windows.some((w) => w.name === 'fiveHour') && c.burnForecast?.effectiveFiveHourUsedBp !== undefined) {
-      observedChecks.push({ name: 'fiveHour', pressure: c.burnForecast.effectiveFiveHourUsedBp, resetsAtMs: undefined });
+    const observedChecks = quota.windows.map((w) => ({
+      name: w.name, resetsAtMs: w.resetsAtMs,
+      pressure: w.name === 'weekly' ? Math.max(w.usedBp!, c.burnForecast?.effectiveUsedBp ?? 0) : w.usedBp!,
+    }));
+    // A short-window reading from either the local plan or a shared peer
+    // constrains admission even if the other source has no such window.
+    const localFive = toBp(c.fiveHour?.usedPercent);
+    const peerFive = c.burnForecast?.effectiveFiveHourUsedBp;
+    if (localFive !== undefined || peerFive !== undefined) {
+      observedChecks.push({ name: 'fiveHour', pressure: Math.max(localFive ?? 0, peerFive ?? 0),
+        resetsAtMs: c.fiveHour?.resetsAtMs ?? undefined });
     }
     const observedBlocker = tightestWindow(observedChecks.filter((w) => w.pressure >= ceiling));
     if (observedBlocker) {
@@ -579,134 +603,125 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
       e.blockingWindow = budgetWindowToQuotaName(observedBlocker.name, c.quotaLimitingWindow);
       continue;
     }
-    const weekly = quota.windows.find((w) => w.name === 'weekly');
-    const fiveHourWindow = quota.windows.find((w) => w.name === 'fiveHour');
-    const effectiveWeeklyBp = weekly ? effectiveWindowBp(weekly) : undefined;
-    const effectiveFiveHourBp = fiveHourWindow
-      ? effectiveWindowBp(fiveHourWindow)
-      : c.burnForecast?.effectiveFiveHourUsedBp;
+    const weekly = tightestWindow(observedChecks.filter((w) => w.name === 'weekly'));
+    const effectiveWeeklyBp = weekly?.pressure;
+    const effectiveFiveHourBp = tightestWindow(observedChecks.filter((w) => w.name === 'fiveHour'))?.pressure;
+    const fiveHourLow = effectiveFiveHourBp !== undefined && effectiveFiveHourBp >= QUOTA_LOW_PERCENT * 100;
+    if (fiveHourLow) fiveHourHeld.add(c.key);
     const left = weekly?.resetsAtMs === undefined ? undefined : weekly.resetsAtMs - input.now;
     if (effectiveWeeklyBp !== undefined) e.budget.usableBp = Math.max(0, ceiling - effectiveWeeklyBp);
     if (left !== undefined && left > 0 && left <= AUTO_WEEK_MS) {
       e.budget.resetsAtMs = weekly!.resetsAtMs;
-      if (rules.mode === 'reset_aware' && c.verified && e.budget.usableBp! > 0) {
-        e.budget.urgency = left <= 24 * 60 * 60_000 ? 'within_24h' : left <= 48 * 60 * 60_000 ? 'within_48h' : 'none';
+      if (rules.mode === 'reset_aware' && c.verified && !c.fiveHour?.unreadable && !fiveHourLow && e.budget.usableBp! > 0) {
+        e.budget.urgency = left <= PACING_URGENT_END_OF_WEEK_MS ? 'within_24h' : left <= PACING_END_OF_WEEK_MS ? 'within_48h' : 'none';
       }
     }
     if (input.options?.usePacing === true && rules.mode === 'reset_aware') {
-      const pacing = assessCandidatePacing(c, input.now, ceiling, effectiveWeeklyBp, effectiveFiveHourBp);
+      const pacing = assessCandidatePacing(c, input.now, ceiling, 'linear', effectiveWeeklyBp, effectiveFiveHourBp);
       if (pacing) e.pacing = pacing;
     }
     if (c.burnForecast && effectiveWeeklyBp !== undefined) {
-      const pacingForBurn = e.pacing ?? assessCandidatePacing(c, input.now, ceiling, effectiveWeeklyBp, effectiveFiveHourBp);
+      const pacingForBurn = e.pacing ?? assessCandidatePacing(c, input.now, ceiling, 'linear', effectiveWeeklyBp, effectiveFiveHourBp);
       const burnPacing = buildBurnPacingReceipt(c, input.now, ceiling, pacingForBurn, effectiveWeeklyBp, effectiveFiveHourBp);
       if (burnPacing) e.burnPacing = burnPacing;
     }
     const low = observedChecks.some((w) => w.pressure >= QUOTA_LOW_PERCENT * 100);
-    const measured = weekly !== undefined && weeklyUsed(c) !== undefined;
+    const measured = effectiveWeeklyBp !== undefined && weeklyUsed(c) !== undefined;
     e.tier = low ? 'low' : measured ? 'headroom' : 'unmeasured';
+    if (!measured) e.score = { basis: 'unmeasured' };
+    if (measured && rules.mode === 'reset_aware') {
+      // A missing or implausible reset earns no calendar credit. It must not
+      // cancel valid schedules for other pools or discard peer observations.
+      if (e.budget.resetsAtMs !== undefined) {
+        const leftMs = e.budget.resetsAtMs - input.now;
+        const targetBp = linearWeeklyTargetBp(ceiling, leftMs);
+        e.score = {
+          basis: 'reset_schedule', weeklyUsedBp: effectiveWeeklyBp,
+          cyclePhaseBp: linearWeeklyTargetBp(10_000, leftMs), targetBp,
+          pressureBp: resetPressureBp(effectiveWeeklyBp, targetBp, fiveHourLow, e.pacing, ceiling - effectiveWeeklyBp),
+        };
+      } else {
+        e.score = { basis: 'weekly_used', weeklyUsedBp: effectiveWeeklyBp, pressureBp: effectiveWeeklyBp };
+      }
+    }
     // Admission has already enforced the user's configured reserve. Do not reapply legacy's different 95% reserve.
     admitted.push({ ...c, quotaState: low ? 'low' : 'known' });
   }
 
   const eligible = evaluations.filter((e) => !e.excluded);
-  const measuredEligible = eligible.filter((e) => e.tier === 'headroom' || e.tier === 'low');
-  const allQualifiedBurnPacing = rules.mode === 'reset_aware'
-    && measuredEligible.length > 0
-    && measuredEligible.every((e) => e.burnPacing?.confidence === 'qualified' && e.burnPacing.coastScoreBp !== undefined);
-
-  if (allQualifiedBurnPacing) {
-    // Pure burn-rate coast-to-reset ranking: demote steerableHeadroomBp <= 0 below positive-headroom candidates
-    // and never promote 5-hour >= 80% for spend-down; single-provider setups remain admitted until reserve is hit.
-    const subTier = (e: AutoEvaluation): number => {
-      const bp = e.burnPacing!;
-      const fiveHourLow = bp.effectiveFiveHourUsedBp !== undefined && bp.effectiveFiveHourUsedBp >= QUOTA_LOW_PERCENT * 100;
-      const baseGroup = bp.demotedNoSteerableHeadroom ? 2 : fiveHourLow ? 1 : 0;
-      return (e.verified ? 0 : 3) + baseGroup;
-    };
-    for (const e of measuredEligible) {
-      const bp = e.burnPacing!;
-      bp.usedForRanking = true;
-      const cand = candidateByKey.get(e.key)!;
-      const phase = cyclePhaseBp(cand, input.now);
-      e.score = {
-        basis: 'reset_schedule',
-        weeklyUsedBp: bp.effectiveUsedBp,
-        ...(phase !== undefined && { cyclePhaseBp: phase, targetBp: phase }),
-        pressureBp: bp.coastScoreBp!,
-      };
+  const measured = eligible.filter((e) => e.score.basis !== 'unmeasured');
+  const allQualifiedBurnPacing = measured.every((e) =>
+    e.score.basis === 'reset_schedule' && e.burnPacing?.confidence === 'qualified' && e.burnPacing.coastScoreBp !== undefined);
+  const unreadable = new Set(admitted.filter((c) => c.fiveHour?.unreadable).map((c) => c.key));
+  // Missing resets still use the reset-aware tiers with usage-only pressure.
+  // Keep ordinary tiers for unmeasured fallbacks and reserve-only decisions.
+  const tryUnmeasured = !allQualifiedBurnPacing && eligible.some((e) => e.tier === 'unmeasured')
+    && !measured.some((e) => e.tier === 'headroom' || (!unreadable.has(e.key) && e.score.pressureBp! < 0));
+  if (rules.mode !== 'reset_aware' || measured.length === 0 || tryUnmeasured) {
+    const decision = decideLegacyAutoProvider({ ...input, candidates: admitted,
+      options: { ...input.options, basis: 'weekly_used', usePacing: false } });
+    for (const comparison of decision.evaluations) {
+      const original = evaluations.find((e) => e.key === comparison.key)!;
+      original.score = comparison.score;
+      if (comparison.rank !== undefined) original.rank = comparison.rank;
     }
-    const ranked = [...measuredEligible].sort((a, b) =>
-      subTier(a) - subTier(b)
-      || (a.burnPacing!.coastScoreBp! - b.burnPacing!.coastScoreBp!)
-      || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-    ranked.forEach((e, i) => { e.rank = i; });
-    const best = ranked[0];
-    const bestSubTier = subTier(best);
-    const group = ranked.filter((e) => subTier(e) === bestSubTier);
-    const tied = group.filter((e) => (e.burnPacing!.coastScoreBp! - best.burnPacing!.coastScoreBp!) <= bandBp);
+    if (!decision.ok) return { ...decision, evaluations };
+    const chosen = evaluations.find((e) => e.key === decision.key)!;
+    return { ...decision, evaluations, tier: chosen.tier!, ...(chosen.burnPacing && { burnPacing: chosen.burnPacing }) };
+  }
 
-    const { chosen, tie } = breakTie(tied, bandBp, input.cursors, (e) => e.burnPacing!.combinedActiveHelperLoad);
-    const chosenPacing = chosen.pacing
-      ? { ...chosen.pacing, ...(group.length < measuredEligible.length || group.length > tied.length ? { promoted: true } : {}) }
-      : undefined;
-    if (chosenPacing) chosen.pacing = chosenPacing;
+  // A dropped short-window bucket can still be admitted on observed usage.
+  // Give it no reset advantage over any other pool, even with a burn history.
+  const commonTarget = Math.min(...measured.map((e) => e.score.targetBp ?? 0));
+  // A known lack of steerable headroom still demotes a pool when another
+  // forecast is cold. Otherwise compare fixed projections only like for like.
+  for (const e of measured) {
+    const burn = e.burnPacing;
+    if (burn && (allQualifiedBurnPacing || burn.demotedNoSteerableHeadroom)) {
+      burn.usedForRanking = true;
+      if (e.score.basis === 'reset_schedule') e.score.pressureBp = burn.coastScoreBp!;
+    }
+    if (unreadable.has(e.key)) {
+      e.score.pressureBp = Math.max(e.score.pressureBp!, e.score.weeklyUsedBp! - commonTarget);
+      if (burn?.usedForRanking) burn.coastScoreBp = e.score.pressureBp;
+    }
+  }
+  // Verified mappings always rank first, with or without forecasts. Within
+  // each group prefer normal pools, then short-window holds, then fixed exhaustion.
+  const subTier = (e: AutoEvaluation): number => {
+    const held = fiveHourHeld.has(e.key);
+    return (e.verified ? 0 : 3) + (e.burnPacing?.demotedNoSteerableHeadroom ? 2 : held ? 1 : 0);
+  };
+  const ranked = [...measured].sort((a, b) =>
+    subTier(a) - subTier(b)
+    || (a.score.pressureBp! - b.score.pressureBp!)
+    || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  ranked.forEach((e, i) => { e.rank = i; });
+  const best = ranked[0];
+  const group = ranked.filter((e) => subTier(e) === subTier(best));
+  const tied = group.filter((e) => e.score.pressureBp! - best.score.pressureBp! <= bandBp);
+  const { chosen, tie } = breakTie(tied, bandBp, input.cursors,
+    (e) => allQualifiedBurnPacing ? e.burnPacing!.combinedActiveHelperLoad : e.load);
 
-    const beatLowerUsedWithSurplus = (chosen.burnPacing!.projectedSurplusBp ?? 0) > 0
-      && group.some((other) => other.key !== chosen.key && other.burnPacing!.effectiveUsedBp < chosen.burnPacing!.effectiveUsedBp);
-    const reason: HelperRoutingReason = input.candidates.length === 1 ? 'only_candidate'
-      : tie.cursorKey ? 'fair_rotation'
-        : tie.byLoad ? 'lower_load'
-          : group.length < measuredEligible.length ? 'better_quota_tier'
-            : beatLowerUsedWithSurplus ? 'pacing_end_of_week'
+  const canPromote = chosen.verified && !unreadable.has(chosen.key) && !fiveHourHeld.has(chosen.key) && !chosen.burnPacing?.demotedNoSteerableHeadroom;
+  const reset = chosen.budget?.resetsAtMs;
+  const earlier = reset !== undefined && group.some((e) => (e.budget?.resetsAtMs ?? 0) > reset);
+  const beatLowerUsed = group.some((e) => e.score.weeklyUsedBp! < chosen.score.weeklyUsedBp!);
+  if (chosen.pacing && canPromote && tied.length < measured.length && (allQualifiedBurnPacing || earlier)) {
+    chosen.pacing = { ...chosen.pacing, promoted: true };
+  }
+  const reason: HelperRoutingReason = tie.cursorKey ? 'fair_rotation'
+    : tie.byLoad ? 'lower_load'
+      : group.length < measured.length ? 'better_quota_tier'
+        : !allQualifiedBurnPacing && canPromote && chosen.budget!.urgency !== 'none' ? 'reset_urgency'
+          : input.candidates.length === 1 ? 'only_candidate'
+            : canPromote && beatLowerUsed && chosen.score.pressureBp! < 0 ? 'pacing_end_of_week'
               : 'lower_pressure';
-    return {
-      ok: true,
-      key: chosen.key,
-      provider: chosen.provider,
-      reason,
-      basis: 'reset_schedule',
-      tier: chosen.tier!,
-      evaluations,
-      tie,
-      ...(chosenPacing && { pacing: chosenPacing }),
-      burnPacing: chosen.burnPacing,
-    };
-  }
-
-  const urgency = (e: AutoEvaluation) => Math.max(
-    e.budget?.urgency === 'within_24h' ? 2 : e.budget?.urgency === 'within_48h' ? 1 : 0,
-    pacingUrgencyRank(e.pacing),
-  );
-  const band = Math.max(0, ...eligible.map(urgency));
-  let peers = admitted;
-  let narrowedByUrgency = false;
-  if (band > 0) {
-    const urgent = eligible.filter((e) => urgency(e) === band);
-    const reset = Math.min(...urgent.map((e) => e.budget!.resetsAtMs!));
-    const keys = new Set(urgent.filter((e) => e.budget!.resetsAtMs === reset).map((e) => e.key));
-    peers = admitted.filter((c) => keys.has(c.key)).map((c) => ({ ...c, quotaState: 'known' }));
-    narrowedByUrgency = peers.length < admitted.length;
-  }
-  const decision = decideLegacyAutoProvider({ ...input, candidates: peers,
-    options: { ...input.options, basis: 'weekly_used', usePacing: false } });
-  for (const comparison of decision.evaluations) {
-    const original = evaluations.find((e) => e.key === comparison.key)!;
-    original.score = comparison.score;
-    if (comparison.rank !== undefined) original.rank = comparison.rank;
-  }
-  if (!decision.ok) return { ...decision, evaluations };
-  const chosenEval = evaluations.find((e) => e.key === decision.key)!;
-  const chosenPacing = chosenEval.pacing
-    ? { ...chosenEval.pacing, ...(narrowedByUrgency && pacingUrgencyRank(chosenEval.pacing) === band && { promoted: true }) }
-    : undefined;
-  if (chosenPacing) chosenEval.pacing = chosenPacing;
   return {
-    ...decision,
-    evaluations,
-    tier: chosenEval.tier!,
-    reason: band > 0 ? 'reset_urgency' : decision.reason,
-    ...(chosenPacing && { pacing: chosenPacing }),
-    ...(chosenEval.burnPacing && { burnPacing: chosenEval.burnPacing }),
+    ok: true, key: chosen.key, provider: chosen.provider, reason,
+    basis: measured.some((e) => e.score.basis === 'reset_schedule') ? 'reset_schedule' : 'weekly_used',
+    tier: chosen.tier!, evaluations, tie,
+    ...(chosen.pacing && { pacing: chosen.pacing }),
+    ...(chosen.burnPacing && { burnPacing: chosen.burnPacing }),
   };
 }

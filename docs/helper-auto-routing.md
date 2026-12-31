@@ -165,11 +165,11 @@ Policy 3 (#3279) preserves policy 2's plan-consumption balancing (#2887) and add
 
 **Providers, not accounts.** A candidate's key is its provider, on the one login the local environment has. That's a proxy for a subscription, never more: Auto doesn't tell accounts apart, and never reads credentials, so the record says `accountKnown: false` and claims no per-account accounting. Starting Clubhouse under another login (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) changes the account for the whole app.
 
-**Reset-relative scoring** (`reset_schedule`) is built but off. It subtracts the share of the week gone from the percent used, so a plan that resets sooner is used first. It needs every measured candidate to have a provider-declared seven-day window (Claude's `seven_day`, Codex's 10080 minutes) with a reset inside the coming week, and falls back to weekly use otherwise. The replay tests compare it with the default; it isn't on until that comparison is reviewed.
+**Reset-relative scoring** (`reset_schedule`) compares usage with the elapsed share of the week. [Reset-aware budgeting](#reset-aware-budget-preference-and-reserves) scales that target to each provider’s reserve. Legacy routing normally compares weekly use. Its optional replay comparison uses the full weekly limit and requires every measured plan to have a valid reset within seven days.
 
 **Reservations.** Held from the decision, under the lock, by decision id. Bound to the helper once it exists. Counted until reconciled: the helper seen live in a count, after which its row counts it, or an outcome confirming it isn't running (refused, cancelled, failed, left asleep, seen not running), or a change that ends it as a helper (disposed, deleted, removed from the list or released to an ordinary agent, from any surface), released once agent-config accepts it into its config cache. That is not a finished disk write: the flush is scheduled, so a crash before it can bring the row back on launch, while the in-memory reservation is gone either way. A count that misses the helper's row keeps counting the reservation; a missing row is never taken to mean it ended. They never expire by age. The release when a start ends runs outside the lock, but a count reads statuses and reservations in one synchronous pass, so it lands wholly before or after and the helper is counted once either way. In memory only: a quit interrupts every creation and start, live helpers are counted again from their rows, and an interrupted creation is marked failed at launch, so a restart never counts a helper twice. A held approval doesn't reserve, because it decides when approved.
 
-A burst on equal readings spreads by load; a burst on unequal readings goes to the lower one until a newer reading says otherwise, since running sessions report their limits as they go.
+During a burst, load breaks ties within the pressure band. New quota readings can change which provider has lower pressure.
 
 **No candidate:** an immediate refusal naming each provider's reason. Nothing is queued. Explicit starts are never blocked by quota or a cooldown, only warned: `start_helper` returns `quotaWarning`, from what is already known, without asking a CLI. A person sees the same words in Needs you, on the Helpers card and in the helper header, and a phone in `startWarning`, `warning` and `routing.warning`.
 
@@ -437,7 +437,7 @@ A cell with nothing valid has `effective: null`. `autoEligible` says whether a p
 | reason | `persona_pinned` | Set by the persona |
 | reason | `preset_on_cli` | From the helper settings for this difficulty |
 | reason | `only_candidate` | The only provider available |
-| reason | `lower_pressure` | Less of this provider's weekly limit is used |
+| reason | `lower_pressure` | Less of this provider’s weekly limit is used |
 | reason | `lower_load` | Fewer helpers running on this provider |
 | reason | `fair_rotation` | Its turn among providers with the same usage |
 | reason | `better_quota_tier` | This provider has more of its limit left |
@@ -471,6 +471,8 @@ A cell with nothing valid has `effective: null`. `autoEligible` says whether a p
 | cell | `unverified` | Couldn't be checked |
 | cell | `stale` | No longer offered |
 | generic | `unknownCode` | Clubhouse gave a reason this version can't show |
+
+The `lower_pressure` label describes raw weekly usage under `weekly_used`. Under `reset_schedule`, Auto compares usage against the linear weekly target and accounts for steerable headroom, so a provider with higher usage can still have lower pressure.
 
 `known` says limit available, not capacity guaranteed. `unknown` is never worded as available. Context status has no labels: see [Context window](#context-window).
 
@@ -522,9 +524,11 @@ One PR each.
 
 ### Reset-aware budget preference and reserves
 
-When **Prefer useful work before quota resets** is enabled in Settings > Smart routing, eligible measured providers are ranked by projected usage at reset if every one has a qualified burn forecast. The ranking uses the weekly reset time and observed quota burn to estimate allowance left over or usage beyond the reserve ceiling. With insufficient forecast evidence, the policy uses its reset schedule, which can prefer eligible weekly budget within 48 hours of reset and gives the final 24 hours stronger priority. The preference uses existing tasks and mapped models and requires Smart routing to be enabled separately.
+With **Prefer useful work before quota resets** enabled in Settings > Smart routing, Auto compares each pool’s weekly usage with the share of its usable budget scheduled for this point in the seven-day cycle. A pool further behind pace can win even when it has used a larger percentage of its limit. The 24-hour and 48-hour labels describe reset timing. They do not force a switch.
 
-Per-provider reserves ("Keep for me (%)") apply to each CLI's shared local login across orchestrators and every applicable reported window. Smart routing enforces the reserve before ranking providers. It stops admitting new Auto helpers at the reserve threshold, while running or outside work can still use more. Reserves never relax automatically.
+When all measured forecasts qualify, Auto limits spend-down credit to the allowance left after projected fixed work. The total-rate projection shows what would happen if the current helper burst continued. It does not rank pools. With incomplete forecasts Auto still compares weekly pace and demotes pools where known fixed work consumes all remaining headroom. See [Auto quota pacing](auto-quota-pacing.md) for the calculation and five-hour safeguards. This preference requires Smart routing and uses existing tasks and mapped models.
+
+Per-provider reserves ("Keep for me (%)") apply to each CLI's shared local login across orchestrators and every applicable reported window. Smart routing enforces the reserve before ranking providers. It stops admitting new Auto helpers at the reserve threshold, while running or outside work can still use more. Reserves never relax automatically. Keeping 100% also blocks trial starts on untried pools.
 
 ### Routing rules (time-window preferences, #4090)
 

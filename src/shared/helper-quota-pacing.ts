@@ -185,7 +185,9 @@ const count = whole(0, 10_000);
 const peers = whole(0, SHARED_QUOTA_MAX_PEERS);
 const timestamp = nullable(whole(0));
 const rate = nullable((v: unknown): v is number => finite(v) && v >= 0 && v <= BURN_RATE_MAX_BP_PER_HR);
-const bpOrMore = nullable(whole(0, 10_000_000));
+/** Upper bound for persisted reset projections, including sustained high-rate scenarios. */
+export const MAX_BURN_PROJECTION_BP = 10_000_000;
+const bpOrMore = nullable(whole(0, MAX_BURN_PROJECTION_BP));
 
 const FIVE_HOUR_FIELDS = {
   usedBp: bp,
