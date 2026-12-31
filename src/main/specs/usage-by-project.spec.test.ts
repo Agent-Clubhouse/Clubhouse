@@ -14,6 +14,7 @@ vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 import { rollupUsage, USAGE_ROLLUP_FIGURES, type UsageRollupTotals } from '../../shared/usage-rollup.mjs';
 import { combineProjectRows, knownTokens, sumUsage, tokenShare, tokensPartial, type UsageProjectName, type UsageProjectRow } from '../../shared/usage-projects';
 import type { UsageSummary } from '../../shared/usage-summary';
+import { createAnnexAppParityHost, type AnnexAppParityDeps } from '../services/annex-app-parity';
 import { readUsageSummary } from '../services/usage-summary';
 
 type Meta = Record<string, unknown>;
@@ -138,6 +139,31 @@ describe('Usage by project', () => {
       [all.rows[0].project, 'Unavailable project (alpha1)', 180], ['dispatcher', 'Dispatcher', 45],
       [all.rows[2].project, 'Unavailable project (beta22)', 15], ['unattributed', 'Unknown project', 11],
     ]);
+  });
+
+  it.each([7, { text: 'Alpha' }, true, null, ['Alpha']])('keeps every row and figure when a project’s display name is damaged: %j', async (displayName) => {
+    recordMain();
+    const expected = await read();
+    // One damaged name on a project in use, and one on a project with no turns.
+    const damaged = [...fixture.projects.map((p, i) => (i === 0 ? { ...p, displayName } : p)), { id: 'unused', name: 'Unused', displayName }];
+    expect(await read({ projects: damaged as UsageProjectName[] })).toEqual(expected);
+  });
+
+  it('sends a paired computer the usage without its project rows, names or ids', async () => {
+    record({ store: [...fixture.store, { ...fixture.store[0], recordId: 'future', provider: 'future-cli', input: 7, output: 1 }] });
+    const summary = await read();
+    expect(rowsOf(summary).map((r) => r.label)).toContain('Alpha');
+    expect(summary.otherProviders[0].projects).toHaveLength(1);
+    const host = createAnnexAppParityHost({
+      readUsageSummary: async () => summary, maskSyntheticQuotaView: (_id: string, view: unknown) => view, providerQuotaProjections: () => ({}),
+    } as unknown as AnnexAppParityDeps);
+    const reply = await host.readUsageSummary(new URLSearchParams('days=1'), () => true);
+    expect(reply.status).toBe(200);
+    const sent = JSON.stringify(reply.body);
+    for (const secret of ['"projects"', ...fixture.projects.flatMap((p) => [p.id, p.name])]) expect(sent).not.toContain(secret);
+    const body = reply.body as UsageSummary;
+    expect(totalOf(body)).toEqual(totalOf(summary));
+    expect(body.roles).toEqual(summary.roles);
   });
 
   it('Unknown use is not shown as zero', async () => {

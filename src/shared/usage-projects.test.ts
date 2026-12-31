@@ -39,6 +39,13 @@ describe('usage by project', () => {
     expect(rows.map((r) => r.label)).toEqual(['Same (one_abcdef)', 'Same (two_abcdef)']);
   });
 
+  it('uses the project’s name when its display name is blank or isn’t text', () => {
+    const label = (names: Record<string, unknown>) => rowsFor([{ projectId: 'p_111111', input: 1 }], [{ id: 'p_111111', ...names } as { id: string; name: string }])[0].label;
+    for (const displayName of ['   ', '\n', '', 7, {}, null, undefined]) expect(label({ name: ' Real name ', displayName }), JSON.stringify(displayName)).toBe('Real name');
+    expect(label({ name: 'Real name', displayName: ' Shown ' })).toBe('Shown');
+    expect(label({ name: 7, displayName: {} })).toBe('Unavailable project (111111)');
+  });
+
   it('never gives a project the exact label of another row', () => {
     const rows = rowsFor([{ projectId: 'p_111111', input: 3 }, { projectId: 'p_222222', input: 2 }, { role: 'dispatcher', input: 1 }], [
       { id: 'p_111111', name: 'Unavailable project (222222)' }, { id: 'p_222222', name: '  ' },

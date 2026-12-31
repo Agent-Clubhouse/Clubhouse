@@ -43,9 +43,12 @@ function byTokens<T extends UsageRollupTotals>(key: (row: T) => string): (a: T, 
   return (a, b) => (knownTokens(b) ?? -1) - (knownTokens(a) ?? -1) || (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0);
 }
 
+/** The project list is a file that can be damaged or edited by hand, so a name may not be text. */
+const nameText = (name: unknown): string => (typeof name === 'string' ? name.trim() : '');
+
 /** A project's name, with part or all of its id where the name is missing or another row has it too. */
 export function projectLabels(keys: Iterable<string>, names: readonly UsageProjectName[]): Map<string, string> {
-  const nameById = new Map(names.map((p) => [p.id, (p.displayName || p.name).trim()]));
+  const nameById = new Map(names.map((p) => [p.id, nameText(p.displayName) || nameText(p.name)]));
   const rows = [...new Set(keys)].filter((key) => !(key in BUCKETS)).map((key) => {
     const id = key.slice(PROJECT.length);
     const name = nameById.get(id);
