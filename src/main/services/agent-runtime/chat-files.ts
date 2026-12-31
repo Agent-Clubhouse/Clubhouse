@@ -18,13 +18,14 @@ import * as path from 'path';
 import { fileURLToPath } from 'url';
 import type { ChatFileInfo, ChatFileKind, ChatFilePreview, ChatFileUnavailable, ChatLocalImageResult } from '../../../shared/chat';
 import { CHAT_FILE_PREVIEW_MEDIA_MAX_BYTES, CHAT_FILE_PREVIEW_PDF_MAX_BYTES, CHAT_FILE_PREVIEW_TEXT_MAX_BYTES, CHAT_MEDIA_MAX_BYTES, CHAT_MEDIA_MAX_PIXELS, mediaDimensions, sniffMediaType } from '../../../shared/chat';
+import { HTML_PREVIEW_COMPANION_DATA_BYTES } from '../../../shared/html-preview';
 import { readAt, type CommitFence } from '../../util/open-file';
 import { agentRegistry } from '../agent-registry';
 import { lookUpLocalPath, resolveLocalPath, storeMedia } from './chat-media';
 import { agentMediaDir } from './chat-transcript';
 import { agentSessionOutputRoots } from './session-output';
 import { readZipListing } from '../zip-preview';
-import { chatFileKind, isPdfHeader } from './chat-file-kind';
+import { chatFileKind, isPdfHeader, sniffChatFontType } from './chat-file-kind';
 
 export class ChatFileAccessError extends Error {
   constructor(public readonly code: 'not_found' | 'not_allowed' | 'expired') {
@@ -198,7 +199,7 @@ export async function statChatPaths(agentId: string, candidates: readonly string
   return out;
 }
 
-/** A file's preview: capped text, or image, media or PDF bytes under their caps; else just its kind. */
+/** A file's preview: capped text, image, media, PDF or verified font bytes. */
 export async function readChatFilePreview(agentId: string, candidate: string): Promise<ChatFilePreview> {
   if (!candidate || candidate.length > MAX_PATH_LENGTH) throw new Error('Not a file path');
   const opened = await openChatPath(agentId, candidate);
@@ -206,7 +207,7 @@ export async function readChatFilePreview(agentId: string, candidate: string): P
   const { handle, size, real } = opened;
   try {
     const name = path.basename(real);
-    const { kind, mimeType } = chatFileKind(real, await readHead(handle, size), true);
+    const { kind, mimeType } = chatFileKind(real, await readHead(handle, size), true, true);
     if (kind === 'zip') {
       const initial = fs.fstatSync(handle.fd, { bigint: true });
       const stamp = (value: fs.BigIntStats) => [value.dev, value.ino, value.size, value.mtimeNs, value.ctimeNs, value.mode, value.uid, value.gid, value.nlink].join(':');
@@ -241,6 +242,11 @@ export async function readChatFilePreview(agentId: string, candidate: string): P
       const data = new Uint8Array(await readUpTo(CHAT_FILE_PREVIEW_PDF_MAX_BYTES));
       // Check the bytes returned: the file may have changed since its head was read.
       if (isPdfHeader(data)) return { kind, name, size, mimeType: 'application/pdf', data };
+    }
+    if (kind === 'other' && mimeType?.startsWith('font/')) {
+      if (size > HTML_PREVIEW_COMPANION_DATA_BYTES) return { kind, name, size, tooLarge: true };
+      const data = new Uint8Array(await readUpTo(HTML_PREVIEW_COMPANION_DATA_BYTES));
+      if (data.byteLength === size && sniffChatFontType(real, data) === mimeType) return { kind, name, size, mimeType, data };
     }
     return { kind, name, size, tooLarge: kind !== 'other' };
   } finally {
@@ -288,12 +294,8 @@ export type ChatLinkTarget =
 export async function inspectChatLink(agentId: string, href: string): Promise<ChatLinkTarget> {
   if (typeof href !== 'string' || !href) return { type: 'missing' };
   if (href.length > MAX_PATH_LENGTH) return { type: 'not_allowed' };
-  const hash = href.indexOf('#');
-  const candidates = [href, percentDecoded(href), ...(hash > 0 ? [href.slice(0, hash), percentDecoded(href.slice(0, hash))] : [])];
   let refused = false;
-  for (const candidate of candidates) {
-    if (!candidate) continue;
-    const cleaned = cleanCandidate(candidate);
+  for (const { candidate, cleaned } of chatLinkPathCandidates(href)) {
     if (!cleaned) {
       // A file: URL naming another host, or one that won't parse; blank is just nothing.
       if (/^\s*file:/i.test(candidate)) refused = true;
@@ -326,6 +328,15 @@ export async function inspectChatLink(agentId: string, href: string): Promise<Ch
   }
   if (!refused && isExpiredChatFile(href)) throw new ChatFileAccessError('expired');
   return refused ? { type: 'not_allowed' } : { type: 'missing' };
+}
+
+/** Iterate the selected spelling and the path parsed from it, in file-link lookup order. */
+export function* chatLinkPathCandidates(href: string) {
+  const hash = href.indexOf('#');
+  const candidates = [href, percentDecoded(href), ...(hash > 0 ? [href.slice(0, hash), percentDecoded(href.slice(0, hash))] : [])];
+  for (const candidate of candidates) {
+    if (candidate) yield { candidate, cleaned: cleanCandidate(candidate) };
+  }
 }
 
 /** `%20` and the like decoded, or undefined when there's nothing to decode (or it won't). */

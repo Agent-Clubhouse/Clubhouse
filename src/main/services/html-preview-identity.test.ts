@@ -13,7 +13,11 @@ vi.mock('fs/promises', () => ({
   stat: vi.fn(async () => ({ isFile: () => true })),
   realpath: vi.fn(async (value: string) => value),
 }));
-vi.mock('./agent-runtime/chat-files', () => ({ resolveChatFile: vi.fn(async (_agent: string, file: string) => file) }));
+vi.mock('./agent-runtime/registry', () => ({ getAgentRuntime: () => undefined }));
+vi.mock('./agent-runtime/chat-files', async (original) => {
+  const { chatLinkPathCandidates } = await original<typeof import('./agent-runtime/chat-files')>();
+  return { chatLinkPathCandidates, resolveChatFile: vi.fn(async (_agent: string, file: string) => file) };
+});
 vi.mock('./project-store', () => ({ list: vi.fn(async () => f.projects) }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { getAllRegistrations: () => f.registrations } }));
 vi.mock('./annex-peers', () => ({ getPeer: vi.fn(() => f.peer), trustOf: (peer: unknown) => peer }));
@@ -78,7 +82,11 @@ it('keeps a raw metadata symlink snapshot-only even when its resolved file is in
     const rawScope = await resolveHtmlPreviewScope({ path: selected });
     expect(rawScope.fileKey).toBe(ordinaryScope.fileKey);
     expect(rawScope).not.toHaveProperty('localFile');
-    expect(await resolveHtmlPreviewScope({ path: canonical, selectedPath: url })).not.toHaveProperty('localFile');
+    for (const selectedPath of [url, '%2Eclubhouse/alias/index.html#bad%zz', encodeURIComponent(url)]) {
+      const scope = await resolveHtmlPreviewScope({ path: canonical, selectedPath });
+      expect(scope.fileKey).toBe(ordinaryScope.fileKey);
+      expect(scope).not.toHaveProperty('localFile');
+    }
   } finally {
     await fs.rm(scratch, { recursive: true, force: true });
   }

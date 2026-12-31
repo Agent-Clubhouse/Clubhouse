@@ -58,6 +58,8 @@ Temporary copies use a private app-owned location, exclusive UUID names and rest
 
 Desktop requirements above are unchanged: explicitly registered out-of-process guest, dedicated in-memory session, no preload/Node/app bridge, deny-by-default owned proxy and guest request cancellation, no proxy bypass, WebRTC non-proxied UDP disabled, deny-all permission request/check handlers, native navigation/popup/download guards, and CPU/RSS/hang budgets. Remote consent keeps the same guest and relaxes only the documented proxy/request resource rules; every other guard remains active.
 
+For authorized mobile `/content` file reads, a WOFF, WOFF2, OpenType, or TrueType font with a matching extension and signature uses the existing `kind: "other"` envelope with a font MIME type and base64 bytes. The font limit is 4 MiB. The host checks the signature again on the full read. Oversized verified fonts return `tooLarge: true`, and a mismatched signature yields no font bytes. File authorization and the Go rendering policy apply unchanged.
+
 The policy owner explicitly accepts this iOS mapping for Clubhouse-Go #764:
 
 - Rendering runs in WebKit’s out-of-process, OS-sandboxed **WebContent process shared across views**, rather than a desktop-style dedicated process per preview. This is an accepted residual difference.

@@ -17,11 +17,17 @@ async function start(): Promise<App> {
   await Promise.all([
     fs.writeFile(path.join(fixtureRoot, 'local-companions.html'), `<!doctype html>
       <link rel="stylesheet" href="./preview-assets/report.css">
-      <h1>Local report</h1><p id="status"></p><img src="./preview-assets/report.svg" alt="Report chart">
+      <h1>Local report</h1><p id="status"></p>
+      <img id="vector" src="./preview-assets/report.svg" alt="Report chart">
+      <img id="raster" src="./preview-assets/pixel.png" alt="Report swatch">
+      <script src="./preview-assets/classic.js"></script>
       <script type="module" src="./preview-assets/report.mjs"></script>`),
     fs.writeFile(path.join(fixtureRoot, 'preview-assets/report.css'), 'body { background: rgb(18, 46, 42); color: white }'),
     fs.writeFile(path.join(fixtureRoot, 'preview-assets/report.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="12" fill="teal"/></svg>'),
+    fs.writeFile(path.join(fixtureRoot, 'preview-assets/pixel.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQilr3HwAD9gIqlUKC4QAAAABJRU5ErkJggg==', 'base64')),
+    fs.writeFile(path.join(fixtureRoot, 'preview-assets/classic.js'), 'document.body.dataset.classic = "loaded";'),
     fs.writeFile(path.join(fixtureRoot, 'preview-assets/report.json'), '{"message":"Companions loaded"}'),
+    fs.writeFile(path.join(fixtureRoot, '..', 'outside-root.json'), '{"message":"Outside the preview project"}'),
     fs.writeFile(path.join(fixtureRoot, 'preview-assets/report.mjs'), `
       const response = await fetch('./preview-assets/report.json', { credentials: 'omit' });
       document.body.dataset.cors = response.type;
@@ -29,6 +35,12 @@ async function start(): Promise<App> {
       document.getElementById('status').textContent = (await response.json()).message;
       try { await fetch('./preview-assets/report.json', { credentials: 'include' }); }
       catch { document.body.dataset.credentials = 'denied'; }
+      const denied = async url => {
+        try { return !(await fetch(url, { credentials: 'omit' })).ok; }
+        catch { return true; }
+      };
+      document.body.dataset.outsideRoot = await denied('../outside-root.json') ? 'denied' : 'loaded';
+      document.body.dataset.remote = await denied('https://local-report.html-preview-test.invalid/data.json') ? 'denied' : 'loaded';
     `),
     fs.writeFile(path.join(fixtureRoot, 'snapshot-only.html'), '<!doctype html><h1>Snapshot only</h1>'),
   ]);
@@ -94,7 +106,7 @@ test.afterAll(async () => {
   }
 });
 
-test('saved HTML loads local CSS, an ES module, SVG and JSON in its opaque-origin guest', async () => {
+test('saved HTML loads local companions within the opaque-origin guest boundary', async () => {
   const app = suiteApp;
   await open(app, 'local-companions.html');
   const preview = app.window.getByTestId('html-preview');
@@ -104,17 +116,27 @@ test('saved HTML loads local CSS, an ES module, SVG and JSON in its opaque-origi
   await expect.poll(() => guest(app.electronApp, `({
     text: document.getElementById('status')?.textContent,
     background: getComputedStyle(document.body).backgroundColor,
-    imageWidth: document.querySelector('img')?.naturalWidth,
+    vectorWidth: document.getElementById('vector')?.naturalWidth,
+    rasterWidth: document.getElementById('raster')?.naturalWidth,
+    classic: document.body.dataset.classic,
     origin: document.body.dataset.origin,
     cors: document.body.dataset.cors,
     credentials: document.body.dataset.credentials,
+    outsideRoot: document.body.dataset.outsideRoot,
+    remote: document.body.dataset.remote,
+    bridge: typeof window.clubhouse,
   })`), { timeout: 20_000 }).toEqual({
     text: 'Companions loaded',
     background: 'rgb(18, 46, 42)',
-    imageWidth: 32,
+    vectorWidth: 32,
+    rasterWidth: 1,
+    classic: 'loaded',
     origin: 'null',
     cors: 'cors',
     credentials: 'denied',
+    outsideRoot: 'denied',
+    remote: 'denied',
+    bridge: 'undefined',
   });
   await shot(app, 'local-companions-default');
 });

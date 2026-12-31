@@ -10,25 +10,15 @@ export const HTML_PREVIEW_LIMITS = {
   sampleMs: 500,
   permissions: 256,
 } as const;
+export const HTML_PREVIEW_COMPANION_DATA_BYTES = 4 * 1024 * 1024;
 export const isHtmlFile = (path: string): boolean => /\.html?$/i.test(path);
 
-/** Match the selected spelling and the decoded spelling used by local file links. */
-export function isHtmlPreviewMetadataPath(value: string): boolean {
-  const fileUrl = /^file:\/\//i.test(value.trimStart());
-  const path = fileUrl ? value.split(/[?#]/, 1)[0] : value;
-  const containsMetadata = (name: string) => name.split(/[\\/]/).some(segment => {
+/** Match reserved directory segments in one path spelling. */
+export function isHtmlPreviewMetadataPath(path: string): boolean {
+  return path.split(/[\\/]/).some(segment => {
     const directory = segment.toLowerCase().replace(/[. ]+$/, '');
     return directory === '.clubhouse' || directory === '.clubhouse-dev';
   });
-  if (containsMetadata(path)) return true;
-  if (!path.includes('%')) return false;
-  try {
-    const decoded = decodeURIComponent(path);
-    return containsMetadata(decoded) || (fileUrl && containsMetadata(decodeURIComponent(decoded)));
-  } catch {
-    // telemetry-exempt: malformed escapes are not decoded by the file-link resolver either.
-    return false;
-  }
 }
 
 export interface HtmlPreviewTarget {

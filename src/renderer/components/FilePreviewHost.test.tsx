@@ -76,7 +76,9 @@ it('opts a local HTML file into the isolated rendered preview', async () => {
 it.each([
   ['file:///workspace/%2Eclubhouse/alias/report.html', undefined],
   ['/resolved/report.html', '.clubhouse-dev/alias/report.html'],
-])('preserves the selected metadata path alongside the canonical HTML file %s', async (storePath, selectedPath) => {
+  ['/resolved/report.html', '%2Eclubhouse/alias/report.html#bad%zz'],
+  ['/resolved/report.html', encodeURIComponent('file:///workspace/%2Eclubhouse-dev/alias/report.html')],
+])('forwards the original selection with canonical HTML file %s', async (storePath, selectedPath) => {
   const path = '/resolved/report.html';
   const text = '<h1>Report</h1>';
   const openHtml = vi.spyOn(window.clubhouse.htmlPreview, 'open');

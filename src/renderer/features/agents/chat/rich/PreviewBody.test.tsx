@@ -37,6 +37,13 @@ it('shows other text without a toggle', () => {
   expect(screen.getByTestId('source').textContent).toBe(text);
 });
 
+it('shows an unavailable preview for font bytes without trying to render them', () => {
+  const font = { kind: 'other' as const, name: 'font.woff', mimeType: 'font/woff', size: 4, data: Uint8Array.of(119, 79, 70, 70) };
+  render(<PreviewBody preview={font} target={{ path: 'font.woff' }} />);
+  expect(screen.getByTestId('chat-file-preview-none')).toBeVisible();
+  expect(screen.queryByText('Loading…')).toBeNull();
+});
+
 it('resets the mode for a different file', () => {
   const { rerender } = render(<PreviewBody preview={preview} target={{ path: 'first.md' }} />);
   fireEvent.click(screen.getByRole('button', { name: 'Source' }));

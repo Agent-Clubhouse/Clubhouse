@@ -1,4 +1,5 @@
 import { EventEmitter } from 'events';
+import { createHash } from 'crypto';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -68,7 +69,12 @@ vi.mock('./html-preview-identity', () => ({
     projectMetadataDirectories: f.projectMetadataDirectories,
   })),
 }));
+vi.mock('./project-store', () => ({ list: async () => [] }));
+vi.mock('./annex-peers', () => ({ getPeer: () => undefined }));
+vi.mock('./agent-registry', () => ({ agentRegistry: { getAllRegistrations: () => new Map() } }));
+vi.mock('./agent-runtime/registry', () => ({ getAgentRuntime: () => undefined }));
 vi.mock('./html-preview-permissions', () => ({
+  htmlScopeHash: (values: string[]) => createHash('sha256').update(JSON.stringify(values)).digest('hex'),
   htmlRememberedChoice: vi.fn(() => f.remembered),
   onHtmlPermissionRevoked: (fn: typeof f.revoked) => {
     f.revoked = fn;
@@ -95,6 +101,7 @@ import {
   prepareHtmlPreviewAttachment,
 } from './html-preview-host';
 import { session } from 'electron';
+import { resolveHtmlPreviewScope } from './html-preview-identity';
 import { htmlRememberedChoice } from './html-preview-permissions';
 function owner(pid = 1, id = 1): WebContents {
   return Object.assign(new EventEmitter(), { id, mainFrame: { framesInSubtree: [{ osProcessId: pid, webContentsId: id }] }, isDestroyed: () => false, getOSProcessId: () => pid }) as unknown as WebContents;
@@ -273,6 +280,32 @@ it.each(['home/.clubhouse', 'home/.clubhouse-dev', 'project/.clubhouse'])(
       expect(state.url).toMatch(/^https:/);
       const view = t.views.get(state.id)!;
       view.prepared = '<p>Snapshot remains available</p>';
+      const [, handle] = f.sessions[0].protocol.handle.mock.calls.find(([scheme]) => scheme === 'https')!;
+      const response = await handle(new Request(view.url));
+      expect(response.headers.get('content-security-policy')).toContain("connect-src 'none'");
+      expect(await response.text()).toBe(view.prepared);
+    } finally {
+      await fs.rm(scratch, { recursive: true, force: true });
+    }
+  },
+);
+
+it.each(['%2Eclubhouse/index.html#bad%zz', encodeURIComponent('file:///selected/%2Eclubhouse-dev/index.html')])(
+  'uses snapshot-only HTTPS for encoded metadata selection %s', async (selectedPath) => {
+    const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'html-preview-selection-host-')));
+    try {
+      const file = path.join(scratch, 'index.html');
+      await fs.writeFile(file, input.source);
+      f.home = path.join(scratch, 'home');
+      f.userData = path.join(scratch, 'user-data');
+      const actual = await vi.importActual<typeof import('./html-preview-identity')>('./html-preview-identity');
+      expect((await actual.resolveHtmlPreviewScope({ path: file })).localFile).toBe(file);
+      vi.mocked(resolveHtmlPreviewScope).mockImplementationOnce(actual.resolveHtmlPreviewScope);
+      const state = await openHtmlPreview(owner(), { ...input, target: { path: file, selectedPath } });
+      expect(state.companionsAvailable).toBe(false);
+      expect(state.url).toMatch(/^https:/);
+      const view = t.views.get(state.id)!;
+      view.prepared = '<p>Snapshot</p>';
       const [, handle] = f.sessions[0].protocol.handle.mock.calls.find(([scheme]) => scheme === 'https')!;
       const response = await handle(new Request(view.url));
       expect(response.headers.get('content-security-policy')).toContain("connect-src 'none'");

@@ -1,12 +1,12 @@
 import { constants, type BigIntStats } from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { isHtmlFile, isHtmlPreviewMetadataPath, HTML_PREVIEW_LIMITS } from '../../shared/html-preview';
+import { isHtmlFile, isHtmlPreviewMetadataPath, HTML_PREVIEW_COMPANION_DATA_BYTES, HTML_PREVIEW_LIMITS } from '../../shared/html-preview';
 import { sameExactFileIdentity } from '../util/exact-file-identity';
 
 const MiB = 1024 * 1024;
 export const HTML_PREVIEW_COMPANION_LIMITS = {
-  dataBytes: 4 * MiB,
+  dataBytes: HTML_PREVIEW_COMPANION_DATA_BYTES,
   mediaBytes: 16 * MiB,
   viewBytes: 64 * MiB,
   requestsPerMinute: 256,

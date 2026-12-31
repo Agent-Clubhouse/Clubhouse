@@ -2,7 +2,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { isHtmlPreviewMetadataPath, type HtmlPreviewTarget } from '../../shared/html-preview';
 import { htmlScopeHash, type HtmlPreviewScope } from './html-preview-permissions';
-import { resolveChatFile } from './agent-runtime/chat-files';
+import { chatLinkPathCandidates, resolveChatFile } from './agent-runtime/chat-files';
 import { agentRegistry } from './agent-registry';
 import * as projectStore from './project-store';
 import * as annexPeers from './annex-peers';
@@ -14,6 +14,14 @@ const label = (value: string) =>
   Array.from(value, (char) => (char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127 ? ' ' : char))
     .join('')
     .slice(0, 160);
+
+function isMetadataSelection(selected: string): boolean {
+  for (const { candidate, cleaned } of chatLinkPathCandidates(selected)) {
+    if (isHtmlPreviewMetadataPath(candidate) || isHtmlPreviewMetadataPath(cleaned)) return true;
+  }
+  return false;
+}
+
 /** Main-derived identities only; a remote path is never resolved on the receiving filesystem. */
 export async function resolveHtmlPreviewScope(target: HtmlPreviewTarget): Promise<HtmlPreviewScope & {
   localFile?: string;
@@ -67,7 +75,7 @@ export async function resolveHtmlPreviewScope(target: HtmlPreviewTarget): Promis
   }
   try {
     const metadataSelection = [target.path, target.selectedPath, target.root].some(
-      selected => selected !== undefined && isHtmlPreviewMetadataPath(selected),
+      selected => selected !== undefined && isMetadataSelection(selected),
     );
     const candidate =
       path.isAbsolute(target.path) || /^file:/i.test(target.path) || /^~[\\/]/.test(target.path)

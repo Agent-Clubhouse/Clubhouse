@@ -2,7 +2,7 @@ import { create } from 'zustand';
 
 export interface FilePreviewTarget {
   path: string;
-  /** Original metadata selection, retained when a chat link resolves to a different path. */
+  /** Original local selection, retained alongside the path resolved by the file-link reader. */
   selectedPath?: string;
   line?: number;
   col?: number;

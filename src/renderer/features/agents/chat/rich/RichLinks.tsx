@@ -9,7 +9,6 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import type { GithubRefDetails, GithubRefResult, GithubRefState } from '../../../../../shared/github-ref';
-import { isHtmlPreviewMetadataPath } from '../../../../../shared/html-preview';
 import { useAgentStore } from '../../../../stores/agentStore';
 import { useProjectStore } from '../../../../stores/projectStore';
 import { useUIStore } from '../../../../stores/uiStore';
@@ -229,8 +228,7 @@ async function openChatLink(agentId: string, href: string, remote: boolean): Pro
     const result = await window.clubhouse.chat.openLink(agentId, href);
     if (result.kind !== 'file') return;
     const location = wholeFilePath(href);
-    const selectedPath = !remote && isHtmlPreviewMetadataPath(href) ? href : undefined;
-    useFilePreviewStore.getState().open(result.path, location?.line, location?.col, remote ? agentId : undefined, selectedPath);
+    useFilePreviewStore.getState().open(result.path, location?.line, location?.col, remote ? agentId : undefined, remote ? undefined : href);
   } catch {
     // telemetry-exempt: a link to nothing stays a link to nothing; a remote one never falls back to a local file with the same path.
     if (!remote) openLocalFileLink(href);

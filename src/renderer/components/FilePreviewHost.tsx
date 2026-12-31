@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import type { ChatFilePreview } from '../../shared/chat';
-import { isHtmlPreviewMetadataPath } from '../../shared/html-preview';
 import { FileIcon, ImageIcon, XIcon } from '../features/agents/chat/icons';
 import { formatSize } from '../features/agents/chat/rich/file-chip-matching';
 import { PreviewBody } from '../features/agents/chat/rich/FileChips';
@@ -86,7 +85,7 @@ export function FilePreviewHost({ popout }: { popout?: boolean }) {
   const path = current?.path ?? target.path;
   const name = preview?.name ?? path.split(/[\\/]/).pop();
   const allowLocalFiles = !target.agentId;
-  const selectedPath = [target.selectedPath, target.path].find(value => value && isHtmlPreviewMetadataPath(value));
+  const selectedPath = target.selectedPath ?? target.path;
   const Icon = preview?.kind === 'image' ? ImageIcon : FileIcon;
   return (
     <FilePreviewPanel close={close} popout={popout}>
@@ -109,7 +108,7 @@ export function FilePreviewHost({ popout }: { popout?: boolean }) {
         [--hljs-attribute:rgb(var(--ctp-warning))] [--hljs-string:rgb(var(--ctp-success))] [--hljs-number:rgb(var(--ctp-emphasis,var(--ctp-text)))]">
         {current?.error ? <div role="alert" className="p-4 break-words text-xs text-ctp-error">{current.error}</div>
           : preview ? <PreviewBody allowHtmlPreview={allowLocalFiles} preview={preview} target={{ ...target, path }}
-            htmlTarget={selectedPath ? { path, selectedPath } : undefined}
+            htmlTarget={allowLocalFiles ? { path, selectedPath } : undefined}
             showOpenHint={false} allowLocalFiles={allowLocalFiles} />
             : <div role="status" className="m-auto text-xs text-ctp-subtext0">Loading…</div>}
       </div>
