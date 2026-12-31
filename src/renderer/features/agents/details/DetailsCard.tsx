@@ -35,7 +35,7 @@ export function DetailsCard({ id, title, summary, open, onToggle, action, childr
       </svg>
       <span className={`${textRole.sectionTitle} whitespace-nowrap`}>{title}</span>
       {summary !== undefined && summary !== '' && (
-        <span className={`min-w-0 max-w-full break-words ${textRole.help}`} data-testid={`details-card-${id}-summary`}>{summary}</span>
+        <span className={`min-w-0 max-w-full break-words ${textRole.help}`} title={typeof summary === 'string' ? summary : undefined} data-testid={`details-card-${id}-summary`}>{summary}</span>
       )}
     </button>
   );
