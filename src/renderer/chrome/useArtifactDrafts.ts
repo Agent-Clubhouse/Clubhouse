@@ -24,8 +24,10 @@ export interface ArtifactDraftItem {
   notSent?: boolean;
   /** Some recipients confirmed these very words. Sending again leaves them out. */
   partly?: boolean;
-  /** These are not known to be the words that may have arrived. */
+  /** Someone has, or may have, an earlier version, and these words are not known to have gone out since. */
   edited?: boolean;
+  /** Who certainly didn't get what may have reached others. */
+  missed?: readonly string[];
   /** The comment a new-comment draft was sent as. */
   sentAs?: string;
   removeFailed: boolean;
@@ -91,7 +93,10 @@ const bodyOf = ({ text, picks, assignToDispatcher }: AgentArtifactDraftBody): Ag
   ({ text, picks: picks.map(({ agentId, name, start }) => ({ agentId, name, start })), assignToDispatcher });
 /** What the host says about the last send. */
 const sendState = (row: AgentArtifactDraft) => ({ uncertain: !!row.deliveryUncertain, awaiting: !!row.awaiting, notSent: !!row.notSent,
-  partly: !!row.sent?.confirmed?.length, edited: !!row.edited, sentAs: row.threadId ? undefined : row.sent?.threadId });
+  partly: !!row.partly, edited: !!row.edited, missed: row.sent?.missed, sentAs: row.threadId ? undefined : row.sent?.threadId });
+/** Whether anything is known, or in doubt, about an earlier send. */
+export const wasSent = ({ awaiting, uncertain, notSent, partly, edited }: Partial<Pick<ArtifactDraftItem, 'awaiting' | 'uncertain' | 'notSent' | 'partly' | 'edited'>>) =>
+  !!(awaiting || uncertain || notSent || partly || edited);
 const serialize = (body: AgentArtifactDraftBody) => JSON.stringify(bodyOf(body));
 
 /** Take this before a preview. Null for a draft that was never saved. */
@@ -101,18 +106,19 @@ export function reviewedDraft({ id, revision, body }: ArtifactDraftItem): Review
 
 /** New comments whose send is not settled, by the pin they were sent as. */
 export function unsettledPins(drafts: readonly ArtifactDraftItem[]): ReadonlyMap<string, string> {
-  return new Map(drafts.flatMap(item => item.sentAs && (item.awaiting || item.uncertain || item.notSent) ? [[item.sentAs, draftStatusLabel(item)] as const] : []));
+  return new Map(drafts.flatMap(item => item.sentAs && wasSent(item) ? [[item.sentAs, draftStatusLabel(item)] as const] : []));
 }
 
-export function draftStatusLabel({ state, uncertain, awaiting, notSent, partly, edited, afterSend }: Pick<ArtifactDraftItem, 'state' | 'uncertain' | 'awaiting' | 'notSent' | 'partly' | 'edited' | 'afterSend'>): string {
+export function draftStatusLabel({ state, uncertain, awaiting, notSent, partly, edited, missed, afterSend }: Pick<ArtifactDraftItem, 'state' | 'uncertain' | 'awaiting' | 'notSent' | 'partly' | 'edited' | 'missed' | 'afterSend'>): string {
   if (state === 'conflict') return 'Changed elsewhere';
   if (state === 'gone') return afterSend ? 'Not saved' : 'Removed elsewhere';
   if (state === 'failed') return 'Not saved';
   if (state === 'unclear') return 'Not confirmed, check Drafts';
   if (awaiting) return 'Waiting for confirmation';
-  if (uncertain && !edited) return 'Not confirmed';
-  if (notSent) return partly ? 'Not sent to everyone' : 'Not sent';
-  if (uncertain) return 'Edited, not sent';
+  if (uncertain && !edited) return missed?.length ? 'Not sent to everyone' : 'Not confirmed';
+  if (partly) return 'Not sent to everyone';
+  if (notSent) return 'Not sent';
+  if (uncertain || edited) return 'Edited, not sent';
   return state === 'saving' ? 'Saving' : 'Unsent';
 }
 
@@ -520,7 +526,7 @@ export class ArtifactDraftStore {
     this.cancel(entry);
     // `touched` keeps a list read during the send from undoing this.
     Object.assign(entry, { state: 'gone', afterSend: true, savedBody: serialize(reviewed.body), theirs: undefined,
-      uncertain: false, awaiting: false, notSent: false, removeFailed: false, touched: ++this.clock });
+      uncertain: false, awaiting: false, notSent: false, partly: false, edited: false, missed: undefined, removeFailed: false, touched: ++this.clock });
     this.emit();
   }
 

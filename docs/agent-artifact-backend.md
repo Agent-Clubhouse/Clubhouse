@@ -71,15 +71,15 @@ Handing the message over, or queueing it, is not enough:
 |---|---|
 | **Waiting for confirmation** | Sent or queued. You can't edit it or send it again yet. Removing the draft doesn't cancel the message. |
 | **Not confirmed** | It may have arrived. Check the agent's chat, then choose **It arrived** to remove the draft or **Send again**. A late confirmation still removes it. |
-| **Edited, not sent** | An earlier version may have arrived, but not this text. **It arrived** isn't offered, so new text is never removed as if it had been sent. |
+| **Edited, not sent** | An earlier version may have arrived, or did, but not this text. **It arrived** isn't offered, so new text is never removed as if it had been sent. |
 | **Not sent** | The message never went out, for example because it was dropped from the queue. Choose **Send again**. |
-| **Not sent to everyone** | Some recipients confirmed it. **Send again** leaves them out. |
+| **Not sent to everyone** | Some recipients didn't get it. **Send again** leaves out those who confirmed it. If others may have it, the draft names who didn't, and **It arrived** isn't offered. |
 
 **Send again** opens the same review and keeps the comment or reply already in
 the thread, updating its text if you edited it. It leaves out recipients who
 confirmed the same words. An agent that got an unconfirmed message can get it
 twice. Restarting Clubhouse turns a waiting draft into **Not confirmed**, but
-remembers who confirmed. Clubhouse never resends a draft automatically. A new
+remembers who confirmed which words and who didn't get them. Clubhouse never resends a draft automatically. A new
 comment's pin also shows when its send isn't settled.
 
 If you remove a waiting draft and its message is then dropped, the comment stays

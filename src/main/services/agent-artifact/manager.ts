@@ -23,7 +23,7 @@ import { AgentArtifactComments, AgentArtifactConfirmations, captureArtifactComme
 import { deliverArtifactComment, hasDeliverableTarget, listArtifactMentionTargets, resolveAgentDisplayName, resolveCommentRouting, type ArtifactCommentDeliveryRequest, type ArtifactCommentDeliveryResult, type ArtifactDeliveryOutcome, type ResolvedCommentRouting } from './comment-routing';
 import { openAgentArtifactSandbox, type AgentArtifactSandbox } from '../agent-artifact-sandbox';
 import { DraftReceipts } from './draft-receipts';
-import { openArtifactDrafts, type AgentArtifactDrafts } from './comment-drafts';
+import { confirmedAsIs, openArtifactDrafts, type AgentArtifactDrafts } from './comment-drafts';
 
 export { AGENT_ARTIFACT_REMOTE_DISCLOSURE } from '../../../shared/agent-artifact-types';
 export function agentArtifactThemeCss(dark: boolean): string {
@@ -846,7 +846,7 @@ export class AgentArtifactManager {
     if ((thread?.replies?.length ?? 0) >= AGENT_ARTIFACT_COMMENT_CAPS.repliesPerThread && !thread?.replies?.some(reply => reply.id === replyId)) throw new Error('agent-artifact:comment-budget');
     const reviewed = await this.draftRouting(view.identity.agentId, draft);
     // Whoever confirmed these very words is not sent them again.
-    const done = new Set(draft.sent?.confirmed), left = reviewed.routing.targets.map(target => !done.has(target.agentId));
+    const done = new Set(confirmedAsIs(draft)), left = reviewed.routing.targets.map(target => !done.has(target.agentId));
     const resend = done.size > 0 && left.includes(true);
     const routing = resend ? { ...reviewed.routing, targets: reviewed.routing.targets.filter((_, i) => left[i]) } : reviewed.routing;
     const labels = resend ? reviewed.labels.filter((_, i) => left[i]) : reviewed.labels;

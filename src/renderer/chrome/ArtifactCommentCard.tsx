@@ -6,7 +6,7 @@ import {
 } from '../../shared/agent-artifact-types';
 import { anchorDisplaySummary, assignToDispatcherLabel, parseArtifactMentionsDetailed } from '../../shared/agent-artifact-ordering';
 import { panelButton, panelField } from './agentPanelStyles';
-import type { ArtifactDraftState } from './useArtifactDrafts';
+import { wasSent, type ArtifactDraftState } from './useArtifactDrafts';
 
 interface Size { width: number; height: number }
 const EDGE = 8;
@@ -147,8 +147,10 @@ export interface ArtifactDraftEditor {
   notSent?: boolean;
   /** Some recipients confirmed these words. */
   partly?: boolean;
-  /** Not known to be the words that may have arrived. */
+  /** Someone has, or may have, an earlier version of these words. */
   edited?: boolean;
+  /** Who certainly didn't get what may have reached others. */
+  missed?: readonly string[];
   removeFailed?: boolean;
   /** Why this draft cannot be reviewed now. */
   blocked?: string;
@@ -170,12 +172,27 @@ const uncertainText = 'Not confirmed: it may have arrived. Check the agent’s c
 const editedText = 'An earlier version may have arrived. Check the agent’s chat first. Changes since then weren’t sent.';
 const notSentText = 'Not sent. Your draft is kept.';
 const partlyText = 'Not sent to everyone: some recipients got it. Sending again leaves them out.';
+const othersEarlierText = ' Others may have an earlier version.';
 const removeSentText = 'Removing the draft doesn’t cancel the message. If it’s queued, the agent can still get it.';
 
 /** Whether what is on screen is known to be what may have arrived. Text still being saved is not. */
 const sameAsSent = (editor: ArtifactDraftEditor) => !editor.edited && editor.status === 'saved';
-const lastSendText = (editor: ArtifactDraftEditor) => (editor.uncertain && sameAsSent(editor) ? uncertainText
-  : editor.notSent && editor.partly ? partlyText : editor.uncertain ? editedText : notSentText);
+/** One click may only speak for everyone when nobody is known to have missed it. */
+const mayHaveArrived = (editor: ArtifactDraftEditor) => editor.uncertain && !editor.awaiting && !editor.missed?.length && sameAsSent(editor);
+/** Names who didn't get it, as far as the agent list still knows them. */
+function missedNames(missed: readonly string[], targets: readonly AgentArtifactMentionTarget[] | null): string {
+  const names = missed.flatMap(agentId => targets?.filter(target => target.agentId === agentId && target.name.trim()).map(targetName) ?? []);
+  if (names.length < missed.length || names.length > 3) return missed.length === 1 ? 'One recipient' : `${missed.length} recipients`;
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
+}
+
+function lastSendText(editor: ArtifactDraftEditor, targets: readonly AgentArtifactMentionTarget[] | null): string {
+  const without = editor.missed?.length ? `${missedNames(editor.missed, targets)} didn’t get this.` : '';
+  if (editor.awaiting) return without ? `${without} Waiting for the others to confirm. The draft stays.` : awaitingText;
+  if (editor.uncertain && sameAsSent(editor)) return without ? `${without} It may have reached the others: check their chats first. Sending again could repeat it there.` : uncertainText;
+  if (editor.partly && editor.status === 'saved') return partlyText + (editor.edited ? othersEarlierText : '');
+  return editor.uncertain || editor.edited || editor.partly ? editedText : notSentText;
+}
 
 function DraftRecovery({ editor, busy }: { editor: ArtifactDraftEditor; busy: boolean }) {
   const action = (label: string, run?: () => void) => run && <button type="button" className={panelButton} disabled={busy} onClick={run}>{label}</button>;
@@ -188,20 +205,19 @@ function DraftRecovery({ editor, busy }: { editor: ArtifactDraftEditor; busy: bo
   </div>;
 }
 
-function DraftStatus({ editor, removing }: { editor: ArtifactDraftEditor; removing: boolean }) {
+function DraftStatus({ editor, targets, removing }: { editor: ArtifactDraftEditor; targets: readonly AgentArtifactMentionTarget[] | null; removing: boolean }) {
   const message = editor.removeFailed ? 'Couldn’t remove this draft.'
     : editor.status === 'failed' ? `Draft not saved. ${editor.saveHint ?? 'Retry before reviewing.'} Copy your text before quitting.`
       : editor.status === 'conflict' ? 'This draft changed elsewhere.'
         : editor.status === 'gone' ? 'This draft was removed or sent elsewhere.'
           : editor.status === 'unclear' ? 'Couldn’t confirm the save. Check Drafts: it may already be there.'
-          : editor.status === 'saving' ? 'Saving draft…' : editor.status === 'saved' && !editor.uncertain && !editor.awaiting && !editor.notSent ? 'Not sent yet' : '';
+          : editor.status === 'saving' ? 'Saving draft…' : editor.status === 'saved' && !wasSent(editor) ? 'Not sent yet' : '';
   const problem = editor.removeFailed || ['failed', 'conflict', 'gone', 'unclear'].includes(editor.status ?? '');
   // Keep routine save progress out of the announcement stream while typing.
   return <>
     <div aria-live="polite" className="space-y-1">
       {removing && (editor.awaiting || editor.uncertain) ? <p className="break-words text-ctp-warning">{removeSentText}</p>
-        : editor.awaiting ? <p className="break-words text-ctp-subtext0">{awaitingText}</p>
-          : (editor.uncertain || editor.notSent) && <p className="break-words text-ctp-warning">{lastSendText(editor)}</p>}
+        : wasSent(editor) && <p className={`break-words ${editor.awaiting && !editor.missed?.length ? 'text-ctp-subtext0' : 'text-ctp-warning'}`}>{lastSendText(editor, targets)}</p>}
       {editor.blocked && <p className="break-words text-ctp-warning">{editor.blocked}</p>}
       {problem && message && <p className="break-words text-ctp-warning">{message}</p>}
     </div>
@@ -309,7 +325,7 @@ function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, editor
     </label>}
     {footer && !hidden && createPortal(<div className="space-y-1">
       <div className="space-y-1">
-        {editor && <DraftStatus editor={editor} removing={removing} />}
+        {editor && <DraftStatus editor={editor} targets={loaded} removing={removing} />}
         {tooMany && <p className="text-ctp-warning">Mention up to {AGENT_ARTIFACT_COMMENT_CAPS.mentionsPerMessage} agents.</p>}
       </div>
       <div className={`${cardActions} space-y-1`}>
@@ -322,10 +338,10 @@ function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, editor
           </> : <>
             {editor?.onRemove && <button type="button" className={panelButton + ' mr-auto'} disabled={disabled || editor.status === 'conflict'} onClick={() => setRemoving(true)}>Remove draft</button>}
             {!editor && <button type="button" className={panelButton} disabled={busy} onClick={onCancel}>Cancel</button>}
-            {editor?.onRemove && editor.uncertain && !awaiting && sameAsSent(editor) && <button type="button" className={panelButton} disabled={disabled || stuck}
+            {editor?.onRemove && mayHaveArrived(editor) && <button type="button" className={panelButton} disabled={disabled || stuck}
               title="Remove the draft: the agent has it" onClick={() => editor.onRemove?.()}>It arrived</button>}
             {!awaiting && <button type="button" className={primary} disabled={disabled || stuck || tooMany || !text.trim()} onClick={review}>
-              {editor?.uncertain || editor?.notSent ? 'Send again' : <>Review &amp; send</>}</button>}
+              {editor && wasSent(editor) ? 'Send again' : <>Review &amp; send</>}</button>}
           </>}
         </div>
       </div>
@@ -429,7 +445,7 @@ export function ArtifactCommentCard({ anchor, pin, frame, targets, dispatcherNam
           {!changes && <>
             <p className="whitespace-pre-wrap break-words">{editor?.body?.text ?? reviewed.text}</p>
             <p className="break-words text-ctp-subtext0">{recipients}</p>
-            {editor?.uncertain && <p className="break-words text-ctp-warning">{lastSendText(editor)}</p>}
+            {(editor?.uncertain || editor?.edited) && <p className="break-words text-ctp-warning">{lastSendText(editor, targets)}</p>}
           </>}
           <p className="text-ctp-subtext0">{preview.image
             ? 'This picture comes from the artifact. Check it for untrusted content before sending.'

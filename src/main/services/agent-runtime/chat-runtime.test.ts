@@ -9848,6 +9848,18 @@ describe('message receipts', () => {
     expect(onReceipt).toHaveBeenCalledTimes(1);
   });
 
+  it('reports doubt for queued messages when a stop keeps them for a saved copy', async () => {
+    const { runtime, turn } = await acknowledging(); const onReceipt = vi.fn();
+    await runtime.start();
+    await runtime.sendMessage('running', { source: 'user' }); await turn('start', 't1');
+    await runtime.sendMessage('held', { source: 'user', onReceipt });
+    const hold = runtime.freezeQueueForStop({ preserve: true });
+    await runtime.stop();
+    expect(onReceipt).toHaveBeenCalledExactlyOnceWith('unconfirmed');
+    hold.release(true);
+    expect(onReceipt).toHaveBeenCalledTimes(1);
+  });
+
   it('lets the sender that woke it follow its own message', async () => {
     const { runtime, acks } = await acknowledging(); const early = vi.fn(), late = vi.fn();
     await runtime.start('Handoff notes\n\nthe comment');

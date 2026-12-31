@@ -18,6 +18,8 @@ const report = (error: unknown) => tel.exception(error, { handled: true });
 const draftKeyFor = (scopeKey: string, artifactId: string) => `${scopeKey}\n${artifactId}`;
 /** A stuck draft write must not keep a view open for good. */
 const DRAFT_CLOSE_WAIT_MS = 5000;
+/** Only used here, to tell a settled draft from a failed action. */
+const settledDraft = 'draft-settled';
 const failedAction = 'This action could not complete. Review again; the artifact may have changed or its agent may be unavailable.';
 
 /** Host chrome renders trusted native pixels; the artifact never enters the app DOM. */
@@ -281,9 +283,17 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
             ? 'More than one agent has that name, so nothing was sent. Pick one from the @ list, then review again.'
             : reason === 'agent-artifact:recipients'
               ? 'The recipients changed. Pick the @mentions again or untick Assign to Dispatcher if it’s unavailable, then review.'
-              : fallback);
+              : reason === settledDraft
+                ? 'This draft was confirmed or removed in the meantime, so nothing was sent again.'
+                : fallback);
       }
     } finally { if (currentView.current === id) setBusy(false); }
+  };
+  /** Reads the drafts after a refusal. A draft the host no longer had is not a failed send. */
+  const refused = async (failure: unknown, key: string, read: Promise<boolean>) => {
+    if (!await read || ipcErrorMessage(failure) !== 'agent-artifact:not-found') return failure;
+    const left = store?.get(key);
+    return !left || left.state === 'gone' ? new Error(settledDraft) : failure;
   };
   const closeCard = () => {
     cardSession.current += 1; pendingDraft.current = null; placing.current = null;
@@ -302,8 +312,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
       const value = await api.previewDraft(id, snapshot.id, snapshot.revision);
       if (value && live()) { reviewed.current = { key: item.key, draft: snapshot }; setPreview(value); }
     } catch (failure) {
-      await store.load(id);
-      throw failure;
+      throw await refused(failure, item.key, store.load(id));
     }
   });
   const confirm = (): Promise<void> => {
@@ -314,7 +323,10 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
       try { result = await api.confirm(preview.token) as AgentArtifactConfirmResult | undefined; }
       catch (failure) {
         // The host says whether the draft survived and whether delivery is in doubt.
-        await store?.reload(id);
+        if (!store) throw failure;
+        const read = store.reload(id);
+        if (shown) throw await refused(failure, shown.key, read);
+        await read;
         throw failure;
       }
       // It is sent. A failed refresh below must never ask the person to send it again.
@@ -421,6 +433,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     notSent: entry?.notSent,
     partly: entry?.partly,
     edited: entry?.edited,
+    missed: entry?.missed,
     removeFailed: entry?.removeFailed,
     blocked: store.retired ? 'This artifact’s saved data was cleared. Reopen the artifact.'
       : entry?.afterSend ? 'Your earlier text was sent. This later text wasn’t. Copy it, then remove this draft.' : !orphaned ? undefined : pinsRead ? 'This thread is no longer available. Copy your text or remove the draft.' : 'Loading the thread…',

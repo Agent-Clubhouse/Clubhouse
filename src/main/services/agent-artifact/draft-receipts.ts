@@ -15,7 +15,7 @@ export class DraftReceipts {
    * `settle`: false when the draft is no longer this send's. */
   constructor(
     private readonly confirmed: readonly string[],
-    private readonly settle: (outcome: ArtifactDraftOutcome, confirmed: readonly string[]) => boolean,
+    private readonly settle: (outcome: ArtifactDraftOutcome, confirmed: readonly string[], missed?: readonly string[]) => boolean,
   ) {}
 
   /** From here on a missing answer is doubt. `undo` takes back the comment if it turns out nobody got it. */
@@ -56,9 +56,11 @@ export class DraftReceipts {
       if (status === 'delivered' || status === 'woken_and_delivered') return receipt ?? 'awaiting';
       return status === 'unconfirmed' ? 'unconfirmed' : 'not_sent';
     });
-    const confirmed = [...this.confirmed, ...this.outcomes.filter((_, i) => states[i] === 'confirmed').map(item => item.agentId)];
-    if (states.includes('awaiting')) this.settle('awaiting', confirmed);
-    else if (states.includes('unconfirmed')) this.settle('uncertain', confirmed);
+    const who = (state: MessageReceipt) => this.outcomes!.filter((_, i) => states[i] === state).map(item => item.agentId);
+    const confirmed = [...this.confirmed, ...who('confirmed')];
+    // One recipient's doubt never hides that another certainly didn't get it.
+    if (states.includes('awaiting')) this.settle('awaiting', confirmed, who('not_sent'));
+    else if (states.includes('unconfirmed')) this.settle('uncertain', confirmed, who('not_sent'));
     else if (states.includes('not_sent')) {
       // Without the draft, the comment is the only copy left of these words: it stays.
       if (this.settle('refused', confirmed) && late && !confirmed.length) this.undo();

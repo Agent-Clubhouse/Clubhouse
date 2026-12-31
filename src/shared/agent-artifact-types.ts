@@ -126,14 +126,17 @@ export interface AgentArtifactDraft extends AgentArtifactDraftBody {
   /** The last send reached nobody new. */
   notSent?: true;
   /**
-   * The comment or reply this draft was already sent as, so sending again never adds another; who confirmed
-   * these words; and a digest of the words that may have arrived.
+   * The comment or reply this draft was already sent as, so sending again never adds another; the digest of
+   * the words each agent last confirmed; the digest of the words that may have arrived (`body`); and who
+   * certainly didn't get those.
    */
-  sent?: { threadId: string; replyId?: string; confirmed?: readonly string[]; body?: string };
+  sent?: { threadId: string; replyId?: string; confirmed?: Readonly<Record<string, string>>; body?: string; missed?: readonly string[] };
   /** Sent in this run of the app, with the answer still to come. Never saved: after a restart it reads as uncertain. */
   awaiting?: true;
-  /** Worked out, never saved: these are not known to be the words that may have arrived. */
+  /** Worked out, never saved: someone has, or may have, an earlier version, and these are not known to have gone out since. */
   edited?: true;
+  /** Worked out, never saved: some recipients confirmed exactly these words. */
+  partly?: true;
 }
 export type AgentArtifactDraftWrite = AgentArtifactDraftBody & (
   { observationToken: string } | { threadId: string } | { id: string; revision: string }

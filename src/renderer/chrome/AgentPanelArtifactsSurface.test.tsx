@@ -693,6 +693,29 @@ describe('trusted artifact surface', () => {
       expect(api.removeDraft).not.toHaveBeenCalled();
       expect(stored).toEqual([expect.objectContaining({ text: 'Never sent' })]);
     });
+    it('takes "It arrived" away when another recipient turns out to have missed it', async () => {
+      await compose(); await close();
+      stored = stored.map(item => ({ ...item, revision: 'doubted', deliveryUncertain: true }));
+      await openDraft(/v2 · Comment · /);
+      expect(screen.getByRole('button', { name: 'It arrived' })).toBeEnabled();
+      stored = stored.map(item => ({ ...item, sent: { threadId: 'pin', missed: ['scout'] } }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+      expect(screen.queryByRole('button', { name: 'It arrived' })).toBeNull();
+      expect(screen.getByText(/didn’t get this/)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Send again' })).toBeEnabled();
+    });
+    it.each(['before', 'after'] as const)('says nothing was sent again when the confirmation arrives %s the drafts are read during a resend review', async when => {
+      await compose(); await close();
+      stored = stored.map(item => ({ ...item, revision: 'doubted', deliveryUncertain: true }));
+      await openDraft(/v2 · Comment · /);
+      fireEvent.click(screen.getByRole('button', { name: 'Send again' })); await settle();
+      stored = [];
+      if (when === 'before') await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+      vi.mocked(api.confirm).mockRejectedValueOnce(new Error("Error invoking remote method 'agent-artifact:confirm': Error: agent-artifact:not-found"));
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm & Send' })); await settle(); await settle();
+      expect(screen.getByRole('alert')).toHaveTextContent('This draft was confirmed or removed in the meantime, so nothing was sent again.');
+      expect(screen.queryByText(/Your draft says whether/)).toBeNull();
+    });
     it('shows on its pin that a new comment is not settled', async () => {
       vi.mocked(api.pins).mockResolvedValue([{ id: 'pin', version: 2, anchor, detached: false, comment: 'Root comment', createdAt: 1 }]);
       await compose(); await close();

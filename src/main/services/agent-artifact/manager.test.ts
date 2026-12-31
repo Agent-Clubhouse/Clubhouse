@@ -933,7 +933,7 @@ describe('unsent comment drafts', () => {
     const { deliveries } = await confirm(preview.token);
     expect(deliveries?.map(item => item.status)).toEqual(['unavailable', 'delivered']);
     const [left] = saved();
-    expect(left).toMatchObject({ id: note.id, notSent: true, sent: { confirmed: ['agent'] } });
+    expect(left).toMatchObject({ id: note.id, notSent: true, sent: { confirmed: { agent: expect.any(String) } } });
     expect(left).not.toHaveProperty('deliveryUncertain');
     failing.mockImplementation(f.send.getMockImplementation()!);
     f.send.mockClear();
@@ -1012,13 +1012,66 @@ describe('unsent comment drafts', () => {
     const later = vi.fn(f.send.getMockImplementation()!);
     route(later);
     const [kept] = saved();
-    expect(kept).toMatchObject({ deliveryUncertain: true, sent: { confirmed: ['agent'] } });
+    expect(kept).toMatchObject({ deliveryUncertain: true, sent: { confirmed: { agent: expect.any(String) } } });
     const again = await review(kept);
     expect(again.draftRecipients).toEqual(['Scout (Web)']);
     await confirm(again.token);
     expect(later).toHaveBeenCalledOnce();
     expect(f.send).not.toHaveBeenCalled();
     expect(saved()).toEqual([]);
+    expect(pins()).toHaveLength(1);
+  });
+
+  /** One comment to Scout, whose terminal can't confirm, and Owner, whose copy is queued. */
+  async function mixed() {
+    const terminal = vi.fn(async (_payload: string, options: { onReceipt?: Report }) => { options.onReceipt?.('unconfirmed'); return { delivery: 'prompt' as const }; });
+    mocks.runtime.mockImplementation((id: string) => ({ agentId: id, kind: 'chat', getState: () => 'idle', isRunning: () => true, sendMessage: id === 'scout' ? terminal : f.send }));
+    const owner = handOver();
+    await confirm((await review(await draft('@Scout @Owner please', { picks: [scout] }))).token);
+    return { terminal, owner };
+  }
+
+  it('still names a recipient dropped later when the other is unconfirmed, also after a restart', async () => {
+    const { owner } = await mixed();
+    expect(saved()[0].sent).not.toHaveProperty('missed');
+    owner.report('not_sent');
+    expect(saved()).toEqual([expect.objectContaining({ deliveryUncertain: true, sent: expect.objectContaining({ missed: ['agent'] }) })]);
+    host();
+    const [kept] = saved();
+    expect(kept).toMatchObject({ deliveryUncertain: true, sent: { missed: ['agent'] } });
+    expect(kept).not.toHaveProperty('edited');
+    expect((await review(kept)).draftRecipients).toEqual(['Scout (Web)', 'Owner']);
+  });
+
+  it('skips who confirmed the same words after an edit is undone, and sends new words to everyone', async () => {
+    const failing = vi.fn().mockRejectedValue(new Error('gone'));
+    const route = () => mocks.runtime.mockImplementation((id: string) => ({ agentId: id, kind: 'chat', getState: () => 'idle', isRunning: () => true, sendMessage: id === 'scout' ? failing : f.send }));
+    route();
+    await confirm((await review(await draft('@Scout @Owner please', { picks: [scout] }))).token);
+    const change = (text: string) => { const [{ id, revision }] = saved(); return f.manager.saveDraft(f.owner, 'view', { ...body(text, { picks: [scout] }), id, revision }); };
+    const changed = change('@Scout @Owner please!');
+    expect(changed).toMatchObject({ edited: true });
+    expect((await review(changed)).draftRecipients).toEqual(['Scout (Web)', 'Owner']);
+    const restored = change('@Scout @Owner please');
+    expect(restored).toMatchObject({ partly: true });
+    host();
+    route();
+    failing.mockImplementation(async (_payload, options) => { options.onReceipt('confirmed'); return { delivery: 'prompt' }; });
+    const again = await review(saved()[0]);
+    expect(again.draftRecipients).toEqual(['Scout (Web)']);
+    await confirm(again.token);
+    expect(f.send).not.toHaveBeenCalled();
+    expect(saved()).toEqual([]);
+  });
+
+  it('says the draft is gone when it is confirmed during the review of a resend, and sends nothing', async () => {
+    const sent = handOver();
+    await confirm((await review(await draft())).token);
+    sent.report('unconfirmed');
+    const { token } = await review(saved()[0]);
+    sent.report('confirmed');
+    await expect(confirm(token)).rejects.toThrow('agent-artifact:not-found');
+    expect(f.send).toHaveBeenCalledTimes(1);
     expect(pins()).toHaveLength(1);
   });
 

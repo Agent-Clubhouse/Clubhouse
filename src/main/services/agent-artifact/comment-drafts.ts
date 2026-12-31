@@ -55,16 +55,27 @@ export function artifactDraftBody(value: AgentArtifactDraftBody): AgentArtifactD
 }
 
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/;
+/** Agents remembered per draft: every recipient of one send. */
+const SENT_AGENTS = AGENT_ARTIFACT_DRAFT_CAPS.picks + 1;
 /** Everything the person can change about a draft. Picks always come from artifactDraftBody, so their keys are in one order. */
 const digestOf = ({ text, picks, assignToDispatcher }: AgentArtifactDraftBody) =>
   createHash('sha256').update(JSON.stringify([text, picks, assignToDispatcher])).digest('hex');
 
 function isSentAs(value: AgentArtifactDraft['sent'] | null): boolean {
-  if (!value || typeof value !== 'object' || Object.keys(value).some(key => !['threadId', 'replyId', 'confirmed', 'body'].includes(key))) return false;
-  const { threadId, replyId, confirmed, body } = value;
+  if (!value || typeof value !== 'object' || Object.keys(value).some(key => !['threadId', 'replyId', 'confirmed', 'body', 'missed'].includes(key))) return false;
+  const { threadId, replyId, confirmed, body, missed } = value;
+  const isDigest = (digest: unknown) => typeof digest === 'string' && DIGEST_PATTERN.test(digest);
+  const areAgents = (ids: readonly unknown[]) => ids.length <= SENT_AGENTS && ids.every(id => typeof id === 'string' && AGENT_ID_PATTERN.test(id));
   return typeof threadId === 'string' && UUID_PATTERN.test(threadId) && (replyId === undefined || typeof replyId === 'string' && UUID_PATTERN.test(replyId)) &&
-    (body === undefined || typeof body === 'string' && DIGEST_PATTERN.test(body)) &&
-    (confirmed === undefined || Array.isArray(confirmed) && confirmed.length <= AGENT_ARTIFACT_DRAFT_CAPS.picks + 1 && confirmed.every(id => typeof id === 'string' && AGENT_ID_PATTERN.test(id)));
+    (body === undefined || isDigest(body)) && (missed === undefined || Array.isArray(missed) && areAgents(missed)) &&
+    (confirmed === undefined || !!confirmed && typeof confirmed === 'object' && !Array.isArray(confirmed) &&
+      areAgents(Object.keys(confirmed)) && Object.values(confirmed).every(isDigest));
+}
+
+/** Who confirmed exactly the words the draft has now. */
+export function confirmedAsIs(draft: AgentArtifactDraft): string[] {
+  const words = digestOf(draft);
+  return Object.entries(draft.sent?.confirmed ?? {}).filter(([, digest]) => digest === words).map(([agentId]) => agentId);
 }
 
 function draftRecord(value: unknown): AgentArtifactDraft {
@@ -137,8 +148,10 @@ export class AgentArtifactDrafts {
   }
 
   private shown(record: AgentArtifactDraft): AgentArtifactDraft {
+    const partly = confirmedAsIs(record).length;
+    const earlier = record.deliveryUncertain ? record.sent?.body !== digestOf(record) : Object.keys(record.sent?.confirmed ?? {}).length > partly;
     return { ...clone(record), ...(this.live.get(record.id) === 'awaiting' && { awaiting: true as const }),
-      ...(record.deliveryUncertain && record.sent?.body !== digestOf(record) && { edited: true as const }) };
+      ...(earlier && { edited: true as const }), ...(partly > 0 && { partly: true as const }) };
   }
 
   /** The draft exactly as the caller last saw it, on the version it was written on. */
@@ -164,10 +177,9 @@ export class AgentArtifactDrafts {
 
   /** May empty the text, so deleted words do not come back; only `remove` drops the draft. */
   update(id: string, revision: string, version: number, body: AgentArtifactDraftBody): AgentArtifactDraft {
-    const { notSent: _notSent, sent, ...current } = this.exact(id, revision, version);
-    // Nobody has confirmed the new words, so they go to everyone. The comment they belong to stays the same.
-    const { confirmed: _confirmed, ...as } = sent ?? {};
-    const next: AgentArtifactDraft = { ...current, ...(sent && { sent: as as NonNullable<AgentArtifactDraft['sent']> }), ...artifactDraftBody(body), revision: randomUUID(), updatedAt: Date.now() };
+    // `sent` stays: it says who got which words, so changed ones go to everyone and restored ones don't.
+    const { notSent: _notSent, ...current } = this.exact(id, revision, version);
+    const next: AgentArtifactDraft = { ...current, ...artifactDraftBody(body), revision: randomUUID(), updatedAt: Date.now() };
     this.replace(next);
     return this.shown(next);
   }
@@ -188,25 +200,38 @@ export class AgentArtifactDrafts {
   /** Marks the draft on disk before anything is delivered, so a crash or a lost answer never
    * reads as unsent, and refuses every other writer and sender until the result is in. The result
    * may be given again as more is known. False once the draft was changed, removed or sent again:
-   * it is no longer this send's, and nothing was done. */
-  claim(id: string, revision: string, version: number, as: { threadId: string; replyId?: string }): (outcome: ArtifactDraftOutcome, confirmed?: readonly string[]) => boolean {
+   * it is no longer this send's, and nothing was done. `missed`: who certainly didn't get this send. */
+  claim(id: string, revision: string, version: number, as: { threadId: string; replyId?: string }): (outcome: ArtifactDraftOutcome, confirmed?: readonly string[], missed?: readonly string[]) => boolean {
     const { notSent: _notSent, ...original } = this.exact(id, revision, version);
-    const sent = { ...original.sent, ...as, body: digestOf(original) };
+    const words = digestOf(original);
+    // An earlier send of these words may have reached whoever it isn't known to have missed.
+    const doubted = !!original.deliveryUncertain && original.sent?.body === words;
+    const { missed: missedBefore = [], ...past }: Partial<NonNullable<AgentArtifactDraft['sent']>> = original.sent ?? {};
+    const sent = { ...past, ...as, body: words };
     const marked: AgentArtifactDraft = { ...original, sent, revision: randomUUID(), deliveryUncertain: true };
     this.replace(marked);
     this.live.set(id, 'sending');
-    return (outcome, confirmed = []) => {
+    return (outcome, confirmed = [], missed = []) => {
       const current = this.records.find(record => record.id === id);
       if (this.retired || current?.revision !== marked.revision) return false;
       if (outcome === 'awaiting') this.live.set(id, 'awaiting');
       else this.live.delete(id);
-      const known = { ...sent, ...(confirmed.length > 0 && { confirmed: [...confirmed] }) };
+      const got: Record<string, string> = { ...past.confirmed, ...Object.fromEntries(confirmed.map(agentId => [agentId, words] as const)) };
+      // Whoever has the current words comes first, so the limit only ever forgets older ones.
+      const kept = Object.entries(got).sort(([, a], [, b]) => Number(b === words) - Number(a === words)).slice(0, SENT_AGENTS);
+      const known = (body: string | undefined, who: readonly string[]) => {
+        const without = who.filter(agentId => got[agentId] !== body).slice(0, SENT_AGENTS);
+        return { ...sent, body, ...(kept.length > 0 && { confirmed: Object.fromEntries(kept) }), ...(without.length > 0 && { missed: without }) };
+      };
       try {
         if (outcome === 'sent') this.commit(this.records.filter(record => record.id !== id));
         // Only an earlier send can have arrived now, and it may have had other words.
-        else if (outcome === 'refused') this.replace({ ...original, sent: { ...known, body: original.sent?.body }, notSent: true });
-        // Saved while others are still awaited too, so a restart remembers who has it.
-        else if (confirmed.length > (current.sent?.confirmed?.length ?? 0)) this.replace({ ...marked, sent: known });
+        else if (outcome === 'refused') this.replace({ ...original, sent: known(original.sent?.body, missedBefore), notSent: true });
+        else {
+          // Saved while others are still awaited too, so a restart remembers who has it and who doesn't.
+          const next = known(words, missed.filter(agentId => !doubted || missedBefore.includes(agentId)));
+          if (JSON.stringify(next) !== JSON.stringify(current.sent)) this.replace({ ...marked, sent: next });
+        }
       } catch {
         // telemetry-exempt: the saved mark already says "check first"; a finished send is never reported as failed.
       }

@@ -297,6 +297,36 @@ describe('saved draft', () => {
     expect(screen.getByText(/Sending again could repeat it there/)).toBeInTheDocument();
   });
 
+  it('names who didn’t get it, and never offers "It arrived" as if it covered them', () => {
+    const [known] = targets.filter(target => target.agentId === 'scout-b');
+    const missed = editor({ uncertain: true, missed: [known.agentId] });
+    const props = show({ editor: missed });
+    expect(screen.getByText(/^Scout \(Beta\) didn’t get this\. It may have reached the others/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'It arrived' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Send again' })).toBeEnabled();
+    props.update({ editor: missed, targets: null });
+    expect(screen.getByText(/^One recipient didn’t get this/)).toBeInTheDocument();
+    props.update({ editor: editor({ awaiting: true, uncertain: true, missed: ['gone', known.agentId] }), targets });
+    expect(screen.getByText('2 recipients didn’t get this. Waiting for the others to confirm. The draft stays.')).toBeInTheDocument();
+    props.update({ editor: missed, preview: { token: 't', kind: 'comment', payload: 'exact', expiresAt: 1 } });
+    expect(screen.getAllByText(/^Scout \(Beta\) didn’t get this/).length).toBeGreaterThan(0);
+  });
+
+  it('says an earlier version may be out there once a partly delivered draft is changed', () => {
+    const props = show({ editor: editor({ edited: true }) });
+    expect(screen.getByText(/^An earlier version may have arrived/)).toBeInTheDocument();
+    expect(screen.queryByText('Not sent yet')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'It arrived' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Send again' })).toBeEnabled();
+    props.update({ editor: editor({ partly: true }) });
+    expect(screen.getByText(/Sending again leaves them out\.$/)).toBeInTheDocument();
+    props.update({ editor: editor({ partly: true, edited: true }) });
+    expect(screen.getByText(/Others may have an earlier version\.$/)).toBeInTheDocument();
+    // Not known to be the same words until they are saved.
+    props.update({ editor: editor({ partly: true, status: 'saving' }) });
+    expect(screen.getByText(/^An earlier version may have arrived/)).toBeInTheDocument();
+  });
+
   it.each([{ awaiting: true, uncertain: true }, { uncertain: true }])('says before removal that a sent message is not cancelled: %o', change => {
     const onRemove = vi.fn();
     show({ editor: editor({ ...change, onRemove }) });

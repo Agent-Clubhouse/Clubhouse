@@ -195,8 +195,12 @@ describe('removal and delivery', () => {
   it.each([
     [{ deliveryUncertain: true, edited: true }, 'Edited, not sent'],
     [{ deliveryUncertain: true, edited: true, notSent: true }, 'Not sent'],
-    [{ notSent: true, sent: { threadId: 'pin', confirmed: ['scout'] } }, 'Not sent to everyone'],
-    [{ deliveryUncertain: true, notSent: true, sent: { threadId: 'pin', confirmed: ['scout'] } }, 'Not confirmed'],
+    [{ notSent: true, partly: true, sent: { threadId: 'pin' } }, 'Not sent to everyone'],
+    [{ deliveryUncertain: true, notSent: true, partly: true, sent: { threadId: 'pin' } }, 'Not confirmed'],
+    [{ deliveryUncertain: true, sent: { threadId: 'pin', missed: ['scout'] } }, 'Not sent to everyone'],
+    [{ deliveryUncertain: true, awaiting: true, sent: { threadId: 'pin', missed: ['scout'] } }, 'Waiting for confirmation'],
+    [{ partly: true, sent: { threadId: 'pin' } }, 'Not sent to everyone'],
+    [{ edited: true, sent: { threadId: 'pin' } }, 'Edited, not sent'],
   ] as Array<[Partial<AgentArtifactDraft>, string]>)('says what is known about the last send of %o', async (change, label) => {
     await type('Note');
     rows = [{ ...rows[0], ...change }];
