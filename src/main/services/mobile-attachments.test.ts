@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { EventEmitter } from 'events';
 import type * as http from 'http';
+import { pngFixture } from '../../shared/chat/media.fixtures';
 import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_SOURCE_MAX_BYTES, MINIMAL_CHAT_CAPABILITIES } from '../../shared/chat';
 
 vi.mock('./agent-runtime/chat-attachments', () => {
@@ -24,7 +25,7 @@ import {
   isFileUploadContentType, isUploadContentType, readCappedBody,
 } from './mobile-attachments';
 
-const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 7, 0, 0, 0, 9, 8, 6, 0, 0, 0]);
+const PNG = pngFixture(7, 9);
 const caps = { ...MINIMAL_CHAT_CAPABILITIES, images: true };
 
 function fakeRequest(chunks: Buffer[], headers: Record<string, string> = {}) {
@@ -91,8 +92,7 @@ describe('MobileAttachmentService', () => {
   });
 
   it('reports the fitted image while charging the original bytes and refuses a decompression bomb', async () => {
-    const source = new Uint8Array(CHAT_IMAGE_SOURCE_MAX_BYTES);
-    source.set(PNG);
+    const source = pngFixture(7, 9, CHAT_IMAGE_SOURCE_MAX_BYTES);
     const beforeWrite = vi.fn();
     vi.mocked(stageAttachmentData).mockResolvedValueOnce({
       id: 'fitted', name: 'phone-image', kind: 'image', pasted: true,

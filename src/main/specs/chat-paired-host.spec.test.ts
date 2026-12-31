@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import attachments from '../../../specs/fixtures/chat-attachments-and-limits.json';
 import recovery from '../../../specs/fixtures/chat-streaming-and-recovery.json';
 import { CHAT_CONTRACT_VERSION, MINIMAL_CHAT_CAPABILITIES, type ChatEvent } from '../../shared/chat';
+import { pngFixture } from '../../shared/chat/media.fixtures';
 import { chatSessionFoldOf, pendingOf } from '../../shared/chat/session-folds';
 import { remoteChatEvent } from '../services/annex-chat-echo';
 import { buildChatPage } from '../services/annex-chat-pages';
@@ -17,7 +18,7 @@ vi.mock('electron', () => ({ app: { getPath: () => sandbox.root }, nativeImage: 
 const acceptsImages = { ...MINIMAL_CHAT_CAPABILITIES, images: true };
 const agent = 'agent-a';
 const peer = 'phone';
-const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==', 'base64');
+const png = pngFixture();
 
 describe('chat attachment staging', () => {
   beforeEach(async () => {
@@ -92,22 +93,21 @@ describe('chat attachment staging', () => {
     const { inputs, expected } = attachments.uploadImageSize;
     expect(MOBILE_ATTACHMENTS_CAPABILITY.maxImageBytes).toBe(inputs.advertisedBytes);
     const upload = new MobileAttachmentService();
-    const image = Buffer.alloc(inputs.refusedBytes);
-    png.copy(image);
+    const image = pngFixture(1, 1, inputs.advertisedBytes);
     sandbox.decodeImage.mockReturnValueOnce({
       isEmpty: () => false,
       getSize: () => ({ width: 1, height: 1 }),
       toBitmap: () => Buffer.alloc(4),
       toPNG: () => png,
     });
-    const staged = await upload.upload(peer, agent, image.subarray(0, inputs.advertisedBytes));
+    const staged = await upload.upload(peer, agent, image);
     expect(sandbox.decodeImage).toHaveBeenCalledOnce();
     expect(staged).toMatchObject({ mimeType: expected.mimeType, bytes: png.length, width: 1, height: 1 });
     expect(staged.bytes).toBeLessThanOrEqual(expected.fittedMaxBytes);
     await expect(upload.resolveFor(peer, agent, [staged.attachmentId], acceptsImages)).resolves.toMatchObject([{
       type: 'image', mimeType: expected.mimeType,
     }]);
-    await expect(upload.upload(peer, agent, image)).rejects.toMatchObject({ code: expected.refusal, statusCode: expected.status });
+    await expect(upload.upload(peer, agent, Buffer.alloc(inputs.refusedBytes))).rejects.toMatchObject({ code: expected.refusal, statusCode: expected.status });
   });
 
   it(attachments.uploadOwnership.scenario, async () => {

@@ -1,24 +1,43 @@
-import { describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ANIMATED_WEBP_2X3, gifFixture, JPEG_2X3, padPng, pngFixture, WEBP_2X3 } from '../../../shared/chat/media.fixtures';
 import { CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_SOURCE_MAX_BYTES } from '../../../shared/chat';
 import { fitChatImage } from './chat-image-fit';
 
-vi.mock('electron', () => ({ nativeImage: { createFromBuffer: vi.fn() } }));
+const electron = vi.hoisted(() => ({
+  decode: vi.fn(), openView: vi.fn(), request: vi.fn(), permission: vi.fn(), prompt: vi.fn(),
+}));
+vi.mock('electron', () => ({
+  nativeImage: { createFromBuffer: electron.decode },
+  session: {
+    fromPartition: () => ({
+      webRequest: { onBeforeRequest: electron.request },
+      setPermissionCheckHandler: electron.permission,
+      setPermissionRequestHandler: electron.prompt,
+    }),
+  },
+  WebContentsView: class {
+    readonly webContents;
+    constructor(options: unknown) { this.webContents = electron.openView(options); }
+  },
+}));
 
 const SIZE = { width: 320, height: 200 };
-function png(width: number, height: number, length = 45): Buffer {
-  const data = Buffer.alloc(length);
-  Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex').copy(data);
-  data.writeUInt32BE(width, 16);
-  data.writeUInt32BE(height, 20);
-  data.write('IEND', 37);
-  return data;
+function mockJpeg(width: number, height: number): Buffer {
+  const result = Buffer.from(JPEG_2X3);
+  const sof = result.indexOf(Buffer.from([0xff, 0xc0]));
+  result.writeUInt16BE(height, sof + 5);
+  result.writeUInt16BE(width, sof + 7);
+  return result;
 }
-function jpeg(width: number, height: number, length = 12): Buffer {
-  const data = Buffer.alloc(length);
-  Buffer.from('ffd8ffc0000b08', 'hex').copy(data);
-  data.writeUInt16BE(height, 7);
-  data.writeUInt16BE(width, 9);
-  return data;
+
+function padWebp(webp: Buffer): Buffer {
+  const padding = Buffer.alloc(CHAT_IMAGE_MAX_BYTES + 2 - webp.length);
+  padding.write('JUNK');
+  padding.writeUInt32LE(padding.length - 8, 4);
+  const result = Buffer.concat([webp, padding]);
+  result.writeUInt32LE(result.length - 8, 4);
+  return result;
 }
 
 interface CodecOptions {
@@ -30,9 +49,9 @@ interface CodecOptions {
 
 function codec({ alpha = 255, jpegFits = () => true, pngFits = () => true, size = SIZE }: CodecOptions = {}) {
   const toJPEG = vi.fn((width: number, height: number, quality: number) =>
-    jpeg(width, height, jpegFits(width, quality) ? CHAT_IMAGE_MAX_BYTES : CHAT_IMAGE_MAX_BYTES + 1));
+    jpegFits(width, quality) ? mockJpeg(width, height) : Buffer.alloc(CHAT_IMAGE_MAX_BYTES + 1));
   const toPNG = vi.fn((width: number, height: number) =>
-    png(width, height, pngFits(width) ? CHAT_IMAGE_MAX_BYTES : CHAT_IMAGE_MAX_BYTES + 1));
+    pngFixture(width, height, pngFits(width) ? CHAT_IMAGE_MAX_BYTES : CHAT_IMAGE_MAX_BYTES + 1));
   const bitmap = Buffer.alloc(size.width * size.height * 4);
   for (let i = 3; i < bitmap.length; i += 4) bitmap[i] = 255;
   bitmap[bitmap.length - 1] = alpha;
@@ -51,12 +70,12 @@ function codec({ alpha = 255, jpegFits = () => true, pngFits = () => true, size 
   return { decode, resize, toJPEG, toPNG };
 }
 
-const source = () => png(SIZE.width, SIZE.height, CHAT_IMAGE_MAX_BYTES + 1);
+const source = () => pngFixture(SIZE.width, SIZE.height, CHAT_IMAGE_MAX_BYTES + 1);
 const noDecode = vi.fn(() => { throw new Error('Unexpected decoder call'); });
 
 describe('chat image fitting', () => {
   it('passes the exact bytes and format through at the wire boundary without decoding', async () => {
-    const original = png(SIZE.width, SIZE.height, CHAT_IMAGE_MAX_BYTES);
+    const original = pngFixture(SIZE.width, SIZE.height, CHAT_IMAGE_MAX_BYTES);
     const result = await fitChatImage(original, noDecode);
     expect(result).toEqual({ data: original, mimeType: 'image/png', dimensions: SIZE });
     expect(result.data).toBe(original);
@@ -65,46 +84,84 @@ describe('chat image fitting', () => {
 
   it('accepts the exact source cap and rejects a source one byte over it before decoding', async () => {
     const { decode } = codec();
-    expect((await fitChatImage(png(SIZE.width, SIZE.height, CHAT_IMAGE_SOURCE_MAX_BYTES), decode)).mimeType).toBe('image/jpeg');
+    expect((await fitChatImage(pngFixture(SIZE.width, SIZE.height, CHAT_IMAGE_SOURCE_MAX_BYTES), decode)).mimeType).toBe('image/jpeg');
     expect(decode).toHaveBeenCalledOnce();
     await expect(fitChatImage(Buffer.alloc(CHAT_IMAGE_SOURCE_MAX_BYTES + 1), noDecode)).rejects.toThrow(expect.objectContaining({ statusCode: 413, code: 'too_large' }));
     expect(noDecode).not.toHaveBeenCalled();
   });
 
   it.each([[30_000, 30_000], [16_385, 1], [8000, 8001]])('blocks a %i × %i header even when the body is under the wire limit', async (width, height) => {
-    await expect(fitChatImage(png(width, height), noDecode)).rejects.toThrow(expect.objectContaining({ code: 'image_dimensions_too_large' }));
+    const bomb = pngFixture();
+    bomb.writeUInt32BE(width, 16);
+    bomb.writeUInt32BE(height, 20);
+    await expect(fitChatImage(bomb, noDecode)).rejects.toThrow(expect.objectContaining({ code: 'image_dimensions_too_large' }));
     expect(noDecode).not.toHaveBeenCalled();
   });
 
-  it('rejects unreadable and zero dimensions, SVG and invalid magic before decoding', async () => {
-    for (const invalid of [png(0, 25, CHAT_IMAGE_MAX_BYTES + 1), Buffer.concat([Buffer.from('ffd8ff', 'hex'), Buffer.alloc(CHAT_IMAGE_MAX_BYTES)])]) {
-      await expect(fitChatImage(invalid, noDecode)).rejects.toThrow(expect.objectContaining({ code: 'invalid_image' }));
+  it('rejects a zero-dimension PNG before passthrough or fitting', async () => {
+    for (const input of [pngFixture(), source()]) {
+      input.writeUInt32BE(0, 16);
+      input.writeUInt32BE(0, 20);
+      await expect(fitChatImage(input, noDecode)).rejects.toMatchObject({ code: 'invalid_image' });
     }
+    expect(noDecode).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['JPEG', Buffer.from('ffd8ff', 'hex')],
+    ['GIF', Buffer.from('GIF89a')],
+    ['WebP', Buffer.from('RIFF\0\0\0\0WEBP')],
+  ])('rejects a signature-only %s before passthrough', async (_type, body) => {
+    await expect(fitChatImage(body, noDecode)).rejects.toMatchObject({ code: 'invalid_image' });
+    expect(noDecode).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['PNG IEND', pngFixture()],
+    ['GIF trailer', gifFixture()],
+    ['animated GIF trailer', gifFixture(2)],
+    ['JPEG EOI', JPEG_2X3],
+    ['WebP RIFF end', WEBP_2X3],
+    ['animated WebP RIFF end', ANIMATED_WEBP_2X3],
+  ])('rejects bytes trailing the %s before passthrough', async (_type, original) => {
+    const polyglot = Buffer.concat([original, Buffer.from('trailing data')]);
+    await expect(fitChatImage(polyglot, noDecode)).rejects.toMatchObject({ code: 'invalid_image' });
+    expect(noDecode).not.toHaveBeenCalled();
+  });
+
+  it('rejects both directions of a WebP RIFF-length mismatch', async () => {
+    for (const delta of [-2, 2]) {
+      const altered = Buffer.from(WEBP_2X3);
+      altered.writeUInt32LE(altered.length - 8 + delta, 4);
+      await expect(fitChatImage(altered, noDecode)).rejects.toMatchObject({ code: 'invalid_image' });
+    }
+    expect(noDecode).not.toHaveBeenCalled();
+  });
+
+  it('rejects PNG without image data, SVG and invalid magic before decoding', async () => {
+    const emptyPng = Buffer.concat([pngFixture().subarray(0, 33), pngFixture().subarray(-12)]);
+    await expect(fitChatImage(emptyPng, noDecode)).rejects.toMatchObject({ code: 'invalid_image' });
     for (const invalid of [Buffer.from('<svg/>'), Buffer.from('not an image')]) {
-      await expect(fitChatImage(invalid, noDecode)).rejects.toThrow(expect.objectContaining({ code: 'unsupported_image' }));
+      await expect(fitChatImage(invalid, noDecode)).rejects.toMatchObject({ code: 'unsupported_image' });
     }
     expect(noDecode).not.toHaveBeenCalled();
   });
 
   it('blocks a WebP frame whose encoded dimensions disagree with the advertised canvas', async () => {
-    const extended = Buffer.from('524946462400000057454250565038580a000000000000003f00003f00005650384c050000002f0000000000', 'hex');
-    const oversized = Buffer.alloc(CHAT_IMAGE_MAX_BYTES + 1);
-    extended.copy(oversized);
-    await expect(fitChatImage(oversized, noDecode)).rejects.toThrow(expect.objectContaining({ code: 'invalid_image' }));
+    const animated = Buffer.from(ANIMATED_WEBP_2X3);
+    animated[24] = 0; // Canvas width 1, with 2-pixel frames.
+    await expect(fitChatImage(padWebp(animated), noDecode)).rejects.toMatchObject({ code: 'invalid_image' });
     expect(noDecode).not.toHaveBeenCalled();
   });
 
-  it('rejects oversized GIF, WebP and PNG animation before decoding and preserves the small GIF', async () => {
-    const frame = Buffer.from('2c0000000001000100000202440100', 'hex');
-    const gif = Buffer.concat([Buffer.from('47494638396101000100800000000000ffffff', 'hex'), frame, frame, Buffer.from([0x3b])]);
-    const webp = Buffer.from('524946461600000057454250565038580a00000002000000000000000000', 'hex');
-    const apng = png(1, 1);
-    apng.write('acTL', 37);
-    expect((await fitChatImage(gif, noDecode)).data).toBe(gif);
-    for (const animation of [gif, webp, apng]) {
-      const oversized = Buffer.alloc(CHAT_IMAGE_MAX_BYTES + 1);
-      animation.copy(oversized);
-      await expect(fitChatImage(oversized, noDecode)).rejects.toThrow(expect.objectContaining({ code: 'animated_image_too_large', statusCode: 422 }));
+  it('rejects oversized GIF, WebP and PNG animation and preserves the small originals', async () => {
+    const gif = gifFixture(2);
+    const apng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAYAAAC56t6BAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAACAAAAAwAAAAAAAAAAAAEACgAAUa8H6AAAABVJREFUeJxj1Ki41MDAwMDABCJQGAAvZAH4HjkzsQAAABpmY1RMAAAAAQAAAAIAAAADAAAAAAAAAAAAAQAKAADK3O08AAAAGWZkQVQAAAACeJxjTKng+s/AwMDABCJQGAAuJQHrPz3nvAAAAABJRU5ErkJggg==', 'base64');
+    for (const original of [gif, ANIMATED_WEBP_2X3, apng, JPEG_2X3, WEBP_2X3]) {
+      expect((await fitChatImage(original, noDecode)).data).toBe(original);
+    }
+    for (const oversized of [gifFixture(2, CHAT_IMAGE_MAX_BYTES + 1), padWebp(ANIMATED_WEBP_2X3), padPng(apng, CHAT_IMAGE_MAX_BYTES + 1)]) {
+      await expect(fitChatImage(oversized, noDecode)).rejects.toMatchObject({ code: 'animated_image_too_large', statusCode: 422 });
     }
     expect(noDecode).not.toHaveBeenCalled();
   });
@@ -157,9 +214,84 @@ describe('chat image fitting', () => {
   it('can fit a thin image whose short side is already at the usual scaling floor', async () => {
     const size = { width: 800, height: 64 };
     const { decode } = codec({ size, alpha: 128, pngFits: (width) => width <= 650 });
-    const fitted = await fitChatImage(png(size.width, size.height, CHAT_IMAGE_MAX_BYTES + 1), decode);
+    const fitted = await fitChatImage(pngFixture(size.width, size.height, CHAT_IMAGE_MAX_BYTES + 1), decode);
     expect(fitted.dimensions).toMatchObject({ height: 52 });
     expect(fitted.dimensions?.width).toBeGreaterThanOrEqual(647);
     expect(fitted.dimensions?.width).toBeLessThanOrEqual(650);
+  });
+});
+
+describe('sandboxed image decoder', () => {
+  beforeEach(() => {
+    electron.decode.mockReset();
+    electron.openView.mockReset();
+    electron.request.mockReset();
+    electron.permission.mockReset();
+    electron.prompt.mockReset();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => { vi.useRealTimers(); });
+
+  function fallback() {
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const contents = Object.assign(new EventEmitter(), {
+      loadURL: vi.fn(async (_url: string) => {}),
+      executeJavaScript: vi.fn(() => {
+        entered();
+        return new Promise(() => {});
+      }),
+      setAudioMuted: vi.fn(),
+      setWindowOpenHandler: vi.fn(),
+      isDestroyed: vi.fn(() => false),
+      close: vi.fn(),
+    });
+    electron.openView.mockReturnValue(contents);
+    electron.decode.mockImplementationOnce(() => {
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      return { isEmpty: () => true };
+    });
+    return { contents, started, source: padWebp(WEBP_2X3) };
+  }
+
+  it.each(['render-process-gone', 'destroyed'])('tears down and releases admission immediately on %s', async (event) => {
+    const { contents, started, source } = fallback();
+    const rejected = expect(fitChatImage(source)).rejects.toMatchObject({ code: 'invalid_image' });
+    await started;
+    expect(contents.setAudioMuted).toHaveBeenCalledExactlyOnceWith(true);
+    expect(electron.openView).toHaveBeenCalledWith(expect.objectContaining({
+      webPreferences: expect.objectContaining({ webSecurity: true, sandbox: true, nodeIntegration: false, contextIsolation: true }),
+    }));
+    expect(decodeURIComponent(contents.loadURL.mock.calls[0][0])).toContain("default-src 'none'");
+    const respond = vi.fn();
+    electron.request.mock.calls[0][0]({ url: 'https://example.test' }, respond);
+    expect(respond).toHaveBeenCalledWith({ cancel: true });
+    expect(electron.permission.mock.calls[0][0]()).toBe(false);
+    electron.prompt.mock.calls[0][0](contents, 'media', respond);
+    expect(respond).toHaveBeenLastCalledWith(false);
+
+    const destroy = event === 'destroyed';
+    contents.isDestroyed.mockReturnValue(destroy);
+    contents.emit(event);
+    await rejected; // No clock advancement.
+    expect(vi.getTimerCount()).toBe(0);
+    expect(contents.close).toHaveBeenCalledTimes(destroy ? 0 : 1);
+    expect(contents.listenerCount('destroyed')).toBe(0);
+    expect(contents.listenerCount('render-process-gone')).toBe(0);
+
+    electron.decode.mockImplementationOnce(codec({ size: { width: 2, height: 3 } }).decode);
+    await expect(fitChatImage(source)).resolves.toMatchObject({ mimeType: 'image/jpeg' });
+    expect(electron.decode).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a busy GIF or WebP request before attempting its native decode', async () => {
+    const { contents, started, source } = fallback();
+    const rejected = expect(fitChatImage(source)).rejects.toMatchObject({ code: 'invalid_image' });
+    await started;
+    await expect(fitChatImage(gifFixture(1, CHAT_IMAGE_MAX_BYTES + 1))).rejects.toMatchObject({ code: 'image_fit_busy' });
+    expect(electron.decode).toHaveBeenCalledOnce();
+    contents.emit('render-process-gone');
+    await rejected;
   });
 });

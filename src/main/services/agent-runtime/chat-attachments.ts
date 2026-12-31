@@ -81,7 +81,7 @@ async function inspect(real: string, readImagesUpTo: number): Promise<{ size: nu
     const stat = await handle.stat();
     if (!stat.isFile()) throw onlyFiles();
     if (stat.dev !== initial.dev || stat.ino !== initial.ino) throw changed();
-    const mimeType = sniffImage(await readAt(handle, 0, 16));
+    const mimeType = readImagesUpTo ? sniffImage(await readAt(handle, 0, 16)) : undefined;
     if (!mimeType) {
       if (stat.size > CHAT_FILE_MAX_BYTES) throw new Error(`Can't attach ${path.basename(real)}: files must be 20 MB or smaller`);
       return { size: stat.size };
@@ -111,10 +111,20 @@ export async function stageAttachmentPath(agentId: string, filePath: string, nam
   }
   const { data, size } = await inspect(real, CHAT_IMAGE_SOURCE_MAX_BYTES);
   const displayName = name || path.basename(filePath);
-  if (!data) return remember({ agentId, path: real, name: displayName, pasted: false, kind: 'file', size });
-  const image = await fitChatImage(data);
-  if (size > CHAT_IMAGE_MAX_BYTES) return saveImage(agentId, image, displayName, real);
-  return remember({ agentId, path: real, name: displayName, pasted: false, kind: 'image', mimeType: image.mimeType, size });
+  if (data) {
+    let image;
+    try { image = await fitChatImage(data); }
+    catch (error) {
+      // A valid image the fitter cannot send may still travel as an ordinary file.
+      const cannotFit = error instanceof ChatImageFitError && (error.code === 'animated_image_too_large' || error.code === 'image_fit_failed');
+      if (!cannotFit || size > CHAT_FILE_MAX_BYTES || size <= CHAT_IMAGE_MAX_BYTES) throw error;
+    }
+    if (image) {
+      if (size > CHAT_IMAGE_MAX_BYTES) return saveImage(agentId, image, displayName, real);
+      return remember({ agentId, path: real, name: displayName, pasted: false, kind: 'image', mimeType: image.mimeType, size });
+    }
+  }
+  return remember({ agentId, path: real, name: displayName, pasted: false, kind: 'file', size });
 }
 
 /** Stage pasted or uploaded image bytes and return metadata for the image actually saved. */
@@ -228,7 +238,7 @@ export async function resolveAttachments(agentId: string, ids: string[], caps: C
       throw new Error(`Can't attach ${s.name}: it changed after staging; attach it again`);
     }
     if (s.pasted) throw new Error(`Can't attach ${s.name}: it is no longer an image`);
-    if (s.kind === 'file' && now.size > CHAT_FILE_MAX_BYTES) throw new Error(`Can't attach ${s.name}: files must be 20 MB or smaller`);
+    if (now.size > CHAT_FILE_MAX_BYTES) throw new Error(`Can't attach ${s.name}: files must be 20 MB or smaller`);
     out.push({ type: 'file', path: real, name: s.name });
   }
   return out;

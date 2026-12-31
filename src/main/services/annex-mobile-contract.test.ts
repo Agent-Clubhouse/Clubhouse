@@ -1,3 +1,4 @@
+import { JPEG_2X3, pngFixture } from '../../shared/chat/media.fixtures';
 import fileAttachmentsContract from '../../../test/fixtures/annex-mobile/file-attachments-v1.json';
 import receivedArtifactPreviewsContract from '../../../test/fixtures/annex-mobile/received-artifact-previews-v1.json';
 import projectFilesContract from '../../../test/fixtures/annex-mobile/project-files-v1.json';
@@ -2313,7 +2314,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     // Staging prunes files by their real age; nothing here records a time.
     vi.mocked(Date.now).mockRestore();
     const route = '/api/v1/mobile/agents/durable_chat/attachments';
-    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x04, 0x9b, 0, 0, 0x09, 0xfc, 8, 6, 0, 0, 0]);
+    const png = pngFixture();
     const cases: Array<{ name: string; request: object; response: Reply }> = [];
     const upload = async (name: string, body: Buffer | object, headers: Record<string, string>, opts: { route?: string; client?: null; bearer?: boolean } = {}) => {
       const res = await send('POST', opts.route ?? route, body, { headers: opts.bearer ? { ...headers, Authorization: `Bearer ${bearerToken}` } : headers, client: opts.client });
@@ -2324,7 +2325,10 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     const uploaded = await upload('accepted', png, { 'Content-Type': 'image/png' });
     expect(uploaded.body.attachmentId).toBeTruthy();
     await upload('accepted (octet-stream, sniffed)', png, { 'Content-Type': 'application/octet-stream' });
-    await upload('accepted without dimensions', Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1]), { 'Content-Type': 'image/jpeg' });
+    const jpeg = await upload('accepted (JPEG)', JPEG_2X3, { 'Content-Type': 'image/jpeg' });
+    expect(jpeg).toMatchObject({ status: 200, body: { width: 2, height: 3 } });
+    const truncated = await upload('invalid_image (truncated JPEG)', Buffer.from([0xff, 0xd8, 0xff]), { 'Content-Type': 'image/jpeg' });
+    expect(truncated).toMatchObject({ status: 422, body: { error: 'invalid_image' } });
     await command('accepted with images', { type: 'chat.send', agentId: 'durable_chat', sessionId: 'sess_live', text: '', attachmentIds: [uploaded.body.attachmentId] });
     await upload('empty_body', Buffer.alloc(0), { 'Content-Type': 'image/png' });
     await upload('unsupported_media_type', { base64: 'x' }, { 'Content-Type': 'application/json' });
@@ -5328,7 +5332,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(fileSend).toMatchObject({ status: 200, body: { status: 'completed' } });
 
       // 2. Image attachmentId STILL fails with images_not_supported when capabilities.images is false
-      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 3, 0, 0, 0, 2, 8, 6, 0, 0, 0]);
+      const png = pngFixture(3, 2);
       const imgRes = await send('POST', '/api/v1/mobile/agents/durable_chat/attachments', png, {
         headers: { 'Content-Type': 'image/png' },
       });

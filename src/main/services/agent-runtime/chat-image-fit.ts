@@ -12,12 +12,15 @@ type FitImage = Pick<NativeImage, 'isEmpty' | 'getSize' | 'toBitmap' | 'toJPEG' 
 type DecodeImage = (data: Buffer, mimeType: string, dimensions: Dimensions) => FitImage | Promise<FitImage>;
 const DECODE_TIMEOUT_MS = 20_000;
 const DECODE_CHUNK_BYTES = 4 * 1024 * 1024;
+const DECODE_PAGE = 'data:text/html;charset=utf-8,' + encodeURIComponent(
+  '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'">',
+);
 let browserDecoderBusy = false;
 
 interface FittedChatImage {
   data: Uint8Array;
   mimeType: string;
-  dimensions?: Dimensions;
+  dimensions: Dimensions;
 }
 
 export class ChatImageFitError extends Error {
@@ -46,7 +49,7 @@ function cannotFit(): ChatImageFitError {
 }
 
 async function browserImageAsPng(contents: WebContents, data: Buffer, mimeType: string, size: Dimensions): Promise<Buffer> {
-  await contents.loadURL('about:blank');
+  await contents.loadURL(DECODE_PAGE);
   const pngBytes: unknown = await contents.executeJavaScript(`(async () => {
     const bytes = Uint8Array.fromBase64(${JSON.stringify(data.toString('base64'))});
     const image = await createImageBitmap(new Blob([bytes], { type: ${JSON.stringify(mimeType)} }));
@@ -70,35 +73,51 @@ async function browserImageAsPng(contents: WebContents, data: Buffer, mimeType: 
     Buffer.from(chunk).copy(png, offset);
   }
   const dimensions = mediaDimensions(png, 'image/png');
-  if (sniffImage(png) !== 'image/png' || dimensions?.width !== size.width || dimensions.height !== size.height) throw unreadable();
+  if (sniffImage(png) !== 'image/png' || dimensions?.width !== size.width || dimensions.height !== size.height
+    || mediaFrames(png, 'image/png', dimensions) !== 'single') throw unreadable();
   return png;
 }
 
 async function decodeNativeImage(data: Buffer, mimeType: string, dimensions: Dimensions): Promise<NativeImage> {
-  const image = nativeImage.createFromBuffer(data);
-  if (!image.isEmpty() || (mimeType !== 'image/gif' && mimeType !== 'image/webp')) return image;
+  if (mimeType !== 'image/gif' && mimeType !== 'image/webp') return nativeImage.createFromBuffer(data);
 
   // NativeImage's standalone decoder may not support GIF/WebP. Decode the
   // validated single frame in an isolated, sandboxed Chromium renderer.
   if (browserDecoderBusy) throw new ChatImageFitError('image_fit_busy', 429, 'Another image is being fitted. Try again in a moment');
   browserDecoderBusy = true;
-  let view: WebContentsView | undefined;
+  let closeBrowser: () => void = () => {};
   try {
-    const isolated = session.fromPartition('chat-image-decode', { cache: false });
-    isolated.webRequest.onBeforeRequest(({ url }, respond) => respond({ cancel: url !== 'about:blank' }));
-    isolated.setPermissionCheckHandler(() => false);
-    isolated.setPermissionRequestHandler((_contents, _permission, respond) => respond(false));
-    view = new WebContentsView({
-      webPreferences: { session: isolated, sandbox: true, nodeIntegration: false, contextIsolation: true, backgroundThrottling: false },
+    // Defer the work one microtask so the slot and deadline cover the native probe too.
+    const decode = Promise.resolve().then(async () => {
+      const image = nativeImage.createFromBuffer(data);
+      if (!image.isEmpty()) return image;
+
+      const isolated = session.fromPartition('chat-image-decode', { cache: false });
+      isolated.webRequest.onBeforeRequest(({ url }, respond) => respond({ cancel: url !== DECODE_PAGE }));
+      isolated.setPermissionCheckHandler(() => false);
+      isolated.setPermissionRequestHandler((_contents, _permission, respond) => respond(false));
+      const view = new WebContentsView({
+        webPreferences: { session: isolated, sandbox: true, nodeIntegration: false, contextIsolation: true, webSecurity: true, backgroundThrottling: false },
+      });
+      const contents = view.webContents;
+      let rejectGone!: () => void;
+      const gone = new Promise<never>((_resolve, reject) => { rejectGone = () => reject(unreadable()); });
+      closeBrowser = () => {
+        contents.removeListener('render-process-gone', rejectGone);
+        contents.removeListener('destroyed', rejectGone);
+        if (!contents.isDestroyed()) view.webContents.close();
+      };
+      contents.once('render-process-gone', rejectGone);
+      contents.once('destroyed', rejectGone);
+      contents.setAudioMuted(true);
+      contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      contents.on('will-navigate', (event) => event.preventDefault());
+      return Promise.race([browserImageAsPng(contents, data, mimeType, dimensions), gone]);
     });
-    const contents = view.webContents;
-    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    contents.on('will-navigate', (event) => event.preventDefault());
-    const png = await withTimeout(browserImageAsPng(contents, data, mimeType, dimensions), DECODE_TIMEOUT_MS, unreadable);
-    return nativeImage.createFromBuffer(png);
+    const decoded = await withTimeout(decode, DECODE_TIMEOUT_MS, unreadable);
+    return Buffer.isBuffer(decoded) ? nativeImage.createFromBuffer(decoded) : decoded;
   } finally {
-    browserDecoderBusy = false;
-    if (view && !view.webContents.isDestroyed()) view.webContents.close();
+    try { closeBrowser(); } finally { browserDecoderBusy = false; }
   }
 }
 
@@ -111,14 +130,14 @@ export async function fitChatImage(data: Uint8Array, decode: DecodeImage = decod
   const mimeType = sniffImage(data);
   if (!mimeType) throw new ChatImageFitError('unsupported_image', 415, 'Only PNG, JPEG, GIF or WebP images can be pasted');
   const dimensions = mediaDimensions(data, mimeType);
-  if (dimensions && !withinPixelLimits(dimensions)) {
+  if (!dimensions) throw unreadable();
+  if (!withinPixelLimits(dimensions)) {
     throw new ChatImageFitError('image_dimensions_too_large', 413, 'Images must be at most 16,384 pixels per side and 64 megapixels');
   }
-  if (data.byteLength <= CHAT_IMAGE_MAX_BYTES) return { data, mimeType, dimensions };
-  if (!dimensions) throw unreadable();
   const frames = mediaFrames(data, mimeType, dimensions);
-  if (frames === 'animated') throw new ChatImageFitError('animated_image_too_large', 422, CHAT_IMAGE_ANIMATION_LIMIT_MESSAGE);
   if (frames === 'invalid') throw unreadable();
+  if (data.byteLength <= CHAT_IMAGE_MAX_BYTES) return { data, mimeType, dimensions };
+  if (frames === 'animated') throw new ChatImageFitError('animated_image_too_large', 422, CHAT_IMAGE_ANIMATION_LIMIT_MESSAGE);
 
   let image: FitImage;
   let size: Dimensions;
@@ -148,7 +167,8 @@ export async function fitChatImage(data: Uint8Array, decode: DecodeImage = decod
   const accept = (bytes: Buffer, expected: Dimensions): FittedChatImage | undefined => {
     if (!bytes.length || bytes.length > CHAT_IMAGE_MAX_BYTES || sniffImage(bytes) !== outputMime) return undefined;
     const encodedSize = mediaDimensions(bytes, outputMime);
-    if (encodedSize?.width === expected.width && encodedSize.height === expected.height) {
+    if (encodedSize?.width === expected.width && encodedSize.height === expected.height
+      && mediaFrames(bytes, outputMime, encodedSize) === 'single') {
       return { data: bytes, mimeType: outputMime, dimensions: encodedSize };
     }
     return undefined;

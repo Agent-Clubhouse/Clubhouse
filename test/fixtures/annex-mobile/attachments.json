@@ -3,7 +3,7 @@
     {
       "name": "accepted",
       "request": {
-        "body": "<29 bytes>",
+        "body": "<68 bytes>",
         "headers": {
           "Content-Type": "image/png"
         },
@@ -13,11 +13,11 @@
       "response": {
         "body": {
           "attachmentId": "00000000-0000-4000-8000-000000000005",
-          "bytes": 29,
-          "height": 2556,
+          "bytes": 68,
+          "height": 1,
           "mimeType": "image/png",
           "version": 1,
-          "width": 1179
+          "width": 1
         },
         "status": 200
       }
@@ -25,7 +25,7 @@
     {
       "name": "accepted (octet-stream, sniffed)",
       "request": {
-        "body": "<29 bytes>",
+        "body": "<68 bytes>",
         "headers": {
           "Content-Type": "application/octet-stream"
         },
@@ -35,19 +35,19 @@
       "response": {
         "body": {
           "attachmentId": "00000000-0000-4000-8000-000000000006",
-          "bytes": 29,
-          "height": 2556,
+          "bytes": 68,
+          "height": 1,
           "mimeType": "image/png",
           "version": 1,
-          "width": 1179
+          "width": 1
         },
         "status": 200
       }
     },
     {
-      "name": "accepted without dimensions",
+      "name": "accepted (JPEG)",
       "request": {
-        "body": "<12 bytes>",
+        "body": "<286 bytes>",
         "headers": {
           "Content-Type": "image/jpeg"
         },
@@ -57,11 +57,31 @@
       "response": {
         "body": {
           "attachmentId": "00000000-0000-4000-8000-000000000007",
-          "bytes": 12,
+          "bytes": 286,
+          "height": 3,
           "mimeType": "image/jpeg",
-          "version": 1
+          "version": 1,
+          "width": 2
         },
         "status": 200
+      }
+    },
+    {
+      "name": "invalid_image (truncated JPEG)",
+      "request": {
+        "body": "<3 bytes>",
+        "headers": {
+          "Content-Type": "image/jpeg"
+        },
+        "method": "POST",
+        "path": "/api/v1/mobile/agents/durable_chat/attachments"
+      },
+      "response": {
+        "body": {
+          "error": "invalid_image",
+          "version": 1
+        },
+        "status": 422
       }
     },
     {
@@ -123,7 +143,7 @@
     {
       "name": "agent_not_found",
       "request": {
-        "body": "<29 bytes>",
+        "body": "<68 bytes>",
         "headers": {
           "Content-Type": "image/png"
         },
@@ -141,7 +161,7 @@
     {
       "name": "not_chat",
       "request": {
-        "body": "<29 bytes>",
+        "body": "<68 bytes>",
         "headers": {
           "Content-Type": "image/png"
         },
@@ -159,7 +179,7 @@
     {
       "name": "images_not_supported",
       "request": {
-        "body": "<29 bytes>",
+        "body": "<68 bytes>",
         "headers": {
           "Content-Type": "image/png"
         },
@@ -177,7 +197,7 @@
     {
       "name": "client_certificate_required (bearer token, no client certificate)",
       "request": {
-        "body": "<29 bytes>",
+        "body": "<68 bytes>",
         "headers": {
           "Authorization": "Bearer <token>",
           "Content-Type": "image/png"
@@ -213,7 +233,7 @@
     {
       "name": "rate_limited",
       "request": {
-        "body": "<29 bytes>",
+        "body": "<68 bytes>",
         "headers": {
           "Content-Type": "image/png"
         },

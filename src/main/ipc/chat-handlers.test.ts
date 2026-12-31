@@ -80,6 +80,7 @@ vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, bro
 import { retryAgentHandshake } from '../services/agent-runtime/handshake-retry';
 import { ipcMain } from 'electron';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
+import { pngFixture } from '../../shared/chat/media.fixtures';
 import { IPC } from '../../shared/ipc-channels';
 import { registerChatHandlers, RICH_CHAT_CALLS_GLOBAL, RICH_CHAT_CHANNELS } from './chat-handlers';
 import { HOST_SENDER_REFUSED_ERROR } from './validation';
@@ -89,7 +90,7 @@ import { clearStagedAttachments } from '../services/agent-runtime/chat-attachmen
 import { getAgentRuntimeInfo } from '../services/agent-runtime/runtime-info';
 import { _resetVoiceBusyForTesting, setDesktopVoiceBusy, setDispatcherChatIdCheck, setOtherVoiceBusy, VOICE_CALL_ACTIVE_MESSAGE } from '../services/voice/voice-busy';
 
-const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 9]);
+const PNG = pngFixture();
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
 let handlers: Map<string, Handler>;
 let dir: string;
@@ -417,8 +418,7 @@ describe('remote image IPC never resolves a controller-local path', () => {
     expect(remoteImages.upload).not.toHaveBeenCalled();
     expect(remoteImages.uploadFile).toHaveBeenLastCalledWith('host-a', 'agent', new Uint8Array(PNG), 'shot.png');
     // An oversized disk image and clipboard image both use the remote fitter.
-    const bigPng = new Uint8Array(CHAT_IMAGE_SOURCE_MAX_BYTES);
-    bigPng.set(PNG);
+    const bigPng = new Uint8Array(pngFixture(1, 1, CHAT_IMAGE_SOURCE_MAX_BYTES));
     remoteImages.upload.mockResolvedValue({ attachmentId: 'fitted-id', mimeType: 'image/jpeg', bytes: CHAT_IMAGE_MAX_BYTES });
     for (const pasted of [false, true]) {
       await expect(call(IPC.CHAT.STAGE_ATTACHMENT, id, { data: bigPng, name: 'big.png', imagesAllowed: true, pasted }))

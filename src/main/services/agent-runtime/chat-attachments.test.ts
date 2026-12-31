@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+import { gifFixture, JPEG_2X3, pngFixture } from '../../../shared/chat/media.fixtures';
 import type { ChatCapabilities } from '../../../shared/chat';
 import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_SOURCE_MAX_BYTES, MINIMAL_CHAT_CAPABILITIES, safeStagedAttachmentExtension } from '../../../shared/chat';
 
@@ -28,7 +29,7 @@ import {
 
 const withImages: ChatCapabilities = { ...MINIMAL_CHAT_CAPABILITIES, images: true };
 const noImages: ChatCapabilities = { ...MINIMAL_CHAT_CAPABILITIES, images: false };
-const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+const PNG = pngFixture();
 const posixOnly = process.platform === 'win32' ? it.skip : it;
 
 let dir: string;
@@ -123,10 +124,8 @@ describe('staging', () => {
   });
 
   it('fits dropped and pasted images, leaving the original available for a file fallback', async () => {
-    const source = Buffer.alloc(CHAT_IMAGE_MAX_BYTES + 1);
-    Buffer.from('89504e470d0a1a0a0000000d494844520000000200000003', 'hex').copy(source);
-    source.write('IEND', 37);
-    const encoded = Buffer.from('ffd8ffc0000b080003000203', 'hex');
+    const source = pngFixture(2, 3, CHAT_IMAGE_MAX_BYTES + 1);
+    const encoded = JPEG_2X3;
     paths.decodeImage.mockReturnValue({
       getSize: () => ({ width: 2, height: 3 }),
       isEmpty: () => false, toBitmap: () => Buffer.alloc(24, 255), toJPEG: () => encoded,
@@ -148,6 +147,38 @@ describe('staging', () => {
     expect(fs.readFileSync(shot)).toEqual(source);
     expect(await resolveAttachments('agent-1', [dropped.id], noImages)).toEqual([{ type: 'file', path: shot, name: 'original.png' }]);
     await expect(resolveAttachments('agent-1', [pasted.id], noImages)).rejects.toThrow(/can't take images/);
+  });
+
+  it('stages a 10 MiB animated disk GIF as a file without decoding it', async () => {
+    const size = 10 * 1024 * 1024;
+    const original = file('animated.gif', gifFixture(2, size));
+    const staged = await stageAttachmentPath('agent-1', original);
+    expect(staged).toMatchObject({ kind: 'file', size, pasted: false });
+    for (const caps of [withImages, noImages]) {
+      await expect(resolveAttachments('agent-1', [staged.id], caps))
+        .resolves.toEqual([{ type: 'file', path: original, name: 'animated.gif' }]);
+    }
+    expect(paths.decodeImage).not.toHaveBeenCalled();
+    expect(fs.existsSync(attachmentsDir('agent-1'))).toBe(false);
+  });
+
+  it('refuses to use a 22 MiB original as an ordinary file after fitting it as an image', async () => {
+    const original = file('large.png', pngFixture(2, 3, 22 * 1024 * 1024));
+    paths.decodeImage.mockReturnValue({
+      getSize: () => ({ width: 2, height: 3 }),
+      isEmpty: () => false, toBitmap: () => Buffer.alloc(24, 255), toJPEG: () => JPEG_2X3,
+    });
+    const staged = await stageAttachmentPath('agent-1', original);
+    expect(staged).toMatchObject({ kind: 'image', mimeType: 'image/jpeg', size: JPEG_2X3.length, pasted: false });
+    await expect(resolveAttachments('agent-1', [staged.id], withImages)).resolves.toMatchObject([{ type: 'image' }]);
+    await expect(resolveAttachments('agent-1', [staged.id], noImages)).rejects.toThrow(/files must be 20 MB or smaller/);
+  });
+
+  it('rejects oversized malformed disk images instead of staging them as files', async () => {
+    const source = Buffer.concat([PNG, Buffer.alloc(CHAT_IMAGE_MAX_BYTES)]);
+    const original = file('malformed.png', source);
+    await expect(stageAttachmentPath('agent-1', original)).rejects.toMatchObject({ code: 'invalid_image' });
+    expect(paths.decodeImage).not.toHaveBeenCalled();
   });
 
   it('refuses pasted bytes that are not an image, and images over the source cap', async () => {

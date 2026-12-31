@@ -361,13 +361,13 @@ All three refusals are `status:"rejected"`. Refetch the snapshot after any of th
 
 Desktops that support them advertise `attachments: {version:1, imageTypes, maxImageBytes, maxCount}` in capabilities; without it, send text only. Images go in two steps: upload each one, then name the ids in `chat.send`.
 
-**Upload:** `POST /api/v1/mobile/agents/:agentId/attachments` with the raw image bytes as the body and `Content-Type` set to one of `imageTypes` or `application/octet-stream`. Same pinned client certificate as commands (a bearer token alone gets 403). No JSON wrapper, no base64. The desktop sniffs the bytes and stages images the same way as a desktop paste. Current hosts accept up to 25 MiB of source bytes. Images up to 3.75 MiB are staged byte-for-byte. Above that limit the host fits still images to 3.75 MiB, preserving transparency and keeping the original resolution when possible. A successful upload returns HTTP 200.
+**Upload:** `POST /api/v1/mobile/agents/:agentId/attachments` with the raw image bytes as the body and `Content-Type` set to one of `imageTypes` or `application/octet-stream`. Same pinned client certificate as commands (a bearer token alone gets 403). No JSON wrapper, no base64. The desktop sniffs the bytes and stages images the same way as a desktop paste. Current hosts accept up to 25 MiB of source bytes. Images with readable dimensions and valid container framing are staged byte-for-byte up to 3.75 MiB. Above that limit the host fits still images to 3.75 MiB, preserving transparency and keeping the original resolution when possible. A successful upload returns HTTP 200.
 
 ```json
 {"version":1,"attachmentId":"uuid","mimeType":"image/png","bytes":123456,"width":1179,"height":2556}
 ```
 
-`mimeType`, `bytes`, `width`, and `height` describe the staged image. A fitted image can have a different type, byte count, or resolution than the upload. `width` and `height` are omitted when an unchanged image has no readable dimensions. Errors have the form `{version:1,error:"code"}`.
+`mimeType`, `bytes`, `width`, and `height` describe the staged image. A fitted image can have a different type, byte count, or resolution than the upload. Errors have the form `{version:1,error:"code"}`.
 
 | HTTP | error | meaning |
 | --- | --- | --- |
@@ -380,7 +380,8 @@ Desktops that support them advertise `attachments: {version:1, imageTypes, maxIm
 | 413 | `image_dimensions_too_large` | image exceeds 16,384 pixels on a side or 64 million pixels total |
 | 415 | `unsupported_media_type` / `unsupported_image` | wrong Content-Type / bytes aren't PNG, JPEG, GIF or WebP |
 | 422 | `animated_image_too_large` | animated images must be 3.75 MiB or smaller |
-| 422 | `invalid_image` / `image_fit_failed` | a larger still image could not be decoded or fitted within the limit |
+| 422 | `invalid_image` | unreadable dimensions, a malformed image container, or a decode failure |
+| 422 | `image_fit_failed` | a still image could not be fitted within the limit |
 | 429 | `image_fit_busy` | the single-frame GIF or WebP decoder is busy. Retry shortly |
 | 429 | `rate_limited` / `quota_exceeded` | per-peer limits below. Honor `Retry-After` (seconds) |
 | 500 | `upload_failed` | the host could not save the staged image |

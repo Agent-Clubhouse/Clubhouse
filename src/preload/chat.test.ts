@@ -6,11 +6,12 @@ const mocks = vi.hoisted(() => ({
   path: vi.fn(() => '/controller/private.png'),
 }));
 vi.mock('electron', () => ({ ipcRenderer: mocks, webUtils: { getPathForFile: mocks.path } }));
+import { pngFixture } from '../shared/chat/media.fixtures';
 import { chat } from './chat';
 import { IPC } from '../shared/ipc-channels';
 import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_SOURCE_MAX_BYTES } from '../shared/chat';
 const id = 'remote||host||agent';
-const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const bytes = new Uint8Array(pngFixture());
 const textBytes = new TextEncoder().encode('# remote notes\n');
 const file = (size = bytes.length, data = bytes, name = 'shot.png') => ({ name, size, arrayBuffer: vi.fn(async () => data.buffer), slice: vi.fn((start, end) => new Blob([data.slice(start, end)])) } as unknown as File);
 beforeEach(() => { vi.clearAllMocks(); mocks.path.mockReturnValue('/controller/private.png'); mocks.invoke.mockResolvedValue({ id: 'opaque' }); });
@@ -24,8 +25,7 @@ describe('remote File staging', () => {
     await chat.chat.stageAttachment(id, file(), { imagesAllowed: false });
     expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.STAGE_ATTACHMENT, id, { data: bytes, name: 'shot.png', pasted: false, imagesAllowed: false });
 
-    const bigPng = new Uint8Array(CHAT_IMAGE_MAX_BYTES + 1);
-    bigPng.set(bytes);
+    const bigPng = new Uint8Array(pngFixture(1, 1, CHAT_IMAGE_MAX_BYTES + 1));
     await chat.chat.stageAttachment(id, file(bigPng.length, bigPng, 'big.png'), { imagesAllowed: true });
     expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.STAGE_ATTACHMENT, id, { data: bigPng, name: 'big.png', pasted: false, imagesAllowed: true });
 
@@ -42,8 +42,7 @@ describe('remote File staging', () => {
     expect(f.arrayBuffer).not.toHaveBeenCalled(); expect(mocks.invoke).not.toHaveBeenCalled();
   });
   it('allows a remote disk image at 25 MB and refuses one byte more before reading the body', async () => {
-    const data = new Uint8Array(CHAT_IMAGE_SOURCE_MAX_BYTES);
-    data.set(bytes);
+    const data = new Uint8Array(pngFixture(1, 1, CHAT_IMAGE_SOURCE_MAX_BYTES));
     await chat.chat.stageAttachment(id, file(data.byteLength, data), { imagesAllowed: true });
     expect(mocks.invoke).toHaveBeenCalledWith(IPC.CHAT.STAGE_ATTACHMENT, id, {
       data, name: 'shot.png', pasted: false, imagesAllowed: true,
