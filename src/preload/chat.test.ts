@@ -14,6 +14,21 @@ const id = 'remote||host||agent';
 const bytes = new Uint8Array(pngFixture());
 const textBytes = new TextEncoder().encode('# remote notes\n');
 const file = (size = bytes.length, data = bytes, name = 'shot.png') => ({ name, size, arrayBuffer: vi.fn(async () => data.buffer), slice: vi.fn((start, end) => new Blob([data.slice(start, end)])) } as unknown as File);
+
+function expectRemoteDiskImage(input: Uint8Array, name: string): void {
+  const call = mocks.invoke.mock.lastCall!;
+  expect(call).toHaveLength(3);
+  const [channel, target, { data, ...metadata }] = call;
+  expect([channel, target, metadata]).toEqual([
+    IPC.CHAT.STAGE_ATTACHMENT, id, { name, pasted: false, imagesAllowed: true },
+  ]);
+  expect(data).toBeInstanceOf(Uint8Array);
+  // Preload creates a new view over File.arrayBuffer(). Compare the backing buffer by identity.
+  expect(data.buffer).toBe(input.buffer);
+  expect(data.byteOffset).toBe(input.byteOffset);
+  expect(data.byteLength).toBe(input.byteLength);
+}
+
 beforeEach(() => { vi.clearAllMocks(); mocks.path.mockReturnValue('/controller/private.png'); mocks.invoke.mockResolvedValue({ id: 'opaque' }); });
 describe('remote File staging', () => {
   it('uploads only bytes and pasted:false for a disk File, never publishing its controller path', async () => {
@@ -27,7 +42,7 @@ describe('remote File staging', () => {
 
     const bigPng = new Uint8Array(pngFixture(1, 1, CHAT_IMAGE_MAX_BYTES + 1));
     await chat.chat.stageAttachment(id, file(bigPng.length, bigPng, 'big.png'), { imagesAllowed: true });
-    expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.STAGE_ATTACHMENT, id, { data: bigPng, name: 'big.png', pasted: false, imagesAllowed: true });
+    expectRemoteDiskImage(bigPng, 'big.png');
 
     const empty = new Uint8Array(0);
     await chat.chat.stageAttachment(id, file(0, empty, 'empty.txt'), { imagesAllowed: false });
@@ -44,12 +59,11 @@ describe('remote File staging', () => {
   it('allows a remote disk image at 25 MB and refuses one byte more before reading the body', async () => {
     const data = new Uint8Array(pngFixture(1, 1, CHAT_IMAGE_SOURCE_MAX_BYTES));
     await chat.chat.stageAttachment(id, file(data.byteLength, data), { imagesAllowed: true });
-    expect(mocks.invoke).toHaveBeenCalledWith(IPC.CHAT.STAGE_ATTACHMENT, id, {
-      data, name: 'shot.png', pasted: false, imagesAllowed: true,
-    });
+    expectRemoteDiskImage(data, 'shot.png');
     const huge = file(CHAT_IMAGE_SOURCE_MAX_BYTES + 1);
     await expect(chat.chat.stageAttachment(id, huge, { imagesAllowed: true })).rejects.toThrow(/25 MB/);
     expect(huge.arrayBuffer).not.toHaveBeenCalled();
+    expect(mocks.invoke).toHaveBeenCalledOnce();
   });
   it('enforces local pasted-image rules when the File has no disk path (#4668)', async () => {
     mocks.path.mockReturnValue('');
