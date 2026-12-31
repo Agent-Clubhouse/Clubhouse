@@ -22,7 +22,7 @@
  * only a nonce-verified handshake for this launch counts (awaitAuthenticatedBridge).
  */
 import * as path from 'path';
-import { getBridgeScriptPath } from '../../services/clubhouse-mcp/injection';
+import { getBridgeScriptPath } from '../../services/clubhouse-mcp/bridge-script';
 import { ANTIGRAVITY_BRIDGE_SERVER_NAME, ANTIGRAVITY_PATHS } from '../../../shared/providers/antigravity';
 import type { McpServerDef } from '../../../shared/types';
 import { readGlobalMcpServerNames } from './profile-reads';
