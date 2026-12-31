@@ -89,8 +89,19 @@ it('drags the latest selection together while leaving the other cards alone', as
   const before = store.getState().views;
   rendered.length = 0;
   fireEvent.mouseDown(card(0).getByTestId('canvas-view-titlebar'), { button: 0, clientX: 100, clientY: 100 });
+  const secondary = screen.getByTestId(`canvas-view-${ids[1]}`);
+  fireEvent.mouseMove(window, { clientX: 140, clientY: 120 });
+  expect(secondary.style.transform).toBe('translate(40px, 20px)');
+  const checkpoint = rendered.length;
   fireEvent.mouseMove(window, { clientX: 180, clientY: 140 });
+  expect(secondary.style.transform).toBe('translate(80px, 40px)');
+  expect(rendered.slice(checkpoint)).not.toContain('agent-1');
+  act(() => store.getState().updateView(ids[1], { displayName: 'Updated during drag' }));
+  expect(secondary).toHaveTextContent('Updated during drag');
+  expect(secondary.style.transform).toBe('translate(80px, 40px)');
   fireEvent.mouseUp(window, { clientX: 180, clientY: 140 });
+  expect(screen.getByTestId(`canvas-view-${ids[1]}`)).toBe(secondary);
+  expect(secondary.style.transform).toBe('');
   for (const view of before) {
     const moved = selected.includes(view.id);
     const { x, y } = view.position;
