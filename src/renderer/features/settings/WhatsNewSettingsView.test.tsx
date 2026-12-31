@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { useUpdateStore } from '../../stores/updateStore';
+import { initialUpdateState } from '../../stores/__test-utils__/update-state.qa';
 import { WhatsNewSettingsView } from './WhatsNewSettingsView';
 
 // Mock window.clubhouse
@@ -30,24 +31,7 @@ const noopLoad = vi.fn();
 
 function resetStore(overrides?: Partial<ReturnType<typeof useUpdateStore.getState>>) {
   useUpdateStore.setState({
-    status: {
-      state: 'idle',
-      availableVersion: null,
-      releaseNotes: null,
-      releaseMessage: null,
-      downloadProgress: 0,
-      error: null,
-      downloadPath: null,
-      artifactUrl: null,
-      applyAttempted: false,
-    },
-    settings: {
-      autoUpdate: true,
-      lastCheck: null,
-      dismissedVersion: null,
-      lastSeenVersion: null,
-    },
-    dismissed: false,
+    ...initialUpdateState(),
     whatsNew: null,
     showWhatsNew: false,
     versionHistoryMarkdown: null,

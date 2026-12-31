@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useUpdateStore, initUpdateListener, DISMISS_DURATION_MS, _resetPreferenceSavesForTesting } from './updateStore';
+import { idleUpdate, initialUpdateState, readyUpdate } from './__test-utils__/update-state.qa';
 
 // Mock window.clubhouse API
 const mockGetUpdateSettings = vi.fn();
@@ -38,24 +39,7 @@ describe('updateStore', () => {
     mockGetPendingReleaseNotes.mockResolvedValue(null);
     mockClearPendingReleaseNotes.mockResolvedValue(undefined);
     useUpdateStore.setState({
-      status: {
-        state: 'idle',
-        availableVersion: null,
-        releaseNotes: null,
-        releaseMessage: null,
-        downloadProgress: 0,
-        error: null,
-        downloadPath: null,
-        artifactUrl: null,
-        applyAttempted: false,
-      },
-      settings: {
-        autoUpdate: true,
-        lastCheck: null,
-        dismissedVersion: null,
-        lastSeenVersion: null,
-      },
-      dismissed: false,
+      ...initialUpdateState(),
       whatsNew: null,
       showWhatsNew: false,
     });
@@ -98,13 +82,10 @@ describe('updateStore', () => {
         lastSeenVersion: '0.25.0',
       });
       mockGetUpdateStatus.mockResolvedValue({
-        state: 'ready',
+        ...readyUpdate(),
         availableVersion: '0.27.0',
         releaseNotes: 'Bug fixes',
         releaseMessage: 'Bug Fixes & More',
-        downloadProgress: 100,
-        error: null,
-        downloadPath: '/tmp/update.zip',
         artifactUrl: 'https://cdn.example.com/update.zip',
         applyAttempted: false,
       });
@@ -222,13 +203,9 @@ describe('updateStore', () => {
   describe('checkForUpdates', () => {
     it('calls IPC and updates status', async () => {
       const newStatus = {
-        state: 'ready' as const,
-        availableVersion: '0.26.0',
+        ...readyUpdate(),
         releaseNotes: 'New features',
         releaseMessage: 'New Features',
-        downloadProgress: 100,
-        error: null,
-        downloadPath: '/tmp/update.zip',
         artifactUrl: 'https://cdn.example.com/update.zip',
       };
       mockCheckForUpdates.mockResolvedValue(newStatus);
@@ -282,16 +259,7 @@ describe('updateStore', () => {
 
     it('resets dismissed flag on check', async () => {
       useUpdateStore.setState({ dismissed: true });
-      mockCheckForUpdates.mockResolvedValue({
-        state: 'idle',
-        availableVersion: null,
-        releaseNotes: null,
-        releaseMessage: null,
-        downloadProgress: 0,
-        error: null,
-        downloadPath: null,
-        artifactUrl: null,
-      });
+      mockCheckForUpdates.mockResolvedValue(idleUpdate());
 
       await useUpdateStore.getState().checkForUpdates();
 
@@ -350,13 +318,7 @@ describe('updateStore', () => {
     it('calls openExternalUrl with artifact URL', () => {
       useUpdateStore.setState({
         status: {
-          state: 'ready',
-          availableVersion: '0.26.0',
-          releaseNotes: null,
-          releaseMessage: null,
-          downloadProgress: 100,
-          error: null,
-          downloadPath: '/tmp/update.zip',
+          ...readyUpdate(),
           artifactUrl: 'https://cdn.example.com/Clubhouse-0.26.0-Setup.exe',
           applyAttempted: false,
         },
@@ -370,18 +332,7 @@ describe('updateStore', () => {
     });
 
     it('does nothing when artifactUrl is null', () => {
-      useUpdateStore.setState({
-        status: {
-          state: 'ready',
-          availableVersion: '0.26.0',
-          releaseNotes: null,
-          releaseMessage: null,
-          downloadProgress: 100,
-          error: null,
-          downloadPath: '/tmp/update.zip',
-          artifactUrl: null,
-        },
-      });
+      useUpdateStore.setState({ status: readyUpdate() });
 
       useUpdateStore.getState().openUpdateDownload();
 
@@ -510,13 +461,9 @@ describe('updateStore', () => {
 
       // Simulate a status change event
       callback!({
-        state: 'ready',
-        availableVersion: '0.26.0',
+        ...readyUpdate(),
         releaseNotes: 'Bug fixes',
         releaseMessage: 'Bug Fixes',
-        downloadProgress: 100,
-        error: null,
-        downloadPath: '/tmp/update.zip',
         artifactUrl: 'https://cdn.example.com/update.zip',
         applyAttempted: false,
       });
@@ -538,16 +485,7 @@ describe('updateStore', () => {
 
       initUpdateListener();
 
-      callback!({
-        state: 'ready',
-        availableVersion: '0.26.0',
-        releaseNotes: null,
-        releaseMessage: null,
-        downloadProgress: 100,
-        error: null,
-        downloadPath: '/tmp/update.zip',
-        artifactUrl: null,
-      });
+      callback!(readyUpdate());
 
       expect(useUpdateStore.getState().dismissed).toBe(false);
     });
