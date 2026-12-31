@@ -1,4 +1,4 @@
-/** #5998 §1.3 Electron 45.6.1 proof profile, shared by the product host manager. */
+/** #5998 §1.3 Electron 45.8.2 proof profile, shared by the product host manager. */
 import { AGENT_ARTIFACT_IPC } from '../../shared/ipc-channels';
 import { app, BrowserWindow, WebContentsView, ipcMain, session, webContents, type IpcMainInvokeEvent, type WebContents, type WebFrameMain } from 'electron';
 import { createHash, randomUUID } from 'crypto';
@@ -11,7 +11,7 @@ import { HtmlPreviewProxy, htmlPreviewNetworkUrl } from './html-preview-network'
 import { HtmlPreviewBudget } from './html-preview-budget';
 import { artifactJson, artifactOperation, type ArtifactOperation } from './agent-artifact/validation';
 
-export const AGENT_ARTIFACT_ELECTRON = '45.6.1';
+export const AGENT_ARTIFACT_ELECTRON = '45.8.2';
 export const AGENT_ARTIFACT_GUARD = `(()=>{
 'use strict';
 const deny=()=>{throw new DOMException('Unavailable in Agent Artifact','SecurityError');};

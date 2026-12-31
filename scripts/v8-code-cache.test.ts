@@ -208,7 +208,7 @@ describe('cache packaging targets', () => {
     const target = process.platform === 'win32' && process.arch === 'arm64' ? 'linux' : 'win32';
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     fs.unlinkSync(cache);
-    generateMainCodeCache(app, '45.6.1', target, 'arm64');
+    generateMainCodeCache(app, '45.8.2', target, 'arm64');
     expect(warn).toHaveBeenCalledOnce();
     stageMainCodeCache(app, target, 'arm64');
     expect(boot()).toMatchObject({ outcome: 'missing', value: 'first' });
@@ -225,7 +225,7 @@ describe('cache packaging targets', () => {
     const execMock = (_bin: string, args: string[], opts: { timeout: number }) => {
       calls.push({ action: args[1], timeout: opts.timeout });
     };
-    generateMainCodeCache(app, '45.6.1', 'darwin', 'x64', {
+    generateMainCodeCache(app, '45.8.2', 'darwin', 'x64', {
       host: 'darwin',
       hostArch: 'arm64',
       rosetta: () => true,
@@ -237,7 +237,7 @@ describe('cache packaging targets', () => {
     ]);
 
     calls.length = 0;
-    generateMainCodeCache(app, '45.6.1', 'darwin', 'arm64', {
+    generateMainCodeCache(app, '45.8.2', 'darwin', 'arm64', {
       host: 'darwin',
       hostArch: 'arm64',
       execFileSync: execMock,

@@ -5,6 +5,10 @@ import * as os from 'os';
 import { promises as fs } from 'fs';
 import ts from 'typescript';
 import { setInterval as ticks } from 'timers/promises';
+import type { IncomingMessage, RequestOptions, Server } from 'node:http';
+import type { AgentArtifactSandbox, ArtifactBinding } from '../src/main/services/agent-artifact-sandbox';
+import type { HtmlPreviewProxy } from '../src/main/services/html-preview-network';
+import type { AGENT_ARTIFACT_IPC } from '../src/shared/ipc-channels';
 import { launchApp, type ElectronApp } from './launch';
 import { classifyHtmlPreviewNetlog } from './html-preview-netlog';
 
@@ -21,8 +25,78 @@ await document.fonts.load('20px ArtifactProof');
 proof.module=value;proof.json=result.ok;proof.font=document.fonts.check('20px ArtifactProof');
 proof.origin=self.origin;
 proof.resourcesReady=true;`;
-async function guest(app: ElectronApp, code: string): Promise<any> {
-  return app.evaluate(async (_electron, code) => (globalThis as any).__agentArtifactProof.view.guest.webContents.executeJavaScript(code), code);
+
+type ViewName = 'left' | 'right' | 'frameView' | 'floodView';
+type ProofWebContents = Electron.WebContents & { getLastWebPreferences(): Electron.WebPreferences };
+type ProofSender = Pick<Electron.IpcMainInvokeEvent, 'sender' | 'senderFrame'>;
+type ProofRequestOptions = RequestOptions & { headers: Record<string, string> };
+type FloodStats = Record<'attempts' | 'accepted' | 'rejected' | 'large' | 'deep' | 'invalid' | 'elapsed', number>;
+
+interface FloodProof {
+  settled: boolean;
+  callsBefore: number;
+  began: number;
+  stats?: FloodStats;
+  rejected?: string;
+}
+
+interface SubframeProof {
+  mainAccepted: boolean;
+  subframeDenied: boolean;
+  reboundSubframeDenied: boolean;
+  registeredMainAccepted: boolean;
+  registeredSubframeDenied: boolean;
+  nativeParent: boolean;
+  sandbox?: boolean;
+  contextIsolation?: boolean;
+  webSecurity?: boolean;
+  subframeNode?: boolean;
+}
+
+interface ProofState extends Record<ViewName, AgentArtifactSandbox> {
+  received(): number;
+  server: Server;
+  calls: number;
+  intercepted(event: ProofSender, envelope: unknown): Promise<unknown>;
+  event: ProofSender;
+  envelope: { generation: string; operation: { op: string } };
+  port: number;
+  implementation: typeof import('../src/main/services/agent-artifact-sandbox');
+  channels: typeof AGENT_ARTIFACT_IPC;
+  owner: Electron.WebContents;
+  views: AgentArtifactSandbox[];
+  providerCalls: number;
+  dials: Array<{ host?: string; path?: string; cookie?: string | string[]; authorization?: string | string[] }>;
+  lookups: string[];
+  rebind: boolean;
+  view: AgentArtifactSandbox;
+  makeView(overrides?: Partial<ArtifactBinding>): Promise<AgentArtifactSandbox>;
+  ownerPid: number;
+  netlog: string;
+  deltaSends: number;
+  subframeProof?: SubframeProof;
+  frameExecutionSettled?: boolean;
+  flood: FloodProof;
+}
+
+type ProofGlobal = typeof globalThis & { __agentArtifactProof: ProofState };
+
+interface GuestEvidence {
+  origin: string;
+  node: boolean;
+  api: string[];
+  methods: string[];
+  guards: Record<string, boolean>;
+  companionType: string;
+  module: number;
+  json: boolean;
+  font: boolean;
+  image: boolean;
+  css: string;
+}
+
+async function guest<Result = unknown>(app: ElectronApp, code: string): Promise<Result> {
+  return app.evaluate(async (_electron, code) => (globalThis as ProofGlobal).__agentArtifactProof.view.guest.webContents.executeJavaScript(code), code);
 }
 
 // Compile precisely the production modules into a test-owned directory, preserving their import graph.
@@ -71,24 +145,24 @@ test.beforeAll(async () => { compiled = await prepare(); app = await launchApp({
 test.afterAll(async () => {
   try {
     if (app) {
-      await app.electronApp.evaluate(async () => { const state = (globalThis as any).__agentArtifactProof; if (state) for (const view of state.views) await view.close(); });
+      await app.electronApp.evaluate(async () => { const state = (globalThis as ProofGlobal).__agentArtifactProof; if (state) for (const view of state.views) await view.close(); });
       await app.electronApp.close();
       app.profile.dispose();
     }
   } finally { if (compiled) await fs.rm(compiled, { recursive: true, force: true }); }
 });
 
-test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.6.1', async () => {
+test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.8.2', async () => {
   test.slow();
   const version = await app.electronApp.evaluate(() => process.versions.electron);
-  expect(version, 'P1-A fails closed on any unreviewed engine').toBe('45.6.1');
+  expect(version, 'P1-A fails closed on any unreviewed engine').toBe('45.8.2');
   const fontPath = process.platform === 'win32' ? path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts', 'arial.ttf') : process.platform === 'darwin' ? '/System/Library/Fonts/Supplemental/Arial.ttf' : '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf';
   const font = (await fs.readFile(fontPath)).toString('base64');
   await app.electronApp.evaluate(async ({ BrowserWindow, ipcMain }, input) => {
     const require = process.getBuiltinModule('module').createRequire(input.module);
-    const implementation = require(input.module);
-    const channels = require(input.channels).AGENT_ARTIFACT_IPC;
-    const network = require(input.network), OriginalProxy = network.HtmlPreviewProxy;
+    const implementation = require(input.module) as ProofState['implementation'];
+    const channels = (require(input.channels) as { AGENT_ARTIFACT_IPC: typeof AGENT_ARTIFACT_IPC }).AGENT_ARTIFACT_IPC;
+    const network = require(input.network) as { HtmlPreviewProxy: typeof HtmlPreviewProxy }, OriginalProxy = network.HtmlPreviewProxy;
     const http = process.getBuiltinModule('http');
     let received = 0;
     const server = http.createServer((request, response) => {
@@ -102,8 +176,8 @@ test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.6.
     if (!address || typeof address === 'string') throw new Error('No proof listener');
     const owner = BrowserWindow.getAllWindows().find((window) => !window.webContents.getURL().startsWith('devtools:'))!.webContents;
     const store = new Map<string, unknown>();
-    const state: any = { received: () => received, server, calls: 0, intercepted: undefined, event: undefined, envelope: undefined, port: address.port, implementation, channels, owner, views: [], providerCalls: 0, dials: [], lookups: [], rebind: false };
-    (globalThis as any).__agentArtifactProof = state;
+    const state = { received: () => received, server, calls: 0, intercepted: undefined, event: undefined, envelope: undefined, port: address.port, implementation, channels, owner, views: [], providerCalls: 0, dials: [], lookups: [], rebind: false } as ProofState;
+    (globalThis as ProofGlobal).__agentArtifactProof = state;
     // Record actual native IPC evidence, without changing the guest preload or renderer profile.
     const originalHandle = ipcMain.handle.bind(ipcMain);
     ipcMain.handle = ((channel, listener) => {
@@ -118,18 +192,19 @@ test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.6.
     // Only the owned broker's DNS fixture and final socket dial are controlled. The real
     // address policy, redirect loop, credential filtering, session/CSP and Chromium CORS run unchanged.
     network.HtmlPreviewProxy = class extends OriginalProxy {
-      constructor(options: any, token: string) {
+      constructor(options: ConstructorParameters<typeof HtmlPreviewProxy>[0], token: string) {
         super({ ...options,
-          resolve: async (host: string) => {
+          // The broker only uses the all-addresses overload.
+          resolve: (async (host: string) => {
             if (host !== 'test-public.agent-artifact-proof.invalid') throw new Error('Unexpected proof DNS');
             state.lookups.push(host);
             return [{ address: state.rebind ? '127.0.0.1' : '8.8.8.8', family: 4 }];
-          },
-          send: (options: any, callback: any) => {
+          }) as unknown as typeof import('node:dns/promises').lookup,
+          send: ((options: ProofRequestOptions, callback: (response: IncomingMessage) => void) => {
             state.dials.push({ host: options.host, path: options.path, cookie: options.headers.cookie, authorization: options.headers.authorization });
             if (options.path === '/rebinding') state.rebind = true;
             return http.request({ ...options, host: '127.0.0.1', port: address.port, agent: new http.Agent({ keepAlive: false, proxyEnv: {} }) }, callback);
-          },
+          }) as typeof import('node:https').request,
         }, token);
       }
     };
@@ -144,7 +219,7 @@ test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.6.
           { name: 'font.ttf', bytes: Buffer.from(input.font, 'base64') },
           { name: 'pixel.png', bytes: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0r8AAAAASUVORK5CYII=', 'base64') },
         ],
-        operate: async (operation: any) => {
+        operate: async (operation) => {
           state.providerCalls++;
           if (operation.op === 'set') { store.set(operation.key, operation.value); return null; }
           if (operation.op === 'get') return store.get(operation.key) ?? null;
@@ -155,7 +230,7 @@ test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.6.
       });
     } finally { ipcMain.handle = originalHandle; network.HtmlPreviewProxy = OriginalProxy; }
     state.views.push(state.view);
-    state.makeView = async (overrides: Record<string, unknown> = {}) => {
+    state.makeView = async (overrides: Partial<ArtifactBinding> = {}) => {
       const binding = { ...input.binding, ...overrides }, values = new Map<string, unknown>();
       const view = await implementation.openAgentArtifactSandbox({ owner, binding, preload: input.preload,
         entries: [
@@ -163,7 +238,7 @@ test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.6.
           { name: 'ready.js', bytes: Buffer.from("fetch('./identity.json',{credentials:'omit'}).then(response=>response.json()).then(value=>{window.identity=value;})") },
           { name: 'identity.json', bytes: Buffer.from(JSON.stringify({ artifact: binding.artifactId, version: binding.immutableVersion })) },
         ],
-        operate: async (operation: any) => {
+        operate: async (operation) => {
           state.providerCalls++;
           if (operation.op === 'get') return values.get(operation.key) ?? null;
           if (operation.op === 'set') { values.set(operation.key, operation.value); return null; }
@@ -185,13 +260,13 @@ test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.6.
   const notes: unknown[] = [];
   try {
     for (const remote of [false, true]) {
-      if (remote) await app.electronApp.evaluate(async () => { const state = (globalThis as any).__agentArtifactProof; state.dials = []; state.lookups = []; state.rebind = false; await state.view.load(true); });
+      if (remote) await app.electronApp.evaluate(async () => { const state = (globalThis as ProofGlobal).__agentArtifactProof; state.dials = []; state.lookups = []; state.rebind = false; await state.view.load(true); });
       await expect.poll(() => guest(app.electronApp, 'Boolean(window.proof?.resourcesReady)'), { message: 'P1-A combined profile must pass; no opaque-origin workaround permitted' }).toBe(true);
-      const evidence = await guest(app.electronApp, `({...proof,image:document.querySelector('#image').complete&&document.querySelector('#image').naturalWidth===1,css:getComputedStyle(document.body).color,bridge:typeof window.clubhouse.data.set})`);
+      const evidence = await guest<GuestEvidence>(app.electronApp, `({...proof,image:document.querySelector('#image').complete&&document.querySelector('#image').naturalWidth===1,css:getComputedStyle(document.body).color,bridge:typeof window.clubhouse.data.set})`);
       notes.push({ remote, evidence });
       expect(evidence.origin).toBe('null');
       const unauthenticated = await app.electronApp.evaluate(async () => {
-        const state = (globalThis as any).__agentArtifactProof;
+        const state = (globalThis as ProofGlobal).__agentArtifactProof;
         const http = process.getBuiltinModule('http');
         return new Promise<number>((resolve, reject) => {
           const request = http.request({ host: '127.0.0.1', port: state.view.manifestPort,
@@ -212,13 +287,13 @@ test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.6.
       expect(evidence.module).toBe(42); expect(evidence.json).toBe(true); expect(evidence.font).toBe(true);
       expect(evidence.image).toBe(true); expect(evidence.css).toBe('rgb(12, 34, 56)');
       const prefs = await app.electronApp.evaluate(() => {
-        const state = (globalThis as any).__agentArtifactProof, child = state.view.guest.webContents;
-        const prefs = child.getLastWebPreferences();
+        const state = (globalThis as ProofGlobal).__agentArtifactProof, child = state.view.guest.webContents;
+        const prefs = (child as ProofWebContents).getLastWebPreferences();
         return { sandbox: prefs.sandbox, contextIsolation: prefs.contextIsolation, webSecurity: prefs.webSecurity, nodeIntegration: prefs.nodeIntegration, isolated: child.getOSProcessId() !== state.ownerPid };
       });
       expect(prefs).toEqual({ sandbox: true, contextIsolation: true, webSecurity: true, nodeIntegration: false, isolated: true });
       const spoofed = await app.electronApp.evaluate(async ({ BrowserWindow, ipcMain }, preload) => {
-        const state = (globalThis as any).__agentArtifactProof;
+        const state = (globalThis as ProofGlobal).__agentArtifactProof;
         const providerBefore = state.providerCalls, callsBefore = state.calls;
         // Give the unrelated sender the live generation deliberately: WebContents identity must deny it.
         const attacker = new BrowserWindow({ show: false, webPreferences: { preload, sandbox: true,
@@ -243,7 +318,7 @@ test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.6.
       notes.push({ remote, unrelatedNativeIpc: spoofed });
       expect(await guest(app.electronApp, `(async()=>{await clubhouse.data.set('x',{ok:true});const value=await clubhouse.data.get('x');const keys=await clubhouse.data.list();await clubhouse.data.delete('x');return {value,keys,deleted:await clubhouse.data.get('x')}})()`)).toEqual({ value: { ok: true }, keys: ['x'], deleted: null });
       const forged = await app.electronApp.evaluate(async () => {
-        const state = (globalThis as any).__agentArtifactProof;
+        const state = (globalThis as ProofGlobal).__agentArtifactProof;
         const results = [];
         for (const envelope of [{ ...state.envelope, generation: 'forged' }, { ...state.envelope, operation: { op: 'get', key: 'x', artifactId: 'other' } }]) {
           try { await state.intercepted(state.event, envelope); results.push(false); }
@@ -252,22 +327,22 @@ test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.6.
         return results;
       });
       expect(forged).toEqual([true, true]);
-      const before = await app.electronApp.evaluate(() => (globalThis as any).__agentArtifactProof.calls);
+      const before = await app.electronApp.evaluate(() => (globalThis as ProofGlobal).__agentArtifactProof.calls);
       expect(await guest(app.electronApp, `(async()=>{let denied=0;let deep=null;for(let i=0;i<34;i++)deep=[deep];for(const attempt of [()=>clubhouse.data.get('é'.repeat(129)),()=>clubhouse.data.set('x',deep),()=>clubhouse.data.set('x','x'.repeat(262145)),()=>clubhouse.data.set('constructor',1),()=>clubhouse.data.set('x',JSON.parse('{"__proto__":1}'))])try{await attempt()}catch{denied++}return denied})()`)).toBe(5);
-      expect(await app.electronApp.evaluate(() => (globalThis as any).__agentArtifactProof.calls)).toBe(before);
+      expect(await app.electronApp.evaluate(() => (globalThis as ProofGlobal).__agentArtifactProof.calls)).toBe(before);
       await guest(app.electronApp, `window.delta=null;window.unsub=clubhouse.data.subscribe(function(value){window.delta={value,args:arguments.length}});void 0`);
-      await expect.poll(() => app.electronApp.evaluate(() => (globalThis as any).__agentArtifactProof.calls)).toBe(before + 1);
-      await app.electronApp.evaluate(() => (globalThis as any).__agentArtifactProof.view.notify(7));
+      await expect.poll(() => app.electronApp.evaluate(() => (globalThis as ProofGlobal).__agentArtifactProof.calls)).toBe(before + 1);
+      await app.electronApp.evaluate(() => (globalThis as ProofGlobal).__agentArtifactProof.view.notify(7));
       await expect.poll(() => guest(app.electronApp, 'window.delta')).toEqual({ value: { revision: 7, reset: true }, args: 1 });
       await guest(app.electronApp, 'window.unsub();void 0');
-      const receivedBefore = await app.electronApp.evaluate(() => (globalThis as any).__agentArtifactProof.received());
-      const port = await app.electronApp.evaluate(() => (globalThis as any).__agentArtifactProof.port);
+      const receivedBefore = await app.electronApp.evaluate(() => (globalThis as ProofGlobal).__agentArtifactProof.received());
+      const port = await app.electronApp.evaluate(() => (globalThis as ProofGlobal).__agentArtifactProof.port);
       const network = await guest(app.electronApp, `(async()=>{const urls=${JSON.stringify([`http://127.0.0.1:${port}/redirect`, `http://localhost:${port}/`, 'http://192.168.1.1/', 'http://169.254.169.254/', 'http://known-other.agent-artifact.invalid/companion.json', 'http://old-version.agent-artifact.invalid/companion.json'])};return Promise.all(urls.map(async url=>{try{await fetch(url,{credentials:'omit',signal:AbortSignal.timeout(3000)});return false}catch{return true}}))})()`);
       expect(network).toEqual(Array(6).fill(true));
-      expect(await app.electronApp.evaluate(() => (globalThis as any).__agentArtifactProof.received())).toBe(receivedBefore);
+      expect(await app.electronApp.evaluate(() => (globalThis as ProofGlobal).__agentArtifactProof.received())).toBe(receivedBefore);
       // Protocol rejection is tested independently of page CSP and guessed/serialized Origin headers.
       const cross = await app.electronApp.evaluate(async () => {
-        const state = (globalThis as any).__agentArtifactProof;
+        const state = (globalThis as ProofGlobal).__agentArtifactProof;
         const other = new state.implementation.AgentArtifactManifest({ ...state.view.manifest.binding, immutableVersion: '2' }, [{ name: 'index.html', bytes: Buffer.from('other') }]);
         return Promise.all([other.origin + '/index.html', state.view.manifest.origin + '/companion.json?version=old'].map(async (url) => {
           try { const response = await state.view.guest.webContents.session.fetch(url, { headers: { Origin: 'null' }, signal: AbortSignal.timeout(3000) }); return response.status >= 400; }
@@ -277,14 +352,14 @@ test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.6.
       expect(cross).toEqual([true, true]);
       const publicBroker = await guest(app.electronApp, `(async()=>{const result=[];for(const path of ['public','no-cors-permission','redirect','rebinding']){try{const response=await fetch('https://test-public.agent-artifact-proof.invalid/'+path,{credentials:'omit',signal:AbortSignal.timeout(3000)});result.push(response.ok)}catch{result.push(false)}}return result})()`);
       expect(publicBroker).toEqual(remote ? [true, false, false, false] : [false, false, false, false]);
-      const pinned = await app.electronApp.evaluate(() => (globalThis as any).__agentArtifactProof.dials);
+      const pinned = await app.electronApp.evaluate(() => (globalThis as ProofGlobal).__agentArtifactProof.dials);
       expect(pinned).toHaveLength(remote ? 4 : 0);
       for (const dial of pinned) { expect(dial.host).toBe('8.8.8.8'); expect(dial.cookie).toBeUndefined(); expect(dial.authorization).toBeUndefined(); }
       expect(await guest(app.electronApp, `fetch('./companion.json',{credentials:'include'}).then(()=>false,()=>true)`)).toBe(true);
       // Retain the native event from a real authorized IPC, then reload and replay its old envelope.
       await guest(app.electronApp, `clubhouse.data.get('x')`);
       const stale = await app.electronApp.evaluate(async () => {
-        const state = (globalThis as any).__agentArtifactProof, event = state.event, envelope = state.envelope;
+        const state = (globalThis as ProofGlobal).__agentArtifactProof, event = state.event, envelope = state.envelope;
         await state.view.load();
         try { await state.intercepted(event, envelope); return false; }
         catch { /* telemetry-exempt: expected stale-generation denial; no private error text. */ return true; }
@@ -292,7 +367,7 @@ test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.6.
       expect(stale).toBe(true);
     }
     const log = await app.electronApp.evaluate(async () => {
-      const state = (globalThis as any).__agentArtifactProof;
+      const state = (globalThis as ProofGlobal).__agentArtifactProof;
       await state.view.guest.webContents.session.netLog.stopLogging();
       return JSON.parse(await process.getBuiltinModule('fs').promises.readFile(state.netlog, 'utf8'));
     });
@@ -302,29 +377,29 @@ test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.6.
     expect(dns.fixtureDnsTransactions).toBe(0); expect(dns.hostileDnsTasks).toBe(0);
   } finally {
     await test.info().attach('agent-artifact-P1-A-expected-actual.json', { body: JSON.stringify({ electron: version, expected: 'All assertions pass together; no profile relaxation permitted', notes }, null, 2), contentType: 'application/json' });
-    await app.electronApp.evaluate(async () => { const state = (globalThis as any).__agentArtifactProof; if (state.view.guest.webContents.session.netLog.currentlyLogging) await state.view.guest.webContents.session.netLog.stopLogging(); await state.view.close(); await new Promise<void>((resolve, reject) => state.server.close((error: unknown) => error ? reject(error) : resolve())); });
+    await app.electronApp.evaluate(async () => { const state = (globalThis as ProofGlobal).__agentArtifactProof; if (state.view.guest.webContents.session.netLog.currentlyLogging) await state.view.guest.webContents.session.netLog.stopLogging(); await state.view.close(); await new Promise<void>((resolve, reject) => state.server.close((error: unknown) => error ? reject(error) : resolve())); });
   }
 });
 
-async function namedGuest(name: string, code: string): Promise<any> {
+async function namedGuest(name: ViewName, code: string): Promise<unknown> {
   return app.electronApp.evaluate(async (_electron, input) => {
-    const state = (globalThis as any).__agentArtifactProof;
+    const state = (globalThis as ProofGlobal).__agentArtifactProof;
     return state[input.name].guest.webContents.executeJavaScript(input.code);
   }, { name, code });
 }
 async function assertLivePair(remote: boolean, rightArtifact: string, rightVersion: string) {
   await app.electronApp.evaluate(async (_electron, remote) => {
-    const state = (globalThis as any).__agentArtifactProof;
+    const state = (globalThis as ProofGlobal).__agentArtifactProof;
     await state.left.load(remote); await state.right.load(remote);
   }, remote);
   await expect.poll(() => namedGuest('left', 'window.identity')).toEqual({ artifact: binding.artifactId, version: '1' });
   await expect.poll(() => namedGuest('right', 'window.identity')).toEqual({ artifact: rightArtifact, version: rightVersion });
   const origins = await app.electronApp.evaluate(() => {
-    const state = (globalThis as any).__agentArtifactProof;
+    const state = (globalThis as ProofGlobal).__agentArtifactProof;
     return { left: state.left.manifest.origin, right: state.right.manifest.origin };
   });
   expect(origins.left).not.toBe(origins.right);
-  for (const [name, other] of [['left', origins.right], ['right', origins.left]]) {
+  for (const [name, other] of [['left', origins.right], ['right', origins.left]] as const) {
     expect(await namedGuest(name, `fetch(${JSON.stringify(other + '/identity.json')},{credentials:'omit',signal:AbortSignal.timeout(2000)}).then(()=>false,()=>true)`)).toBe(true);
   }
   return { remote, origins, leftOwn: true, rightOwn: true, crossDenied: true };
@@ -332,7 +407,7 @@ async function assertLivePair(remote: boolean, rightArtifact: string, rightVersi
 
 test('two live artifact/version authorities isolate real admitted resources and close revokes operations and queued deltas', async () => {
   await app.electronApp.evaluate(async () => {
-    const state = (globalThis as any).__agentArtifactProof;
+    const state = (globalThis as ProofGlobal).__agentArtifactProof;
     state.left = await state.makeView();
     state.right = await state.makeView({ artifactId: 'second-live-artifact' });
   });
@@ -340,16 +415,16 @@ test('two live artifact/version authorities isolate real admitted resources and 
   try {
     for (const remote of [false, true]) notes.push(await assertLivePair(remote, 'second-live-artifact', '1'));
     await app.electronApp.evaluate(async () => {
-      const state = (globalThis as any).__agentArtifactProof;
+      const state = (globalThis as ProofGlobal).__agentArtifactProof;
       await state.right.close();
       state.right = await state.makeView({ immutableVersion: '2' });
     });
     // Both versions are really rendered and remain live while testing each known authority.
     for (const remote of [false, true]) notes.push(await assertLivePair(remote, binding.artifactId, '2'));
     await namedGuest('left', `window.deltaRevision=0;window.unsubscribe=clubhouse.data.subscribe(delta=>{window.deltaRevision=delta.revision});void 0`);
-    await expect.poll(() => app.electronApp.evaluate(() => (globalThis as any).__agentArtifactProof.envelope.operation.op)).toBe('subscribe');
+    await expect.poll(() => app.electronApp.evaluate(() => (globalThis as ProofGlobal).__agentArtifactProof.envelope.operation.op)).toBe('subscribe');
     await app.electronApp.evaluate(() => {
-      const state = (globalThis as any).__agentArtifactProof, frame = state.left.guest.webContents.mainFrame;
+      const state = (globalThis as ProofGlobal).__agentArtifactProof, frame = state.left.guest.webContents.mainFrame;
       const send = frame.send.bind(frame);
       state.deltaSends = 0;
       frame.send = (channel: string, ...args: unknown[]) => { if (channel === state.channels.DELTA) state.deltaSends++; return send(channel, ...args); };
@@ -358,7 +433,7 @@ test('two live artifact/version authorities isolate real admitted resources and 
     await expect.poll(() => namedGuest('left', 'window.deltaRevision')).toBe(399);
     await namedGuest('left', `clubhouse.data.get('before-close')`);
     const revocation = await app.electronApp.evaluate(async () => {
-      const state = (globalThis as any).__agentArtifactProof;
+      const state = (globalThis as ProofGlobal).__agentArtifactProof;
       const event = state.event, envelope = state.envelope, providerCalls = state.providerCalls;
       const previousAuthority = state.left.manifest.origin, sends = state.deltaSends;
       // Queue a previously authorized notification, then revoke before its setImmediate delivery.
@@ -380,14 +455,14 @@ test('two live artifact/version authorities isolate real admitted resources and 
     expect(revocation.reloadRejected).toBe(true); expect(revocation.providerUnchanged).toBe(true); expect(revocation.destroyed).toBe(true);
     expect(revocation.sendsBefore).toBe(1); expect(revocation.sendsAfter).toBe(revocation.sendsBefore);
     for (const remote of [false, true]) {
-      await app.electronApp.evaluate(async (_electron, remote) => { await (globalThis as any).__agentArtifactProof.right.load(remote); }, remote);
+      await app.electronApp.evaluate(async (_electron, remote) => { await (globalThis as ProofGlobal).__agentArtifactProof.right.load(remote); }, remote);
       await expect.poll(() => namedGuest('right', 'window.identity')).toEqual({ artifact: binding.artifactId, version: '2' });
       expect(await namedGuest('right', `fetch(${JSON.stringify(revocation.previousAuthority + '/identity.json')},{credentials:'omit',signal:AbortSignal.timeout(2000)}).then(()=>false,()=>true)`)).toBe(true);
     }
     notes.push({ revocation, stalePriorVersionDenied: true });
   } finally {
     await test.info().attach('agent-artifact-live-versions-revocation.json', { body: JSON.stringify(notes, null, 2), contentType: 'application/json' });
-    await app.electronApp.evaluate(async () => { const state = (globalThis as any).__agentArtifactProof; await state.left.close(); await state.right.close(); });
+    await app.electronApp.evaluate(async () => { const state = (globalThis as ProofGlobal).__agentArtifactProof; await state.left.close(); await state.right.close(); });
   }
 });
 
@@ -396,16 +471,16 @@ test('a native subframe in a registered exact-profile guest reaches and fails th
   try {
     for (const remote of [false, true]) {
       await app.electronApp.evaluate(async (_electron, remote) => {
-        const state = (globalThis as any).__agentArtifactProof;
+        const state = (globalThis as ProofGlobal).__agentArtifactProof;
         state.subframeProof = undefined;
         state.frameView = await state.makeView(); await state.frameView.load(remote);
       }, remote);
       await expect.poll(() => namedGuest('frameView', 'window.identity')).toEqual({ artifact: binding.artifactId, version: '1' });
       await namedGuest('frameView', `clubhouse.data.get('authorized-main')`);
       await app.electronApp.evaluate(() => {
-        const state = (globalThis as any).__agentArtifactProof, child = state.frameView.guest.webContents;
+        const state = (globalThis as ProofGlobal).__agentArtifactProof, child = state.frameView.guest.webContents;
         const generation = state.frameView.documentGeneration;
-        const prefs = child.getLastWebPreferences();
+        const prefs = (child as ProofWebContents).getLastWebPreferences();
         // Runs before the foundation's frame-created retirement listener. Both events use the
         // actually registered WebContents ID and current generation: missing-guest cannot mask this check.
         child.prependOnceListener('frame-created', (_event: unknown, { frame }: { frame: Electron.WebFrameMain }) => {
@@ -427,7 +502,7 @@ test('a native subframe in a registered exact-profile guest reaches and fails th
         );
       });
       const liveProof = () => app.electronApp.evaluate(() => {
-        const state = (globalThis as any).__agentArtifactProof;
+        const state = (globalThis as ProofGlobal).__agentArtifactProof;
         return state.subframeProof ? { ...state.subframeProof, retired: state.frameView.guest.isDestroyed() || state.frameView.guest.webContents.isDestroyed() } : null;
       });
       await expect.poll(liveProof).toEqual({
@@ -437,23 +512,23 @@ test('a native subframe in a registered exact-profile guest reaches and fails th
       });
       const proof = await liveProof();
       notes.push({ remote, proof });
-      await app.electronApp.evaluate(async () => { await (globalThis as any).__agentArtifactProof.frameView.close(); });
+      await app.electronApp.evaluate(async () => { await (globalThis as ProofGlobal).__agentArtifactProof.frameView.close(); });
     }
   } finally {
     await test.info().attach('agent-artifact-registered-subframe.json', { body: JSON.stringify(notes, null, 2), contentType: 'application/json' });
-    await app.electronApp.evaluate(async () => { await (globalThis as any).__agentArtifactProof.frameView.close(); });
+    await app.electronApp.evaluate(async () => { await (globalThis as ProofGlobal).__agentArtifactProof.frameView.close(); });
   }
 });
 
 
 test('main heartbeats stay below 750ms during sustained bounded large/deep bridge clone pressure', async () => {
   await app.electronApp.evaluate(async () => {
-    const state = (globalThis as any).__agentArtifactProof;
+    const state = (globalThis as ProofGlobal).__agentArtifactProof;
     state.floodView = await state.makeView(); await state.floodView.load();
   });
   await expect.poll(() => namedGuest('floodView', 'window.identity')).toEqual({ artifact: binding.artifactId, version: '1' });
   await app.electronApp.evaluate(() => {
-    const state = (globalThis as any).__agentArtifactProof, child = state.floodView.guest.webContents;
+    const state = (globalThis as ProofGlobal).__agentArtifactProof, child = state.floodView.guest.webContents;
     state.flood = { settled: false, callsBefore: state.calls, began: Date.now() };
     // MessageChannel yields bounded batches without worker/storage/timer capabilities.
     // Large (128 KiB), depth-28 and invalid depth-34 arguments all traverse contextBridge cloning.
@@ -478,18 +553,18 @@ test('main heartbeats stay below 750ms during sustained bounded large/deep bridg
       channel.port1.close();channel.port2.close();stats.elapsed=performance.now()-began;return stats;
     })()`;
     void child.executeJavaScript(code).then(
-      (stats: unknown) => { state.flood.stats = stats; state.flood.settled = true; },
+      (stats: FloodStats) => { state.flood.stats = stats; state.flood.settled = true; },
       (error: unknown) => { state.flood.rejected = String(error); state.flood.settled = true; },
     );
   });
   const heartbeats: Array<{ latency: number; completed: number; calls: number }> = [];
   const began = performance.now();
-  let result: any;
+  let result: FloodProof & { calls: number; progress: number };
   try {
     for await (const _tick of ticks(100)) {
       const start = performance.now();
       result = await app.electronApp.evaluate(() => {
-        const state = (globalThis as any).__agentArtifactProof;
+        const state = (globalThis as ProofGlobal).__agentArtifactProof;
         return { ...state.flood, calls: state.calls, progress: 42 };
       });
       const completed = performance.now();
@@ -505,7 +580,7 @@ test('main heartbeats stay below 750ms during sustained bounded large/deep bridg
     expect(result.calls - result.callsBefore).toBeLessThanOrEqual(64 * (Math.ceil((Date.now() - result.began) / 1000) + 1));
     if (result.rejected !== undefined) {
       await expect.poll(() => app.electronApp.evaluate(() => {
-        const view = (globalThis as any).__agentArtifactProof.floodView;
+        const view = (globalThis as ProofGlobal).__agentArtifactProof.floodView;
         return view.guest.isDestroyed() || view.guest.webContents.isDestroyed();
       })).toBe(true);
     } else {
@@ -518,6 +593,6 @@ test('main heartbeats stay below 750ms during sustained bounded large/deep bridg
     }
   } finally {
     await test.info().attach('agent-artifact-sustained-flood-heartbeats.json', { body: JSON.stringify({ maxLatencyMs: 750, maxProgressGapMs: 1000, heartbeats, result }, null, 2), contentType: 'application/json' });
-    await app.electronApp.evaluate(async () => { await (globalThis as any).__agentArtifactProof.floodView.close(); });
+    await app.electronApp.evaluate(async () => { await (globalThis as ProofGlobal).__agentArtifactProof.floodView.close(); });
   }
 });
