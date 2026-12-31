@@ -39,7 +39,7 @@ export const cyberpunk = completeTheme({
     selectionBackground: '#2e1e6666',
     magenta: '#ff2d95',
     cyan: '#00ffff',
-    brightBlack: '#2e1e66',
+    brightBlack: '#5d539f',
     brightRed: '#ff6688',
     brightGreen: '#66ff44',
     brightYellow: '#ffee55',

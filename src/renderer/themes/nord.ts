@@ -42,7 +42,7 @@ export const nord = completeTheme({
     magenta: '#b48ead',
     cyan: '#88c0d0',
     white: '#e5e9f0',
-    brightBlack: '#4c566a',
+    brightBlack: '#737e93',
     brightRed: '#bf616a',
     brightGreen: '#a3be8c',
     brightYellow: '#ebcb8b',

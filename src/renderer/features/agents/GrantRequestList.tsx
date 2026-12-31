@@ -6,15 +6,13 @@
  */
 
 import { reviewApprovalView } from '../../../shared/approval-routing';
-import { BrowserEvaluateReview } from './BrowserEvaluateReview';
 import { useMemo, useRef, useState } from 'react';
-import { describeGrantRequest, GRANT_MODE_LABELS, grantRequestAllowEffect, type GrantChangeReview, type GrantRequest } from '../../../shared/grant-requests';
+import { describeGrantRequest, grantRequestAllowEffect, type GrantRequest } from '../../../shared/grant-requests';
 import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { reportChromeActionFailed } from '../../chrome/telemetry';
 import { grantRequestsFor, useGrantRequestStore } from '../../stores/grantRequestStore';
-import { ImportAgentReview, ImportReview } from '../projects/ImportReview';
-import { DeleteAgentsReview } from './DeleteAgentsReview';
+import { GrantRequestReviewSummary } from './GrantRequestReviewSummary';
 import { isRepeatClick, swallowHeldKey } from '../../utils/repeat-click';
 import { useAgentStore } from '../../stores/agentStore';
 import { useToastStore } from '../../stores/toastStore';
@@ -98,49 +96,13 @@ export function useGrantAnswering(onAnswered?: () => void) {
   return { answer, saveFileOffer, busy, error };
 }
 
-/** Structured before → after review for a self-permission change request (#5889). */
-export function GrantChangeReviewCard({ review }: { review: GrantChangeReview }) {
-  return (
-    <div className={`rounded border border-surface-0 bg-ctp-mantle/60 p-2 ${textRole.caption} flex flex-col gap-1`} data-testid="grant-change-review">
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className={`${textRole.emphasis} text-ctp-text`}>{review.actionLabel}</span>
-        <span className="text-ctp-overlay1">({review.action})</span>
-        <span>on</span>
-        <span className={`${textRole.emphasis} text-ctp-text`}>{review.targetLabel}</span>
-      </div>
-      <div className="flex items-center gap-1.5" data-testid="grant-change-transition">
-        <span>{GRANT_MODE_LABELS[review.beforeMode]}</span>
-        <span aria-hidden="true">→</span>
-        <span className={`${textRole.emphasis} text-ctp-text`}>{GRANT_MODE_LABELS[review.afterMode]}</span>
-      </div>
-      {review.widerAskLabel && (
-        <p className="text-ctp-overlay1" data-testid="grant-change-wider-ask">
-          Still asks first through {review.widerAskLabel}.
-        </p>
-      )}
-      {review.triggeredByRemote && (
-        <p className="text-ctp-warning" data-testid="grant-change-remote-warning">
-          Requested during a remote or federated turn — requires your approval.
-        </p>
-      )}
-    </div>
-  );
-}
-
 /** What a request asks and why, with anything the user should read before answering. */
 export function GrantRequestBody({ r }: { r: GrantRequest }) {
+  const headline = describeGrantRequest(r);
   return (
     <div className={`flex flex-col gap-1.5 ${textRole.body}`}>
-      <p className="text-ctp-text">{describeGrantRequest(r)}</p>
-      {r.grantChangeReview && <GrantChangeReviewCard review={r.grantChangeReview} />}
-      {r.reason && <p className="text-ctp-subtext1">Its reason: {r.reason}</p>}
-      {r.importReview && <ImportReview plan={r.importReview} />}
-      {r.agentReview && <ImportAgentReview review={r.agentReview} />}
-      {r.browserEvaluateReview && <BrowserEvaluateReview review={r.browserEvaluateReview} expiresAt={r.expiresAt} />}
-      {r.deleteReview && <DeleteAgentsReview review={r.deleteReview} />}
-      {r.details && (
-        <pre className={`max-h-40 overflow-auto rounded bg-ctp-mantle p-2 ${textRole.caption} whitespace-pre-wrap break-words`}>{r.details}</pre>
-      )}
+      <p className="break-words text-ctp-text">{headline}</p>
+      <GrantRequestReviewSummary request={r} headline={headline} surface="local" />
       <p className={textRole.help}>{grantRequestAllowEffect(r)}</p>
     </div>
   );

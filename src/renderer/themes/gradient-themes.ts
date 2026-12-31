@@ -69,7 +69,7 @@ export const aurora = completeTheme({
     selectionBackground: '#22405399',
     magenta: '#b48cf2',
     cyan: '#6fd3e8',
-    brightBlack: '#4b6a73',
+    brightBlack: '#5f7f88',
     brightRed: '#ffab9b',
     brightGreen: '#9cf0a6',
     brightYellow: '#f7d98f',

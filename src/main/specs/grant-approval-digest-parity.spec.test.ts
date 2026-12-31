@@ -7,6 +7,7 @@ import { APPROVAL_FEATURES } from '../../shared/approval-features';
 import { connectionApprovalView, reviewApprovalView } from '../../shared/approval-routing';
 import type { GrantRequest } from '../../shared/grant-requests';
 import type { MobileGrantAnswer, MobileGrantRequest } from '../../shared/mobile-control';
+import { extractRawRequestPayload, parseStructuredJsonFields } from '../../renderer/features/agents/GrantRequestReviewSummary';
 
 const mocks = vi.hoisted(() => ({
   setAgentGrant: vi.fn(async () => ({ rows: [] })),
@@ -295,6 +296,33 @@ describe('specs/grant-approval-digest-parity.feature executable contract', () =>
         await expect(answer('mobile', row.requestId, 'allow_once', STALE)).rejects.toMatchObject({ code: 'grant_request_changed' });
         await expect(answer('mobile', row.requestId, choice)).resolves.toMatchObject({ answer: choice });
       }
+    },
+    // The rendered card is covered in GrantRequestReviewSummary.test.tsx.
+    'Reviews lead with readable facts': () => {
+      const payloadOf = (row: MobileGrantRequest) => extractRawRequestPayload({ detail: row.detail, argumentsText: row.arguments, details: row.details });
+      for (const { id, request } of vectors.filter((v) => v.request.arguments !== null)) {
+        const [json] = payloadOf(request).json;
+        expect(json.raw, id).toBe(request.arguments);
+        expect(parseStructuredJsonFields(json.raw)?.map((f) => f.key), id).toEqual(Object.keys(JSON.parse(request.arguments!) as object));
+      }
+      const unreadable = { ...vectors[0].request, arguments: '{', details: undefined };
+      expect(payloadOf(unreadable)).toMatchObject({ texts: [{ text: '{', fromArguments: true }], json: [] });
+      // A script is part of its review, never of the collapsed JSON.
+      for (const { id, request } of vectors.filter((v) => v.reviewType === 'browserEvaluateReview')) {
+        expect(JSON.stringify(payloadOf(request).json), id).not.toContain(JSON.stringify(request.browserEvaluateReview!.expression));
+      }
+    },
+
+    'Raw JSON opens without changing the review': async () => {
+      for (const { id, request, canonical } of vectors) {
+        extractRawRequestPayload({ detail: request.detail, argumentsText: request.arguments, details: request.details });
+        expect(canonicalOf(request), id).toBe(canonical);
+      }
+      const { row, digest } = waiting(vector('create-managed-agent').request);
+      await expect(answer('mobile', row.requestId, 'allow_once', STALE)).rejects.toMatchObject({ code: 'grant_request_changed' });
+      await expect(answer('mobile', row.requestId, 'allow_once', digest)).resolves.toMatchObject({ answer: 'allow_once' });
+      const declined = waiting(vector('create-managed-agent').request);
+      await expect(answer('mobile', declined.row.requestId, 'decline')).resolves.toMatchObject({ answer: 'decline' });
     },
   };
 

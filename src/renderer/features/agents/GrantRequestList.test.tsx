@@ -28,7 +28,15 @@ describe('permission requests (#2970)', () => {
     useGrantRequestStore.getState().add(r);
     useGrantRequestStore.getState().review('a1');
     render(<GrantRequestDialog />);
-    expect(screen.getByTestId('grant-request-dialog').querySelector('pre')?.textContent).toBe(details);
+    const dialog = screen.getByTestId('grant-request-dialog');
+    // The whole message reads without a click; its JSON is one click away, in full.
+    expect(screen.getByTestId('grant-request-structured-fields')).toHaveTextContent('x'.repeat(4001));
+    expect(screen.getByTestId('grant-request-structured-fields')).toHaveTextContent('End of the exact call');
+    expect(dialog.querySelector('pre')).toBeNull();
+    await userEvent.click(screen.getByTestId('grant-request-raw-toggle'));
+    expect(screen.getByTestId('grant-request-raw-json').textContent).toBe(details);
+    await userEvent.click(screen.getByTestId('grant-request-raw-toggle'));
+    expect(dialog.querySelector('pre')).toBeNull();
     expect(window.clubhouse.agent.answerGrantRequest).not.toHaveBeenCalled();
     expect(useGrantRequestStore.getState().requests.g1).toEqual(r);
     await userEvent.click(screen.getByTestId('grant-request-allow'));
@@ -62,7 +70,10 @@ describe('permission requests (#2970)', () => {
     useGrantRequestStore.getState().add(request({ kind: 'call', toolName: 'set_helper_presets', details: '{ "reset": {} }', reason: undefined, target: undefined }));
     render(<GrantRequestList agentId="a1" agentName="Ada" />);
     expect(screen.getByText(/Wants to run set_helper_presets/)).toBeInTheDocument();
-    expect(screen.getByText('{ "reset": {} }')).toBeInTheDocument();
+    expect(screen.getByTestId('grant-request-structured-fields')).toHaveTextContent('Reset(empty)');
+    expect(screen.queryByTestId('grant-request-raw-json')).toBeNull();
+    fireEvent.click(screen.getByTestId('grant-request-raw-toggle'));
+    expect(screen.getByTestId('grant-request-raw-json').textContent).toBe('{ "reset": {} }');
     expect(screen.getByText(/runs this one call/)).toBeInTheDocument();
   });
 
@@ -264,6 +275,31 @@ describe('the review dialog keeps its answers in one place (#3606)', () => {
     await waitFor(() => expect(within(dialog).getByText(/much longer reason/)).toBeInTheDocument());
     expect(dialog.lastElementChild).toContainElement(within(dialog).getByTestId('grant-request-allow'));
     expect(within(dialog).getByRole('status')).toHaveTextContent('1 waiting');
+  });
+
+  it('opens on the count, so Enter answers nothing and what is asked stays in view', async () => {
+    useGrantRequestStore.getState().add(request({ kind: 'call', toolName: 'update_settings', argumentsText: '{"a":1}', target: undefined }));
+    useGrantRequestStore.getState().review('a1');
+    render(<GrantRequestDialog />);
+    expect(await screen.findByTestId('grant-request-raw-toggle')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('status')).toHaveFocus());
+    await userEvent.keyboard('{Enter} ');
+    expect(window.clubhouse.agent.answerGrantRequest).not.toHaveBeenCalled();
+    expect(useGrantRequestStore.getState().requests.g1).toBeDefined();
+  });
+
+  it('collapses the raw JSON again when the next request takes its place', async () => {
+    const call = (id: string, at: number) => request({ requestId: id, createdAt: new Date(at).toISOString(), kind: 'call', toolName: 'update_settings', argumentsText: `{"id":"${id}"}`, target: undefined });
+    useGrantRequestStore.getState().add(call('g1', 0));
+    useGrantRequestStore.getState().add(call('g2', 5));
+    useGrantRequestStore.getState().review('a1');
+    render(<GrantRequestDialog />);
+    fireEvent.click(await screen.findByTestId('grant-request-raw-toggle'));
+    expect(screen.getByTestId('grant-request-raw-json')).toHaveTextContent('{"id":"g1"}');
+    fireEvent.click(screen.getByTestId('grant-request-decline'));
+    await waitFor(() => expect(screen.getByTestId('grant-request-structured-fields')).toHaveTextContent('g2'));
+    expect(screen.queryByTestId('grant-request-raw-json')).toBeNull();
+    expect(screen.getByTestId('grant-request-raw-toggle')).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('moves focus to the count, not the next Allow, so a repeated key cannot answer it', async () => {

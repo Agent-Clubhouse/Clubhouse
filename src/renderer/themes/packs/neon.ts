@@ -48,7 +48,7 @@ export const NEON_THEMES = completeThemes('Neon', [
     },
     terminal: {
       magenta: '#ff2090',
-      brightBlack: '#404060',
+      brightBlack: '#5d5e80',
       brightRed: '#ff5070',
       brightGreen: '#20f890',
       brightYellow: '#ffe040',
@@ -98,7 +98,7 @@ export const NEON_THEMES = completeThemes('Neon', [
     terminal: {
       magenta: '#ff7edb',
       cyan: '#72f1b8',
-      brightBlack: '#483868',
+      brightBlack: '#6c5c8f',
       brightRed: '#ff6470',
       brightGreen: '#92f9c8',
       brightYellow: '#feee7d',
@@ -143,7 +143,7 @@ export const NEON_THEMES = completeThemes('Neon', [
       symbol: '#c060e0',
     },
     terminal: {
-      brightBlack: '#403858',
+      brightBlack: '#655d7f',
       brightRed: '#f85050',
       brightGreen: '#48e8b0',
       brightYellow: '#f0d050',
@@ -188,7 +188,7 @@ export const NEON_THEMES = completeThemes('Neon', [
       meta: '#ff8830',
     },
     terminal: {
-      brightBlack: '#304050',
+      brightBlack: '#536576',
       brightRed: '#ff6080',
       brightGreen: '#20f080',
       brightYellow: '#fff040',
