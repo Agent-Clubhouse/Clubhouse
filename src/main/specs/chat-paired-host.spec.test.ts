@@ -11,8 +11,8 @@ import { buildChatPage } from '../services/annex-chat-pages';
 import { clearStagedAttachments, resolveAttachments, stageAttachmentData, stageAttachmentPath } from '../services/agent-runtime/chat-attachments';
 import { isUploadContentType, MOBILE_ATTACHMENTS_CAPABILITY, MobileAttachmentService } from '../services/mobile-attachments';
 
-const sandbox = vi.hoisted(() => ({ root: '' }));
-vi.mock('electron', () => ({ app: { getPath: () => sandbox.root } }));
+const sandbox = vi.hoisted(() => ({ root: '', decodeImage: vi.fn() }));
+vi.mock('electron', () => ({ app: { getPath: () => sandbox.root }, nativeImage: { createFromBuffer: sandbox.decodeImage } }));
 
 const acceptsImages = { ...MINIMAL_CHAT_CAPABILITIES, images: true };
 const agent = 'agent-a';
@@ -94,8 +94,16 @@ describe('chat attachment staging', () => {
     const upload = new MobileAttachmentService();
     const image = Buffer.alloc(inputs.refusedBytes);
     png.copy(image);
+    sandbox.decodeImage.mockReturnValueOnce({
+      isEmpty: () => false,
+      getSize: () => ({ width: 1, height: 1 }),
+      toBitmap: () => Buffer.alloc(4),
+      toPNG: () => png,
+    });
     const staged = await upload.upload(peer, agent, image.subarray(0, inputs.advertisedBytes));
-    expect(staged).toMatchObject({ mimeType: expected.mimeType, bytes: inputs.advertisedBytes });
+    expect(sandbox.decodeImage).toHaveBeenCalledOnce();
+    expect(staged).toMatchObject({ mimeType: expected.mimeType, bytes: png.length, width: 1, height: 1 });
+    expect(staged.bytes).toBeLessThanOrEqual(expected.fittedMaxBytes);
     await expect(upload.resolveFor(peer, agent, [staged.attachmentId], acceptsImages)).resolves.toMatchObject([{
       type: 'image', mimeType: expected.mimeType,
     }]);

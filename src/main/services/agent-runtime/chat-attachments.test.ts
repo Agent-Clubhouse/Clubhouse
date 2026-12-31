@@ -4,15 +4,15 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import type { ChatCapabilities } from '../../../shared/chat';
-import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, MINIMAL_CHAT_CAPABILITIES, safeStagedAttachmentExtension } from '../../../shared/chat';
+import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_SOURCE_MAX_BYTES, MINIMAL_CHAT_CAPABILITIES, safeStagedAttachmentExtension } from '../../../shared/chat';
 
 vi.mock('fs/promises', async (importOriginal) => {
   const real = await importOriginal<typeof import('fs/promises')>();
   return { ...real, mkdir: vi.fn(real.mkdir), readdir: vi.fn(real.readdir), writeFile: vi.fn(real.writeFile), rename: vi.fn(real.rename), realpath: vi.fn(real.realpath) };
 });
 
-const paths = vi.hoisted(() => ({ userData: '' }));
-vi.mock('electron', () => ({ app: { getPath: () => paths.userData } }));
+const paths = vi.hoisted(() => ({ userData: '', decodeImage: vi.fn() }));
+vi.mock('electron', () => ({ app: { getPath: () => paths.userData }, nativeImage: { createFromBuffer: paths.decodeImage } }));
 
 import {
   AttachmentValidationError,
@@ -42,6 +42,7 @@ beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-attach-'));
   paths.userData = path.join(dir, 'userData');
   clearStagedAttachments();
+  paths.decodeImage.mockReset();
 });
 
 afterEach(() => {
@@ -98,10 +99,11 @@ describe('staging', () => {
     await expect(resolveAttachments('agent-1', [staged.id], withImages)).rejects.toThrow(/moved or was deleted/);
   });
 
-  it('caps sizes: big images go as files, files over 20 MB are refused', async () => {
-    const big = path.join(dir, 'big.png');
-    fs.writeFileSync(big, Buffer.concat([PNG, Buffer.alloc(CHAT_IMAGE_MAX_BYTES)]));
-    expect((await stageAttachmentPath('agent-1', big)).kind).toBe('file');
+  it('caps original images at 25 MB and ordinary files at 20 MB', async () => {
+    const big = file('big.png', PNG);
+    fs.truncateSync(big, CHAT_IMAGE_SOURCE_MAX_BYTES + 1);
+    await expect(stageAttachmentPath('agent-1', big)).rejects.toThrow(/25 MB/);
+    expect(paths.decodeImage).not.toHaveBeenCalled();
     const huge = path.join(dir, 'huge.bin');
     fs.writeFileSync(huge, '');
     fs.truncateSync(huge, CHAT_FILE_MAX_BYTES + 1);
@@ -120,9 +122,37 @@ describe('staging', () => {
     expect(block).toMatchObject({ type: 'image', name: 'image.png' });
   });
 
-  it('refuses pasted bytes that are not an image, and images over the base64-safe cap', async () => {
+  it('fits dropped and pasted images, leaving the original available for a file fallback', async () => {
+    const source = Buffer.alloc(CHAT_IMAGE_MAX_BYTES + 1);
+    Buffer.from('89504e470d0a1a0a0000000d494844520000000200000003', 'hex').copy(source);
+    source.write('IEND', 37);
+    const encoded = Buffer.from('ffd8ffc0000b080003000203', 'hex');
+    paths.decodeImage.mockReturnValue({
+      getSize: () => ({ width: 2, height: 3 }),
+      isEmpty: () => false, toBitmap: () => Buffer.alloc(24, 255), toJPEG: () => encoded,
+    });
+    const shot = file('original.png', source);
+    const dropped = await stageAttachmentPath('agent-1', shot);
+    const pasted = await stageAttachmentData('agent-1', source);
+    expect(dropped).toMatchObject({ kind: 'image', mimeType: 'image/jpeg', size: encoded.length, pasted: false });
+    expect(pasted).toMatchObject({ kind: 'image', mimeType: 'image/jpeg', size: encoded.length, pasted: true, width: 2, height: 3 });
+    const blocks = await resolveAttachments('agent-1', [dropped.id, pasted.id], withImages);
+    for (const block of blocks) {
+      expect(block).toMatchObject({ type: 'image', mimeType: 'image/jpeg' });
+      const saved = (block as { path: string }).path;
+      expect(path.dirname(saved)).toBe(fs.realpathSync.native(attachmentsDir('agent-1')));
+      expect(path.extname(saved)).toBe('.jpg');
+      expect(fs.readFileSync(saved)).toEqual(encoded);
+      if (process.platform !== 'win32') expect(fs.statSync(saved).mode & 0o777).toBe(0o600);
+    }
+    expect(fs.readFileSync(shot)).toEqual(source);
+    expect(await resolveAttachments('agent-1', [dropped.id], noImages)).toEqual([{ type: 'file', path: shot, name: 'original.png' }]);
+    await expect(resolveAttachments('agent-1', [pasted.id], noImages)).rejects.toThrow(/can't take images/);
+  });
+
+  it('refuses pasted bytes that are not an image, and images over the source cap', async () => {
     await expect(stageAttachmentData('agent-1', Buffer.from('hello'))).rejects.toThrow(/PNG, JPEG, GIF or WebP/);
-    await expect(stageAttachmentData('agent-1', Buffer.concat([PNG, Buffer.alloc(CHAT_IMAGE_MAX_BYTES)]))).rejects.toThrow(/3.75 MB/);
+    await expect(stageAttachmentData('agent-1', Buffer.alloc(CHAT_IMAGE_SOURCE_MAX_BYTES + 1))).rejects.toThrow(/25 MB/);
     // 3.75 MB raw is 5 MB once base64-encoded, Claude's limit.
     expect(Math.ceil(CHAT_IMAGE_MAX_BYTES / 3) * 4).toBeLessThanOrEqual(5 * 1024 * 1024);
   });
@@ -159,7 +189,7 @@ describe('resolveAttachments', () => {
 
 
 describe('P6 staging fences inside real filesystem awaits', () => {
-  it.each(['mkdir', 'readdir', 'writeFile', 'realpath'] as const)('revoked while real %s finishes: no staged id or saved file survives', async (boundary) => {
+  it.each(['mkdir', 'readdir', 'writeFile', 'rename', 'realpath'] as const)('revoked while real %s finishes: no staged id or saved file survives', async (boundary) => {
     const original = fs.promises[boundary].bind(fs.promises);
     let entered!: () => void; let release!: () => void;
     const ready = new Promise<void>((r) => { entered = r; });

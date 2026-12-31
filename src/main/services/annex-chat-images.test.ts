@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES } from '../../shared/chat';
+import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_SOURCE_MAX_BYTES } from '../../shared/chat';
 import { MOBILE_CONTENT_MAX_BASE64, MOBILE_CONTENT_MAX_BYTES } from '../../shared/annex-binary-limits';
 import { readRemoteChatMedia, uploadRemoteChatFile, uploadRemoteChatImage, type ChatImageTransport } from './annex-chat-images';
 
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
 const ref = `${'a'.repeat(64)}.png`;
-const caps = { richContent: { version: 1, enabled: true, maximumBytes: MOBILE_CONTENT_MAX_BYTES }, attachments: { version: 1, imageTypes: ['image/png'], maxImageBytes: CHAT_IMAGE_MAX_BYTES, maxCount: 10 } };
+const caps = { richContent: { version: 1, enabled: true, maximumBytes: MOBILE_CONTENT_MAX_BYTES }, attachments: { version: 1, imageTypes: ['image/png'], maxImageBytes: CHAT_IMAGE_SOURCE_MAX_BYTES, maxCount: 10 } };
 const reply = (body: unknown, status = 200) => ({ status, body: Buffer.from(JSON.stringify(body)) });
 const image = { kind: 'image', name: ref, mimeType: 'image/png', base64: png.toString('base64') };
 function transport(body: unknown = image) {
@@ -66,16 +66,41 @@ describe('remote chat ref/byte-only transport', () => {
     expect(await uploadRemoteChatImage(request, 'host', 'agent/a', new Uint8Array(png))).toEqual({ attachmentId: 'opaque-uuid', mimeType: 'image/png', bytes: png.length });
     expect(request.mock.calls[1]).toEqual(['host', { method: 'POST', path: '/api/v1/mobile/agents/agent%2Fa/attachments', headers: { 'content-type': 'image/png' }, body: png, timeoutMs: 30_000, maxResponseBytes: 64 * 1024 }]);
   });
-  it.each([new Uint8Array(), new Uint8Array(CHAT_IMAGE_MAX_BYTES + 1), new Uint8Array([1, 2]), new TextEncoder().encode('<svg/>')])('refuses invalid upload before networking', async (bytes) => {
+  it.each([new Uint8Array(), new Uint8Array(CHAT_IMAGE_SOURCE_MAX_BYTES + 1), new Uint8Array([1, 2]), new TextEncoder().encode('<svg/>')])('refuses invalid upload before networking', async (bytes) => {
     const request = transport();
     await expect(uploadRemoteChatImage(request, 'host', 'agent', bytes)).rejects.toThrow();
     expect(request).not.toHaveBeenCalled();
   });
-  it('accepts exactly the upload cap and snapshots bytes before awaiting capabilities', async () => {
+  it('expects unchanged metadata at the wire cap and snapshots bytes before awaiting capabilities', async () => {
     const data = Buffer.alloc(CHAT_IMAGE_MAX_BYTES); png.copy(data);
     const request = transport({ version: 1, attachmentId: 'id', mimeType: 'image/png', bytes: data.length });
     request.mockImplementation(async (_h, req) => { if (req.path.endsWith('capabilities')) { data.fill(0); return reply(caps); } expect(req.body?.subarray(0, png.length)).toEqual(png); return reply({ version: 1, attachmentId: 'id', mimeType: 'image/png', bytes: data.length }); });
     await expect(uploadRemoteChatImage(request, 'host', 'agent', data)).resolves.toMatchObject({ attachmentId: 'id' });
+  });
+  it('accepts a changed image MIME and byte count after fitting a source at the advertised cap', async () => {
+    const data = Buffer.alloc(CHAT_IMAGE_SOURCE_MAX_BYTES);
+    png.copy(data);
+    const request = transport({ version: 1, attachmentId: 'id', mimeType: 'image/jpeg', bytes: CHAT_IMAGE_MAX_BYTES });
+    await expect(uploadRemoteChatImage(request, 'host', 'agent', data)).resolves.toEqual({
+      attachmentId: 'id', mimeType: 'image/jpeg', bytes: CHAT_IMAGE_MAX_BYTES,
+    });
+    expect(request.mock.calls[1][1].body?.byteLength).toBe(CHAT_IMAGE_SOURCE_MAX_BYTES);
+  });
+  it.each([
+    { mimeType: 'image/gif', bytes: 100 },
+    { mimeType: 'image/jpeg', bytes: CHAT_IMAGE_MAX_BYTES + 1 },
+    { mimeType: 'image/png', bytes: 0.5 },
+  ])('refuses malformed fitted metadata', async (output) => {
+    const data = Buffer.alloc(CHAT_IMAGE_MAX_BYTES + 1);
+    png.copy(data);
+    const request = transport({ version: 1, attachmentId: 'id', ...output });
+    await expect(uploadRemoteChatImage(request, 'host', 'agent', data)).rejects.toThrow('Invalid attachment response');
+  });
+  it('shows the known oversized animation error without copying response details', async () => {
+    const request = transport();
+    request.mockImplementationOnce(async () => reply(caps))
+      .mockImplementationOnce(async () => reply({ version: 1, error: 'animated_image_too_large', path: '/private' }, 422));
+    await expect(uploadRemoteChatImage(request, 'host', 'agent', png)).rejects.toThrow('Animated images must be 3.75 MB or smaller');
   });
   it.each([{}, { attachments: { ...caps.attachments, imageTypes: [] } }, { attachments: { ...caps.attachments, maxImageBytes: 1 } }])('refuses unsupported upload without posting', async (body) => {
     const request = vi.fn<ChatImageTransport>(async () => reply(body));

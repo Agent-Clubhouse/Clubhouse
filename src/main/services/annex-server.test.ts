@@ -3016,7 +3016,7 @@ describe('annex-server', () => {
         // Over the cap: refused from the declared length, before the body is sent.
         const oversized = await new Promise<{ status: number; connection: unknown; body: any }>((resolve, reject) => {
           const req = https.request({ host: '127.0.0.1', port: status.port, path: route, method: 'POST', ...credentials, rejectUnauthorized: false, agent: false,
-            headers: { 'Content-Type': 'image/png', 'Content-Length': '3932161' } }, (res) => {
+            headers: { 'Content-Type': 'image/png', 'Content-Length': '26214401' } }, (res) => {
             let data = ''; res.on('data', (chunk) => { data += chunk; });
             res.on('end', () => { resolve({ status: res.statusCode!, connection: res.headers.connection, body: JSON.parse(data) }); req.destroy(); });
           }); req.on('error', reject); req.flushHeaders();

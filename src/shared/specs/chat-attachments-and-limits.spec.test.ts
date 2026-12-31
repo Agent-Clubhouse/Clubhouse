@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import fixtures from '../../../specs/fixtures/chat-attachments-and-limits.json';
-import { CHAT_ATTACHMENTS_MAX, CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, isChatImageType, sniffMediaType } from '../chat';
+import { CHAT_ATTACHMENTS_MAX, CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_SOURCE_MAX_BYTES, isChatImageType, sniffMediaType } from '../chat';
 
 it(fixtures.desktopFileSize.scenario, () => {
   const { inputs } = fixtures.desktopFileSize;
@@ -15,9 +15,18 @@ it(fixtures.attachmentCount.scenario, () => {
 });
 
 it(fixtures.pastedImageSize.scenario, () => {
-  const { inputs } = fixtures.pastedImageSize;
-  expect(CHAT_IMAGE_MAX_BYTES).toBe(inputs.maxBytes);
-  expect(inputs.refusedBytes).toBeGreaterThan(CHAT_IMAGE_MAX_BYTES);
+  const { inputs, expected } = fixtures.pastedImageSize;
+  expect(CHAT_IMAGE_MAX_BYTES).toBe(inputs.wireMaxBytes);
+  expect(CHAT_IMAGE_MAX_BYTES).toBe(expected.fittedMaxBytes);
+  expect(CHAT_IMAGE_SOURCE_MAX_BYTES).toBe(inputs.sourceMaxBytes);
+  expect(inputs.refusedBytes).toBe(CHAT_IMAGE_SOURCE_MAX_BYTES + 1);
+});
+
+it(fixtures.uploadImageSize.scenario, () => {
+  const { inputs, expected } = fixtures.uploadImageSize;
+  expect(CHAT_IMAGE_SOURCE_MAX_BYTES).toBe(inputs.advertisedBytes);
+  expect(inputs.refusedBytes).toBe(CHAT_IMAGE_SOURCE_MAX_BYTES + 1);
+  expect(CHAT_IMAGE_MAX_BYTES).toBe(expected.fittedMaxBytes);
 });
 
 it(fixtures.uploadContent.scenario, () => {

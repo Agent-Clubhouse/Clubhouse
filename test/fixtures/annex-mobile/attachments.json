@@ -196,7 +196,7 @@
       "name": "too_large",
       "request": {
         "headers": {
-          "Content-Length": "3932161",
+          "Content-Length": "26214401",
           "Content-Type": "image/png"
         },
         "method": "POST",

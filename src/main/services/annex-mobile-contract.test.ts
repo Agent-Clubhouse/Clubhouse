@@ -2335,12 +2335,12 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     await upload('client_certificate_required (bearer token, no client certificate)', png, { 'Content-Type': 'image/png', Authorization: 'Bearer <token>' }, { client: null, bearer: true });
     const tooLarge = await new Promise<Reply>((resolve, reject) => {
       const req = https.request({ host: '127.0.0.1', port, path: route, method: 'POST', ...client, rejectUnauthorized: false, agent: false,
-        headers: { 'Content-Type': 'image/png', 'Content-Length': '3932161' } }, (res) => {
+        headers: { 'Content-Type': 'image/png', 'Content-Length': '26214401' } }, (res) => {
         let data = ''; res.on('data', (c) => { data += c; });
         res.on('end', () => { resolve({ status: res.statusCode!, body: JSON.parse(data) }); req.destroy(); });
       }); req.on('error', reject); req.flushHeaders();
     });
-    cases.push({ name: 'too_large', request: { method: 'POST', path: route, headers: { 'Content-Type': 'image/png', 'Content-Length': '3932161' } }, response: tooLarge });
+    cases.push({ name: 'too_large', request: { method: 'POST', path: route, headers: { 'Content-Type': 'image/png', 'Content-Length': '26214401' } }, response: tooLarge });
     let limited: Reply | undefined;
     for (let i = 0; i < 30 && !limited; i++) {
       const res = await send('POST', route, png, { headers: { 'Content-Type': 'image/png' } });

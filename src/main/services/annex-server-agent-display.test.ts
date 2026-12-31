@@ -944,7 +944,7 @@ describe('annex-server', () => {
       expect(annexServer._testing.wss!.options.maxPayload).toBe(annexServer.WS_MAX_PAYLOAD);
       expect(annexServer.WS_MAX_PAYLOAD).toBeLessThan(16 * 1024 * 1024);
       const capability = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities', undefined, authHeaders(token))).body);
-      expect(capability.attachments).toEqual({ version: 1, imageTypes: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'], maxImageBytes: 3932160, maxCount: 10 });
+      expect(capability.attachments).toEqual({ version: 1, imageTypes: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'], maxImageBytes: 26214400, maxCount: 10 });
     });
 
     it('P6 clipboard entry point refuses over the existing cap before decoding or touching a file', () => {

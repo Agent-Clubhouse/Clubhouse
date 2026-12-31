@@ -24,7 +24,7 @@ describe('chat help', () => {
       const content = topic('agents-chat').content;
       for (const part of [
         '**Not delivered**', '**Show more**', '**Previous agent message**', '**Next agent message**', '**Latest**', '**Steer**', '**Stop & send**', '**Queue**',
-        '**Clear all**', '**Restore saved message**', '**Previous request**', '**Answer here**', 'up to 3.75 MB', 'up to 20 MB', 'up to 10 attachments',
+        '**Clear all**', '**Restore saved message**', '**Previous request**', '**Answer here**', 'up to 25 MB', '3.75 MB sending limit', 'Animated images must already be 3.75 MB or smaller', 'up to 20 MB', 'up to 10 attachments',
         '**Open in Files**', '**File not found**', '1 GiB', 'Deleting an agent removes its media',
       ]) expect(content, part).toContain(part);
     });

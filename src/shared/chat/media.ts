@@ -78,26 +78,36 @@ function u16be(b: Uint8Array, i: number): number { return (b[i] << 8) | b[i + 1]
 function u16le(b: Uint8Array, i: number): number { return b[i] | (b[i + 1] << 8); }
 function u24le(b: Uint8Array, i: number): number { return b[i] | (b[i + 1] << 8) | (b[i + 2] << 16); }
 function u32be(b: Uint8Array, i: number): number { return ((b[i] << 24) >>> 0) + ((b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]); }
+function u32le(b: Uint8Array, i: number): number { return (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0; }
+
+interface Dimensions { width: number; height: number }
+
+function webpFrameDimensions(chunk: string, payload: Uint8Array): Dimensions | undefined {
+  if (chunk === 'VP8 ' && payload.length >= 10 && payload[3] === 0x9d && payload[4] === 0x01 && payload[5] === 0x2a) {
+    return { width: u16le(payload, 6) & 0x3fff, height: u16le(payload, 8) & 0x3fff };
+  }
+  if (chunk === 'VP8L' && payload.length >= 5 && payload[0] === 0x2f) {
+    const bits = u32le(payload, 1);
+    return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+  }
+  return undefined;
+}
 
 /**
  * Pixel size from the image header, without decoding it, so the transcript
  * can reserve the thumbnail's space. Undefined when the header doesn't say
  * (SVG, a truncated file).
  */
-export function mediaDimensions(b: Uint8Array, mimeType: string): { width: number; height: number } | undefined {
-  let size: { width: number; height: number } | undefined;
-  if (mimeType === 'image/png' && b.length >= 24 && ascii(b, 12, 16) === 'IHDR') {
+export function mediaDimensions(b: Uint8Array, mimeType: string): Dimensions | undefined {
+  let size: Dimensions | undefined;
+  if (mimeType === 'image/png' && b.length >= 24 && u32be(b, 8) === 13 && ascii(b, 12, 16) === 'IHDR') {
     size = { width: u32be(b, 16), height: u32be(b, 20) };
   } else if (mimeType === 'image/gif' && b.length >= 10) {
     size = { width: u16le(b, 6), height: u16le(b, 8) };
-  } else if (mimeType === 'image/webp' && b.length >= 30) {
+  } else if (mimeType === 'image/webp' && b.length >= 20) {
     const chunk = ascii(b, 12, 16);
-    if (chunk === 'VP8X') size = { width: u24le(b, 24) + 1, height: u24le(b, 27) + 1 };
-    else if (chunk === 'VP8 ' && b[23] === 0x9d && b[24] === 0x01 && b[25] === 0x2a) size = { width: u16le(b, 26) & 0x3fff, height: u16le(b, 28) & 0x3fff };
-    else if (chunk === 'VP8L' && b[20] === 0x2f) {
-      const bits = b[21] | (b[22] << 8) | (b[23] << 16) | (b[24] << 24);
-      size = { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
-    }
+    if (chunk === 'VP8X' && b.length >= 30) size = { width: u24le(b, 24) + 1, height: u24le(b, 27) + 1 };
+    else size = webpFrameDimensions(chunk, b.subarray(20));
   } else if (mimeType === 'image/jpeg') {
     let i = 2;
     while (i + 9 < b.length) {
@@ -113,6 +123,78 @@ export function mediaDimensions(b: Uint8Array, mimeType: string): { width: numbe
     }
   }
   return size && size.width > 0 && size.height > 0 ? size : undefined;
+}
+
+type ImageFrames = 'single' | 'animated' | 'invalid';
+
+function gifFrames(b: Uint8Array, size: Dimensions): ImageFrames {
+  if (b.length < 13) return 'invalid';
+  const paletteBytes = (flags: number) => flags & 0x80 ? 3 * (2 << (flags & 7)) : 0;
+  let offset = 13 + paletteBytes(b[10]);
+  let foundFrame = false;
+  while (offset < b.length) {
+    const block = b[offset++];
+    if (block === 0x3b) return foundFrame ? 'single' : 'invalid';
+    if (block === 0x2c) {
+      if (offset + 9 > b.length) return 'invalid';
+      if (foundFrame) return 'animated';
+      foundFrame = true;
+      const width = u16le(b, offset + 4), height = u16le(b, offset + 6);
+      if (!width || !height || u16le(b, offset) + width > size.width || u16le(b, offset + 2) + height > size.height) return 'invalid';
+      offset += 10 + paletteBytes(b[offset + 8]); // descriptor, local palette, LZW code size
+    } else if (block === 0x21) {
+      offset++; // extension label
+    } else return 'invalid';
+    // Image data and extensions both use length-prefixed sub-blocks.
+    while (offset < b.length && b[offset] !== 0) offset += 1 + b[offset];
+    offset++; // sub-block terminator
+  }
+  return 'invalid';
+}
+
+function webpFrames(b: Uint8Array, size: Dimensions): ImageFrames {
+  const end = 8 + u32le(b, 4);
+  if (end > b.length) return 'invalid';
+  let foundFrame = false;
+  let offset = 12;
+  while (offset + 8 <= end) {
+    const chunk = ascii(b, offset, offset + 4);
+    const length = u32le(b, offset + 4);
+    const payload = offset + 8;
+    const next = payload + length + (length % 2);
+    if (next > end) return 'invalid';
+    if (chunk === 'VP8X') {
+      if (offset !== 12 || length !== 10) return 'invalid';
+      if (b[payload] & 0x02) return 'animated';
+    }
+    if (chunk === 'ANIM' || chunk === 'ANMF') return 'animated';
+    if (chunk === 'VP8 ' || chunk === 'VP8L') {
+      const actual = webpFrameDimensions(chunk, b.subarray(payload, payload + length));
+      if (foundFrame || actual?.width !== size.width || actual.height !== size.height) return 'invalid';
+      foundFrame = true;
+    }
+    offset = next;
+  }
+  return offset === end && foundFrame ? 'single' : 'invalid';
+}
+
+/** Scan container headers before decoding a source that needs fitting. */
+export function mediaFrames(b: Uint8Array, mimeType: string, size: Dimensions): ImageFrames {
+  if (mimeType === 'image/gif') return gifFrames(b, size);
+  if (mimeType === 'image/webp') return webpFrames(b, size);
+  if (mimeType === 'image/png') {
+    for (let offset = 8; offset + 12 <= b.length;) {
+      const length = u32be(b, offset);
+      const chunk = ascii(b, offset + 4, offset + 8);
+      if (chunk === 'IHDR' && (offset !== 8 || length !== 13)) return 'invalid';
+      offset += 12 + length;
+      if (offset > b.length) return 'invalid';
+      if (chunk === 'acTL' || chunk === 'fcTL' || chunk === 'fdAT') return 'animated';
+      if (chunk === 'IEND') return length === 0 ? 'single' : 'invalid';
+    }
+    return 'invalid';
+  }
+  return 'single';
 }
 
 // ── File chips ──────────────────────────────────────────────────────────────

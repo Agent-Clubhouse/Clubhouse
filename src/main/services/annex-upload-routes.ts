@@ -5,7 +5,7 @@
  */
 import type * as http from 'http';
 import { isDisposedAgent } from '../../shared/agent-helpers';
-import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES } from '../../shared/chat';
+import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_SOURCE_MAX_BYTES } from '../../shared/chat';
 import type { AnnexPeer, DurableAgentConfig, Project } from '../../shared/types';
 import * as agentConfig from './agent-config';
 import { getAgentRuntime } from './agent-runtime';
@@ -128,15 +128,17 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
     const authorized = () => deps.serverRun() === run && deps.controls(ctx.principal);
     let target: Awaited<ReturnType<typeof uploadTarget>> | null = null;
     let bodyRead = false;
-    const refuse = (status: number, error: string, retryAfterMs?: number) => refuseUpload(ctx, CHAT_IMAGE_MAX_BYTES, bodyRead, status, error, retryAfterMs);
+    const refuse = (status: number, error: string, retryAfterMs?: number) => refuseUpload(ctx, CHAT_IMAGE_SOURCE_MAX_BYTES, bodyRead, status, error, retryAfterMs);
     try {
       const agentId = decodeURIComponent(match[1]);
       if (!isUploadContentType(ctx.req.headers['content-type'])) { refuse(415, 'unsupported_media_type'); return; }
-      deps.attachments.checkLimits(principal, Math.min(Number(ctx.req.headers['content-length']) || 0, CHAT_IMAGE_MAX_BYTES));
+      const declared = Number(ctx.req.headers['content-length']);
+      if (Number.isFinite(declared) && declared > CHAT_IMAGE_SOURCE_MAX_BYTES) { refuse(413, 'too_large'); return; }
+      deps.attachments.checkLimits(principal, Number.isFinite(declared) && declared > 0 ? declared : 0);
       target = await uploadTarget(agentId, true, () => {
         if (!authorized() || ctx.principal?.via === 'reverse' && !deps.requestLive(ctx.req)) throw new MobileUploadError('authorization_revoked', 403);
       }, () => undefined);
-      const body = await readCappedBody(ctx.req, CHAT_IMAGE_MAX_BYTES);
+      const body = await readCappedBody(ctx.req, CHAT_IMAGE_SOURCE_MAX_BYTES);
       bodyRead = true;
       // A peer can be revoked while its body is streaming.
       if (!authorized()) { refuse(403, 'authorization_revoked'); return; }

@@ -51,23 +51,26 @@
     }
   },
   "pastedImageSize": {
-    "scenario": "A pasted image over the paste limit is refused",
+    "scenario": "Desktop fits large still images and enforces the source limit",
     "inputs": {
-      "maxBytes": 3932160,
-      "refusedBytes": 3932161
+      "wireMaxBytes": 3932160,
+      "sourceMaxBytes": 26214400,
+      "refusedBytes": 26214401
     },
     "expected": {
-      "refusal": "Images must be 3.75 MB or smaller"
+      "fittedMaxBytes": 3932160,
+      "refusal": "Images must be 25 MB or smaller"
     }
   },
   "uploadImageSize": {
     "scenario": "The paired host enforces its advertised image size limit",
     "inputs": {
-      "advertisedBytes": 3932160,
-      "refusedBytes": 3932161
+      "advertisedBytes": 26214400,
+      "refusedBytes": 26214401
     },
     "expected": {
       "mimeType": "image/png",
+      "fittedMaxBytes": 3932160,
       "refusal": "too_large",
       "status": 413
     }

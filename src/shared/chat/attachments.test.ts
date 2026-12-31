@@ -3,6 +3,9 @@ import {
   CHAT_ATTACHMENTS_MAX,
   CHAT_FILE_MAX_BYTES,
   CHAT_IMAGE_MAX_BYTES,
+  CHAT_IMAGE_SOURCE_MAX_BYTES,
+  CHAT_IMAGE_MAX_DIMENSION,
+  CHAT_IMAGE_MAX_PIXELS,
   CHAT_IMAGE_TYPES,
   isChatImageType,
   SAFE_STAGED_ATTACHMENT_EXTENSIONS,
@@ -12,6 +15,9 @@ import {
 describe('chat attachment limits', () => {
   it('keeps the raw byte budgets and per-message count stable', () => {
     expect(CHAT_IMAGE_MAX_BYTES).toBe(3_932_160);
+    expect(CHAT_IMAGE_SOURCE_MAX_BYTES).toBe(26_214_400);
+    expect(CHAT_IMAGE_MAX_DIMENSION).toBe(16_384);
+    expect(CHAT_IMAGE_MAX_PIXELS).toBe(64_000_000);
     expect(CHAT_FILE_MAX_BYTES).toBe(20_971_520);
     expect(CHAT_ATTACHMENTS_MAX).toBe(10);
   });
