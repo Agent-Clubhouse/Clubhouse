@@ -1,4 +1,4 @@
-import { withTimeout } from './services/timing';
+import { withTimeout } from './util/timeouts';
 export interface BeforeQuitEvent {
   preventDefault: () => void;
 }

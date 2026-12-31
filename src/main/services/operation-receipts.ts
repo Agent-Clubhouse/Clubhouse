@@ -1,4 +1,4 @@
-import { settleWithin } from './timing';
+import { settleWithin } from '../util/timeouts';
 import { createHash, randomUUID } from 'crypto';
 import { OPERATION_RECEIPT_FIELD, type OperationReceiptClaim, type OperationReceiptWire, type OperationReply } from '../../shared/operation-receipt';
 
