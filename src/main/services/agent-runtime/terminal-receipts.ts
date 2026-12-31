@@ -50,7 +50,7 @@ function evidenceFor(agentId: string, since: number): (() => Promise<readonly Ta
   const cwd = registration.cwd ?? registration.projectPath;
   const cursors = new Map<string, number>();
   const records = async (): Promise<readonly string[]> => {
-    if (provider.sessionFilesSince) return provider.sessionFilesSince(cwd, since);
+    if (provider.sessionFilesSince) return provider.sessionFilesSince(await agentRegistry.folderPaths(registration), since);
     const sessionId = peekHookSessionId(agentId, provider.id, registration.nonce);
     const file = sessionId && await provider.transcriptPath?.(sessionId, cwd);
     return file ? [file] : [];

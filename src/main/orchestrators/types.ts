@@ -351,8 +351,11 @@ export interface SessionCapable {
    */
   takenPrompt?(record: unknown): TakenPrompt | undefined;
 
-  /** Session files for `cwd` written since then (epoch ms), for a CLI that doesn't say which session a terminal runs. */
-  sessionFilesSince?(cwd: string, since: number): Promise<string[]>;
+  /**
+   * Session files recorded for one of these folder paths (as cwdKey writes them) and written since then (epoch ms),
+   * for a CLI that doesn't say which session a terminal runs.
+   */
+  sessionFilesSince?(folders: ReadonlySet<string>, since: number): Promise<string[]>;
 
   /** Extract session ID from PTY buffer output, if recognizable */
   extractSessionId(ptyBuffer: string): string | null;

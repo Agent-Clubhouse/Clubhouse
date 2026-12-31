@@ -11,6 +11,8 @@ import { setDispatcherAgent } from './clubhouse-mcp/dispatcher-gate';
 import { forgetMcpCaller } from './clubhouse-mcp/mcp-call-gate';
 import { dropRunningSnapshot } from './managed-agents/delivery-records';
 import { sameExactFileIdentity, type ExactFileIdentity } from '../util/exact-file-identity';
+import { cwdKey } from '../orchestrators/copilot-session-store';
+import { settleWithin } from './timing';
 
 export const DEFAULT_ORCHESTRATOR: OrchestratorId = 'claude-code';
 
@@ -49,29 +51,47 @@ function rankOf(access: LaunchAccess | undefined): number {
   return ACCESS_LEVELS.indexOf(accessLevelOf(access));
 }
 
+/** A folder as it was when an agent started in it. */
+interface AgentFolder {
+  /** As given and with links resolved, as cwdKey writes them: what a session record can name. */
+  paths: ReadonlySet<string>;
+  /** The folder itself, however its path is written; null when it can't be told. */
+  identity: ExactFileIdentity | null;
+}
+
 /** One registration's time in its folder. */
 interface FolderRun {
-  /** The folder itself, however its path is written; null when it can't be told. */
-  folder: Promise<ExactFileIdentity | null>;
+  agentId: string;
+  orchestrator: OrchestratorId;
+  folder: () => Promise<AgentFolder>;
   endedAt: number;
-  /** Runs of other agents of this provider that overlapped this one, except those known to be in another folder. */
-  beside: Set<FolderRun>;
 }
 
-function startFolderRun(folder: string): FolderRun {
-  const identity = Promise.resolve().then(() => fsp.stat(folder, { bigint: true })).then(({ dev, ino }) => ({ dev, ino }));
-  return {
+/** A lookup that takes longer, as on a drive that is gone, tells nothing for now. */
+const FOLDER_WAIT_MS = 5_000;
+
+async function lookUpFolder(folder: string, paths: Set<string>): Promise<AgentFolder> {
+  try {
+    paths.add(cwdKey(await fsp.realpath(folder)));
+    const { dev, ino } = await fsp.stat(folder, { bigint: true });
+    return { paths, identity: { dev, ino } };
+  } catch {
     // telemetry-exempt: a folder that can't be read counts as shared
-    folder: identity.catch((): null => null),
-    endedAt: Infinity,
-    beside: new Set(),
-  };
+    return { paths, identity: null };
+  }
 }
 
-async function mayShareFolder(a: FolderRun, b: FolderRun): Promise<boolean> {
-  const [one, two] = await Promise.all([a.folder, b.folder]);
-  const known = sameExactFileIdentity(one, one) && sameExactFileIdentity(two, two);
-  return !known || sameExactFileIdentity(one, two);
+function startFolderRun(agentId: string, { orchestrator, cwd, projectPath }: AgentRegistration): FolderRun {
+  const paths = new Set([cwdKey(cwd ?? projectPath)]);
+  const found = lookUpFolder(cwd ?? projectPath, paths);
+  const folder = (): Promise<AgentFolder> => settleWithin(found, FOLDER_WAIT_MS, { paths, identity: null }, { unref: true });
+  return { agentId, orchestrator, folder, endedAt: Infinity };
+}
+
+/** The path counts too: it can lead to another folder by now, and session records name only the path. */
+function mayBeSameFolder(a: AgentFolder, b: AgentFolder): boolean {
+  const known = sameExactFileIdentity(a.identity, a.identity) && sameExactFileIdentity(b.identity, b.identity);
+  return !known || sameExactFileIdentity(a.identity, b.identity) || [...a.paths].some((name) => b.paths.has(name));
 }
 
 /** Called when an agent's nonce changes or it is untracked. */
@@ -94,41 +114,41 @@ class AgentRegistry {
   /** When each registration was made, keyed by the registration itself so a respawn gets its own time. */
   private readonly registeredTimes = new WeakMap<AgentRegistration, number>();
 
-  private readonly folderRuns = new WeakMap<AgentRegistration, FolderRun>();
+  /** Every agent start until the app closes: a terminal, and a message followed in it, can last that long. */
+  private readonly folderRuns: FolderRun[] = [];
+  private readonly folderRunOf = new WeakMap<AgentRegistration, FolderRun>();
 
   register(agentId: string, registration: AgentRegistration): void {
     this.endFolderRun(this.registrations.get(agentId));
     this.registrations.set(agentId, registration);
     this.registeredTimes.set(registration, Date.now());
-    const run = startFolderRun(registration.cwd ?? registration.projectPath);
-    this.folderRuns.set(registration, run);
-    for (const [id, other] of this.registrations) {
-      const otherRun = id !== agentId && other.orchestrator === registration.orchestrator && this.folderRuns.get(other);
-      if (!otherRun) continue;
-      run.beside.add(otherRun);
-      otherRun.beside.add(run);
-      void mayShareFolder(run, otherRun).then((may) => {
-        if (may) return;
-        run.beside.delete(otherRun);
-        otherRun.beside.delete(run);
-      });
-    }
+    const run = startFolderRun(agentId, registration);
+    this.folderRuns.push(run);
+    this.folderRunOf.set(registration, run);
   }
 
   private endFolderRun(registration: AgentRegistration | undefined): void {
-    const run = registration && this.folderRuns.get(registration);
+    const run = registration && this.folderRunOf.get(registration);
     if (run) run.endedAt = Date.now();
+  }
+
+  /** The paths a session record can name for this agent's folder, as they were when it started. */
+  async folderPaths(registration: AgentRegistration): Promise<ReadonlySet<string>> {
+    return (await this.folderRunOf.get(registration)?.folder())?.paths ?? new Set();
   }
 
   /**
    * Whether another agent of the same provider was in this one's folder at any time since then (epoch ms), one that
-   * has ended since included. Also true when that can't be told. Works after this agent has ended too.
+   * has ended since or started after this one's end included. Also true when that can't be told.
    */
   async sharedFolderSince(registration: AgentRegistration, since: number): Promise<boolean> {
-    const run = this.folderRuns.get(registration);
+    const run = this.folderRunOf.get(registration);
     if (!run) return true;
-    const others = [...run.beside].filter(({ endedAt }) => endedAt >= since);
-    return (await Promise.all(others.map((other) => mayShareFolder(run, other)))).includes(true);
+    const others = this.folderRuns.filter(({ agentId, orchestrator, endedAt }) =>
+      agentId !== run.agentId && orchestrator === run.orchestrator && endedAt >= since);
+    if (others.length === 0) return false;
+    const [own, ...folders] = await Promise.all([run, ...others].map((one) => one.folder()));
+    return folders.some((folder) => mayBeSameFolder(own, folder));
   }
 
   /** When the running agent last started a new conversation in place (a clear), keyed like registeredTimes. */

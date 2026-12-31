@@ -386,8 +386,8 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
     return typeof content === 'string' && turnId !== undefined && !Number.isNaN(at) ? { text: content, at } : undefined;
   }
 
-  async sessionFilesSince(cwd: string, since: number): Promise<string[]> {
-    return copilotSessionFilesSince(this.sessionStateDir(), cwd, since);
+  async sessionFilesSince(folders: ReadonlySet<string>, since: number): Promise<string[]> {
+    return copilotSessionFilesSince(this.sessionStateDir(), folders, since);
   }
 
   /**

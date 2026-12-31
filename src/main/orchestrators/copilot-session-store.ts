@@ -97,7 +97,7 @@ export function cwdKey(p: string, platform: NodeJS.Platform = process.platform):
 }
 
 /** The paths a cwd may be recorded as: as given and with symlinks resolved (macOS /var vs /private/var). */
-export function cwdForms(cwd: string): Set<string> {
+function cwdForms(cwd: string): Set<string> {
   const forms = new Set([cwdKey(cwd)]);
   try {
     forms.add(cwdKey(fs.realpathSync(cwd)));
@@ -107,7 +107,7 @@ export function cwdForms(cwd: string): Set<string> {
   return forms;
 }
 
-export function sameCwd(recorded: string | undefined, forms: Set<string>): boolean {
+export function sameCwd(recorded: string | undefined, forms: ReadonlySet<string>): boolean {
   return !!recorded && forms.has(cwdKey(recorded));
 }
 
@@ -237,13 +237,12 @@ export async function findCopilotRunSession(
   return started[0]?.id ?? null;
 }
 
-/** The transcripts of sessions recorded for `cwd` that were written since then (epoch ms), a resumed one's included. */
-export async function copilotSessionFilesSince(stateDir: string, cwd: string, since: number): Promise<string[]> {
-  const forms = cwdForms(cwd);
+/** The transcripts of sessions recorded for one of these paths that were written since then (epoch ms), a resumed one's included. */
+export async function copilotSessionFilesSince(stateDir: string, folders: ReadonlySet<string>, since: number): Promise<string[]> {
   const out: string[] = [];
   for (const { dir, mtimeMs } of await sessionDirs(stateDir, 'events.jsonl')) {
     if (mtimeMs < since) break;
-    if (sameCwd((await readWorkspace(dir))?.cwd, forms)) out.push(path.join(dir, 'events.jsonl'));
+    if (sameCwd((await readWorkspace(dir))?.cwd, folders)) out.push(path.join(dir, 'events.jsonl'));
   }
   return out;
 }

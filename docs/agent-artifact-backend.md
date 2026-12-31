@@ -70,7 +70,7 @@ Handing the message over, or queueing it, is not enough:
 | Draft says | Meaning |
 |---|---|
 | **Waiting for confirmation** | Sent or queued. You can't edit it or send it again yet. Removing the draft doesn't cancel the message. |
-| **Not confirmed** | It may have arrived. Check the agent's chat, then choose **It arrived** to remove the draft or **Send again**. A late confirmation still removes it. |
+| **Not confirmed** | It may have arrived. Check the agent's chat, then choose **It arrived** to remove the draft or **Send again**. A late confirmation still removes it while Clubhouse follows the message. |
 | **Edited, not sent** | An earlier version may have arrived, or did, but not this text. **It arrived** isn't offered, so new text is never removed as if it had been sent. |
 | **Not sent** | The message never went out, for example because it was dropped from the queue. Choose **Send again**. |
 | **Not sent to everyone** | Some recipients didn't get it. **Send again** leaves out those who confirmed it. If others may have it, the draft names who didn't, and **It arrived** isn't offered. |
@@ -101,13 +101,17 @@ within a minute.
 
 In a terminal, a comment also becomes **Not confirmed** if the agent hasn't taken it
 after a minute and isn't known to be working, for example because the CLI is asking
-whether to trust the folder. The draft is still removed if the agent takes it later.
+whether to trust the folder. The draft is still removed if the agent takes it later,
+unless Clubhouse has stopped following it.
 Some terminal sends can never be confirmed:
 
 - Antigravity. Clubhouse doesn't read which messages it took.
 - Codex or Copilot, if another agent of the same provider has been in the same folder
   since the comment was sent, even briefly or through a link. Their records name the
-  folder, not the agent.
+  folder, not the agent. An agent whose folder can't be identified, for example on a drive
+  that doesn't answer, could be in any folder. While it runs, comments to every other terminal
+  agent of its provider stay **Not confirmed**. Clubhouse stops following such a comment, so
+  only **It arrived** or a new send clears it.
 - Codex, in a resumed conversation that started before its 500 newest ones. Clubhouse
   looks no further back.
 - Claude, with **Hook server** turned off in Settings. Its hooks tell Clubhouse which

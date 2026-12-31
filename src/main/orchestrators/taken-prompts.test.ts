@@ -10,9 +10,11 @@ vi.mock('../util/shell', async (importActual) => ({ ...await importActual<typeof
 import { ClaudeCodeProvider } from './claude-code-provider';
 import { CodexCliProvider } from './codex-cli-provider';
 import { CopilotCliProvider } from './copilot-cli-provider';
+import { cwdKey } from './copilot-session-store';
 
 const AT = '2026-12-31T01:19:11.843Z';
 const at = Date.parse(AT);
+const paths = (...folders: string[]) => new Set(folders.map(folder => cwdKey(folder)));
 
 describe('Copilot session records', () => {
   const read = (record: unknown) => new CopilotCliProvider().takenPrompt(record);
@@ -50,11 +52,11 @@ describe('Copilot session records', () => {
       session('000000000003', work, at - 1_000);
       session('000000000004', path.join(path.sep, 'work', 'two'), at + 2_000);
       session('000000000005', work);
-      expect((await new CopilotCliProvider().sessionFilesSince(work, at)).sort()).toEqual(written);
+      expect((await new CopilotCliProvider().sessionFilesSince(paths(work), at)).sort()).toEqual(written);
     });
 
     it('finds none without a store', async () => {
-      expect(await new CopilotCliProvider().sessionFilesSince('/work/one', at)).toEqual([]);
+      expect(await new CopilotCliProvider().sessionFilesSince(paths('/work/one'), at)).toEqual([]);
     });
   });
 });
@@ -126,15 +128,13 @@ describe('Codex session records', () => {
       const fresh = rollout('30', '000000000002', work, at + 2_000);
       rollout('30', '000000000003', work, at - 1_000);
       rollout('30', '000000000004', path.join(path.sep, 'work', 'two'), at + 2_000);
-      expect((await new CodexCliProvider().sessionFilesSince(work, at)).sort()).toEqual([resumed, fresh].sort());
+      expect((await new CodexCliProvider().sessionFilesSince(paths(work), at)).sort()).toEqual([resumed, fresh].sort());
     });
 
     it('finds a session of a linked folder under either path', async () => {
-      const real = fs.realpathSync(fs.mkdtempSync(path.join(home, 'work-')));
-      const link = path.join(home, 'link');
-      fs.symlinkSync(real, link, 'junction');
+      const [real, link] = ['real', 'link'].map(name => path.join(home, name));
       const written = [rollout('30', '000000000005', real, at + 1_000), rollout('30', '000000000006', link, at + 1_000)];
-      expect((await new CodexCliProvider().sessionFilesSince(link, at)).sort()).toEqual(written);
+      expect((await new CodexCliProvider().sessionFilesSince(paths(link, real), at)).sort()).toEqual(written);
     });
   });
 });

@@ -10,10 +10,12 @@ vi.mock('../../orchestrators', () => ({
 
 // Session files are kept in memory, so a check never waits for the disk while its timers are fake.
 const files = vi.hoisted(() => new Map<string, unknown[]>());
-// Folders by identity: a link and another spelling of a path lead to the same one.
+// Folders by identity: a link and another spelling of a path lead to the same one. One is on a drive that never answers.
 const folders = vi.hoisted(() => ({ '/work/one': 1n, '/work/one/': 1n, '/link/one': 1n, '/work/two': 2n }) as Record<string, bigint>);
+const never = vi.hoisted(() => new Promise<never>(() => {}));
 vi.mock('fs/promises', async (importActual) => ({ ...await importActual<typeof import('fs/promises')>(),
-  stat: vi.fn(async (name: string) => name in folders ? { dev: 1n, ino: folders[name] } : { size: 0 }) }));
+  realpath: vi.fn(async (name: string) => name === '/hung' ? never : name === '/link/one' ? '/work/one' : name),
+  stat: vi.fn(async (name: string) => name === '/hung' ? never : name in folders ? { dev: 1n, ino: folders[name] } : { size: 0 }) }));
 vi.mock('../transcript-cursor', () => ({ readTranscriptChunk: vi.fn() }));
 
 import * as fsp from 'fs/promises';
@@ -42,8 +44,10 @@ const copilotUser = (content: string, at = Date.now(), extra: object = { turnId:
 const register = (orchestrator: string, cwd = '/work/one', id = AGENT) =>
   agentRegistry.register(id, { projectPath: '/work', cwd, orchestrator, runtime: 'pty', nonce: 'run-1' });
 
+// Later in each test than in the last, as the registry remembers when agents ended.
+let now = Date.now();
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: now += 3_600_000 });
   files.clear();
   files.set(file, []);
   vi.mocked(readTranscriptChunk).mockClear();
@@ -285,6 +289,35 @@ describe.each([['codex-cli', codexUser], ['copilot-cli', copilotUser]] as const)
     follow();
     await pass(3_000);
     expect(receipts()).toEqual(['unconfirmed']);
+  });
+
+  it.each([['ended', undefined], ['was started again', 'process-2']])('does not take the word of one that started after this one %s', async (_name, next) => {
+    follow();
+    await pass(200);
+    agentRegistry.untrack(AGENT);
+    pty.processIdentity.mockReturnValue(next);
+    register(orchestrator, '/work/one', 'agent-2');
+    if (next) register(orchestrator);
+    write(took(TEXT));
+    await pass(3_000);
+    expect(receipts()).toEqual(['unconfirmed']);
+  });
+
+  it.each([['the other one', '/work/one', '/hung'], ['this one', '/hung', '/work/one']])('stops waiting for a folder that never answers: %s', async (_name, own, others) => {
+    register(orchestrator, own);
+    register(orchestrator, others, 'agent-2');
+    follow();
+    write(took(TEXT));
+    await pass(15_000);
+    expect(receipts()).toEqual(['unconfirmed']);
+  });
+
+  it('is not needed to confirm an agent whose own folder never answers', async () => {
+    register(orchestrator, '/hung');
+    follow();
+    write(took(TEXT));
+    await pass(15_000);
+    expect(receipts()).toEqual(['confirmed']);
   });
 
   it('forgets one that left before the message was sent', async () => {
