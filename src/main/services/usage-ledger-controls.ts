@@ -4,6 +4,7 @@ import { homedir } from 'os';
 import { randomUUID } from 'crypto';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
+import { renameWithRetry, syncRecoveryDirectory } from '../util/atomic-file';
 import type { UsageExportFormat, UsageLedgerReply, UsageLedgerTurn, UsageInsightsQuery } from '../../shared/usage-ledger';
 import { runUsageBackfill, readUsageBackfillState } from './usage-backfill';
 import { clearUsageHistory, readUsageLedgerPreferences, setUsageRetentionDays } from './usage-attribution-store';
@@ -90,10 +91,17 @@ export async function exportUsageLedger(file: string, format: UsageExportFormat,
   try {
     const output = fs.createWriteStream(temp, { fd, flush: true });
     await pipeline(Readable.from(usageExportRows(format, turns)), output);
-    const current = requirePlainDir(parent);
-    if (current.dev !== parentStat.dev || current.ino !== parentStat.ino) throw new Error('Export destination changed.');
-    if (fs.lstatSync(destination, { throwIfNoEntry: false })) fs.closeSync(openPlainFile(destination));
-    fs.renameSync(temp, destination);
+    // Publish the already flushed stream without buffering the export as text.
+    await renameWithRetry(temp, destination, {
+      prepare: () => Promise.resolve(),
+      check: () => {
+        const current = requirePlainDir(parent);
+        if (current.dev !== parentStat.dev || current.ino !== parentStat.ino) throw new Error('Export destination changed.');
+        fs.closeSync(openPlainFile(temp));
+        if (fs.lstatSync(destination, { throwIfNoEntry: false })) fs.closeSync(openPlainFile(destination));
+      },
+    });
+    syncRecoveryDirectory(parent);
   } catch (err) {
     // telemetry-exempt: the caller returns a static error; discard only this staging file.
     try { removePlainFile(temp); } catch { /* telemetry-exempt: no additional cleanup on an unsafe path */ }
