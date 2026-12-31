@@ -1,3 +1,4 @@
+import { copyGitFixture, GIT_FIXTURE_FORMAT } from '../../../test/git-fixture';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'child_process';
@@ -36,13 +37,9 @@ function branchExists(branch: string): boolean {
   }
 }
 
-beforeEach(() => {
-  repo = tmp('agent-branch-');
-  git('init', '-q', '-b', 'main');
-  git('config', 'core.autocrlf', 'false');
-  git('config', 'user.email', 'dev@example.com');
-  git('config', 'user.name', 'Dev');
-  commit('init');
+beforeEach(async () => {
+  repo = path.join(tmp('agent-branch-'), 'repo');
+  await copyGitFixture(repo, { files: { 'init.txt': 'init' }, message: 'init' });
 });
 
 afterEach(() => {
@@ -108,7 +105,7 @@ function pushedBranch(): { branch: string; sha: string; tip: string } {
   const branch = 'helper/standby';
   const sha = git('rev-parse', 'HEAD');
   const remote = tmp('agent-remote-');
-  git('init', '-q', '--bare', remote);
+  git('init', '-q', '--bare', GIT_FIXTURE_FORMAT, remote);
   git('remote', 'add', 'origin', remote);
   git('checkout', '-q', '-b', branch);
   commit('pushed-work');

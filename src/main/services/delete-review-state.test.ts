@@ -1,3 +1,4 @@
+import { copyGitFixture } from '../../../test/git-fixture';
 import { removeTestTempDir } from '../../../test/temp-dir';
 import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
@@ -30,6 +31,7 @@ import { deleteReviewFingerprint } from './delete-review-state';
 const posixIt = it.skipIf(process.platform === 'win32');
 const refusal = 'The agent worktree could not be verified. Check its folder and Git state, then review it again.';
 
+let root: string;
 let dir: string;
 let config: DurableAgentConfig;
 const work: WorktreeStatus = { isValid: true, branch: 'main', uncommittedFiles: [], unpushedCommits: [], hasRemote: false };
@@ -68,15 +70,10 @@ async function expectRefused(pending: Promise<string>) {
 }
 
 beforeEach(async () => {
-  dir = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'delete-review-')));
-  git('init', '-b', 'main');
-  git('config', 'user.name', 'Test');
-  git('config', 'user.email', 'test@example.com');
-  git('config', 'core.autocrlf', 'false');
+  root = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'delete-review-')));
+  dir = path.join(root, 'repo');
+  await copyGitFixture(dir, { files: { file: 'original' }, message: 'initial' });
   git('config', 'commit.gpgsign', 'false');
-  await fs.writeFile(path.join(dir, 'file'), 'original');
-  git('add', '.');
-  git('commit', '-m', 'initial');
   config = { id: 'one', name: 'One', createdAt: 'original', color: 'blue', branch: 'main', worktreePath: dir };
 });
 
@@ -84,7 +81,7 @@ afterEach(async () => {
   lstatOverride.fn = null;
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
-  await removeTestTempDir(dir);
+  await removeTestTempDir(root);
 });
 
 describe('deleteReviewFingerprint', () => {
@@ -305,15 +302,8 @@ describe('deleteReviewFingerprint', () => {
   it('hashes non-file directory entries (e.g. modified gitlink/submodule) via mtime without throwing EISDIR', async () => {
     // Stage a gitlink (mode 160000) and create a directory at its path so git status lists it as modified.
     const subDir = path.join(dir, 'sub');
-    await fs.mkdir(subDir);
-    execFileSync('git', ['init', '-b', 'main'], { cwd: subDir, encoding: 'utf8' });
-    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: subDir, encoding: 'utf8' });
-    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: subDir, encoding: 'utf8' });
-    execFileSync('git', ['config', 'core.autocrlf', 'false'], { cwd: subDir, encoding: 'utf8' });
-    execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: subDir, encoding: 'utf8' });
-    await fs.writeFile(path.join(subDir, 'a.txt'), 'a');
-    execFileSync('git', ['add', '.'], { cwd: subDir, encoding: 'utf8' });
-    execFileSync('git', ['commit', '-m', 'sub init'], { cwd: subDir, encoding: 'utf8' });
+    await copyGitFixture(subDir, { files: { 'a.txt': 'a' }, message: 'sub init' });
+    git('-C', subDir, 'config', 'commit.gpgsign', 'false');
     const subSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: subDir, encoding: 'utf8' }).trim();
     git('update-index', '--add', '--cacheinfo', `160000,${subSha},sub`);
     git('commit', '-m', 'add gitlink');
