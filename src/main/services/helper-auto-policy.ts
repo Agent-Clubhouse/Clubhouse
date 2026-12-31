@@ -570,11 +570,13 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
     if (c.untried && e.budget.ceilingBp === 0) {
       e.excluded = 'auto_reserve'; e.budget.block = 'observed_reserve'; continue;
     }
+    if (!Number.isFinite(input.now) || (c.burnForecast && !validForecastUsage(c.burnForecast))) {
+      e.excluded = 'quota_incomplete'; e.budget.block = 'incomplete_quota'; continue;
+    }
     if (c.untried && provider) {
       e.tier = 'unmeasured'; e.score = { basis: 'unmeasured' }; admitted.push({ ...c, quotaState: 'unknown' }); continue;
     }
     if (!provider || !quota || !quota.complete || c.quotaState === 'unknown'
-      || !Number.isFinite(input.now) || (c.burnForecast && !validForecastUsage(c.burnForecast))
       || !Number.isFinite(quota.asOfMs) || quota.asOfMs! > input.now || input.now - quota.asOfMs! > QUOTA_STALE_MS
       || !quota.windows.length || quota.windows.some((w) => !isQuotaBp(w.usedBp)
         || (w.resetsAtMs !== undefined && (!Number.isFinite(w.resetsAtMs) || w.resetsAtMs <= input.now)))) {
@@ -649,13 +651,13 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
   const eligible = evaluations.filter((e) => !e.excluded);
   const measured = eligible.filter((e) => e.score.basis !== 'unmeasured');
   const allQualifiedBurnPacing = measured.every((e) =>
-    e.burnPacing?.confidence === 'qualified' && e.burnPacing.coastScoreBp !== undefined);
+    e.score.basis === 'reset_schedule' && e.burnPacing?.confidence === 'qualified' && e.burnPacing.coastScoreBp !== undefined);
   const unreadable = new Set(admitted.filter((c) => c.fiveHour?.unreadable).map((c) => c.key));
-  // Keep an untried pool ahead of low readings on cold start, and preserve
-  // ordinary tiers for reserve-only decisions and plans with no real reset.
+  // Missing resets still use the reset-aware tiers with usage-only pressure.
+  // Keep ordinary tiers for unmeasured fallbacks and reserve-only decisions.
   const tryUnmeasured = !allQualifiedBurnPacing && eligible.some((e) => e.tier === 'unmeasured')
     && !measured.some((e) => e.tier === 'headroom' || (!unreadable.has(e.key) && e.score.pressureBp! < 0));
-  if (tryUnmeasured || !measured.some((e) => e.score.basis === 'reset_schedule')) {
+  if (rules.mode !== 'reset_aware' || measured.length === 0 || tryUnmeasured) {
     const decision = decideLegacyAutoProvider({ ...input, candidates: admitted,
       options: { ...input.options, basis: 'weekly_used', usePacing: false } });
     for (const comparison of decision.evaluations) {
@@ -677,7 +679,7 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
     const burn = e.burnPacing;
     if (burn && (allQualifiedBurnPacing || burn.demotedNoSteerableHeadroom)) {
       burn.usedForRanking = true;
-      e.score.pressureBp = burn.coastScoreBp!;
+      if (e.score.basis === 'reset_schedule') e.score.pressureBp = burn.coastScoreBp!;
     }
     if (unreadable.has(e.key)) {
       e.score.pressureBp = Math.max(e.score.pressureBp!, e.score.weeklyUsedBp! - commonTarget);
@@ -716,7 +718,8 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
             : canPromote && beatLowerUsed && chosen.score.pressureBp! < 0 ? 'pacing_end_of_week'
               : 'lower_pressure';
   return {
-    ok: true, key: chosen.key, provider: chosen.provider, reason, basis: 'reset_schedule',
+    ok: true, key: chosen.key, provider: chosen.provider, reason,
+    basis: measured.some((e) => e.score.basis === 'reset_schedule') ? 'reset_schedule' : 'weekly_used',
     tier: chosen.tier!, evaluations, tie,
     ...(chosen.pacing && { pacing: chosen.pacing }),
     ...(chosen.burnPacing && { burnPacing: chosen.burnPacing }),

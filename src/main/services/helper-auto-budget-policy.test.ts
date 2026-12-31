@@ -89,6 +89,24 @@ describe('opt-in reset-aware Auto admission and selection', () => {
     expect(decide([missing]).evaluations[0].excluded).toBe('quota_incomplete');
   });
 
+  it.each([null, 169])('keeps verified mappings first without a valid reset (%s hours)', (hours) => {
+    const held = candidate(A, 30, hours);
+    held.budgetQuota!.windows[1].usedBp = 8000;
+    const healthy = { ...candidate(B, 5, hours), verified: false };
+    expect(decide([held, healthy])).toMatchObject({ key: A, basis: 'weekly_used', reason: 'better_quota_tier' });
+    expect(decide([held, healthy], { budget: { mode: 'reserve_only', reserves: defaultAutoBudgetPolicy().reserves } }))
+      .toMatchObject({ key: B });
+  });
+
+  it.each([null, 169])('keeps the five-hour hold ahead of usage comparisons without a valid reset (%s hours)', (hours) => {
+    const held = candidate(A, 30, hours), normal = candidate(B, 82, hours);
+    held.budgetQuota!.windows[1].usedBp = 8000;
+    normal.budgetQuota!.windows[1].usedBp = 500;
+    const result = decide([held, normal], { usePacing: true });
+    expect(result).toMatchObject({ key: B, basis: 'weekly_used', reason: 'better_quota_tier' });
+    expect(result.evaluations.map(e => e.score.pressureBp)).toEqual([3000, 8200]);
+  });
+
   it('invalidates expired windows, rather than inventing reset capacity', () => {
     const expired = classifyQuota([{ name: 'week', usedPercent: 40, resetsAt: NOW, asOf: NOW - 1 },
       { name: '5h', usedPercent: 10, resetsAt: NOW + HOUR, asOf: NOW }], NOW);
@@ -123,6 +141,13 @@ describe('opt-in reset-aware Auto admission and selection', () => {
     key: 'antigravity-cli:pool:Other', provider: 'antigravity-cli', untried: true,
     verified: true, load: 0, quotaState: 'unknown', weekly: { usedPercent: 0, resetsAtMs: null },
   };
+
+  it('refuses an untried sibling when the decision clock is invalid', () => {
+    const gemini = { ...candidate('antigravity-cli', 81, 10), key: 'antigravity-cli:pool:Gemini Models' };
+    const result = decideAutoProvider({ now: NaN, candidates: [gemini, other], cursors: {}, options: { budget: rules() } });
+    expect(result.ok).toBe(false);
+    expect(result.evaluations.map(e => e.excluded)).toEqual(['quota_incomplete', 'quota_incomplete']);
+  });
 
   it.each([false, true])('keeps an untried sibling ahead of low Gemini with an expired 5h window (Codex present = %s)', (includeCodex) => {
     for (const hours of [20, 10]) {
@@ -441,6 +466,11 @@ describe('burn-rate-aware coast-to-reset pacing (#5935 Phase 2)', () => {
       expect(result.evaluations[0].burnPacing).toBeUndefined();
       expect(decide([malformed], { budget: undefined }).evaluations[0].burnPacing).toBeUndefined();
     }
+  });
+
+  it('rejects invalid forecast usage before offering an untried pool a trial', () => {
+    const trial = withBurn({ ...candidate('antigravity-cli', 0, null), untried: true }, { effectiveUsedBp: NaN });
+    expect(decide([trial])).toMatchObject({ ok: false, evaluations: [{ excluded: 'quota_incomplete' }] });
   });
 
   it('uses peer usage and each reserve even when a forecast is cold', () => {

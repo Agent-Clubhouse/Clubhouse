@@ -437,7 +437,7 @@ A cell with nothing valid has `effective: null`. `autoEligible` says whether a p
 | reason | `persona_pinned` | Set by the persona |
 | reason | `preset_on_cli` | From the helper settings for this difficulty |
 | reason | `only_candidate` | The only provider available |
-| reason | `lower_pressure` | Lower weekly usage under `weekly_used`, or lower pressure relative to the weekly target and steerable headroom under `reset_schedule` |
+| reason | `lower_pressure` | Less of this provider’s weekly limit is used |
 | reason | `lower_load` | Fewer helpers running on this provider |
 | reason | `fair_rotation` | Its turn among providers with the same usage |
 | reason | `better_quota_tier` | This provider has more of its limit left |
@@ -471,6 +471,8 @@ A cell with nothing valid has `effective: null`. `autoEligible` says whether a p
 | cell | `unverified` | Couldn't be checked |
 | cell | `stale` | No longer offered |
 | generic | `unknownCode` | Clubhouse gave a reason this version can't show |
+
+The `lower_pressure` label describes raw weekly usage under `weekly_used`. Under `reset_schedule`, Auto compares usage against the linear weekly target and accounts for steerable headroom, so a provider with higher usage can still have lower pressure.
 
 `known` says limit available, not capacity guaranteed. `unknown` is never worded as available. Context status has no labels: see [Context window](#context-window).
 
