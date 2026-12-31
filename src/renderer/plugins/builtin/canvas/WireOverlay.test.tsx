@@ -51,6 +51,40 @@ function makeGroupProjectView(id: string, groupProjectId: string, x = 300, y = 0
 }
 
 describe('WireOverlay', () => {
+  it('resolves off-board bindings once and only updates geometry during a drag', () => {
+    const views = [makeAgentView('first', 'a0'), makeAgentView('second', 'a1', 400)];
+    let reads = 0;
+    const bindings: McpBindingEntry[] = Array.from({ length: 96 }, (_, i) => ({
+      get agentId() { reads++; return 'a' + i; },
+      targetId: 'a' + (i + 1), targetKind: 'agent', label: 'Next',
+    }));
+    const { getByTestId, rerender } = render(<WireOverlay views={views} bindings={bindings} />);
+    const path = getByTestId('wire-path-a0--a1');
+    const before = path.getAttribute('d');
+    expect(reads).toBeLessThan(bindings.length * 8);
+
+    reads = 0;
+    const moved = new Map([['first', { x: 60, y: 80 }]]);
+    rerender(<WireOverlay views={views} bindings={bindings} viewPositions={moved} />);
+    expect(path.getAttribute('d')).not.toBe(before);
+    expect(reads).toBe(0);
+  });
+
+  it('checks both IDs separately and includes every target kind in the reverse lookup', () => {
+    const views = [makeAgentView('first', 'a--b'), makeAgentView('second', 'c', 400)];
+    const forward: McpBindingEntry = { agentId: 'a--b', targetId: 'c', targetKind: 'agent', label: 'C' };
+    const other: McpBindingEntry = { agentId: 'c--a', targetId: 'b', targetKind: 'agent', label: 'B' };
+    const reverse: McpBindingEntry = { agentId: 'c', targetId: 'a--b', targetKind: 'browser', label: 'A' };
+    const draw = (...bindings: McpBindingEntry[]) => <WireOverlay views={views} bindings={bindings} />;
+    const { getByTestId, rerender } = render(draw(forward, other));
+    const group = () => getByTestId('wire-group-a--b--c');
+    expect(group().hasAttribute('data-bidir')).toBe(false);
+    rerender(draw(reverse, forward));
+    expect(group().getAttribute('data-bidir')).toBe('true');
+    rerender(draw(forward));
+    expect(group().hasAttribute('data-bidir')).toBe(false);
+  });
+
   it('updates duplicate cards together and stays quiet for unrelated and expired traffic', () => {
     vi.useFakeTimers();
     try {

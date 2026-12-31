@@ -9,7 +9,6 @@ import React, { useMemo } from 'react';
 import type { CanvasView } from './canvas-types';
 import type { McpBindingEntry } from '../../../stores/mcpBindingStore';
 import { computeWirePath, bezierPathWithOffsets, viewRect } from './wire-utils';
-import type { EdgeMidpoint } from './wire-utils';
 import { WireFlowDots } from './WireFlowDots';
 import { useWirePhysics } from './useWirePhysics';
 import { useWireActivity } from './useWireActivity';
@@ -23,14 +22,6 @@ import { buildViewIndex, resolveBindingWireViews, resolveZoneWireViews, bindingW
  */
 const WIRE_WIDTH = 1.5;
 const WIRE_COLOR = 'rgb(var(--ctp-overlay0))';
-
-/** Check whether a reverse binding exists (agent→target has a matching target→agent). */
-function isBidirectional(binding: McpBindingEntry, allBindings: McpBindingEntry[]): boolean {
-  if (binding.targetKind !== 'agent') return false;
-  return allBindings.some(
-    (b) => b.agentId === binding.targetId && b.targetId === binding.agentId,
-  );
-}
 
 /** A card's rect where it is now, also while it's dragged. */
 function currentRect(view: CanvasView, viewPositions: WireOverlayProps['viewPositions']) {
@@ -198,23 +189,29 @@ export const WireOverlay = React.memo(function WireOverlay({
   }, [zoneWireDefinitions, viewIndex, viewPositions]);
 
   const wires = useMemo(() => {
+    // Only agent wires can be bidirectional, but the reverse lookup matches
+    // IDs across all bindings, including ones without a card on this canvas.
+    const targets = new Map<string, Set<string>>();
+    for (const { agentId, targetId } of bindings) {
+      const ids = targets.get(agentId);
+      if (ids) ids.add(targetId);
+      else targets.set(agentId, new Set([targetId]));
+    }
+
     // Track already-rendered pairs so bidirectional bindings only emit one wire
     const rendered = new Set<string>();
     const result: Array<{
       key: string;
       activityKey: string;
-      path: string;
-      from: EdgeMidpoint;
-      to: EdgeMidpoint;
-      fromViewId: string;
-      toViewId: string;
+      source: CanvasView;
+      target: CanvasView;
       binding: McpBindingEntry;
       bidir: boolean;
-      routed: boolean;
+      routedPath?: string;
     }> = [];
 
     for (const binding of bindings) {
-      const realBidir = isBidirectional(binding, bindings);
+      const realBidir = binding.targetKind === 'agent' && targets.get(binding.targetId)?.has(binding.agentId) === true;
       // Force all agent-to-agent wires bidirectional when the setting is on
       const bidir = (forceBidirectional && binding.targetKind === 'agent') || realBidir;
 
@@ -231,49 +228,39 @@ export const WireOverlay = React.memo(function WireOverlay({
       // One wire per card of the agent: a canvas saved with duplicate cards
       // shows the wire on each of them, not only the last (#2415).
       resolveBindingWireViews(binding, viewIndex).forEach((pair, i) => {
-        const { source, target } = pair;
-        const direct = computeWirePath(currentRect(source, viewPositions), currentRect(target, viewPositions));
-        // Use ELK-routed path when available, otherwise compute direct bezier.
-        // A routed path was laid out for one card, so other cards get a bezier.
-        const routedPath = i === 0 ? binding.routedPath : undefined;
-
+        const key = bindingWireKey(binding, pair, i);
         result.push({
-          key: bindingWireKey(binding, pair, i),
-          activityKey: bindingWireKey(binding, pair, 0),
-          path: routedPath || direct.path,
-          from: direct.from,
-          to: direct.to,
-          fromViewId: source.id,
-          toViewId: target.id,
+          key,
+          activityKey: i === 0 ? key : bindingWireKey(binding, pair, 0),
+          source: pair.source,
+          target: pair.target,
           binding,
           bidir,
-          routed: !!routedPath,
+          // ELK laid out one card. Duplicate cards get a direct bezier.
+          routedPath: i === 0 ? binding.routedPath : undefined,
         });
       });
     }
 
     return result;
-  }, [bindings, viewIndex, viewPositions, forceBidirectional]);
+  }, [bindings, viewIndex, forceBidirectional]);
 
-  // Build wire specs for physics hook
-  const wireSpecs = useMemo(
-    () => wires.map((w) => ({
-      key: w.key,
-      fromEdge: w.from.edge,
-      toEdge: w.to.edge,
-      fromViewId: w.fromViewId,
-      toViewId: w.toViewId,
-    })),
-    [wires],
-  );
+  // A drag moves the endpoints without changing which cards are connected.
+  const geometry = useMemo(() => wires.map(({ key, source, target, routedPath }) => {
+    const { from, to, path } = computeWirePath(currentRect(source, viewPositions), currentRect(target, viewPositions));
+    return {
+      key, from, to, path: routedPath || path, routed: !!routedPath,
+      fromEdge: from.edge, toEdge: to.edge, fromViewId: source.id, toViewId: target.id,
+    };
+  }), [wires, viewPositions]);
 
-  const wireOffsets = useWirePhysics(wireSpecs, viewPositions, wires.length > 0);
+  const wireOffsets = useWirePhysics(geometry, viewPositions, wires.length > 0);
 
   // Pre-compute physics-adjusted paths once per wire per render,
   // avoiding duplicate bezierPathWithOffsets calls for <defs> and <WireGroup>.
   const resolvedPaths = useMemo(() => {
     const result = new Map<string, string>();
-    for (const { key, path, from, to, routed } of wires) {
+    for (const { key, path, from, to, routed } of geometry) {
       // When ELK has routed the path, use it directly — physics offsets
       // would replace the carefully-calculated route with a straight bezier.
       if (routed) {
@@ -289,7 +276,7 @@ export const WireOverlay = React.memo(function WireOverlay({
       );
     }
     return result;
-  }, [wires, wireOffsets]);
+  }, [geometry, wireOffsets]);
 
   if (wires.length === 0 && zoneWires.length === 0) return null;
 
