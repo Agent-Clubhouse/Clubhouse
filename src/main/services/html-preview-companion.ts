@@ -1,7 +1,7 @@
 import { constants, type BigIntStats } from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { isHtmlFile, HTML_PREVIEW_LIMITS } from '../../shared/html-preview';
+import { isHtmlFile, isHtmlPreviewMetadataPath, HTML_PREVIEW_LIMITS } from '../../shared/html-preview';
 import { sameExactFileIdentity } from '../util/exact-file-identity';
 
 const MiB = 1024 * 1024;
@@ -83,26 +83,49 @@ const sameVersion = (a: BigIntStats, b: BigIntStats) =>
 const regular = (file: BigIntStats) => file.isFile() && file.nlink === 1n;
 const within = (root: string, file: string) => file.startsWith(root + path.sep);
 const comparableName = (file: string) => file.normalize('NFC').toLowerCase();
-const METADATA_DIRECTORIES = new Set(['.clubhouse', '.clubhouse-dev']);
+const PLUGIN_DATA_DIRECTORIES = new Set(['plugin-data', 'plugin-data-local']);
 function isPrivate(privateRoots: ReadonlySet<string>, file: string): boolean {
+  if (isHtmlPreviewMetadataPath(file)) return true;
   const target = comparableName(file);
-  if (target.split(path.sep).some(segment => METADATA_DIRECTORIES.has(segment))) return true;
   for (const root of privateRoots) {
     if (target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) return true;
   }
   return false;
 }
 
+function missingDirectory(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+async function recordPrivateRoot(names: Set<string>, directory: string): Promise<string | undefined> {
+  names.add(comparableName(path.resolve(directory)));
+  try {
+    const canonical = await fs.realpath(directory);
+    names.add(comparableName(canonical));
+    return canonical;
+  } catch (error) {
+    // telemetry-exempt: missing optional private roots have no resolved target. Other errors fail closed.
+    if (!missingDirectory(error)) throw error;
+  }
+}
+
 async function privateRootNames(directories: readonly string[]): Promise<ReadonlySet<string>> {
   const names = new Set<string>();
   for (const directory of new Set(directories)) {
-    names.add(comparableName(path.resolve(directory)));
+    const canonical = await recordPrivateRoot(names, directory);
+    if (!canonical || !PLUGIN_DATA_DIRECTORIES.has(path.basename(directory))) continue;
+    // Plugin storage resolves each plugin's directory and its KV base independently.
     try {
-      names.add(comparableName(await fs.realpath(directory)));
+      for await (const entry of await fs.opendir(canonical)) {
+        if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+        const pluginRoot = path.join(canonical, entry.name);
+        await recordPrivateRoot(names, pluginRoot);
+        await recordPrivateRoot(names, path.join(pluginRoot, 'kv'));
+      }
     } catch (error) {
-      // telemetry-exempt: missing optional private roots have no resolved target. Other errors fail closed.
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+      // telemetry-exempt: an optional plugin data directory may disappear during lookup.
+      if (!missingDirectory(error)) throw error;
     }
   }
   return names;
@@ -151,7 +174,7 @@ export async function openHtmlPreviewCompanions(
   canonicalHtml: string, source: string, privateDirectories: readonly string[] = [],
 ): Promise<HtmlPreviewCompanions | undefined> {
   try {
-    if (!path.isAbsolute(canonicalHtml) || !isHtmlFile(canonicalHtml)) return;
+    if (!path.isAbsolute(canonicalHtml) || !isHtmlFile(canonicalHtml) || isHtmlPreviewMetadataPath(canonicalHtml)) return;
     const privateRoots = await privateRootNames(privateDirectories);
     if (isPrivate(privateRoots, canonicalHtml)) return;
     const root = await fs.realpath(path.dirname(canonicalHtml));

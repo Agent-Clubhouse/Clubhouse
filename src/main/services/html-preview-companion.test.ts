@@ -66,6 +66,30 @@ it('denies reads inside every canonical private root, including one reached thro
   expect((await assets!.resource(base, base + 'contents.json', 'GET', null)).status).toBe(200);
 });
 
+it.each(['home/.clubhouse/plugin-data', 'project/.clubhouse/plugin-data', 'project/.clubhouse/plugin-data-local'])(
+  'denies canonical plugin and KV aliases beneath %s', async (relative) => {
+    const pluginData = path.join(scratch, relative);
+    const normalPlugin = path.join(pluginData, 'other-plugin');
+    const pluginBackend = path.join(root, 'storage-backend');
+    const kvBackend = path.join(root, 'kv-backend');
+    await fs.mkdir(normalPlugin, { recursive: true });
+    await fs.mkdir(pluginBackend);
+    await fs.mkdir(kvBackend);
+    await fs.symlink(pluginBackend, path.join(pluginData, 'linked-plugin'), 'junction');
+    await fs.symlink(kvBackend, path.join(normalPlugin, 'kv'), 'junction');
+    for (const backend of [pluginBackend, kvBackend]) {
+      const privateHtml = path.join(backend, 'index.html');
+      await fs.writeFile(privateHtml, source);
+      await fs.writeFile(path.join(backend, 'example.json'), '{}');
+      expect(await openHtmlPreviewCompanions(privateHtml, source, [pluginData])).toBeUndefined();
+    }
+    const assets = await openHtmlPreviewCompanions(html, source, [pluginData]);
+    expect(assets).toBeDefined();
+    for (const directory of ['storage-backend', 'kv-backend'])
+      expect((await assets!.resource(base, base + directory + '/example.json', 'GET', null)).status).toBe(403);
+  },
+);
+
 it.each([
   ['js', 'text/javascript; charset=utf-8'], ['mjs', 'text/javascript; charset=utf-8'],
   ['css', 'text/css; charset=utf-8'], ['json', 'application/json; charset=utf-8'],

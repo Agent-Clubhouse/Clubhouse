@@ -11,8 +11,30 @@ export const HTML_PREVIEW_LIMITS = {
   permissions: 256,
 } as const;
 export const isHtmlFile = (path: string): boolean => /\.html?$/i.test(path);
+
+/** Match the selected spelling and the decoded spelling used by local file links. */
+export function isHtmlPreviewMetadataPath(value: string): boolean {
+  const fileUrl = /^file:\/\//i.test(value.trimStart());
+  const path = fileUrl ? value.split(/[?#]/, 1)[0] : value;
+  const containsMetadata = (name: string) => name.split(/[\\/]/).some(segment => {
+    const directory = segment.toLowerCase().replace(/[. ]+$/, '');
+    return directory === '.clubhouse' || directory === '.clubhouse-dev';
+  });
+  if (containsMetadata(path)) return true;
+  if (!path.includes('%')) return false;
+  try {
+    const decoded = decodeURIComponent(path);
+    return containsMetadata(decoded) || (fileUrl && containsMetadata(decodeURIComponent(decoded)));
+  } catch {
+    // telemetry-exempt: malformed escapes are not decoded by the file-link resolver either.
+    return false;
+  }
+}
+
 export interface HtmlPreviewTarget {
   path: string;
+  /** Original selection before link/file resolution. Used only to deny companions. */
+  selectedPath?: string;
   projectId?: string;
   root?: string;
   agentId?: string;

@@ -73,6 +73,23 @@ it('opts a local HTML file into the isolated rendered preview', async () => {
   expect(screen.queryByTestId('readonly-editor')).toBeNull();
 });
 
+it.each([
+  ['file:///workspace/%2Eclubhouse/alias/report.html', undefined],
+  ['/resolved/report.html', '.clubhouse-dev/alias/report.html'],
+])('preserves the selected metadata path alongside the canonical HTML file %s', async (storePath, selectedPath) => {
+  const path = '/resolved/report.html';
+  const text = '<h1>Report</h1>';
+  const openHtml = vi.spyOn(window.clubhouse.htmlPreview, 'open');
+  preview.mockResolvedValue({ path, preview: { kind: 'text', size: text.length, name: 'report.html', text } });
+  render(<FilePreviewHost />);
+  act(() => useFilePreviewStore.getState().open(storePath, undefined, undefined, undefined, selectedPath));
+  await waitFor(() => expect(openHtml).toHaveBeenCalledWith({
+    source: text, target: { path, selectedPath: selectedPath ?? storePath, root: undefined, projectId: undefined, agentId: undefined },
+  }));
+  expect(preview).toHaveBeenCalledWith(storePath);
+  expect(screen.getByTitle(path)).toBeVisible();
+});
+
 it('reads a remote chat\'s file from its host, never this computer, with no rendered HTML (#4668)', async () => {
   const readFilePreview = vi.fn(async () => ({ kind: 'text' as const, size: 15, name: 'report.html', text: '<h1>Report</h1>' }));
   Object.assign(window.clubhouse.chat, { readFilePreview });

@@ -22,7 +22,7 @@ Default mode makes no external network/DNS requests: no remote images/fonts/styl
 
 On Desktop, a local HTML snapshot can load companion files if main resolves the HTML through the local file preview scope and its bounded disk contents match the supplied source. Agent-scoped targets, paired files, app-private storage, and unsaved or unmatched snapshots have no companion capability. The companion root is the canonical parent of the HTML file. The preview pane docks left of the workspace rail and shows whether companion files are available.
 
-Electron user data, both Clubhouse home data directories, global plugin storage, registered project metadata and its plugin storage, and their canonical aliases are private. Paths with a `.clubhouse` or `.clubhouse-dev` directory segment are also private. HTML snapshots from these paths can still render without companion reads.
+Electron user data, both Clubhouse home data directories, global plugin storage, and registered project metadata are private. This includes canonical aliases for individual plugin directories and their KV storage. A `.clubhouse` or `.clubhouse-dev` segment in either the selected path or its canonical target also keeps the preview snapshot-only.
 
 The synthetic per-view HTTP origin is served by the guest session’s authenticated loopback proxy. It has no DNS endpoint. Chromium’s native CORS loader verifies module and data requests under the opaque origin. Companion responses allow serialized origin `null` without credentialed CORS and supply explicit MIME, `nosniff`, `no-store`, and `no-referrer` headers. The document’s resource directives list only that origin before remote consent. The document and bootstrap use exact host-issued URLs, and subresource requests may use only GET and HEAD.
 

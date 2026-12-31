@@ -1,6 +1,6 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import type { HtmlPreviewTarget } from '../../shared/html-preview';
+import { isHtmlPreviewMetadataPath, type HtmlPreviewTarget } from '../../shared/html-preview';
 import { htmlScopeHash, type HtmlPreviewScope } from './html-preview-permissions';
 import { resolveChatFile } from './agent-runtime/chat-files';
 import { agentRegistry } from './agent-registry';
@@ -66,6 +66,9 @@ export async function resolveHtmlPreviewScope(target: HtmlPreviewTarget): Promis
     };
   }
   try {
+    const metadataSelection = [target.path, target.selectedPath, target.root].some(
+      selected => selected !== undefined && isHtmlPreviewMetadataPath(selected),
+    );
     const candidate =
       path.isAbsolute(target.path) || /^file:/i.test(target.path) || /^~[\\/]/.test(target.path)
         ? target.path
@@ -103,7 +106,8 @@ export async function resolveHtmlPreviewScope(target: HtmlPreviewTarget): Promis
       fileKey: htmlScopeHash(['local-file', projectKey || 'external', real]),
       projectKey,
       projectLabel: admitted ? label(admitted.displayName || admitted.name) : undefined,
-      ...(target.agentId === undefined && (!target.root || localRoot && localRoot !== real && contains(localRoot, real)) && {
+      ...(target.agentId === undefined && !metadataSelection && !isHtmlPreviewMetadataPath(real)
+        && (!target.root || localRoot && localRoot !== real && contains(localRoot, real)) && {
         localFile: real,
         // A registered project's metadata or plugin storage can resolve outside the project.
         projectMetadataDirectories: projects.flatMap(project => {

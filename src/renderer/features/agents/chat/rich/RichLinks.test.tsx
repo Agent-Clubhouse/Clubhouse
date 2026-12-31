@@ -279,6 +279,18 @@ describe('file and folder links (#3189)', () => {
     expect(window.clubhouse.app.openExternalUrl).not.toHaveBeenCalled();
   });
 
+  it.each(['.clubhouse/alias/index.html', '%2Eclubhouse-dev/alias/index.html', 'file:///work/.clubhouse/alias/index.html'])(
+    'keeps the selected metadata link %s alongside the resolved file', async (href) => {
+      const resolved = '/resolved/index.html';
+      const openLinkIpc = vi.fn(async () => ({ kind: 'file' as const, path: resolved }));
+      Object.assign(window.clubhouse.chat, { openLink: openLinkIpc });
+      openLink(href, { agentId: 'a1', projectId: 'p1', repo: null });
+      await act(async () => { await Promise.resolve(); });
+      expect(openLinkIpc).toHaveBeenCalledWith('a1', href);
+      expect(useFilePreviewStore.getState().target).toMatchObject({ path: resolved, selectedPath: href });
+    },
+  );
+
   it('leaves a folder to main, which reveals it', async () => {
     const openLinkIpc = vi.fn(async () => ({ kind: 'revealed' as const }));
     Object.assign(window.clubhouse.chat, { openLink: openLinkIpc });

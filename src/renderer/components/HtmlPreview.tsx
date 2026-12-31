@@ -21,7 +21,7 @@ function HtmlPreviewView({ content, target, partial }: Props) {
   const [busy, setBusy] = useState(false);
   const [remember, setRemember] = useState<'' | 'file' | 'project'>('');
   // Stable primitive dependencies: a newly allocated target must not reopen the guest.
-  const { path, root, projectId, agentId } = target;
+  const { path, root, projectId, agentId, selectedPath } = target;
   useEffect(() => {
     if (!api) return;
     let cancelled = false,
@@ -30,7 +30,7 @@ function HtmlPreviewView({ content, target, partial }: Props) {
     setView(undefined);
     setFailure(undefined);
     setRemember('');
-    void api.open({ source: content, target: { path, root, projectId, agentId } }).then(
+    void api.open({ source: content, target: { path, root, projectId, agentId, ...(selectedPath && { selectedPath }) } }).then(
       (next) => {
         id = next.id;
         if (cancelled) {
@@ -58,7 +58,7 @@ function HtmlPreviewView({ content, target, partial }: Props) {
       if (timer) clearInterval(timer);
       if (id) void api.close(id);
     };
-  }, [api, content, path, root, projectId, agentId]);
+  }, [api, content, path, root, projectId, agentId, selectedPath]);
   const reason = !api
     ? unavailable
     : failure || (view?.state === 'unavailable' ? view.reason || unavailable : undefined);

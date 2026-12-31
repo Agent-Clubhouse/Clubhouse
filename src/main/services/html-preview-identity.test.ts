@@ -1,5 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import * as path from 'path';
+import * as os from 'os';
+import { pathToFileURL } from 'url';
 type FixtureProject = { id: string; path: string; name: string };
 const f = vi.hoisted(() => ({
   peer: { epoch: 1 } as { epoch: number } | undefined,
@@ -55,6 +57,36 @@ it('preserves permission identity for agent paths without deriving a local compa
   const agent = await resolveHtmlPreviewScope({ ...target, agentId: 'agent' });
   expect(agent.fileKey).toBe(local.fileKey);
   expect(agent).not.toHaveProperty('localFile');
+});
+it('keeps a raw metadata symlink snapshot-only even when its resolved file is in an ordinary folder', async () => {
+  const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'html-preview-selection-'));
+  try {
+    const ordinary = path.join(scratch, 'report');
+    const metadata = path.join(scratch, 'project', '.clubhouse');
+    await fs.mkdir(ordinary);
+    await fs.mkdir(metadata, { recursive: true });
+    const file = path.join(ordinary, 'index.html');
+    await fs.writeFile(file, 'report');
+    await fs.symlink(ordinary, path.join(metadata, 'alias'), 'junction');
+    const selected = path.join(metadata, 'alias', 'index.html');
+    const canonical = await fs.realpath(selected);
+    const url = pathToFileURL(selected).href.replace('/.clubhouse/', '/%2Eclubhouse/');
+    const ordinaryScope = await resolveHtmlPreviewScope({ path: canonical });
+    expect(ordinaryScope.localFile).toBe(canonical);
+    vi.mocked(resolveChatFile).mockImplementationOnce((_agent, candidate) => fs.realpath(candidate));
+    const rawScope = await resolveHtmlPreviewScope({ path: selected });
+    expect(rawScope.fileKey).toBe(ordinaryScope.fileKey);
+    expect(rawScope).not.toHaveProperty('localFile');
+    expect(await resolveHtmlPreviewScope({ path: canonical, selectedPath: url })).not.toHaveProperty('localFile');
+  } finally {
+    await fs.rm(scratch, { recursive: true, force: true });
+  }
+});
+
+it('denies companions when a regular-looking selection resolves into metadata', async () => {
+  vi.mocked(resolveChatFile).mockResolvedValueOnce(path.resolve('/project/.clubhouse-dev/private/index.html'));
+  expect(await resolveHtmlPreviewScope({ path: path.resolve('/documents/report.html') })).not.toHaveProperty('localFile');
 });
 it('does not admit companion roots outside the file viewer’s supplied root', async () => {
   const root = path.resolve('/project');
