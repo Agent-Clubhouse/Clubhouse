@@ -41,7 +41,7 @@ import {
 } from '../../../shared/providers/antigravity';
 import { appLog } from '../log-service';
 import { assertRemoteManagementAuthority } from '../remote-management-authority';
-import { isInjectedClubhouseBridge } from '../clubhouse-mcp/injection';
+import { isInjectedClubhouseBridge } from '../clubhouse-mcp/bridge-script';
 import { isCopilotClubhouseHookEntry } from '../../orchestrators/copilot-hooks-document';
 import {
   committedOwnership,

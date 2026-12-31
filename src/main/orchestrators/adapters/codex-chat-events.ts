@@ -26,7 +26,7 @@ import type {
 } from '../../../shared/chat/events';
 import { COMPACTION_STARTED } from '../../../shared/chat/events';
 import { safeMcpErrorLine } from '../../services/mcp-error-text';
-import { isInjectedClubhouseBridge } from '../../services/clubhouse-mcp/injection';
+import { isInjectedClubhouseBridge } from '../../services/clubhouse-mcp/bridge-script';
 import {
   commandApprovalDecisions,
   FILE_CHANGE_APPROVAL_DECISIONS,
