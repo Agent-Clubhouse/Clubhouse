@@ -398,8 +398,8 @@ export function PartLibraryView({ kind }: { kind: ManagedPartKind }) {
                       className={`${LIBRARY_GRID} w-full px-3 py-2 text-left cursor-pointer hover:bg-surface-0/60`}
                     >
                       <span className="min-w-0">
-                        <span className="block text-[13px] text-ctp-text truncate">{p.name}</span>
-                        <span className="block text-xs text-ctp-overlay1 truncate">{p.builtin ? 'Built-in' : p.fromRetiredBuiltin ? 'Custom, from a retired built-in' : 'Custom'}{p.description ? ` · ${p.description}` : ''}</span>
+                        <span className="block text-[13px] text-ctp-text break-words">{p.name}</span>
+                        <span className="block text-xs text-ctp-overlay1 line-clamp-2">{p.builtin ? 'Built-in' : p.fromRetiredBuiltin ? 'Custom, from a retired built-in' : 'Custom'}{p.description ? ` · ${p.description}` : ''}</span>
                       </span>
                       <UsedBy part={p} />
                       <span className="text-xs text-ctp-overlay1 truncate">{updatedText(p)}</span>

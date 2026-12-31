@@ -1,5 +1,6 @@
 import { AgentConfigRecoveryNotice } from '../../features/agents/AgentConfigRecoveryNotice';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Button } from '../../components/Button';
 import { useAgentStore } from '../../stores/agentStore';
 import { useQuickAgentStore } from '../../stores/quickAgentStore';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
@@ -132,7 +133,8 @@ function Composer({ project }: { project: Project }) {
             {modelOptions.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
           </select>
         )}
-        <span className="ml-auto text-xs text-ctp-overlay1">{window.clubhouse.platform === 'darwin' ? '⌘' : 'Ctrl+'}Enter</span>
+        <div className="ml-auto flex flex-shrink-0 items-center gap-2 whitespace-nowrap" data-testid="start-page-start-group">
+        <span className="text-xs text-ctp-overlay1">{window.clubhouse.platform === 'darwin' ? '⌘' : 'Ctrl+'}Enter</span>
         <button
           type="button"
           data-testid="start-page-start"
@@ -142,6 +144,7 @@ function Composer({ project }: { project: Project }) {
         >
           {isQuick ? 'Start' : 'Wake'}
         </button>
+        </div>
       </div>
     </div>
   );
@@ -165,13 +168,13 @@ function FinishedList({ projectId }: { projectId: string }) {
       <div className="flex items-baseline gap-2 pb-1">
         <h2 id="start-page-finished" className="text-sm font-semibold text-ctp-text">Finished, waiting on you</h2>
         <span className="text-xs text-ctp-overlay1">{completed.length}</span>
-        <button
-          type="button"
+        <Button
+          kind="danger"
           onClick={() => { useQuickAgentStore.getState().clearCompleted(projectId); reportChromeFeature('completed_clear'); }}
-          className={`ml-auto ${linkClass}`}
+          className="ml-auto self-center"
         >
           Clear all
-        </button>
+        </Button>
       </div>
       <ul className="flex flex-col">
         {completed.map((c) => (

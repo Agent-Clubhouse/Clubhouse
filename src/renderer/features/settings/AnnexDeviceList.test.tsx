@@ -277,3 +277,15 @@ describe('AnnexDeviceList (#3067)', () => {
     });
   });
 });
+
+describe('AnnexDeviceList in a narrow page', () => {
+  it('moves the actions under the device instead of squeezing its status', () => {
+    render(<AnnexDeviceList devices={[device({ state: 'offline' })]} />);
+    expect(screen.getByTestId('annex-device-row')).toHaveClass('flex-wrap');
+    const actions = screen.getByTestId('annex-device-actions');
+    expect(actions).toHaveClass('flex-wrap', 'max-w-full');
+    expect(actions).not.toHaveClass('shrink-0');
+    expect([...actions.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Reconnect', 'Rename', 'Address', 'Remove']);
+    expect(actions.previousElementSibling).toHaveClass('min-w-[min(100%,300px)]');
+  });
+});

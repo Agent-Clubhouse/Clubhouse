@@ -21,7 +21,7 @@ import { RemoteHelpersSettingsView } from './RemoteHelpersSettingsView';
 import { Recovery } from './RemotePairingRecoveryPanel';
 import { RemotePluginMarketplaceDialog } from './RemotePluginMarketplaceDialog';
 import { describeRetention, RETENTION_LABELS } from './LoggingSettingsView';
-import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, SettingsSelectField, SettingsToggleField, settingsError } from './SettingsLayout';
+import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, SettingsSelectField, SettingsToggleField, settingsError, settingsPageWidth } from './SettingsLayout';
 import { remoteControlReason, remoteSurfaceReason } from './remoteCapabilityReasons';
 import { CatalogFields, CatalogPage, type RemotePageProps, Status, useHostSettings } from './remotePageParts';
 import { RemoteTelemetryExport } from './RemoteTelemetryExport';
@@ -245,9 +245,9 @@ export function RemoteAnnexSettingsView(page: RemotePageProps) {
 
 export function RemoteHelpersPage({ satelliteId, fingerprint, hostName }: RemotePageProps) {
   return (
-    <div className="h-full overflow-y-auto bg-ctp-base" data-testid="remote-helpers-page">
+    <div className="@container h-full overflow-y-auto bg-ctp-base" data-testid="remote-helpers-page">
       <RemoteHelpersSettingsView key={fingerprint} host={fingerprint} label={hostName} onDirty={() => {}} />
-      <div className="px-10 pb-20 max-w-[720px] -mt-12">
+      <div className={`${settingsPageWidth} pb-20 -mt-12`}>
         <RemoteHelperRequests satelliteId={satelliteId} />
       </div>
     </div>

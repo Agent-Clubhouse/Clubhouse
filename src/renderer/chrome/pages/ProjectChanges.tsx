@@ -17,6 +17,7 @@ import { agentDot, isMidTurn, StatusDot } from '../../features/agents/agent-stat
 import { useAgentStatuses } from '../../features/agents/agent-status-store';
 import { useAgentDetailsStore } from '../../features/agents/details/detailsStore';
 import { ChangesReview } from '../../features/agents/review/LazyChangesReview';
+import { Button } from '../../components/Button';
 import { useBranchChanges } from '../../features/agents/details/agentDetailsHelpers';
 
 /** Agents with their own worktree: the ones that have a branch to compare. */
@@ -54,17 +55,20 @@ function useTurnKey(agents: Agent[]): string {
   }).join('|');
 }
 
+/** A branch as last read. `unread` says the read itself failed, which is not the same as "not a git repository". */
+type BranchRead = BranchChanges & { unread?: true };
+
 /**
  * Each agent's branch against main, re-read when `refreshKey` changes or an
  * agent's turn ends, at most BRANCH_READ_CONCURRENCY at a time. Agents that
  * are gone drop out, so their files no longer count as overlaps.
  */
-function useAgentBranches(agents: Agent[], refreshKey: unknown): Record<string, BranchChanges | null> {
-  const [retained, setRetained] = useState<{ key: string; value: Record<string, BranchChanges | null> }>({ key: '', value: {} });
+function useAgentBranches(agents: Agent[], refreshKey: unknown): Record<string, BranchRead | null> {
+  const [retained, setRetained] = useState<{ key: string; value: Record<string, BranchRead | null> }>({ key: '', value: {} });
   const key = JSON.stringify(agents.map((a) => [a.projectId, a.id, a.worktreePath]));
   const turnKey = useTurnKey(agents);
   useEffect(() => {
-    const setById = (update: (s: Record<string, BranchChanges | null>) => Record<string, BranchChanges | null>) => setRetained((s) => ({ key, value: update(s.key === key ? s.value : {}) }));
+    const setById = (update: (s: Record<string, BranchRead | null>) => Record<string, BranchRead | null>) => setRetained((s) => ({ key, value: update(s.key === key ? s.value : {}) }));
     let cancelled = false;
     void runLimited(agents.filter((a) => a.worktreePath).map((a) => async () => {
       if (cancelled) return;
@@ -73,7 +77,7 @@ function useAgentBranches(agents: Agent[], refreshKey: unknown): Record<string, 
         if (!cancelled) setById((s) => ({ ...s, [a.id]: r }));
       } catch {
         // telemetry-exempt: that agent's row says its branch couldn't be read.
-        if (!cancelled) setById((s) => ({ ...s, [a.id]: { available: false, files: [] } }));
+        if (!cancelled) setById((s) => ({ ...s, [a.id]: { available: false, files: [], unread: true } }));
       }
     }));
     return () => { cancelled = true; };
@@ -98,8 +102,9 @@ export function overlaps(branches: Record<string, BranchChanges | null>, names: 
   return out;
 }
 
-function branchLine(b: BranchChanges | null | undefined): string {
+function branchLine(b: BranchRead | null | undefined): string {
   if (!b) return 'Reading…';
+  if (b.unread) return 'couldn’t read this branch';
   if (!b.available) return 'not a git repository';
   if (b.noBase) return 'no main branch to compare with';
   const parts: string[] = [];
@@ -133,25 +138,32 @@ export function AgentBranches({ project, refreshKey }: { project: Project; refre
         const warning = clash?.length
           ? `${clash[0].path.split('/').pop()} also changed by ${clash[0].others.join(', ')}${clash.length > 1 ? ` and ${clash.length - 1} more` : ''}`
           : null;
+        // Known, compared with main, and nothing in it: there is nothing for Review to open.
+        const nothingToReview = !!b?.available && !b.noBase && b.files.length === 0 && !b.ahead && !b.uncommitted;
         return (
-          <div key={a.id} className="flex items-center gap-2.5 min-h-[46px] px-4 mx-2 rounded-md hover:bg-surface-0" data-testid="project-agent-branch" data-agent-id={a.id}>
+          <div key={a.id} className="flex flex-wrap items-center gap-x-2.5 min-h-[46px] px-4 mx-2 rounded-md hover:bg-surface-0" data-testid="project-agent-branch" data-agent-id={a.id}>
             <StatusDot dot={agentDot(a, detailed[a.id])} />
             <AgentAvatar agent={a} size="2xs" />
-            <div className="min-w-0 flex-1 py-1.5">
-              <div className="flex items-center gap-2.5 min-w-0 text-[13px]">
-                <span className="font-medium text-ctp-text">{a.name}</span>
-                <span className="font-mono text-[11.5px] text-ctp-overlay1 truncate">{b?.branch ?? a.branch ?? ''}</span>
+            <div className="min-w-[min(100%,180px)] flex-1 py-1.5">
+              <div className="flex flex-wrap items-baseline gap-x-2.5 min-w-0 text-[13px]">
+                <span className="max-w-full truncate font-medium text-ctp-text" title={a.name}>{a.name}</span>
+                <span className="min-w-0 max-w-full font-mono text-[11.5px] text-ctp-overlay1 truncate" title={b?.branch ?? a.branch}>{b?.branch ?? a.branch ?? ''}</span>
               </div>
-              <div className={`text-xs mt-0.5 truncate ${warning ? 'text-ctp-warning' : 'text-ctp-overlay1'}`} data-testid="project-agent-branch-note">
+              <div className={`text-xs mt-0.5 break-words ${warning ? 'text-ctp-warning' : 'text-ctp-overlay1'}`} data-testid="project-agent-branch-note">
                 {warning ?? branchLine(b)}
               </div>
             </div>
-            <span className="flex-shrink-0 text-xs text-ctp-overlay1 text-right">
-              {warning ? `${branchLine(b)} · ` : ''}{b?.files.length ?? 0} {b?.files.length === 1 ? 'file' : 'files'}
-            </span>
-            <button type="button" onClick={() => review(a)} className="flex-shrink-0 w-[60px] text-right text-xs text-ctp-accent hover:underline" data-testid="project-agent-review">
-              Review
-            </button>
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-x-2.5 gap-y-1 max-w-full pb-1">
+              {b?.available && (
+                <span className="text-xs text-ctp-overlay1 text-right" data-testid="project-agent-branch-files">
+                  {warning ? `${branchLine(b)} · ` : ''}{nothingToReview ? 'No changes' : `${b.files.length} ${b.files.length === 1 ? 'file' : 'files'}`}
+                </span>
+              )}
+              <Button onClick={() => review(a)} disabled={nothingToReview} aria-label={`Review ${a.name}`}
+                title={nothingToReview ? `${a.name}’s branch has no changes to review` : undefined} data-testid="project-agent-review">
+                Review
+              </Button>
+            </div>
           </div>
         );
       })}

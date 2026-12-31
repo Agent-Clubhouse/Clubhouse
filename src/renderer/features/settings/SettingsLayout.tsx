@@ -9,6 +9,15 @@ import { Toggle } from '../../components/Toggle';
  * Buttons use the shared `Button`.
  */
 
+/**
+ * How wide a settings page grows: rows, lists and tables use the pane, up to a
+ * width that still reads as one row on an ultrawide display.
+ */
+export const settingsPageWidth = 'max-w-[1040px] px-4 @min-[640px]:px-10';
+
+/** Prose keeps a comfortable line length however wide the page is. */
+export const settingsMeasure = 'max-w-[680px]';
+
 /** 28px text input, select or similar single-line control. */
 export const settingsInput =
   `h-7 px-2.5 rounded-md border border-surface-1 bg-ctp-crust ${textRole.control} placeholder:text-ctp-placeholder focus-ring disabled:opacity-50`;
@@ -43,12 +52,12 @@ export function SettingsPage({
   testId?: string;
 }) {
   return (
-    <div className={`h-full overflow-y-auto bg-ctp-base ${textRole.body}`} data-testid={testId}>
-      <div className="px-10 pt-7 pb-20 max-w-[720px]">
+    <div className={`@container h-full overflow-y-auto bg-ctp-base ${textRole.body}`} data-testid={testId}>
+      <div className={`${settingsPageWidth} pt-7 pb-20`}>
         <div className="flex flex-wrap items-start gap-3 mb-1.5">
           <div className="flex-auto basis-48 min-w-0">
             <h2 className={`wrap-anywhere ${textRole.pageTitle}`}>{title}</h2>
-            {description && <div className={`${textRole.help} mt-[3px]`}>{description}</div>}
+            {description && <div className={`${textRole.help} ${settingsMeasure} mt-[3px]`}>{description}</div>}
           </div>
           {actions && <div className="flex flex-wrap max-w-full items-center gap-1.5">{actions}</div>}
         </div>
@@ -106,7 +115,7 @@ export function SettingsField({
     >
       <div className="flex-1 min-w-0">
         <Label {...(htmlFor ? { htmlFor } : {})} className={`block ${textRole.label}`}>{label}</Label>
-        {help && <div className={`${textRole.help} mt-px`}>{help}</div>}
+        {help && <div className={`${textRole.help} ${settingsMeasure} mt-px`}>{help}</div>}
       </div>
       {children != null && <div className="flex-shrink-0 flex items-center gap-2">{children}</div>}
     </div>

@@ -169,7 +169,7 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
       {projectPath && <AgentConfigRecoveryNotice projectId={agent.projectId} projectPath={projectPath} />}
 
       <div className={`@container flex-[2] min-h-0 overflow-y-auto ${textRole.body}`}>
-        <div className={`${page === 'instructions' || page === 'preview' ? 'max-w-[1200px]' : 'max-w-[720px]'} px-4 @min-[700px]:px-10 pt-7 pb-10`}>
+        <div className={`${page === 'instructions' || page === 'preview' ? 'max-w-[1200px]' : 'max-w-[1040px]'} px-4 @min-[700px]:px-10 pt-7 pb-10`}>
           {runningLine}
           {body}
           {page === 'general' && <CliConfigScopesSection projectPath={projectPath} agentId={agent.id} refreshKey={refreshKey} />}

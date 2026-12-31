@@ -83,6 +83,7 @@ export function FieldLabel({ htmlFor, children }: { htmlFor?: string; children: 
   return <label htmlFor={htmlFor} className="block text-xs text-ctp-overlay1 mb-1">{children}</label>;
 }
 
+/** Full width: size it with a box around it, because a width class here would lose to `w-full`. */
 export const FIELD = 'w-full px-2 text-xs bg-ctp-base border border-surface-1 rounded-md text-ctp-text placeholder:text-ctp-placeholder focus-ring';
 
 /* ---------- Reviewed board changes on another computer (#3999) ---------- */
@@ -237,14 +238,16 @@ export function RetentionSettings({ groupProjectId, disabledReason = null, remot
 
   const limit = (value: number, setValue: (value: number) => void, unit: string) => (
     <label className="flex items-center gap-1.5 text-xs text-ctp-subtext1">
-      <input
-        type="number"
-        min={1}
-        value={value}
-        disabled={!!disabledReason}
-        onChange={(e) => { setValue(Math.max(1, parseInt(e.target.value) || 1)); setConfirmTrim(false); }}
-        className={`${FIELD} h-7 w-20`}
-      />
+      <span className="w-20 flex-shrink-0">
+        <input
+          type="number"
+          min={1}
+          value={value}
+          disabled={!!disabledReason}
+          onChange={(e) => { setValue(Math.max(1, parseInt(e.target.value) || 1)); setConfirmTrim(false); }}
+          className={`${FIELD} h-7`}
+        />
+      </span>
       {unit}
     </label>
   );

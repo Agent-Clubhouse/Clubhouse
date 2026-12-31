@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { deferred } from '../../../../../test/deferred';
 import type { BranchChanges } from '../../../../shared/git-branch';
 import { ChangesReview, startsCollapsed } from './ChangesReview';
 
@@ -224,5 +225,64 @@ describe('startsCollapsed', () => {
     expect(startsCollapsed({ path: 'img.png', additions: 0, deletions: 0, binary: true })).toBe(true);
     expect(startsCollapsed({ path: 'dist/app.js', additions: 1, deletions: 0, binary: false })).toBe(true);
     expect(startsCollapsed({ path: 'yarn.lock', additions: 1, deletions: 0, binary: false })).toBe(true);
+  });
+});
+
+describe('ChangesReview before its reads finish', () => {
+  const never = () => new Promise<never>(() => {});
+  const falseClaims = /Nothing uncommitted|No commits since|0 commits|0 files|No pull request yet|no remote|Nothing changed on this branch/;
+
+  it('claims nothing is empty while everything is still being read', () => {
+    git.info = vi.fn(never); git.branchLog = vi.fn(never); git.pullRequestInfo = vi.fn(never);
+    renderReview({ branch: null });
+    const review = screen.getByTestId('changes-review');
+    expect(review).not.toHaveTextContent(falseClaims);
+    expect(review).toHaveTextContent('Reading uncommitted changes…');
+    expect(screen.getByTestId('review-ahead')).toHaveTextContent('Reading commits…');
+    expect(screen.getByTestId('review-pr-status')).toHaveTextContent('Checking the remote and pull request…');
+    expect(screen.getByText('Uncommitted', { selector: 'span' }).parentElement).toHaveTextContent(/^Uncommitted$/);
+  });
+
+  it('claims nothing is uncommitted in the project root until git status is in', async () => {
+    const status = deferred<Awaited<ReturnType<typeof git.info>>>();
+    const clean = { ...await git.info('/w'), status: [] as never[] };
+    git.info = vi.fn(() => status.promise);
+    renderReview({ branch: null, root: { aside: <p>branches</p> } });
+    expect(screen.queryByText('Nothing uncommitted.')).toBeNull();
+    status.resolve(clean);
+    expect(await screen.findByText('Nothing uncommitted.')).toBeInTheDocument();
+  });
+
+  it('says each part is empty once its read confirms it', async () => {
+    const clean = { ...await git.info('/w'), status: [] as never[] };
+    git.info = vi.fn(async () => clean); git.branchLog = vi.fn(async () => []);
+    git.pullRequestInfo = vi.fn(async () => ({ available: true, branch: 'agent/work', hasRemote: false }));
+    renderReview({ branch: { ...branch, files: [], ahead: 0 } });
+    expect(await screen.findByText('Nothing uncommitted.')).toBeInTheDocument();
+    expect(await screen.findByText('No commits since it left main.')).toBeInTheDocument();
+    expect(await screen.findByText('no remote')).toBeInTheDocument();
+    expect(screen.getByText('0 files')).toBeInTheDocument();
+    expect(screen.getByText('Nothing changed on this branch since it left main.')).toBeInTheDocument();
+  });
+
+  it('says a failed read failed rather than reading for ever or claiming none', async () => {
+    git.branchLog = vi.fn(async () => { throw new Error('timeout'); });
+    git.pullRequestInfo = vi.fn(async () => { throw new Error('timeout'); });
+    renderReview();
+    expect(await screen.findByText('Couldn’t read this branch’s commits.')).toBeInTheDocument();
+    expect(screen.getByTestId('review-pr-status')).toHaveTextContent('Couldn’t check the remote or pull request.');
+    expect(screen.queryByText(/No commits since|no remote/)).toBeNull();
+  });
+
+  it('has one pane at a time to pick when narrow, and opens the files for a picked commit', async () => {
+    renderReview();
+    expect(screen.getByTestId('review-pane-list')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(await screen.findByTestId('review-commit-row'));
+    expect(screen.getByTestId('review-pane-files')).toHaveAttribute('aria-pressed', 'true');
+    // Hidden only below the container breakpoint; side by side above it.
+    expect(screen.getByTestId('review-list-pane')).toHaveClass('hidden', '@min-[660px]:flex');
+    expect(screen.getByTestId('review-files-pane')).toHaveClass('flex');
+    fireEvent.click(screen.getByTestId('review-pane-list'));
+    expect(screen.getByTestId('review-files-pane')).toHaveClass('hidden', '@min-[660px]:flex');
   });
 });

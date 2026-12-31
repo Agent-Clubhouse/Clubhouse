@@ -9,7 +9,7 @@ import { textRole } from '../../../components/typography';
 export function DetailsCard({ id, title, summary, open, onToggle, action, children }: {
   id: string;
   title: string;
-  /** The answer on one line, shown open or closed ("6 files +94 −51"). */
+  /** The answer, shown whole open or closed ("6 files +94 −51"). */
   summary?: ReactNode;
   open: boolean;
   onToggle: () => void;
@@ -27,7 +27,7 @@ export function DetailsCard({ id, title, summary, open, onToggle, action, childr
       onClick={onToggle}
       aria-expanded={open}
       aria-controls={bodyId}
-      className={`${action ? 'flex-1 min-w-0' : 'w-[calc(100%-8px)] mx-1'} h-[30px] flex items-center gap-[7px] px-2.5 rounded-md text-left hover:bg-surface-0`}
+      className={`${action ? 'flex-1 min-w-0' : 'w-[calc(100%-8px)] mx-1'} min-h-[30px] flex flex-wrap items-center gap-x-[7px] px-2.5 py-1 rounded-md text-left hover:bg-surface-0`}
       data-testid={`details-card-${id}-toggle`}
     >
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-shrink-0 text-ctp-overlay0">
@@ -35,7 +35,7 @@ export function DetailsCard({ id, title, summary, open, onToggle, action, childr
       </svg>
       <span className={`${textRole.sectionTitle} whitespace-nowrap`}>{title}</span>
       {summary !== undefined && summary !== '' && (
-        <span className={`min-w-0 truncate ${textRole.help}`} title={typeof summary === 'string' ? summary : undefined} data-testid={`details-card-${id}-summary`}>{summary}</span>
+        <span className={`min-w-0 max-w-full break-words ${textRole.help}`} data-testid={`details-card-${id}-summary`}>{summary}</span>
       )}
     </button>
   );

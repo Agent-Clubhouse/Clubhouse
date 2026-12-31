@@ -1,7 +1,7 @@
 import { RepositoryImports } from '../projects/RepositoryImports';
 import { useCallback } from 'react';
 import { useAgentStore } from '../../stores/agentStore';
-import { useChromeStore } from '../../chrome/chromeStore';
+import { sidebarHidden, useChromeStore } from '../../chrome/chromeStore';
 import { PermissionViolationBanner } from '../plugins/PermissionViolationBanner';
 import { PluginUpdateBanner } from '../plugins/PluginUpdateBanner';
 import { UpdateBanner } from './UpdateBanner';
@@ -42,6 +42,6 @@ export function AppNotices({ variant }: { variant: 'bar' | 'card' }) {
 
 /** The new chrome's fallback strip: the notices as bars while the sidebar (and its card) is collapsed. */
 export function CollapsedSidebarNotices() {
-  const collapsed = useChromeStore((s) => s.sidebarCollapsed);
+  const collapsed = useChromeStore(sidebarHidden);
   return collapsed ? <AppNotices variant="bar" /> : null;
 }

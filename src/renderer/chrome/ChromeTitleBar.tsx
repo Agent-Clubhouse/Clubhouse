@@ -6,7 +6,7 @@ import { useUIStore } from '../stores/uiStore';
 import { useAgentStore } from '../stores/agentStore';
 import { useAgentSettingsTarget } from '../features/agents/agentSettingsPages';
 import { usePluginStore } from '../plugins/plugin-store';
-import { useChromeStore } from './chromeStore';
+import { sidebarHidden, useChromeStore } from './chromeStore';
 import { panelScopeKey, toggleActiveAgentPanel, useAgentPanelStore } from './agentPanelStore';
 import { reportChromeFeature } from './telemetry';
 import { titleBarPadding } from './titlebar/platform';
@@ -85,7 +85,7 @@ function useBreadcrumb(projectLabel: string | undefined): { parent?: string; mid
 
 export function ChromeTitleBar() {
   const explorerTab = useUIStore((s) => s.explorerTab);
-  const sidebarCollapsed = useChromeStore((s) => s.sidebarCollapsed);
+  const sidebarCollapsed = useChromeStore(sidebarHidden);
   const toggleSidebar = useChromeStore((s) => s.toggleSidebar);
   const activeProjectId = useProjectStore(s => s.activeProjectId);
   const activeProject = useProjectStore(s => s.projects.find(project => project.id === activeProjectId));

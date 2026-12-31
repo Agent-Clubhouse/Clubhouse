@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, fireEvent, act } from '@testing-library/react';
-import { ResizableSidebar, RAIL_WIDTH, DEFAULT_MIN_WIDTH, DEFAULT_MAX_WIDTH } from './ResizableSidebar';
+import { ResizableSidebar, RAIL_WIDTH, DEFAULT_MIN_WIDTH, DEFAULT_MAX_WIDTH, MIN_CONTENT_WIDTH } from './ResizableSidebar';
 
 describe('ResizableSidebar', () => {
   beforeEach(() => {
@@ -227,5 +227,27 @@ describe('ResizableSidebar', () => {
     fireEvent.mouseEnter(railInner);
 
     expect(getByTestId('resizable-sidebar-overlay').className).toContain('bg-ctp-mantle/30');
+  });
+});
+
+describe('ResizableSidebar without room for both panes', () => {
+  const row = (px: number) => vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(px);
+  const ui = () => render(<div><ResizableSidebar defaultWidth={180}><p>tree</p></ResizableSidebar><div>content</div></div>);
+
+  it('becomes a rail that opens over the content and closes again', () => {
+    row(300);
+    const { getByTestId, queryByText, getByRole } = ui();
+    expect(getByTestId('resizable-sidebar-rail')).toBeInTheDocument();
+    expect(queryByText('tree')).toBeNull();
+    fireEvent.click(getByRole('button', { name: 'Expand sidebar' }));
+    expect(getByTestId('resizable-sidebar-overlay')).toHaveTextContent('tree');
+    fireEvent.click(getByRole('button', { name: 'Expand sidebar' }));
+    expect(queryByText('tree')).toBeNull();
+  });
+
+  it('narrows to leave the content its minimum', () => {
+    row(400);
+    const { getByTestId } = ui();
+    expect(getByTestId('resizable-sidebar').style.width).toBe(`${400 - MIN_CONTENT_WIDTH}px`);
   });
 });

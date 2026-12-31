@@ -73,3 +73,27 @@ describe('remote scope consent mirrors the local editor', () => {
     expect(screen.queryByRole('button', { name: /Apply/ })).toBeNull();
   });
 });
+describe('scope options that are loading or could not be read', () => {
+  const checking = /Checking whether network reach is available/;
+  const failed = 'Could not read scope options from the other computer.';
+  it('says it is checking while the read is out, then only that it failed', async () => {
+    let refuse!: (error: Error) => void;
+    vi.mocked(api().remoteScopeApplyRead).mockImplementation(() => new Promise((_resolve, reject) => { refuse = reject; }));
+    render(<RemoteGroupProjectScopeApply project={project} host="host" />);
+    expect(screen.getByText(checking)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+    await act(async () => { refuse(new Error('offline')); });
+    expect(screen.getByRole('alert')).toHaveTextContent(failed);
+    expect(screen.queryByText(checking)).toBeNull();
+    expect(screen.getByLabelText('Network')).toBeDisabled();
+  });
+  it('checks again for another host, dropping the earlier failure', async () => {
+    vi.mocked(api().remoteScopeApplyRead).mockRejectedValueOnce(new Error('offline'));
+    const view = render(<RemoteGroupProjectScopeApply project={project} host="host" />);
+    await screen.findByText(failed);
+    vi.mocked(api().remoteScopeApplyRead).mockImplementation(() => new Promise(() => {}));
+    view.rerender(<RemoteGroupProjectScopeApply project={project} host="other" />);
+    expect(screen.getByText(checking)).toBeInTheDocument();
+    expect(screen.queryByText(failed)).toBeNull();
+  });
+});

@@ -67,20 +67,20 @@ function ActionRow({ action, onOpen }: { action: ActionView; onOpen: () => void 
   const project = projectId ? names.project(projectId) : undefined;
   const attention = !action.enabled ? action.offReason : action.problem;
   return (
-    <li className="flex items-start gap-3 py-2.5 border-t border-surface-0" data-testid="action-row">
+    <li className="flex flex-wrap items-start gap-x-3 gap-y-1 py-2.5 border-t border-surface-0" data-testid="action-row">
       <Toggle className="mt-0.5" checked={action.enabled} aria-label={action.name}
         // Keep remote host toggle failures inline-only pending remote telemetry consent clarification.
         onChange={(on) => void change(host ? null : 'action_toggle', () => api.setEnabled(action.id, on, action))} />
-      <button type="button" className="flex-1 min-w-0 text-left cursor-pointer group" onClick={onOpen}>
-        <div className="flex items-baseline gap-2">
-          <span className="text-[13px] text-ctp-text truncate group-hover:underline">{action.name}</span>
+      <button type="button" className="flex-1 min-w-[min(100%,220px)] text-left cursor-pointer group" onClick={onOpen}>
+        <div className="flex flex-wrap items-baseline gap-x-2">
+          <span className="min-w-0 text-[13px] text-ctp-text break-words group-hover:underline">{action.name}</span>
           {project && <span className="text-xs text-ctp-overlay1 flex-shrink-0">{project}</span>}
         </div>
-        {attention && <div className="text-xs text-ctp-subtext1 truncate" data-testid="action-row-reason">{attention}</div>}
-        <div className="text-xs text-ctp-overlay1 truncate">{describeAction(action, names)}</div>
+        {attention && <div className="text-xs text-ctp-subtext1 break-words" data-testid="action-row-reason">{attention}</div>}
+        <div className="text-xs text-ctp-overlay1 break-words">{describeAction(action, names)}</div>
         {error && <div role="alert" className={settingsError}>{error}</div>}
       </button>
-      <div className="flex-shrink-0 text-right text-xs w-36">
+      <div className="flex-shrink-0 ml-auto text-right text-xs max-w-full">
         <div className="text-ctp-subtext1 truncate">{ownerLabel(action.owner, names)}</div>
         {action.lastRun
           ? (

@@ -18,7 +18,7 @@ import { FilePreviewHost } from '../components/LazyFilePreviewHost';
 import { useFilePreviewStore } from '../stores/filePreviewStore';
 import { useAgentPanelScope } from './agentPanelScope';
 import { coreAppViewFor } from './coreAppViews';
-import { useChromeStore, syncProjectScopeWithActiveAgent, syncProjectActivityWithAgents, syncCollapsedAgentsWithAgents } from './chromeStore';
+import { useChromeStore, syncProjectScopeWithActiveAgent, syncProjectActivityWithAgents, syncCollapsedAgentsWithAgents, NARROW_WINDOW_PX, sidebarHidden } from './chromeStore';
 import { useSidebarMode, type SidebarMode } from './listTabs';
 import { useChromeScope } from './scope';
 import { hostOf } from './hosts';
@@ -95,6 +95,33 @@ function useShowsStartPage(projectId: string | null): boolean {
   return explorerTab === 'agents' && scope === 'project' && !selectedCompletedId;
 }
 
+/**
+ * Follows the window's width. In a narrow window the sidebar opens over the
+ * content and closes once something is picked from it. Opening Settings or Help
+ * keeps it open, since their page lists live there.
+ */
+function useNarrowSidebar(): boolean {
+  const narrow = useChromeStore((s) => s.narrowWindow);
+  const tab = useUIStore((s) => s.explorerTab);
+  const picked = useUIStore((s) => `${s.explorerTab}|${s.settingsSubPage}|${s.settingsContext}|${s.dispatcherOpen}`);
+  const activeAgentId = useAgentStore((s) => s.activeAgentId);
+  const activeProjectId = useProjectStore((s) => s.activeProjectId);
+  const newAgent = useChromeStore((s) => s.newAgent);
+  useLayoutEffect(() => {
+    const measure = () => useChromeStore.getState().setNarrowWindow(window.innerWidth > 0 && window.innerWidth < NARROW_WINDOW_PX);
+    measure();
+    window.addEventListener('resize', measure);
+    return () => { window.removeEventListener('resize', measure); useChromeStore.getState().setNarrowWindow(false); };
+  }, []);
+  const lastTab = useRef(tab);
+  useEffect(() => {
+    const opensNavigator = lastTab.current !== tab && (tab === 'settings' || tab === 'help');
+    lastTab.current = tab;
+    if (!opensNavigator) useChromeStore.getState().closeNarrowSidebar();
+  }, [tab, picked, activeAgentId, activeProjectId, newAgent]);
+  return narrow;
+}
+
 export function ChromeBody() {
   const previewOpen = useFilePreviewStore(s => s.target !== null);
   const panelScope = useAgentPanelScope();
@@ -111,9 +138,10 @@ export function ChromeBody() {
   useLayoutEffect(() => useUIStore.getState().normalizeChromeTabs(), [explorerTab, previousExplorerTab, canvasNavigation, canvasNavigationProjectId, activeProjectId, plugins]);
   const activeHostId = useUIStore((s) => s.activeHostId);
   const sidebarWidth = useChromeStore((s) => s.sidebarWidth);
-  const sidebarCollapsed = useChromeStore((s) => s.sidebarCollapsed);
+  const sidebarCollapsed = useChromeStore(sidebarHidden);
   const resizeSidebar = useChromeStore((s) => s.resizeSidebar);
   const toggleSidebar = useChromeStore((s) => s.toggleSidebar);
+  const narrowWindow = useNarrowSidebar();
   const newAgent = useChromeStore((s) => s.newAgent);
   const activeAgentId = useAgentStore((s) => s.activeAgentId);
   const dispatcherOpen = useUIStore((s) => s.dispatcherOpen);
@@ -250,21 +278,26 @@ export function ChromeBody() {
 
 
   return (
-    <div className="flex-1 min-w-0 min-h-0 flex flex-row" data-testid="chrome-body">
+    <div className="relative flex-1 min-w-0 min-h-0 flex flex-row" data-testid="chrome-body">
       {/* Here, not in the sidebar, so they open with the sidebar hidden (From a template… on the New agent page). */}
       <ChromeAgentDialogs />
       {/* The window's voice call and its pill (#5158): above the routed views, so opening another one never ends it. */}
       <VoiceCallShell />
+      {!sidebarCollapsed && narrowWindow && (
+        <button type="button" tabIndex={-1} aria-label="Hide sidebar" data-testid="chrome-sidebar-backdrop"
+          className="absolute inset-0 z-dropdown-backdrop bg-ctp-crust/60 cursor-default" onClick={() => useChromeStore.getState().closeNarrowSidebar()} />
+      )}
       {!sidebarCollapsed && (
-        <div style={{ width: sidebarWidth }} className="flex-shrink-0 min-h-0">
+        <div style={{ width: sidebarWidth }} data-testid="chrome-sidebar-slot" data-overlay={narrowWindow || undefined}
+          className={narrowWindow ? 'absolute inset-y-0 left-0 z-dropdown max-w-[85%] bg-ctp-mantle border-r border-surface-1 shadow-xl' : 'flex-shrink-0 min-h-0'}>
           <ChromeSidebar />
         </div>
       )}
-      <ResizeDivider
+      {!narrowWindow && <ResizeDivider
         onResize={resizeSidebar}
         onToggleCollapse={toggleSidebar}
         collapsed={sidebarCollapsed}
-      />
+      />}
       <div className="flex-1 min-w-0 min-h-0 bg-ctp-base">
         <AgentPanelShell scope={panelScope} preview={<FilePreviewHost />} previewOpen={previewOpen}>{content}</AgentPanelShell>
       </div>

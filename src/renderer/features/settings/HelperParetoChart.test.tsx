@@ -101,6 +101,8 @@ describe('HelperParetoChart (#6101)', () => {
     expect(screen.getByText('Approximate USD / task (linear)')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Log' }));
     expect(screen.getByRole('button', { name: 'Log' })).toHaveAttribute('aria-pressed', 'true');
+    // A selected view is not the page's main action.
+    for (const name of ['Log', 'Linear']) expect(screen.getByRole('button', { name }).className).not.toMatch(/bg-ctp-accent/);
     fireEvent.change(select, { target: { value: 'terminal-bench-4.1' } });
     expect(select).toHaveValue('terminal-bench-4.1');
     expect(screen.getByRole('region', { name: 'Helper preset Pareto plot' })).toHaveTextContent('No visible tiers');
