@@ -111,6 +111,41 @@ describe('Copilot SDK callback wiring with fake transport', () => {
     expect(session.hasExited!()).toBe(true);
   });
 
+  it('acknowledges input only when its own user.message shows the agent read it, not when the SDK takes it', async () => {
+    const answers: Array<(messageId: string) => void> = [];
+    const send = vi.fn(() => new Promise<string>(resolve => { answers.push(resolve); }));
+    fake.create.mockImplementationOnce(async (config) => { fake.configs.push(config); return { ...sdkSession(), send }; });
+    const session = await new CopilotSdkChatDriver().start({ agentId: 'fixture', provider: 'copilot-cli', cwd: '/synthetic', binaryPath: 'installed-copilot', level: 'ask' });
+    const read = (messageId: string, delivery: 'idle' | 'steering' | 'queued', agentId?: string) => fake.configs[0].events.onEvent({
+      type: 'user.message', data: { content: 'go', messageId, delivery }, ...(agentId && { agentId }) });
+    const post = async (delivery: 'prompt' | 'steer' | 'queued') => {
+      const onAcknowledged = vi.fn(), count = send.mock.calls.length;
+      const taken = session.send([{ type: 'text', text: 'go' }], delivery, undefined, { onAcknowledged });
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(count + 1));
+      return { onAcknowledged, answer: async (messageId: string) => { answers[count](messageId); await taken; } };
+    };
+    const idle = await post('prompt');
+    await idle.answer('m1');
+    read('someone-else', 'idle'); read('m1', 'idle', 'subagent');
+    expect(idle.onAcknowledged).not.toHaveBeenCalled();
+    read('m1', 'idle');
+    expect(idle.onAcknowledged).toHaveBeenCalledOnce();
+
+    // The event can come before the send is answered with the id.
+    const steer = await post('steer');
+    read('m2', 'steering');
+    expect(steer.onAcknowledged).not.toHaveBeenCalled();
+    await steer.answer('m2');
+    expect(steer.onAcknowledged).toHaveBeenCalledOnce();
+
+    const queued = await post('queued');
+    await queued.answer('m3');
+    expect(queued.onAcknowledged).not.toHaveBeenCalled();
+    read('m3', 'queued');
+    expect(queued.onAcknowledged).toHaveBeenCalledOnce();
+    await session.close();
+  });
+
   it('refuses scoped input after command preparation without fencing later local input', async () => {
     const send = vi.fn(async () => 'message-1');
     fake.create.mockResolvedValueOnce({ ...sdkSession(), send });

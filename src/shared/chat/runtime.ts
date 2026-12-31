@@ -69,6 +69,12 @@ export interface RuntimeActionQueue {
   onSettled?: (delivery: ActionQueueSettlement, meta?: ActionQueueSettlementMeta) => void | Promise<void>;
 }
 
+/**
+ * What became of one message. 'confirmed': the provider acknowledged this very message.
+ * 'unconfirmed': it may have arrived, with nothing to prove it. 'not_sent': it never went out.
+ */
+export type MessageReceipt = 'confirmed' | 'unconfirmed' | 'not_sent';
+
 export interface RuntimeSendOptions {
   source: MessageSource;
   /** Main-only scoped wake fence, checked before input/queue acceptance; never retained by an accepted queue item. */
@@ -93,6 +99,12 @@ export interface RuntimeSendOptions {
   taskId?: string;
   /** Who sent the message and its text without routing, for chat to show. Never reaches the agent. */
   routed?: RoutedMessagePart[];
+  /**
+   * Called with what became of the message, possibly before it resolves and long after for a
+   * queued one. 'unconfirmed' can still be followed by 'confirmed'. A rejected
+   * send reports 'unconfirmed' when the provider may have the message, and otherwise nothing.
+   */
+  onReceipt?: (receipt: MessageReceipt) => void;
   /** Action-owned client queue controls and a receipt for its eventual delivery or loss. */
   actionQueue?: RuntimeActionQueue;
   /**
@@ -292,6 +304,8 @@ export interface AgentRuntime {
    * current turn when no id is given. Read-only; chat runtimes keep the last few turns.
    */
   getTurnInputs?(turnId?: string): readonly TurnInput[];
+  /** Follow the receipt of the message this runtime was started with. False when it was not started with `content`. */
+  followMission?(content: string, onReceipt: (receipt: MessageReceipt) => void): boolean;
   /** The sources of the messages the running turn carries; empty between turns or when unknown. */
   getCurrentTurnSources?(): ReadonlySet<MessageSource>;
   /** Freeze client-queue enqueues and drains across stop preservation so queued work is neither lost nor double-replayed (#4765). */
@@ -573,6 +587,12 @@ export interface ChatDriverSendOptions {
    * stdin write, SDK queue push, or RPC send). Never called on pre-write refusal.
    */
   onHandoffEntered?: () => void;
+  /**
+   * Invoked once the provider showed that the agent read this very input. Never for a local write, or for
+   * the provider taking or queueing it. A driver that lists consumed inputs instead (onTurnInputReceipt)
+   * doesn't call it.
+   */
+  onAcknowledged?: () => void;
   /**
    * Invoked when the driver handled the input purely locally without writing
    * anything to the provider (e.g. Copilot hidden/busy slash commands).

@@ -423,6 +423,27 @@ describe('CodexChatDriver', () => {
     expect(server.requests('turn/start')).toHaveLength(2);
   });
 
+  it('acknowledges a prompt or a steer only when Codex shows that very message, not when it takes it', async () => {
+    const { session } = await startSession();
+    const post = async (text: string, delivery: 'prompt' | 'steer', inputId: string) => {
+      const onAcknowledged = vi.fn();
+      expect(await session.send([{ type: 'text', text }], delivery, undefined, { inputId, onAcknowledged })).toBe(delivery);
+      return onAcknowledged;
+    };
+    const shown = (clientId: string | null, threadId: string = fx.THREAD_ID) => server.send({ method: 'item/started', params: {
+      threadId, turnId: fx.TURN_ID, startedAtMs: 1, item: { type: 'userMessage', id: 'item', clientId, content: [] } } });
+    const prompt = await post('first', 'prompt', 'input-1');
+    const steer = await post('more', 'steer', 'input-2');
+    expect(server.requests('turn/start')[0].params).toMatchObject({ clientUserMessageId: 'input-1' });
+    expect(server.requests('turn/steer')[0].params).toMatchObject({ clientUserMessageId: 'input-2' });
+    shown(null); shown('input-2', 'another-thread'); shown('input-1');
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+    expect(steer).not.toHaveBeenCalled();
+    shown('input-2');
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+    expect(prompt).toHaveBeenCalledOnce();
+  });
+
   it('reports a completed native operation when completion precedes the RPC reply', async () => {
     useServer({ 'turn/start': () => {
       server.send({ method: 'turn/completed', params: { threadId: fx.THREAD_ID, turn: { ...fx.turnStartResult.turn, status: 'completed' } } });

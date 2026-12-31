@@ -107,7 +107,7 @@ function cwdForms(cwd: string): Set<string> {
   return forms;
 }
 
-function sameCwd(recorded: string | undefined, forms: Set<string>): boolean {
+export function sameCwd(recorded: string | undefined, forms: ReadonlySet<string>): boolean {
   return !!recorded && forms.has(cwdKey(recorded));
 }
 
@@ -117,8 +117,8 @@ interface SessionDir {
   mtimeMs: number;
 }
 
-/** Session directories in the store with their mtimes, newest first. [] when there is no store. */
-async function sessionDirs(stateDir: string): Promise<SessionDir[]> {
+/** Session directories in the store, newest first, by their own mtime or that of `file` in them. [] when there is no store. */
+async function sessionDirs(stateDir: string, file = ''): Promise<SessionDir[]> {
   let entries: fs.Dirent[];
   try {
     entries = await fsp.readdir(stateDir, { withFileTypes: true });
@@ -132,9 +132,9 @@ async function sessionDirs(stateDir: string): Promise<SessionDir[]> {
     const batch = await Promise.all(names.slice(i, i + STAT_BATCH).map(async (name) => {
       const dir = path.join(stateDir, name);
       try {
-        return { name, dir, mtimeMs: (await fsp.stat(dir)).mtimeMs };
+        return { name, dir, mtimeMs: (await fsp.stat(path.join(dir, file))).mtimeMs };
       } catch {
-        // telemetry-exempt: removed while listing
+        // telemetry-exempt: removed while listing, or without that file
         return null;
       }
     }));
@@ -235,6 +235,16 @@ export async function findCopilotRunSession(
   }
   started.sort((a, b) => a.at - b.at);
   return started[0]?.id ?? null;
+}
+
+/** The transcripts of sessions recorded for one of these paths that were written since then (epoch ms), a resumed one's included. */
+export async function copilotSessionFilesSince(stateDir: string, folders: ReadonlySet<string>, since: number): Promise<string[]> {
+  const out: string[] = [];
+  for (const { dir, mtimeMs } of await sessionDirs(stateDir, 'events.jsonl')) {
+    if (mtimeMs < since) break;
+    if (sameCwd((await readWorkspace(dir))?.cwd, folders)) out.push(path.join(dir, 'events.jsonl'));
+  }
+  return out;
 }
 
 type Located = { kind: 'dir'; dir: string } | { kind: 'legacy' } | { kind: 'missing' } | { kind: 'unknown' };

@@ -22,6 +22,7 @@ import {
 } from '../../../shared/chat/runtime';
 import { AsyncQueue } from '../../orchestrators/adapters/async-queue';
 import { imageData, textAndImages, type ImageBlock } from '../message-input';
+import { UnreadInputs } from '../unread-inputs';
 import { copilotChildEnv } from './child-env';
 import { elicitationContent, elicitationQuestions } from './elicitation';
 import { CopilotLaunchError, launchCopilotServer, type CopilotServer } from './launch';
@@ -347,6 +348,8 @@ export class CopilotSdkChatSession implements ChatDriverSession {
   private readonly tools = new Map<string, { name: string; args: unknown; parent?: string; fromSubagent?: boolean }>();
   /** Subagent's `agentId` → the tool call that started it, which is its id in the contract. */
   private readonly agents = new Map<string, string>();
+  /** Sends by the message id the SDK gave them, until their user.message shows the agent read them. */
+  private readonly unread = new UnreadInputs();
   private sdk: CopilotSession | undefined;
   private level: PermissionLevel;
   /** What approving a plan returns to. */
@@ -737,14 +740,16 @@ export class CopilotSdkChatSession implements ChatDriverSession {
       // 'immediate' reaches the next model request of this run; 'enqueue' waits for it to finish.
       const actual: MessageDelivery = delivery === 'queued' ? 'queued' : 'steer';
       options?.onHandoffEntered?.();
-      await session.send({ prompt, ...attachments, mode: actual === 'queued' ? 'enqueue' : 'immediate' });
+      const messageId = await session.send({ prompt, ...attachments, mode: actual === 'queued' ? 'enqueue' : 'immediate' });
+      if (options?.onAcknowledged) this.unread.expect(messageId, options.onAcknowledged);
       return actual;
     }
     // Idle: whatever was asked, the message starts a turn.
     this.beginTurn('prompt');
     options?.onHandoffEntered?.();
     try {
-      await session.send({ prompt, ...attachments });
+      const messageId = await session.send({ prompt, ...attachments });
+      if (options?.onAcknowledged) this.unread.expect(messageId, options.onAcknowledged);
     } catch (err) {
       this.endTurn('error');
       throw err;
@@ -1345,6 +1350,8 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     if (TURN_OPENING_EVENTS.has(event.type) && !this.turnRunning) this.beginTurn('system');
     switch (event.type) {
       case 'user.message':
+        // Before the turn it may end below, so a queued message is never doubted for that turn's end.
+        if (!fromSubagent) this.unread.read(event.data.messageId);
         // A queued message starts here, with no idle in between: the run goes
         // idle once, after everything queued. Steers stay in the running turn.
         if (!fromSubagent && event.data.delivery === 'queued') {

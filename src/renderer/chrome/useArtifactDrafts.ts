@@ -16,7 +16,20 @@ export interface ArtifactDraftItem {
   body: AgentArtifactDraftBody;
   updatedAt: number;
   state: ArtifactDraftState;
+  /** An earlier send may have arrived. */
   uncertain: boolean;
+  /** Sent, with the agent's confirmation still to come. The host takes no edits until then. */
+  awaiting?: boolean;
+  /** The last send reached nobody new. */
+  notSent?: boolean;
+  /** Some recipients confirmed these very words. Sending again leaves them out. */
+  partly?: boolean;
+  /** Someone has, or may have, an earlier version, and these words are not known to have gone out since. */
+  edited?: boolean;
+  /** Who certainly didn't get what may have reached others. */
+  missed?: readonly string[];
+  /** The comment a new-comment draft was sent as. */
+  sentAs?: string;
   removeFailed: boolean;
   saveHint?: string;
   /** Changes when the body is replaced from outside the editor. */
@@ -78,6 +91,12 @@ interface Attempt { written: string; known: ReadonlySet<string | undefined>; anc
 
 const bodyOf = ({ text, picks, assignToDispatcher }: AgentArtifactDraftBody): AgentArtifactDraftBody =>
   ({ text, picks: picks.map(({ agentId, name, start }) => ({ agentId, name, start })), assignToDispatcher });
+/** What the host says about the last send. */
+const sendState = (row: AgentArtifactDraft) => ({ uncertain: !!row.deliveryUncertain, awaiting: !!row.awaiting, notSent: !!row.notSent,
+  partly: !!row.partly, edited: !!row.edited, missed: row.sent?.missed, sentAs: row.threadId ? undefined : row.sent?.threadId });
+/** Whether anything is known, or in doubt, about an earlier send. */
+export const wasSent = ({ awaiting, uncertain, notSent, partly, edited }: Partial<Pick<ArtifactDraftItem, 'awaiting' | 'uncertain' | 'notSent' | 'partly' | 'edited'>>) =>
+  !!(awaiting || uncertain || notSent || partly || edited);
 const serialize = (body: AgentArtifactDraftBody) => JSON.stringify(bodyOf(body));
 
 /** Take this before a preview. Null for a draft that was never saved. */
@@ -85,12 +104,21 @@ export function reviewedDraft({ id, revision, body }: ArtifactDraftItem): Review
   return id && revision ? { id, revision, body: bodyOf(body) } : null;
 }
 
-export function draftStatusLabel({ state, uncertain, afterSend }: Pick<ArtifactDraftItem, 'state' | 'uncertain' | 'afterSend'>): string {
+/** New comments whose send is not settled, by the pin they were sent as. */
+export function unsettledPins(drafts: readonly ArtifactDraftItem[]): ReadonlyMap<string, string> {
+  return new Map(drafts.flatMap(item => item.sentAs && wasSent(item) ? [[item.sentAs, draftStatusLabel(item)] as const] : []));
+}
+
+export function draftStatusLabel({ state, uncertain, awaiting, notSent, partly, edited, missed, afterSend }: Pick<ArtifactDraftItem, 'state' | 'uncertain' | 'awaiting' | 'notSent' | 'partly' | 'edited' | 'missed' | 'afterSend'>): string {
   if (state === 'conflict') return 'Changed elsewhere';
   if (state === 'gone') return afterSend ? 'Not saved' : 'Removed elsewhere';
   if (state === 'failed') return 'Not saved';
   if (state === 'unclear') return 'Not confirmed, check Drafts';
-  if (uncertain) return 'Check before sending';
+  if (awaiting) return 'Waiting for confirmation';
+  if (uncertain && !edited) return missed?.length ? 'Not sent to everyone' : 'Not confirmed';
+  if (partly) return 'Not sent to everyone';
+  if (notSent) return 'Not sent';
+  if (uncertain || edited) return 'Edited, not sent';
   return state === 'saving' ? 'Saving' : 'Unsent';
 }
 
@@ -171,7 +199,7 @@ export class ArtifactDraftStore {
       this.entries.delete(other.key);
     }
     Object.assign(entry, { id: draft.id, revision: draft.revision, anchor: draft.anchor, updatedAt: draft.updatedAt,
-      uncertain: !!draft.deliveryUncertain, saveHint: undefined, savedBody, theirs: undefined, attempt: undefined, state: 'saved', touched: ++this.clock });
+      ...sendState(draft), saveHint: undefined, savedBody, theirs: undefined, attempt: undefined, state: 'saved', touched: ++this.clock });
   }
 
   private replaceBody(entry: Entry, draft: AgentArtifactDraft) {
@@ -198,7 +226,7 @@ export class ArtifactDraftStore {
       if (!entry) {
         const key = `draft:${row.id}`;
         this.entries.set(key, { key, id: row.id, revision: row.revision, version: row.version, anchor: row.anchor, threadId: row.threadId,
-          body: bodyOf(row), savedBody: serialize(row), updatedAt: row.updatedAt, state: 'saved', uncertain: !!row.deliveryUncertain,
+          body: bodyOf(row), savedBody: serialize(row), updatedAt: row.updatedAt, state: 'saved', ...sendState(row),
           removeFailed: false, epoch: 0, touched: since });
         continue;
       }
@@ -207,13 +235,20 @@ export class ArtifactDraftStore {
       entry.afterSend = undefined;
       const clean = serialize(entry.body) === entry.savedBody;
       if (entry.revision === row.revision) {
-        entry.uncertain = !!row.deliveryUncertain;
+        Object.assign(entry, sendState(row));
         if (entry.state === 'gone' || entry.state === 'conflict') { entry.theirs = undefined; entry.state = clean ? 'saved' : 'failed'; }
       } else if (clean || serialize(entry.body) === serialize(row)) this.replaceBody(entry, row);
-      else { entry.theirs = row; entry.state = 'conflict'; entry.uncertain = !!row.deliveryUncertain; }
+      else { entry.theirs = row; entry.state = 'conflict'; Object.assign(entry, sendState(row)); }
     }
     for (const entry of this.entries.values()) {
       if (!entry.id || seen.has(entry.id) || entry.running || entry.touched > since) continue;
+      // Confirmed since the last read: the open editor starts again empty.
+      if ((entry.awaiting || entry.uncertain) && serialize(entry.body) === entry.savedBody) {
+        this.cancel(entry);
+        this.sendCounts.set(entry.key, this.sends(entry.key) + 1);
+        this.entries.delete(entry.key);
+        continue;
+      }
       // An open editor keeps its text, and another keystroke must not recreate the draft.
       if (!this.held.has(entry.key) && serialize(entry.body) === entry.savedBody) {
         this.cancel(entry);
@@ -491,7 +526,7 @@ export class ArtifactDraftStore {
     this.cancel(entry);
     // `touched` keeps a list read during the send from undoing this.
     Object.assign(entry, { state: 'gone', afterSend: true, savedBody: serialize(reviewed.body), theirs: undefined,
-      uncertain: false, removeFailed: false, touched: ++this.clock });
+      uncertain: false, awaiting: false, notSent: false, partly: false, edited: false, missed: undefined, removeFailed: false, touched: ++this.clock });
     this.emit();
   }
 

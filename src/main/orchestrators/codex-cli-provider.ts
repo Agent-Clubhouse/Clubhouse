@@ -17,6 +17,7 @@ import {
   HookCapable,
   SessionCapable,
   NormalizedHookEvent,
+  TakenPrompt,
   PERMISSION_HOOK_TIMEOUT_SEC,
   TranscriptReadOptions,
 } from './types';
@@ -27,10 +28,10 @@ import { BaseProvider, knownHookEvent, nodeManagerPaths, packageManagerPaths, ru
 import { codexContextWindowOptions, parseCodexContextCatalog, type ContextWindowOptions } from '../../shared/context-window';
 import type { ModelProbeContext } from './model-probes';
 import { joinedPrompt, modelArgs, openAiEnv } from './cli-args';
-import { cwdKey } from './copilot-session-store';
+import { cwdKey, sameCwd } from './copilot-session-store';
 import { createCodexHeadlessNormalizer } from './codex-headless-events';
 import { isInjectedClubhouseBridge } from '../services/clubhouse-mcp/injection';
-import { cliStateDir, homePath, testModelProbesDisabled, validateHookUrl, buildHookCurlCommand } from './shared';
+import { cliStateDir, homePath, promptText, testModelProbesDisabled, validateHookUrl, buildHookCurlCommand } from './shared';
 import { readAt, withOpenFile } from '../util/open-file';
 import { getShellEnvironment, refreshShellEnvironment } from '../util/shell';
 import { appLog } from '../services/log-service';
@@ -798,6 +799,26 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
 
     sessions.sort((a, b) => new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime());
     return sessions;
+  }
+
+  /** Codex writes a completed user message item once a turn takes the input, for a new turn and for a running one. */
+  takenPrompt(record: unknown): TakenPrompt | undefined {
+    const { type, timestamp, payload } = (record ?? {}) as { type?: unknown; timestamp?: unknown; payload?: { type?: unknown; item?: { type?: unknown; content?: unknown } } };
+    if (type !== 'event_msg' || payload?.type !== 'item_completed' || payload.item?.type !== 'UserMessage') return undefined;
+    const text = promptText(payload.item.content);
+    const at = Date.parse(String(timestamp));
+    return text !== undefined && !Number.isNaN(at) ? { text, at } : undefined;
+  }
+
+  /** By last write, so a resumed session's older rollout counts too, up to CODEX_SESSION_SCAN_LIMIT sessions back. */
+  async sessionFilesSince(folders: ReadonlySet<string>, since: number): Promise<string[]> {
+    const files = await this.collectRolloutFiles(path.join(this.resolveCodexHome(), 'sessions'));
+    const found = await Promise.all(files.map(async (file) => {
+      const stat = await fsp.stat(file).catch((): null => null);
+      if (!stat || stat.mtimeMs < since) return null;
+      return sameCwd((await this.readRolloutMeta(file)).cwd, folders) ? file : null;
+    }));
+    return found.filter((file): file is string => file !== null);
   }
 
   /**

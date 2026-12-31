@@ -251,8 +251,91 @@ describe('saved draft', () => {
     props.update({ editor: editor({ status: 'failed' }) });
     expect(screen.getByText(/Draft not saved/).closest('[aria-live="polite"]')).not.toBeNull();
     props.update({ editor: editor({ uncertain: true }) });
-    expect(screen.getByText(/An earlier send/).closest('[aria-live="polite"]')).not.toBeNull();
+    expect(screen.getByText(/^Not confirmed/).closest('[aria-live="polite"]')).not.toBeNull();
     expect(screen.queryByText('Not sent yet')).toBeNull();
+  });
+
+  it('says whether the last send was confirmed, and offers only what is safe', () => {
+    const onRemove = vi.fn();
+    const props = show({ editor: editor({ awaiting: true, uncertain: true, onRemove }) });
+    expect(screen.getByText(/^Sent or queued\. Waiting for the agent/)).toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toHaveAttribute('readonly');
+    expect(screen.queryByRole('button', { name: /send/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'It arrived' })).toBeNull();
+    props.update({ editor: editor({ notSent: true, onRemove }) });
+    expect(screen.getByText(/^Not sent\./)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'It arrived' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Send again' })).toBeEnabled();
+    props.update({ editor: editor({ uncertain: true, onRemove }) });
+    fireEvent.click(screen.getByRole('button', { name: 'Send again' }));
+    expect(props.onReview).toHaveBeenCalledOnce();
+    expect(props.onConfirm).not.toHaveBeenCalled();
+    // Three actions wrap instead of overflowing a narrow card.
+    expect(screen.getByRole('button', { name: 'It arrived' }).parentElement).toHaveClass('flex-wrap');
+    fireEvent.click(screen.getByRole('button', { name: 'It arrived' }));
+    expect(onRemove).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { state: 'edited since', change: { edited: true } },
+    { state: 'edited, then sent again without success', change: { edited: true, notSent: true } },
+    { state: 'being typed', change: { status: 'saving' as const } },
+    { state: 'typed, with the save failed', change: { status: 'failed' as const } },
+  ])('never offers "It arrived" for text that was not sent: $state', ({ change }) => {
+    const props = show({ editor: editor({ uncertain: true, ...change }) });
+    expect(screen.queryByRole('button', { name: 'It arrived' })).toBeNull();
+    expect(screen.getByText(/^An earlier version may have arrived.*Changes since then weren’t sent\.$/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Send again' })).toBeInTheDocument();
+    props.update({ editor: editor({ uncertain: true }) });
+    expect(screen.getByRole('button', { name: 'It arrived' })).toBeEnabled();
+  });
+
+  it('says when some recipients got it, but warns of a repeat first', () => {
+    const props = show({ editor: editor({ notSent: true, partly: true }) });
+    expect(screen.getByText(/^Not sent to everyone: some recipients got it/)).toBeInTheDocument();
+    props.update({ editor: editor({ notSent: true, partly: true, uncertain: true }) });
+    expect(screen.getByText(/Sending again could repeat it there/)).toBeInTheDocument();
+  });
+
+  it('names who didn’t get it, and never offers "It arrived" as if it covered them', () => {
+    const [known] = targets.filter(target => target.agentId === 'scout-b');
+    const missed = editor({ uncertain: true, missed: [known.agentId] });
+    const props = show({ editor: missed });
+    expect(screen.getByText(/^Scout \(Beta\) didn’t get this\. It may have reached the others/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'It arrived' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Send again' })).toBeEnabled();
+    props.update({ editor: missed, targets: null });
+    expect(screen.getByText(/^One recipient didn’t get this/)).toBeInTheDocument();
+    props.update({ editor: editor({ awaiting: true, uncertain: true, missed: ['gone', known.agentId] }), targets });
+    expect(screen.getByText('2 recipients didn’t get this. Waiting for the others to confirm. The draft stays.')).toBeInTheDocument();
+    props.update({ editor: missed, preview: { token: 't', kind: 'comment', payload: 'exact', expiresAt: 1 } });
+    expect(screen.getAllByText(/^Scout \(Beta\) didn’t get this/).length).toBeGreaterThan(0);
+  });
+
+  it('says an earlier version may be out there once a partly delivered draft is changed', () => {
+    const props = show({ editor: editor({ edited: true }) });
+    expect(screen.getByText(/^An earlier version may have arrived/)).toBeInTheDocument();
+    expect(screen.queryByText('Not sent yet')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'It arrived' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Send again' })).toBeEnabled();
+    props.update({ editor: editor({ partly: true }) });
+    expect(screen.getByText(/Sending again leaves them out\.$/)).toBeInTheDocument();
+    props.update({ editor: editor({ partly: true, edited: true }) });
+    expect(screen.getByText(/Others may have an earlier version\.$/)).toBeInTheDocument();
+    // Not known to be the same words until they are saved.
+    props.update({ editor: editor({ partly: true, status: 'saving' }) });
+    expect(screen.getByText(/^An earlier version may have arrived/)).toBeInTheDocument();
+  });
+
+  it.each([{ awaiting: true, uncertain: true }, { uncertain: true }])('says before removal that a sent message is not cancelled: %o', change => {
+    const onRemove = vi.fn();
+    show({ editor: editor({ ...change, onRemove }) });
+    expect(screen.queryByText(/doesn’t cancel the message/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove draft' }));
+    expect(screen.getByText(/doesn’t cancel the message\. If it’s queued, the agent can still get it\./)).toBeInTheDocument();
+    expect(onRemove).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm removal' }));
+    expect(onRemove).toHaveBeenCalledOnce();
   });
 
   it('continues where it stopped, reports every change and removes only on request', () => {
@@ -299,8 +382,11 @@ describe('saved draft', () => {
   it('keeps Review and Send outside the part that scrolls', () => {
     const props = show({ pin, editor: editor() });
     const body = screen.getByTestId('artifact-card-body'), footer = screen.getByTestId('artifact-card-footer');
-    expect(screen.getByRole('dialog')).toHaveClass('flex', 'flex-col', 'overflow-hidden');
-    expect(body).toHaveClass('min-h-0', 'overflow-y-auto'); expect(footer).toHaveClass('shrink-0');
+    // With no room left the card itself scrolls, so a warning is never cut short, and the actions stay at its edge.
+    expect(screen.getByRole('dialog')).toHaveClass('flex', 'flex-col', 'overflow-y-auto');
+    expect(body).toHaveClass('min-h-16', 'overflow-y-auto'); expect(footer).toHaveClass('shrink-0');
+    expect(screen.getByText('Not sent yet').parentElement!.className).not.toMatch(/max-h|overflow/);
+    expect(screen.getByRole('button', { name: 'Review & send' }).closest('.sticky')).toHaveClass('bottom-0', 'bg-ctp-base');
     expect(body).toContainElement(screen.getByRole('list', { name: 'Comment thread' }));
     expect(body).toContainElement(screen.getByRole('textbox'));
     expect(footer).toContainElement(screen.getByRole('button', { name: 'Review & send' }));
@@ -313,7 +399,7 @@ describe('saved draft', () => {
     show({ editor: editor({ uncertain: true }), preview: { token: 't', kind: 'comment', payload: 'exact', expiresAt: 1,
       image: 'data:image/png;base64,AAAA', draftRecipients: ['Scout <b>', 'Navi'] } });
     expect(screen.getByText('To Scout <b>, Navi')).toBeInTheDocument();
-    expect(screen.getAllByText(/sending again goes to everyone/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Sending again could repeat it there/).length).toBeGreaterThan(0);
     const picture = screen.getByRole('img');
     expect(picture).toHaveClass('max-h-24');
     fireEvent.click(screen.getByRole('button', { name: 'Show full picture' }));
@@ -329,7 +415,9 @@ describe('saved draft', () => {
     show({ editor: editor({ status, [action]: run }) });
     const choice = screen.getByRole('button', { name: label });
     expect(screen.getByTestId('artifact-card-footer')).toContainElement(choice);
-    expect(choice.closest('.overflow-y-auto')).toBeNull();
+    // Only the card itself may scroll, and then the choice stays at its edge.
+    expect(choice.closest('.overflow-y-auto')).toBe(screen.getByRole('dialog'));
+    expect(choice.closest('.sticky')).toHaveClass('bottom-0');
     fireEvent.click(choice);
     expect(run).toHaveBeenCalledTimes(1);
   });
@@ -368,5 +456,12 @@ describe('pin markers', () => {
     expect(screen.getByRole('button', { name: 'Open comment 1' })).toHaveStyle({ left: '200px', top: '200px' });
     fireEvent.click(screen.getByRole('button', { name: 'Open comment 4' }));
     expect(onOpen).toHaveBeenCalledExactlyOnceWith('same');
+  });
+
+  it('names a comment whose send is not settled', () => {
+    render(<ArtifactPinMarkers version={3} frame={{ width: 800, height: 300 }} activeId={null} disabled={false} onOpen={vi.fn()} pins={[pin, { ...pin, id: 'sent' }]}
+      unsettled={new Map([['sent', 'Waiting for confirmation']])} />);
+    expect(screen.getByRole('button', { name: 'Open comment 1' })).toHaveAttribute('title', 'Root');
+    expect(screen.getByRole('button', { name: 'Open comment 2: Waiting for confirmation' })).toHaveAttribute('title', 'Waiting for confirmation: Root');
   });
 });

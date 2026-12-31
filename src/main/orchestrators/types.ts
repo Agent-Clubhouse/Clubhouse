@@ -102,6 +102,9 @@ export interface HeadlessCommandResult {
   createEventNormalizer?: () => (raw: StreamJsonEvent) => StreamJsonEvent[];
 }
 
+/** A prompt the agent took, as its CLI's own record has it. */
+export interface TakenPrompt { text: string; at: number }
+
 export interface NormalizedHookEvent {
   kind: 'pre_tool' | 'post_tool' | 'tool_error' | 'stop' | 'notification' | 'permission_request';
   outcome?: TurnOutcome;
@@ -341,6 +344,18 @@ export interface SessionCapable {
    * is none. Lets a search link a hit to the file and line it came from (#3039).
    */
   transcriptPath?(sessionId: string, cwd: string, opts?: TranscriptReadOptions): Promise<string | null>;
+
+  /**
+   * The prompt a record of the session file shows the agent took, with when it was sent or taken (epoch ms).
+   * Undefined for anything else, a prompt that is only queued included.
+   */
+  takenPrompt?(record: unknown): TakenPrompt | undefined;
+
+  /**
+   * Session files recorded for one of these folder paths (as cwdKey writes them) and written since then (epoch ms),
+   * for a CLI that doesn't say which session a terminal runs.
+   */
+  sessionFilesSince?(folders: ReadonlySet<string>, since: number): Promise<string[]>;
 
   /** Extract session ID from PTY buffer output, if recognizable */
   extractSessionId(ptyBuffer: string): string | null;

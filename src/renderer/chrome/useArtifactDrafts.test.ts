@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentArtifactApi, AgentArtifactDraft, AgentArtifactDraftBody, AgentArtifactDraftWrite } from '../../shared/agent-artifact-types';
-import { ArtifactDraftStore, artifactDraftStore, DRAFT_WRITE_MAX_WAIT_MS, DRAFT_WRITE_PAUSE_MS, draftStatusLabel, reviewedDraft } from './useArtifactDrafts';
+import { ArtifactDraftStore, artifactDraftStore, DRAFT_WRITE_MAX_WAIT_MS, DRAFT_WRITE_PAUSE_MS, draftStatusLabel, unsettledPins, reviewedDraft } from './useArtifactDrafts';
 
 const anchor = { selector: '#chart', textQuote: 'Revenue', offset: 0, rect: { x: 1, y: 2, width: 3, height: 4 } };
 const context = { view: 'view', version: 2, anchor, observationToken: 'observed' };
@@ -187,10 +187,48 @@ describe('removal and delivery', () => {
     await type('Note');
     rows = [{ ...rows[0], deliveryUncertain: true }];
     await store.load('view');
-    expect(draftStatusLabel(item())).toBe('Check before sending');
+    expect(draftStatusLabel(item())).toBe('Not confirmed');
     saveDraft.mockImplementationOnce(async (_view, input) => ({ ...write(input), deliveryUncertain: true }));
     await type('Note two');
     expect(item().uncertain).toBe(true);
+  });
+  it.each([
+    [{ deliveryUncertain: true, edited: true }, 'Edited, not sent'],
+    [{ deliveryUncertain: true, edited: true, notSent: true }, 'Not sent'],
+    [{ notSent: true, partly: true, sent: { threadId: 'pin' } }, 'Not sent to everyone'],
+    [{ deliveryUncertain: true, notSent: true, partly: true, sent: { threadId: 'pin' } }, 'Not confirmed'],
+    [{ deliveryUncertain: true, sent: { threadId: 'pin', missed: ['scout'] } }, 'Not sent to everyone'],
+    [{ deliveryUncertain: true, awaiting: true, sent: { threadId: 'pin', missed: ['scout'] } }, 'Waiting for confirmation'],
+    [{ partly: true, sent: { threadId: 'pin' } }, 'Not sent to everyone'],
+    [{ edited: true, sent: { threadId: 'pin' } }, 'Edited, not sent'],
+  ] as Array<[Partial<AgentArtifactDraft>, string]>)('says what is known about the last send of %o', async (change, label) => {
+    await type('Note');
+    rows = [{ ...rows[0], ...change }];
+    await store.load('view');
+    expect(draftStatusLabel(item())).toBe(label);
+    expect([...unsettledPins(store.snapshot())]).toEqual(change.sent ? [['pin', label]] : []);
+  });
+  it('marks no pin for a reply, or once nothing is open about the send', async () => {
+    await type('Note');
+    rows = [{ ...rows[0], sent: { threadId: 'pin' } }, { ...rows[0], id: 'reply', threadId: 'pin', deliveryUncertain: true, sent: { threadId: 'pin', replyId: 'reply' } }];
+    await store.load('view');
+    expect(unsettledPins(store.snapshot()).size).toBe(0);
+  });
+  it('shows a sent draft as waiting, then forgets it once the host does, even in an open editor', async () => {
+    await type('Note');
+    store.hold('key');
+    rows = [{ ...rows[0], revision: 'claimed', deliveryUncertain: true, awaiting: true }];
+    await store.load('view');
+    expect(draftStatusLabel(item())).toBe('Waiting for confirmation');
+    rows = [{ ...rows[0], revision: 'original', deliveryUncertain: undefined, awaiting: undefined, notSent: true }];
+    await store.load('view');
+    expect(draftStatusLabel(item())).toBe('Not sent');
+    rows = [{ ...rows[0], revision: 'again', deliveryUncertain: true, notSent: undefined }];
+    await store.load('view');
+    rows = [];
+    await store.load('view');
+    expect(store.get('key')).toBeUndefined();
+    expect(store.sends('key')).toBe(1);
   });
 });
 

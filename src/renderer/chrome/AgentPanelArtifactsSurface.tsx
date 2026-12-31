@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
-import { AGENT_ARTIFACT_AGENT_WAITING, type AgentArtifactConfirmation, type AgentArtifactConfirmResult, type AgentArtifactMentionTarget, type AgentArtifactStatus, type AgentArtifactMetadata, type AgentArtifactObservation, type AgentArtifactPin } from '../../shared/agent-artifact-types';
+import { AGENT_ARTIFACT_AGENT_WAITING, AGENT_ARTIFACT_AWAITING_RECEIPT, type AgentArtifactConfirmation, type AgentArtifactConfirmResult, type AgentArtifactMentionTarget, type AgentArtifactStatus, type AgentArtifactMetadata, type AgentArtifactObservation, type AgentArtifactPin } from '../../shared/agent-artifact-types';
 import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore, type AgentPanelScope, type SurfaceTabs } from './agentPanelStore';
 import { sortArtifactsByRecent } from '../../shared/agent-artifact-ordering';
 import { artifactPanelTitle } from '../../shared/agent-panel-mcp';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { ArtifactToolbar, type ArtifactMenu } from './ArtifactToolbar';
 import { ArtifactCommentCard, ArtifactPinMarkers, deliveryNotice, type ArtifactDraftEditor } from './ArtifactCommentCard';
-import { artifactDraftStore, draftStatusLabel, reviewedDraft, useArtifactDrafts, type ArtifactDraftItem, type ArtifactDraftStore, type ReviewedArtifactDraft } from './useArtifactDrafts';
+import { artifactDraftStore, draftStatusLabel, reviewedDraft, unsettledPins, useArtifactDrafts, type ArtifactDraftItem, type ArtifactDraftStore, type ReviewedArtifactDraft } from './useArtifactDrafts';
 import { useDispatcherStore } from '../features/dispatcher/dispatcherStore';
 import { useArtifactViewport } from './useArtifactViewport';
 import { tel } from '../telemetry';
@@ -18,6 +18,8 @@ const report = (error: unknown) => tel.exception(error, { handled: true });
 const draftKeyFor = (scopeKey: string, artifactId: string) => `${scopeKey}\n${artifactId}`;
 /** A stuck draft write must not keep a view open for good. */
 const DRAFT_CLOSE_WAIT_MS = 5000;
+/** Only used here, to tell a settled draft from a failed action. */
+const settledDraft = 'draft-settled';
 const failedAction = 'This action could not complete. Review again; the artifact may have changed or its agent may be unavailable.';
 
 /** Host chrome renders trusted native pixels; the artifact never enters the app DOM. */
@@ -227,6 +229,14 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     });
     return () => { cancelled = true; };
   }, [opened, store, active, listingDrafts, consentPending]);
+  // The host removes a sent draft once its agent confirms it, so keep reading until then.
+  // A confirmation can also follow a doubt.
+  const unsettled = drafts.some(item => item.awaiting || item.uncertain);
+  useEffect(() => {
+    if (!opened || !store || !active || consentPending || !unsettled) return;
+    const timer = window.setInterval(() => { void store.load(opened.view); }, 2000);
+    return () => window.clearInterval(timer);
+  }, [opened, store, active, consentPending, unsettled]);
 
   const showDraft = useCallback((item: ArtifactDraftItem) => {
     setDraftKey(item.key);
@@ -273,9 +283,17 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
             ? 'More than one agent has that name, so nothing was sent. Pick one from the @ list, then review again.'
             : reason === 'agent-artifact:recipients'
               ? 'The recipients changed. Pick the @mentions again or untick Assign to Dispatcher if it’s unavailable, then review.'
-              : fallback);
+              : reason === settledDraft
+                ? 'This draft was confirmed or removed in the meantime, so nothing was sent again.'
+                : fallback);
       }
     } finally { if (currentView.current === id) setBusy(false); }
+  };
+  /** Reads the drafts after a refusal. A draft the host no longer had is not a failed send. */
+  const refused = async (failure: unknown, key: string, read: Promise<boolean>) => {
+    if (!await read || ipcErrorMessage(failure) !== 'agent-artifact:not-found') return failure;
+    const left = store?.get(key);
+    return !left || left.state === 'gone' ? new Error(settledDraft) : failure;
   };
   const closeCard = () => {
     cardSession.current += 1; pendingDraft.current = null; placing.current = null;
@@ -294,8 +312,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
       const value = await api.previewDraft(id, snapshot.id, snapshot.revision);
       if (value && live()) { reviewed.current = { key: item.key, draft: snapshot }; setPreview(value); }
     } catch (failure) {
-      await store.load(id);
-      throw failure;
+      throw await refused(failure, item.key, store.load(id));
     }
   });
   const confirm = (): Promise<void> => {
@@ -306,19 +323,24 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
       try { result = await api.confirm(preview.token) as AgentArtifactConfirmResult | undefined; }
       catch (failure) {
         // The host says whether the draft survived and whether delivery is in doubt.
-        await store?.reload(id);
+        if (!store) throw failure;
+        const read = store.reload(id);
+        if (shown) throw await refused(failure, shown.key, read);
+        await read;
         throw failure;
       }
       // It is sent. A failed refresh below must never ask the person to send it again.
       const problems = deliveryNotice(result?.deliveries);
       let kept = '';
       if (store) {
-        if (shown && !problems) store.sent(shown.key, shown.draft);
+        const awaiting = !!result?.deliveries?.some(item => item.reason === AGENT_ARTIFACT_AWAITING_RECEIPT);
+        if (shown && !problems && !awaiting) store.sent(shown.key, shown.draft);
         const read = await store.reload(id);
+        if (shown && awaiting && !read) store.markUncertain(shown.key);
         if (shown && problems) {
           if (!read) store.markUncertain(shown.key);
           const item = store.get(shown.key);
-          if (item) kept = ` Your draft is kept. ${item.uncertain ? 'Check first: sending' : 'Sending'} it again goes to everyone.`;
+          if (item) kept = ` Your draft is kept.${item.uncertain && !item.awaiting ? ' Check first: sending it again could repeat it.' : ''}`;
         }
       }
       if (currentView.current !== id) return;
@@ -329,7 +351,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
       setCommentMode(false);
       const saved = result?.threadId;
       if (problems && saved && updated?.some(pin => pin.id === saved)) setActivePinId(saved);
-    }, shown ? 'This action could not complete. Check the thread before sending again: it would go to everyone.' : failedAction);
+    }, shown ? 'This action could not complete. Your draft says whether it was sent.' : failedAction);
   };
   // Explicit removal only. An open thread stays open with an empty reply.
   const removeDraft = (): Promise<void> => run(async (id, live) => {
@@ -397,6 +419,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
   const cardPin = activePin ?? (heldDraft?.threadId ? pins.find(pin => pin.id === heldDraft.threadId) : undefined);
   const cardAnchor = observation?.anchor ?? cardPin?.anchor ?? entry?.anchor;
   const orphaned = !!entry?.threadId && !cardPin;
+  const pinStates = unsettledPins(drafts), pinState = activePinId && pinStates.get(activePinId);
   const editor: ArtifactDraftEditor | undefined = store && opened && editorKey ? {
     key: `${editorKey}:${entry?.epoch ?? 0}:${store.sends(editorKey)}`,
     body: entry?.body,
@@ -406,6 +429,11 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     status: entry?.state,
     saveHint: entry?.saveHint,
     uncertain: entry?.uncertain,
+    awaiting: entry?.awaiting,
+    notSent: entry?.notSent,
+    partly: entry?.partly,
+    edited: entry?.edited,
+    missed: entry?.missed,
     removeFailed: entry?.removeFailed,
     blocked: store.retired ? 'This artifact’s saved data was cleared. Reopen the artifact.'
       : entry?.afterSend ? 'Your earlier text was sent. This later text wasn’t. Copy it, then remove this draft.' : !orphaned ? undefined : pinsRead ? 'This thread is no longer available. Copy your text or remove the draft.' : 'Loading the thread…',
@@ -467,10 +495,10 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
         }}>
         {frame && <img src={frame.image} alt="Artifact rendered in an isolated sandbox" draggable={false} className="w-full h-full object-cover object-left-top pointer-events-none" />}
         {!view && !error && <p className="p-4">Opening isolated artifact…</p>}
-        {frame && (commentMode || activePinId) && <ArtifactPinMarkers pins={pins} version={selection?.version} frame={frame} activeId={activePinId}
+        {frame && (commentMode || activePinId) && <ArtifactPinMarkers pins={pins} unsettled={pinStates} version={selection?.version} frame={frame} activeId={activePinId}
           disabled={busy || !!observation || !!preview} onOpen={openPin} />}
         {(observation || activePin || draftCard || preview) && <ArtifactCommentCard key={observation?.token ?? activePinId ?? draftKey ?? 'changes'} anchor={cardAnchor}
-          pin={cardPin} frame={frame} targets={targets} dispatcherName={dispatcherName} preview={preview} busy={busy} notice={notice} draft={draft} editor={editor}
+          pin={cardPin} frame={frame} targets={targets} dispatcherName={dispatcherName} preview={preview} busy={busy} notice={notice || (pinState ? `${pinState}. Open this comment from Drafts.` : '')} draft={draft} editor={editor}
           onReview={() => { void review(); }} onConfirm={() => { void confirm(); }} onBack={() => setPreview(null)} onClose={closeCard} />}
       </div>
     </>}

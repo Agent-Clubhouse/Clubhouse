@@ -24,6 +24,7 @@ export interface QueuedPart {
   inputs: FederatedRequest[];
   taskId?: string;
   actionQueue?: RuntimeActionQueue;
+  onReceipt?: RuntimeSendOptions['onReceipt'];
 }
 
 /**
@@ -141,6 +142,7 @@ export function queuedPart(messageId: string, content: ContentBlock[], opts: Run
     checks: [...(beforeInput ? [beforeInput] : []), ...(stillAllowed ? [stillAllowed] : [])],
     inputs: [...structuredClone(inputs)],
     actionQueue: actionQueue && { ...actionQueue },
+    ...(opts.onReceipt && { onReceipt: opts.onReceipt }),
   };
 }
 

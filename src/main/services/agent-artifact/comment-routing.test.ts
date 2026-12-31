@@ -280,6 +280,23 @@ describe('deliverArtifactComment', () => {
     }));
   });
 
+  it.each([
+    { state: 'the chat it woke follows the message', status: 'running', follows: true, expected: [] as string[][] },
+    { state: 'it woke a terminal', status: 'running', follows: false, expected: [['agent-1', 'unconfirmed']] },
+    { state: 'someone else woke it first', status: 'already_running', follows: true, expected: [['agent-1', 'unconfirmed']] },
+  ])('does not take a wake for a receipt when $state', async ({ status, follows, expected }) => {
+    let awake = false;
+    const followMission = vi.fn(() => follows), onReceipt = vi.fn();
+    const deps = makeDeps({
+      findDurableAgentConfig: vi.fn(async () => ({ agentConfig: { id: 'agent-1', name: 'Builder', color: 'blue', createdAt: '2026-01-01T00:00:00Z' }, projectPath: '/work' })),
+      wakeWiredAgent: vi.fn(async () => { awake = true; return { content: [{ type: 'text' as const, text: JSON.stringify({ status, messageDelivered: true }) }] }; }),
+      getRuntime: vi.fn(() => (awake ? { agentId: 'agent-1', kind: 'chat', isRunning: () => true, followMission } : undefined)) as unknown as CommentRoutingDeps['getRuntime'],
+    });
+    await deliverArtifactComment({ payload: 'framed', targets: [{ agentId: 'agent-1', name: 'Builder', kind: 'agent' }], deps, onReceipt });
+    expect(onReceipt.mock.calls).toEqual(expected);
+    if (status === 'running') expect(followMission).toHaveBeenCalledWith('framed', expect.any(Function));
+  });
+
   it('wakes a sleeping local durable agent strictly via findDurableAgentConfig and wakeWiredAgent', async () => {
     const located = { agentConfig: { id: 'agent-1', name: 'Builder', color: 'blue', createdAt: '2026-01-01T00:00:00Z' }, projectPath: '/work/clubhouse' };
     const deps = makeDeps({

@@ -63,6 +63,7 @@ import {
   toToolContent,
   locations,
   hasUnshownToolContent,
+  ranPrompt,
   toStopReason,
 } from './mapper';
 import {
@@ -627,7 +628,10 @@ class AcpDriverSession implements ChatDriverSession {
       this.push({ type: 'turn_started', turnId: turn.id, data: { trigger: 'prompt' } });
     }
     answer.then(
-      (response) => this.endTurn(turn, response),
+      (response) => {
+        if (ranPrompt(response?.stopReason)) options?.onAcknowledged?.();
+        this.endTurn(turn, response);
+      },
       (err: unknown) => this.failTurn(turn, err, steered),
     );
     return running ? 'steer' : 'prompt';

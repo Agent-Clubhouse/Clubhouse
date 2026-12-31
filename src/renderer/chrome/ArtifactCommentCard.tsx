@@ -1,12 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AGENT_ARTIFACT_COMMENT_CAPS, type AgentArtifactAnchor, type AgentArtifactCommentOptions, type AgentArtifactConfirmation,
+  AGENT_ARTIFACT_AWAITING_RECEIPT, AGENT_ARTIFACT_COMMENT_CAPS, type AgentArtifactAnchor, type AgentArtifactCommentOptions, type AgentArtifactConfirmation,
   type AgentArtifactDeliveryOutcome, type AgentArtifactDraftBody, type AgentArtifactMentionTarget, type AgentArtifactPin, type AgentArtifactRect,
 } from '../../shared/agent-artifact-types';
 import { anchorDisplaySummary, assignToDispatcherLabel, parseArtifactMentionsDetailed } from '../../shared/agent-artifact-ordering';
 import { panelButton, panelField } from './agentPanelStyles';
-import type { ArtifactDraftState } from './useArtifactDrafts';
+import { wasSent, type ArtifactDraftState } from './useArtifactDrafts';
 
 interface Size { width: number; height: number }
 const EDGE = 8;
@@ -100,7 +100,8 @@ const targetName = (target: AgentArtifactMentionTarget) => target.projectName ? 
 
 /** One plain sentence for each target that did not certainly get the message. Reasons and IDs are never shown. */
 export function deliveryNotice(deliveries: readonly AgentArtifactDeliveryOutcome[] | undefined): string {
-  const issues = (deliveries ?? []).filter(item => item.status !== 'delivered' && item.status !== 'woken_and_delivered');
+  // A draft that waits for its confirmation says so itself.
+  const issues = (deliveries ?? []).filter(item => item.status !== 'delivered' && item.status !== 'woken_and_delivered' && item.reason !== AGENT_ARTIFACT_AWAITING_RECEIPT);
   if (!issues.length) return '';
   const lines = issues.slice(0, 4).map(({ agentId, name, status }) => {
     const who = !name.trim() || name === agentId ? 'One agent' : name.length > 60 ? `${name.slice(0, 59)}…` : name;
@@ -142,6 +143,14 @@ export interface ArtifactDraftEditor {
   status?: ArtifactDraftState;
   saveHint?: string;
   uncertain?: boolean;
+  awaiting?: boolean;
+  notSent?: boolean;
+  /** Some recipients confirmed these words. */
+  partly?: boolean;
+  /** Someone has, or may have, an earlier version of these words. */
+  edited?: boolean;
+  /** Who certainly didn't get what may have reached others. */
+  missed?: readonly string[];
   removeFailed?: boolean;
   /** Why this draft cannot be reviewed now. */
   blocked?: string;
@@ -154,7 +163,36 @@ export interface ArtifactDraftEditor {
   onPlace?(): void;
 }
 
-const uncertainText = 'An earlier send may have reached some recipients. Check first: sending again goes to everyone.';
+/** Stays at the card's bottom edge when long warnings or large text make the card itself scroll. */
+const cardActions = 'sticky bottom-0 bg-ctp-base';
+const actionRow = 'flex flex-wrap items-center justify-end gap-1.5';
+
+const awaitingText = 'Sent or queued. Waiting for the agent to confirm it got this. The draft goes away once it does.';
+const uncertainText = 'Not confirmed: it may have arrived. Check the agent’s chat first. Sending again could repeat it there.';
+const editedText = 'An earlier version may have arrived. Check the agent’s chat first. Changes since then weren’t sent.';
+const notSentText = 'Not sent. Your draft is kept.';
+const partlyText = 'Not sent to everyone: some recipients got it. Sending again leaves them out.';
+const othersEarlierText = ' Others may have an earlier version.';
+const removeSentText = 'Removing the draft doesn’t cancel the message. If it’s queued, the agent can still get it.';
+
+/** Whether what is on screen is known to be what may have arrived. Text still being saved is not. */
+const sameAsSent = (editor: ArtifactDraftEditor) => !editor.edited && editor.status === 'saved';
+/** One click may only speak for everyone when nobody is known to have missed it. */
+const mayHaveArrived = (editor: ArtifactDraftEditor) => editor.uncertain && !editor.awaiting && !editor.missed?.length && sameAsSent(editor);
+/** Names who didn't get it, as far as the agent list still knows them. */
+function missedNames(missed: readonly string[], targets: readonly AgentArtifactMentionTarget[] | null): string {
+  const names = missed.flatMap(agentId => targets?.filter(target => target.agentId === agentId && target.name.trim()).map(targetName) ?? []);
+  if (names.length < missed.length || names.length > 3) return missed.length === 1 ? 'One recipient' : `${missed.length} recipients`;
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
+}
+
+function lastSendText(editor: ArtifactDraftEditor, targets: readonly AgentArtifactMentionTarget[] | null): string {
+  const without = editor.missed?.length ? `${missedNames(editor.missed, targets)} didn’t get this.` : '';
+  if (editor.awaiting) return without ? `${without} Waiting for the others to confirm. The draft stays.` : awaitingText;
+  if (editor.uncertain && sameAsSent(editor)) return without ? `${without} It may have reached the others: check their chats first. Sending again could repeat it there.` : uncertainText;
+  if (editor.partly && editor.status === 'saved') return partlyText + (editor.edited ? othersEarlierText : '');
+  return editor.uncertain || editor.edited || editor.partly ? editedText : notSentText;
+}
 
 function DraftRecovery({ editor, busy }: { editor: ArtifactDraftEditor; busy: boolean }) {
   const action = (label: string, run?: () => void) => run && <button type="button" className={panelButton} disabled={busy} onClick={run}>{label}</button>;
@@ -167,18 +205,19 @@ function DraftRecovery({ editor, busy }: { editor: ArtifactDraftEditor; busy: bo
   </div>;
 }
 
-function DraftStatus({ editor }: { editor: ArtifactDraftEditor }) {
+function DraftStatus({ editor, targets, removing }: { editor: ArtifactDraftEditor; targets: readonly AgentArtifactMentionTarget[] | null; removing: boolean }) {
   const message = editor.removeFailed ? 'Couldn’t remove this draft.'
     : editor.status === 'failed' ? `Draft not saved. ${editor.saveHint ?? 'Retry before reviewing.'} Copy your text before quitting.`
       : editor.status === 'conflict' ? 'This draft changed elsewhere.'
         : editor.status === 'gone' ? 'This draft was removed or sent elsewhere.'
           : editor.status === 'unclear' ? 'Couldn’t confirm the save. Check Drafts: it may already be there.'
-          : editor.status === 'saving' ? 'Saving draft…' : editor.status === 'saved' && !editor.uncertain ? 'Not sent yet' : '';
+          : editor.status === 'saving' ? 'Saving draft…' : editor.status === 'saved' && !wasSent(editor) ? 'Not sent yet' : '';
   const problem = editor.removeFailed || ['failed', 'conflict', 'gone', 'unclear'].includes(editor.status ?? '');
   // Keep routine save progress out of the announcement stream while typing.
   return <>
     <div aria-live="polite" className="space-y-1">
-      {editor.uncertain && <p className="break-words text-ctp-warning">{uncertainText}</p>}
+      {removing && (editor.awaiting || editor.uncertain) ? <p className="break-words text-ctp-warning">{removeSentText}</p>
+        : wasSent(editor) && <p className={`break-words ${editor.awaiting && !editor.missed?.length ? 'text-ctp-subtext0' : 'text-ctp-warning'}`}>{lastSendText(editor, targets)}</p>}
       {editor.blocked && <p className="break-words text-ctp-warning">{editor.blocked}</p>}
       {problem && message && <p className="break-words text-ctp-warning">{message}</p>}
     </div>
@@ -206,6 +245,7 @@ function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, editor
   const dispatcher = targets.find(target => target.kind === 'dispatcher');
   const label = reply ? 'Reply text' : 'Comment text';
   const disabled = busy || !!editor?.loading;
+  const awaiting = !!editor?.awaiting;
 
   const typing = mentionQuery(text, caret);
   const matches = typing && typing.start !== dismissed && !picks.some(pick => pick.start === typing.start) ? matchTargets(targets, typing.query) : [];
@@ -264,7 +304,7 @@ function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, editor
   return <div hidden={hidden} className="space-y-1.5">
     <textarea ref={field} aria-label={label} aria-autocomplete="list" aria-controls={matches.length ? listId : undefined}
       aria-activedescendant={matches.length ? `${listId}-${current}` : undefined}
-      placeholder={reply ? 'Reply…' : 'Add a comment…'} rows={reply ? 2 : 3} maxLength={2000} disabled={disabled} value={text}
+      placeholder={reply ? 'Reply…' : 'Add a comment…'} rows={reply ? 2 : 3} maxLength={2000} disabled={disabled} readOnly={awaiting} value={text}
       className={`${panelField} block w-full resize-none`} onKeyDown={keyDown}
       onChange={event => edit(event.target.value, event.target.selectionStart)}
       onSelect={event => setCaret(event.currentTarget.selectionStart)} />
@@ -279,27 +319,31 @@ function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, editor
     </div>}
     {/* A saved choice stays visible, so it can be cleared, even when there is no Dispatcher to name. */}
     {(dispatcher || (editor && assign)) && <label className="flex items-center gap-1.5 min-w-0">
-      <input type="checkbox" className="accent-ctp-accent" checked={assign} disabled={disabled}
+      <input type="checkbox" className="accent-ctp-accent" checked={assign} disabled={disabled || awaiting}
         onChange={event => { setAssign(event.target.checked); save(text, picks, event.target.checked); }} />
       <span className="truncate">{assignToDispatcherLabel(dispatcher?.name || dispatcherName)}</span>
     </label>}
     {footer && !hidden && createPortal(<div className="space-y-1">
-      {/* Bounded, so long warnings or large text cannot push Review out of the card. */}
-      <div className="max-h-16 space-y-1 overflow-y-auto">
-        {editor && <DraftStatus editor={editor} />}
+      <div className="space-y-1">
+        {editor && <DraftStatus editor={editor} targets={loaded} removing={removing} />}
         {tooMany && <p className="text-ctp-warning">Mention up to {AGENT_ARTIFACT_COMMENT_CAPS.mentionsPerMessage} agents.</p>}
       </div>
-      {editor && !removing && <DraftRecovery editor={editor} busy={busy} />}
-      <div className="flex flex-wrap items-center justify-end gap-1.5">
-        {removing && editor?.onRemove ? <>
-          <button type="button" className={panelButton + ' mr-auto'} disabled={busy} onClick={() => setRemoving(false)}>Keep draft</button>
-          <button type="button" className={panelButton + ' text-ctp-error'} disabled={disabled || editor.status === 'conflict'}
-            onClick={() => { setRemoving(false); editor.onRemove?.(); }}>Confirm removal</button>
-        </> : <>
-          {editor?.onRemove && <button type="button" className={panelButton + ' mr-auto'} disabled={disabled || editor.status === 'conflict'} onClick={() => setRemoving(true)}>Remove draft</button>}
-          {!editor && <button type="button" className={panelButton} disabled={busy} onClick={onCancel}>Cancel</button>}
-          <button type="button" className={primary} disabled={disabled || stuck || tooMany || !text.trim()} onClick={review}>Review &amp; send</button>
-        </>}
+      <div className={`${cardActions} space-y-1`}>
+        {editor && !removing && <DraftRecovery editor={editor} busy={busy} />}
+        <div className={actionRow}>
+          {removing && editor?.onRemove ? <>
+            <button type="button" className={panelButton + ' mr-auto'} disabled={busy} onClick={() => setRemoving(false)}>Keep draft</button>
+            <button type="button" className={panelButton + ' text-ctp-error'} disabled={disabled || editor.status === 'conflict'}
+              onClick={() => { setRemoving(false); editor.onRemove?.(); }}>Confirm removal</button>
+          </> : <>
+            {editor?.onRemove && <button type="button" className={panelButton + ' mr-auto'} disabled={disabled || editor.status === 'conflict'} onClick={() => setRemoving(true)}>Remove draft</button>}
+            {!editor && <button type="button" className={panelButton} disabled={busy} onClick={onCancel}>Cancel</button>}
+            {editor?.onRemove && mayHaveArrived(editor) && <button type="button" className={panelButton} disabled={disabled || stuck}
+              title="Remove the draft: the agent has it" onClick={() => editor.onRemove?.()}>It arrived</button>}
+            {!awaiting && <button type="button" className={primary} disabled={disabled || stuck || tooMany || !text.trim()} onClick={review}>
+              {editor && wasSent(editor) ? 'Send again' : <>Review &amp; send</>}</button>}
+          </>}
+        </div>
       </div>
     </div>, footer)}
   </div>;
@@ -381,7 +425,7 @@ export function ArtifactCommentCard({ anchor, pin, frame, targets, dispatcherNam
   }, [preview, changes, replying, editor?.key, editor?.loading, footer, container.height, container.width]);
   return <div ref={layer} data-artifact-overlay className="absolute inset-0 pointer-events-none">
     <div ref={card} role="dialog" aria-label={title} tabIndex={-1} style={cardPosition(anchor?.rect, container, size, frameScale(container, frame))}
-      className="absolute z-raised flex w-72 max-w-[calc(100%-16px)] max-h-[calc(100%-16px)] flex-col gap-1.5 overflow-hidden pointer-events-auto cursor-auto rounded-lg border border-surface-1 bg-ctp-base shadow-lg p-2 text-xs text-ctp-text outline-none"
+      className="absolute z-raised flex w-72 max-w-[calc(100%-16px)] max-h-[calc(100%-16px)] flex-col gap-1.5 overflow-x-hidden overflow-y-auto pointer-events-auto cursor-auto rounded-lg border border-surface-1 bg-ctp-base shadow-lg p-2 text-xs text-ctp-text outline-none"
       onKeyDown={event => { if (event.key === 'Escape' && !busy) { event.stopPropagation(); if (preview && !changes) onBack(); else onClose(); } }}>
       <div className="flex shrink-0 items-center gap-2">
         <span className="min-w-0 truncate font-medium">{title}</span>
@@ -389,7 +433,7 @@ export function ArtifactCommentCard({ anchor, pin, frame, targets, dispatcherNam
         <button type="button" aria-label="Close" title="Close" disabled={busy} onClick={onClose}
           className="ml-auto h-5 w-5 shrink-0 rounded text-ctp-subtext0 hover:text-ctp-text hover:bg-surface-0 disabled:opacity-50 focus-ring">×</button>
       </div>
-      <div ref={body} data-testid="artifact-card-body" className="relative min-h-0 flex-1 space-y-1.5 overflow-y-auto">
+      <div ref={body} data-testid="artifact-card-body" className="relative min-h-16 flex-1 space-y-1.5 overflow-y-auto">
         {excerpt && <p className="truncate text-ctp-subtext0" title={excerpt}>{excerpt}</p>}
         {pin && <Thread pin={pin} />}
         {notice && <p role="status" className="break-words rounded border border-surface-1 px-2 py-1 text-ctp-warning">{notice}</p>}
@@ -401,7 +445,7 @@ export function ArtifactCommentCard({ anchor, pin, frame, targets, dispatcherNam
           {!changes && <>
             <p className="whitespace-pre-wrap break-words">{editor?.body?.text ?? reviewed.text}</p>
             <p className="break-words text-ctp-subtext0">{recipients}</p>
-            {editor?.uncertain && <p className="break-words text-ctp-warning">{uncertainText}</p>}
+            {(editor?.uncertain || editor?.edited) && <p className="break-words text-ctp-warning">{lastSendText(editor, targets)}</p>}
           </>}
           <p className="text-ctp-subtext0">{preview.image
             ? 'This picture comes from the artifact. Check it for untrusted content before sending.'
@@ -419,10 +463,10 @@ export function ArtifactCommentCard({ anchor, pin, frame, targets, dispatcherNam
           </details>
         </div>}
       </div>
-      {/* Outside the scrolling body: Review and Send stay in view. */}
+      {/* Outside the scrolling body: Review and Send stay in view. Warnings are never cut short; with no room left, the card scrolls. */}
       <div data-testid="artifact-card-footer" className="shrink-0">
         <div ref={setFooter} />
-        {preview && <div className="flex flex-wrap justify-end gap-1.5">
+        {preview && <div className={`${cardActions} ${actionRow}`}>
           <button type="button" className={panelButton} disabled={busy} onClick={changes ? onClose : onBack}>Cancel</button>
           <button type="button" className={primary} disabled={busy} onClick={onConfirm}>Confirm &amp; Send</button>
         </div>}
@@ -432,8 +476,8 @@ export function ArtifactCommentCard({ anchor, pin, frame, targets, dispatcherNam
 }
 
 /** Pins of the shown frame. A detached pin's place is only meaningful on the version it was made on. */
-export function ArtifactPinMarkers({ pins, version, frame, activeId, disabled, onOpen }: {
-  pins: readonly AgentArtifactPin[]; version?: number; frame: Size; activeId: string | null; disabled: boolean; onOpen(id: string): void;
+export function ArtifactPinMarkers({ pins, unsettled, version, frame, activeId, disabled, onOpen }: {
+  pins: readonly AgentArtifactPin[]; unsettled?: ReadonlyMap<string, string>; version?: number; frame: Size; activeId: string | null; disabled: boolean; onOpen(id: string): void;
 }) {
   const layer = useRef<HTMLDivElement>(null);
   const [container] = useSizes(layer);
@@ -442,10 +486,12 @@ export function ArtifactPinMarkers({ pins, version, frame, activeId, disabled, o
     {pins.map((pin, i) => {
       const { x, y } = pin.anchor.rect;
       if ((pin.detached && pin.version !== version) || x >= frame.width || y >= frame.height) return null;
-      return <button key={pin.id} type="button" aria-label={`Open comment ${i + 1}`} aria-pressed={pin.id === activeId} title={pin.comment.slice(0, 120)}
+      const state = unsettled?.get(pin.id);
+      return <button key={pin.id} type="button" aria-label={`Open comment ${i + 1}${state ? `: ${state}` : ''}`} aria-pressed={pin.id === activeId}
+        title={`${state ? `${state}: ` : ''}${pin.comment.slice(0, 120)}`}
         disabled={disabled} onClick={() => onOpen(pin.id)}
         style={{ left: Math.max(2, Math.min(x * scale, container.width - 22)), top: Math.max(2, Math.min(y * scale, container.height - 22)) }}
-        className="absolute flex h-5 min-w-5 items-center justify-center rounded-full border border-surface-2 bg-ctp-base px-1 text-xs tabular-nums text-ctp-text shadow pointer-events-auto cursor-pointer hover:bg-surface-0 aria-pressed:bg-surface-1 focus-ring">{i + 1}</button>;
+        className={`absolute flex h-5 min-w-5 items-center justify-center rounded-full border ${state ? 'border-dashed border-ctp-warning' : 'border-surface-2'} bg-ctp-base px-1 text-xs tabular-nums text-ctp-text shadow pointer-events-auto cursor-pointer hover:bg-surface-0 aria-pressed:bg-surface-1 focus-ring`}>{i + 1}</button>;
     })}
   </div>;
 }

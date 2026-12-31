@@ -62,10 +62,65 @@ name from the mention list. Untick **Assign to Dispatcher** if unavailable.
 **Not sent yet** means the note is saved locally. Choose **Review & send**
 on a comment or reply to check its recipients and message. Only **Confirm & Send**
 sends it. The host checks the draft revision, recipients and original spot again. If it cannot verify a picture, the review
-explains the omission. Sending removes the draft on confirmed success.
-After partial or uncertain delivery, check the conversations before sending
-again. Retrying sends to everyone listed, including anyone who received it
-the first time. Clubhouse never resends a draft automatically.
+explains the omission.
+
+The draft is removed once every recipient's agent confirms it got the message.
+Handing the message over, or queueing it, is not enough:
+
+| Draft says | Meaning |
+|---|---|
+| **Waiting for confirmation** | Sent or queued. You can't edit it or send it again yet. Removing the draft doesn't cancel the message. |
+| **Not confirmed** | It may have arrived. Check the agent's chat, then choose **It arrived** to remove the draft or **Send again**. A late confirmation still removes it while Clubhouse follows the message. |
+| **Edited, not sent** | An earlier version may have arrived, or did, but not this text. **It arrived** isn't offered, so new text is never removed as if it had been sent. |
+| **Not sent** | The message never went out, for example because it was dropped from the queue. Choose **Send again**. |
+| **Not sent to everyone** | Some recipients didn't get it. **Send again** leaves out those who confirmed it. If others may have it, the draft names who didn't, and **It arrived** isn't offered. |
+
+**Send again** opens the same review and keeps the comment or reply already in
+the thread, updating its text if you edited it. It leaves out recipients who
+confirmed the same words. An agent that got an unconfirmed message can get it
+twice. Restarting Clubhouse turns a waiting draft into **Not confirmed**, but
+remembers who confirmed which words and who didn't get them. Clubhouse never resends a draft automatically. A new
+comment's pin also shows when its send isn't settled.
+
+If you remove a waiting draft and its message is then dropped, the comment stays
+in the thread, because it is the only copy left.
+
+A provider taking a message is not confirmation. Each one confirms like this:
+
+| Agent | Confirms when |
+|---|---|
+| Codex chat | It shows the message in its conversation with the id Clubhouse gave it. This covers new turns and messages sent during a turn. |
+| Copilot chat | Its `user.message` event carries the id of that send. |
+| Claude chat | Its reply lists the message among the ones it read. |
+| ACP chat | It answers the prompt with `end_turn`, `max_tokens` or `max_turn_requests`. Cancelled, refused, failed, missing or unknown results don't count. |
+| Claude, Codex or Copilot in a terminal | The CLI's own session record shows that a turn took exactly that message. A message still queued in the CLI doesn't count. The turn can still fail afterwards, for example at a usage limit. |
+
+A version that doesn't report ids stays **Not confirmed**. A message still queued
+when a turn ends keeps waiting. It becomes **Not confirmed** if no turn follows
+within a minute.
+
+In a terminal, a comment also becomes **Not confirmed** if the agent hasn't taken it
+after a minute and isn't known to be working, for example because the CLI is asking
+whether to trust the folder. The draft is still removed if the agent takes it later,
+unless Clubhouse has stopped following it.
+Some terminal sends can never be confirmed:
+
+- Antigravity. Clubhouse doesn't read which messages it took.
+- Codex or Copilot, if another agent of the same provider has been in the same folder
+  since the comment was sent, even briefly or through a link. Their records name the
+  folder, not the agent. An agent whose folder can't be identified, for example on a drive
+  that doesn't answer, could be in any folder. While it runs, comments to every other terminal
+  agent of its provider stay **Not confirmed**. Clubhouse stops following such a comment, so
+  only **It arrived** or a new send clears it.
+- Codex, in a resumed conversation that started before its 500 newest ones. Clubhouse
+  looks no further back.
+- Claude, with **Hook server** turned off in Settings. Its hooks tell Clubhouse which
+  session is the agent's.
+
+At most 64 terminal messages are followed at once, across all agents. When there are
+more, the oldest becomes **Not confirmed** and is no longer followed. Clubhouse reads the records of
+an unconfirmed message again at least every 30 seconds until that terminal ends.
+The check relies on how each CLI writes its records, which can change with its version.
 
 The desktop stores up to 256 drafts per artifact in a local file of up to
 2 MiB. Each note allows 2,000 UTF-16 code units, 8,192 UTF-8 bytes and

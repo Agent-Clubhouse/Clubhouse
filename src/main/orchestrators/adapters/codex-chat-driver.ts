@@ -23,6 +23,7 @@ import {
   type ChatSendReceipt,
 } from '../../../shared/chat/runtime';
 import { errorText } from '../../../shared/error-text';
+import { UnreadInputs } from '../../chat/unread-inputs';
 import { AsyncQueue } from './async-queue';
 import { CodexAppServerClient, NoActiveCodexTurnError, ProcessExitedError, type RpcRequestOptions } from './codex-app-server-client';
 import { CodexChatEventMapper, toCodexInput, toCodexMcpServers } from './codex-chat-events';
@@ -261,6 +262,8 @@ class CodexChatSession implements ChatDriverSession {
     (info) => this.log?.('debug', '[codex-chat] Moderated answer', { ...info }),
   );
   private readonly client: CodexAppServerClient;
+  /** Input by the id Codex repeats on its user message item, until a turn reads it. */
+  private readonly unread = new UnreadInputs();
   private threadId: string | undefined;
   /** Events that arrive before session_started is emitted. */
   private early: ChatEventDraft[] | null = [];
@@ -550,10 +553,14 @@ class CodexChatSession implements ChatDriverSession {
     } catch (err) {
       throw toPreWriteError(err, 'invalid_prompt', attemptId);
     }
+    // Codex answers turn/start and turn/steer once it takes the input, before any turn has read it.
+    const inputId = options?.inputId;
+    const taken = () => { if (inputId && options?.onAcknowledged) this.unread.expect(inputId, options.onAcknowledged); };
     if (delivery === 'steer' && this.client.getActiveTurnId(threadId)) {
       const steerCtrl = makeRpcControls();
       try {
-        await this.client.turnSteer(threadId, input, steerCtrl.rpcOptions);
+        await this.client.turnSteer(threadId, input, steerCtrl.rpcOptions, inputId);
+        taken();
         return { delivery: 'steer' };
       } catch (err) {
         const classified = steerCtrl.classify(err, true);
@@ -577,8 +584,9 @@ class CodexChatSession implements ChatDriverSession {
     this.nextTurn = {};
     const startCtrl = makeRpcControls();
     try {
-      const turnParams = { threadId, input, ...overrides };
+      const turnParams = { threadId, ...(inputId && { clientUserMessageId: inputId }), input, ...overrides };
       const { turn } = await this.client.turnStart(turnParams, startCtrl.rpcOptions);
+      taken();
       return { delivery: 'prompt', nativeTurn: { id: turn.id, completed: turn.status !== 'inProgress' || turn.id === this.lastEndedTurnId } };
     } catch (err) {
       this.nextTurn = { ...overrides, ...this.nextTurn };
@@ -716,6 +724,9 @@ class CodexChatSession implements ChatDriverSession {
         this.commandTurnId = undefined;
         this.commandRunning = false;
       }
+    }
+    if (notification.method === 'item/started' && threadId === this.threadId && notification.params.item.type === 'userMessage') {
+      this.unread.read(notification.params.item.clientId);
     }
     const events = this.mapper.mapNotification(notification);
     // Account-level notifications have no thread and always apply.

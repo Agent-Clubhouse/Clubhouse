@@ -15,6 +15,7 @@ import {
   HeadlessOpts,
   HeadlessCommandResult,
   NormalizedHookEvent,
+  TakenPrompt,
   HookCapable,
   HeadlessCapable,
   SessionCapable,
@@ -22,6 +23,7 @@ import {
   TranscriptReadOptions,
 } from './types';
 import type { McpServerDef } from '../../shared/types';
+import { isRecord } from '../../shared/records';
 import { BaseProvider, knownHookEvent, packageManagerPaths, runForStdout } from './base-provider';
 import { QUIESCENT_PASTE_TIMING } from './paste-timing';
 import type { ModelProbeContext } from './model-probes';
@@ -34,7 +36,7 @@ import { buildCliSpawnEnv, getShellEnvironment } from '../util/shell';
 import { copilotContextWindowOptions, type ContextWindowOptions } from '../../shared/context-window';
 import type { ListModelsOptions } from './types';
 import { testModelProbesDisabled } from './shared';
-import { copilotSessionInCwd, findCopilotRunSession, findCopilotTranscript, hasCopilotSession, listCopilotSessions } from './copilot-session-store';
+import { copilotSessionFilesSince, copilotSessionInCwd, findCopilotRunSession, findCopilotTranscript, hasCopilotSession, listCopilotSessions } from './copilot-session-store';
 
 const TOOL_VERBS: Record<string, string> = {
   shell: 'Running command',
@@ -374,6 +376,18 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
   /** The transcript file for `sessionId`, found by its id (#2277). null when there is none. */
   async transcriptPath(sessionId: string, cwd: string): Promise<string | null> {
     return findCopilotTranscript(this.sessionStateDir(), sessionId, cwd);
+  }
+
+  /** A `user.message` carries the id of the turn that took it; without one, no turn did. */
+  takenPrompt(record: unknown): TakenPrompt | undefined {
+    if (!isRecord(record) || record.type !== 'user.message' || record.agentId || !isRecord(record.data)) return undefined;
+    const { content, turnId } = record.data;
+    const at = Date.parse(String(record.timestamp));
+    return typeof content === 'string' && turnId !== undefined && !Number.isNaN(at) ? { text: content, at } : undefined;
+  }
+
+  async sessionFilesSince(folders: ReadonlySet<string>, since: number): Promise<string[]> {
+    return copilotSessionFilesSince(this.sessionStateDir(), folders, since);
   }
 
   /**

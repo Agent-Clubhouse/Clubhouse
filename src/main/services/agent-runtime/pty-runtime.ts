@@ -21,6 +21,7 @@ import { hookTurnActivity, hookTurnState, onHookTurnChange, HOOK_TURN_STALE_MS }
 import type {
   AgentRuntime,
   ContentBlock,
+  MessageReceipt,
   RuntimeSendOptions,
   RuntimeSendResult,
   RuntimeTranscriptSlice,
@@ -31,6 +32,7 @@ import { writeChunkedBracketedPaste, submitAfterPaste, sleep } from './pty-input
 import { AgentStoppingError } from './agent-stopping';
 import { isSubmitUnconfirmedError, withoutSubmitConfirmation } from './submit-unconfirmed';
 import { guardTerminalInput } from './terminal-input-guard';
+import { followTerminalMessage } from './terminal-receipts';
 import { runAgentWork } from '../launch-gate';
 
 export { DEFAULT_PASTE_TIMING };
@@ -119,6 +121,7 @@ export class PtyAgentRuntime implements AgentRuntime {
     const timing = withoutSubmitConfirmation(this.timing(), text);
     // What a person wrote may be the answer itself.
     const beforeInput = opts.source === 'user' ? opts.beforeInput : guardTerminalInput(this.agentId, opts.beforeInput);
+    const receipt = opts.onReceipt && followTerminalMessage(this.agentId, text, opts.onReceipt);
     try {
     if (text.includes('\n')) {
       await writeChunkedBracketedPaste(this.agentId, text, timing.chunkSize, timing.chunkDelayMs, timing.postEndMarkerDelayMs, beforeInput);
@@ -134,12 +137,22 @@ export class PtyAgentRuntime implements AgentRuntime {
       // pending, which binds them only if a turn does start, and the assignment is kept.
       if (isSubmitUnconfirmedError(error)) {
         for (const context of contexts) context?.accepted('prompt');
+        receipt?.doubt();
         throw error;
       }
+      receipt?.cancel();
       for (const context of contexts) context?.refused();
       await rollbackAssignment();
       throw error;
     }
+  }
+
+  /** `content` is matched against what the CLI says it took since this run started, so nothing else can confirm it. */
+  followMission(content: string, onReceipt: (receipt: MessageReceipt) => void): boolean {
+    const since = agentRegistry.registeredAt(this.agentId);
+    if (since === null) return false;
+    followTerminalMessage(this.agentId, content, onReceipt, { since, within: true });
+    return true;
   }
 
   async interrupt(): Promise<void> {

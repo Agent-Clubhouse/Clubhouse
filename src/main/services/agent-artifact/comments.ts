@@ -380,6 +380,23 @@ export class AgentArtifactComments {
     this.commit(nextPins, true);
     return JSON.parse(JSON.stringify(reply)) as AgentArtifactCommentReply;
   }
+  /** Puts the words of a message sent again on the comment or reply it already has. False when that is gone. */
+  revise(threadId: string, replyId: string | undefined, body: string, recordedMentions: readonly string[]): boolean {
+    const pin = this.pins.find(item => item.id === threadId);
+    const reply = replyId === undefined ? undefined : pin?.replies?.find(item => item.id === replyId && item.authorKind === 'user');
+    if (!pin || (replyId !== undefined && !reply)) return false;
+    if (typeof body !== 'string' || !body.trim() || Buffer.byteLength(body, 'utf8') > COMMENT_CAPS.bodyBytes) throw new Error('agent-artifact:comment');
+    const text = normalizeHumanComment(body);
+    const mentions = validateMentionsList(recordedMentions, true);
+    const current = reply ?? pin;
+    if ((reply ? reply.body : pin.comment) === text && JSON.stringify(current.mentions ?? []) === JSON.stringify(mentions)) return true;
+    const revised = <T extends { mentions?: readonly string[] }>({ mentions: _previous, ...rest }: T) => ({ ...rest, ...(mentions.length > 0 && { mentions }) });
+    const next = reply
+      ? { ...pin, replies: pin.replies!.map(item => item === reply ? { ...revised(reply), body: text } : item) }
+      : { ...revised(pin), comment: text };
+    this.commit(this.pins.map(item => item === pin ? next as AgentArtifactPin : item), true);
+    return true;
+  }
   /** True ONLY when the human explicitly mentioned `agentId` on this thread (initial comment or a human reply). */
   humanMentionedOnThread(threadId: string, agentId: string): boolean {
     if (typeof threadId !== 'string' || !UUID_PATTERN.test(threadId) || !AGENT_ID_PATTERN.test(agentId)) return false;

@@ -105,6 +105,14 @@ export function toStopReason(reason: unknown): TurnStopReason | undefined {
   return typeof reason === 'string' && Object.prototype.hasOwnProperty.call(STOP_REASONS, reason) ? STOP_REASONS[reason as StopReason] : undefined;
 }
 
+/**
+ * The answer shows the agent worked on the prompt. A cancelled one may never have been read, and a
+ * refused one is dropped from the conversation, so neither proves receipt; nor does a reason we don't know.
+ */
+export function ranPrompt(reason: unknown): boolean {
+  return reason === 'end_turn' || reason === 'max_tokens' || reason === 'max_turn_requests';
+}
+
 // ── Permissions ────────────────────────────────────────────────────────────
 
 export function toPermissionOptions(options: readonly PermissionOption[]): ChatPermissionOption[] {

@@ -10,7 +10,7 @@ import { parseArtifactMentionsDetailed } from '../../../shared/agent-artifact-or
 import { parseAgentAddress } from '../../../shared/agent-address';
 import { isDisposedAgent } from '../../../shared/agent-helpers';
 import { DEFAULT_DISPATCHER_NAME } from '../../../shared/dispatcher-name';
-import { isChatNonAdmissionError, type ContentBlock, type RoutedMessagePart } from '../../../shared/chat';
+import { isChatNonAdmissionError, type ContentBlock, type MessageReceipt, type RoutedMessagePart } from '../../../shared/chat';
 import * as agentRuntime from '../agent-runtime';
 import { discardStagedAttachment, resolveAttachments, stageAttachmentData } from '../agent-runtime/chat-attachments';
 import { isAgentWaitingError, mayHaveLanded } from '../agent-runtime/terminal-input-guard';
@@ -343,6 +343,8 @@ export interface ArtifactCommentDeliveryRequest {
   comment?: Pick<ReturnType<typeof prepareArtifactComment>, 'display' | 'textOnlyPayload' | 'imageOmission'> & { picture?: Buffer };
   targets: readonly ResolvedCommentTarget[];
   beforeInput?: () => void;
+  /** What became of the message each target was handed, now or later. A handoff alone is not receipt. */
+  onReceipt?: (agentId: string, receipt: MessageReceipt) => void;
   deps?: Partial<CommentRoutingDeps>;
 }
 
@@ -406,6 +408,11 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
       const source = runtime.kind === 'pty' ? 'system' : 'user';
       let stagedId: string | undefined;
       let deliveryStarted = false;
+      let mayHaveIt = false;
+      const onReceipt = request.onReceipt && ((receipt: MessageReceipt) => {
+        mayHaveIt = receipt === 'unconfirmed';
+        request.onReceipt!(target.agentId, receipt);
+      });
       try {
         let content: string | ContentBlock[] = textOnlyPayload;
         let routed = textOnlyDisplay;
@@ -427,7 +434,7 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
           {
             asleep: 'refuse',
             busy: 'send',
-            options: { source, ...(routed && { routed }) },
+            options: { source, ...(routed && { routed }), ...(onReceipt && { onReceipt }) },
             ...(request.beforeInput ? { beforeInput: request.beforeInput } : {}),
           },
           () => new Error('agent-artifact:unavailable'),
@@ -436,10 +443,11 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
         outcomes.push({ agentId: target.agentId, name: target.name, status: 'delivered' });
       } catch (error) {
         // telemetry-exempt: delivery error is preserved in firstError and bounded outcome.
-        if (stagedId && (!deliveryStarted || !mayHaveLanded(error))) {
+        const landed = mayHaveIt || mayHaveLanded(error);
+        if (stagedId && (!deliveryStarted || !landed)) {
           await discardStagedAttachment(target.agentId, stagedId).catch(() => {}); // telemetry-exempt: staged file TTL handles cleanup failure.
         }
-        if (mayHaveLanded(error)) {
+        if (landed) {
           unconfirmedCount++;
           outcomes.push({ agentId: target.agentId, name: target.name, status: 'unconfirmed', reason: 'delivery_unconfirmed' });
         } else if (isAgentWaitingError(error)) {
@@ -476,6 +484,10 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
     const recordWakeOutcome = (parsed: ReturnType<typeof parseWakeToolResult>) => {
       if (parsed.ok) {
         deliveredCount++;
+        // An agent someone else woke first can't say what became of this message.
+        if (request.onReceipt && !(parsed.woke && getRuntime(target.agentId)?.followMission?.(textOnlyPayload, receipt => request.onReceipt!(target.agentId, receipt)))) {
+          request.onReceipt(target.agentId, 'unconfirmed');
+        }
         outcomes.push({ agentId: target.agentId, name: target.name, status: parsed.woke ? 'woken_and_delivered' : 'delivered' });
       } else if (inputAdmitted) {
         uncertainWake();
