@@ -9,6 +9,7 @@ vi.mock('./AgentCanvasView', () => ({
 import { canvasApi, workspaceProps, type CanvasAgent } from './__test-utils__/canvas-workspace.qa';
 import { CanvasViewComponent } from './CanvasView';
 import type { ResizeDirection } from './ResizeHandles';
+import { CanvasAttentionIndicators } from './CanvasAttentionIndicators';
 import { CanvasWorkspace } from './CanvasWorkspace';
 import * as minimap from './canvas-minimap';
 import {
@@ -385,6 +386,65 @@ describe('CanvasWorkspace — zoom view toggle', () => {
     const zoomBtn = screen.getByTestId('canvas-view-cv_2').querySelector('[data-testid="canvas-view-zoom"]')!;
     fireEvent.click(zoomBtn);
     expect(onZoomView).toHaveBeenCalledWith('cv_2');
+  });
+});
+
+describe('CanvasWorkspace — off-screen attention', () => {
+  it('reuses a corner bubble until its position changes', () => {
+    const message = vi.fn(() => 'Error');
+    const view = makeAgentView({ position: { x: 2000, y: 2000 } });
+    const alert = { level: 'error' as const, viewId: view.id, get message() { return message(); } };
+    const props = {
+      views: [view], attentionMap: new Map([[view.id, alert]]),
+      containerSize: { width: 800, height: 600 }, onNavigate: noop,
+    };
+    const pan = (panY: number) => <CanvasAttentionIndicators {...props} viewport={{ panX: 0, panY, zoom: 1 }} />;
+    const { rerender } = render(pan(0));
+    const bubble = screen.getByTestId('canvas-offscreen-cv_1');
+    expect(bubble.style.top).toBe('592px');
+    expect(message).toHaveBeenCalled();
+    message.mockClear();
+    rerender(pan(-50));
+    expect(message).not.toHaveBeenCalled();
+    rerender(pan(-2000));
+    expect(bubble.style.top).toBe('240px');
+    expect(message).toHaveBeenCalled();
+  });
+
+  it('pans without searching the board for each alert and keeps navigation and messages live', () => {
+    let reads = 0;
+    const views = Array.from({ length: 48 }, (_, i) => ({
+      ...makeAgentView({ agentId: 'agent-' + i }),
+      get id() { reads++; return 'view-' + i; },
+    }));
+    const props = workspaceProps({ views });
+    let notify: () => void;
+    props.api.agents.onAnyChange = listener => {
+      notify = listener;
+      return { dispose: noop };
+    };
+    props.api.agents.getDetailedStatus = () => ({ state: 'tool_error', message: 'Error' });
+    const { rerender } = render(<CanvasWorkspace {...props} />);
+    const button = screen.getByTestId('canvas-offscreen-view-47');
+    const left = button.style.left;
+    const viewport = { zoom: 1, panX: -1000, panY: 0 };
+    reads = 0;
+    rerender(<CanvasWorkspace {...props} viewport={viewport} />);
+    expect(reads).toBeLessThan(views.length * 16);
+    expect(button.style.left).not.toBe(left);
+
+    const onFocusView = vi.fn();
+    rerender(<CanvasWorkspace {...props} viewport={viewport} onFocusView={onFocusView} />);
+    fireEvent.click(button);
+    expect(props.onFocusView).not.toHaveBeenCalled();
+    expect(onFocusView).toHaveBeenCalledWith('view-47');
+    props.api.agents.getDetailedStatus = () => ({ state: 'tool_error', message: 'Updated' });
+    act(() => notify());
+    expect(button.title).toBe('Updated');
+
+    const moved = views.map(v => ({ ...v, position: { x: 900, y: -100 } }));
+    rerender(<CanvasWorkspace {...props} views={moved} viewport={viewport} />);
+    expect(screen.queryByTestId('canvas-offscreen-view-47')).toBeNull();
   });
 });
 

@@ -7,6 +7,7 @@ import {
   isViewOffScreen,
   getOffScreenDirection,
   computeIndicatorPosition,
+  matchAttentionViews,
   computeOffScreenIndicators,
 } from './canvas-attention';
 
@@ -189,27 +190,38 @@ describe('computeOffScreenIndicators', () => {
   it('returns empty array when no views need attention', () => {
     const views = [makeAgentView()];
     const attentionMap = new Map();
-    expect(computeOffScreenIndicators(views, attentionMap, viewport, container)).toEqual([]);
+    expect(computeOffScreenIndicators(matchAttentionViews(views, attentionMap), viewport, container)).toEqual([]);
   });
 
   it('returns empty when attention view is on-screen', () => {
     const view = makeAgentView({ position: { x: 100, y: 100 }, size: { width: 200, height: 200 } });
     const attentionMap = new Map([['v1', { level: 'warning' as const, message: 'test', viewId: 'v1' }]]);
-    expect(computeOffScreenIndicators([view], attentionMap, viewport, container)).toEqual([]);
+    expect(computeOffScreenIndicators(matchAttentionViews([view], attentionMap), viewport, container)).toEqual([]);
   });
 
   it('returns indicator for attention view that is off-screen', () => {
     const view = makeAgentView({ position: { x: -1000, y: 100 }, size: { width: 200, height: 200 } });
     const attentionMap = new Map([['v1', { level: 'warning' as const, message: 'test', viewId: 'v1' }]]);
-    const indicators = computeOffScreenIndicators([view], attentionMap, viewport, container);
+    const indicators = computeOffScreenIndicators(matchAttentionViews([view], attentionMap), viewport, container);
     expect(indicators).toHaveLength(1);
     expect(indicators[0].viewId).toBe('v1');
     expect(indicators[0].direction).toBe('left');
   });
 
+  it('keeps alert order and the first matching geometry, skipping missing cards', () => {
+    const left = makeAgentView({ position: { x: -800, y: 100 } });
+    const right = makeAgentView({ position: { x: 1500, y: 100 } });
+    const views = [left, right, { ...right, id: 'v2' }];
+    const attentionMap = new Map(['v2', 'missing', 'v1'].map(viewId =>
+      [viewId, { level: 'warning' as const, message: viewId, viewId }],
+    ));
+    const indicators = computeOffScreenIndicators(matchAttentionViews(views, attentionMap), viewport, container);
+    expect(indicators.map(i => [i.viewId, i.direction])).toEqual([['v2', 'right'], ['v1', 'left']]);
+  });
+
   it('skips views not in attention map', () => {
     const view = makeAgentView({ position: { x: -1000, y: 100 }, size: { width: 200, height: 200 } });
     const attentionMap = new Map();
-    expect(computeOffScreenIndicators([view], attentionMap, viewport, container)).toEqual([]);
+    expect(computeOffScreenIndicators(matchAttentionViews([view], attentionMap), viewport, container)).toEqual([]);
   });
 });
