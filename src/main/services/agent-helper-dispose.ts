@@ -246,7 +246,7 @@ export async function disposeHelper(
     return {
       ok: false,
       message: checks.error ? `${agent.name} wasn't deleted (${checks.error})`
-        : `${agent.name} has work that deleting would lose${checks.scratch ? `, including in ${checks.scratch.map((entry) => entry.path).join(', ')}` : ''}`,
+        : `${agent.name} has work that deleting would lose${checks.scratch || checks.nested ? `, including in ${[...(checks.nested ?? []), ...(checks.scratch ?? [])].map((entry) => entry.path).join(', ')}` : ''}`,
       checks,
     };
   }

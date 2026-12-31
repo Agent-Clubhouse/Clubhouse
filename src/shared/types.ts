@@ -617,6 +617,12 @@ export interface HelperDisposeChecks {
    */
   scratch?: ScratchWorktreeAtRisk[];
   /**
+   * Other Git worktrees of the project inside the agent's folder that hold work, by their path in it. `git status` in
+   * the folder misses one in a place Git ignores. Their counts are included in `dirty` and `unpushed`, and they go
+   * with the folder.
+   */
+  nested?: ScratchWorktreeAtRisk[];
+  /**
    * Present when unpushed commits on the helper's refs were proven via
    * `git merge-tree --write-tree` to have their final content already in the
    * remote default branch (#5883).
@@ -2051,6 +2057,8 @@ export interface WorktreeStatus {
   unpushedCommits: GitLogEntry[];
   /** A Git operation left unfinished. Git can hold changes for it that no file or commit shows. */
   unfinished?: GitOperation;
+  /** Other Git worktrees of the project inside the folder that hold work, by their path in it. Not in the lists above. */
+  nested?: ScratchWorktreeAtRisk[];
   hasRemote: boolean;
   /**
    * Set when a check could not run: the worktree is not known to be clean,

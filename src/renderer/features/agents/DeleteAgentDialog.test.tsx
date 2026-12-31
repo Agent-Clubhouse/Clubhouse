@@ -92,6 +92,33 @@ describe('DeleteAgentDialog', () => {
     expect(note.includes('saving below does not include them')).toBe(notSaved);
   });
 
+  it.each(['rebase', 'bisect', 'git am', 'merge'] as const)('offers Commit & push only where a branch is checked out, so with an unfinished %s it does or says why not', async unfinished => {
+    window.clubhouse.agent.getWorktreeStatus = vi.fn().mockResolvedValue({
+      isValid: true, branch: 'b', uncommittedFiles: [{ path: 'a.ts', status: 'M', staged: false }], unpushedCommits: [], hasRemote: true, trashOnDelete: true, unfinished,
+    });
+    render(<DeleteAgentDialog />);
+    const commit = (await screen.findByText('Commit & push')).closest('button')!;
+    if (unfinished === 'rebase' || unfinished === 'bisect') {
+      expect(commit).toBeDisabled();
+      expect(commit).toHaveTextContent(`Not possible during a ${unfinished}, because no branch is checked out. Cleanup branch can save instead.`);
+    } else {
+      expect(commit).toBeEnabled();
+      expect(commit).not.toHaveTextContent('Not possible');
+    }
+    expect(screen.getByText('Cleanup branch').closest('button')).toBeEnabled();
+  });
+
+  it('shows work in another Git worktree inside the folder as unsaved work', async () => {
+    window.clubhouse.agent.getWorktreeStatus = vi.fn().mockResolvedValue({
+      isValid: true, branch: 'b', uncommittedFiles: [], unpushedCommits: [], hasRemote: true, trashOnDelete: true,
+      nested: [{ path: '.clubhouse/tmp', dirty: 2, unpushed: 1 }],
+    });
+    render(<DeleteAgentDialog />);
+    expect(await screen.findByTestId('delete-nested-note')).toHaveTextContent('The Git worktree inside it, .clubhouse/tmp, has 2 uncommitted files and 1 commit on no branch. Saving below does not include that.');
+    expect(screen.queryByText(/No unsaved changes were found/)).not.toBeInTheDocument();
+    expect(screen.getByText('Delete everything, including unsaved work')).toBeInTheDocument();
+  });
+
   it('says some files could not be listed and still allows deleting everything', async () => {
     window.clubhouse.agent.getWorktreeStatus = vi.fn().mockResolvedValue({
       isValid: true,
@@ -646,6 +673,30 @@ describe('DeleteAgentDialog', () => {
       render(<DeleteAgentDialog />);
       fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
       await waitFor(() => expect(useToastStore.getState().toasts).toMatchObject([{ message: 'bold-owl was deleted. Its commit abc is on no branch.', sticky: true }]));
+    });
+
+    it('tells the person what is left of helpers a satellite deleted when the agent itself stayed', async () => {
+      const { useRemoteProjectStore, namespacedAgentId, namespacedProjectId } = await import('../../stores/remoteProjectStore');
+      const { useAnnexClientStore } = await import('../../stores/annexClientStore');
+      const { useToastStore } = await import('../../stores/toastStore');
+      useToastStore.setState({ toasts: [] });
+      const ra = namespacedAgentId('sat-1', 'bold-owl');
+      const requestWorktreeStatus = vi.fn().mockResolvedValue({ isValid: true, uncommittedFiles: [], unpushedCommits: [], hasRemote: true, trashOnDelete: true });
+      const sendAgentDeleteDurable = vi.fn().mockResolvedValue({
+        ok: false, message: 'Not moved to the Trash.', trashFailed: true, helpers: { ok: true, message: 'Deleted 1 helper(s)', helperIds: ['h1'], folderNotes: 'scout: Its folder was kept.' },
+      });
+      useAnnexClientStore.setState({ requestWorktreeStatus, sendAgentDeleteDurable, satellites: [{ id: 'sat-1', alias: 'Studio' }] } as never);
+      useRemoteProjectStore.setState({
+        remoteAgents: { [ra]: { id: ra, projectId: namespacedProjectId('sat-1', 'site'), name: 'bold-owl', kind: 'durable', status: 'sleeping', color: 'blue', worktreePath: '/srv/site/wt' } as never },
+      });
+      useProjectStore.setState({ activeProjectId: null });
+      useAgentStore.setState({ deleteDialogAgent: ra });
+      render(<DeleteAgentDialog />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+      await waitFor(() => expect(useToastStore.getState().toasts).toMatchObject([
+        { message: 'bold-owl was not deleted, but some of its helpers were. scout: Its folder was kept.', sticky: true },
+      ]));
+      expect(mockCloseDeleteDialog).not.toHaveBeenCalled();
     });
 
     it('lets the user leave after a remote delete outcome stays unknown, without sending again', async () => {

@@ -102,7 +102,7 @@ export function DisposeHelperDialog({ helper, projectPath, requestedBy, onClose,
         ? await window.clubhouse.agent.disposeHelper(projectPath, helper.id, force, checks, true)
         : await window.clubhouse.agent.disposeHelper(projectPath, helper.id, force, checks);
       if (result.ok) {
-        showDeleteNotice(helper.name, { notice: result.notice });
+        showDeleteNotice(helper.name, { ok: true, notice: result.notice });
         removeAgent(helper.id);
         onDisposed?.();
         onClose();

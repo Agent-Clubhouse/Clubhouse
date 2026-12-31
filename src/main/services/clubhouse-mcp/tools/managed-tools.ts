@@ -484,8 +484,9 @@ function refusalFacts(name: string, result: AgentDeleteResult): Record<string, u
     if (result.helpers.failed?.length) {
       facts.disposedHelpers = result.helpers.helperIds ?? [];
       facts.failedHelpers = result.helpers.failed;
-      if (result.helpers.folderNotes) facts.helperFolderNotes = result.helpers.folderNotes;
     }
+    // Also when the helpers went and the agent itself then didn't.
+    if (result.helpers.folderNotes) facts.helperFolderNotes = result.helpers.folderNotes;
   }
   if (result.worktree) {
     const w = result.worktree;
@@ -494,6 +495,7 @@ function refusalFacts(name: string, result: AgentDeleteResult): Record<string, u
       uncommittedFiles: w.uncommittedFiles.length,
       unpushedCommits: w.unpushedCommits.length,
       ...(w.unfinished && { unfinishedGitOperation: w.unfinished }),
+      ...(w.nested && { nestedWorktrees: w.nested }),
       ...(w.checkError && { checkError: w.checkError }),
     };
     facts.next = w.checkError
@@ -1225,7 +1227,7 @@ export function registerManagedTools(): void {
     'Delete a durable agent. Nothing is shown to the user to confirm: the call says what happens, and a refusal changes nothing and says why. '
       + 'helpers (needed when it has any, in any project): dispose removes their worktrees and branches, helpers of helpers too, and stops if any has uncommitted or unpushed work; keep makes them ordinary agents. '
       + 'worktree: delete removes its worktree and branch, and stops if it has uncommitted or unpushed work; keep only removes it from Clubhouse and leaves its files on disk. '
-      + 'force: true goes ahead despite uncommitted or unpushed work in its worktree and its helpers\' worktrees; a folder with uncommitted files is moved to the Trash, not erased, and is kept if that fails, but a clean folder is erased along with any files Git ignores in it; a checked-out commit that is on no branch is kept, with its history, on a clubhouse-kept branch; a check that couldn\'t run still stops it. Quick agents running in its worktree are stopped only when the worktree is removed. Never yourself or the Dispatcher.',
+      + 'force: true goes ahead despite uncommitted or unpushed work in its worktree and its helpers\' worktrees; the folder is always moved to the Trash whole, files Git ignores included, and never erased; it is kept if it can\'t be moved; a checked-out commit that is on no branch is kept, with its history, on a clubhouse-kept branch; a check that couldn\'t run still stops it. Quick agents running in its worktree are stopped only when the worktree is removed. Never yourself or the Dispatcher.',
     {
       project: PROJECT,
       agent: AGENT,

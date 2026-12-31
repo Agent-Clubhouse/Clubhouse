@@ -6,7 +6,7 @@ import { agentFolderKind, reviewPlainAgentFolder, plainFolderReviewMessage } fro
  * answer, it throws, and the caller doesn't delete.
  */
 
-import { isFolderLink } from './agent-folder-removal';
+import { innerWorktrees, isFolderLink } from './agent-folder-removal';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { errorText } from '../../shared/error-text';
@@ -22,7 +22,7 @@ import { pathExists } from './fs-utils';
 import { appLog } from './log-service';
 import { insideWithoutLinks, isWithin } from './managed-agents/worktree-paths';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
-import { unfinishedGitOperation } from './unfinished-git-operation';
+import { unfinishedGitOperation, unfinishedInRecord } from './unfinished-git-operation';
 
 /** A full commit SHA. */
 export const SHA_PATTERN = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/i;
@@ -409,7 +409,9 @@ export async function workLostWith(
   const blocked = plain && plainFolderReviewMessage(plain);
   if (blocked) return { dirty: plain!.entries.length, unpushed: 0, unmerged: null, error: blocked };
   if (!gitRoot) return nothingLost();
-  const checks = kind === 'plain' || kind === 'link' ? nothingLost() : await ownWork(gitRoot, agent, kind === 'git', parentBranch, alsoDisposed);
+  let checks = kind === 'plain' || kind === 'link' ? nothingLost() : await ownWork(gitRoot, agent, kind === 'git', parentBranch, alsoDisposed);
+  const nested = kind === 'git' ? await nestedWorkAtRisk(gitRoot, agent.worktreePath!) : [];
+  if (nested.length) checks = { ...withWorkIn(checks, nested), nested };
   const worktrees = await listScratchWorktrees(gitRoot, agent.id);
   if (worktrees.length === 0) return checks;
   const doomed = [...await branchesDisposedWith(agent, projectPath), ...alsoDisposed];
@@ -419,14 +421,35 @@ export async function workLostWith(
     if (wouldLoseWork(found)) scratch.push(found);
   }
   if (scratch.length === 0) return checks;
-  const unfinished = checks.unfinished ?? scratch.find(entry => entry.unfinished)?.unfinished;
+  return { ...withWorkIn(checks, scratch), scratch };
+}
+
+/** The checks with the work in these other worktrees counted too. */
+function withWorkIn(checks: HelperDisposeChecks, others: ScratchWorktreeAtRisk[]): HelperDisposeChecks {
+  const unfinished = checks.unfinished ?? others.find(entry => entry.unfinished)?.unfinished;
   return {
     ...checks,
     ...(unfinished && { unfinished }),
-    dirty: scratch.reduce((sum, entry) => sum + entry.dirty, checks.dirty),
-    unpushed: scratch.reduce((sum, entry) => sum + entry.unpushed, checks.unpushed),
-    scratch,
+    dirty: others.reduce((sum, entry) => sum + entry.dirty, checks.dirty),
+    unpushed: others.reduce((sum, entry) => sum + entry.unpushed, checks.unpushed),
   };
+}
+
+/**
+ * Work in the project's other Git worktrees inside the agent's folder, which go with it. Commits count only when no
+ * ref holds them: their branches stay. Throws when Git can't answer.
+ */
+export async function nestedWorkAtRisk(gitRoot: string, folder: string): Promise<ScratchWorktreeAtRisk[]> {
+  const found: ScratchWorktreeAtRisk[] = [];
+  for (const { id, dir, checkout, inside, linked, onBranch } of await innerWorktrees(gitRoot, folder)) {
+    // With a `.git` file that names something else, what is there is not this worktree, and Git isn't run in it.
+    const dirty = linked ? (await uncommittedPorcelain(checkout)).length : 0;
+    const unpushed = onBranch ? 0 : await countCommits([`worktrees/${id}/HEAD`, '--not', '--branches', '--remotes', '--tags'], gitRoot);
+    const unfinished = unfinishedInRecord(dir);
+    const entry = { path: inside, dirty, unpushed, ...(unfinished && { unfinished }) };
+    if (wouldLoseWork(entry)) found.push(entry);
+  }
+  return found;
 }
 
 // --- Temporary worktrees in the agent's scratch folder (#5269) ---

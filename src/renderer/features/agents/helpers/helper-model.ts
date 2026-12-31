@@ -9,7 +9,7 @@ import type { AgentAccessLevel, OrchestrationControl } from '../../../../shared/
 import { ACCESS_LEVELS } from '../../../../shared/orchestration-policy';
 import { isDisposedAgent } from '../../../../shared/agent-helpers';
 import { plural } from '../../../../shared/helper-request-copy';
-import { wouldLoseWork } from '../../../../shared/helper-work-summary';
+import { nestedWorkText, wouldLoseWork } from '../../../../shared/helper-work-summary';
 import type { AgentDot } from '../agent-status';
 
 export { ACCESS_LEVEL_LABELS, CONTROL_LABELS, accessLabel } from '../../../../shared/helper-policy-display';
@@ -184,6 +184,7 @@ export function checkLines(checks: HelperDisposeChecks): CheckLine[] {
       ? { kind: 'info', text: commits(checks.unmerged, `not merged into ${baseLabel}`) }
       : { kind: 'ok', text: `Merged into ${baseLabel}` });
   }
+  for (const entry of checks.nested ?? []) lines.push({ kind: 'risk', text: nestedWorkText(entry) });
   for (const entry of checks.scratch ?? []) {
     lines.push({ kind: 'risk', text: `Temporary worktree ${entry.path} has work and stays on disk` });
   }

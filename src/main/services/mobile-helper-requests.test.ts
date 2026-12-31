@@ -9,6 +9,7 @@ vi.mock('./helper-dispose-decisions', async (importOriginal) => ({
 }));
 vi.mock('./agent-config', () => ({ getDurableConfig: vi.fn(), getDisposeChecks: vi.fn() }));
 vi.mock('./agent-system', () => ({ isAgentRunning: vi.fn(() => false) }));
+vi.mock('./one-time-notices', () => ({ postNotice: vi.fn() }));
 
 import { buildMobileHelperRequests, runHelperCommand } from './mobile-helper-requests';
 import { _resetStartRequestsForTesting, recordStartRequest, takeStartRequest } from './helper-start-requests';
@@ -17,6 +18,7 @@ import { approveHelperStart, declineHelperStart } from './clubhouse-mcp/tools/he
 import { isAgentRunning } from './agent-system';
 import { disposeHelperForUser, reportDisposeDecision, sleepDisposeRequest } from './helper-dispose-decisions';
 import * as agentConfig from './agent-config';
+import { postNotice } from './one-time-notices';
 import { MobileCommandService, MobileControlError } from './mobile-control';
 import type { DurableAgentConfig, HelperDisposeChecks } from '../../shared/types';
 
@@ -197,6 +199,14 @@ describe('runHelperCommand: deletes', () => {
     expect(disposeHelperForUser).toHaveBeenCalledWith('/p', 'helper', { force: false, seen: clean });
     expect(d.reloadProject).toHaveBeenCalledWith('/p');
     expect(reportDisposeDecision).toHaveBeenCalledWith('/p', 'helper', 'disposed');
+    expect(postNotice).not.toHaveBeenCalled();
+  });
+
+  it('shows what the delete left to act on as a notice on this computer that stays, with the same reply to the phone', async () => {
+    const id = disposeRequest();
+    vi.mocked(disposeHelperForUser).mockResolvedValue({ ok: true, message: 'Deleted', stopped: true, notice: 'Its commit abc is on no branch.' });
+    expect(await runHelperCommand(command('helper.approve', id), deps())).toEqual({ requestId: id, kind: 'dispose', approved: true, stopped: true });
+    expect(postNotice).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: 'Docs was deleted. Its commit abc is on no branch.', kind: 'error', sticky: true, once: false }));
   });
 
   it('needs force when work is at risk, as Delete anyway', async () => {

@@ -23,7 +23,7 @@ import { isInsideGitRepo } from './git-service';
 import { stepUnderFlow } from '../telemetry/workspace';
 import { uncommittedChanges, type UncommittedChange } from './clubhouse-owned-files';
 import { assertSameWorktree, forgetDeliveredFiles, witnessWorktree, type WorktreeWitness } from './clubhouse-delivered-files';
-import { commitsLostWith, probeGitWorkTree, SHA_PATTERN, workLostWith } from './agent-loss-checks';
+import { commitsLostWith, nestedWorkAtRisk, probeGitWorkTree, SHA_PATTERN, workLostWith } from './agent-loss-checks';
 import { existingScratchDirectory } from './agent-scratch';
 import { scratchInUse } from './agent-scratch-cleanup';
 import { isWithin } from './managed-agents/worktree-paths';
@@ -845,7 +845,7 @@ async function removeForPerson(projectPath: string, agent: DurableAgentConfig, r
   // Only to drop what was recorded about the files once the folder is gone.
   const witness = await witnessWorktree(agent.worktreePath!).catch((): null => null);
   const permanent = !!removal.person!.erase;
-  const { worktree, keptNote, commitWarning } = await removeAgentFolder(projectPath, agent.worktreePath!, {
+  const { worktree, keptNote, recordLeft, commitWarning } = await removeAgentFolder(projectPath, agent.worktreePath!, {
     home: projectFolderHome(projectPath),
     permanent,
     confirmed: true,
@@ -856,7 +856,7 @@ async function removeForPerson(projectPath: string, agent: DurableAgentConfig, r
     },
   });
   noteDeleteReviewProgress('checkout');
-  noteFolder(`${permanent ? 'Its folder was permanently deleted.' : TRASHED}${keptNote}${commitWarning ? ` ${commitWarning}` : ''}`, { act: !!commitWarning });
+  noteFolder(`${permanent ? 'Its folder was permanently deleted.' : TRASHED}${keptNote}${commitWarning ? ` ${commitWarning}` : ''}`, { act: recordLeft || !!commitWarning });
   await forgetDeliveredFiles(witness);
   if (!agent.branch) return;
   if (!worktree) return { status: 'kept', reason: 'its folder was not a Git worktree' };
@@ -1144,14 +1144,16 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
   }
 
   // Clubhouse's own config in the worktree is not the agent's work.
-  const [statusResult, commitsResult, operationResult] = await Promise.allSettled([
+  const [statusResult, commitsResult, operationResult, nestedResult] = await Promise.allSettled([
     uncommittedChanges(wt),
     commitsLostWith(agent, wt, true, alsoDeletedBranches),
     (async () => unfinishedGitOperation(wt))(),
+    nestedWorkAtRisk(gitRoot, wt),
   ]);
   if (statusResult.status === 'rejected') return couldNotCheck("couldn't read its uncommitted files", statusResult.reason);
   if (commitsResult.status === 'rejected') return couldNotCheck("couldn't list the commits deleting it would lose", commitsResult.reason);
   if (operationResult.status === 'rejected') return couldNotCheck("couldn't check for an unfinished Git operation", operationResult.reason);
+  if (nestedResult.status === 'rejected') return couldNotCheck("couldn't check the other Git worktrees inside it", nestedResult.reason);
   if (!commitsResult.value) return { isValid: false, ...nothing };
 
   return {
@@ -1160,6 +1162,7 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
     uncommittedFiles: statusResult.value.map(toGitStatusFile),
     unpushedCommits: commitsResult.value.commits,
     ...(operationResult.value && { unfinished: operationResult.value }),
+    ...(nestedResult.value.length > 0 && { nested: nestedResult.value }),
     hasRemote: commitsResult.value.hasRemote,
   };
 }

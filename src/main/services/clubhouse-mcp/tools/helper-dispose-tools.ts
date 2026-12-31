@@ -7,10 +7,11 @@
  *   merged or copied) on the helper's config. It never disposes.
  * - dispose_helper always runs the delete status checks (#2241). If work would
  *   be lost it changes nothing and returns the facts as a held result, and the
- *   orchestrator decides. `force` overrides uncommitted and unpushed work (a
- *   folder with uncommitted files goes to the Trash, not erased), but never a check that couldn't run or a creation another window owns. Under
- *   the "ask-everything" control level nothing is disposed here: the request
- *   goes to the user (force is refused).
+ *   orchestrator decides. `force` overrides uncommitted and unpushed work, but
+ *   never a check that couldn't run or a creation another window owns. The
+ *   folder always goes to the Trash whole, never erased. Under the
+ *   "ask-everything" control level nothing is disposed here: the request goes
+ *   to the user (force is refused).
  *
  * Disposing stops the helper, removes its worktree folder and its local
  * branch (only a branch Clubhouse created and that has not moved, see
@@ -107,6 +108,8 @@ interface DisposeFacts {
   errors: string[];
   /** Temporary worktrees with work. Disposing never removes them. */
   scratchWorktrees?: HelperDisposeChecks['scratch'];
+  /** Other Git worktrees with work inside the helper's folder. They go with it. */
+  nestedWorktrees?: HelperDisposeChecks['nested'];
 }
 
 /** The facts from `checks`, plus the uncommitted paths while the worktree is still there. */
@@ -121,6 +124,7 @@ async function factsFor(projectPath: string, helperId: string, checks: HelperDis
     ...(checks.landedProof && { landedProof: checks.landedProof }),
     errors: checks.error ? [checks.error] : [],
     ...(checks.scratch && { scratchWorktrees: checks.scratch }),
+    ...(checks.nested && { nestedWorktrees: checks.nested }),
   };
   if (listPaths && checks.dirty > 0) {
     try {
@@ -436,7 +440,8 @@ export function registerHelperDisposeTools(): void {
         'A pushed remote branch is never deleted. Clubhouse checks first for uncommitted files, ' +
         'unpushed commits and unmerged commits. If work would be lost, nothing changes and the result ' +
         'has status "held" with the facts; decide whether to save the work, ask the user, or call ' +
-        'again with force: true. force overrides lost work, never a check that couldn\'t run; a folder with uncommitted files goes to the Trash, but a clean folder is erased along with any files Git ignores in it. ' +
+        'again with force: true. force overrides lost work, never a check that couldn\'t run. ' +
+        'Its folder is moved to the Trash whole, files Git ignores included, and never erased; if it can\'t be moved, it is kept. ' +
         'A checked-out commit that is on no branch is kept, with its history, on a clubhouse-kept branch. ' +
         'If the user asked to approve everything, the request goes to the user and force is refused.',
       inputSchema: objectSchema({

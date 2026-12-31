@@ -1,4 +1,5 @@
 import { textRole } from '../../components/typography';
+import { nestedWorkText } from '../../../shared/helper-work-summary';
 import type { DeleteAgentReviewTarget, DeleteAgentsReview as Review } from '../../../shared/delete-agents';
 
 function Target({ target, remove }: { target: DeleteAgentReviewTarget; remove: boolean }) {
@@ -9,6 +10,7 @@ function Target({ target, remove }: { target: DeleteAgentReviewTarget; remove: b
     {work?.checkError && <p>Could not check its work. {work.checkError}</p>}
     {work && <p>{work.uncommittedFiles.length} uncommitted {work.uncommittedFiles.length === 1 ? 'file' : 'files'} and {work.unpushedCommits.length} unpushed {work.unpushedCommits.length === 1 ? 'commit' : 'commits'}{remove ? ' at risk when removed' : ' stay on disk'}.</p>}
     {work?.unfinished && <p>Unfinished {work.unfinished}. Git may hold changes for it that are not listed here.</p>}
+    {work?.nested?.map(entry => <p key={entry.path}>{nestedWorkText(entry)}.</p>)}
     {remove && !!work?.uncommittedFiles.length && <p className="text-ctp-error">The uncommitted files listed here will be deleted: the folder is moved to the Trash.</p>}
     {work && (work.uncommittedFiles.length > 0 || work.unpushedCommits.length > 0) && <details open={remove}>
       <summary className="cursor-pointer">Review work</summary>

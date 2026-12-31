@@ -76,6 +76,7 @@ vi.mock('./clubhouse-delivered-files', () => ({
 }));
 vi.mock('./agent-loss-checks', () => ({
   commitsLostWith: mocks.commitsLostWith,
+  nestedWorkAtRisk: vi.fn(async () => []),
   probeGitWorkTree: mocks.probeGitWorkTree,
   SHA_PATTERN: /^[0-9a-f]{40}$|^[0-9a-f]{64}$/i,
 }));

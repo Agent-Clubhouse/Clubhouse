@@ -55,3 +55,9 @@ it('labels uncommitted files hidden by Git skip-worktree or assume-unchanged in 
   expect(screen.getByText('local.env (M, hidden by Git: skip-worktree)')).toBeInTheDocument();
   expect(screen.getByText('dev.cfg (M, hidden by Git: assume-unchanged)')).toBeInTheDocument();
 });
+it('lists work in another Git worktree inside the folder', () => {
+  render(<DeleteAgentsReview review={{ items: [{ ...review.items[0], target: { ...review.items[0].target!, work: {
+    isValid: true, branch: 'original', hasRemote: true, unpushedCommits: [], uncommittedFiles: [], nested: [{ path: '.clubhouse/tmp', dirty: 0, unpushed: 1 }],
+  } } }] }} />);
+  expect(screen.getByText('The Git worktree inside it, .clubhouse/tmp, has 1 commit on no branch.')).toBeInTheDocument();
+});

@@ -45,8 +45,11 @@ import { listHelpersEverywhere } from './helper-index';
 import { settleHelpers, withAgentLock } from './orchestration-policy';
 import * as dispatcher from './dispatcher/dispatcher-service';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
+import { postNotice } from './one-time-notices';
 import { isCrossProjectEnabled, isOrchestrationEnabled, orchestrationControl, setOrchestrationEnabled } from './clubhouse-mcp/orchestration-gate';
 import { tel, withErrorType } from '../telemetry/facade';
+import { errorText } from '../../shared/error-text';
 import { worktreeHasWork } from '../../shared/helper-work-summary';
 import { ATTR } from '../../shared/telemetry/attributes';
 import type { AgentDeleteMode, AgentDeleteResult, DeleteResult, HelperCascadeResult, HelperDeleteChoice, WorktreeStatus } from '../../shared/types';
@@ -413,7 +416,18 @@ async function deleteLocked(projectPath: string, agentId: string, request: Agent
     deleted = result.ok;
     return { ...result, ...(result.ok && { deleted: true }), ...stopped };
   } catch (err) {
-    if (!isQuickAgentRefusal(err)) throw err;
+    if (!isQuickAgentRefusal(err)) {
+      const helperNotes = stopped.helpers?.folderNotes;
+      if (!helperNotes) throw err;
+      // Helpers are gone by now, with something left of them, and a thrown error can't say so.
+      if (err instanceof RemoteManagementAuthorityError) {
+        // Its caller may not be told any more, so this computer is.
+        postNotice({ id: `helpers-deleted:${agentId}:${Date.now()}`, text: `${agent.name} was not deleted, but some of its helpers were. ${helperNotes}`, kind: 'error', once: false, mainOnly: true, sticky: true });
+        throw err;
+      }
+      logFailure('core:agent-config', 'Agent delete failed after its helpers were deleted', err, { agentId }, 'error');
+      return { ok: false, message: errorText(err), ...stopped };
+    }
     // telemetry-exempt: the refusal and any completed helper settlement are in the receipt.
     return { ok: false, message: err.message, ...stopped };
   } finally {

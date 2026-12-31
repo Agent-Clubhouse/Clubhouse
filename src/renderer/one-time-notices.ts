@@ -16,7 +16,7 @@ export function initNoticeListener(): () => void {
       action?.type === 'smart-routing' ? { label: 'Review Smart routing', onClick: openAutoSettings }
         : action?.type === 'action' && action.payload.exists ? {
           label: 'Open', onClick: () => openActionsSettings({ cardId: action.payload.actionId }),
-        } : undefined);
+        } : undefined, undefined, notice.sticky);
   };
   const remove = window.clubhouse.app.onNotice(show);
   void window.clubhouse.app.takePendingNotices().then(pending => {

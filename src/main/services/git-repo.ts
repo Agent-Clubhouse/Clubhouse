@@ -55,7 +55,7 @@ export function gitCreationFailureDetail(error: unknown): string | undefined {
   if (/\.lock\b|unable to lock/i.test(stderr ?? '')) return 'Git reported a lock conflict.';
   // The record can hold unfinished work of a deleted agent (agent-folder-removal.ts), so prune is not the first advice.
   if (/is a missing but (locked|already registered) worktree/i.test(stderr ?? '')) {
-    return 'Git still has a record of a deleted folder with this name. Choose another name, or put that folder back. To drop the record, and what only it holds, unlock it with "git worktree unlock" if it is locked, then run "git worktree prune"';
+    return 'Git still has a record of a deleted folder with this name. Choose another name, or put that folder back. To drop the record, and what only it holds, unlock it with "git worktree unlock" if it is locked, then run "git worktree prune".';
   }
   if (/already (checked out|used by worktree)/i.test(stderr ?? '')) return 'Git reported that the branch is already checked out.';
   if (/branch .*already exists/i.test(stderr ?? '')) return 'Git reported that the branch already exists.';

@@ -57,6 +57,13 @@ describe('ToastContainer', () => {
     expect(useToastStore.getState().toasts).toHaveLength(0);
   });
 
+  it('scrolls when notices outgrow the window, without blocking clicks beside them', () => {
+    act(() => { for (let i = 0; i < 30; i++) useToastStore.getState().addToast(`Notice ${i}`, 'error', undefined, undefined, true); });
+    render(<ToastContainer />);
+    expect(screen.getByTestId('toast-container')).toHaveClass('max-h-screen', 'overflow-y-auto', 'pointer-events-none');
+    for (const toast of screen.getAllByTestId('toast-message')) expect(toast).toHaveClass('pointer-events-auto', 'flex-shrink-0');
+  });
+
   it('dismisses from the close button', () => {
     act(() => { useToastStore.getState().addToast('Saved', 'info'); });
     render(<ToastContainer />);

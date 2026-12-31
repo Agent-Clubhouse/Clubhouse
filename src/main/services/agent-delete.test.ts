@@ -35,6 +35,7 @@ vi.mock('./dispatcher/dispatcher-service', () => ({
   isDispatcherIdentityAgentId: (id: string) => id === 'disp',
 }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+vi.mock('./one-time-notices', () => ({ postNotice: vi.fn() }));
 const gate = vi.hoisted(() => ({ open: new Map<string, { crossProject: boolean; control?: string }>() }));
 vi.mock('./clubhouse-mcp/orchestration-gate', () => ({
   isOrchestrationEnabled: (id: string) => gate.open.has(id),
@@ -52,6 +53,7 @@ import { isAgentRunning, killAgent } from './agent-system';
 import { assertDeleteReview, assertDeleteReviewCurrent, withDeleteReview, type DeleteReviewProgress } from './delete-review-guard';
 import { listHelpersEverywhere } from './helper-index';
 import { appLog } from './log-service';
+import { postNotice } from './one-time-notices';
 import { settleHelpers } from './orchestration-policy';
 import { AGENT_DELETE_MODES, assertNoQuickAgentsIn, deleteAgent, isDeleteRefusal, QuickAgentInWorktreeError } from './agent-delete';
 import { RemoteManagementAuthorityError } from './remote-management-authority';
@@ -482,6 +484,37 @@ describe('deleteAgent (#3182)', () => {
       expect(result.helpers?.folderNotes).toBe('scout: kept. late: kept.');
       expect(result.helpers?.disposedAgents).toEqual([[PROJECT, 'h1'], ['/other', 'h2'], [PROJECT, 'h3']].map(([projectPath, agentId]) => ({ projectPath, agentId })));
       expect(result.ok).toBe(true);
+    });
+  });
+
+  describe('a failure after helpers with something left were deleted', () => {
+    const gone: HelperCascadeResult = { ok: true, message: 'Deleted 2 helper(s)', helperIds: ['h1', 'h2'], folderNotes: 'scout: Its folder was kept.' };
+    beforeEach(() => {
+      vi.mocked(postNotice).mockClear();
+      vi.mocked(listHelpersEverywhere).mockResolvedValueOnce(helperRows as never);
+    });
+
+    it('answers with the reason and the notes, instead of an error that has no room for them', async () => {
+      vi.mocked(settleHelpers).mockResolvedValueOnce(gone);
+      vi.mocked(agentConfig.deleteForce).mockRejectedValueOnce(new Error('EIO: disk'));
+      expect(await deleteAgent(PROJECT, 'orch', { mode: 'force', helpers: 'dispose' }))
+        .toMatchObject({ ok: false, message: 'EIO: disk', helpers: { helperIds: ['h1', 'h2'], folderNotes: 'scout: Its folder was kept.' } });
+      expect(postNotice).not.toHaveBeenCalled();
+    });
+
+    it('still throws when nothing is left of them', async () => {
+      vi.mocked(settleHelpers).mockResolvedValueOnce({ ...gone, folderNotes: undefined });
+      vi.mocked(agentConfig.deleteForce).mockRejectedValueOnce(new Error('EIO: disk'));
+      await expect(deleteAgent(PROJECT, 'orch', { mode: 'force', helpers: 'dispose' })).rejects.toThrow('EIO: disk');
+    });
+
+    it('still throws when the caller lost its access, and tells this computer', async () => {
+      vi.mocked(settleHelpers).mockResolvedValueOnce(gone);
+      vi.mocked(agentConfig.deleteForce).mockRejectedValueOnce(new RemoteManagementAuthorityError());
+      await expect(deleteAgent(PROJECT, 'orch', { mode: 'force', helpers: 'dispose' })).rejects.toBeInstanceOf(RemoteManagementAuthorityError);
+      expect(postNotice).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        text: 'Lead was not deleted, but some of its helpers were. scout: Its folder was kept.', kind: 'error', sticky: true, once: false,
+      }));
     });
   });
 

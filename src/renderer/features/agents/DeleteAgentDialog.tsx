@@ -6,7 +6,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useRemoteProjectStore, isRemoteAgentId, parseNamespacedId, isRemoteProjectId } from '../../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { showDeleteNotice } from '../../stores/delete-notice';
-import { worktreeHasWork } from '../../../shared/helper-work-summary';
+import { nestedWorkText, worktreeHasWork } from '../../../shared/helper-work-summary';
 import { LOOSE_COMMIT_KEPT, STAGED_NOT_RESTORED } from '../../../shared/types';
 import { useArmed } from '../../hooks/useArmed';
 import type { AgentDeleteResult, GitOperation, HelperDeleteChoice, HelperInProject, WorktreeStatus } from '../../../shared/types';
@@ -32,6 +32,7 @@ interface OptionCard {
   description: string;
   icon: string;
   destructive?: boolean;
+  unavailable?: true;
 }
 
 const DIRTY_OPTIONS: OptionCard[] = [
@@ -68,7 +69,7 @@ const DIRTY_OPTIONS: OptionCard[] = [
   },
 ];
 
-/** What saving does while an operation is unfinished. In a rebase no branch is checked out, so Commit & push refuses by itself. */
+/** What saving does while an operation is unfinished. */
 function unfinishedNote(operation: GitOperation, filesListed: boolean): string {
   const savers = operation === 'rebase' ? 'Cleanup branch commits' : 'Commit & push and Cleanup branch commit';
   const heldElsewhere = !['merge', 'cherry-pick', 'revert'].includes(operation);
@@ -80,6 +81,9 @@ function unfinishedNote(operation: GitOperation, filesListed: boolean): string {
     'To keep it as it is, choose Leave files, then finish or abort it.',
   ].filter(Boolean).join(' ');
 }
+
+/** Git checks out no branch during these, so there is none to commit to. */
+const WITHOUT_BRANCH: readonly GitOperation[] = ['rebase', 'bisect'];
 
 const HELPER_OPTIONS: Array<{ choice: HelperDeleteChoice; label: string; description: string }> = [
   {
@@ -268,8 +272,8 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
           mode,
           choice ?? undefined,
         ), (result: AgentDeleteResult) => {
+          showDeleteNotice(agent.name, result);
           if (result.ok) {
-            showDeleteNotice(agent.name, result);
             // Remove from local remote agents store and close dialog
             useRemoteProjectStore.getState().removeRemoteAgent(remoteParts.satelliteId, remoteParts.agentId);
             closeDeleteDialog();
@@ -497,7 +501,13 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
     // Saving needs Git.
     if (status?.plainFolder) return opt.mode === 'force' || opt.mode === 'unregister';
     return !isRemote || opt.mode !== 'save-patch';
-  }).map((opt) => opt.mode === 'force' && trashes ? DELETE_EVERYTHING : opt);
+  }).map((opt): OptionCard => {
+    if (opt.mode === 'force' && trashes) return DELETE_EVERYTHING;
+    if (opt.mode === 'commit-push' && status?.unfinished && WITHOUT_BRANCH.includes(status.unfinished)) {
+      return { ...opt, unavailable: true, description: `Not possible during a ${status.unfinished}, because no branch is checked out. Cleanup branch can save instead.` };
+    }
+    return opt;
+  });
 
   const note = () => {
     if (folderIsLink) return `${agent.name}'s folder has been replaced by a link. Deleting removes only the link. What it points to is not touched, and the branch is kept.`;
@@ -572,6 +582,12 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
               </p>
             )}
 
+            {status.nested?.map((entry) => (
+              <p key={entry.path} className={`px-2.5 py-2 rounded border border-ctp-warning/30 [overflow-wrap:anywhere] ${textRole.caption}`} data-testid="delete-nested-note">
+                {nestedWorkText(entry)}. Saving below does not include that. When you delete, its files go to the Trash with this folder, and its commits are kept on a branch.
+              </p>
+            ))}
+
             {/* Uncommitted files */}
             {status.uncommittedFiles.length > 0 && (
               <div>
@@ -633,7 +649,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
                   key={opt.mode}
                   type="button"
                   onClick={() => handleExecute(opt.mode)}
-                  disabled={isBusy || opt.mode === 'save-patch' && !isRemote && !localPreview.preview}
+                  disabled={isBusy || opt.unavailable || opt.mode === 'save-patch' && !isRemote && !localPreview.preview}
                   className={`w-full text-left px-3 py-2.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-50 flex items-start gap-3 ${
                     opt.destructive
                       ? 'border-ctp-error/20 hover:border-ctp-error/40 hover:bg-ctp-error/5'

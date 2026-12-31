@@ -1696,6 +1696,15 @@ describe('delete_agent (#3182)', () => {
       });
     });
 
+    it('says what is left of its helpers\' folders when the agent itself then stays', async () => {
+      vi.mocked(deleteAgent).mockResolvedValueOnce({
+        ok: false, message: 'Not moved to the Trash.', helpers: { ok: true, message: 'Deleted 1 helper(s)', helperIds: ['h1'], folderNotes: 'scout: Its folder was kept.' },
+      });
+      const r = await call('delete_agent', { project: 'Clubhouse', agent: 'Lead', helpers: 'dispose', worktree: 'delete' });
+      expect(r.isError).toBe(true);
+      expect(r.json.helperFolderNotes).toBe('scout: Its folder was kept.');
+    });
+
     it('says what is left of a deleted helper\'s folder', async () => {
       vi.mocked(deleteAgent).mockResolvedValueOnce({
         ok: true, message: 'Deleted the agent.', helpers: { ok: true, message: 'Deleted 1 helper(s)', helperIds: ['h1'], folderNotes: 'scout: Its folder was kept.' },
