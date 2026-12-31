@@ -31,19 +31,39 @@ async function open() {
 it('requires a saved and exact HTML snapshot outside private app storage', async () => {
   expect(await openHtmlPreviewCompanions(html, source)).toBeDefined();
   expect(await openHtmlPreviewCompanions(html, source + ' unsaved')).toBeUndefined();
-  expect(await openHtmlPreviewCompanions(html, source, scratch)).toBeUndefined();
+  expect(await openHtmlPreviewCompanions(html, source, [scratch])).toBeUndefined();
   expect(await openHtmlPreviewCompanions(path.join(root, 'missing.html'), source)).toBeUndefined();
   expect(await openHtmlPreviewCompanions('index.html', source)).toBeUndefined();
   expect(await openHtmlPreviewCompanions(root, source)).toBeUndefined();
 });
 
-it('does not serve an app-private subtree when the local HTML was opened beside it', async () => {
+it.each(['home/.clubhouse', 'home/.clubhouse-dev', 'project/.clubhouse', 'project/.CLUBHOUSE-DEV'])(
+  'denies companions for HTML under %s without a configured exclusion', async (relative) => {
+    const directory = path.join(root, relative);
+    const nestedHtml = path.join(directory, 'index.html');
+    await fs.mkdir(directory, { recursive: true });
+    await fs.writeFile(nestedHtml, source);
+    await fs.writeFile(path.join(directory, 'contents.json'), '{}');
+    expect(await openHtmlPreviewCompanions(await fs.realpath(nestedHtml), source)).toBeUndefined();
+    expect((await (await open()).resource(base, base + relative + '/contents.json', 'GET', null)).status).toBe(403);
+  },
+);
+
+it('denies reads inside every canonical private root, including one reached through a configured alias', async () => {
   const privateDir = path.join(root, 'private');
-  await fs.mkdir(privateDir);
-  await fs.writeFile(path.join(privateDir, 'contents.json'), '{}');
-  const assets = await openHtmlPreviewCompanions(html, source, privateDir);
+  const canonicalPluginDir = path.join(root, 'plugin-data-backend');
+  const pluginAlias = path.join(scratch, 'plugin-data');
+  for (const directory of [privateDir, canonicalPluginDir]) {
+    await fs.mkdir(directory);
+    await fs.writeFile(path.join(directory, 'contents.json'), '{}');
+  }
+  await fs.symlink(canonicalPluginDir, pluginAlias, 'junction');
+  const assets = await openHtmlPreviewCompanions(html, source, [path.join(scratch, 'not-yet-created'), privateDir, pluginAlias]);
   expect(assets).toBeDefined();
   expect((await assets!.resource(base, base + 'private/contents.json', 'GET', null)).status).toBe(403);
+  expect((await assets!.resource(base, base + 'plugin-data-backend/contents.json', 'GET', null)).status).toBe(403);
+  await fs.writeFile(path.join(root, 'contents.json'), '{}');
+  expect((await assets!.resource(base, base + 'contents.json', 'GET', null)).status).toBe(200);
 });
 
 it.each([

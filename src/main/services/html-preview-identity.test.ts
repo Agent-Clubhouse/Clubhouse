@@ -61,6 +61,17 @@ it('does not admit companion roots outside the file viewer’s supplied root', a
   const scope = await resolveHtmlPreviewScope({ path: '../another/report.html', root });
   expect(scope).not.toHaveProperty('localFile');
 });
+it('supplies registered metadata paths even for a local file outside every registered project', async () => {
+  const project = path.resolve('/project');
+  f.projects = [{ id: 'project', path: project, name: 'Project' }];
+  const scope = await resolveHtmlPreviewScope({ path: path.resolve('/elsewhere/index.html') });
+  expect(scope.projectMetadataDirectories).toEqual([
+    path.join(project, '.clubhouse'),
+    path.join(project, '.clubhouse', 'plugin-data'),
+    path.join(project, '.clubhouse', 'plugin-data-local'),
+    path.join(project, '.clubhouse-dev'),
+  ]);
+});
 it('keeps external worktree file identities distinct while retaining the owning project scope', async () => {
   const root = path.resolve('/project'),
     checkout = path.resolve('/checkout');

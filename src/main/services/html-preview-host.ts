@@ -1,6 +1,7 @@
 import { app, webContents, type ProcessMetric, type WebContents, type WebFrameMain, type WebPreferences, type Session } from 'electron';
 import { randomUUID } from 'crypto';
 import { setMaxListeners } from 'events';
+import * as path from 'path';
 import { HtmlPreviewSessions, type HtmlPreviewSlot } from './html-preview-sessions';
 import { HTML_PREVIEW_LIMITS as LIMIT, type HtmlPreviewOpen, type HtmlPreviewState } from '../../shared/html-preview';
 import { HTML_PREVIEW_BOOTSTRAP, htmlPreviewHeaders, htmlPreviewPreparation } from './html-preview-document';
@@ -8,6 +9,8 @@ import { HtmlPreviewBudget } from './html-preview-budget';
 import { openHtmlPreviewCompanions, type HtmlPreviewCompanions } from './html-preview-companion';
 import { HtmlPreviewProxy, htmlPreviewNetworkUrl } from './html-preview-network';
 import { resolveHtmlPreviewScope } from './html-preview-identity';
+import { getBaseDirPath } from './base-dir';
+import { getGlobalPluginDataDir } from './plugin-storage';
 import {
   htmlRememberedChoice,
   onHtmlPermissionRevoked,
@@ -315,7 +318,13 @@ export async function openHtmlPreview(owner: WebContents, input: HtmlPreviewOpen
       ownerPid = owner.getOSProcessId();
     const scope = await resolveHtmlPreviewScope(input.target);
     const companions = scope.localFile && input.target.agentId === undefined
-      ? await openHtmlPreviewCompanions(scope.localFile, input.source, app.getPath('userData'))
+      ? await openHtmlPreviewCompanions(scope.localFile, input.source, [
+        app.getPath('userData'),
+        getBaseDirPath(),
+        path.join(app.getPath('home'), app.isPackaged ? '.clubhouse-dev' : '.clubhouse'),
+        getGlobalPluginDataDir(),
+        ...(scope.projectMetadataDirectories ?? []),
+      ])
       : undefined;
     if (owner.isDestroyed() || owner.mainFrame !== ownerFrame || owner.getOSProcessId() !== ownerPid)
       throw new Error('The file view changed before HTML Preview opened.');

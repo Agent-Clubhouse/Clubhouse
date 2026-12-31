@@ -208,6 +208,7 @@ test('hostile fixtures keep an opaque origin and deny navigation, nested frames,
     const snapshot = app.window.getByTestId('html-preview');
     await expect(snapshot).toHaveAttribute('data-html-preview-state', 'ready', { timeout: 35_000 });
     await expect(snapshot).toContainText('Local companion files unavailable');
+    await expect.poll(() => guest(app.electronApp, 'location.href')).toMatch(/^https:\/\/[^/]+\.html-preview\.invalid\/document\?/);
     for (const mode of ['default', 'remote'] as const) {
       if (mode === 'remote') {
         // Human project consent is established on a benign page before a hostile
@@ -300,7 +301,8 @@ test('hostile fixtures keep an opaque origin and deny navigation, nested frames,
         expect(result.cookies).toBe(0);
         expect(result.proxy).toMatch(/PROXY 127\.0\.0\.1:/);
         expect(result.proxy).not.toContain('DIRECT');
-        expect(result.url).toMatch(/^https:\/\/[^/]+\.html-preview\.invalid\/document\?/);
+        await expect(preview).toContainText('Local companion files available');
+        expect(result.url).toMatch(/^http:\/\/[^/]+\.html-preview\.invalid\/document\?/);
         notes.push({ fixture: fixture.id, mode, actual: result.probe, separate: result.separate });
         completed.push(`${mode}:${fixture.id}`);
       }

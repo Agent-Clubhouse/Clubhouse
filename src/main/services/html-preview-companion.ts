@@ -83,10 +83,29 @@ const sameVersion = (a: BigIntStats, b: BigIntStats) =>
 const regular = (file: BigIntStats) => file.isFile() && file.nlink === 1n;
 const within = (root: string, file: string) => file.startsWith(root + path.sep);
 const comparableName = (file: string) => file.normalize('NFC').toLowerCase();
-function isPrivate(privateRoot: string | undefined, file: string): boolean {
-  if (!privateRoot) return false;
+const METADATA_DIRECTORIES = new Set(['.clubhouse', '.clubhouse-dev']);
+function isPrivate(privateRoots: ReadonlySet<string>, file: string): boolean {
   const target = comparableName(file);
-  return target === privateRoot || within(privateRoot, target);
+  if (target.split(path.sep).some(segment => METADATA_DIRECTORIES.has(segment))) return true;
+  for (const root of privateRoots) {
+    if (target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) return true;
+  }
+  return false;
+}
+
+async function privateRootNames(directories: readonly string[]): Promise<ReadonlySet<string>> {
+  const names = new Set<string>();
+  for (const directory of new Set(directories)) {
+    names.add(comparableName(path.resolve(directory)));
+    try {
+      names.add(comparableName(await fs.realpath(directory)));
+    } catch (error) {
+      // telemetry-exempt: missing optional private roots have no resolved target. Other errors fail closed.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+    }
+  }
+  return names;
 }
 
 interface Directory { name: string; observed: BigIntStats }
@@ -129,14 +148,14 @@ async function readSlice(handle: fs.FileHandle, start: number, length: number, s
 /** Accept only a canonical local HTML file admitted by the existing main-side file resolver.
  * A caller-supplied snapshot, including unsaved edits, cannot grant neighboring file access. */
 export async function openHtmlPreviewCompanions(
-  canonicalHtml: string, source: string, privateDirectory?: string,
+  canonicalHtml: string, source: string, privateDirectories: readonly string[] = [],
 ): Promise<HtmlPreviewCompanions | undefined> {
   try {
     if (!path.isAbsolute(canonicalHtml) || !isHtmlFile(canonicalHtml)) return;
+    const privateRoots = await privateRootNames(privateDirectories);
+    if (isPrivate(privateRoots, canonicalHtml)) return;
     const root = await fs.realpath(path.dirname(canonicalHtml));
     if (root === path.parse(root).root || !within(root, canonicalHtml) || await fs.realpath(canonicalHtml) !== canonicalHtml) return;
-    const privateRoot = privateDirectory && comparableName(await fs.realpath(privateDirectory));
-    if (isPrivate(privateRoot, canonicalHtml)) return;
     const directories = await observeDirectories(root, []);
     const rootStat = directories[directories.length - 1].observed;
     const before = await stat(canonicalHtml);
@@ -149,7 +168,7 @@ export async function openHtmlPreviewCompanions(
         !sameVersion(before, await handle.stat({ bigint: true })) ||
         !sameVersion(before, await stat(canonicalHtml)) ||
         !await directoriesCurrent(directories) || await fs.realpath(root) !== root) return;
-      return new HtmlPreviewCompanions(root, rootStat, privateRoot);
+      return new HtmlPreviewCompanions(root, rootStat, privateRoots);
     } finally {
       await handle.close();
     }
@@ -168,7 +187,7 @@ export class HtmlPreviewCompanions {
   constructor(
     private readonly root: string,
     private readonly identity: BigIntStats,
-    private readonly privateRoot?: string,
+    private readonly privateRoots: ReadonlySet<string>,
   ) {}
 
   async resource(base: string, url: string, method: string, range: string | null, signal?: AbortSignal, now = Date.now()): Promise<Response> {
@@ -181,7 +200,7 @@ export class HtmlPreviewCompanions {
     if (!parts) return reply(403);
     const name = path.resolve(this.root, ...parts);
     const type = TYPES.get(path.extname(name).toLowerCase());
-    if (!type || !within(this.root, name) || isPrivate(this.privateRoot, name)) return reply(403);
+    if (!type || !within(this.root, name) || isPrivate(this.privateRoots, name)) return reply(403);
     this.pending++;
     try {
       signal?.throwIfAborted();

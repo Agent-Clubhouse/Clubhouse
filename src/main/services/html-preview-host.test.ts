@@ -37,11 +37,18 @@ const f = vi.hoisted(() => ({
   blink: '',
   remembered: undefined as string | undefined,
   localFile: undefined as string | undefined,
+  projectMetadataDirectories: [] as string[],
+  home: '',
   userData: '',
   revoked: undefined as ((id: string) => void) | undefined,
 }));
 vi.mock('electron', () => ({
-  app: { getAppMetrics: () => f.metrics, getPath: () => f.userData, commandLine: { getSwitchValue: () => f.blink } },
+  app: {
+    isPackaged: true,
+    getAppMetrics: () => f.metrics,
+    getPath: (name: string) => name === 'home' ? f.home : f.userData,
+    commandLine: { getSwitchValue: () => f.blink },
+  },
   net: { request: vi.fn() },
   session: {
     fromPartition: vi.fn(() => {
@@ -58,6 +65,7 @@ vi.mock('./html-preview-identity', () => ({
     projectKey: 'project-key',
     fileLabel: 'file.html',
     localFile: f.localFile,
+    projectMetadataDirectories: f.projectMetadataDirectories,
   })),
 }));
 vi.mock('./html-preview-permissions', () => ({
@@ -112,6 +120,7 @@ beforeEach(() => {
   f.metrics.length = 0;
   f.remembered = undefined;
   f.localFile = undefined;
+  f.projectMetadataDirectories = [];
   f.blink = '';
   vi.useFakeTimers();
 });
@@ -199,6 +208,7 @@ it('serves verified saved companions on the native HTTP path with an opaque CSP 
   const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'html-preview-host-')));
   try {
     f.localFile = path.join(scratch, 'file.html');
+    f.home = path.join(scratch, 'home');
     f.userData = path.join(scratch, 'private');
     await fs.mkdir(f.userData);
     await fs.writeFile(f.localFile, input.source);
@@ -247,6 +257,53 @@ it('serves verified saved companions on the native HTTP path with an opaque CSP 
     await fs.rm(scratch, { recursive: true, force: true });
   }
 });
+
+it.each(['home/.clubhouse', 'home/.clubhouse-dev', 'project/.clubhouse'])(
+  'keeps %s HTML available through the snapshot-only protocol', async (relative) => {
+    const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'html-preview-host-metadata-')));
+    try {
+      f.home = path.join(scratch, 'home');
+      f.userData = path.join(scratch, 'user-data');
+      const metadata = path.join(scratch, relative);
+      await fs.mkdir(metadata, { recursive: true });
+      f.localFile = path.join(metadata, 'index.html');
+      await fs.writeFile(f.localFile, input.source);
+      const state = await openHtmlPreview(owner(), input);
+      expect(state.companionsAvailable).toBe(false);
+      expect(state.url).toMatch(/^https:/);
+      const view = t.views.get(state.id)!;
+      view.prepared = '<p>Snapshot remains available</p>';
+      const [, handle] = f.sessions[0].protocol.handle.mock.calls.find(([scheme]) => scheme === 'https')!;
+      const response = await handle(new Request(view.url));
+      expect(response.headers.get('content-security-policy')).toContain("connect-src 'none'");
+      expect(await response.text()).toBe(view.prepared);
+    } finally {
+      await fs.rm(scratch, { recursive: true, force: true });
+    }
+  },
+);
+
+it.each(['user-data', 'home/.clubhouse', 'home/.clubhouse-dev', 'home/.clubhouse/plugin-data', 'project/.clubhouse'])(
+  'passes the canonical target of %s to companion exclusion', async (relative) => {
+    const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'html-preview-host-private-')));
+    try {
+      f.home = path.join(scratch, 'home');
+      f.userData = path.join(scratch, 'user-data');
+      const configured = path.join(scratch, relative);
+      const ordinaryName = path.join(scratch, 'private-backend');
+      await fs.mkdir(path.dirname(configured), { recursive: true });
+      await fs.mkdir(ordinaryName);
+      await fs.symlink(ordinaryName, configured, 'junction');
+      if (relative.startsWith('project/')) f.projectMetadataDirectories = [configured];
+      const file = path.join(ordinaryName, 'index.html');
+      await fs.writeFile(file, input.source);
+      f.localFile = await fs.realpath(file);
+      expect((await openHtmlPreview(owner(), input)).companionsAvailable).toBe(false);
+    } finally {
+      await fs.rm(scratch, { recursive: true, force: true });
+    }
+  },
+);
 it('keeps the guest while granting remote content, and revocation removes access and reloads that guest', async () => {
   const own = owner(),
     state = await openHtmlPreview(own, input),
