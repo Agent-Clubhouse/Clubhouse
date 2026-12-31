@@ -271,9 +271,7 @@ export function updateViewSize(views: CanvasView[], viewId: string, size: Size):
     }
     // Zones enforce their own minimums and cannot shrink below contained widget bounds
     if (v.type === 'zone') {
-      const zone = v as ZoneCanvasView;
-      const containedViews = views.filter((cv) => zone.containedViewIds.includes(cv.id));
-      const minBounds = computeZoneBounds(zone, containedViews);
+      const minBounds = computeZoneBounds(v, zoneMembers(views, v.containedViewIds));
       return {
         ...v,
         size: {
@@ -499,6 +497,11 @@ export function computeZoneContainment(zone: ZoneCanvasView, allViews: CanvasVie
     .map((v) => v.id);
 }
 
+function zoneMembers(views: CanvasView[], ids: string[]): CanvasView[] {
+  const members = new Set(ids);
+  return views.filter((view) => members.has(view.id));
+}
+
 /** Compute the minimum bounds a zone needs to encompass all contained views plus padding. */
 export function computeZoneBounds(
   zone: ZoneCanvasView,
@@ -531,9 +534,7 @@ export function recomputeZones(views: CanvasView[]): CanvasView[] {
   let updated = [...views];
   for (const zone of zones) {
     const containedIds = computeZoneContainment(zone, updated);
-    const containedIdSet = new Set(containedIds);
-    const containedViews = updated.filter((v) => containedIdSet.has(v.id));
-    const { position, size } = computeZoneBounds(zone, containedViews);
+    const { position, size } = computeZoneBounds(zone, zoneMembers(updated, containedIds));
 
     updated = updated.map((v) =>
       v.id === zone.id
