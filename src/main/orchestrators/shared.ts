@@ -496,6 +496,14 @@ export async function parseJsonlFile(
   }
 }
 
+/** The text of a prompt in a session record: a string, or blocks where only the text ones count. */
+export function promptText(content: unknown): string | undefined {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return undefined;
+  const texts = content.filter((block): block is { type: 'text'; text: string } => block?.type === 'text' && typeof block.text === 'string');
+  return texts.length ? texts.map(({ text }) => text).join('\n') : undefined;
+}
+
 /**
  * Build the platform-specific curl command for a Clubhouse hook endpoint.
  *

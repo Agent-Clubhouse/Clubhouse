@@ -27,7 +27,7 @@ import {
 } from './types';
 import { BaseProvider, knownHookEvent, nodeManagerPaths, packageManagerPaths } from './base-provider';
 import type { ModelProbeContext } from './model-probes';
-import { cliStateDir, homePath, validateHookUrl, buildHookCurlCommand, writeTerminalHooksConfig, resolveEncodedPathDir } from './shared';
+import { cliStateDir, homePath, promptText, validateHookUrl, buildHookCurlCommand, writeTerminalHooksConfig, resolveEncodedPathDir } from './shared';
 import { isClubhouseHookEntry, preserveUnchangedSnapshot } from '../services/config-pipeline';
 import { logFailure } from '../services/log-failure';
 import { stripTerminalEscapes } from '../../shared/terminal-text';
@@ -406,6 +406,21 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
       }
     }
     return false;
+  }
+
+  /**
+   * A prompt is written as a user message once a turn takes it, or as a `queued_command` attachment once the running
+   * turn does. Its UserPromptSubmit hook and the `queue-operation` records also come for one that is only queued.
+   */
+  takenPrompt(record: unknown): { text: string; at: number } | undefined {
+    const entry = record as { type?: unknown; timestamp?: unknown; isSidechain?: unknown; isMeta?: unknown; isCompactSummary?: unknown;
+      message?: { content?: unknown }; attachment?: { type?: unknown; commandMode?: unknown; prompt?: unknown } } | null;
+    if (!entry || entry.isSidechain || entry.isMeta || entry.isCompactSummary) return undefined;
+    const queued = entry.type === 'attachment' && entry.attachment?.type === 'queued_command' && entry.attachment.commandMode === 'prompt';
+    if (!queued && entry.type !== 'user') return undefined;
+    const text = promptText(queued ? entry.attachment!.prompt : entry.message?.content);
+    const at = Date.parse(String(entry.timestamp));
+    return text !== undefined && !Number.isNaN(at) ? { text, at } : undefined;
   }
 
   /**

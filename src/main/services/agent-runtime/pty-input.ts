@@ -147,22 +147,18 @@ export async function waitForBufferQuiescence(
  * values.  This addresses GitHub Copilot CLI's variable paste-preview
  * render time — a fixed 1200ms delay races against network jitter and
  * causes the `\r` to be folded into the paste payload (then ignored).
- *
- * Resolves true only when the CLI reported a prompt as submitted; false when nothing was checked. Its hook
- * doesn't say which prompt, so one submitted by someone else at that moment counts too.
  */
 export async function submitAfterPaste(
   agentId: string,
   timing: PasteSubmitTiming,
   beforeInput?: () => void,
-): Promise<boolean> {
+): Promise<void> {
   // Only a turn known to have ended confirms: mid-turn input queues and reports later, and a turn
   // silent for a long tool, a permission or a question reads as unknown, where a second Enter could answer it.
   const confirm = timing.confirmSubmit && reportsPromptHooks(agentId) && hookTurnState(agentId) === 'idle' ? timing.confirmSubmit : undefined;
   const watch = confirm && watchPromptSubmitted(agentId);
   try {
     await submitAfterPasteSteps(agentId, timing, beforeInput, watch && confirm ? { watch, ...confirm } : undefined);
-    return !!(watch && confirm);
   } finally { watch?.stop(); }
 }
 

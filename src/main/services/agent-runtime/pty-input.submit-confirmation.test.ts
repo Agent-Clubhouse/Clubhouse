@@ -43,7 +43,7 @@ async function submit(onEnter: (count: number) => void = () => {}) {
   const write = (await import('../pty-manager')).write as unknown as Mock<(id: string, data: string) => void>;
   const original = write.getMockImplementation()!;
   write.mockImplementation((id: string, data: string) => { original(id, data); if (data === '\r') onEnter(enters()); });
-  const result = submitAfterPaste(AGENT, timing).then((confirmed) => confirmed ? 'submitted' : 'unchecked', (error) => error);
+  const result = submitAfterPaste(AGENT, timing).then(() => 'submitted', (error) => error);
   await vi.advanceTimersByTimeAsync(20_000);
   write.mockImplementation(original);
   return result;
@@ -84,14 +84,14 @@ describe('confirmed terminal submission for CLIs that report submitted prompts',
 describe('unchanged submission where no confirmation is available', () => {
   it('keeps buffer-growth success for an agent that has not reported prompts', async () => {
     resetAppEventBus();
-    expect(await submit()).toBe('unchecked');
+    expect(await submit()).toBe('submitted');
     expect(enters()).toBe(1);
     expect(outcomeLogs()).toHaveLength(0);
   });
 
   it('keeps buffer-growth success while the agent is mid-turn (input queues until the turn ends)', async () => {
     promptHook();
-    expect(await submit()).toBe('unchecked');
+    expect(await submit()).toBe('submitted');
     expect(enters()).toBe(1);
   });
 
@@ -99,7 +99,7 @@ describe('unchanged submission where no confirmation is available', () => {
     // A long tool, a permission or a question: the turn started, then no hook for over five minutes.
     promptHook();
     await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1000);
-    expect(await submit()).toBe('unchecked');
+    expect(await submit()).toBe('submitted');
     expect(enters()).toBe(1);
     expect(outcomeLogs()).toHaveLength(0);
   });

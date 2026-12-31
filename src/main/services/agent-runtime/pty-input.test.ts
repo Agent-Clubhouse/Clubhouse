@@ -133,7 +133,7 @@ describe('guarded input and confirmation', () => {
   it('uses buffer feedback during a working turn even with prompt hooks', async () => {
     hooks.hookTurnState.mockReturnValue('working');
     pty.getBuffer.mockReturnValueOnce('').mockReturnValue('queued');
-    expect(await finish(submitAfterPaste('a', confirm))).toBe(false);
+    expect(await finish(submitAfterPaste('a', confirm))).toBeUndefined();
     expect(writes).toEqual([[20, 'a', '\r']]);
     expect(hooks.onAppEvent).not.toHaveBeenCalled();
   });

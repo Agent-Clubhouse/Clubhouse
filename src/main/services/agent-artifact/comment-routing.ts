@@ -484,7 +484,7 @@ export async function deliverArtifactComment(request: ArtifactCommentDeliveryReq
     const recordWakeOutcome = (parsed: ReturnType<typeof parseWakeToolResult>) => {
       if (parsed.ok) {
         deliveredCount++;
-        // A terminal, or an agent someone else woke first, can't say what became of this message.
+        // An agent someone else woke first can't say what became of this message.
         if (request.onReceipt && !(parsed.woke && getRuntime(target.agentId)?.followMission?.(textOnlyPayload, receipt => request.onReceipt!(target.agentId, receipt)))) {
           request.onReceipt(target.agentId, 'unconfirmed');
         }

@@ -110,6 +110,8 @@ export interface NormalizedHookEvent {
   toolName?: string;
   toolInput?: Record<string, unknown>;
   message?: string;
+  /** The text of the prompt the agent takes now (`promptHookNamesTaken`). */
+  prompt?: string;
   /**
    * The agent's permission level as the CLI reports it with the hook, when
    * it does (Claude's `permission_mode`). Keeps the helper ceiling (#2228)
@@ -283,6 +285,8 @@ export interface HookCapable {
    */
   buildHookArgs?(hookUrl: string): string[];
   parseHookEvent(raw: unknown): NormalizedHookEvent | null;
+  /** Its prompt hook runs as the agent takes a prompt and carries the text, so the hook is proof of receipt. Not for one that also runs for a prompt it only queued. */
+  readonly promptHookNamesTaken?: true;
 }
 
 /** Providers that support headless (non-interactive) execution */
@@ -341,6 +345,15 @@ export interface SessionCapable {
    * is none. Lets a search link a hit to the file and line it came from (#3039).
    */
   transcriptPath?(sessionId: string, cwd: string, opts?: TranscriptReadOptions): Promise<string | null>;
+
+  /**
+   * The prompt a record of the session file shows the agent took, with when it was sent or taken (epoch ms).
+   * Undefined for anything else, a prompt that is only queued included.
+   */
+  takenPrompt?(record: unknown): { text: string; at: number } | undefined;
+
+  /** Session files for `cwd` written since then (epoch ms), for a CLI that doesn't say which session a terminal runs. */
+  sessionFilesSince?(cwd: string, since: number): Promise<string[]>;
 
   /** Extract session ID from PTY buffer output, if recognizable */
   extractSessionId(ptyBuffer: string): string | null;

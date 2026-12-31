@@ -18,6 +18,7 @@ vi.mock('./project-store', () => ({ list: vi.fn(async () => [{ id: 'p1', path: '
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 import { finishHeadlessTurn, onAppEvent, publishAppEvent, publishFromHookEvent, resetAppEventBus, startHeadlessTurn, type AppEvent } from './app-event-bus';
+import { notePromptTaken, takenPrompts } from './hook-prompts';
 import { knownAgent, knownAgents, settleAgentDiffs, startAppEventSources, stopAppEventSources } from './app-event-sources';
 import { beginQuickAgentRun, type QuickAgentRun } from './quick-agent-events';
 
@@ -39,6 +40,14 @@ async function start() {
 }
 
 describe('app event sources', () => {
+  it('forgets the prompts an agent took once its process ends', async () => {
+    await start();
+    for (let i = 0; i < 12; i++) notePromptTaken('a1', `prompt ${i}`);
+    expect(takenPrompts('a1').map(({ text }) => text)).toEqual(Array.from({ length: 8 }, (_, i) => `prompt ${i + 4}`));
+    exitListeners[0]('a1', 0);
+    expect(takenPrompts('a1')).toEqual([]);
+  });
+
   it('does not let the old process exit finish a replacement identity that is still preparing', async () => {
     await start();
     const identity = { agentId: 'q1', name: 'Review', projectPath: '/p1' };

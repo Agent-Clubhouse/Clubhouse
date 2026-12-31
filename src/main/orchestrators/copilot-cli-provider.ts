@@ -274,10 +274,13 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
     }
   }
 
+  /** userPromptSubmitted: a prompt sent mid-turn reports when the agent takes it, not when it is queued (seen on 1.0.121). */
+  readonly promptHookNamesTaken = true as const;
+
   parseHookEvent(raw: unknown): NormalizedHookEvent | null {
     const event = knownHookEvent(raw, EVENT_NAME_MAP);
     if (!event) return null;
-    const { fields: obj, kind } = event;
+    const { fields: obj, eventName, kind } = event;
 
     // Copilot sends camelCase (toolName, toolArgs) in hook stdin
     const toolName = (obj.tool_name ?? obj.toolName) as string | undefined;
@@ -288,6 +291,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
       toolName,
       toolInput: rawInput as Record<string, unknown> | undefined,
       message: obj.message as string | undefined,
+      ...(eventName === 'userPromptSubmitted' && typeof obj.prompt === 'string' && { prompt: obj.prompt }),
     };
   }
 

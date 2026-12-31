@@ -15,6 +15,7 @@ import { listDurableChecked } from './agent-config-queries';
 import { onAgentExit } from './agent-exit-broadcast';
 import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { forgetHookTurn, onAppEvent, publishAppEvent, publishFromChatEvent } from './app-event-bus';
+import { forgetTakenPrompts } from './hook-prompts';
 import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { pathExists } from './fs-utils';
@@ -218,6 +219,7 @@ export async function startAppEventSources(): Promise<void> {
       // Quick runs retain their ended state alongside their identity so a
       // late CLI hook cannot end the same run again.
       if (!knownQuickAgents().has(agentId)) forgetHookTurn(agentId);
+      forgetTakenPrompts(agentId);
       publishAppEvent({ type: 'agent.asleep', agentId, exitCode });
       finishQuickAgentExit(agentId, exitCode);
     }),
