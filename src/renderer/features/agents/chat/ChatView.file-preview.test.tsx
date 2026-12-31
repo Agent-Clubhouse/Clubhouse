@@ -8,7 +8,7 @@ import { useProjectStore } from '../../../stores/projectStore';
 import { ChatViewBody } from './ChatView';
 import { ChatFixture, PROFILES } from './fixtures';
 import type { ChatActions } from './useChatSession';
-import { clearFileChipCache } from './rich/FileChips';
+import { clearFileChipCache } from './rich/file-chip-matching';
 import { resetRichChatContentFlag } from './rich/rich-flag';
 
 vi.mock('../../../plugins/builtin/canvas/ReadOnlyMonacoEditor', async (original) => ({

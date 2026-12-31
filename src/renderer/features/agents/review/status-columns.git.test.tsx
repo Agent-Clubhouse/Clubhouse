@@ -6,7 +6,7 @@ import { mkdtemp, realpath, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { removeTestTempDir } from '../../../../../test/temp-dir';
-vi.mock('../chat/ToolBlocks', () => ({ DiffCard: () => null }));
+vi.mock('../chat/DiffCard', () => ({ DiffCard: () => null }));
 vi.mock('../details/ChangesCard', () => ({ totals: () => ({ added: 0, removed: 0 }) }));
 import * as gitService from '../../../../main/services/git-service';
 import { resolveGitTarget } from '../../../../main/services/annex-git-target';

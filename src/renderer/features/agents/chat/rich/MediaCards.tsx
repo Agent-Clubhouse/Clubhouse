@@ -15,7 +15,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { createPortal, flushSync } from 'react-dom';
 import { Button } from '../../../../components/Button';
 import { AudioIcon, FullscreenIcon, PlayIcon, PopOutIcon, PreviewIcon, VideoIcon, XIcon } from '../icons';
-import { useOpenFilePreview } from './FileChips';
+import { useOpenFilePreview } from './file-chip-matching';
 import {
   formatDuration,
   installSinglePlayback,

@@ -5,7 +5,8 @@ import { useAgentStore } from '../../../../stores/agentStore';
 import { useProjectStore } from '../../../../stores/projectStore';
 import { Markdown } from '../MessageBlocks';
 import { RichLinkProvider } from './RichLinks';
-import { FileChipProvider, clearFileChipCache } from './FileChips';
+import { FileChipProvider } from './FileChips';
+import { clearFileChipCache } from './file-chip-matching';
 import { resetRichChatContentFlag } from './rich-flag';
 import { clearMediaCardCaches, formatDuration, savedPosition } from './media-cards';
 

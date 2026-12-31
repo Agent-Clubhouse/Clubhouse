@@ -14,7 +14,7 @@ import type { RemoteChangedFile } from '../../../../shared/remote-agent-changes'
 import { errorText } from '../../../../shared/error-text';
 import { textRole } from '../../../components/typography';
 import { Button } from '../../../components/Button';
-import { DiffCard } from '../chat/ToolBlocks';
+import { DiffCard } from '../chat/DiffCard';
 import { CardNote, DetailsCard, PlusMinus } from './DetailsCard';
 
 export type ChangesScope = 'branch' | 'session' | 'turn';

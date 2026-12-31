@@ -17,7 +17,7 @@ import type { ChatFileInfo, ContentBlock } from '../../../../shared/chat';
 import { attachmentName } from './attachments';
 import { FileIcon, ImageIcon } from './icons';
 import { ChatMediaContext, ImageLightbox, useNearViewport, type ViewerTarget } from './rich/ChatImages';
-import { statChatFile, useFileChips, useOpenFilePreview } from './rich/FileChips';
+import { statChatFile, useFileChips, useOpenFilePreview } from './rich/file-chip-matching';
 import { MediaCard } from './rich/MediaCards';
 import { installSinglePlayback } from './rich/media-cards';
 import { importLocal } from './rich/markdown-images';
