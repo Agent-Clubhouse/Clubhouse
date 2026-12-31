@@ -8,7 +8,14 @@ import webpack from 'webpack';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import forge from '../forge.config';
 import { removeTestTempDirSync } from '../test/temp-dir';
-import { canRunTarget, generateMainCodeCache, stageMainCodeCache } from './package-v8-code-cache';
+import {
+  NATIVE_CACHE_TIMEOUT_MS,
+  CROSS_ARCH_CACHE_TIMEOUT_MS,
+  canRunTarget,
+  codeCacheTimeoutMs,
+  generateMainCodeCache,
+  stageMainCodeCache,
+} from './package-v8-code-cache';
 import { compile, encodeCache } from './v8-code-cache';
 
 // A fresh process for each load: V8's in-memory compilation cache can
@@ -205,5 +212,39 @@ describe('cache packaging targets', () => {
     expect(warn).toHaveBeenCalledOnce();
     stageMainCodeCache(app, target, 'arm64');
     expect(boot()).toMatchObject({ outcome: 'missing', value: 'first' });
+  });
+
+  it('gives cross-arch Rosetta code-cache workers 180s while keeping native builds at 60s', () => {
+    expect(codeCacheTimeoutMs('arm64', 'arm64')).toBe(NATIVE_CACHE_TIMEOUT_MS);
+    expect(codeCacheTimeoutMs('x64', 'x64')).toBe(NATIVE_CACHE_TIMEOUT_MS);
+    expect(codeCacheTimeoutMs('x64', 'arm64')).toBe(CROSS_ARCH_CACHE_TIMEOUT_MS);
+    expect(NATIVE_CACHE_TIMEOUT_MS).toBe(60_000);
+    expect(CROSS_ARCH_CACHE_TIMEOUT_MS).toBe(180_000);
+
+    const calls: Array<{ action: string; timeout: number }> = [];
+    const execMock = (_bin: string, args: string[], opts: { timeout: number }) => {
+      calls.push({ action: args[1], timeout: opts.timeout });
+    };
+    generateMainCodeCache(app, '45.6.1', 'darwin', 'x64', {
+      host: 'darwin',
+      hostArch: 'arm64',
+      rosetta: () => true,
+      execFileSync: execMock,
+    });
+    expect(calls).toEqual([
+      { action: 'generate', timeout: 180_000 },
+      { action: 'verify', timeout: 180_000 },
+    ]);
+
+    calls.length = 0;
+    generateMainCodeCache(app, '45.6.1', 'darwin', 'arm64', {
+      host: 'darwin',
+      hostArch: 'arm64',
+      execFileSync: execMock,
+    });
+    expect(calls).toEqual([
+      { action: 'generate', timeout: 60_000 },
+      { action: 'verify', timeout: 60_000 },
+    ]);
   });
 });

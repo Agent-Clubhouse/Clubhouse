@@ -34,6 +34,9 @@ function hasRosetta() {
   return spawnSync('/usr/bin/arch', ['-x86_64', '/usr/bin/true'], { timeout: 10_000 }).status === 0;
 }
 
+const NATIVE_CACHE_TIMEOUT_MS = 60_000;
+const CROSS_ARCH_CACHE_TIMEOUT_MS = 180_000;
+
 function canRunTarget(platform, arch, host = process.platform, hostArch = process.arch, rosetta = hasRosetta) {
   if (platform !== host) return false;
   if (arch === hostArch) return true;
@@ -41,9 +44,16 @@ function canRunTarget(platform, arch, host = process.platform, hostArch = proces
   return host === 'darwin' && hostArch === 'arm64' && arch === 'x64' && rosetta();
 }
 
-function generateMainCodeCache(buildPath, version, platform, arch) {
-  if (!canRunTarget(platform, arch)) {
-    console.warn(`Skipping main V8 code cache: cannot run ${platform}-${arch} on ${process.platform}-${process.arch}`);
+function codeCacheTimeoutMs(arch, hostArch = process.arch) {
+  return arch !== hostArch ? CROSS_ARCH_CACHE_TIMEOUT_MS : NATIVE_CACHE_TIMEOUT_MS;
+}
+
+function generateMainCodeCache(buildPath, version, platform, arch, opts = {}) {
+  const host = opts.host ?? process.platform;
+  const hostArch = opts.hostArch ?? process.arch;
+  const run = opts.execFileSync ?? execFileSync;
+  if (!canRunTarget(platform, arch, host, hostArch, opts.rosetta)) {
+    console.warn(`Skipping main V8 code cache: cannot run ${platform}-${arch} on ${host}-${hostArch}`);
     return;
   }
   const executable = platform === 'darwin' ? 'MacOS/Electron' : platform === 'win32' ? 'electron.exe' : 'electron';
@@ -51,8 +61,9 @@ function generateMainCodeCache(buildPath, version, platform, arch) {
   const dir = path.join(buildPath, '.webpack', arch, 'main');
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
   delete env.NODE_OPTIONS;
+  const timeout = codeCacheTimeoutMs(arch, hostArch);
   for (const action of ['generate', 'verify']) {
-    execFileSync(binary, [__filename, action, dir, version, platform, arch], { env, windowsHide: true, timeout: 60_000 });
+    run(binary, [__filename, action, dir, version, platform, arch], { env, windowsHide: true, timeout });
   }
 }
 
@@ -71,4 +82,11 @@ function stageMainCodeCache(buildPath, platform, arch) {
   fs.writeFileSync(manifest, JSON.stringify(pkg, null, 2));
 }
 
-module.exports = { canRunTarget, generateMainCodeCache, stageMainCodeCache };
+module.exports = {
+  NATIVE_CACHE_TIMEOUT_MS,
+  CROSS_ARCH_CACHE_TIMEOUT_MS,
+  canRunTarget,
+  codeCacheTimeoutMs,
+  generateMainCodeCache,
+  stageMainCodeCache,
+};
