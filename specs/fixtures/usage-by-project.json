@@ -151,7 +151,7 @@
         },
         {
           "project": "dispatcher",
-          "label": "Dispatcher (direct)",
+          "label": "Dispatcher",
           "tokens": 45,
           "partial": false,
           "turns": 1,
@@ -185,7 +185,7 @@
         },
         {
           "project": "unattributed",
-          "label": "Unattributed",
+          "label": "Unknown project",
           "tokens": 11,
           "partial": false,
           "turns": 1,
@@ -231,7 +231,7 @@
         },
         {
           "project": "dispatcher",
-          "label": "Dispatcher (direct)",
+          "label": "Dispatcher",
           "tokens": 45,
           "partial": false,
           "turns": 1,
@@ -272,7 +272,7 @@
         },
         {
           "project": "unattributed",
-          "label": "Unattributed",
+          "label": "Unknown project",
           "tokens": 11,
           "partial": false,
           "turns": 1,
@@ -401,7 +401,7 @@
       },
       {
         "id": "proj_1700000000007_resv77",
-        "name": "Unattributed"
+        "name": "Unknown project"
       }
     ],
     "expected": [
@@ -427,12 +427,12 @@
       ],
       [
         "project:proj_1700000000007_resv77",
-        "Unattributed (resv77)",
+        "Unknown project (resv77)",
         10
       ],
       [
         "unattributed",
-        "Unattributed",
+        "Unknown project",
         9
       ]
     ]

@@ -49,7 +49,7 @@ export interface UsageSummaryProvider {
   usage?: UsageRollupTotals;
   /** Turns by agent role scoped to this provider. Empty when none were logged; absent on older hosts. */
   roles?: UsageRoleRow[];
-  /** Its turns by project, most tokens first. This computer only: never sent to a paired one. */
+  /** Its turns by project, most tokens first; they add up to `usage`. This computer only: never sent to a paired one. */
   projects?: UsageProjectRow[];
 }
 
@@ -74,12 +74,8 @@ export interface UsageSummary {
   providers: UsageSummaryProvider[];
   /** Turns by agent role (dispatcher, orchestrator, helper, quick, agent, unknown). */
   roles: UsageRoleRow[];
-  /** Turns by project, most tokens first. This computer only: never sent to a paired one. */
-  projects?: UsageProjectRow[];
-  /** Every turn in the period: what `roles` and `projects` each add up to. Absent on older hosts. */
-  totals?: UsageRollupTotals;
   /** Usage from providers with no descriptor (an id Clubhouse doesn't know). */
-  otherProviders: Array<{ provider: string } & UsageRollupTotals>;
+  otherProviders: Array<{ provider: string; projects?: UsageProjectRow[] } & UsageRollupTotals>;
   /** No usage line was found for the period: logging off, nothing ran, or older builds. Not zero use. */
   noLines: boolean;
   /** Whether the logging settings let usage lines be written now (logging on, `core:usage` on, level info or lower). */

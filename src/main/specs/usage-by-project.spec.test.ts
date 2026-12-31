@@ -12,7 +12,7 @@ vi.mock('../services/quota-history', () => ({ quotaHistory: vi.fn(() => ({})), q
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 
 import { rollupUsage, USAGE_ROLLUP_FIGURES, type UsageRollupTotals } from '../../shared/usage-rollup.mjs';
-import { knownTokens, tokenShare, tokensPartial, type UsageProjectName, type UsageProjectRow } from '../../shared/usage-projects';
+import { combineProjectRows, knownTokens, sumUsage, tokenShare, tokensPartial, type UsageProjectName, type UsageProjectRow } from '../../shared/usage-projects';
 import type { UsageSummary } from '../../shared/usage-summary';
 import { readUsageSummary } from '../services/usage-summary';
 
@@ -44,10 +44,13 @@ const read = (deps: { projects?: UsageProjectName[]; linesRecorded?: boolean } =
 });
 
 const rowsOf = (summary: UsageSummary, provider?: string): UsageProjectRow[] => {
-  const rows = provider ? summary.providers.find((p) => p.id === provider)?.projects : summary.projects;
+  if (!provider) return combineProjectRows([...summary.providers, ...summary.otherProviders].flatMap((p) => p.projects ?? []));
+  const rows = summary.providers.find((p) => p.id === provider)?.projects;
   if (!rows) throw new Error('No project rows');
   return rows;
 };
+/** The totals Settings > Usage already shows, for every provider. */
+const totalOf = (summary: UsageSummary) => sumUsage([...summary.providers.flatMap((p) => p.usage ?? []), ...summary.otherProviders]);
 const shown = (rows: UsageProjectRow[], total: UsageRollupTotals | undefined) => rows.map((r) => ({
   project: r.project, label: r.label, tokens: knownTokens(r), partial: tokensPartial(r), turns: r.turns, input: r.input, output: r.output,
   sharePercent: tokenShare(r, total), roles: r.roles.map((role) => ({ role: role.role, tokens: knownTokens(role), turns: role.turns })),
@@ -70,12 +73,12 @@ describe('Usage by project', () => {
     recordMain();
     const summary = await read();
     const rows = rowsOf(summary);
-    expect(shown(rows, summary.totals)).toEqual(near(all.rows));
-    expect(knownTokens(summary.totals!)).toBe(all.tokens);
-    expect(tokensPartial(summary.totals!)).toBe(all.partial);
-    expect(summary.totals!.turns).toBe(all.turns);
-    expectReconciled(rows, summary.totals!);
-    expectReconciled(summary.roles, summary.totals!);
+    expect(shown(rows, totalOf(summary))).toEqual(near(all.rows));
+    expect(knownTokens(totalOf(summary))).toBe(all.tokens);
+    expect(tokensPartial(totalOf(summary))).toBe(all.partial);
+    expect(totalOf(summary).turns).toBe(all.turns);
+    expectReconciled(rows, totalOf(summary));
+    expectReconciled(summary.roles, totalOf(summary));
     for (const row of rows) expectReconciled(row.roles, row);
     // The parts are kept as parts: 30 cached and 10 reasoning are inside Alpha's 180.
     expect(rows[0]).toMatchObject({ cachedInput: 30, reasoning: 10 });
@@ -99,8 +102,16 @@ describe('Usage by project', () => {
       expectReconciled(rows, total);
       for (const row of rows) expectReconciled(row.roles, row);
     }
-    expectReconciled(summary.providers.flatMap((p) => p.projects ?? []), summary.totals!);
+    expectReconciled(summary.providers.flatMap((p) => p.projects ?? []), totalOf(summary));
     expect(rowsOf(summary, 'copilot-cli')).toEqual([]);
+  });
+
+  it('counts a provider Clubhouse doesn’t know', async () => {
+    record({ store: [...fixture.store, { ...fixture.store[0], recordId: 'future', provider: 'future-cli', input: 7, output: 1 }] });
+    const summary = await read();
+    expect(summary.otherProviders[0].projects?.map((r) => [r.label, knownTokens(r)])).toEqual([['Alpha', 8]]);
+    expect(knownTokens(rowsOf(summary)[0])).toBe(188);
+    expectReconciled(rowsOf(summary), totalOf(summary));
   });
 
   it('groups by model and project over the same turns', () => {
@@ -113,7 +124,7 @@ describe('Usage by project', () => {
     const summary = await read({ projects: fixture.identity.projects });
     const rows = rowsOf(summary);
     expect(rows.map((r) => [r.project, r.label, knownTokens(r)])).toEqual(fixture.identity.expected);
-    expectReconciled(rows, summary.totals!);
+    expectReconciled(rows, totalOf(summary));
     expect(JSON.stringify(summary)).not.toContain('not-an-id');
   });
 
@@ -124,8 +135,8 @@ describe('Usage by project', () => {
       projectNames: async () => { throw new Error('unreadable'); },
     });
     expect(rowsOf(summary).map((r) => [r.project, r.label, knownTokens(r)])).toEqual([
-      [all.rows[0].project, 'Unavailable project (alpha1)', 180], ['dispatcher', 'Dispatcher (direct)', 45],
-      [all.rows[2].project, 'Unavailable project (beta22)', 15], ['unattributed', 'Unattributed', 11],
+      [all.rows[0].project, 'Unavailable project (alpha1)', 180], ['dispatcher', 'Dispatcher', 45],
+      [all.rows[2].project, 'Unavailable project (beta22)', 15], ['unattributed', 'Unknown project', 11],
     ]);
   });
 
@@ -133,9 +144,9 @@ describe('Usage by project', () => {
     record({ store: fixture.unknownAndZero.turns });
     const summary = await read();
     const rows = rowsOf(summary);
-    expect(rows.map((r) => ({ project: r.project, tokens: knownTokens(r), partial: tokensPartial(r), sharePercent: tokenShare(r, summary.totals) })))
+    expect(rows.map((r) => ({ project: r.project, tokens: knownTokens(r), partial: tokensPartial(r), sharePercent: tokenShare(r, totalOf(summary)) })))
       .toEqual(fixture.unknownAndZero.expected);
-    expectReconciled(rows, summary.totals!);
+    expectReconciled(rows, totalOf(summary));
   });
 
   it.each([
@@ -150,6 +161,7 @@ describe('Usage by project', () => {
   });
 
   it('A period with no recorded turns has no project rows', async () => {
-    expect(await read()).toMatchObject({ noLines: true, projects: [] });
+    expect(await read()).toMatchObject({ noLines: true });
+    expect(rowsOf(await read())).toEqual([]);
   });
 });

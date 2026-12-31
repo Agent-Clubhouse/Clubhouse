@@ -11,11 +11,13 @@ import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { TabList, tabPanelProps } from '../../components/TabList';
+import { combineProjectRows, sumUsage } from '../../../shared/usage-projects';
 import type { UsageSummary, UsageSummaryDays } from '../../../shared/usage-summary';
 import { SettingsField, SettingsPage, SettingsSection, settingsError, settingsHelp } from './SettingsLayout';
 import { isQuotaAnswer, loadShownQuotas, nextShownQuota, saveShownQuotas } from './usage-quota-cache';
 import { partialHistoryText, periodText, providerUsageText, roleName, tokenMix, usageText } from './usage-format';
 import { UsageBurnChart } from './UsageBurnChart';
+import { UsageByProject } from './UsageByProject';
 import { UsageBurnOverview } from './UsageBurnOverview';
 import { ProviderShareBar, TokenLegend, TokenMixBar } from './UsageTokenBars';
 import type { UsageRollupTotals } from '../../../shared/usage-rollup.mjs';
@@ -259,6 +261,16 @@ export function UsageSettingsView() {
           <SettingsField key={p.provider} label={p.provider} help={usageText(p)} />
         ))}
       </SettingsSection>
+
+      {/* The same providers as Tokens used, so the totals agree. */}
+      {summary && !summary.noLines && shownProviders.some((p) => p.projects) && (
+        <UsageByProject
+          rows={combineProjectRows([...shownProviders, ...otherProviders].flatMap((p) => p.projects ?? []))}
+          total={sumUsage([...shownProviders.flatMap((p) => (p.usage ? [p.usage] : [])), ...otherProviders])}
+          days={summary.days}
+          turnedOff={active === 'summary' ? summary.providers.filter((p) => !enabled.includes(p.id) && (p.usage?.turns ?? 0) > 0).map((p) => p.name) : []}
+        />
+      )}
 
       {active === 'summary' && summary && !summary.noLines && (
         <SettingsSection title="By role">

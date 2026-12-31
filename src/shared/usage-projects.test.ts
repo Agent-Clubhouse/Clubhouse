@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { rollupUsage } from './usage-rollup.mjs';
-import { knownTokens, projectUsageRows, tokenShare, tokensPartial } from './usage-projects';
+import { combineProjectRows, knownTokens, projectLabels, projectUsageRows, sumUsage, tokenShare, tokensPartial } from './usage-projects';
 
 let n = 0;
 const turn = (meta: Record<string, unknown>) => ({ ts: '2026-12-30T10:00:00.000Z', ns: 'core:usage', msg: 'Usage turn', meta: { recordId: `r${++n}`, role: 'agent', ...meta } });
 function rowsFor(metas: Array<Record<string, unknown>>, names: Array<{ id: string; name: string; displayName?: string }> = []) {
   const out = rollupUsage(metas.map(turn), { groupBy: ['project'], alsoGroupBy: [['project', 'role']] });
-  return projectUsageRows(out.rows, out.also[0], names);
+  return projectUsageRows(out.rows, out.also[0], projectLabels(out.rows.map((r) => r.project!), names));
 }
 
 describe('usage by project', () => {
@@ -44,6 +44,19 @@ describe('usage by project', () => {
       { id: 'p_111111', name: 'Unavailable project (222222)' }, { id: 'p_222222', name: '  ' },
     ]);
     expect(new Set(rows.map((r) => r.label)).size).toBe(3);
+  });
+
+  it('combines providers’ rows into what one rollup over all of them gives', () => {
+    const metas = [
+      { provider: 'x', projectId: 'a', role: 'helper', input: 5, cachedInput: 2, output: 1 }, { provider: 'y', projectId: 'a', role: 'helper', output: 9 },
+      { provider: 'y', projectId: 'a', role: 'quick' }, { provider: 'x', projectId: 'b', input: 0, output: 0 }, { provider: 'y', projectId: 'c', role: 'unknown' },
+    ].map(turn);
+    const all = rollupUsage(metas, { groupBy: ['project'], alsoGroupBy: [['project', 'role'], ['provider'], ['provider', 'project'], ['provider', 'project', 'role']] });
+    const labels = projectLabels(all.rows.map((r) => r.project!), []);
+    const each = ['x', 'y'].flatMap((provider) => projectUsageRows(all.also[2].filter((r) => r.provider === provider), all.also[3].filter((r) => r.provider === provider), labels));
+    expect(combineProjectRows(each)).toEqual(projectUsageRows(all.rows, all.also[0], labels));
+    expect(sumUsage(all.also[1])).toEqual(all.totals);
+    expect(sumUsage([])).toMatchObject({ turns: 0, input: null, output: null });
   });
 
   it('knows a total from either side, and says when a turn left one out', () => {

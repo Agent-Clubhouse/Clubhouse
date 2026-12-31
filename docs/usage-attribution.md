@@ -167,16 +167,22 @@ aggregator (`src/main/services/usage-summary.ts`).
   rows.
 - **By role.** Turns by role, covering the Dispatcher, orchestrators,
   helpers, quick agents and other agents.
-- **By project (data only so far).** The summary also carries rows by project, over
-  all providers and within each, from the same pass (`src/shared/usage-projects.ts`,
-  scenarios in `specs/usage-by-project.feature`). The page doesn't show them yet.
+- **By project.** One row per recorded project under Tokens used, most tokens first
+  (`UsageByProject.tsx`, `src/shared/usage-projects.ts`, scenarios in
+  `specs/usage-by-project.feature`). Each provider's rows come from the same pass;
+  the page adds up those of the providers Tokens used lists, so the totals agree.
   - **Figures.** Tokens are reported input plus output; cached input, cache writes
-    and reasoning are parts of those. A row where some turn left one out is a lower
-    bound. A share is of reported tokens, and there is none when that is unknown or zero.
-  - **Reconciling.** A project's roles add up to its row, and the rows to the total,
-    for every figure, missing count and turn count.
+    and reasoning are parts of those. "New input" is input less cached input, given only
+    when the same turns reported both. A row where some turn left input or output out
+    reads "At least". A row's percentage, and its bar, are its share of the reported
+    tokens; there is none when that is unknown or zero.
+  - **Roles.** Opening a row gives exact figures by role, which add up to it. "Mostly
+    helpers (66%)" shows only when one of several roles used more than half and no
+    turn left tokens out.
   - **Names.** They come from the local project list. A project no longer in it reads
     "Unavailable project" with part of its id. Names two rows share get part of theirs too.
+  - **Turned-off providers.** Summary leaves out their earlier turns, as Tokens used
+    does, and names them when they have some in the period. By role still counts them.
   - **Privacy.** Project rows are left out of what a paired computer or phone gets,
     and of `read_provider_usage`.
 - **No lines for the period.** The page says so, and says whether the

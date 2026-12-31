@@ -3,6 +3,7 @@
  * `project` rows with their roles, ranked and labeled. A row is the project
  * recorded with the turn, never one worked out from a path or an agent.
  */
+import { USAGE_ROLLUP_FIGURES } from './usage-rollup.mjs';
 import type { UsageRollupRow, UsageRollupTotals } from './usage-rollup.mjs';
 
 /** What a project's label needs from the project list. */
@@ -11,14 +12,14 @@ export interface UsageProjectName { id: string; name: string; displayName?: stri
 export interface UsageProjectRow extends UsageRollupTotals {
   /** `project:<id>`, `dispatcher` or `unattributed` (the rollup's `project` dimension). */
   project: string;
-  /** Unique among the rows it came with. */
+  /** Unique among the summary's rows. */
   label: string;
   /** The row's turns by agent role. They add up to the row. */
   roles: Array<{ role: string } & UsageRollupTotals>;
 }
 
 const PROJECT = 'project:';
-const BUCKETS: Readonly<Record<string, string>> = { dispatcher: 'Dispatcher (direct)', unattributed: 'Unattributed' };
+const BUCKETS: Readonly<Record<string, string>> = { dispatcher: 'Dispatcher', unattributed: 'Unknown project' };
 
 /** Reported input plus output. Cached input, cache writes and reasoning are parts of those. Null when neither was reported. */
 export function knownTokens(t: Pick<UsageRollupTotals, 'input' | 'output'>): number | null {
@@ -43,9 +44,9 @@ function byTokens<T extends UsageRollupTotals>(key: (row: T) => string): (a: T, 
 }
 
 /** A project's name, with part or all of its id where the name is missing or another row has it too. */
-function labels(keys: readonly string[], names: readonly UsageProjectName[]): Map<string, string> {
+export function projectLabels(keys: Iterable<string>, names: readonly UsageProjectName[]): Map<string, string> {
   const nameById = new Map(names.map((p) => [p.id, (p.displayName || p.name).trim()]));
-  const rows = keys.filter((key) => !(key in BUCKETS)).map((key) => {
+  const rows = [...new Set(keys)].filter((key) => !(key in BUCKETS)).map((key) => {
     const id = key.slice(PROJECT.length);
     const name = nameById.get(id);
     const base = name || 'Unavailable project';
@@ -65,14 +66,52 @@ function labels(keys: readonly string[], names: readonly UsageProjectName[]): Ma
 }
 
 /** Ranked rows from two groupings of the same rollup: by `project`, and by `project` and `role`. */
-export function projectUsageRows(projects: readonly UsageRollupRow[], roles: readonly UsageRollupRow[], names: readonly UsageProjectName[]): UsageProjectRow[] {
-  const labelOf = labels(projects.map((r) => r.project ?? 'unattributed'), names);
+export function projectUsageRows(projects: readonly UsageRollupRow[], roles: readonly UsageRollupRow[], labels: ReadonlyMap<string, string>): UsageProjectRow[] {
   return projects.map(({ provider: _p, project = 'unattributed', ...totals }): UsageProjectRow => ({
     ...totals,
     project,
-    label: labelOf.get(project) ?? project,
+    label: labels.get(project) ?? project,
     roles: roles.filter((r) => r.project === project)
       .map(({ provider: _rp, project: _project, role = 'unknown', ...t }) => ({ role, ...t }))
+      .sort(byTokens((r) => r.role)),
+  })).sort(byTokens((r) => r.project));
+}
+
+/** Totals of turns counted apart, such as each provider's. A figure stays null only when no part reported it. */
+export function sumUsage(parts: readonly UsageRollupTotals[]): UsageRollupTotals {
+  const add = (of: (t: UsageRollupTotals) => number | null | undefined) => parts.reduce<number | null>((sum, t) => {
+    const n = of(t) ?? null;
+    return n === null ? sum : (sum ?? 0) + n;
+  }, null);
+  const sum: UsageRollupTotals = {
+    turns: 0, turnsWithoutUsage: 0, turnsWithoutId: 0, missing: {}, sources: {},
+    input: add((t) => t.input), cachedInput: add((t) => t.cachedInput), cacheWrite: add((t) => t.cacheWrite),
+    output: add((t) => t.output), reasoning: add((t) => t.reasoning), uncachedInput: add((t) => t.uncachedInput),
+  };
+  for (const t of parts) {
+    sum.turns += t.turns;
+    sum.turnsWithoutUsage += t.turnsWithoutUsage;
+    sum.turnsWithoutId += t.turnsWithoutId;
+    for (const key of USAGE_ROLLUP_FIGURES) if (t.missing[key]) sum.missing[key] = (sum.missing[key] ?? 0) + t.missing[key];
+    for (const [source, turns] of Object.entries(t.sources)) sum.sources[source] = (sum.sources[source] ?? 0) + turns;
+  }
+  return sum;
+}
+
+function grouped<T>(items: readonly T[], key: (item: T) => string): T[][] {
+  const groups = new Map<string, T[]>();
+  for (const item of items) groups.set(key(item), [...(groups.get(key(item)) ?? []), item]);
+  return [...groups.values()];
+}
+
+/** Several providers' project rows as one ranked list, each project and each of its roles once. */
+export function combineProjectRows(rows: readonly UsageProjectRow[]): UsageProjectRow[] {
+  return grouped(rows, (r) => r.project).map((same): UsageProjectRow => ({
+    ...sumUsage(same),
+    project: same[0].project,
+    label: same[0].label,
+    roles: grouped(same.flatMap((r) => r.roles), (r) => r.role)
+      .map((parts) => ({ role: parts[0].role, ...sumUsage(parts) }))
       .sort(byTokens((r) => r.role)),
   })).sort(byTokens((r) => r.project));
 }

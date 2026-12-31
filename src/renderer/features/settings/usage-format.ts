@@ -6,6 +6,7 @@
 import { orderProviderQuotaGroups } from '../../../shared/chat/usage-limits';
 import { formatTokenCount } from '../../../shared/dispatcher-settings-page';
 import type { QuotaBar, QuotaProjection } from '../../../shared/quota-pace';
+import { knownTokens, tokensPartial, type UsageProjectRow } from '../../../shared/usage-projects';
 import type { UsageSummary } from '../../../shared/usage-summary';
 import type { UsageRollupFigure, UsageRollupTotals } from '../../../shared/usage-rollup.mjs';
 
@@ -229,4 +230,62 @@ export function tokenMix(t: UsageRollupTotals | undefined): { parts: Array<{ kin
   if (figure(output)) add('output', output);
   else unknown.push('output');
   return { parts, weight: parts.reduce((sum, part) => sum + part.value * WEIGHT, 0), unknown };
+}
+
+/**
+ * Input as new and reused (cached) tokens. `uncachedInput` counts only turns
+ * that reported both, so the two add up to all input only when no turn's split
+ * is missing. New input includes cache writes.
+ */
+export function inputSplit(t: UsageRollupTotals): { fresh: number; reused: number } | undefined {
+  const { input, cachedInput, uncachedInput } = t;
+  if (!figure(cachedInput) || !figure(uncachedInput) || uncachedInput + cachedInput !== input) return undefined;
+  return { fresh: uncachedInput, reused: cachedInput };
+}
+
+/** "4.2M tokens", "At least 15 tokens" when a turn left some out, or "Tokens unknown". A custom `format` gives the bare figure unless `unit` is set. */
+export function knownTokensText(t: UsageRollupTotals, format?: (n: number) => string, unit = !format): string {
+  const n = knownTokens(t);
+  if (n === null) return unit ? 'Tokens unknown' : 'unknown';
+  return `${tokensPartial(t) ? 'At least ' : ''}${(format ?? formatTokenCount)(n)}${unit ? (n === 1 ? ' token' : ' tokens') : ''}`;
+}
+
+/** "Partial: 2 turns reported no usage, 1 turn didn’t report input", or nothing when every turn reported both sides. */
+export function partialText(t: UsageRollupTotals): string | undefined {
+  if (!tokensPartial(t)) return undefined;
+  const left = (key: 'input' | 'output') => (t.missing[key] ?? 0) - t.turnsWithoutUsage;
+  return `Partial: ${[
+    ...(t.turnsWithoutUsage > 0 ? [`${plural(t.turnsWithoutUsage, 'turn')} reported no usage`] : []),
+    ...(['input', 'output'] as const).flatMap((key) => (left(key) > 0 ? [`${plural(left(key), 'turn')} didn’t report ${key}`] : [])),
+  ].join(', ')}`;
+}
+
+export const shareText = (percent: number): string => (percent > 0 && percent < 1 ? '<1%' : `${Math.round(percent)}%`);
+
+/** How By project names a role, alone and after "Mostly". */
+const PROJECT_ROLES: Record<string, readonly [name: string, mostly?: string]> = {
+  dispatcher: ['Dispatcher', 'the Dispatcher'],
+  orchestrator: ['Lead', 'the lead'],
+  helper: ['Helpers', 'helpers'],
+  quick: ['Quick agents', 'quick agents'],
+  agent: ['Other agents', 'other agents'],
+  unknown: ['Unknown'],
+};
+
+export const projectRoleName = (role: string): string => PROJECT_ROLES[role]?.[0] ?? role;
+
+/** "Mostly helpers (66%)": one of several roles used most of it, and no turn left tokens out. */
+export function mostlyText(row: UsageProjectRow): string | undefined {
+  const total = knownTokens(row);
+  if (row.roles.length < 2 || !total || tokensPartial(row)) return undefined;
+  const [top] = row.roles;
+  const percent = Math.round(((knownTokens(top) ?? 0) / total) * 100);
+  const name = PROJECT_ROLES[top.role]?.[1];
+  return percent > 50 && name ? `Mostly ${name} (${percent}%)` : undefined;
+}
+
+/** "Codex is turned off, so its usage isn’t included here." */
+export function turnedOffText(names: readonly string[]): string {
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
+  return `${list} ${names.length > 1 ? 'are turned off, so their' : 'is turned off, so its'} usage isn’t included here.`;
 }

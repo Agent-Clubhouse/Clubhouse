@@ -303,6 +303,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/UpdateSettingsView.tsx"},
     {"file":"src/renderer/features/settings/UsageBurnChart.tsx"},
     {"file":"src/renderer/features/settings/UsageBurnOverview.tsx"},
+    {"file":"src/renderer/features/settings/UsageByProject.tsx"},
     {"file":"src/renderer/features/settings/UsagePlanLimits.tsx"},
     {"file":"src/renderer/features/settings/UsageSettingsView.tsx"},
     {"file":"src/renderer/features/settings/UsageTokenBars.tsx"},
