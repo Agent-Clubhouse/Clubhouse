@@ -1027,4 +1027,15 @@ export const IPC = {
     /** Main → renderer broadcast: a Scribe started, changed or ended, or the switch moved. */
     CHANGED: 'scribe:changed',
   },
+  /** Remote MCP servers one agent signs in to. */
+  REMOTE_MCP: {
+    LIST: 'remote-mcp:list',
+    SAVE: 'remote-mcp:save',
+    REMOVE: 'remote-mcp:remove',
+    SIGN_IN: 'remote-mcp:sign-in',
+    CANCEL_SIGN_IN: 'remote-mcp:cancel-sign-in',
+    DISCONNECT: 'remote-mcp:disconnect',
+    /** Main → renderer broadcast: (agentId). Its servers, or their status, changed. */
+    CHANGED: 'remote-mcp:changed',
+  },
 } as const;

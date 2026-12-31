@@ -72,6 +72,14 @@ describe('managed MCP isolation', () => {
     expect(await fs.readFile(custom, 'utf-8')).toBe(body);
   });
 
+  it.each(['claude-code', 'codex-cli', 'copilot-cli'])('leaves the Clubhouse bridge, which carries an agent\'s remote servers, on for %s', async (provider) => {
+    await write('.codex/config.toml', '[mcp_servers.other]\ncommand = "x"\n');
+    await write('.copilot/mcp-config.json', '{"mcpServers":{"other":{"command":"x"}}}');
+    const launch = await buildMcpIsolation(provider, opts());
+    // Nothing turns it off, and no remote server or sign-in is in the launch at all.
+    expect(launch.extraArgs.join(' ')).not.toMatch(/clubhouse|remote__|Bearer/);
+  });
+
   it('refuses a Codex name collision instead of starting a managed MCP with merged native config', async () => {
     await write('.codex/config.toml', '[mcp_servers.attached]\ncommand="ambient"\nenabled=false');
     await expect(buildMcpIsolation('codex-cli', opts())).rejects.toThrow('names shared by native and managed config (attached)');

@@ -75,6 +75,7 @@ import { ConnectedAgentsSection } from './DispatcherConnectedAgents';
 import { DispatcherVoiceSection } from './DispatcherVoiceSection';
 import { ScribeSettingsSection } from '../scribe/ScribeSettingsSection';
 import { OtherMachinesList } from '../dispatcher/OtherMachinesList';
+import { RemoteMcpServers } from '../remote-mcp/RemoteMcpServers';
 import { useDispatcherPresence } from '../dispatcher/useDispatcherPresence';
 import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, SettingsToggleField, settingsError, settingsHelp, settingsInput, settingsLabel, settingsTextArea } from './SettingsLayout';
 
@@ -725,6 +726,7 @@ export function DispatcherSettingsView() {
           <BehaviorSection state={state} config={config} />
           <ConnectedAgentsSection dispatcherName={name} />
           <ScribeSettingsSection />
+          <RemoteMcpServers agentId={config.id} agentName={name} />
         </>
       )}
       <OtherMachinesSection />

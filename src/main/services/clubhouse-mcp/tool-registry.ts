@@ -50,6 +50,7 @@ import { effectiveAgentGrants } from '../agent-grants-service';
 import { getIdentity as getAnnexIdentity } from '../annex-identity';
 import type { McpRefusalReason } from '../../telemetry/agent-signals';
 import { compactResult, errorResult } from './tool-result';
+import { callRemoteTool, isRemoteToolName, listRemoteTools, remoteToolsVersion } from '../remote-mcp/tool-source';
 
 export {
   DISPATCHER_ONLY_MESSAGE, keepsFirstToolList, prefersCallWireTool, setDispatcherConnectionCheck,
@@ -672,7 +673,7 @@ function conditionsKey(agentId: string): string {
   // Browser grants are here for the Dispatcher's chat, whose rows are saved under the controller's id.
   const listedGrants = callerGrants(agentId).filter((grant) => grant.action === 'connection.manage' || grant.action === 'connection.read'
     || grant.action === 'browser.read' || grant.action === 'browser.act');
-  return `d${dispatcherGateVersion()}s${isMcpCallerScribe(agentId) ? 1 : 0}c${JSON.stringify(listedGrants)}r${getAgentGrantRevision(agentId)}`;
+  return `d${dispatcherGateVersion()}s${isMcpCallerScribe(agentId) ? 1 : 0}c${JSON.stringify(listedGrants)}r${getAgentGrantRevision(agentId)}m${remoteToolsVersion()}`;
 }
 
 /** True if `name` is a registered global tool. */
@@ -888,6 +889,9 @@ export function getScopedToolList(agentId: string): McpToolDefinition[] {
     tools.push(remoteOnlyForDispatcher && !isDispatcherAgent(agentId) ? withoutRemoteArguments(tool.definition) : tool.definition);
   }
 
+  // Tools of the remote servers this agent, and no other, is signed in to. Scribes never act (#4750).
+  if (!scribeCaller) tools.push(...listRemoteTools(agentId));
+
   // Cache the result
   toolListCache.set(agentId, { tools, bindingVersion: currentVersion, wakeKey: currentWakeKey, conditionsKey: currentConditions });
 
@@ -986,6 +990,12 @@ export async function callTool(
       key: callKey(agentId, toolName, args),
       approval,
     }, () => withSettingsSurface('mcp', agentId, () => withLocalCausalCall(agentId, args, () => globalTool.handler(agentId, args))));
+  }
+
+  // Looked up under the authenticated caller's own id: another agent's tool name finds nothing.
+  if (isRemoteToolName(toolName)) {
+    if (isMcpCallerScribe(agentId)) return refuse('tool_denied', 'Scribes can only observe.');
+    return callRemoteTool(agentId, toolName, args);
   }
 
   const bindings = bindingManager.getBindingsForAgent(agentId);

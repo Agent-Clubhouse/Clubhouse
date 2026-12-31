@@ -850,6 +850,13 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "scribe:stop": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
   "scribe:open-notes": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
   "scribe:changed": { kind: 'host-only', reason: 'Main-to-renderer invalidation of Scribe UI state; this IPC is not a mutation request (Part of #4748).' },
+  "remote-mcp:list": { kind: 'host-only', reason: 'Reads which services an agent on this computer is signed in to; the sign-ins live in this computer’s keychain and have no remote surface.' },
+  "remote-mcp:save": { kind: 'host-only', reason: 'Saves where an agent on this computer may sign in; only a person at this computer may choose that.' },
+  "remote-mcp:remove": { kind: 'host-only', reason: 'Ends and deletes a sign-in kept in this computer’s keychain.' },
+  "remote-mcp:sign-in": { kind: 'host-only', reason: 'Opens this computer’s browser and listens on its loopback address for the answer, so it can only run here.' },
+  "remote-mcp:cancel-sign-in": { kind: 'host-only', reason: 'Closes the sign-in this computer’s browser has open.' },
+  "remote-mcp:disconnect": { kind: 'host-only', reason: 'Ends and deletes a sign-in kept in this computer’s keychain.' },
+  "remote-mcp:changed": { kind: 'host-only', reason: 'Main-to-renderer invalidation of the server list; this IPC is not a mutation request.' },
 };
 
 type ApprovalClass = GrantRequest['kind'] | Extract<keyof GrantRequest, `${string}Review`> | 'update' | `helper-${MobileHelperRequest['kind']}` | 'chat-permission' | 'chat-question';

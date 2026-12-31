@@ -43,6 +43,8 @@ const REVIEWED: Record<string, number> = {
   'src/main/services/agent-runtime/pty-runtime.ts === user': 1,
   // Refuses: a turn only voice started can't answer a helper's question.
   'src/main/services/clubhouse-mcp/tools/helper-question-tools.ts === voice': 1,
+  // Refuses: nor can a turn only Clubhouse's own notices started (a remote service's activity is one).
+  'src/main/services/clubhouse-mcp/tools/helper-question-tools.ts === system': 1,
   // The bridge finds the chat event for the message it just sent; it grants nothing.
   'src/main/services/voice/dispatcher-bridge.ts !== voice': 1,
   // Refuses: a turn the person may have started (typed, spoken, from Annex, a mission or a shoulder tap)
