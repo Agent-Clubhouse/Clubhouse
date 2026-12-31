@@ -420,10 +420,14 @@ describe('remote image IPC never resolves a controller-local path', () => {
     // An oversized disk image and clipboard image both use the remote fitter.
     const bigPng = new Uint8Array(pngFixture(1, 1, CHAT_IMAGE_SOURCE_MAX_BYTES));
     remoteImages.upload.mockResolvedValue({ attachmentId: 'fitted-id', mimeType: 'image/jpeg', bytes: CHAT_IMAGE_MAX_BYTES });
-    for (const pasted of [false, true]) {
+    for (const [index, pasted] of [false, true].entries()) {
       await expect(call(IPC.CHAT.STAGE_ATTACHMENT, id, { data: bigPng, name: 'big.png', imagesAllowed: true, pasted }))
         .resolves.toEqual({ id: 'fitted-id', name: 'big.png', kind: 'image', mimeType: 'image/jpeg', size: CHAT_IMAGE_MAX_BYTES, pasted });
-      expect(remoteImages.upload).toHaveBeenLastCalledWith('host-a', 'agent', bigPng);
+      expect(remoteImages.upload).toHaveBeenCalledTimes(index + 1);
+      const [host, agent, forwarded] = remoteImages.upload.mock.calls[index];
+      expect([host, agent]).toEqual(['host-a', 'agent']);
+      // Deep mock argument matching enumerates the entire 25 MiB typed array.
+      expect(forwarded).toBe(bigPng);
     }
     // 0-byte empty file and shebang script -> /file-attachments
     const empty = new Uint8Array(0);

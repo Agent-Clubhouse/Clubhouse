@@ -101,7 +101,11 @@ describe('MobileAttachmentService', () => {
     await expect(service.upload('phone', 'agent', source, beforeWrite)).resolves.toEqual({
       version: 1, attachmentId: 'fitted', mimeType: 'image/jpeg', bytes: CHAT_IMAGE_MAX_BYTES, width: 5, height: 6,
     });
-    expect(stageAttachmentData).toHaveBeenCalledWith('agent', source, 'phone-image', beforeWrite);
+    expect(stageAttachmentData).toHaveBeenCalledOnce();
+    const [agent, original, name, commit] = vi.mocked(stageAttachmentData).mock.calls[0];
+    expect([agent, name, commit]).toEqual(['agent', 'phone-image', beforeWrite]);
+    // Deep mock argument matching enumerates the entire 25 MiB typed array.
+    expect(original).toBe(source);
     expect(beforeWrite).toHaveBeenCalledOnce();
     expect(() => service.checkLimits('phone', MOBILE_UPLOAD_QUOTA.maxBytes - source.byteLength + 1))
       .toThrow(expect.objectContaining({ code: 'quota_exceeded' }));
