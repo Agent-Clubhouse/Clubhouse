@@ -17,13 +17,23 @@ import { appLog } from '../log-service';
 import { getAllProviders } from '../../orchestrators/registry';
 import type { OrchestratorProvider } from '../../orchestrators/types';
 import type { DurableAgentConfig } from '../../../shared/types';
+import { isCopilotWorkspaceMcpPath } from '../workspace-config-path';
 import { EXCLUDES_MANIFEST, managedSkillExcludes, rootFileCandidates, rootFileExcludes } from './delivery';
+import { forwardSlashes } from './delivery-files';
 import { MCP_BACKUP_DIR } from './mcp-backup';
 
 export const managedExcludeTag = (cliId: string) => `clubhouse-managed-${cliId}`;
 
 /** Names only Clubhouse writes: which claudeMdExcludes it added (D49), and the MCP file it kept aside (D54). */
 const BOOKKEEPING = [`/${EXCLUDES_MANIFEST}`, `/${MCP_BACKUP_DIR}/`];
+
+function managedRootPatterns(provider: OrchestratorProvider): string[] {
+  const files = rootFileCandidates(provider);
+  const { mcpConfigFile } = provider.conventions;
+  // Older versions excluded Copilot's workspace MCP file in this managed block.
+  if (isCopilotWorkspaceMcpPath(mcpConfigFile)) files.push(forwardSlashes(mcpConfigFile));
+  return files.map((file) => `/${file}`);
+}
 
 export interface ManagedExcludeDeps {
   listAgents(projectPath: string): Promise<readonly DurableAgentConfig[]>;
@@ -70,7 +80,7 @@ export async function refreshManagedExcludes(projectPath: string, deps: ManagedE
     const tag = managedExcludeTag(provider.id);
     const own = byCli.get(provider.id) ?? [];
     if (own.length === 0) {
-      await gitExclude.removePatterns(projectPath, tag, rootFileCandidates(provider).map((r) => `/${r}`));
+      await gitExclude.removePatterns(projectPath, tag, managedRootPatterns(provider));
       continue;
     }
     const root = new Set<string>();
@@ -97,7 +107,7 @@ export async function refreshManagedExcludes(projectPath: string, deps: ManagedE
 export async function managedRootExcludesInEffect(projectPath: string, providers: OrchestratorProvider[] = getAllProviders()): Promise<string[]> {
   const out = new Set<string>();
   for (const provider of providers) {
-    const candidates = new Set(rootFileCandidates(provider).map((r) => `/${r}`));
+    const candidates = new Set(managedRootPatterns(provider));
     for (const p of await gitExclude.listExclusions(projectPath, managedExcludeTag(provider.id))) {
       if (candidates.has(p)) out.add(p);
     }

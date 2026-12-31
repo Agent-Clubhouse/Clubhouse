@@ -945,6 +945,7 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
     };
 
     if (approvedIn === undefined) {
+      if (isolateMcps === false) return askForApproval('ask-before-start');
       // The Dispatcher's own "agent.create on my helpers" set to Ask first asks for each start, like an orchestrator asking before starts.
       if (isDispatcherAgent(orchestratorId) && dispatcherHelperCreate(orchestratorId) === 'ask') return askForApproval('ask-before-start');
       const policy = await getOrchestrationPolicy(homePath, orchestratorId);

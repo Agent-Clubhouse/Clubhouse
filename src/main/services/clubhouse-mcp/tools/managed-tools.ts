@@ -1170,7 +1170,7 @@ export function registerManagedTools(): void {
       }
       const prepared = input.settings.isolateMcps === false ? await prepareManagedAgentCreation(project.path, input, checkAccess) : undefined;
       return createDispatcherManagedAgent(callerId, pinnedArgs, project, CREATE_GRANTS,
-        () => asDispatcher(callerId, () => createManagedAgent(project.path, input, checkAccess, prepared, { capGrants })),
+        (writePrecondition) => asDispatcher(callerId, () => createManagedAgent(project.path, input, checkAccess, prepared, { capGrants, writePrecondition })),
         undefined, undefined, prepared ? { settings: { ...prepared.settings }, choices: canonicalHash(prepared) } : undefined);
     });
 

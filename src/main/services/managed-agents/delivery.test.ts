@@ -1037,11 +1037,17 @@ describe('rootFileExcludes (D16, D97)', () => {
     expect(ignored(wt, path.join('pkg', '.mcp.json'))).toBe(false);
   });
 
-  it('uses Copilot\'s paths in its config folder, and has no local settings for it', async () => {
+  it('excludes only Copilot\'s delivered instructions and preserves its existing workspace MCP config', async () => {
     const wt = agent.worktreePath!;
     git(wt, 'init', '-q');
     const copilot = provider({ configDir: '.github', legacyInstructionsFile: 'copilot-instructions.md', mcpConfigFile: '.github/mcp.json' }, 'copilot-cli');
-    expect(await rootFileExcludes(wt, copilot)).toEqual(['/.github/copilot-instructions.md', '/.github/mcp.json']);
+    expect(await rootFileExcludes(wt, copilot)).toEqual(['/.github/copilot-instructions.md']);
+    const file = path.join(wt, '.github', 'mcp.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const config = '{ /* workspace-owned */ "mcpServers": { "docs": { "command": "fixture" }, }, }\n';
+    fs.writeFileSync(file, config);
+    await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: copilot }));
+    expect(fs.readFileSync(file, 'utf8')).toBe(config);
   });
 
   it('lists no MCP file for a TOML CLI, which gets its servers as launch flags', async () => {

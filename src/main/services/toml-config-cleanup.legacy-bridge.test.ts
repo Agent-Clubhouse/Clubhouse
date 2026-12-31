@@ -5,6 +5,7 @@ import * as path from 'path';
 import { CLUBHOUSE_BRIDGE_ENV_VARS, getBridgeScriptPath } from './clubhouse-mcp/injection';
 import { injectMcpServerSection } from './toml-utils';
 import { isClubhouseBridgeOnlyToml, stripLegacyClubhouseBridgeToml } from './toml-config-cleanup';
+import { MCP_CONFIG_MAX_BYTES } from './workspace-config-path';
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
@@ -94,6 +95,13 @@ describe('stripLegacyClubhouseBridgeToml (#1728)', () => {
     await fsp.writeFile(configPath, current());
     expect(await stripLegacyClubhouseBridgeToml(cwd, conventions)).toBe(true);
     await expect(fsp.stat(codexDir)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('keeps an oversized config that would otherwise match a legacy bridge exactly', async () => {
+    const contents = current() + ' '.repeat(MCP_CONFIG_MAX_BYTES);
+    await fsp.writeFile(configPath, contents);
+    expect(await stripLegacyClubhouseBridgeToml(cwd, conventions)).toBe(false);
+    expect(await fsp.readFile(configPath, 'utf8')).toBe(contents);
   });
 
   it('keeps a folder with other files when the config goes', async () => {

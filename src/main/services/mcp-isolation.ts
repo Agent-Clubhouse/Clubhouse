@@ -8,8 +8,8 @@ import { isPlainRecord } from '../../shared/records';
 import { providerDescriptor } from '../../shared/providers/descriptors';
 import { ANTIGRAVITY_MCP_ISOLATION_NOTE } from '../../shared/managed-agents-types';
 import { readOnlyWorktreeFile } from './read-only-worktree-file';
+import { MCP_CONFIG_MAX_BYTES } from './workspace-config-path';
 
-const MAX_CONFIG_BYTES = 256 * 1024;
 const MAX_CONFIG_DIRECTORIES = 64;
 const MAX_SERVER_NAMES = 128;
 const MAX_ARGUMENTS = 600;
@@ -50,7 +50,7 @@ async function readMcpTable(file: string, provider: string, parse: (raw: string)
     const absolute = process.platform === 'darwin' && /^\/(?:etc|tmp|var)\//.test(file) ? `/private${file}` : file;
     const root = path.parse(absolute).root;
     const relative = path.relative(root, absolute).split(path.sep).join('/');
-    const config = await readOnlyWorktreeFile(root, relative, MAX_CONFIG_BYTES, { strictMissing: true });
+    const config = await readOnlyWorktreeFile(root, relative, MCP_CONFIG_MAX_BYTES, { strictMissing: true });
     if (config.state === 'missing') return {};
     if (config.state !== 'ok') throw isolationError(provider);
     const servers = parse(new TextDecoder('utf-8', { fatal: true }).decode(config.bytes));

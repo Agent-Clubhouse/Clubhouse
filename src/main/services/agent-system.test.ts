@@ -1822,7 +1822,8 @@ describe('agent-system', () => {
         untrackAgent('agent-1');
       }
       expect(mockStripLegacyClubhouseBridgeToml).toHaveBeenCalledWith('/project', mockCodexProvider.conventions);
-      expect(mockStripClubhouseHooksFromFile).toHaveBeenCalledWith('/project/.codex/hooks.json');
+      expect(mockStripClubhouseHooksFromFile).toHaveBeenCalledWith('/project/.codex/hooks.json',
+        ...(mode === 'headless' ? [{ workspace: '/project' }] : []));
       // Before the runtime is chosen, so a chat start gets it too.
       if (mode === 'chat') {
         expect(mockTryStartChatAgent).toHaveBeenCalled();

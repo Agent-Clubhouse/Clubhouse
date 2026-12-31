@@ -3,7 +3,8 @@ import * as path from 'path';
 import { app } from 'electron';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-vi.mock('fs', () => ({
+vi.mock('fs', async (original) => ({
+  ...await original<typeof import('fs')>(),
   existsSync: vi.fn(() => false),
   statSync: vi.fn(() => ({ isDirectory: () => false })),
   mkdirSync: vi.fn(),
@@ -36,7 +37,7 @@ vi.mock('child_process', () => ({
 
 vi.mock('util', async (importOriginal) => ({
   ...await importOriginal<typeof import('util')>(),
-  promisify: vi.fn((fn: any) => vi.fn(async (...args: any[]) => fn(...args))),
+  promisify: vi.fn((fn: (...args: unknown[]) => unknown) => vi.fn(async (...args: unknown[]) => fn(...args))),
 }));
 
 vi.mock('./shared', async (importOriginal) => {
@@ -258,7 +259,7 @@ describe('CopilotCliProvider', () => {
     it('does not add --allow-all-tools for other permissionMode values', async () => {
       const result = await provider.buildSpawnCommand({
         cwd: '/project',
-        permissionMode: 'prompt' as any,
+        permissionMode: 'prompt' as never,
       });
       expect(result.args).not.toContain('--allow-all-tools');
     });
@@ -1200,7 +1201,7 @@ describe('CopilotCliProvider', () => {
       const store = path.join(app.getPath('home'), '.copilot', 'session-state');
       const sessionId = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
       const file = path.join(store, sessionId, 'events.jsonl');
-      const readsAs = (text: string) => vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
+      const readsAs = (text: string) => vi.mocked(fsp.readFile).mockImplementation(async (p) => {
         if (String(p) === file) return text;
         throw new Error('ENOENT');
       });

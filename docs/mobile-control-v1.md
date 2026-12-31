@@ -45,7 +45,7 @@ A 404 means unsupported: do not send mobile commands. Gate durable-agent creatio
 
 - `If-None-Match: *` is ignored.
 - Helper routing's version leaves out `serverTime` and any quota countdown over a minute away, so after a 304 keep counting from the answer you have.
-- An agent's settings that offer a one-use `executionPolicy.expectedState` are always a whole 200 with `Cache-Control: no-store`, no `ETag` and no compression, whatever the request sends. Don't keep them.
+- An agent's settings that offer a one-use `executionPolicy.expectedState` or `mcpIsolation.expectedState` are always a whole 200 with `Cache-Control: no-store`, no `ETag` and no compression, whatever the request sends. Don't keep them.
 
 **Compression** (`compression.version >= 1`): send `Accept-Encoding: br, gzip`, as most HTTP clients do by themselves. JSON answers of 1024 bytes or more on the larger reads (these routes, chat, transcripts, canvases, files and group projects) come with `Content-Encoding`. WebSocket messages of that size are compressed when the client offers `permessage-deflate`. Frame limits are for the message before compression.
 
@@ -73,7 +73,7 @@ A 404 means unsupported: do not send mobile commands. Gate durable-agent creatio
 - `agent.providerChange`: `{agentId, provider, expectedState, contractVersion?, model?, effort?}`; apply a previewed provider change while the agent is stopped, without stopping or starting it. See [Guided Sleep and provider Save](#guided-sleep-and-provider-save-draft-additive-contract) and `docs/provider-control-v2.md`.
 - `agent.spawn`: `{projectId, prompt, model?, orchestrator?, contractVersion?, access?, parentAgentId?}`; quick agent under a registered project (`access` and `parentAgentId` require `contractVersion: 2`). Effective access resolves from `access`, else the parent agent's quick-agent access setting when `parentAgentId` sets one, else the host's Default access; it is always `"ask"` for a CLI without permission support.
 - `agent.create`: `{projectId, name, color, managed?, templateId?, blank?, contextWindow?, orchestrator?, model?, persona? (a value is refused), freeAgentMode?, access?, useWorktree?, mcpIds?, branchName?, branchFrom?, folderName?, orchestration?}`; durable agent, as the desktop New agent page makes one. See [Durable agents](#durable-agents).
-- `agent.update`: `{agentId, name?, color?, emoji?, orchestrator?, model?, runtime?, persona? (a value is refused, `null` is a no-op), clubhouseMode? (refused), freeAgentMode?, access?, idleSleep?, isolateMcps?, contextWindow?, orchestration?, sandbox?, approvalPolicy?, expectedState?}`; at least one setting (`expectedState` is required when setting `sandbox` or `approvalPolicy`). See [Durable agents](#durable-agents).
+- `agent.update`: `{agentId, name?, color?, emoji?, orchestrator?, model?, runtime?, persona? (a value is refused, `null` is a no-op), clubhouseMode? (refused), freeAgentMode?, access?, idleSleep?, isolateMcps?, contextWindow?, orchestration?, sandbox?, approvalPolicy?, expectedState?}`; at least one setting. Include `expectedState` when setting `sandbox`, setting `approvalPolicy`, or sending `isolateMcps: false`. See [Durable agents](#durable-agents).
 - `group.create`: `{name, scope, membership?}`; create a managed group project on the paired desktop. Returns HTTP 202 `pending`; read the outcome from `GET /api/v1/mobile/command-receipt`. See `docs/phone-group-create.md`.
 - `project.setPinned`: `{projectId, pinned}`; pin or unpin a project in the desktop sidebar. See [Project state](#project-state).
 - `project.setInactive`: `{projectId, inactive}`; mark a project inactive (idle until marked active) or active. See [Project state](#project-state).
@@ -1239,7 +1239,7 @@ Field notes:
 
 ### agent.update
 
-For managed agents, a host that supports MCP isolation returns `settings.isolateMcps` with a boolean `value` and `editable: "always"`. Send `isolateMcps: false` to allow personal connectors and CLI-discovered MCPs at the next start, or `true` to enable isolation. Plain agents and the Dispatcher settings surface omit the field. See the provider behavior in [Managed agents](managed-agents.md#isolate-mcps).
+For managed agents, a host that supports MCP isolation returns `settings.isolateMcps` with a boolean `value` and `editable: "always"`. To allow personal connectors and CLI-discovered MCPs on the next launch, confirm with the person, then send `isolateMcps: false`, `epoch`, and the one-use `expectedState` from `mcpIsolation: {version: 1, expectedState}`. Use the original settings response for the same agent and human pairing. If the review handle is unavailable, reload settings or apply the opt-out directly on the host. Send `isolateMcps: true` to enable isolation. Plain agents and the Dispatcher settings surface omit the field. See the provider behavior in [Managed agents](managed-agents.md#isolate-mcps).
 
 Send only what changed:
 

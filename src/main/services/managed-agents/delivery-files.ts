@@ -3,6 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { OrchestratorProvider } from '../../orchestrators/types';
 import { appLog } from '../log-service';
+import { isCopilotWorkspaceMcpPath } from '../workspace-config-path';
 import { trackedFiles } from './worktree-paths';
 
 export function insideDir(dir: string, rel: string): string {
@@ -27,14 +28,14 @@ export function instructionsFileRel(provider: OrchestratorProvider): string {
 
 /**
  * The root files Clubhouse delivers for a CLI, relative to the worktree with
- * forward slashes: the instructions file, the MCP file for a JSON-format CLI
- * (Codex gets its servers as launch flags), and Claude Code's local settings,
+ * forward slashes: the instructions file, the MCP file for a file-backed CLI,
+ * and Claude Code's local settings,
  * which hold the `claudeMdExcludes` entries (D49).
  */
 export function rootFileCandidates(provider: OrchestratorProvider): string[] {
   const conv = provider.conventions;
   const rels = [instructionsFileRel(provider)];
-  if (conv.settingsFormat !== 'toml') rels.push(forwardSlashes(conv.mcpConfigFile));
+  if (conv.settingsFormat !== 'toml' && !isCopilotWorkspaceMcpPath(conv.mcpConfigFile)) rels.push(forwardSlashes(conv.mcpConfigFile));
   if (provider.id === CLAUDE_CODE_ID) rels.push(forwardSlashes(path.join(conv.configDir, conv.localSettingsFile)));
   return rels;
 }

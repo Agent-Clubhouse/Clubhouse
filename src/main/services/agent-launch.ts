@@ -64,7 +64,7 @@ import { isManagedStartRefused } from './managed-agents/start-refused';
 import { assertManagedProviderPlatform } from './managed-provider-platform';
 import { managedProviderStartGuard, usesReadOnlyManagedLane } from './managed-provider-transition';
 import { MobileControlError } from './mobile-control';
-import { assertWorkspaceConfigPath, UnsafeWorkspaceConfigError } from './workspace-config-path';
+import { assertWorkspaceConfigPath, isCopilotWorkspaceMcpPath, UnsafeWorkspaceConfigError } from './workspace-config-path';
 import { syncOrchestrationGate } from './orchestration-policy';
 import * as orchestratorSettings from './orchestrator-settings';
 import { getProviderRecovery, noteProviderRecovery } from './provider-recovery';
@@ -491,7 +491,8 @@ export class AgentLaunch {
         await stripLegacyClubhouseBridgeToml(this.params.cwd, this.provider.conventions);
         // Every Codex start, whatever the runtime or hook setting: hook entries an
         // older Clubhouse wrote, and a .codex folder that leaves empty (#1728).
-        if (hooksPath) await configPipeline.stripClubhouseHooksFromFile(hooksPath);
+        if (hooksPath) await configPipeline.stripClubhouseHooksFromFile(hooksPath,
+          ...(this.params.kind === 'quick' ? [{ workspace: this.params.cwd }] as const : [] as const));
       } catch (err) {
         // telemetry-exempt: logFailure records the cleanup failure with the agent id.
         logFailure('core:agent', 'TOML config cleanup failed, continuing spawn', err, { agentId: this.params.agentId });
@@ -873,7 +874,7 @@ export class AgentLaunch {
         if (providerDescriptor(this.provider.id)?.managedMcpMergeModel === 'shared_user_file') await refuseAntigravityMcpCollisions(this.params.projectPath, undefined, this.quickManaged);
         if (isolateMcps && mcpPort <= 0) throw new MobileControlError('managed_mcp_unavailable');
         // Not for a TOML CLI (Codex): the launch flags below are its only path (#1728).
-        if (!runMcp && mcpPort > 0 && this.provider.conventions.settingsFormat !== 'toml') {
+        if (!runMcp && mcpPort > 0 && this.provider.conventions.settingsFormat !== 'toml' && !isCopilotWorkspaceMcpPath(mcpConfigPath)) {
           assertWorkspaceConfigPath(this.params.cwd, mcpConfigPath);
           await configPipeline.snapshotFile(this.params.agentId, mcpConfigPath, this.params.cwd);
           await tel.step('clubhouse.mcp.inject', () =>

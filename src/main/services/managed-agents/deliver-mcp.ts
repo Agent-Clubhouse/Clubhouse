@@ -11,11 +11,12 @@ import { assertRemoteManagementAuthority } from '../remote-management-authority'
 import { forwardSlashes } from './delivery-files';
 import { ManagedStartRefused } from './start-refused';
 import { isWithin } from './worktree-paths';
+import { isCopilotWorkspaceMcpPath } from '../workspace-config-path';
 
-/** JSON-format CLIs read MCP from a file in the worktree. TOML (Codex) gets its servers as launch flags instead. */
+/** Deliver to file-backed CLIs. Codex and Copilot receive the servers at launch. */
 export async function writeMcpFile(worktree: string, provider: OrchestratorProvider, servers: Record<string, McpServerDef>, delivery: ClubhouseDelivery): Promise<void> {
   const conv = provider.conventions;
-  if (conv.settingsFormat === 'toml') return;
+  if (conv.settingsFormat === 'toml' || isCopilotWorkspaceMcpPath(conv.mcpConfigFile)) return;
   const file = path.join(worktree, conv.mcpConfigFile);
   // Before the folder is made, so that a removed worktree isn't made again.
   await delivery.verify();

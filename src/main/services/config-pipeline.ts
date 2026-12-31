@@ -15,11 +15,12 @@ import { isAntigravityWorkspaceMcpPath, restoreAntigravityWorkspaceMcp } from '.
 import { isAntigravityHooksPath, removeAntigravityHooks } from '../orchestrators/antigravity/hooks';
 import { scrubClubhouseNonce, scrubClubhouseNonceToml, stripClubhouseMcp, stripClubhouseMcpToml } from './clubhouse-mcp/injection';
 import { serialQueue } from '../util/serial-queue';
-import { assertWorkspaceConfigPath } from './workspace-config-path';
+import { assertWorkspaceConfigPath, isCopilotWorkspaceMcpPath } from './workspace-config-path';
 
 /** Optional observer for a cleanup that needs manual repair; existing callers need no changes. */
 export interface ConfigCleanupOptions {
   onRepairRequired?: (message: string) => void;
+  workspace?: string;
 }
 
 function isCopilotHooksPath(file: string): boolean {
@@ -138,6 +139,8 @@ async function snapshotKey(filePath: string): Promise<string> {
  * agent, however many times it took the snapshot (a replaced run, #4354).
  */
 export function snapshotFile(agentId: string, filePath: string, workspace?: string): Promise<void> {
+  // Copilot gets explicit MCP delivery. Its workspace JSONC belongs to the user.
+  if (isCopilotWorkspaceMcpPath(filePath)) return Promise.resolve();
   return withMutex(async () => {
     if (workspace) assertWorkspaceConfigPath(workspace, filePath);
     const absPath = await snapshotKey(filePath);
@@ -314,9 +317,13 @@ export function stripClubhouseHooks(settings: Record<string, unknown>): Record<s
 export function stripClubhouseHooksFromFile(filePath: string, options?: ConfigCleanupOptions): Promise<boolean> {
   return withMutex(async () => {
     const absPath = path.resolve(filePath);
-    if (isCopilotHooksPath(absPath)) return cleanupCopilotHooksFile(absPath, options);
+    const workspace = options?.workspace;
+    const checkPath = workspace ? () => assertWorkspaceConfigPath(workspace, absPath) : undefined;
+    checkPath?.();
+    if (isCopilotHooksPath(absPath)) return cleanupCopilotHooksFile(absPath, options, checkPath);
     if (isAntigravityHooksPath(absPath)) return restoreAntigravityFile(absPath, options);
     if (!(await pathExists(absPath))) {
+      checkPath?.();
       await removeEmptyCodexHooksDirectory(absPath);
       return false;
     }
@@ -334,8 +341,10 @@ export function stripClubhouseHooksFromFile(filePath: string, options?: ConfigCl
     const cleaned = stripClubhouseHooks(current);
     try {
       assertRemoteManagementAuthority();
+      checkPath?.();
       if (Object.keys(cleaned).length === 0) {
         await fsp.unlink(absPath);
+        checkPath?.();
         await removeEmptyCodexHooksDirectory(absPath);
         appLog('core:config-pipeline', 'info', 'Stripped Clubhouse hooks from stopped agent (deleted, no remaining settings)', {
           meta: { filePath: absPath },

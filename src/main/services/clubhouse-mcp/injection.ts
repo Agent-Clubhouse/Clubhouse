@@ -34,7 +34,7 @@ import type { McpServerDef } from '../../../shared/types';
 import { getBridgeScriptPath } from './bridge-script';
 import { isAntigravityWorkspaceMcpPath, mergeAntigravityWorkspaceMcp } from '../../orchestrators/antigravity/mcp-config';
 import { agentScratchDir, existingScratchDirectory, existingScratchRoot, sameScratchDirectory, type ScratchDirectory } from '../agent-scratch';
-import { assertWorkspaceConfigPath } from '../workspace-config-path';
+import { assertWorkspaceConfigPath, isCopilotWorkspaceMcpPath } from '../workspace-config-path';
 import { pickFields } from '../../../shared/records';
 
 export { getBridgeScriptPath, isInjectedClubhouseBridge } from './bridge-script';
@@ -184,15 +184,14 @@ async function injectClubhouseMcpImpl(
   mcpPort: number,
   conventions?: Partial<SettingsConventions>,
 ): Promise<void> {
-  validateBridgeScript();
-
   const conv = { ...DEFAULT_CONVENTIONS, ...conventions };
+  const mcpConfigPath = path.join(cwd, conv.mcpConfigFile);
+  if (isCopilotWorkspaceMcpPath(mcpConfigPath)) return;
+  validateBridgeScript();
 
   // No nonce, and no identity a sibling's would be shadowed by (see top).
   const serverDef = bridgeServerDef(mcpPort, agentId);
 
-  // Determine the MCP config file path
-  const mcpConfigPath = path.join(cwd, conv.mcpConfigFile);
   const checkPath = () => assertWorkspaceConfigPath(cwd, mcpConfigPath);
   checkPath();
 

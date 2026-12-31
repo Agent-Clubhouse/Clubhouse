@@ -23,6 +23,7 @@ import { errorText } from '../../../shared/error-text';
 import { jsonResult } from './tool-result';
 import { grantApprovalContext } from './tool-registry';
 import { reviewIsolationChange } from './isolation-review';
+import type { SettingsCommitPrecondition } from '../settings-store';
 
 const TOOL = 'create_managed_agent';
 
@@ -51,7 +52,7 @@ export async function createDispatcherManagedAgent(
   args: Record<string, unknown>,
   project: Pick<Project, 'path' | 'name'>,
   grant: ToolGrant,
-  create: () => Promise<DurableAgentConfig>,
+  create: (precondition?: SettingsCommitPrecondition) => Promise<DurableAgentConfig>,
   extra: Record<string, unknown> = {},
   scoped?: {
     assertCurrent(): Promise<void>;
@@ -102,6 +103,7 @@ export async function createDispatcherManagedAgent(
       const targets = await resolveArgTargets(actorId, grant, args);
       const check = scoped?.handoffByHand ? { ok: true as const } : checkToolGrant(actorId, grant, args, undefined, targets);
       if (check.ok === false && check.reason !== 'ask_first') throw new BootstrapRefused(check.message);
+      let creationApproval: SettingsCommitPrecondition | undefined;
       if (!scoped) {
         const reviewed = isolationReview ? { ...approvalArgs, settings: isolationReview.settings } : approvalArgs;
         const contextFor = (resolved: typeof targets) => grantApprovalContext(actorId, TOOL,
@@ -112,12 +114,20 @@ export async function createDispatcherManagedAgent(
           audit('refused', undefined, 'awaiting_approval');
           return jsonResult({ status: 'needs_approval', connectedToDispatcher: false, receipt: { id: receiptId, outcome: 'needs_approval' }, note: approval.asked }, true);
         }
-        const fresh = await resolveArgTargets(actorId, grant, args);
-        if (!isDispatcherAgent(actorId)) throw new BootstrapRefused('The Dispatcher is no longer authorized.');
-        approval.assertAllowed(checkToolGrant(actorId, grant, args, undefined, fresh), contextFor(fresh));
+        let fresh = targets;
+        const assertAllowed = () => {
+          if (!isDispatcherAgent(actorId)) throw new BootstrapRefused('The Dispatcher is no longer authorized.');
+          approval.assertAllowed(checkToolGrant(actorId, grant, args, undefined, fresh), contextFor(fresh));
+        };
+        const prepare = async () => {
+          fresh = await resolveArgTargets(actorId, grant, args);
+          assertAllowed();
+        };
+        await prepare();
+        if (isolationReview) creationApproval = { prepare, check: assertAllowed };
       }
       await scoped?.assertCurrent();
-      config = await create();
+      config = creationApproval ? await create(creationApproval) : await create();
       await scoped?.assertCurrent();
       const created = config;
       const finish = async (): Promise<McpToolResult> => {

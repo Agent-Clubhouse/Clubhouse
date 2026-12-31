@@ -22,6 +22,7 @@ const state = vi.hoisted(() => ({
   afterSetupPrepare: undefined as undefined | (() => void | Promise<void>),
   beforeSettingsPrepare: undefined as undefined | (() => void | Promise<void>),
   beforePolicyPrepare: undefined as undefined | (() => void | Promise<void>),
+  beforeCreateWrite: undefined as undefined | (() => void),
   work: new Map<string, WorktreeStatus>(),
   edits: new Map<string, number>(),
   helpers: [] as { projectPath: string; config: DurableAgentConfig }[],
@@ -63,7 +64,9 @@ vi.mock('../../agent-config', () => ({
   getDurableConfig: async (_p: string, id: string) => state.agents.get(id) ?? null,
   getWorktreeStatus: async (_p: string, id: string) => state.work.get(id) ?? { isValid: false, branch: '', uncommittedFiles: [], unpushedCommits: [], hasRemote: false },
   createDurable: async (_p: string, name: string, color: string, model?: string, _worktree?: boolean, orchestrator?: string,
-    _access?: unknown, _mcpIds?: unknown, _mcpConfigs?: unknown, _worktreeOptions?: unknown, options?: { connectToDispatcher?: false; contextWindow?: string }) => {
+    _access?: unknown, _mcpIds?: unknown, _mcpConfigs?: unknown, _worktreeOptions?: unknown, options?: Parameters<typeof import('../../agent-config').createDurable>[10]) => {
+    state.beforeCreateWrite?.();
+    options?.writePrecondition?.check();
     const a: DurableAgentConfig = { id: `new-${name}`, name, color, createdAt: '', worktreePath: `/w/${name}`, ...(model && { model }), ...(orchestrator && { orchestrator: orchestrator as never }),
       ...(options?.contextWindow && { contextWindow: options.contextWindow }),
       ...(options?.connectToDispatcher === false && { orchestration: { connectToDispatcher: false } }) };
@@ -200,6 +203,7 @@ beforeEach(async () => {
   state.afterSetupPrepare = undefined;
   state.beforeSettingsPrepare = undefined;
   state.beforePolicyPrepare = undefined;
+  state.beforeCreateWrite = undefined;
   state.work.clear();
   state.edits.clear();
   state.helpers = [];
@@ -2092,6 +2096,21 @@ describe('template pushes respect per-consumer configuration approval (#3480)', 
     expect(made.isError, made.content[0].text).toBeFalsy();
     expect(state.agents.get(made.json.id)?.isolateMcps).toBe(false);
     expect((await call('create_managed_agent', create)).json.status).toBe('needs_approval');
+  });
+
+  it.each(['record', 'settings'] as const)('refuses a reviewed creation if create authority is revoked at the %s write', async (at) => {
+    grantMock.granted = true;
+    const input = { project: 'Clubhouse', name: `revoked-${at}`, settings: { isolateMcps: false } };
+    expect((await call('create_managed_agent', input)).json.status).toBe('needs_approval');
+    approve();
+    const revoke = vi.fn(() => dropCallApprovalsFor('dispatcher'));
+    if (at === 'record') state.beforeCreateWrite = revoke;
+    else state.beforeSettingsPrepare = revoke;
+    const denied = await call('create_managed_agent', input);
+    expect(revoke).toHaveBeenCalledOnce();
+    expect(denied.isError).toBe(true);
+    expect(denied.content[0].text).toContain('permissions changed');
+    expect(state.agents.size).toBe(0);
   });
 
   it('pins template isolation On before a later setup read could substitute Off', async () => {

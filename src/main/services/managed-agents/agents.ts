@@ -108,20 +108,23 @@ async function availableOrchestrator(projectPath: string, orchestrator: ManagedT
   return provider.id;
 }
 
-function createAgentRecord(
+async function createAgentRecord(
   projectPath: string,
   input: CreateManagedAgentInput,
   settings: ManagedTemplateSettings,
+  writePrecondition?: import('../settings-store').SettingsCommitPrecondition,
 ): Promise<DurableAgentConfig> {
+  if (writePrecondition) await writePrecondition.prepare();
   assertHandoffControlAuthority();
   const args: Parameters<typeof agentConfig.createDurable> = [
     projectPath, input.name, input.color, settings.model, true, settings.orchestrator, settings.access ?? settings.freeAgentMode,
   ];
-  if (input.deferDispatcherConnection || input.creationRequestId || settings.contextWindow) {
+  if (input.deferDispatcherConnection || input.creationRequestId || settings.contextWindow || writePrecondition) {
     args[10] = {
       ...(input.deferDispatcherConnection && { connectToDispatcher: false }),
       ...(input.creationRequestId && { creationRequestId: input.creationRequestId }),
       ...(settings.contextWindow && { contextWindow: settings.contextWindow }),
+      ...(writePrecondition && { writePrecondition }),
     };
   }
   return agentConfig.createDurable(...args);
@@ -254,8 +257,8 @@ export async function createManagedAgent(
   input: CreateManagedAgentInput,
   checkAccess?: NewAgentAccessCheck,
   prepared?: PreparedManagedCreation,
-  /** `capGrants` limits the template's Clubhouse permissions as they are saved. */
-  options: { capGrants?: TemplateGrantCap } = {},
+  /** Limit template grants and retain the reviewed opt-out through creation and settings persistence. */
+  options: { capGrants?: TemplateGrantCap; writePrecondition?: import('../settings-store').SettingsCommitPrecondition } = {},
 ): Promise<DurableAgentConfig> {
   if (input.managed === false) return createPlainAgent(projectPath, input, checkAccess);
   const service = managedAgents();
@@ -264,9 +267,21 @@ export async function createManagedAgent(
   if (prepared) checkAccess?.(accessWithResolvedExecutionPolicy(newAgentLevel(projectPath, settings.access ?? settings.freeAgentMode), settings), 'settings');
   // Managed agents always get their own folder: a worktree in a git project, a plain folder otherwise.
   // Only the setup goes in it, delivered at start: never the project's legacy agent defaults (#3243).
-  const config = await createAgentRecord(projectPath, input, settings);
+  const { writePrecondition } = options;
+  const config = await createAgentRecord(projectPath, input, settings, writePrecondition);
+  const agentPrecondition = writePrecondition && {
+    prepare: () => writePrecondition.prepare(),
+    check: (current: DurableAgentConfig) => {
+      writePrecondition.check();
+      if (current.id !== config.id || current.createdAt !== config.createdAt || current.disposedAt) {
+        throw new ManagedError('invalid', 'The new managed agent changed before its reviewed settings could be saved.');
+      }
+    },
+    persistence: writePrecondition,
+  };
   try {
-    await service.saveSetup(projectPath, config.id, setup);
+    if (agentPrecondition) await service.saveSetup(projectPath, config.id, setup, { precondition: agentPrecondition });
+    else await service.saveSetup(projectPath, config.id, setup);
     // What createDurable doesn't take: orchestration, effort, auto-sleep, the helper template and permissions.
     const rest: ManagedTemplateSettings = {
       ...pickTruthy(settings, ['sandbox', 'approvalPolicy', 'effort', 'idleSleep', 'helperTemplateId']),
@@ -275,7 +290,15 @@ export async function createManagedAgent(
       ...(settings.grants?.length && { grants: settings.grants }),
     };
     if (Object.keys(rest).length > 0) await applyManagedSettings(projectPath, config.id, rest,
-      input.preserveOnFailure ? agentConfig.durableCreationPrecondition() : undefined, undefined, options.capGrants);
+      input.preserveOnFailure ? agentConfig.durableCreationPrecondition() : writePrecondition, agentPrecondition, options.capGrants);
+    if (agentPrecondition) {
+      await agentConfig.flushAgentConfig(projectPath);
+      const primary = await agentConfig.peekDurableConfigsChecked(projectPath, { strict: true });
+      const saved = primary.agents.find((agent) => agent.id === config.id && agent.createdAt === config.createdAt);
+      if (!primary.readable || !saved || saved.isolateMcps !== settings.isolateMcps) {
+        throw new ManagedError('failed', 'The reviewed Isolate MCPs setting could not be confirmed in the durable record.');
+      }
+    }
     await confirmCreationContext(projectPath, config, settings.contextWindow);
     if (input.preserveOnFailure) await agentConfig.finishImportedCreation(projectPath, config.id);
   } catch (err) {

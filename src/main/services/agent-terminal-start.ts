@@ -45,7 +45,7 @@ import { noteProviderRecovery } from './provider-recovery';
 import * as ptyManager from './pty-manager';
 import { assertRemoteManagementAuthority, outsideRemoteManagementCall } from './remote-management-authority';
 import { trackSessionCapture } from './session-capture-barrier';
-import { assertWorkspaceConfigPath, UnsafeWorkspaceConfigError } from './workspace-config-path';
+import { assertWorkspaceConfigPath, isCopilotWorkspaceMcpPath, UnsafeWorkspaceConfigError } from './workspace-config-path';
 
 /**
  * A managed agent starting in the terminal: its MCP servers whose variables
@@ -128,7 +128,7 @@ export async function spawnPtyAgent(
   const explicitClaude = providerDescriptor(provider.id)?.mcpIsolation === 'strict_config' && (isolateMcps || !!quickManaged);
   const runMcp = explicitClaude && quickManaged ? quickClaudeMcpConfig(params.agentId, quickManaged.servers) : undefined;
   const mcpJsonPath = runMcp?.file ?? path.join(params.cwd, provider.conventions.mcpConfigFile || '.mcp.json');
-  const injectMcpFile = !runMcp && provider.conventions.settingsFormat !== 'toml';
+  const injectMcpFile = !runMcp && provider.conventions.settingsFormat !== 'toml' && !isCopilotWorkspaceMcpPath(mcpJsonPath);
   if (params.kind === 'quick') {
     if (hookConfigPath) assertWorkspaceConfigPath(params.cwd, hookConfigPath);
     if (injectMcpFile) assertWorkspaceConfigPath(params.cwd, mcpJsonPath);

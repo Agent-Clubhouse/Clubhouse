@@ -7,6 +7,7 @@ import * as path from 'path';
 import { appLog } from '../services/log-service';
 import { keyedSerialQueue } from '../util/serial-queue';
 import { errorText } from '../../shared/error-text';
+import { assertWorkspaceConfigPath } from '../services/workspace-config-path';
 
 /** Where a moved legacy permissions file goes. Not `.json`, so Copilot doesn't read it. */
 export const LEGACY_PERMISSIONS_BACKUP_SUFFIX = '.clubhouse-permissions-backup';
@@ -40,11 +41,12 @@ const reading = keyedSerialQueue();
 export function readCopilotHooksConfig(cwd: string): Promise<Record<string, unknown> | null> {
   const file = path.join(cwd, '.github', 'hooks', 'hooks.json');
   const key = process.platform === 'win32' ? path.win32.resolve(file).toLowerCase() : path.resolve(file);
-  return reading(key, () => readCopilotHooksConfigUnlocked(file));
+  return reading(key, () => readCopilotHooksConfigUnlocked(cwd, file));
 }
 
 /** Read the one hook document Clubhouse manages, without modifying ambiguous files. */
-async function readCopilotHooksConfigUnlocked(file: string): Promise<Record<string, unknown> | null> {
+async function readCopilotHooksConfigUnlocked(cwd: string, file: string): Promise<Record<string, unknown> | null> {
+  assertWorkspaceConfigPath(cwd, file);
   let contents: string;
   try {
     contents = await fsp.readFile(file, 'utf-8');
@@ -58,29 +60,31 @@ async function readCopilotHooksConfigUnlocked(file: string): Promise<Record<stri
   } catch {
     throw new Error(`Invalid JSON in Copilot hooks at ${file}. Review and repair the file, then wake the agent again. Clubhouse did not modify it.`);
   }
-  if (isLegacyClubhousePermissionsDocument(value)) return moveLegacyPermissionsAside(file, contents);
-  if (isLegacyVersionOnlyDocument(value)) return repairLegacyVersionOnlyDocument(file, contents);
+  if (isLegacyClubhousePermissionsDocument(value)) return moveLegacyPermissionsAside(cwd, file, contents);
+  if (isLegacyVersionOnlyDocument(value)) return repairLegacyVersionOnlyDocument(cwd, file, contents);
   if (!isCopilotHooksDocument(value) || hasUnrecognizedCopilotCallback(value)) {
     throw new Error(`Invalid, unsupported, or conflicting Copilot hooks at ${file}. Review and repair the file, then wake the agent again. Copilot hook documents require version 1 and a hooks object with valid event entries; Clubhouse allow/deny rules and unrecognized callback markers require manual review. Clubhouse did not modify it.`);
   }
   return value;
 }
 
-async function repairLegacyVersionOnlyDocument(file: string, contents: string): Promise<Record<string, unknown> | null> {
+async function repairLegacyVersionOnlyDocument(cwd: string, file: string, contents: string): Promise<Record<string, unknown> | null> {
+  const check = () => { assertRemoteManagementAuthority(); assertWorkspaceConfigPath(cwd, file); };
+  check();
   try {
     const now = await orIfMissing(fsp.readFile(file, 'utf-8'), null);
-    if (now !== contents) return readCopilotHooksConfigUnlocked(file);
+    if (now !== contents) return readCopilotHooksConfigUnlocked(cwd, file);
     // The queue coordinates Clubhouse starts, not edits from external programs.
-    assertRemoteManagementAuthority();
     await replaceFile(file, JSON.stringify({ version: 1, hooks: {} }, null, 2), undefined, {
-      prepare: async () => {},
-      check: assertRemoteManagementAuthority,
+      prepare: async () => check(),
+      beforeWrite: check,
+      check,
     });
   } catch (err) {
     throw new Error(`Cannot repair legacy version-only Copilot hooks at ${file}: ${errorText(err)}. Fix file access or replace it with {"version":1,"hooks":{}}, then wake the agent again.`);
   }
   appLog('core:orchestrator', 'warn', 'Repaired a version-only Copilot hook file left by pre-0.43 Clubhouse cleanup', { meta: { file } });
-  return readCopilotHooksConfigUnlocked(file);
+  return readCopilotHooksConfigUnlocked(cwd, file);
 }
 
 /**
@@ -88,18 +92,21 @@ async function repairLegacyVersionOnlyDocument(file: string, contents: string): 
  * read. One move per file at a time: agents starting together in one folder
  * share it, and a later read sees what the first left.
  */
-async function moveLegacyPermissionsAside(file: string, contents: string): Promise<Record<string, unknown> | null> {
+async function moveLegacyPermissionsAside(cwd: string, file: string, contents: string): Promise<Record<string, unknown> | null> {
   // Re-check under the lock: another start may have replaced it with a valid document.
-  const now = await fsp.readFile(file, 'utf-8').catch((err: NodeJS.ErrnoException) => (err.code === 'ENOENT' ? null : contents));
-  if (now !== contents) return readCopilotHooksConfigUnlocked(file);
+  assertWorkspaceConfigPath(cwd, file);
+  const now = await orIfMissing(fsp.readFile(file, 'utf-8'), null);
+  if (now !== contents) return readCopilotHooksConfigUnlocked(cwd, file);
   let backup = `${file}${LEGACY_PERMISSIONS_BACKUP_SUFFIX}`;
   // Never replace an earlier backup, whose rules may differ.
   for (let n = 2; await fsp.lstat(backup).then(() => true, () => false); n++) backup = `${file}${LEGACY_PERMISSIONS_BACKUP_SUFFIX}-${n}`;
+  assertWorkspaceConfigPath(cwd, file);
+  assertWorkspaceConfigPath(cwd, backup);
   try {
     assertRemoteManagementAuthority();
     await fsp.rename(file, backup);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return readCopilotHooksConfigUnlocked(file);
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return readCopilotHooksConfigUnlocked(cwd, file);
     throw new Error(`Copilot hooks at ${file} hold only allow/deny rules written by an earlier Clubhouse, which Copilot rejects, and Clubhouse could not move them aside: ${errorText(err)}. Move or delete the file, then wake the agent again.`);
   }
   appLog('core:orchestrator', 'warn', 'Moved an invalid Copilot hook file written by an earlier Clubhouse aside', { meta: { file, backup } });

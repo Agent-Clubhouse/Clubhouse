@@ -1,15 +1,14 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import * as fsp from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as readOnlyFile from './read-only-worktree-file';
+import { cleanupStaleJsonInTomlConfigs, stripLegacyClubhouseBridgeToml } from './toml-config-cleanup';
+import { MCP_CONFIG_MAX_BYTES } from './workspace-config-path';
 
-vi.mock('fs/promises', () => ({
-  readFile: vi.fn(),
-  unlink: vi.fn(),
-}));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
-import * as fsp from 'fs/promises';
-import { cleanupStaleJsonInTomlConfigs } from './toml-config-cleanup';
-
-const tomlConventions = {
+const conventions = {
   configDir: '.codex',
   localInstructionsFile: 'AGENTS.md',
   legacyInstructionsFile: 'AGENTS.md',
@@ -20,46 +19,73 @@ const tomlConventions = {
   agentTemplatesDir: 'agents',
 };
 
-describe('cleanupStaleJsonInTomlConfigs', () => {
-  beforeEach(() => {
-    vi.mocked(fsp.readFile).mockReset();
-    vi.mocked(fsp.unlink).mockReset();
-    vi.mocked(fsp.unlink).mockResolvedValue(undefined);
+describe('bounded TOML launch cleanup', () => {
+  let root: string;
+  let workspace: string;
+  let file: string;
+
+  beforeEach(async () => {
+    root = await fsp.mkdtemp(path.join(process.env.CLUBHOUSE_SCRATCH_DIR ?? os.tmpdir(), 'toml-cleanup-'));
+    workspace = path.join(root, 'workspace');
+    file = path.join(workspace, conventions.mcpConfigFile);
+    await fsp.mkdir(path.dirname(file), { recursive: true });
   });
 
-  it('removes file that starts with { (JSON object)', async () => {
-    vi.mocked(fsp.readFile).mockResolvedValue('{"mcpServers": {}}');
-    await cleanupStaleJsonInTomlConfigs('/worktree', tomlConventions);
-    expect(fsp.unlink).toHaveBeenCalled();
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await fsp.rm(root, { recursive: true, force: true });
   });
 
-  it('does not remove file that starts with [ (could be TOML section header)', async () => {
-    vi.mocked(fsp.readFile).mockResolvedValue('[{"test": true}]');
-    await cleanupStaleJsonInTomlConfigs('/worktree', tomlConventions);
-    expect(fsp.unlink).not.toHaveBeenCalled();
+  it('removes stale JSON at the deduplicated path once', async () => {
+    const read = vi.spyOn(readOnlyFile, 'readOnlyWorktreeFile');
+    await fsp.writeFile(file, '  \n  {"mcpServers": {}}');
+    await cleanupStaleJsonInTomlConfigs(workspace, conventions);
+    expect(read).toHaveBeenCalledExactlyOnceWith(workspace, '.codex/config.toml', MCP_CONFIG_MAX_BYTES, { strictMissing: true });
+    await expect(fsp.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('removes file with leading whitespace before JSON', async () => {
-    vi.mocked(fsp.readFile).mockResolvedValue('  \n  {"mcpServers": {}}');
-    await cleanupStaleJsonInTomlConfigs('/worktree', tomlConventions);
-    expect(fsp.unlink).toHaveBeenCalled();
+  it.each(['[{"test": true}]', '[mcp_servers.fixture]\ncommand = "fixture"'])('keeps files that do not begin with a JSON object', async (contents) => {
+    await fsp.writeFile(file, contents);
+    await cleanupStaleJsonInTomlConfigs(workspace, conventions);
+    expect(await fsp.readFile(file, 'utf8')).toBe(contents);
   });
 
-  it('does not remove valid TOML content', async () => {
-    vi.mocked(fsp.readFile).mockResolvedValue('[mcpServers]\nfoo = "bar"');
-    await cleanupStaleJsonInTomlConfigs('/worktree', tomlConventions);
-    expect(fsp.unlink).not.toHaveBeenCalled();
+  it('handles an absent config', async () => {
+    await cleanupStaleJsonInTomlConfigs(workspace, conventions);
+    expect(await fsp.readdir(path.dirname(file))).toEqual([]);
   });
 
-  it('does nothing when file does not exist', async () => {
-    vi.mocked(fsp.readFile).mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
-    await cleanupStaleJsonInTomlConfigs('/worktree', tomlConventions);
-    expect(fsp.unlink).not.toHaveBeenCalled();
+  it('keeps an oversized config even if it begins with a JSON object', async () => {
+    const contents = '{"old":true}' + ' '.repeat(MCP_CONFIG_MAX_BYTES);
+    await fsp.writeFile(file, contents);
+    await cleanupStaleJsonInTomlConfigs(workspace, conventions);
+    await expect(stripLegacyClubhouseBridgeToml(workspace, conventions)).resolves.toBe(false);
+    expect(await fsp.readFile(file, 'utf8')).toBe(contents);
   });
 
-  it('deduplicates paths when mcpConfigFile and configDir/localSettingsFile resolve to same path', async () => {
-    vi.mocked(fsp.readFile).mockResolvedValue('{"stale": true}');
-    await cleanupStaleJsonInTomlConfigs('/worktree', tomlConventions);
-    expect(fsp.unlink).toHaveBeenCalledTimes(1);
+  it('refuses a symlinked config file in both migrations', async () => {
+    const target = path.join(root, 'outside.toml');
+    const contents = '{"old":true}';
+    await fsp.writeFile(target, contents);
+    await fsp.symlink(target, file, 'file');
+    await expect(cleanupStaleJsonInTomlConfigs(workspace, conventions)).rejects.toThrow('safely prepare a workspace config');
+    await expect(stripLegacyClubhouseBridgeToml(workspace, conventions)).rejects.toThrow('safely prepare a workspace config');
+    expect((await fsp.lstat(file)).isSymbolicLink()).toBe(true);
+    expect(await fsp.readFile(target, 'utf8')).toBe(contents);
+  });
+
+  it('rechecks the parent before unlinking a config read earlier from a regular folder', async () => {
+    const contents = '{"old":true}';
+    await fsp.writeFile(file, contents);
+    const moved = path.join(root, 'moved-config');
+    const read = readOnlyFile.readOnlyWorktreeFile;
+    vi.spyOn(readOnlyFile, 'readOnlyWorktreeFile').mockImplementationOnce(async (...args) => {
+      const result = await read(...args);
+      await fsp.rename(path.dirname(file), moved);
+      await fsp.symlink(moved, path.dirname(file), 'junction');
+      return result;
+    });
+    await expect(cleanupStaleJsonInTomlConfigs(workspace, conventions)).rejects.toThrow('safely prepare a workspace config');
+    expect(await fsp.readFile(path.join(moved, 'config.toml'), 'utf8')).toBe(contents);
   });
 });

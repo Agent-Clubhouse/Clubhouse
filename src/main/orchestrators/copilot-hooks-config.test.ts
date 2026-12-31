@@ -39,6 +39,34 @@ describe('Copilot hook document boundary', () => {
     await expect(fsp.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it.each(['{"permissions":{"allow":["Read"]}}', '{"version":1}'])('refuses to repair or write through a symlinked hooks directory (%s)', async (content) => {
+    const source = await fixture();
+    const external = await fixture(content);
+    await actual.mkdir(path.dirname(path.dirname(source.file)), { recursive: true });
+    await actual.symlink(path.dirname(external.file), path.dirname(source.file), 'junction');
+    await expect(readCopilotHooksConfig(source.root)).rejects.toThrow('safely prepare a workspace config');
+    await expect(new CopilotCliProvider().writeHooksConfig(source.root, 'http://127.0.0.1:9999/hook'))
+      .rejects.toThrow('safely prepare a workspace config');
+    expect(await actual.readFile(external.file, 'utf8')).toBe(content);
+    expect(await actual.readdir(path.dirname(external.file))).toEqual(['hooks.json']);
+  });
+
+  it('rechecks the hook directory after reading and refuses a symlink inserted before writing', async () => {
+    const source = await fixture('{"version":1,"hooks":{}}');
+    const external = await fixture('{"version":1,"hooks":{"Stop":[]}}');
+    const read = vi.spyOn(fsp, 'readFile').mockImplementationOnce(async (...args) => {
+      const content = await actual.readFile(...args);
+      const hooks = path.dirname(source.file);
+      await actual.rename(hooks, path.join(source.root, 'original-hooks'));
+      await actual.symlink(path.dirname(external.file), hooks, 'junction');
+      return content;
+    });
+    await expect(new CopilotCliProvider().writeHooksConfig(source.root, 'http://127.0.0.1:9999/hook'))
+      .rejects.toThrow('safely prepare a workspace config');
+    expect(read).toHaveBeenCalledOnce();
+    expect(await actual.readFile(external.file, 'utf8')).toBe('{"version":1,"hooks":{"Stop":[]}}');
+  });
+
   it.each([
     '{',
     JSON.stringify({}),

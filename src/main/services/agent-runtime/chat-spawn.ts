@@ -28,7 +28,7 @@ import { agentRegistry, getAgentNonce, untrackAgent } from '../agent-registry';
 import * as configPipeline from '../config-pipeline';
 import { agentEndpointUrl, NONCE_HEADER, waitReady as waitMcpBridgeReady } from '../clubhouse-mcp/bridge-server';
 import { injectClubhouseMcp, buildClubhouseMcpDef, CLUBHOUSE_NONCE_ENV, isClubhouseMcpEntry } from '../clubhouse-mcp/injection';
-import { assertWorkspaceConfigPath, UnsafeWorkspaceConfigError } from '../workspace-config-path';
+import { assertWorkspaceConfigPath, isCopilotWorkspaceMcpPath, UnsafeWorkspaceConfigError } from '../workspace-config-path';
 import { getCurrentAgentConnection } from '../clubhouse-mcp/bridge-server';
 import { onAgentMcpConnected } from '../clubhouse-mcp/connection-events';
 import { ANTIGRAVITY_BRIDGE_AUTH_DEADLINE_MS, AntigravityMcpConfigError, awaitAuthenticatedBridge, checkClubhouseCollisions, FENCE_REASONS } from '../../orchestrators/antigravity/mcp-config';
@@ -756,7 +756,7 @@ async function runChatStart(
     const mcpJsonPath = path.join(params.cwd, provider.conventions.mcpConfigFile || '.mcp.json');
     // Antigravity chat gets the bridge only in session/new: the workspace file
     // too would put two `clubhouse` servers in one session.
-    const injectFile = provider.conventions.settingsFormat !== 'toml' && !explicitMcp && !isolation.claudeStrictMcpConfig;
+    const injectFile = provider.conventions.settingsFormat !== 'toml' && !explicitMcp && !isolation.claudeStrictMcpConfig && !isCopilotWorkspaceMcpPath(mcpJsonPath);
     const requireBridge = params.strictManagedMcp || isolateMcps;
     if (injectFile && params.kind === 'quick') assertWorkspaceConfigPath(params.cwd, mcpJsonPath);
     if (injectFile) await configPipeline.snapshotFile(params.agentId, mcpJsonPath, ...(params.kind === 'quick' ? [params.cwd] as const : [] as const));

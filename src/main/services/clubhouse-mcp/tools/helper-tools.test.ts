@@ -824,6 +824,27 @@ describe('start_helper with Clubhouse-managed agents (#2899)', () => {
     expect(mockStartDurableCreation).not.toHaveBeenCalled();
   });
 
+  it('requires human approval for an opted-out helper even with hands-off orchestration', async () => {
+    mockGetPolicy.mockResolvedValue({ orchestrate: true, access: 'same', control: 'hands-off', maxHelpers: 5 });
+    const template = await withSettingsSurface('ui', undefined, () => managedAgents().saveTemplate({
+      name: 'Hands-off helper isolation review', description: '', setup: { blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] },
+      settings: { isolateMcps: false },
+    }));
+    const creation = controllableCreation();
+    const result = await callTool('orch', 'start_helper', { name: 'personal', task: 'Fixture task', template: template.id });
+    expect(parse(result)).toMatchObject({ state: 'needs_approval' });
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    const [request] = listStartRequests();
+    expect(request.isolateMcps).toBe(false);
+    const approval = await approveHelperStart(PROJECT, request.requestId);
+    expect(approval).toMatchObject({ ok: true, helperId: 'helper_personal' });
+    const [, , options] = mockStartDurableCreation.mock.calls[0];
+    await options.inject(agents.get('helper_personal'));
+    expect(agents.get('helper_personal')!.isolateMcps).toBe(false);
+    creation.ready('helper_personal');
+    await _settleHelperStartsForTesting();
+  });
+
   it('with the choice off, refuses another template or part changes and points to Settings, creating nothing', async () => {
     await withSettingsSurface('ui', undefined, () => managedAgents().setHelperTemplateChoice(false));
     for (const args of [{ template: 'builtin-template-quality-assurance' }, { addParts: [CLUBHOUSE_MCP_PART_ID] }, { removeParts: ['builtin-block-clubhouse-basics'] }]) {

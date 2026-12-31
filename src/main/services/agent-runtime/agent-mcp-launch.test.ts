@@ -330,6 +330,10 @@ describe('#2849 effective-provider file → chat prepare (no provider/server)', 
       const otherProviderFile = path.join(cwd, '.mcp.json');
       await fs.writeFile(otherProviderFile, raw({ otherProvider: { command: 'never-run-other-provider' } }));
       const otherProviderBytes = await fs.readFile(otherProviderFile, 'utf8');
+      const workspaceMcp = path.join(cwd, conventions.mcpConfigFile);
+      const workspaceMcpBytes = '{ /* project-owned */ "mcpServers": { "workspace": { "command": "never-run-workspace" }, }, }\n';
+      await fs.mkdir(path.dirname(workspaceMcp), { recursive: true });
+      await fs.writeFile(workspaceMcp, workspaceMcpBytes);
       await deliverForSpawn(root, agent, copilot);
       expect(await start()).toMatchObject({ unrelated: { command: 'never-run-unrelated' }, clubhouse: { command: 'synthetic-live-bridge' } });
       fixture.running = true;
@@ -365,8 +369,7 @@ describe('#2849 effective-provider file → chat prepare (no provider/server)', 
         verification: { status: 'partial', reason: 'provider_does_not_report' } });
       expect(reported.providerConfirmedLoaded.parts.find((p) => p.id === mcp)).toMatchObject({ state: 'not_confirmed', handshake: 'connected' });
       expect(await fs.readFile(path.join(cwd, '.github/skills/imported-review/scripts/check.sh'), 'utf8')).toContain('exit 0');
-      const afterAdd = JSON.parse(await fs.readFile(path.join(cwd, conventions.mcpConfigFile), 'utf8'));
-      expect(afterAdd.mcpServers).toMatchObject({ unrelated: { command: 'never-run-unrelated' }, imported: { command: 'never-run-imported' } });
+      expect(await fs.readFile(workspaceMcp, 'utf8')).toBe(workspaceMcpBytes);
       expect(fixture.starts[fixture.starts.length - 1]).toMatchObject({
         resumeNativeSessionId: identity.session,
         mcpServers: { unrelated: { command: 'never-run-unrelated' }, imported: { command: 'never-run-imported' }, clubhouse: { command: 'synthetic-live-bridge' } },
@@ -378,8 +381,7 @@ describe('#2849 effective-provider file → chat prepare (no provider/server)', 
       cwd = moved; agent.worktreePath = moved;
       await user(() => service.saveSetup(root, agent.id, { blocks: [], skills: [], mcps: [unrelated.id] }));
       await restartManagedAgent(root, agent.id, { whenTurnEnds: true });
-      const afterRemove = JSON.parse(await fs.readFile(path.join(cwd, conventions.mcpConfigFile), 'utf8'));
-      expect(afterRemove.mcpServers).toEqual({ unrelated: { command: 'never-run-unrelated' }, clubhouse: { command: 'synthetic-bridge' } });
+      expect(await fs.readFile(path.join(cwd, conventions.mcpConfigFile), 'utf8')).toBe(workspaceMcpBytes);
       expect(fixture.starts[fixture.starts.length - 1]).toMatchObject({ resumeNativeSessionId: identity.session,
         mcpServers: { unrelated: { command: 'never-run-unrelated' }, clubhouse: { command: 'synthetic-live-bridge' } } });
       expect(fixture.starts[fixture.starts.length - 1].mcpServers).not.toHaveProperty('imported');

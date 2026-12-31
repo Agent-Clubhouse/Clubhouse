@@ -15,7 +15,8 @@ vi.mock('../agent-config', () => ({
   onAgentConfigChanged: (fn: (projectPath: string) => void) => { listeners.add(fn); return () => listeners.delete(fn); },
 }));
 
-import { managedRootExcludesInEffect, queueManagedExcludes, refreshManagedExcludes, watchManagedExcludes, type ManagedExcludeDeps } from './git-excludes';
+import { managedExcludeTag, managedRootExcludesInEffect, queueManagedExcludes, refreshManagedExcludes, watchManagedExcludes, type ManagedExcludeDeps } from './git-excludes';
+import { addExclusions } from '../git-exclude-manager';
 
 const claude = { id: 'claude-code', conventions: { configDir: '.claude', skillsDir: 'skills', mcpConfigFile: '.mcp.json', legacyInstructionsFile: 'CLAUDE.md', localSettingsFile: 'settings.local.json', settingsFormat: 'json' } } as unknown as OrchestratorProvider;
 const codex = { id: 'codex-cli', conventions: { configDir: '.codex', skillsDir: 'skills', skillsRoot: '.agents/skills', previousSkillsRoots: ['.codex/skills'], mcpConfigFile: '.codex/config.toml', legacyInstructionsFile: 'AGENTS.md', localSettingsFile: 'config.toml', settingsFormat: 'toml' } } as unknown as OrchestratorProvider;
@@ -129,17 +130,27 @@ describe('root files of managed agents (D97)', () => {
     expect(git(one.worktreePath!, 'status', '--porcelain')).toContain('CLAUDE.md');
   });
 
-  it('gives each CLI its own files: Codex its AGENTS.md and no MCP file, Copilot its .github files', async () => {
+  it('excludes delivered Codex and Copilot instructions and keeps their MCP files visible', async () => {
     addAgent('cx', 'codex-cli');
     addAgent('cp', 'copilot-cli');
     await refreshManagedExcludes(project, deps);
     expect(ignored(project, 'AGENTS.md')).toBe(true);
     expect(ignored(project, path.join('.codex', 'config.toml'))).toBe(false);
     expect(ignored(project, path.join('.github', 'copilot-instructions.md'))).toBe(true);
-    expect(ignored(project, path.join('.github', 'mcp.json'))).toBe(true);
+    expect(ignored(project, path.join('.github', 'mcp.json'))).toBe(false);
     expect(ignored(project, 'CLAUDE.md')).toBe(false);
     expect(ignored(project, '.mcp.json')).toBe(false);
     expect(excludeFile()).not.toContain('# >>> clubhouse-managed-claude-code');
+  });
+
+  it('clears the old Copilot MCP exclude when no managed Copilot agent is left', async () => {
+    const mcp = '.github/mcp.json';
+    const skill = '.github/skills/notes/SKILL.md';
+    await addExclusions(project, managedExcludeTag('copilot-cli'), [`/${mcp}`, `/${skill}`]);
+    expect(ignored(project, mcp)).toBe(true);
+    await refreshManagedExcludes(project, deps);
+    expect(ignored(project, mcp)).toBe(false);
+    expect(ignored(project, skill)).toBe(true);
   });
 
   it('takes a CLI\'s root files out once no managed agent runs it, and keeps the rest of its block', async () => {

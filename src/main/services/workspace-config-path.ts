@@ -1,6 +1,13 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import * as path from 'node:path';
 
+export const MCP_CONFIG_MAX_BYTES = 256 * 1024;
+
+/** Copilot receives the Clubhouse bridge and selected MCPs in its launch config. */
+export function isCopilotWorkspaceMcpPath(file: string): boolean {
+  return /(?:^|[\\/])\.github[\\/]mcp\.json$/i.test(file);
+}
+
 export class UnsafeWorkspaceConfigError extends Error {
   constructor() {
     super('Clubhouse could not safely prepare a workspace config. Check for symbolic links and inaccessible paths in the workspace config directories.');

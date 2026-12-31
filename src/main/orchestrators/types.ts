@@ -539,12 +539,8 @@ export interface OrchestratorProvider {
   /**
    * Optional: return CLI args to inject MCP server config at spawn time.
    *
-   * Required by orchestrators that don't read MCP from a project-level config
-   * file — which is both Codex and Copilot.  Codex reads `mcp_servers` only
-   * from `$CODEX_HOME/config.toml`, and Copilot only from
-   * `~/.copilot/mcp-config.json`, so the project files Clubhouse materialises
-   * (`.codex/config.toml`, `.github/mcp.json`) are never read by either CLI.
-   * CLI injection is the only path that reaches them.
+   * Codex and Copilot use launch arguments for Clubhouse-managed MCPs.
+   * The CLI handles its own discovery of user and workspace configuration.
    *
    * Receives the full set of servers keyed by name — the Clubhouse bridge plus
    * whatever the project configured — to avoid transitive electron imports.
