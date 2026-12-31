@@ -42,3 +42,20 @@ Feature: Reviewed approvals and their digests
     And accepting a file offer needs no digest and is refused if one is sent
     And declining a file offer works either way
     And a request to view connections is allowed or declined without a digest
+
+  Scenario: Reviews lead with readable facts
+    Given a request is waiting on this computer or a paired one
+    When I open it
+    Then I first read what it asks, its description and its reason
+    And every reviewed fact follows as a readable field
+    And the raw JSON stays closed behind "Inspect raw JSON"
+    But a browser script, and any request text that is not readable JSON, is always in view
+
+  Scenario: Raw JSON opens without changing the review
+    Given a request with raw JSON is waiting
+    When I choose "Inspect raw JSON"
+    Then I see the exact JSON it was sent with
+    And the digest for Allow is the same as before
+    And Decline still needs no digest
+    When the next request takes its place
+    Then its raw JSON is closed
