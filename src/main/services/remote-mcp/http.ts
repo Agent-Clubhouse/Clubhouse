@@ -24,8 +24,8 @@ export interface RemoteRequest {
   maxBytes?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
-  /** For an event stream the service may leave open: true once `body` holds all that is needed. */
-  complete?: (body: string) => boolean;
+  /** Reads an event stream, which the service may leave open. Gets each new piece of text once; true when it has what it needs. `body` is then empty. */
+  complete?: (piece: string) => boolean;
 }
 
 export interface RemoteResponse {
@@ -89,6 +89,8 @@ export function createRemoteHttp({ resolve = lookupAll, allowLoopbackHttp = fals
     try { pinned = await checkedAddress(url, signal); } catch (err) {
       throw err instanceof RemoteMcpError && !signal.aborted ? err : failure(new RemoteMcpError('network'));
     }
+    // Stopped while the name was looked up: nothing is sent.
+    if (signal.aborted) throw failure(new RemoteMcpError('network'));
     const maxBytes = request.maxBytes ?? POLL_MAX_BYTES;
 
     return new Promise<RemoteResponse>((done, reject) => {
@@ -121,8 +123,9 @@ export function createRemoteHttp({ resolve = lookupAll, allowLoopbackHttp = fals
         incoming.on('data', (chunk: Buffer) => {
           size += chunk.length;
           if (size > maxBytes) { fail(new RemoteMcpError('too_large')); return; }
-          body += decoder.write(chunk);
-          if (streamed && request.complete?.(body)) { done({ status, headers, body }); incoming.destroy(); }
+          const piece = decoder.write(chunk);
+          if (!streamed || !request.complete) { body += piece; return; }
+          if (request.complete(piece)) { done({ status, headers, body }); incoming.destroy(); }
         });
         incoming.on('end', () => done({ status, headers, body: body + decoder.end() }));
         incoming.on('error', () => reject(failure(new RemoteMcpError('network'))));

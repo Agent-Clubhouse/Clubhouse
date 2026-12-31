@@ -40,23 +40,66 @@ const MAX_SCHEMA_CHARS = 20_000;
 const ANSWER_MAX_BYTES = 4 * 1024 * 1024;
 const CLIENT_INFO = { name: 'clubhouse', version: '1' };
 
-/** The answer to request `id` in a JSON body or an event stream; undefined while it isn't there. */
-export function rpcAnswer(contentType: string | undefined, body: string, id: number): Outcome | undefined {
-  const texts = /^text\/event-stream\b/i.test(contentType ?? '')
-    ? body.split(/\r\n\r\n|\n\n|\r\r/).map((event) => event.split(/\r\n|\n|\r/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5).replace(/^ /, '')).join('\n'))
-    : [body];
-  for (const text of texts) {
-    if (!text) continue;
-    let message: unknown;
-    try { message = JSON.parse(text); } catch {
-      // telemetry-exempt: an event still arriving, or not JSON: the caller reports a missing answer
-      continue;
-    }
-    if (!isRecord(message) || message.id !== id) continue;
-    if (isRecord(message.result)) return { result: message.result };
-    if (isRecord(message.error)) return { error: { code: Number(message.error.code), message: String(message.error.message ?? ''), data: message.error.data } };
+const isEventStream = (contentType: string | undefined): boolean => /^text\/event-stream\b/i.test(contentType ?? '');
+
+/** The answer to request `id` in one JSON message; undefined when it is something else. */
+export function rpcAnswer(text: string, id: number): Outcome | undefined {
+  if (!text) return undefined;
+  let message: unknown;
+  try { message = JSON.parse(text); } catch {
+    // telemetry-exempt: not JSON: the caller reports a missing answer
+    return undefined;
   }
+  if (!isRecord(message) || message.id !== id) return undefined;
+  if (isRecord(message.result)) return { result: message.result };
+  if (isRecord(message.error)) return { error: { code: Number(message.error.code), message: String(message.error.message ?? ''), data: message.error.data } };
   return undefined;
+}
+
+/**
+ * Finds the answer to request `id` in an event stream as it arrives. Each piece
+ * is read once and each event parsed once, so a service that sends a long
+ * stream in tiny pieces can't make the app go over it again and again.
+ */
+export function streamAnswer(id: number) {
+  let line: string[] = [];
+  let data: string[] = [];
+  let afterReturn = false;
+  let answer: Outcome | undefined;
+
+  function endLine(): void {
+    const text = line.join('');
+    line = [];
+    if (text.startsWith('data:')) { data.push(text.slice(5).replace(/^ /, '')); return; }
+    if (text || !data.length) return;
+    answer ??= rpcAnswer(data.join('\n'), id);
+    data = [];
+  }
+
+  return {
+    /** The next piece of text. True once the answer is there. */
+    push(piece: string): boolean {
+      if (answer || !piece) return !!answer;
+      // The second half of a line end split between two pieces.
+      let from = afterReturn && piece.startsWith('\n') ? 1 : 0;
+      afterReturn = piece.endsWith('\r');
+      const ends = /\r\n|\n|\r/g;
+      ends.lastIndex = from;
+      for (let end = ends.exec(piece); end; end = ends.exec(piece)) {
+        line.push(piece.slice(from, end.index));
+        from = ends.lastIndex;
+        endLine();
+        if (answer) return true;
+      }
+      if (from < piece.length) line.push(piece.slice(from));
+      return false;
+    },
+    /** The stream ended: an event without its closing blank line still counts. */
+    finish(): Outcome | undefined {
+      if (!answer) { endLine(); endLine(); }
+      return answer;
+    },
+  };
 }
 
 /** A value as an HTTP header, encoded where plain ASCII can't carry it. */
@@ -139,12 +182,17 @@ export function createMcpClient({ http, url, authorize, onRefused }: McpClientDe
       ...(as.version && { 'MCP-Protocol-Version': as.version }),
       ...(as.sessionId && { 'Mcp-Session-Id': as.sessionId }),
     };
-    const response = await authorized((token) => http({
-      url, method: 'POST', headers: { ...headers, Authorization: `Bearer ${token}` }, body,
-      maxBytes: options.maxBytes ?? ANSWER_MAX_BYTES, timeoutMs: options.timeoutMs, signal: options.signal,
-      complete: (soFar) => rpcAnswer('text/event-stream', soFar, id) !== undefined,
-    }));
-    return { response, outcome: rpcAnswer(response.headers['content-type'], response.body, id) };
+    let stream = streamAnswer(id);
+    const response = await authorized((token) => {
+      // A retry is another stream.
+      stream = streamAnswer(id);
+      return http({
+        url, method: 'POST', headers: { ...headers, Authorization: `Bearer ${token}` }, body,
+        maxBytes: options.maxBytes ?? ANSWER_MAX_BYTES, timeoutMs: options.timeoutMs, signal: options.signal,
+        complete: stream.push,
+      });
+    });
+    return { response, outcome: isEventStream(response.headers['content-type']) ? stream.finish() : rpcAnswer(response.body, id) };
   }
 
   const hasEvents = (result: Record<string, unknown>): boolean => {

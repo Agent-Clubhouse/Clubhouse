@@ -118,6 +118,27 @@ describe('one exchange', () => {
 
   it('takes an answer from an event stream that stays open', async () => {
     const base = await serve((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write('data: 1\n\n'); });
-    expect((await local({ url: base, method: 'POST', complete: (body) => body.includes('1') })).body).toBe('data: 1\n\n');
+    const pieces: string[] = [];
+    expect((await local({ url: base, method: 'POST', complete: (piece) => { pieces.push(piece); return piece.includes('1'); } })).status).toBe(200);
+    expect(pieces).toEqual(['data: 1\n\n']);
+  });
+
+  it('hands over each piece of an event stream once, never the whole of it again', async () => {
+    const base = await serve((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const parts = ['data: é1\n', '\ndata: 2', '\n\n'];
+      const next = (): void => { const part = parts.shift(); if (part) res.write(part, () => { setImmediate(next); }); else res.end(); };
+      next();
+    });
+    const pieces: string[] = [];
+    await local({ url: base, method: 'POST', complete: (piece) => { pieces.push(piece); return false; } });
+    expect(pieces.join('')).toBe('data: é1\n\ndata: 2\n\n');
+  });
+
+  it('sends nothing once it was stopped', async () => {
+    const seen = vi.fn();
+    const base = await serve((_req, res) => { seen(); res.end(); });
+    await expect(local({ url: base, method: 'POST', signal: AbortSignal.abort() })).rejects.toMatchObject({ code: 'cancelled' });
+    expect(seen).not.toHaveBeenCalled();
   });
 });

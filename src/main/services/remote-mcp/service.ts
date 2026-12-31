@@ -54,9 +54,24 @@ const REFRESH_EARLY_MS = 60_000;
 const TOOL_CALL_TIMEOUT_MS = 120_000;
 const MAX_EVENT_PAGES = 5;
 
+/**
+ * One client, for one address and one sign-in. It is closed for good when either
+ * changes: whatever it still has open is stopped, and it is never given a token
+ * again, so a late answer from an old server can't draw out a new one's sign-in.
+ */
+interface Connection {
+  /** Never reused: a later connection to the same address is another one. */
+  generation: number;
+  url: string;
+  client: McpClient;
+  /** For requests outside the client. Stops with the connection, like the client's own. */
+  http: RemoteHttp;
+  closed: AbortController;
+}
+
 /** What stays in memory for one entry in this run. */
 interface Live {
-  client?: McpClient;
+  connection?: Connection;
   /** From a sign-in or a check. */
   problem?: string;
   /** From listing the tools: kept apart, so neither hides the other's news. */
@@ -71,6 +86,7 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
   const rules = { allowLoopbackHttp: deps.allowLoopbackHttp === true };
   const keyOf = (agentId: string, id: string): string => JSON.stringify([agentId, id]);
   const live = new Map<string, Live>();
+  let generations = 0;
   /** Reads and writes of one sign-in, so a single-use refresh token is used once and Disconnect is never undone. */
   const tokens = keyedSerialQueue();
 
@@ -115,54 +131,87 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
 
   // ── Tokens ───────────────────────────────────────────────────────
 
-  async function needReconnect(agentId: string, id: string): Promise<void> {
-    if (!connected(store.get(agentId, id))) return;
-    await patch(agentId, id, { needsReconnect: true });
+  /** The entry's connection now, to the address the entry has now. */
+  function isCurrent(agentId: string, id: string, connection: Connection): boolean {
+    return !connection.closed.signal.aborted
+      && live.get(keyOf(agentId, id))?.connection?.generation === connection.generation
+      && store.get(agentId, id)?.url === connection.url;
+  }
+
+  function closeConnection(key: string): void {
+    const state = live.get(key);
+    state?.connection?.closed.abort();
+    if (state) state.connection = undefined;
+  }
+
+  /** Only the entry's own connection can end its sign-in: an old one's refusal says nothing about a newer sign-in. */
+  async function needReconnect(agentId: string, id: string, connection: Connection): Promise<void> {
+    let marked = false;
+    // Asked as the change is made: a new sign-in may have been saved while it waited its turn.
+    await store.put(agentId, id, (current) => {
+      marked = connected(current) && isCurrent(agentId, id, connection);
+      return marked && current ? { ...current, needsReconnect: true } : current;
+    });
+    if (!marked) return;
     Object.assign(liveOf(keyOf(agentId, id)), { problem: undefined, toolsProblem: undefined });
     plan(agentId, id);
     deps.changed(agentId);
   }
 
-  /** A token for this entry's own server, renewed when it is due or was refused. */
-  const tokenFor = (agentId: string, id: string, rejected?: string): Promise<{ token: string; secret: RemoteMcpSecret }> => tokens(keyOf(agentId, id), async () => {
+  /** A token for this connection's own server, renewed when it is due or was refused. Every request asks, a retry too. */
+  const tokenFor = (agentId: string, id: string, connection: Connection, rejected?: string): Promise<{ token: string; secret: RemoteMcpSecret }> => tokens(keyOf(agentId, id), async () => {
+    const stillCurrent = () => { if (!isCurrent(agentId, id, connection)) throw new RemoteMcpError('cancelled'); };
+    stillCurrent();
     const entry = entryOf(agentId, id);
     if (!connected(entry)) throw new RemoteMcpError('sign_in_needed');
     const secret = await secrets.read(agentId, id);
+    stillCurrent();
     if (!secret) {
-      await needReconnect(agentId, id);
+      await needReconnect(agentId, id, connection);
       throw new RemoteMcpError('sign_in_needed');
     }
-    // The sign-in is for one address. An entry that somehow names another gets nothing.
-    if (secret.serverUrl !== entry.url || secret.origin !== new URL(entry.url).origin) throw new RemoteMcpError('wrong_origin');
+    // The sign-in is for one address. A connection or an entry for another gets nothing.
+    if (secret.serverUrl !== connection.url || secret.serverUrl !== entry.url || secret.origin !== new URL(entry.url).origin) throw new RemoteMcpError('wrong_origin');
     const { accessToken, refreshToken, expiresAt } = secret.tokens;
     const due = expiresAt !== undefined && expiresAt - REFRESH_EARLY_MS <= now();
     if (accessToken !== rejected && !due) return { token: accessToken, secret };
     // One about to expire still works; only a refused or expired one without a way to renew it ends the sign-in.
     if (!refreshToken) {
       if (accessToken !== rejected && expiresAt !== undefined && expiresAt > now()) return { token: accessToken, secret };
-      await needReconnect(agentId, id);
+      await needReconnect(agentId, id, connection);
       throw new RemoteMcpError('sign_in_needed');
     }
     try {
       const renewed = await refreshTokens(http, secret, secret.client, refreshToken, now());
       const next: RemoteMcpSecret = { ...secret, tokens: { refreshToken, ...renewed } };
       // Saved before it is used: the old refresh token may already be spent.
+      // And saved even if the connection closed meanwhile, so Disconnect ends the right one.
       await secrets.write(agentId, id, next);
+      stillCurrent();
       return { token: renewed.accessToken, secret: next };
     } catch (err) {
-      if (remoteMcpErrorCode(err) === 'sign_in_needed') await needReconnect(agentId, id);
+      if (remoteMcpErrorCode(err) === 'sign_in_needed') await needReconnect(agentId, id, connection);
       throw err;
     }
   });
 
-  function clientOf(entry: RemoteMcpEntry): McpClient {
-    const { agentId, id } = entry;
-    const state = liveOf(keyOf(agentId, id));
-    return state.client ??= createMcpClient({
-      http, url: entry.url,
-      authorize: async (rejected) => (await tokenFor(agentId, id, rejected)).token,
-      onRefused: () => needReconnect(agentId, id),
-    });
+  function connectionOf(entry: RemoteMcpEntry): Connection {
+    const { agentId, id, url } = entry;
+    const key = keyOf(agentId, id);
+    const state = liveOf(key);
+    if (state.connection?.url === url) return state.connection;
+    closeConnection(key);
+    const closed = new AbortController();
+    const ownHttp: RemoteHttp = (request) => http({ ...request, signal: request.signal ? AbortSignal.any([request.signal, closed.signal]) : closed.signal });
+    const connection: Connection = {
+      generation: ++generations, url, closed, http: ownHttp,
+      client: createMcpClient({
+        http: ownHttp, url,
+        authorize: async (rejected) => (await tokenFor(agentId, id, connection, rejected)).token,
+        onRefused: () => needReconnect(agentId, id, connection),
+      }),
+    };
+    return state.connection = connection;
   }
 
   /** Takes a token back out of anything the service echoes. */
@@ -175,13 +224,16 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
   async function refreshTools(agentId: string, id: string): Promise<void> {
     const entry = store.get(agentId, id);
     if (!connected(entry)) return;
+    const connection = connectionOf(entry);
     try {
-      const tools = await clientOf(entry).listTools();
-      if (!connected(store.get(agentId, id))) return;
-      if (digestOf(tools) !== digestOf(entry.tools)) await patch(agentId, id, { tools });
+      const tools = await connection.client.listTools();
+      // Another server's tools by now, or nobody's.
+      if (digestOf(tools) !== digestOf(entry.tools)) await store.put(agentId, id, (current) => current && (isCurrent(agentId, id, connection) ? { ...current, tools } : current));
+      if (!isCurrent(agentId, id, connection)) return;
       liveOf(keyOf(agentId, id)).toolsProblem = undefined;
     } catch (err) {
       // telemetry-exempt: logged by code and shown on the entry
+      if (!isCurrent(agentId, id, connection)) return;
       deps.log('Could not list a remote server’s tools', { agentId, code: remoteMcpErrorCode(err) ?? 'unexpected' });
       if (connected(store.get(agentId, id))) liveOf(keyOf(agentId, id)).toolsProblem = remoteMcpProblem(err);
     }
@@ -190,17 +242,17 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
 
   // ── Checking for activity ────────────────────────────────────────
 
-  async function observe(entry: RemoteMcpEntry, signal: AbortSignal): Promise<Observation & { waitMs?: number }> {
+  async function observe(entry: RemoteMcpEntry, connection: Connection, signal: AbortSignal): Promise<Observation & { waitMs?: number }> {
     const { check } = entry.wake;
     const checkId = digestOf([entry.url, check]);
-    const client = clientOf(entry);
+    const { client } = connection;
     if (check.mode === 'endpoint') {
       const target = new URL(check.url);
       // Compared with the address the sign-in was made for, before anything is sent.
-      const { secret } = await tokenFor(entry.agentId, entry.id);
+      const { secret } = await tokenFor(entry.agentId, entry.id, connection);
       if (target.origin !== secret.origin) throw new RemoteMcpError('wrong_origin');
       const response = await client.authorized((token) =>
-        http({ url: target.href, method: check.method, headers: { Accept: 'application/json', Authorization: `Bearer ${token}` }, maxBytes: POLL_MAX_BYTES, signal }));
+        connection.http({ url: target.href, method: check.method, headers: { Accept: 'application/json', Authorization: `Bearer ${token}` }, maxBytes: POLL_MAX_BYTES, signal }));
       if (response.status < 200 || response.status >= 300) throw statusError(response);
       if (check.method !== 'HEAD') return observeAnswer(entry.watch, checkId, parsed(response.body), check.field);
       const marks = { etag: response.headers.etag, lastModified: response.headers['last-modified'] };
@@ -239,8 +291,9 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
       const current = store.get(agentId, id);
       return !signal.aborted && connected(current) && current.wake === entry.wake && deps.agentExists(agentId);
     };
+    const connection = connectionOf(entry);
     try {
-      const seen = await observe(entry, signal);
+      const seen = await observe(entry, connection, signal);
       if (!allowed()) return { activity: false };
       if (seen.activity) {
         const scrub = await scrubberFor(agentId, id);
@@ -260,7 +313,7 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
       return { activity: seen.activity, waitMs: seen.waitMs };
     } catch (err) {
       // telemetry-exempt: logged by code and shown on the entry; the scheduler backs off
-      if (signal.aborted) return { activity: false };
+      if (signal.aborted || connection.closed.signal.aborted) return { activity: false };
       deps.log('Could not check a remote service', { agentId, code: remoteMcpErrorCode(err) ?? 'unexpected' });
       const current = store.get(agentId, id);
       if (connected(current)) setProblem(current, remoteMcpProblem(err));
@@ -289,13 +342,19 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
     const key = keyOf(agentId, id);
     cancelSignIn(agentId, id);
     scheduler.stop(key);
+    // At once: what is still open is stopped before anything is waited for.
+    closeConnection(key);
     const secret = await tokens(key, async () => {
       const saved = await secrets.read(agentId, id);
       await secrets.remove(agentId, id);
       await patch(agentId, id, { signedIn: false, needsReconnect: false, tools: [], watch: undefined });
+      // A call that came in while this waited its turn.
+      closeConnection(key);
       return saved;
     });
-    live.delete(key);
+    const state = live.get(key);
+    // A sign-in started meanwhile keeps its place.
+    if (state) Object.assign(state, { problem: undefined, toolsProblem: undefined, lastCheckedAt: undefined });
     deps.changed(agentId);
     if (!secret?.revocationEndpoint) return;
     try { await revokeTokens(http, secret.revocationEndpoint, secret.client, secret.tokens); } catch (err) {
@@ -313,6 +372,8 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
     const before = id === null ? undefined : entryOf(agentId, id);
     // A sign-in belongs to one address and one set of scopes.
     if (before && (before.url !== input.url || before.scopes !== input.scopes)) await disconnect(agentId, before.id);
+    // Fewer tools allowed: a call to one of the others doesn't run on.
+    else if (before && before.toolAccess !== input.toolAccess) closeConnection(keyOf(agentId, before.id));
     const savedId = id ?? randomUUID();
     const saved = await store.put(agentId, savedId, (current) => {
       if (id !== null && !current) return undefined;
@@ -374,6 +435,8 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
         const granted = await exchangeCode(http, target, client, { code, verifier: pkce.verifier, redirectUri: callback.redirectUri }, now());
         await tokens(key, async () => {
           stillWanted();
+          // Reconnecting: the last sign-in's connection ends before this one is saved.
+          closeConnection(key);
           await secrets.write(agentId, id, {
             serverUrl: entry.url, origin: new URL(entry.url).origin, resource: target.resource, issuer: target.issuer, tokenEndpoint: target.tokenEndpoint,
             ...(target.revocationEndpoint && { revocationEndpoint: target.revocationEndpoint }), client, tokens: granted,
@@ -384,7 +447,6 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
         controller.signal.removeEventListener('abort', cancel);
         callback.close();
       }
-      state.client = undefined;
       await refreshTools(agentId, id);
       plan(agentId, id);
     } catch (err) {
@@ -407,13 +469,17 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
     const found = toolsOf(agentId).find((tool) => tool.name === name);
     if (!found) return errorResult('That tool isn’t available to you. The service may have been disconnected, or the user may allow only its read-only tools.');
     const { id } = found.entry;
+    const connection = connectionOf(found.entry);
     try {
-      const outcome = await clientOf(found.entry).callTool(found.tool, args, { timeoutMs: TOOL_CALL_TIMEOUT_MS });
+      const outcome = await connection.client.callTool(found.tool, args, { timeoutMs: TOOL_CALL_TIMEOUT_MS });
       const scrub = await scrubberFor(agentId, id);
+      // The sign-in it was made with is gone, so its token couldn't be taken out of the answer.
+      if (connection.closed.signal.aborted) throw new RemoteMcpError('cancelled');
       if ('result' in outcome) return toolResult(outcome.result, scrub);
       return errorResult(`The service refused the call: ${scrub(outcome.error.message).slice(0, 1000)}`);
     } catch (err) {
       // telemetry-exempt: the agent gets the reason, and the bridge records the failed call
+      if (connection.closed.signal.aborted) return errorResult('This service was changed or disconnected, so the call was stopped. It may still have gone through.');
       return errorResult(remoteMcpProblem(err));
     }
   }
@@ -440,7 +506,7 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
     resume: () => scheduler.resume(),
     stop(): void {
       scheduler.stopAll();
-      for (const state of live.values()) state.signIn?.abort();
+      for (const [key, state] of live) { state.signIn?.abort(); closeConnection(key); }
     },
   };
 }

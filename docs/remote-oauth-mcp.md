@@ -57,8 +57,12 @@ For a tool, the field is read from `structuredContent`, or from the first text w
 
 **Storage.** Tokens are encrypted with the operating system's keychain, in one file per agent and server. If the keychain isn't available, nothing is saved and the sign-in doesn't start. That includes Linux without a keyring. Tokens stay in the app's main process. They are never written to a CLI's configuration or environment, or shown in the window. If the service repeats a token in an answer, it is removed before the agent sees it.
 
+Changing the address, disconnecting or removing the server stops every request still open to it. A request made for an earlier address or sign-in is never given a newer token.
+
 **Isolate MCPs.** The tools come through the Clubhouse bridge, which stays on when [Isolate MCPs](managed-agents.md#isolate-mcps) is on. Each request is checked against the running agent's own key, so one agent can't list or call another's tools.
 
 **Requests.** Only `https` to public addresses. Clubhouse looks a name up once, refuses it if any of its addresses is private, local or reserved, and connects to the address it checked. It never follows a redirect and sends no `Origin` header. Answers to a check are limited to 256 KiB. A server on your own network can't be used.
 
-**News from a service is untrusted.** It arrives as a message from Clubhouse with the service's words in one marked block of data, cut to a set length. It is never treated as something you typed. It can't approve a request or change a permission, and a turn that only such a message started can't answer a helper's question.
+**News from a service is untrusted.** It arrives as a message from Clubhouse with the service's words in one marked block of data, cut to a set length. It is never treated as something you typed. It can't approve a request or change a permission.
+
+It also can't answer a helper's question, but how that is kept depends on the agent. For every agent, the news is held while a question is open. A chat agent has a second guard: Clubhouse knows what started each turn, and refuses an answer from a turn that only such a message started. Clubhouse can't tell what started a turn in a terminal agent, so there holding the news is the only guard.

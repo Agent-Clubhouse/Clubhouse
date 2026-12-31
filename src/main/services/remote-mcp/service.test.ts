@@ -10,7 +10,7 @@ vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 
 import { asyncOnlySafeStorage, fakeKeychain } from '../../telemetry/__test-utils__/fake-safe-storage';
 import { RESOURCE_PATH, startMockService, type MockService, type MockServiceOptions } from './__test-utils__/mock-service';
-import { createRemoteHttp } from './http';
+import { createRemoteHttp, type RemoteHttp } from './http';
 import { createSecretStore } from './secrets';
 import { createRemoteMcpService, type RemoteMcpService, type WakeOutcome, type WakeRequest } from './service';
 import { createRemoteMcpStore } from './store';
@@ -23,6 +23,8 @@ let wakeOutcome: WakeOutcome;
 let logs: unknown[];
 let opened: string[];
 let clock: number;
+/** The app's own requests, unless a test puts something in between. */
+let http: RemoteHttp;
 let browse: (url: string) => Promise<unknown>;
 
 const servicesOpen: Array<{ close(): Promise<void> }> = [];
@@ -36,7 +38,7 @@ async function setUp(options: MockServiceOptions = {}): Promise<void> {
 
 function newService(): RemoteMcpService {
   return createRemoteMcpService({
-    http: createRemoteHttp({ allowLoopbackHttp: true }),
+    http: (request) => http(request),
     allowLoopbackHttp: true,
     store: createRemoteMcpStore(() => path.join(folder, 'servers.json')),
     secrets: createSecretStore(() => path.join(folder, 'sign-ins')),
@@ -65,6 +67,7 @@ beforeEach(() => {
   folder = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-mcp-'));
   electron.safeStorage = asyncOnlySafeStorage(fakeKeychain());
   wakes = []; logs = []; opened = []; wakeOutcome = 'delivered'; clock = Date.now();
+  http = createRemoteHttp({ allowLoopbackHttp: true });
 });
 afterEach(async () => {
   service?.stop();
@@ -231,6 +234,81 @@ describe('tokens', () => {
     expect(seen).not.toMatch(/access-|refresh-/);
     // POSIX modes only; Windows protects the profile folder instead.
     if (process.platform !== 'win32') for (const file of filesUnder(folder)) expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  });
+});
+
+describe('a call still open when the server changes', () => {
+  const TOOL = 'remote__Tracker__list_unread';
+  const STOPPED = 'the call was stopped';
+  const bearers = (server: MockService): string[] => server.requests.flatMap(({ headers }) => headers.authorization?.replace('Bearer ', '') ?? []);
+
+  /** As if a request ran on after it was told to stop: only the check on who gets a token is left. */
+  function ignoreAborts(): void {
+    const real = createRemoteHttp({ allowLoopbackHttp: true });
+    http = ({ signal: _signal, ...request }) => real(request);
+  }
+
+  /** Signs in, then holds one tool call open at the server. */
+  async function openCall() {
+    const { id } = await connect('agent-1');
+    const held: Array<() => void> = [];
+    mock.state.held = held;
+    const result = service.toolSource.call('agent-1', TOOL, {});
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    return { id, result, refuse: held[0] };
+  }
+
+  it.each(['stopped', 'left running'])('never gives a new server’s token to the old one (old call %s)', async (how) => {
+    await setUp();
+    if (how === 'left running') ignoreAborts();
+    const old = mock;
+    const { id, result, refuse } = await openCall();
+
+    // The person moves the entry to another server and signs in there.
+    const next = await startMockService();
+    servicesOpen.push(next);
+    await service.save('agent-1', id, input({ url: next.url }));
+    if (how === 'stopped') expect((await result).content[0].text).toContain(STOPPED);
+    browse = (url) => next.browse(url);
+    expect(await service.signIn('agent-1', id)).toMatchObject({ status: 'connected', url: next.url });
+    const before = old.rpc('tools/call').length;
+
+    // Only now does the old server answer the open call, with 401.
+    refuse();
+    expect(await result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining(STOPPED) }] });
+    expect(old.rpc('tools/call')).toHaveLength(before);
+    const issued = new Set(bearers(next));
+    expect(issued.size).toBeGreaterThan(0);
+    expect(bearers(old).filter((token) => issued.has(token))).toEqual([]);
+    expect((await service.list('agent-1'))[0]).toMatchObject({ status: 'connected', url: next.url });
+    expect((await service.list('agent-1'))[0].problem).toBeUndefined();
+    expect((await service.toolSource.call('agent-1', TOOL, {})).isError).toBeUndefined();
+  });
+
+  it('does not let an old sign-in’s refusal end a newer one at the same address', async () => {
+    await setUp();
+    ignoreAborts();
+    const { id, result, refuse } = await openCall();
+    expect((await service.signIn('agent-1', id)).status).toBe('connected');
+    refuse();
+    expect((await result).content[0].text).toContain(STOPPED);
+    // The call was not sent again with the new sign-in, and nothing was renewed for it.
+    expect(mock.rpc('tools/call')).toHaveLength(1);
+    expect(mock.to('/oauth/token').map(({ form }) => form.get('grant_type'))).toEqual(['authorization_code', 'authorization_code']);
+    expect((await service.list('agent-1'))[0].status).toBe('connected');
+  });
+
+  it.each([
+    ['disconnected', (id: string) => service.disconnect('agent-1', id)],
+    ['removed', (id: string) => service.remove('agent-1', id)],
+    ['limited to read-only tools', (id: string) => service.save('agent-1', id, input({ toolAccess: 'read' }))],
+  ] as const)('stops it at once when the server is %s', async (_what, change) => {
+    await setUp();
+    const { id, result } = await openCall();
+    await change(id);
+    // The server never answers: only the stop can end it.
+    expect(await result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining(STOPPED) }] });
+    expect(mock.rpc('tools/call')).toHaveLength(1);
   });
 });
 

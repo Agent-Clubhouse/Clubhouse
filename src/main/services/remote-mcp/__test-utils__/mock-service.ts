@@ -39,6 +39,8 @@ export async function startMockService(options: MockServiceOptions = {}) {
     events: [] as Array<Record<string, unknown>>,
     endpoint: { status: 200, body: JSON.stringify({ unreadCount: 1, data: { latestId: 'a' } }), headers: {} as Record<string, string> },
     refuseRefresh: false,
+    /** Set to hold tool calls open: each entry answers its call with 401. */
+    held: undefined as Array<() => void> | undefined,
     /** Every token stops working, as if it had expired there. */
     expireAccess: () => access.clear(),
     grants: 0,
@@ -136,6 +138,7 @@ export async function startMockService(options: MockServiceOptions = {}) {
       return;
     }
     if (method === 'tools/call') {
+      if (state.held) { state.held.push(() => { if (!res.destroyed) json(res, 401, {}); }); return; }
       if (params?.name === 'whoami') { result({ content: [{ type: 'text', text: `you sent ${bearer}` }] }); return; }
       result(state.structured ? { content: [{ type: 'text', text: 'see data' }], structuredContent: state.unread } : { content: [{ type: 'text', text: JSON.stringify(state.unread) }] });
       return;
