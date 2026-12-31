@@ -62,6 +62,7 @@ describe('built-in catalog', () => {
         name: source.name, description: source.description, builtin: true, settings: source.settings,
         setup: { blocks: source.blocks, skills: source.skills ?? [], mcps: [CLUBHOUSE_MCP_PART_ID] },
       });
+      expect(templates[i].settings.isolateMcps).toBe(true);
       expect(templates[i].setup.blocks).not.toBe(source.blocks);
       expect(templates[i].setup.skills).not.toBe(source.skills);
       for (const id of templates[i].setup.blocks) expect(parts.get(id)).toBe('block');

@@ -147,7 +147,7 @@ export async function applyManagedSettings(
   }
   const updates: Parameters<typeof agentConfig.updateDurableConfig>[2] = {};
   const access = settings.access !== undefined ? 'access' : 'freeAgentMode';
-  for (const key of ['orchestrator', 'model', 'effort', 'contextWindow', 'sandbox', 'approvalPolicy', access, 'idleSleep', 'helperTemplateId'] as const) {
+  for (const key of ['orchestrator', 'model', 'effort', 'contextWindow', 'sandbox', 'approvalPolicy', 'isolateMcps', access, 'idleSleep', 'helperTemplateId'] as const) {
     if (settings[key] !== undefined) Object.assign(updates, { [key]: settings[key] });
   }
   if (settings.orchestration && Object.keys(settings.orchestration).length > 0) {
@@ -193,6 +193,9 @@ export async function prepareManagedAgentCreation(projectPath: string, input: Cr
   // The caller's own Access wins over the template's (#2761): a level it names, or a legacy on/off that keeps
   // the template's level (else the Default access) when it is already on that side.
   refuseUnknownAccess(input.settings);
+  if (input.settings?.isolateMcps !== undefined && typeof input.settings.isolateMcps !== 'boolean') {
+    throw new ManagedError('invalid', 'Isolate MCPs must be true or false.');
+  }
   const from = (base?.settings ? withAccess(base.settings, getPermissionMode(projectPath)).access : undefined) ?? getDefaultAccess();
   const own = input.settings ? callerAccess(input.settings, from, getPermissionMode(projectPath)) : {};
   const settings: ManagedTemplateSettings = { ...(base?.settings ?? {}), ...own };
@@ -267,6 +270,7 @@ export async function createManagedAgent(
     // What createDurable doesn't take: orchestration, effort, auto-sleep, the helper template and permissions.
     const rest: ManagedTemplateSettings = {
       ...pickTruthy(settings, ['sandbox', 'approvalPolicy', 'effort', 'idleSleep', 'helperTemplateId']),
+      ...(settings.isolateMcps !== undefined && { isolateMcps: settings.isolateMcps }),
       ...(settings.orchestration && Object.keys(settings.orchestration).length > 0 && { orchestration: settings.orchestration }),
       ...(settings.grants?.length && { grants: settings.grants }),
     };

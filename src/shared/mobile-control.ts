@@ -115,6 +115,8 @@ export interface MobileExecutionPolicyCapability {
 }
 /** Settings a phone may change; null clears. */
 export interface MobileAgentUpdate {
+  /** Managed agents only. Applies on the next start. */
+  isolateMcps?: boolean;
   agentId: string; name?: string; color?: string; emoji?: string | null; orchestrator?: string; model?: string;
   runtime?: 'default' | 'chat' | 'terminal'; persona?: string | null; clubhouseMode?: boolean; freeAgentMode?: boolean; idleSleep?: AgentIdleSleep;
   /** Access (#3207): the saved level it starts at. Wins over `freeAgentMode` in the same command. */

@@ -48,3 +48,14 @@ Feature: Managed agent delivery
     Then the documentation server and the Clubhouse tools are both listed
     When the agent starts successfully with that setup
     Then both servers are included in the managed delivery
+
+  Scenario: A managed agent opts out of MCP isolation
+    Given a managed Claude Code agent with an attached documentation MCP
+    And the account has an unmanaged personal connector
+    When the agent starts with the default Isolate MCPs setting
+    Then the agent receives the documentation MCP and the Clubhouse bridge
+    And it cannot invoke the ambient personal connector
+    When I turn off Isolate MCPs while the agent is running
+    Then the setup shows a change waiting to be delivered
+    When the agent starts again
+    Then the CLI can load its configured personal connector

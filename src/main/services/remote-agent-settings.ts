@@ -1,6 +1,7 @@
 /** The host's read-only Settings summary (#3733). Display fields are explicitly allowlisted. */
 import type { RemoteAgentSettings } from '../../shared/remote-agent-settings';
 import { REMOTE_SETTINGS_MAX_BYTES } from '../../shared/remote-agent-settings';
+import { effectiveIsolateMcps } from '../../shared/managed-agents-types';
 import { accessLabel, startableAccess } from '../../shared/agent-access';
 import { readResolvedAgentConfig, type AgentConfigTarget } from './agent-config-reader';
 import { resolveRemoteAgentLookupContext, isSelectedRemoteAgentTarget } from './remote-agent-lookup';
@@ -28,7 +29,12 @@ function observe<T>(read: () => DisplayValue<T>, receipts: DisplayReceipt[]): Di
   const signature = (item: DisplayValue<T>) => JSON.stringify({ state: item.state, value: item.state === 'ok' ? item.value : undefined,
     sources: item.inputs.map(({ field, source }) => ({ field, source })) });
   const admitted = signature(value);
-  receipts.push({ current: () => { try { return signature(read()) === admitted; } catch { return false; } } });
+  receipts.push({ current: () => {
+    try { return signature(read()) === admitted; } catch {
+      // telemetry-exempt: a stale display witness makes the read return a bounded error.
+      return false;
+    }
+  } });
   return value;
 }
 
@@ -78,6 +84,7 @@ export async function readRemoteAgentSettings(agentId: string, authorized: () =>
       shown.notes.push('Unavailable settings are not inferred from this machine or from a previous run. Other host fields are shown independently.');
     }
     row(shown, 'Next start effort', agent.effort);
+    if (agent.managed) row(shown, 'Isolate MCPs', effectiveIsolateMcps(agent) ? 'On' : 'Off');
     // A saved marker, independent of provider/setup reads. Never open legacy persona files to display it.
     if (!agent.managed && agent.persona && project.id !== DISPATCHER_PROJECT_ID) {
       row(shown, 'Legacy setup', 'A legacy persona is still recorded for this unmanaged agent.');
@@ -93,6 +100,7 @@ export async function readRemoteAgentSettings(agentId: string, authorized: () =>
       // never cross the v1 boundary with a fabricated fallback value.
       runtime: runtime!, access: accessText!,
       executionPolicy: label([agent.approvalPolicy, agent.sandbox].filter(Boolean).join(' · ') || 'Existing level defaults'),
+      ...(agent.managed && { isolateMcps: effectiveIsolateMcps(agent) }),
       autoSleep: runtime === 'chat' ? sleepText : null,
       context: agent.contextWindow ? label(agent.contextWindow) : null,
       setup: { state: 'error', managed: !!agent.managed, template: null, instructions: '', skills: null, mcps: null },

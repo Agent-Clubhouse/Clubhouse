@@ -68,6 +68,14 @@ describe('setupFingerprint', () => {
     });
   });
 
+  it('treats legacy managed agents as isolated and marks an opt-out as a new launch setup', () => {
+    const existing = { ...agent, managed: setup };
+    const old = setupFingerprint(existing, resolved);
+    expect(old.launch?.isolateMcps).toBe(true);
+    expect(setupFingerprint({ ...existing, isolateMcps: true }, resolved).fingerprint).toBe(old.fingerprint);
+    expect(setupFingerprint({ ...existing, isolateMcps: false }, resolved).fingerprint).not.toBe(old.fingerprint);
+  });
+
   it('detects part revisions, relative order and plugin projection changes', () => {
     const extra = { ...block, id: 'extra' };
     const base = {

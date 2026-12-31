@@ -58,6 +58,7 @@ const mocks = vi.hoisted(() => {
     getCurrentAgentConnection: vi.fn(() => null as { connectedAt: number } | null),
     waitMcpBridgeReady: vi.fn(async () => 4567),
     injectClubhouseMcp: vi.fn(async () => {}),
+    writeStrictClaudeMcpConfig: vi.fn(async () => {}),
     getHooksConfigPath: vi.fn((_p: unknown, cwd: string) => path.join(cwd, '.claude', 'settings.json') as string | null),
     snapshotFile: vi.fn(async () => {}),
     preserveUnchangedSnapshot: vi.fn(async () => {}),
@@ -108,7 +109,12 @@ const mocks = vi.hoisted(() => {
 
 vi.mock('../../shared/providers/descriptors', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../shared/providers/descriptors')>();
-  return { ...orig, providerDescriptor: mocks.providerDescriptor };
+  return { ...orig, providerDescriptor: (id: string) => ({
+    ...orig.providerDescriptor(id),
+    // Existing tests opt into the Antigravity merge model explicitly.
+    managedMcpMergeModel: undefined,
+    ...mocks.providerDescriptor(id),
+  }) };
 });
 vi.mock('../orchestrators', () => ({ isHookCapable: mocks.isHookCapable }));
 vi.mock('../orchestrators/antigravity/mcp-config', () => {
@@ -180,7 +186,7 @@ vi.mock('./clubhouse-mcp/bridge-server', () => ({
   waitReady: mocks.waitMcpBridgeReady,
 }));
 vi.mock('./clubhouse-mcp/connection-events', () => ({ onAgentMcpConnected: mocks.onAgentMcpConnected }));
-vi.mock('./clubhouse-mcp/injection', () => ({ injectClubhouseMcp: mocks.injectClubhouseMcp }));
+vi.mock('./clubhouse-mcp/injection', () => ({ injectClubhouseMcp: mocks.injectClubhouseMcp, writeStrictClaudeMcpConfig: mocks.writeStrictClaudeMcpConfig }));
 vi.mock('./config-pipeline', () => ({
   getHooksConfigPath: mocks.getHooksConfigPath,
   snapshotFile: mocks.snapshotFile,
@@ -483,11 +489,12 @@ describe('agent-terminal-start (spawnPtyAgent)', () => {
 
     it('skips MCP file snapshot/injection for TOML providers, skips hooks when clubhouseFeatures=false or hook server disabled, and uses quickManaged servers', async () => {
       const provider = makeProvider({
+        id: 'codex-cli',
         conventions: { mcpConfigFile: '', settingsFormat: 'toml' } as never,
         buildMcpArgs: vi.fn(() => []),
       });
       mocks.isHookServerEnabled.mockReturnValue(false);
-      const quickManaged = { servers: { custom: { command: 'srv' } } } as never;
+      const quickManaged = { isolateMcps: false, servers: { custom: { command: 'srv' } } } as never;
       const facts: SpawnFacts = {};
 
       await spawnPtyAgent(
@@ -527,8 +534,18 @@ describe('agent-terminal-start (spawnPtyAgent)', () => {
       expect(facts2.hooksEnabled).toBe(false);
     });
 
-    it('reports managed terminal MCP missing env problems unless commandPrefix is set, and never fails start on check error', async () => {
+    it('writes the exact managed Claude MCP file before the isolated CLI starts', async () => {
+      const provider = makeProvider();
       mocks.getDurableConfig.mockResolvedValue({ id: 'agent-1', managed: true } as unknown as DurableAgentConfig);
+      await spawnPtyAgent(makeParams(), provider, undefined);
+      expect(mocks.writeStrictClaudeMcpConfig).toHaveBeenCalledWith('/repo/worktree/.mcp.json', 'agent-1', 4567, { fs: { command: 'node' } });
+      expect(mocks.writeStrictClaudeMcpConfig).toHaveBeenCalledBefore(mocks.ptySpawn);
+      expect(mocks.ptySpawn.mock.calls[0][3]).toEqual(['--strict-mcp-config', '--no-chrome', '--mcp-config', '/repo/worktree/.mcp.json', '--model', 'sonnet']);
+      expect(mocks.ptySpawn.mock.calls[0][4]).toHaveProperty('ENABLE_CLAUDEAI_MCP_SERVERS', 'false');
+    });
+
+    it('reports managed terminal MCP missing env problems unless commandPrefix is set, and never fails start on check error', async () => {
+      mocks.getDurableConfig.mockResolvedValue({ id: 'agent-1', managed: true, isolateMcps: false } as unknown as DurableAgentConfig);
       mocks.missingMcpEnv.mockReturnValue([{ server: 'github', missing: ['GITHUB_TOKEN'] }]);
 
       await spawnPtyAgent(makeParams(), makeProvider(), undefined);

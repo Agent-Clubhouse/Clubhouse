@@ -65,6 +65,14 @@ describe('extractRawRequestPayload', () => {
   });
 });
 
+it.each(SURFACES)('shows MCP isolation opt-out as Off on %s', (_, show, ids) => {
+  show({ toolName: 'create_managed_agent', argumentsText: JSON.stringify({ settings: { isolateMcps: false, model: 'opus' } }) });
+  const fields = within(screen.getByTestId(ids.fields));
+  expect(fields.getByText('Isolate MCPs')).toBeInTheDocument();
+  expect(fields.getByText('Off')).toBeInTheDocument();
+  expect(fields.getByText('Model: opus')).toBeInTheDocument();
+});
+
 describe('structured fields', () => {
   it.each([['projectPath', 'Project path'], ['project_path', 'Project path'], ['twoWay', 'Two way'], ['remoteURL', 'Remote URL'], ['templateId', 'Template ID'], ['mcps', 'MCPs'], ['', '(unnamed)']])('labels %s as %s', (key, label) => {
     expect(humanizeKey(key)).toBe(label);

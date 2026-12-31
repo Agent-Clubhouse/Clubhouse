@@ -73,7 +73,7 @@ function stillWanted(missed: MissedChange, entry: MissedPush, { next, nameOf, la
   const value = missed.key === 'plugins' ? next.setup.plugins ?? [] : flattenSettings(next.settings)[missed.key];
   if (JSON.stringify(value ?? null) !== JSON.stringify(missed.value)) return null;
   const grant = missed.key.startsWith('grants.') ? grantByKey(next.settings, missed.key) ?? grantByKey({ grants: entry.grants }, missed.key) : undefined;
-  return { kind: 'setting', key: missed.key, from: missed.from, to: missed.key === 'plugins' ? JSON.stringify(value) : label(missed.key, value), ...(grant && { label: grantChangeLabel(grant) }) };
+  return { kind: 'setting', key: missed.key, from: missed.from, to: missed.key === 'plugins' ? JSON.stringify(value) : label(missed.key, value), ...(grant && { label: grantChangeLabel(grant) }), ...(missed.key === 'isolateMcps' && { label: 'Isolate MCPs' }) };
 }
 
 function missedFrom(applicable: ManagedTemplateChange[], before: ManagedTemplateSettings, next: ManagedTemplateSettings): AgentPush['missed'] {
@@ -113,7 +113,7 @@ export function diffTemplates(
   for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
     if (JSON.stringify(a[key]) === JSON.stringify(b[key])) continue;
     const grant = key.startsWith('grants.') ? grantByKey(next.settings, key) ?? grantByKey(current.settings, key) : undefined;
-    changes.push({ kind: 'setting', key, from: label(key, a[key]), to: label(key, b[key]), ...(grant && { label: grantChangeLabel(grant) }) });
+    changes.push({ kind: 'setting', key, from: label(key, a[key]), to: label(key, b[key]), ...(grant && { label: grantChangeLabel(grant) }), ...(key === 'isolateMcps' && { label: 'Isolate MCPs', from: a[key] === false ? 'Off' : 'On', to: b[key] === false ? 'Off' : 'On' }) });
   }
   return changes;
 }
@@ -172,6 +172,7 @@ function mergeSetting(out: ManagedTemplateSettings, from: ManagedTemplateSetting
   else if (key === 'approvalPolicy') out.approvalPolicy = from.approvalPolicy ?? null;
   else if (key === 'model') out.model = from.model ?? 'default';
   else if (key === 'access') out.access = withAccess(from, getPermissionMode()).access ?? getDefaultAccess();
+  else if (key === 'isolateMcps') out.isolateMcps = from.isolateMcps !== false;
   else if (key === 'idleSleep') out.idleSleep = from.idleSleep ?? null;
   else if (key === 'helperTemplateId') out.helperTemplateId = from.helperTemplateId ?? null;
   else if (key === 'orchestrator' && from.orchestrator) out.orchestrator = from.orchestrator;

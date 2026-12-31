@@ -76,9 +76,9 @@ describe('sync-builtin-text', () => {
     expect(manifest.templates).toEqual([
       expect.objectContaining({
         id: 'builtin-template-orchestrator', blocks: ['builtin-block-identity', 'builtin-block-orchestrator'],
-        settings: { model: 'opus', access: 'full_access', orchestration: { orchestrate: true, maxHelpers: 5, autoHelpers: true, connectToDispatcher: true } },
+        settings: { isolateMcps: true, model: 'opus', access: 'full_access', orchestration: { orchestrate: true, maxHelpers: 5, autoHelpers: true, connectToDispatcher: true } },
       }),
-      expect.objectContaining({ id: 'builtin-template-group', blocks: ['builtin-block-identity', 'builtin-block-group-projects'], settings: {} }),
+      expect.objectContaining({ id: 'builtin-template-group', blocks: ['builtin-block-identity', 'builtin-block-group-projects'], settings: { isolateMcps: true } }),
       expect.objectContaining({ id: 'builtin-template-old-reviews', retired: true }),
     ]);
     expect(readFileSync(path.join(textDir, 'identity.md'), 'utf8')).toBe('You are @@AgentName, an agent working in Clubhouse.\n');
@@ -108,7 +108,7 @@ describe('sync-builtin-text', () => {
       'block builtin-block-orchestrator: description "builtin-block-orchestrator description" -> "Leads."',
       'orchestrator.md: text differs',
       expect.stringMatching(/^template builtin-template-group: blocks /),
-      'template builtin-template-group: settings {} -> {"orchestration":{"maxHelpers":2}}',
+      'template builtin-template-group: settings {"isolateMcps":true} -> {"isolateMcps":true,"orchestration":{"maxHelpers":2}}',
     ]));
     expect(readFileSync(path.join(textDir, 'manifest.json'), 'utf8')).toBe(before);
   });
@@ -168,12 +168,20 @@ describe('sync-builtin-text', () => {
     const manifest = JSON.parse(readFileSync(path.join(textDir, 'manifest.json'), 'utf8'));
     const settingsOf = (id: string) => manifest.templates.find((t: { id: string }) => t.id === id).settings;
     // A level wins; no legacy flag is written.
-    expect(settingsOf('builtin-template-group')).toEqual({ access: 'auto_edit' });
-    expect(settingsOf('builtin-template-off')).toEqual({ access: 'ask' });
+    expect(settingsOf('builtin-template-group')).toEqual({ isolateMcps: true, access: 'auto_edit' });
+    expect(settingsOf('builtin-template-off')).toEqual({ isolateMcps: true, access: 'ask' });
     expect(settingsOf('builtin-template-orchestrator')).toMatchObject({ access: 'full_access' });
     expect(settingsOf('builtin-template-orchestrator')).not.toHaveProperty('freeAgentMode');
     writeDoc('templates', template('builtin-template-off', ['builtin-block-identity'], { settings: { access: 'everything' } }));
     expect(syncBuiltinText(exportDir, { textDir }).problems).toContain('template builtin-template-off: setting "access" has a bad value "everything"');
+  });
+
+  it('refuses a built-in export that disables MCP isolation', async () => {
+    const { syncBuiltinText } = await import('./sync-builtin-text.mjs');
+    writeDoc('templates', template('builtin-template-group', ['builtin-block-identity'], { settings: { isolateMcps: false } }));
+    expect(syncBuiltinText(exportDir, { textDir, write: true })).toMatchObject({
+      written: false, problems: expect.arrayContaining(['template builtin-template-group: built-in templates must isolate MCPs']),
+    });
   });
 
   it('writes each skill\'s SKILL.md as it is, and takes template skills from the export (#2902)', async () => {

@@ -148,6 +148,7 @@
         "builtin-block-orchestrator"
       ],
       "settings": {
+        "isolateMcps": true,
         "access": "full_access",
         "orchestration": {
           "orchestrate": true,
@@ -168,6 +169,7 @@
         "builtin-block-group-projects"
       ],
       "settings": {
+        "isolateMcps": true,
         "orchestration": {
           "orchestrate": false,
           "maxHelpers": 3,
@@ -192,7 +194,9 @@
         "builtin-skill-validate",
         "builtin-skill-post-result-pr"
       ],
-      "settings": {}
+      "settings": {
+        "isolateMcps": true
+      }
     },
     {
       "id": "builtin-template-qa-group-project",
@@ -211,7 +215,9 @@
         "builtin-skill-validate",
         "builtin-skill-post-result-board"
       ],
-      "settings": {}
+      "settings": {
+        "isolateMcps": true
+      }
     },
     {
       "id": "builtin-template-developer-full-merge",
@@ -230,7 +236,9 @@
         "builtin-skill-lint",
         "builtin-skill-validate"
       ],
-      "settings": {}
+      "settings": {
+        "isolateMcps": true
+      }
     },
     {
       "id": "builtin-template-developer-no-merge",
@@ -248,7 +256,9 @@
         "builtin-skill-lint",
         "builtin-skill-validate"
       ],
-      "settings": {}
+      "settings": {
+        "isolateMcps": true
+      }
     },
     {
       "id": "builtin-template-product-owner",
@@ -259,7 +269,9 @@
         "builtin-block-clubhouse-basics",
         "builtin-block-product-owner"
       ],
-      "settings": {}
+      "settings": {
+        "isolateMcps": true
+      }
     },
     {
       "id": "builtin-template-researcher",
@@ -270,7 +282,9 @@
         "builtin-block-clubhouse-basics",
         "builtin-block-researcher"
       ],
-      "settings": {}
+      "settings": {
+        "isolateMcps": true
+      }
     },
     {
       "id": "builtin-template-helper",
@@ -281,7 +295,9 @@
         "builtin-block-clubhouse-basics",
         "builtin-block-helper"
       ],
-      "settings": {}
+      "settings": {
+        "isolateMcps": true
+      }
     },
     {
       "id": "builtin-template-developer-helper",
@@ -299,7 +315,9 @@
         "builtin-skill-lint",
         "builtin-skill-validate"
       ],
-      "settings": {}
+      "settings": {
+        "isolateMcps": true
+      }
     },
     {
       "id": "builtin-template-research-helper",
@@ -311,7 +329,9 @@
         "builtin-block-helper",
         "builtin-block-researcher"
       ],
-      "settings": {}
+      "settings": {
+        "isolateMcps": true
+      }
     },
     {
       "id": "builtin-template-qa-helper",
@@ -330,7 +350,9 @@
         "builtin-skill-validate",
         "builtin-skill-post-result-parent"
       ],
-      "settings": {}
+      "settings": {
+        "isolateMcps": true
+      }
     }
   ]
 }

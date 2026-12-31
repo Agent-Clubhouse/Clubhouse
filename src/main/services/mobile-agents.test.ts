@@ -552,6 +552,18 @@ describe('agent details', () => {
 describe('agent.update', () => {
   const live = { live: undefined, assertAuthorized: allow };
 
+  it('saves MCP isolation for the next start of a running managed agent', async () => {
+    const config = agent({ managed: { version: 1, blocks: [], skills: [], mcps: [] } });
+    expect((await buildAgentSettings(project, config, 'running')).settings.isolateMcps).toEqual({ value: true, editable: 'always' });
+    vi.mocked(agentConfig.getDurableConfig).mockResolvedValueOnce({ ...config, isolateMcps: false });
+    const updated = await updateMobileAgent(project, config, { agentId: config.id, isolateMcps: false }, { ...live, live: 'running' });
+    expect(agentConfig.updateDurableConfig).toHaveBeenCalledExactlyOnceWith(project.path, config.id, { isolateMcps: false });
+    expect(updated.settings.isolateMcps).toEqual({ value: false, editable: 'always' });
+    await expect(updateMobileAgent(project, agent(), { agentId: config.id, isolateMcps: false }, live))
+      .rejects.toMatchObject({ code: 'managed_agent_required' });
+    expect(agentConfig.updateDurableConfig).toHaveBeenCalledTimes(1);
+  });
+
   it('saves spawn settings through updateDurableConfig and identity through updateDurable', async () => {
     vi.mocked(agentConfig.getDurableConfig).mockResolvedValueOnce(agent({ name: 'calm-otter', model: 'opus', idleSleep: 'never' }));
     const result = await updateMobileAgent(project, agent(), { agentId: 'durable_1', name: ' calm-otter ', color: 'rose', emoji: '🦦',

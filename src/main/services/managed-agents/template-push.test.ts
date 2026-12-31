@@ -24,6 +24,14 @@ function plan(current: Edited, next: Edited, to: DurableAgentConfig, missed: Mis
 const keys = (changes: ManagedTemplateChange[]) => changes.map((c) => c.kind === 'setting' ? c.key : c.kind === 'order' ? 'order' : `${c.kind} ${c.id}`);
 
 describe('planAgentPush', () => {
+  it('previews opt-out as On to Off and restores the default when the opt-out is removed', () => {
+    expect(diffTemplates(template(), template({ isolateMcps: true }), id => id, label)).toEqual([]);
+    const disable = plan(template(), template({ isolateMcps: false }), agent());
+    expect(disable.applicable).toEqual([{ kind: 'setting', key: 'isolateMcps', label: 'Isolate MCPs', from: 'On', to: 'Off' }]);
+    expect(disable.settings).toEqual({ isolateMcps: false });
+    expect(plan(template({ isolateMcps: false }), template(), agent({ isolateMcps: false })).settings).toEqual({ isolateMcps: true });
+  });
+
   it('compares the template layer on push and carries the personal choice when saving a copy', () => {
     const grant = { action: 'agent.read', target: { kind: 'connected' }, mode: 'allow' } as const;
     const saved = vi.mocked(getAgentGrantChanges).mockImplementation(id => id === 'one' ? {

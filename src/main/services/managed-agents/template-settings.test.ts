@@ -333,6 +333,7 @@ describe('flattenSettings, grantByKey, and grantChangeLabel', () => {
     });
 
     expect(flat).toEqual({
+      isolateMcps: true,
       sandbox: 'workspace-write',
       approvalPolicy: 'on-request',
       orchestrator: 'codex-cli',
@@ -361,8 +362,7 @@ describe('flattenSettings, grantByKey, and grantChangeLabel', () => {
       idleSleep: null,
       helperTemplateId: '',
     });
-    expect(flat).toStrictEqual({});
-    expect(Object.keys(flat)).toEqual([]);
+    expect(flat).toStrictEqual({ isolateMcps: true });
   });
 
   it('formats grantChangeLabel for known actions and falls back to raw action name', () => {
@@ -418,4 +418,11 @@ describe('settingLabel and labelerFor', () => {
     expect(label('grants.agent.read@connected', null)).toBe('default');
     expect(label('grants.agent.read@connected', undefined)).toBe('default');
   });
+});
+
+it('keeps explicit isolation opt-outs through template validation and agent copies', () => {
+  expect(checkTemplateSettings({ isolateMcps: false })).toEqual({ isolateMcps: false });
+  expect(() => checkTemplateSettings({ isolateMcps: 'false' })).toThrow('Isolate MCPs must be true or false');
+  const agent = { ...baseAgent(), managed: { version: 1 as const, blocks: [], skills: [], mcps: [] }, isolateMcps: false };
+  expect(settingsOf(agent, undefined, [])).toHaveProperty('isolateMcps', false);
 });

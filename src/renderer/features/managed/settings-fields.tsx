@@ -5,8 +5,11 @@
  * in its own rows and saves them its own way. Each edits an ordinary agent
  * setting, stored where it always is.
  */
-import { isListed } from '../../../shared/managed-agents-types';
+import { useId, type ReactNode } from 'react';
+import { ANTIGRAVITY_MCP_ISOLATION_NOTE, isListed } from '../../../shared/managed-agents-types';
 import { AGENT_IDLE_SLEEP_MINUTES, formatIdleMinutes, normalizeIdleSleep, resolveIdleSleep, type AgentIdleSleep } from '../../../shared/idle-sleep';
+import { Toggle } from '../../components/Toggle';
+import { Field } from '../agents/agentSettingsUi';
 import { useReadFor } from '../../hooks/useRead';
 import { effortWord } from '../agents/chat/effort-word';
 import { useAppIdleMinutes } from '../agents/details/AutoSleepRow';
@@ -28,6 +31,28 @@ export function useModelEfforts(cli: string | undefined, projectPath?: string): 
     },
     loading: !!cli && !levels,
   };
+}
+
+export function IsolateMcpsField({ value, onChange, disabled, busy, error }: {
+  value?: boolean;
+  onChange: (value: boolean) => void;
+  disabled?: boolean;
+  busy?: boolean;
+  error?: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <Field label="Isolate MCPs" htmlFor={id} testId="isolate-mcps-field" help={
+      <>
+        {error && <span className="block text-ctp-error">{error}</span>}
+        <span className="block">Block user and project MCPs and personal connectors such as Quicken, Wallet, Microsoft 365 (Outlook and SharePoint), Thumbtack, Uber Eats, Redfin, Seats.aero, Agora, and browser or computer use. Clubhouse and attached MCPs stay available.</span>
+        <span className="block mt-1">Isolation also blocks ambient dev MCPs such as Claude Docs, Playwright and Azure DevOps. Claude keeps regular plugins such as swift-lsp. Codex disables plugins, including Documents, PDF, Spreadsheets and Node REPL. Attach dev MCPs explicitly, or turn isolation off to use the CLI's own tools.</span>
+        <span className="block mt-1">Applies the next time the agent starts. {ANTIGRAVITY_MCP_ISOLATION_NOTE}</span>
+      </>
+    }>
+      <Toggle id={id} aria-label="Isolate MCPs" checked={value !== false} disabled={disabled} busy={busy} onChange={onChange} />
+    </Field>
+  );
 }
 
 /** The Effort row's note: what the list offers for this model. */

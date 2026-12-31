@@ -1,3 +1,4 @@
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 /**
  * The app's managed-agents service (#2819) with real dependencies, plus what
  * running agents need: which setup each session started with, whether it has
@@ -199,9 +200,10 @@ export async function quickLaunchFor(
 ): Promise<QuickManagedLaunch> {
   const { getCurrentBranch } = await import('../git-service');
   const branch = await getCurrentBranch(cwd).catch((): null => null);
+  const carriesServers = !!provider.buildMcpArgs || providerDescriptor(provider.id)?.mcpIsolation === 'strict_config';
   const launch = await quickManagedLaunch({
     service: managedAgents(), projectPath, cwd, agentId, agentName: template.agentName, templateId: template.id, branch,
-    addParts: template.addParts, removeParts: template.removeParts, mcpLaunchFlags: !!provider.buildMcpArgs,
+    addParts: template.addParts, removeParts: template.removeParts, mcpLaunchFlags: carriesServers,
   });
   if (launch.changes.added.length > 0 || launch.changes.removed.length > 0) {
     // Ids only: what this one launch changed from its template (#2928). Nothing is saved.
@@ -209,13 +211,13 @@ export async function quickLaunchFor(
       meta: { agentId, templateId: template.id, added: launch.changes.added, removed: launch.changes.removed },
     });
   }
-  const serversLeftOut = provider.buildMcpArgs ? 0 : Object.keys(launch.servers).length;
+  const serversLeftOut = carriesServers ? 0 : Object.keys(launch.servers).length;
   if (launch.skippedSkills > 0 || serversLeftOut > 0 || launch.missing > 0) {
     appLog('core:managed', 'warn', 'Quick agent template: some parts were not delivered', {
       meta: { agentId, templateId: template.id, skills: launch.skippedSkills, mcpServers: serversLeftOut, missing: launch.missing, orchestrator: provider.id },
     });
   }
-  return provider.buildMcpArgs ? launch : { ...launch, servers: {} };
+  return carriesServers ? launch : { ...launch, servers: {} };
 }
 
 export async function managedMcpServersFor(agent: DurableAgentConfig): Promise<Record<string, McpServerDef>> {
@@ -279,6 +281,7 @@ async function statusForSnapshot(agent: DurableAgentConfig | null, agentId: stri
     if ((was.contextWindow ?? null) !== (is.contextWindow ?? null)) changes.push('Context changed');
     if (was.effort !== is.effort) changes.push('The effort changed');
     if (was.access !== is.access || was.freeAgentMode !== is.freeAgentMode) changes.push('Access changed');
+    if (was.isolateMcps !== is.isolateMcps) changes.push('Isolate MCPs changed');
     if (was.sandbox !== is.sandbox) changes.push('Sandbox changed');
     if (was.approvalPolicy !== is.approvalPolicy) changes.push('Approval policy changed');
   }
@@ -317,6 +320,7 @@ export async function readManagedStatusForDisplay(agent: DurableAgentConfig, opt
       ...(setupMetadata && { setupMetadata: structuredClone(setupMetadata) }),
       ...(agent.managed && { libraryEvidence: { source: 'committed-index' as const, revisionPayloadsVerified: false as const } }) };
   } catch (error) {
+    // telemetry-exempt: the display read reports the bounded unavailability reason.
     return { state: 'unavailable', reason: error instanceof Error && error.message === 'Managed display library metadata changed while reading.' ? 'changed' : error instanceof Error && [ 'Managed display setup exceeds the part limit.', 'Managed display delivery metadata exceeds the read limit.' ].includes(error.message) ? 'limit' : 'unreadable', inputs };
   }
 }

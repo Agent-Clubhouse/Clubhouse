@@ -28,6 +28,7 @@ export interface ClaudeTransportOptions {
   autocompact?: string;
   /** MCP servers by name, in Claude's `mcpServers` config shape (stdio / sse / http). */
   mcpServers?: Record<string, Record<string, unknown>>;
+  strictMcpConfig?: boolean;
   /** Resume this native session id. */
   resume?: string;
   /** Appended to Claude Code's own system prompt (the TUI's default prompt is kept). */

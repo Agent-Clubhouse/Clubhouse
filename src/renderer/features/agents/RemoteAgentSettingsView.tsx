@@ -16,6 +16,7 @@ import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
 import { Field, inputClass, PageTitle, SectionHeading, selectClass } from './agentSettingsUi';
 import { RemoteAgentHelperTemplate } from './RemoteAgentHelperTemplate';
+import { IsolateMcpsField } from '../managed/settings-fields';
 import { ExecutionPolicyFields } from './ExecutionPolicyFields';
 import { SANDBOX_MODES, APPROVAL_POLICIES, type AgentSandbox, type AgentApprovalPolicy } from '../../../shared/execution-policy';
 import type { MobileExecutionPolicyCapability } from '../../../shared/mobile-control';
@@ -33,7 +34,7 @@ import { isRecord } from '../../../shared/records';
 import { errorText } from '../../../shared/error-text';
 
 type Editable = 'always' | 'sleeping' | 'never';
-type Setting = { value: string | number | null; editable: Editable; resolved?: string; choices?: Array<{ id: string; label: string }> };
+type Setting = { value: string | number | boolean | null; editable: Editable; resolved?: string; choices?: Array<{ id: string; label: string }> };
 const helperKeys = ['orchestrate', 'access', 'control', 'maxHelpers', 'crossProjectHelpers', 'connectToDispatcher', 'autoHelpers'] as const;
 type HelperValue = string | number | boolean | null;
 type Helpers = Record<typeof helperKeys[number], HelperValue> & { maxHelpersCap: number; controls: string[]; accessLevels: string[]; sources?: Record<string, string> };
@@ -42,7 +43,7 @@ type Settings = { epoch?: string; executionPolicy?: MobileExecutionPolicyCapabil
 type Preview = { compatibility?: ManagedCompatibilityReceipt; carryOver?: ManagedPluginCarryOverDiff; agentId: string; provider: string; expectedState: string; canSave: boolean; blocked: string | null; settingsReset: string[]; nextStart: string };
 const keys = ['name', 'color', 'emoji', 'model', 'runtime', 'access', 'idleSleep', 'contextWindow'] as const;
 const policyKeys = ['sandbox', 'approvalPolicy'] as const;
-type Draft = Partial<Record<typeof keys[number] | typeof policyKeys[number], string>>;
+type Draft = Partial<Record<typeof keys[number] | typeof policyKeys[number] | 'isolateMcps', string>>;
 const labels: Record<typeof keys[number], string> = { name: 'Name', color: 'Color', emoji: 'Emoji', model: 'Model', runtime: 'View on next wake', access: 'Access on next wake', idleSleep: 'Auto-sleep', contextWindow: 'Context on next wake' };
 function settingsFrom(value: unknown, agentId: string, projectId?: string): Settings {
   if (!isRecord(value) || value.agentId !== agentId || typeof value.sleeping !== 'boolean' || !isRecord(value.settings)) throw new Error('The host did not return editable settings for this agent.');
@@ -80,9 +81,16 @@ function settingsFrom(value: unknown, agentId: string, projectId?: string): Sett
       || !Array.isArray(policy.accessLevels) || !policy.accessLevels.every((choice) => typeof choice === 'string')) throw new Error('The host helper policy is incomplete. No defaults have been substituted.');
     orchestration = policy as unknown as Helpers;
   }
+  const isolation = value.settings.isolateMcps;
+  if (isolation !== undefined) {
+    if (!isRecord(isolation) || typeof isolation.value !== 'boolean' || !['always', 'never', 'sleeping'].includes(String(isolation.editable))) {
+      throw new Error('The host MCP isolation setting could not be read.');
+    }
+    settings.isolateMcps = isolation as Setting;
+  }
   return { agentId, sleeping: value.sleeping, settings, orchestration, ...(executionPolicy && { executionPolicy, epoch: value.epoch as string }) };
 }
-const draftFrom = (value: Settings): Draft => Object.fromEntries([...keys, ...(value.executionPolicy ? policyKeys : [])].map((key) => [key, String(value.settings[key].value ?? '')]));
+const draftFrom = (value: Settings): Draft => Object.fromEntries([...keys, ...(value.executionPolicy ? policyKeys : []), ...(value.settings.isolateMcps ? ['isolateMcps'] : [])].map((key) => [key, String(value.settings[key].value ?? '')]));
 const helpersFrom = (value: Settings): HelperDraft => value.orchestration ? Object.fromEntries(helperKeys.map((key) => [key, value.orchestration![key]])) : {};
 
 /** Host values and host commands only. Never mount local filesystem/configuration hooks. */
@@ -124,7 +132,7 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
     return () => { generation.current++; };
   }, [satelliteId, agentId, projectId, retry, humanLifetime]);
   const editable = (key: string) => !!baseline && (baseline.settings[key].editable === 'always' || baseline.settings[key].editable === 'sleeping' && baseline.sleeping);
-  const dirty = !!baseline && ([...keys, ...(baseline.executionPolicy ? policyKeys : [])].some((key) => draft[key] !== String(baseline.settings[key].value ?? '')) || !!baseline.orchestration && helperKeys.some((key) => helperDraft[key] !== baseline.orchestration![key]));
+  const dirty = !!baseline && ([...keys, ...(baseline.executionPolicy ? policyKeys : []), ...(baseline.settings.isolateMcps ? ['isolateMcps' as const] : [])].some((key) => draft[key] !== String(baseline.settings[key].value ?? '')) || !!baseline.orchestration && helperKeys.some((key) => helperDraft[key] !== baseline.orchestration![key]));
   const providerDirty = !!baseline && provider !== (baseline.settings.orchestrator.resolved || String(baseline.settings.orchestrator.value || ''));
   const setDirtyPages = useAgentSettingsPages((state) => state.setDirtyPages);
   const pendingLeave = useAgentSettingsPages((state) => state.pendingLeave);
@@ -141,6 +149,7 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
     try {
       await work(live);
     } catch (reason) {
+      // telemetry-exempt: the draft stays open with the host failure shown in the settings view.
       if (live()) setError(`${errorText(reason)} ${failedHint}`);
     } finally {
       if (live()) setBusy(false);
@@ -158,6 +167,9 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
         if (!editable(key) || draft[key] === String(baseline.settings[key].value ?? '')) continue;
         const raw = draft[key] ?? '';
         update[key] = (['emoji', 'contextWindow', ...policyKeys] as readonly string[]).includes(key) && raw === '' ? null : key === 'idleSleep' && /^\d+$/.test(raw) ? Number(raw) : raw;
+      }
+      if (baseline.settings.isolateMcps && editable('isolateMcps') && draft.isolateMcps !== String(baseline.settings.isolateMcps.value)) {
+        update.isolateMcps = draft.isolateMcps === 'true';
       }
       const policy: Record<string, HelperValue> = {};
       if (baseline.orchestration) for (const key of helperKeys) if (helperDraft[key] !== baseline.orchestration[key]) policy[key] = helperDraft[key]!;
@@ -182,7 +194,7 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
       await remoteCommand(satelliteId, update);
       if (!live()) return;
       const saved = await readBack();
-      for (const key of [...keys, ...policyKeys]) if (key in update && saved.settings[key].value !== update[key]) throw new Error('The host readback differs from the requested settings.');
+      for (const key of [...keys, ...policyKeys, 'isolateMcps']) if (key in update && saved.settings[key].value !== update[key]) throw new Error('The host readback differs from the requested settings.');
       for (const [key, value] of Object.entries(policy)) if (saved.orchestration?.[key as keyof HelperDraft] !== value) throw new Error('The host helper policy readback differs from the requested settings.');
       if (live()) showSaved(saved, `Saved on ${host}. Values below were read back from that computer.`);
     }, 'Your draft is still here. Check the host before retrying if the connection was interrupted.');
@@ -240,6 +252,8 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
             : <input id={`remote-setting-${key}`} className={inputClass} value={draft[key]} disabled={disabled} onChange={(event) => setDraft((value) => ({ ...value, [key]: event.target.value }))} />}
         </Field>;
       })}
+      {baseline.settings.isolateMcps && <IsolateMcpsField value={draft.isolateMcps !== 'false'} disabled={sharedBusy || !editable('isolateMcps')}
+        onChange={(isolateMcps) => setDraft((value) => ({ ...value, isolateMcps: String(isolateMcps) }))} />}
       {baseline.executionPolicy && <>
         <SectionHeading title="Execution policy" sub="Independent saved overrides; apply on the next start." />
         <ExecutionPolicyFields value={{ sandbox: (draft.sandbox || null) as AgentSandbox | null, approvalPolicy: (draft.approvalPolicy || null) as AgentApprovalPolicy | null }}

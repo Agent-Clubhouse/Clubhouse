@@ -1,3 +1,4 @@
+import type { ChatDriverProbeOptions } from '../../../shared/chat/runtime';
 import { withTimeout, settleWithin } from '../../services/timing';
 import { tel } from '../../telemetry/facade';
 import { randomUUID } from 'crypto';
@@ -1563,6 +1564,7 @@ export function claudeTransportOptions(opts: ChatDriverStartOptions, log?: Claud
     appendSystemPrompt: opts.systemPrompt,
     resume: opts.resumeNativeSessionId,
     mcpServers: opts.mcpServers as ClaudeTransportOptions['mcpServers'],
+    ...(opts.claudeStrictMcpConfig && { strictMcpConfig: true }),
     // Allow rules, which Auto mode's classifier doesn't second-guess (#3578).
     ...(allowedTools.length > 0 && { allowedTools }),
     log,
@@ -1590,11 +1592,12 @@ export class ClaudeChatDriver implements ChatDriver {
    * it, the version comes from `claude --version` (cached per install), so
    * the version policy still applies.
    */
-  async probe(binaryPath: string, env?: Record<string, string>, opts?: { commandPrefix?: string }): Promise<ChatDriverProbe> {
+  async probe(binaryPath: string, env?: Record<string, string>, opts?: ChatDriverProbeOptions): Promise<ChatDriverProbe> {
     const capabilities = claudeCapabilities('ask');
     const transport = this.createTransport({
       binary: binaryPath,
-      cwd: os.homedir(),
+      cwd: opts?.isolation?.cwd ?? os.homedir(),
+      ...(opts?.isolation?.claudeStrictMcpConfig && { strictMcpConfig: true, mcpServers: {} }),
       env,
       commandPrefix: opts?.commandPrefix,
       permissionMode: 'default',

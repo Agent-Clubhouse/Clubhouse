@@ -11,6 +11,7 @@ const SETTING_NAMES: Record<string, string> = {
   effort: 'Effort',
   contextWindow: 'Context',
   access: 'Access',
+  isolateMcps: 'Isolate MCPs',
   idleSleep: 'Auto-sleep',
   helperTemplateId: 'Helper template',
   'orchestration.orchestrate': 'Orchestration',

@@ -11,7 +11,7 @@ export const isAnyAgentsSettings = openRecord({
   model: display,
   /** The host's next-start runtime; live runtime comes from chat/snapshot evidence. */
   runtime: oneOf('chat', 'terminal'),
-  access: display, executionPolicy: display, autoSleep: nullable(display), context: nullable(display),
+  access: display, executionPolicy: display, isolateMcps: optional(isBoolean), autoSleep: nullable(display), context: nullable(display),
   setup: openRecord({
     state: oneOf('ok', 'error'), managed: isBoolean, template: nullable(display), instructions: display, skills: names, mcps: names,
     updatedBy: optional(display), updatedAt: optional(display), waiting: optional(isBoolean),

@@ -409,6 +409,12 @@ export interface ManagedPart extends ManagedPartSummary {
   content: ManagedPartContent;
 }
 
+export const ANTIGRAVITY_MCP_ISOLATION_NOTE = 'Antigravity CLI 1.6.7 loads user and workspace MCPs even when Isolate MCPs is on. It offers no verified session flag that preserves sign-in and isolates those MCPs.';
+
+export function effectiveIsolateMcps(agent: { managed?: unknown; isolateMcps?: boolean } | null | undefined): boolean {
+  return Boolean(agent?.managed) && agent?.isolateMcps !== false;
+}
+
 /**
  * Settings a template carries besides its parts. Unset means "leave as the
  * person chose". Each is an ordinary agent setting, stored where it always is.
@@ -417,6 +423,8 @@ export interface ManagedPart extends ManagedPartSummary {
  * Saved templates never keep a `null`.
  */
 export interface ManagedTemplateSettings {
+  /** Isolate MCPs by default. False allows the CLI's own MCPs and connectors. */
+  isolateMcps?: boolean;
   sandbox?: import('./execution-policy').AgentSandbox | null;
   approvalPolicy?: import('./execution-policy').AgentApprovalPolicy | null;
   orchestrator?: OrchestratorId;

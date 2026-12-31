@@ -56,6 +56,14 @@ Clubhouse keeps a list of the skill folders it wrote, so a later start replaces 
 
 For Claude Code, `CLAUDE.md` files in folders above the agent's folder would also be read. Clubhouse tells Claude Code not to read them, and Preview lists them under **Instruction files above its folder**.
 
+## Isolate MCPs
+
+**Isolate MCPs** is on by default for managed agents and templates. It applies at the next start. Clubhouse and MCP servers you attach to the agent stay available.
+
+Turn it off in the agent's **Settings** or in its template when the agent needs personal or account connectors such as Quicken, Wallet, Outlook, SharePoint, Thumbtack, Uber Eats, Redfin, Seats.aero, Agora, or browser and computer use. With isolation on, attach dev MCPs such as Playwright or Azure DevOps to the managed setup. Claude Code keeps regular plugins such as Swift LSP and skips account MCPs such as Claude Docs. Codex disables plugins, including Documents, PDF, Spreadsheets and Node REPL.
+
+Antigravity CLI 1.6.7 continues to load user and workspace MCPs with isolation on. Its ACP flag for default customizations leaves them active.
+
 ## When you edit a shared part
 
 Saving a part that more than one agent or template uses opens a dialog first. It names each agent that uses the part, with its project and whether it's running, and each template that lists it.

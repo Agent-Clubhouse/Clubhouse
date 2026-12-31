@@ -138,6 +138,7 @@ function settingsArg(args: Record<string, unknown>, keep?: ManagedTemplateSettin
   // Older callers replacing other settings must not silently remove a sandbox.
   // Only an explicit null resets one of these new axes.
   const keptPolicy = {
+    ...(settings.isolateMcps === undefined && keep?.isolateMcps !== undefined && { isolateMcps: keep.isolateMcps }),
     ...(settings.sandbox === undefined && keep?.sandbox != null && { sandbox: keep.sandbox }),
     ...(settings.approvalPolicy === undefined && keep?.approvalPolicy != null && { approvalPolicy: keep.approvalPolicy }),
   };
@@ -846,7 +847,7 @@ export function registerManagedTools(): void {
     });
 
   tool('save_agent_template', { actions: ['template.write'], target: 'library' },
-    'Create a custom template (name required), or edit one by id. Editing an id keeps every field you leave out as saved; settings, when given, replaces the template\'s settings as a whole. Editing changes future agents only; use push_agent_template to apply it to agents made from it. settings: orchestrator, model, effort, contextWindow (an exact CLI/model Context choice id from list_models, null for CLI default; saved for next start, not proof of activation), access (plan, ask, auto_edit, auto or full_access), orchestration {...}, idleSleep (minutes or "never"), helperTemplateId, sandbox (read-only, workspace-write, danger-full-access) and approvalPolicy (untrusted, on-request, never) for Codex. These are independent, apply next start and must be supported on the target host; they never grant Clubhouse permissions. Editing while omitting these two axes preserves their saved overrides; explicit null resets an axis.',
+    'Create a custom template (name required), or edit one by id. Editing an id keeps every field you leave out as saved; settings, when given, replaces the template\'s settings as a whole. Editing changes future agents only; use push_agent_template to apply it to agents made from it. settings: orchestrator, model, effort, contextWindow (an exact CLI/model Context choice id from list_models, null for CLI default; saved for next start, not proof of activation), access (plan, ask, auto_edit, auto or full_access), orchestration {...}, idleSleep (minutes or "never"), helperTemplateId, isolateMcps (boolean, defaults to true; false allows the CLI\'s personal and workspace MCPs on future launches), sandbox (read-only, workspace-write, danger-full-access) and approvalPolicy (untrusted, on-request, never) for Codex. These are independent, apply next start and must be supported on the target host; they never grant Clubhouse permissions. Editing while omitting these two axes preserves their saved overrides; explicit null resets an axis.',
     { id: S, name: S, description: S, blocks: IDS, skills: IDS, mcps: IDS, plugins: PLUGIN_SELECTIONS, settings: OBJ }, [],
     async (callerId, args) => {
       const id = optionalString(args, 'id');
@@ -1010,6 +1011,7 @@ export function registerManagedTools(): void {
         contextWindow: { type: ['string', 'null'], description: 'Exact Context choice id offered by list_models for this CLI/model, e.g. long_context. Validated before creation and saved for first start; no activation claim. Unavailable catalogs refuse the request. Null uses the CLI default.' }, access: { type: 'string', enum: ['plan', 'ask', 'auto_edit', 'auto', 'full_access'] },
         sandbox: { type: 'string', enum: ['read-only', 'workspace-write', 'danger-full-access'], description: 'Explicit Codex sandbox, independent of approval policy. Omit to keep the existing level default. Never changes Clubhouse grants.' },
         approvalPolicy: { type: 'string', enum: ['untrusted', 'on-request', 'never'], description: 'Codex approvals, independent of sandbox. Never ask cannot escalate failures. Target runtime/version must support the choice.' },
+        isolateMcps: { type: 'boolean', description: 'On by default for managed agents. Off allows the CLI to load personal connectors and ambient MCPs next start.' },
         orchestration: OBJ, idleSleep: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', enum: ['never'] }, { type: 'null' }] },
         helperTemplateId: { type: ['string', 'null'] },
       },
@@ -1026,7 +1028,7 @@ export function registerManagedTools(): void {
       checkTemplateSettings(settings);
       const project = await resolveProject(requireString(args, 'project'));
       // From here on the call names the resolved project, so its check, its approval and the new agent stay on that one.
-      const pinnedArgs = { ...args, project: project.path };
+      const pinnedArgs: Record<string, unknown> = { ...args, project: project.path };
       const importId = optionalString(args, 'importId');
       if (importId) {
         const imported = await projectImportService.projectForAgent(callerId, importId);
@@ -1035,6 +1037,7 @@ export function registerManagedTools(): void {
       const hasSetup = ['blocks', 'skills', 'mcps', 'plugins'].some((k) => args[k] !== undefined);
       const plain = optionalBoolean(args, 'managed') === false;
       if (importId && plain) throw new ArgError('Imported-agent creation uses the managed builder so repository setup is not adopted. Choose a managed template or build from scratch.');
+      if (plain && settings?.isolateMcps !== undefined) throw new ArgError('Isolate MCPs applies to managed agents. Leave it out for a plain agent.');
       if (plain && (hasSetup || args.templateId !== undefined)) throw new ArgError('A plain agent has no template or parts. Leave out templateId, blocks, skills, mcps and plugins, or leave out managed: false.');
       const plugins = pluginSelectionsArg(args);
       const input = {
@@ -1052,6 +1055,11 @@ export function registerManagedTools(): void {
       const capGrants = (grants: readonly TemplateGrant[]) => capToHolder(callerId, grants, { elsewhere });
       if (input.templateId) {
         const template = await svc().getTemplate(input.templateId);
+        if (input.settings?.isolateMcps === undefined && template.settings.isolateMcps === false) {
+          // Pin inherited opt-out in the reviewed arguments and in the actual write.
+          input.settings = { ...input.settings, isolateMcps: false };
+          pinnedArgs.settings = { ...settings, isolateMcps: false };
+        }
         if (template.settings.grants?.length) {
           input.settings = { ...(input.settings ?? {}), grants: capGrants(template.settings.grants) };
         }

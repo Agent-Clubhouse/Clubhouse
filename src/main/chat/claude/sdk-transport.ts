@@ -85,7 +85,12 @@ export class ClaudeSdkTransport extends ClaudeTransportBase implements ClaudeTra
       allowDangerouslySkipPermissions: opts.permissionMode === 'bypassPermissions' || undefined,
       model: opts.model,
       effort: opts.effort,
-      ...(opts.autocompact && { extraArgs: { autocompact: opts.autocompact } }),
+      ...((opts.autocompact || opts.strictMcpConfig) && { extraArgs: {
+        ...(opts.autocompact && { autocompact: opts.autocompact }),
+        ...(opts.strictMcpConfig && { 'no-chrome': null }),
+      } }),
+      // Keep the SDK's normal setting sources for non-MCP plugins such as swift-lsp.
+      ...(opts.strictMcpConfig && { strictMcpConfig: true }),
       // Top-level only: the Clubhouse bridge is a stdio server, never an in-process SDK server
       // or one inside an agent definition (SDK 0.3.327 ignores those). Delivery is pinned to the
       // command line: SDK 0.3.333 made 'initialize' the default, which needs Claude Code 2.1.326

@@ -118,6 +118,13 @@ export function injectClubhouseMcp(
   );
 }
 
+/** The one explicit Claude config. Never carry entries forward from the worktree's existing file. */
+export function writeStrictClaudeMcpConfig(file: string, agentId: string, mcpPort: number, servers: Record<string, McpServerDef>): Promise<void> {
+  validateBridgeScript();
+  const mcpServers = { ...servers, clubhouse: bridgeServerDef(mcpPort, agentId) };
+  return withInjectionLock(() => writeMcpConfig(file, JSON.stringify({ mcpServers }, null, 2), 0o600));
+}
+
 async function injectClubhouseMcpImpl(
   cwd: string,
   agentId: string,
@@ -152,13 +159,13 @@ async function injectClubhouseMcpImpl(
   }
 }
 
-async function writeMcpConfig(mcpConfigPath: string, content: string): Promise<void> {
+async function writeMcpConfig(mcpConfigPath: string, content: string, mode?: number): Promise<void> {
   const dir = path.dirname(mcpConfigPath);
   if (!(await pathExists(dir))) {
     assertRemoteManagementAuthority();
     await fsp.mkdir(dir, { recursive: true });
   }
-  await replaceFile(mcpConfigPath, content, undefined, {
+  await replaceFile(mcpConfigPath, content, mode, {
     prepare: async (): Promise<void> => { assertRemoteManagementAuthority(); },
     check: assertRemoteManagementAuthority,
   });
@@ -174,7 +181,7 @@ async function injectTomlMcp(
   try {
     existing = await fsp.readFile(mcpConfigPath, 'utf-8');
   } catch {
-    // File doesn't exist — start fresh
+    // telemetry-exempt: a missing prior worktree config starts with the live bridge.
   }
 
   // Inject the clubhouse MCP server section (replacing any older one, nonce
@@ -199,7 +206,7 @@ async function injectJsonMcp(
     const raw = await fsp.readFile(mcpConfigPath, 'utf-8');
     config = JSON.parse(raw);
   } catch {
-    // File doesn't exist or invalid JSON — start fresh
+    // telemetry-exempt: a missing or invalid prior worktree config starts with the live bridge.
   }
 
   // Ensure mcpServers object exists

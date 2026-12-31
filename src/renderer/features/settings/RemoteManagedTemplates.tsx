@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '../../components/Button';
+import { IsolateMcpsField } from '../managed/settings-fields';
 import { SettingsField, SettingsSection, settingsInput, settingsLabel } from './SettingsLayout';
 import { describeReceipt, refusalCode, ReviewedOperationError, runReviewedOperation } from '../remote/reviewed-operation';
 import { grantKey, normalizeTemplateGrants, type TemplateGrant } from '../../../shared/agent-grant-changes';
@@ -137,6 +138,7 @@ export function ManagedTemplatesField({ host, name }: { host: string; name: stri
       </fieldset>)}
       {(['orchestrator', 'model', 'effort', 'helperTemplateId'] as const).map(key => <label key={key}>{({ orchestrator: 'CLI ID', model: 'Model ID', effort: 'Effort', helperTemplateId: 'Helper template ID' })[key]}<input aria-label={`Template ${key}`} className={settingsInput} disabled={!settings || locked} value={String(settings?.[key] ?? '')} onChange={e => changeSetting(key, e.target.value)} /></label>)}
       {(['access', 'sandbox', 'approvalPolicy'] as const).map(key => <label key={key} className={settingsLabel}>{({ access: 'Access', sandbox: 'Sandbox', approvalPolicy: 'Approval policy' })[key]}<select aria-label={`Template ${key}`} className={settingsInput} disabled={!settings || locked} value={String(settings?.[key] ?? '')} onChange={e => changeSetting(key, e.target.value)}><option value="">Unset in template</option>{(key === 'access' ? ACCESS_LEVELS : key === 'sandbox' ? SANDBOX_MODES : APPROVAL_POLICIES).map(v => <option key={v}>{v}</option>)}</select></label>)}
+      <IsolateMcpsField value={settings?.isolateMcps} disabled={!settings || locked} onChange={(isolateMcps) => changeSettings(JSON.stringify({ ...settings, isolateMcps }, null, 2))} />
       <details><summary>Advanced template settings</summary><label>Settings<textarea aria-label="Advanced host template settings" className={settingsInput} value={settingsText} onChange={e => changeSettings(e.target.value)} /></label><p>Includes auto-sleep, helper orchestration and template permissions. Unset fields can reset an older template setting when pushed; inherited host policies may be broader.</p></details>
       {!settings && <p role="alert">Enter a settings object. Your text has not been discarded.</p>}
       {!source.template && <Button disabled={locked || !valid} onClick={() => { void send('create'); }}>Create host template</Button>}

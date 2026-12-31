@@ -4,6 +4,7 @@ import * as path from 'path';
 import { IPC } from '../../shared/ipc-channels';
 import { redactSpawnArgs } from '../../shared/log-redaction';
 import { providerDescriptor } from '../../shared/providers/descriptors';
+import { effectiveIsolateMcps } from '../../shared/managed-agents-types';
 import { pickFields } from '../../shared/records';
 import type { DurableAgentConfig, LaunchWrapperConfig } from '../../shared/types';
 import { isHookCapable, OrchestratorProvider } from '../orchestrators';
@@ -11,10 +12,11 @@ import { ANTIGRAVITY_BRIDGE_AUTH_DEADLINE_MS, AntigravityMcpConfigError, awaitAu
 import { noteSpawnKind } from '../telemetry/agent-telemetry';
 import { tel, withErrorType } from '../telemetry/facade';
 import type { SpawnFacts } from '../telemetry/spawn-telemetry';
+import { getShellEnvironment } from '../util/shell';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { getDurableConfig } from './agent-config';
 import { assertDispatcherCanStart, helperMcpError, unverifiedPolicyError } from './agent-launch-checks';
-import { agentSpawnEnv, expandHome, mcpLaunchArgs, refuseAntigravityMcpCollisions, wrapLaunch } from './agent-launch-command';
+import { agentSpawnEnv, expandHome, mcpLaunchArgs, quickClaudeMcpConfigPath, refuseAntigravityMcpCollisions, wrapLaunch } from './agent-launch-command';
 import { agentRegistry, untrackAgent } from './agent-registry';
 import { isAgentRunning } from './agent-running';
 import { recordSleep, sleepInfoForExit, takeKillRequest, terminalStartFailure } from './agent-runtime/sleep-reason';
@@ -25,7 +27,7 @@ import { recordBreadcrumb } from './breadcrumbs';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { getCurrentAgentConnection, waitReady as waitMcpBridgeReady } from './clubhouse-mcp/bridge-server';
 import { onAgentMcpConnected } from './clubhouse-mcp/connection-events';
-import { injectClubhouseMcp } from './clubhouse-mcp/injection';
+import { injectClubhouseMcp, writeStrictClaudeMcpConfig } from './clubhouse-mcp/injection';
 import * as configPipeline from './config-pipeline';
 import { captureFederationInputs, prepareFederationInputs } from './dispatcher-federation-context';
 import { activateLocalCausalInput } from './dispatcher-federation-local-work';
@@ -36,6 +38,7 @@ import { assertLaunchesOpen } from './launch-gate';
 import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import type { QuickManagedLaunch } from './managed-agents/delivery';
+import { buildMcpIsolation } from './mcp-isolation';
 import { MobileControlError } from './mobile-control';
 import * as orchestratorSettings from './orchestrator-settings';
 import { noteProviderRecovery } from './provider-recovery';
@@ -113,7 +116,6 @@ export async function spawnPtyAgent(
 
   // Snapshot MCP config before injection so we can restore on exit.
   // The Clubhouse MCP always runs, so every agent gets the bridge.
-  const mcpJsonPath = path.join(params.cwd, provider.conventions.mcpConfigFile || '.mcp.json');
   // Reused below to resolve the project's MCP servers with agent-scoped
   // wildcards applied — fetch it once.
   let durableConfig: Awaited<ReturnType<typeof getDurableConfig>> | undefined;
@@ -127,7 +129,24 @@ export async function spawnPtyAgent(
   // A TOML CLI (Codex) takes the bridge only as launch flags (buildMcpArgs),
   // as in chat. Writing it into .codex/config.toml too only made a folder
   // Codex asks the user to trust (#1728).
+  const isolateMcps = quickManaged?.isolateMcps ?? effectiveIsolateMcps(durableConfig);
+  const explicitClaude = providerDescriptor(provider.id)?.mcpIsolation === 'strict_config' && (isolateMcps || !!quickManaged);
+  const mcpJsonPath = explicitClaude && quickManaged
+    ? quickClaudeMcpConfigPath(params.agentId)
+    : path.join(params.cwd, provider.conventions.mcpConfigFile || '.mcp.json');
   const injectMcpFile = provider.conventions.settingsFormat !== 'toml';
+  const projectServers = quickManaged?.servers ?? (provider.buildMcpArgs || explicitClaude
+    ? await (await import('./agent-mcp-servers')).resolveProjectMcpServers(params.projectPath, durableConfig ?? undefined, (message) => {
+      broadcastToAllWindows(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, params.agentId, message);
+    })
+    : undefined);
+  const isolation = await buildMcpIsolation(provider.id, {
+    isolateMcps,
+    managedServerNames: Object.keys(projectServers ?? {}),
+    env: { ...(isolateMcps ? getShellEnvironment() : {}), ...wrapperConfig?.env },
+    cwd: params.cwd,
+    mcpConfigPath: mcpJsonPath,
+  });
   if (providerDescriptor(provider.id)?.managedMcpMergeModel === 'shared_user_file') {
     await refuseAntigravityMcpCollisions(params.projectPath, durableConfig, quickManaged).catch(async (err) => {
       // Release the hooks snapshot taken above without a cleanup write: nothing was written yet.
@@ -166,11 +185,16 @@ export async function spawnPtyAgent(
     })),
     waitMcpBridgeReady().then((port) => tel.step('clubhouse.mcp.inject', async () => {
       mcpPort = port;
-      if (injectMcpFile) await injectClubhouseMcp(params.cwd, params.agentId, port, provider.conventions);
+      if (explicitClaude) {
+        if (port <= 0) throw new MobileControlError('managed_mcp_unavailable');
+        await writeStrictClaudeMcpConfig(mcpJsonPath, params.agentId, port, projectServers ?? {});
+      } else if (injectMcpFile) {
+        await injectClubhouseMcp(params.cwd, params.agentId, port, provider.conventions);
+      }
       bridgeOffered = port > 0;
     })).catch((err) => {
       // Antigravity refused its config (#3793): launching would run an unintended MCP setup.
-      if (err instanceof AntigravityMcpConfigError) throw err;
+      if (explicitClaude || err instanceof AntigravityMcpConfigError) throw err;
       // A helper without the bridge couldn't report to its parent, so it doesn't start (#2610).
       if (durableConfig?.parentAgentId) throw helperMcpError(err);
       logFailure('core:mcp', 'MCP bridge injection skipped', err, { agentId: params.agentId });
@@ -196,20 +220,9 @@ export async function spawnPtyAgent(
   // template servers in place of the project's (D25).
   const strictManagedMcp = !!(durableConfig?.providerTransition || (params.strictManagedDelivery && durableConfig?.managed));
   if (strictManagedMcp && mcpPort <= 0) throw new MobileControlError('managed_mcp_unavailable');
-  if (provider.buildMcpArgs) {
-    const { resolveProjectMcpServers } = await import('./agent-mcp-servers');
-
-    // Codex and Copilot read MCP only from their own user-level config, so the
-    // project MCP file materialised into the worktree never reaches them.
-    // Launch flags are the only path — hand over the project's servers here
-    // alongside the Clubhouse bridge.
-    const projectServers = quickManaged
-      ? quickManaged.servers
-      : await resolveProjectMcpServers(params.projectPath, durableConfig ?? undefined, (message) => {
-        broadcastToAllWindows(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, params.agentId, message);
-      });
-    args = [...args, ...mcpLaunchArgs(provider, params.agentId, mcpPort, projectServers, strictManagedMcp)];
-  }
+  const mcpConfigArgs = explicitClaude && !isolateMcps ? ['--mcp-config', mcpJsonPath] : [];
+  args = [...isolation.extraArgs, ...mcpConfigArgs, ...args];
+  if (provider.buildMcpArgs) args.push(...mcpLaunchArgs(provider, params.agentId, mcpPort, projectServers, strictManagedMcp));
   if (hookArgs.length > 0) args = [...args, ...hookArgs];
   // trailingArgs (e.g. Codex's bare mission prompt) must come after any
   // dynamically-injected flags above, not before — see SpawnCommandResult.
@@ -240,7 +253,12 @@ export async function spawnPtyAgent(
   // Notices a chat start would have written into its session, such as a blocked resume (#3240).
   for (const notice of takeNextStartNotices(params.agentId)) broadcastToAllWindows(IPC.CHAT.RUNTIME_NOTICE, params.agentId, notice);
 
-  const spawnEnv = agentSpawnEnv({ ...env, ...wrapped.env }, params.agentId, nonce, mcpPort);
+  if (isolation.limitationNote) {
+    broadcastToAllWindows(IPC.CHAT.RUNTIME_NOTICE, params.agentId, {
+      level: 'warn', code: 'mcp_isolation_unavailable', message: isolation.limitationNote,
+    });
+  }
+  const spawnEnv = agentSpawnEnv({ ...env, ...wrapped.env, ...isolation.env }, params.agentId, nonce, mcpPort);
 
   // A managed agent's MCP server whose variables aren't set won't start: say which, by name (D95).
   if (params.kind === 'durable' && durableConfig?.managed) await noteTerminalMcpProblems(params.projectPath, params.agentId, durableConfig, spawnEnv, commandPrefix);

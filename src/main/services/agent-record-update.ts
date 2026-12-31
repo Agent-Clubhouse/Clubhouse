@@ -55,6 +55,9 @@ export function forgetCliState(agent: DurableAgentConfig, previous: Orchestrator
 /** Refuses a value no agent can be saved with. Called before anything changes, so a bad one never half-applies. */
 export function assertValidUpdates(updates: DurableConfigUpdates): void {
   // Each refusal names its field, for the typed result (#5335).
+  if (updates.isolateMcps !== undefined && typeof updates.isolateMcps !== 'boolean') {
+    throw new DurableConfigValidationError('isolateMcps', 'Isolate MCPs must be true or false.');
+  }
   validatingField('sandbox', () => validateExecutionPolicy({ sandbox: updates.sandbox }));
   validatingField('approvalPolicy', () => validateExecutionPolicy({ approvalPolicy: updates.approvalPolicy }));
   if (updates.autoRouting !== undefined && updates.autoRouting !== null) {
@@ -171,6 +174,7 @@ export function applyUpdates(agent: DurableAgentConfig, updates: DurableConfigUp
   if (updates.runtimeMode !== undefined) {
     setOrDrop(agent, 'runtimeMode', (updates.runtimeMode === 'chat' || updates.runtimeMode === 'terminal') && updates.runtimeMode);
   }
+  if (agent.managed && updates.isolateMcps !== undefined) agent.isolateMcps = updates.isolateMcps;
   if (updates.idleSleep !== undefined) {
     const idleSleep = normalizeIdleSleep(updates.idleSleep);
     if (idleSleep === 'inherit') delete agent.idleSleep;

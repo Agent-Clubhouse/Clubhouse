@@ -215,6 +215,7 @@ export async function managedSettingsRows(service: ManagedAgentsService, agent: 
     effort: agent.effort,
     contextWindow: agent.contextWindow,
     access,
+    isolateMcps: agent.isolateMcps,
     ...(agent.sandbox && { sandbox: agent.sandbox }),
     ...(agent.approvalPolicy && { approvalPolicy: agent.approvalPolicy }),
     ...(startsAt !== access && { accessStartsAt: { level: startsAt, runtime: runtime! } }),

@@ -1020,7 +1020,11 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
             const { settings: _settings, helperChanges, ...setup } = managedHelper;
             await managedAgents().saveSetup(target.path, created.id, setup, { helperChanges });
           }
-          if (Object.keys(executionPolicy).length) await agentConfig.updateDurableConfig(target.path, created.id, executionPolicy);
+          const settings = {
+            ...executionPolicy,
+            ...(templateSettings?.isolateMcps !== undefined && { isolateMcps: templateSettings.isolateMcps }),
+          };
+          if (Object.keys(settings).length) await agentConfig.updateDurableConfig(target.path, created.id, settings);
           if (helperGrants.length > 0) await applyTemplateGrants(created.id, helperGrants, undefined, capGrants);
         },
         injectRequired: true,

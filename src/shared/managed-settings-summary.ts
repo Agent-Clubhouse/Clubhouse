@@ -20,6 +20,7 @@ export interface ManagedSettingsSummaryInput extends ExecutionPolicy {
   cliName?: string;
   model?: string;
   effort?: string;
+  isolateMcps?: boolean;
   contextWindow?: string;
   /** Access (#2761). Unset reads as Ask first. */
   access?: AccessLevel;
@@ -51,6 +52,7 @@ export function managedSettingsSummary(input: ManagedSettingsSummaryInput): Mana
     { key: 'access', label: 'Access', value: accessValue(input) },
     ...(input.sandbox ? [{ key: 'sandbox', label: 'Sandbox', value: SANDBOX_LABELS[input.sandbox] }] : []),
     ...(input.approvalPolicy ? [{ key: 'approvalPolicy', label: 'Approval policy', value: APPROVAL_LABELS[input.approvalPolicy] }] : []),
+    { key: 'isolateMcps', label: 'Isolate MCPs', value: input.isolateMcps === false ? 'Off' : 'On' },
     { key: 'orchestration', label: 'Orchestration', value: policy.orchestrate ? 'Can start helpers' : 'Off' },
   ];
   if (policy.orchestrate) {

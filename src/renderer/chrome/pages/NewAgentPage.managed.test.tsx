@@ -225,6 +225,7 @@ describe('NewAgentPage with Clubhouse-managed agents (#2893)', () => {
         orchestrator: 'claude-code',
         model: 'opus',
         access: 'auto',
+        isolateMcps: true,
         orchestration: { orchestrate: true, maxHelpers: 4, access: 'same' },
       },
     }));
@@ -243,6 +244,10 @@ describe('NewAgentPage with Clubhouse-managed agents (#2893)', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Customize Orchestrator' }));
     fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
 
+    const isolation = screen.getByRole('switch', { name: 'Isolate MCPs' });
+    expect(isolation.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(isolation);
+    expect(isolation.getAttribute('aria-checked')).toBe('false');
     const effort = screen.getByLabelText('Effort') as HTMLSelectElement;
     await waitFor(() => expect([...effort.options].map((o) => o.textContent)).toEqual(['CLI default', 'Low', 'Medium', 'High', 'Extra high']));
     fireEvent.change(effort, { target: { value: 'xhigh' } });
@@ -263,6 +268,7 @@ describe('NewAgentPage with Clubhouse-managed agents (#2893)', () => {
         effort: 'xhigh',
         contextWindow: 'long_context',
         access: 'ask',
+        isolateMcps: false,
         orchestration: { orchestrate: true, maxHelpers: 3, access: 'same', autoHelpers: true, control: 'ask-before-start' },
         idleSleep: 'never',
         helperTemplateId: 'custom-release',
@@ -353,7 +359,7 @@ describe('NewAgentPage with Clubhouse-managed agents (#2893)', () => {
     fireEvent.click(screen.getByTestId('new-agent-builder-create'));
     await waitFor(() => expect(create).toHaveBeenCalledWith('/tmp/ch', expect.objectContaining({
       setup: { blocks: ['builtin-block-identity'], skills: [], mcps: ['builtin-mcp-clubhouse'] },
-      settings: { orchestrator: 'claude-code', access: 'ask', orchestration: { orchestrate: false } },
+      settings: { orchestrator: 'claude-code', access: 'ask', isolateMcps: true, orchestration: { orchestrate: false } },
     })));
   });
 

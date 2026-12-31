@@ -1,6 +1,6 @@
 /** What a delivery recorded, and whether a setup has changed since. */
 import {
-  GRANT_GATED_SKILL_IDS, type ManagedNativeInputPreflightReport, type ManagedPluginProjectionSummary, type ManagedRunningSnapshot,
+  effectiveIsolateMcps, GRANT_GATED_SKILL_IDS, type ManagedNativeInputPreflightReport, type ManagedPluginProjectionSummary, type ManagedRunningSnapshot,
 } from '../../../shared/managed-agents-types';
 import type { DurableAgentConfig } from '../../../shared/types';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
@@ -37,6 +37,8 @@ interface LaunchSettings {
   /** Omitted on older receipts; null means this launch captured CLI default. */
   contextWindow?: string | null;
   sandbox?: string;
+  /** Omitted on receipts before launch isolation was available. */
+  isolateMcps?: boolean;
   approvalPolicy?: string;
   model: string | null;
   effort: string | null;
@@ -54,6 +56,7 @@ export function setupFingerprint(agent: DurableAgentConfig, resolved: ResolvedSe
   for (const p of [...resolved.blocks, ...resolved.skills, ...resolved.mcps]) parts[p.id] = { name: p.name, revision: p.revision };
   const order = [...resolved.blocks.map((b) => b.id), '|', ...resolved.skills.map((s) => s.id), '|', ...resolved.mcps.map((m) => m.id)];
   const launch: LaunchSettings = {
+    ...(agent.managed && { isolateMcps: effectiveIsolateMcps(agent) }),
     ...(agent.sandbox && { sandbox: agent.sandbox }),
     ...(agent.approvalPolicy && { approvalPolicy: agent.approvalPolicy }),
     model: agent.model ?? null, effort: agent.effort ?? null,

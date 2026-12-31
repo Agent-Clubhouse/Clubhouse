@@ -795,6 +795,7 @@ describe('previewManagedSetup', () => {
       { key: 'contextWindow', label: 'Context (saved)', value: 'CLI default' },
       // Saved before #2761, with the old mode at its default (skip-all).
       { key: 'access', label: 'Access', value: 'Full access' },
+      { key: 'isolateMcps', label: 'Isolate MCPs', value: 'On' },
       { key: 'orchestration', label: 'Orchestration', value: 'Can start helpers' },
       { key: 'helpers', label: 'Helpers', value: 'Up to 3 at once, Smart routing, no approvals' },
       { key: 'helperTemplate', label: 'Helper template', value: 'Helper' },
@@ -990,7 +991,9 @@ describe('quickLaunchFor (D25)', () => {
       const withFlags = await user(() => quickLaunchFor(project, project, 'q1', { id: template.id, agentName: 'q' }, flags));
       expect(Object.keys(withFlags.servers)).toEqual(['workiq']);
       vi.mocked(appLog).mockClear();
-      const without = await user(() => quickLaunchFor(project, project, 'q2', { id: template.id, agentName: 'q' }, provider()));
+      const claude = await user(() => quickLaunchFor(project, project, 'q2', { id: template.id, agentName: 'q' }, provider()));
+      expect(claude).toMatchObject({ isolateMcps: true, servers: { workiq: { command: 'npx' } } });
+      const without = await user(() => quickLaunchFor(project, project, 'q3', { id: template.id, agentName: 'q' }, { ...provider(), id: 'other-cli' }));
       expect(without.servers).toEqual({});
       expect(appLog).toHaveBeenCalledWith('core:managed', 'warn', expect.stringContaining('not delivered'), expect.objectContaining({ meta: expect.objectContaining({ mcpServers: 1 }) }));
     } finally {

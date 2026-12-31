@@ -388,6 +388,7 @@ export async function buildAgentSettings(
     /** Settings marked `sleeping` can change now. */
     sleeping: state === 'sleeping' || state === 'failed',
     settings: {
+      ...(!dispatcher && config.managed && { isolateMcps: field(config.isolateMcps !== false, 'always') }),
       name: field(config.name, dispatcher ? 'never' : state === 'creating' ? 'sleeping' : 'always'),
       color: field(config.color, identity),
       emoji: field(config.emoji ?? null, identity),
@@ -711,6 +712,10 @@ export async function updateMobileAgent(
     // A redundant legacy field must not pin an inherited provider, or race a
     // later project default into an unreviewed provider change.
   }
+  if (command.isolateMcps !== undefined) {
+    if (!config.managed) throw new MobileControlError('managed_agent_required', 409);
+    updates.isolateMcps = command.isolateMcps;
+  }
   if (command.model !== undefined) updates.model = command.model;
   if (command.runtime !== undefined) {
     if (command.runtime !== 'default' && !chatAvailable(orchestrator)) throw new MobileControlError('runtime_unavailable');
@@ -809,7 +814,7 @@ function sessionReset(command: MobileAgentUpdate, hadSession: boolean, saved: Du
 }
 
 /** agent.update fields Settings > Dispatcher doesn't offer (#2535): the same rules as the desktop's IPC guards. */
-const DISPATCHER_LOCKED = ['name', 'color', 'emoji', 'persona', 'clubhouseMode', 'orchestration'] as const satisfies ReadonlyArray<keyof MobileAgentUpdate>;
+const DISPATCHER_LOCKED = ['name', 'color', 'emoji', 'persona', 'clubhouseMode', 'orchestration', 'isolateMcps'] as const satisfies ReadonlyArray<keyof MobileAgentUpdate>;
 
 /**
  * agent.update for the Dispatcher: Settings > Dispatcher's rules. CLI, model,
