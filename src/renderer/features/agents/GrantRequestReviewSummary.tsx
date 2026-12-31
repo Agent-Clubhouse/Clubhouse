@@ -260,7 +260,7 @@ export function AppUpdateReviewCard({ update, machineName }: { update: AppUpdate
   const agents = update.workingAgents ?? [];
   return (
     <div className={`${CARD} flex flex-col gap-1 break-words`} data-testid="app-update-review">
-      <p>Version {update.version}{machineName ? ` on ${machineName}` : ''}</p>
+      <p>{`Update Clubhouse to ${update.version}${machineName ? ` on ${machineName}` : ''}.`}</p>
       <p>{agents.length > 0 ? `Working agents: ${agents.map((a) => `${a.name} (${a.agentId})`).join(', ')}.` : 'No agents are currently working.'}</p>
     </div>
   );
