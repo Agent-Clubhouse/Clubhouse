@@ -232,7 +232,7 @@ export const OCEAN_THEMES = completeThemes('Ocean', [
       symbol: '#8870b0',
     },
     terminal: {
-      brightBlack: '#304050',
+      brightBlack: '#526374',
       brightRed: '#e07878',
       brightGreen: '#58c890',
       brightYellow: '#d8b858',

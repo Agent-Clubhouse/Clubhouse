@@ -43,7 +43,7 @@ export const gruvboxDark = completeTheme({
     selectionBackground: '#665c5466',
     magenta: '#d3869b',
     white: '#d5c4a1',
-    brightBlack: '#665c54',
+    brightBlack: '#7a7068',
     brightRed: '#fb4934',
     brightGreen: '#b8bb26',
     brightYellow: '#fabd2f',

@@ -224,7 +224,7 @@ export const FALL_THEMES = completeThemes('Fall', [
       symbol: '#c878b0',
     },
     terminal: {
-      brightBlack: '#584848',
+      brightBlack: '#716160',
       brightRed: '#f07070',
       brightGreen: '#78b878',
       brightYellow: '#e8b850',

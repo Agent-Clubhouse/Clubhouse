@@ -44,7 +44,7 @@ export const terminalTheme = completeTheme({
     selectionBackground: '#33333366',
     magenta: '#ff00ff',
     cyan: '#00ffff',
-    brightBlack: '#333333',
+    brightBlack: '#5e5e5e',
     brightRed: '#ff6666',
     brightGreen: '#33ff33',
     brightYellow: '#ffff66',

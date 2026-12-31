@@ -225,7 +225,7 @@ export const WINTER_THEMES = completeThemes('Winter', [
       deletion: '#d06070',
     },
     terminal: {
-      brightBlack: '#505870',
+      brightBlack: '#626b84',
       brightRed: '#e07080',
       brightGreen: '#70b888',
       brightYellow: '#e0c060',

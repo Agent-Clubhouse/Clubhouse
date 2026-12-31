@@ -60,9 +60,9 @@ const SYNTAX_COMMENT_FLOOR = 2.3;
 
 /**
  * Terminal colors for pack themes, against the terminal background and the
- * gradient stops (terminals are transparent over a gradient). Black and
- * bright black are background shades, and on light themes white and bright
- * white are too, so they have no floor.
+ * gradient stops (terminals are transparent over a gradient). The neutrals
+ * (black, white and their bright forms) and every other theme's terminal
+ * colors are held in `terminal-contrast.test.ts` (#6835).
  */
 const TERMINAL_FOREGROUND_FLOOR = 4.5;
 const TERMINAL_COLOR_FLOOR = 3;
