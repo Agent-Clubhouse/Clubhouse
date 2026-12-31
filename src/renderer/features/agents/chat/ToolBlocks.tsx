@@ -202,7 +202,8 @@ function useToolOpen(status: ToolCallItem['status'] | undefined, expansionKey?: 
 
 /** A closed card's failure when it has no error of its own: the line that usually says what went wrong. */
 function FailureLine({ output }: { output: string }) {
-  return <div className="px-3 py-1.5 text-[12px] text-ctp-error border-t border-surface-0 truncate" title={lastOutputLine(output)} data-testid="chat-tool-failure-line">{lastOutputLine(output)}</div>;
+  const line = useMemo(() => lastOutputLine(output), [output]);
+  return <div className="px-3 py-1.5 text-[12px] text-ctp-error border-t border-surface-0 truncate" title={line} data-testid="chat-tool-failure-line">{line}</div>;
 }
 
 /** Diff lines an approval card shows per file before "Show all". */

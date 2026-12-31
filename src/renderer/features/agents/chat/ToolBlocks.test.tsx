@@ -401,6 +401,16 @@ describe('failed output and groups (#2664)', () => {
     expect(screen.queryByTestId('chat-tool-failure-line')).not.toBeInTheDocument();
   });
 
+  it('keeps the exact failure line in the tooltip and updates it on a closed card', () => {
+    const { rerender } = render(<CommandCard tool={failed('  short  \n')} />);
+    fireEvent.click(within(screen.getByTestId('chat-command-card')).getByRole('button', { expanded: true }));
+    expect(screen.getByTestId('chat-tool-failure-line')).toHaveAttribute('title', '  short  ');
+    rerender(<CommandCard tool={failed(long + '\n  latest\r\n \t\n')} />);
+    const line = screen.getByTestId('chat-tool-failure-line');
+    expect(line.textContent).toBe('  latest\r');
+    expect(line).toHaveAttribute('title', line.textContent);
+  });
+
   it('starts a failure with long output closed, on its last line, and opens to all of it', () => {
     render(<CommandCard tool={failed(long)} />);
     const card = screen.getByTestId('chat-command-card');
