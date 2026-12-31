@@ -729,8 +729,8 @@ it('keeps project tabs project-scoped, app tabs local, and the covering Dispatch
 });
 
 describe('ChromeBody in a narrow window', () => {
-  const resizeTo = (px: number) => act(async () => { vi.stubGlobal('innerWidth', px); window.dispatchEvent(new Event('resize')); });
-  afterEach(async () => { await resizeTo(1024); vi.unstubAllGlobals(); });
+  const resizeTo = (px: number) => act(async () => { window.innerWidth = px; window.dispatchEvent(new Event('resize')); });
+  afterEach(async () => { await resizeTo(1024); });
 
   it('gives the content the whole width and opens the sidebar over it, keeping the saved choice', async () => {
     await renderSettled(<ChromeBody />);

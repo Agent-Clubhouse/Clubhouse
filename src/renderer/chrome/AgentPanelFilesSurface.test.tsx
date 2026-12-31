@@ -104,7 +104,7 @@ describe('agent panel Files host', () => {
   it('shows the tree or the file, never both squeezed, in a narrow panel', async () => {
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(300);
     render(<AgentPanelShell scope={scope}><textarea aria-label="Draft" /></AgentPanelShell>);
-    act(() => useAgentPanelStore.getState().openFile(scope, 'src/a.ts'));
+    act(() => { useAgentPanelStore.getState().toggle(scope, 'files'); useAgentPanelStore.getState().openFile(scope, 'src/a.ts'); });
     await screen.findByTestId('shared-editor');
     const tree = screen.getByTestId('files-tree-pane');
     const content = screen.getByTestId('files-content-pane');
