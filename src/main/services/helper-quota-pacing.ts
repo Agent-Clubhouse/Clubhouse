@@ -38,8 +38,13 @@ export { AUTO_FIVE_HOUR_MS };
 
 export const AUTO_WEEK_MS = 7 * 24 * 60 * 60_000;
 
-/** Cumulative budget at a constant pace, rounded only after scaling to the reserve. */
+export function isQuotaBp(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 10_000;
+}
+
+/** Cumulative budget at a constant pace. Invalid inputs earn no calendar credit. */
 export function linearWeeklyTargetBp(ceilingBp: number, leftMs: number): number {
+  if (!isQuotaBp(ceilingBp) || !Number.isFinite(leftMs) || leftMs <= 0 || leftMs > AUTO_WEEK_MS) return 0;
   return Math.round(ceilingBp * (AUTO_WEEK_MS - leftMs) / AUTO_WEEK_MS);
 }
 
@@ -324,6 +329,8 @@ export interface PacingAssessmentInput {
   fiveHour?: { usedBp: number; resetsAtMs?: number };
   /** True when a 5-hour window is known to exist but its reading failed or expired; never treated as weekly-only. */
   fiveHourUnreadable?: boolean;
+  /** Without a budget, preserve the original full-week share and 48-hour gate. */
+  weeklyOnlyMode?: 'legacy' | 'linear';
   ratio?: QuotaPacingRatioEstimate;
 }
 
@@ -334,14 +341,14 @@ export interface PacingAssessmentInput {
  */
 export function computePacingAssessment(input: PacingAssessmentInput): AutoPacingReceipt | undefined {
   const { now, ceilingBp, weekly, fiveHour, fiveHourUnreadable } = input;
-  if (fiveHourUnreadable) return undefined;
-  if (!weekly || !Number.isFinite(weekly.usedBp) || !Number.isFinite(weekly.resetsAtMs)) return undefined;
+  if (fiveHourUnreadable || !Number.isFinite(now) || !isQuotaBp(ceilingBp)) return undefined;
+  if (!weekly || !isQuotaBp(weekly.usedBp) || !Number.isFinite(weekly.resetsAtMs)) return undefined;
   const leftMs = weekly.resetsAtMs - now;
   if (leftMs <= 0 || leftMs > AUTO_WEEK_MS) return undefined;
   const usableWeeklyBp = Math.max(0, Math.round(ceilingBp - weekly.usedBp));
 
   if (fiveHour !== undefined) {
-    if (!Number.isFinite(fiveHour.usedBp)) return undefined;
+    if (!isQuotaBp(fiveHour.usedBp)) return undefined;
     const estimate = input.ratio ?? {
       ratio: DEFAULT_FIVE_HOUR_WINDOWS_PER_WEEK,
       source: 'default' as const,
@@ -350,6 +357,7 @@ export function computePacingAssessment(input: PacingAssessmentInput): AutoPacin
       plan: 'unknown',
       modelGroup: 'default',
     };
+    if (!Number.isFinite(estimate.ratio) || !Number.isFinite(estimate.observedFiveHourBp)) return undefined;
     const ratio = clamp(estimate.ratio, MIN_RATIO, MAX_RATIO);
     const currentFiveHourUsableBp = Math.max(0, ceilingBp - fiveHour.usedBp);
     const futureMs = fiveHour.resetsAtMs !== undefined && Number.isFinite(fiveHour.resetsAtMs) && fiveHour.resetsAtMs > now
@@ -387,7 +395,13 @@ export function computePacingAssessment(input: PacingAssessmentInput): AutoPacin
   }
 
   // Weekly-only plan (no 5-hour window reported): apply NO 5-hour ratio.
-  const atRiskWeeklyBp = Math.max(0, linearWeeklyTargetBp(ceilingBp, leftMs) - weekly.usedBp);
+  let atRiskWeeklyBp: number;
+  if (input.weeklyOnlyMode === 'legacy') {
+    const remainingWeekShareBp = Math.round(10_000 * (leftMs / AUTO_WEEK_MS));
+    atRiskWeeklyBp = leftMs <= PACING_END_OF_WEEK_MS ? Math.max(0, usableWeeklyBp - remainingWeekShareBp) : 0;
+  } else {
+    atRiskWeeklyBp = Math.max(0, linearWeeklyTargetBp(ceilingBp, leftMs) - weekly.usedBp);
+  }
   let urgency: AutoPacingUrgency = 'none';
   if (atRiskWeeklyBp > 0) {
     if (leftMs <= PACING_URGENT_END_OF_WEEK_MS) urgency = 'high';

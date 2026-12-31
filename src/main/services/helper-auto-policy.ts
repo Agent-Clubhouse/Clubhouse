@@ -21,7 +21,7 @@ import {
   MAX_BURN_PROJECTION_BP, PACING_END_OF_WEEK_MS, PACING_URGENT_END_OF_WEEK_MS,
   type AutoBurnPacingReceipt, type AutoPacingReceipt, type QuotaPacingRatioEstimate,
 } from '../../shared/helper-quota-pacing';
-import { AUTO_WEEK_MS, computePacingAssessment, linearWeeklyTargetBp, toBp } from './helper-quota-pacing';
+import { AUTO_WEEK_MS, computePacingAssessment, isQuotaBp, linearWeeklyTargetBp, toBp } from './helper-quota-pacing';
 
 export const AUTO_COOLDOWN_AUTH_MS = 10 * 60_000;
 export const AUTO_COOLDOWN_QUOTA_MS = 30 * 60_000;
@@ -257,10 +257,16 @@ function pacingUrgencyRank(pacing: AutoPacingReceipt | undefined): number {
   return pacing?.urgency === 'high' ? 2 : pacing?.urgency === 'medium' ? 1 : 0;
 }
 
+function validForecastUsage(burn: AutoBurnInput): boolean {
+  return (burn.effectiveUsedBp === undefined || isQuotaBp(burn.effectiveUsedBp))
+    && (burn.effectiveFiveHourUsedBp === undefined || isQuotaBp(burn.effectiveFiveHourUsedBp));
+}
+
 function assessCandidatePacing(
   c: AutoCandidate,
   now: number,
   ceilingBp: number,
+  weeklyOnlyMode: 'linear' | 'legacy',
   effectiveWeeklyUsedBp?: number,
   effectiveFiveHourUsedBp?: number,
 ): AutoPacingReceipt | undefined {
@@ -287,6 +293,7 @@ function assessCandidatePacing(
     now,
     ceilingBp,
     weekly: { usedBp: weeklyBp, resetsAtMs },
+    weeklyOnlyMode,
     fiveHour,
     ratio: c.pacingRatio,
   });
@@ -458,10 +465,10 @@ function decideLegacyAutoProvider(input: AutoPolicyInput): AutoDecision {
     if (c.quotaState === 'near_limit') return { ...base, excluded: 'quota_near_limit' as const, ...(c.quotaLimitingWindow && { blockingWindow: c.quotaLimitingWindow }) };
     const tier = tierOf(c);
     const pacing = usePacing && (tier === 'headroom' || tier === 'low')
-      ? assessCandidatePacing(c, now, QUOTA_NEAR_LIMIT_PERCENT * 100)
+      ? assessCandidatePacing(c, now, QUOTA_NEAR_LIMIT_PERCENT * 100, 'legacy')
       : undefined;
     const used = weeklyUsed(c);
-    const burnPacing = c.burnForecast && used !== undefined && (tier === 'headroom' || tier === 'low')
+    const burnPacing = c.burnForecast && validForecastUsage(c.burnForecast) && used !== undefined && (tier === 'headroom' || tier === 'low')
       ? buildBurnPacingReceipt(
         c,
         now,
@@ -529,7 +536,6 @@ function decideLegacyAutoProvider(input: AutoPolicyInput): AutoDecision {
 
 /** Calendar- and burn-rate-aware opt-in policy (#5935 Phase 2). Sacred user reserves are strictly enforced first. */
 function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules): AutoDecision {
-  const validBp = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 10_000;
   const bandBp = Math.max(0, input.options?.tieBandBp ?? AUTO_TIE_BAND_BP);
   const invalid = rules.mode === 'invalid' || AUTO_RESERVE_PROVIDERS.some((p) => !isRetainedPercent(autoReserve(rules.reserves, p)));
   const evaluations: AutoEvaluation[] = [];
@@ -556,17 +562,21 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
     if (isLastResortProvider(c.provider) && c.quotaState === 'unknown' && c.quotaUnknownReason === 'not_supported') {
       e.tier = 'last_resort'; e.score = { basis: 'unmeasured' }; admitted.push(c); continue;
     }
-    // An untried pool has no reading to hold against the reserve. It's admitted as unmeasured, never as headroom.
-    if (c.untried) {
-      e.tier = 'unmeasured'; e.score = { basis: 'unmeasured' }; admitted.push({ ...c, quotaState: 'unknown' }); continue;
-    }
     const provider = AUTO_RESERVE_PROVIDERS.find((p) => p === c.provider);
     const retained = provider ? autoReserve(rules.reserves, provider) : undefined;
     e.budget = { mode: rules.mode, ...(retained !== undefined && { retainedPercent: retained, ceilingBp: 10_000 - retained * 100 }),
       urgency: 'none', forecast: 'unavailable' };
+    // A fully retained plan has no trial budget even without a first reading.
+    if (c.untried && e.budget.ceilingBp === 0) {
+      e.excluded = 'auto_reserve'; e.budget.block = 'observed_reserve'; continue;
+    }
+    if (c.untried && provider) {
+      e.tier = 'unmeasured'; e.score = { basis: 'unmeasured' }; admitted.push({ ...c, quotaState: 'unknown' }); continue;
+    }
     if (!provider || !quota || !quota.complete || c.quotaState === 'unknown'
+      || !Number.isFinite(input.now) || (c.burnForecast && !validForecastUsage(c.burnForecast))
       || !Number.isFinite(quota.asOfMs) || quota.asOfMs! > input.now || input.now - quota.asOfMs! > QUOTA_STALE_MS
-      || !quota.windows.length || quota.windows.some((w) => !validBp(w.usedBp)
+      || !quota.windows.length || quota.windows.some((w) => !isQuotaBp(w.usedBp)
         || (w.resetsAtMs !== undefined && (!Number.isFinite(w.resetsAtMs) || w.resetsAtMs <= input.now)))) {
       e.excluded = 'quota_incomplete'; e.budget.block = 'incomplete_quota'; continue;
     }
@@ -605,11 +615,11 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
       }
     }
     if (input.options?.usePacing === true && rules.mode === 'reset_aware') {
-      const pacing = assessCandidatePacing(c, input.now, ceiling, effectiveWeeklyBp, effectiveFiveHourBp);
+      const pacing = assessCandidatePacing(c, input.now, ceiling, 'linear', effectiveWeeklyBp, effectiveFiveHourBp);
       if (pacing) e.pacing = pacing;
     }
     if (c.burnForecast && effectiveWeeklyBp !== undefined) {
-      const pacingForBurn = e.pacing ?? assessCandidatePacing(c, input.now, ceiling, effectiveWeeklyBp, effectiveFiveHourBp);
+      const pacingForBurn = e.pacing ?? assessCandidatePacing(c, input.now, ceiling, 'linear', effectiveWeeklyBp, effectiveFiveHourBp);
       const burnPacing = buildBurnPacingReceipt(c, input.now, ceiling, pacingForBurn, effectiveWeeklyBp, effectiveFiveHourBp);
       if (burnPacing) e.burnPacing = burnPacing;
     }
@@ -640,10 +650,11 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
   const measured = eligible.filter((e) => e.score.basis !== 'unmeasured');
   const allQualifiedBurnPacing = measured.every((e) =>
     e.burnPacing?.confidence === 'qualified' && e.burnPacing.coastScoreBp !== undefined);
+  const unreadable = new Set(admitted.filter((c) => c.fiveHour?.unreadable).map((c) => c.key));
   // Keep an untried pool ahead of low readings on cold start, and preserve
   // ordinary tiers for reserve-only decisions and plans with no real reset.
   const tryUnmeasured = !allQualifiedBurnPacing && eligible.some((e) => e.tier === 'unmeasured')
-    && !measured.some((e) => e.tier === 'headroom' || e.score.pressureBp! < 0);
+    && !measured.some((e) => e.tier === 'headroom' || (!unreadable.has(e.key) && e.score.pressureBp! < 0));
   if (tryUnmeasured || !measured.some((e) => e.score.basis === 'reset_schedule')) {
     const decision = decideLegacyAutoProvider({ ...input, candidates: admitted,
       options: { ...input.options, basis: 'weekly_used', usePacing: false } });
@@ -659,7 +670,6 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
 
   // A dropped short-window bucket can still be admitted on observed usage.
   // Give it no reset advantage over any other pool, even with a burn history.
-  const unreadable = new Set(admitted.filter((c) => c.fiveHour?.unreadable).map((c) => c.key));
   const commonTarget = Math.min(...measured.map((e) => e.score.targetBp ?? 0));
   // A known lack of steerable headroom still demotes a pool when another
   // forecast is cold. Otherwise compare fixed projections only like for like.
@@ -674,6 +684,8 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
       if (burn?.usedForRanking) burn.coastScoreBp = e.score.pressureBp;
     }
   }
+  // Verified mappings always rank first, with or without forecasts. Within
+  // each group prefer normal pools, then short-window holds, then fixed exhaustion.
   const subTier = (e: AutoEvaluation): number => {
     const held = fiveHourHeld.has(e.key);
     return (e.verified ? 0 : 3) + (e.burnPacing?.demotedNoSteerableHeadroom ? 2 : held ? 1 : 0);

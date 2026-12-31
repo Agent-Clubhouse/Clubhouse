@@ -59,6 +59,8 @@ and the 5-hour window fix in #4769.
   admits a scoped pool with a dropped short window, its calendar credit is
   capped at the smallest target in the comparison. It can win on lower
   observed use without getting an advantage from an earlier reset.
+  When forecasts are cold, an unreadable short window also prevents a
+  low pool from using weekly slack to move ahead of an untried sibling.
 
 ### 3. End-of-week spend-down and routing explanation
 
@@ -71,12 +73,16 @@ and the 5-hour window fix in #4769.
 - Urgency is `'high'` when `atRiskWeeklyBp > 0` or (within 24 h of reset)
   `needed / remaining >= 0.75`, and `'medium'` within 48 h when
   `needed / remaining >= 0.50`, provided the 5-hour window is under `80%`.
-- For weekly-only plans, `atRiskWeeklyBp` is the positive part of the
-  reserve-adjusted linear gap throughout the week. With a positive gap,
+- In `reset_aware` mode, weekly-only `atRiskWeeklyBp` is the positive part
+  of the reserve-adjusted linear gap throughout the week. With a positive gap,
   urgency is `'high'` within 24 hours and `'medium'` within 48 hours.
   Earlier in the week urgency is `'none'` even when there is slack.
-- Legacy pacing still prefers the earliest reset in the highest urgency
-  band. In `reset_aware` mode these calendar bands describe the decision.
+- With budgeting off, legacy weekly-only pacing reports zero risk until
+  the last 48 hours. It then subtracts `round(10000 × hoursLeft / 168)`
+  from the usable weekly allowance under the legacy 95% ceiling and
+  reports any positive remainder. Legacy pacing prefers the earliest
+  reset in the highest urgency band.
+- In `reset_aware` mode the calendar bands describe the decision.
   They never eliminate another candidate. A cold forecast can still yield
   `reset_urgency` near reset. A pool that wins on slack despite higher usage
   can yield `pacing_end_of_week`. The `reserve_only` setting keeps urgency off.
@@ -104,7 +110,14 @@ A positive gap means the pool is behind pace. For example, a weekly-only
 pool at 60% with a 10% reserve has 375, 429 and 482 bp of slack at 49, 48
 and 47 hours left. An unknown or implausible reset earns no calendar credit.
 
-Lower pressure wins. For a pool ahead of pace the pressure is the amount
+A 100% reserve blocks even the first trial of an untried pool. Among
+admitted measured pools, verified model mappings rank ahead of unverified
+mappings whether forecasts qualify or are cold. Within each group, Auto
+prefers normal pools, then pools held by the five-hour window, then pools
+with no steerable headroom. A verified held pool can therefore win over
+an unverified normal pool without receiving spend-down credit.
+
+Within a tier, lower pressure wins. For a pool ahead of pace the pressure is the amount
 ahead. For a pool behind pace it is the negative of the slack Auto can use.
 If the five-hour ratio predicts even more stranded allowance, only the
 excess above the gap adds credit, bounded by the gap itself. This prevents

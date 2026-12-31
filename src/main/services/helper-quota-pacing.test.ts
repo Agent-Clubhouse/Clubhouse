@@ -5,6 +5,7 @@ import {
   QuotaPacingTracker,
   _resetQuotaPacingForTesting,
   computePacingAssessment,
+  linearWeeklyTargetBp,
   hasUnusableAntigravityFiveHourBucket,
   observeQuotaPacingSample,
   peekQuotaPacingRatio,
@@ -513,6 +514,24 @@ describe('computePacingAssessment (#4770)', () => {
     expect(primaryPacingModelGroup('antigravity-cli', tied5h)).toBe('Later');
     expect(hasUnusableAntigravityFiveHourBucket('antigravity-cli', tied5h)).toBe(false);
     expect(hasUnusableAntigravityFiveHourBucket('antigravity-cli', trueWeeklyOnly)).toBe(false);
+  });
+
+  it('returns no target credit or assessment for invalid clocks, ceilings, usage and reset spans', () => {
+    const weekly = { usedBp: 1000, resetsAtMs: T0 + HOUR };
+    const input = { now: T0, ceilingBp: 9000, weekly };
+    for (const bad of [NaN, Infinity, -Infinity]) {
+      expect(linearWeeklyTargetBp(bad, HOUR)).toBe(0);
+      expect(linearWeeklyTargetBp(9000, bad)).toBe(0);
+      expect(computePacingAssessment({ ...input, now: bad })).toBeUndefined();
+      expect(computePacingAssessment({ ...input, ceilingBp: bad })).toBeUndefined();
+      expect(computePacingAssessment({ ...input, weekly: { ...weekly, usedBp: bad } })).toBeUndefined();
+      expect(computePacingAssessment({ ...input, fiveHour: { usedBp: bad } })).toBeUndefined();
+    }
+    for (const left of [-1, 0, 7 * DAY + 1]) {
+      expect(linearWeeklyTargetBp(9000, left)).toBe(0);
+      expect(computePacingAssessment({ ...input, weekly: { ...weekly, resetsAtMs: T0 + left } })).toBeUndefined();
+    }
+    expect(linearWeeklyTargetBp(-1, HOUR)).toBe(0);
   });
 
   it('tracks positive weekly slack for the whole cycle at the configured ceiling', () => {

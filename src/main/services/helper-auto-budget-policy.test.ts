@@ -119,6 +119,34 @@ describe('opt-in reset-aware Auto admission and selection', () => {
       .toMatchObject({ ok: true, key: B });
   });
 
+  const other: AutoCandidate = {
+    key: 'antigravity-cli:pool:Other', provider: 'antigravity-cli', untried: true,
+    verified: true, load: 0, quotaState: 'unknown', weekly: { usedPercent: 0, resetsAtMs: null },
+  };
+
+  it.each([false, true])('keeps an untried sibling ahead of low Gemini with an expired 5h window (Codex present = %s)', (includeCodex) => {
+    for (const hours of [20, 10]) {
+      const gemini = candidate('antigravity-cli', 81, hours);
+      gemini.key = 'antigravity-cli:pool:Gemini Models';
+      gemini.budgetQuota!.windows = gemini.budgetQuota!.windows.slice(0, 1);
+      gemini.fiveHour = { usedPercent: null, resetsAtMs: NOW - 1, unreadable: true };
+      const result = decide([gemini, other, ...(includeCodex ? [candidate(B, 82, 140)] : [])], { usePacing: true });
+      expect(result).toMatchObject({ ok: true, key: other.key, tier: 'unmeasured', reason: 'unknown_fallback' });
+      expect(result.evaluations[0].pacing).toBeUndefined();
+    }
+  });
+
+  it.each(['reset_aware', 'reserve_only'] as const)('blocks both measured and untried pools when the whole plan is retained in %s', (mode) => {
+    const gemini = { ...candidate('antigravity-cli', 1, 72), key: 'antigravity-cli:pool:Gemini Models' };
+    const budget = { mode, reserves: { ...defaultAutoBudgetPolicy().reserves, 'antigravity-cli': 100 } };
+    const result = decide([gemini, other], { budget });
+    expect(result.ok).toBe(false);
+    for (const e of result.evaluations) {
+      expect(e).toMatchObject({ excluded: 'auto_reserve', budget: { retainedPercent: 100, ceilingBp: 0, block: 'observed_reserve' } });
+    }
+    expect(decide([other, candidate(B, 30, 144)], { budget })).toMatchObject({ key: B });
+  });
+
   it('admits untried pools as unmeasured, enforces exact validation boundaries, and picks the tightest blocking window', () => {
     // Untried pool is admitted as unmeasured (behind headroom, ahead of low/last_resort) without budgetQuota.
     const untried: AutoCandidate = {
@@ -326,6 +354,16 @@ describe('burn-rate-aware coast-to-reset pacing (#5935 Phase 2)', () => {
       }) : c;
     };
 
+    it('prefers a verified held pool over an unverified mapping without spend-down credit', () => {
+      const held = pool(A, 61, 34);
+      held.budgetQuota!.windows[1].usedBp = 8000;
+      held.fiveHour!.usedPercent = 80;
+      const result = decide([held, { ...pool(B, 5, 144), verified: false }], { usePacing: true });
+      expect(result).toMatchObject({ key: A, tier: 'low', reason: 'better_quota_tier' });
+      expect(result.evaluations[0].score.pressureBp).toBe(6100);
+      expect(result.evaluations[0].pacing?.promoted).toBeUndefined();
+    });
+
     it('prefers Claude through the six-helper burst, then Gemini over freshly reset Codex', () => {
       const claude = pool(A, 61, 34);
       claude.load = 6;
@@ -392,6 +430,17 @@ describe('burn-rate-aware coast-to-reset pacing (#5935 Phase 2)', () => {
       expect(decide([a, b], options)).toMatchObject({ key: B, reason: 'lower_load' });
       expect(decide([a, b], { tieBandBp: 6 })).toMatchObject({ key: A });
     });
+  });
+
+  it.each([NaN, Infinity, -Infinity])('rejects malformed effective usage %s before checking reserves or scoring', (bad) => {
+    for (const field of ['effectiveUsedBp', 'effectiveFiveHourUsedBp'] as const) {
+      const malformed = withBurn(candidate(A, 61, 34), { [field]: bad });
+      const result = decide([malformed, candidate(B, 16, 144)], { usePacing: true });
+      expect(result).toMatchObject({ key: B });
+      expect(result.evaluations[0].excluded).toBe('quota_incomplete');
+      expect(result.evaluations[0].burnPacing).toBeUndefined();
+      expect(decide([malformed], { budget: undefined }).evaluations[0].burnPacing).toBeUndefined();
+    }
   });
 
   it('uses peer usage and each reserve even when a forecast is cold', () => {
