@@ -306,7 +306,7 @@ function isolatedNativeGuest(id: number) {
 describe('agent artifact sandbox shutdown fault containment', () => {
   it('revokes the live bridge and destroys the guest before socket/server close faults, keeping one rejected fence', async () => {
     const previous = Object.getOwnPropertyDescriptor(process.versions, 'electron');
-    Object.defineProperty(process.versions, 'electron', { configurable: true, value: '45.6.1' });
+    Object.defineProperty(process.versions, 'electron', { configurable: true, value: '45.8.2' });
     const listening = vi.spyOn(http.Server.prototype, 'listen');
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {

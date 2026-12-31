@@ -28,7 +28,7 @@ describe('patched Forge tar extraction', () => {
     expect(rebuildRequire('@electron/node-gyp/package.json')).toMatchObject({ name: 'node-gyp', version: '13.2.0' });
     const nodeGyp = rebuildRequire('@electron/node-gyp') as () => { parseArgv(argv: string[]): void; todo: { name: string }[]; commands: Record<string, unknown> };
     const gyp = nodeGyp();
-    gyp.parseArgv(['node', 'node-gyp', 'rebuild', '--runtime=electron', '--target=45.6.1', '--force-process-config']);
+    gyp.parseArgv(['node', 'node-gyp', 'rebuild', '--runtime=electron', '--target=45.8.2', '--force-process-config']);
     expect(gyp.todo.map(command => command.name)).toEqual(['rebuild']);
     expect(gyp.commands).toHaveProperty('rebuild');
   });
