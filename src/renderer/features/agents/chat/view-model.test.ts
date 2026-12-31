@@ -562,4 +562,16 @@ describe('chat reading rules (#2664)', () => {
     expect(isLongFailedOutput(lines(FAILED_OUTPUT_OPEN_LINES + 1))).toBe(true);
     expect(lastOutputLine('a\nb\n\n')).toBe('b');
   });
+
+  it('counts only nonblank lines and preserves the exact last line of a failure', () => {
+    const gap = ' \t\r\n\u00a0\n\ufeff\n';
+    const last = '  failed\u2028here  \r';
+    const limit = ('step\n' + gap).repeat(FAILED_OUTPUT_OPEN_LINES - 1) + last + '\n' + gap;
+    expect(isLongFailedOutput(limit)).toBe(false);
+    expect(isLongFailedOutput('first\n' + limit)).toBe(true);
+    expect(lastOutputLine(limit)).toBe(last);
+    expect(lastOutputLine(gap)).toBe('');
+    expect(lastOutputLine(' error  ')).toBe(' error  ');
+    expect(lastOutputLine('prefix\n'.repeat(50_000) + 'end  \n' + gap)).toBe('end  ');
+  });
 });

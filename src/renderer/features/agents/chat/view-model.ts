@@ -231,18 +231,30 @@ export function isNavigationStop(block: StreamBlock): boolean {
 /** Failed output past this many lines starts collapsed, with its last line showing. */
 export const FAILED_OUTPUT_OPEN_LINES = 6;
 
-function outputLines(text: string): string[] {
-  return text.split('\n').filter((line) => line.trim() !== '');
-}
-
+/** Count only far enough to decide whether the card starts collapsed. */
 export function isLongFailedOutput(text: string): boolean {
-  return outputLines(text).length > FAILED_OUTPUT_OPEN_LINES;
+  let lines = 0;
+  for (let start = 0; start < text.length;) {
+    const newline = text.indexOf('\n', start);
+    const end = newline < 0 ? text.length : newline;
+    if (text.slice(start, end).trim()) lines++;
+    if (lines > FAILED_OUTPUT_OPEN_LINES) return true;
+    start = end + 1;
+  }
+  return false;
 }
 
-/** The line of a long failure that usually says what went wrong. */
+/** Locate the last nonblank line, but keep its original spaces and CR in the preview. */
 export function lastOutputLine(text: string): string {
-  const lines = outputLines(text);
-  return lines[lines.length - 1] ?? '';
+  const contentEnd = text.trimEnd().length;
+  let start = 0;
+  while (start < contentEnd) {
+    const newline = text.indexOf('\n', start);
+    if (newline < 0) return text.slice(start);
+    if (newline >= contentEnd) return text.slice(start, newline);
+    start = newline + 1;
+  }
+  return '';
 }
 
 /** "Explored 3 files, 2 searches". */
