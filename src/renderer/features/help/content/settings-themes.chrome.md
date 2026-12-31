@@ -53,9 +53,19 @@ Every theme includes terminal colors: the 16 ANSI colors, the cursor and the sel
 
 ## Experimental paired themes
 
-In Preview, turn on **Paired themes** in **Settings → Experimental**. Stable uses your saved single theme. Back in **Display & UI**, choose a theme by mood and set **Light**, **Dark**, or **Match my computer**. The last option follows your system appearance as it changes. A theme with a stand-in names the existing palette it uses for that side. Search by a pair’s name or one of its palette names, such as Polar Night for Frost.
+In Preview, turn on **Paired themes** in **Settings → Experimental**. Stable uses your saved single theme. Back in **Display & UI**, choose a theme by mood and set **Light**, **Dark**, or **Match my computer**. The last option follows your system appearance as it changes. Search by a pair’s name or one of its palette names, such as Polar Night for Frost.
 
-Sunset Beach, Golden Hour, Mist, Tropical, Harvest, Spring Meadow, and Amber Forest have their own dark palettes. **Theme gradients & fonts** controls the optional gradients and fonts on both sides.
+Some pairs join two themes from the lists above. Others have a side made just for the pair:
+
+| Side | Pairs |
+|------|-------|
+| **Own dark palette** | Spring Meadow, Daffodil, Mist, Tropical, Golden Hour, Harvest, Pumpkin Spice, Amber Forest, Sunset Beach, Coral Reef, Mountain View, AI Lab |
+| **Own light palette** | Gruvbox, Solarized, Dracula, Tokyo Night, Terminal, Seattle, Electric, Neon Tokyo, and one shared by Cyberpunk and Neon Cyberpunk |
+| **Light side tuned to match the dark side** | Graphite, Retrowave |
+
+The light sides of Electric, Neon Tokyo, Cyberpunk and Neon Cyberpunk are bright neon: a two-color sidebar and vivid selected items, with pale chat, code and terminal backgrounds.
+
+**Theme gradients & fonts** controls the optional gradients and fonts on both sides.
 
 Plugin and custom themes keep their own palettes. Canvas zones follow the chosen appearance using each zone’s own theme. Turning paired themes off restores the single app theme you were using before you enabled it.
 
