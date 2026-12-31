@@ -95,19 +95,18 @@ config.hooks = { ...base.hooks, prePackage: async (resolved, ...args) => {
   assertUnsigned(resolved);
   if (base.hooks?.prePackage) await base.hooks.prePackage(resolved, ...args);
 } };
-const configLoader = require('@electron-forge/core/dist/util/forge-config');
+const { api, utils } = require('@electron-forge/core');
 // A config file path is insufficient: Forge auto-discovery can override it.
-configLoader.registerForgeConfigForDirectory(root, config);
+utils.registerForgeConfigForDirectory(root, config);
 // What webpack bakes in as the build commit. Without this, anything but a git
 // checkout falls back to GITHUB_SHA, which here is the workflow's revision.
 process.env.CLUBHOUSE_BUILD_SHA = candidateSha;
 try {
   await withCandidateVersion(packagePath, version, async () => {
-    const { api } = require('@electron-forge/core');
     await api.package({ dir: root, platform, arch, interactive: false });
   });
 } finally {
-  configLoader.unregisterForgeConfigForDirectory(root);
+  utils.unregisterForgeConfigForDirectory(root);
 }
 assert.equal(JSON.parse(fs.readFileSync(packagePath, 'utf8')).version, pkg.version, 'package.json was not restored');
 verifyCandidate();

@@ -3,7 +3,7 @@ import { MakerSquirrel } from '@electron-forge/maker-squirrel';
 import { MakerZIP } from '@electron-forge/maker-zip';
 import { MakerDMG } from '@electron-forge/maker-dmg';
 import { MakerDeb } from '@electron-forge/maker-deb';
-import { MakerRpm } from '@electron-forge/maker-rpm';
+import { MakerRpm, type MakerRpmConfigOptions } from '@electron-forge/maker-rpm';
 import { AutoUnpackNativesPlugin } from '@electron-forge/plugin-auto-unpack-natives';
 import { FusesPlugin } from '@electron-forge/plugin-fuses';
 import { WebpackPlugin } from '@electron-forge/plugin-webpack';
@@ -22,28 +22,14 @@ import webpack, { type Configuration } from 'webpack';
 import { buildDevCsp } from './src/main/csp-nonce';
 
 /**
- * The RPM spec template (#2549). electron-installer-redhat 3.4.0 has no
- * template option and its `%install` copies a path relative to the build
- * directory, which rpm 4.20 moved. Point its spec step at the repo's copy,
- * which copies from the staged tree's absolute path. The installer is only
- * there where the RPM maker can run, so elsewhere this does nothing.
+ * The RPM spec template (#2549). electron-installer-redhat's own `%install`
+ * copies a path relative to the build directory, which rpm 4.20 moved. Use the
+ * repo's copy, which copies from the staged tree's absolute path. The installer
+ * reads `specTemplate` from its options, but Forge's types don't list it.
  */
-function useRpmSpecTemplate(): void {
-  type RedhatInstaller = { createTemplatedFile(src: string, dest: string): Promise<void>; specPath: string };
-  let installer: { Installer?: { prototype: { createSpec(this: RedhatInstaller): Promise<void> } } };
-  try {
-    installer = require('electron-installer-redhat');
-  } catch {
-    return;
-  }
-  const proto = installer.Installer?.prototype;
-  if (!proto) return;
-  const template = path.resolve(__dirname, 'build', 'rpm.spec.ejs');
-  proto.createSpec = function createSpec(this: RedhatInstaller) {
-    return this.createTemplatedFile(template, this.specPath);
-  };
+function useRpmSpecTemplate(options: MakerRpmConfigOptions): MakerRpmConfigOptions {
+  return Object.assign({ specTemplate: path.resolve(__dirname, 'build', 'rpm.spec.ejs') }, options);
 }
-useRpmSpecTemplate();
 
 // Squirrel does NOT sign anything at build time (see .github/workflows/release.yml,
 // which signs the produced Setup.exe directly with signtool afterward). Every prior
@@ -199,16 +185,10 @@ const config: ForgeConfig = {
       unpack: '{**/node_modules/node-pty/**/*.node,**/node_modules/clubhouse-file-save-native/**/*.node,**/node_modules/node-pty/**/spawn-helper,**/.webpack/main/bridge/clubhouse-mcp-bridge.js}',
     },
     afterCopy: [
-      (buildPath: string, _electronVersion: string, platform: string, arch: string, callback: (err?: Error) => void) => {
-        try {
-          const projectRoot = path.resolve(__dirname);
-          prepareNativeModules(projectRoot, buildPath, platform, arch);
-          // WebpackPlugin has now restored .webpack/main and written package.json.
-          stageMainCodeCache(buildPath, platform, arch);
-          callback();
-        } catch (err) {
-          callback(err as Error);
-        }
+      ({ buildPath, platform, arch }) => {
+        prepareNativeModules(path.resolve(__dirname), buildPath, platform, arch);
+        // WebpackPlugin has now restored .webpack/main and written package.json.
+        stageMainCodeCache(buildPath, platform, arch);
       },
     ],
   },
@@ -244,12 +224,12 @@ const config: ForgeConfig = {
       },
     }),
     new MakerRpm({
-      options: {
+      options: useRpmSpecTemplate({
         icon: path.resolve(__dirname, 'assets', 'icon.png'),
         homepage: 'https://github.com/Agent-Clubhouse/Clubhouse',
         description: 'A place to hangout with your agent BFFs',
         categories: ['Utility', 'Development'],
-      },
+      }),
     }),
   ],
   hooks: {

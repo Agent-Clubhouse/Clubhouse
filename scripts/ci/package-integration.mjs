@@ -51,10 +51,10 @@ config.hooks = { ...base.hooks, prePackage: async (resolved, ...args) => {
   assertUnsigned(resolved);
   if (base.hooks?.prePackage) await base.hooks.prePackage(resolved, ...args);
 }};
-const configLoader = require('@electron-forge/core/dist/util/forge-config');
+const { api, utils } = require('@electron-forge/core');
 // A config file path is insufficient: Forge auto-discovery can override it.
 // Register the object and assert the actual resolved config in prePackage.
-configLoader.registerForgeConfigForDirectory(root, config);
+utils.registerForgeConfigForDirectory(root, config);
 const packagePath = path.join(root, 'package.json');
 const { EMIT_ENV, expectedBundleIdentity, restampBundleFacts } = require('../main-bundle-facts.js');
 const factsFile = process.env[EMIT_ENV];
@@ -67,7 +67,6 @@ fs.mkdirSync(output, { recursive: true });
 try {
   fs.writeFileSync(packagePath, JSON.stringify({ ...pkg, productName: name, version }, null, 2) + '\n');
   built = factsFile && expectedBundleIdentity(root);
-  const { api } = require('@electron-forge/core');
   await api.package({ dir: root, platform: 'darwin', arch: process.arch, interactive: false });
   const app = path.join(root, 'out', `${name}-darwin-${process.arch}`, `${name}.app`);
   const plist = path.join(app, 'Contents/Info.plist');
@@ -92,7 +91,7 @@ try {
   console.log(JSON.stringify(manifest, null, 2));
 } finally {
   fs.writeFileSync(packagePath, originalPackage);
-  configLoader.unregisterForgeConfigForDirectory(root);
+  utils.unregisterForgeConfigForDirectory(root);
 }
 // The chunk guards check these facts from a plain checkout, without the rewritten package.json.
 if (factsFile) {
