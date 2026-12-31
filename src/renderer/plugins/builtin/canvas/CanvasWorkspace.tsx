@@ -349,7 +349,7 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps) {
   }, [navigationFocus, containerSize, views, viewport.zoom, onViewportChange]);
 
   const selection = useSelectionManager(props, containerRef);
-  const { selectionRect, multiDrag, multiDragDelta, singleDragPos, startSelectionRect } = selection;
+  const { selectedIds, selectionRect, multiDrag, multiDragDelta, singleDragPos, startSelectionRect } = selection;
   const zoneManager = useZoneManager(props, zones, selection.setSingleDragPos);
   const { zoneDrag, zoneDragDelta, zoneResize, zoneDeleteDialog } = zoneManager;
   const menu = useCanvasContextMenu(props, containerRef);
@@ -444,13 +444,13 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps) {
     for (const [id, pos] of singleDragPos) map.set(id, pos);
     if (multiDrag && (multiDragDelta.dx !== 0 || multiDragDelta.dy !== 0)) {
       for (const v of views) {
-        if (selectedViewIds.includes(v.id)) {
+        if (selectedIds.has(v.id)) {
           map.set(v.id, { x: v.position.x + multiDragDelta.dx, y: v.position.y + multiDragDelta.dy });
         }
       }
     }
     return map.size > 0 ? map : undefined;
-  }, [singleDragPos, multiDrag, multiDragDelta, views, selectedViewIds]);
+  }, [singleDragPos, multiDrag, multiDragDelta, views, selectedIds]);
 
   const zoomedView = zoomedViewId ? views.find((v) => v.id === zoomedViewId) : null;
   const handleViewDragEndForCard = useCardAction(
@@ -526,6 +526,7 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps) {
         <CanvasLinkTargets.Provider value={views}>
           {nonZoneViews.map((view) => {
             const themeOverride = getViewThemeOverride(view.id, zoneContainment);
+            const isMultiSelected = selectedIds.has(view.id);
             return (
               <CanvasViewCard
                 key={view.id}
@@ -533,9 +534,9 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps) {
                 api={api}
                 isZoomed={zoomedViewId === view.id}
                 isSelected={selectedViewId === view.id}
-                isMultiSelected={selectedViewIds.includes(view.id)}
+                isMultiSelected={isMultiSelected}
                 dragOffset={
-                  (multiDrag != null && selectedViewIds.includes(view.id) && view.id !== multiDrag.dragViewId)
+                  (multiDrag != null && isMultiSelected && view.id !== multiDrag.dragViewId)
                     ? multiDragDelta
                     : (zoneDrag != null && zoneDrag.containedViewIds.includes(view.id))
                       ? zoneDragDelta
@@ -637,7 +638,7 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps) {
           viewport={viewport}
           containerSize={containerSize}
           selectedViewId={selectedViewId}
-          selectedViewIds={selectedViewIds}
+          selectedIds={selectedIds}
           attentionMap={attentionMap}
           onViewportChange={onViewportChange}
           autoHide={props.minimapAutoHide}
