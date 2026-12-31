@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useUpdateStore } from '../../stores/updateStore';
+import { idleUpdate, initialUpdateState, readyUpdate } from '../../stores/__test-utils__/update-state.qa';
 import { useAgentStore } from '../../stores/agentStore';
 import { UpdateBanner } from './UpdateBanner';
 import { UPDATE_AGENT_ACTION_TIMEOUT_MS, type LiveAgentInfo, type UpdateAgentActionResult } from '../../../shared/types';
@@ -68,26 +69,7 @@ function resetStores() {
   vi.mocked(window.clubhouse.app.getAppUpdateRequest).mockResolvedValue(null);
   vi.mocked(window.clubhouse.app.getLiveAgentsForUpdate).mockResolvedValue([]);
   vi.mocked(window.clubhouse.app.onAppUpdateRequestChanged).mockReturnValue(vi.fn());
-  useUpdateStore.setState({
-    status: {
-      state: 'idle',
-      availableVersion: null,
-      releaseNotes: null,
-      releaseMessage: null,
-      downloadProgress: 0,
-      error: null,
-      downloadPath: null,
-      artifactUrl: null,
-      applyAttempted: false,
-    },
-    settings: {
-      autoUpdate: true,
-      lastCheck: null,
-      dismissedVersion: null,
-      lastSeenVersion: null,
-    },
-    dismissed: false,
-  });
+  useUpdateStore.setState(initialUpdateState());
   useAgentStore.setState({
     agents: {},
     activeAgentId: null,
@@ -118,18 +100,7 @@ describe('UpdateBanner', () => {
   });
 
   it('renders nothing when state is checking', () => {
-    useUpdateStore.setState({
-      status: {
-        state: 'checking',
-        availableVersion: null,
-        releaseNotes: null,
-        releaseMessage: null,
-        downloadProgress: 0,
-        error: null,
-        downloadPath: null,
-        artifactUrl: null,
-      },
-    });
+    useUpdateStore.setState({ status: { ...idleUpdate(), state: 'checking' } });
     const { container } = render(<UpdateBanner />);
     expect(container.innerHTML).toBe('');
   });
@@ -137,14 +108,10 @@ describe('UpdateBanner', () => {
   it('renders nothing when state is downloading', () => {
     useUpdateStore.setState({
       status: {
+        ...idleUpdate(),
         state: 'downloading',
         availableVersion: '0.26.0',
-        releaseNotes: null,
-        releaseMessage: null,
         downloadProgress: 50,
-        error: null,
-        downloadPath: null,
-        artifactUrl: null,
       },
     });
     const { container } = render(<UpdateBanner />);
@@ -152,18 +119,7 @@ describe('UpdateBanner', () => {
   });
 
   it('renders blue banner when update is ready', () => {
-    useUpdateStore.setState({
-      status: {
-        state: 'ready',
-        availableVersion: '0.26.0',
-        releaseNotes: null,
-        releaseMessage: null,
-        downloadProgress: 100,
-        error: null,
-        downloadPath: '/tmp/update.zip',
-        artifactUrl: null,
-      },
-    });
+    useUpdateStore.setState({ status: readyUpdate() });
 
     render(<UpdateBanner />);
 
@@ -176,14 +132,9 @@ describe('UpdateBanner', () => {
   it('shows release message tagline when available', () => {
     useUpdateStore.setState({
       status: {
-        state: 'ready',
-        availableVersion: '0.26.0',
+        ...readyUpdate(),
         releaseNotes: '## Full release notes markdown',
         releaseMessage: 'Plugin Improvements & More',
-        downloadProgress: 100,
-        error: null,
-        downloadPath: '/tmp/update.zip',
-        artifactUrl: null,
       },
     });
 
@@ -194,18 +145,7 @@ describe('UpdateBanner', () => {
   });
 
   it('does not show tagline when releaseMessage is null', () => {
-    useUpdateStore.setState({
-      status: {
-        state: 'ready',
-        availableVersion: '0.26.0',
-        releaseNotes: 'Some notes',
-        releaseMessage: null,
-        downloadProgress: 100,
-        error: null,
-        downloadPath: '/tmp/update.zip',
-        artifactUrl: null,
-      },
-    });
+    useUpdateStore.setState({ status: { ...readyUpdate(), releaseNotes: 'Some notes' } });
 
     render(<UpdateBanner />);
 
@@ -214,16 +154,7 @@ describe('UpdateBanner', () => {
 
   it('renders nothing when dismissed', () => {
     useUpdateStore.setState({
-      status: {
-        state: 'ready',
-        availableVersion: '0.26.0',
-        releaseNotes: null,
-        releaseMessage: null,
-        downloadProgress: 100,
-        error: null,
-        downloadPath: '/tmp/update.zip',
-        artifactUrl: null,
-      },
+      status: readyUpdate(),
       dismissed: true,
     });
 
@@ -232,18 +163,7 @@ describe('UpdateBanner', () => {
   });
 
   it('dismiss button hides the banner', () => {
-    useUpdateStore.setState({
-      status: {
-        state: 'ready',
-        availableVersion: '0.26.0',
-        releaseNotes: null,
-        releaseMessage: null,
-        downloadProgress: 100,
-        error: null,
-        downloadPath: '/tmp/update.zip',
-        artifactUrl: null,
-      },
-    });
+    useUpdateStore.setState({ status: readyUpdate() });
 
     render(<UpdateBanner />);
 
@@ -256,18 +176,7 @@ describe('UpdateBanner', () => {
   });
 
   it('restart button calls confirmUpdateRestart when no agents running', async () => {
-    useUpdateStore.setState({
-      status: {
-        state: 'ready',
-        availableVersion: '0.26.0',
-        releaseNotes: null,
-        releaseMessage: null,
-        downloadProgress: 100,
-        error: null,
-        downloadPath: '/tmp/update.zip',
-        artifactUrl: null,
-      },
-    });
+    useUpdateStore.setState({ status: readyUpdate() });
 
     render(<UpdateBanner />);
 
@@ -282,13 +191,7 @@ describe('UpdateBanner', () => {
   it('shows "Download manually" button when update is ready and artifactUrl is available', () => {
     useUpdateStore.setState({
       status: {
-        state: 'ready',
-        availableVersion: '0.26.0',
-        releaseNotes: null,
-        releaseMessage: null,
-        downloadProgress: 100,
-        error: null,
-        downloadPath: '/tmp/update.zip',
+        ...readyUpdate(),
         artifactUrl: 'https://cdn.example.com/Clubhouse-0.26.0-Setup.exe',
         applyAttempted: false,
       },
@@ -301,18 +204,7 @@ describe('UpdateBanner', () => {
   });
 
   it('does not show "Download manually" when artifactUrl is null', () => {
-    useUpdateStore.setState({
-      status: {
-        state: 'ready',
-        availableVersion: '0.26.0',
-        releaseNotes: null,
-        releaseMessage: null,
-        downloadProgress: 100,
-        error: null,
-        downloadPath: '/tmp/update.zip',
-        artifactUrl: null,
-      },
-    });
+    useUpdateStore.setState({ status: readyUpdate() });
 
     render(<UpdateBanner />);
 
@@ -323,13 +215,10 @@ describe('UpdateBanner', () => {
   it('shows error banner with manual download when apply fails', () => {
     useUpdateStore.setState({
       status: {
+        ...idleUpdate(),
         state: 'error',
         availableVersion: '0.26.0',
-        releaseNotes: null,
-        releaseMessage: null,
-        downloadProgress: 0,
         error: 'Update failed: No .app found in update archive',
-        downloadPath: null,
         artifactUrl: 'https://cdn.example.com/Clubhouse-0.26.0-Setup.exe',
         applyAttempted: false,
       },
@@ -347,18 +236,7 @@ describe('UpdateBanner', () => {
   });
 
   it('does not show banner for error state without artifactUrl', () => {
-    useUpdateStore.setState({
-      status: {
-        state: 'error',
-        availableVersion: null,
-        releaseNotes: null,
-        releaseMessage: null,
-        downloadProgress: 0,
-        error: 'Download failed: HTTP 404',
-        downloadPath: null,
-        artifactUrl: null,
-      },
-    });
+    useUpdateStore.setState({ status: { ...idleUpdate(), state: 'error', error: 'Download failed: HTTP 404' } });
 
     const { container } = render(<UpdateBanner />);
     expect(container.innerHTML).toBe('');
@@ -367,13 +245,7 @@ describe('UpdateBanner', () => {
   it('manual download button calls openExternalUrl with artifact URL', () => {
     useUpdateStore.setState({
       status: {
-        state: 'ready',
-        availableVersion: '0.26.0',
-        releaseNotes: null,
-        releaseMessage: null,
-        downloadProgress: 100,
-        error: null,
-        downloadPath: '/tmp/update.zip',
+        ...readyUpdate(),
         artifactUrl: 'https://cdn.example.com/Clubhouse-0.26.0-Setup.exe',
         applyAttempted: false,
       },
@@ -391,13 +263,10 @@ describe('UpdateBanner', () => {
   it('error banner can be dismissed', () => {
     useUpdateStore.setState({
       status: {
+        ...idleUpdate(),
         state: 'error',
         availableVersion: '0.26.0',
-        releaseNotes: null,
-        releaseMessage: null,
-        downloadProgress: 0,
         error: 'Update failed',
-        downloadPath: null,
         artifactUrl: 'https://cdn.example.com/Clubhouse-0.26.0-Setup.exe',
         applyAttempted: false,
       },
@@ -417,13 +286,7 @@ describe('UpdateBanner', () => {
   it('shows warning banner with "Download manually" primary when applyAttempted is true', () => {
     useUpdateStore.setState({
       status: {
-        state: 'ready',
-        availableVersion: '0.26.0',
-        releaseNotes: null,
-        releaseMessage: null,
-        downloadProgress: 100,
-        error: null,
-        downloadPath: '/tmp/update.zip',
+        ...readyUpdate(),
         artifactUrl: 'https://cdn.example.com/Clubhouse-0.26.0-Setup.exe',
         applyAttempted: true,
       },
@@ -443,13 +306,7 @@ describe('UpdateBanner', () => {
   it('does not show retry message when applyAttempted is false', () => {
     useUpdateStore.setState({
       status: {
-        state: 'ready',
-        availableVersion: '0.26.0',
-        releaseNotes: null,
-        releaseMessage: null,
-        downloadProgress: 100,
-        error: null,
-        downloadPath: '/tmp/update.zip',
+        ...readyUpdate(),
         artifactUrl: 'https://cdn.example.com/Clubhouse-0.26.0-Setup.exe',
         applyAttempted: false,
       },

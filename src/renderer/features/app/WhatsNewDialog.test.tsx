@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { useUpdateStore } from '../../stores/updateStore';
+import { initialUpdateState } from '../../stores/__test-utils__/update-state.qa';
 import { WhatsNewDialog } from './WhatsNewDialog';
 
 // Mock window.clubhouse
@@ -26,24 +27,7 @@ Object.defineProperty(globalThis, 'window', {
 
 function resetStore() {
   useUpdateStore.setState({
-    status: {
-      state: 'idle',
-      availableVersion: null,
-      releaseNotes: null,
-      releaseMessage: null,
-      downloadProgress: 0,
-      error: null,
-      downloadPath: null,
-      artifactUrl: null,
-      applyAttempted: false,
-    },
-    settings: {
-      autoUpdate: true,
-      lastCheck: null,
-      dismissedVersion: null,
-      lastSeenVersion: null,
-    },
-    dismissed: false,
+    ...initialUpdateState(),
     whatsNew: null,
     showWhatsNew: false,
   });
