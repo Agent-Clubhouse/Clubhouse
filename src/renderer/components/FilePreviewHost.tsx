@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { ChatFilePreview } from '../../shared/chat';
 import { FileIcon, ImageIcon, XIcon } from '../features/agents/chat/icons';
-import { formatSize, PreviewBody } from '../features/agents/chat/rich/FileChips';
+import { formatSize } from '../features/agents/chat/rich/file-chip-matching';
+import { PreviewBody } from '../features/agents/chat/rich/FileChips';
 import { revealLabel } from '../features/agents/chat/rich/media';
 import { useFilePreviewStore } from '../stores/filePreviewStore';
 import { isFileScopeDenied } from '../utils/file-preview';

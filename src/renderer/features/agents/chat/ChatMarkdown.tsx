@@ -9,7 +9,7 @@ import { enrichMarkdownLinks, useRichLinks, useTokenHandlers } from './rich/Rich
 import { useRichChatContent } from './rich/rich-flag';
 import { handleRemoteImageClick, hydrateLocalImages, mediaTargetOf, renderChatMarkdown } from './rich/markdown-images';
 import { ChatMediaContext, ImageLightbox } from './rich/ChatImages';
-import { fileMatcher, hydrateFileChips, markCodePaths, useFileChips } from './rich/FileChips';
+import { fileMatcher, hydrateFileChips, markCodePaths, useFileChips } from './rich/file-chip-matching';
 import { useMediaCards } from './rich/MediaCards';
 
 /** Markdown re-renders at most this often while a message streams. */

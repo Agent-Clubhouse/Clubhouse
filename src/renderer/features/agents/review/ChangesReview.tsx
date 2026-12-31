@@ -16,7 +16,7 @@ import type { BranchChanges, PullRequestInfo } from '../../../../shared/git-bran
 import type { GitInfo, GitLogEntry, GitOpResult, GitStatusFile } from '../../../../shared/types';
 import { textRole } from '../../../components/typography';
 import { Button } from '../../../components/Button';
-import { DiffCard } from '../chat/ToolBlocks';
+import { DiffCard } from '../chat/DiffCard';
 import { PlusMinus } from '../details/DetailsCard';
 import { totals } from '../details/ChangesCard';
 import { createReviewGit } from './review-git';

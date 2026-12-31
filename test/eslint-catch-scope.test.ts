@@ -396,6 +396,7 @@ describe('catch reporting through the actual flat config', () => {
     'src/renderer/features/actions/action-draft.ts',
     'src/renderer/features/agents/chat/rich/ChatImages.tsx',
     'src/renderer/features/agents/chat/rich/FileChips.tsx',
+    'src/renderer/features/agents/chat/rich/file-chip-matching.ts',
     'src/renderer/features/agents/chat/rich/MediaCards.tsx',
     'src/renderer/features/agents/chat/rich/RichLinks.tsx',
     'src/renderer/features/agents/chat/rich/link-tokens.ts',

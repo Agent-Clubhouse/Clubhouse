@@ -20,7 +20,7 @@ import { findLinkTokens, githubLabel, parseGithubUrl, type GithubRef, type LinkT
 import { useRichChatContent } from './rich-flag';
 import { useReadFor } from '../../../../hooks/useRead';
 import { enrichTextNodes, type TextMatcher } from './text-enrich';
-import { fileMatcher, hydrateFileChips, useFileChips } from './FileChips';
+import { fileMatcher, hydrateFileChips, useFileChips } from './file-chip-matching';
 import { findFilePaths, wholeFilePath } from './file-paths';
 
 /** Tool output longer than this gets links but no file chips. */

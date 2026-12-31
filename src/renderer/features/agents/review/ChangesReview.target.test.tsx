@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-vi.mock('../chat/ToolBlocks', () => ({ DiffCard: () => null }));
+vi.mock('../chat/DiffCard', () => ({ DiffCard: () => null }));
 vi.mock('../details/ChangesCard', () => ({ totals: () => ({ added: 0, removed: 0 }) }));
 import { ChangesReview } from './ChangesReview';
 

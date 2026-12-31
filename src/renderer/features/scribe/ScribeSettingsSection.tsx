@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ScribeOverview } from '../../../shared/scribe';
 import { Button } from '../../components/Button';
 import { ipcErrorMessage } from '../../utils/ipc-error';
-import { formatWhen } from '../agents/chat/MessageBlocks';
+import { formatWhen } from '../agents/states/format';
 import { SettingsBlock, SettingsSection, SettingsToggleField, settingsError, settingsHelp } from '../settings/SettingsLayout';
 
 export function ScribeSettingsSection() {

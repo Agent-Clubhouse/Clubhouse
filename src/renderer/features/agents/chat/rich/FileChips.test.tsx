@@ -11,7 +11,8 @@ import type { ToolCallItem } from '../../../../stores/chatStore';
 import { RichLinkProvider } from './RichLinks';
 import { DISPATCHER_OFF, DISPATCHER_PROJECT_ID } from '../../../../../shared/dispatcher-types';
 import { useDispatcherStore } from '../../../dispatcher/dispatcherStore';
-import { FileChipProvider, clearFileChipCache } from './FileChips';
+import { FileChipProvider } from './FileChips';
+import { clearFileChipCache } from './file-chip-matching';
 import { resetRichChatContentFlag } from './rich-flag';
 import { PdfPreviewFailure } from './pdf-errors';
 
@@ -279,7 +280,7 @@ describe('files chat cannot show (#2478)', () => {
   });
 
   it('turns a muted chip into a chip once the file is there', async () => {
-    const { hydrateFileChips } = await import('./FileChips');
+    const { hydrateFileChips } = await import('./file-chip-matching');
     const root = document.createElement('div');
     root.innerHTML = '<p><code data-chat-path="/repo/later.md">/repo/later.md</code></p>';
     document.body.append(root);

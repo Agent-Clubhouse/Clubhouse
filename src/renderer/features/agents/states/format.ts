@@ -16,6 +16,13 @@ export function formatRunTokens(input: number | undefined, output: number | unde
   return `${side(input)} in, ${side(output)} out`;
 }
 
+/** "14:05", or "Nov 8, 14:05" when it isn't today. */
+export function formatWhen(at: number, now: number = Date.now()): string {
+  const d = new Date(at);
+  const time = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === new Date(now).toDateString() ? time : `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${time}`;
+}
+
 /** "just now", "5m ago", "3h ago", "2d ago", then a date. */
 export function formatAgo(at: number, now: number = Date.now()): string {
   const diff = now - at;

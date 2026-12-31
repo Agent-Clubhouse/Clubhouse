@@ -2,7 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { TERMINAL_REFUSALS } from '../../../../shared/provider-move-guidance';
 import type { ChatItem, ToolCallItem } from '../../../stores/chatStore';
-import { ApprovalDiffPreview, AwaitingApprovalContext, ChatterGroup, CommandCard, DiffCard, LiveTurnContext, ToolCallView } from './ToolBlocks';
+import { DiffCard } from './DiffCard';
+import { ApprovalDiffPreview, AwaitingApprovalContext, ChatterGroup, CommandCard, LiveTurnContext, ToolCallView } from './ToolBlocks';
 
 function tool(over: Partial<ToolCallItem>): ToolCallItem {
   return {

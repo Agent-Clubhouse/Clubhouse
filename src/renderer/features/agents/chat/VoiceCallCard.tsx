@@ -7,7 +7,7 @@ import { isRemoteAgentId } from '../../../stores/remoteProjectStore';
 import { useRemoteChat } from './remote-chat';
 import { ChatMediaContext } from './rich/ChatImages';
 import { useRichLinks } from './rich/RichLinks';
-import { useFileChips } from './rich/FileChips';
+import { useFileChips } from './rich/file-chip-matching';
 
 /**
  * A voice call's card in the Dispatcher chat: its summary (or that it is

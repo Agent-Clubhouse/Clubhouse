@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { readThen } from '../../../hooks/useRead';
-import { DiffCard } from '../chat/ToolBlocks';
+import { DiffCard } from '../chat/DiffCard';
 import { TranscriptViewer } from '../TranscriptViewer';
 import { textRole } from '../../../components/typography';
 import { Button } from '../../../components/Button';
