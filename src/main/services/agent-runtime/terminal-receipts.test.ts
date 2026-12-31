@@ -1,6 +1,3 @@
-import * as fs from 'fs';
-import * as os from 'os';
-import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const pty = vi.hoisted(() => ({ processIdentity: vi.fn((): string | undefined => 'process-1') }));
@@ -8,57 +5,62 @@ vi.mock('../pty-manager', () => pty);
 const providers = vi.hoisted(() => new Map<string, unknown>());
 vi.mock('../../orchestrators', () => ({
   getProvider: (id: string) => providers.get(id),
-  isHookCapable: () => true,
   isSessionCapable: () => true,
 }));
 
+// Session files are kept in memory, so a check never waits for the disk while its timers are fake.
+const files = vi.hoisted(() => new Map<string, unknown[]>());
+vi.mock('fs/promises', async (importActual) => ({ ...await importActual<typeof import('fs/promises')>(), stat: vi.fn(async () => ({ size: 0 })) }));
+vi.mock('../transcript-cursor', () => ({ readTranscriptChunk: vi.fn() }));
+
+import * as fsp from 'fs/promises';
 import { ClaudeCodeProvider } from '../../orchestrators/claude-code-provider';
 import { CodexCliProvider } from '../../orchestrators/codex-cli-provider';
+import { CopilotCliProvider } from '../../orchestrators/copilot-cli-provider';
 import { agentRegistry } from '../agent-registry';
 import { publishFromHookEvent, resetAppEventBus } from '../app-event-bus';
-import { forgetTakenPrompts, notePromptTaken } from '../hook-prompts';
 import { clearHookSessionIds, noteHookSessionId } from '../hook-session-ids';
+import { readTranscriptChunk } from '../transcript-cursor';
 import { followTerminalMessage, TERMINAL_DOUBT_MS } from './terminal-receipts';
 
 const AGENT = 'agent-1';
 const TEXT = 'Clubhouse artifact comment\nPlease fix the title\n\n{"id":"one"}';
-let dir: string;
-let file: string;
+const file = '/sessions/one.jsonl';
 let report: ReturnType<typeof vi.fn<(receipt: string) => void>>;
 const receipts = () => report.mock.calls.map(([receipt]) => receipt);
 const iso = (at = Date.now()) => new Date(at).toISOString();
-const write = (record: unknown, to = file) => fs.appendFileSync(to, JSON.stringify(record) + '\n');
-/** Timers are fake and file reads are real, so each step waits for the reads it started. */
-const pass = async (ms: number) => {
-  for (let left = ms; left > 0; left -= 1_000) {
-    await vi.advanceTimersByTimeAsync(Math.min(1_000, left));
-    for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
-  }
-};
+const write = (record: unknown) => { files.get(file)!.push(record); };
+const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const claudeUser = (content: unknown, extra: object = {}) => ({ type: 'user', timestamp: iso(), message: { role: 'user', content }, ...extra });
 const claudeQueue = (operation: string, content: string) => ({ type: 'queue-operation', operation, content, timestamp: iso() });
 const claudeAttached = (prompt: string) => ({ type: 'attachment', timestamp: iso(), attachment: { type: 'queued_command', prompt, commandMode: 'prompt' } });
 const codexUser = (text: string, at = Date.now()) => ({ type: 'event_msg', timestamp: iso(at), payload: { type: 'item_completed', item: { type: 'UserMessage', content: [{ type: 'text', text }] } } });
+const copilotUser = (content: string, at = Date.now(), extra: object = { turnId: '0' }) => ({ type: 'user.message', timestamp: iso(at), data: { content, delivery: 'idle', ...extra } });
 const register = (orchestrator: string, cwd = '/work/one', id = AGENT) =>
   agentRegistry.register(id, { projectPath: '/work', cwd, orchestrator, runtime: 'pty', nonce: 'run-1' });
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'terminal-receipts-'));
-  file = path.join(dir, 'session.jsonl');
-  fs.writeFileSync(file, '');
+  files.clear();
+  files.set(file, []);
+  vi.mocked(readTranscriptChunk).mockClear();
+  vi.mocked(readTranscriptChunk).mockImplementation(async (name, cursor) => {
+    const records = files.get(name);
+    return records ? { events: records.slice(cursor), cursor: records.length, more: false } as never : null;
+  });
   report = vi.fn();
   pty.processIdentity.mockReturnValue('process-1');
   resetAppEventBus();
   clearHookSessionIds();
-  forgetTakenPrompts(AGENT);
   const claude = new ClaudeCodeProvider();
   vi.spyOn(claude, 'transcriptPath').mockImplementation(async (id) => id === 'session-1' ? file : null);
   providers.set('claude-code', claude);
   const codex = new CodexCliProvider();
   vi.spyOn(codex, 'sessionFilesSince').mockImplementation(async () => [file]);
   providers.set('codex-cli', codex);
-  providers.set('copilot-cli', { id: 'copilot-cli', promptHookNamesTaken: true });
+  const copilot = new CopilotCliProvider();
+  vi.spyOn(copilot, 'sessionFilesSince').mockImplementation(async () => [file]);
+  providers.set('copilot-cli', copilot);
   providers.set('antigravity', { id: 'antigravity' });
 });
 afterEach(async () => {
@@ -68,27 +70,32 @@ afterEach(async () => {
   for (const id of [...agentRegistry.getAllRegistrations().keys()]) agentRegistry.untrack(id);
   vi.useRealTimers();
   vi.restoreAllMocks();
-  fs.rmSync(dir, { recursive: true, force: true });
 });
 
-describe('Copilot: its prompt hook', () => {
+describe('Copilot: the one session in its folder', () => {
   beforeEach(() => register('copilot-cli'));
 
   it('confirms only the prompt with exactly this text', async () => {
     followTerminalMessage(AGENT, TEXT, report);
-    notePromptTaken(AGENT, 'something you typed at the same moment');
-    notePromptTaken('agent-2', TEXT);
-    notePromptTaken(AGENT, `${TEXT}\nand more`);
+    write(copilotUser('something you typed at the same moment'));
+    write(copilotUser(`${TEXT}\nand more`));
     await pass(1_000);
     expect(receipts()).toEqual([]);
-    notePromptTaken(AGENT, TEXT.replace(/\n/g, '\r\n') + '  ');
-    await pass(1_000);
+    write(copilotUser(TEXT.replace(/\n/g, '\r\n') + '  '));
+    await pass(3_000);
     expect(receipts()).toEqual(['confirmed']);
   });
 
   it('is not confirmed by the same words from an earlier send', async () => {
-    notePromptTaken(AGENT, TEXT, Date.now() - 1);
+    write(copilotUser(TEXT, Date.now() - 1));
     followTerminalMessage(AGENT, TEXT, report);
+    await pass(5_000);
+    expect(receipts()).toEqual([]);
+  });
+
+  it('is not confirmed by a message no turn took', async () => {
+    followTerminalMessage(AGENT, TEXT, report);
+    write(copilotUser(TEXT, Date.now(), {}));
     await pass(5_000);
     expect(receipts()).toEqual([]);
   });
@@ -99,8 +106,8 @@ describe('Copilot: its prompt hook', () => {
     expect(receipts()).toEqual([]);
     await pass(10_000);
     expect(receipts()).toEqual(['unconfirmed']);
-    notePromptTaken(AGENT, TEXT);
-    await pass(1_000);
+    write(copilotUser(TEXT));
+    await pass(5_000);
     expect(receipts()).toEqual(['unconfirmed', 'confirmed']);
   });
 
@@ -119,7 +126,7 @@ describe('Copilot: its prompt hook', () => {
     pty.processIdentity.mockReturnValue('process-2');
     await pass(2_000);
     expect(receipts()).toEqual(['unconfirmed']);
-    notePromptTaken(AGENT, TEXT);
+    write(copilotUser(TEXT));
     await pass(2_000);
     expect(receipts()).toEqual(['unconfirmed']);
   });
@@ -128,14 +135,14 @@ describe('Copilot: its prompt hook', () => {
     followTerminalMessage(AGENT, TEXT, report);
     await pass(500);
     pty.processIdentity.mockReturnValue(undefined);
-    notePromptTaken(AGENT, TEXT);
+    write(copilotUser(TEXT));
     await pass(1_000);
     expect(receipts()).toEqual(['confirmed']);
   });
 
   it('reports nothing for a message that was never typed, and doubt at once when a send failed', async () => {
     followTerminalMessage(AGENT, TEXT, report).cancel();
-    notePromptTaken(AGENT, TEXT);
+    write(copilotUser(TEXT));
     await pass(1_000);
     expect(receipts()).toEqual([]);
     followTerminalMessage(AGENT, 'another', report).doubt();
@@ -144,7 +151,7 @@ describe('Copilot: its prompt hook', () => {
 
   it('finds the message inside the prompt a run was started with', async () => {
     const since = Date.now();
-    notePromptTaken(AGENT, `Delivering 1 preserved message\n\n---\n\n${TEXT}`);
+    write(copilotUser(`Delivering 1 preserved message\n\n---\n\n${TEXT}`));
     followTerminalMessage(AGENT, TEXT, report, { since, within: true });
     await pass(1_000);
     expect(receipts()).toEqual(['confirmed']);
@@ -198,12 +205,12 @@ describe('Claude: the session its hooks name', () => {
     expect(receipts()).toEqual(['confirmed']);
   });
 
-  it('reads only the end of a long record, from a whole line on', async () => {
-    fs.writeFileSync(file, `${JSON.stringify(claudeUser('x'.repeat(3 * 1024 * 1024)))}\n`);
+  it('starts near the end of a long record, and then goes on from there', async () => {
+    vi.mocked(fsp.stat).mockResolvedValueOnce({ size: 3 * 1024 * 1024 } as never);
+    vi.mocked(readTranscriptChunk).mockResolvedValue({ events: [], cursor: 3 * 1024 * 1024, more: false } as never);
     followTerminalMessage(AGENT, TEXT, report);
-    write(claudeUser(TEXT));
-    await pass(3_000);
-    expect(receipts()).toEqual(['confirmed']);
+    await pass(1_500);
+    expect(vi.mocked(readTranscriptChunk).mock.calls).toEqual([[file, 2 * 1024 * 1024], [file, 3 * 1024 * 1024]]);
   });
 });
 

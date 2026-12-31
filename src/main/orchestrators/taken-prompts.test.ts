@@ -14,20 +14,48 @@ import { CopilotCliProvider } from './copilot-cli-provider';
 const AT = '2026-12-31T01:19:11.843Z';
 const at = Date.parse(AT);
 
-describe('prompt hooks', () => {
-  it('Copilot gives the prompt its agent takes', () => {
-    const provider = new CopilotCliProvider();
-    expect(provider.promptHookNamesTaken).toBe(true);
-    expect(provider.parseHookEvent({ hook_event_name: 'userPromptSubmitted', prompt: 'one\ntwo' })).toMatchObject({ prompt: 'one\ntwo' });
-    expect(provider.parseHookEvent({ hook_event_name: 'userPromptSubmitted' })).not.toHaveProperty('prompt');
-    expect(provider.parseHookEvent({ hook_event_name: 'sessionStart', prompt: 'one', initialPrompt: 'one' })).not.toHaveProperty('prompt');
+describe('Copilot session records', () => {
+  const read = (record: unknown) => new CopilotCliProvider().takenPrompt(record);
+  const message = (data: object, extra: object = {}) => ({ type: 'user.message', timestamp: AT, data, ...extra });
+
+  it('names a message with the turn that took it', () => {
+    expect(read(message({ content: 'one\ntwo', delivery: 'idle', turnId: '0' }))).toEqual({ text: 'one\ntwo', at });
+    expect(read(message({ content: 'one', delivery: 'steering', turnId: '3' }))).toEqual({ text: 'one', at });
   });
 
-  it('Claude and Codex do not: theirs also run for a prompt that is only queued', () => {
-    for (const provider of [new ClaudeCodeProvider(), new CodexCliProvider()]) {
-      expect(provider.parseHookEvent({ hook_event_name: 'UserPromptSubmit', prompt: 'one' })).not.toHaveProperty('prompt');
-      expect(provider).not.toHaveProperty('promptHookNamesTaken');
-    }
+  it.each([
+    ['no turn took', message({ content: 'one', delivery: 'queued' })],
+    ['a subagent took', message({ content: 'one', turnId: '0' }, { agentId: 'sub' })],
+    ['has no time', { type: 'user.message', data: { content: 'one', turnId: '0' } }],
+    ['is a reply', { type: 'assistant.message', timestamp: AT, data: { content: 'one', turnId: '0' } }],
+    ['is empty', null],
+  ])('ignores a record that %s', (_name, record) => { expect(read(record)).toBeUndefined(); });
+
+  describe('sessions of a folder', () => {
+    let home: string;
+    const session = (id: string, cwd: string, writtenAt?: number) => {
+      const dir = path.join(home, 'session-state', `d54807b6-d53a-4f8f-9adf-${id}`);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'workspace.yaml'), `cwd: ${JSON.stringify(cwd)}\ncreated_at: ${AT}\n`);
+      const file = path.join(dir, 'events.jsonl');
+      if (writtenAt !== undefined) { fs.writeFileSync(file, ''); fs.utimesSync(file, writtenAt / 1000, writtenAt / 1000); }
+      return file;
+    };
+    beforeEach(() => { home = fs.mkdtempSync(path.join(os.tmpdir(), 'copilot-home-')); shell.env = { COPILOT_HOME: home }; });
+    afterEach(() => { fs.rmSync(home, { recursive: true, force: true }); });
+
+    it('finds those written since then, and no other folder\'s', async () => {
+      const work = path.join(path.sep, 'work', 'one');
+      const written = [session('000000000001', work, at + 1_000), session('000000000002', work, at + 2_000)];
+      session('000000000003', work, at - 1_000);
+      session('000000000004', path.join(path.sep, 'work', 'two'), at + 2_000);
+      session('000000000005', work);
+      expect((await new CopilotCliProvider().sessionFilesSince(work, at)).sort()).toEqual(written);
+    });
+
+    it('finds none without a store', async () => {
+      expect(await new CopilotCliProvider().sessionFilesSince('/work/one', at)).toEqual([]);
+    });
   });
 });
 
@@ -40,12 +68,32 @@ describe('Claude session records', () => {
   });
 
   it.each([
-    [{ type: 'queue-operation', operation: 'enqueue', content: 'one', timestamp: AT }],
+    [{ type: 'queue-operation', operation: 'enqueue', content: '<pasted_content id="a1">\none\n</pasted_content id="a1">', timestamp: AT }],
     [{ type: 'attachment', timestamp: AT, attachment: { type: 'queued_command', prompt: 'one', commandMode: 'task-notification' } }],
     [{ type: 'user', timestamp: AT, message: { role: 'user', content: [{ type: 'tool_result', content: 'one' }] } }],
     [{ type: 'user', message: { role: 'user', content: 'one' } }],
     [null], ['one'], [{}],
   ])('ignores %j', (record) => { expect(read(record)).toBeUndefined(); });
+});
+
+describe('a paste in Claude session records', () => {
+  const taken = (prompt: string) => [
+    { type: 'user', timestamp: AT, message: { role: 'user', content: prompt } },
+    { type: 'attachment', timestamp: AT, attachment: { type: 'queued_command', prompt, commandMode: 'prompt' } },
+  ].map((record) => new ClaudeCodeProvider().takenPrompt(record)?.text);
+  const wrapped = (text: string, id = 'f5d6', end = id) => `\n\n<pasted_content id="${id}">\n${text}\n</pasted_content id="${end}">\n`;
+
+  it('gives the pasted text when the prompt is nothing else', () => {
+    expect(taken(wrapped('one\n\ntwo'))).toEqual(['one\n\ntwo', 'one\n\ntwo']);
+    const inner = wrapped('two', 'b2');
+    expect(taken(wrapped(inner))).toEqual([inner, inner]);
+  });
+
+  it.each([
+    ['text was typed around it', `please ${wrapped('one')}`],
+    ['text was typed after it', `${wrapped('one')} thanks`],
+    ['its ids differ', wrapped('one', 'a1', 'b2')],
+  ])('leaves the prompt as it is when %s', (_name, prompt) => { expect(taken(prompt)).toEqual([prompt, prompt]); });
 });
 
 describe('Codex session records', () => {

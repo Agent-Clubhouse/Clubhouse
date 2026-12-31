@@ -403,23 +403,6 @@ describe('hook-server', () => {
       }
     });
 
-    it('notes the prompt a Copilot agent took, only from its own authenticated hook', async () => {
-      const { forgetTakenPrompts, onPromptTaken, takenPrompts } = await import('./hook-prompts');
-      mockGetAgentOrchestrator.mockReturnValue('copilot-cli');
-      mockResolveOrchestrator.mockResolvedValue(new CopilotCliProvider());
-      forgetTakenPrompts('agent-1');
-      const told = vi.fn();
-      const off = onPromptTaken(told);
-      const post = (nonce: string, prompt: string) => postToServer(port, '/hook/agent-1/userPromptSubmitted', { prompt }, { 'X-Clubhouse-Nonce': nonce });
-      try {
-        await post('wrong', 'forged');
-        expect(told).not.toHaveBeenCalled();
-        await post(VALID_NONCE, 'line one\nline two');
-        expect(takenPrompts('agent-1').map(({ text }) => text)).toEqual(['line one\nline two']);
-        expect(told).toHaveBeenCalledExactlyOnceWith('agent-1');
-      } finally { off(); forgetTakenPrompts('agent-1'); }
-    });
-
     it('keeps the first session id of a run when its hooks report another', async () => {
       const { clearHookSessionIds, takeHookSessionId } = await import('./hook-session-ids');
       clearHookSessionIds();

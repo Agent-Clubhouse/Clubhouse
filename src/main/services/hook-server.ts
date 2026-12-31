@@ -18,7 +18,6 @@ import { noteAgentToolCall } from './git-command-log';
 import * as permissionQueue from './annex-permission-queue';
 import { waitsForAnswer } from './agent-runtime/terminal-input-guard';
 import { recordHookEvent, recordPermission } from '../telemetry/agent-signals';
-import { notePromptTaken } from './hook-prompts';
 import { noteHookSessionId } from './hook-session-ids';
 
 const MAX_BODY_SIZE = 1024 * 1024; // 1MB
@@ -449,7 +448,6 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     broadcastToAllWindows(IPC.AGENT.HOOK_EVENT, agentId, hookEvent);
     annexEventBus.emitHookEvent(agentId, hookEvent as any);
     publishFromHookEvent(agentId, { ...normalized, subagentId, toolUseId, promptOpen, rawName: typeof raw?.hook_event_name === 'string' ? raw.hook_event_name : undefined });
-    if (normalized.prompt !== undefined) notePromptTaken(agentId, normalized.prompt);
     terminalPromptState.noteAnswered(agentId);
     // A shell git command, for the git watcher's attribution (#2955). The
     // hook payload's top-level cwd is where the shell ran (Claude sends it).

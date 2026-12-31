@@ -93,15 +93,22 @@ A provider taking a message is not confirmation. Each one confirms like this:
 | Copilot chat | Its `user.message` event carries the id of that send. |
 | Claude chat | Its reply lists the message among the ones it read. |
 | ACP chat | It answers the prompt with `end_turn`, `max_tokens` or `max_turn_requests`. Cancelled, refused, failed, missing or unknown results don't count. |
-| Copilot in a terminal | It was idle and its hooks then report a prompt. |
+| Claude, Codex or Copilot in a terminal | The CLI's own session record shows that the agent took exactly that message. A message still queued in the CLI doesn't count. |
 
-A version that doesn't report ids stays **Not confirmed**, and so does every other
-terminal send. A message still queued when a turn ends keeps waiting. It becomes
-**Not confirmed** if no turn follows within a minute.
+A version that doesn't report ids stays **Not confirmed**. A message still queued
+when a turn ends keeps waiting. It becomes **Not confirmed** if no turn follows
+within a minute.
 
-**Known limitation:** Copilot's terminal hooks say that a prompt was submitted, not
-which one. If another prompt is submitted at the same moment, such as one you type
-yourself, it can confirm the comment by mistake.
+In a terminal, a comment also becomes **Not confirmed** if the agent hasn't taken it
+after a minute and isn't known to be working, for example because the CLI is asking
+whether to trust the folder. The draft is still removed if the agent takes it later.
+Some terminal sends can never be confirmed:
+
+- Antigravity. Clubhouse doesn't read which messages it took.
+- Codex or Copilot, while another agent of the same provider uses the same folder.
+  Their records name the folder, not the agent.
+- Claude, with **Hook server** turned off in Settings. Its hooks tell Clubhouse which
+  session is the agent's.
 
 The desktop stores up to 256 drafts per artifact in a local file of up to
 2 MiB. Each note allows 2,000 UTF-16 code units, 8,192 UTF-8 bytes and

@@ -1,15 +1,15 @@
 /**
- * Tells a sender whether a terminal agent got its message. Only the CLI's own evidence naming that text counts:
- * the prompt its hook reports as taken (Copilot), or its session record (Claude, Codex). What the screen shows,
- * and when anything happened, never confirms.
+ * Tells a sender whether a terminal agent got its message. Only the CLI's own session record showing that the
+ * agent took that text counts. What the screen shows, a hook, and when anything happened never confirm: a hook can
+ * run for a message that is only queued.
  */
 import * as fsp from 'fs/promises';
 import type { MessageReceipt } from '../../../shared/chat';
-import { getProvider, isHookCapable, isSessionCapable } from '../../orchestrators';
+import { getProvider, isSessionCapable } from '../../orchestrators';
 import { cwdKey } from '../../orchestrators/copilot-session-store';
+import type { TakenPrompt } from '../../orchestrators/types';
 import { agentRegistry } from '../agent-registry';
 import { hookTurnState } from '../app-event-bus';
-import { onPromptTaken, takenPrompts, type TakenPrompt } from '../hook-prompts';
 import { peekHookSessionId } from '../hook-session-ids';
 import * as ptyManager from '../pty-manager';
 import { readTranscriptChunk } from '../transcript-cursor';
@@ -45,9 +45,7 @@ const plain = (text: string): string => text.replace(/\r\n?/g, '\n').trim();
 function evidenceFor(agentId: string, since: number): (() => Promise<readonly TakenPrompt[] | null>) | null {
   const registration = agentRegistry.get(agentId);
   const provider = registration && getProvider(registration.orchestrator);
-  if (!registration || !provider) return null;
-  if (isHookCapable(provider) && provider.promptHookNamesTaken) return async () => takenPrompts(agentId);
-  if (!isSessionCapable(provider) || !provider.takenPrompt) return null;
+  if (!registration || !provider || !isSessionCapable(provider) || !provider.takenPrompt) return null;
   const cwd = registration.cwd ?? registration.projectPath;
   const cursors = new Map<string, number>();
   const records = async (): Promise<readonly string[] | null> => {
@@ -97,8 +95,6 @@ export function followTerminalMessage(agentId: string, text: string, report: (re
   let timer: ReturnType<typeof setTimeout> | undefined;
   let ended = false;
   let doubted = false;
-  let checking: Promise<void> | undefined;
-  let again = false;
 
   const doubt = (): void => {
     if (ended || doubted) return;
@@ -108,7 +104,6 @@ export function followTerminalMessage(agentId: string, text: string, report: (re
   const end = (): void => {
     ended = true;
     clearTimeout(timer);
-    offPrompt();
     open.delete(giveUp);
   };
   const giveUp = (): void => { doubt(); end(); };
@@ -124,20 +119,14 @@ export function followTerminalMessage(agentId: string, text: string, report: (re
     else if (Date.now() - since >= TERMINAL_DOUBT_MS && hookTurnState(agentId) !== 'working') doubt();
   };
   const run = (): void => {
-    if (ended) return;
-    if (checking) { again = true; return; }
-    clearTimeout(timer);
-    checking = check().catch(() => {
+    void check().catch(() => {
       // telemetry-exempt: an unreadable record proves nothing; it is read again.
     }).finally(() => {
-      checking = undefined;
       if (ended) return;
-      if (again) { again = false; run(); return; }
       timer = setTimeout(run, Math.min(MAX_CHECK_MS, Math.max(FIRST_CHECK_MS, (Date.now() - since) / 20)));
       timer.unref?.();
     });
   };
-  const offPrompt = onPromptTaken(id => { if (id === agentId) run(); });
 
   open.add(giveUp);
   if (open.size > MAX_OPEN) open.values().next().value!();

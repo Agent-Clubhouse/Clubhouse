@@ -19,6 +19,7 @@ import {
   HeadlessOpts,
   HeadlessCommandResult,
   NormalizedHookEvent,
+  TakenPrompt,
   HookCapable,
   HeadlessCapable,
   SessionCapable,
@@ -411,8 +412,9 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
   /**
    * A prompt is written as a user message once a turn takes it, or as a `queued_command` attachment once the running
    * turn does. Its UserPromptSubmit hook and the `queue-operation` records also come for one that is only queued.
+   * A prompt that is nothing but one long paste comes back wrapped in a tag with a random id (seen on 2.1.358).
    */
-  takenPrompt(record: unknown): { text: string; at: number } | undefined {
+  takenPrompt(record: unknown): TakenPrompt | undefined {
     const entry = record as { type?: unknown; timestamp?: unknown; isSidechain?: unknown; isMeta?: unknown; isCompactSummary?: unknown;
       message?: { content?: unknown }; attachment?: { type?: unknown; commandMode?: unknown; prompt?: unknown } } | null;
     if (!entry || entry.isSidechain || entry.isMeta || entry.isCompactSummary) return undefined;
@@ -420,7 +422,8 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
     if (!queued && entry.type !== 'user') return undefined;
     const text = promptText(queued ? entry.attachment!.prompt : entry.message?.content);
     const at = Date.parse(String(entry.timestamp));
-    return text !== undefined && !Number.isNaN(at) ? { text, at } : undefined;
+    if (text === undefined || Number.isNaN(at)) return undefined;
+    return { text: /^\s*<pasted_content id="([^"]+)">\n([\s\S]*)\n<\/pasted_content id="\1">\s*$/.exec(text)?.[2] ?? text, at };
   }
 
   /**

@@ -17,6 +17,7 @@ import {
   HookCapable,
   SessionCapable,
   NormalizedHookEvent,
+  TakenPrompt,
   PERMISSION_HOOK_TIMEOUT_SEC,
   TranscriptReadOptions,
 } from './types';
@@ -802,7 +803,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
   }
 
   /** Codex writes a completed user message item once a turn takes the input, for a new turn and for a running one. */
-  takenPrompt(record: unknown): { text: string; at: number } | undefined {
+  takenPrompt(record: unknown): TakenPrompt | undefined {
     const { type, timestamp, payload } = (record ?? {}) as { type?: unknown; timestamp?: unknown; payload?: { type?: unknown; item?: { type?: unknown; content?: unknown } } };
     if (type !== 'event_msg' || payload?.type !== 'item_completed' || payload.item?.type !== 'UserMessage') return undefined;
     const text = promptText(payload.item.content);
