@@ -115,7 +115,7 @@ describe('approvals from other computers (#3354)', () => {
     render(<><RemoteApprovals /><NeedsYou items={[]} projectNames={{}} activeAgentId={null} onSelectItem={vi.fn()} /></>);
     expect(screen.getAllByText('Answer on Laptop.')).toHaveLength(2);
     // Reading the call is still possible; answering it isn't.
-    for (const button of screen.queryAllByRole('button')) expect(button).toHaveTextContent('Inspect raw JSON');
+    expect(screen.getAllByRole('button').map((b) => b.dataset.testid)).toEqual(['dispatcher-remote-approval-raw-toggle', 'dispatcher-remote-approval-raw-toggle']);
   });
 
   it('opens a local Dispatcher wait while a remote card exists, and scrolls only its remote wait', () => {
@@ -446,5 +446,6 @@ it('shows a newer-client fallback with no answer control', () => {
   useAnnexClientStore.setState({ satellites: [satellite([{ ...REQUEST, deleteReview: undefined, reviewUnavailable: true, reviewUnavailableReason: 'newer_client', answers: [] }])] } as never);
   render(<RemoteApprovals />);
   expect(screen.getByText('Review on a newer Clubhouse.')).toBeInTheDocument();
-  expect(screen.queryAllByRole('button')).toHaveLength(0);
+  // Reading the call is still possible; answering it isn't.
+  expect(screen.getAllByRole('button').map((b) => b.dataset.testid)).toEqual(['dispatcher-remote-approval-raw-toggle']);
 });
