@@ -16,7 +16,8 @@ import {
   lastOutputLine,
   mcpTool,
   shortName,
-  terminalContent,
+  terminalExitCode,
+  terminalOutput,
   toolArgs,
   toolErrorText,
   toolOpenByDefault,
@@ -232,14 +233,15 @@ function TranscriptDiffCard({ diff, line, tool, expansionKey }: { diff: Extract<
 const OUTPUT_MAX_HEIGHT = 'max-h-56';
 
 export function CommandCard({ tool, expansionKey }: { tool: ToolCallItem; expansionKey?: string }) {
-  // Output arrives in many appended chunks; join them only when they change.
-  const term = useMemo(() => terminalContent(tool), [tool]);
   const command = useMemo(() => commandOf(tool), [tool]);
-  const [open, toggle] = useToolOpen(tool.status, expansionKey, term?.output);
+  // Failure length determines the default expansion. Other closed cards need no output.
+  const failedOutput = useMemo(() => tool.status === 'failed' ? terminalOutput(tool) : undefined, [tool]);
+  const [open, toggle] = useToolOpen(tool.status, expansionKey, failedOutput);
+  const output = useMemo(() => open && tool.status !== 'failed' ? terminalOutput(tool) : failedOutput, [open, tool, failedOutput]);
   const awaiting = useAwaitingApproval(tool);
   const running = useUnfinished(tool) === 'running' && !awaiting;
-  const exit = term?.exitCode;
-  const error = toolErrorText(tool, open ? term?.output : undefined);
+  const exit = terminalExitCode(tool);
+  const error = toolErrorText(tool, open ? output : undefined);
   // The header and its accessible name carry a short form; the full command shows when the card is open.
   const shortCommand = useMemo(() => shortName(command), [command]);
   const cut = shortCommand !== command.trim();
@@ -260,14 +262,14 @@ export function CommandCard({ tool, expansionKey }: { tool: ToolCallItem; expans
           $ {command.trim()}
         </pre>
       )}
-      {open && term && term.output && (
+      {open && output && (
         <pre className={`font-mono text-[11.5px] leading-[1.65] text-ctp-subtext0 px-3 py-2 bg-ctp-crust whitespace-pre-wrap break-words overflow-y-auto ${OUTPUT_MAX_HEIGHT} m-0`}>
-          <RichText text={term.output.replace(/\n$/, '')} />
+          <RichText text={output.replace(/\n$/, '')} />
         </pre>
       )}
       {/* The error stays visible on a collapsed card: it's the outcome, not detail. */}
       {error && <div className="px-3 py-1.5 text-[12px] text-ctp-error border-t border-surface-0 break-words" data-testid="chat-tool-error">{error}</div>}
-      {!error && !open && tool.status === 'failed' && term?.output && <FailureLine output={term.output} />}
+      {!error && !open && failedOutput && <FailureLine output={failedOutput} />}
     </div>
   );
 }

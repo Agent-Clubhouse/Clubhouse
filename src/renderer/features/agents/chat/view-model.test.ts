@@ -306,6 +306,30 @@ describe('commandForRequest (#2183 review)', () => {
   const req = (over: Record<string, unknown> = {}) => ({ requestId: 'r', title: 'Run', options: [], ts: 0, ...over });
   const execTool = (over: Record<string, unknown> = {}) => ({ ...base, id: 'tc', kind: 'tool_call' as const, toolCallId: 'tc', toolKind: 'execute' as const, title: 'Run', status: 'pending' as const, content: [], ...over });
 
+  it('uses the first command and only the last terminal exit without reading output until copy', () => {
+    let reads = 0;
+    const toolWithExit = (exitCode?: number): ToolCallItem => ({
+      ...execTool(), status: 'completed', content: [
+        { type: 'terminal', command: '', exitCode: 1, get output() { reads++; return 'one'; } },
+        { type: 'terminal', command: 'first', get output() { reads++; return 'two'; } },
+        { type: 'terminal', command: 'later', exitCode, get output() { reads++; return ''; } },
+        { type: 'text', text: 'other' },
+      ],
+    });
+    const blocks = (first: ToolCallItem) => buildStreamBlocks({
+      items: [first, execTool({ id: 'next', toolCallId: 'next' })],
+      subagents: {}, capabilities: MINIMAL_CHAT_CAPABILITIES,
+    });
+    const first = toolWithExit();
+    expect(blocks(first).map((b) => b.type)).toEqual(['group']);
+    expect(blocks(toolWithExit(2))).toHaveLength(2);
+    expect(commandForRequest([first], req({ toolCallId: 'tc' }))).toBe('first');
+    expect(reads).toBe(0);
+    expect(groupCopyText([first])).toBe('$ first\nonetwo');
+    expect(reads).toBe(3);
+    expect(groupCopyText([{ ...first, content: [{ type: 'terminal', output: '' }, { type: 'text', text: 'other' }] }])).toBe('$ Run');
+  });
+
   it("reads Claude's Bash input, and an argv array", () => {
     expect(commandForRequest([], req({ toolName: 'Bash', rawInput: { command: 'git status --short' } }))).toBe('git status --short');
     expect(commandForRequest([], req({ rawInput: { command: ['npm', 'test'] } }))).toBe('npm test');

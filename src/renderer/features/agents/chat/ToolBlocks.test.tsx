@@ -52,6 +52,30 @@ function expandButton(card: HTMLElement) {
 }
 
 describe('tool calls in the transcript (#2110)', () => {
+  it('defers output until expansion and shows the latest chunks while open', () => {
+    const read = vi.fn(() => 'start ');
+    const row = (tail: string, status: 'in_progress' | 'completed') => (
+      <CommandCard tool={command({ status, content: [
+        { type: 'terminal', command: 'build', get output() { return read(); } },
+        { type: 'terminal', output: tail, exitCode: status === 'completed' ? 0 : undefined },
+      ] })} />
+    );
+    const { rerender } = render(row('running', 'in_progress'));
+    const card = screen.getByTestId('chat-command-card');
+    expect(card).toHaveTextContent('$ build');
+    rerender(row('done', 'completed'));
+    expect(card).toHaveTextContent('exit 0');
+    expect(read).not.toHaveBeenCalled();
+    fireEvent.click(expandButton(card));
+    expect(card).toHaveTextContent('start done');
+    rerender(row('updated', 'completed'));
+    expect(card).toHaveTextContent('start updated');
+    fireEvent.click(within(card).getByRole('button', { expanded: true }));
+    read.mockClear();
+    rerender(row('final', 'completed'));
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it('renders a command as one collapsed row and expands to its output', () => {
     render(<ToolCallView tool={command()} />);
     const card = screen.getByTestId('chat-command-card');

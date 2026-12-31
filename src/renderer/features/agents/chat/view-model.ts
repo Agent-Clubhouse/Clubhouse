@@ -53,7 +53,7 @@ function isReadOnlyTool(tool: ToolCallItem): boolean {
 
 /** A command that exited non-zero failed, whatever status its driver reported. */
 function exitedNonZero(tool: ToolCallItem): boolean {
-  const exit = terminalContent(tool)?.exitCode;
+  const exit = terminalExitCode(tool);
   return exit !== undefined && exit !== 0;
 }
 
@@ -207,9 +207,9 @@ export function groupCopyText(items: ChatItem[]): string {
     if (item.kind === 'thought' && item.text) sections.push(item.text);
     else if (item.kind === 'tool_call') {
       const diffs = diffContent(item).map((d) => `${d.path}\n${d.unifiedDiff ?? d.newText ?? ''}`);
-      const term = terminalContent(item);
-      const result = term ? term.output : toolResultText(item);
-      sections.push([term ? `$ ${commandOf(item)}` : item.title, ...diffs, result].filter(Boolean).join('\n'));
+      const output = terminalOutput(item);
+      const label = output === undefined ? item.title : `$ ${commandOf(item)}`;
+      sections.push([label, ...diffs, output ?? toolResultText(item)].filter(Boolean).join('\n'));
     }
   }
   return sections.join('\n\n');
@@ -346,23 +346,33 @@ export function diffContent(tool: ToolCallItem): Array<Extract<ToolCallContent, 
   return tool.content.filter((c): c is Extract<ToolCallContent, { type: 'diff' }> => c.type === 'diff');
 }
 
-/** Terminal output, joined across appended chunks. */
-export function terminalContent(tool: ToolCallItem): { command?: string; output: string; exitCode?: number } | null {
-  const chunks = tool.content.filter((c): c is Extract<ToolCallContent, { type: 'terminal' }> => c.type === 'terminal');
-  if (chunks.length === 0) return null;
-  const last = chunks[chunks.length - 1];
-  const command = chunks.find((c) => c.command)?.command;
-  return {
-    ...(command !== undefined && { command }),
-    output: chunks.map((c) => c.output).join(''),
-    ...(last.exitCode !== undefined && { exitCode: last.exitCode }),
-  };
+/** Grouping needs only the last terminal chunk, even if it has no exit code. */
+export function terminalExitCode(tool: ToolCallItem): number | undefined {
+  for (let i = tool.content.length - 1; i >= 0; i--) {
+    const chunk = tool.content[i];
+    if (chunk.type === 'terminal') return chunk.exitCode;
+  }
+}
+
+function terminalCommand(tool: ToolCallItem): string | undefined {
+  for (const chunk of tool.content) {
+    if (chunk.type === 'terminal' && chunk.command) return chunk.command;
+  }
+}
+
+/** Only display and copy need the joined output. An empty terminal differs from no terminal. */
+export function terminalOutput(tool: ToolCallItem): string | undefined {
+  const chunks: string[] = [];
+  for (const chunk of tool.content) {
+    if (chunk.type === 'terminal') chunks.push(chunk.output);
+  }
+  return chunks.length ? chunks.join('') : undefined;
 }
 
 /** The command a tool ran, from its terminal content or its raw input. */
 export function commandOf(tool: ToolCallItem): string {
-  const term = terminalContent(tool);
-  if (term?.command) return term.command;
+  const command = terminalCommand(tool);
+  if (command) return command;
   const input = tool.rawInput as { command?: unknown } | undefined;
   if (input && typeof input.command === 'string') return input.command;
   return tool.title;
@@ -560,7 +570,7 @@ export function commandForRequest(items: ChatItem[], req: PendingPermission): st
   if (fromInput) return fromInput;
   const tool = lastItemOf(items, 'tool_call', req.toolCallId);
   if (!tool || (tool.toolKind !== 'execute' && !tool.content.some((c) => c.type === 'terminal'))) return undefined;
-  return terminalContent(tool)?.command || inputCommand(tool.rawInput);
+  return terminalCommand(tool) || inputCommand(tool.rawInput);
 }
 
 /** The plan document a permission request approves, if it's a plan approval. */
