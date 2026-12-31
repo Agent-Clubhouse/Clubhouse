@@ -93,7 +93,7 @@ A provider taking a message is not confirmation. Each one confirms like this:
 | Copilot chat | Its `user.message` event carries the id of that send. |
 | Claude chat | Its reply lists the message among the ones it read. |
 | ACP chat | It answers the prompt with `end_turn`, `max_tokens` or `max_turn_requests`. Cancelled, refused, failed, missing or unknown results don't count. |
-| Claude, Codex or Copilot in a terminal | The CLI's own session record shows that the agent took exactly that message. A message still queued in the CLI doesn't count. |
+| Claude, Codex or Copilot in a terminal | The CLI's own session record shows that a turn took exactly that message. A message still queued in the CLI doesn't count. The turn can still fail afterwards, for example at a usage limit. |
 
 A version that doesn't report ids stays **Not confirmed**. A message still queued
 when a turn ends keeps waiting. It becomes **Not confirmed** if no turn follows
@@ -105,10 +105,18 @@ whether to trust the folder. The draft is still removed if the agent takes it la
 Some terminal sends can never be confirmed:
 
 - Antigravity. Clubhouse doesn't read which messages it took.
-- Codex or Copilot, while another agent of the same provider uses the same folder.
-  Their records name the folder, not the agent.
+- Codex or Copilot, if another agent of the same provider has been in the same folder
+  since the comment was sent, even briefly or through a link. Their records name the
+  folder, not the agent.
+- Codex, in a resumed conversation that started before its 500 newest ones. Clubhouse
+  looks no further back.
 - Claude, with **Hook server** turned off in Settings. Its hooks tell Clubhouse which
   session is the agent's.
+
+At most 64 terminal messages are followed at once, across all agents. When there are
+more, the oldest becomes **Not confirmed** and is no longer followed. Clubhouse reads the records of
+an unconfirmed message again at least every 30 seconds until that terminal ends.
+The check relies on how each CLI writes its records, which can change with its version.
 
 The desktop stores up to 256 drafts per artifact in a local file of up to
 2 MiB. Each note allows 2,000 UTF-16 code units, 8,192 UTF-8 bytes and

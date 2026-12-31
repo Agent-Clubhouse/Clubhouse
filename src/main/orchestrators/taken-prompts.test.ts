@@ -128,5 +128,13 @@ describe('Codex session records', () => {
       rollout('30', '000000000004', path.join(path.sep, 'work', 'two'), at + 2_000);
       expect((await new CodexCliProvider().sessionFilesSince(work, at)).sort()).toEqual([resumed, fresh].sort());
     });
+
+    it('finds a session of a linked folder under either path', async () => {
+      const real = fs.realpathSync(fs.mkdtempSync(path.join(home, 'work-')));
+      const link = path.join(home, 'link');
+      fs.symlinkSync(real, link, 'junction');
+      const written = [rollout('30', '000000000005', real, at + 1_000), rollout('30', '000000000006', link, at + 1_000)];
+      expect((await new CodexCliProvider().sessionFilesSince(link, at)).sort()).toEqual(written);
+    });
   });
 });

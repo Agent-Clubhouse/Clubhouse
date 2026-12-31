@@ -28,7 +28,7 @@ import { BaseProvider, knownHookEvent, nodeManagerPaths, packageManagerPaths, ru
 import { codexContextWindowOptions, parseCodexContextCatalog, type ContextWindowOptions } from '../../shared/context-window';
 import type { ModelProbeContext } from './model-probes';
 import { joinedPrompt, modelArgs, openAiEnv } from './cli-args';
-import { cwdKey } from './copilot-session-store';
+import { cwdForms, cwdKey, sameCwd } from './copilot-session-store';
 import { createCodexHeadlessNormalizer } from './codex-headless-events';
 import { isInjectedClubhouseBridge } from '../services/clubhouse-mcp/injection';
 import { cliStateDir, homePath, promptText, testModelProbesDisabled, validateHookUrl, buildHookCurlCommand } from './shared';
@@ -814,11 +814,11 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
   /** By last write, so a resumed session's older rollout counts too, up to CODEX_SESSION_SCAN_LIMIT sessions back. */
   async sessionFilesSince(cwd: string, since: number): Promise<string[]> {
     const files = await this.collectRolloutFiles(path.join(this.resolveCodexHome(), 'sessions'));
+    const forms = cwdForms(cwd);
     const found = await Promise.all(files.map(async (file) => {
       const stat = await fsp.stat(file).catch((): null => null);
       if (!stat || stat.mtimeMs < since) return null;
-      const { cwd: recorded } = await this.readRolloutMeta(file);
-      return recorded && cwdKey(recorded) === cwdKey(cwd) ? file : null;
+      return sameCwd((await this.readRolloutMeta(file)).cwd, forms) ? file : null;
     }));
     return found.filter((file): file is string => file !== null);
   }

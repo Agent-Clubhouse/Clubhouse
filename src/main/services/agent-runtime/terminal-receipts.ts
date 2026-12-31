@@ -6,7 +6,6 @@
 import * as fsp from 'fs/promises';
 import type { MessageReceipt } from '../../../shared/chat';
 import { getProvider, isSessionCapable } from '../../orchestrators';
-import { cwdKey } from '../../orchestrators/copilot-session-store';
 import type { TakenPrompt } from '../../orchestrators/types';
 import { agentRegistry } from '../agent-registry';
 import { hookTurnState } from '../app-event-bus';
@@ -19,6 +18,8 @@ import { reportReceipt } from './chat-message-receipts';
 export const TERMINAL_DOUBT_MS = 60_000;
 const FIRST_CHECK_MS = 1_000;
 const MAX_CHECK_MS = 30_000;
+/** A slow check (a very large session store) waits this many times as long before the next one. */
+const SLOW_CHECK_FACTOR = 10;
 /** How far back a record is read the first time: the message was only just sent. */
 const RECORD_TAIL_BYTES = 1024 * 1024;
 const MAX_OPEN = 64;
@@ -48,23 +49,15 @@ function evidenceFor(agentId: string, since: number): (() => Promise<readonly Ta
   if (!registration || !provider || !isSessionCapable(provider) || !provider.takenPrompt) return null;
   const cwd = registration.cwd ?? registration.projectPath;
   const cursors = new Map<string, number>();
-  const records = async (): Promise<readonly string[] | null> => {
-    if (!provider.sessionFilesSince) {
-      const sessionId = peekHookSessionId(agentId, provider.id, registration.nonce);
-      const file = sessionId && await provider.transcriptPath?.(sessionId, cwd);
-      return file ? [file] : [];
-    }
-    // Nothing says which of the folder's sessions is this agent's, so another agent there makes it a guess.
-    for (const [id, other] of agentRegistry.getAllRegistrations()) {
-      if (id !== agentId && other.orchestrator === registration.orchestrator && cwdKey(other.cwd ?? other.projectPath) === cwdKey(cwd)) return null;
-    }
-    return provider.sessionFilesSince(cwd, since);
+  const records = async (): Promise<readonly string[]> => {
+    if (provider.sessionFilesSince) return provider.sessionFilesSince(cwd, since);
+    const sessionId = peekHookSessionId(agentId, provider.id, registration.nonce);
+    const file = sessionId && await provider.transcriptPath?.(sessionId, cwd);
+    return file ? [file] : [];
   };
   return async () => {
-    const files = await records();
-    if (!files) return null;
     const prompts: TakenPrompt[] = [];
-    for (const file of files) {
+    for (const file of await records()) {
       for (let more = true; more;) {
         const chunk = await readTranscriptChunk(file, cursors.get(file) ?? await tailStart(file));
         if (!chunk) break;
@@ -76,6 +69,9 @@ function evidenceFor(agentId: string, since: number): (() => Promise<readonly Ta
         }
       }
     }
+    // Nothing says which of the folder's sessions is this agent's, so another agent there since makes it a guess.
+    // Asked after reading: whoever wrote these records was registered by then.
+    if (provider.sessionFilesSince && await agentRegistry.sharedFolderSince(registration, since)) return null;
     return prompts;
   };
 }
@@ -119,11 +115,13 @@ export function followTerminalMessage(agentId: string, text: string, report: (re
     else if (Date.now() - since >= TERMINAL_DOUBT_MS && hookTurnState(agentId) !== 'working') doubt();
   };
   const run = (): void => {
+    const startedAt = Date.now();
     void check().catch(() => {
       // telemetry-exempt: an unreadable record proves nothing; it is read again.
     }).finally(() => {
       if (ended) return;
-      timer = setTimeout(run, Math.min(MAX_CHECK_MS, Math.max(FIRST_CHECK_MS, (Date.now() - since) / 20)));
+      const now = Date.now();
+      timer = setTimeout(run, Math.min(MAX_CHECK_MS, Math.max(FIRST_CHECK_MS, (now - since) / 20, (now - startedAt) * SLOW_CHECK_FACTOR)));
       timer.unref?.();
     });
   };

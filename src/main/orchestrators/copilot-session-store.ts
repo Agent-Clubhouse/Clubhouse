@@ -97,7 +97,7 @@ export function cwdKey(p: string, platform: NodeJS.Platform = process.platform):
 }
 
 /** The paths a cwd may be recorded as: as given and with symlinks resolved (macOS /var vs /private/var). */
-function cwdForms(cwd: string): Set<string> {
+export function cwdForms(cwd: string): Set<string> {
   const forms = new Set([cwdKey(cwd)]);
   try {
     forms.add(cwdKey(fs.realpathSync(cwd)));
@@ -107,7 +107,7 @@ function cwdForms(cwd: string): Set<string> {
   return forms;
 }
 
-function sameCwd(recorded: string | undefined, forms: Set<string>): boolean {
+export function sameCwd(recorded: string | undefined, forms: Set<string>): boolean {
   return !!recorded && forms.has(cwdKey(recorded));
 }
 

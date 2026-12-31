@@ -10,6 +10,7 @@ import { setOrchestrationEnabled } from './clubhouse-mcp/orchestration-gate';
 import { setDispatcherAgent } from './clubhouse-mcp/dispatcher-gate';
 import { forgetMcpCaller } from './clubhouse-mcp/mcp-call-gate';
 import { dropRunningSnapshot } from './managed-agents/delivery-records';
+import { sameExactFileIdentity, type ExactFileIdentity } from '../util/exact-file-identity';
 
 export const DEFAULT_ORCHESTRATOR: OrchestratorId = 'claude-code';
 
@@ -48,6 +49,31 @@ function rankOf(access: LaunchAccess | undefined): number {
   return ACCESS_LEVELS.indexOf(accessLevelOf(access));
 }
 
+/** One registration's time in its folder. */
+interface FolderRun {
+  /** The folder itself, however its path is written; null when it can't be told. */
+  folder: Promise<ExactFileIdentity | null>;
+  endedAt: number;
+  /** Runs of other agents of this provider that overlapped this one, except those known to be in another folder. */
+  beside: Set<FolderRun>;
+}
+
+function startFolderRun(folder: string): FolderRun {
+  const identity = Promise.resolve().then(() => fsp.stat(folder, { bigint: true })).then(({ dev, ino }) => ({ dev, ino }));
+  return {
+    // telemetry-exempt: a folder that can't be read counts as shared
+    folder: identity.catch((): null => null),
+    endedAt: Infinity,
+    beside: new Set(),
+  };
+}
+
+async function mayShareFolder(a: FolderRun, b: FolderRun): Promise<boolean> {
+  const [one, two] = await Promise.all([a.folder, b.folder]);
+  const known = sameExactFileIdentity(one, one) && sameExactFileIdentity(two, two);
+  return !known || sameExactFileIdentity(one, two);
+}
+
 /** Called when an agent's nonce changes or it is untracked. */
 export type AgentAuthListener = (agentId: string) => void;
 
@@ -68,9 +94,41 @@ class AgentRegistry {
   /** When each registration was made, keyed by the registration itself so a respawn gets its own time. */
   private readonly registeredTimes = new WeakMap<AgentRegistration, number>();
 
+  private readonly folderRuns = new WeakMap<AgentRegistration, FolderRun>();
+
   register(agentId: string, registration: AgentRegistration): void {
+    this.endFolderRun(this.registrations.get(agentId));
     this.registrations.set(agentId, registration);
     this.registeredTimes.set(registration, Date.now());
+    const run = startFolderRun(registration.cwd ?? registration.projectPath);
+    this.folderRuns.set(registration, run);
+    for (const [id, other] of this.registrations) {
+      const otherRun = id !== agentId && other.orchestrator === registration.orchestrator && this.folderRuns.get(other);
+      if (!otherRun) continue;
+      run.beside.add(otherRun);
+      otherRun.beside.add(run);
+      void mayShareFolder(run, otherRun).then((may) => {
+        if (may) return;
+        run.beside.delete(otherRun);
+        otherRun.beside.delete(run);
+      });
+    }
+  }
+
+  private endFolderRun(registration: AgentRegistration | undefined): void {
+    const run = registration && this.folderRuns.get(registration);
+    if (run) run.endedAt = Date.now();
+  }
+
+  /**
+   * Whether another agent of the same provider was in this one's folder at any time since then (epoch ms), one that
+   * has ended since included. Also true when that can't be told. Works after this agent has ended too.
+   */
+  async sharedFolderSince(registration: AgentRegistration, since: number): Promise<boolean> {
+    const run = this.folderRuns.get(registration);
+    if (!run) return true;
+    const others = [...run.beside].filter(({ endedAt }) => endedAt >= since);
+    return (await Promise.all(others.map((other) => mayShareFolder(run, other)))).includes(true);
   }
 
   /** When the running agent last started a new conversation in place (a clear), keyed like registeredTimes. */
@@ -182,6 +240,7 @@ class AgentRegistry {
   }
 
   untrack(agentId: string): void {
+    this.endFolderRun(this.registrations.get(agentId));
     if (!this.registrations.delete(agentId)) return;
     // A gone agent keeps no orchestration tools (#2228); the next spawn re-syncs.
     setOrchestrationEnabled(agentId, false);

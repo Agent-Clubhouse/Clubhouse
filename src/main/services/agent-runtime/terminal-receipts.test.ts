@@ -10,7 +10,10 @@ vi.mock('../../orchestrators', () => ({
 
 // Session files are kept in memory, so a check never waits for the disk while its timers are fake.
 const files = vi.hoisted(() => new Map<string, unknown[]>());
-vi.mock('fs/promises', async (importActual) => ({ ...await importActual<typeof import('fs/promises')>(), stat: vi.fn(async () => ({ size: 0 })) }));
+// Folders by identity: a link and another spelling of a path lead to the same one.
+const folders = vi.hoisted(() => ({ '/work/one': 1n, '/work/one/': 1n, '/link/one': 1n, '/work/two': 2n }) as Record<string, bigint>);
+vi.mock('fs/promises', async (importActual) => ({ ...await importActual<typeof import('fs/promises')>(),
+  stat: vi.fn(async (name: string) => name in folders ? { dev: 1n, ino: folders[name] } : { size: 0 }) }));
 vi.mock('../transcript-cursor', () => ({ readTranscriptChunk: vi.fn() }));
 
 import * as fsp from 'fs/promises';
@@ -206,6 +209,7 @@ describe('Claude: the session its hooks name', () => {
   });
 
   it('starts near the end of a long record, and then goes on from there', async () => {
+    await pass(0);
     vi.mocked(fsp.stat).mockResolvedValueOnce({ size: 3 * 1024 * 1024 } as never);
     vi.mocked(readTranscriptChunk).mockResolvedValue({ events: [], cursor: 3 * 1024 * 1024, more: false } as never);
     followTerminalMessage(AGENT, TEXT, report);
@@ -227,15 +231,6 @@ describe('Codex: the one session in its folder', () => {
     expect(receipts()).toEqual(['confirmed']);
   });
 
-  it('never guesses which session is whose when another Codex agent shares the folder', async () => {
-    register('codex-cli');
-    register('codex-cli', '/work/one/', 'agent-2');
-    followTerminalMessage(AGENT, TEXT, report);
-    write(codexUser(TEXT));
-    await pass(3_000);
-    expect(receipts()).toEqual(['unconfirmed']);
-  });
-
   it('ignores agents of another provider or folder', async () => {
     register('codex-cli');
     register('claude-code', '/work/one', 'agent-2');
@@ -245,6 +240,102 @@ describe('Codex: the one session in its folder', () => {
     await pass(3_000);
     expect(receipts()).toEqual(['confirmed']);
   });
+});
+
+describe.each([['codex-cli', codexUser], ['copilot-cli', copilotUser]] as const)('another %s agent in the same folder', (orchestrator, took) => {
+  const follow = (opts?: Parameters<typeof followTerminalMessage>[3]) => followTerminalMessage(AGENT, TEXT, report, opts);
+  beforeEach(() => register(orchestrator));
+
+  it.each([['the same path', '/work/one'], ['another spelling of it', '/work/one/'], ['a link to it', '/link/one'], ['a folder that can\'t be read', '/gone']])(
+    'never guesses whose session it is when that agent has %s', async (_name, cwd) => {
+      register(orchestrator, cwd, 'agent-2');
+      follow();
+      write(took(TEXT));
+      await pass(3_000);
+      expect(receipts()).toEqual(['unconfirmed']);
+    });
+
+  it('does not take the word of one that came and went between two checks', async () => {
+    follow();
+    await pass(200);
+    register(orchestrator, '/link/one', 'agent-2');
+    write(took(TEXT));
+    await pass(200);
+    agentRegistry.untrack('agent-2');
+    await pass(10_000);
+    expect(receipts()).toEqual(['unconfirmed']);
+  });
+
+  it('does not take the word of one that came and went while this one was being woken', async () => {
+    const since = Date.now();
+    register(orchestrator, '/work/one', 'agent-2');
+    write(took(TEXT));
+    await pass(500);
+    agentRegistry.untrack('agent-2');
+    follow({ since, within: true });
+    await pass(3_000);
+    expect(receipts()).toEqual(['unconfirmed']);
+  });
+
+  it('does not take the word of one that came while the record was being read', async () => {
+    vi.mocked(readTranscriptChunk).mockImplementationOnce(async () => {
+      register(orchestrator, '/work/one', 'agent-2');
+      return { events: [took(TEXT)], cursor: 1, more: false } as never;
+    });
+    follow();
+    await pass(3_000);
+    expect(receipts()).toEqual(['unconfirmed']);
+  });
+
+  it('forgets one that left before the message was sent', async () => {
+    register(orchestrator, '/work/one', 'agent-2');
+    await pass(500);
+    agentRegistry.untrack('agent-2');
+    await pass(1);
+    follow();
+    write(took(TEXT));
+    await pass(3_000);
+    expect(receipts()).toEqual(['confirmed']);
+  });
+});
+
+it('still counts a message the agent took while the last check before its end was reading', async () => {
+  register('codex-cli');
+  vi.mocked(readTranscriptChunk).mockImplementationOnce(async () => {
+    write(codexUser(TEXT));
+    pty.processIdentity.mockReturnValue(undefined);
+    agentRegistry.untrack(AGENT);
+    return { events: [], cursor: 0, more: false } as never;
+  });
+  followTerminalMessage(AGENT, TEXT, report);
+  await pass(3_000);
+  expect(receipts()).toEqual(['confirmed']);
+});
+
+it('stops following the oldest message once 64 others are followed', async () => {
+  register('codex-cli');
+  const oldest = vi.fn();
+  followTerminalMessage(AGENT, 'oldest', oldest);
+  for (let i = 1; i < 64; i++) followTerminalMessage(AGENT, `message ${i}`, report);
+  expect(oldest).not.toHaveBeenCalled();
+  followTerminalMessage(AGENT, TEXT, report);
+  expect(oldest.mock.calls).toEqual([['unconfirmed']]);
+  write(codexUser('oldest'));
+  write(codexUser(TEXT));
+  await pass(3_000);
+  expect(oldest).toHaveBeenCalledOnce();
+  expect(receipts()).toEqual(['confirmed']);
+});
+
+it('checks less often when a check takes long', async () => {
+  register('codex-cli');
+  const provider = providers.get('codex-cli') as CodexCliProvider;
+  const scan = vi.mocked(provider.sessionFilesSince).mockImplementation(async () => { vi.setSystemTime(Date.now() + 500); return [file]; });
+  followTerminalMessage(AGENT, TEXT, report);
+  await pass(4_900);
+  expect(scan).toHaveBeenCalledOnce();
+  await pass(200);
+  expect(scan).toHaveBeenCalledTimes(2);
 });
 
 it('leaves a terminal with no such evidence unconfirmed at once', () => {
