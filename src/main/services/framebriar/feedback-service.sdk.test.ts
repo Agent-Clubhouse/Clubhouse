@@ -443,6 +443,10 @@ describe('the report field with the real SDK', () => {
 
   /** Feedback composer contract, sections 2, 3 and 5, and the hosts-holding-bytes rule in section 8. */
   describe('the reviewed bytes', () => {
+    // Check the actual report and image bytes on disk. Save failures are injected
+    // around submit, so this group can omit fsync while restart tests keep it.
+    skipFsyncInThisFile();
+
     const CAPTURE = pngOf(2880, 1800, 'the original capture');
     const OTHER = pngOf(1600, 1000, 'another window');
     const INK = pngOf(2880, 1800, 'capture with ink');
