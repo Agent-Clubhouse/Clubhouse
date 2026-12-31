@@ -6,10 +6,11 @@ import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { evaluateActionUsageThreshold } from '../../shared/actions/usage';
 import type { UsageLedgerTurn } from '../../shared/usage-ledger';
 import { isUsageLedgerCommand } from '../../shared/usage-ledger';
-import { clearUsageHistory, _resetUsageStoreForTesting, recordUsageTurn, startUsageStore, usageStoreFiles } from './usage-attribution-store';
+import { clearUsageHistory, _resetUsageStoreForTesting, recordUsageTurn, startUsageStore, usageRecordId, usageStoreFiles } from './usage-attribution-store';
 import { readUsageBackfillState, runUsageBackfill, scanProviderUsageHistory } from './usage-backfill';
 import { readUsageJson } from './usage-history-json';
 import { readLedgerWindow, readUsageInsights, rollupUsageInsights, usageAdvisories, usageQuotaPacing } from './usage-insights';
+import { appLog } from './log-service';
 import { usageCsvField, usageExportRows } from './usage-ledger-controls';
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
@@ -103,6 +104,80 @@ describe('usage ledger', () => {
     expect(turns.find((t) => t.provider === 'copilot-cli')?.costUsdEquiv).toBe(0.42);
   });
 
+  it('deduplicates copied Claude requests across sessions and recognizes an earlier session-scoped import', async () => {
+    const usage = { input_tokens: 10, output_tokens: 3 };
+    const original = {
+      type: 'assistant', sessionId: 'original-session', timestamp: WHEN, message: { id: 'message-1', usage },
+    };
+    const copy = { ...original, sessionId: 'fork-session' };
+    write('.claude/projects/project/original-session.jsonl', [original]);
+    write('.claude/projects/project/fork-session.jsonl', [
+      copy,
+      { ...copy, requestId: 'request-2', message: { usage } },
+    ]);
+    const oldMeta = { provider: 'claude-code', nativeSessionId: 'fork-session', turnId: 'message-1', sourceKind: 'backfill' };
+    const oldRecordId = usageRecordId(oldMeta, WHEN);
+    const ledger = write('usage/usage-2026-12-30.jsonl', [{
+      ts: WHEN, ns: 'core:usage', msg: 'Usage turn', meta: {
+        ...oldMeta, recordId: oldRecordId, input: 10, output: 3, cacheSemantics: 'anthropic_additive',
+      },
+    }]);
+
+    const first = await runUsageBackfill(home, NOW);
+    expect(first.providers[0]).toMatchObject({ eligible: 2 });
+    await runUsageBackfill(home, NOW);
+    expect(fs.readFileSync(ledger, 'utf8').trim().split('\n')).toHaveLength(2);
+    const { turns } = await readLedgerWindow({ timeframe: 'all', provider: 'claude-code' }, dir, NOW);
+    expect(turns.map((row) => row.turnId).sort()).toEqual(['message-1', 'request-2']);
+
+    const scoped = await scanProviderUsageHistory(home, 'claude-code', {
+      now: NOW, ownedSessions: new Set([JSON.stringify(['claude-code', 'original-session'])]), ownedThrough: new Map(),
+    });
+    expect(scoped.turns.map((row) => row.turnId)).toEqual(['request-2']);
+  });
+
+  it('records how many Claude sidechain usage records and Codex subagent rollouts were excluded', async () => {
+    historyFixtures();
+    write('.claude/projects/project/sidechain.jsonl', [{
+      type: 'assistant', sessionId: 'sidechain', isSidechain: true, timestamp: WHEN,
+      message: { id: 'sidechain-message', usage: { input_tokens: 500, output_tokens: 100 } },
+    }]);
+    for (const [name, subagent] of [['review', 'review'], ['spawn', { thread_spawn: {} }]] as const) {
+      write(`.codex/sessions/2026/12/30/rollout-${name}.jsonl`, [
+        { type: 'session_meta', payload: { id: `session-${name}`, source: { subagent } } },
+        { type: 'token_usage_record', timestamp: WHEN, payload: { response_id: `response-${name}`, usage: { input_tokens: 700, output_tokens: 100 } } },
+      ]);
+    }
+    const result = await runUsageBackfill(home, NOW);
+    expect(result.providers[0]).toMatchObject({ status: 'complete', eligible: 1, excludedSidechainRecords: 1 });
+    expect(result.providers[1]).toMatchObject({ status: 'complete', eligible: 1, excludedSubagentRollouts: 2 });
+    expect(readUsageBackfillState(dir)).toEqual(result);
+    expect((await readLedgerWindow({ timeframe: 'all' }, dir, NOW)).turns).toHaveLength(4);
+  });
+
+  it('continues backfill after a torn ledger line and keeps valid prior imports deduplicated', async () => {
+    const [claude] = historyFixtures();
+    await runUsageBackfill(home, NOW);
+    const ledger = path.join(dir, 'usage-2026-12-30.jsonl');
+    fs.appendFileSync(ledger, '{"ts":"2026-12-30');
+    fs.appendFileSync(claude, JSON.stringify({
+      type: 'assistant', sessionId: 'session-claude', timestamp: WHEN,
+      message: { id: 'new-request', usage: { input_tokens: 99, output_tokens: 2 } },
+    }) + '\n');
+    const state = await runUsageBackfill(home, NOW);
+    expect(state.skippedLedgerLines).toBe(1);
+    expect(readUsageBackfillState(dir)).toEqual(state);
+    expect(appLog).toHaveBeenCalledWith('core:usage', 'warn', 'Skipped malformed usage ledger records during backfill', { meta: { count: 1 } });
+    expect((await readLedgerWindow({ timeframe: 'all' }, dir, NOW)).turns).toHaveLength(5);
+    expect(fs.readFileSync(ledger, 'utf8').trim().split('\n')).toHaveLength(6);
+  });
+
+  it('fails closed when an entire ledger day cannot be indexed', async () => {
+    historyFixtures();
+    fs.mkdirSync(path.join(dir, 'usage-2026-12-30.jsonl'));
+    await expect(runUsageBackfill(home, NOW)).rejects.toThrow('Usage history contains unreadable days.');
+  });
+
   it('uses Codex response usage once when its rollout reports both representations', async () => {
     historyFixtures();
     const file = path.join(home, '.codex/sessions/2026/12/30/rollout-1.jsonl');
@@ -174,16 +249,17 @@ describe('usage ledger', () => {
     expect(result.turns).toEqual([]);
   });
 
-  it('deduplicates a live record through restart and suppresses an imported session when live attribution appears', async () => {
+  it('deduplicates an exact live record ID through restart and suppresses an imported session when live attribution appears', async () => {
     historyFixtures();
     await runUsageBackfill(home, NOW);
-    const live = { provider: 'claude-code', nativeSessionId: 'session-claude', sessionId: 'local-session', turnId: 'turn-1',
+    const live = { recordId: 'live-first', provider: 'claude-code', nativeSessionId: 'session-claude', sessionId: 'local-session', turnId: 'turn-1',
       projectId: 'p-1', agentId: 'a-1', cacheSemantics: 'anthropic_additive', input: 12, cachedInput: 24, cacheWrite: 25, output: 5 };
     recordUsageTurn(live, NOW);
     startUsageStore({ dir, recording: () => true, now: () => NOW });
     recordUsageTurn(live, NOW + 1);
-    recordUsageTurn(live, NOW + 24 * hour);
-    expect(fs.existsSync(path.join(dir, 'usage-2027-01-01.jsonl'))).toBe(false);
+    recordUsageTurn({ ...live, recordId: 'live-next-day' }, NOW + 24 * hour);
+    const nextDay = fs.readFileSync(path.join(dir, 'usage-2027-01-01.jsonl'), 'utf8');
+    expect(JSON.parse(nextDay).meta.recordId).toBe('live-next-day');
     const lines = fs.readFileSync(path.join(dir, 'usage-2026-12-31.jsonl'), 'utf8').trim().split('\n');
     expect(lines).toHaveLength(1);
     const all = await readLedgerWindow({ timeframe: 'all', provider: 'claude-code' }, dir, NOW + 1);

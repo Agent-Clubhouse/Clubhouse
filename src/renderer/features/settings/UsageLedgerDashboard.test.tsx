@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import type { UsageDashboard, UsageInsightTotals, UsageLedgerCommand } from '../../../shared/usage-ledger';
+import type { UsageDashboard, UsageInsightTotals, UsageLedgerCommand, UsageLedgerReply } from '../../../shared/usage-ledger';
 import { UsageLedgerDashboard } from './UsageLedgerDashboard';
 
 const totals: UsageInsightTotals = {
@@ -22,7 +22,7 @@ const dashboard: UsageDashboard = {
     advisorySignals: { thresholds: [], autoRuleHints: [] },
   },
 };
-const bridge = vi.fn(async (command: UsageLedgerCommand) => command.operation === 'read' ? { dashboard } : { saved: true });
+const bridge = vi.fn(async (command: UsageLedgerCommand): Promise<UsageLedgerReply> => command.operation === 'read' ? { dashboard } : { saved: true });
 
 beforeEach(() => {
   bridge.mockImplementation(async (command) => command.operation === 'read' ? { dashboard } : { saved: true });
@@ -71,4 +71,34 @@ it('exports the chosen window, saves retention, and clears only after confirmati
   fireEvent.click(screen.getByTestId('confirm-destructive-confirm'));
   expect(await screen.findByText('Usage history cleared.')).toBeVisible();
   expect(bridge).toHaveBeenCalledWith({ operation: 'clear', confirm: 'clear_usage_history' });
+});
+
+
+it('shows backfill exclusion receipts and uses a readable token for quota figures', async () => {
+  const finishedAt = date;
+  bridge.mockResolvedValueOnce({
+    dashboard: {
+      ...dashboard,
+      backfill: {
+        finishedAt, skippedLedgerLines: 1,
+        providers: [
+          { provider: 'claude-code', status: 'complete', eligible: 2, skipped: 3, through: date, excludedSidechainRecords: 3 },
+          { provider: 'codex-cli', status: 'complete', eligible: 2, skipped: 2, through: date, excludedSubagentRollouts: 2 },
+        ],
+      },
+      insights: {
+        ...dashboard.insights, quotaPacing: [{
+          provider: 'claude-code', window: 'weekly', usedPercent: 92, pacePercent: 75, observedAt: Date.parse(date),
+          resetsAt: Date.parse('2027-01-01T00:00:00Z'), burnPerHour: 0.5, projectedExhaustionAt: null,
+          projectedRemainingPercent: 2, lookback: '2h',
+        }],
+      },
+    },
+  });
+  render(<UsageLedgerDashboard quotaRefreshing={false} />);
+  expect(await screen.findByText(/3 sidechain usage records excluded/)).toBeVisible();
+  expect(screen.getByText(/2 subagent rollouts excluded/)).toBeVisible();
+  expect(screen.getByText('1 malformed ledger row skipped')).toBeVisible();
+  expect(screen.getByText(/92% used · 75% even pace/)).toHaveClass('text-ctp-subtext1');
+  expect(screen.getByText(/Projected 2% left at reset/)).toHaveClass('text-ctp-subtext1');
 });

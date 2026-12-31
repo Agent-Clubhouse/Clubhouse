@@ -103,8 +103,8 @@ function QuotaPacing({ insights }: { insights: UsageInsights }) {
         {insights.quotaPacing.map((row) => (
           <li key={`${row.provider}-${row.window}`} className="py-2 mt-1 border-t border-surface-1">
             <div className={textRole.compact}>{providerName(row.provider)} · {row.window === 'weekly' ? 'Weekly' : '5-hour'}</div>
-            <div className={settingsHelp}>{percentage(row.usedPercent / 100)} used · {percentage(row.pacePercent === null ? null : row.pacePercent / 100)} even pace · resets {clock.format(row.resetsAt)}</div>
-            <div className={settingsHelp}>
+            <div className={`${textRole.compact} text-ctp-subtext1`}>{percentage(row.usedPercent / 100)} used · {percentage(row.pacePercent === null ? null : row.pacePercent / 100)} even pace · resets {clock.format(row.resetsAt)}</div>
+            <div className={`${textRole.compact} text-ctp-subtext1`}>
               {row.burnPerHour !== null && `${row.burnPerHour.toFixed(2)} pp/h · `}
               {row.projectedExhaustionAt !== null ? `Projected exhaustion ${clock.format(row.projectedExhaustionAt)}`
                 : row.projectedRemainingPercent !== null ? `Projected ${percentage(row.projectedRemainingPercent / 100)} left at reset` : 'Forecast gathering readings'}
@@ -319,7 +319,14 @@ export function UsageLedgerDashboard({ quotaRefreshing, onHistoryChanged }: { qu
         {status && <p className={`${settingsHelp} mt-1`} role="status">{status}</p>}
         {error && <p className={`${textRole.error} mt-1`} role="alert">{error}</p>}
         {backfill && <ul aria-label="Last history scan" className={`${settingsHelp} mt-1 flex flex-wrap gap-x-3`}>
-          {backfill.providers.map((row) => <li key={row.provider}>{providerName(row.provider)} {BACKFILL_STATUS[row.status]}{row.reason ? ` (${BACKFILL_REASON[row.reason]})` : ` · ${row.eligible} eligible`}</li>)}
+          {backfill.providers.map((row) => (
+            <li key={row.provider}>
+              {providerName(row.provider)} {BACKFILL_STATUS[row.status]}{row.reason ? ` (${BACKFILL_REASON[row.reason]})` : ` · ${row.eligible} eligible`}
+              {row.excludedSidechainRecords ? ` · ${row.excludedSidechainRecords} sidechain usage records excluded` : ''}
+              {row.excludedSubagentRollouts ? ` · ${row.excludedSubagentRollouts} subagent rollouts excluded` : ''}
+            </li>
+          ))}
+          {backfill.skippedLedgerLines ? <li>{backfill.skippedLedgerLines} malformed ledger {backfill.skippedLedgerLines === 1 ? 'row' : 'rows'} skipped</li> : null}
         </ul>}
       </div>
       <ConfirmDestructiveAction open={confirm} title="Clear usage history?" confirmLabel="Clear history"

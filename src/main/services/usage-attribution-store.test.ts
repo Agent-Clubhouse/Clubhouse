@@ -55,6 +55,17 @@ describe('usage store', () => {
     expect(lines('2026-12-23').map((l) => l.meta.recordId)).toEqual(['r2']);
   });
 
+  it('indexes the active UTC day without opening older retained files on a live write', () => {
+    start();
+    fs.mkdirSync(path.join(dir, 'usage-2000-01-01.jsonl'));
+    record({ recordId: 'r1' });
+    start();
+    record({ recordId: 'r1' });
+    record({ recordId: 'r2' });
+    expect(lines('2026-12-22').map((line) => line.meta.recordId)).toEqual(['r1', 'r2']);
+    expect(appLog).not.toHaveBeenCalled();
+  });
+
   it('keeps only its own fields', () => {
     start();
     record({ recordId: 'r1', model: 'claude-opus-5[1m]', stopReason: 'end_turn', prompt: 'hello', cwd: '/Users/someone', input: { text: 'hello' }, output: -1, cacheWrite: 2 });
@@ -512,7 +523,7 @@ describe('usage store', () => {
     fs.rmSync(day3);
     fs.mkdirSync(day3);
     const afterMissing: unknown[] = [];
-    expect(await readStoredUsage([day1, day2, day3], (r) => afterMissing.push(r))).toEqual({ damagedDay: '2026-12-22' });
+    expect(await readStoredUsage([day1, day2, day3], (r) => afterMissing.push(r))).toEqual({ damagedDay: '2026-12-22', unreadableDays: 1 });
     expect(afterMissing).toHaveLength(4);
   });
 

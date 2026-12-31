@@ -53,12 +53,13 @@ out within hours. Each finished turn or run is therefore also kept in
   must be what was checked (device and inode). Windows has no owner, device or
   inode check, so a file swapped between the check and the open isn't detected.
 - **Writes.** Each live turn is flushed to disk. Imports flush bounded batches
-  to the same store. The process rebuilds the record-ID index from the retained
-  files after restart. A day file can hold up to 256 MiB. A live write beyond
+  to the same store. The live writer checks record IDs from the active UTC day
+  after restart and remembers IDs it writes for the life of the process.
+  Backfill indexes retained days asynchronously. A day file can hold up to 256 MiB. A live write beyond
   that limit marks a coverage break.
 - **Storage.** A representative fully attributed live turn with cache, cost,
-  duration and UUIDs measures 815 UTF-8 bytes with its newline, or 81.5 MB
-  (77.72 MiB) per 100,000 turns. A representative imported Claude request
+  duration and UUIDs measures 806 UTF-8 bytes with its newline, or 80.6 MB
+  (76.87 MiB) per 100,000 turns. A representative imported Claude request
   without Clubhouse attribution measures 456 bytes, or 45.6 MB (43.49 MiB).
   Record length varies with the metadata present. Rollups are derived on read,
   so they use 0 bytes of additional disk space. Preferences, tracking and
@@ -415,11 +416,14 @@ observations. Unreadable and capped sources show partial coverage. The
 watermark records the last scan status per provider and latest eligible time.
 
 - Claude uses assistant usage blocks from `~/.claude/projects/**/*.jsonl`.
-  `~/.claude/stats-cache.json` can provide evidence that provider history
-  exists. Its account-level totals are excluded to avoid duplication.
+  Copied messages in forked sessions share a message or request ID, so they
+  count once. The receipt counts excluded sidechain usage records.
+  `~/.claude/stats-cache.json` can establish that history exists. Its
+  account-level totals are excluded to avoid duplication.
 - Codex uses `token_usage_record` in `~/.codex/sessions/**/rollout-*.jsonl`,
   or `token_count` last-request evidence from older rollouts. Repeated
   cumulative watermarks are skipped and cumulative counters are never summed.
+  The receipt counts excluded subagent rollouts.
 - Copilot uses recognized `assistant.usage` events in
   `~/.copilot/session-state/*/events.jsonl`, when present. On macOS and Linux,
   the bundled Node SQLite reader can also select known usage columns from
@@ -432,8 +436,11 @@ watermark records the last scan status per provider and latest eligible time.
   conversation JSONL when present. Native database-only history is reported
   unsupported, and missing usage is shown as unavailable or skipped.
 
-Deterministic record IDs and a provider/session/turn-or-timestamp/source
-fallback deduplicate replays and rescans. An attributed live record takes
+Each live emission has a unique ID shared by its diagnostic and ledger copies.
+Resumed drivers can reuse turn IDs, and agents can finish runs at the same
+time. Imports use deterministic provider request or session/event IDs across
+rescans. The import receipt counts malformed ledger rows skipped while
+indexing existing records, including a torn line left by a crash. An attributed live record takes
 precedence over imported records for the same native session, since a
 Clubhouse run can already include several of the provider's requests. Where
 a live record has no native session ID, the import conservatively excludes

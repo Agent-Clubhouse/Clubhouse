@@ -31,6 +31,7 @@
  *
  * No message text, tool input or output, prompt or credential is read.
  */
+import { randomUUID } from 'crypto';
 import type { TokenUsage } from '../../../shared/chat';
 import type { ChatDriverId } from '../../../shared/chat/capabilities';
 import type { UsageSample } from '../../telemetry/helper-usage-accounting';
@@ -38,7 +39,7 @@ import { USAGE_FIGURE_KEYS, usageCompleteness, type UsageDedup, type UsageFigure
 import type { HeadlessRunUsage } from '../headless-usage';
 import { appLog } from '../log-service';
 import * as projectStore from '../project-store';
-import { recordUsageTurn, usageCacheSemantics, usageRecordId } from '../usage-attribution-store';
+import { recordUsageTurn, usageCacheSemantics } from '../usage-attribution-store';
 import { subscribeRunUsage, type RunUsageEvent } from './run-usage-meter';
 
 export const USAGE_LOG_NS = 'core:usage';
@@ -115,7 +116,9 @@ function write(msg: string, meta: Record<string, unknown>): void {
 function writeTurn(turn: Record<string, unknown>): void {
   const at = now();
   const ts = new Date(at).toISOString();
-  const meta = { recordId: usageRecordId({ ...turn, nativeSessionId: undefined }, ts), at: ts, ...turn };
+  // Driver turn IDs can restart on resume, and different agents can finish
+  // runs in the same millisecond. Both copies share this emission ID.
+  const meta = { ...turn, recordId: randomUUID(), at: ts };
   const cacheSemantics = usageCacheSemantics(turn.provider);
   const input = cacheSemantics === 'anthropic_additive' && typeof turn.input === 'number'
     ? Math.max(0, turn.input - Number(turn.cachedInput ?? 0) - Number(turn.cacheWrite ?? 0)) : turn.input;

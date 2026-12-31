@@ -8,11 +8,12 @@ import {
 } from '../../shared/usage-ledger';
 import { PROVIDER_DESCRIPTORS, type UsageHistoryFormat } from '../../shared/providers/descriptors';
 import { definedFields, isRecord } from '../../shared/records';
+import { appLog } from './log-service';
 import { readCopilotSqliteUsage } from './usage-copilot-history';
 import { readUsageJson, type UsageJson } from './usage-history-json';
 import {
   activeUsageStoreDir, projectLedgerTurn, readStoredUsage, readUsageLedgerPreferences, recordBackfilledTurns,
-  recordingUsageLedger, replaceUsageStoreMetadata, usageCacheSemantics, usageRecordId, usageStoreFiles,
+  recordingUsageLedger, replaceUsageStoreMetadata, usageBackfillRecordId, usageCacheSemantics, usageRecordId, usageStoreFiles,
 } from './usage-attribution-store';
 import { oldestKeptUsageDay, openPlainFile, requirePlainDir, USAGE_BACKFILL_STATE_FILE } from './usage-store-files.mjs';
 
@@ -84,7 +85,7 @@ function metadataTurn(provider: UsageLedgerProvider, nativeSessionId: string | u
     sourceKind: 'backfill', cacheSemantics: usageCacheSemantics(provider),
     completeness: tokens.input === undefined || tokens.output === undefined ? 'partial' : 'complete',
   };
-  return { ...row, recordId: usageRecordId({ ...row }, at) };
+  return { ...row, recordId: usageBackfillRecordId(row) };
 }
 
 interface ImportContext {
@@ -98,7 +99,7 @@ interface ImportContext {
 function parseEvent(row: UsageJson, provider: UsageLedgerProvider, format: UsageHistoryFormat, context: ImportContext): UsageLedgerTurn | undefined {
   const at = timestamp(row.timestamp);
   if (format === 'claude_jsonl') {
-    if (row.type !== 'assistant' || row.isSidechain === true) return undefined;
+    if (row.type !== 'assistant') return undefined;
     const message = child(row, 'message');
     return metadataTurn(provider, id(row.sessionId) ?? context.session, id(message?.id) ?? id(row.requestId),
       at, child(message, 'usage'), message?.model);
@@ -106,8 +107,9 @@ function parseEvent(row: UsageJson, provider: UsageLedgerProvider, format: Usage
   if (format === 'codex_rollout') {
     const payload = child(row, 'payload');
     if (row.type === 'session_meta' && !context.session) {
+      const source = child(payload, 'source');
       context.session = id(payload?.id);
-      context.forked = child(child(payload, 'source'), 'subagent') !== undefined;
+      context.forked = !!source && Object.prototype.hasOwnProperty.call(source, 'subagent');
     }
     if (context.forked) return undefined;
     if (row.type === 'turn_context') {
@@ -198,6 +200,7 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
   const root = path.join(home, ...source.root);
   const report: UsageBackfillProviderResult = { provider, status: 'unavailable', eligible: 0, skipped: 0, through: null };
   const turns = new Map<string, UsageLedgerTurn>();
+  const liveRequestIds = new Set<string>();
   const result = () => ({ report, turns: [...turns.values()] });
   let bounded = false;
   let entries = 0;
@@ -209,15 +212,23 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
 
   function admit(turn: UsageLedgerTurn, target: Map<string, UsageLedgerTurn>): void {
     providerMetadata = true;
+    const key = turn.recordId!;
     const at = Date.parse(turn.timestamp);
     const session = usageNativeSession(turn);
-    if (at > limits.now || at <= (limits.clearedAt ?? -Infinity) || (limits.oldest && turn.timestamp.slice(0, 10) < limits.oldest)
-      || (session && limits.ownedSessions.has(session)) || at <= (limits.ownedThrough.get(provider) ?? -Infinity)) {
+    const ownedSession = session !== undefined && limits.ownedSessions.has(session);
+    // A Claude copy of live-attributed usage is ineligible even when the
+    // copy's own session has no live attribution, regardless of scan order.
+    if (format === 'claude_jsonl' && ownedSession) {
+      liveRequestIds.add(key);
+      if (target.delete(key)) report.skipped++;
+    }
+    if (ownedSession || liveRequestIds.has(key) || at > limits.now || at <= (limits.clearedAt ?? -Infinity)
+      || (limits.oldest && turn.timestamp.slice(0, 10) < limits.oldest) || at <= (limits.ownedThrough.get(provider) ?? -Infinity)) {
       report.skipped++;
       return;
     }
-    const previous = target.get(turn.recordId!);
-    target.set(turn.recordId!, previous ? { ...previous, ...definedFields(turn) } : turn);
+    const previous = target.get(key);
+    target.set(key, previous ? { ...previous, ...definedFields(turn) } : turn);
   }
 
   function copilotDatabase(): void {
@@ -281,7 +292,19 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
         try {
           const event = readUsageJson(line, META);
           type = event.type;
+          if (format === 'claude_jsonl' && type === 'assistant' && event.isSidechain === true) {
+            if (child(child(event, 'message'), 'usage')) {
+              report.excludedSidechainRecords = (report.excludedSidechainRecords ?? 0) + 1;
+              report.skipped++;
+            }
+            continue;
+          }
           turn = parseEvent(event, provider, format, context);
+          if (context.forked) {
+            report.excludedSubagentRollouts = (report.excludedSubagentRollouts ?? 0) + 1;
+            report.skipped++;
+            break;
+          }
         } catch { /* telemetry-exempt: malformed input is counted, never logged */ bounded = true; report.skipped++; }
         if (!turn) continue;
         const target = format !== 'codex_rollout' ? turns : type === 'token_usage_record' ? codexRequests : codexCounters;
@@ -292,7 +315,7 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
       // counter fallback for older rollouts.
       for (const [key, turn] of codexRequests.size ? codexRequests : codexCounters) turns.set(key, turn);
       // A capped or concurrently truncated stream cannot establish coverage.
-      if (stream.bytesRead !== size) bounded = true;
+      if (!context.forked && stream.bytesRead !== size) bounded = true;
     } finally {
       if (stream) stream.destroy();
       else fs.closeSync(fd);
@@ -390,13 +413,18 @@ export function readUsageBackfillState(dir: string): UsageBackfillState | null {
         const entry: unknown = saved.find((item: unknown) => isRecord(item) && item.provider === provider);
         if (!isRecord(entry) || (entry.status !== 'complete' && entry.status !== 'partial' && entry.status !== 'skipped' && entry.status !== 'unavailable')) return [];
         const reason = entry.reason;
+        const excludedSidechainRecords = count(entry.excludedSidechainRecords);
+        const excludedSubagentRollouts = count(entry.excludedSubagentRollouts);
         return [{
           provider, status: entry.status, eligible: count(entry.eligible) ?? 0, skipped: count(entry.skipped) ?? 0, through: timestamp(entry.through) ?? null,
+          ...(excludedSidechainRecords && { excludedSidechainRecords }),
+          ...(excludedSubagentRollouts && { excludedSubagentRollouts }),
           ...((reason === 'no_source' || reason === 'no_usage_events' || reason === 'unsupported_format' || reason === 'bounded_or_unreadable'
             || reason === 'logging_disabled') && { reason }),
         }];
       });
-      return { finishedAt, providers };
+      const skippedLedgerLines = count(raw.skippedLedgerLines);
+      return { finishedAt, providers, ...(skippedLedgerLines && { skippedLedgerLines }) };
     } finally { fs.closeSync(fd); }
   } catch {
     // telemetry-exempt: missing or invalid state means no trustworthy watermark.
@@ -416,14 +444,23 @@ export async function runUsageBackfill(home?: string, now = Date.now()): Promise
   const ownedThrough = new Map<string, number>();
   const files = usageStoreFiles(dir, undefined, now);
   if (!files) throw new Error('Usage history is unavailable.');
-  const { damagedDay } = await readStoredUsage(files, (record) => {
+  const importedIds = new Set<string>();
+  let skippedLedgerLines = 0;
+  const { unreadableDays } = await readStoredUsage(files, (record) => {
+    if (record === null) { skippedLedgerLines++; return; }
     const turn = projectLedgerTurn(record);
-    if (!turn || !turn.provider) return;
+    if (!turn) return;
+    if (turn.sourceKind === 'backfill') {
+      if (turn.recordId) importedIds.add(turn.recordId);
+      return;
+    }
+    if (!turn.provider) return;
     const session = usageNativeSession(turn);
     if (session) ownedSessions.add(session);
     else ownedThrough.set(turn.provider, Math.max(ownedThrough.get(turn.provider) ?? 0, Date.parse(turn.timestamp)));
-  });
-  if (damagedDay) throw new Error('Usage history contains unreadable days.');
+  }, true);
+  if (unreadableDays) throw new Error('Usage history contains unreadable days.');
+  if (skippedLedgerLines) appLog('core:usage', 'warn', 'Skipped malformed usage ledger records during backfill', { meta: { count: skippedLedgerLines } });
   const providers: UsageBackfillProviderResult[] = [];
   for (const provider of USAGE_LEDGER_PROVIDERS) {
     const { report, turns } = await scanProviderUsageHistory(home ?? path.dirname(path.dirname(dir)), provider, {
@@ -436,12 +473,12 @@ export async function runUsageBackfill(home?: string, now = Date.now()): Promise
       let end = begin;
       while (end < turns.length && end - begin < WRITES_PER_BATCH && turns[end].timestamp.startsWith(day)) end++;
       if (!recordingUsageLedger()) throw new Error('Usage recording is disabled.');
-      recordBackfilledTurns(turns.slice(begin, end));
+      recordBackfilledTurns(turns.slice(begin, end), importedIds);
       begin = end;
       await setImmediate();
     }
   }
-  const state = { finishedAt: new Date(now).toISOString(), providers };
+  const state = { finishedAt: new Date(now).toISOString(), providers, ...(skippedLedgerLines && { skippedLedgerLines }) };
   replaceUsageStoreMetadata(dir, USAGE_BACKFILL_STATE_FILE, JSON.stringify(state));
   return state;
 }

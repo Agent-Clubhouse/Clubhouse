@@ -74,7 +74,8 @@ let broken = false;
 let breakSaved = false;
 let pruneTimer: ReturnType<typeof every> | null = null;
 const turnListeners = listenerSet<[agentId: string]>();
-let persistedIds: Set<string> | undefined;
+const liveWrittenIds = new Set<string>();
+let liveDay: { file: string; ids: Set<string> } | undefined;
 
 export const readUsageLedgerPreferences = readUsageFilePolicy;
 
@@ -94,7 +95,8 @@ export function clearUsageHistory(dir: string, now = Date.now()): void {
   // Save the privacy cutoff first. If one removal fails, even an older reader
   // in this process must not resurrect cleared rows from the legacy log.
   replaceUsageStoreMetadata(dir, USAGE_PREFERENCES_FILE, JSON.stringify({ ...readUsageLedgerPreferences(dir), clearedAt: now }));
-  persistedIds = undefined;
+  liveWrittenIds.clear();
+  liveDay = undefined;
   let failures = 0;
   for (const name of fs.readdirSync(dir)) {
     if (!usageFileDay(name) && name !== USAGE_BACKFILL_STATE_FILE) continue;
@@ -324,18 +326,32 @@ const identity = (value: string): string => value;
 
 export function usageRecordId(meta: Record<string, unknown>, ts: string): string {
   if (isUsageIdentifier(meta.recordId)) return meta.recordId;
-  const key = [meta.provider, meta.nativeSessionId ?? meta.sessionId ?? meta.agentId, meta.turnId ?? ts, meta.sourceKind ?? 'live'];
+  const key = meta.sourceKind === 'backfill'
+    ? [meta.provider, meta.nativeSessionId ?? meta.sessionId ?? meta.agentId, meta.turnId ?? ts, 'backfill']
+    : [meta.provider, meta.agentId, meta.sessionId, meta.nativeSessionId, meta.turnId, ts, 'live'];
   return `u-${createHash('sha256').update(JSON.stringify(key)).digest('base64url')}`;
+}
+
+/** Claude copies request IDs across sessions. Canonicalize earlier imports on read as well. */
+export function usageBackfillRecordId(turn: UsageLedgerTurn): string {
+  const { provider, turnId, timestamp } = turn;
+  if (turnId && isBuiltinProviderId(provider) && PROVIDER_DESCRIPTORS[provider].usageLedger.historyFormat === 'claude_jsonl') {
+    return usageRecordId({ provider, turnId, sourceKind: 'backfill' }, timestamp);
+  }
+  return usageRecordId({ ...turn, sourceKind: 'backfill' }, timestamp);
 }
 
 function readDayIds(file: string, maxBytes: number): Set<string> {
   const ids = new Set<string>();
   const fd = openPlainFile(file, { maxBytes });
   try {
+    const day = usageFileDay(path.basename(file));
     const accept = (line: string | null) => {
       if (!line) return;
       const record = storedTurn(line);
-      if (record) ids.add(usageRecordId(record.meta, record.ts));
+      if (record && record.meta.sourceKind !== 'backfill' && record.ts.slice(0, 10) === day) {
+        ids.add(usageRecordId(record.meta, record.ts));
+      }
     };
     const chunk = Buffer.alloc(64 * 1024);
     const lines = new UsageLedgerLines();
@@ -353,19 +369,18 @@ function readDayIds(file: string, maxBytes: number): Set<string> {
   return ids;
 }
 
-/** Rebuild the process-wide membership index from the ledger, never from an auxiliary on-disk index. */
-function usageIds(dir: string): Set<string> {
-  if (persistedIds) return persistedIds;
-  const ids = new Set<string>();
-  for (const file of usageStoreFiles(dir, undefined, store?.now?.() ?? Date.now()) ?? []) {
-    try {
-      for (const id of readDayIds(file, USAGE_DAY_FILE_MAX_BYTES)) ids.add(id);
-    } catch (err) {
-      // telemetry-exempt: unreadable files affect coverage but don't stop writes to other days.
-      warn('Could not index a usage file', err);
-    }
+/** Check only the UTC day being appended to. Imports index retained days asynchronously. */
+function liveDayIds(file: string, maxBytes: number): Set<string> {
+  if (liveDay?.file === file) return liveDay.ids;
+  let ids: Set<string>;
+  try {
+    ids = readDayIds(file, maxBytes);
+  } catch (err) {
+    // telemetry-exempt: a missing day means the first write has not happened yet.
+    if (codeOf(err) !== 'ENOENT') throw err;
+    ids = new Set();
   }
-  persistedIds = ids;
+  liveDay = { file, ids };
   return ids;
 }
 
@@ -404,11 +419,10 @@ function appendUsageTurn(options: UsageStoreOptions, clean: Record<string, unkno
   ensureDir(dir);
   const ts = new Date(at).toISOString();
   const file = path.join(dir, `usage-${ts.slice(0, 10)}.jsonl`);
-  const all = usageIds(dir);
   const id = usageRecordId(clean, ts);
-  if (all.has(id)) return false;
+  if (liveWrittenIds.has(id) || liveDayIds(file, maxFileBytes).has(id)) return false;
   appendLines(file, [JSON.stringify({ ts, ns: 'core:usage', msg: 'Usage turn', meta: clean })], maxFileBytes);
-  all.add(id);
+  liveWrittenIds.add(id);
   return true;
 }
 
@@ -417,7 +431,7 @@ export function recordingUsageLedger(): boolean {
 }
 
 /** A bounded same-day import batch, with one durability barrier. It never marks live coverage. */
-export function recordBackfilledTurns(turns: readonly UsageLedgerTurn[]): void {
+export function recordBackfilledTurns(turns: readonly UsageLedgerTurn[], importedIds: Set<string>): void {
   const options = store;
   if (!options?.recording() || turns.length === 0) return;
   const maxBytes = options.maxFileBytes ?? USAGE_DAY_FILE_MAX_BYTES;
@@ -425,20 +439,19 @@ export function recordBackfilledTurns(turns: readonly UsageLedgerTurn[]): void {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('Invalid usage day.');
   ensureDir(options.dir);
   const file = path.join(options.dir, `usage-${day}.jsonl`);
-  const all = usageIds(options.dir);
   const newIds = new Set<string>();
   const lines = [];
   for (const turn of turns) {
     if (!turn.timestamp.startsWith(day)) throw new Error('Invalid usage batch.');
     const meta = storedMeta({ ...turn, sourceKind: 'backfill' }, options.redact ?? identity);
     const id = usageRecordId(meta, turn.timestamp);
-    if (all.has(id) || newIds.has(id)) continue;
+    if (importedIds.has(id) || newIds.has(id)) continue;
     newIds.add(id);
     lines.push(JSON.stringify({ ts: turn.timestamp, ns: 'core:usage', msg: 'Usage turn', meta: { ...meta, recordId: id } }));
   }
   if (!lines.length) return;
   appendLines(file, lines, maxBytes);
-  for (const id of newIds) all.add(id);
+  for (const id of newIds) importedIds.add(id);
 }
 
 /** The day files in retention from `since` (a UTC day) on, oldest first. `undefined` when they can't be listed. */
@@ -498,22 +511,26 @@ export function projectLedgerTurn(record: unknown): UsageLedgerTurn | undefined 
     ? Math.max(0, reportedInput - (cachedInput ?? 0) - (cacheWrite ?? 0)) : reportedInput;
   const hasTokens = ['input', 'output', 'cachedInput', 'cacheWrite', 'reasoning'].some((key) => m[key] !== undefined);
   const completeness = !hasTokens ? 'unreported' : m.completeness === 'complete' && m.partial !== true ? 'complete' : 'partial';
-  return {
+  const turn: UsageLedgerTurn = {
     timestamp: record.ts, provider, model, sessionId, nativeSessionId, projectId, agentId, turnId,
     recordId: usageRecordId(m, record.ts), kind: m.kind === 'run' ? 'run' : 'turn',
     turns: count('turns') || 1, cacheSemantics, completeness, sourceKind: m.sourceKind === 'backfill' ? 'backfill' : 'live',
     input, output: count('output'), cachedInput, cacheWrite,
     reasoning: count('reasoning'), durationMs: count('durationMs'), costUsdEquiv: count('costUsdEquiv'),
   };
+  if (turn.sourceKind === 'backfill') turn.recordId = usageBackfillRecordId(turn);
+  return turn;
 }
 
 /**
  * Read day files (usageStoreFiles, oldest first), giving `each` every line's
  * record, or `null` for a damaged one. `damagedDay` is the latest day with a
  * damaged line or a file that couldn't be read: history is whole only after it.
+ * `unreadableDays` counts file-level failures separately from malformed rows.
  */
-export async function readStoredUsage(files: readonly string[], each: (record: unknown) => void, includeBackfill = false): Promise<{ damagedDay?: string }> {
+export async function readStoredUsage(files: readonly string[], each: (record: unknown) => void, includeBackfill = false): Promise<{ damagedDay?: string; unreadableDays?: number }> {
   let damagedDay: string | undefined;
+  let unreadableDays = 0;
   let directory: string | undefined;
   let clearedAt = -Infinity;
   for (const file of files) {
@@ -539,16 +556,17 @@ export async function readStoredUsage(files: readonly string[], each: (record: u
       const input = fs.createReadStream(file, { fd, end: size - 1 });
       for await (const chunk of input) for (const line of lines.push(chunk as Buffer)) accept(line);
       accept(lines.finish());
-      if (input.bytesRead !== size) whole = false;
+      if (input.bytesRead !== size) { whole = false; unreadableDays++; }
     } catch (err) {
       // telemetry-exempt: logged; the other days still count, and the period isn't called whole
       warn('Could not read a usage file', err);
       whole = false;
+      unreadableDays++;
     }
     // Files come oldest first, so this ends as the latest.
     if (!whole) damagedDay = usageFileDay(path.basename(file));
   }
-  return damagedDay ? { damagedDay } : {};
+  return { ...(damagedDay && { damagedDay }), ...(unreadableDays && { unreadableDays }) };
 }
 
 /** The folder this process records into. Absent until startUsageStore(). */
@@ -585,5 +603,6 @@ export function _resetUsageStoreForTesting(): void {
   tracking = undefined;
   broken = false;
   breakSaved = false;
-  persistedIds = undefined;
+  liveWrittenIds.clear();
+  liveDay = undefined;
 }

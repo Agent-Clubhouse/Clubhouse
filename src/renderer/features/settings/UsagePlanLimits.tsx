@@ -38,7 +38,7 @@ function PlanBar({ provider, bar, now, ceiling }: { provider: string; bar: Shown
     <div className="mt-1.5" data-testid="usage-bar">
       <div className="flex justify-between gap-3">
         <span className="text-ctp-text">{bar.label}</span>
-        <span>{label}</span>
+        <span className="text-ctp-subtext1 tabular-nums">{label}</span>
       </div>
       <div className="relative h-1.5 my-1">
         <div
@@ -56,8 +56,8 @@ function PlanBar({ provider, bar, now, ceiling }: { provider: string; bar: Shown
       </div>
       {ceiling !== undefined && used !== null && <span className="sr-only">Auto reserve ceiling ({ceiling}% used — {100 - ceiling}% kept for manual CLI).</span>}
       {paceNote && <span className="sr-only">{paceNote}.</span>}
-      {resets && <div>{resets}</div>}
-      {used !== null && projections.map((p) => <div key={p.lookback}>{projectionText(bar, p)}</div>)}
+      {resets && <div className="text-ctp-subtext1">{resets}</div>}
+      {used !== null && projections.map((p) => <div key={p.lookback} className="text-ctp-subtext1">{projectionText(bar, p)}</div>)}
     </div>
   );
 }

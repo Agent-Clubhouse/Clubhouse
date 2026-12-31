@@ -149,6 +149,10 @@ export interface UsageBackfillProviderResult {
   status: 'complete' | 'partial' | 'unavailable' | 'skipped';
   eligible: number;
   skipped: number;
+  /** Claude assistant sidechain usage records excluded from import. */
+  excludedSidechainRecords?: number;
+  /** Codex subagent rollout files excluded from import. */
+  excludedSubagentRollouts?: number;
   /** Watermark for the latest admitted event, not a claim of continuous coverage. */
   through: string | null;
   reason?: 'no_source' | 'no_usage_events' | 'unsupported_format' | 'bounded_or_unreadable' | 'logging_disabled';
@@ -156,6 +160,8 @@ export interface UsageBackfillProviderResult {
 
 export interface UsageBackfillState {
   finishedAt: string;
+  /** Malformed or torn ledger rows ignored while indexing existing records. */
+  skippedLedgerLines?: number;
   providers: UsageBackfillProviderResult[];
 }
 
