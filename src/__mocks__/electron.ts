@@ -84,7 +84,16 @@ export const shell = {
   // Moves to a throwaway folder, as the real call moves to the Trash.
   trashItem: async (file: string) => {
     const trash = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-test-trash-'));
-    fs.renameSync(file, path.join(trash, path.basename(file)));
+    const item = path.join(trash, path.basename(file));
+    try {
+      fs.renameSync(file, item);
+    } catch (error) {
+      // The real Trash takes a folder from any drive, but a rename can't cross drives. On GitHub's Windows runners
+      // the repo and the temp folder are on different ones. On the same drive, the failure is a real one.
+      if (fs.lstatSync(file).dev === fs.statSync(trash).dev) throw error;
+      fs.cpSync(file, item, { recursive: true, verbatimSymlinks: true });
+      fs.rmSync(file, { recursive: true });
+    }
   },
 };
 

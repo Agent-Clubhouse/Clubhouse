@@ -606,8 +606,9 @@ describe('full-server audit inventory over one A to B forward', () => {
       expect(result).toMatchObject({
         created: { id: expect.any(String), worktreePath: expect.any(String) },
         worktree: { isValid: true, uncommittedFiles: [], unpushedCommits: [] },
-        deleted: { ok: true },
+        deleted: { ok: true, folderNote: 'Its folder is in the Trash.' },
       });
+      expect(result.deleted).not.toHaveProperty('folderKept');
       const inspect = { projectId: input.projectId, agentId: result.created.id, worktreePath: result.created.worktreePath };
       await vi.waitFor(async () => {
         expect(who === 'A' ? await b.call('durableState', inspect) : await a.durableState(inspect)).toEqual({ configured: false, persisted: false, worktreeExists: false });

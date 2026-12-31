@@ -77,6 +77,8 @@ describe('an unfinished Git operation', () => {
   });
 
   it('is not reported for a folder whose .git file names no record', () => {
+    // Git hides this file on Windows, which refuses to overwrite a hidden file.
+    fs.rmSync(path.join(wt, '.git'));
     fs.writeFileSync(path.join(wt, '.git'), 'not a git file\n');
     expect(unfinishedGitOperation(wt)).toBeUndefined();
   });
