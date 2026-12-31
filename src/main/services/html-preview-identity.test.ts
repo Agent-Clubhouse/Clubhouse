@@ -1,10 +1,11 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import * as path from 'path';
+type FixtureProject = { id: string; path: string; name: string };
 const f = vi.hoisted(() => ({
-  peer: { epoch: 1 } as any,
-  projects: [] as any[],
+  peer: { epoch: 1 } as { epoch: number } | undefined,
+  projects: [] as FixtureProject[],
   registrations: new Map(),
-  snapshot: { projects: [] as any[], agents: {} as Record<string, unknown[]> },
+  snapshot: { projects: [] as FixtureProject[], agents: {} as Record<string, unknown[]> },
 }));
 vi.mock('fs/promises', () => ({
   stat: vi.fn(async () => ({ isFile: () => true })),
@@ -13,7 +14,7 @@ vi.mock('fs/promises', () => ({
 vi.mock('./agent-runtime/chat-files', () => ({ resolveChatFile: vi.fn(async (_agent: string, file: string) => file) }));
 vi.mock('./project-store', () => ({ list: vi.fn(async () => f.projects) }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { getAllRegistrations: () => f.registrations } }));
-vi.mock('./annex-peers', () => ({ getPeer: vi.fn(() => f.peer), trustOf: (peer: any) => peer }));
+vi.mock('./annex-peers', () => ({ getPeer: vi.fn(() => f.peer), trustOf: (peer: unknown) => peer }));
 vi.mock('./annex-client', () => ({ getSatellite: () => ({ alias: 'Mini', snapshot: f.snapshot }) }));
 vi.mock('./html-preview-permissions', async () => {
   const crypto = await import('crypto');
@@ -39,6 +40,7 @@ it('binds local files to canonical file and owning project identities without pe
   const same = await resolveHtmlPreviewScope({ path: path.join(root, 'report.html') });
   const sibling = await resolveHtmlPreviewScope({ path: path.join(root, 'other.html') });
   expect(first).toEqual(same);
+  expect(first.localFile).toBe(path.join(root, 'report.html'));
   expect(first.fileKey).toMatch(/^[a-f0-9]{64}$/);
   expect(first.projectKey).toBe(sibling.projectKey);
   expect(first.fileKey).not.toBe(sibling.fileKey);
@@ -46,6 +48,18 @@ it('binds local files to canonical file and owning project identities without pe
     'projectKey',
     first.projectKey,
   );
+});
+it('preserves permission identity for agent paths without deriving a local companion capability', async () => {
+  const target = { path: path.resolve('/project/report.html') };
+  const local = await resolveHtmlPreviewScope(target);
+  const agent = await resolveHtmlPreviewScope({ ...target, agentId: 'agent' });
+  expect(agent.fileKey).toBe(local.fileKey);
+  expect(agent).not.toHaveProperty('localFile');
+});
+it('does not admit companion roots outside the file viewer’s supplied root', async () => {
+  const root = path.resolve('/project');
+  const scope = await resolveHtmlPreviewScope({ path: '../another/report.html', root });
+  expect(scope).not.toHaveProperty('localFile');
 });
 it('keeps external worktree file identities distinct while retaining the owning project scope', async () => {
   const root = path.resolve('/project'),
@@ -61,6 +75,7 @@ it('binds remote choices to host trust, project and remote path, never receiving
   const first = await resolveHtmlPreviewScope({ projectId: 'remote||mini||project', path: 'report.html' });
   expect(vi.mocked(resolveChatFile)).not.toHaveBeenCalled();
   expect(first.fileKey).toMatch(/^[a-f0-9]{64}$/);
+  expect(first).not.toHaveProperty('localFile');
   const agent = await resolveHtmlPreviewScope({ agentId: 'remote||mini||agent', path: 'report.html' });
   expect(first).toEqual(agent);
   const otherHost = await resolveHtmlPreviewScope({ projectId: 'remote||other||project', path: 'report.html' });

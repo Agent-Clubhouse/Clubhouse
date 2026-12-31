@@ -28,6 +28,16 @@ it('uses response-header sandbox without origin, forms or navigation grants in b
   expect(htmlPreviewCsp(true)).toContain('connect-src https: http:');
   expect(htmlPreviewCsp(true, true)).toContain("script-src 'none'");
 });
+it('allows the exact local origin in resource directives but keeps bootstrap inert', () => {
+  const base = 'http://preview.html-preview.invalid/';
+  const policy = htmlPreviewCsp(false, false, base);
+  for (const name of ['script-src', 'style-src', 'img-src', 'font-src', 'media-src', 'connect-src']) {
+    expect(policy.split('; ').find(directive => directive.startsWith(name))).toContain(base);
+  }
+  expect(policy).not.toMatch(/\shttps?:[\s;]/);
+  expect(policy).toContain('sandbox allow-scripts');
+  expect(htmlPreviewCsp(false, true, base)).not.toContain(base);
+});
 it('prepares in the isolated guest and preserves inline scripts/styles while removing navigation and speculative elements', () => {
   // outside-only executes our fixed preparation program, never the supplied script.
   const dom = new JSDOM('', { runScripts: 'outside-only' });

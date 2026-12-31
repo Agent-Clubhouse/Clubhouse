@@ -223,7 +223,6 @@ describe('App.tsx – global dialog presence', () => {
     'CommandPalette',
     'WhatsNewDialog',
     'ToastContainer',
-    'FilePreviewHost',
     // The app-wide notices: this strip while the sidebar is collapsed, and the sidebar's AppNotices card.
     'CollapsedSidebarNotices',
   ];
@@ -233,6 +232,15 @@ describe('App.tsx – global dialog presence', () => {
       expect(returnPaths[0].has(component), `App is missing <${component} />`).toBe(true);
     });
   }
+
+  it('hosts file preview in the main workspace shell', () => {
+    const chrome = parseFile(join(__dirname, 'chrome', 'ChromeBody.tsx'));
+    const chromeReturns = findReturnPaths(findNamedFunction(chrome, 'ChromeBody')!);
+    expect(returnPaths[0]).toContain('ChromeBody');
+    expect(returnPaths[0]).not.toContain('FilePreviewHost');
+    expect(chromeReturns[0]).toContain('AgentPanelShell');
+    expect(chromeReturns[0]).toContain('FilePreviewHost');
+  });
 });
 
 // ─── 2. Selector Count (App.tsx should be lean) ────────────────────────────

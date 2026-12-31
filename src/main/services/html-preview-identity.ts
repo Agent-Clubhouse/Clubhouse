@@ -15,7 +15,7 @@ const label = (value: string) =>
     .join('')
     .slice(0, 160);
 /** Main-derived identities only; a remote path is never resolved on the receiving filesystem. */
-export async function resolveHtmlPreviewScope(target: HtmlPreviewTarget): Promise<HtmlPreviewScope> {
+export async function resolveHtmlPreviewScope(target: HtmlPreviewTarget): Promise<HtmlPreviewScope & { localFile?: string }> {
   const fallback = { fileLabel: label(target.path.split(/[\\/]/).pop() || 'HTML file') };
   const remoteProject = remoteId(target.projectId),
     remoteAgent = remoteId(target.agentId);
@@ -92,11 +92,15 @@ export async function resolveHtmlPreviewScope(target: HtmlPreviewTarget): Promis
     const projectKey = admitted
       ? htmlScopeHash(['local-project', admitted.id, await fs.realpath(admitted.path)])
       : undefined;
+    const localRoot = target.agentId === undefined && target.root
+      ? await resolveChatFile('', target.root).catch((): undefined => undefined)
+      : undefined;
     return {
       fileLabel: label(path.basename(real)),
       fileKey: htmlScopeHash(['local-file', projectKey || 'external', real]),
       projectKey,
       projectLabel: admitted ? label(admitted.displayName || admitted.name) : undefined,
+      ...(target.agentId === undefined && (!target.root || localRoot && localRoot !== real && contains(localRoot, real)) && { localFile: real }),
     };
   } catch {
     // telemetry-exempt: inability to bind an identity only disables optional remembering, never grants another scope.

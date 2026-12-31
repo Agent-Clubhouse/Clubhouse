@@ -2,6 +2,7 @@ import * as http from 'http';
 import * as https from 'https';
 import { checkServerIdentity } from 'tls';
 import { Readable, Transform } from 'stream';
+import { pipeline } from 'stream/promises';
 import { createGunzip, createInflate, createBrotliDecompress } from 'zlib';
 import * as net from 'net';
 import { lookup } from 'dns/promises';
@@ -53,10 +54,12 @@ export function htmlPreviewNetworkUrl(value: string): boolean {
       !url.password &&
       !!url.hostname &&
       host !== 'localhost' &&
-      !['.localhost', '.local', '.internal', '.home.arpa'].some((suffix) => host.endsWith(suffix)) &&
+      host !== 'html-preview.invalid' &&
+      !['.localhost', '.local', '.internal', '.home.arpa', '.html-preview.invalid'].some((suffix) => host.endsWith(suffix)) &&
       (net.isIP(host) ? htmlPreviewPublicAddress(host) : host.includes('.'))
     );
   } catch {
+    // telemetry-exempt: malformed private resource URLs are refused without recording them.
     return false;
   }
 }
@@ -80,6 +83,11 @@ interface ProxyOptions {
   resolve?: typeof lookup;
   dial?: typeof net.connect;
   send?: typeof https.request;
+  local?: {
+    base: string;
+    live(): boolean;
+    respond(url: string, method: string, range: string | null): Promise<Response>;
+  };
 }
 /** What stays the same for one resource across its redirects. */
 interface ResourceFetch {
@@ -99,7 +107,7 @@ export class HtmlPreviewProxy {
   private resources = 0;
   private active = new Set<net.Socket>();
   constructor(private options: ProxyOptions, readonly token: string) {
-    this.server = http.createServer((req, res) => {
+    this.server = http.createServer({ maxHeaderSize: 8192 }, (req, res) => {
       void this.request(req, res);
     });
     this.server.on('connect', (req, socket, head) => {
@@ -114,6 +122,7 @@ export class HtmlPreviewProxy {
     this.server.headersTimeout = 10_000;
     this.server.maxConnections = 32;
     this.server.on('clientError', (_error, socket) => socket.destroy());
+    this.server.on('upgrade', (_request, socket) => socket.destroy());
   }
   async start(): Promise<number> {
     await new Promise<void>((resolve, reject) => {
@@ -372,12 +381,18 @@ export class HtmlPreviewProxy {
       remote.once('error', () => client.destroy());
       client.once('close', () => remote.destroy());
     } catch {
+      // telemetry-exempt: denied proxy requests never expose URL or content to logs.
       client.destroy();
     } finally {
       this.pending--;
-    } // telemetry-exempt: denied proxy requests never expose URL/content to logs.
+    }
   }
   private async request(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const local = this.options.local;
+    if (local && req.url?.startsWith(local.base)) {
+      await this.localRequest(local, req, res);
+      return;
+    }
     if (this.options.allowed() && !this.authenticated(req)) {
       res.writeHead(407, { 'Proxy-Authenticate': 'Basic realm="HTML Preview"' });
       res.end();
@@ -432,10 +447,44 @@ export class HtmlPreviewProxy {
       });
       req.pipe(upstream);
     } catch {
+      // telemetry-exempt: refusal is enforced locally without retaining request details.
       res.writeHead(403);
       res.end();
     } finally {
       this.pending--;
-    } // telemetry-exempt: refusal is enforced locally without retaining request details.
+    }
+  }
+
+  /** HTTP companions use Chromium's native CORS loader. The synthetic origin has no DNS
+   * endpoint and is served only through the guest's authenticated, private proxy. */
+  private async localRequest(local: NonNullable<ProxyOptions['local']>, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (this.closed || !local.live() || req.headers.host !== new URL(local.base).host ||
+      req.headers.cookie !== undefined || req.headers.authorization !== undefined ||
+      req.headers['transfer-encoding'] !== undefined || Number(req.headers['content-length'] ?? 0) !== 0) {
+      res.writeHead(403).end();
+      return;
+    }
+    if (!this.authenticated(req)) {
+      res.writeHead(407, { 'Proxy-Authenticate': 'Basic realm="HTML Preview"', Connection: 'close' }).end();
+      return;
+    }
+    try {
+      const response = await local.respond(req.url!, req.method ?? '', req.headers.range ?? null);
+      if (res.destroyed || this.closed || !local.live()) {
+        await response.body?.cancel();
+        res.destroy();
+        return;
+      }
+      res.writeHead(response.status, Object.fromEntries(response.headers));
+      if (response.body) {
+        await pipeline(Readable.fromWeb(response.body as import('stream/web').ReadableStream<Uint8Array>), res, {
+          signal: AbortSignal.timeout(15_000),
+        });
+      } else res.end();
+    } catch {
+      // telemetry-exempt: transport shutdown and private resource errors are bounded responses.
+      if (!res.headersSent && !res.destroyed) res.writeHead(403).end();
+      else res.destroy();
+    }
   }
 }

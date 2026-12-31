@@ -5,6 +5,7 @@ export interface HtmlPreviewSlot {
   partition: string;
   session: Session;
   state: 'leased' | 'clearing' | 'available' | 'retired';
+  protocols: Array<'http' | 'https'>;
   clearing?: Promise<void>;
 }
 /** Electron retains Session objects. Bound the native contexts as well as active guests. */
@@ -25,6 +26,7 @@ export class HtmlPreviewSessions {
       partition,
       session: session.fromPartition(partition, { cache: false }),
       state: 'leased',
+      protocols: [],
     };
     this.slots.push(slot);
     // Never accumulate download listeners on successive leases.
@@ -46,8 +48,8 @@ export class HtmlPreviewSessions {
         await slot.session.clearHostResolverCache();
         await slot.session.clearAuthCache();
         slot.session.setCertificateVerifyProc(null);
-        slot.session.protocol.unhandle('https');
-        slot.session.protocol.unhandle('http');
+        for (const scheme of slot.protocols) slot.session.protocol.unhandle(scheme);
+        slot.protocols.length = 0;
         slot.state = 'available';
       } catch {
         // telemetry-exempt: failed private-session clearing permanently refuses this slot; no content or identity is logged.

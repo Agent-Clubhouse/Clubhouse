@@ -2,6 +2,7 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Modal } from './Modal';
 import { FilePreviewHost } from './FilePreviewHost';
+import { FilePreviewRailWidth } from './FilePreviewPanel.layout';
 import { useFilePreviewStore } from '../stores/filePreviewStore';
 
 // Keep the preview component and routing real; Monaco/pdf.js need a browser engine.
@@ -138,6 +139,18 @@ it('keeps the same document across the drawer breakpoint, traps Tab only there a
   changeWidth(800);
   fireEvent.click(screen.getByTestId('file-preview-backdrop'));
   expect(screen.queryByTestId('local-file-preview')).toBeNull();
+});
+
+it('leaves room for the rail in the drawer and accounts for it while dragging the docked splitter', async () => {
+  render(<FilePreviewRailWidth.Provider value={40}><FilePreviewHost /></FilePreviewRailWidth.Provider>);
+  await open();
+  const divider = screen.getByRole('separator');
+  Object.assign(divider, { hasPointerCapture: () => true });
+  fireEvent.pointerMove(divider, { pointerId: 2, clientX: 980 });
+  expect(divider).toHaveAttribute('aria-valuenow', '480');
+  vi.stubGlobal('innerWidth', 800);
+  fireEvent.resize(window);
+  expect(screen.getByRole('dialog', { name: 'File preview' })).toHaveStyle({ right: '40px' });
 });
 
 it.each([800, 1500])('lets a dialog above the preview handle Escape first at %ipx', async width => {

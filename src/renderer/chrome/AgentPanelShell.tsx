@@ -9,6 +9,7 @@ import { LegacyPluginSurface } from './LegacyPluginSurface';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { hasOpenModal, isInLayerPortal, isTopModal, pushModal, removeModal } from '../components/layers';
 import { Toggle } from '../components/Toggle';
+import { FilePreviewRailWidth } from '../components/FilePreviewPanel.layout';
 import { AgentPanelRail, SURFACE_LABELS } from './AgentPanelRail';
 import { DEFAULT_PANEL, clampPanelSurface, panelSurfaceAllowed, panelScopeKey, setAgentPanelSheetToken, useAgentPanelStore, type AgentPanelScope, type AgentPanelState, type PanelSurface } from './agentPanelStore';
 import { AgentPanelFilesSurface } from './AgentPanelFilesSurface';
@@ -42,13 +43,16 @@ function usePanelPluginProject(scope: AgentPanelScope | null) {
 }
 
 /** Stable chat position: opening, resizing or expanding never unmounts the composer. */
-export function AgentPanelShell({ scope, children }: { scope: AgentPanelScope | null; children: ReactNode }) {
+export function AgentPanelShell({ scope, children, preview, previewOpen }: {
+  scope: AgentPanelScope | null; children: ReactNode; preview?: ReactNode; previewOpen?: boolean;
+}) {
   useAgentPanelEditBridge(scope);
   useAgentPanelMcpSync(scope);
   const { projectId, generation } = usePanelPluginProject(scope);
   const pluginTabs = useLegacyPluginTabs(projectId)
     .filter(tab => projectId && tab.layout === 'sidebar-content');
   const root = useRef<HTMLDivElement>(null);
+  const workspace = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLElement>(null);
   const sheetToken = useRef<symbol | null>(null);
   const [available, setAvailable] = useState(0);
@@ -78,11 +82,11 @@ export function AgentPanelShell({ scope, children }: { scope: AgentPanelScope | 
     if (!scope || surface === savedState.surface || (!scope.allowedSurfaces && (starting || updating))) return;
     useAgentPanelStore.getState().update(scope, { surface });
   }, [scope, surface, savedState.surface, starting, updating]);
-  const { canSplit, width, max } = panelGeometry(available, state.width);
+  const { canSplit, width, max } = panelGeometry(available + RAIL_WIDTH, state.width);
   const visible = !!scope && state.open;
   const overlay = !canSplit || state.sheet;
   const expanded = visible && state.expanded;
-  const modal = visible && overlay && !expanded;
+  const modal = visible && overlay && !expanded && !previewOpen;
   const currentMode = useRef({ visible, key, modal });
   currentMode.current = { visible, key, modal };
   const patch = (value: Partial<AgentPanelState>) => {
@@ -106,7 +110,7 @@ export function AgentPanelShell({ scope, children }: { scope: AgentPanelScope | 
     || (visited.key === key && visited.surfaces.includes(surface));
 
   useLayoutEffect(() => {
-    const el = root.current;
+    const el = workspace.current;
     if (!el) return;
     const measure = () => setAvailable(el.clientWidth);
     measure();
@@ -198,7 +202,8 @@ export function AgentPanelShell({ scope, children }: { scope: AgentPanelScope | 
       const el = event.target;
       pluginFocus.current = el.closest('[data-plugin-surface]') ? el : null;
     }}>
-    <div className="flex-1 min-w-0 min-h-0" hidden={expanded} inert={modal || expanded ? true : undefined}>{children}</div>
+    <div ref={workspace} className="relative flex flex-1 min-w-0 min-h-0">
+    <div className="flex-1 min-w-0 min-h-0" hidden={expanded} inert={visible && (overlay || expanded) ? true : undefined}>{children}</div>
     {visible && !overlay && !expanded && <div role="separator" tabIndex={0} aria-label="Resize agent panel" aria-orientation="vertical"
       aria-valuemin={PANEL_MIN} aria-valuemax={max} aria-valuenow={width}
       className={`w-[6px] flex-shrink-0 cursor-col-resize ${artifacts ? 'bg-ctp-base' : 'bg-surface-0'} focus-visible:outline focus-visible:outline-2 focus-visible:outline-ctp-blue touch-none`}
@@ -213,17 +218,17 @@ export function AgentPanelShell({ scope, children }: { scope: AgentPanelScope | 
       }}
       onPointerMove={event => {
         if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-        const bounds = root.current?.getBoundingClientRect();
-        if (bounds) resize(bounds.right - RAIL_WIDTH - event.clientX);
+        const bounds = workspace.current?.getBoundingClientRect();
+        if (bounds) resize(bounds.right - event.clientX);
       }}
       onPointerUp={event => {
         if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
       }} />}
-    {/* The sheet stays inside the measured body, leaving the 40px rail reachable. */}
+    {/* The sheet stays inside the measured workspace, clear of the preview and rail. */}
     <section ref={panel} id="agent-panel" role={modal ? 'dialog' : 'region'} aria-label={`${label} panel`} aria-modal={modal || undefined}
       hidden={!visible} inert={!visible ? true : undefined} data-testid="agent-panel" data-mode={expanded ? 'expanded' : overlay ? 'sheet' : 'split'}
-      className={`min-w-0 min-h-0 flex-col bg-ctp-base border-l ${artifacts ? 'border-surface-0' : 'border-surface-1'} ${visible ? 'flex' : ''} ${overlay && !expanded ? 'absolute inset-y-0 right-[40px] z-20 shadow-xl' : ''} ${expanded ? 'flex-1' : 'flex-shrink-0'}`}
-      style={expanded ? undefined : { width: overlay ? Math.min(width, Math.max(0, available - RAIL_WIDTH)) : width }}>
+      className={`min-w-0 min-h-0 flex-col bg-ctp-base border-l ${artifacts ? 'border-surface-0' : 'border-surface-1'} ${visible ? 'flex' : ''} ${overlay && !expanded ? 'absolute inset-y-0 right-0 z-20 shadow-xl' : ''} ${expanded ? 'flex-1' : 'flex-shrink-0'}`}
+      style={expanded ? undefined : { width: overlay ? Math.min(width, available) : width }}>
       {!artifacts && <div className="flex flex-wrap items-center gap-1 px-2 py-1.5 border-b border-surface-0 bg-ctp-mantle text-xs">
         <strong className="mr-auto pl-1 truncate">{label}</strong>
         {state.surface !== 'changes' && state.surface !== 'terminal' && <label className="inline-flex items-center gap-1.5 px-1 py-1 text-ctp-subtext0"><Toggle aria-label="Follow" checked={state.surface === 'files' ? fileTab?.follow ?? state.follow : state.follow}
@@ -274,6 +279,8 @@ export function AgentPanelShell({ scope, children }: { scope: AgentPanelScope | 
         </>}
       </div>
     </section>
+    </div>
+    <FilePreviewRailWidth.Provider value={scope ? RAIL_WIDTH : 0}>{preview}</FilePreviewRailWidth.Provider>
     {scope && <AgentPanelRail state={state} allowedSurfaces={scope.allowedSurfaces} pluginTabs={pluginTabs} onToggle={surface => useAgentPanelStore.getState().toggle(scope, surface)} />}
   </div>;
 }

@@ -1,4 +1,3 @@
-import { FilePreviewHost } from './components/LazyFilePreviewHost';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { GitBanner } from './features/projects/GitBanner';
 import { useProjectStore } from './stores/projectStore';
@@ -264,7 +263,6 @@ export function App() {
       </div>
       <div className="flex flex-1 min-h-0 min-w-0">
         <ChromeBody />
-        <FilePreviewHost />
       </div>
       <CommandPalette />
       <RemoteProjectCloseHost />

@@ -9,6 +9,7 @@ const state = (id = 'v1'): HtmlPreviewState => ({
   state: 'starting',
   canRememberFile: true,
   canRememberProject: true,
+  companionsAvailable: true,
 });
 let bridge: HtmlPreviewApi;
 beforeEach(() => {
@@ -27,6 +28,8 @@ it('renders only the registered guest URL; source never becomes app markup, srcd
   const source = '<script>globalThis.attack=true</script><p>report</p>';
   render(<HtmlPreview content={source} identity="file" target={{ path: 'a.HTML' }} />);
   const guest = await screen.findByTestId('html-preview-guest');
+  expect(screen.getByText('Local companion files available')).toBeVisible();
+  expect(screen.getByText(/Isolated preview · Remote content blocked/)).toBeVisible();
   expect(guest.tagName).toBe('WEBVIEW');
   expect(guest).toHaveAttribute('src', state().url);
   expect(guest).toHaveAttribute('partition', state().partition);
@@ -46,9 +49,13 @@ it('makes remote consent one click, keeps the guest, and optional remembering re
   const guest = await screen.findByTestId('html-preview-guest');
   expect(screen.getByLabelText('Remember remote content')).toHaveValue('');
   fireEvent.change(screen.getByLabelText('Remember remote content'), { target: { value: 'project' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Load remote content' }));
+  const load = screen.getByRole('button', { name: 'Load remote content' });
+  expect(load).toHaveAttribute('data-kind', 'ghost');
+  expect(screen.getByLabelText('Remember remote content')).toHaveClass('bg-surface-0', 'focus-ring');
+  fireEvent.click(load);
   await waitFor(() => expect(bridge.allowRemote).toHaveBeenCalledWith('v1', 'project'));
   expect(screen.getByTestId('html-preview-guest')).toBe(guest);
+  expect(await screen.findByText(/Isolated preview · Remote content allowed/)).toBeVisible();
 });
 it('resets per-view consent and closes the original session when changing files', async () => {
   vi.mocked(bridge.open).mockResolvedValueOnce(state('v1')).mockResolvedValueOnce(state('v2'));
@@ -81,12 +88,17 @@ it('keeps Source available and explains unavailable isolation without an iframe 
     ...state(),
     state: 'unavailable',
     reason: 'Memory accounting unavailable. Source remains available.',
+    companionsAvailable: false,
   });
   render(<HtmlPreview content="a" identity="a" target={{ path: 'a.html' }} />);
   // The first status is "Preparing isolated HTML Preview…"; wait for the reason, not the first status (#4086).
   await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Memory accounting unavailable'));
   expect(screen.queryByTestId('html-preview-guest')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: /Open in browser.*leaves sandbox/ }));
+  expect(screen.getByText('Local companion files unavailable')).toBeVisible();
+  const open = screen.getByRole('button', { name: /Open in browser.*leaves sandbox/ });
+  expect(open).toHaveAttribute('data-kind', 'quiet');
+  expect(open).toHaveAccessibleDescription('Leaves sandbox — opens a temporary copy');
+  fireEvent.click(open);
   await waitFor(() =>
     expect(bridge.fullView).toHaveBeenCalledWith({
       source: 'a',

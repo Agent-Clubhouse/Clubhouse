@@ -28,6 +28,8 @@ export interface HtmlPreviewState {
   partition: string;
   url: string;
   remote: boolean;
+  /** Omitted by older bridges. Desktop reports availability for every live view. */
+  companionsAvailable?: boolean;
   state: 'starting' | 'ready' | 'unavailable';
   reason?: string;
   remembered?: string;

@@ -46,9 +46,9 @@ function PreviewActions({ path, preview, allowLocalFiles }: { path: string; prev
     }
   };
   return (
-    <footer className="shrink-0 border-t border-surface-0 bg-ctp-mantle px-3 py-2">
+    <footer className="shrink-0 border-t border-surface-0 bg-ctp-mantle px-2 py-2">
       {message && <div role="status" className="pb-1 text-xs text-ctp-subtext0">{message}</div>}
-      <div role="group" aria-label="File actions" className="flex flex-wrap items-center gap-1">
+      <div role="group" aria-label="File actions" className="flex flex-wrap items-center gap-1 [&>button]:px-2!">
         <Button kind="quiet" onClick={() => void act('copy')}>{copyText ? 'Copy text' : 'Copy path'}</Button>
         {complete && <Button kind="quiet" onClick={() => void act('download')}>Download</Button>}
         {allowLocalFiles && <>
@@ -88,16 +88,16 @@ export function FilePreviewHost({ popout }: { popout?: boolean }) {
   const Icon = preview?.kind === 'image' ? ImageIcon : FileIcon;
   return (
     <FilePreviewPanel close={close} popout={popout}>
-      <header className="shrink-0 bg-ctp-mantle border-b border-surface-0 px-3 py-2">
-        <div className="flex items-center gap-2">
-          <Icon size={16} className="shrink-0 text-ctp-subtext0" />
+      <header className="shrink-0 border-b border-surface-0 bg-ctp-mantle px-3 pb-2 pt-2.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <Icon size={16} aria-hidden="true" className="shrink-0 text-ctp-subtext0" />
           <h2 className="truncate text-[13px] font-semibold" title={name}>{name}</h2>
-          <span className="shrink-0 max-w-[55%] rounded-md bg-surface-0 px-1.5 py-0.5 text-[11px] text-ctp-subtext1">
-            {allowLocalFiles ? '(Read-only)' : '(Read-only, on the other computer)'}
+          <span className="max-w-[55%] shrink-0 truncate rounded-md border border-surface-1 bg-surface-0 px-1.5 py-0.5 text-[11px] text-ctp-subtext1">
+            {allowLocalFiles ? 'Read-only' : '(Read-only, on the other computer)'}
           </span>
           <Button kind="quiet" className="ml-auto" icon={<XIcon />} aria-label="Close" title="Close (Esc)" onClick={close} />
         </div>
-        <div className="flex items-center gap-2 text-xs text-ctp-subtext0">
+        <div className="mt-0.5 flex items-center gap-2 text-xs text-ctp-subtext0">
           <span className="truncate select-text" title={path}>{path}</span>
           {preview && <span className="ml-auto shrink-0 tabular-nums">{formatSize(preview.size)}</span>}
         </div>

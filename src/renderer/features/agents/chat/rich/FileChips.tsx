@@ -108,15 +108,15 @@ function PreviewBodyContent({ preview, target, showOpenHint = true, allowLocalFi
         : preview.truncated ? `Showing the first ${formatSize(preview.text.length)}.${showOpenHint ? ' Open it in Files to see the rest.' : ''}` : null;
     return (
       <div className="flex flex-col min-h-0 min-w-0 flex-1">
-        {rendered && <div className="flex shrink-0 px-3 py-1 border-b border-surface-0">
-          <div className="flex items-center gap-0.5 p-0.5 rounded-md bg-surface-0 flex-shrink-0" role="group" aria-label={html ? 'HTML view' : 'Markdown view'}>
-            {(['preview', 'source'] as const).map((value) => <button
+        {rendered && <div className="flex shrink-0 px-3 py-1.5 border-b border-surface-0 bg-ctp-mantle">
+          <div className="inline-flex items-center gap-0.5 rounded-lg border border-surface-0 bg-ctp-base p-0.5" role="group" aria-label={html ? 'HTML view' : 'Markdown view'}>
+            {(['preview', 'source'] as const).map((value) => <Button
               key={value}
-              type="button"
-              className={`h-6 px-2 rounded text-xs transition-colors ${mode === value ? 'bg-surface-1 text-ctp-text' : 'text-ctp-subtext0 hover:text-ctp-text'}`}
+              kind={mode === value ? 'ghost' : 'quiet'}
+              className={`focus-ring h-6 ${mode === value ? 'bg-surface-0 text-ctp-text' : ''}`}
               aria-pressed={mode === value}
               onClick={() => setMode(value)}
-            >{value === 'preview' ? 'Preview' : 'Source'}</button>)}
+            >{value === 'preview' ? 'Preview' : 'Source'}</Button>)}
           </div>
         </div>}
         <div className="flex-1 min-h-0 overflow-hidden" data-testid="chat-file-preview-text">

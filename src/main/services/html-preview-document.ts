@@ -1,13 +1,14 @@
 import { HTML_PREVIEW_LIMITS } from '../../shared/html-preview';
 
-export function htmlPreviewCsp(remote: boolean, bootstrap = false): string {
+export function htmlPreviewCsp(remote: boolean, bootstrap = false, companionBase?: string): string {
   const web = remote && !bootstrap ? ' https: http:' : '';
-  return `default-src 'none'; script-src ${bootstrap ? "'none'" : "'unsafe-inline'" + web}; style-src ${bootstrap ? "'none'" : "'unsafe-inline'" + web}; img-src data: blob:${web}; font-src data: blob:${web}; media-src data: blob:${web}; connect-src ${web ? web.trim() : "'none'"}; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts`;
+  const sources = web + (!bootstrap && companionBase ? ' ' + companionBase : '');
+  return `default-src 'none'; script-src ${bootstrap ? "'none'" : "'unsafe-inline'" + sources}; style-src ${bootstrap ? "'none'" : "'unsafe-inline'" + sources}; img-src data: blob:${sources}; font-src data: blob:${sources}; media-src data: blob:${sources}; connect-src ${sources.trim() || "'none'"}; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts`;
 }
-export function htmlPreviewHeaders(remote: boolean, bootstrap = false): Record<string, string> {
+export function htmlPreviewHeaders(remote: boolean, bootstrap = false, companionBase?: string): Record<string, string> {
   return {
     'Content-Type': 'text/html; charset=utf-8',
-    'Content-Security-Policy': htmlPreviewCsp(remote, bootstrap),
+    'Content-Security-Policy': htmlPreviewCsp(remote, bootstrap, companionBase),
     'X-DNS-Prefetch-Control': 'off',
     'Referrer-Policy': 'no-referrer',
     'Cache-Control': 'no-store',
