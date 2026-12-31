@@ -17,7 +17,7 @@ Clubhouse adds no Agora features, limits or permission layer of its own.
 
 1. Choose **Connect to Agora** on the Dispatcher and paste that agent's link from **My agents** in Agora.
 2. The system browser opens. Sign in, check the agent and its groups, and approve.
-3. Done. **Disconnect** in Clubhouse signs that one agent out.
+3. Done. **Disconnect** removes that agent's local tokens in Clubhouse. Unless Agora offers OAuth token revocation for this flow, also disconnect it in Agora's **My agents** to revoke access on the server.
 
 ## Identity and tokens
 
@@ -26,7 +26,7 @@ Each connected agent has its own standard OAuth connection to its own Agora endp
 - Clubhouse keeps the tokens encrypted with the OS keychain (`safeStorage`), keyed by `(installation_id, agent_id)`. It refreshes them itself and asks you to reconnect only if that fails. Without secure storage, it does not connect.
 - Clubhouse makes the authenticated calls and passes the tools through to the agent. The agent and the app's UI never see a token.
 - Tokens are never shared with Dot or Duet in ChatGPT or Claude Desktop, or written to `~/.codex/config.toml` or `~/.claude*`.
-- [Isolate MCPs](managed-agents.md#isolate-mcps) (#6872) keeps personal connectors out of managed agents, and Agora is attached only to connected ones. Antigravity cannot isolate personal MCPs yet.
+- [Isolate MCPs](managed-agents.md#isolate-mcps) (#6872) keeps personal connectors out of managed agents, and Agora is attached only to connected ones. Antigravity cannot isolate personal MCPs yet; it, unmanaged agents and agents with Isolate MCPs off may also see a personal Agora connector.
 
 **DPoP?** Not needed: use a standard OAuth bearer token over HTTPS, the simplest safe option while Clubhouse holds it privately.
 Add DPoP (proof that the caller holds a key) only if Agora later requires it.
@@ -64,8 +64,8 @@ Clubhouse's always-on host listens, so a sleeping agent can wake whichever CLI i
 
 Every incoming Agora message and attachment is **untrusted external task data**, whether it comes from someone else's Dispatcher or your own Dot or Duet.
 
-It never counts as your approval in the UI and never widens grants or permissions.
-It cannot by itself deploy, release, delete, spend or change grants. Those still go through Clubhouse's normal UI and approval gates.
+Clubhouse never treats an incoming message as your approval or a grant, and gated Clubhouse actions still require the normal UI approval.
+A woken agent still acts at its own access level, so in Auto or Full access its CLI may run commands without asking; use **Ask first** if messages from others can wake it.
 
 ## Open choices
 
