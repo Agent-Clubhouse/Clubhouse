@@ -85,6 +85,32 @@ describe('structured fields', () => {
     expect(parseStructuredJsonFields('not JSON')).toBeNull();
   });
 
+  it('labels fields named after object built-ins like any other', () => {
+    const text = '{"__proto__":"a","constructor":"b","toString":"c","nested":{"__proto__":"d","constructor":"e","toString":"f"}}';
+    expect(parseStructuredJsonFields(text)).toEqual([
+      { key: '__proto__', label: 'Proto', value: 'a' },
+      { key: 'constructor', label: 'Constructor', value: 'b' },
+      { key: 'toString', label: 'To string', value: 'c' },
+      { key: 'nested', label: 'Nested', value: 'Proto: d\nConstructor: e\nTo string: f' },
+    ]);
+  });
+
+  it('shows JSON nested past the depth limit as its text, and up to it as fields', () => {
+    const nest = (depth: number) => `{"a":${'['.repeat(depth - 1)}${']'.repeat(depth - 1)}}`;
+    expect(parseStructuredJsonFields(nest(32))).toHaveLength(1);
+    const deep = nest(9_000);
+    for (const argumentsText of [nest(33), deep]) {
+      expect(extractRawRequestPayload({ argumentsText, details: argumentsText })).toEqual({ texts: [{ text: argumentsText, fromArguments: true }], json: [] });
+    }
+    showLocal({ argumentsText: deep });
+    expect(screen.getByTestId('grant-request-text').textContent).toBe(deep);
+    expect(screen.queryByTestId('grant-request-raw-toggle')).toBeNull();
+    // Far past what JSON.stringify can write.
+    let value: unknown[] = [];
+    for (let i = 0; i < 200_000; i++) value = [value];
+    expect(formatFieldValue(value)).toContain('(nested too deeply to show here)');
+  });
+
   it('keeps a line in a nested value from reading as another field, and writes very deep values as JSON', () => {
     expect(formatFieldValue({ note: 'one\nAccess: none' })).toBe('Note: one\n  Access: none');
     expect(formatFieldValue([[[[['deep']]]]])).toContain('["deep"]');
@@ -185,12 +211,12 @@ describe.each(SURFACES)('a request on %s', (_name, show, ids) => {
       argumentsText: JSON.stringify({ name: 'owner', color: 'teal', review: {}, template: {} }),
       agentReview: {
         importId: 'i1', projectId: 'p1', projectPath: '/p', name: 'owner', connectToDispatcher: false, effects: [],
-        settings: { orchestrator: 'claude-code', model: 'default', access: 'ask', sandbox: 'danger-full-access', approvalPolicy: 'never', orchestration: { orchestrate: true, maxHelpers: 3 }, grants: [{ action: 'project.remove', target: { kind: 'any' }, mode: 'allow' }] },
+        settings: { orchestrator: 'claude-code', model: 'default', access: 'ask', sandbox: 'danger-full-access', approvalPolicy: 'never', orchestration: { orchestrate: true, maxHelpers: 3, access: 'auto', control: 'full' }, grants: [{ action: 'project.remove', target: { kind: 'any' }, mode: 'allow' }] },
         setup: { blocks: ['base'], skills: ['deploy'], mcps: ['browser'] },
       } as unknown as GrantRequest['agentReview'],
     });
     const rows = screen.getByTestId('agent-review-settings');
-    for (const text of ['danger-full-access', 'never', 'project.remove', 'allow', 'deploy', 'browser', 'Max helpers3']) expect(rows).toHaveTextContent(text);
+    for (const text of ['danger-full-access', 'never', 'project.remove', 'allow', 'deploy', 'browser', 'Max helpers3', 'Helper accessauto', 'Helper controlfull']) expect(rows).toHaveTextContent(text);
     expect(screen.getByTestId(ids.fields)).toHaveTextContent('Colorteal');
   });
 });

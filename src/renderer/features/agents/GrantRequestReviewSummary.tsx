@@ -40,11 +40,24 @@ export interface RawRequestPayload {
   json: JsonPayload[];
 }
 
+/** JSON nested deeper than this is shown as its text, so drawing its fields can't exhaust the stack. */
+const MAX_DEPTH = 32;
+
+/** Level by level, not by recursion: the value can be as deep as its text is long. */
+function deeperThan(value: object, max: number): boolean {
+  let level: object[] = [value];
+  for (let depth = 1; level.length > 0; depth++) {
+    if (depth > max) return true;
+    level = level.flatMap((item) => Object.values(item).filter((child): child is object => typeof child === 'object' && child !== null));
+  }
+  return false;
+}
+
 /** A JSON object with at least one field; null for anything else, which is then shown as it is. */
 function parseJsonObject(text: string): JsonObject | null {
   try {
     const value: unknown = JSON.parse(text);
-    return value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0 ? value as JsonObject : null;
+    return value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0 && !deeperThan(value, MAX_DEPTH) ? value as JsonObject : null;
   } catch {
     // telemetry-exempt: text that isn't JSON is shown as written
     return null;
@@ -94,14 +107,15 @@ export function extractRawRequestPayload(request: { detail?: string | null; argu
 
 export interface SummaryField { key: string; label: string; value: string }
 
-const ACRONYMS: Readonly<Record<string, string>> = { id: 'ID', url: 'URL', cli: 'CLI', mcp: 'MCP', mcps: 'MCPs' };
+// A Map: a request can name a field `constructor`, which a plain object would answer for.
+const ACRONYMS: ReadonlyMap<string, string> = new Map([['id', 'ID'], ['url', 'URL'], ['cli', 'CLI'], ['mcp', 'MCP'], ['mcps', 'MCPs']]);
 
 /** `projectPath` and `project_path` both read "Project path". */
 export function humanizeKey(key: string): string {
   const words = key
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
     .split(/[\s_-]+/).filter(Boolean)
-    .map((word) => (word.length > 1 && word === word.toUpperCase() ? word : ACRONYMS[word.toLowerCase()] ?? word.toLowerCase()));
+    .map((word) => (word.length > 1 && word === word.toUpperCase() ? word : ACRONYMS.get(word.toLowerCase()) ?? word.toLowerCase()));
   const label = words.join(' ');
   return label ? label.charAt(0).toUpperCase() + label.slice(1) : key || '(unnamed)';
 }
@@ -109,6 +123,15 @@ export function humanizeKey(key: string): string {
 /** Deeper values are written as JSON, still in full. */
 const NESTED_LEVELS = 4;
 const indented = (text: string) => text.replace(/\n/g, '\n  ');
+
+function compactJson(value: object): string {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    // telemetry-exempt: too deep to write out; the reader is told, and the review still draws
+    return '(nested too deeply to show here)';
+  }
+}
 
 /** A JSON value in words, complete: nothing is cut or counted instead of shown. */
 export function formatFieldValue(value: unknown, level = 0): string {
@@ -118,7 +141,7 @@ export function formatFieldValue(value: unknown, level = 0): string {
   if (typeof value !== 'object') return String(value);
   const entries = Object.entries(value);
   if (entries.length === 0) return '(empty)';
-  if (level >= NESTED_LEVELS) return JSON.stringify(value);
+  if (level >= NESTED_LEVELS) return compactJson(value);
   if (Array.isArray(value)) return value.map((item) => `• ${indented(formatFieldValue(item, level + 1))}`).join('\n');
   return entries.map(([key, item]) => {
     const text = formatFieldValue(item, level + 1);
@@ -216,13 +239,13 @@ export function RemoteCreateReviewCard({ review }: { review: RemoteCreateReview 
   ]} />;
 }
 
-const SENDER_KINDS: Record<FileOfferReview['sender']['actor'], string> = { human: 'Person', agent: 'Agent', dispatcher: 'Dispatcher' };
+const SENDER_KINDS: ReadonlyMap<string, string> = new Map<FileOfferReview['sender']['actor'], string>([['human', 'Person'], ['agent', 'Agent'], ['dispatcher', 'Dispatcher']]);
 
 /** A file another computer offers this one (#5167). */
 export function FileOfferReviewCard({ review }: { review: FileOfferReview }) {
   const expires = new Date(review.offerExpiresAt);
   return <SummaryFields testId="file-offer-review" fields={[
-    field('From', `${SENDER_KINDS[review.sender.actor] ?? review.sender.actor}: ${review.sender.name}`),
+    field('From', `${SENDER_KINDS.get(review.sender.actor) ?? review.sender.actor}: ${review.sender.name}`),
     field('Computer', review.machineName),
     field('Computer ID', review.machine),
     field('File', review.file.name),
@@ -243,6 +266,9 @@ export function AppUpdateReviewCard({ update, machineName }: { update: AppUpdate
   );
 }
 
+/** The orchestration policy's own names, apart from the agent's Access row. */
+const HELPER_LABELS: ReadonlyMap<string, string> = new Map([['access', 'Helper access'], ['control', 'Helper control']]);
+
 /** What ImportAgentReview leaves to the raw JSON: permissions, sandbox, parts and the rest of the settings. */
 function agentReviewFields(review: ImportedAgentReview): SummaryField[] {
   const { orchestration, grants, ...settings } = review.settings;
@@ -253,7 +279,7 @@ function agentReviewFields(review: ImportedAgentReview): SummaryField[] {
     field('Project ID', review.projectId),
     ...fieldsOf(settings, ['orchestrator', 'model', 'effort', 'access', 'freeAgentMode']),
     ...(grants ? [field('Clubhouse permissions', formatFieldValue(grants))] : []),
-    ...(orchestration ? fieldsOf(orchestration, said) : []),
+    ...(orchestration ? fieldsOf(orchestration, said).map((f) => ({ ...f, label: HELPER_LABELS.get(f.key) ?? f.label })) : []),
     ...(review.setup ? fieldsOf(review.setup, ['templateId']) : []),
   ];
 }

@@ -277,12 +277,15 @@ describe('the review dialog keeps its answers in one place (#3606)', () => {
     expect(within(dialog).getByRole('status')).toHaveTextContent('1 waiting');
   });
 
-  it('opens on Allow, not on the raw JSON toggle above it', async () => {
+  it('opens on the count, so Enter answers nothing and what is asked stays in view', async () => {
     useGrantRequestStore.getState().add(request({ kind: 'call', toolName: 'update_settings', argumentsText: '{"a":1}', target: undefined }));
     useGrantRequestStore.getState().review('a1');
     render(<GrantRequestDialog />);
     expect(await screen.findByTestId('grant-request-raw-toggle')).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByTestId('grant-request-allow')).toHaveFocus());
+    await waitFor(() => expect(screen.getByRole('status')).toHaveFocus());
+    await userEvent.keyboard('{Enter} ');
+    expect(window.clubhouse.agent.answerGrantRequest).not.toHaveBeenCalled();
+    expect(useGrantRequestStore.getState().requests.g1).toBeDefined();
   });
 
   it('collapses the raw JSON again when the next request takes its place', async () => {
