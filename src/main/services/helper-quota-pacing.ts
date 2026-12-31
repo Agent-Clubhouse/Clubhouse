@@ -36,7 +36,13 @@ import { QuotaReadingSeries } from './quota-reading-series';
 
 export { AUTO_FIVE_HOUR_MS };
 
-const AUTO_WEEK_MS = 7 * 24 * 60 * 60_000;
+export const AUTO_WEEK_MS = 7 * 24 * 60 * 60_000;
+
+/** Cumulative budget at a constant pace, rounded only after scaling to the reserve. */
+export function linearWeeklyTargetBp(ceilingBp: number, leftMs: number): number {
+  return Math.round(ceilingBp * (AUTO_WEEK_MS - leftMs) / AUTO_WEEK_MS);
+}
+
 const RATIO_HALF_LIFE_MS = 14 * 24 * 60 * 60_000;
 const MIN_RATIO = 0.5;
 const MAX_RATIO = 33.6;
@@ -381,10 +387,9 @@ export function computePacingAssessment(input: PacingAssessmentInput): AutoPacin
   }
 
   // Weekly-only plan (no 5-hour window reported): apply NO 5-hour ratio.
-  const remainingWeekShareBp = Math.max(0, Math.round(10_000 * (leftMs / AUTO_WEEK_MS)));
-  const atRiskWeeklyBp = leftMs <= PACING_END_OF_WEEK_MS ? Math.max(0, usableWeeklyBp - remainingWeekShareBp) : 0;
+  const atRiskWeeklyBp = Math.max(0, linearWeeklyTargetBp(ceilingBp, leftMs) - weekly.usedBp);
   let urgency: AutoPacingUrgency = 'none';
-  if (usableWeeklyBp > 0 && usableWeeklyBp > remainingWeekShareBp) {
+  if (atRiskWeeklyBp > 0) {
     if (leftMs <= PACING_URGENT_END_OF_WEEK_MS) urgency = 'high';
     else if (leftMs <= PACING_END_OF_WEEK_MS) urgency = 'medium';
   }

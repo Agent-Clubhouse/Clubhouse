@@ -67,3 +67,22 @@ Feature: Quota pacing and reserves
     When an Auto helper is requested
     Then it chooses the low-usage provider with positive steerable headroom
     And it does not mark that provider as having no steerable headroom
+
+  Scenario: A helper burst leaves the pool furthest behind weekly pace eligible
+    Given reset-aware routing keeps a 10% reserve and all three forecasts qualify
+    And Claude Code has used 61% with 34 hours left and six active helpers
+    And Gemini has used 51% with 68 hours left and Codex has used 16% with 144 hours left
+    When Auto compares the weekly allowances after accounting for fixed work
+    Then it chooses Claude Code despite the recent burst of helper work
+
+  Scenario: A busy short window holds back the earliest reset even without burn history
+    Given reset-aware routing keeps a 10% reserve and no burn forecasts are available
+    And Claude Code has used 61% with 34 hours left but its five-hour usage is 80%
+    And Gemini has used 51% with 68 hours left and Codex has used 16% with 144 hours left
+    When Auto chooses a provider
+    Then it prefers Gemini behind weekly pace over Codex ahead of pace
+
+  Scenario: Weekly slack grows steadily across the final two days
+    Given a weekly-only plan with a 10% reserve stays at 60% used
+    When Desktop assesses the plan with 49, 48 and 47 hours left
+    Then the weekly allowance at risk grows from 375 to 429 to 482 basis points

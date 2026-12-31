@@ -515,6 +515,17 @@ describe('computePacingAssessment (#4770)', () => {
     expect(hasUnusableAntigravityFiveHourBucket('antigravity-cli', trueWeeklyOnly)).toBe(false);
   });
 
+  it('tracks positive weekly slack for the whole cycle at the configured ceiling', () => {
+    const risk = (hours: number, usedBp: number, ceilingBp = 9000) => computePacingAssessment({
+      now: T0, ceilingBp, weekly: { usedBp, resetsAtMs: T0 + hours * HOUR },
+    })?.atRiskWeeklyBp;
+    expect([168, 144, 84, 1].map(hours => risk(hours, 0))).toEqual([0, 1286, 4500, 8946]);
+    expect([49, 48, 47].map(hours => risk(hours, 6000))).toEqual([375, 429, 482]);
+    expect(risk(68, 5100)).toBe(257);
+    expect(risk(68, 5100, 8000)).toBe(0);
+    expect(risk(144, 1600)).toBe(0);
+  });
+
   it('enforces input guards, utilization urgency thresholds, fallback 5h reset math, and weekly-only boundaries', () => {
     const ratio = { ratio: 3, source: 'default' as const, observedFiveHourBp: 0, pairs: 0, plan: 'pro', modelGroup: 'default' };
     // Invalid weekly/fiveHour inputs return undefined:
@@ -603,17 +614,16 @@ describe('computePacingAssessment (#4770)', () => {
       fiveHour: { usedBp: 7000, resetsAtMs: T0 + 4 * HOUR }, ratio,
     })).toMatchObject({ remainingFiveHourWindows: 0, atRiskWeeklyBp: 5000, urgency: 'high' });
 
-    // Weekly-only exact boundaries (48h, 24h, usableWeeklyBp <= remainingWeekShareBp):
-    // At 48h: remainingWeekShareBp = Math.round(10000 * 48 / 168) = 2857.
+    // The 48h label changes, but the reserve-scaled target remains 6429 bp.
     expect(computePacingAssessment({
       now: T0, ceilingBp: 9000, weekly: { usedBp: 6000, resetsAtMs: T0 + 48 * HOUR },
-    })).toMatchObject({ mode: 'weekly_only', usableWeeklyBp: 3000, atRiskWeeklyBp: 143, urgency: 'medium' });
+    })).toMatchObject({ mode: 'weekly_only', usableWeeklyBp: 3000, atRiskWeeklyBp: 429, urgency: 'medium' });
     expect(computePacingAssessment({
       now: T0, ceilingBp: 9000, weekly: { usedBp: 6000, resetsAtMs: T0 + 48 * HOUR + 1 },
-    })).toMatchObject({ mode: 'weekly_only', atRiskWeeklyBp: 0, urgency: 'none' });
+    })).toMatchObject({ mode: 'weekly_only', atRiskWeeklyBp: 429, urgency: 'none' });
     expect(computePacingAssessment({
-      now: T0, ceilingBp: 9000, weekly: { usedBp: 6143, resetsAtMs: T0 + 48 * HOUR },
-    })).toMatchObject({ mode: 'weekly_only', usableWeeklyBp: 2857, atRiskWeeklyBp: 0, urgency: 'none' });
+      now: T0, ceilingBp: 9000, weekly: { usedBp: 6429, resetsAtMs: T0 + 48 * HOUR },
+    })).toMatchObject({ mode: 'weekly_only', usableWeeklyBp: 2571, atRiskWeeklyBp: 0, urgency: 'none' });
     // At 24h + 1ms -> medium; at exact 24h -> high:
     expect(computePacingAssessment({
       now: T0, ceilingBp: 9000, weekly: { usedBp: 6000, resetsAtMs: T0 + 24 * HOUR + 1 },

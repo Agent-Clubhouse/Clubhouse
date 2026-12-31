@@ -4,7 +4,8 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { tieSetKey } from './helper-auto-policy';
+import { defaultAutoBudgetPolicy } from '../../shared/helper-auto-budget';
+import { tieSetKey, type AutoBurnInput } from './helper-auto-policy';
 import { DAY, HOUR, runReplay, type SimConfig } from './__fixtures__/helper-auto-replay';
 
 const T0 = 1_800_000_000_000;
@@ -221,6 +222,31 @@ describe('Auto replay', () => {
 
   describe('Auto pacing replay (#4770)', () => {
     const AGY = 'antigravity-cli:default';
+
+    it.each([false, true])('routes Claude → Gemini → Claude across a 5h hold with burn forecasts = %s', (qualified) => {
+      const forecast = (busy = false): AutoBurnInput | undefined => qualified ? {
+        pool: 'default', confidence: 'qualified', activeFixedCount: busy ? 1 : 0,
+        localFixedRateBpPerHr: busy ? 76 : 0, combinedFixedRateBpPerHr: busy ? 76 : 0,
+        localHelperRateBpPerHr: busy ? 359 : 0, localResidualRateBpPerHr: null,
+        localTotalRateBpPerHr: busy ? 307 : 0, combinedTotalRateBpPerHr: busy ? 307 : 0,
+        combinedActiveHelperLoad: busy ? 6 : 0, peerCoverage: 'local_only', matchedPeerCount: 0,
+      } : undefined;
+      const replay = runReplay(base({
+        subscriptions: [
+          { key: A, provider: 'claude-code', capacity: 100, resetsAt: T0 + 34 * HOUR, used: 61,
+            fiveHourCapacity: 100, fiveHourUsed: 79, burnForecast: forecast(true) },
+          { key: AGY, provider: 'antigravity-cli', capacity: 100, resetsAt: T0 + 68 * HOUR, used: 51,
+            fiveHourCapacity: 100, fiveHourUsed: 10, burnForecast: forecast() },
+          { key: B, provider: 'codex-cli', capacity: 100, resetsAt: T0 + 144 * HOUR, used: 16,
+            burnForecast: forecast() },
+        ],
+        end: T0 + 6 * HOUR,
+        options: { usePacing: true, budget: { mode: 'reset_aware', reserves: defaultAutoBudgetPolicy().reserves } },
+      }));
+      expect(replay.sequence).toEqual([A, AGY, AGY, AGY, AGY, A]);
+      expect(replay.decisions[1].evaluations[0]).toMatchObject({ tier: 'low', pacing: { urgency: 'none' } });
+      expect(replay.exhaustedAt).toEqual({});
+    });
 
     it('learns 5-hour ratio from quota samples, spends leftover end-of-week allowance, and holds back near 5h limit', () => {
       // Antigravity has weekly capacity 100 and 5h capacity 25 (true ratio = 4 full 5h windows per week).

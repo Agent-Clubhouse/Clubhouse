@@ -55,8 +55,10 @@ and the 5-hour window fix in #4769.
   ratio (`mode: 'weekly_only'`, `ratioSource: 'none'`).
 - A failed, stale, or incomplete 5-hour reading (`unreadableWindows` or
   `incompleteWindows` naming `'fiveHour'`, or `state: 'unknown'`) is never
-  treated as proof that the 5-hour window is absent; pacing skips promotion for
-  that candidate instead.
+  treated as proof that the 5-hour window is absent. If the reader still
+  admits a scoped pool with a dropped short window, its calendar credit is
+  capped at the smallest target in the comparison. It can win on lower
+  observed use without getting an advantage from an earlier reset.
 
 ### 3. End-of-week spend-down and routing explanation
 
@@ -69,20 +71,73 @@ and the 5-hour window fix in #4769.
 - Urgency is `'high'` when `atRiskWeeklyBp > 0` or (within 24 h of reset)
   `needed / remaining >= 0.75`, and `'medium'` within 48 h when
   `needed / remaining >= 0.50`, provided the 5-hour window is under `80%`.
-- For weekly-only plans, urgency is `'high'` within 24 h and `'medium'` within
-  48 h when `usableWeeklyBp` exceeds the remaining fraction of the 7-day cycle.
-- In default routing mode, when pacing narrows the eligible candidate pool to
-  an urgent earlier-resetting CLI, `routing.reason` is `'pacing_end_of_week'`.
-  In opt-in `reset_aware` budget mode, pacing urgency combines with calendar
-  urgency under `'reset_urgency'` while `reserve_only` keeps urgency off.
-  Active scheduled provider rules (`scheduled_provider`) continue to win over
-  pacing urgency within reserves.
+- For weekly-only plans, `atRiskWeeklyBp` is the positive part of the
+  reserve-adjusted linear gap throughout the week. With a positive gap,
+  urgency is `'high'` within 24 hours and `'medium'` within 48 hours.
+  Earlier in the week urgency is `'none'` even when there is slack.
+- Legacy pacing still prefers the earliest reset in the highest urgency
+  band. In `reset_aware` mode these calendar bands describe the decision.
+  They never eliminate another candidate. A cold forecast can still yield
+  `reset_urgency` near reset. A pool that wins on slack despite higher usage
+  can yield `pacing_end_of_week`. The `reserve_only` setting keeps urgency off.
+  Scheduled provider rules still take precedence within reserves.
 - `HelperRouting.pacing` (and `DecisionCandidate.pacing`) exposes `mode`,
   `windowsPerWeek`, `ratioSource`, `observedFiveHourBp`, `plan`, `modelGroup`,
   `usableWeeklyBp`, `atRiskWeeklyBp`, `remainingFiveHourWindows`,
   `neededFiveHourWindows`, `urgency`, and `promoted`.
 
-### 4. Simulation & replay coverage
+### 4. Continuous weekly schedule in reset-aware mode
+
+After checking every observed window against its reserve, Auto computes a
+target for each measured pool with a reset in the next seven days. It uses
+the larger of local and matched peer usage. One basis point is 0.01% of a
+plan window.
+
+```
+ceilingBp = 10000 - retainedPercent * 100
+cyclePhaseBp = round(10000 * (168 - hoursLeft) / 168)
+targetBp = round(ceilingBp * (168 - hoursLeft) / 168)
+gapBp = targetBp - effectiveWeeklyUsedBp
+```
+
+A positive gap means the pool is behind pace. For example, a weekly-only
+pool at 60% with a 10% reserve has 375, 429 and 482 bp of slack at 49, 48
+and 47 hours left. An unknown or implausible reset earns no calendar credit.
+
+Lower pressure wins. For a pool ahead of pace the pressure is the amount
+ahead. For a pool behind pace it is the negative of the slack Auto can use.
+If the five-hour ratio predicts even more stranded allowance, only the
+excess above the gap adds credit, bounded by the gap itself. This prevents
+double counting and keeps the credit continuous at zero. A five-hour
+reading of 80% or more, including a peer reading, holds the pool in a
+lower tier with no spend-down credit. Held pools can still serve as a
+fallback below the reserve.
+
+When all measured forecasts qualify, Auto caps the credit at
+`steerableHeadroomBp = usableWeeklyBp - projectedFixedToResetBp`. Fixed
+work consumes the remaining scheduled allowance first. Its projection
+uses active fixed sessions, duty cycle, near-term evidence and the observed
+weekly rate for the longer tail. A pool with zero steerable headroom is
+demoted even if a competing forecast is cold. Otherwise, with incomplete
+forecasts Auto compares the same weekly schedules without a fixed-work cap.
+Ties within `tieBandBp` go to the lighter load, then to the rotation cursor.
+Qualified comparisons include matched peers in the load.
+
+The burn receipt keeps the total-rate scenario for diagnosis.
+`projectedUsedAtResetBp` adds the combined hourly rate times the remaining
+hours to current usage, bounded by the ledger maximum of 10,000,000 bp.
+`projectedSurplusBp` and `projectedOvershootBp` compare that scenario with
+the reserve ceiling. The ranking field `coastScoreBp` excludes this
+extrapolation because Auto can redirect future helpers.
+
+With a 10% reserve, Claude at 61% with 34 hours left is 1,079 bp behind.
+An active fixed rate of 76 bp/hour at full duty projects 2,279 bp after
+the longer tail is limited by observed weekly use. That leaves 621 bp
+steerable. Even with a total burst rate of 307 bp/hour, its score is −621.
+Gemini at 51% with 68 hours left scores −257, and idle Codex at 16% with
+144 hours left scores +314. Claude wins until held, then Gemini wins.
+
+### 5. Simulation & replay coverage
 
 - `helper-quota-pacing.test.ts` covers ratio defaults, the 50-point learning
   gate, quantized zero-weekly-delta pairs, cross-reset rejection, cohort
@@ -91,7 +146,8 @@ and the 5-hour window fix in #4769.
 - `helper-auto-replay.test.ts` replays 5-hour + weekly multi-CLI timelines and
   weekly-only timelines with fake clocks and zero paid runs or CLI calls,
   confirming lower unused allowance at weekly reset, 5-hour hold-back and
-  post-reset resumption, and zero exhaustion.
+  post-reset resumption, and zero exhaustion. The three-pool replay checks
+  the same handoff with qualified forecasts and without burn history.
 
 ## Deferred
 
