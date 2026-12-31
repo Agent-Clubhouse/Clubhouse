@@ -13,6 +13,8 @@ import { AgentArtifactPreloadPlugin } from './scripts/agent-artifact-preload-plu
 export const mainConfig: Configuration = {
   optimization: createAsciiOptimization(),
   entry: './src/main/index.ts',
+  // Forge 8 defaults to index.cjs. The V8 code cache, its loader, E2E and package.json's `main` use this name.
+  output: { filename: 'index.js' },
   module: {
     rules,
   },

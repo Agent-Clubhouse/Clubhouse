@@ -9,7 +9,7 @@ import AdmZip from 'adm-zip';
 
 const require = createRequire(import.meta.url);
 const rebuildRequire = createRequire(require.resolve('@electron/rebuild'));
-const gypRequire = createRequire(rebuildRequire.resolve('@electron/node-gyp/package.json'));
+const gypRequire = createRequire(rebuildRequire.resolve('node-gyp/package.json'));
 // Resolve through the actual consumers: a root-only override can leave an
 // unsafe nested copy behind. These tests cover the APIs those consumers use.
 const tar = rebuildRequire('tar') as typeof import('tar');
@@ -25,8 +25,8 @@ describe('patched Forge tar extraction', () => {
   });
 
   it('gives rebuild a node-gyp that supports the patched tar', () => {
-    expect(rebuildRequire('@electron/node-gyp/package.json')).toMatchObject({ name: 'node-gyp', version: '13.2.0' });
-    const nodeGyp = rebuildRequire('@electron/node-gyp') as () => { parseArgv(argv: string[]): void; todo: { name: string }[]; commands: Record<string, unknown> };
+    expect(rebuildRequire('node-gyp/package.json')).toMatchObject({ name: 'node-gyp', version: '13.2.0' });
+    const nodeGyp = rebuildRequire('node-gyp') as () => { parseArgv(argv: string[]): void; todo: { name: string }[]; commands: Record<string, unknown> };
     const gyp = nodeGyp();
     gyp.parseArgv(['node', 'node-gyp', 'rebuild', '--runtime=electron', '--target=45.8.2', '--force-process-config']);
     expect(gyp.todo.map(command => command.name)).toEqual(['rebuild']);
@@ -77,7 +77,7 @@ describe('patched Forge tar extraction', () => {
 
 describe('maintained Electron ZIP extraction', () => {
   const packagerRequire = createRequire(require.resolve('@electron/packager'));
-  // Exercise Packager's CommonJS/default-import wrapper, not just the fork API.
+  // Exercise Packager's own wrapper, not just the fork API.
   const { extractElectronZip } = packagerRequire('./unzip.js') as { extractElectronZip: (file: string, dir: string) => Promise<void> };
 
   it.skipIf(process.platform === 'win32')('extracts ordinary files, executable modes and in-tree framework symlinks', async () => {

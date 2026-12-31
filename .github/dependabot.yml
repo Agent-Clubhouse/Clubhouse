@@ -46,10 +46,6 @@ updates:
         versions: [">=10.0.0"]
       - dependency-name: "@eslint/js"
         versions: [">=10.0.0"]
-      # @electron-forge/plugin-fuses still peer-requires @electron/fuses v1
-      # (also comment-ignored on the PR; kept here for visibility).
-      - dependency-name: "@electron/fuses"
-        versions: [">=2.0.0"]
       # The electron-forge webpack template pins this exact version for a
       # reason: newer releases inject `__webpack_require__.ab = __dirname +
       # "/native_modules/"` unguarded into web-target bundles, which throws
@@ -60,10 +56,12 @@ updates:
       # module, and packaging migrations before adopting a new major version.
       - dependency-name: "electron"
         update-types: ["version-update:semver-major"]
-      # plugin-fuses 8.1.2 requires @electron/fuses ^2.1.3. Upgrade the
-      # Forge plugins and fuses together after verifying packaging (#6829).
+      # plugin-fuses 8 peer-requires @electron/fuses ^2.1.3. Upgrade the Forge
+      # plugins and fuses together after verifying packaging (#6829).
+      - dependency-name: "@electron/fuses"
+        versions: [">=3.0.0"]
       - dependency-name: "@electron-forge/*"
-        versions: [">=8.0.0"]
+        versions: [">=9.0.0"]
       # @types/node follows the Node embedded in Electron (Electron 45 ships
       # Node 24), so newer typings would allow APIs the app can't call. Raise
       # this with the Electron major that moves to a newer Node.

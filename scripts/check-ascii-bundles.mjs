@@ -13,7 +13,7 @@ async function walk(dir) {
   }
 }
 await walk(root);
-for (const required of ['main/index.js', 'renderer/main_window/index.js', 'renderer/main_window/preload.js']) {
+for (const required of ['main/index.js', 'renderer/main_window/index.js', 'renderer/main_window/preload.cjs']) {
   if (!files.includes(path.join(root, required))) throw new Error(`Missing production bundle: ${required}`);
 }
 for (const file of files) {

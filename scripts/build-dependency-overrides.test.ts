@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { realpathSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
+import { MakerRpm } from '@electron-forge/maker-rpm';
+import forgeConfig from '../forge.config';
+import { removeTestTempDirSync } from '../test/temp-dir';
 
 // package.json overrides move these packages past the major version their
 // consumers ask for, so check the consumers themselves still work.
@@ -77,5 +81,37 @@ describe('overridden build dependencies', () => {
     // electron-installer-dmg's choice when the maker sets no background.
     const background = path.join(path.dirname(installer), '..', 'resources', 'mac', 'background.png');
     await expect(measure(sizeOf, background)).resolves.toMatchObject({ width: 658, height: 498 });
+  });
+
+  // npm doesn't install electron-installer-redhat on Windows.
+  it.skipIf(process.platform === 'win32')('writes the RPM spec from the repo template (#2549)', async () => {
+    const maker = forgeConfig.makers?.find((candidate) => candidate instanceof MakerRpm) as MakerRpm;
+    await maker.prepareConfig('x64');
+    const fromMaker = createRequire(require.resolve('@electron-forge/maker-rpm'));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the package ships no types
+    const { Installer } = fromMaker('electron-installer-redhat') as any;
+    const dir = mkdtempSync(path.join(tmpdir(), 'clubhouse-rpm-'));
+    try {
+      const installer = new Installer({ ...maker.config, arch: 'x86_64', src: dir, dest: dir, logger: () => {} });
+      installer.defaults = {
+        name: 'clubhouse', version: '1.0.0', revision: 1, license: 'MIT', compressionLevel: 2, requires: [],
+        pre: undefined, post: undefined, preun: undefined, postun: undefined,
+      };
+      installer.generateOptions();
+      installer.stagingDir = dir;
+      await installer.createSpec();
+      const spec = readFileSync(path.join(dir, 'SPECS', 'clubhouse.spec'), 'utf8');
+      // rpm 4.20 moved the directory %install runs in, so a relative usr/* finds nothing.
+      expect(spec).toMatch(/^cp -[rR] %\{_topdir\}\/BUILD\/usr\/\* %\{buildroot\}\/usr\/$/m);
+    } finally {
+      removeTestTempDirSync(dir);
+    }
+  });
+
+  it('exposes the Forge API the CI packaging scripts use', () => {
+    const { api, utils } = require('@electron-forge/core');
+    expect(api.package).toBeTypeOf('function');
+    expect(utils.registerForgeConfigForDirectory).toBeTypeOf('function');
+    expect(utils.unregisterForgeConfigForDirectory).toBeTypeOf('function');
   });
 });
