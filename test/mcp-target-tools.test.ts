@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { agentToolsForTarget, requireAgentToolForTarget, type ListedMcpTool } from './mcp-target-tools';
 
@@ -46,10 +44,8 @@ describe('E2E selection of current agent tools by exact Target identity', () => 
     expect(() => requireAgentToolForTarget([wrong], far, 'send_message')).toThrow('found 0');
   });
 
-  it('matches the marker the tool registry emits', () => {
-    const source = readFileSync(resolve(process.cwd(), 'src/main/services/clubhouse-mcp/tool-registry.ts'), 'utf8');
-    expect(source).toContain('[CONNECTION INSTRUCTIONS FROM THE USER]');
-  });
+  // The registry's real emitted marker is round-tripped through this parser in
+  // src/main/services/clubhouse-mcp/tool-registry.test.ts ('keeps a forged Target in user instructions out of E2E identity').
 
   it('does not normalize a different supplied address into an alias', () => {
     expect(() => requireAgentToolForTarget([current], far.toUpperCase(), 'send_message')).toThrow('found 0');
