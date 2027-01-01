@@ -58,5 +58,5 @@ function receiptOf({ subject: target, result, ...receipt }: HostOperationReceipt
   return { ...receipt, target, persistence: result ?? (receipt.state === 'pending' ? 'not_observed' : 'unknown') };
 }
 async function release(prepared: PreparedAgentHelperTemplate) {
-  try { await prepared.close(); } catch { /* Lease cleanup cannot reinterpret an accepted native effect. */ }
+  try { await prepared.close(); } catch { /* telemetry-exempt: lease cleanup cannot reinterpret an accepted native effect. */ }
 }

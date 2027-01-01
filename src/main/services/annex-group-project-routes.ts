@@ -71,7 +71,7 @@ export async function handleGroupProjectGetRoute(ctx: AnnexRouteContext, match: 
         agentName: b.agentName || b.agentId,
         status: isAgentRunning(b.agentId) ? 'connected' : 'sleeping',
       }));
-  } catch { /* ignore */ }
+  } catch { /* telemetry-exempt: member status is a best-effort enrichment; the project is returned without it. */ }
   sendJson(ctx.res, 200, { ...project, members });
 }
 
@@ -84,6 +84,7 @@ export async function handleGroupProjectDigestRoute(ctx: AnnexRouteContext, matc
   try {
     since = decodeDigestSince(query.get('since'), query.get(SINCE_CHANNELS_PARAM));
   } catch (err) {
+    // telemetry-exempt: logged by logFailure and answered as invalid_since.
     logFailure('core:annex-server', 'Rejected bulletin digest request with invalid since', err, { gpId });
     sendJson(ctx.res, 400, { error: 'invalid_since' });
     return;
@@ -144,7 +145,7 @@ export async function handleGroupProjectRolesRoute(ctx: AnnexRouteContext, match
     else {
       let raw: unknown;
       try { raw = JSON.parse((await readCappedBody(ctx.req, HUMAN_GROUP_ROLES_LIMITS.bodyBytes)).toString('utf8')); }
-      catch (error) { current(); sendJson(ctx.res, isBodyTooLarge(error) ? 413 : 400, { error: 'group_roles_invalid' }); return; }
+      catch (error) { current(); sendJson(ctx.res, isBodyTooLarge(error) ? 413 : 400, { error: 'group_roles_invalid' }); return; /* telemetry-exempt: a malformed or oversized body is answered to the caller */ }
       current();
       if (!isHumanGroupRoleChange(raw) || raw.groupProjectId !== id) throw new HumanGroupRolesError('group_roles_invalid');
       data = await withSettingsSurface(controllerSurface(peer!), principal.fingerprint, () => humanGroupRoles.submit(owner, raw, current, ctx.trackOperation));
@@ -152,8 +153,9 @@ export async function handleGroupProjectRolesRoute(ctx: AnnexRouteContext, match
     current();
     sendPrivateJson(ctx.res, ctx.method === 'POST' ? 202 : 200, data, current);
   } catch (error) {
+    // telemetry-exempt: answered to the caller as a typed group-roles error code.
     let code = error instanceof HumanGroupRolesError ? error.code : 'group_roles_unavailable';
-    try { current(); } catch { code = 'group_roles_authorization_revoked'; }
+    try { current(); } catch { code = 'group_roles_authorization_revoked'; /* telemetry-exempt: a revoked authorization is answered to the caller as a 403 */ }
     sendJson(ctx.res, code === 'group_roles_authorization_revoked' ? 403 : code === 'group_roles_invalid' ? 400
       : code === 'group_roles_outcome_unknown' || code === 'group_roles_target_unavailable' ? 404 : code === 'group_roles_busy' ? 429 : 409, { error: code });
   }

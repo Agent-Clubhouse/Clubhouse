@@ -108,6 +108,7 @@ export function createHostOperationRoutes(deps: HostOperationRouteDeps) {
         let raw: unknown;
         try { raw = JSON.parse((await readCappedBody(ctx.req, operationRoute ? 4096 : feature.reviewBytes)).toString('utf8')); }
         catch (error) {
+          // telemetry-exempt: a malformed or oversized body is answered to the caller.
           if (isBodyTooLarge(error)) sendJsonAndDrain(ctx.req, ctx.res, 413, { error: `${prefix}_too_large` });
           else sendJson(ctx.res, 400, { error: `${prefix}_invalid` });
           return;
@@ -134,6 +135,7 @@ export function createHostOperationRoutes(deps: HostOperationRouteDeps) {
       if (route.privateRead) sendPrivateJson(ctx.res, 200, result, ctx.assertRecoveryCurrent!);
       else sendJson(ctx.res, operationRoute && ctx.method === 'POST' ? 202 : 200, result);
     } catch (error) {
+      // telemetry-exempt: answered to the caller as a typed host-operation error code.
       const raw = error instanceof HostOperationError ? error.code : '';
       const code = raw.startsWith(`${prefix}_`) ? raw : raw ? `${prefix}_${raw}` : `${prefix}_unavailable`;
       if (code === 'managed_templates_connection_read_update_required') { sendJsonAndDrain(ctx.req, ctx.res, 400, { error: code, message: 'Update Clubhouse on the other computer to change who can view connections.' }); return; }

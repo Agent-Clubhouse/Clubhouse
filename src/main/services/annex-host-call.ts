@@ -55,8 +55,7 @@ export const nullable = <T>(read: Read<T>): Read<T | null> => value => (value ==
 export const onlyTrue: Read<true | undefined> = value => optional(bool)(value) || undefined;
 export const listOf = <T>(read: Read<T>): Read<T[]> => value => anyList(value).map(entry => read(entry));
 export const either = <A, B>(first: Read<A>, second: Read<B>): Read<A | B> => value => {
-  // telemetry-exempt: the second description decides.
-  try { return first(value); } catch { return second(value); }
+  try { return first(value); } catch { /* telemetry-exempt: the second description decides. */ return second(value); }
 };
 
 /** Only the named fields, without those the host left out. */

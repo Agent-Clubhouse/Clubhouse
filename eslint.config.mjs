@@ -386,6 +386,8 @@ export default tseslint.config(
       'src/main/services/group-project-*.ts',
       'src/main/services/handoff-*.ts',
       'src/main/services/plugin-*.ts',
+      // Root Annex service files annex-a* .. annex-h* (#4524; single `*`: not subfolders, and not annex-i* .. annex-z*).
+      'src/main/services/annex-[a-h]*.ts',
       'src/main/util/**/*.ts',
       // Top-level main files only (single `*`): not src/main/telemetry or the rest of src/main/services.
       'src/main/*.ts',

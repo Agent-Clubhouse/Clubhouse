@@ -186,6 +186,7 @@ export async function connectToSatellite(sat: SatelliteConnectionInternal): Prom
         const msg = JSON.parse(data.toString());
         handleSatelliteMessage(sat, msg);
       } catch {
+        // telemetry-exempt: logged as a warning without the frame content.
         appLog('core:annex-client', 'warn', 'Malformed JSON from satellite', {
           meta: { fingerprint: sat.fingerprint, preview: '[malformed satellite frame]' },
         });
@@ -226,6 +227,7 @@ export async function connectToSatellite(sat: SatelliteConnectionInternal): Prom
   try {
     attemptConnection();
   } catch (err) {
+    // telemetry-exempt: the failure becomes a disconnected state with its message, and a reconnect is scheduled.
     setState(sat, 'disconnected', err instanceof Error ? err.message : 'Connection failed');
     scheduleReconnect(sat);
   }

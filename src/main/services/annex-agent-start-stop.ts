@@ -66,6 +66,7 @@ export async function handleKillAgentWs(ws: WebSocket, agentId: string): Promise
     await stopAgentForAnnex(agentId, projectPath, registration?.orchestrator || info?.config.orchestrator, shellCwd !== undefined, controlFence(ws));
     safeSend(ws, JSON.stringify({ type: 'agent:kill:ack', payload: { agentId } }));
   } catch (err) {
+    // telemetry-exempt: logged by logFailure and sent to the controller as a ws error.
     logFailure('core:annex', 'Failed to stop remote agent', err, { agentId });
     sendWsError(ws, err instanceof Error ? err.message : 'stop_failed');
   }
@@ -134,6 +135,7 @@ export async function handleWakeAgentWs(
     broadcastSnapshotRefresh();
     safeSend(ws, JSON.stringify({ type: 'agent:wake:ack', payload: { agentId: config.id, status: 'starting' } }));
   } catch (err) {
+    // telemetry-exempt: logged by logFailure and sent to the controller as a ws error.
     logFailure('core:annex', 'Failed to wake agent (WS)', err, { agentId, agentName: config.name }, 'error');
     sendWsError(ws, 'wake_failed');
   }

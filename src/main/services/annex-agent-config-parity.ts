@@ -92,6 +92,7 @@ export function redactMcpServerValueJson(rawJson: string): string {
   try {
     return JSON.stringify(redactUnknownObjectSecrets(JSON.parse(rawJson)), null, 2);
   } catch {
+    // telemetry-exempt: text that is not JSON is redacted as plain text instead.
     return redactSecretValues(rawJson);
   }
 }

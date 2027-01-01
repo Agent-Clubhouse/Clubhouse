@@ -91,6 +91,7 @@ export class AnnexDiscovery {
       this.browser = this.bonjour.find({ type: 'clubhouse-annex' }, (service) => this.announced(service, signal));
       appLog('core:annex-client', 'info', 'Bonjour discovery started');
     } catch (err) {
+      // telemetry-exempt: logged as an error by logFailure.
       logFailure('core:annex-client', 'Failed to start Bonjour discovery', err, {}, 'error');
     }
   }
@@ -184,6 +185,7 @@ async function identifyService(service: RemoteService, signal: AbortSignal): Pro
       publicKey: identity.publicKey || '',
     };
   } catch (err) {
+    // telemetry-exempt: logged by logFailure and recorded by recordDiscover; a stopped discovery is not a failure.
     if (signal.aborted) return null; // discovery was stopped, not an unreachable device
     logFailure('core:annex-client', 'Identity request error', err, { host, port: pPort });
     recordDiscover(discoverStartMs, host, err instanceof SyntaxError ? 'identity_invalid' : 'identity_unreachable');
