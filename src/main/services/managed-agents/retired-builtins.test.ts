@@ -232,7 +232,7 @@ describe('retired built-ins become the person\'s own copies (D99)', () => {
     const ids = [...(await user(() => fresh.listParts('block'))), ...(await user(() => fresh.listParts('skill')))].map((p) => p.id);
     for (const p of builtinParts().filter((x) => x.retired)) expect(ids, p.id).not.toContain(p.id);
     expect(ids).toContain(BUILTIN_BLOCK_IDS.identity);
-  }, 10_000);
+  }, 10_000); // a fresh install writes every active built-in into a real on-disk catalog
 
   it('copies the shipped text for an agent that names a retired built-in this install never had', async () => {
     catalog = createAssetCatalogStore({ dir: path.join(root, 'catalog-fresh') });

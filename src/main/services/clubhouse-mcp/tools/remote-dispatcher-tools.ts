@@ -33,7 +33,10 @@ export function registerRemoteDispatcherTools(): void {
         const peer = resolveRemoteDispatcher(args.machine);
         const { sendRemoteDispatcherNews } = await import('../../dispatcher-remote-messaging');
         return await sendRemoteDispatcherNews(agentId, name, args, peer, tool, field);
-      } catch (err) { return errorResult(err instanceof Error ? err.message : 'Remote Dispatcher delivery failed.'); }
+      } catch (err) {
+        // telemetry-exempt: returned as an isError tool result, which the bridge records as a tool_error clubhouse.mcp.tool_call span
+        return errorResult(err instanceof Error ? err.message : 'Remote Dispatcher delivery failed.');
+      }
     }, { grant: REMOTE_DISPATCHER_GRANT });
   }
   // #4011: forward only. The registry sends it before any local lookup; that computer's Dispatcher runs its own
@@ -84,6 +87,9 @@ export function registerRemoteDispatcherTools(): void {
       const peer = resolveRemoteDispatcher(args.machine);
       // The inner call owns and consumes its exact Ask approval scope. Do not call the host directly.
       return await callTool(agentId, 'offer_handoff', { to: `machine:${peer.machineId}`, task: args.task, brief: args.brief, mode: args.mode, ...(args.manifest !== undefined && { manifest: args.manifest }) });
-    } catch (err) { return errorResult(err instanceof Error ? err.message : 'The Handoff target is unavailable.'); }
+    } catch (err) {
+      // telemetry-exempt: returned as an isError tool result, which the bridge records as a tool_error clubhouse.mcp.tool_call span
+      return errorResult(err instanceof Error ? err.message : 'The Handoff target is unavailable.');
+    }
   }, { group: 'handoffs', grant: 'called_tool' });
 }

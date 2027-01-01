@@ -151,13 +151,13 @@ it('prefers a configured shared remote and arrives at the exact commit without c
   expect((await git(receiver, 'cat-file', '-t', options.snapshot.manifest.repo.base)).stdout.trim()).toBe('commit');
   expect((await git(receiver, 'rev-parse', 'HEAD')).stdout.trim()).toBe(before);
   expect(fs.readFileSync(path.join(receiver, 'public.txt'), 'utf8')).toBe('Receiver original');
-}, 30_000);
+}, 30_000); // real Git bare clone and config, then a fetch from the shared remote
 it('falls back to an independently scanned bundle when the configured remote lacks the commit', async () => {
   const options = await prepared(); const before = (await git(receiver, 'rev-parse', 'HEAD')).stdout.trim();
   expect(await receive(options)).toEqual({ commit: options.snapshot.manifest.repo.base, source: 'bundle' });
   expect((await git(receiver, 'rev-parse', 'HEAD')).stdout.trim()).toBe(before);
   expect(fs.readdirSync(options.snapshot.root).some((name) => name.startsWith('quarantine-'))).toBe(false);
-}, 30_000);
+}, 30_000); // real Git remote fetch attempt, then a bundle receive through a quarantine
 it('passes exactly one Windows longpaths setting at every handoff Git execution boundary', async () => {
   const options = await prepared();
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
@@ -177,7 +177,7 @@ it('passes exactly one Windows longpaths setting at every handoff Git execution 
       expect(args.filter((arg) => arg.startsWith('core.longpaths='))).toEqual(['core.longpaths=true']);
     }
   } finally { Object.defineProperty(process, 'platform', platform); }
-}, 30_000);
+}, 30_000); // real Git bundle receive through a quarantine, plus a streamed blob read
 it('classifies an impossible launch layout before spawning and cleans its quarantine', async () => {
   const options = await prepared(); execution.exec.mockClear();
   vi.spyOn(gitPaths, 'handoffGitLocation').mockReturnValueOnce(null);
@@ -186,7 +186,7 @@ it('classifies an impossible launch layout before spawning and cleans its quaran
   });
   expect(execution.exec.mock.calls.some((call) => (call[1] as string[]).includes('init'))).toBe(false);
   expect(fs.readdirSync(options.snapshot.root).some((name) => name.startsWith('quarantine-'))).toBe(false);
-}, 30_000);
+}, 30_000); // real Git reads of the registered receiver before the refused quarantine launch
 it.each([['pack filename', 150], ['explicit Git directory', 170], ['repository path', 220], ['very deep repository path', 300]] as const)('handles bundle packs beyond the Windows %s limit (root%i) with isolated Git configuration', async (limit, rootLength) => {
   const diagnostic = quarantineFailureCapture();
   const appLog = logging.appLog;
@@ -267,7 +267,7 @@ it.each([['pack filename', 150], ['explicit Git directory', 170], ['repository p
   expect((await git(receiver, 'rev-parse', 'HEAD')).stdout.trim()).toBe(receivingHead);
   expect(fs.readFileSync(path.join(receiver, 'public.txt'), 'utf8')).toBe('Receiver original');
   expect(fs.readdirSync(destination).some((name) => name.startsWith('quarantine-'))).toBe(false);
-}, 60_000);
+}, 60_000); // each case receives a bundle through real Git from a deep path, with raw fetch checks on Windows
 it.each(['setup', 'init', 'timeout', 'hash mismatch', 'secret rejection', 'copied bundle mismatch'] as const)('cleans an external quarantine after %s failure', async (failure) => {
   const options = await prepared();
   const destination = path.join(root, 'x'.repeat(220 - root.length - 1));
@@ -314,7 +314,7 @@ it.each(['setup', 'init', 'timeout', 'hash mismatch', 'secret rejection', 'copie
   expect(path.dirname(directory!)).toBe(await fs.promises.realpath(path.join(root, 'q')));
   expect(fs.existsSync(directory!)).toBe(false);
   await expect(git(receiver, 'cat-file', '-e', `${options.snapshot.manifest.repo.base}^{commit}`)).rejects.toThrow();
-}, 30_000);
+}, 30_000); // each case runs a real Git receive up to its injected failure, then quarantine cleanup
 const cleanupReport = ['core:handoff', 'warn', 'Handoff temporary cleanup failed', { meta: { temporary: 'quarantine', failure: 'busy' } }] as const;
 it('returns the imported commit when its quarantine cannot be removed, and a later sweep removes it', async () => {
   const options = await prepared();
@@ -365,18 +365,18 @@ it('rejects hash-valid secret-bearing bundle history before importing it into th
   await expect(git(receiver, 'cat-file', '-e', `${snapshot.manifest.repo.base}^{commit}`)).rejects.toThrow();
   expect(fs.readFileSync(path.join(receiver, 'public.txt'), 'utf8')).toBe('Receiver original');
   expect(fs.readdirSync(snapshot.root).some((name) => name.startsWith('quarantine-'))).toBe(false);
-}, 30_000);
+}, 30_000); // real Git commit, snapshot and bundle create, then a scanned receive
 it('refuses a different registered repository without creating any worktree or importing objects', async () => {
   const options = await prepared(); await git(receiver, 'config', 'remote.origin.url', 'https://example.invalid/team/other.git');
   await expect(receiveHandoffCommit(options)).rejects.toThrow('No matching registered project');
   await expect(git(receiver, 'cat-file', '-e', `${options.snapshot.manifest.repo.base}^{commit}`)).rejects.toThrow();
-}, 30_000);
+}, 30_000); // real Git config change and repository match before the refusal
 
 it('allows a different registered repository only with the main-owned person link decision', async () => {
   const options = await prepared(); await git(receiver, 'config', 'remote.origin.url', 'https://example.invalid/team/linked.git');
   expect(await receive({ ...options, linkedProject: true })).toEqual({ commit: options.snapshot.manifest.repo.base, source: 'bundle' });
   expect(fs.readFileSync(path.join(receiver, 'public.txt'), 'utf8')).toBe('Receiver original');
-}, 30_000);
+}, 30_000); // real Git config change, then a full bundle receive
 
 it('quarantines shared-remote history and leaves no blocked commit or secret blob in the registered project', async () => {
   const token = `ghp_${'b'.repeat(36)}`; fs.writeFileSync(path.join(sender, 'retired.txt'), token);
@@ -393,4 +393,4 @@ it('quarantines shared-remote history and leaves no blocked commit or secret blo
   await expect(git(receiver, 'cat-file', '-e', blockedBlob)).rejects.toThrow();
   expect(fs.readFileSync(path.join(receiver, 'public.txt'), 'utf8')).toBe('Receiver original');
   expect(fs.readdirSync(snapshot.root).some((name) => name.startsWith('quarantine-'))).toBe(false);
-}, 30_000);
+}, 30_000); // real Git commit, bare clone, config and snapshot, then a quarantined remote fetch

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useLayoutEffect, useState } from 'react';
 
 /** The drawn width of the element given `ref`, 0 until it can be measured. */
 export function useElementWidth(): [ref: (node: Element | null) => void, width: number] {
@@ -6,7 +6,8 @@ export function useElementWidth(): [ref: (node: Element | null) => void, width: 
   const [width, setWidth] = useState(0);
   const ref = useCallback((next: Element | null) => setNode(next), []);
 
-  useEffect(() => {
+  // Before paint, so the first frame is already laid out for the real width.
+  useLayoutEffect(() => {
     if (!node) return;
     const measure = () => setWidth(node.clientWidth);
     measure();

@@ -73,7 +73,7 @@ describe('Tailwind named z-index utilities', () => {
       const actual = findZIndexFor(css, utility);
       expect(actual, `${utility} should resolve to ${value}, got ${actual ?? '(no rule emitted)'}`).toBe(value);
     }
-  }, 30_000);
+  }, 30_000); // full Tailwind v4 PostCSS compile of src/renderer/index.css with its source scan
 
   it('preserves the documented z-order: toast > modal > dropdown > raised', async () => {
     const css = await compileWithProbe(['z-raised', 'z-dropdown', 'z-modal', 'z-toast']);
@@ -81,5 +81,5 @@ describe('Tailwind named z-index utilities', () => {
     expect(z('z-toast')).toBeGreaterThan(z('z-modal'));
     expect(z('z-modal')).toBeGreaterThan(z('z-dropdown'));
     expect(z('z-dropdown')).toBeGreaterThan(z('z-raised'));
-  }, 30_000);
+  }, 30_000); // a second full Tailwind v4 PostCSS compile of src/renderer/index.css with its source scan
 });
