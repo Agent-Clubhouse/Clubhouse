@@ -123,7 +123,7 @@ export function linkedStateWrite(
 ): LinkedProjectStateRecord[] {
   if (op.type !== 'setPinned' && op.type !== 'setInactive') return [];
   let target: NetworkProjectRef;
-  try { target = sidebarProjectRef(op.projectId, self); } catch { return []; }
+  try { target = sidebarProjectRef(op.projectId, self); } catch { /* telemetry-exempt: an unparseable project id yields no linked-state writes. */ return []; }
   const group = groupOfRef(groups, target) ?? [target];
   const index = indexLinkedState(records);
   const activated = op.type === 'setInactive' && !op.inactive && (wasInactive || groupIsInactive(index, group) === true);

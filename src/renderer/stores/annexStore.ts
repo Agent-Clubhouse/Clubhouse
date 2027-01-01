@@ -49,7 +49,7 @@ async function showStatus(read: () => Promise<AnnexStatus>): Promise<void> {
     const status = await read();
     useAnnexStore.setState({ status: status || DEFAULT_STATUS });
   } catch {
-    // Keep what is shown
+    // telemetry-exempt: a failed status read keeps what is shown; main handles the error
   }
 }
 
@@ -110,7 +110,7 @@ export const useAnnexStore = create<AnnexStoreState>((set) => ({
         status: status || DEFAULT_STATUS,
       });
     } catch {
-      // Keep what is shown
+      // telemetry-exempt: a failed read keeps what is shown; main handles the error
     }
   },
 
@@ -188,6 +188,7 @@ export const useAnnexStore = create<AnnexStoreState>((set) => ({
       set((state) => ({ devices: state.devices.map((d) => (d.fingerprint === fingerprint ? { ...d, alias: name } : d)) }));
       return true;
     } catch {
+      // telemetry-exempt: returned to the caller as a failed rename
       return false;
     }
   },
@@ -197,7 +198,7 @@ export const useAnnexStore = create<AnnexStoreState>((set) => ({
       const devices = await window.clubhouse.annex.listDevices();
       set({ devices: Array.isArray(devices) ? devices : [] });
     } catch {
-      // Keep the current list
+      // telemetry-exempt: a failed read keeps the current device list
     }
   },
 
@@ -207,7 +208,7 @@ export const useAnnexStore = create<AnnexStoreState>((set) => ({
       // The fresh list arrives via onDevicesChanged; drop it here too so the row goes at once.
       set((state) => ({ devices: state.devices.filter((d) => d.fingerprint !== fingerprint) }));
     } catch {
-      // Error handled in main
+      // telemetry-exempt: main handles the error; the row stays until the next device list
     }
   },
 }));

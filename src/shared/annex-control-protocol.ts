@@ -253,7 +253,7 @@ const NAMED_BY_ID = ['request', 'cancel', 'response', 'error', 'subscribe', 'uns
 /** Parses one text frame strictly. Anything that isn't exactly a control message is refused. */
 export function parseControlMessage(text: string): ControlParse {
   let raw: unknown;
-  try { raw = JSON.parse(text); } catch { return { ok: false, reason: 'json', detail: 'not JSON' }; }
+  try { raw = JSON.parse(text); } catch { /* telemetry-exempt: an untrusted frame that isn't JSON is refused with a typed parse result. */ return { ok: false, reason: 'json', detail: 'not JSON' }; }
   if (!isRecord(raw)) return misshapen('not an object');
   if (raw.v !== CONTROL_PROTOCOL_VERSION) return { ok: false, reason: 'version', detail: String(raw.v) };
   if ((NAMED_BY_ID as readonly unknown[]).includes(raw.type) && !validId(raw.id)) return misshapen('id');

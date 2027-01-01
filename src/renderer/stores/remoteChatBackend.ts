@@ -88,7 +88,7 @@ async function completePermission(nsId: string, event: ChatEvent, epoch?: string
       fullReviewBytes += bytes;
     }
     return full.event;
-  } catch { return event; } // telemetry-exempt: original preview stays visible, with no approval controls.
+  } catch { /* telemetry-exempt: original preview stays visible, with no approval controls. */ return event; }
 }
 
 /**

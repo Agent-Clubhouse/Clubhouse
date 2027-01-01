@@ -88,6 +88,7 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
           ? createRunGit(cwd, projectId, parentAgentId).headSha()
           : window.clubhouse.git?.headSha?.(cwd)).catch((): undefined => undefined);
       } catch {
+        // telemetry-exempt: best-effort base commit; the run diff is just not measured
         baseShaPromise = Promise.resolve(undefined);
       }
 
@@ -100,7 +101,7 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
           const parentConfig = await window.clubhouse.agent.getDurableConfig(projectPath, parentAgentId);
           quickDefaults = parentConfig?.quickAgentDefaults;
         } catch {
-          // Ignore — proceed without defaults
+          // telemetry-exempt: the quick agent starts without its parent defaults
         }
       }
 

@@ -201,6 +201,8 @@ test.describe('Blank-Screen Prevention — Navigation', () => {
       await projB.click();
     }
 
+    // Absence window: superseded async project switches finish with no DOM signal, so
+    // give a late blank-screen time to appear before checking it didn't.
     await window.waitForTimeout(1_000);
     await assertNotBlankScreen(window);
   });
@@ -220,6 +222,7 @@ test.describe('Blank-Screen Prevention — Navigation', () => {
     await helpBtn.click();
     await selectProject(window, 'project-b');
 
+    // Absence window: as above, for the async effects of the superseded views.
     await window.waitForTimeout(1_000);
     await assertNotBlankScreen(window);
   });
@@ -280,6 +283,7 @@ test.describe('Blank-Screen Prevention — Navigation', () => {
 
 test.describe('Blank-Screen Prevention — Console Error Guard', () => {
   test('no "Maximum update depth" errors (includes "Too many re-renders")', async () => {
+    // Absence window: a render loop logs late and has no completion event, so give it time to log.
     await window.waitForTimeout(1_000);
 
     const infiniteLoopErrors = consoleErrors.filter(

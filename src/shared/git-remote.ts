@@ -15,7 +15,7 @@ export function normalizeGitRemote(url: string | null | undefined): string | nul
   const scp = /^(?:[^/\s]*@)?([^:/\s@]+):(?!\/)(.+)$/.exec(raw);
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
     let parsed: URL;
-    try { parsed = new URL(raw); } catch { return null; }
+    try { parsed = new URL(raw); } catch { /* telemetry-exempt: an unparseable remote URL is the documented null result. */ return null; }
     if (parsed.protocol === 'file:' || !parsed.hostname) return null;
     host = parsed.hostname;
     path = parsed.pathname;

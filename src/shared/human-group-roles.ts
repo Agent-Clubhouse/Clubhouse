@@ -45,7 +45,7 @@ export async function finishHumanGroupRoleChange(change: HumanGroupRoleChange, s
   try {
     const ack = await submit();
     if (!isRecord(ack) || !onlyKeys(ack, ['version', 'operation', 'state']) || ack.version !== 1 || ack.operation !== change.operation || ack.state !== 'submitted') throw new Error('group_roles_invalid_ack');
-  } catch { /* The original GET can recover an accepted write; it never applies another one. */ }
+  } catch { /* telemetry-exempt: the outcome GET below decides and throws on failure. The original GET can recover an accepted write; it never applies another one. */ }
   const result = await outcome();
   if (!isHumanGroupRoleOutcome(result, change)) throw new Error('group_roles_invalid_outcome');
   if (result.state !== 'settled' || result.applied !== true) throw new Error(result.error ?? 'group_roles_outcome_unknown');

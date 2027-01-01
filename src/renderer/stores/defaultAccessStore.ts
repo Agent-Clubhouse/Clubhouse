@@ -19,7 +19,7 @@ export const useDefaultAccessStore = create<DefaultAccessState>((set, get) => ({
       const safe = applyLoaded({ defaultAccess: isAccessLevel(level) ? level : DEFAULT_ACCESS });
       if (safe) set(safe);
     } catch {
-      // Keep the default
+      // telemetry-exempt: a failed read keeps the default access level
     }
   },
 

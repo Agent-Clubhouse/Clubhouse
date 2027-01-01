@@ -186,20 +186,22 @@ test('snapshot updates when project is added', async () => {
 
   await stubDialogForPath(satellite.electronApp, fixtureB);
   await addProject(satellite.electronApp, satellite.window, fixtureB);
-  await satellite.window.waitForTimeout(2_000);
 
-  // Reconnect to get a fresh snapshot with the new project
-  ws = connectMtlsWs('127.0.0.1', satPort, identity);
-  try {
-    await waitForOpen(ws, 10_000);
-    const updatedSnapshot = await waitForMessage(ws, 'snapshot', 15_000);
-    const updatedProjects = ((updatedSnapshot.payload as any).projects as any[]) || [];
+  // Reconnect for a fresh snapshot until it lists the new project: each attempt is a new
+  // connection, so a snapshot built before main saved the project is simply read again.
+  await expect(async () => {
+    ws = connectMtlsWs('127.0.0.1', satPort, identity);
+    try {
+      await waitForOpen(ws, 10_000);
+      const updatedSnapshot = await waitForMessage(ws, 'snapshot', 15_000);
+      const updatedProjects = ((updatedSnapshot.payload as any).projects as any[]) || [];
 
-    expect(updatedProjects.length).toBeGreaterThan(initialCount);
-    console.log(`Project count updated: ${initialCount} -> ${updatedProjects.length}`);
-  } finally {
-    ws.close();
-  }
+      expect(updatedProjects.length).toBeGreaterThan(initialCount);
+      console.log(`Project count updated: ${initialCount} -> ${updatedProjects.length}`);
+    } finally {
+      ws.close();
+    }
+  }).toPass({ timeout: 30_000 });
 });
 
 test('two mTLS connections: lock persists until both disconnect', async () => {
@@ -231,6 +233,9 @@ test('two mTLS connections: lock persists until both disconnect', async () => {
 
   // Disconnect first controller
   ws1.close();
+  // Absence window: the lock must NOT clear while ws2 is still connected. A wrong
+  // unlock would arrive as an async lock-state broadcast with no positive signal to
+  // await, so give it time to land before checking the overlay is still there.
   await satellite.window.waitForTimeout(1_000);
 
   // Lock should still be active (second controller still connected)

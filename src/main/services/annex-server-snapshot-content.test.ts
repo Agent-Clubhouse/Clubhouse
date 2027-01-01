@@ -960,7 +960,7 @@ describe('annex-server', () => {
       const all = saved({ 'canvas-instances': canvases, 'canvas-active-id': 'c1', 'canvas-wires': wires, 'canvas-zone-wires': zoneWires });
       const sent = { canvases, activeCanvasId: 'c1', wireDefinitions: wires, zoneWireDefinitions: zoneWires };
       expect(await snapshotCanvases(all)).toEqual({ project: sent, app: sent });
-    }, 10_000);
+    }, 10_000); // runs the real annex snapshot builder (projects, agents, icons, canvases, plugins) over the shared server mocks
 
     it.each([['canvas-wires', 'zoneWireDefinitions'], ['canvas-zone-wires', 'wireDefinitions']])('still sends the canvases when %s can\'t be read', async (unreadable, other) => {
       const read = saved({ 'canvas-instances': canvases });
@@ -973,6 +973,6 @@ describe('annex-server', () => {
         .toEqual({ canvases, activeCanvasId: 'c1', wireDefinitions: [], zoneWireDefinitions: [] });
       const damaged = (await snapshotCanvases(saved({ 'canvas-instances': canvases, 'canvas-wires': 'x', 'canvas-zone-wires': {} }))).project;
       expect(damaged).toEqual({ canvases, activeCanvasId: 'c1' });
-    }, 10_000);
+    }, 10_000); // runs the real annex snapshot builder twice over the shared server mocks
   });
 });

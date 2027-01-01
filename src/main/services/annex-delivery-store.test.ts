@@ -580,5 +580,5 @@ describe('durable Annex delivery store', () => {
       expect(() => createAnnexDeliveryStore(filename).get()).toThrow('durable delivery store is unreadable');
       fs.truncateSync(filePath, DELIVERY_MAX_BYTES);
     } finally { fs.rmSync(filePath, { force: true }); }
-  }, 30_000);
+  }, 30_000); // serializes a ~64 MiB delivery store several times, durably writes it to real disk and re-reads it to check
 });

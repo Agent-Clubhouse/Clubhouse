@@ -2353,7 +2353,7 @@ describe('binary bulk lane (P6)', () => {
       handler = async () => ({ status: 200, headers: {}, body: bytes });
       expect((await control.request(TARGET, { method: 'GET', path })).body.equals(bytes)).toBe(true);
     }
-  }, 10_000);
+  }, 10_000); // streams three 32-33 MiB bodies through the control transport and compares them byte for byte
 
   it('bulk waits behind queued control traffic while small requests continue', async () => {
     const { targetWs } = await connected();

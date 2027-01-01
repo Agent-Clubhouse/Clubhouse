@@ -30,6 +30,7 @@ import { useToastStore } from './stores/toastStore';
 import { useQuickAgentStore } from './stores/quickAgentStore';
 import { handleShortcutKeydown } from './shortcut-dispatch';
 import { pluginEventBus } from './plugins/plugin-events';
+import { tel } from './telemetry';
 import { wasFoundRunning } from './stores/agent/agentUtils';
 import { useAppCanvasStore, getProjectCanvasStore, hasProjectCanvasStore, getKnownProjectIds } from './plugins/builtin/canvas/canvas-stores';
 import { applyCanvasMutation } from './plugins/builtin/canvas/canvas-sync';
@@ -77,12 +78,12 @@ function initWindowListeners(): (() => void)[] {
   return [
     window.clubhouse.groupProject.onDeleted((id) => {
       try { useBulletinReadStore.getState().clearLastRead(id); }
-      catch (error) { console.error('Could not clear deleted group project read state', error); }
+      catch (error) { console.error('Could not clear deleted group project read state', error); tel.exception(error, { handled: true }); }
       try { useAppCanvasStore.getState().removeDeletedGroupProject(id); }
-      catch (error) { console.error('Could not clear deleted group project from Home canvas', error); }
+      catch (error) { console.error('Could not clear deleted group project from Home canvas', error); tel.exception(error, { handled: true }); }
       for (const projectId of getKnownProjectIds()) {
         try { getProjectCanvasStore(projectId).getState().removeDeletedGroupProject(id); }
-        catch (error) { console.error('Could not clear deleted group project from a project canvas', error); }
+        catch (error) { console.error('Could not clear deleted group project from a project canvas', error); tel.exception(error, { handled: true }); }
       }
     }),
     // Open Settings from menu
@@ -241,7 +242,7 @@ function initPtyExitListener(): () => void {
                 const events = transcript.split('\n')
                   .filter((line: string) => line.trim())
                   .map((line: string) => {
-                    try { return JSON.parse(line); } catch { return null; }
+                    try { return JSON.parse(line); } catch { /* telemetry-exempt: a malformed transcript line is skipped */ return null; }
                   })
                   .filter(Boolean);
 
@@ -249,7 +250,7 @@ function initPtyExitListener(): () => void {
                 outcome = { ...parsed, toolsUsed: parsed.toolsUsed.length > 0 ? parsed.toolsUsed : undefined };
               }
             } catch {
-              // Transcript not available
+              // telemetry-exempt: no transcript: the completion is recorded without its summary
             }
           } else {
             // PTY agents: read /tmp summary file
@@ -257,7 +258,7 @@ function initPtyExitListener(): () => void {
               const result = await window.clubhouse.agent.readQuickSummary(agentId);
               if (result) outcome = { summary: result.summary, filesModified: result.filesModified };
             } catch {
-              // Summary not available
+              // telemetry-exempt: no summary file: the completion is recorded without it
             }
           }
 
@@ -306,7 +307,7 @@ function initPtyExitListener(): () => void {
       try {
         pluginEventBus.emit('agent:completed', { agentId, exitCode, name: agent?.name });
       } catch {
-        // Plugin listener error — don't break the app
+        // telemetry-exempt: pluginEventBus.emit already logs each handler error; this only guards the emit
       }
     },
   );

@@ -5,38 +5,10 @@
  * client certificate, allowing fast protocol validation without requiring
  * full UI automation.
  */
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import * as https from 'https';
 import WebSocket from 'ws';
 import { connectMtlsWs, type TestIdentity } from './tls-test-utils';
-
-// ---------------------------------------------------------------------------
-// UI helpers
-// ---------------------------------------------------------------------------
-
-/**
- * Enable the Annex server via the settings UI toggle.
- */
-export async function enableAnnex(window: Page): Promise<void> {
-  // Navigate to settings
-  const settingsBtn = window.locator('[data-testid="nav-settings"]');
-  await settingsBtn.click();
-  await window.waitForTimeout(500);
-
-  // Click the Annex nav item
-  const annexBtn = window.locator('button:has-text("Annex")').first();
-  await annexBtn.click();
-  await window.waitForTimeout(300);
-
-  // Toggle annex on if not already enabled
-  const toggle = window.locator('[data-testid="annex-toggle"]');
-  const isChecked = await toggle.isChecked().catch(() => false);
-  if (!isChecked) {
-    await toggle.click();
-    // Wait for server to start
-    await window.waitForTimeout(1_000);
-  }
-}
 
 // ---------------------------------------------------------------------------
 // IPC-level helpers (bypass UI)
@@ -101,16 +73,14 @@ export async function enableAnnexViaPreload(page: Page): Promise<Record<string, 
       await (window as any).clubhouse.annex.saveSettings({ ...settings, enableServer: true, enableClient: true });
     }
   });
-  // Poll for server to start advertising (may take a few seconds on CI)
+  // Poll main's own status until the server reports it is advertising (may take a few seconds on CI).
   let status: Record<string, any> = {};
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline) {
-    status = await page.evaluate(async () => {
-      return (window as any).clubhouse.annex.getStatus();
-    });
-    if (status.advertising) break;
-    await page.waitForTimeout(500);
-  }
+  await expect.poll(async () => {
+    status = await page.evaluate(async () => (window as any).clubhouse.annex.getStatus());
+    return status.advertising;
+  }, { timeout: 10_000 }).toBe(true)
+    // Never throws on a timeout (see above): the caller gets the last status read and checks it itself.
+    .catch(() => {});
   return status;
 }
 
