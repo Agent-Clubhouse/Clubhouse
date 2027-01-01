@@ -72,7 +72,7 @@ function displayCardReceipt(deps: Pick<AgentCardDeps, 'storePath' | 'memoryRoot'
     const row = displayRecord(peekMetadataFileForDisplaySync(storePath, DISPLAY_CARD_INDEX_BYTES), agentId, projectPath);
     if (JSON.stringify(row) !== signature || file && !file.current()) return false;
     return hasCard === undefined || !!row && JSON.stringify(displayCardState(row, hasCard, deps.now?.() ?? Date.now())) === stateSignature;
-  } catch { return false; } } };
+  } catch { /* telemetry-exempt: a receipt that cannot be re-read is treated as stale, so the caller reads again */ return false; } } };
 }
 
 /** Fully read unframed legacy text ends at its first Notes section. A Notes-before-Card

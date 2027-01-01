@@ -81,6 +81,7 @@ async function reportRestartRequests(): Promise<void> {
     await chat.addNotice({ level: 'warn', code: 'dispatcher_held_requests_lost', message: parts.join(' ') });
     if (chat.isRunning() && getAgentRuntime(chatId!) === chat) acknowledgeRestartRequestNotice(pending.map(request => request.id));
   } catch (error) {
+    // telemetry-exempt: the held requests stay pending and the failure is logged; the notice is best effort
     appLog(NS, 'warn', 'Held request notice could not be recorded', { meta: { error: String(error) } });
   } finally { reportingRestartRequests = false; }
 }

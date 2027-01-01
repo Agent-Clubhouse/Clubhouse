@@ -206,6 +206,7 @@ async function recordHoldExpired(taskIds: readonly string[], deps: Deps): Promis
   try {
     await tell(chatId, notice, deps);
   } catch (error) {
+    // telemetry-exempt: the notice falls back to the next start and the failure is logged below
     deps.noteNextStart(chatId, notice);
     appLog('core:dispatcher', 'warn', 'Could not show the ended Restart queue notice', { meta: { error: String(error) } });
   }
@@ -355,6 +356,7 @@ async function restartDispatcherOnce(scope: StartFreshScope, deps: Deps, reason:
       chat = 'now';
       clearDispatcherProcessLoss(chatId);
     } catch (err) {
+      // telemetry-exempt: kept in errors and rethrown after the chat is told the restart did not finish
       chatRecovery = (err as { restartInputEnded?: ProcessRestartResult })?.restartInputEnded;
       errors.push(err);
     }
