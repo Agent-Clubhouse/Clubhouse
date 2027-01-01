@@ -70,7 +70,7 @@ export function createLocalGroupProjectDeleteService(releaseBindings: (id: strin
       for (const tombstone of await journal.listPendingDeletes()) {
         try {
           await withCanvasWriteBarrier(() => journal.exclusivePending(tombstone.groupProjectId, () => cleanup(tombstone.groupProjectId)));
-        } catch (error) { errors.push(error); }
+        } catch (error) { /* telemetry-exempt: collected and rethrown as one error after the loop */ errors.push(error); }
       }
       if (errors.length) throw new Error(`${errors.length} group project deletion(s) could not be completed.`);
   };

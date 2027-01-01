@@ -103,6 +103,7 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
         await groupProjectHost.markViewsPurged(id);
         return;
       } catch (err) {
+        // telemetry-exempt: logged via linkFailed and retried on the next attempt
         linkFailed('removing a copy\'s canvas cards', id, err);
         if (attempt >= VIEW_PURGE_RETRY_MS.length || generation !== lifecycle) return;
         await new Promise<void>((resolve) => {

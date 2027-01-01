@@ -38,6 +38,7 @@ export async function probeGitRepo(dirPath: string, coalesceReads = false, disco
     if (out.trim() === 'false') return { inside: false, outsideWorktree: true };
     return { error: { errorType: 'nonzero_exit', timedOut: false }, detail: 'Git returned an unexpected worktree status.' };
   } catch (error) {
+    // telemetry-exempt: git probe; not-a-repo or a classified failure is returned to the caller
     const failure = classifyGitFailure(error);
     if (failure.errorType === 'not_a_repo' && typeof (error as { code?: unknown } | null)?.code !== 'string') return { inside: false };
     const detail = gitCreationFailureDetail(error);
@@ -72,6 +73,7 @@ export async function probeRepoTopLevel(dirPath: string): Promise<{ top: string 
     const out = (await gitExec(['rev-parse', '--show-toplevel'], dirPath, undefined, 'status')).trim();
     return out ? { top: out } : { notRepo: true };
   } catch (error) {
+    // telemetry-exempt: git probe; not-a-repo or a classified failure is returned to the caller
     const failure = classifyGitFailure(error);
     return failure.errorType === 'not_a_repo' ? { notRepo: true } : { error: failure };
   }

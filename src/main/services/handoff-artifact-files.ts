@@ -37,7 +37,7 @@ export function sealArtifactManifest(value: Omit<HandoffArtifactManifest, 'manif
 }
 export function verifyArtifactManifest(raw: unknown, bounds: HandoffTransferBounds = HANDOFF_ARTIFACT_BOUNDS): HandoffArtifactManifest {
   let manifest: HandoffArtifactManifest;
-  try { manifest = parseHandoffArtifactManifest(raw, bounds); } catch { return fail('invalid'); }
+  try { manifest = parseHandoffArtifactManifest(raw, bounds); } catch { /* telemetry-exempt: an unparseable manifest is a closed invalid result */ return fail('invalid'); }
   if (createHash('sha256').update(canonicalHandoffArtifactManifest(manifest, bounds)).digest('hex') !== manifest.manifest_sha256) return fail('hash_mismatch');
   return manifest;
 }

@@ -54,7 +54,7 @@ export async function removeGroupProjectFromCanvasInventory(
   const locations = new Map(inventory.locations.map((location) => [location.kvDir, location]));
   for (const location of locations.values()) {
     let files: string[];
-    try { files = await fs.readdir(location.kvDir); } catch { continue; }
+    try { files = await fs.readdir(location.kvDir); } catch { /* telemetry-exempt: a missing kv dir has no recovery cards to clean */ continue; }
     const keys = new Set(files.flatMap((file) => {
       const match = /^(canvas-instances-recovery-[a-zA-Z0-9_-]+)\.json(?:\.bak)?$/.exec(file);
       return match ? [match[1]] : [];

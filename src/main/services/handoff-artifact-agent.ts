@@ -59,7 +59,7 @@ export async function captureArtifactAgentAuthority(agentId: string, args: Recor
   return { actor: dispatcher ? 'dispatcher' : 'agent', name: config?.name ?? (dispatcher ? 'Dispatcher' : agentId), current,
     async authorizeSource(resolvedSource) {
       current();
-      try { await assertAllowedPath(resolvedSource, { redactPath: true }); } catch { return refuse(); }
+      try { await assertAllowedPath(resolvedSource, { redactPath: true }); } catch { /* telemetry-exempt: a disallowed source path is a closed refusal */ return refuse(); }
       current();
     } };
 }
