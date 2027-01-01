@@ -39,6 +39,7 @@ export const GRANT_ACTION_LABELS = {
   'agent.dispose': 'Delete agents and remove helpers', // remove an agent and its worktree
   'agent.grant': 'Change setup, Access and permissions', // what an agent can do or reach: Access, helper policy, MCP servers, skills, instructions, its grants
   'remote_mcp.manage': 'Manage remote MCP servers', // add, change, disconnect and remove an agent's remote servers, and open their sign-in page
+  'dispatcher.restart': 'Restart the Dispatcher', // saved chat, memory and queued messages are kept; only the Dispatcher holds it
   'memory.write': 'Write memory', // the Dispatcher's controller writes its own memory through write_memory
   // Connections and group projects
   'connection.read': 'View connections',

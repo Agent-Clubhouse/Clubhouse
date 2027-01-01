@@ -583,7 +583,7 @@ export const ATTR = {
     'read_helper_auto_rules', 'read_helper_presets', 'read_memory', 'read_message', 'read_move_transcript', 'read_output',
     'read_provider_usage', 'read_settings', 'read_topic', 'reconnect_device',
     'remove_device', 'remove_from_group_project', 'rename_device', 'report_remote_request', 'request_app_update',
-    'request_grant', 'respond_to_handoff', 'restart_agent', 'run_action', 'save_agent_template',
+    'request_grant', 'respond_to_handoff', 'restart_agent', 'restart_dispatcher', 'run_action', 'save_agent_template',
     'screenshot', 'scroll', 'search_memory', 'send_file', 'send_file_to_computer', 'send_file_to_remote_dispatcher',
     'send_message', 'set_agent_context_window', 'set_agent_setup', 'set_connection_tools', 'set_group_project_automatic_membership',
     'set_group_project_default_tools', 'set_group_project_member_settings', 'set_group_project_own_grant', 'set_group_project_retention', 'set_group_project_role',

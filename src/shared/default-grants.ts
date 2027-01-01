@@ -194,6 +194,8 @@ export function defaultGrants(facts: GrantCallerFacts): Grant[] {
       structural('annex.read', APP),
       structural('device.read', APP), structural('device.manage', APP, 'ask'),
       structural('app.update', APP, 'ask'),
+      // Restarting itself (restart_dispatcher) asks first.
+      structural('dispatcher.restart', APP, 'ask'),
     );
   }
   return out;

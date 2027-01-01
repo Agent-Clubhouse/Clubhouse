@@ -347,6 +347,7 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     request_grant: INTERNAL_WRITE,
     respond_to_handoff: OPEN_WRITE,
     restart_agent: INTERNAL_DESTRUCTIVE,
+    restart_dispatcher: INTERNAL_DESTRUCTIVE,
     run_action: INTERNAL_DESTRUCTIVE,
     save_agent_template: INTERNAL_WRITE,
     search_memory: INTERNAL_READ,
