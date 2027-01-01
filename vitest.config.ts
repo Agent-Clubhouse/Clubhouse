@@ -95,6 +95,7 @@ const heavyProducerMainFiles = [
 const heavyProducerIoFiles = [
   'src/main/services/git-watcher.git.test.ts',
   'src/main/services/handoff-git-bundle.git.test.ts',
+  'src/main/services/handoff-git-receive-quarantine.git.test.ts',
   'src/main/services/handoff-git-receive.git.test.ts',
   'src/main/services/handoff-transfer-integration.git.test.ts',
 ];

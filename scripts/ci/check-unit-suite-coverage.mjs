@@ -80,6 +80,7 @@ export const expectedHeavy = {
     'integration:test/annex-v2/handoff-producer-admission.test.ts',
     'io:src/main/services/git-watcher.git.test.ts',
     'io:src/main/services/handoff-git-bundle.git.test.ts',
+    'io:src/main/services/handoff-git-receive-quarantine.git.test.ts',
     'io:src/main/services/handoff-git-receive.git.test.ts',
     'io:src/main/services/handoff-transfer-integration.git.test.ts',
     'main:src/main/services/annex-server.test.ts',
