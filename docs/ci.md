@@ -74,8 +74,9 @@ jobs, nine per job, each capped at two workers:
   `read-only-repository-changes.git.test.ts`) under `src/main/services/`.
 - `unit-heavy-producer` selects 4 `main` suites (`annex-server.test.ts`,
   `clubhouse-mcp/tools/project-import-tools.test.ts`, `git-service.branch.test.ts`
-  and `project-import/service.test.ts`) and 4 `io` suites (`git-watcher.git.test.ts`,
-  `handoff-git-bundle.git.test.ts`, `handoff-git-receive.git.test.ts` and
+  and `project-import/service.test.ts`) and 5 `io` suites (`git-watcher.git.test.ts`,
+  `handoff-git-bundle.git.test.ts`, `handoff-git-receive-quarantine.git.test.ts`,
+  `handoff-git-receive.git.test.ts` and
   `handoff-transfer-integration.git.test.ts`) under `src/main/services/`,
   plus the 4 split `test/annex-v2/handoff-producer-admission*.test.ts` suites
   (`handoff-producer-admission.test.ts`,

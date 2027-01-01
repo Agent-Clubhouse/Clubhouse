@@ -14,12 +14,7 @@ import { HANDOFF_TRANSFER_DEFAULTS, canonicalHandoffManifest } from '../../share
 import { prepareHandoffSnapshot } from './handoff-snapshot';
 import { prepareHandoffBundle } from './handoff-git-bundle';
 import { receiveHandoffCommit } from './handoff-git-receive';
-import { openHandoffRepository } from './handoff-snapshot';
-import * as gitPaths from './handoff-git-paths';
-import * as quarantines from './handoff-quarantine';
-import * as bundles from './handoff-git-bundle';
-import { HandoffSnapshotError, type HandoffSnapshot } from './handoff-snapshot';
-import * as snapshotArtifacts from './handoff-snapshot';
+import { type HandoffSnapshot } from './handoff-snapshot';
 const execution = vi.hoisted(() => ({ exec: vi.fn(), spawn: vi.fn(), children: new Set<import('child_process').ChildProcess>() }));
 vi.mock('child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('child_process')>();
@@ -158,35 +153,6 @@ it('falls back to an independently scanned bundle when the configured remote lac
   expect((await git(receiver, 'rev-parse', 'HEAD')).stdout.trim()).toBe(before);
   expect(fs.readdirSync(options.snapshot.root).some((name) => name.startsWith('quarantine-'))).toBe(false);
 }, 30_000); // real Git remote fetch attempt, then a bundle receive through a quarantine
-it('passes exactly one Windows longpaths setting at every handoff Git execution boundary', async () => {
-  const options = await prepared();
-  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-  execution.exec.mockClear(); execution.spawn.mockClear();
-  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
-  try {
-    expect(await receive(options)).toMatchObject({ source: 'bundle' });
-    const repository = await openHandoffRepository(receiver);
-    const oid = (await repository.read(['rev-parse', `${options.snapshot.manifest.repo.base}:public.txt`]))!.toString('ascii').trim();
-    await repository.streamBlob(oid, Buffer.byteLength('Sender base'), async () => {}, async () => {});
-    const commands = execution.exec.mock.calls.map((call) => call[1] as string[]);
-    // Receiver/sender reads, direct quarantine exec, and streaming spawn all run.
-    expect(commands.some((args) => args.some((arg) => arg.startsWith('--git-dir=')))).toBe(true);
-    expect(commands.some((args) => args.includes('fetch') && !args.some((arg) => arg.startsWith('--git-dir=')))).toBe(true);
-    expect(execution.spawn).toHaveBeenCalledTimes(1);
-    for (const args of [...commands, ...execution.spawn.mock.calls.map((call) => call[1] as string[])]) {
-      expect(args.filter((arg) => arg.startsWith('core.longpaths='))).toEqual(['core.longpaths=true']);
-    }
-  } finally { Object.defineProperty(process, 'platform', platform); }
-}, 30_000); // real Git bundle receive through a quarantine, plus a streamed blob read
-it('classifies an impossible launch layout before spawning and cleans its quarantine', async () => {
-  const options = await prepared(); execution.exec.mockClear();
-  vi.spyOn(gitPaths, 'handoffGitLocation').mockReturnValueOnce(null);
-  await expect(receiveHandoffCommit(options)).rejects.toMatchObject({
-    code: 'git_failed', message: expect.stringContaining('Git: init; exit=unknown; stderr=path_too_long.'),
-  });
-  expect(execution.exec.mock.calls.some((call) => (call[1] as string[]).includes('init'))).toBe(false);
-  expect(fs.readdirSync(options.snapshot.root).some((name) => name.startsWith('quarantine-'))).toBe(false);
-}, 30_000); // real Git reads of the registered receiver before the refused quarantine launch
 it.each([['pack filename', 150], ['explicit Git directory', 170], ['repository path', 220], ['very deep repository path', 300]] as const)('handles bundle packs beyond the Windows %s limit (root%i) with isolated Git configuration', async (limit, rootLength) => {
   const diagnostic = quarantineFailureCapture();
   const appLog = logging.appLog;
@@ -268,92 +234,6 @@ it.each([['pack filename', 150], ['explicit Git directory', 170], ['repository p
   expect(fs.readFileSync(path.join(receiver, 'public.txt'), 'utf8')).toBe('Receiver original');
   expect(fs.readdirSync(destination).some((name) => name.startsWith('quarantine-'))).toBe(false);
 }, 60_000); // each case receives a bundle through real Git from a deep path, with raw fetch checks on Windows
-it.each(['setup', 'init', 'timeout', 'hash mismatch', 'secret rejection', 'copied bundle mismatch'] as const)('cleans an external quarantine after %s failure', async (failure) => {
-  const options = await prepared();
-  const destination = path.join(root, 'x'.repeat(220 - root.length - 1));
-  await fs.promises.rename(options.snapshot.root, destination);
-  options.snapshot.root = destination;
-  const allocate = quarantines.createHandoffQuarantine;
-  let directory: string | undefined;
-  vi.spyOn(quarantines, 'createHandoffQuarantine').mockImplementation(async (staging) => {
-    const owned = await allocate(staging, { roots: [path.join(root, 'q')], windows: true });
-    directory = owned.directory;
-    return owned;
-  });
-  if (failure === 'setup') {
-    const mkdir = fs.promises.mkdir;
-    vi.spyOn(fs.promises, 'mkdir').mockImplementation(async (...args: Parameters<typeof mkdir>) => {
-      if (path.basename(args[0].toString()) === 'hooks') throw new Error('Injected setup failure');
-      return mkdir(...args);
-    });
-  } else if (failure === 'copied bundle mismatch') {
-    const open = snapshotArtifacts.openHandoffSnapshotArtifact;
-    vi.spyOn(snapshotArtifacts, 'openHandoffSnapshotArtifact').mockImplementation(async (request) => {
-      const artifact = await open(request);
-      return { ...artifact, read: async (...args: Parameters<typeof artifact.read>) => {
-        const bytes = await artifact.read(...args);
-        if (bytes.length) bytes[0] ^= 1;
-        return bytes;
-      } };
-    });
-  } else if (failure === 'secret rejection') {
-    vi.spyOn(bundles, 'scanHandoffGitHistory').mockRejectedValueOnce(new HandoffSnapshotError('secret_blocked'));
-  } else {
-    const run = execution.exec.getMockImplementation()!;
-    // Pass the original promise through so stdin callers keep its .child.
-    execution.exec.mockImplementation((...args) => {
-      const command = args[1] as string[];
-      if (failure === 'hash mismatch' && command.includes('list-heads')) return Promise.resolve({ stdout: Buffer.from(`${'0'.repeat(40)} HEAD`), stderr: Buffer.alloc(0) });
-      if (failure !== 'hash mismatch' && command.includes('init')) return Promise.reject(Object.assign(new Error('Injected Git failure'), failure === 'timeout' ? { code: 'ETIMEDOUT', killed: true } : { code: 128 }));
-      return run(...args);
-    });
-  }
-  if (failure === 'copied bundle mismatch') await expect(receiveHandoffCommit(options)).rejects.toMatchObject({ code: 'hash_mismatch' });
-  else await expect(receiveHandoffCommit(options)).rejects.toThrow();
-  expect(directory).toBeDefined();
-  expect(path.dirname(directory!)).toBe(await fs.promises.realpath(path.join(root, 'q')));
-  expect(fs.existsSync(directory!)).toBe(false);
-  await expect(git(receiver, 'cat-file', '-e', `${options.snapshot.manifest.repo.base}^{commit}`)).rejects.toThrow();
-}, 30_000); // each case runs a real Git receive up to its injected failure, then quarantine cleanup
-const cleanupReport = ['core:handoff', 'warn', 'Handoff temporary cleanup failed', { meta: { temporary: 'quarantine', failure: 'busy' } }] as const;
-it('returns the imported commit when its quarantine cannot be removed, and a later sweep removes it', async () => {
-  const options = await prepared();
-  const destination = path.join(root, 'x'.repeat(220 - root.length - 1));
-  await fs.promises.rename(options.snapshot.root, destination);
-  options.snapshot.root = destination;
-  const quarantineRoot = path.join(root, 'q');
-  const allocate = quarantines.createHandoffQuarantine;
-  let directory: string | undefined;
-  vi.spyOn(quarantines, 'createHandoffQuarantine').mockImplementation(async (staging) => {
-    const owned = await allocate(staging, { roots: [quarantineRoot], windows: true });
-    directory = owned.directory;
-    return owned;
-  });
-  const log = vi.spyOn(logging, 'appLog').mockImplementation(() => {});
-  const rmdir = fs.promises.rmdir;
-  const held = vi.spyOn(fs.promises, 'rmdir').mockImplementation(async (...args: Parameters<typeof rmdir>) => {
-    if (args[0] === directory) throw Object.assign(new Error('private detail'), { code: 'EBUSY' });
-    return rmdir(...args);
-  });
-  expect(await receive(options)).toEqual({ commit: options.snapshot.manifest.repo.base, source: 'bundle' });
-  expect(log).toHaveBeenCalledWith(...cleanupReport);
-  expect(fs.existsSync(directory!)).toBe(true);
-  held.mockRestore();
-  await quarantines.sweepHandoffQuarantines({ roots: [quarantineRoot], now: Date.now() + quarantines.HANDOFF_QUARANTINE_MAX_AGE + 60_000 });
-  expect(fs.existsSync(directory!)).toBe(false);
-}, 60_000); // real Git receive, plus three Windows ACL checks for the external quarantine
-it('keeps the receive error when the quarantine also cannot be removed', async () => {
-  const options = await prepared();
-  const allocate = quarantines.createHandoffQuarantine;
-  vi.spyOn(quarantines, 'createHandoffQuarantine').mockImplementation(async (staging) => {
-    const owned = await allocate(staging);
-    return { ...owned, cleanup: async () => { await owned.cleanup(); throw Object.assign(new Error('private detail'), { code: 'EBUSY' }); } };
-  });
-  const log = vi.spyOn(logging, 'appLog').mockImplementation(() => {});
-  vi.spyOn(bundles, 'scanHandoffGitHistory').mockRejectedValueOnce(new HandoffSnapshotError('secret_blocked'));
-  await expect(receive(options)).rejects.toMatchObject({ code: 'secret_blocked' });
-  expect(log).toHaveBeenCalledWith(...cleanupReport);
-}, 30_000); // real Git receive
 it('rejects hash-valid secret-bearing bundle history before importing it into the registered repository', async () => {
   const token = `ghp_${'a'.repeat(36)}`; fs.writeFileSync(path.join(sender, 'retired.txt'), token);
   await git(sender, 'add', '.'); await git(sender, '-c', `core.hooksPath=${path.join(root, 'no-hooks')}`, 'commit', '-qm', 'Malicious peer history');
