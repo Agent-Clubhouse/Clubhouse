@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   baseDir: '',
   experimental: {} as Record<string, boolean>,
   detection: Promise.resolve() as Promise<void>,
+  onDetectionWait: undefined as (() => void) | undefined,
   enabledProviders: ['claude-code'] as string[],
   agents: new Map<string, DurableAgentConfig[]>(),
   configListeners: new Set<(projectPath: string, origin?: symbol) => void>(),
@@ -38,7 +39,7 @@ vi.mock('./dispatcher-recovery-budget', () => ({ dispatcherRecoveryBudget: { blo
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => h.baseDir }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../experimental-settings', () => ({ getSettings: () => h.experimental, isGraduatedFeatureOn: (key: string) => h.experimental[key] !== false }));
-vi.mock('../orchestrator-settings', () => ({ getSettings: () => ({ enabled: h.enabledProviders }), whenDefaultsDetected: () => h.detection }));
+vi.mock('../orchestrator-settings', () => ({ getSettings: () => ({ enabled: h.enabledProviders }), whenDefaultsDetected: () => { h.onDetectionWait?.(); return h.detection; } }));
 // The Auto mapping (#3044), faked per provider so no CLI is asked for its models.
 vi.mock('../helper-routing', () => ({
   resolveAutoLevel: vi.fn(async (provider: string, level: string) => {
@@ -178,6 +179,7 @@ beforeEach(async () => {
   h.peers = [];
   h.experimental = {};
   h.detection = Promise.resolve();
+  h.onDetectionWait = undefined;
   h.enabledProviders = ['claude-code'];
   h.agents.clear();
   h.configListeners.clear();
@@ -328,9 +330,13 @@ describe('gating', () => {
 
   it('waits for first-run CLI detection before creating, so a Codex-only install isn\'t pinned to Claude', async () => {
     let finish!: () => void;
+    let markWaiting!: () => void;
+    const waitingForDetection = new Promise<void>((resolve) => { markWaiting = resolve; });
+    h.onDetectionWait = markWaiting;
     h.detection = new Promise((resolve) => { finish = resolve; });
     const init = svc.initDispatcher();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await waitingForDetection;
+    await Promise.resolve();
     expect(agentConfig.createDurable).not.toHaveBeenCalled();
     h.enabledProviders = ['codex-cli'];
     finish();

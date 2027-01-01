@@ -9,11 +9,9 @@
     "src/main/services/annex-agent-calls.test.ts": 3,
     "src/main/services/annex-client.test.ts": 14,
     "src/main/services/annex-control.test.ts": 2,
-    "src/main/services/annex-mobile-contract.test.ts": 1,
     "src/main/services/annex-server.test.ts": 13,
     "src/main/services/annex-tls.test.ts": 2,
     "src/main/services/clubhouse-mcp/bridge-server.test.ts": 1,
-    "src/main/services/dispatcher/dispatcher-service.test.ts": 1,
     "test/annex-v2/annex-session.test.ts": 7
   }
 }
