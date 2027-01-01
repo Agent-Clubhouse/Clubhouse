@@ -4,27 +4,6 @@
   "sourceCommit": "3593d5931cd443ba59b0ac74d9830b5696e4a747",
   "files": {
     "src/main/services/agent-system.test.ts": 1,
-    "src/main/services/annex-server.test.ts": 83,
-    "src/main/services/group-project-network.sim.test.ts": 1,
-    "src/main/services/group-project-outcomes.sim.test.ts": 1,
-    "src/main/services/handoff-apply.git.test.ts": 7,
-    "src/main/services/handoff-git-bundle.git.test.ts": 12,
-    "src/main/services/handoff-git-receive.git.test.ts": 10,
-    "src/main/services/handoff-host-transfer.git.test.ts": 13,
-    "src/main/services/handoff-preparations.git.test.ts": 6,
-    "src/main/services/handoff-quarantine-windows.test.ts": 3,
-    "src/main/services/handoff-quarantine.test.ts": 1,
-    "src/main/services/handoff-retention.test.ts": 1,
-    "src/main/services/headless-manager.fake-cli.test.ts": 2,
-    "src/main/services/headless-prompt.test.ts": 2,
-    "src/main/services/managed-agents/downgrade.test.ts": 2,
-    "src/main/services/managed-agents/restart.test.ts": 1,
-    "src/main/services/managed-agents/retired-builtins.test.ts": 1,
-    "src/main/services/mobile-group-create.test.ts": 2,
-    "src/main/services/prepare-handoff-skill.git.test.ts": 4,
-    "src/main/services/pty-headless-terminal.budget.test.ts": 5,
-    "src/main/services/remote-handoff-policy.test.ts": 1,
-    "test/eslint-message-literal-match.test.ts": 1,
-    "test/tailwind-z-index-utilities.test.ts": 2
+    "src/main/services/annex-server.test.ts": 83
   }
 }

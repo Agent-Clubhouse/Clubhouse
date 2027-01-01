@@ -58,7 +58,7 @@ export async function readInstancesCopy(storage: ScopedStorage, key: string): Pr
   let raw: unknown;
   try {
     raw = await readWithRetry(storage, key);
-  } catch (error) {
+  } catch (error) { // telemetry-exempt: returned as unreadable; clubhouse.canvas.load reports canvas_unreadable.
     return { status: 'unreadable', error };
   }
   if (raw === null || raw === undefined) return { status: 'missing' };

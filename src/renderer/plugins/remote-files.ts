@@ -86,7 +86,7 @@ export function remoteFiles(satelliteId: string, projectId: string, root?: strin
       try {
         const eligibility = await request({ op: 'saveCheck', path });
         saveNotices.set(noticeKey, eligibility?.supported ? LARGE_SAVE_NOTICE : `${LARGE_SAVE_NOTICE} Large save unavailable: ${remoteLargeSaveUnavailableReason(eligibility?.reason)}.`);
-      } catch { saveNotices.set(noticeKey, `${LARGE_SAVE_NOTICE} Large save eligibility is unavailable.`); }
+      } catch { /* telemetry-exempt: the save notice tells the user eligibility is unavailable. */ saveNotices.set(noticeKey, `${LARGE_SAVE_NOTICE} Large save eligibility is unavailable.`); }
       return text;
     },
     readBinary: async path => {
@@ -135,7 +135,7 @@ export function remoteFiles(satelliteId: string, projectId: string, root?: strin
         status = await request({ op: 'saveCommit', path, session });
       } catch (error) {
         if (!committing) {
-          try { await request({ op: 'saveAbort', path, session }); } catch { /* Host idle expiry owns cleanup after connection loss. */ }
+          try { await request({ op: 'saveAbort', path, session }); } catch { /* telemetry-exempt: host idle expiry owns cleanup after connection loss; the original error is rethrown. */ }
           throw error;
         }
         try { status = await request({ op: 'saveStatus', path, session }); }

@@ -28,7 +28,7 @@ export function initializeMarketplaceHostBridge() {
             reload: (id, fence) => loader.hotReloadPlugin(id, fence),
             activate: (id, fence) => loader.activatePlugin(id, undefined, undefined, fence),
           });
-      } catch { /* Only a public reload-needed warning crosses the host boundary. */ }
+      } catch { /* telemetry-exempt: only a public reload-needed warning crosses the host boundary. */ }
     }
     await window.clubhouse.marketplace.replyHostTask({ id: task.id, operation: task.operation, runtime: runtime(), refreshed });
   });

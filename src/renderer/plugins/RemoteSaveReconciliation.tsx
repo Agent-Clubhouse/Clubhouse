@@ -12,7 +12,7 @@ export function RemoteSaveReconciliation({ files, filePath }: { files?: object; 
     <p>The previous save is unresolved. Your draft remains open.</p>
     <button type="button" disabled={busy} onClick={async () => {
       setBusy(true); setError('');
-      try { setReview(await pending.reread!()); } catch (err) { setError(err instanceof Error ? err.message : 'Host read failed'); }
+      try { setReview(await pending.reread!()); } catch (err) { /* telemetry-exempt: the host read failure is shown to the user in the alert. */ setError(err instanceof Error ? err.message : 'Host read failed'); }
       finally { setBusy(false); }
     }}>Review current host file</button>
     {error && <p role="alert">{error}</p>}
@@ -21,7 +21,7 @@ export function RemoteSaveReconciliation({ files, filePath }: { files?: object; 
       <textarea aria-label="Current host file" readOnly value={review.text} className="w-full h-48 rounded-md border border-surface-1 bg-ctp-crust px-2.5 py-2 font-mono text-xs text-ctp-text focus-ring" />
       <button type="button" onClick={() => {
         try { review.confirmNewIntent(); setReview(null); setError(''); }
-        catch (err) { setError(err instanceof Error ? err.message : 'Review changed'); }
+        catch (err) { /* telemetry-exempt: a changed review is shown to the user in the alert. */ setError(err instanceof Error ? err.message : 'Review changed'); }
       }}>Use this host version for a new save</button>
       <button type="button" onClick={() => setReview(null)}>Keep draft unresolved</button>
     </div>}

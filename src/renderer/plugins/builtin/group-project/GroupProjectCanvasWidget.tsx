@@ -112,7 +112,7 @@ function CreationForm({
     setError(null);
     try {
       show(await create(trimmed, projectId === undefined ? undefined : { projectId }));
-    } catch (err) {
+    } catch (err) { // telemetry-exempt: the failure is shown to the user on the card.
       // Surface the failure instead of silently resetting the card. The most
       // common cause is an unregistered IPC handler ("No handler registered for
       // 'group-project:create'"), but disk/permission errors during the registry

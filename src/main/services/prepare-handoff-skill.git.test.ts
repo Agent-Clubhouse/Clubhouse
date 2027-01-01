@@ -148,7 +148,7 @@ describe('the prepare-handoff skill (#3344)', () => {
     const followed = await call('get_handoff', { id: offered.body.id });
     expect(followed.body).toMatchObject({ id: offered.body.id, state: 'offered' });
     expect(handoffHost().store.get(offered.body.id)?.task.brief).toBe(brief);
-  }, 30_000);
+  }, 30_000); // two real Git check_handoff scans, a real prepare_handoff and an offer through the tool handlers
 
   it('refuses the same prepared offer when its original agreement scope is bypassed', async () => {
     const prepared = await call('prepare_handoff', { mode: 'worktree', exclude: ['deploy.key'] });
@@ -162,7 +162,7 @@ describe('the prepare-handoff skill (#3344)', () => {
     expect(offered.result.isError).toBe(true);
     expect(handoffHost().store.list()).toEqual([]);
     expect(fs.readFileSync(catalog, 'utf8')).toBe(before);
-  }, 30_000);
+  }, 30_000); // real Git snapshot preparation through prepare_handoff before the refused offer
 
   it('tells a too-big refusal apart from a secret finding, and a dirty branch from both', () => {
     const step4 = PREPARE_HANDOFF_SKILL_MD.slice(PREPARE_HANDOFF_SKILL_MD.indexOf('## 4.'), PREPARE_HANDOFF_SKILL_MD.indexOf('## 5.'));
@@ -179,11 +179,11 @@ describe('the prepare-handoff skill (#3344)', () => {
     await git(state.sender, 'init', '-b', 'main');
     expect((await call('prepare_handoff', { mode: 'worktree', exclude: ['deploy.key'] })).body).toMatchObject({ ready: false, reason: 'no_commits' });
     for (const reason of ['not_a_repository', 'no_commits']) expect(PREPARE_HANDOFF_SKILL_MD).toContain(`reason: ${reason}`);
-  }, 30_000);
+  }, 30_000); // a real git init between two prepare_handoff repository probes
 
   it('refuses the full manifest in place of the summary, as the skill warns', async () => {
     const prepared = await call('prepare_handoff', { mode: 'worktree', exclude: ['deploy.key'] });
     const offered = await call('offer_handoff', { to: 'Receiver', task: 'Continue', brief: 'Goal: continue.', mode: 'worktree', manifest: prepared.body.manifest });
     expect(offered.result.isError === true || offered.body?.ready === false).toBe(true);
-  }, 30_000);
+  }, 30_000); // real Git snapshot preparation through prepare_handoff before the refused offer
 });

@@ -2,7 +2,7 @@ import { constants, type BigIntStats } from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { isHtmlFile, isHtmlPreviewMetadataPath, HTML_PREVIEW_COMPANION_DATA_BYTES, HTML_PREVIEW_LIMITS } from '../../shared/html-preview';
-import { sameExactFileIdentity } from '../util/exact-file-identity';
+import { ancestorStayedInPlace, sameExactFileIdentity } from '../util/exact-file-identity';
 
 const MiB = 1024 * 1024;
 export const HTML_PREVIEW_COMPANION_LIMITS = {
@@ -131,7 +131,7 @@ async function privateRootNames(directories: readonly string[]): Promise<Readonl
   return names;
 }
 
-interface Directory { name: string; observed: BigIntStats }
+interface Directory { name: string; observed: BigIntStats; aboveRoot: boolean }
 
 async function observeDirectories(root: string, names: readonly string[]): Promise<Directory[]> {
   const top = path.parse(root).root;
@@ -142,16 +142,19 @@ async function observeDirectories(root: string, names: readonly string[]): Promi
     name = path.join(name, segment);
     const observed = await stat(name);
     if (!observed.isDirectory()) throw new Error('Preview directory changed');
-    directories.push({ name, observed });
+    directories.push({ name, observed, aboveRoot: name !== root && !within(root, name) });
   }
   return directories;
 }
 
-/** Recheck directory identities and mutation timestamps across each opened file and bounded read.
- * Reject symlink/alias paths and hard-linked files, including a replacement of the view's root. */
+/** Recheck directories across each opened file and bounded read, including a replacement of the view's root.
+ * The root and everything in it must be unchanged. A directory above it, such as `/tmp`, must be the same one,
+ * still in place, but other programs may add and remove their own entries there. */
 async function directoriesCurrent(directories: readonly Directory[]): Promise<boolean> {
-  for (const { name, observed } of [...directories].reverse()) {
-    if (!sameVersion(observed, await stat(name))) return false;
+  for (const { name, observed, aboveRoot } of [...directories].reverse()) {
+    const current = await stat(name);
+    if (aboveRoot ? !sameExactFileIdentity(observed, current) || !ancestorStayedInPlace(observed, current)
+      : !sameVersion(observed, current)) return false;
   }
   return true;
 }
