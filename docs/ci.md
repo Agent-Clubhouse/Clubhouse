@@ -67,8 +67,9 @@ suites (expanded from the original five in #4795) run in two separate Windows
 jobs, nine per job, each capped at two workers:
 - `unit-heavy-transfer` selects 3 `main` suites (`annex-agent-calls.test.ts`,
   `framebriar/feedback-service.sdk.test.ts` and `group-project-network.sim.test.ts`)
-  and 6 `io` suites (`agent-runtime/checkpoints.git.test.ts`,
-  `handoff-apply.git.test.ts`, `handoff-host-transfer.git.test.ts`,
+  and 7 `io` suites (`agent-runtime/checkpoints.git.test.ts`,
+  `handoff-apply-recovery.git.test.ts`, `handoff-apply.git.test.ts`,
+  `handoff-host-transfer.git.test.ts`,
   `handoff-preparations.git.test.ts`, `handoff-snapshot.git.test.ts` and
   `read-only-repository-changes.git.test.ts`) under `src/main/services/`.
 - `unit-heavy-producer` selects 4 `main` suites (`annex-server.test.ts`,

@@ -79,6 +79,7 @@ const heavyTransferMainFiles = [
 ];
 const heavyTransferIoFiles = [
   'src/main/services/agent-runtime/checkpoints.git.test.ts',
+  'src/main/services/handoff-apply-recovery.git.test.ts',
   'src/main/services/handoff-apply.git.test.ts',
   'src/main/services/handoff-host-transfer.git.test.ts',
   'src/main/services/handoff-preparations.git.test.ts',
