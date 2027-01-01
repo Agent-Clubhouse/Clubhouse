@@ -76,8 +76,12 @@ jobs, nine per job, each capped at two workers:
   and `project-import/service.test.ts`) and 4 `io` suites (`git-watcher.git.test.ts`,
   `handoff-git-bundle.git.test.ts`, `handoff-git-receive.git.test.ts` and
   `handoff-transfer-integration.git.test.ts`) under `src/main/services/`,
-  plus `test/annex-v2/handoff-producer-admission.test.ts` from its existing
-  `integration` project, which keeps its real-WebSocket aliases and original
+  plus the 4 split `test/annex-v2/handoff-producer-admission*.test.ts` suites
+  (`handoff-producer-admission.test.ts`,
+  `handoff-producer-admission-continuity.test.ts`,
+  `handoff-producer-admission-verification.test.ts` and
+  `handoff-producer-admission-persistence.test.ts`) from their existing
+  `integration` project, which keeps their real-WebSocket aliases and original
   project setup.
 
 These modes use the dedicated `vitest.windows-unit.config.ts` wrapper. The

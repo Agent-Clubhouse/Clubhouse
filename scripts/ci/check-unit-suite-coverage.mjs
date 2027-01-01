@@ -73,6 +73,9 @@ export const expectedHeavy = {
     'main:src/main/services/group-project-network.sim.test.ts',
   ],
   producer: [
+    'integration:test/annex-v2/handoff-producer-admission-continuity.test.ts',
+    'integration:test/annex-v2/handoff-producer-admission-persistence.test.ts',
+    'integration:test/annex-v2/handoff-producer-admission-verification.test.ts',
     'integration:test/annex-v2/handoff-producer-admission.test.ts',
     'io:src/main/services/git-watcher.git.test.ts',
     'io:src/main/services/handoff-git-bundle.git.test.ts',
