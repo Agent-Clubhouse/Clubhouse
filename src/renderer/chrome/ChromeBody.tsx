@@ -142,7 +142,7 @@ function useEscapeClosesNarrowSidebar(open: boolean): void {
 }
 
 export function ChromeBody() {
-  const previewOpen = useFilePreviewStore(s => s.target !== null);
+  const previewOpen = useFilePreviewStore(s => s.target !== null && s.visible);
   const panelScope = useAgentPanelScope();
   const projects = useProjectStore((s) => s.projects);
   const projectsLoaded = useProjectStore((s) => s.projectsLoaded);

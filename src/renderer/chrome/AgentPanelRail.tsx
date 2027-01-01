@@ -13,8 +13,10 @@ const paths: Record<PanelSurface, ReactNode> = {
   browser: <><circle cx="12" cy="12" r="9" /><ellipse cx="12" cy="12" rx="4" ry="9" /><path d="M3 12h18" /></>,
   artifacts: <><rect x="4" y="3" width="16" height="18" rx="2" /><path d="m8 9 2 2-2 2m8-4-2 2 2 2M8 17h8" /></>,
 };
-export function AgentPanelRail({ state, onToggle, pluginTabs = [], allowedSurfaces }: {
+export function AgentPanelRail({ state, onToggle, pluginTabs = [], allowedSurfaces, preview }: {
   state: AgentPanelState; onToggle: (surface: PanelSurface) => void; pluginTabs?: LegacyPluginTab[]; allowedSurfaces?: readonly PanelSurface[];
+  /** The open file preview, if any: its item hides and shows it without closing it. */
+  preview?: { shown: boolean; onToggle: () => void };
 }) {
   const core = PANEL_SURFACES.filter(surface => !allowedSurfaces || allowedSurfaces.includes(surface));
   const tabs = allowedSurfaces ? [] : pluginTabs;
@@ -41,6 +43,13 @@ export function AgentPanelRail({ state, onToggle, pluginTabs = [], allowedSurfac
     }}>
     {core.map(surface => button(surface, SURFACE_LABELS[surface],
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">{paths[surface]}</svg>))}
+    {preview && <Tooltip content="Preview" side="left">
+      <button type="button" aria-label="Preview" aria-pressed={preview.shown} aria-controls="file-preview-panel" data-file-preview-toggle=""
+        onClick={preview.onToggle}
+        className={`focus-ring-inset relative w-full h-10 flex-shrink-0 flex items-center justify-center ${preview.shown ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext0 hover:bg-surface-0'}`}>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></svg>
+      </button>
+    </Tooltip>}
     {core.length > 0 && tabs.length > 0 && <div role="separator" data-testid="agent-panel-plugin-divider" className="mx-2 my-1 border-t border-surface-1" />}
     {tabs.map(tab => button(`plugin:${tab.id}`, tab.label, <PluginTabIcon icon={tab.icon} size={18} />, tab.id))}
   </div>;
