@@ -4,10 +4,15 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { DurableAgentConfig } from '../../shared/types';
+import { replaceFile } from '../util/atomic-file';
 
 const m = vi.hoisted(() => ({ root: '' }));
 vi.mock('electron', () => ({ app: { getPath: () => m.root, isPackaged: false, on: vi.fn(), once: vi.fn() } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+vi.mock('../util/atomic-file', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../util/atomic-file')>();
+  return { ...actual, replaceFile: vi.fn(actual.replaceFile) };
+});
 
 import { orchestratorAtGrant, saveHelperGrant, stoppedOrchestratorLimits } from './helper-granted-level';
 import { resetAllSettingsStoresForTests } from './settings-store';
@@ -38,12 +43,12 @@ describe('helper granted levels', () => {
 
   it.each([
     ['an unknown level', { access: 'root' }],
-    ['no orchestrator level', { parentSaved: undefined }],
+    ['no orchestrator', { parentAgentId: undefined }],
     ['an unknown sandbox', { parentPolicy: { sandbox: 'none' } }],
     ['an unknown approval policy', { parentPolicy: { approvalPolicy: 'always' } }],
     ['a null policy', { parentPolicy: { approvalPolicy: null } }],
   ])('Given a grant with %s on disk, then it is no grant', (_what, bad) => {
-    fs.writeFileSync(file(), JSON.stringify({ version: 1, helpers: { 'helper-1': { parentAgentId: 'orch-1', access: 'auto', parentSaved: 'auto', ...bad } } }));
+    fs.writeFileSync(file(), JSON.stringify({ version: 1, helpers: { 'helper-1': { parentAgentId: 'orch-1', access: 'auto', ...bad } } }));
     expect(stoppedOrchestratorLimits('helper-1', lead())).toBeUndefined();
   });
 
@@ -66,11 +71,25 @@ describe('helper granted levels', () => {
 
   it.each([
     ['was lowered in Settings while it ran', 'ask', 'auto', 'ask'],
-    ['ran raised from the chat menu', 'ask', 'ask', 'auto'],
-  ] as const)('Given the orchestrator %s, when it stops, then only a real lowering lowers the helper', async (_what, savedAccess, started, expected) => {
-    const saved = lead({ access: savedAccess, freeAgentMode: false });
+    ['ran raised from the chat menu', 'ask', 'ask', 'ask'],
+  ] as const)('Given the orchestrator %s, when it stops, then its helper gets no more than its saved level', async (_what, savedLevel, started, expected) => {
+    const saved = lead({ access: savedLevel, freeAgentMode: false });
     await saveHelperGrant('helper-1', { ...orchestratorAtGrant(saved, { freeAgentMode: started === 'auto', permissionMode: 'auto', access: started }), access: 'auto' });
     expect(stoppedOrchestratorLimits('helper-1', saved)?.launch.access).toBe(expected);
+  });
+
+  it('Given an orchestrator lowered through the older on/off field only, then that lowering counts', async () => {
+    await saveHelperGrant('helper-1', { ...orchestratorAtGrant(lead(), undefined), access: 'auto' });
+    expect(stoppedOrchestratorLimits('helper-1', lead({ freeAgentMode: false }))?.launch.access).toBe('ask');
+  });
+
+  it('Given an earlier, higher record, when saving a lower one fails, then a restart does not bring the higher one back', async () => {
+    await saveHelperGrant('helper-1', { ...orchestratorAtGrant(lead(), undefined), access: 'auto' });
+    vi.mocked(replaceFile).mockRejectedValueOnce(new Error('ENOSPC'));
+    await expect(saveHelperGrant('helper-1', { ...orchestratorAtGrant(lead(), undefined), access: 'ask' })).resolves.toBeUndefined();
+    expect(stoppedOrchestratorLimits('helper-1', lead())?.launch.access).toBe('ask');
+    restart();
+    expect(stoppedOrchestratorLimits('helper-1', lead())).toBeUndefined();
   });
 
   it('Given a failed save, then the start goes on and no grant is made up', async () => {

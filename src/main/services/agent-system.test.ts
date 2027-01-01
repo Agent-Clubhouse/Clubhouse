@@ -170,7 +170,7 @@ type ResolveOptions = NonNullable<Parameters<typeof import('./orchestration-poli
 const mockResolveHelperLaunchSettings = vi.fn(
   async (_projectPath: string, orchestratorId: string, options: ResolveOptions = {}) => {
     const saved = { id: orchestratorId, ...orchestratorSaved } as unknown as DurableAgentConfig;
-    const counted = options.countsAs ? options.countsAs(saved, orchestratorLive) : orchestratorLive;
+    const counted = options.countsAs ? await options.countsAs(saved, orchestratorLive) : orchestratorLive;
     return resolveHelperAccess(counted, 'same', options.helperProvider);
   },
 );
@@ -5241,12 +5241,14 @@ describe('a helper resumes at its own level (#6894)', () => {
   let saved: Record<string, unknown>;
 
   const running = (level: Level) => ({ ...legacyLaunchFor(level), access: level }) as AgentLaunchAccess;
+  /** What Settings saves for a level. */
+  const settingsRecord = (level: Level) => ({ access: level, freeAgentMode: legacyLaunchFor(level).freeAgentMode });
   /** The running lead, as the registry holds it: what it hands down beyond its level. */
   const trackLead = (level: Level, policy: Record<string, string> = {}) => {
     agentRegistry.register('orch-1', { projectPath, orchestrator: 'codex-cli', runtime: 'chat' });
     agentRegistry.setLaunchCap('orch-1', { ...legacyLaunchFor(level), access: level, ...policy });
     orchestratorLive = running(level);
-    orchestratorSaved = { access: level };
+    orchestratorSaved = settingsRecord(level);
   };
   const sleepLead = () => { untrackAgent('orch-1'); orchestratorLive = undefined; };
 
@@ -5309,6 +5311,16 @@ describe('a helper resumes at its own level (#6894)', () => {
     expect(await wake({ access: 'auto', freeAgentMode: true, permissionMode: 'skip-all' })).toEqual(own('auto'));
   });
 
+  it('Given a lead raised from the chat menu, when the helper is woken after the lead sleeps, then it has no more than the lead\'s saved level', async () => {
+    saveHelper('full_access');
+    trackLead('ask');
+    agentRegistry.setUserLaunchAccess('orch-1', running('full_access'));
+    orchestratorLive = running('full_access');
+    expect(await wake()).toEqual(own('full_access'));
+    sleepLead();
+    expect(await wake()).toEqual(own('ask'));
+  });
+
   it('Given no running lead ever granted a level, when the lead is asleep, then the helper starts at Ask first', async () => {
     sleepLead();
     saveHelper('full_access');
@@ -5343,13 +5355,13 @@ describe('a helper resumes at its own level (#6894)', () => {
   it('Given the sleeping lead was lowered in Settings, when the helper is woken, then it is lowered with it', async () => {
     await wake();
     sleepLead();
-    orchestratorSaved = { access: 'ask' };
+    orchestratorSaved = settingsRecord('ask');
     expect(await wake()).toEqual(own('ask'));
   });
 
   it.each([
     ['helper', () => saveHelper('plan'), () => saveHelper('auto'), 'plan'],
-    ['sleeping lead', () => { orchestratorSaved = { access: 'ask' }; }, () => { orchestratorSaved = { access: 'auto' }; }, 'ask'],
+    ['sleeping lead', () => { orchestratorSaved = settingsRecord('ask'); }, () => { orchestratorSaved = settingsRecord('auto'); }, 'ask'],
   ] as const)('Given the %s was lowered and then restored, when the lead is still asleep, then the helper comes back to its granted level', async (_who, lower, restore, lowered) => {
     await wake();
     sleepLead();
@@ -5373,7 +5385,7 @@ describe('a helper resumes at its own level (#6894)', () => {
   it.each(['failed', 'cancelled'])('Given a start under a lowered lead that %s, when the lead is asleep, then the level of the last good start is kept', async (outcome) => {
     await wake();
     trackLead('plan');
-    orchestratorSaved = { access: 'auto' }; // Lowered for its run only, as from the chat menu.
+    orchestratorSaved = settingsRecord('auto'); // Lowered for its run only, as from the chat menu.
     mockTryStartChatAgent.mockResolvedValueOnce(outcome);
     await wake();
     sleepLead();

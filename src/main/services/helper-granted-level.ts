@@ -2,22 +2,27 @@
  * The level each helper last started at while its orchestrator was running
  * (#6894), so a helper woken while it isn't comes back at that level rather
  * than at Ask first. Only the launch path writes it, once such a start
- * succeeds, so it never holds more than Clubhouse already granted. It is kept in userData, not in the project's agents.json, which an
- * agent working in the project can edit.
+ * succeeds, and never above the orchestrator's saved level, so it holds no more
+ * than Clubhouse already granted. It is kept in userData, not in the project's
+ * agents.json, which an agent working in the project can edit.
  */
-import { ACCESS_LEVELS, accessFromLaunch, isAccessLevel, legacyLaunchFor, type AccessLevel } from '../../shared/agent-access';
+import { app } from 'electron';
+import * as fs from 'fs';
+import * as path from 'path';
+import { isAccessLevel, legacyLaunchFor, type AccessLevel } from '../../shared/agent-access';
 import { APPROVAL_POLICIES, SANDBOX_MODES, validateStoredExecutionPolicy, type ExecutionPolicy } from '../../shared/execution-policy';
 import { lowerFiveLevel } from '../../shared/orchestration-policy';
 import type { DurableAgentConfig } from '../../shared/types';
 import { isRecord } from '../../shared/records';
 import type { LaunchAccess } from './agent-registry';
+import { agentAccess } from './free-agent-settings';
 import { logFailure } from './log-failure';
 import { createSettingsStore } from './settings-store';
 
 /** What the orchestrator had when it was running: the limits its helper started under. */
 export interface OrchestratorAtGrant {
   parentAgentId: string;
-  /** The orchestrator's saved level then (see `orchestratorAtGrant`). Lowered below this, it lowers the grant. */
+  /** The orchestrator's saved level then: the most that is recorded. */
   parentSaved: AccessLevel;
   /** The sandbox and approval policy it ran with, which its helper inherits. */
   parentPolicy?: ExecutionPolicy;
@@ -28,7 +33,8 @@ export interface HelperGrant extends OrchestratorAtGrant {
   access: AccessLevel;
 }
 
-interface StoredGrants { version: 1; helpers: Record<string, HelperGrant> }
+type StoredGrant = Omit<HelperGrant, 'parentSaved'>;
+interface StoredGrants { version: 1; helpers: Record<string, StoredGrant> }
 
 function policyOf(value: unknown): ExecutionPolicy | undefined {
   if (!isRecord(value)) return undefined;
@@ -44,12 +50,11 @@ function policyOf(value: unknown): ExecutionPolicy | undefined {
 function sanitize(helpers: unknown): StoredGrants['helpers'] {
   if (!isRecord(helpers)) return {};
   return Object.fromEntries(Object.entries(helpers).flatMap(([id, grant]) => {
-    if (!isRecord(grant) || typeof grant.parentAgentId !== 'string'
-      || !isAccessLevel(grant.access) || !isAccessLevel(grant.parentSaved)) return [];
+    if (!isRecord(grant) || typeof grant.parentAgentId !== 'string' || !isAccessLevel(grant.access)) return [];
     try {
       const parentPolicy = policyOf(grant.parentPolicy);
       return [[id, {
-        parentAgentId: grant.parentAgentId, access: grant.access, parentSaved: grant.parentSaved,
+        parentAgentId: grant.parentAgentId, access: grant.access,
         ...(parentPolicy && { parentPolicy }),
       }]];
     } catch {
@@ -67,28 +72,22 @@ const store = createSettingsStore<StoredGrants>(
   { skipUnchangedUpdates: true },
 );
 
-const savedLevel = (config: DurableAgentConfig): AccessLevel =>
-  accessFromLaunch({ access: config.access, freeAgentMode: config.freeAgentMode });
-
-/**
- * The orchestrator's side of a grant, read while it runs; `startedWith` is what
- * it was started with. A saved level already below that was lowered since it
- * started, so the higher of the two is kept: the lowering then counts. A level
- * raised from the chat menu is above both and changes neither.
- */
-export function orchestratorAtGrant(saved: DurableAgentConfig, startedWith: LaunchAccess | undefined): OrchestratorAtGrant {
+/** The orchestrator's side of a grant, read while it runs; `startedWith` is what it was started with. */
+export function orchestratorAtGrant(
+  saved: DurableAgentConfig,
+  startedWith: LaunchAccess | undefined,
+  projectPath?: string,
+): OrchestratorAtGrant {
   const parentPolicy = policyOf(startedWith);
-  const level = savedLevel(saved);
-  const started = saved.access !== undefined && startedWith ? accessFromLaunch(startedWith) : level;
-  return {
-    parentAgentId: saved.id,
-    parentSaved: ACCESS_LEVELS.indexOf(started) > ACCESS_LEVELS.indexOf(level) ? started : level,
-    ...(parentPolicy && { parentPolicy }),
-  };
+  return { parentAgentId: saved.id, parentSaved: agentAccess(saved, projectPath), ...(parentPolicy && { parentPolicy }) };
 }
 
-function stricter<T>(order: readonly T[], saved: T, granted: T | undefined): T {
-  return granted !== undefined && order.indexOf(granted) < order.indexOf(saved) ? granted : saved;
+/** Per field, the stricter of two policies; a field only one of them sets holds. */
+export function strictestPolicy(a: ExecutionPolicy | undefined, b: ExecutionPolicy | undefined): ExecutionPolicy | undefined {
+  const sandbox = SANDBOX_MODES.find((mode) => mode === a?.sandbox || mode === b?.sandbox);
+  const approvalPolicy = APPROVAL_POLICIES.find((mode) => mode === a?.approvalPolicy || mode === b?.approvalPolicy);
+  if (!sandbox && !approvalPolicy) return undefined;
+  return { ...(sandbox && { sandbox }), ...(approvalPolicy && { approvalPolicy }) };
 }
 
 /**
@@ -101,6 +100,7 @@ function stricter<T>(order: readonly T[], saved: T, granted: T | undefined): T {
 export function stoppedOrchestratorLimits(
   helperId: string,
   saved: DurableAgentConfig,
+  projectPath?: string,
 ): { launch: LaunchAccess; policy?: ExecutionPolicy } | undefined {
   const grant = store.get().helpers[helperId];
   if (!grant) return undefined;
@@ -108,40 +108,42 @@ export function stoppedOrchestratorLimits(
     void forgetHelperGrant(helperId);
     return undefined;
   }
-  const now = savedLevel(saved);
-  const lowered = ACCESS_LEVELS.indexOf(now) < ACCESS_LEVELS.indexOf(grant.parentSaved);
-  const access = lowered ? lowerFiveLevel(grant.access, now) : grant.access;
-  const { sandbox, approvalPolicy } = policyOf(saved) ?? {};
-  const policy: ExecutionPolicy = { ...grant.parentPolicy };
-  if (sandbox) policy.sandbox = stricter(SANDBOX_MODES, sandbox, policy.sandbox);
-  if (approvalPolicy) policy.approvalPolicy = stricter(APPROVAL_POLICIES, approvalPolicy, policy.approvalPolicy);
-  return {
-    launch: { ...legacyLaunchFor(access), access },
-    ...(Object.keys(policy).length && { policy }),
-  };
+  const access = lowerFiveLevel(grant.access, agentAccess(saved, projectPath));
+  const policy = strictestPolicy(grant.parentPolicy, policyOf(saved));
+  return { launch: { ...legacyLaunchFor(access), access }, ...(policy && { policy }) };
 }
 
-async function forgetHelperGrant(helperId: string): Promise<void> {
+/**
+ * A write that failed left the older file, which can say more than is granted
+ * now. Removing it needs no space, and costs only that a helper woken after a
+ * restart gets Ask first until it next starts under a running orchestrator.
+ */
+async function writeGrants(change: (current: StoredGrants) => StoredGrants, helperId: string): Promise<void> {
   try {
-    await store.update((current) => {
-      if (!(helperId in current.helpers)) return current;
-      const { [helperId]: _gone, ...helpers } = current.helpers;
-      return { version: 1, helpers };
-    });
+    await store.update(change);
   } catch (err) {
-    // telemetry-exempt: logged; the record names another orchestrator, so this start doesn't use it.
-    logFailure('core:orchestration', 'Could not forget a helper\'s old granted level', err, { agentId: helperId });
-  }
-}
-
-/** Saves what a running orchestrator started a helper with. A failed save only costs the next resume, so the start goes on. */
-export async function saveHelperGrant(helperId: string, grant: HelperGrant): Promise<void> {
-  try {
-    await store.update((current) => (JSON.stringify(current.helpers[helperId]) === JSON.stringify(grant)
-      ? current
-      : { version: 1, helpers: { ...current.helpers, [helperId]: grant } }));
-  } catch (err) {
-    // telemetry-exempt: logged; without the record the helper resumes at Ask first, never higher.
+    // telemetry-exempt: logged; the start goes on.
     logFailure('core:orchestration', 'Could not save a helper\'s granted level', err, { agentId: helperId });
+    try {
+      await fs.promises.rm(path.join(app.getPath('userData'), 'helper-granted-levels.json'), { force: true });
+    } catch (removeError) {
+      // telemetry-exempt: logged; this run still holds the new value in memory.
+      logFailure('core:orchestration', 'Could not remove the out-of-date helper levels', removeError, { agentId: helperId });
+    }
   }
+}
+
+function forgetHelperGrant(helperId: string): Promise<void> {
+  return writeGrants((current) => {
+    if (!(helperId in current.helpers)) return current;
+    const { [helperId]: _gone, ...helpers } = current.helpers;
+    return { version: 1, helpers };
+  }, helperId);
+}
+
+/** Records what a running orchestrator started a helper with, never above that orchestrator's saved level. */
+export function saveHelperGrant(helperId: string, { parentSaved, access, ...from }: HelperGrant): Promise<void> {
+  const grant: StoredGrant = { ...from, access: lowerFiveLevel(access, parentSaved) };
+  // Always a new object, so a write that failed earlier is tried again.
+  return writeGrants((current) => ({ version: 1, helpers: { ...current.helpers, [helperId]: grant } }), helperId);
 }

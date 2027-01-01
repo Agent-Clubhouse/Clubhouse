@@ -543,7 +543,7 @@ export async function resolveHelperLaunchSettings(
   options: {
     helperProvider?: string;
     /** Given the saved orchestrator and what it runs with now, what its level counts as. */
-    countsAs?: (saved: DurableAgentConfig, running: LaunchAccess | undefined) => LaunchAccess | undefined;
+    countsAs?: (saved: DurableAgentConfig, running: LaunchAccess | undefined) => LaunchAccess | undefined | Promise<LaunchAccess | undefined>;
   } = {},
 ): Promise<HelperAccessResolution> {
   const agent = await agentConfig.getDurableConfig(projectPath, orchestratorId);
@@ -552,7 +552,7 @@ export async function resolveHelperLaunchSettings(
   const registration = isLiveIn(projectPath, orchestratorId) ? agentRegistry.get(orchestratorId) : undefined;
   const helperProvider = options.helperProvider ?? registration?.orchestrator ?? agent.orchestrator;
   const running = registration?.launchAccess;
-  return resolveHelperAccess(options.countsAs ? options.countsAs(agent, running) : running, policy.access, helperProvider);
+  return resolveHelperAccess(options.countsAs ? await options.countsAs(agent, running) : running, policy.access, helperProvider);
 }
 
 async function countLiveHelpers(projectPath: string): Promise<number> {

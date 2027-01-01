@@ -76,7 +76,11 @@ Smart routing balances use of your plans, not cost.
 
 A helper never gets more access than its orchestrator has right now. Under an orchestrator at **Plan**, a helper starts at Plan too.
 
-A helper woken or resumed while its orchestrator isn't running comes back at the level it last started at while that orchestrator was running. Lowering the helper's **Access**, or the orchestrator's, still applies at the helper's next start. Raising it again applies at once up to that level. Anything higher applies once the helper starts while the orchestrator is running. A level picked from the chat level menu lasts for that run. A helper with no earlier start to go by gets at most **Ask first**.
+A helper woken or resumed while its orchestrator isn't running comes back at the level it last started at while that orchestrator was running, and never above the **Access** saved for the orchestrator then or now. A level picked from the chat level menu lasts for that run, so raising an orchestrator that way doesn't raise what its helpers wake at once it sleeps.
+
+Lowering the helper's **Access**, or the orchestrator's **Access**, sandbox or approval policy, still applies at the helper's next start, and raising **Access** again applies at once up to the earlier level. Anything higher applies once the helper starts while the orchestrator is running. Loosening the helper's own sandbox or approval policy applies at its next start, within what the orchestrator allowed.
+
+If a sleeping orchestrator is itself a helper, the limits of the orchestrators above it apply too. While its orchestrator isn't running, a helper with no earlier start to go by, or with a gap anywhere in that chain, gets at most **Ask first**.
 
 When an orchestrator asks for a level above its own, the start is refused and both levels are given. A level from **Defaults for new helpers** is lowered to fit instead, since you chose it. A helper's level is also lowered to one its CLI can start at.
 

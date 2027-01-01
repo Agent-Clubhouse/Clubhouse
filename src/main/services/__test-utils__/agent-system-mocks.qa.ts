@@ -159,9 +159,13 @@ vi.mock('../clubhouse-mcp/injection', () => ({
 
 // The project's free-agent permission mode: skip-all, the shipped default.
 export const mockGetPermissionMode = vi.fn((..._args: unknown[]): FreeAgentPermissionMode => 'skip-all');
-vi.mock('../free-agent-settings', () => ({
-  getPermissionMode: (...args: unknown[]) => mockGetPermissionMode(...args),
-}));
+vi.mock('../free-agent-settings', async () => {
+  const { savedAccess } = await import('../../../shared/agent-access');
+  return {
+    getPermissionMode: (...args: unknown[]) => mockGetPermissionMode(...args),
+    agentAccess: (record: Parameters<typeof savedAccess>[0], projectPath?: string) => savedAccess(record, mockGetPermissionMode(projectPath)),
+  };
+});
 
 export { mockSetMcpCaller, dispatcherOn, mockTryStartChatAgent, mockCancelChatStart, mockManagedProviderStartGuard };
 
