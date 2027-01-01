@@ -1,5 +1,3 @@
-import * as fs from 'fs';
-import * as path from 'path';
 import { describe, expect, it } from 'vitest';
 import { AGY_GROUP_QUOTA_WINDOWS, AGY_QUOTA_AS_OF } from './__fixtures__/antigravity-group-quota';
 import {
@@ -32,6 +30,7 @@ import {
   poolQuota,
   quotaPools,
 } from './helper-routing';
+import { BUILTIN_TEXT } from '../main/services/managed-agents/builtin-text/index';
 
 const routing: HelperRouting = {
   mode: 'preset', balanced: false, decidedAt: '2026-11-01T00:00:00.000Z', policyVersion: 1, fallback: 'none', context: { status: 'none' },
@@ -127,7 +126,7 @@ describe('helper routing', () => {
 
   it('the built-in Orchestrator block makes no claims of cost or preference', () => {
     // Keep the Auto default, user-request exceptions and fallback in the shipped instructions.
-    const text = fs.readFileSync(path.join(__dirname, '../main/services/managed-agents/builtin-text/orchestrator.md'), 'utf8');
+    const text = BUILTIN_TEXT['orchestrator.md'];
     expect(text).toContain('When Smart routing is on, default to `provider: "auto"` with a `difficulty`');
     expect(text).toContain('only when the user asked for it, or for a deliberate user-requested case such as a security review');
     expect(text).toContain('The task needing it alone is not a reason.');
