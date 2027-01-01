@@ -516,12 +516,25 @@ describe('annex-tls', () => {
       /** A TLS server that records every byte of application data it receives after the handshake. */
       async function tlsServer(credentials: { cert: string; key: string }) {
         const received: Buffer[] = [];
+        let openRaw = 0;
+        let openTls = 0;
+        let seenConnection = false;
+        let markClosed!: () => void;
+        const closed = new Promise<void>((resolve) => { markClosed = resolve; });
+        const maybeDone = () => { if (seenConnection && openRaw === 0 && openTls === 0) markClosed(); };
         const server = tls.createServer({ ...credentials, requestCert: true, rejectUnauthorized: false }, (socket) => {
+          openTls++;
           socket.on('data', (chunk) => received.push(chunk));
           socket.on('error', () => { /* the client closes at once */ });
+          socket.once('close', () => { openTls--; maybeDone(); });
+        });
+        server.on('connection', (raw) => {
+          seenConnection = true;
+          openRaw++;
+          raw.once('close', () => { openRaw--; maybeDone(); });
         });
         await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
-        return { port: (server.address() as net.AddressInfo).port, received, close: () => new Promise<void>((r) => server.close(() => r())) };
+        return { port: (server.address() as net.AddressInfo).port, received, closed, close: () => new Promise<void>((r) => server.close(() => r())) };
       }
 
       /** A byte-transparent TCP forward on loopback, like one a person runs themselves. */
@@ -549,7 +562,7 @@ describe('annex-tls', () => {
         const server = await tlsServer({ cert: satellite.certPem, key: satellite.keyPem });
         try {
           await expect(verifyPinnedEndpoint('127.0.0.1', server.port, pinnedFor(satellite.certPem), 5_000)).resolves.toBeUndefined();
-          await new Promise((r) => setTimeout(r, 50));
+          await server.closed;
           expect(Buffer.concat(server.received).length).toBe(0);
         } finally { await server.close(); }
       }, 30_000);
@@ -560,7 +573,7 @@ describe('annex-tls', () => {
         const server = await tlsServer(certificateFor('another computer'));
         try {
           await expect(verifyPinnedEndpoint('127.0.0.1', server.port, pinnedFor(pinned.certPem), 5_000)).rejects.toMatchObject({ code: expect.any(String) });
-          await new Promise((r) => setTimeout(r, 50));
+          await server.closed;
           expect(Buffer.concat(server.received).length).toBe(0);
         } finally { await server.close(); }
       }, 30_000);
