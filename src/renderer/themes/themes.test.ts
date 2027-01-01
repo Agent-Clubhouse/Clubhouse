@@ -164,7 +164,7 @@ describe('theme registry', () => {
         const colors = THEMES[id].colors;
         for (const key of requiredColorKeys) {
           expect(colors).toHaveProperty(key);
-          expect((colors as any)[key]).toMatch(/^#[0-9a-fA-F]{6}$/);
+          expect((colors as unknown as Record<string, string>)[key]).toMatch(/^#[0-9a-fA-F]{6}$/);
         }
       });
     }
@@ -182,7 +182,7 @@ describe('theme registry', () => {
         const hljs = THEMES[id].hljs;
         for (const key of requiredHljsKeys) {
           expect(hljs).toHaveProperty(key);
-          expect((hljs as any)[key]).toMatch(/^#[0-9a-fA-F]{6}$/);
+          expect((hljs as unknown as Record<string, string>)[key]).toMatch(/^#[0-9a-fA-F]{6}$/);
         }
       });
     }
@@ -203,7 +203,7 @@ describe('theme registry', () => {
         for (const key of requiredTerminalKeys) {
           expect(terminal).toHaveProperty(key);
           // Terminal colors can include alpha (e.g. selectionBackground: '#585b7066')
-          expect((terminal as any)[key]).toMatch(/^#[0-9a-fA-F]{6,8}$/);
+          expect((terminal as unknown as Record<string, string>)[key]).toMatch(/^#[0-9a-fA-F]{6,8}$/);
         }
       });
     }
@@ -388,6 +388,25 @@ describe('Workshop pack themes (#2753)', () => {
       });
     });
   }
+});
+
+// Skydive's audit: Aurora's muted text was unreadable over the green part of its gradient. The app
+// writes real text in every one of these colors, so each meets 4.5:1 wherever it can sit.
+describe('Aurora text over its whole gradient', () => {
+  const { colors, gradients } = THEMES.aurora;
+  const stops = gradientStops(gradients?.background);
+  const layout = [...stops, ...gradientBackdrops(gradients?.background, colors.base), colors.base, colors.mantle, colors.crust, colors.surface0, colors.surface1];
+  it.each(['text', 'subtext1', 'subtext0', 'overlay1', 'overlay0', 'link', 'accent', 'warning', 'error', 'success', 'info'] as const)('%s reads at 4.5:1 on every stop, between stops, and on cards and selected rows', (key) => {
+    expect(stops).toHaveLength(5);
+    const worst = Math.min(...layout.map((bg) => contrastRatio(colors[key]!, bg)));
+    expect(worst).toBeGreaterThanOrEqual(4.5);
+  });
+  it('keeps the muted steps apart', () => {
+    const on = (key: 'overlay0' | 'overlay1' | 'subtext0' | 'subtext1') => contrastRatio(colors[key]!, colors.base);
+    expect(on('overlay0')).toBeLessThan(on('overlay1'));
+    expect(on('overlay1')).toBeLessThan(on('subtext0'));
+    expect(on('subtext0')).toBeLessThan(on('subtext1'));
+  });
 });
 
 describe('chat emphasis', () => {

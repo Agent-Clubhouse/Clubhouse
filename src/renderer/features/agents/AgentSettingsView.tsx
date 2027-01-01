@@ -9,6 +9,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { isRemoteAgentId, isRemoteProjectId } from '../../stores/remoteProjectStore';
 import { AgentActionsPage } from '../actions/AgentActionsPage';
 import { ManagedBuilder, PreviewPane } from '../managed/ManagedBuilder';
+import { RemoteMcpServers } from '../remote-mcp/RemoteMcpServers';
 import { ManagedHelperTemplateField } from '../managed/ManagedAgentSettingsFields';
 import { AgentConfigRecoveryNotice } from './AgentConfigRecoveryNotice';
 import { AgentGrantsSettings } from './AgentGrantsSettings';
@@ -129,9 +130,10 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
 
   // ── Page content ───────────────────────────────────────────────
 
-  const sub = pageSubtitles({ agentName: agent.name, isRunning });
-  // Instructions, Skills and MCP servers exist only for a managed agent, where the
+  const sub = pageSubtitles({ agentName: agent.name, isRunning, isManaged: isManagedAgent });
+  // Instructions, Skills and the shared MCP servers exist only for a managed agent, where the
   // builder holds them; a plain agent's files are edited outside Clubhouse (#3979).
+  // Remote servers belong to one agent, managed or not.
   const builder = isManagedAgent && builderTarget
     ? (builderTarget.kind === 'agent' ? { ...builderTarget, agent: { ...builderTarget.agent, providerId: cli.id } } : builderTarget)
     : null;
@@ -147,7 +149,12 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
         </section>
       </div>
     ),
-    mcp: builder && <ManagedBuilder target={builder} tab="mcp" />,
+    mcp: (
+      <>
+        {builder && <ManagedBuilder target={builder} tab="mcp" />}
+        <RemoteMcpServers agentId={agent.id} agentName={agent.name} />
+      </>
+    ),
     settings: managedSettings,
     grants: grantsSettings,
     helpers: helpersSettings,

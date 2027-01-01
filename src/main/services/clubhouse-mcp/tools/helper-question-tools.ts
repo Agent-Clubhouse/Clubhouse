@@ -396,10 +396,11 @@ async function answerHelperQuestion(agentId: string, args: Record<string, unknow
       : `Passed ${entry.helperName}'s question to the user: it is in ${entry.helperName}'s chat. The Dispatcher is off, so tell them yourself (notify_user) that it is waiting.`);
   }
 
-  // Spoken words never answer for the person: a turn that only voice started passes the question on instead.
-  if (startedOnlyByVoice(agentId)) {
+  // Spoken words, and Clubhouse's own notices such as a remote service's activity, never answer for the person:
+  // a turn only they started passes the question on instead.
+  if (startedOnlyByVoiceOrNotice(agentId)) {
     throw new QuestionToolError(
-      `This turn came from voice, and spoken requests don't answer helper questions. Call answer_helper_question with escalate: true so the user answers ${entry.helperName} in Clubhouse.`,
+      `This turn came from voice or an automatic notice, and neither answers helper questions. Call answer_helper_question with escalate: true so the user answers ${entry.helperName} in Clubhouse.`,
     );
   }
 
@@ -444,10 +445,10 @@ async function tellPersonThroughDispatcher(entry: RoutedQuestionRecord, ownerNam
   }
 }
 
-/** Every message the parent's running turn carries came from voice. */
-function startedOnlyByVoice(agentId: string): boolean {
+/** Every message the parent's running turn carries came from voice or from Clubhouse itself. */
+function startedOnlyByVoiceOrNotice(agentId: string): boolean {
   const sources = getAgentRuntime(agentId)?.getCurrentTurnSources?.();
-  return !!sources && sources.size > 0 && [...sources].every((source) => source === 'voice');
+  return !!sources && sources.size > 0 && [...sources].every((source) => source === 'voice' || source === 'system');
 }
 
 async function ownerNameOf(agentId: string): Promise<string | undefined> {

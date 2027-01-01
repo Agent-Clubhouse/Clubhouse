@@ -80,10 +80,11 @@ function PermissionRows({ permissions, added = [], notIn }: { permissions: strin
   return sortPermissionsByRisk(permissions).map((perm) => {
     const level = PERMISSION_RISK_LEVELS[perm as PluginPermission] ?? 'safe';
     return (
-      <div key={perm} className="flex items-center gap-3 h-[30px] border-t border-surface-0">
-        <span className={`w-[190px] flex-none truncate font-mono ${textRole.control}`}>{perm}</span>
-        <span className={`flex-1 min-w-0 truncate ${textRole.help}`}>
-          {(PERMISSION_DESCRIPTIONS[perm as PluginPermission] || 'Unknown permission').replace(/ \([^)]*\)$/, '')}
+      <div key={perm} data-testid={`permission-row-${perm}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 min-h-[30px] py-1.5 border-t border-surface-0">
+        <span className={`w-[190px] max-w-full flex-none break-words font-mono ${textRole.control}`}>{perm}</span>
+        {/* Never cut short: this is what the person agrees to before an install. */}
+        <span className={`flex-1 min-w-[180px] break-words ${textRole.help}`}>
+          {PERMISSION_DESCRIPTIONS[perm as PluginPermission] || 'Unknown permission'}
         </span>
         {added.includes(perm) && <span className={`flex-none ${textRole.compact} text-ctp-warning`}>Not in {notIn}</span>}
         <span className={`flex-none ${textRole.compact} ${RISK_TEXT[level]}`}>{RISK_WORDS[level]}</span>
@@ -233,6 +234,7 @@ function useInstalls(accept: typeof acceptPermissions, onInstalled: () => unknow
       }
       show(result.success ? {} : { error: result.error || 'Install failed' });
     } catch (err: unknown) {
+      // telemetry-exempt: the plugin's row shows why its install failed.
       show({ error: err instanceof Error ? err.message : 'Install failed' });
     }
   };
@@ -318,9 +320,10 @@ function LocalPluginMarketplaceDialog({ onClose, hostSelector }: { onClose: () =
             setBetaPlugins(betaMap);
           }
         } catch {
-          // Custom marketplaces are non-critical
+          // telemetry-exempt: custom marketplaces are non-critical
         }
       } catch (err: unknown) {
+        // telemetry-exempt: the dialog shows why the registry couldn't be read.
         if (cancelled) return;
         setError(err instanceof Error ? err.message : 'Failed to fetch registry');
       } finally {

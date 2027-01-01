@@ -662,9 +662,10 @@ describe('answer_helper_question', () => {
     expect(again.isError).toBe(true);
   });
 
-  it('won\'t answer in a turn only spoken words started, but still passes the question on', async () => {
+  // 'system' is how a remote service's activity reaches an agent.
+  it.each([[['voice']], [['system']], [['voice', 'system']]])('won\'t answer in a turn only %j started, but still passes the question on', async (sources) => {
     const id = await ask(helper, 'q1', [BRANCH], orch);
-    orch.turnSources = ['voice'];
+    orch.turnSources = sources;
     const refused = await callTool('orch', 'answer_helper_question', { requestId: id, answer: 'main' });
     expect(refused.isError).toBe(true);
     expect(refused.content[0].text).toContain('escalate: true');
@@ -674,7 +675,7 @@ describe('answer_helper_question', () => {
     expect(helper.escalated).toHaveLength(1);
   });
 
-  it.each([[['voice', 'user']], [['mcp']], [[]]])('answers when the turn carries %j', async (sources) => {
+  it.each([[['voice', 'user']], [['system', 'user']], [['mcp']], [[]]])('answers when the turn carries %j', async (sources) => {
     const id = await ask(helper, 'q1', [BRANCH], orch);
     orch.turnSources = sources;
     const result = await callTool('orch', 'answer_helper_question', { requestId: id, answer: 'main' });

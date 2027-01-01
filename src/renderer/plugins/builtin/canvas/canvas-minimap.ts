@@ -30,6 +30,14 @@ export const MINIMAP_WORLD_PADDING_FACTOR = 1.5;
 export const MINIMAP_WIDTH = 200;
 export const MINIMAP_HEIGHT = 140;
 
+/** On a canvas smaller than this the minimap would cover a third of it, so it starts as a button. */
+export const MINIMAP_COMPACT_WIDTH = 640;
+export const MINIMAP_COMPACT_HEIGHT = 360;
+
+export function minimapStartsCollapsed(container: Size): boolean {
+  return container.width > 0 && (container.width < MINIMAP_COMPACT_WIDTH || (container.height > 0 && container.height < MINIMAP_COMPACT_HEIGHT));
+}
+
 /** Milliseconds before the minimap auto-hides on initial canvas load. */
 export const MINIMAP_INITIAL_HIDE_DELAY = 3000;
 

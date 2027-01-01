@@ -23,8 +23,7 @@ import {
   SettingsSelectField,
   settingsError,
   settingsHelp,
-  settingsInput,
-} from './SettingsLayout';
+  settingsInput, settingsPageWidth } from './SettingsLayout';
 import { remoteSurfaceReason } from './remoteCapabilityReasons';
 
 export function RemoteProjectSettingsView({
@@ -242,8 +241,8 @@ function RemoteProjectGeneralView({
   };
 
   return (
-    <div className={`h-full overflow-y-auto bg-ctp-base ${textRole.body}`} data-testid="remote-project-general-settings">
-      <div className="px-10 pt-7 pb-4 max-w-[720px]">
+    <div className={`@container h-full overflow-y-auto bg-ctp-base ${textRole.body}`} data-testid="remote-project-general-settings">
+      <div className={`${settingsPageWidth} pt-7 pb-4`}>
         <div className="flex items-start gap-3 mb-1.5">
           <div className="flex-1 min-w-0">
             <h2 className={textRole.pageTitle}>{projectLabel}</h2>

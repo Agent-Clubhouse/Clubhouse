@@ -116,7 +116,7 @@ test('Settings > Dispatcher: identity, behavior, connected agents, and Forget ev
   const page = w.locator('[data-testid="dispatcher-settings"]');
   // Voice shows whenever the Dispatcher is on. Since v1.0 an unset voice flag means on,
   // so with no OPENAI_API_KEY the section says the key is missing.
-  await expect(page.getByRole('heading', { level: 3 })).toHaveText(['Identity', 'Voice', 'Behavior', 'Connected agents', 'Scribe', 'Reset']);
+  await expect(page.getByRole('heading', { level: 3 })).toHaveText(['Identity', 'Voice', 'Behavior', 'Connected agents', 'Scribe', 'Remote servers', 'Reset']);
   const voiceSwitch = page.getByRole('switch', { name: 'Voice', exact: true });
   await expect(voiceSwitch).toBeChecked();
   await expect(page.locator('[data-testid="voice-unavailable"]')).toHaveAttribute('data-reason', 'no_key');
@@ -125,7 +125,7 @@ test('Settings > Dispatcher: identity, behavior, connected agents, and Forget ev
   await expect.poll(() => w.evaluate(() => window.clubhouse.app.getExperimentalSettings().then((s) => s.voiceDispatcher))).toBe(false);
   await expect(voiceSwitch).not.toBeChecked();
   await expect(page.locator('[data-testid="voice-unavailable"]')).toHaveCount(0);
-  await expect(page.getByRole('heading', { level: 3 })).toHaveText(['Identity', 'Voice', 'Behavior', 'Connected agents', 'Scribe', 'Reset']);
+  await expect(page.getByRole('heading', { level: 3 })).toHaveText(['Identity', 'Voice', 'Behavior', 'Connected agents', 'Scribe', 'Remote servers', 'Reset']);
   for (const gone of ['#dispatcher-cli', '#dispatcher-context', '#dispatcher-access', '#dispatcher-runtime']) {
     await expect(page.locator(gone)).toHaveCount(0);
   }

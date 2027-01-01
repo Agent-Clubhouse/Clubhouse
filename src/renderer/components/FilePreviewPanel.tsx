@@ -39,7 +39,7 @@ export function FilePreviewPanel({ popout, close, children }: Props) {
   const [preferred, setPreferred] = useState(savedWidth);
   const railWidth = useContext(FilePreviewRailWidth);
   const rightEdge = viewport - railWidth;
-  const sidebar = useChromeStore(s => s.sidebarCollapsed ? 0 : s.sidebarWidth);
+  const sidebar = useChromeStore(s => s.sidebarCollapsed || s.narrowWindow ? 0 : s.sidebarWidth);
   // Reserve a 320px conversation, plus any sidebar and rail in the main window.
   const available = rightEdge - 320 - (popout ? 0 : sidebar + 5);
   const drawer = viewport < 900 || available < MIN_WIDTH;

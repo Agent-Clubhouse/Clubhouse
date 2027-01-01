@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { PluginMarketplaceDialog } from './PluginMarketplaceDialog';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { _resetAcceptedPermissions, acceptPermissions } from '../../plugins/accepted-permissions';
+import { PERMISSION_DESCRIPTIONS } from '../../../shared/plugin-types';
 import { DEPRECATED_PLUGIN_API_VERSIONS, type MarketplaceFetchResult } from '../../../shared/marketplace-types';
 
 // Isolate marketplace flows from unrelated widget/chat activation imports; real refreshCommunityPlugins still runs.
@@ -677,4 +678,20 @@ describe('selected-host marketplace from the real dialog entry', () => {
     expect(window.clubhouse.annexClient.marketplaceSubmit).toHaveBeenCalledTimes(2);
   });
 
+});
+
+describe('permission text before an install', () => {
+  it('shows the whole free agent mode permission, on wrapping lines', async () => {
+    const [plugin] = sampleResult.registry.plugins;
+    const release = plugin.releases[plugin.latest];
+    window.clubhouse.marketplace.fetchRegistry = vi.fn(async () => ({ ...sampleResult, registry: { ...sampleResult.registry,
+      plugins: [{ ...plugin, releases: { [plugin.latest]: { ...release, permissions: ['agents.free-agent-mode'] } } }] } }));
+    render(<PluginMarketplaceDialog onClose={() => {}} />);
+    const card = await screen.findByTestId(`marketplace-plugin-${plugin.id}`);
+    if (!within(card).queryByTestId('permission-row-agents.free-agent-mode')) fireEvent.click(within(card).getByRole('button', { name: /permission/i }));
+    const row = within(card).getByTestId('permission-row-agents.free-agent-mode');
+    expect(row).toHaveTextContent(PERMISSION_DESCRIPTIONS['agents.free-agent-mode']);
+    expect(row).toHaveTextContent('Start agents above Ask first, at Auto-accept edits, Auto or Full access');
+    for (const el of [row, ...row.querySelectorAll('*')]) expect(el.className).not.toMatch(/\btruncate\b|line-clamp|(^| )h-\[/);
+  });
 });

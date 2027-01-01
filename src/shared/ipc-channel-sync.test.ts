@@ -174,6 +174,8 @@ const MAIN_TO_RENDERER_ONLY_CHANNELS = new Set([
   'IPC.ACTIONS.CHANGED',
   // Scribe starts, ends and notes are broadcast main→renderer from services/scribe and scribe-tools.ts.
   'IPC.SCRIBE.CHANGED',
+  // Remote MCP server status is broadcast main→renderer from services/remote-mcp.
+  'IPC.REMOTE_MCP.CHANGED',
 ]);
 
 /**

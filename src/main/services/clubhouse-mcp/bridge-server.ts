@@ -14,6 +14,7 @@ import { getAgentNonce, agentRegistry } from '../agent-registry';
 import { getScopedToolList, forgetAgentToolList, callTool, parseToolName, buildToolKey, isGlobalTool, refusalReasonOf, agentsWiredTo } from './tool-registry';
 import { bindingManager } from './binding-manager';
 import { onOrchestrationGateChange } from './orchestration-gate';
+import { onRemoteToolsChange } from '../remote-mcp/tool-source';
 import { emitAgentMcpConnected } from './connection-events';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { nonceMatches } from '../../util/nonce-match';
@@ -493,6 +494,8 @@ export function start(beforeStart?: () => Promise<void>): Promise<number> {
     subscriptions.push(bindingManager.onChange((agentId) => notifyToolsChanged(agentId)));
     // Turning orchestration on or off adds or removes the orchestration tools (#2228).
     subscriptions.push(onOrchestrationGateChange(notifyToolsChanged));
+    // Signing in to a remote server, or out of it, changes that agent's list.
+    subscriptions.push(onRemoteToolsChange(notifyToolsChanged));
     // A new nonce or an untracked agent invalidates its sessions, and wakes or
     // sleeps it as a wire target: the agents wired to it have a new tool list (#2564).
     subscriptions.push(agentRegistry.onAuthChange((agentId) => {

@@ -7,10 +7,10 @@ export function ActionLineContent({ name, enabled, description, lastRun }: { nam
   return <>
     <div className="flex items-center gap-2">
       {lastRun && <OutcomeDot outcome={lastRun.outcome} />}
-      <span className="text-[13px] text-ctp-text truncate group-hover:underline">{name}</span>
+      <span className="min-w-0 text-[13px] text-ctp-text break-words group-hover:underline">{name}</span>
       {!enabled && <span className="text-xs text-ctp-overlay1">Off</span>}
     </div>
-    <div className="text-xs text-ctp-overlay1 truncate">{description}</div>
+    <div className="text-xs text-ctp-overlay1 break-words">{description}</div>
     {lastRun && <div className="text-xs text-ctp-overlay1">Last recorded: {outcomeWords(lastRun.outcome)}{lastRun.startedAt === undefined ? ' · run time not shared' : ` · ${formatWhen(lastRun.startedAt)}`}</div>}
   </>;
 }

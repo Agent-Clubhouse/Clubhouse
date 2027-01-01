@@ -139,6 +139,15 @@ export interface ChromeState {
   setNewAgentBusy: (busy: boolean, known?: { projectIds: string[]; agentIds: string[] }) => void;
   sidebarWidth: number;
   sidebarCollapsed: boolean;
+  /**
+   * The window is too narrow for a sidebar beside the content. The sidebar then
+   * starts hidden and opens over the content; `sidebarCollapsed` keeps the
+   * person's own choice for when the window is wide again. Neither is saved.
+   */
+  narrowWindow: boolean;
+  narrowSidebarOpen: boolean;
+  setNarrowWindow: (narrow: boolean) => void;
+  closeNarrowSidebar: () => void;
   /** The project selected most recently, restored when nothing is selected (spec §5.2). */
   lastProjectId: string | null;
   localDispatcherOpen: boolean;
@@ -238,6 +247,13 @@ const numberRecord = (value: unknown): Record<string, number> => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   return Object.fromEntries(Object.entries(value).filter((e): e is [string, number] => typeof e[1] === 'number' && Number.isFinite(e[1])));
 };
+
+/** Below this window width the sidebar opens over the content instead of beside it. */
+export const NARROW_WINDOW_PX = 720;
+
+/** Whether the sidebar is out of sight now, by choice or because the window is narrow. */
+export const sidebarHidden = (s: Pick<ChromeState, 'sidebarCollapsed' | 'narrowWindow' | 'narrowSidebarOpen'>): boolean =>
+  (s.narrowWindow ? !s.narrowSidebarOpen : s.sidebarCollapsed);
 
 export const foldKey = (projectId: string, fold: ProjectFold) => `${projectId}:${fold}`;
 
@@ -402,7 +418,14 @@ export const useChromeStore = create<ChromeState>((set, get) => {
     },
     setLastProjectId: (projectId) => saveChanged({ lastProjectId: projectId }),
 
-    toggleSidebar: () => save({ sidebarCollapsed: !get().sidebarCollapsed }),
+    toggleSidebar: () => {
+      if (get().narrowWindow) set({ narrowSidebarOpen: !get().narrowSidebarOpen });
+      else save({ sidebarCollapsed: !get().sidebarCollapsed });
+    },
+    narrowWindow: false,
+    narrowSidebarOpen: false,
+    setNarrowWindow: (narrowWindow) => { if (get().narrowWindow !== narrowWindow) set({ narrowWindow, narrowSidebarOpen: false }); },
+    closeNarrowSidebar: () => { if (get().narrowSidebarOpen) set({ narrowSidebarOpen: false }); },
 
     togglePinned: (projectId) => projectOp({ type: 'setPinned', projectId, pinned: !get().pinnedProjectIds.includes(projectId) }),
 

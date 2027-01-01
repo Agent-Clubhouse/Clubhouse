@@ -101,6 +101,22 @@ describe('agent panel Files host', () => {
     expect(editor).toHaveAttribute('data-column', '1');
   });
 
+  it('shows the tree or the file, never both squeezed, in a narrow panel', async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(300);
+    render(<AgentPanelShell scope={scope}><textarea aria-label="Draft" /></AgentPanelShell>);
+    act(() => { useAgentPanelStore.getState().toggle(scope, 'files'); useAgentPanelStore.getState().openFile(scope, 'src/a.ts'); });
+    await screen.findByTestId('shared-editor');
+    const tree = screen.getByTestId('files-tree-pane');
+    const content = screen.getByTestId('files-content-pane');
+    expect(tree).not.toBeVisible();
+    expect(content).toBeVisible();
+    fireEvent.click(screen.getByTestId('files-tree-toggle'));
+    expect(tree).toBeVisible();
+    expect(content).not.toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to file' }));
+    expect(content).toBeVisible();
+  });
+
   it('rejects chip navigation outside the active agent scope and preserves hidden panel state', () => {
     useProjectStore.setState({ activeProjectId: 'project' });
     useAgentPanelStore.setState({ activeScope: scope });

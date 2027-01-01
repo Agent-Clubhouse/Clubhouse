@@ -56,6 +56,36 @@ export function savePanelLayout(layout: GroupProjectPanelLayoutState): void {
   } catch { /* ignore */ }
 }
 
+/* ---------- Adapting to the space ---------- */
+
+/** Narrower than this, the board shows one pane at a time: topics, messages, then the message. */
+export const BOARD_LIST_DETAIL_BELOW = 560;
+/** Narrower than this, the messages take the preview's space until one is open. */
+export const BOARD_MEDIUM_BELOW = 860;
+/** What the open message keeps, however wide the columns were dragged. */
+export const BOARD_DETAIL_MIN = 260;
+
+export interface BoardColumns {
+  mode: 'narrow' | 'medium' | 'wide';
+  topics: number;
+  messages: number;
+}
+
+/** Column widths for `available` pixels (0: not measured, so the saved widths as they are). A width the person set is kept while it fits. */
+export function boardColumns(available: number, layout: Pick<GroupProjectPanelLayoutState, 'topicsWidth' | 'topicsCollapsed' | 'messagesWidth' | 'messagesCollapsed'>): BoardColumns {
+  const { topicsWidth, messagesWidth } = layout;
+  if (available <= 0) return { mode: 'wide', topics: topicsWidth, messages: messagesWidth };
+  if (available < BOARD_LIST_DETAIL_BELOW) return { mode: 'narrow', topics: available, messages: available };
+  const mode = available < BOARD_MEDIUM_BELOW ? 'medium' : 'wide';
+  const fit = (n: number, min: number, max: number) => Math.round(Math.max(min, Math.min(n, max)));
+  // Untouched columns grow with the board, so senders and previews aren't cut short beside empty space.
+  const wantTopics = topicsWidth === TOPICS_DEFAULT_WIDTH ? fit(available * 0.18, TOPICS_DEFAULT_WIDTH, 200) : topicsWidth;
+  const topics = fit(wantTopics, TOPICS_MIN_WIDTH, available * 0.3);
+  const wantMessages = messagesWidth === MESSAGES_DEFAULT_WIDTH ? fit(available * 0.32, MESSAGES_DEFAULT_WIDTH, 360) : messagesWidth;
+  const left = available - (layout.topicsCollapsed ? PANEL_RAIL_WIDTH : topics) - BOARD_DETAIL_MIN;
+  return { mode, topics, messages: fit(wantMessages, MESSAGES_MIN_WIDTH, Math.max(MESSAGES_MIN_WIDTH, left)) };
+}
+
 /* ---------- Hook ---------- */
 
 export function useGroupProjectPanelLayout() {
@@ -70,10 +100,11 @@ export function useGroupProjectPanelLayout() {
     };
   }, [layout]);
 
-  const resizeTopics = useCallback((delta: number) => {
+  /** `from`: the width on screen, when it isn't the saved one. */
+  const resizeTopics = useCallback((delta: number, from?: number) => {
     setLayout((l) => ({
       ...l,
-      topicsWidth: Math.min(TOPICS_MAX_WIDTH, Math.max(TOPICS_MIN_WIDTH, l.topicsWidth + delta)),
+      topicsWidth: Math.min(TOPICS_MAX_WIDTH, Math.max(TOPICS_MIN_WIDTH, (from ?? l.topicsWidth) + delta)),
     }));
   }, []);
 
@@ -81,10 +112,10 @@ export function useGroupProjectPanelLayout() {
     setLayout((l) => ({ ...l, topicsCollapsed: !l.topicsCollapsed }));
   }, []);
 
-  const resizeMessages = useCallback((delta: number) => {
+  const resizeMessages = useCallback((delta: number, from?: number) => {
     setLayout((l) => ({
       ...l,
-      messagesWidth: Math.min(MESSAGES_MAX_WIDTH, Math.max(MESSAGES_MIN_WIDTH, l.messagesWidth + delta)),
+      messagesWidth: Math.min(MESSAGES_MAX_WIDTH, Math.max(MESSAGES_MIN_WIDTH, (from ?? l.messagesWidth) + delta)),
     }));
   }, []);
 
@@ -105,6 +136,8 @@ export function useGroupProjectPanelLayout() {
 
 interface GroupProjectPanelSidebarProps {
   width: number;
+  /** Takes the rest of the row instead of `width`, with nothing beside it to resize against. */
+  fill?: boolean;
   collapsed: boolean;
   onResize: (delta: number) => void;
   onToggleCollapse: () => void;
@@ -117,6 +150,7 @@ interface GroupProjectPanelSidebarProps {
  */
 export function GroupProjectPanelSidebar({
   width,
+  fill = false,
   collapsed,
   onResize,
   onToggleCollapse,
@@ -126,6 +160,14 @@ export function GroupProjectPanelSidebar({
   // #1545: plain wheel scrolling stays in the panel instead of panning the canvas underneath.
   // Ctrl/Cmd+wheel, the canvas zoom, still bubbles so zoom keeps working while hovering the panel.
   const handleWheelContainment = useWheelContainment();
+
+  if (fill) {
+    return (
+      <div className="flex-1 min-w-0 overflow-y-auto" onWheel={handleWheelContainment} data-testid="group-project-panel-sidebar">
+        {children}
+      </div>
+    );
+  }
 
   if (collapsed) {
     return (

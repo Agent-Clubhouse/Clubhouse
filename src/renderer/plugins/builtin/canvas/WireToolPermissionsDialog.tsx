@@ -46,6 +46,8 @@ const TOOL_HINTS: Record<string, string> = {
 
 interface WireToolPermissionsDialogProps {
   binding: McpBindingEntry;
+  /** Exactly whose tools these are, such as "bold-falcon on Studio Mac". Without it, only the target's name shows. */
+  member?: string;
   /** `turnedOn`: what was off when the dialog opened and is on now. */
   onSave: (disabledTools: string[], turnedOn: string[]) => void;
   onClose: () => void;
@@ -58,7 +60,7 @@ export function WireToolPermissionsDialog(props: WireToolPermissionsDialogProps)
     : <WireScopedToolPermissionsDialog {...props} />;
 }
 
-function WireScopedToolPermissionsDialog({ binding, onSave, onClose }: WireToolPermissionsDialogProps) {
+function WireScopedToolPermissionsDialog({ binding, member, onSave, onClose }: WireToolPermissionsDialogProps) {
   const suffixes = TOOL_SUFFIXES[binding.targetKind] || [];
 
   // Initialize from existing disabledTools
@@ -108,7 +110,10 @@ function WireScopedToolPermissionsDialog({ binding, onSave, onClose }: WireToolP
           </>
         }
       >
-        <div className="px-4 pt-3 text-xs text-ctp-overlay1 truncate">{binding.label}</div>
+        <div className="px-4 pt-3 text-xs text-ctp-overlay1 break-words" data-testid="wire-permissions-subject">
+          {member && <div className="text-[13px] text-ctp-text">{member}</div>}
+          <div>{member ? `In ${binding.label}` : binding.label}</div>
+        </div>
         <div className="px-3 py-2 flex gap-1">
           <Button kind="quiet" onClick={handleEnableAll} data-testid="wire-permissions-enable-all">Turn all on</Button>
           <Button kind="quiet" onClick={handleDisableAll} data-testid="wire-permissions-disable-all">Turn all off</Button>

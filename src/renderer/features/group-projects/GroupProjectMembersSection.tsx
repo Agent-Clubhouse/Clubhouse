@@ -217,6 +217,7 @@ function MembersOf({ groupProjectId }: { groupProjectId: string }) {
                         <span className={`${settingsHelp} block`}>{memberDetail(member)}</span>
                       </span>
                       <Button
+                        kind="danger"
                         disabled={busy}
                         aria-label={`${member.kind === 'durable' ? 'Exclude' : 'Remove'} ${member.name}`}
                         onClick={() => void act(() => api.excludeMember(groupProjectId, member.agentId), UNCERTAIN)}
@@ -301,6 +302,7 @@ function RosterMembers({ roster, view, busy, onRemove }: {
                   </span>
                   {id && (
                     <Button
+                      kind="danger"
                       disabled={busy}
                       aria-label={`${member.kind === 'durable' ? 'Exclude' : 'Remove'} ${member.label} on ${member.machineLabel}`}
                       onClick={() => onRemove(id)}

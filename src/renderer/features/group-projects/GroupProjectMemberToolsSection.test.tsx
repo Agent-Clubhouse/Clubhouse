@@ -96,3 +96,32 @@ describe('GroupProjectMemberToolsSection tools off on this computer only', () =>
     useGroupProjectStore.setState({ projects: [] });
   });
 });
+describe('GroupProjectMemberToolsSection names whose tools these are', () => {
+  const remote = { ...member, agentId: 'a9', agentName: 'calm-otter' };
+  const row = (agentId: string, machineLabel: string, thisComputer: boolean) => ({
+    agentId, machine: machineLabel, key: `${agentId}@${machineLabel}`, machineLabel, thisComputer, label: agentId, kind: 'durable', provenance: 'auto',
+  });
+  const subject = async (name: string) => {
+    await act(async () => { render(<GroupProjectMemberToolsSection groupProjectId={GP} />); });
+    fireEvent.click(screen.getByRole('button', { name: `Tools for ${name}` }));
+    return screen.getByTestId('wire-permissions-subject');
+  };
+
+  it('shows the member and its computer from the roster, with the group beneath', async () => {
+    vi.spyOn(window.clubhouse.groupProject, 'getRoster').mockResolvedValue({
+      groupProjectId: GP, status: 'available', source: 'live', hostName: 'Studio Mac', fetchedAt: new Date().toISOString(),
+      members: [row('a1', 'This computer', true), row('a1', 'Laptop', false), row('a9', 'Studio Mac', false)],
+      copies: [], hostInventory: 'complete', truncated: false, copiesCut: false, complete: true,
+    } as never);
+    useMcpBindingStore.setState({ bindings: [member, remote] });
+    const shown = await subject('calm-otter');
+    expect(shown).toHaveTextContent('calm-otter · Studio Mac');
+    expect(shown).toHaveTextContent('In Release');
+  });
+
+  it('says this computer for a binding held here when the roster can not be read', async () => {
+    vi.spyOn(window.clubhouse.groupProject, 'getRoster').mockRejectedValue(new Error('offline'));
+    useMcpBindingStore.setState({ bindings: [member] });
+    expect(await subject('bold-falcon')).toHaveTextContent('bold-falcon · This computer');
+  });
+});

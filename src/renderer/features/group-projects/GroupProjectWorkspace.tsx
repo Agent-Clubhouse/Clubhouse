@@ -173,7 +173,7 @@ function WorkspaceFor({ groupId, section, source, onBack }: GroupProjectWorkspac
             )
             : (
               <div className="h-full overflow-y-auto">
-                <div className="max-w-[720px] px-6 pb-20">
+                <div className="max-w-[1040px] px-6 pb-20">
                   <RefusalsBand project={project} />
                   <SectionBody section={active} project={project} ctx={ctx} onOpenPermissions={() => setActive('permissions')} />
                 </div>

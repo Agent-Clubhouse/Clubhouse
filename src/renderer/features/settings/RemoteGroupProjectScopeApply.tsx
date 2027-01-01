@@ -11,6 +11,7 @@ import { settingsError, settingsHelp } from './SettingsLayout';
 export function RemoteGroupProjectScopeApply({ project, host }: { project: GroupProject; host: string }) {
   const saved = project.scope ?? { level: 'app', reach: 'local' } as GroupProjectScope;
   const [draft, setDraft] = useState<GroupProjectScope>(saved);
+  const [unread, setUnread] = useState(false);
   const [view, setView] = useState<LocalGroupScopeApplyView | null>(null);
   const [review, setReview] = useState<GroupScopeApplyAdmission | null>(null);
   const [lookup, setLookup] = useState<GroupScopeApplyAdmission | null>(null);
@@ -22,10 +23,10 @@ export function RemoteGroupProjectScopeApply({ project, host }: { project: Group
   useEffect(() => {
     const generation = ++epoch.current;
     pending.current = false; submitted.current = false;
-    setDraft(saved); setView(null); setReview(null); setLookup(null); setReceipt(null); setError(null); setBusy(true);
+    setDraft(saved); setView(null); setReview(null); setLookup(null); setReceipt(null); setError(null); setUnread(false); setBusy(true);
     window.clubhouse.groupProject.remoteScopeApplyRead(host, { groupProjectId: project.id }, saved).then(value => {
       if (epoch.current === generation) setView(value);
-    }, () => { if (epoch.current === generation) setError('Could not read scope options from the other computer.'); })
+    }, () => { if (epoch.current === generation) { setUnread(true); setError('Could not read scope options from the other computer.'); } })
       .finally(() => { if (epoch.current === generation) setBusy(false); });
     return () => { epoch.current++; };
   }, [host, project.id]);
@@ -51,7 +52,7 @@ export function RemoteGroupProjectScopeApply({ project, host }: { project: Group
       if (generation !== epoch.current) return;
       const admission = await window.clubhouse.groupProject.remoteScopeApplyReview(host, { target, scope: draft, revision: read.revision, readProof: read.readProof });
       if (generation === epoch.current) { setView(read); setReview(admission); }
-    } catch { if (generation === epoch.current) { setReview(null); setError('Could not review this change. Review again before applying.'); } }
+    } catch { /* telemetry-exempt: said inline, beside the action. */ if (generation === epoch.current) { setReview(null); setError('Could not review this change. Review again before applying.'); } }
   });
   const apply = () => run(async generation => {
     if (!review || submitted.current) return;
@@ -59,17 +60,17 @@ export function RemoteGroupProjectScopeApply({ project, host }: { project: Group
     try {
       const answer = await window.clubhouse.groupProject.remoteScopeApplySubmit(host, { groupProjectId: project.id }, review);
       if (generation === epoch.current) setReceipt(answer);
-    } catch { if (generation === epoch.current) setError('Outcome unknown. Check the original operation’s status. This change will not be submitted again.'); }
+    } catch { /* telemetry-exempt: said inline, beside the action. */ if (generation === epoch.current) setError('Outcome unknown. Check the original operation’s status. This change will not be submitted again.'); }
   });
   const outcome = () => run(async generation => {
     if (!lookup) return;
     try {
       const answer = await window.clubhouse.groupProject.remoteScopeApplyOutcome(host, { groupProjectId: project.id }, lookup.operation);
       if (generation === epoch.current) setReceipt(answer);
-    } catch { if (generation === epoch.current) setError('The original operation’s outcome is still unknown. No change was resubmitted.'); }
+    } catch { /* telemetry-exempt: said inline, beside the action. */ if (generation === epoch.current) setError('The original operation’s outcome is still unknown. No change was resubmitted.'); }
   });
   return <div role="region" aria-label="Apply scope on the other computer" className="mt-2 flex flex-col items-start gap-2">
-    <GroupProjectScopeFields idPrefix={`remote-scope-apply-${project.id}`} value={draft} onChange={change} options={view?.options ?? null}
+    <GroupProjectScopeFields idPrefix={`remote-scope-apply-${project.id}`} value={draft} onChange={change} options={view?.options ?? null} optionsUnread={unread}
       disabled={busy || !!lookup || !view} projectIds={view?.projects.map(p => p.id) ?? []} projectLabels={new Map(view?.projects.map(p => [p.id, p.name]) ?? [])} />
     {!review && !lookup && <Button onClick={reviewChange} disabled={busy || !view || sameGroupProjectScope(saved, draft)}>Review change</Button>}
     {review && <div role="region" aria-label="Scope change review" className="flex flex-col items-start gap-2">

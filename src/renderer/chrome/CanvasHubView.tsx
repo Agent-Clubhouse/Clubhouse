@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useProjectStore } from '../stores/projectStore';
 import { useUIStore } from '../stores/uiStore';
 import { createScopedStorage } from '../plugins/plugin-api-storage';
 import { getProjectCanvasStore, useAppCanvasStore } from '../plugins/builtin/canvas/canvas-stores';
+import { pendingCanvasSelection, subscribeCanvasSelection } from '../plugins/builtin/canvas/canvas-hub-selection';
+import { isRemoteProjectId } from '../stores/remoteProjectStore';
 import { moveListFocus } from '../components/layers';
 import { requestCanvasHubSelection } from './canvasHubNavigation';
 import { CANVAS_HUB_VIEW_ID } from './coreAppItems';
@@ -90,8 +92,22 @@ export function CanvasSwitcher() {
   const activeProjectId = useProjectStore(s => s.activeProjectId);
   const projectId = explorerTab === 'plugin:app:canvas' ? undefined : activeProjectId;
   const store = projectId ? getProjectCanvasStore(projectId) : useAppCanvasStore;
-  const name = store(s => s.canvases.find(c => c.id === s.activeCanvasId)?.name ?? 'Canvas');
   const sections = useSections();
+  const activeHostId = useUIStore(s => s.activeHostId);
+  const selection = useSyncExternalStore(subscribeCanvasSelection, pendingCanvasSelection);
+  const opening = selection && selection.projectId === (projectId ?? undefined) ? selection : null;
+  // The store outlives its panel, so until this board's own data is in, its active canvas is the last visit's.
+  const origin = (projectId ? isRemoteProjectId(projectId) : !!activeHostId) ? 'remote' : 'local';
+  const shownName = store(s => {
+    if (s.loadError) return 'Canvas';
+    if (opening) return opening.canvasId ? s.canvases.find(c => c.id === opening.canvasId)?.name ?? null : null;
+    if (!s.loaded || s.dataOrigin !== origin) return null;
+    return s.canvases.find(c => c.id === s.activeCanvasId)?.name ?? 'Canvas';
+  });
+  const target = opening?.canvasId
+    ? sections.find(s => s.projectId === opening.projectId)?.boards.find(b => b.id === opening.canvasId)?.name : undefined;
+  const loading = shownName === null && !target;
+  const name = target ?? shownName ?? 'Loading canvas…';
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -105,7 +121,7 @@ export function CanvasSwitcher() {
       moveListFocus(e, [...(root.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])]);
     }
   }}>
-    <button ref={trigger} aria-label={`Switch canvas: ${name}`} aria-haspopup="menu" aria-expanded={open} className={`rounded px-2 py-1 ${focus}`} onClick={() => setOpen(!open)}>{name} ▾</button>
+    <button ref={trigger} aria-label={`Switch canvas: ${name}`} aria-busy={loading || undefined} aria-haspopup="menu" aria-expanded={open} className={`rounded px-2 py-1 ${focus}`} onClick={() => setOpen(!open)}>{name} ▾</button>
     {open && <div role="menu" aria-label="Canvases" className="absolute right-0 top-8 z-dropdown max-h-96 overflow-auto min-w-[240px] bg-ctp-mantle border border-surface-1 rounded shadow-xl p-1">
       <button role="menuitem" className={`block w-full text-left p-2 ${focus}`} onClick={() => { close(); openCanvasHub(); }}>All canvases</button>
       <button role="menuitem" className={`block w-full text-left p-2 ${focus}`} onClick={() => { close(); openCanvas(projectId ?? undefined); }}>New canvas</button>

@@ -198,7 +198,7 @@ describe('production sleeping-controller delivery (#3345)', () => {
       expect(await receiveAgentCall(PEER, call('new-after-window'))).toMatchObject({ delivery: { state: 'delivered' } });
       expect(state.send).toHaveBeenCalledTimes(1);
     } finally { clock.mockRestore(); }
-  });
+  }, 30_000); // 70+ sequential durable disk writes can exceed 15s on Windows CI (#4529)
   it('queues busy structured message news without steering, with dedupe and restart uncertainty', async () => {
     state.running = true; state.busy = true;
     state.send.mockResolvedValue({ delivery: 'queued' });

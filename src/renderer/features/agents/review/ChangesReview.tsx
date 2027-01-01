@@ -22,7 +22,7 @@ import { totals } from '../details/ChangesCard';
 import { createReviewGit } from './review-git';
 import { GitStatusReadError } from '../../../plugins/builtin/git/GitStatusReadError';
 import { createGitTarget, refreshGitStatus, subscribeGitStatus } from '../../../plugins/builtin/git/git-status-poll';
-import { readThen, useRead } from '../../../hooks/useRead';
+import { readThen } from '../../../hooks/useRead';
 import { holdChromeView } from '../../../chrome/telemetry';
 
 type Diff = Parameters<typeof DiffCard>[0]['diff'];
@@ -113,7 +113,7 @@ function FileBlock({ file, loadDiff, staged, onDiscard, version }: {
         </button>
         {staged !== undefined && <span className="flex-shrink-0">{staged ? 'Staged' : 'Not staged'}</span>}
         {onDiscard && !confirm && (
-          <button type="button" onClick={() => setConfirm(true)} className="flex-shrink-0 hover:text-ctp-text" data-testid="review-discard">Discard…</button>
+          <Button kind="danger" className="h-6" onClick={() => setConfirm(true)} data-testid="review-discard">Discard…</Button>
         )}
       </div>
       {confirm && (
@@ -135,11 +135,16 @@ function FileBlock({ file, loadDiff, staged, onDiscard, version }: {
   );
 }
 
+/** `reading` until the first answer: only then can an empty part be called empty. */
+type ReadState = 'reading' | 'read' | 'failed';
+
 /** One of the review's reads, and how to ask it again. A failed read leaves that part empty; the rest still shows. */
-function useAsync<T>(fn: () => Promise<T>, deps: unknown[]): [T | null, () => void] {
+function useAsync<T>(fn: () => Promise<T>, deps: unknown[]): [T | null, () => void, ReadState] {
   const [tick, setTick] = useState(0);
-  const [value] = useRead<T | null>(true, fn, null, [...deps, tick]);
-  return [value, useCallback(() => setTick((t) => t + 1), [])];
+  const [held, setHeld] = useState<{ value: T | null; state: ReadState }>({ value: null, state: 'reading' });
+  // A re-read keeps the last answer up until the new one comes.
+  useEffect(() => readThen(fn, (value) => setHeld({ value: value ?? null, state: 'read' }), () => setHeld({ value: null, state: 'failed' })), [...deps, tick]);
+  return [held.value, useCallback(() => setTick((t) => t + 1), []), held.state];
 }
 
 /** The shared poll preserves the file list when every row still matches. */
@@ -195,9 +200,11 @@ export function ChangesReview(props: ChangesReviewProps) {
 function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, refreshKey, root, projectId, agentId }: ChangesReviewProps) {
   const git = useMemo(() => createReviewGit(cwd, projectId, agentId), [cwd, projectId, agentId]);
   const [info, reloadInfo] = useSharedStatus(cwd, projectId, agentId, refreshKey);
-  const [log, reloadLog] = useAsync<GitLogEntry[]>(() => (root ? Promise.resolve([]) : git.branchLog(undefined)), [git, refreshKey, !!root]);
-  const [pr, reloadPr] = useAsync<PullRequestInfo | null>(() => (root ? Promise.resolve(null) : git.pullRequestInfo()), [git, !!root]);
+  const [log, reloadLog, logState] = useAsync<GitLogEntry[]>(() => (root ? Promise.resolve([]) : git.branchLog(undefined)), [git, refreshKey, !!root]);
+  const [pr, reloadPr, prState] = useAsync<PullRequestInfo | null>(() => (root ? Promise.resolve(null) : git.pullRequestInfo()), [git, !!root]);
   const [focus, setFocus] = useState<ReviewFocus>({ kind: 'branch' });
+  /** Where the list and the files don't fit side by side, the one that shows. */
+  const [pane, setPane] = useState<'list' | 'files'>('list');
   const showAside = !!root && focus.kind === 'branch';
   const [message, setMessage] = useState('');
   const receipt = useOperationReceipt(JSON.stringify([projectId, agentId, cwd]));
@@ -291,11 +298,21 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
   const loader = focus.kind === 'commit' ? loadCommitDiff : focus.kind === 'uncommitted' ? loadUncommittedDiff : loadBranchDiff;
   const { added, removed } = totals(shown);
   const base = branch?.base ?? pr?.base ?? 'main';
-  const ahead = branch?.ahead ?? log?.length ?? 0;
+  const ahead = branch?.ahead ?? log?.length;
+  const aheadLine = root ? 'Project root'
+    : branch?.noBase ? 'No main or master branch to compare with'
+      : ahead !== undefined ? `${ahead} ${ahead === 1 ? 'commit' : 'commits'} ahead of ${base}`
+        : logState === 'failed' ? 'Couldn’t read this branch’s commits' : 'Reading commits…';
+  // The files on the right are known once their own read is in.
+  const filesReading = focus.kind === 'commit' ? commitReading : focus.kind === 'uncommitted' ? !info : !branch;
+  const filesKnown = !filesReading && !(focus.kind === 'commit' && commitUnreadable) && !(focus.kind === 'uncommitted' && info?.statusError)
+    && !(focus.kind === 'branch' && !branch?.available);
 
-  const prLine = pr?.pr
+  const prLine = prState === 'reading' ? 'Checking the remote and pull request…'
+    : !pr ? 'Couldn’t check the remote or pull request.'
+    : pr.pr
     ? <>Pull request #{pr.pr.number} <span className="text-ctp-overlay0">{pr.pr.state}</span></>
-    : <>No pull request yet <span className="ml-auto text-ctp-overlay0">{!pr?.hasRemote ? 'no remote' : !pr.pushed ? 'not pushed' : pr.unpushed ? `${pr.unpushed} to push` : 'pushed'}</span></>;
+    : <>No pull request yet <span className="ml-auto text-ctp-overlay0">{!pr.hasRemote ? 'no remote' : !pr.pushed ? 'not pushed' : pr.unpushed ? `${pr.unpushed} to push` : 'pushed'}</span></>;
   const prButton = pr?.pr ? 'Open pull request' : !pr?.pushed || (pr.unpushed ?? 0) > 0 ? 'Push and open PR…' : 'Open pull request…';
   // Why the footer's buttons can't do anything, said instead of just disabling them.
   const blocker = info && !info.branch ? 'Could not determine the current branch. Retry git status.' : !pr ? null
@@ -306,13 +323,23 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
   const offerPr = !!info?.branch && !blocker && !!pr?.github;
 
   return (
-    <div className="flex-1 min-h-0 flex bg-ctp-base" data-testid="changes-review">
+    <div className="@container flex-1 min-h-0 min-w-0 flex flex-col bg-ctp-base" data-testid="changes-review" data-pane={pane}>
       {receipt.message && <div role="status" data-testid="review-operation-outcome" className={`px-3 py-2 ${textRole.compact} text-ctp-warning`}>
         {receipt.message}
         {receipt.pending && <button type="button" className="ml-2 underline" disabled={receipt.busy} onClick={() => { void receipt.check(); }}>Check outcome</button>}
       </div>}
+      {/* Too narrow for both panes: one at a time, picked here. */}
+      <div role="group" aria-label="Changes panes" className="@min-[660px]:hidden flex-shrink-0 flex gap-0.5 p-1 border-b border-surface-0 bg-ctp-crust" data-testid="review-panes">
+        {(['list', 'files'] as const).map((k) => (
+          <button key={k} type="button" aria-pressed={pane === k} onClick={() => setPane(k)} data-testid={`review-pane-${k}`}
+            className={`flex-1 min-w-0 h-7 px-2 rounded-[5px] truncate ${textRole.compact} focus-ring ${pane === k ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext0 hover:text-ctp-text'}`}>
+            {k === 'list' ? (root ? 'Project root' : 'Commit and push') : root ? 'Agent branches' : 'Files'}
+          </button>
+        ))}
+      </div>
+      <div className="flex-1 min-h-0 flex">
       <fieldset disabled={receipt.blocked} className="contents border-0 p-0 m-0 min-w-0">
-      <div className="w-[300px] flex-shrink-0 border-r border-surface-0 flex flex-col min-h-0">
+      <div className={`${pane === 'list' ? 'flex' : 'hidden @min-[660px]:flex'} w-full @min-[660px]:w-[300px] flex-shrink-0 @min-[660px]:border-r border-surface-0 flex-col min-h-0`} data-testid="review-list-pane">
         <div className="flex-shrink-0 px-3.5 pt-3 pb-2.5 flex flex-col gap-1.5 border-b border-surface-0">
           <div className={`flex items-center gap-[7px] ${textRole.sectionTitle} min-w-0`}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-shrink-0 text-ctp-overlay1">
@@ -321,19 +348,21 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
             <span className={`truncate font-mono ${textRole.compact}`} data-testid="review-branch">{branch?.branch ?? info?.branch ?? '…'}</span>
           </div>
           <div className={textRole.help} data-testid="review-ahead">
-            {root ? 'Project root' : branch?.noBase ? 'No main or master branch to compare with' : `${ahead} ${ahead === 1 ? 'commit' : 'commits'} ahead of ${base}`}
+            {aheadLine}
           </div>
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto pt-1 flex flex-col">
           <Section
             title="Uncommitted"
-            count={info?.statusError ? undefined : uncommitted.length}
+            count={!info || info.statusError ? undefined : uncommitted.length}
             right={uncommitted.length > stagedCount ? (
               <button type="button" className="text-ctp-accent hover:underline" onClick={() => { void run('stage', () => git.stageAll()); }} disabled={busy !== null || receipt.blocked}>Stage all</button>
             ) : undefined}
           >
-            {info?.statusError ? <GitStatusReadError reason={info.statusError} onRetry={reloadInfo} /> : uncommitted.length === 0 ? (
+            {info?.statusError ? <GitStatusReadError reason={info.statusError} onRetry={reloadInfo} /> : !info ? (
+              <p role="status" className={`px-3.5 pb-1.5 ${textRole.help}`}>Reading uncommitted changes…</p>
+            ) : uncommitted.length === 0 ? (
               <p className={`px-3.5 pb-1.5 ${textRole.help}`}>Nothing uncommitted.</p>
             ) : (
               <ul className="flex flex-col">
@@ -395,8 +424,10 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
 
           {!root && <div className="h-px bg-surface-0 mx-3.5 my-2 flex-shrink-0" />}
 
-          {!root && <Section title="Commits on this branch" count={log?.length ?? 0}>
-            {(log ?? []).length === 0 ? (
+          {!root && <Section title="Commits on this branch" count={log?.length}>
+            {logState !== 'read' && !log ? (
+              <p role="status" className={`px-3.5 pb-1.5 ${textRole.help}`}>{logState === 'failed' ? 'Couldn’t read this branch’s commits.' : 'Reading commits…'}</p>
+            ) : (log ?? []).length === 0 ? (
               <p className={`px-3.5 pb-1.5 ${textRole.help}`}>No commits since it left {base}.</p>
             ) : (
               <ul className="flex flex-col">
@@ -406,7 +437,10 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
                     <li key={c.hash}>
                       <button
                         type="button"
-                        onClick={() => setFocus(sel ? { kind: 'branch' } : { kind: 'commit', hash: c.hash, subject: c.subject, shortHash: c.shortHash })}
+                        onClick={() => {
+                          setFocus(sel ? { kind: 'branch' } : { kind: 'commit', hash: c.hash, subject: c.subject, shortHash: c.shortHash });
+                          setPane('files');
+                        }}
                         aria-pressed={sel}
                         className={`w-[calc(100%-12px)] mx-1.5 flex flex-col items-start py-[5px] pl-3.5 pr-2.5 rounded-md text-left ${sel ? 'bg-surface-0' : 'hover:bg-surface-0'}`}
                         data-testid="review-commit-row"
@@ -450,7 +484,7 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
         </div>}
       </div>
 
-      <div className="flex-1 min-w-0 flex flex-col min-h-0">
+      <div className={`${pane === 'files' ? 'flex' : 'hidden @min-[660px]:flex'} flex-1 min-w-0 flex-col min-h-0`} data-testid="review-files-pane">
         <div className={`h-8 flex-shrink-0 flex items-center gap-2.5 pl-4 pr-3 border-b border-surface-0 ${textRole.help} whitespace-nowrap`}>
           {focus.kind === 'commit' ? (
             <>
@@ -475,7 +509,7 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
                 ))}
               </span>
               {!showAside && (added > 0 || removed > 0) && <PlusMinus added={added} removed={removed} />}
-              {!showAside && <span className="ml-auto">{shown.length} {shown.length === 1 ? 'file' : 'files'}</span>}
+              {!showAside && (filesKnown || filesReading) && <span className="ml-auto">{filesReading ? 'Reading…' : `${shown.length} ${shown.length === 1 ? 'file' : 'files'}`}</span>}
             </>
           )}
         </div>
@@ -483,8 +517,9 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
           {commitUnreadable && (
             <p className={textRole.error} role="alert">Couldn’t read this commit’s files.</p>
           )}
-          {commitReading && <p className={textRole.help}>Reading this commit…</p>}
-          {shown.length === 0 && !commitUnreadable && !commitReading && (
+          {filesReading && <p role="status" className={textRole.help}>{commitReading ? 'Reading this commit…' : 'Reading changes…'}</p>}
+          {focus.kind === 'uncommitted' && info?.statusError && <GitStatusReadError reason={info.statusError} onRetry={reloadInfo} />}
+          {shown.length === 0 && !commitUnreadable && !filesReading && !(focus.kind === 'uncommitted' && info?.statusError) && (
             <p className={textRole.help}>
               {focus.kind === 'uncommitted' ? 'Nothing uncommitted.' : branch && !branch.available ? 'Changes need the agent to work in a git repository.' : `Nothing changed on this branch since it left ${base}.`}
             </p>
@@ -508,6 +543,7 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
         </div>}
       </div>
       </fieldset>
+      </div>
     </div>
   );
 }

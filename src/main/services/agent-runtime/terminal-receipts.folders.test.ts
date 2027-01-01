@@ -27,22 +27,26 @@ const report = vi.fn<(receipt: string) => void>();
 const at = (name: string) => path.join(root, name);
 
 /** Writes the session of an agent that took the comment in that folder. */
-const took: Record<string, (cwd: string) => void> = {
+const took: Record<string, (cwd: string) => string> = {
   'codex-cli': (cwd) => {
     const dir = at('home/sessions/2026/12/31');
     fs.mkdirSync(dir, { recursive: true });
     const timestamp = new Date().toISOString();
-    fs.writeFileSync(path.join(dir, 'rollout-2026-12-31T10-00-00-01a2c9b1-c397-7e23-86d0-000000000001.jsonl'), [
+    const file = path.join(dir, 'rollout-2026-12-31T10-00-00-01a2c9b1-c397-7e23-86d0-000000000001.jsonl');
+    fs.writeFileSync(file, [
       { type: 'session_meta', payload: { cwd, timestamp } },
       { type: 'event_msg', timestamp, payload: { type: 'item_completed', item: { type: 'UserMessage', content: [{ type: 'text', text: TEXT }] } } },
     ].map(record => `${JSON.stringify(record)}\n`).join(''));
+    return file;
   },
   'copilot-cli': (cwd) => {
     const dir = at('home/session-state/d54807b6-d53a-4f8f-9adf-000000000001');
     fs.mkdirSync(dir, { recursive: true });
     const timestamp = new Date().toISOString();
     fs.writeFileSync(path.join(dir, 'workspace.yaml'), `cwd: ${JSON.stringify(cwd)}\ncreated_at: ${timestamp}\n`);
-    fs.writeFileSync(path.join(dir, 'events.jsonl'), `${JSON.stringify({ type: 'user.message', timestamp, data: { content: TEXT, turnId: '0' } })}\n`);
+    const file = path.join(dir, 'events.jsonl');
+    fs.writeFileSync(file, `${JSON.stringify({ type: 'user.message', timestamp, data: { content: TEXT, turnId: '0' } })}\n`);
+    return file;
   },
 };
 const linkTo = (folder: string) => {
@@ -85,6 +89,15 @@ describe.each(['codex-cli', 'copilot-cli'])('%s', (orchestrator) => {
   it.each(['link', 'one'])('confirms the only agent of a linked folder when its record names "%s"', async (recorded) => {
     await start('link');
     took[orchestrator](at(recorded));
+    follow();
+    await vi.waitFor(() => expect(report.mock.calls).toEqual([['confirmed']]));
+  });
+
+  it('confirms when the session file mtime trails since by a coarse filesystem clock tick', async () => {
+    await start('one');
+    const file = took[orchestrator](at('one'));
+    const laggedSec = (since - 50) / 1000;
+    fs.utimesSync(file, laggedSec, laggedSec);
     follow();
     await vi.waitFor(() => expect(report.mock.calls).toEqual([['confirmed']]));
   });

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useElementWidth } from '../hooks/useElementWidth';
 import { FileTreeView } from '../features/files/FileTreeView';
 import { MonacoEditor } from '../plugins/builtin/files/MonacoEditor';
 import { EXT_TO_LANG } from '../plugins/builtin/files/file-icons';
@@ -10,6 +11,9 @@ import { panelButton } from './agentPanelStyles';
 import { panelFiles, panelTargetCurrent, relativePanelPath, usePanelChatBridge, usePanelTarget } from './agentPanelChatBridge';
 import { DEFAULT_PANEL, agentPanelShortcutAllowed, panelScopeKey, useAgentPanelStore, type AgentPanelScope, type ChangedLines } from './agentPanelStore';
 
+/** Narrower than this, the tree would leave the editor under about 280px, so the panel shows one at a time. */
+export const FILES_SPLIT_MIN = 460;
+
 /** Shared tree and cached Files editor; the host owns only agent routing and panel state. */
 export function AgentPanelFilesSurface({ scope }: { scope: AgentPanelScope }) {
   const target = usePanelTarget(scope);
@@ -20,6 +24,14 @@ export function AgentPanelFilesSurface({ scope }: { scope: AgentPanelScope }) {
   const identity = target && path ? `${key}/${target.root}/${path}` : null;
   const files = useMemo(() => target ? panelFiles(target) : null,
     [key, target?.root, target?.satelliteId, target?.generation]);
+  // A panel too narrow for the tree beside the editor shows one at a time.
+  const split = useRef<HTMLDivElement>(null);
+  const splitWidth = useElementWidth(split, !!files);
+  const narrow = splitWidth > 0 && splitWidth < FILES_SPLIT_MIN;
+  const [treeOpen, setTreeOpen] = useState(false);
+  useEffect(() => { setTreeOpen(false); }, [path]);
+  const showTree = !narrow || !path || treeOpen;
+  const showContent = !narrow || !showTree;
   const [reload, setReload] = useState(0);
   const [loaded, setLoaded] = useState<{ identity: string; text?: string; error?: string } | null>(null);
   const [selection, setSelection] = useState<{ identity: string; lines: ChangedLines } | null>(null);
@@ -87,6 +99,8 @@ export function AgentPanelFilesSurface({ scope }: { scope: AgentPanelScope }) {
   if (!target || !files) return <p role="status" className="p-3 text-xs text-ctp-subtext0">This agent worktree is unavailable. Reconnect to its host or select the agent again.</p>;
   return <div className="h-full min-h-0 flex flex-col">
     <div className="flex items-center gap-2 px-2 py-1 min-h-[34px] text-xs text-ctp-subtext0 border-b border-surface-0 bg-ctp-mantle">
+      {narrow && path && <button type="button" className={`${panelButton} flex-shrink-0 text-ctp-text`} aria-pressed={treeOpen} data-testid="files-tree-toggle"
+        onClick={() => setTreeOpen(open => !open)}>{treeOpen ? 'Back to file' : 'Files'}</button>}
       <span data-testid="files-active-path" className="truncate mr-auto">{path ?? 'Select a file in this agent worktree'}</span>
       {dirty && <span title="Unsaved changes">Unsaved</span>}
       {path && <span data-testid="files-cursor">Ln {position.line}, Col {position.column}</span>}
@@ -96,15 +110,16 @@ export function AgentPanelFilesSurface({ scope }: { scope: AgentPanelScope }) {
     </div>
     {saveError && saveError.identity === identity && <p role="alert" className="p-2 text-xs text-ctp-red">{saveError.text}</p>}
     {target.satelliteId && path && <RemoteSaveReconciliation key={identity!} files={files} filePath={path} />}
-    <div className="flex flex-1 min-h-0">
-      <div className="w-44 min-w-[140px] overflow-auto border-r border-surface-0">
+    <div ref={split} className="flex flex-1 min-h-0">
+      <div data-testid="files-tree-pane" hidden={!showTree} className={narrow ? 'flex-1 min-w-0 overflow-auto' : 'w-44 min-w-[140px] overflow-auto border-r border-surface-0'}>
         <FileTreeView key={`${key}:${target.root}`} selectedPath={path} showHidden
           loadDir={fileLoader!} onSelectFile={file => {
             const relative = relativePanelPath(target.root, file);
+            setTreeOpen(false);
             if (relative) useAgentPanelStore.getState().openFile(scope, relative);
           }} />
       </div>
-      <div className="flex-1 min-w-0 min-h-0">
+      <div data-testid="files-content-pane" hidden={!showContent} className="flex-1 min-w-0 min-h-0">
         {current?.error ? <p role="alert" className="p-3 text-xs">{current.error}</p> : current?.text !== undefined && identity && path ?
           <MonacoEditor value={current.text} filePath={identity} language={EXT_TO_LANG[path.split('.').pop()?.toLowerCase() ?? ''] ?? 'plaintext'}
             onSave={save} onDirtyChange={setDirty} onUserEdit={stopFollowing}

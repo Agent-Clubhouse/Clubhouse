@@ -121,14 +121,14 @@ function AddressEditor({ device, onDone }: { device: AnnexDevice; onDone: () => 
   };
   return (
     <div className="flex flex-col gap-1 pb-2" data-testid="annex-address-editor">
-      <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         <input
           type="text"
           aria-label={`Address for ${device.alias || 'this device'}`}
           value={value}
           onChange={(e) => { setValue(e.target.value); setError(null); }}
           onKeyDown={(e) => { if (e.key === 'Enter') void save(); }}
-          className={`${settingsInput} w-[260px]`}
+          className={`${settingsInput} w-[260px] max-w-full`}
           placeholder="studio.tailnet.ts.net"
         />
         <Button onClick={() => void save()} kind="primary" disabled={checking}>{checking ? 'Checking' : 'Save'}</Button>
@@ -158,7 +158,7 @@ function RenameEditor({ device, onDone }: { device: AnnexDevice; onDone: () => v
   };
   return (
     <div className="flex flex-col gap-1 pb-2" data-testid="annex-rename-editor">
-      <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         <input
           type="text"
           aria-label={`Name for ${device.alias || 'this device'}`}
@@ -166,7 +166,7 @@ function RenameEditor({ device, onDone }: { device: AnnexDevice; onDone: () => v
           maxLength={200}
           onChange={(e) => { setValue(e.target.value); setError(null); }}
           onKeyDown={(e) => { if (e.key === 'Enter') void save(); }}
-          className={`${settingsInput} w-[260px]`}
+          className={`${settingsInput} w-[260px] max-w-full`}
         />
         <Button onClick={() => void save()} kind="primary">Save</Button>
         <Button onClick={onDone} kind="ghost">Cancel</Button>
@@ -209,8 +209,8 @@ export function AnnexDeviceList({ devices, canConnect = true, onPairAgain, debug
         const isEditing = (what: 'address' | 'name') => editing?.fingerprint === device.fingerprint && editing.what === what;
         return (
           <div key={device.fingerprint} className="border-t border-surface-0">
-            <div data-testid="annex-device-row" data-state={device.state} data-role={device.role ?? 'none'} className="flex items-center gap-3 min-h-[46px] py-2">
-              <div className="flex items-center gap-2.5 flex-1 min-w-0">
+            <div data-testid="annex-device-row" data-state={device.state} data-role={device.role ?? 'none'} className="flex flex-wrap items-center gap-x-3 gap-y-2 min-h-[46px] py-2">
+              <div className="flex items-start gap-2.5 flex-1 min-w-[min(100%,300px)]">
                 <div
                   className={`w-[18px] h-[18px] rounded flex items-center justify-center ${glyphText.initials.md} leading-none shrink-0`}
                   style={{ backgroundColor: `${getAgentColorHex(device.color)}33`, color: getAgentColorHex(device.color) }}
@@ -255,7 +255,7 @@ export function AnnexDeviceList({ devices, canConnect = true, onPairAgain, debug
               </div>
 
               {!removing && (
-                <div className="flex gap-1.5 shrink-0">
+                <div className="flex flex-wrap gap-1.5 max-w-full" data-testid="annex-device-actions">
                   {device.state === 'needs-pairing' && pairsAgainFromHere(device) && onPairAgain && (
                     <Button onClick={() => onPairAgain(device)} kind="ghost">Pair again</Button>
                   )}

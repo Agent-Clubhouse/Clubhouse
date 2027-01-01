@@ -43,8 +43,8 @@ function CliInstallField() {
   return (
     <SettingsField label="Command line tool" help={help} testId="cli-install">
       {status.installed
-        ? <Button onClick={() => change(window.clubhouse.app.uninstallCli)} disabled={busy}>Remove</Button>
-        : <Button onClick={() => change(window.clubhouse.app.installCli)} disabled={busy}>Install</Button>}
+        ? <Button onClick={() => change(window.clubhouse.app.uninstallCli)} disabled={busy} kind="danger">Remove</Button>
+        : <Button onClick={() => change(window.clubhouse.app.installCli)} disabled={busy} kind="primary" className="min-w-[72px]">Install</Button>}
     </SettingsField>
   );
 }

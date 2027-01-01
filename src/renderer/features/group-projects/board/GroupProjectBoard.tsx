@@ -1,5 +1,6 @@
-import React, { useState, useCallback, useMemo, useEffect } from 'react';
-import { GroupProjectPanelSidebar, useGroupProjectPanelLayout } from '../../../plugins/builtin/group-project/GroupProjectPanelSidebar';
+import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import { useElementWidth } from '../../../hooks/useElementWidth';
+import { boardColumns, GroupProjectPanelSidebar, useGroupProjectPanelLayout } from '../../../plugins/builtin/group-project/GroupProjectPanelSidebar';
 import type { GroupProjectContextValue } from '../../../plugins/builtin/group-project/useGroupProjectContext';
 import { useBusy } from '../../../hooks/useSaving';
 import { useWheelContainment } from '../../../hooks/useWheelContainment';
@@ -42,6 +43,18 @@ export interface GroupProjectBoardProps {
   settingsBand?: React.ReactNode;
 }
 
+interface ReadMark { about: string; ok: boolean }
+const NO_TOPICS: TopicDigest[] = [];
+const NO_MESSAGES: BulletinMessage[] = [];
+
+/** `loading` until the first read about this board or topic ends. */
+function readState(mark: ReadMark | null, about: string): 'loading' | 'read' | 'failed' {
+  if (mark?.about !== about) return 'loading';
+  return mark.ok ? 'read' : 'failed';
+}
+/** A failure after a good read keeps what was read. */
+const failedRead = (mark: ReadMark | null, about: string): ReadMark => (mark?.about === about && mark.ok ? mark : { about, ok: false });
+
 export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetadata, headerActions, settingsBand }: GroupProjectBoardProps) {
   const { project, members, loaded, loadProjects, update, fetchDigest, fetchTopicMessages, fetchAllMessages, postBulletinMessage, deleteMessage, deleteTopic, setTopicProtection, clearAllMessages } = ctx;
 
@@ -58,9 +71,21 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
 
   const [selectedTopic, setSelectedTopic] = useState<string>(ALL_TOPICS_KEY);
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
-  const [topics, setTopics] = useState<TopicDigest[]>([]);
-  const [messages, setMessages] = useState<BulletinMessage[]>([]);
+  const [heldTopics, setTopics] = useState<TopicDigest[]>([]);
+  const [heldMessages, setMessages] = useState<BulletinMessage[]>([]);
+  // What each list was last read for. Until it matches what is on screen, the list isn't known to be empty.
+  const messagesKey = JSON.stringify([groupProjectId, selectedTopic]);
+  const [topicsRead, setTopicsRead] = useState<ReadMark | null>(null);
+  const [messagesRead, setMessagesRead] = useState<ReadMark | null>(null);
+  const topicsState = readState(topicsRead, groupProjectId);
+  const messagesState = readState(messagesRead, messagesKey);
+  const topics = topicsState === 'read' ? heldTopics : NO_TOPICS;
+  const messages = messagesState === 'read' ? heldMessages : NO_MESSAGES;
   const [showRetentionSettings, setShowRetentionSettings] = useState(false);
+  /** Which list a narrow board shows while no message is open. */
+  const [narrowPane, setNarrowPane] = useState<'topics' | 'messages'>('messages');
+  const panes = useRef<HTMLDivElement>(null);
+  const columns = boardColumns(useElementWidth(panes), { topicsWidth, topicsCollapsed, messagesWidth, messagesCollapsed });
   const [bulletinTopic, setBulletinTopic] = useState('');
   const [bulletinBody, setBulletinBody] = useState('');
   const { busy: postingBulletin, error: postError, run: runPost } = useBusy();
@@ -91,18 +116,28 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
         // that arrive while they are sitting on it.
         const open = openChannel(digest, selectedTopic);
         setTopics(clearUnread(digest, open));
+        setTopicsRead({ about: groupProjectId, ok: true });
         if (open) markTopicRead(groupProjectId, open.topic, open.latestTimestamp);
       }
-    } catch { ok = false; /* telemetry-exempt: read again shortly */ }
+    } catch {
+      ok = false; // telemetry-exempt: read again shortly
+      if (current()) setTopicsRead((mark) => failedRead(mark, groupProjectId));
+    }
 
     // Message fetches stay unfiltered: `since` drives unread counts only,
     // the panes still show the full history of the selected channel.
     try {
       const shown = await (selectedTopic === ALL_TOPICS_KEY ? fetchAllMessages(groupProjectId) : fetchTopicMessages(groupProjectId, selectedTopic));
-      if (current()) setMessages(shown);
-    } catch { ok = false; /* telemetry-exempt: read again shortly */ }
+      if (current()) {
+        setMessages(shown);
+        setMessagesRead({ about: messagesKey, ok: true });
+      }
+    } catch {
+      ok = false; // telemetry-exempt: read again shortly
+      if (current()) setMessagesRead((mark) => failedRead(mark, messagesKey));
+    }
     return ok;
-  }, [groupProjectId, selectedTopic, fetchDigest, fetchAllMessages, fetchTopicMessages, getLastRead, markTopicRead]);
+  }, [groupProjectId, selectedTopic, messagesKey, fetchDigest, fetchAllMessages, fetchTopicMessages, getLastRead, markTopicRead]);
   useBoardRefresh({ groupProjectId, isRemote: ctx.isRemote, satelliteId: ctx.satelliteId }, loadBoard);
 
   // Sort messages newest-first by the numeric timestamp embedded in the message ID
@@ -122,11 +157,11 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
     [messages, selectedMessageId],
   );
 
-  /** Moves to a topic, with nothing open or listed until it is read. */
+  /** Moves to a topic, with nothing open; its messages are listed once they are read. */
   const goTo = useCallback((topic: string) => {
     setSelectedTopic(topic);
     setSelectedMessageId(null);
-    setMessages([]);
+    setNarrowPane('messages');
   }, []);
 
   const handleTopicClick = useCallback((topic: string) => {
@@ -174,7 +209,10 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
     }
     if (!(await showConfirmDialog('Clear every message? The description, instructions and connections stay.').promise)) return;
     await clearAllMessages(groupProjectId);
+    // Known to be empty now, without waiting for the next read.
     setTopics([]);
+    setMessages([]);
+    setMessagesRead({ about: JSON.stringify([groupProjectId, ALL_TOPICS_KEY]), ok: true });
     goTo(ALL_TOPICS_KEY);
   }, [groupProjectId, clearAllMessages, ctx.remoteBoard, goTo]);
 
@@ -189,6 +227,12 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
       setBulletinBody('');
     }, (err) => (errorText(err).includes(GROUP_SAVED_ON_HOST_MESSAGE) ? GROUP_SAVED_ON_HOST_MESSAGE : `Not posted. ${errorText(err)}`));
   };
+
+  const narrow = columns.mode === 'narrow';
+  const showTopics = !narrow || (!selectedMessage && narrowPane === 'topics');
+  const showMessages = !narrow || (!selectedMessage && narrowPane === 'messages');
+  // A collapsed message list has nothing to fill, so its preview stays.
+  const showDetail = columns.mode === 'wide' || !!selectedMessage || (columns.mode === 'medium' && messagesCollapsed);
 
   const totalMessages = topics.reduce((sum, t) => sum + t.messageCount, 0);
 
@@ -230,20 +274,23 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
 
       {/* Post to the board */}
       <div className="flex items-start gap-2 px-3 py-2 border-b border-surface-0">
-        <input
-          value={bulletinTopic}
-          onChange={(e) => setBulletinTopic(e.target.value)}
-          placeholder="Topic"
-          aria-label="Bulletin topic"
-          className={`${FIELD} h-7 w-28 flex-shrink-0`}
-        />
+        {/* FIELD is full width, so the box around it sets the width. */}
+        <div className="w-28 flex-shrink-0">
+          <input
+            value={bulletinTopic}
+            onChange={(e) => setBulletinTopic(e.target.value)}
+            placeholder="Topic"
+            aria-label="Bulletin topic"
+            className={`${FIELD} h-7`}
+          />
+        </div>
         <textarea
           value={bulletinBody}
           onChange={(e) => setBulletinBody(e.target.value)}
           placeholder="Post a message to the board"
           aria-label="Bulletin message"
           rows={2}
-          className={`${FIELD} py-1.5 flex-1 resize-none`}
+          className={`${FIELD} py-1.5 min-w-0 flex-1 resize-none`}
         />
         <Button
           kind="primary"
@@ -263,11 +310,24 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
       {settingsBand}
 
       {/* Topics, messages and the open message */}
-      <div className="flex flex-1 min-h-0">
-        <GroupProjectPanelSidebar
-          width={topicsWidth}
+      {narrow && (
+        <div className="h-9 flex-shrink-0 flex items-center gap-2 px-3 border-b border-surface-0 text-xs text-ctp-subtext1" data-testid="group-project-narrow-bar">
+          {selectedMessage ? (
+            <Button kind="quiet" className="-ml-2" onClick={() => setSelectedMessageId(null)}>Back to messages</Button>
+          ) : (
+            <>
+              <span className="min-w-0 truncate">{showTopics ? 'Topics' : selectedTopic === ALL_TOPICS_KEY ? 'All topics' : selectedTopic}</span>
+              <Button className="ml-auto" onClick={() => setNarrowPane(showTopics ? 'messages' : 'topics')}>{showTopics ? 'Show messages' : 'Choose topic'}</Button>
+            </>
+          )}
+        </div>
+      )}
+      <div ref={panes} className="flex flex-1 min-h-0" data-testid="group-project-panes" data-layout={columns.mode}>
+        {showTopics && <GroupProjectPanelSidebar
+          width={columns.topics}
+          fill={narrow}
           collapsed={topicsCollapsed}
-          onResize={resizeTopics}
+          onResize={(delta) => resizeTopics(delta, columns.topics)}
           onToggleCollapse={toggleTopicsCollapse}
         >
           <div className="h-[30px] flex items-center px-3 text-xs text-ctp-overlay1 sticky top-0 z-10 bg-ctp-mantle">Topics</div>
@@ -279,7 +339,7 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
                 className={`w-full h-[30px] flex items-center gap-2 px-1.5 rounded-md text-left hover:bg-surface-0 ${selectedTopic === ALL_TOPICS_KEY ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext1'}`}
               >
                 <span className="text-[13px] flex-1 truncate">All</span>
-                <span className="text-xs text-ctp-overlay1">{totalMessages}</span>
+                {topicsState === 'read' && <span className="text-xs text-ctp-overlay1">{totalMessages}</span>}
               </button>
             </li>
             {topics.map((t) => (
@@ -293,18 +353,24 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
               />
             ))}
           </ul>
-          {topics.length === 0 && <div className="px-3 py-1.5 text-xs text-ctp-overlay1">No topics yet</div>}
-        </GroupProjectPanelSidebar>
+          {topics.length === 0 && (
+            <div role="status" className="px-3 py-1.5 text-xs text-ctp-overlay1">
+              {topicsState === 'loading' ? 'Loading topics…' : topicsState === 'failed' ? 'Couldn’t read the topics. Trying again shortly.' : 'No topics yet'}
+            </div>
+          )}
+        </GroupProjectPanelSidebar>}
 
-        <GroupProjectPanelSidebar
-          width={messagesWidth}
+        {showMessages && <GroupProjectPanelSidebar
+          width={columns.messages}
+          fill={!showDetail}
           collapsed={messagesCollapsed}
-          onResize={resizeMessages}
+          onResize={(delta) => resizeMessages(delta, columns.messages)}
           onToggleCollapse={toggleMessagesCollapse}
         >
           {sortedMessages.length === 0 ? (
-            <div className="px-3 py-2 text-xs text-ctp-overlay1">
-              {selectedTopic === ALL_TOPICS_KEY ? 'No messages yet' : `No messages in ${selectedTopic}`}
+            <div role="status" className="px-3 py-2 text-xs text-ctp-overlay1">
+              {messagesState === 'loading' ? 'Loading messages…' : messagesState === 'failed' ? 'Couldn’t read the messages. Trying again shortly.'
+                : selectedTopic === ALL_TOPICS_KEY ? 'No messages yet' : `No messages in ${selectedTopic}`}
             </div>
           ) : (
             <ul className="p-1.5">
@@ -340,9 +406,9 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
               ))}
             </ul>
           )}
-        </GroupProjectPanelSidebar>
+        </GroupProjectPanelSidebar>}
 
-        <div
+        {showDetail && <div
           className="flex-1 min-w-0 overflow-y-auto px-3 py-2"
           onWheel={handleWheelContainment}
           data-testid="group-project-message-detail-scroll"
@@ -373,7 +439,7 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
           ) : (
             <div className="text-xs text-ctp-overlay1">Select a message</div>
           )}
-        </div>
+        </div>}
       </div>
 
 

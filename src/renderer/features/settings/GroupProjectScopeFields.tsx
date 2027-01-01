@@ -54,6 +54,8 @@ interface ScopeFieldsProps {
   value: GroupProjectScope;
   onChange: (scope: GroupProjectScope) => void;
   options: GroupProjectScopeOptions | null;
+  /** The options could not be read. The caller says why, so this must not also claim to be checking. */
+  optionsUnread?: boolean;
   disabled?: boolean;
   projectLabels?: ReadonlyMap<string, string>;
   /** Offer only these project ids (a project on another computer) instead of this computer's projects. */
@@ -61,7 +63,7 @@ interface ScopeFieldsProps {
 }
 
 /** Project or app, and this computer or network (#3355). Network is disabled with its reason when unavailable. */
-export function GroupProjectScopeFields({ idPrefix, value, onChange, options, disabled, projectLabels, projectIds }: ScopeFieldsProps) {
+export function GroupProjectScopeFields({ idPrefix, value, onChange, options, optionsUnread = false, disabled, projectLabels, projectIds }: ScopeFieldsProps) {
   const localProjects = useProjectStore((s) => s.projects);
   const projects = projectIds ? projectIds.map((id) => ({ id, name: projectLabels?.get(id) ?? 'Its project' }) as Project) : localProjects;
   const networkAvailable = options?.network.available ?? false;
@@ -76,6 +78,7 @@ export function GroupProjectScopeFields({ idPrefix, value, onChange, options, di
   };
   const setReach = (reach: GroupProjectScope['reach']) => onChange({ ...value, reach } as GroupProjectScope);
 
+  const networkReason = networkAvailable || optionsUnread ? null : options?.network.reason ?? 'Checking whether network reach is available...';
   return (
     <div className="flex w-full min-w-0 flex-col items-start gap-2">
       <label htmlFor={`${idPrefix}-covers`} className={settingsLabel}>Covers</label>
@@ -104,14 +107,12 @@ export function GroupProjectScopeFields({ idPrefix, value, onChange, options, di
             name={`${idPrefix}-reach`}
             checked={value.reach === 'network'}
             disabled={!networkAvailable}
-            aria-describedby={networkAvailable ? undefined : reasonId}
+            aria-describedby={networkReason ? reasonId : undefined}
             onChange={() => setReach('network')}
           />
           Network
         </label>
-        {!networkAvailable && (
-          <p id={reasonId} className={settingsHelp}>{options?.network.reason ?? 'Checking whether network reach is available...'}</p>
-        )}
+        {networkReason && <p id={reasonId} className={settingsHelp}>{networkReason}</p>}
       </fieldset>
       <p className={settingsHelp}>{scopeMeaning(value, projects, projectLabels)}</p>
     </div>

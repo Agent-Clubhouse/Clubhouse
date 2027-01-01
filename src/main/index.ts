@@ -517,6 +517,10 @@ app.on('ready', async () => {
     await import('./services/durable-agent-auto-failover').then(({ startDurableAgentAutoFailover }) => {
       if (!startupLifetime.signal.aborted) stopFirst.push(startDurableAgentAutoFailover());
     }).catch(logCode('core:agent', 'The durable-agent Auto failover monitor did not start'));
+    // Remote MCP servers agents are signed in to: after the event bus, so a deleted agent's sign-ins go with it.
+    await import(/* webpackChunkName: "remote-mcp" */ './services/remote-mcp').then(async ({ startRemoteMcp }) => {
+      if (!startupLifetime.signal.aborted) stopFirst.push(await startRemoteMcp());
+    }).catch(logCode('core:mcp', 'The remote MCP servers did not start'));
     // Scribes (#4748) are woken by Actions, so they start after them.
     await import(/* webpackChunkName: "scribe" */ './services/scribe/scribe-service').then(({ startScribes }) => {
       if (!startupLifetime.signal.aborted) stopFirst.push(startScribes());
