@@ -192,6 +192,23 @@ function cyclePhaseBp(c: AutoCandidate, now: number): number | undefined {
   return linearWeeklyTargetBp(10_000, left);
 }
 
+/**
+ * How close a candidate is to stalling a helper on its first turn: 2 when any
+ * window that counts is near its limit, 1 when only the 5-hour window is past the
+ * low mark, otherwise 0. Every source is read, since a peer on the same plan can
+ * report 5-hour use this computer hasn't seen.
+ */
+type QuotaHazard = 0 | 1 | 2;
+function quotaHazard(c: AutoCandidate): QuotaHazard {
+  const windows = c.budgetQuota?.windows ?? [];
+  const highest = (...values: Array<number | undefined>) => Math.max(0, ...values.filter((v): v is number => v !== undefined && Number.isFinite(v)));
+  const fiveHour = highest(toBp(c.fiveHour?.usedPercent), c.burnForecast?.effectiveFiveHourUsedBp,
+    ...windows.filter((w) => w.name === 'fiveHour').map((w) => w.usedBp));
+  const any = highest(fiveHour, toBp(c.weekly?.usedPercent), c.burnForecast?.effectiveUsedBp, ...windows.map((w) => w.usedBp));
+  if (c.quotaState === 'near_limit' || c.burnForecast?.peerLimitReached === true || any >= QUOTA_NEAR_LIMIT_PERCENT * 100) return 2;
+  return fiveHour >= QUOTA_LOW_PERCENT * 100 ? 1 : 0;
+}
+
 function scoreOf(c: AutoCandidate, now: number, basis: AutoScoreBasis): AutoScore {
   const used = weeklyUsed(c);
   if (used === undefined) return { basis: 'unmeasured' };
@@ -218,8 +235,12 @@ export function decideAutoProvider(input: AutoPolicyInput): AutoDecision {
   for (const rule of activeHelperAutoRules(input.options?.providerRules ?? [], input.now)) {
     const eligible = decision.evaluations.filter((e) => !e.excluded && e.provider === rule.provider);
     if (!eligible.length) continue;
-    // Reuse the ordinary comparison only within admitted candidates of the preferred provider.
-    const keys = new Set(eligible.map((e) => e.key));
+    // Reuse the ordinary comparison only within admitted candidates of the preferred provider,
+    // and only among its safest ones: weekly room never makes up for a pool about to stall.
+    const eligibleKeys = new Set(eligible.map((e) => e.key));
+    const hazards = new Map(input.candidates.filter((c) => eligibleKeys.has(c.key)).map((c) => [c.key, quotaHazard(c)]));
+    const safest = Math.min(...hazards.values());
+    const keys = new Set([...hazards].filter(([, hazard]) => hazard === safest).map(([key]) => key));
     const preferred = decideLegacyAutoProvider({ ...input, candidates: input.candidates.filter((c) => keys.has(c.key)).map((c) => ({ ...c,
       quotaState: eligible.find((e) => e.key === c.key)!.tier === 'low' ? 'low' : c.quotaState === 'near_limit' ? 'known' : c.quotaState })),
       options: { ...input.options, usePacing: false } });
@@ -450,7 +471,8 @@ function breakTie(
   return { chosen, tie };
 }
 
-function decideLegacyAutoProvider(input: AutoPolicyInput): AutoDecision {
+/** `hazards` is passed by budget decisions, whose own reserve can admit what this comparison would exclude. */
+function decideLegacyAutoProvider(input: AutoPolicyInput, hazards?: ReadonlyMap<string, QuotaHazard>): AutoDecision {
   const { now, candidates, cursors } = input;
   const usePacing = input.options?.usePacing === true;
   const bandBp = Math.max(0, input.options?.tieBandBp ?? AUTO_TIE_BAND_BP);
@@ -498,7 +520,10 @@ function decideLegacyAutoProvider(input: AutoPolicyInput): AutoDecision {
     }
   }
 
-  const order = (e: AutoEvaluation) => AUTO_TIERS.indexOf(e.tier!) * 2 + (e.verified ? 0 : 1);
+  const order = (e: AutoEvaluation) => {
+    const hazard = hazards?.get(e.key) ?? 0;
+    return AUTO_TIERS.indexOf(e.tier!) * 8 + (hazard === 2 ? 4 : 0) + (e.verified ? 0 : 2) + (hazard === 1 ? 1 : 0);
+  };
   const ranked = [...pool].sort((a, b) => order(a) - order(b) || (a.score.pressureBp ?? 0) - (b.score.pressureBp ?? 0) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   ranked.forEach((e, i) => { e.rank = i; });
   const best = ranked[0];
@@ -540,7 +565,9 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
   const invalid = rules.mode === 'invalid' || AUTO_RESERVE_PROVIDERS.some((p) => !isRetainedPercent(autoReserve(rules.reserves, p)));
   const evaluations: AutoEvaluation[] = [];
   const admitted: AutoCandidate[] = [];
+  const hazards = new Map<string, QuotaHazard>();
   const fiveHourHeld = new Set<string>();
+  const nearLimitHeld = new Set<string>();
   for (const c of input.candidates) {
     const e: AutoEvaluation = { key: c.key, provider: c.provider, verified: c.verified, load: c.load,
       score: scoreOf(c, input.now, 'weekly_used') };
@@ -608,6 +635,10 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
     const effectiveFiveHourBp = tightestWindow(observedChecks.filter((w) => w.name === 'fiveHour'))?.pressure;
     const fiveHourLow = effectiveFiveHourBp !== undefined && effectiveFiveHourBp >= QUOTA_LOW_PERCENT * 100;
     if (fiveHourLow) fiveHourHeld.add(c.key);
+    const hazard = quotaHazard(c);
+    hazards.set(c.key, hazard);
+    // Only a reserve under 5% admits one of these.
+    if (hazard === 2) nearLimitHeld.add(c.key);
     const left = weekly?.resetsAtMs === undefined ? undefined : weekly.resetsAtMs - input.now;
     if (effectiveWeeklyBp !== undefined) e.budget.usableBp = Math.max(0, ceiling - effectiveWeeklyBp);
     if (left !== undefined && left > 0 && left <= AUTO_WEEK_MS) {
@@ -625,7 +656,7 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
       const burnPacing = buildBurnPacingReceipt(c, input.now, ceiling, pacingForBurn, effectiveWeeklyBp, effectiveFiveHourBp);
       if (burnPacing) e.burnPacing = burnPacing;
     }
-    const low = observedChecks.some((w) => w.pressure >= QUOTA_LOW_PERCENT * 100);
+    const low = hazard === 2 || observedChecks.some((w) => w.pressure >= QUOTA_LOW_PERCENT * 100);
     const measured = effectiveWeeklyBp !== undefined && weeklyUsed(c) !== undefined;
     e.tier = low ? 'low' : measured ? 'headroom' : 'unmeasured';
     if (!measured) e.score = { basis: 'unmeasured' };
@@ -655,11 +686,13 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
   const unreadable = new Set(admitted.filter((c) => c.fiveHour?.unreadable).map((c) => c.key));
   // Missing resets still use the reset-aware tiers with usage-only pressure.
   // Keep ordinary tiers for unmeasured fallbacks and reserve-only decisions.
-  const tryUnmeasured = !allQualifiedBurnPacing && eligible.some((e) => e.tier === 'unmeasured')
-    && !measured.some((e) => e.tier === 'headroom' || (!unreadable.has(e.key) && e.score.pressureBp! < 0));
+  // A pool near its limit never holds back a trial of an untried one.
+  const tryUnmeasured = eligible.some((e) => e.tier === 'unmeasured') && (measured.every((e) => nearLimitHeld.has(e.key))
+    || (!allQualifiedBurnPacing && !measured.some((e) => e.tier === 'headroom'
+      || (!nearLimitHeld.has(e.key) && !unreadable.has(e.key) && e.score.pressureBp! < 0))));
   if (rules.mode !== 'reset_aware' || measured.length === 0 || tryUnmeasured) {
     const decision = decideLegacyAutoProvider({ ...input, candidates: admitted,
-      options: { ...input.options, basis: 'weekly_used', usePacing: false } });
+      options: { ...input.options, basis: 'weekly_used', usePacing: false } }, hazards);
     for (const comparison of decision.evaluations) {
       const original = evaluations.find((e) => e.key === comparison.key)!;
       original.score = comparison.score;
@@ -686,11 +719,12 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
       if (burn?.usedForRanking) burn.coastScoreBp = e.score.pressureBp;
     }
   }
-  // Verified mappings always rank first, with or without forecasts. Within
-  // each group prefer normal pools, then short-window holds, then fixed exhaustion.
+  // A pool near its limit ranks behind every other. Then verified mappings rank
+  // first, with or without forecasts. Within each group prefer normal pools,
+  // then short-window holds, then fixed exhaustion.
   const subTier = (e: AutoEvaluation): number => {
     const held = fiveHourHeld.has(e.key);
-    return (e.verified ? 0 : 3) + (e.burnPacing?.demotedNoSteerableHeadroom ? 2 : held ? 1 : 0);
+    return (nearLimitHeld.has(e.key) ? 6 : 0) + (e.verified ? 0 : 3) + (e.burnPacing?.demotedNoSteerableHeadroom ? 2 : held ? 1 : 0);
   };
   const ranked = [...measured].sort((a, b) =>
     subTier(a) - subTier(b)

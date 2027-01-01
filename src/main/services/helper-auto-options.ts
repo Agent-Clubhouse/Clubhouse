@@ -73,7 +73,9 @@ function poolModel(list: Awaited<ReturnType<typeof modelListFor>>, pool: string,
 
 /**
  * One option per plan-limit pool, for any provider whose reading reports two or
- * more pools (#5689). Returns undefined to stay on the single-candidate path for:
+ * more pools (#5689). A preset set to an explicit model offers only that model's
+ * own pool: another pool would mean running a model nobody configured.
+ * Returns undefined to stay on the single-candidate path for:
  * - single-pool providers,
  * - explicit custom preset models whose home pool cannot be mapped (preserving
  *   the user's chosen model instead of replacing it with per-pool models), or
@@ -102,12 +104,15 @@ async function poolOptions(
     home = entry?.label ? antigravityGroupForModel(entry.label, buckets) : undefined;
   }
   const resolvedHome = home && pools.some((p) => p.id === home) ? home : undefined;
+  const explicitModel = base.cell.cell.model !== CLI_DEFAULT_MODEL;
   // Preserve explicit custom preset models whose pool cannot be mapped instead of replacing them with per-pool models.
-  if (resolvedHome === undefined && base.cell.cell.model !== CLI_DEFAULT_MODEL) return undefined;
-  list ??= await livePoolModelList(provider);
+  if (resolvedHome === undefined && explicitModel) return undefined;
+  const offered = explicitModel ? pools.filter((p) => p.id === resolvedHome) : pools;
+  // The list is only needed to pick a model for a pool the preset's model isn't in.
+  if (!explicitModel) list ??= await livePoolModelList(provider);
   const localSkips: PoolSkip[] = [];
   const out: AutoOption[] = [];
-  for (const initialPool of pools) {
+  for (const initialPool of offered) {
     let pool = initialPool;
     if (await isProviderCoolingDown(provider, { pool: pool.id })) {
       const rechecked = await recheckProviderQuotaCooldown(provider, { pool: pool.id });

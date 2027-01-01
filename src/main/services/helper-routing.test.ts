@@ -2248,6 +2248,60 @@ describe('Auto (#2671)', () => {
       expect(fallback.routing.appliedRule).toBeUndefined();
       expect(fallback.routing.reason).not.toBe('scheduled_provider');
     });
+
+    describe('a pool about to hit its 5-hour limit', () => {
+      const agyRule = { id: 'prefer-agy', provider: 'antigravity-cli' as const, startMs: now - 1000, endMs: now + 3600_000, createdAtMs: now - 1000, zone: 'UTC' };
+      const noReserve = { version: 1 as const, enabled: true, reserves: { 'claude-code': 0, 'codex-cli': 0, 'antigravity-cli': 0 } };
+      const reached = () => {
+        const [weekly, five] = pool(PARTNER, 50, 100);
+        return [weekly, { ...five, limitReached: true }];
+      };
+      const exhausted = () => ({ ...agy(pool('Gemini Models', 83, 12), reached()), state: 'exhausted', unscopedLimitReached: false });
+
+      beforeEach(() => {
+        W.enabled = ['antigravity-cli'];
+        W.budget = noReserve;
+      });
+
+      it.each([false, true].flatMap((scheduled) => ['gemini-helium-medium', 'gemini-4-neon-high'].map((model) => ({ scheduled, model }))))(
+        'runs the configured $model and never a model nobody configured (scheduled rule: $scheduled)',
+        async ({ scheduled, model }) => {
+          W.rules = scheduled ? [agyRule] : [];
+          W.lists.set('antigravity-cli', { ...live([...AGY, m('claude-opus-5-5-low', []), m('gemini-helium-medium', []), m('gemini-4-neon-high', [])]), fetchedAt: now });
+          W.saved = { 'antigravity-cli': { medium: { model, effort: null } } };
+          for (const quota of [
+            agy(pool('Gemini Models', 83, 12), pool(PARTNER, 20, 5)),
+            agy(pool('Gemini Models', 83, 12), pool(PARTNER, 50, 99)),
+            exhausted(),
+          ]) {
+            W.quota.set('antigravity-cli', quota);
+            const chosen = await decided({}, { difficulty: 'medium' });
+            expect(chosen).toMatchObject({ provider: 'antigravity-cli', model, routing: { pool: 'Gemini Models', source: { model: 'custom_mapping' } } });
+            expect(agyCandidates(chosen)).toEqual([{ pool: 'Gemini Models', eligible: true, excluded: undefined, chosen: true }]);
+            settleAutoDecision(chosen.routing.decisionId!, 'creation_refused');
+          }
+        },
+      );
+
+      it.each([false, true].flatMap((scheduled) => [[12, 99], [12, 85], [85, 99]].map(([gemini, partner]) => ({ scheduled, gemini, partner }))))(
+        'picks Gemini at 83% weekly and $gemini% of 5 hours over a partner at 50% and $partner% (scheduled rule: $scheduled)',
+        async ({ scheduled, gemini, partner }) => {
+          W.rules = scheduled ? [agyRule] : [];
+          W.quota.set('antigravity-cli', agy(pool('Gemini Models', 83, gemini), pool(PARTNER, 50, partner)));
+          const chosen = await decided();
+          expect(chosen).toMatchObject({ provider: 'antigravity-cli', routing: { pool: 'Gemini Models', ...(scheduled && { reason: 'scheduled_provider', appliedRule: agyRule }) } });
+          expect(agyCandidates(chosen)).toContainEqual({ pool: PARTNER, eligible: true, excluded: undefined, chosen: undefined });
+        },
+      );
+
+      it('excludes a partner whose 5-hour limit is reached', async () => {
+        W.rules = [agyRule];
+        W.quota.set('antigravity-cli', exhausted());
+        const chosen = await decided();
+        expect(chosen.routing).toMatchObject({ pool: 'Gemini Models', reason: 'scheduled_provider' });
+        expect(agyCandidates(chosen)).toContainEqual({ pool: PARTNER, eligible: false, excluded: 'quota_exhausted', chosen: undefined });
+      });
+    });
   });
 });
 
