@@ -20,6 +20,7 @@ function getNotificationIcon(): NativeImage | undefined {
     const icon = nativeImage.createFromPath(app.getPath('exe'));
     cachedIcon = icon.isEmpty() ? undefined : icon;
   } catch {
+    // telemetry-exempt: no exe icon falls back to the default notification icon.
     cachedIcon = undefined;
   }
   return cachedIcon;

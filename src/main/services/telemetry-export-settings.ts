@@ -30,7 +30,7 @@ const number = (value: unknown) => typeof value === 'number' && Number.isFinite(
 /** Even malformed persisted host fields cannot turn a host-only result into a URL. */
 export function exportHost(value: unknown): string | null {
   if (typeof value !== 'string' || !value || /[\s/@?#\\]/.test(value)) return null;
-  try { const u = new URL(`https://${value}`); return u.host === value ? u.host : null; } catch { return null; }
+  try { const u = new URL(`https://${value}`); return u.host === value ? u.host : null; } catch { return null; /* telemetry-exempt: an unparseable host is no host. */ }
 }
 export function validateExportChange(args: Record<string, unknown>): ExportChange {
   const fields = ['destination', 'enabled', 'detail_level', 'connection_string', 'endpoint', 'headers', 'test_connection'];

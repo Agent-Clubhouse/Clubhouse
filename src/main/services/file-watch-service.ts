@@ -155,6 +155,7 @@ function flushPendingEvents(entry: WatchEntry): void {
       fileChangeListeners.emit();
       entry.sender.send(IPC.FILE.WATCH_EVENT, { watchId: entry.watchId, events });
     } catch {
+      // telemetry-exempt: the renderer went away mid-send; the watch is stopped, which is the cleanup.
       stopWatch(entry.watchId, entry.webContentsId);
     }
   }
@@ -272,7 +273,7 @@ export function stopWatch(watchId: string, webContentsId: number): void {
   try {
     entry.watcher.close();
   } catch {
-    // Already closed
+    // telemetry-exempt: the watcher is already closed; the entry is removed either way.
   }
   activeWatches.delete(key);
 }

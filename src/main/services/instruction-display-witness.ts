@@ -30,5 +30,5 @@ export function captureInstructionDisplayWitness(root: string, relative: string)
     return JSON.stringify(rows);
   };
   const admitted = read();
-  return { current: () => { try { return read() === admitted; } catch { return false; } } };
+  return { current: () => { try { return read() === admitted; } catch { return false; /* telemetry-exempt: a witness that cannot re-read is not current. */ } } };
 }

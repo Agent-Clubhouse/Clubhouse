@@ -38,7 +38,7 @@ export async function coordinateStartupDecision(deps: StartupDecisionDependencie
       timer = setTimeout(() => { void close().catch(() => {}); }, Math.min(5000, Math.max(1, timeout)));
       timer.unref?.();
       void lease.ready.then(() => { clearTimeout(timer); }, () => { clearTimeout(timer); return close(); }).catch(() => {});
-    } catch { status.abort(); /* A status-only failure must leave the local prompt usable. */ }
+    } catch { status.abort(); /* telemetry-exempt: a status-only failure must leave the local prompt usable. */ }
     const chosen = await Promise.race([answer, cancelled]);
     current();
     if (typeof chosen !== 'boolean') throw new Error('invalid_startup_decision');
