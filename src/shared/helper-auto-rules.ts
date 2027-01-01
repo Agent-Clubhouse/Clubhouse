@@ -36,7 +36,7 @@ export function isHelperAutoRule(value: unknown): value is HelperAutoRule {
     || !(HELPER_AUTO_RULE_PROVIDERS as readonly unknown[]).includes(r.provider)
     || ![r.startMs, r.endMs, r.createdAtMs].every((n) => Number.isSafeInteger(n) && Math.abs(n) <= 8.64e15)
     || r.startMs >= r.endMs || typeof r.zone !== 'string' || !isHelperAutoRulePriority(r.priority)) return false;
-  try { new Intl.DateTimeFormat('en', { timeZone: r.zone }); } catch { return false; }
+  try { new Intl.DateTimeFormat('en', { timeZone: r.zone }); } catch { /* telemetry-exempt: an unknown time zone makes the guard return false. */ return false; }
   return true;
 }
 

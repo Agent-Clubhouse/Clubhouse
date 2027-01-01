@@ -114,6 +114,7 @@ export async function createFakeCli(fixture: string, opts: FakeCliOptions = {}):
         if (predicate(last)) return last;
       } catch (err) {
         // Not written yet. Writes are atomic, but stay tolerant of a torn read.
+        // telemetry-exempt: test-only fake harness; retried and surfaced by the deadline throw below.
         lastError = err;
       }
       if (Date.now() > deadline) {
@@ -216,6 +217,7 @@ export class EventLog<T> {
       try {
         for await (const item of source) log.push(item);
       } catch (err) {
+        // telemetry-exempt: test-only fake harness; the error is kept on the log for the test to assert.
         log.error = err;
       } finally {
         log.ended = true;
@@ -287,6 +289,7 @@ export class NdjsonPeer {
         try {
           this.messages.push(JSON.parse(line) as Record<string, unknown>);
         } catch {
+          // telemetry-exempt: test-only fake harness; non-JSON stdout lines are kept in rawLines for the test to inspect.
           this.rawLines.push(line);
         }
       }
