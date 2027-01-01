@@ -5,6 +5,7 @@
 import { randomUUID } from 'crypto';
 import * as path from 'path';
 import { WebSocket } from 'ws';
+import { snapshotErrorFramePayload } from '../../shared/annex-snapshot-protocol';
 import { APP_UPDATE_CHANGED_EVENT } from '../../shared/app-update';
 import type { ChatSessionState } from '../../shared/chat';
 import { MOBILE_WS_FRAME_MAX_BYTES } from '../../shared/icon-limits';
@@ -233,7 +234,7 @@ function firstSnapshotFailed(ws: WebSocket): void {
   const held = heldFrames.get(ws);
   if (!held || ws.readyState !== WebSocket.OPEN) return;
   try {
-    if (!held.retrying) ws.send(JSON.stringify({ type: 'error', payload: { message: 'snapshot_failed' } }));
+    if (!held.retrying) ws.send(JSON.stringify({ type: 'error', payload: snapshotErrorFramePayload('snapshot_failed') }));
   } catch (sendErr) {
     logFailure('core:annex', 'Failed to send error to client (client likely disconnected)', sendErr, {}, 'debug');
   }

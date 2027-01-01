@@ -71,6 +71,7 @@ async function getInstalledPlugins(): Promise<Map<string, string>> {
       const raw = JSON.parse(await fsp.readFile(manifestPath, 'utf-8'));
       if (raw.id && raw.version) installed.set(raw.id, raw.version);
     } catch {
+      // telemetry-exempt: a malformed manifest is skipped
       // Skip malformed manifests
     }
   }
@@ -173,6 +174,7 @@ async function checkForPluginUpdatesNow(): Promise<CheckAttempt> {
 
     return { result: { updates, incompatibleUpdates, checkedAt }, failed: false };
   } catch (err) {
+    // telemetry-exempt: logged and returned as failed; the update_check span records it
     const msg = err instanceof Error ? err.message : String(err);
     appLog('marketplace:updates', 'error', `Plugin update check failed: ${msg}`);
     setStatus({ checking: false, error: msg });
@@ -242,6 +244,7 @@ async function updatePluginNow(pluginId: string): Promise<PluginUpdateResult> {
 
     return { success: true, pluginId, newVersion: updateInfo.latestVersion };
   } catch (err) {
+    // telemetry-exempt: logged and returned as failed; the update span records it
     const msg = err instanceof Error ? err.message : String(err);
     appLog('marketplace:updates', 'error', `Failed to update plugin ${pluginId}: ${msg}`);
 

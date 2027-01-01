@@ -218,7 +218,7 @@ describeWhenAsked('one Annex session, phone and desktop controller together', ()
     expect(canvasNames((sat().snapshot as any).appCanvasState)).toEqual(['Main', 'Other']);
     await until(() => !!lastRendererSnapshot().canvasState?.proj_1);
     expect(sat().snapshotUnavailable).toBeFalsy();
-  }, 60_000);
+  }, 60_000); // real satellite process with a phone and annex-client both on mTLS WebSockets: a phone connect, an over-8 MiB snapshot, a canvas route read and the controller's canvas refetch, each wait up to 30s
 
   it('a project change: a truncated snapshot naming it, with the controller keeping its canvases', async () => {
     const phoneBefore = snapshotsOf(live.frames).length;
@@ -235,14 +235,14 @@ describeWhenAsked('one Annex session, phone and desktop controller together', ()
     await until(() => projectIds(sat().snapshot).includes('proj_2'));
     expect((sat().snapshot as any).canvasState.proj_0).toEqual(canvasBefore);
     expect(lastRendererSnapshot().canvasState.proj_0).toEqual(canvasBefore);
-  }, 60_000);
+  }, 60_000); // real satellite process with a phone and annex-client both on mTLS WebSockets: a project add through the real debounce, then the phone's truncated snapshot and the controller's update, up to 30s each
 
   it('a project that arrives with a canvas during a truncated connection: the controller gets that canvas too', async () => {
     await control('/add-project', { id: 'proj_3', kilobytes: 8 });
     await control('/projects-changed');
     await until(() => !!lastRendererSnapshot().canvasState?.proj_3);
     expect(canvasNames((sat().snapshot as any).canvasState.proj_3)).toEqual(['Main', 'Other']);
-  }, 60_000);
+  }, 60_000); // real satellite process with a phone and annex-client both on mTLS WebSockets: a project with an 8 KB canvas through the real debounce, then up to 30s for the controller's refetched canvas
 
   it('a large terminal attach, with a snapshot going out at the same moment: both fit, and the socket stays up', async () => {
     await control('/spawn-terminal', { agentId: AGENT, cols: TERMINAL_COLS });
@@ -279,7 +279,7 @@ describeWhenAsked('one Annex session, phone and desktop controller together', ()
     expect(Buffer.byteLength(JSON.stringify(buffer.data))).toBeLessThanOrEqual(FRAME_LIMIT);
     expect(buffer.data).toContain('line-12002');
     expect(sat().state).toBe('connected');
-  }, 180_000);
+  }, 180_000); // real satellite process with a phone and annex-client both on mTLS WebSockets: a 12,000-line terminal mirror attach racing a snapshot (ack up to 60s), live output, then a controller buffer read
 
   it('a failed build: nothing lost on open sockets, a new socket waits, and all recover with canvases', async () => {
     const canvasBefore = (sat().snapshot as any).canvasState.proj_0;
@@ -315,7 +315,7 @@ describeWhenAsked('one Annex session, phone and desktop controller together', ()
     await until(() => !!(sat().snapshot as any).canvasState?.proj_3);
     expect((sat().snapshot as any).canvasState.proj_0).toEqual(canvasBefore);
     expect(canvasNames(lastRendererSnapshot().canvasState.proj_3)).toEqual(['Main', 'Other']);
-  }, 240_000);
+  }, 240_000); // real satellite process with a phone and annex-client both on mTLS WebSockets: a failed build, a waiting phone, a real controller reconnect, then up to 75s each for three recoveries
 
   it('a canvas edit survives the next truncated snapshot on the controller', async () => {
     // Settle any refetch first, so this tests the snapshot and not a late fetch.
@@ -335,7 +335,7 @@ describeWhenAsked('one Annex session, phone and desktop controller together', ()
     // Only the edited canvas changed, and the other project was left alone.
     expect(canvasNames(after)).toEqual(['Main', 'Other']);
     expect(canvasNames((sat().snapshot as any).canvasState.proj_1)).toEqual(['Main', 'Other']);
-  }, 60_000);
+  }, 60_000); // real satellite process with a phone and annex-client both on mTLS WebSockets: a phone canvas edit, a truncated snapshot through the real debounce, then a 500ms settle
 
   it('an edit made while a reconnecting controller fetches canvases is still there after', async () => {
     const snapshots = satelliteEvents().filter((e) => e.type === 'snapshot').length;
@@ -347,7 +347,7 @@ describeWhenAsked('one Annex session, phone and desktop controller together', ()
     await new Promise((r) => setTimeout(r, 3000));
     expect(viewIds((sat().snapshot as any).canvasState.proj_1, 'proj_1_main')).toContain(viewId);
     expect(viewIds(lastRendererSnapshot().canvasState.proj_1, 'proj_1_main')).toContain(viewId);
-  }, 60_000);
+  }, 60_000); // real satellite process with a phone and annex-client both on mTLS WebSockets: a real controller reconnect and canvas refetch, a phone canvas edit, then a 3s real hold to catch a late overwrite
 
   it('an oversized command is refused clearly, and leaves the session up', async () => {
     const answer = await phoneRequest('POST', '/api/v1/mobile/commands', Buffer.alloc(1024 * 1024 + 1, 0x20));
@@ -355,7 +355,7 @@ describeWhenAsked('one Annex session, phone and desktop controller together', ()
     expect(JSON.parse(answer.text)).toMatchObject({ status: 'rejected', error: { code: 'too_large' } });
     expect(live.ws.readyState).toBe(WebSocket.OPEN);
     expect(sat().state).toBe('connected');
-  }, 30_000);
+  }, 30_000); // real satellite process with a phone and annex-client both on mTLS WebSockets: a just-over-1 MiB mobile command POST over mTLS while both sockets stay up
 
   it('a disconnect and a connect in one go: the controller can still send', async () => {
     annexClient.disconnect(fingerprint);
@@ -363,7 +363,7 @@ describeWhenAsked('one Annex session, phone and desktop controller together', ()
     await until(() => sat().state === 'connected');
     await new Promise((r) => setTimeout(r, 500));
     expect(annexClient.sendToSatellite(fingerprint, { type: 'session:probe' })).toEqual({ sent: true });
-  }, 60_000);
+  }, 60_000); // real satellite process with a phone and annex-client both on mTLS WebSockets: a back-to-back real controller disconnect and connect, up to 30s to reconnect, then a 500ms settle
 
   it('Annex stopped during a hung build and started again: not stuck once the old watchdog passes', async () => {
     await control('/fault', { fault: 'hang' });
@@ -384,7 +384,7 @@ describeWhenAsked('one Annex session, phone and desktop controller together', ()
 
     await until(() => sat().state === 'connected', 60_000);
     await control('/release-hung');
-  }, 120_000);
+  }, 120_000); // real satellite process with a phone and annex-client both on mTLS WebSockets: a hung build, a real in-place Annex restart, a 16s real wait past the 15s watchdog, then reconnects up to 60s
 
   it('a satellite process restart during a failure: the controller keeps its state, then takes the lower seq', async () => {
     await control('/chat-event');
@@ -425,5 +425,5 @@ describeWhenAsked('one Annex session, phone and desktop controller together', ()
     live.ws.send(JSON.stringify({ type: 'pty:attach', payload: { agentId: AGENT } }));
     await until(() => live.frames.some((f) => f.type === 'error' && f.payload?.op === 'pty:attach'));
     expect(live.frames.find((f) => f.type === 'error' && f.payload?.op === 'pty:attach').payload.message).toBe('agent_not_running');
-  }, 240_000);
+  }, 240_000); // real satellite process with a phone and annex-client both on mTLS WebSockets: a real satellite process stop and failing restart, rediscovery, recovery up to 75s, then a phone reconnect and PTY attach
 });

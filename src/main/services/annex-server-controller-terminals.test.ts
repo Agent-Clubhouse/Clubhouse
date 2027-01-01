@@ -73,6 +73,7 @@ import { registerChatRuntime, clearChatRuntimes } from './agent-runtime';
 import { getSettings as getExperimentalSettings, savedSettingsUnreadable } from './experimental-settings';
 import { freshSavedPairing } from './annex-pairing-incarnation';
 import { AgentWorkClosedError } from './launch-gate';
+import { ControlRevokedError } from './annex-control-revoked';
 import * as shellIdentity from './controller-shell-identity';
 import tlsLib from 'tls';
 
@@ -519,6 +520,18 @@ describe('annex-server', () => {
           held.releaseReorder();
           await vi.waitFor(() => expect(sent(ws).at(-1)).toMatchObject({ type: 'error', payload: { message: 'authorization_revoked' } }));
           expect(held.committed).toEqual([]);
+        });
+
+        it('a reorder answers authorization_revoked only for the fence\'s typed refusal, never for an error that spells it', async () => {
+          await startAndPair();
+          const ws = await connect();
+          const reorder = JSON.stringify({ type: 'agent:reorder', payload: { projectId: 'p', orderedIds: ['b', 'a'] } });
+          vi.mocked(agentConfigModule.reorderDurable).mockRejectedValueOnce(new ControlRevokedError());
+          ws.emit('message', reorder);
+          await vi.waitFor(() => expect(sent(ws).at(-1)).toMatchObject({ type: 'error', payload: { message: 'authorization_revoked' } }));
+          vi.mocked(agentConfigModule.reorderDurable).mockRejectedValueOnce(new Error('authorization_revoked'));
+          ws.emit('message', reorder);
+          await vi.waitFor(() => expect(sent(ws).at(-1)).toMatchObject({ type: 'error', payload: { message: 'reorder_failed' } }));
         });
 
         it('a controller removed while the canvas write waits for storage: nothing is written and the renderer is not synced', async () => {

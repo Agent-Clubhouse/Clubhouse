@@ -62,6 +62,7 @@ export async function discoverCommunityPlugins(opts?: { failOnUnreadable?: boole
           const resolved = await fsp.stat(path.join(pluginsDir, dir.name));
           if (!resolved.isDirectory()) continue;
         } catch {
+          // telemetry-exempt: a broken symlink is skipped
           continue; // broken symlink
         }
       }
@@ -76,6 +77,7 @@ export async function discoverCommunityPlugins(opts?: { failOnUnreadable?: boole
         // manifest under its safe-mode/external-plugin policy (#1682).
         results.push({ manifest, pluginPath, fromMarketplace });
       } catch {
+        // telemetry-exempt: an invalid manifest is skipped
         // Invalid manifest, skip
       }
     }
@@ -101,6 +103,7 @@ async function uninstallPluginNow(pluginId: string): Promise<void> {
   try {
     stat = await fsp.lstat(pluginDir);
   } catch {
+    // telemetry-exempt: a missing plugin dir has nothing to remove
     return; // path doesn't exist — nothing to do
   }
 
@@ -116,6 +119,7 @@ async function uninstallPluginNow(pluginId: string): Promise<void> {
   try {
     await fsp.rm(dataDir, { recursive: true, force: true });
   } catch {
+    // telemetry-exempt: best-effort cleanup; the data dir may not exist
     // Best-effort — data dir may not exist
   }
 }
@@ -154,7 +158,7 @@ export async function listProjectPluginInjections(pluginId: string, projectPath:
       mcpServerNames = Object.keys(mcpServers)
         .filter((k) => k.startsWith(prefix))
         .map((k) => k.slice(prefix.length));
-    } catch { /* ignore invalid JSON */ }
+    } catch { /* telemetry-exempt: invalid MCP JSON lists no servers */ /* ignore invalid JSON */ }
   }
 
   return { skills, agentTemplates, hasInstructions, permissionAllowCount, permissionDenyCount, mcpServerNames };
@@ -181,7 +185,7 @@ export async function cleanupProjectPluginInjections(pluginId: string, projectPa
         await agentSettings.deleteSourceSkill(projectPath, skill.name);
       }
     }
-  } catch { /* Best-effort */ }
+  } catch { /* telemetry-exempt: best-effort uninstall cleanup */ /* Best-effort */ }
 
   // 2. Delete injected source agent templates
   try {
@@ -191,25 +195,25 @@ export async function cleanupProjectPluginInjections(pluginId: string, projectPa
         await agentSettings.deleteSourceAgentTemplate(projectPath, template.name);
       }
     }
-  } catch { /* Best-effort */ }
+  } catch { /* telemetry-exempt: best-effort uninstall cleanup */ /* Best-effort */ }
 
   // 3. Strip instructions / permissions / MCP servers from project agent defaults,
   // as they are when this write's turn comes (#3262).
   try {
     await agentSettings.updateProjectAgentDefaults(projectPath, (defaults) => withPluginParts(defaults, pluginId, ALL_PLUGIN_PARTS_REMOVED));
-  } catch { /* Best-effort */ }
+  } catch { /* telemetry-exempt: best-effort uninstall cleanup */ /* Best-effort */ }
 
   // 4. Remove the parts it contributed for this project (#3245); agents that use one keep their copy.
   try {
     const { removeAllPluginManagedParts } = await import('./plugin-parts');
     await removeAllPluginManagedParts(projectPath, pluginId);
-  } catch { /* Best-effort */ }
+  } catch { /* telemetry-exempt: best-effort uninstall cleanup */ /* Best-effort */ }
 
   // 5. Delete the _agentconfig storage directory for this plugin in the project
   const agentConfigDataDir = path.join(projectPath, '.clubhouse', 'plugin-data', `_agentconfig:${pluginId}`);
   try {
     await fsp.rm(agentConfigDataDir, { recursive: true, force: true });
-  } catch { /* Best-effort — directory may not exist */ }
+  } catch { /* telemetry-exempt: best-effort cleanup; the directory may not exist */ /* Best-effort — directory may not exist */ }
 }
 
 /**
@@ -233,7 +237,7 @@ export async function listOrphanedPluginIds(projectPath: string, knownPluginIds:
         found.add(entry.name.slice('_agentconfig:'.length));
       }
     }
-  } catch { /* directory may not exist */ }
+  } catch { /* telemetry-exempt: lookup miss; the plugin data dir may not exist */ /* directory may not exist */ }
 
   // Check instruction markers
   try {
@@ -252,7 +256,7 @@ export async function listOrphanedPluginIds(projectPath: string, knownPluginIds:
       const permMatch = rule.match(/\/\* plugin:([^ ]+) \*\//);
       if (permMatch) found.add(permMatch[1]);
     }
-  } catch { /* Best-effort */ }
+  } catch { /* telemetry-exempt: best-effort orphan scan; unreadable defaults add none */ /* Best-effort */ }
 
   const known = new Set(knownPluginIds);
   return [...found].filter((pluginId) => !known.has(pluginId));

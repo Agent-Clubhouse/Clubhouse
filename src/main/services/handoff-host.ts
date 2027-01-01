@@ -972,6 +972,7 @@ export function startHandoffs(): void {
         for (const record of records) {
           try { await notifyRecord(record); }
           catch {
+            // telemetry-exempt: logged once; the notice is retried on the next pass
             if (warnedNotices.has(record.id)) continue;
             warnedNotices.add(record.id);
             appLog('core:handoff', 'warn', 'Handoff notice failed and will be retried');

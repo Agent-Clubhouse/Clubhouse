@@ -187,7 +187,7 @@ it.each(['link', 'manual'])('pairs, reloads without discovery, and reconnects af
   await forward.restore();
   await connected(3);
   expect(pairRequests).toBe(1);
-}, 20_000);
+}, 20_000); // real TLS pairing through a loopback TCP forward, three real WebSocket connects up to 10s each, and a forward drop and restore
 
 it.each(['link', 'manual'])('rejects a TLS-terminating endpoint before sending any PIN or HTTP request (%s pairing)', async (mode) => {
   const root = mkdtempSync(join(tmpdir(), 'annex-forward-mismatch-'));
@@ -232,7 +232,7 @@ it.each(['link', 'manual'])('rejects a TLS-terminating endpoint before sending a
   });
   expect(requests).toBe(0);
   expect(peers.listPeers()).toEqual([]);
-}, 10_000);
+}, 10_000); // generates real Ed25519 identities and TLS certificates for the satellite, proxy and controller, then a real TLS pairing probe
 
 it.each([
   ['link', 'certificate change'],
@@ -304,4 +304,4 @@ it.each([
   }
   expect(connections).toBe(4);
   expect(trustedRequests).toBe(scenario === 'redirect' ? 2 : 0);
-}, 10_000);
+}, 10_000); // real identities and TLS certificates for three sides, then two real pairing attempts, each probing over TLS through a TCP forward

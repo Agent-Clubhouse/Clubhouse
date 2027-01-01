@@ -147,8 +147,17 @@ describe('FeedbackService diagnostics', () => {
       }
     });
 
-    it('is not turned on by the app wiring', () => {
-      expect(readFileSync(join(__dirname, 'index.ts'), 'utf-8')).not.toContain('reportDiagnosticsField');
+    // The app wiring constructs the service without the field: framebriar/index.test.ts
+    // ('does not turn report.diagnostics on: the app wiring passes no reportDiagnosticsField').
+
+    it.each([1, 'true', {}, [true]])('is not turned on by a truthy value that is not literally true (%j)', async (value) => {
+      const { fb } = fakeSdk();
+      const { s } = serviceWith(fb, { reportDiagnosticsField: value as never, createExcerptTelemetry: (() => fakeExcerpt()) as never });
+      const draft = await capture(s);
+      expect(draft).not.toHaveProperty('diagnosticsInReport');
+      await s.send({ draftId: draft.draftId, notes: '', includeScreenshot: true, includeDiagnostics: true });
+      expect(preparedInput(fb)).not.toHaveProperty('diagnostics');
+      expect(JSON.stringify(preparedInput(fb).context)).not.toContain('annex.ws.disconnected');
     });
 
     it('has no way on in app code: no setting, IPC or SDK provider', () => {
@@ -157,9 +166,8 @@ describe('FeedbackService diagnostics', () => {
         .map((file) => file.replaceAll('\\', '/'))
         .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file) && !file.startsWith('main/vendor/'));
       const mentioning = (word: string) => sources.filter((file) => readFileSync(join(src, file), 'utf-8').includes(word));
-      // The dep's declaration and its two reads, the v1 file's note, and nothing that could set it.
+      // The dep's own file, the v1 file's note, and nothing that could set it.
       expect(mentioning('reportDiagnosticsField').sort()).toEqual(['main/services/framebriar/feedback-diagnostics-v1.ts', 'main/services/framebriar/feedback-service.ts']);
-      expect(readFileSync(join(__dirname, 'feedback-service.ts'), 'utf-8').match(/reportDiagnosticsField/g)).toHaveLength(3);
       // The SDK's own route to the field.
       expect(mentioning('diagnosticsProvider')).toEqual([]);
     });

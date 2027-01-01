@@ -11,7 +11,7 @@ vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 const broadcast = vi.hoisted(() => vi.fn());
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: broadcast }));
 
-const created = vi.hoisted(() => [] as Array<{ shutdown: ReturnType<typeof vi.fn>; listeners: Array<(s: unknown) => void> }>);
+const created = vi.hoisted(() => [] as Array<{ shutdown: ReturnType<typeof vi.fn>; listeners: Array<(s: unknown) => void>; deps: Record<string, unknown> }>);
 const fake = vi.hoisted(() => ({
   connected: false,
   exportValue: { host: 'h', options: () => ({ url: 'https://h/x', headers: async () => ({}) }), sessionId: 's' },
@@ -21,7 +21,8 @@ vi.mock('./feedback-service', () => ({
     listeners: Array<(s: unknown) => void> = [];
     shutdown = vi.fn(async () => {});
     start = vi.fn(async () => {});
-    constructor() { created.push(this as never); }
+    deps: Record<string, unknown>;
+    constructor(deps: Record<string, unknown>) { this.deps = deps; created.push(this as never); }
     get telemetryConnected() { return fake.connected; }
     telemetryExport() { return fake.connected ? fake.exportValue : null; }
     onChange(fn: (s: unknown) => void) { this.listeners.push(fn); return () => {}; }
@@ -71,6 +72,14 @@ describe('feedback wiring', () => {
     const [a, b] = await Promise.all([getFeedbackService(), getFeedbackService()]);
     expect(a).toBe(b);
     expect(created).toHaveLength(1);
+  });
+
+  it('does not turn report.diagnostics on: the app wiring passes no reportDiagnosticsField', async () => {
+    await getFeedbackService();
+    expect(created).toHaveLength(1);
+    // The diagnostics excerpt source is wired; only the frozen report field stays off (feedback-diagnostics-v1.ts).
+    expect(created[0].deps).toMatchObject({ diagnostics: expect.any(Function) });
+    expect(created[0].deps).not.toHaveProperty('reportDiagnosticsField');
   });
 
   it('broadcasts status changes to every window', async () => {

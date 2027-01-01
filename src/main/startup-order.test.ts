@@ -57,6 +57,19 @@ describe('main startup ordering', () => {
     expect(cleanup).toBeGreaterThan(-1);
     expect(ready.indexOf('startupCanCreateWindow = true;')).toBeGreaterThan(cleanup);
   });
+  // Moved here from browser-session-guard.test.ts and annex-terminal-file-drops.test.ts so the
+  // composition root is read once; each service's behavior stays tested in its own file.
+  it.each([
+    ['the Browser session guard, before any Browser webview can attach', 'installBrowserSessionGuard();'],
+    ['terminal drop storage reclaim, not only when Annex starts', 'annexServer.reclaimTerminalDropStorage();'],
+  ])('runs %s from the app-ready handler before the first window', (_label, call) => {
+    const ready = source.indexOf("app.on('ready'");
+    const runs = source.indexOf(call, ready);
+    const firstWindow = source.indexOf('createWindow();', ready);
+    expect(ready).toBeGreaterThan(-1);
+    expect(runs).toBeGreaterThan(ready);
+    expect(firstWindow).toBeGreaterThan(runs);
+  });
 });
 
 it('notifies windows then Annex once per native update only for the current live system selection', () => {

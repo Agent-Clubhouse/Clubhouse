@@ -41,6 +41,6 @@ export function requestRemoteShell(satelliteId: string, op: ShellOperation, payl
     try {
       const sent = send(satelliteId, { type: op, payload });
       if (!sent.sent) finish(new Error(`Could not reach the shell's computer: ${sent.error || 'not connected'}`));
-    } catch (error) { finish(error instanceof Error ? error : new Error(String(error))); }
+    } catch (error) { /* telemetry-exempt: a send failure rejects the pending shell action for the caller */ finish(error instanceof Error ? error : new Error(String(error))); }
   });
 }

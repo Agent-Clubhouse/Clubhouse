@@ -18,7 +18,7 @@ function record(raw: unknown): StoredHandoffArtifact {
   if (!isRecord(raw) || Object.keys(raw).some(key => !['offer', 'direction', 'owner'].includes(key))
     || !['sent', 'received'].includes(String(raw.direction)) || typeof raw.owner !== 'string' || !/^[a-zA-Z0-9:_-]{16,512}$/.test(raw.owner)) return invalid();
   let offer: HandoffArtifactOffer;
-  try { offer = parseHandoffArtifactOffer(raw.offer); } catch { return invalid(); }
+  try { offer = parseHandoffArtifactOffer(raw.offer); } catch { /* telemetry-exempt: an unparseable stored offer is a closed invalid result */ return invalid(); }
   if (createHash('sha256').update(canonicalHandoffArtifactManifest(offer.manifest)).digest('hex') !== offer.manifest.manifest_sha256) return invalid();
   const findings = [...artifactMetadataFindings(offer.manifest), ...scanHandoffSecrets('artifact-offer.json', Buffer.from(JSON.stringify(offer)))];
   if (findings.length) throw new HandoffArtifactError('secret_blocked', findings);
@@ -58,7 +58,7 @@ export class HandoffArtifactStore {
     const name = path.join(this.directory, 'artifact-handoffs.json');
     let before: fs.BigIntStats;
     try { before = fs.lstatSync(name, { bigint: true }); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { value: 'missing' }; return invalid(); }
+    catch (error) { /* telemetry-exempt: ENOENT is an absent store; anything else is a closed invalid result */ if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { value: 'missing' }; return invalid(); }
     if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || before.size > 1024n * 1024n) return invalid();
     const stamp = (value: fs.BigIntStats) => [value.dev, value.ino, value.mode, value.nlink, value.size, value.mtimeNs, value.ctimeNs].join(':');
     const raw = peekStoredSettingsSync('artifact-handoffs.json', { maxBytes: 1024 * 1024 });

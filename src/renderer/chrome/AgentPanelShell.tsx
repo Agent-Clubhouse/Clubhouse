@@ -90,8 +90,8 @@ export function AgentPanelShell({ scope, children, preview, previewOpen }: {
   const overlay = !canSplit || state.sheet;
   const expanded = visible && state.expanded;
   const modal = visible && overlay && !expanded && !previewOpen;
-  const currentMode = useRef({ visible, key, modal });
-  currentMode.current = { visible, key, modal };
+  const currentMode = useRef({ visible, key, modal, previewOpen });
+  currentMode.current = { visible, key, modal, previewOpen };
   const patch = (value: Partial<AgentPanelState>) => {
     if (scope) useAgentPanelStore.getState().update(scope, value);
   };
@@ -136,7 +136,7 @@ export function AgentPanelShell({ scope, children, preview, previewOpen }: {
     return () => useAgentPanelStore.getState().setActiveScope(null);
   }, [scope]);
 
-  // If a focused plugin control or rail button disappears, keep keyboard
+  // If a focused plugin control or rail button (Preview's goes with its file) disappears, keep keyboard
   // navigation in the shell. Leave chat and any nested dialog's focus alone.
   const pluginFocus = useRef<HTMLElement | null>(null);
   const firstRailButton = () => root.current?.querySelector<HTMLElement>('[aria-controls="agent-panel"]');
@@ -169,7 +169,8 @@ export function AgentPanelShell({ scope, children, preview, previewOpen }: {
     sheetToken.current = token;
     setAgentPanelSheetToken(token);
     const previousFocus = isTopModal(token) && document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    if (!state.backgroundOpen && previousFocus && !panel.current?.contains(previousFocus)) panel.current?.querySelector<HTMLElement>(focusable)?.focus();
+    // Hiding the preview that covered this sheet leaves focus on its rail item, so pressing it again shows the preview.
+    if (!state.backgroundOpen && previousFocus && !previousFocus.closest('[data-file-preview-toggle]') && !panel.current?.contains(previousFocus)) panel.current?.querySelector<HTMLElement>(focusable)?.focus();
     const onKey = (event: KeyboardEvent) => {
       if (!isTopModal(token) || event.defaultPrevented) return;
       if (event.key === 'Escape') { event.preventDefault(); closeRef.current(); return; }
@@ -191,8 +192,9 @@ export function AgentPanelShell({ scope, children, preview, previewOpen }: {
       sheetToken.current = null;
       setAgentPanelSheetToken(null);
       // Leaving modal mode returns focus to chat; closing the whole panel uses
-      // its original opener above. A nested dialog always retains its focus.
-      if (mayRestore && currentMode.current.visible && currentMode.current.key === key
+      // its original opener above. A nested dialog always retains its focus, and so
+      // does a file preview that has just taken over from the sheet.
+      if (mayRestore && !currentMode.current.previewOpen && currentMode.current.visible && currentMode.current.key === key
         && previousFocus?.isConnected && !previousFocus.closest('[hidden], [inert]')) previousFocus.focus();
     };
   }, [modal, key]);
@@ -212,7 +214,7 @@ export function AgentPanelShell({ scope, children, preview, previewOpen }: {
   return <div ref={root} className="relative flex h-full min-w-0 min-h-0" data-testid="agent-panel-shell"
     onFocusCapture={event => {
       const el = event.target;
-      pluginFocus.current = el.closest('[data-plugin-surface]') ? el : null;
+      pluginFocus.current = el.closest('[data-plugin-surface], [data-file-preview-toggle]') ? el : null;
     }}>
     <div ref={workspace} className="relative flex flex-1 min-w-0 min-h-0">
     <div className="flex-1 min-w-0 min-h-0" hidden={expanded} inert={visible && (overlay || expanded) ? true : undefined}>{children}</div>

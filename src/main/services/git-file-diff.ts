@@ -118,6 +118,7 @@ async function readFileDiff(
     try {
       modified = await fs.promises.readFile(full, 'utf-8');
     } catch {
+      // telemetry-exempt: a missing or unreadable working file diffs as empty
       modified = '';
     }
   }

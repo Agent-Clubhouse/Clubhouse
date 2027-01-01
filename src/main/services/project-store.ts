@@ -85,7 +85,7 @@ async function preserveIcon(project: Project): Promise<string | undefined> {
     assertRemoteManagementAuthority();
     await fsp.copyFile(path.join(iconsDir, project.icon), path.join(iconsDir, name), fsConstants.COPYFILE_EXCL);
     return name;
-  } catch {
+  } catch { /* telemetry-exempt: an icon that cannot be copied is not preserved; the project is still removed (authority is rechecked) */
     assertRemoteManagementAuthority();
     return undefined;
   }
@@ -123,7 +123,7 @@ async function restorePreservedSettings(projectPath: string): Promise<PreservedS
   try {
     if (!await pathExists(filePath)) return {};
     return JSON.parse(await fsp.readFile(filePath, 'utf-8'));
-  } catch {
+  } catch { /* telemetry-exempt: missing or unreadable preserved settings fall back to none; the project is added without them */
     return {};
   }
 }
@@ -141,7 +141,7 @@ async function migrateProjectOverrides(oldId: string, newId: string, opts: { kee
     delete overrides[oldId];
     // Await the write so the next read sees the migrated state
     await saveSoundSettings(settings);
-  } catch {
+  } catch { /* telemetry-exempt: a failed sound-override re-key is non-critical and must not block add() */
     // Non-critical — don't block add()
   }
 }
@@ -164,7 +164,7 @@ async function restorePreservedIcon(project: Project, selected?: string): Promis
     assertRemoteManagementAuthority();
     await fsp.copyFile(path.join(iconsDir, file), path.join(iconsDir, newName), fsConstants.COPYFILE_EXCL);
     return newName;
-  } catch {
+  } catch { /* telemetry-exempt: an icon that cannot be restored falls back to no icon (authority is rechecked) */
     assertRemoteManagementAuthority();
     return null;
   }
@@ -467,7 +467,7 @@ async function quarantine(storePath: string, error: unknown): Promise<{ error: u
       meta: { corrupted: storePath, quarantined: quarantinePath },
     });
     return null;
-  } catch (quarantineErr) {
+  } catch (quarantineErr) { /* telemetry-exempt: logged as an error and returned to the caller, which reports the unreadable store */
     logFailure('core:project-store', 'Failed to quarantine corrupt projects.json', quarantineErr, { storePath }, 'error');
     return { error: quarantineErr };
   }
@@ -545,7 +545,7 @@ async function loadStore(forChange: boolean): Promise<ProjectStoreV1> {
         // Restore backup to main file so future reads succeed
         if (!stuck) await writeStore(store);
       }
-    } catch (backupErr) {
+    } catch (backupErr) { /* telemetry-exempt: a corrupt backup is logged and recorded by persist.recovery (backup_corrupt); a missing one is expected */
       uncertain = true;
       if ((backupErr as NodeJS.ErrnoException).code !== 'ENOENT') {
         persist.recovery('projects', 'backup_corrupt');

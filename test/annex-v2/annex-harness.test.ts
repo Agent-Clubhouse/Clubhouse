@@ -227,7 +227,7 @@ describe('Annex harness', () => {
     const paired = await pair(harness.port, harness.pin, phoneIdentity());
     expect(paired.status).toBe(200);
     expect(paired.body.tlsCertificateFingerprint).toBeTruthy();
-  }, 60_000);
+  }, 60_000); // real Annex server over mTLS: a fresh RSA-2048 client certificate and real HTTPS pairing for a second phone
 
   it('a paired phone gets a snapshot first, over real mTLS, then live events in order', async () => {
     setFault('none');
@@ -241,7 +241,7 @@ describe('Annex harness', () => {
     publishChatEvent({ agentId: 'durable_0_0', type: 'turn_ended', seq: 1, ts: 0, sessionId: 's', data: {} } as never);
     await vi.waitFor(() => expect(frames.some((f) => f.type === 'chat:event')).toBe(true));
     expect(frames.find((f) => f.type === 'chat:event').seq).toBe(snapshot.payload.lastSeq + 1);
-  }, 60_000);
+  }, 60_000); // real Annex server over mTLS: a WebSocket connect, up to 30s for the first snapshot frame, then a live chat event
 
   it('a failed build: snapshot_failed, the socket stays up, and recovery brings the snapshot', async () => {
     setFault('fail');
@@ -252,7 +252,7 @@ describe('Annex harness', () => {
     setFault('none');
     await vi.waitFor(() => expect(frames.some((f) => f.type === 'snapshot')).toBe(true), { timeout: 15_000 });
     expect(ws.readyState).toBe(WebSocket.OPEN);
-  }, 60_000);
+  }, 60_000); // real Annex server over mTLS: a failed build's error frame (up to 30s), then up to 15s for the recovered snapshot
 
   it('many connections during one hung build: one read on the host, and everyone hears', async () => {
     await vi.waitFor(() => expect(H.readsRunning).toBe(0));
@@ -273,7 +273,7 @@ describe('Annex harness', () => {
     await vi.waitFor(() => {
       for (const { frames } of clients) expect(frames.some((f) => f.type === 'snapshot')).toBe(true);
     }, { timeout: 75_000 });
-  }, 120_000);
+  }, 120_000); // real Annex server over mTLS: 12 WebSocket connects on one hung build, each error frame up to 30s, then up to 75s for every recovered snapshot
 
   describe('project changes, through the real debounce', () => {
     const DEBOUNCE_MS = annexServer._testing.PROJECTS_CHANGED_DEBOUNCE_MS;
@@ -302,7 +302,7 @@ describe('Annex harness', () => {
       expect(H.reads).toBe(reads + 1);
       expect(snapshotsOf(frames)).toHaveLength(2);
       expect(snapshotsOf(frames)[1].payload.lastSeq).toBe(seq);
-    }, 120_000);
+    }, 120_000); // real Annex server over mTLS: a live client (up to 75s for its snapshot), then 20 project changes through the real debounce and its settle windows
 
     it('20 during a slow read give one follow-up read, one at a time', async () => {
       const { frames } = await liveClient();
@@ -321,7 +321,7 @@ describe('Annex harness', () => {
       await settle();
       expect(H.reads).toBe(reads + 1);
       expect(H.maxReadsRunning).toBe(1);
-    }, 120_000);
+    }, 120_000); // real Annex server over mTLS: a live client (up to 75s), a hung read, 20 changes through the real debounce, then the follow-up read and settle windows
 
     it('20 during a failure backoff read nothing extra, then recover', async () => {
       const { frames } = await liveClient();
@@ -340,7 +340,7 @@ describe('Annex harness', () => {
       setFault('none');
       const before = snapshotsOf(frames).length;
       await vi.waitFor(() => expect(snapshotsOf(frames).length).toBeGreaterThan(before), { timeout: 75_000 });
-    }, 120_000);
+    }, 120_000); // real Annex server over mTLS: a live client (up to 75s), a failed read's real backoff window, then up to 75s for recovery
 
     it('a disconnect during the debounce: no read for that, and no error', async () => {
       for (const ws of sockets.splice(0)) ws.terminate();
@@ -355,7 +355,7 @@ describe('Annex harness', () => {
 
       expect(H.reads).toBe(reads);
       expect(H.readsRunning).toBe(0);
-    }, 120_000);
+    }, 120_000); // real Annex server over mTLS: a live client (up to 75s for its snapshot), a real socket close during the debounce, then a settle window
   });
 
   describe('chat pages, over real TLS', () => {
@@ -388,7 +388,7 @@ describe('Annex harness', () => {
       expect(page.status).toBe(200);
       expect(page.bytes).toBeLessThanOrEqual(8 * 1024 * 1024);
       expect(page.body.events[0].data).toMatchObject({ toolCallId: 't', status: 'completed', contentMode: 'replace' });
-    }, 60_000);
+    }, 60_000); // real Annex server over mTLS: serves and reads back a chat page trimmed from a 20 MB tool result
 
     it('more tail than fits: within 8 MiB, with a next page', async () => {
       withTranscript(Array.from({ length: 40 }, (_, i) => envelope(i + 1, 'notice', { level: 'info', message: 'n'.repeat(512 * 1024) })));
@@ -396,7 +396,7 @@ describe('Annex harness', () => {
       expect(page.bytes).toBeLessThanOrEqual(8 * 1024 * 1024);
       expect(page.body.truncated).toBe(true);
       expect(page.body.nextBeforeSeq).toBe(page.body.events[0].seq);
-    }, 60_000);
+    }, 60_000); // real Annex server over mTLS: serves and reads back a chat page trimmed from 20 MB of 512 KB notices
 
     it('many pending: every row minimal, none missing', async () => {
       withTranscript(Array.from({ length: 300 }, (_, i) => envelope(i + 1, 'permission_request', { requestId: `p${i}`, title: `Write ${i}`, toolName: 'Write', options, rawInput: { content: 'c'.repeat(8192) } })));
@@ -405,7 +405,7 @@ describe('Annex harness', () => {
       expect(page.bytes).toBeLessThanOrEqual(8 * 1024 * 1024);
       expect(page.body.pendingPermissions).toHaveLength(300);
       expect(page.body.pendingPermissions[0].data.options.map((o: { kind: string }) => o.kind)).toEqual(['reject_once']);
-    }, 60_000);
+    }, 60_000); // real Annex server over mTLS: serves and reads back a chat page of 300 pending permissions carrying 8 KB inputs each
 
     it('a question that can not fit: a 503, never a shortened one', async () => {
       withTranscript([envelope(1, 'question', { requestId: 'q', questions: [{ id: 'q', prompt: 'p'.repeat(9 * 1024 * 1024), header: 'H', options: [] }] })]);
@@ -413,7 +413,7 @@ describe('Annex harness', () => {
       expect(page.status).toBe(503);
       expect(page.body.error).toBe('pending_overflow');
       expect(page.bytes).toBeLessThan(1024);
-    }, 60_000);
+    }, 60_000); // real Annex server over mTLS: builds and refuses a 9 MB pending question over HTTPS
   });
 
   it('a snapshot too large to send never goes out, and reconnects do not build it again', async () => {
@@ -430,7 +430,7 @@ describe('Annex harness', () => {
     for (const { ws } of [first, ...again]) expect(ws.readyState).toBe(WebSocket.OPEN);
     expect([first, ...again].flatMap(({ frames }) => frames).some((f) => f.type === 'snapshot')).toBe(false);
     setFault('none');
-  }, 120_000);
+  }, 120_000); // real Annex server over mTLS: up to 45s for an oversize snapshot's error frame, then four more WebSocket connects waiting up to 30s each
 
   describe('pinned peers', () => {
     const clients: AnnexProtocolClient[] = [];
@@ -458,7 +458,7 @@ describe('Annex harness', () => {
       expect(hint.status).toBe(200);
       expect(main.body).toEqual(hint.body);
       expect(Object.keys(main.body as object).sort()).toEqual(['alias', 'color', 'fingerprint', 'icon', 'publicKey']);
-    }, 60_000);
+    }, 60_000); // real Annex server over mTLS: a pure-JS forge RSA-2048 test identity and real HTTPS pairing, then identity reads on both ports
 
     it('a removed peer gets 401 peer_not_paired on REST and on the WebSocket upgrade, and its socket closes with 4401', async () => {
       const client = await pairedClient();
@@ -477,7 +477,7 @@ describe('Annex harness', () => {
       const upgrade = await client.connect().catch((err: unknown) => err);
       expect(upgrade).toBeInstanceOf(UpgradeRefusedError);
       expect(upgrade).toMatchObject({ status: 401, body: notPaired });
-    }, 60_000);
+    }, 60_000); // real Annex server over mTLS: a pure-JS forge RSA-2048 test identity and real HTTPS pairing, a WebSocket connect, a revoke with its 4401 close, then REST and upgrade refusals
 
     it("cuts a removed peer's WebSocket and acts on nothing it sends, even when its client ignores the close", async () => {
       const phone = phoneIdentity();
@@ -525,7 +525,7 @@ describe('Annex harness', () => {
         lookups.mockRestore();
         socket.destroy();
       }
-    }, 60_000);
+    }, 60_000); // real Annex server over mTLS: a fresh RSA-2048 client certificate and real HTTPS pairing, a raw TLS WebSocket upgrade, frame round trips up to 10s each, and up to 5s for the server's cut
 
     it('POST /pair on the plain pairing port is 410 update_required and adds no peer', async () => {
       const client = newClient();
@@ -537,7 +537,7 @@ describe('Annex harness', () => {
       expect(reply.body).toEqual({ error: 'update_required', message: expect.any(String) });
       expect(annexPeers.listPeers().map((p) => p.fingerprint)).toEqual(before);
       expect(await client.get('/api/v1/identity')).toEqual({ status: 401, body: notPaired });
-    }, 60_000);
+    }, 60_000); // real Annex server over mTLS: a pure-JS forge RSA-2048 test identity, then a plain pairing-port POST and an identity read
 
     it('a request without a client certificate is 401 unauthorized, with or without the pairing token', async () => {
       const client = newClient();
@@ -554,7 +554,7 @@ describe('Annex harness', () => {
       expect(await withoutCertificate('/api/v1/identity')).toEqual(unauthorized);
       expect(await withoutCertificate('/api/v1/identity', { Authorization: `Bearer ${paired.token}` })).toEqual(unauthorized);
       expect(await withoutCertificate(`/api/v1/identity?token=${encodeURIComponent(paired.token!)}`)).toEqual(unauthorized);
-    }, 60_000);
+    }, 60_000); // real Annex server over mTLS: a pure-JS forge RSA-2048 test identity and real HTTPS pairing, then three certificate-less HTTPS requests
 
     it('requires the pinned certificate: another certificate for the identity is 401 until it pairs with a certBinding', async () => {
       const client = await pairedClient();
@@ -572,14 +572,14 @@ describe('Annex harness', () => {
 
       client.useIdentity(original);
       expect(await client.get('/api/v1/identity')).toEqual({ status: 401, body: notPaired });
-    }, 60_000);
+    }, 60_000); // real Annex server over mTLS: a pure-JS forge RSA-2048 test identity and real HTTPS pairing, a second certificate for the identity, a refused and a rebound pairing, and identity reads
 
     it('pairing needs a client certificate named for the identity it pairs', async () => {
       const client = newClient();
       const reply = await client.pair(annexServer.getStatus().pin, { publicKey: generateTestIdentity().ed25519PublicKeyBase64 });
       expect(reply).toMatchObject({ status: 400, error: 'client_certificate_required', message: expect.any(String) });
       expect(annexPeers.getPeer(client.identity.fingerprint)).toBeUndefined();
-    }, 60_000);
+    }, 60_000); // real Annex server over mTLS: two pure-JS forge RSA-2048 test identities, then a refused HTTPS pairing
   });
 
   describe('a single-use PIN', () => {
@@ -616,7 +616,7 @@ describe('Annex harness', () => {
       expect(annexPeers.getPeer(second.identity.fingerprint)).toBeUndefined();
 
       expect((await second.pair(annexServer.getStatus().pin)).status).toBe(200);
-    }, 60_000);
+    }, 60_000); // real Annex server over mTLS: two pure-JS forge RSA-2048 test identities and four real HTTPS pairing attempts
 
     it('a wrong PIN is 409 invalid_pin, and a replaced one is 410 pin_expired', async () => {
       const client = newClient();
@@ -629,7 +629,7 @@ describe('Annex harness', () => {
       expect(annexServer.getStatus().pin).not.toBe(old);
       expect(await client.pair(old)).toMatchObject({ status: 410, error: 'pin_expired', message: expect.any(String) });
       expect(client.isPaired).toBe(false);
-    }, 60_000);
+    }, 60_000); // real Annex server over mTLS: a pure-JS forge RSA-2048 test identity and two real HTTPS pairing attempts around a PIN change
 
     it('a new PIN leaves paired connections open', async () => {
       const client = newClient();
@@ -639,7 +639,7 @@ describe('Annex harness', () => {
       // regeneratePin is synchronous and has no close path, so there is nothing to wait out: a real round trip, then the socket still open.
       expect((await client.get('/api/v1/identity')).status).toBe(200);
       expect(client.isConnected).toBe(true);
-    }, 60_000);
+    }, 60_000); // real Annex server over mTLS: a pure-JS forge RSA-2048 test identity and real HTTPS pairing, a WebSocket connect, then an identity round trip after a PIN change
   });
 
   // `npm run harness:annex`: stays up until POST /stop on the control port.

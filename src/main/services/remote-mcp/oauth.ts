@@ -219,6 +219,8 @@ async function requestTokens(http: RemoteHttp, tokenEndpoint: string, client: OA
   const document = jsonOf(response);
   const accessToken = string(document.access_token);
   if (!accessToken || string(document.token_type)?.toLowerCase() !== 'bearer') throw new RemoteMcpError('protocol');
+  // Visible characters only: anything else can't go in a header, so it would be saved and then never work.
+  if (!/^[\x21-\x7E]+$/.test(accessToken)) throw new RemoteMcpError('protocol');
   const refreshToken = string(document.refresh_token);
   const seconds = Number(document.expires_in);
   return {

@@ -53,5 +53,5 @@ describe.runIf(process.env.CLUBHOUSE_ANNEX_INVENTORY_PEER === '1')('synthetic [2
     });
     try { await stopped; }
     finally { if (!closed) await peer.close(); rpc.close(); }
-  }, 180_000);
+  }, 180_000); // child-process [2,3] peer stays up serving the parent mixed-version matrix over IPC until the parent sends stop
 });

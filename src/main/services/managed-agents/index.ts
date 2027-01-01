@@ -5,6 +5,7 @@ import { providerDescriptor } from '../../../shared/providers/descriptors';
  * changed since, and restarting so it picks the change up.
  */
 import { readSelectedDeliveryForDisplay } from './delivery-display-evidence';
+import { DisplayReadError } from '../display-read-error';
 import { agentDisplayInput, type DisplayReceipt, type DisplayValue } from '../display-settings';
 import { isDisposedAgent } from '../../../shared/agent-helpers';
 import { assetCatalogDir, createAssetCatalogStore } from '../asset-catalog/store';
@@ -321,7 +322,7 @@ export async function readManagedStatusForDisplay(agent: DurableAgentConfig, opt
       ...(agent.managed && { libraryEvidence: { source: 'committed-index' as const, revisionPayloadsVerified: false as const } }) };
   } catch (error) {
     // telemetry-exempt: the display read reports the bounded unavailability reason.
-    return { state: 'unavailable', reason: error instanceof Error && error.message === 'Managed display library metadata changed while reading.' ? 'changed' : error instanceof Error && [ 'Managed display setup exceeds the part limit.', 'Managed display delivery metadata exceeds the read limit.' ].includes(error.message) ? 'limit' : 'unreadable', inputs };
+    return { state: 'unavailable', reason: error instanceof DisplayReadError ? error.reason : 'unreadable', inputs };
   }
 }
 

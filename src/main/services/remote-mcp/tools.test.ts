@@ -19,6 +19,13 @@ describe('namedTools', () => {
 });
 
 describe('toolResult', () => {
+  it('takes a token out of every part, an image’s own fields too', () => {
+    const scrub = (text: string) => text.replaceAll('secret', '-');
+    const result = toolResult({ content: [{ type: 'image', data: 'secret', mimeType: 'image/secret' }, { type: 'resource', resource: { text: 'secret' } }] }, scrub);
+    expect(JSON.stringify(result)).not.toContain('secret');
+    expect(JSON.stringify(toolResult({ structuredContent: { a: ['secret'] } }, scrub))).not.toContain('secret');
+  });
+
   it('carries text and images, and turns the rest into text', () => {
     const result = toolResult({ isError: true, content: [{ type: 'text', text: 'secret' }, { type: 'image', data: 'AA', mimeType: 'image/png' }, { type: 'resource_link', uri: 'x' }] }, (text) => text.replace('secret', '-'));
     expect(result).toEqual({ isError: true, content: [{ type: 'text', text: '-' }, { type: 'image', data: 'AA', mimeType: 'image/png' }, { type: 'text', text: '{"type":"resource_link","uri":"x"}' }] });

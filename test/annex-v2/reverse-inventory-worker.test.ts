@@ -109,5 +109,5 @@ describe.runIf(process.env.CLUBHOUSE_ANNEX_INVENTORY_PEER === '1')('isolated ful
     });
     try { await stopped; }
     finally { if (!closed) await peer.close(); rpc.close(); }
-  }, 180_000);
+  }, 180_000); // child-process full-server parity peer stays up serving the parent inventory matrix over IPC until the parent sends stop
 });

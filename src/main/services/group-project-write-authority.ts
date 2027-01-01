@@ -100,6 +100,6 @@ export function departedRoleRevocationPrecondition(id: string, address: string):
     scope.effects.add('role-cleanup');
   };
   // The host callback refuses unverified departures; callers cannot mint one from args.
-  try { scope.departureCheck(address); } catch { return undefined; }
+  try { scope.departureCheck(address); } catch { /* telemetry-exempt: an unverified departure is refused by returning no cleanup */ return undefined; }
   return { prepare: async () => { check(); }, check };
 }

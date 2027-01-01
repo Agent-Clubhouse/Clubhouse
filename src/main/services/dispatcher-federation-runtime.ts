@@ -130,7 +130,7 @@ export function startFederatedRequests(): () => void {
       try {
         if (previous.conflicted || previous.caller !== proof.caller) throw new Error('conflicting caller');
         previous.current();
-      } catch { previous.conflicted = true; proof.conflicted = true; }
+      } catch { /* telemetry-exempt: a conflicting or stale cause is latched as conflicted, which refuses later propagation */ previous.conflicted = true; proof.conflicted = true; }
     }
     causeProofs.set(key, proof);
   };
@@ -158,7 +158,7 @@ export function startFederatedRequests(): () => void {
         else message = `Queued for ${peer}; recipient acceptance and completion are unconfirmed. Explicit work outcome: ${request.outcome}.`;
         return result({ request, message, ...(stopped && { nextIntent: { retry_of: request.id, instruction: 'Inspect this retained outcome. To submit a separate request, call hand_off_request explicitly with retry_of and a fresh stable new_intent_id. Repeating those ids observes that intent without resending it.' } }) }, stopped);
       }
-      catch (err) { return result(err instanceof FederationRefusal ? { error: err.details() } : err instanceof Error ? err.message : String(err), true); }
+      catch (err) { /* telemetry-exempt: the failure is returned to the calling agent as an error result */ return result(err instanceof FederationRefusal ? { error: err.details() } : err instanceof Error ? err.message : String(err), true); }
     },
     before: async (caller, machine, target, cause, args, tool) => {
       const proofs = new Set([cause && causeProofs.get(cause), causeProofs.get(args)].filter((proof): proof is CauseProof => !!proof));
@@ -191,7 +191,7 @@ export function startFederatedRequests(): () => void {
 export async function receiveFederatedRequest(request: Parameters<DispatcherAgentCallReceiver['receive']>[0]) {
   if (!requests) return { ...result('Federated requests are starting. Retry shortly.', true), annexDelivery: { state: 'retry_later' as const, reason: 'starting' } };
   try { return result(await requests.receive(request.origin, request.targetId, request.cause, request.args.envelope) ?? { paused: true }); }
-  catch (err) { return { ...result(err instanceof FederationRefusal ? { error: err.details() } : err instanceof Error ? err.message : String(err), true), annexDelivery: { state: 'refused' as const, reason: err instanceof FederationRefusal ? err.code : 'request_refused' } }; }
+  catch (err) { /* telemetry-exempt: the refusal is returned to the sending host as a bounded annexDelivery refusal */ return { ...result(err instanceof FederationRefusal ? { error: err.details() } : err instanceof Error ? err.message : String(err), true), annexDelivery: { state: 'refused' as const, reason: err instanceof FederationRefusal ? err.code : 'request_refused' } }; }
 }
 
 export async function receiveFederatedNewsCause(request: Parameters<DispatcherAgentCallReceiver['receive']>[0]) {

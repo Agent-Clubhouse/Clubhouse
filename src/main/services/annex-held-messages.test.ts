@@ -6,7 +6,7 @@ import {
   type AgentCallTransport, type AgentToolRunner, type DeliveryAuthorization,
 } from './annex-agent-call-state';
 import { createAnnexDeliveryStore, DeliveryStoreError, type DeliveryOutboxItem, type SenderDelivery } from './annex-delivery-store';
-import { HELD_MESSAGE_TTL_MS } from './annex-held-delivery';
+import { HELD_MESSAGE_TTL_MS, HeldMessageCapacityError } from './annex-held-delivery';
 import {
   cancelHeldDelivery, cancelHeldMessageFromPeer, checkHeldMessageForPeer, heldMessageReceiptForPeer, heldMessageStatusForPeer,
   kickHeldMessages, receiveHeldMessage, startHeldMessages, stopHeldMessages,
@@ -238,6 +238,15 @@ describe('receiver admission and delivery', () => {
     update.mockRejectedValueOnce(new DeliveryStoreError('delivery_store_full', 'full'));
     expect(await receive()).toMatchObject({ status: 429, error: 'held_message_capacity' });
     update.mockRejectedValueOnce(new DeliveryStoreError('delivery_store_unreadable', 'unreadable'));
+    expect(await receive()).toMatchObject({ status: 403, error: 'held_message_unavailable' });
+    expect(deliveries.get().inbox).toEqual([]);
+  });
+
+  it('maps the queue\'s typed capacity refusal to 429, and never an error that only spells its code', async () => {
+    const update = vi.spyOn(deliveries, 'update');
+    update.mockRejectedValueOnce(new HeldMessageCapacityError());
+    expect(await receive()).toMatchObject({ status: 429, error: 'held_message_capacity' });
+    update.mockRejectedValueOnce(new Error('held_message_capacity'));
     expect(await receive()).toMatchObject({ status: 403, error: 'held_message_unavailable' });
     expect(deliveries.get().inbox).toEqual([]);
   });

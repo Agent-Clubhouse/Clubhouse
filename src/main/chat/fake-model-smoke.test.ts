@@ -279,6 +279,6 @@ describe.skipIf(!enabled)('Dispatcher flow (real CLI, fake model)', () => {
         agentRegistry.untrack(alpha);
         agentRegistry.untrack(beta);
       }
-    }, 300_000);
+    }, 300_000); // a real installed CLI through the full Dispatcher flow: several model turns, MCP bridge tool calls, a 1.5s tools/list_changed grace, close and resume
   }
 });

@@ -6,7 +6,7 @@ import { WebSocket } from 'ws';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { type AnnexProblemCode, annexProblemText, classifyConnectionError, describeAnnexProblem } from '../../shared/annex-problems';
 import { ANNEX_BUFFER_HEADERS, windowsPtyForHost } from '../../shared/annex-pty';
-import { acceptsSnapshotVersion, SNAPSHOT_VERSIONS, snapshotVersionProblem } from '../../shared/annex-snapshot-protocol';
+import { acceptsSnapshotVersion, readSnapshotErrorFrameCode, SNAPSHOT_VERSIONS, snapshotVersionProblem } from '../../shared/annex-snapshot-protocol';
 import { ANNEX_STREAM_SCOPE_FRAME, isAnnexStreamScope } from '../../shared/annex-stream-scope';
 import { UPDATE_RECOVERY_PATH } from '../../shared/annex-update-recovery';
 import { APPROVAL_FEATURES_HEADER, DESKTOP_CLIENT_APPROVAL_FEATURES } from '../../shared/approval-features';
@@ -608,7 +608,7 @@ export function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Re
         && typeof shellError.sessionId === 'string' && SHELL_GONE_CODES.has(shellError.message)) {
         remoteTerminals.end(sat.id, shellError.sessionId);
       }
-      if ((msg.payload as { message?: unknown } | undefined)?.message === 'snapshot_failed') {
+      if (readSnapshotErrorFrameCode(msg.payload) === 'snapshot_failed') {
         sat.snapshotUnavailable = true;
         sat.snapshotReceipt = undefined;
         publishRemoteAgentEvent(sat.fingerprint, 'connection');

@@ -285,7 +285,7 @@ it('resumes exact agreement-bound bytes after an actual control cut at the fsync
       manifestSha256: received.manifest.manifest_sha256, originalEpoch: epoch, resumedEpoch, explicitResume: true,
     })}\n`);
   });
-}, 20_000);
+}, 20_000); // two desktops over a real pinned-TLS reverse control link: a >512 KB handoff transfer in fsynced chunks, a real control cut at the first checkpoint, reconnect and resumed transfer
 
 it('refuses a retired sender agreement after a durable chunk and leaves another agreement usable', async () => {
   await withPair(async (pair) => {
@@ -305,7 +305,7 @@ it('refuses a retired sender agreement after a durable chunk and leaves another 
       unrelatedId: unrelated.id, unrelatedBytes: statSync(unrelated.file).size, unrelatedSha256: hash(readFileSync(unrelated.file)),
     })}\n`);
   });
-}, 20_000);
+}, 20_000); // two desktops over a real pinned-TLS reverse control link: two >512 KB chunked handoff transfers to disk, one retired after its first durable chunk
 
 it.each(['chunk', 'final digest'] as const)('refuses %s corruption and removes receiving bytes', async (kind) => {
   await withPair(async (pair) => {
@@ -325,7 +325,7 @@ it.each(['chunk', 'final digest'] as const)('refuses %s corruption and removes r
       chunkDigestsValid: kind === 'final digest',
     })}\n`);
   });
-}, 20_000);
+}, 20_000); // two desktops over a real pinned-TLS reverse control link: a >512 KB chunked handoff transfer to disk with a corrupted chunk or final digest, then cleanup
 
 it('never publishes a held old-link reply into a replacement and requires explicit receiver resume', async () => {
   await withPair(async (pair) => {
@@ -369,4 +369,4 @@ it('never publishes a held old-link reply into a replacement and requires explic
       explicitResumeBytes: statSync(transfer.file).size, explicitResumeSha256: hash(readFileSync(transfer.file)),
     })}\n`);
   });
-}, 20_000);
+}, 20_000); // two desktops over a real pinned-TLS reverse control link: a held chunk read, a real control cut and reconnect, an unrelated >512 KB transfer, then an explicit resumed transfer
