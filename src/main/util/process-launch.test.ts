@@ -149,7 +149,7 @@ describe.runIf(nativeWindows)('real Windows argv (#2239)', () => {
       clearBinaryCache();
       invalidateShellEnvironmentCache();
     }
-  }, 20_000);
+  }, 20_000); // runs a real availability check through an npm .cmd shim into a Node child on Windows
 
   it.each([false, true])('preserves positional flags for an ordinary batch reader (trailing slash: %s)', async (trailingSlash) => {
     const reader = path.join(tmp, 'reader.cmd');
@@ -161,7 +161,7 @@ describe.runIf(nativeWindows)('real Windows argv (#2239)', () => {
     });
     expect(stderr).toBe('');
     expect(stdout.trimEnd()).toBe(`file is ${file}`);
-  }, 20_000);
+  }, 20_000); // runs a real batch file through cmd.exe on Windows, with a 10 s exec limit
 
   it.each(['exe', 'cmd', 'bat', 'npm'])('preserves hostile args through %s', async (kind) => {
     const script = path.join(tmp, 'echo args.js');
@@ -184,5 +184,5 @@ describe.runIf(nativeWindows)('real Windows argv (#2239)', () => {
     });
     expect(stderr).toBe('');
     expect(JSON.parse(stdout)).toEqual(HOSTILE_ARGS);
-  }, 20_000);
+  }, 20_000); // runs a real Node child through cmd.exe or a batch shim on Windows, with a 10 s exec limit
 });
