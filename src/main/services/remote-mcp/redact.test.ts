@@ -16,6 +16,17 @@ describe('createRedactor', () => {
     expect(out).not.toMatch(/aB3|q.*z/);
   });
 
+  it.each(["abcd~efgh+ij/kl==", "it's(a)secret!~x", 'two words + a/b=='])('hides %s in an address however it was written there', (value) => {
+    const component = encodeURIComponent(value);
+    for (const form of [component, component.toLowerCase(), new URLSearchParams({ v: value }).toString().slice(2)]) {
+      expect(redactor(value).text(`https://example.com/?t=${form}&x=1`)).toBe('https://example.com/?t=[hidden]&x=1');
+    }
+  });
+
+  it('takes a value with half a character in it, which an address can’t hold', () => {
+    expect(redactor('secret-\ud800-value').text('a secret-\ud800-value, secret-%EF%BF%BD-value')).toBe('a [hidden], [hidden]');
+  });
+
   it('leaves nothing of a value that starts with another one', () => {
     expect(redactor('token-123', 'token-123-and-more').text('token-123-and-more token-123')).toBe('[hidden] [hidden]');
   });
