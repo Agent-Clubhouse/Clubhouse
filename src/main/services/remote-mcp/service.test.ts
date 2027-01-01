@@ -96,6 +96,28 @@ describe('signing in', () => {
     expect(exchange.form.get('resource')).toBe(mock.url);
   });
 
+  it('can be started without waiting for the person, or for a service that never answers', async () => {
+    await setUp();
+    browse = async () => {};
+    const { id } = await service.save('agent-1', null, input());
+    expect(await service.startSignIn('agent-1', id)).toMatchObject({ opened: true, server: { signingIn: true, status: 'not_connected' } });
+    await expect(service.startSignIn('agent-1', id)).rejects.toThrow('already open');
+    expect(opened).toHaveLength(1);
+    await mock.browse(opened[0]);
+    await vi.waitFor(async () => expect(await service.list('agent-1')).toMatchObject([{ signingIn: false, status: 'connected' }]));
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const other = await service.save('agent-2', null, input());
+    http = ({ signal }) => new Promise((_resolve, reject) => { signal?.addEventListener('abort', () => reject(new Error('stopped'))); });
+    const slow = service.startSignIn('agent-2', other.id);
+    await vi.waitFor(async () => expect((await service.list('agent-2'))[0].signingIn).toBe(true));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await slow).toMatchObject({ opened: false, server: { signingIn: true } });
+    // Nothing is left behind: it can still be cancelled, then started again.
+    service.cancelSignIn('agent-2', other.id);
+    await vi.waitFor(async () => expect((await service.list('agent-2'))[0].signingIn).toBe(false));
+  });
+
   it('finds the dedicated document without a hint, before the parent one', async () => {
     await setUp({ bareChallenge: true });
     expect((await connect('agent-1')).status).toBe('connected');

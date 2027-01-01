@@ -69,6 +69,7 @@ const ABILITIES: Readonly<Record<GrantAction, Ability | null>> = {
   'agent.restart': { group: 'agents', verb: 'restart', noun: 'agent' },
   'agent.display': { group: 'agents', verb: 'rename', noun: 'agent' },
   'agent.configure': { group: 'agents', verb: 'edit the setup of', noun: 'agent', line: (target) => target.kind === 'any' ? 'edit the setup of any agent' : undefined },
+  'remote_mcp.manage': { group: 'agents', verb: 'set up remote MCP servers for', noun: 'agent', line: (target) => target.kind === 'any' ? 'set up remote MCP servers for any agent on this computer' : undefined },
   // Held for assigning setup and creating agents, but no general permissions setter is exposed.
   'agent.grant': null,
   'agent.dispose': { group: 'agents', verb: 'delete', noun: 'agent' },

@@ -210,6 +210,7 @@ describe('tool grant declarations (#2967)', () => {
       check_handoff: agent.read on self
       clear_group_project_board: group_project.lead on group_project_arg
       close_project: project.remove on project_arg
+      configure_remote_mcp_server: remote_mcp.manage on agent_arg
       confirm_group_project_unlinked_members: group_project.admin on group_project_arg
       connect_agents: connection.manage on agent_arg
       connect_orchestrators: connection.manage on agent_arg
@@ -225,6 +226,7 @@ describe('tool grant declarations (#2967)', () => {
       delete_group_project: group_project.admin on group_project_arg
       disconnect_agents: connection.manage on agent_arg
       disconnect_orchestrators: connection.manage on agent_arg
+      disconnect_remote_mcp_server: remote_mcp.manage on agent_arg
       discover_agent_assets: agent.read on agent_arg; agent.read on project_arg if source
       dismiss_group_project_refusals: group_project.admin on group_project_arg
       dispose_helper: agent.dispose on my_helpers
@@ -288,6 +290,7 @@ describe('tool grant declarations (#2967)', () => {
       list_pending_approvals: agent.read on app
       list_project_links: project.read on all_projects
       list_projects: project.read on all_projects
+      list_remote_mcp_servers: agent.read on agent_arg
       list_remote_requests: agent.read on self
       list_scribes: agent.observe on app
       list_settings: agent.read on agent_arg if agent; settings.app.read on app
@@ -350,6 +353,7 @@ describe('tool grant declarations (#2967)', () => {
       sleep_remote_agent: (called_tool)
       start_adding_device: device.manage on app
       start_helper: agent.create on project_arg; agent.grant on project_arg if template or addParts or removeParts or access
+      start_remote_mcp_sign_in: remote_mcp.manage on agent_arg
       start_scribe: agent.observe on app; agent.read on agent_arg if agents or remoteAgents; project.read on project_arg if projects; connection.manage on agent_arg if remoteAgents; agent.create on my_helpers
       start_work: agent.message on self
       stop_scribe: agent.observe on app

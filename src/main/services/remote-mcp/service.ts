@@ -57,6 +57,8 @@ export interface RemoteMcpServiceDeps {
 const REFRESH_EARLY_MS = 60_000;
 const TOOL_CALL_TIMEOUT_MS = 120_000;
 const MAX_EVENT_PAGES = 5;
+/** Well under the time a CLI gives a tool call. */
+const START_WAIT_MS = 30_000;
 
 /**
  * One client, for one address and one sign-in. It is closed for good when either
@@ -404,13 +406,19 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
     await endAtService(agentId, ended);
   }
 
-  async function save(agentId: string, id: string | null, value: unknown): Promise<RemoteMcpServerView> {
-    await store.load();
+  /** The settings as `save` keeps them, once the store is loaded. Throws whatever `save` refuses them for. */
+  function checked(agentId: string, id: string | null, value: unknown): { input: RemoteMcpServerInput; before?: RemoteMcpEntry } {
     const input: RemoteMcpServerInput = remoteMcpInput(value, rules);
     const mine = store.all().filter((entry) => entry.agentId === agentId);
     if (mine.some((entry) => entry.id !== id && entry.name.toLowerCase() === input.name.toLowerCase())) throw new RemoteMcpInputError('This agent already has a server with that name.');
     if (id === null && mine.length >= REMOTE_MCP_LIMITS.perAgent) throw new RemoteMcpInputError(`An agent can have up to ${REMOTE_MCP_LIMITS.perAgent} servers.`);
-    const before = id === null ? undefined : entryOf(agentId, id);
+    return { input, before: id === null ? undefined : entryOf(agentId, id) };
+  }
+
+  async function save(agentId: string, id: string | null, value: unknown): Promise<RemoteMcpServerView> {
+    await store.load();
+    // Nothing waits between this and the mark below: a delete meanwhile would be missed.
+    const { input, before } = checked(agentId, id, value);
     const savedId = id ?? randomUUID();
     const key = keyOf(agentId, savedId);
     const forgottenBefore = forgotten.get(agentId);
@@ -463,8 +471,8 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
     await endAtService(agentId, ended);
   }
 
-  /** Sign in, or sign in again. Resolves once the service's tools are listed. */
-  async function signIn(agentId: string, id: string): Promise<RemoteMcpServerView> {
+  /** Sign in, or sign in again. Resolves once the service's tools are listed. `opened`: called once the browser has the page. */
+  async function signIn(agentId: string, id: string, opened?: () => void): Promise<RemoteMcpServerView> {
     await store.load();
     if (stopped) throw new RemoteMcpError('cancelled');
     const entry = entryOf(agentId, id);
@@ -501,7 +509,7 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
         stillWanted();
         const opening = deps.openExternal(authorizeUrl(target, client, { redirectUri: callback.redirectUri, state: challengeState, challenge: pkce.challenge }));
         // Cancelling doesn't wait for a browser that is slow to open.
-        const code = await Promise.race([callback.code, opening.then(() => callback.code)]);
+        const code = await Promise.race([callback.code, opening.then(() => { opened?.(); return callback.code; })]);
         const granted = await exchangeCode(http, target, client, { code, verifier: pkce.verifier, redirectUri: callback.redirectUri }, now());
         const secret: RemoteMcpSecret = {
           serverUrl: entry.url, origin: new URL(entry.url).origin, resource: target.resource, issuer: target.issuer, tokenEndpoint: target.tokenEndpoint,
@@ -549,6 +557,22 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
     return viewOf(entryOf(agentId, id));
   }
 
+  /**
+   * Starts the same sign-in for a caller that can't wait for the person. Resolves
+   * once the browser has the page, or the sign-in ended before that; the rest goes
+   * on by itself. `signingIn` but not `opened`: the service is slow, and the page comes later.
+   */
+  async function startSignIn(agentId: string, id: string): Promise<{ opened: boolean; server: RemoteMcpServerView }> {
+    let timer: NodeJS.Timeout | undefined;
+    const enough = new Promise<void>((resolve) => { timer = setTimeout(resolve, START_WAIT_MS); });
+    let opened = false;
+    let onOpened!: () => void;
+    const open = new Promise<void>((resolve) => { onOpened = () => { opened = true; resolve(); }; });
+    // What goes wrong after this settles is shown on the entry; the race has already taken the rejection.
+    try { await Promise.race([signIn(agentId, id, onOpened), open, enough]); } finally { clearTimeout(timer); }
+    return { opened, server: viewOf(entryOf(agentId, id)) };
+  }
+
   // ── The agent's side ─────────────────────────────────────────────
 
   const toolsOf = (agentId: string) => namedTools(store.all().filter((entry) => entry.agentId === agentId && connected(entry)));
@@ -589,7 +613,12 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
       await store.load();
       return store.all().filter((entry) => entry.agentId === agentId).map(viewOf);
     },
-    save, remove, signIn, cancelSignIn, disconnect, toolSource,
+    /** What `save` would keep, without saving it. */
+    async check(agentId: string, id: string | null, value: unknown): Promise<RemoteMcpServerInput> {
+      await store.load();
+      return checked(agentId, id, value).input;
+    },
+    save, remove, signIn, startSignIn, cancelSignIn, disconnect, toolSource,
     async start(): Promise<void> {
       stopped = false;
       const run = ++runs;

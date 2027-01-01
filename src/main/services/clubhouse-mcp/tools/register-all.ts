@@ -11,6 +11,7 @@ import { registerHandoffTools } from './handoff-tools';
 import { registerHandoffArtifactTools } from './handoff-artifact-tools';
 import { registerFederatedRequestTools } from './federated-request-tools';
 import { registerRemoteDispatcherTools } from './remote-dispatcher-tools';
+import { registerRemoteMcpTools } from './remote-mcp-tools';
 import { registerAgentConfigTools } from './agent-config-tools';
 import { registerAgentTools } from './agent-tools';
 import { registerArtifactTools } from './index';
@@ -65,6 +66,7 @@ export function registerClubhouseMcpTools(): void {
   registerAgentConfigTools();
   registerFederatedRequestTools();
   registerRemoteDispatcherTools();
+  registerRemoteMcpTools();
   registerBrowserTools();
   registerPaneTools();
   registerArtifactTools();
