@@ -70,7 +70,7 @@ describe('DeleteAgentDialog', () => {
     render(<DeleteAgentDialog />);
     expect(await screen.findByTestId('delete-unfinished-note')).toHaveTextContent('This worktree has an unfinished rebase.');
     expect(screen.queryByText(/No unsaved changes were found/)).not.toBeInTheDocument();
-    expect(screen.getByText('Delete everything, including unsaved work')).toBeInTheDocument();
+    expect(screen.getByText('Delete all (unsaved work lost)')).toBeInTheDocument();
   });
 
   it.each([
@@ -127,7 +127,7 @@ describe('DeleteAgentDialog', () => {
     render(<DeleteAgentDialog />);
     expect(await screen.findByTestId('delete-nested-note')).toHaveTextContent('The Git worktree inside it, .clubhouse/tmp, has 2 uncommitted files and 1 commit on no branch. Saving below does not include that.');
     expect(screen.queryByText(/No unsaved changes were found/)).not.toBeInTheDocument();
-    expect(screen.getByText('Delete everything, including unsaved work')).toBeInTheDocument();
+    expect(screen.getByText('Delete all (unsaved work lost)')).toBeInTheDocument();
   });
 
   it('says some files could not be listed and still allows deleting everything', async () => {
@@ -147,7 +147,7 @@ describe('DeleteAgentDialog', () => {
     const note = screen.getByTestId('delete-check-note');
     expect(note).not.toHaveTextContent('fatal');
     expect(note).toHaveAttribute('title', "couldn't read its uncommitted files: fatal: not a git repository");
-    fireEvent.click(screen.getByRole('button', { name: 'Delete everything, including unsaved work' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete all (unsaved work lost)' }));
     await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'trash', '/home/user/project'));
   });
 
@@ -174,7 +174,7 @@ describe('DeleteAgentDialog', () => {
     window.clubhouse.agent.getWorktreeStatus = vi.fn().mockRejectedValue(new Error('IPC timed out'));
     render(<DeleteAgentDialog />);
     expect(await screen.findByText(/Some files could not be listed/)).toHaveAttribute('title', "couldn't get its status: IPC timed out");
-    expect(screen.getByRole('button', { name: 'Delete everything, including unsaved work' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Delete all (unsaved work lost)' })).toBeEnabled();
   });
 
   it('stops a running agent before listing anything', async () => {
@@ -258,7 +258,7 @@ describe('DeleteAgentDialog', () => {
     render(<DeleteAgentDialog />);
     expect(await screen.findByText('notes.md')).toBeInTheDocument();
     expect(screen.queryByText('Commit & push')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByText('Delete everything, including unsaved work'));
+    fireEvent.click(screen.getByText('Delete all (unsaved work lost)'));
     await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'trash', '/home/user/project'));
   });
 
@@ -278,7 +278,7 @@ describe('DeleteAgentDialog', () => {
       );
     });
     expect(screen.getByText('Add feature')).toBeInTheDocument();
-    expect(screen.queryByText('Delete everything, including unsaved work')).not.toBeInTheDocument();
+    expect(screen.queryByText('Delete all (unsaved work lost)')).not.toBeInTheDocument();
     expect(screen.queryByText('Commit & push')).not.toBeInTheDocument();
     expect(screen.queryByText('Cleanup branch')).not.toBeInTheDocument();
     expect(screen.queryByText('Save as patch')).not.toBeInTheDocument();
@@ -360,7 +360,7 @@ describe('DeleteAgentDialog', () => {
     expect(screen.getByText('Save as patch')).toBeInTheDocument();
     expect(screen.getByText('Save working file contents to a .patch file, then delete. Commit history and staging are not preserved.')).toBeInTheDocument();
     expect(screen.queryByText('Export all changes to a .patch file, then delete.')).not.toBeInTheDocument();
-    expect(screen.getByText('Delete everything, including unsaved work')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delete all (unsaved work lost)' })).toBeInTheDocument();
     expect(screen.getByText('Leave files')).toBeInTheDocument();
   });
 
