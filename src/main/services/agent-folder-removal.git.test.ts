@@ -55,8 +55,7 @@ import {
   deleteLeftoverFolder, folderRemoval, lastChanged, LEFT_IN_PLACE, LINK_ONLY, projectFolderHome, REAPPEARED, removeAgentFolder, TRASH_FAILED,
   TRASHED,
 } from './agent-folder-removal';
-import { disposeHelper, getDisposeChecks, resolveHelpersForDelete } from './agent-helper-dispose';
-import { beginDurableCreation } from './agent-durable-creation';
+import { disposeHelper } from './agent-helper-dispose';
 import type { DurableAgentConfig } from '../../shared/types';
 
 const ID = 'durable_1_trashme';
