@@ -566,12 +566,15 @@ function addMember(input: NetworkMember, from: string, s: MembershipState): bool
     const joinedAt = adopt ? member.joinedAt : existing.pairedAt;
     const pairingId = adopt ? member.pairingId : existing.pairingId;
     // Its own name counts when it changed there. Every hello repeats it, so an unchanged one keeps a member's rename (D209).
-    const name = own && member.name !== s.renamedFrom?.[member.fingerprint] ? member.name : existing.alias;
-    if (name !== existing.alias) forgetRename(s, member.fingerprint);
+    const renamedFrom = s.renamedFrom?.[member.fingerprint];
+    const name = own && member.name !== renamedFrom ? member.name : existing.alias;
+    // Even when it chose the name already shown here: from now on that is what it calls itself.
+    const renamedItself = own && renamedFrom !== undefined && member.name !== renamedFrom;
+    if (renamedItself) forgetRename(s, member.fingerprint);
     const moved = hosts.join() !== (existing.knownHosts ?? []).join() || port !== existing.mainPort
       || hosts.some((host) => hostPorts[host.toLowerCase()] !== knownPorts[host.toLowerCase()]);
     // Network data never replaces a saved member's certificate: only a local pairing changes a pin.
-    if (moved || announcedChanged || joinedAt !== existing.pairedAt || pairingId !== existing.pairingId || name !== existing.alias) {
+    if (moved || announcedChanged || joinedAt !== existing.pairedAt || pairingId !== existing.pairingId || name !== existing.alias || renamedItself) {
       annexPeers.addPeer({
         ...existing, knownHosts: hosts, hostPorts, announcedReach, pairedAt: joinedAt, alias: name, ...(port && { mainPort: port }),
         ...(pairingId && { pairingId }),

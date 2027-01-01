@@ -99,6 +99,23 @@ describe('a renamed Annex Network member reconnecting (D209)', () => {
     expect(nameOf(A)).toBe('runner-a');
   });
 
+  it('follows a device that takes the name a member gave it', () => {
+    membership.renameMember(A, 'Studio');
+    reconnects(A, 'Studio');
+    expect(nameOf(A)).toBe('Studio');
+    expect(stored.renamedFrom).toEqual({});
+    reconnects(A, 'runner-a');
+    expect(nameOf(A)).toBe('runner-a');
+  });
+
+  it('keeps a later rename of a device that took the name a member gave it', () => {
+    membership.renameMember(A, 'Studio');
+    reconnects(A, 'Studio');
+    membership.renameMember(A, 'Desk');
+    reconnects(A, 'Studio');
+    expect(nameOf(A)).toBe('Desk');
+  });
+
   it('starts from its own name when it pairs again', () => {
     membership.renameMember(A, 'Studio');
     pair(A, 'runner-a');

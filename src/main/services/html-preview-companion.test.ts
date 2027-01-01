@@ -177,8 +177,8 @@ describe('changes while a file is being read', () => {
     await fs.mkdir(outside);
     await fs.writeFile(path.join(root, 'sub', 'data.json'), 'ordinary');
     await fs.writeFile(path.join(outside, 'data.json'), 'PRIVATE_');
-    // Any entry added from here on visibly moves these folders' times, however coarse the clock.
-    for (const directory of [scratch, root, path.join(root, 'sub')]) await fs.utimes(directory, LONG_AGO, LONG_AGO);
+    // Any change from here on visibly moves these times, however coarse the clock.
+    for (const entry of [path.join(root, 'sub', 'data.json'), path.join(root, 'sub'), root, scratch]) await fs.utimes(entry, LONG_AGO, LONG_AGO);
   });
 
   /** Runs `change` after every path was checked, just before (or just after) the file is opened. */
