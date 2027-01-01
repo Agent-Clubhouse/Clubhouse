@@ -331,6 +331,19 @@ describe('usage insights math and advisory contract', () => {
     expect(report.timeline.length).toBeLessThanOrEqual(60);
   });
 
+  it('says who and when behind session and agent rows, and how many turns the average divides by', () => {
+    const later = new Date(Date.parse(WHEN) + 60_000).toISOString();
+    const report = rollupUsageInsights([
+      turn({ sessionId: 's', provider: 'claude-code', timestamp: later, input: 10, output: 2 }),
+      turn({ sessionId: 's', provider: 'claude-code', agentId: 'a', projectId: 'p', input: 10 }),
+      turn({ sessionId: 's', provider: 'claude-code', completeness: 'unreported' }),
+    ], null, NOW);
+    expect(report.totals).toMatchObject({ turns: 3, pairedTurns: 1, unreportedTurns: 1 });
+    expect(report.breakdowns.sessionId[0]).toMatchObject({ id: 's', provider: 'claude-code', agentId: 'a', projectId: 'p', lastTimestamp: later });
+    expect(report.breakdowns.agentId.find((row) => row.id === 'a')).toMatchObject({ projectId: 'p', lastTimestamp: WHEN });
+    expect(report.breakdowns.provider[0]).not.toHaveProperty('lastTimestamp');
+  });
+
   it('derives actual burn, reset-relative pace and advisory-only 90% threshold signals from fresh quota evidence', () => {
     const reset = NOW + 12 * hour;
     const windows = usageQuotaPacing({ provider: 'codex-cli' }, NOW, {
