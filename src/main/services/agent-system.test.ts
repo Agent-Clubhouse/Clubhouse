@@ -3059,6 +3059,31 @@ describe('agent-system', () => {
         }
       });
 
+      it('keeps an id the hooks reported in the run\'s first moments, even when the clock moves during exit handling (#6792)', async () => {
+        // Given a run that started at START, whose hooks reported an id at START
+        const HOOKED = 'd0d0d0d0-0000-4000-8000-000000000005';
+        const START = 1_800_000_000_000;
+        const { noteHookSessionId } = await import('./hook-session-ids');
+        config = {};
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(START);
+        let clock: ReturnType<typeof vi.spyOn> | undefined;
+        try {
+          (mockCodexProvider as Record<string, unknown>).hasSession = vi.fn(async () => true);
+          const { onExit } = await wake('codex-cli');
+          noteHookSessionId('agent-1', 'codex-cli', HOOKED, START, { id: 'run-1' });
+          // When the CLI exits and the clock moves 1 ms on every read
+          let now = START;
+          clock = vi.spyOn(Date, 'now').mockImplementation(() => now++);
+          onExit('agent-1', 143, 'Do you want to proceed?');
+          // Then the hooked id is saved, not dropped as one from before the run
+          await vi.waitFor(() => expect(mockAddSessionEntry).toHaveBeenCalledWith('/project', 'agent-1', expect.objectContaining({ sessionId: HOOKED })));
+        } finally {
+          clock?.mockRestore();
+          vi.useRealTimers();
+        }
+      });
+
       it('falls back to the store when the assigned id was never created', async () => {
         config = {};
         const ASSIGNED = 'c0c0c0c0-0000-4000-8000-000000000003';
