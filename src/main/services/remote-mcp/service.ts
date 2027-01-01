@@ -1,7 +1,8 @@
 /**
  * Remote MCP servers, one agent at a time. Everything is kept under
  * (agent, entry): settings, the sign-in, the connection, the checks. No call
- * takes one agent's id and reaches another's.
+ * takes one agent's id and reaches another's, except that the Dispatcher's chat
+ * uses the tools of the Dispatcher's own servers (`toolOwner`).
  */
 import { randomUUID } from 'crypto';
 import {
@@ -42,6 +43,8 @@ export interface RemoteMcpServiceDeps {
   /** The agent is known here now. False in a closed project: its servers wait. */
   agentExists(agentId: string): boolean;
   wake(request: WakeRequest): Promise<WakeOutcome>;
+  /** Whose servers' tools this agent lists and calls: its own, unless this says otherwise. Nothing else asks it. */
+  toolOwner?(agentId: string): string;
   /** This agent's servers changed: windows and its tool list follow. */
   changed(agentId: string): void;
   log(message: string, meta: Record<string, unknown>): void;
@@ -484,7 +487,12 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
     }
   }
 
-  const toolSource: RemoteToolSource = { list: (agentId) => toolsOf(agentId).map(toolDefinition), call };
+  // Resolved once, here: the lookup, the connection and the token scrubbing below all use the owner's id.
+  const ownerOf = (agentId: string): string => deps.toolOwner?.(agentId) ?? agentId;
+  const toolSource: RemoteToolSource = {
+    list: (agentId) => toolsOf(ownerOf(agentId)).map(toolDefinition),
+    call: (agentId, name, args) => call(ownerOf(agentId), name, args),
+  };
 
   return {
     async list(agentId: string): Promise<RemoteMcpServerView[]> {

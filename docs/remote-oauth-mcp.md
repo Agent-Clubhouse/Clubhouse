@@ -1,6 +1,6 @@
 # Remote MCP servers for one agent
 
-An agent can sign in to a remote MCP server, such as a project tracker, a chat tool or another web service. The server belongs to that agent alone. It works the same for the Dispatcher and for any other saved agent on this computer.
+An agent can sign in to a remote MCP server, such as a project tracker, a chat tool or another web service. The server belongs to that agent alone. It works the same for the Dispatcher and for any other saved agent on this computer. The Dispatcher's servers are kept once, and both the Dispatcher and the chat you talk to it in can use their tools. Its helpers can't.
 
 ## Set one up
 
@@ -59,7 +59,7 @@ For a tool, the field is read from `structuredContent`, or from the first text w
 
 Changing the address, disconnecting or removing the server stops every request still open to it. A request made for an earlier address or sign-in is never given a newer token.
 
-**Isolate MCPs.** The tools come through the Clubhouse bridge, which stays on when [Isolate MCPs](managed-agents.md#isolate-mcps) is on. Each request is checked against the running agent's own key, so one agent can't list or call another's tools.
+**Isolate MCPs.** The tools come through the Clubhouse bridge, which stays on when [Isolate MCPs](managed-agents.md#isolate-mcps) is on. Each request is checked against the running agent's own key, so one agent can't list or call another's tools. The Dispatcher and its chat count as one agent here.
 
 **Requests.** Only `https` to public addresses. Clubhouse looks a name up once, refuses it if any of its addresses is private, local or reserved, and connects to the address it checked. It never follows a redirect and sends no `Origin` header. Answers to a check are limited to 256 KiB. A server on your own network can't be used.
 
