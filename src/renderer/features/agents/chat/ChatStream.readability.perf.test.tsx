@@ -55,7 +55,7 @@ describe('ChatStream on a busy transcript', () => {
     expect(screen.queryAllByTestId('chat-sent-body')).toHaveLength(0);
     // Each turn's helper message now shows as its own folded bubble (#3614) instead of inside a tool group.
     expect(elements / turnsShown).toBeLessThan(35);
-  }, 120_000);
+  }, 120_000); // builds a 400-turn transcript with 200-line diffs and tool output, then mounts ChatStream over it three times in jsdom
 });
 
 // Settle bridge reads triggered by mount before asserting on the resulting UI.

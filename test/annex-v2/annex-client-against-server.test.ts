@@ -111,7 +111,7 @@ describeWhenAsked('annex-client against the real Annex server', () => {
     await until(() => !!sat().snapshot);
     expect(sat().snapshot!.projects).toHaveLength(2);
     expect(sat().state).toBe('connected');
-  }, 30_000);
+  }, 30_000); // annex-client over mTLS WebSocket to the real Annex server in a harness child process: waits up to 20s for the first snapshot
 
   it('events during a first build arrive after its snapshot, in order, with no-seq frames held too', async () => {
     await control('/fault', { fault: 'hang' });
@@ -128,7 +128,7 @@ describeWhenAsked('annex-client against the real Annex server', () => {
     await until(() => eventsSince(mark).length >= 4);
 
     expect(eventsSince(mark).map((e) => e.type)).toEqual(['snapshot', 'chat:event', 'theme:changed', 'chat:event']);
-  }, 60_000);
+  }, 60_000); // annex-client over mTLS WebSocket to the real Annex server in a harness child process: a hung build, a real reconnect and held events, each wait up to 20s
 
   it('a failed build: connected, the error reaches the renderer channel, old state kept, then recovery', async () => {
     const before = sat().snapshot;
@@ -143,7 +143,7 @@ describeWhenAsked('annex-client against the real Annex server', () => {
     await control('/fault', { fault: 'none' });
     await until(() => eventsSince(mark).some((e) => e.type === 'snapshot'), 70_000);
     expect(sat().lastError).toBeFalsy();
-  }, 120_000);
+  }, 120_000); // annex-client over mTLS WebSocket to the real Annex server in a harness child process: a failed build over a real reconnect, then up to 70s for the recovered snapshot
 
   it('a snapshot too large to send: never sent, state kept, connected, and recovers on a change', async () => {
     const { reads: readsBefore } = await control('/state');
@@ -162,7 +162,7 @@ describeWhenAsked('annex-client against the real Annex server', () => {
     await control('/fault', { fault: 'none' });
     await control('/refresh');
     await until(() => eventsSince(mark).some((e) => e.type === 'snapshot'), 45_000);
-  }, 120_000);
+  }, 120_000); // annex-client over mTLS WebSocket to the real Annex server in a harness child process: an oversize snapshot over a real reconnect (up to 30s), then up to 45s for the recovered snapshot
 
   it('a cold start on a failed build: connected with no snapshot, then recovers', async () => {
     annexClient.forgetSatellite(fingerprint);
@@ -186,7 +186,7 @@ describeWhenAsked('annex-client against the real Annex server', () => {
 
     await control('/fault', { fault: 'none' });
     await until(() => !!sat().snapshot, 70_000);
-  }, 120_000);
+  }, 120_000); // annex-client over mTLS WebSocket to the real Annex server in a harness child process: re-pairs through discovery, cert probe and PIN, then up to 70s for the snapshot after a failed cold build
 
   it('a reconnect: a new snapshot is taken, and its seq continues', async () => {
     await control('/chat-event');
@@ -194,7 +194,7 @@ describeWhenAsked('annex-client against the real Annex server', () => {
     const mark = await reconnectNow();
     await until(() => eventsSince(mark).some((e) => e.type === 'snapshot'));
     expect(sat().snapshot!.lastSeq).toBeGreaterThanOrEqual(seqBefore);
-  }, 60_000);
+  }, 60_000); // annex-client over mTLS WebSocket to the real Annex server in a harness child process: a real disconnect and reconnect, each state wait up to 20s, then the new snapshot
 
   it('a reconnect after the satellite restarts its seq takes the new snapshot', async () => {
     await control('/chat-event');
@@ -203,5 +203,5 @@ describeWhenAsked('annex-client against the real Annex server', () => {
     const mark = await reconnectNow();
     await until(() => eventsSince(mark).some((e) => e.type === 'snapshot'));
     expect(sat().snapshot!.projects).toHaveLength(3);
-  }, 60_000);
+  }, 60_000); // annex-client over mTLS WebSocket to the real Annex server in a harness child process: fixture change, seq reset and a real reconnect, each state wait up to 20s, then the new snapshot
 });
