@@ -59,6 +59,8 @@ interface MembershipState {
   stillOn?: Record<string, string[]>;
   /** Latest rename seen per device (ISO time), so an older one never wins. */
   renamedAt: Record<string, string>;
+  /** What a renamed device calls itself: hearing that name again isn't a newer rename. */
+  renamedFrom?: Record<string, string>;
   /** Names of removed devices, for showing where a removal is confirmed. */
   removedNames: Record<string, string>;
   /** Kinds of removed devices, so a removed phone is shown as one. */
@@ -94,6 +96,7 @@ function state(): MembershipState {
   return {
     removals: s.removals ?? [], confirmations: s.confirmations ?? {}, renamedAt: s.renamedAt ?? {}, removedNames: s.removedNames ?? {}, removedKinds: s.removedKinds ?? {},
     ...(s.stillOn && { stillOn: s.stillOn }),
+    ...(s.renamedFrom && { renamedFrom: s.renamedFrom }),
     ...(s.selfJoinedAt && { selfJoinedAt: s.selfJoinedAt }),
     ...(s.selfPairing && { selfPairing: s.selfPairing }),
     ...(s.deferredRemovals && { deferredRemovals: s.deferredRemovals }),
@@ -493,6 +496,21 @@ function deferRemovals(s: MembershipState, sender: AnnexPeer, incoming: NetworkR
 // Merging what a member says
 // ---------------------------------------------------------------------------
 
+/** Applies a rename made by a member, remembering what the device calls itself. */
+function applyRename(peer: AnnexPeer, name: string, at: string, s: MembershipState): void {
+  const key = lower(peer.fingerprint);
+  s.renamedFrom = { [key]: peer.alias, ...s.renamedFrom };
+  s.renamedAt[key] = at;
+  annexPeers.addPeer({ ...peer, alias: name });
+}
+
+/** The device's own name is shown again. */
+function forgetRename(s: MembershipState, fingerprint: string): void {
+  if (!s.renamedFrom) return;
+  s.renamedFrom = { ...s.renamedFrom };
+  delete s.renamedFrom[lower(fingerprint)];
+}
+
 /** Adds a member another member vouched for. Returns whether anything changed. */
 function addMember(input: NetworkMember, from: string, s: MembershipState): boolean {
   // One spelling of a fingerprint everywhere: the protocol takes either case.
@@ -547,7 +565,9 @@ function addMember(input: NetworkMember, from: string, s: MembershipState): bool
     const adopt = !!member.pairingId && (!existing.pairingId || laterPairing(member, pairingOf(existing)));
     const joinedAt = adopt ? member.joinedAt : existing.pairedAt;
     const pairingId = adopt ? member.pairingId : existing.pairingId;
-    const name = own && member.name !== existing.alias ? member.name : existing.alias;
+    // Its own name counts when it changed there. Every hello repeats it, so an unchanged one keeps a member's rename (D209).
+    const name = own && member.name !== s.renamedFrom?.[member.fingerprint] ? member.name : existing.alias;
+    if (name !== existing.alias) forgetRename(s, member.fingerprint);
     const moved = hosts.join() !== (existing.knownHosts ?? []).join() || port !== existing.mainPort
       || hosts.some((host) => hostPorts[host.toLowerCase()] !== knownPorts[host.toLowerCase()]);
     // Network data never replaces a saved member's certificate: only a local pairing changes a pin.
@@ -576,6 +596,7 @@ function addMember(input: NetworkMember, from: string, s: MembershipState): bool
     appLog('core:annex', 'warn', 'Ignored a network member whose certificate differs from the one pinned here before', { meta: { fingerprint: member.fingerprint, from } });
     return !!stale;
   }
+  forgetRename(s, member.fingerprint);
   annexPeers.addPeer({
     fingerprint: lower(member.fingerprint),
     publicKey: member.publicKey,
@@ -848,8 +869,7 @@ function onMessage(from: string, message: NetworkMessage): void {
       const peer = annexPeers.getPeer(message.fingerprint);
       const last = s.renamedAt[lower(message.fingerprint)];
       if (peer?.role === 'member' && (!last || Date.parse(message.at) > Date.parse(last)) && peer.alias !== message.name) {
-        annexPeers.addPeer({ ...peer, alias: message.name });
-        s.renamedAt[lower(message.fingerprint)] = message.at;
+        applyRename(peer, message.name, message.at, s);
         changed = true;
       }
       break;
@@ -923,6 +943,8 @@ export function noteLocalJoin(fingerprint: string): void {
     s.deferredRemovals = { ...s.deferredRemovals };
     delete s.deferredRemovals[lower(fingerprint)];
   }
+  // Pairing took the name it gives itself.
+  forgetRename(s, fingerprint);
   // A new pairing beats an old removal of the same device.
   s.removals = s.removals.filter((r) => lower(r.fingerprint) !== lower(fingerprint));
   s.confirmations[`join:${lower(fingerprint)}`] = [];
@@ -1018,9 +1040,8 @@ export function renameMember(fingerprint: string, name: string): boolean {
   const trimmed = normalizeAnnexDeviceName(name);
   if (peer?.role !== 'member' || !trimmed) return false;
   const at = new Date().toISOString();
-  annexPeers.addPeer({ ...peer, alias: trimmed });
   const s = state();
-  s.renamedAt[lower(fingerprint)] = at;
+  applyRename(peer, trimmed, at, s);
   save(s);
   networkChannel.broadcast({ v: NETWORK_PROTOCOL_VERSION, type: 'member-renamed', fingerprint: peer.fingerprint, name: trimmed, at }, toMembers());
   return true;
