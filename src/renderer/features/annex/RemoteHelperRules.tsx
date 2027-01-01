@@ -1,5 +1,6 @@
 import { activeHelperAutoRules, helperAutoRulePriority, helperAutoRuleStatus, isHelperAutoRule, type HelperAutoRule } from '../../../shared/helper-auto-rules';
 import { providerName } from '../settings/helper-auto-pick';
+import { RuleStatusBadge } from '../settings/HelperAutoRules';
 import { isRecord } from '../../../shared/records';
 
 function snapshot(value: unknown): { serverTime: string; now: number; rules: HelperAutoRule[] } | undefined {
@@ -35,7 +36,7 @@ export function RemoteHelperRules({ host, connected, loading, value }: { host: s
               <th scope="row" className="py-2 pr-3 font-normal">{rule.id}</th>
               <td className="py-2 pr-3">Time window</td>
               <td className="py-2 pr-3">{providerName(rule.provider)}</td>
-              <td className="py-2 pr-3">{helperAutoRuleStatus(rule, read.now)}</td>
+              <td className="py-2 pr-3"><RuleStatusBadge status={helperAutoRuleStatus(rule, read.now)} /></td>
               <td className="py-2 pr-3">{helperAutoRulePriority(rule)}</td>
               <td className="py-2 pr-3">{new Date(rule.startMs).toISOString()} to {new Date(rule.endMs).toISOString()}. End exclusive.</td>
               <td className="py-2 pr-3">{rule.zone}</td>

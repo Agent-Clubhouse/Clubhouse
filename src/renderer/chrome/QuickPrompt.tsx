@@ -7,6 +7,7 @@ import { useModelOptions } from '../hooks/useModelOptions';
 import { newAgentOrchestrator } from '../features/agents/effective-orchestrator';
 import { useQuickAgentAccess } from '../features/agents/useQuickAgentAccess';
 import { AccessSelect } from '../features/agents/AccessSelect';
+import { Button } from '../components/Button';
 import type { AccessLevel } from '../../shared/agent-access';
 import { isTopModal, keepTabInside, pushModal, removeModal } from '../components/layers';
 import { useQuickPromptStore } from './quickPromptStore';
@@ -16,7 +17,7 @@ import { startingProject } from './starting-project';
 import { openCreatedAgent } from './startPage';
 import { reportChromeActionFailed, reportChromeFeature } from './telemetry';
 
-const selectClass = 'bg-surface-0 border border-surface-2 rounded px-2 py-1 text-xs text-ctp-text focus-ring';
+const selectClass = 'h-7 bg-surface-0 border border-ctp-overlay1 rounded-md px-2 text-xs text-ctp-text cursor-pointer focus-ring disabled:opacity-50 disabled:cursor-not-allowed';
 
 /**
  * ⌘N in the new layout (#2812): one line, Enter starts a quick agent in the
@@ -166,15 +167,9 @@ function QuickPromptPanel() {
               placeholder={project ? `What should this quick agent do in ${project.displayName || project.name}?` : 'What should this quick agent do?'}
               className="flex-1 min-w-0 bg-transparent text-sm text-ctp-text placeholder:text-ctp-placeholder outline-none"
             />
-            <button
-              type="button"
-              aria-expanded={details}
-              aria-controls={detailsId}
-              onClick={() => setDetails((d) => !d)}
-              className="text-xs text-ctp-subtext0 hover:text-ctp-text cursor-pointer"
-            >
+            <Button aria-expanded={details} aria-controls={detailsId} onClick={() => setDetails((d) => !d)}>
               Details
-            </button>
+            </Button>
           </form>
           {details && (
             <div id={detailsId} className="flex flex-wrap items-center gap-2 px-3 py-2 border-t border-surface-0" data-testid="quick-prompt-details">
