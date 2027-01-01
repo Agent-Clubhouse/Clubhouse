@@ -13,9 +13,8 @@ import { copyGitFixture } from '../../../test/git-fixture';
 import { HANDOFF_TRANSFER_DEFAULTS, canonicalHandoffManifest } from '../../shared/handoff-manifest';
 import { prepareHandoffTransfer } from './handoff-transfer-preparation';
 import { receiveHandoffCommit } from './handoff-git-receive';
-import { applyHandoffSnapshot, handoffApplyPaths, recoverPendingHandoffApply } from './handoff-apply';
+import { applyHandoffSnapshot, handoffApplyPaths } from './handoff-apply';
 import * as logging from './log-service';
-import { HandoffSnapshotError } from './handoff-snapshot';
 const lifetime = vi.hoisted(() => ({ current: undefined as CheckpointFixtureLifetime | undefined, directory: '' }));
 vi.mock('child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('child_process')>();
@@ -123,75 +122,3 @@ it('still returns the published worktree when its temporary hooks directory cann
   expect(path.relative(options.snapshot.root, path.dirname(cleanup.refused[0]))).toBe('');
   cleanup.reported('apply_hooks');
 }, 60_000); // real Git prepare, receive and apply
-it('keeps the apply error when its temporary hooks directory also cannot be removed', async () => {
-  const options = await prepare(); const paths = handoffApplyPaths(receiver, options.id); const cleanup = refuseHooksRemoval('empty-hooks-');
-  options.authorize = async () => { if (fs.existsSync(path.join(paths.pending, 'public.txt'))) throw new HandoffSnapshotError('source_changed'); };
-  await expect(applyHandoffSnapshot(options)).rejects.toMatchObject({ code: 'source_changed' });
-  expect(fs.existsSync(paths.pending)).toBe(false); expect(fs.existsSync(paths.worktree)).toBe(false);
-  expect(cleanup.refused).toHaveLength(1); cleanup.reported('apply_hooks');
-}, 60_000); // real Git prepare, receive and apply
-it('reports a completed recovery even when its temporary hooks directory cannot be removed', async () => {
-  const options = await prepare('branch'); const paths = handoffApplyPaths(receiver, options.id); fs.mkdirSync(paths.parent, { recursive: true });
-  await git(receiver, '-c', `core.hooksPath=${path.join(root, 'no-hooks')}`, 'worktree', 'add', '--no-checkout', '-b', paths.branch, '--', paths.pending, options.snapshot.manifest.repo.base);
-  const cleanup = refuseHooksRemoval('recovery-hooks-');
-  expect(await recoverPendingHandoffApply(receiver, options.id, { projectId: 'registered', stagingId: options.id, worktree: paths.worktree, branch: paths.branch })).toBe('removed');
-  expect(fs.existsSync(paths.pending)).toBe(false);
-  expect(cleanup.refused).toHaveLength(1); cleanup.reported('recovery_hooks');
-}, 60_000); // real Git prepare, receive and recovery
-it('removes only an unpublished checkpoint-owned worktree during crash recovery', async () => {
-  const options = await prepare('branch'); const paths = handoffApplyPaths(receiver, options.id); fs.mkdirSync(paths.parent, { recursive: true });
-  await git(receiver, '-c', `core.hooksPath=${path.join(root, 'no-hooks')}`, 'worktree', 'add', '--no-checkout', '-b', paths.branch, '--', paths.pending, options.snapshot.manifest.repo.base);
-  fs.writeFileSync(path.join(paths.pending, 'partial.txt'), 'partial apply');
-  const checkpoint = { projectId: 'registered', stagingId: options.id, worktree: paths.worktree + path.sep, branch: paths.branch };
-  // Equivalent native spelling is valid, but a different checkpoint must never remove it.
-  await expect(recoverPendingHandoffApply(receiver, options.id, { ...checkpoint, worktree: paths.pending })).rejects.toMatchObject({ code: 'invalid_staging' });
-  expect(fs.existsSync(paths.pending)).toBe(true);
-  expect(await recoverPendingHandoffApply(receiver, options.id, checkpoint)).toBe('removed');
-  expect(fs.existsSync(paths.pending)).toBe(false); await expect(git(receiver, 'show-ref', '--verify', `refs/heads/${paths.branch}`)).rejects.toThrow();
-  expect(fs.readFileSync(path.join(receiver, 'public.txt'), 'utf8')).toBe('Receiver original');
-}, 60_000); // real Git prepare, receive and worktree add, then two recovery passes
-it('preserves a fully published worktree when recovery cannot know whether its mission was delivered', async () => {
-  const options = await prepare('branch'); const result = await applyHandoffSnapshot(options);
-  expect(await recoverPendingHandoffApply(receiver, options.id, { projectId: 'registered', stagingId: options.id, worktree: result.worktree, branch: result.branch })).toBe('published');
-  expect((await git(result.worktree, 'rev-parse', 'HEAD')).stdout.trim()).toBe(result.commit);
-}, 60_000); // real Git prepare, receive and apply, then a recovery check
-
-it('preserves unstaged CRLF worktree edits while the index and HEAD keep LF with Windows autocrlf enabled', async () => {
-  // Restore one representative of the inherited Windows configuration without
-  // changing the shared seed or any global/system/user Git configuration.
-  for (const repo of [sender, receiver]) {
-    await git(repo, 'config', '--local', 'core.autocrlf', 'true');
-    expect((await git(repo, 'config', '--local', 'core.autocrlf')).stdout.trim()).toBe('true');
-  }
-  const name = 'line-endings.txt';
-  const baseLF = 'first\nsecond\n';
-  const baseCRLF = Buffer.from('first\r\nsecond\r\n');
-  fs.writeFileSync(path.join(sender, name), baseCRLF);
-  await git(sender, 'add', '--', name);
-  await git(sender, '-c', `core.hooksPath=${path.join(root, 'no-hooks')}`, 'commit', '-qm', 'CRLF base');
-  const base = (await git(sender, 'rev-parse', 'HEAD')).stdout.trim();
-  expect((await git(sender, 'show', `:${name}`)).stdout).toBe(baseLF);
-  expect((await git(sender, 'show', `HEAD:${name}`)).stdout).toBe(baseLF);
-  // Force a real Git checkout from the LF index, not just a fixture write.
-  fs.unlinkSync(path.join(sender, name));
-  await git(sender, 'checkout-index', '--force', '--', name);
-  expect(fs.readFileSync(path.join(sender, name))).toEqual(baseCRLF);
-  expect((await git(sender, 'status', '--porcelain')).stdout).toBe('');
-
-  const edited = Buffer.from('first\r\nchanged second\r\n');
-  fs.writeFileSync(path.join(sender, name), edited);
-  expect((await git(sender, 'status', '--porcelain', '-z')).stdout).toBe(` M ${name}\0`);
-  expect((await git(sender, 'show', `:${name}`)).stdout).toBe(baseLF);
-  const options = await prepare();
-  expect(options.snapshot.manifest.repo.base).toBe(base);
-  expect(options.snapshot.manifest.files).toContainEqual(expect.objectContaining({
-    path: name, size: edited.length, sha256: createHash('sha256').update(edited).digest('hex'),
-  }));
-  const result = await applyHandoffSnapshot(options);
-  expect(fs.readFileSync(path.join(result.worktree, name))).toEqual(edited);
-  expect((await git(result.worktree, 'show', `:${name}`)).stdout).toBe(baseLF);
-  expect((await git(result.worktree, 'show', `HEAD:${name}`)).stdout).toBe(baseLF);
-  expect((await git(result.worktree, 'rev-parse', 'HEAD')).stdout.trim()).toBe(base);
-  expect((await git(result.worktree, 'status', '--porcelain', '-z')).stdout).toBe(` M ${name}\0`);
-  expect((await git(sender, 'status', '--porcelain', '-z')).stdout).toBe(` M ${name}\0`);
-}, 60_000); // real Git autocrlf commit and checkout, then prepare, receive and apply

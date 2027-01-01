@@ -58,6 +58,7 @@ export function hasRealGitEvidence(source) {
 export const expectedHeavy = {
   transfer: [
     'io:src/main/services/agent-runtime/checkpoints.git.test.ts',
+    'io:src/main/services/handoff-apply-recovery.git.test.ts',
     'io:src/main/services/handoff-apply.git.test.ts',
     'io:src/main/services/handoff-host-transfer.git.test.ts',
     'io:src/main/services/handoff-preparations.git.test.ts',
