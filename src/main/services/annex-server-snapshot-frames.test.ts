@@ -172,7 +172,7 @@ describe('annex-server', () => {
       expect(withRouting.bytes).toBeLessThan(SNAPSHOT_FRAME_MAX_BYTES);
       // The full record stays in the helper's settings.
       expect((withRouting.bytes - without.bytes) / HELPERS).toBeLessThan(150);
-    }, 30_000);
+    }, 30_000); // builds and JSON-serializes two full snapshots of 100 helper rows to compare frame sizes
 
     it('keeps a frame under the limit when twelve icons are 3.7 MB each', async () => {
       fakeDecoder();
@@ -184,7 +184,7 @@ describe('annex-server', () => {
       expect(SNAPSHOT_FRAME_MAX_BYTES).toBeLessThan(MOBILE_WS_FRAME_MAX_BYTES);
       expect(Object.keys(payload.agentIcons)).toHaveLength(12);
       expect(payload.agentIcons.a0).toBe(`data:image/png;base64,${THUMBNAIL.toString('base64')}`);
-    }, 30_000);
+    }, 30_000); // reads twelve 3.7 MB tempdir icons, base64-encodes them and builds a full snapshot frame
 
     it('leaves icons out past the budget, in a set order, and warns with sizes only', async () => {
       // 60 KB files go in as they are, so 200 of them are about 16 MB of data URLs.
@@ -204,7 +204,7 @@ describe('annex-server', () => {
       const warning = vi.mocked(appLog).mock.calls.find(([, , message]) => message === 'Snapshot left out icons to stay within its budget');
       expect(warning?.[3]?.meta).toMatchObject({ leftOutCount: 200 - included.length, budgetBytes: SNAPSHOT_ICONS_MAX_BYTES });
       expect(JSON.stringify(warning)).not.toContain('base64');
-    }, 30_000);
+    }, 30_000); // reads 200 real tempdir icons (~16 MB as data URLs) and trims them to the budget in one snapshot
 
     it('reports each snapshot sent with sizes and counts, and no image data', async () => {
       serveAgentsWithIcons([writeIcon('a0.png', pngFile(1024, 64))]);
@@ -216,7 +216,7 @@ describe('annex-server', () => {
       expect(line?.[3]?.meta).toMatchObject({ result: 'ok', trigger: 'connect', iconCount: 1, iconsLeftOut: 0, items: 2 });
       expect((line?.[3]?.meta as { bytes: number }).bytes).toBe(bytes);
       expect(JSON.stringify(line)).not.toContain('base64');
-    }, 30_000);
+    }, 30_000); // writes a tempdir icon and builds a full snapshot frame
 
     it('never sends an SVG: phones can\'t draw one, so it is a raster copy or left out', async () => {
       serveAgentsWithIcons([writeIcon('small.svg', '<svg xmlns="http://www.w3.org/2000/svg"></svg>')]);
@@ -234,7 +234,7 @@ describe('annex-server', () => {
       } finally {
         delete (nativeImage as unknown as { createThumbnailFromPath?: unknown }).createThumbnailFromPath;
       }
-    }, 30_000);
+    }, 30_000); // builds two full snapshots, thumbnailing a real tempdir SVG in the second
 
     it('does not decode an icon again for later snapshots, until its file changes', async () => {
       const decoder = fakeDecoder();
@@ -248,7 +248,7 @@ describe('annex-server', () => {
       writeIcon(name, pngFile(MIB + 1));
       await connect();
       expect(decoder).toHaveBeenCalledTimes(2);
-    }, 30_000);
+    }, 30_000); // builds three full snapshots from a real 1 MiB tempdir icon, rewriting it between builds
 
     describe('project changes', () => {
       const projectsChanged = () => vi.mocked(projectStore.onProjectsChanged).mock.lastCall![0] as () => void;
@@ -279,7 +279,7 @@ describe('annex-server', () => {
         const { payload, type } = JSON.parse(ws.send.mock.calls[0][0] as string);
         expect(type).toBe('snapshot');
         expect(payload.projectIcons.proj_1).toMatch(/^data:image\/png;base64,/);
-      }, 30_000);
+      }, 30_000); // builds snapshots around two real debounce windows after a 20-change burst
 
       it('sends another for a change after the burst', async () => {
         const ws = await connected();
@@ -287,7 +287,7 @@ describe('annex-server', () => {
         await vi.waitFor(() => expect(refreshes(ws)).toBe(1));
         projectsChanged()();
         await vi.waitFor(() => expect(refreshes(ws)).toBe(2));
-      }, 30_000);
+      }, 30_000); // waits through two real project-change debounces, each building a full snapshot
 
       it('keeps a project image within the budget like any other, leaving out what is past it', async () => {
         const ws = await connected();
@@ -303,7 +303,7 @@ describe('annex-server', () => {
         const { projectIcons } = JSON.parse(frame).payload;
         expect(Object.keys(projectIcons).length).toBeGreaterThan(0);
         expect(Object.keys(projectIcons).length).toBeLessThan(200);
-      }, 30_000);
+      }, 30_000); // reads 200 real tempdir project icons and trims them to the budget after a real debounce
 
       it('goes through the one build: changes during a running read get one more, not one each', async () => {
         const ws = await connected();
@@ -325,7 +325,7 @@ describe('annex-server', () => {
         await vi.waitFor(() => expect(refreshes(ws)).toBe(2));
         await new Promise((r) => setTimeout(r, annexServer._testing.PROJECTS_CHANGED_DEBOUNCE_MS * 2));
         expect(finishes).toHaveLength(2);
-      }, 30_000);
+      }, 30_000); // waits through three real debounce windows around two gated snapshot builds
 
       it('during a failure backoff builds nothing, and the retry at the end of the window covers it', async () => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
@@ -352,7 +352,7 @@ describe('annex-server', () => {
         } finally {
           vi.useRealTimers();
         }
-      }, 30_000);
+      }, 30_000); // drives the debounce and snapshot retry backoff with fake timers while building the retried snapshot
 
       it('builds nothing after the last phone disconnects during the debounce', async () => {
         const ws = await connected();
@@ -363,7 +363,7 @@ describe('annex-server', () => {
         annexServer._testing.wss!.clients.delete(ws as never);
         await new Promise((r) => setTimeout(r, annexServer._testing.PROJECTS_CHANGED_DEBOUNCE_MS * 2));
         expect(vi.mocked(projectStore.list).mock.calls.length).toBe(before);
-      }, 30_000);
+      }, 30_000); // builds a full snapshot, then waits a real double debounce window
 
       it('builds nothing after the server stops during the debounce, and listens again after a restart', async () => {
         await connected();
@@ -379,7 +379,7 @@ describe('annex-server', () => {
         const ws = await connected();
         projectsChanged()();
         await vi.waitFor(() => expect(refreshes(ws)).toBe(1));
-      }, 30_000);
+      }, 30_000); // waits a real double debounce window, restarts the TLS annex server and builds another snapshot
 
       it('builds nothing with no phone connected, and stops listening when the server does', async () => {
         const builds = vi.mocked(projectStore.list).mock.calls.length;
@@ -387,7 +387,7 @@ describe('annex-server', () => {
         listener();
         await new Promise((r) => setTimeout(r, annexServer._testing.PROJECTS_CHANGED_DEBOUNCE_MS * 2));
         expect(vi.mocked(projectStore.list).mock.calls.length).toBe(builds);
-      }, 30_000);
+      }, 30_000); // waits a real double debounce window with the annex server running
     });
 
     const hugeCanvases = () => vi.mocked(pluginStorage.readKey).mockImplementation(async ({ key, scope }: { key: string; scope: string }) => (
@@ -413,7 +413,7 @@ describe('annex-server', () => {
       expect(line?.[3]?.meta).toMatchObject({ result: 'canvas_omitted', iconCount: 1 });
       const large = vi.mocked(appLog).mock.calls.find(([, , message]) => message === 'Sending a large WebSocket frame');
       expect(JSON.stringify(line) + JSON.stringify(large)).not.toContain('xxxx');
-    }, 30_000);
+    }, 30_000); // serializes a snapshot with an 8 MiB canvas, then rebuilds it without the canvases
 
     it('never leaves out what a phone would read as removed', async () => {
       serveAgentsWithIcons([writeIcon('a0.png', pngFile(1024, 64))]);
@@ -425,7 +425,7 @@ describe('annex-server', () => {
         expect(payload).toHaveProperty(field);
       }
       expect(payload.agents.proj_1).toHaveLength(1);
-    }, 30_000);
+    }, 30_000); // serializes a snapshot with an 8 MiB canvas, then rebuilds it without the canvases
 
     it('empties both icon maps next, when canvases were not enough', async () => {
       const icons = Array.from({ length: 70 }, (_, i) => writeIcon(`a${i}.png`, pngFile(60 * 1024, 256)));
@@ -440,7 +440,7 @@ describe('annex-server', () => {
       expect(payload.snapshotTruncated.omitted).toEqual(['canvasState', 'appCanvasState', 'agentIcons', 'projectIcons']);
       const line = vi.mocked(appLog).mock.calls.find(([, , message]) => message === 'Sending a snapshot');
       expect(line?.[3]?.meta).toMatchObject({ result: 'icons_dropped', iconCount: 0 });
-    }, 30_000);
+    }, 30_000); // reads 70 real tempdir icons and serializes a 5 MiB project name through two truncation passes
 
     describe('with the oversize path', () => {
       const socket = () => {
@@ -475,7 +475,7 @@ describe('annex-server', () => {
         const late = socket();
         await vi.waitFor(() => expect(late.send).toHaveBeenCalled());
         expect(frames(late)[0].type).toBe('snapshot');
-      }, 30_000);
+      }, 30_000); // serializes three snapshots carrying a 17 MiB canvas, each truncated and re-sent
 
       it('required fields between 8 and 16 MiB: everything optional goes, and it is still sent', async () => {
         serveAgentsWithIcons([writeIcon('a0.png', pngFile(1024, 64))]);
@@ -489,7 +489,7 @@ describe('annex-server', () => {
         expect(first.payload.snapshotTruncated.omitted).toEqual(['canvasState', 'appCanvasState', 'agentIcons', 'projectIcons']);
         const line = vi.mocked(appLog).mock.calls.find(([, , message]) => message === 'Sending a snapshot');
         expect(line?.[3]?.meta).toMatchObject({ result: 'icons_dropped' });
-      }, 30_000);
+      }, 30_000); // serializes a snapshot with 9 MiB of required fields through every truncation pass
 
       it('required fields over 16 MiB: never sent, with snapshot_failed, however much was given up', async () => {
         serveAgentsWithIcons([]);
@@ -502,7 +502,7 @@ describe('annex-server', () => {
         expect(line?.[1]).toBe('warn');
         expect(line?.[3]?.meta).toMatchObject({ result: 'over_mobile_limit' });
         expect(ws.close).not.toHaveBeenCalled();
-      }, 30_000);
+      }, 30_000); // serializes a snapshot with 17 MiB of required fields through every truncation pass before refusing it
 
       it('a socket waiting after a failure gets the truncated form, with its own cursor', async () => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
@@ -523,7 +523,7 @@ describe('annex-server', () => {
         } finally {
           vi.useRealTimers();
         }
-      }, 30_000);
+      }, 30_000); // drives the snapshot retry backoff with fake timers, then serializes a 17 MiB canvas snapshot
     });
 
     it('adds nothing to a snapshot that fits', async () => {
@@ -531,7 +531,7 @@ describe('annex-server', () => {
       const { payload } = await connect();
       expect(payload).not.toHaveProperty('snapshotTruncated');
       expect(payload).toHaveProperty('canvasState');
-    }, 30_000);
+    }, 30_000); // writes a tempdir icon and builds a full snapshot frame
 
     it('serves canvases a snapshot left out, one project at a time', async () => {
       annexServer.stop();
@@ -551,7 +551,7 @@ describe('annex-server', () => {
       expect(missing.status).toBe(404);
       asUnpaired();
       expect((await request(port, 'GET', '/api/v1/mobile/canvas/proj_1')).status).toBe(403);
-    }, 30_000);
+    }, 30_000); // restarts the real TLS annex server, then makes four fresh-handshake HTTPS canvas requests
 
     it('serves the thumbnail from the icon route, and a 404 when there is none', async () => {
       fakeDecoder();
@@ -568,7 +568,7 @@ describe('annex-server', () => {
       expect(thumbnail.status).toBe(200);
       expect(none.status).toBe(404);
       expect(JSON.parse(none.body)).toEqual({ error: 'icon_not_found' });
-    }, 30_000);
+    }, 30_000); // restarts the real TLS annex server, then makes two fresh-handshake HTTPS icon requests thumbnailing a 1 MiB file
 
     describe('icon refs', () => {
       async function connectWithRefs(optIn: boolean) {
@@ -602,7 +602,7 @@ describe('annex-server', () => {
         expect(withInline.agentRunStateVersion).toBe(1);
         expect(withInline.iconRefs).toBeUndefined();
         expect(withInline.agentIcons.a0).toMatch(/^data:image\/png;base64,/);
-      }, 30_000);
+      }, 30_000); // builds the inline and icon-ref forms of a snapshot from a real 1 MiB tempdir icon
 
       it('leaves refs out, and answers 503, while an icon can\'t be read for a reason that can pass', async () => {
         fakeDecoder();
@@ -621,7 +621,7 @@ describe('annex-server', () => {
         const res = await request(port, 'GET', '/api/v1/icons/agent/a0', undefined, authHeaders(token));
         expect(res.status).toBe(503);
         expect(JSON.parse(res.body)).toEqual({ error: 'icon_unavailable' });
-      }, 30_000);
+      }, 30_000); // restarts the real TLS annex server, builds a snapshot and makes one fresh-handshake HTTPS icon request
 
       describe('after a temporary icon failure (#2723)', () => {
         const { ICON_RETRY_REFRESH_DELAY_MS, ICON_RETRY_REFRESH_MAX } = annexServer._testing;
@@ -657,7 +657,7 @@ describe('annex-server', () => {
           } finally {
             timers.mockRestore();
           }
-        }, 30_000);
+        }, 30_000); // waits for a real 50 ms retry refresh that rebuilds the snapshot from a rewritten 1 MiB tempdir icon
 
         it('stops after a few refreshes in a row while it keeps failing', async () => {
           fakeDecoder();
@@ -687,7 +687,7 @@ describe('annex-server', () => {
             globalThis.setTimeout = fakeSetTimeout;
             vi.useRealTimers();
           }
-        }, 30_000);
+        }, 30_000); // advances fake retry timers through several snapshot rebuilds, each retrying a real tempdir read
 
         it('asks for nothing when every icon was read', async () => {
           fakeDecoder();
@@ -700,7 +700,7 @@ describe('annex-server', () => {
           } finally {
             timers.mockRestore();
           }
-        }, 30_000);
+        }, 30_000); // builds an icon-ref snapshot from a real 1 MiB tempdir icon
       });
 
       it('does not build or report a form no socket gets', async () => {
@@ -716,7 +716,7 @@ describe('annex-server', () => {
 
         expect(reports).toHaveBeenCalledTimes(1);
         expect(reports.mock.calls[0][2]).toMatchObject({ iconBytes: 0 });
-      }, 30_000);
+      }, 30_000); // builds and refreshes an icon-ref snapshot from a real 1 MiB tempdir icon
 
       it('gives each socket its own form on a refresh', async () => {
         fakeDecoder();
@@ -734,7 +734,7 @@ describe('annex-server', () => {
         expect(snapshots(refs)[0].iconRefs.agents.a0).toBeDefined();
         expect(snapshots(inline)).toHaveLength(1);
         expect(snapshots(inline)[0].iconRefs).toBeUndefined();
-      }, 30_000);
+      }, 30_000); // builds and refreshes both snapshot forms from a real 1 MiB tempdir icon
 
       it('has no entry for an agent whose image is gone, and a new version for a changed one', async () => {
         const name = writeIcon('a0.png', pngFile(1024, 64));
@@ -747,7 +747,7 @@ describe('annex-server', () => {
 
         serveAgentsWithIcons([]);
         expect(snapshots(await connectWithRefs(true))[0].iconRefs.agents).toEqual({});
-      }, 30_000);
+      }, 30_000); // builds three icon-ref snapshots, rewriting the tempdir icon between them
 
       it('answers with an ETag, a 304 for a match, and the current image for a stale version', async () => {
         fakeDecoder();
@@ -782,7 +782,7 @@ describe('annex-server', () => {
         const plain = await get('');
         expect(plain.statusCode).toBe(200);
         expect(plain.headers['cache-control']).toBe('private, max-age=3600');
-      }, 30_000);
+      }, 30_000); // restarts the real TLS annex server, then makes four fresh-handshake HTTPS icon requests
 
       it('keeps a large setup within the metadata target, with no image bytes', async () => {
         fakeDecoder();
@@ -802,7 +802,7 @@ describe('annex-server', () => {
         expect(refs).toBeLessThan(2 * MIB);
         expect(inline).toBeLessThan(SNAPSHOT_FRAME_MAX_BYTES);
         console.info(`large setup, ${projectCount} projects and ${projectCount * perProject} agents, all with icons: refs ${refs} bytes, inline ${inline} bytes`);
-      }, 30_000);
+      }, 30_000); // builds both snapshot forms for 40 projects and 400 agents sharing a 1 MiB tempdir icon
 
       describe('client counts', () => {
         const counted = async () => {
@@ -814,7 +814,7 @@ describe('annex-server', () => {
           const counts = await counted();
           await connectWithRefs(false);
           expect(counts).toHaveBeenLastCalledWith(0, 0, 1);
-        }, 30_000);
+        }, 30_000); // builds a full snapshot for a newly registered mTLS peer socket
 
         it('counts by hello when that is all there is', async () => {
           const counts = await counted();
@@ -823,7 +823,7 @@ describe('annex-server', () => {
             version: 1, serviceName: 'clubhouse-go', traceContext: 'w3c-v00', serviceInstanceId: '11111111-1111-4111-8111-111111111111', connectionAttemptId: '22222222-2222-4222-8222-222222222222',
           } }));
           await vi.waitFor(() => expect(counts).toHaveBeenLastCalledWith(0, 1, 0));
-        }, 30_000);
+        }, 30_000); // builds a full snapshot for a new mTLS socket and waits for its hello to be counted
       });
     });
   });
