@@ -162,9 +162,10 @@ async function readAgentsFromDisk(projectPath: string, verified?: VerifiedRecord
 }
 
 /** Save the repairs a load held back, unless a later write already has. A dropped entry is repaired when next loaded. */
-function saveHeldRepair(projectPath: string): void {
+function saveHeldRepair(projectPath: string, iconsCopied: boolean): void {
   const entry = configCache.get(projectPath);
-  if (!entry?.heldRepair) return;
+  // A write made while icons were still being copied saved the repairs, but not the new icon names.
+  if (!entry || !(entry.heldRepair || iconsCopied)) return;
   entry.revision++;
   entry.dirty = true;
   invalidateColdWrites(projectPath);
@@ -210,9 +211,10 @@ export async function readAgents(projectPath: string, verified?: VerifiedRecords
     // A new ID for a record copied from another project is a repair too.
     const held = disk.held ?? (reassignment && isDeleteRunning() ? { skipBackup: false } : undefined);
     if (held) {
-      entry.heldRepair = { skipBackup: held.skipBackup };
-      if (reassignment) await copyIconsForReassignedAgents(reassignment.reassigned);
-      afterDeletes(() => saveHeldRepair(projectPath));
+      const renamed = reassignment && new Map(reassignment.reassigned.map(({ agent, oldId }) => [oldId, agent.id]));
+      entry.heldRepair = { skipBackup: held.skipBackup, ...(renamed && { renamed }) };
+      const iconsCopied = !!reassignment && await copyIconsForReassignedAgents(reassignment.reassigned);
+      afterDeletes(() => saveHeldRepair(projectPath, iconsCopied));
     } else if (reassignment) {
       // Mark dirty before awaiting so the agents.json watcher cannot drop the
       // reassignment from the cache before it is persisted.

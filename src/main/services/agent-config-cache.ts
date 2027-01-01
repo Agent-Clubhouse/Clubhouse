@@ -45,8 +45,9 @@ export interface CacheEntry {
   /** Loaded from a read that couldn't vouch for every row (rows dropped); cleared when a flush commits the primary. */
   partial?: boolean;
   /** Repairs made on load and not yet saved, because a delete was running; cleared when a flush commits the primary.
-   * `skipBackup`: agents.json holds invalid records, so it must not replace the last good backup. */
-  heldRepair?: { skipBackup: boolean };
+   * `skipBackup`: agents.json holds invalid records, so it must not replace the last good backup.
+   * `renamed`: old to new ID, for records copied from another project. */
+  heldRepair?: { skipBackup: boolean; renamed?: Map<string, string> };
 }
 
 export function newCacheEntry(agents: DurableAgentConfig[], diskSnapshot: string, dirty: boolean): CacheEntry {

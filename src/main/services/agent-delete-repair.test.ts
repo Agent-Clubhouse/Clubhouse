@@ -14,12 +14,24 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-settings-service', () => ({ readProjectAgentDefaults: vi.fn(async () => ({})) }));
 vi.mock('./agent-system', () => ({ resolveOrchestrator: vi.fn(), isAgentRunning: vi.fn(() => false), killAgent: vi.fn() }));
 vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
+vi.mock('./agent-icon-files', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./agent-icon-files')>(), getAgentIconsDir: vi.fn(),
+}));
+// The real writer, so a case can make one save fail.
+vi.mock('../util/state-file-backup', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../util/state-file-backup')>();
+  return { ...actual, writeStateFileWithBackup: vi.fn(actual.writeStateFileWithBackup) };
+});
 
 import {
   clearAgentConfigCache, deleteUnregister, flushAgentConfig, flushAllAgentConfigs, initializeDurableProject,
 } from './agent-config';
 import { configCache, dropCacheEntry } from './agent-config-cache';
 import { readAgents, writeAgents } from './agent-config-store';
+import { configWatchers } from './agent-config-watch';
+import { getAgentIconsDir } from './agent-icon-files';
+import { appLog } from './log-service';
+import { writeStateFileWithBackup } from '../util/state-file-backup';
 import { deleteAgent } from './agent-delete';
 import { withDeleteReview } from './delete-review-guard';
 
@@ -61,23 +73,39 @@ afterEach(async () => {
   removeTestTempDirSync(root);
 });
 
-/** Runs `during` while a delete of `doomed` is under way; the delete itself is refused, so it writes nothing. */
-async function duringRefusedDelete(during: () => Promise<void>): Promise<void> {
+/** Starts a delete that stays under way until the returned call, then is refused, so it writes nothing. */
+async function startRefusedDelete(agentId: string): Promise<() => Promise<void>> {
   const gate = deferredVoid();
   const checking = deferredVoid();
   const deleting = withDeleteReview(
     async () => { checking.resolve(); await gate.promise; throw new Error('refused'); },
-    () => deleteUnregister(project, doomed.id),
+    () => deleteUnregister(project, agentId),
   );
   const refused = expect(deleting).rejects.toThrow('refused');
   await checking.promise;
+  return async () => { gate.resolve(); await refused; };
+}
+
+async function duringRefusedDelete(during: () => Promise<void>): Promise<void> {
+  const finish = await startRefusedDelete(doomed.id);
   try {
     await during();
   } finally {
     // A delete left running would hold repairs in every later case.
-    gate.resolve();
-    await refused;
+    await finish();
   }
+}
+
+/** Makes `copy`, a copied project sharing the keeper's ID with `other`, which owns it. */
+async function copiedProject(extra: Record<string, unknown> = {}): Promise<{ copy: string; original: string }> {
+  save(project, [doomed]);
+  const copy = path.join(root, 'copy');
+  fs.mkdirSync(copy);
+  registered.paths = [project, other, copy];
+  save(other, [{ ...keeper, ...extra }]);
+  const original = save(copy, [{ ...keeper, ...extra }]);
+  await initializeDurableProject(other);
+  return { copy, original };
 }
 
 describe('settings repair while a delete is under way (#6823)', () => {
@@ -191,13 +219,7 @@ describe('settings repair while a delete is under way (#6823)', () => {
   });
 
   it('Given a copied project sharing an agent ID, When it is first loaded during a delete, Then the new ID is saved only afterwards', async () => {
-    save(project, [doomed]);
-    const copy = path.join(root, 'copy');
-    fs.mkdirSync(copy);
-    registered.paths = [project, other, copy];
-    save(other, [keeper]);
-    const original = save(copy, [keeper]);
-    await initializeDurableProject(other);
+    const { copy, original } = await copiedProject();
     let newId = '';
 
     await duringRefusedDelete(async () => {
@@ -209,5 +231,111 @@ describe('settings repair while a delete is under way (#6823)', () => {
     expect(newId).not.toBe(keeper.id);
     await vi.waitFor(() => expect(saved(copy)[0].id).toBe(newId), { timeout: 5_000 });
     expect((await readAgents(copy))[0].id).toBe(newId);
+  });
+
+  it('Given two deletes under way, When the first ends by being refused, Then nothing is saved until the second ends too', async () => {
+    save(project, [doomed, keeper]);
+    const original = save(other, [keeper, { ...keeper, name: 'keeper-copy' }]);
+    const finishFirst = await startRefusedDelete(doomed.id);
+    const finishSecond = await startRefusedDelete(keeper.id);
+    try {
+      await readAgents(other);
+      await finishFirst();
+      await flushAgentConfig(other);
+      expect(read(agentsFile(other))).toBe(original);
+    } finally {
+      await finishSecond();
+    }
+
+    await vi.waitFor(() => expect(saved(other)).toHaveLength(1), { timeout: 5_000 });
+  });
+
+  it('Given a held repair, When saving it after the delete fails, Then the next save writes it and keeps the good backup', async () => {
+    save(project, [doomed]);
+    const good = JSON.stringify([keeper, record('durable_other', 'other')]);
+    const damaged = save(other, [keeper, null]);
+    fs.writeFileSync(backupFile(other), good);
+
+    await duringRefusedDelete(async () => {
+      await readAgents(other);
+      vi.mocked(writeStateFileWithBackup).mockRejectedValueOnce(Object.assign(new Error('no save'), { code: 'EXDEV' }));
+    });
+
+    await vi.waitFor(() => expect(appLog).toHaveBeenCalledWith(
+      'core:agent-config', 'error', 'Failed to write agents.json', expect.anything(),
+    ), { timeout: 5_000 });
+    expect(read(agentsFile(other))).toBe(damaged);
+    expect(read(backupFile(other))).toBe(good);
+    await flushAgentConfig(other);
+    expect(saved(other).map((row) => row.id)).toEqual([keeper.id]);
+    expect(read(backupFile(other))).toBe(good);
+  });
+
+  it('Given a held repair, When an outside edit is noticed, Then the edit stays and the next load repairs it', async () => {
+    save(project, [doomed]);
+    save(other, [keeper, { ...keeper, name: 'keeper-copy' }]);
+    let edited = '';
+
+    await duringRefusedDelete(async () => {
+      await readAgents(other);
+      edited = save(other, [keeper, { ...keeper, name: 'keeper-copy' }, record('durable_added', 'added')]);
+      await vi.waitFor(() => expect(configCache.has(other)).toBe(false), { timeout: 10_000 });
+    });
+
+    expect(read(agentsFile(other))).toBe(edited);
+    await readAgents(other);
+    expect(saved(other).map((row) => row.name)).toEqual(['keeper', 'added']);
+  }, 20_000); // waits on the real file watcher, whose backstop check runs only every 5s
+
+  it('Given a held repair, When an outside edit is not noticed before the save, Then the edit and the repair both stay', async () => {
+    save(project, [doomed]);
+    save(other, [keeper, { ...keeper, name: 'keeper-copy' }]);
+
+    await duringRefusedDelete(async () => {
+      await readAgents(other);
+      configWatchers.get(other)!.watch.stop();
+      save(other, [{ ...keeper, name: 'renamed' }, { ...keeper, name: 'keeper-copy' }, record('durable_added', 'added')]);
+    });
+
+    await vi.waitFor(() => expect(saved(other).map((row) => row.name)).toEqual(['renamed', 'added']), { timeout: 5_000 });
+  });
+
+  it('Given a held new ID, When an outside edit is not noticed before the save, Then the edit is saved under the new ID', async () => {
+    const { copy } = await copiedProject();
+    let newId = '';
+
+    await duringRefusedDelete(async () => {
+      newId = (await readAgents(copy))[0].id;
+      configWatchers.get(copy)!.watch.stop();
+      save(copy, [{ ...keeper, name: 'renamed' }]);
+    });
+
+    await vi.waitFor(() => expect(saved(copy)).toMatchObject([{ id: newId, name: 'renamed' }]), { timeout: 5_000 });
+    expect(saved(copy)).toHaveLength(1);
+  });
+
+  it('Given a copied project with an icon, When another save lands while the icon is copied, Then the new icon is still saved', async () => {
+    const icons = path.join(root, 'icons');
+    fs.mkdirSync(icons);
+    fs.writeFileSync(path.join(icons, 'keeper.png'), 'icon');
+    const { copy } = await copiedProject({ icon: 'keeper.png' });
+    const copying = deferredVoid();
+    const asked = deferredVoid();
+    vi.mocked(getAgentIconsDir).mockImplementationOnce(async () => { asked.resolve(); await copying.promise; return icons; });
+    let newId = '';
+
+    await duringRefusedDelete(async () => {
+      const loading = readAgents(copy);
+      try {
+        await asked.promise;
+        await writeAgents(copy, configCache.get(copy)!.agents);
+        await flushAgentConfig(copy);
+      } finally {
+        copying.resolve();
+      }
+      newId = (await loading)[0].id;
+    });
+
+    await vi.waitFor(() => expect(saved(copy)).toMatchObject([{ id: newId, icon: `${newId}.png` }]), { timeout: 5_000 });
   });
 });
