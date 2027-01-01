@@ -92,7 +92,7 @@ const managed = {
    * reach page code: they are resolved here from the File objects.
    */
   executableBits: (files: File[]) => {
-    const paths = files.map((f) => { try { return webUtils.getPathForFile(f); } catch { return ''; } });
+    const paths = files.map((f) => { try { return webUtils.getPathForFile(f); } catch { /* telemetry-exempt: a File with no disk path resolves to null (bit unknown); preload has no telemetry. */ return ''; } });
     return call<Array<boolean | null>>(IPC.MANAGED.EXECUTABLE_BITS, paths);
   },
   /** What the project's repository offers under .clubhouse/parts/, read now. Reads only. */
