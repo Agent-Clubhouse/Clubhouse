@@ -78,6 +78,7 @@ export async function creationInsideGitRepo(projectPath: string, expectGit = fal
         known = await hasRepositoryMarker(projectPath) || known;
         return true;
       } catch {
+        // telemetry-exempt: marker read failure falls through to the Git probe, which diagnoses and reports the real cause
         // The probe still gets a chance to diagnose a missing cwd or Git failure.
         return false;
       }

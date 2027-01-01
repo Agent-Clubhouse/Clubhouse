@@ -33,7 +33,7 @@ async function readFile(root: string, relative: string, maximum: number) {
   } finally { await handle.close(); }
   const current = () => {
     try { return fs.lstatSync(file, { bigint: true }).nlink === 1n && witness.current(); }
-    catch { return false; }
+    catch { /* telemetry-exempt: a vanished or replaced file means not current; callers refuse with changed */ return false; }
   };
   if (!current()) return fail('changed');
   return { content, before, current };

@@ -416,6 +416,7 @@ async function inspectAgentFolder(root: string, budget = folderWalkBudget(), inc
     initial = read(root);
     if (initial) await walk(root, '', 0, initial.dev);
   } catch {
+    // telemetry-exempt: I/O or identity failure is returned as scan outcome unknown, which preserves every item
     // I/O or identity failures cannot support a size, even when some entries were read.
     scan.outcome = 'unknown';
   }
@@ -445,6 +446,7 @@ export async function reviewPlainAgentFolder(folder: string): Promise<FolderRevi
     }
     if (!review.root || !sameSnapshot(review.storage!.read(folder), review.root)) review.complete = false;
   } catch {
+    // telemetry-exempt: missing receipt is returned as review.complete=false, which preserves every item
     // Without the receipt we still preserve every item.
     review.complete = false;
   }
@@ -478,6 +480,7 @@ async function observedDirectoriesStillCurrent(root: string, directories: readon
     }
     return true;
   } catch {
+    // telemetry-exempt: unverifiable directory is reported as not current (false), so callers refuse deletion
     return false;
   }
 }
@@ -602,6 +605,7 @@ export async function reviewUntrackedAgentFolders(
     storage = pinAgentStorage(projectPath);
     storage.read(root);
   } catch {
+    // telemetry-exempt: redirected or unreadable storage is returned as an incomplete inventory (typed refusal)
     return { rows, complete: false };
   }
   const physicalRoot = storage.resolve(root);
@@ -643,6 +647,7 @@ export async function reviewUntrackedAgentFolders(
   try {
     storage.read(root);
   } catch {
+    // telemetry-exempt: storage that changed mid-scan is returned as an incomplete inventory (typed refusal)
     return { rows: [], complete: false };
   }
   if (afterSizing.size !== original.size || [...afterSizing].some(folder => !original.has(folder))) complete = false;

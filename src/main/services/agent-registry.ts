@@ -353,6 +353,7 @@ async function readProjectFileOrchestrator(projectPath: string): Promise<Orchest
     const raw = JSON.parse(await fsp.readFile(settingsPath, 'utf-8'));
     return (raw.orchestrator || undefined) as OrchestratorId | undefined;
   } catch {
+    // telemetry-exempt: missing or invalid project settings.json is expected; falls back to the next orchestrator source
     return undefined;
   }
 }
