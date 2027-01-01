@@ -74,7 +74,7 @@ export async function readSelectedHelperPage(parent: AgentConfigTarget, helpers:
       // The registry setters mutate the same object: copy scalars now, never compare mutable aliases later.
       const stamp = (o: ReturnType<typeof observe>) => key({ registration: o.registration, run: o.run, running: o.running, bound: o.bound, lifecycle: o.lifecycle, chat: o.chat });
       const observed = observe(), signature = stamp(observed);
-      options.receipts.push({ current: () => { try { const now = observe(); return witness.current() && now.reg === observed.reg && now.runtime === observed.runtime && stamp(now) === signature; } catch { return false; } } });
+      options.receipts.push({ current: () => { try { const now = observe(); return witness.current() && now.reg === observed.reg && now.runtime === observed.runtime && stamp(now) === signature; } catch { return false; /* telemetry-exempt: a receipt that cannot be checked withholds what was read. */ } } });
       if (!h.handoff && !h.creation) {
         if (observed.bound && observed.lifecycle) {
           row.statusSource = 'current-run'; row.failure = observed.lifecycle.status === 'error' || observed.chat === 'error' ? 'runtime' : null;

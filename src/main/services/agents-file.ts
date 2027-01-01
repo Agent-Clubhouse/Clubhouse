@@ -113,7 +113,7 @@ export async function readConfigFileIfPresent(filePath: string, uncertain?: () =
   if (!(await pathExists(filePath))) {
     if (uncertain) {
       try { await fsp.readFile(filePath, 'utf-8'); uncertain(); }
-      catch (err) { if (!isMissingFileError(err)) uncertain(); } // telemetry-exempt: retained for the tip
+      catch (err) { if (!isMissingFileError(err)) uncertain(); /* telemetry-exempt: an unreadable file only marks the tip uncertain; the caller's full read logs real failures */ }
     }
     return null;
   }
@@ -256,6 +256,7 @@ export async function agentsFileSignature(projectPath: string): Promise<string |
     if (!stats) return null;
     return `${stats.ino}:${stats.size}:${stats.mtimeMs}`;
   } catch (err) {
+    // telemetry-exempt: null means the signature can't be told; callers treat it as changed and re-read.
     return isMissingFileError(err) ? 'missing' : null;
   }
 }
