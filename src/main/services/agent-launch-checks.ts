@@ -138,7 +138,8 @@ async function helperCeiling(
           return unrecorded;
         }
         const ownProvider = saved.orchestrator ?? providerId;
-        const above = await helperCeiling(parent.projectPath, saved.id,
+        // By the id asked for: that, not whatever a lookup returns, is what the loop check has to have seen.
+        const above = await helperCeiling(parent.projectPath, helper.parentAgentId,
           { ...saved, parentAgentId: saved.parentAgentId }, ownProvider, walked);
         gap ||= above.gap;
         // Where this orchestrator would itself start now.
