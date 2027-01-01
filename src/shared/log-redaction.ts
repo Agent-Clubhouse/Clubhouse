@@ -103,7 +103,7 @@ export class LogRedactor {
       const assignment = /^([^=]+)=([\s\S]*)$/.exec(value);
       if (assignment && /prompt|mission|instruction/i.test(assignment[1])) {
         let content: unknown = assignment[2];
-        try { content = JSON.parse(assignment[2]); } catch { /* A plain CLI value. */ }
+        try { content = JSON.parse(assignment[2]); } catch { /* telemetry-exempt: a plain CLI value, redacted as text. */ }
         this.remember(content, true);
       }
     });

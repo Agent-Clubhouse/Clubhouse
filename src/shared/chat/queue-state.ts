@@ -126,7 +126,7 @@ export async function publishDeliveryUnknown(input: {
       resolve({ state: 'not_awaited' });
     }, input.timeoutMs ?? DELIVERY_UNKNOWN_COMMIT_TIMEOUT_MS);
     let pending: Promise<DurableCommit>;
-    try { pending = input.persist(); } catch (error) { pending = Promise.reject(error); }
+    try { pending = input.persist(); } catch (error) { /* telemetry-exempt: a synchronous persist throw is forwarded as a rejection and resolved as { state: 'failed', error } below. */ pending = Promise.reject(error); }
     Promise.resolve(pending).then((commit) => {
       if (settled) return;
       settled = true;

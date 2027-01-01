@@ -74,17 +74,12 @@ test('Phase 2: Dual-instance launch, enable, pair, connect', async () => {
       await w.clubhouse.annex.saveSettings({ ...settings, enableServer: true, enableClient: true });
     }
   });
-  // Poll for server to start advertising (may take a few seconds on CI)
+  // Poll main's own status until the server reports it is advertising (may take a few seconds on CI)
   let satStatus: any;
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline) {
-    satStatus = await satellite.window.evaluate(async () => {
-      return (window as any).clubhouse.annex.getStatus();
-    });
-    if (satStatus.advertising) break;
-    await satellite.window.waitForTimeout(500);
-  }
-  expect(satStatus.advertising).toBe(true);
+  await expect.poll(async () => {
+    satStatus = await satellite.window.evaluate(async () => (window as any).clubhouse.annex.getStatus());
+    return satStatus.advertising;
+  }, { timeout: 10_000 }).toBe(true);
   expect(satStatus.port).toBeGreaterThan(0);
   expect(satStatus.pin).toBeTruthy();
   expect(satStatus.tlsEnabled).toBe(true);

@@ -537,7 +537,7 @@ test.describe('Command Palette – Match Highlighting', () => {
 
 test.describe('Command Palette – Stability', () => {
   test('rapid open/close does not leave ghost overlay', async () => {
-    // Pace rapid Meta+k toggles to simulate burst key-repeat cadence.
+    // Input cadence, not a settle: pace rapid Meta+k toggles to simulate burst key-repeat.
     for (let i = 0; i < 5; i++) {
       await window.keyboard.press('Meta+k');
       await window.waitForTimeout(50);

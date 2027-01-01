@@ -138,6 +138,8 @@ test('upgrade from a saved classic layout: the new layout, with everything that 
     ...Object.fromEntries(added.map((id) => [`clubhouse_explorer_tab_order_${id}`, JSON.stringify(['plugin:files', 'agents'])])),
   };
   // The stores' own writes have settled, and nothing writes these again on the way out.
+  // Quiescence window: chromeStore saves on a private 300 ms debounce timer with no observable
+  // "flushed" signal, so a pending save could recreate the key removed below.
   await w.waitForTimeout(1_000);
   await w.evaluate(({ chromeKey, keys }) => {
     localStorage.removeItem(chromeKey);

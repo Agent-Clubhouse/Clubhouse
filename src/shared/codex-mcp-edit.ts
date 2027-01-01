@@ -24,7 +24,7 @@ function bounded(raw: string) {
   if (new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) !== raw) return fail('invalid');
 }
 function ast(raw: string) {
-  try { return parseTOML(raw, { tomlVersion: '1.0.0' }); } catch { return fail('unsupported'); }
+  try { return parseTOML(raw, { tomlVersion: '1.0.0' }); } catch { /* telemetry-exempt: rethrown as a typed CodexMcpEditError by fail(). */ return fail('unsupported'); }
 }
 function kind(path: string[]): CodexMcpEditableValue['kind'] | undefined {
   if (path[0] !== 'mcp_servers' || path.length < 3) return;
@@ -62,17 +62,17 @@ function sameNative(a: unknown, b: unknown, ignored = new Set<string>(), path: s
     && sameNative((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key], ignored, [...path, key]));
 }
 function nativeDocument(raw: string): unknown {
-  try { return parseNativeToml(raw, { integersAsBigInt: 'asNeeded' }); } catch { return fail('invalid'); }
+  try { return parseNativeToml(raw, { integersAsBigInt: 'asNeeded' }); } catch { /* telemetry-exempt: rethrown as a typed CodexMcpEditError by fail(). */ return fail('invalid'); }
 }
 function astDocument(tree: AST.TOMLProgram): unknown {
-  try { return getStaticTOMLValue(tree); } catch { return fail('unsupported'); }
+  try { return getStaticTOMLValue(tree); } catch { /* telemetry-exempt: rethrown as a typed CodexMcpEditError by fail(). */ return fail('unsupported'); }
 }
 
 /** Native source is retained verbatim. Ranges and parsed native values never cross IPC. */
 export function planCodexMcpEdits(raw: string) {
   bounded(raw);
   let semantic: ReturnType<typeof parseCodexMcpConfig>;
-  try { semantic = parseCodexMcpConfig(raw); } catch { return fail('invalid'); }
+  try { semantic = parseCodexMcpConfig(raw); } catch { /* telemetry-exempt: rethrown as a typed CodexMcpEditError by fail(). */ return fail('invalid'); }
   const tree = ast(raw), originalNative = nativeDocument(raw), originalAst = astDocument(tree);
   const slots = new Map<string, { row: CodexMcpEditableValue; range: [number, number]; semantic: unknown }>();
   const visit = (entry: AST.TOMLKeyValue, prefix: (string | number)[]) => {
@@ -116,7 +116,7 @@ export function planCodexMcpEdits(raw: string) {
     }
     next += raw.slice(cursor); bounded(next);
     // Both parsers must accept the whole result. No whole-document serializer is used.
-    try { parseCodexMcpConfig(next); } catch { return fail('invalid'); }
+    try { parseCodexMcpConfig(next); } catch { /* telemetry-exempt: rethrown as a typed CodexMcpEditError by fail(). */ return fail('invalid'); }
     const finishedNative = nativeDocument(next), finishedAst = astDocument(ast(next));
     for (const edit of edits) {
       const native = lookup(finishedNative, edit.path), ranged = lookup(finishedAst, edit.path);

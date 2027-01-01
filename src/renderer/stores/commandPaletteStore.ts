@@ -16,6 +16,7 @@ function loadRecents(): RecentCommand[] {
     const raw = localStorage.getItem(RECENTS_KEY);
     if (raw) return JSON.parse(raw);
   } catch (err) {
+    // telemetry-exempt: corrupt stored recents are logged and reset
     rendererLog('store:commandPalette', 'warn', 'Corrupt command palette recents in localStorage — reset to defaults', {
       meta: { key: RECENTS_KEY, error: err instanceof Error ? err.message : String(err) },
     });
@@ -26,7 +27,7 @@ function loadRecents(): RecentCommand[] {
 function saveRecents(recents: RecentCommand[]): void {
   try {
     localStorage.setItem(RECENTS_KEY, JSON.stringify(recents));
-  } catch { /* ignore */ }
+  } catch { /* telemetry-exempt: recents are best-effort (quota) */ }
 }
 
 function deriveMode(query: string): PaletteMode {

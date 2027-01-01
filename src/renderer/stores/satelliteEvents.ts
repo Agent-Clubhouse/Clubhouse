@@ -1,5 +1,6 @@
 /** Passing on what paired computers send to the parts of the window that asked: snapshots, chat, boards, imports and terminal output. */
 import type { ChatEvent } from '../../shared/chat';
+import { tel } from '../telemetry';
 import type { ChangedGroupIds } from '../../shared/group-change-events';
 
 /** Listeners for one kind of satellite event. One that throws is logged and doesn't stop the others. */
@@ -17,6 +18,7 @@ function listenerSet<Args extends unknown[]>(name: string) {
         if (!listeners.has(listener)) continue;
         try { listener(...args); } catch (err) {
           console.warn(`[annex-client] ${name} listener threw:`, err);
+          tel.exception(err, { handled: true });
         }
       }
     },

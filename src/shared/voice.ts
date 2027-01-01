@@ -321,6 +321,7 @@ export function azureVoiceEndpointHost(raw: string): string | null {
   try {
     url = new URL(trimmed);
   } catch {
+    // telemetry-exempt: an unparseable endpoint is the documented null result.
     return null;
   }
   const host = url.hostname.toLowerCase();
