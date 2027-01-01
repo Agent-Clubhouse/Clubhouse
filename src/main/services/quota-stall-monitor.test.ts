@@ -36,7 +36,9 @@ import {
 
 const H = vi.hoisted(() => ({
   providers: new Map<string, { readPlanQuota?: () => Promise<PlanQuotaReading> }>(),
-  registrations: new Map<string, { projectPath: string; orchestrator: string; runtime: string }>(),
+  registrations: new Map<string, { projectPath: string; orchestrator: string; runtime: string; model?: string | null }>(),
+  configs: new Map<string, { id: string; name: string; orchestrator?: string; model?: string }>(),
+  sessionEvents: new Map<string, ChatEvent[]>(),
   chatListener: null as ((event: ChatEvent) => void) | null,
 }));
 
@@ -48,6 +50,14 @@ vi.mock('./agent-registry', () => ({
     get: (id: string) => H.registrations.get(id),
     getAllRegistrations: () => new Map(H.registrations),
   },
+}));
+vi.mock('./agent-config', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./agent-config')>(),
+  peekCachedDurableConfig: (_projectPath: string, id: string) => H.configs.get(id),
+}));
+vi.mock('./agent-runtime', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./agent-runtime')>(),
+  getAgentRuntime: (id: string) => (H.sessionEvents.has(id) ? { getSessionControlEvents: () => H.sessionEvents.get(id) } : undefined),
 }));
 vi.mock('./agent-runtime/chat-event-bus', () => ({
   onChatEvent: (listener: (event: ChatEvent) => void) => {
@@ -181,6 +191,8 @@ beforeEach(() => {
   vi.setSystemTime(BASE_NOW);
   H.providers.clear();
   H.registrations.clear();
+  H.configs.clear();
+  H.sessionEvents.clear();
   H.chatListener = null;
   _resetProviderQuotaForTesting();
 });
@@ -407,6 +419,65 @@ describe('quota-stall-monitor (local detection, deduplication, coalescing, unkno
     await vi.advanceTimersByTimeAsync(200);
     await flushQuotaStallAlerts();
     expect(h.delivered).toHaveLength(2);
+  });
+});
+
+describe('the model a running local agent is watched under', () => {
+  const provider = 'antigravity-cli';
+  const PARTNER = 'Claude and GPT models';
+  type Saved = { orchestrator?: string; model?: string };
+
+  /** Alerts raised about one registered agent, with only the partner pool at its limit. */
+  async function alertsFor(
+    agent: { model?: string | null; saved?: Saved; live?: string | null },
+    partner: 'reached' | 'near_limit' = 'reached',
+  ): Promise<QuotaStallAlert[]> {
+    const published: QuotaStallAlert[] = [];
+    H.registrations.set('agy-1', { projectPath: '/repo', orchestrator: provider, runtime: 'chat', ...(agent.model !== undefined && { model: agent.model }) });
+    if (agent.saved) H.configs.set('agy-1', { id: 'agy-1', name: 'Worker', ...agent.saved });
+    if (agent.live !== undefined) {
+      H.sessionEvents.set('agy-1', [{ v: 2, type: 'model_changed', agentId: 'agy-1', sessionId: 's', seq: 1, ts: BASE_NOW, data: { modelId: agent.live } } as ChatEvent]);
+    }
+    const bucket = (group: string, window: string, usedPercent: number, resetsAt: number, limitReached = false) => (
+      { name: 'agy_bucket', group, bucket: window, window, usedPercent, resetsAt, asOf: BASE_NOW, ...(limitReached && { limitReached: true }) });
+    H.providers.set(provider, { readPlanQuota: async () => ({ kind: 'windows', windows: [
+      bucket('Gemini Models', 'weekly', 83, IN_7D_MS), bucket('Gemini Models', '5h', 12, IN_2H_MS),
+      bucket(PARTNER, 'weekly', 50, IN_7D_MS), bucket(PARTNER, '5h', partner === 'reached' ? 100 : 99, IN_2H_MS, partner === 'reached'),
+    ] }) });
+    _setQuotaStallMonitorDepsForTesting({
+      now: () => BASE_NOW,
+      selfMachine: () => ({ id: 'fp-self', name: 'Studio' }),
+      publishAppEvent: (event) => { published.push(event.alert); },
+      dispatcherEnabled: () => false,
+      sendNotification: () => {},
+    });
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    expect((await forceProviderQuota(provider)).outcome).toBe('ok');
+    return published;
+  }
+
+  describe.each(['reached', 'near_limit'] as const)('partner pool %s', (partner) => {
+    it.each<[string, Saved | undefined]>([
+      ['the CLI default', { orchestrator: provider, model: 'default' }],
+      ['absent', undefined],
+      ['left over from another CLI', { orchestrator: 'claude-code', model: 'opus' }],
+    ])('does not alert an agent started on Gemini when its saved model is %s', async (_name, saved) => {
+      expect(await alertsFor({ model: 'gemini-4-neon-high', saved }, partner)).toEqual([]);
+    });
+
+    it('alerts an agent running a partner model, even when its saved model is Gemini', async () => {
+      expect(await alertsFor({ model: 'claude-opus-5-5-low', saved: { orchestrator: provider, model: 'gemini-4-neon-high' } }, partner)).toMatchObject([
+        { agent: { id: 'agy-1' }, provider, state: partner === 'reached' ? 'exhausted' : 'near_limit', limitingWindow: 'fiveHour' },
+      ]);
+    });
+  });
+
+  it('goes by the model the session reports over the one it was started with', async () => {
+    expect(await alertsFor({ model: 'claude-opus-5-5-low', live: 'gemini-4-neon-high' })).toEqual([]);
+  });
+
+  it('uses the saved model when nothing newer is known and it was saved for this CLI', async () => {
+    expect(await alertsFor({ saved: { orchestrator: provider, model: 'gemini-4-neon-high' } })).toEqual([]);
   });
 });
 

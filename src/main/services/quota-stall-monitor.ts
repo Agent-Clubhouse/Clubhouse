@@ -53,6 +53,7 @@ import {
 } from '../../shared/quota-stall-alert';
 import { peekCachedDurableConfig } from './agent-config';
 import { agentRegistry, type AgentRegistration } from './agent-registry';
+import { getAgentRuntime } from './agent-runtime';
 import { getSatellite, onRemoteHelperRoutingRead, type SatelliteConnection } from './annex-client';
 import { getIdentity } from './annex-identity';
 import * as annexSettings from './annex-settings';
@@ -75,6 +76,7 @@ import {
   peekProviderQuota,
   type ProviderQuotaSignal,
 } from './provider-quota';
+import { sessionModel } from './quota-sampler';
 import { serialQueue } from '../util/serial-queue';
 import { pendingCall } from './timing';
 
@@ -134,6 +136,18 @@ function defaultRunningLocalDurableAgents(): LocalDurableAgentInfo[] {
   return out;
 }
 
+/**
+ * The model the agent is running, resolved as quota-forecast-host does: what its
+ * session reports, then what it was started with. The saved model counts only
+ * when it was saved for the CLI now running, since a move leaves the old one.
+ */
+function runningModel(id: string, reg: AgentRegistration, cached: ReturnType<typeof peekCachedDurableConfig>): string | undefined {
+  const fallback = reg.model !== undefined
+    ? (reg.model ?? undefined)
+    : (!cached?.orchestrator || cached.orchestrator === reg.orchestrator ? cached?.model : undefined);
+  return sessionModel(getAgentRuntime(id)?.getSessionControlEvents?.(), fallback);
+}
+
 function describeLocalDurable(id: string, reg: AgentRegistration): LocalDurableAgentInfo | null {
   if (!reg.orchestrator) return null;
   if (isDispatcherIdentityAgentId(id) || isDispatcherPath(reg.projectPath)) return null;
@@ -141,8 +155,7 @@ function describeLocalDurable(id: string, reg: AgentRegistration): LocalDurableA
   if (known?.quick) return null;
   const cached = peekCachedDurableConfig(reg.projectPath, id);
   if (isDisposedAgent(cached)) return null;
-  const rawModel = cached?.model;
-  const model = typeof rawModel === 'string' && rawModel && rawModel !== 'default' ? rawModel : undefined;
+  const model = runningModel(id, reg, cached);
   const orchestrates = known?.orchestrates ?? (cached?.orchestration?.orchestrate === true ? true : undefined);
   const projectBase = reg.projectPath ? path.basename(reg.projectPath) : undefined;
   return {

@@ -1058,6 +1058,76 @@ describe('prepareAuto multi-pool quota assembly', () => {
   });
 });
 
+describe('explicit preset models on a multi-pool provider', () => {
+  const pools = (partner: { weekly: number; fiveHour: number; limitReached?: true }): QuotaView => ({
+    state: partner.limitReached ? 'exhausted' : 'known',
+    source: 'cli_query',
+    asOf: NOW_ISO,
+    unscopedLimitReached: false,
+    buckets: [
+      { group: 'Gemini Models', bucket: 'g-week', window: 'weekly', usedPercent: 83, resetsAt: FUTURE_ISO },
+      { group: 'Gemini Models', bucket: 'g-5h', window: '5h', usedPercent: 12, resetsAt: FUTURE_ISO },
+      { group: 'Claude and GPT models', bucket: 'c-week', window: 'weekly', usedPercent: partner.weekly, resetsAt: FUTURE_ISO },
+      { group: 'Claude and GPT models', bucket: 'c-5h', window: '5h', usedPercent: partner.fiveHour, resetsAt: FUTURE_ISO, ...(partner.limitReached && { limitReached: true }) },
+    ],
+  });
+  const preset = (model: string) => {
+    registerProviders([makeProvider('antigravity-cli')]);
+    mocks.getOrchestratorSettings.mockReturnValue({ enabled: ['antigravity-cli'] });
+    mocks.resolveCell.mockResolvedValue({ resolved: resolvedCell(model, null, 'custom_mapping'), problems: [] });
+    mocks.modelListFor.mockResolvedValue({
+      source: 'live', via: 'handshake', fetchedAt: Date.parse(NOW_ISO),
+      models: [{ id: 'claude-opus-5-5-low', label: 'Claude Opus' }, { id: 'opaque-id', label: 'Gemini Helium (High)' }, { id: 'gemini-helium-medium', label: 'Gemini Helium (Medium)' }],
+    });
+  };
+  const prepare = async () => {
+    const result = await prepareAuto({ difficulty: 'medium', projectPath: '/proj' });
+    if (!result.ok || !result.plan?.pendingAuto) throw new Error('expected pendingAuto');
+    return result.plan.pendingAuto;
+  };
+
+  it.each([
+    { weekly: 20, fiveHour: 5 },
+    { weekly: 50, fiveHour: 99 },
+    { weekly: 50, fiveHour: 100, limitReached: true as const },
+  ])('offers only the configured model\'s pool, without listing models (partner $weekly% weekly, $fiveHour% 5-hour)', async (partner) => {
+    for (const model of ['gemini-helium-medium', 'gemini-4-neon-high']) {
+      preset(model);
+      mocks.readProviderQuota.mockResolvedValue(pools(partner));
+      const pending = await prepare();
+      expect(pending.options).toEqual([expect.objectContaining({
+        key: 'antigravity-cli:default',
+        pool: 'Gemini Models',
+        cell: { cell: { model, effort: null }, source: 'custom_mapping', fallback: 'none' },
+        quota: expect.objectContaining({ state: 'low', weekly: { usedPercent: 83, resetsAt: FUTURE_ISO } }),
+      })]);
+      expect(pending.poolSkips).toBeUndefined();
+    }
+    expect(mocks.modelListFor).not.toHaveBeenCalled();
+  });
+
+  it('maps an opaque configured model by its label and still offers only that pool', async () => {
+    preset('opaque-id');
+    mocks.readProviderQuota.mockResolvedValue(pools({ weekly: 20, fiveHour: 5 }));
+    expect((await prepare()).options.map((o) => [o.pool, o.cell.cell.model])).toEqual([['Gemini Models', 'opaque-id']]);
+    expect(mocks.modelListFor).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses rather than crossing pools while the configured model\'s pool cools down, and ignores the sibling\'s cooldown', async () => {
+    preset('gemini-helium-medium');
+    mocks.readProviderQuota.mockResolvedValue(pools({ weekly: 20, fiveHour: 5 }));
+    mocks.isProviderCoolingDown.mockImplementation(async (_provider, opts) => opts?.pool === 'Gemini Models');
+    const refused = expectRefusal(await prepareAuto({ difficulty: 'medium', projectPath: '/proj' }));
+    expect(refused.code).toBe('no_candidate');
+    expect(refused.decision?.candidates).toEqual([expect.objectContaining({ pool: 'Gemini Models', excluded: 'cooling_down' })]);
+
+    mocks.isProviderCoolingDown.mockImplementation(async (_provider, opts) => opts?.pool === 'Claude and GPT models');
+    const pending = await prepare();
+    expect(pending.options.map((o) => o.pool)).toEqual(['Gemini Models']);
+    expect(pending.poolSkips).toBeUndefined();
+  });
+});
+
 describe('prepareAuto quota read timing', () => {
   const readTakesAWhile = (stampOffsetMs: number) => async (): Promise<QuotaView> => {
     vi.setSystemTime(Date.now() + 1_500);

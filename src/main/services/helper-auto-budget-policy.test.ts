@@ -946,3 +946,70 @@ it('handles multi-pool antigravity-cli rules with per-pool reserve exclusion and
   expect(fallback).toMatchObject({ ok: true, key: B, provider: B });
   expect(fallback).not.toHaveProperty('appliedRule');
 });
+
+describe('a pool about to stall never beats a safer sibling', () => {
+  const GEMINI = 'antigravity-cli:Gemini Models', PARTNER = 'antigravity-cli:Claude and GPT models';
+  const rule = { id: 'agy', provider: 'antigravity-cli' as const, startMs: NOW, endMs: NOW + HOUR, createdAtMs: NOW, zone: 'UTC' };
+  const reserves = { 'claude-code': 0, 'codex-cli': 0, 'antigravity-cli': 0 };
+  type Source = 'window' | 'reading' | 'peer';
+  /** `sources`: where the 5-hour use is reported. Any one of them has to count. */
+  const pool = (key: string, weekly: number, five: number, sources: Source[] = ['window', 'reading'], hours = 72): AutoCandidate => {
+    const c = candidate('antigravity-cli', weekly, hours);
+    const highest = Math.max(weekly, sources.includes('peer') ? 0 : five);
+    c.key = key;
+    c.quotaState = highest >= 95 ? 'near_limit' : highest >= 80 ? 'low' : 'known';
+    c.budgetQuota!.windows = [c.budgetQuota!.windows[0], ...(sources.includes('window') ? [{ name: 'fiveHour' as const, usedBp: five * 100, resetsAtMs: NOW + 4 * HOUR }] : [])];
+    if (sources.includes('reading')) c.fiveHour = { usedPercent: five, resetsAtMs: NOW + 4 * HOUR };
+    if (sources.includes('peer')) {
+      c.burnForecast = {
+        pool: key, confidence: 'insufficient', effectiveUsedBp: weekly * 100, effectiveFiveHourUsedBp: five * 100,
+        localFixedRateBpPerHr: null, localHelperRateBpPerHr: null, localResidualRateBpPerHr: null, localTotalRateBpPerHr: null,
+        combinedFixedRateBpPerHr: null, combinedTotalRateBpPerHr: null, combinedActiveHelperLoad: 0,
+        peerCoverage: 'complete', matchedPeerCount: 1,
+      };
+    }
+    return c;
+  };
+  const cases = (['reset_aware', 'reserve_only'] as const).flatMap((mode) => [false, true].map((scheduled) => ({ mode, scheduled })));
+  const run = (candidates: AutoCandidate[], { mode, scheduled }: (typeof cases)[number]) =>
+    decide(candidates, { budget: { mode, reserves }, usePacing: true, ...(scheduled && { providerRules: [rule] }) });
+
+  describe.each(cases)('$mode, scheduled rule: $scheduled', (how) => {
+    it.each<[string, number, number, Source[]]>([
+      ['near its 5-hour limit, over a pool with 5-hour room', 12, 99, ['window', 'reading']],
+      ['held at 85% of 5 hours, over a pool with 5-hour room', 12, 85, ['window', 'reading']],
+      ['near its 5-hour limit, over one that is only held', 85, 99, ['window', 'reading']],
+      ['near its 5-hour limit, as only a peer reports', 12, 99, ['peer']],
+      ['held, as only a peer reports', 12, 85, ['peer']],
+      ['near its 5-hour limit, as only the counted windows report', 12, 99, ['window']],
+    ])('partner %s', (_name, geminiFive, partnerFive, sources) => {
+      const candidates = [pool(PARTNER, 50, partnerFive, sources), pool(GEMINI, 83, geminiFive)];
+      for (const order of [candidates, [...candidates].reverse()]) {
+        const decision = run(order, how);
+        expect(decision).toMatchObject({ ok: true, key: GEMINI, ...(how.scheduled && { reason: 'scheduled_provider', appliedRule: rule }) });
+        expect(decision.evaluations.find((e) => e.key === PARTNER)?.excluded).toBeUndefined();
+      }
+    });
+
+    it('still picks a lone near-limit pool, and the lighter of two', () => {
+      expect(run([pool(PARTNER, 50, 99)], how)).toMatchObject({ ok: true, key: PARTNER });
+      expect(run([pool(PARTNER, 50, 99), pool(GEMINI, 83, 99)], how)).toMatchObject({ ok: true, key: PARTNER });
+    });
+
+    it('tries an unused pool before one near its limit', () => {
+      const untried: AutoCandidate = { key: GEMINI, provider: 'antigravity-cli', quotaState: 'unknown', quotaUnknownReason: 'not_read', verified: true, load: 0, untried: true };
+      expect(run([pool(PARTNER, 50, 99), untried], how)).toMatchObject({ ok: true, key: GEMINI });
+    });
+  });
+
+  it('ranks a near-limit pool behind an unverified one, and never spends it down before its reset', () => {
+    const unverified = { ...pool(GEMINI, 83, 12), verified: false };
+    expect(run([pool(PARTNER, 50, 99), unverified], cases[0])).toMatchObject({ ok: true, key: GEMINI });
+    expect(run([pool(PARTNER, 96, 10, ['window', 'reading'], 2), pool(GEMINI, 83, 12)], cases[0])).toMatchObject({ ok: true, key: GEMINI });
+  });
+
+  it('applies to a scheduled rule with no reserves set, where a held pool is still admitted', () => {
+    const decision = decideAutoProvider({ now: NOW, candidates: [pool(PARTNER, 50, 85), pool(GEMINI, 83, 12)], cursors: {}, options: { providerRules: [rule] } });
+    expect(decision).toMatchObject({ ok: true, key: GEMINI, reason: 'scheduled_provider' });
+  });
+});
