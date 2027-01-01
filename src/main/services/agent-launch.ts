@@ -229,6 +229,17 @@ export class AgentLaunch {
     const { agentId, beforeInput } = this.params;
     const { formatPreservedQueueChunk, removePreservedQueueMessages } = await import('./provider-move-bootstrap');
     const { deliverNow } = await import('./clubhouse-mcp/tools/helper-delivery');
+    const { mayHaveLanded } = await import('./agent-runtime/terminal-input-guard');
+    const drop = async (ids: string[]) => {
+      const removal = removePreservedQueueMessages(agentId, ids);
+      trackSessionCapture(agentId, removal.then(() => {}));
+      try {
+        await removal;
+      } catch (err) {
+        noteNextStartNotice(agentId, { level: 'warn', code: 'preserved_queue_not_cleared', message: 'Some saved messages were sent but could not be cleared, so they may be sent again.' });
+        throw err;
+      }
+    };
     while (rest.length) {
       const chunk = formatPreservedQueueChunk(rest);
       if (!chunk.deliveredIds.length) break;
@@ -240,16 +251,14 @@ export class AgentLaunch {
       } catch (err) {
         // telemetry-exempt: logged below; the session is running and unsent messages stay saved.
         // A part that may have been accepted is dropped, never sent again.
-        if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') {
-          const removal = removePreservedQueueMessages(agentId, chunk.deliveredIds);
-          trackSessionCapture(agentId, removal.then(() => {}));
-          await removal;
+        if (mayHaveLanded(err)) {
+          await drop(chunk.deliveredIds);
           rest = rest.filter((m) => !sent.has(m.messageId));
         }
         logFailure('core:agent', 'Could not send the rest of the saved queue', err, { agentId });
         break;
       }
-      await removePreservedQueueMessages(agentId, chunk.deliveredIds);
+      await drop(chunk.deliveredIds);
       rest = rest.filter((m) => !sent.has(m.messageId));
     }
     return rest.length;

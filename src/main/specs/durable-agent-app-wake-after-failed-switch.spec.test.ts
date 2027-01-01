@@ -274,7 +274,7 @@ async function failedSwitchWithLongQueue(): Promise<void> {
 
 /** How many times each long message reached the agent, across session starts and follow-up sends. */
 function timesSent(): number[] {
-  const sent = [...host.chat.mock.calls.map(([params]) => String(params.mission ?? '')), ...host.deliverNow.mock.calls.map(([, text]) => String(text))].join('\n');
+  const sent = [...(host.terminal.mock.calls.length ? host.terminal.mock.calls : host.chat.mock.calls).map(([params]) => String(params.mission ?? '')), ...host.deliverNow.mock.calls.map(([, text]) => String(text))].join('\n');
   return longQueue.map((_, i) => sent.split(`Task number ${i} detail`).length - 1);
 }
 
@@ -384,6 +384,25 @@ const scenarios: Record<string, () => Promise<void>> = {
     await wakeFromApp();
     expect(timesSent()).toEqual(longQueue.map(() => 1));
     expect(await queue()).toEqual([]);
+  },
+  'A later part a terminal cannot confirm is not sent again': async () => {
+    await failedSwitchWithLongQueue();
+    // Chat cannot take the agent, so nothing it was handed counts as sent.
+    host.chat.mockImplementation(async () => 'terminal');
+    host.deliverNow.mockRejectedValueOnce(Object.assign(new Error('Submit not confirmed.'), { code: 'submit_unconfirmed' }));
+    await wakeFromApp();
+    await wakeFromApp();
+    expect(timesSent()).toEqual(longQueue.map(() => 1));
+    expect(await queue()).toEqual([]);
+  },
+  'A sent part that cannot be cleared is reported for the next start': async () => {
+    await failedSwitchWithLongQueue();
+    const { bootstrap } = await modules();
+    const remove = bootstrap.removePreservedQueueMessages;
+    vi.spyOn(bootstrap, 'removePreservedQueueMessages').mockImplementationOnce(remove).mockRejectedValueOnce(new Error('disk full'));
+    await wakeFromApp();
+    expect(host.notice).toHaveBeenCalledWith(id, expect.objectContaining({ level: 'warn', code: 'preserved_queue_not_cleared' }));
+    expect((await saved()).providerMove?.bootstrapPending).toBe(true);
   },
   'The summary names the provider the new session runs on': async () => {
     await failedSwitch();

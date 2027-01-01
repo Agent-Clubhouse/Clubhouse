@@ -78,6 +78,17 @@ Feature: Waking from the app after a failed automatic switch
     When it is unknown whether a later part was accepted
     Then that part is not sent again
 
+  Scenario: A later part a terminal cannot confirm is not sent again
+    Given a saved queue larger than one summary for an agent that starts in a terminal
+    When the terminal cannot confirm that a later part was submitted
+    Then that part is not sent again
+
+  Scenario: A sent part that cannot be cleared is reported for the next start
+    Given a saved queue larger than one summary
+    When a sent part cannot be removed from the saved queue
+    Then the next start warns that messages may be repeated
+    And the handoff stays pending
+
   Scenario: The summary names the provider the new session runs on
     Given a failed automatic switch left a saved queue and a pending handoff
     When the agent is woken from the app
