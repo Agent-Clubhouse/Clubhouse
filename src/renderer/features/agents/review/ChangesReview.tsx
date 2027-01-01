@@ -24,6 +24,7 @@ import { GitStatusReadError } from '../../../plugins/builtin/git/GitStatusReadEr
 import { createGitTarget, refreshGitStatus, subscribeGitStatus } from '../../../plugins/builtin/git/git-status-poll';
 import { readThen } from '../../../hooks/useRead';
 import { holdChromeView } from '../../../chrome/telemetry';
+import { BRANCH_READ_FAILED_MESSAGE, type BranchRead } from '../details/agentDetailsHelpers';
 
 type Diff = Parameters<typeof DiffCard>[0]['diff'];
 
@@ -152,6 +153,12 @@ function sameStatus(a: GitInfo | null, b: GitInfo | null): boolean {
   return !!a && !!b && a.branch === b.branch && a.statusError === b.statusError && a.status === b.status;
 }
 
+/** Stands in when the status could never be read: shown as an error with Retry, never as clean. */
+const UNREAD_STATUS: GitInfo = {
+  branch: '', branches: [], status: [], statusError: 'failed', log: [], hasGit: true,
+  ahead: 0, behind: 0, remote: '', stashCount: 0, hasConflicts: false,
+};
+
 /**
  * The folder's git status, from the poll shared with the Git canvas cards on it
  * (#5457). The returned function reads again for all of them.
@@ -160,7 +167,12 @@ function useSharedStatus(cwd: string, projectId: string | undefined, agentId: st
   const target = useMemo(() => createGitTarget(cwd, projectId, agentId), [cwd, projectId, agentId]);
   const [info, setInfo] = useState<GitInfo | null>(null);
   // An unchanged poll keeps the same object, so nothing downstream reloads.
-  useEffect(() => subscribeGitStatus(target, (next) => setInfo((prev) => (sameStatus(prev, next) ? prev : next))), [target]);
+  useEffect(() => subscribeGitStatus(
+    target,
+    (next) => setInfo((prev) => (sameStatus(prev, next) ? prev : next)),
+    undefined,
+    () => setInfo((prev) => prev ?? UNREAD_STATUS),
+  ), [target]);
   const refresh = useCallback(() => refreshGitStatus(target), [target]);
   // Subscribing already reads once, so only a later refreshKey asks again.
   const readKey = useRef(refreshKey);
@@ -294,12 +306,14 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
     return { type: 'diff', path: p, oldText: d.original || undefined, newText: d.modified || undefined };
   }, [git, cwd, focus]);
 
+  const branchUnread = !!(branch as BranchRead | null)?.readFailed;
   const shown: ChangedFile[] = focus.kind === 'commit' ? commitFiles ?? [] : focus.kind === 'uncommitted' ? uncommitted : branch?.files ?? [];
   const loader = focus.kind === 'commit' ? loadCommitDiff : focus.kind === 'uncommitted' ? loadUncommittedDiff : loadBranchDiff;
   const { added, removed } = totals(shown);
   const base = branch?.base ?? pr?.base ?? 'main';
   const ahead = branch?.ahead ?? log?.length;
   const aheadLine = root ? 'Project root'
+    : branchUnread && ahead === undefined ? BRANCH_READ_FAILED_MESSAGE
     : branch?.noBase ? 'No main or master branch to compare with'
       : ahead !== undefined ? `${ahead} ${ahead === 1 ? 'commit' : 'commits'} ahead of ${base}`
         : logState === 'failed' ? 'Couldn’t read this branch’s commits' : 'Reading commits…';
@@ -315,7 +329,7 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
     : <>No pull request yet <span className="ml-auto text-ctp-overlay0">{!pr.hasRemote ? 'no remote' : !pr.pushed ? 'not pushed' : pr.unpushed ? `${pr.unpushed} to push` : 'pushed'}</span></>;
   const prButton = pr?.pr ? 'Open pull request' : !pr?.pushed || (pr.unpushed ?? 0) > 0 ? 'Push and open PR…' : 'Open pull request…';
   // Why the footer's buttons can't do anything, said instead of just disabling them.
-  const blocker = info && !info.branch ? 'Could not determine the current branch. Retry git status.' : !pr ? null
+  const blocker = info && !info.branch ? 'Couldn’t read the current branch. Retry git status.' : !pr ? null
     : pr.available && !pr.branch ? 'HEAD is detached. Check out a branch to push it or open a pull request.'
       : !pr.hasRemote ? 'This repository has no remote to push to (or several, and none is origin).'
         : null;
@@ -519,7 +533,13 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
           )}
           {filesReading && <p role="status" className={textRole.help}>{commitReading ? 'Reading this commit…' : 'Reading changes…'}</p>}
           {focus.kind === 'uncommitted' && info?.statusError && <GitStatusReadError reason={info.statusError} onRetry={reloadInfo} />}
-          {shown.length === 0 && !commitUnreadable && !filesReading && !(focus.kind === 'uncommitted' && info?.statusError) && (
+          {focus.kind === 'branch' && branchUnread && (
+            <div role="alert" className={textRole.error}>
+              <p>{BRANCH_READ_FAILED_MESSAGE}</p>
+              <button type="button" className="mt-1 underline" onClick={refresh}>Retry</button>
+            </div>
+          )}
+          {shown.length === 0 && !commitUnreadable && !filesReading && !(focus.kind === 'uncommitted' && info?.statusError) && !(focus.kind === 'branch' && branchUnread) && (
             <p className={textRole.help}>
               {focus.kind === 'uncommitted' ? 'Nothing uncommitted.' : branch && !branch.available ? 'Changes need the agent to work in a git repository.' : `Nothing changed on this branch since it left ${base}.`}
             </p>

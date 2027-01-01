@@ -6,18 +6,19 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useLive } from '../managed/managedApi';
 import { SettingsPage, settingsError, settingsHelp, settingsInput } from '../settings/SettingsLayout';
 import { CreateGroupProjectForm } from './CreateGroupProjectForm';
-import { buildDirectory, NEEDS_REVIEW_HEADING, projectLabel, shortRowState, type CoverageById, type DirectoryProject } from './groupProjectsDirectory';
+import { buildDirectory, isReplica, NEEDS_REVIEW_HEADING, projectLabel, shortRowState, type CoverageById, type DirectoryProject } from './groupProjectsDirectory';
 import { useGroupCoverage } from './useGroupCoverage';
 import type { GroupProjectsView } from './groupProjectsNavStore';
 
-function MemberCount({ id }: { id: string }) {
+/** A copy lists only this computer's members, so its count says so; the Members page lists every computer. */
+function MemberCount({ id, copy }: { id: string; copy: boolean }) {
   const { value: count, error } = useLive(
     async () => (await window.clubhouse.groupProject.listMembers(id)).members.length, [id], true,
     (load) => window.clubhouse.groupProject.onMembershipChanged((changed) => { if (changed === id) load(); }),
   );
   return (
     <span id={`group-project-members-${id}`} className="whitespace-nowrap">
-      {error ? 'Count unavailable' : count === null ? 'Loading...' : `${count} ${count === 1 ? 'member' : 'members'}`}
+      {error ? 'Count unavailable' : count === null ? 'Loading...' : `${count} ${count === 1 ? 'member' : 'members'}${copy ? ' here' : ''}`}
     </span>
   );
 }
@@ -42,7 +43,7 @@ function GroupRow({ project, coverage, onOpen }: {
         <span className="min-w-0 flex-1 truncate font-medium">{project.name}</span>
         <span className="flex flex-shrink-0 items-center gap-3 text-ctp-overlay1 whitespace-nowrap">
           {state && <span id={`group-project-state-${project.id}`}>{state}</span>}
-          <MemberCount id={project.id} />
+          <MemberCount id={project.id} copy={isReplica(project)} />
         </span>
       </button>
     </li>
@@ -98,26 +99,27 @@ export function GroupProjectsHub({ view, onViewChange, query, onQueryChange, onO
   const { coverage, failed: coverageFailed } = useGroupCoverage(groups);
   const directory = useMemo(() => buildDirectory(groups, projects, view, query, coverage), [groups, projects, view, query, coverage]);
   const searching = query.trim().length > 0;
+  const projectEmpty = view.kind === 'project' && !searching && !directory.sections.some((s) => s.key === `project:${view.projectId}`);
   const all: GroupProjectsView = { kind: 'all' };
 
   const reviewSection = view.kind === 'all' ? directory.sections.find((s) => s.key === 'review') : undefined;
   const visibleSections = reviewSection ? directory.sections.filter((s) => s.key !== 'review') : directory.sections;
   const legacyCount = reviewSection?.groups.length ?? 0;
   const legacyLabel = searching
-    ? (legacyCount === 1 ? '1 matching group needs a scope' : `${legacyCount} matching groups need a scope`)
-    : (legacyCount === 1 ? '1 group needs a scope' : `${legacyCount} groups need a scope`);
+    ? (legacyCount === 1 ? '1 matching group project needs a scope' : `${legacyCount} matching group projects need a scope`)
+    : (legacyCount === 1 ? '1 group project needs a scope' : `${legacyCount} group projects need a scope`);
 
   const title = view.kind === 'review'
     ? NEEDS_REVIEW_HEADING
     : lensName ? `${lensName} and app-wide` : 'Group Projects';
   const description = view.kind === 'review'
-    ? 'Legacy groups with no scope. Their members are kept, and no scope is inferred.'
+    ? 'Older group projects with no scope. Members are kept; no scope is assumed.'
     : lensName
-      ? 'Group projects verified to cover this project, and app-wide group projects. Changing the view changes no scope or members.'
-      : 'Group projects on this computer, including network copies and group projects on no canvas.';
+      ? 'Group projects that cover this project, plus app-wide ones. This only filters the list.'
+      : 'Yours, plus copies from other computers. A group project covers the projects whose agents can join it.';
   const actions = (
     <>
-      {view.kind !== 'all' && <Button onClick={() => onViewChange(all)}>All groups</Button>}
+      {view.kind !== 'all' && <Button onClick={() => onViewChange(all)}>All group projects</Button>}
       {/* Not while the inventory is unknown: a duplicate could be created blind. */}
       <Button kind="primary" onClick={() => setCreating(true)} disabled={creating || !loaded || !!loadError || retrying}>New group project</Button>
     </>
@@ -130,7 +132,7 @@ export function GroupProjectsHub({ view, onViewChange, query, onQueryChange, onO
     body = (
       <div className="flex flex-col items-start gap-2 mt-4">
         <p role="alert" className={settingsError}>
-          Could not load the local directory. The inventory is unavailable. {loadError}
+          Couldn’t load group projects. {loadError}
         </p>
         <Button onClick={retry}>Retry loading</Button>
       </div>
@@ -139,7 +141,7 @@ export function GroupProjectsHub({ view, onViewChange, query, onQueryChange, onO
     body = (
       <div className="mt-4 flex flex-col items-start gap-2" data-testid="group-projects-first-run">
         <p className="text-[13px] text-ctp-text">No group projects yet.</p>
-        <p className={settingsHelp}>Give agents a shared board and coordinate work. Create one for a project or for the whole app.</p>
+        <p className={settingsHelp}>A shared board where agents coordinate. Create one for a project or the whole app.</p>
         {!creating && <Button kind="primary" onClick={() => setCreating(true)}>Create group project</Button>}
       </div>
     );
@@ -150,7 +152,7 @@ export function GroupProjectsHub({ view, onViewChange, query, onQueryChange, onO
           <input
             type="search"
             aria-label="Search group projects"
-            placeholder="Search groups"
+            placeholder="Search group projects"
             className={`${settingsInput} flex-1 min-w-0`}
             value={query}
             onChange={(event) => onQueryChange(event.target.value)}
@@ -160,18 +162,21 @@ export function GroupProjectsHub({ view, onViewChange, query, onQueryChange, onO
         <p role="status" className={settingsHelp}>
           {directory.shown} {directory.shown === 1 ? 'group project' : 'group projects'}
           {directory.hiddenByView > 0 && (
-            <>. {directory.hiddenByView} other {directory.hiddenByView === 1 ? 'group is' : 'groups are'} not shown. </>
+            <>. {directory.hiddenByView} other {directory.hiddenByView === 1 ? 'group project is' : 'group projects are'} not shown. </>
           )}
-          {directory.hiddenByView > 0 && (
+          {directory.hiddenByView > 0 && !projectEmpty && (
             <button type="button" className="underline cursor-pointer focus-ring rounded" onClick={() => onViewChange(all)}>Show all groups</button>
           )}
         </p>
-        {coverageFailed && <p role="status" className={settingsHelp}>Coverage could not be read. Copies from other computers show as not verified.</p>}
-        {view.kind === 'project' && !directory.sections.some((s) => s.key === `project:${view.projectId}`) && !searching && (
-          <p className="text-[13px] text-ctp-text mt-2">No group projects just for {lensName}.</p>
+        {coverageFailed && <p role="status" className={settingsHelp}>Couldn’t check which projects are covered. Copies from other computers show as not verified.</p>}
+        {projectEmpty && (
+          <div className="mt-2 flex flex-wrap items-center gap-3" data-testid="group-projects-filter-empty">
+            <p className="text-[13px] text-ctp-text">No group projects just for {lensName}.</p>
+            <Button onClick={() => onViewChange(all)}>Show all groups</Button>
+          </div>
         )}
         {view.kind === 'review' && directory.shown === 0 && !searching && (
-          <p className="text-[13px] text-ctp-text mt-2">No groups need a scope.</p>
+          <p className="text-[13px] text-ctp-text mt-2">No group projects need a scope.</p>
         )}
         {directory.shown === 0 && searching && <p className={`${settingsHelp} mt-2`}>No matches.</p>}
         {visibleSections.map((section) => (

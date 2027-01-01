@@ -135,7 +135,7 @@ export function buildDirectory(
     const notVerified = matching.filter((g) => coverageOf(g, view.projectId, coverage) === 'not-verified');
     add(`project:${view.projectId}`, project ? projectLabel(project) : 'This project', covering);
     add('app', APP_WIDE_HEADING, appWide);
-    add('not-verified', 'Copies from other computers', notVerified, `${COVERAGE_NOT_VERIFIED}. These cover a project on the computer that holds them.`);
+    add('not-verified', 'Copies from other computers', notVerified, `${COVERAGE_NOT_VERIFIED}. They cover a project on their own computer.`);
     const shown = covering.length + appWide.length + notVerified.length;
     return { sections, hiddenByView: matching.length - shown, shown };
   }
@@ -165,7 +165,7 @@ export function buildDirectory(
     add(`host:${host}`, `Projects on ${host}`, list, list.some((g) => !coverage?.has(g.id)) ? `${COVERAGE_NOT_VERIFIED}.` : undefined);
   }
   add('app', APP_WIDE_HEADING, appWide);
-  add('review', NEEDS_REVIEW_HEADING, review, 'Legacy groups with no scope. Their members are kept, and no scope is inferred.');
+  add('review', NEEDS_REVIEW_HEADING, review, 'Older group projects with no scope. Members are kept; no scope is assumed.');
   return { sections, hiddenByView: 0, shown: matching.length };
 }
 
@@ -186,7 +186,7 @@ export function shortRowState(project: GroupProject, coverage?: GroupProjectCove
   if (project.network?.role === 'replica') {
     if (project.network.state === 'host-removed') return 'Read-only';
     const waiting = project.network.waitingWrites;
-    if (project.network.state === 'cached') return waiting > 0 ? `Offline, ${waiting} waiting` : 'Offline';
+    if (project.network.state === 'cached') return waiting > 0 ? `Host offline, ${waiting} waiting` : 'Host offline';
     if (waiting > 0) return `${waiting} waiting`;
   }
   if (coverage?.scoped) {

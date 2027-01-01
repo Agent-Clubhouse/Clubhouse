@@ -9,6 +9,7 @@ type SurfaceId = Parameters<typeof remoteSurfaceReason>[0];
 
 const CONTROLS: Record<ControlId, string> = {
   'app.about.cli-install': 'Not available remotely yet. View or change this directly on Mac Mini.',
+  'app.artifact-storage.retention': 'Not available remotely yet. View or change this directly on Mac Mini.',
   'app.dispatcher.open-card': 'Not available remotely yet. View or change this directly on Mac Mini.',
   'app.display.idle-projects': 'Stored only in this window on Mac Mini, so it can only be changed on that computer.',
   'app.display.sidebar-order': 'Stored only in this window on Mac Mini, so it can only be changed on that computer.',

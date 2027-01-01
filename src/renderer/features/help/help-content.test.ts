@@ -236,7 +236,7 @@ describe('the built-in article set', () => {
   it('describes the Group Projects entry, Board, hosts, membership and roster that shipped (#3552)', () => {
     const content = GROUP_PROJECT_TOPICS[0].content;
     for (const part of [
-      'only the selected one shows its label', 'All groups', 'lands on its **Board**', 'Start with every agent in', 'Include linked computers',
+      'only the selected one shows its label', 'All group projects', 'lands on its **Board**', 'Start with every agent in', 'Include linked computers',
       'never added automatically', 'explicit project link', 'Offer to link', 'Coverage not verified on this computer', 'Needs you',
       'Waiting for approval', 'Members on this computer', 'On this computer', '**Applied** means that computer made it', '**Refused** gives that computer', 'stops only agents on linked computers', 'while its Dispatcher is off',
       'made by an earlier version keeps its earlier matching', 'still matches other computers\' projects by repository key', 'a phone paired with that computer',

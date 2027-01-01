@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { create } from 'zustand';
-import type { ActionInput, ActionNames, ActionOwner, ActionView } from '../../../shared/actions';
+import { describeStep, type ActionInput, type ActionNames, type ActionOwner, type ActionView } from '../../../shared/actions';
 import { reportChromeActionFailed, type ChromeAction } from '../../chrome/telemetry';
 import { useBusy } from '../../hooks/useSaving';
 import { addressFromNamespacedId, formatAgentAddress } from '../../../shared/agent-address';
@@ -121,6 +121,16 @@ export function useActionNames(): { names: ActionNames; agents: AgentOption[]; p
       projects,
     };
   }, [host, agentMap, remoteAgents, projectList, dispatcherName, devices, groupProjects]);
+}
+
+const REQUEST_ID = /\breq_[A-Za-z0-9_-]+\b/;
+
+/** An action's name without a raw request ID; the card's Details keep the full name. */
+export function actionTitle(action: { name: string; steps?: ActionView['steps'] }, names: ActionNames): string {
+  if (!REQUEST_ID.test(action.name)) return action.name;
+  const rest = action.name.replace(new RegExp(REQUEST_ID, 'g'), '').replace(/^[\s:·,()[\]-]+|[\s:·,()[\]-]+$/g, '');
+  if (rest && !/^(request|action)$/i.test(rest)) return rest;
+  return action.steps?.length ? describeStep(action.steps[0], names) : 'Request follow-up';
 }
 
 /** "You", the Dispatcher's name, or the agent's name. */

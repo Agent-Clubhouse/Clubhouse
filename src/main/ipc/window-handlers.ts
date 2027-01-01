@@ -247,6 +247,8 @@ export function registerWindowHandlers(): void {
         mainWindow.webContents.send(IPC.WINDOW.NAVIGATE_TO_AGENT, agentId);
       }
     }
+    // A pop-out closes itself only when there's a main window to hand back to.
+    return !!mainWindow;
   });
 
   handle(IPC.WINDOW.FOCUS_POPOUT, [numberArg({ integer: true })], (windowId) => {

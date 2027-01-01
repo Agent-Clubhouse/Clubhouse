@@ -120,7 +120,7 @@ export function ArtifactToolbar(props: Props) {
           <span className="truncate text-[13px] font-medium">{title}</span><Icon name="down" /></button>
         : <span className="pl-1 truncate text-[13px] font-medium" title={tooltip}>{title}</span>}
       {owner && <span className="min-w-0 truncate text-xs text-ctp-subtext0" title={owner}>From {selected?.ownerName}</span>}
-      {selected && <button type="button" className={control + ' px-[5px] gap-[2px] tabular-nums'} aria-label={`Version ${version}`}
+      {selected && <button type="button" className={control + ' px-[5px] gap-[2px] tabular-nums'} aria-label={`Version ${version}`} title="Versions"
         aria-expanded={menu === 'versions'} onClick={() => toggle('versions')}>v{version}<Icon name="down" />
         {selected.latestVersion !== version && <span className="w-1.5 h-1.5 rounded-full bg-ctp-accent" aria-label="Newer version available" />}</button>}
     </div>
@@ -153,8 +153,8 @@ export function ArtifactToolbar(props: Props) {
       {menu === 'versions' && selected && <>
         <div className="flex items-center pl-2 pb-1 mb-1 border-b border-surface-0">
           <span className="font-medium mr-auto">Versions</span>
-          <button type="button" className={control + ' w-[28px]'} aria-label="Previous version" disabled={older === undefined || busy} onClick={() => choose(selected.artifactId, older!)}><Icon name="back" /></button>
-          <button type="button" className={control + ' w-[28px]'} aria-label="Next version" disabled={newer === undefined || busy} onClick={() => choose(selected.artifactId, newer!)}><Icon name="next" /></button>
+          <button type="button" className={control + ' w-[28px]'} aria-label="Previous version" title="Previous version" disabled={older === undefined || busy} onClick={() => choose(selected.artifactId, older!)}><Icon name="back" /></button>
+          <button type="button" className={control + ' w-[28px]'} aria-label="Next version" title="Next version" disabled={newer === undefined || busy} onClick={() => choose(selected.artifactId, newer!)}><Icon name="next" /></button>
         </div>
         {versions.map(v => {
           const detail = versionDetails(selected, v);

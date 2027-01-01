@@ -100,5 +100,5 @@ it('shows backfill exclusion receipts and uses a readable token for quota figure
   expect(screen.getByText(/2 subagent rollouts excluded/)).toBeVisible();
   expect(screen.getByText('1 malformed ledger row skipped')).toBeVisible();
   expect(screen.getByText(/92% used · 75% even pace/)).toHaveClass('text-ctp-subtext1');
-  expect(screen.getByText(/Projected 2% left at reset/)).toHaveClass('text-ctp-subtext1');
+  expect(screen.getByText(/2% left at reset/)).toHaveClass('text-ctp-subtext1');
 });

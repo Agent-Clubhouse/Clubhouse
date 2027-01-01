@@ -1103,6 +1103,8 @@ export async function excludeMember(
   const remoteLabels = machine ? await remoteExclusionLabels(gp) : undefined;
   const remote = remoteLabels?.agents.get(address);
   const computerName = machine ? remoteLabels?.computerName(machine) : undefined;
+  // An agent that can't be read now keeps the name its connection last had.
+  const boundName = bindingManager.getAllBindings().find((b) => b.agentId === agentId && b.targetId === groupProjectId)?.agentName;
   const now = new Date().toISOString();
   await groupProjectHost.updateMembership(gp.id, (draft) => {
     const entry = draft.explicit.find((e) => e.address === address);
@@ -1112,7 +1114,7 @@ export async function excludeMember(
     const addedOnly = agent ? agent.helper : quick.has(agentId) || entry?.kind === 'helper' || entry?.kind === 'quick';
     if (!addedOnly && !draft.excluded.some((e) => e.address === address)) {
       draft.excluded.push({ address, excludedAt: now,
-        name: machine ? remoteDisplayName(address, agent?.name, remote?.name, entry?.name) : agent?.name ?? entry?.name,
+        name: machine ? remoteDisplayName(address, agent?.name, remote?.name, entry?.name, boundName) : agent?.name ?? entry?.name ?? remoteDisplayName(address, boundName),
         ...(computerName && { computerName }),
       });
     }
@@ -1277,7 +1279,11 @@ export async function describeMembership(groupProjectId: string): Promise<GroupP
     members,
     excluded: membership.excluded.map((entry) => {
       const { agentId, machine } = parseAgentAddress(entry.address);
-      if (!machine) return { agentId: entry.address, name: nameOf(entry.address, entry.name), excludedAt: entry.excludedAt };
+      // The last name seen, never the raw id.
+      if (!machine) {
+        const known = remoteDisplayName(entry.address, inventory.agents.get(entry.address)?.name, quick.get(entry.address)?.name, entry.savedName, entry.name);
+        return { agentId: entry.address, name: known ?? 'Unnamed agent', excludedAt: entry.excludedAt };
+      }
       const localId = groupProjectHost.localAgentId(gp, entry.address);
       const liveName = localId !== null ? inventory.agents.get(agentId)?.name : remoteLabels?.agents.get(entry.address)?.name;
       const name = remoteDisplayName(entry.address, liveName, entry.savedName, entry.name) ?? 'Unavailable agent';

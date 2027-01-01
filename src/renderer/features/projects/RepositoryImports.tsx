@@ -16,6 +16,18 @@ import type { ProjectManagementResult } from '../../../shared/remote-project-man
 import { rendererLog } from '../../plugins/renderer-logger';
 import { onRemoteImportsChanged, useAnnexClientStore } from '../../stores/annexClientStore';
 
+const PHASE_LABEL: Record<ImportStatus['phase'], string> = {
+  reserved: 'Preparing', initializing: 'Setting up', fetching: 'Downloading', checking_out: 'Checking out files',
+  cloned: 'Downloaded', registering: 'Adding project', completed: 'Imported', partial: 'Partly imported',
+  cancelled: 'Cancelled', interrupted: 'Interrupted', failed: 'Failed',
+};
+const AGENT_LABEL = { reserved: 'Agent creation pending', completed: 'Agent created', failed: 'Agent creation failed' } as const;
+
+function repositoryName(url: string, destination: string): string {
+  const last = (value: string) => value.replace(/[/\\]+$/, '').split(/[/\\:]/).pop() ?? '';
+  return last(url).replace(/\.git$/, '') || last(destination) || url;
+}
+
 const ACTIVE = new Set(['reserved', 'initializing', 'fetching', 'checking_out', 'cloned', 'registering']);
 /** While an import is active: the first rate while receipts change, then slower for each read that finds them unchanged (#5436). */
 const ACTIVE_POLL_MS = [1_000, 5_000, 15_000];
@@ -256,17 +268,20 @@ function RepositoryImportsContent({
           {machine ? `No imports recorded on ${hostLabel}.` : 'No repository imports recorded on this computer.'}
         </p>
       )}
-      {state.receipts.map((r) => (
+      {state.receipts.map((r) => {
+        const done = r.phase === 'completed' && !r.retirement;
+        const agentSettled = r.agentCreation?.phase === 'completed' && r.agentCreation.receiptSaved !== false;
+        const status = r.retirement ? `Retired (${r.retirement.phase}); was ${PHASE_LABEL[r.phase].toLowerCase()}` : PHASE_LABEL[r.phase];
+        return (
         <div key={r.id} className="flex flex-col gap-2 break-words" data-testid={`repository-import-${r.id}`}>
-          <strong>{r.plan.url}</strong>
-          <p>{r.plan.destination}</p>
-          <p>Import receipt: {r.id}{r.projectId ? `; project: ${r.projectId}` : ''}</p>
-          <p role="status">Import: {r.retirement ? `retirement ${r.retirement.phase}; original ${r.phase}` : r.phase}{r.progress !== undefined && ACTIVE.has(r.phase) ? ` (${r.progress}%)` : ''}</p>
-          {r.failedAt && <p>Failed operation: {r.failedAt}</p>}
+          <strong>{repositoryName(r.plan.url, r.plan.destination)}</strong>
+          <p className="text-ctp-subtext0">{r.plan.destination}</p>
+          <p role="status">{status}{r.progress !== undefined && ACTIVE.has(r.phase) ? ` (${r.progress}%)` : ''}</p>
+          {r.failedAt && <p>Stopped while: {PHASE_LABEL[r.failedAt].toLowerCase()}</p>}
           {r.message && <p>{r.message}</p>}
-          <p>{r.recovery}</p>
-          <p>Agent creation: {r.agentCreation?.phase ?? 'not requested'}{r.agentCreation?.agentId ? ` (${r.agentCreation.agentId})` : ''}. Import never starts an agent.</p>
-          {r.agentRecovery && <p>{r.agentRecovery}</p>}
+          {!done && <p>{r.recovery}</p>}
+          <p>{r.agentCreation ? `${AGENT_LABEL[r.agentCreation.phase]}. ` : ''}Importing does not start an agent.</p>
+          {r.agentRecovery && !agentSettled && <p>{r.agentRecovery}</p>}
           <div className="flex gap-2">
             {!r.retirement && ACTIVE.has(r.phase) && (
               <Button disabled={state.busy !== null} onClick={() => void state.cancel(r)}>
@@ -278,7 +293,7 @@ function RepositoryImportsContent({
                 openImportedProject(machine, r.projectId!);
                 onClose?.();
               }}>
-                Open existing project
+                Open project
               </Button>
             )}
             {r.projectId && !r.agentCreation && dispatcher && !machine && (
@@ -286,10 +301,20 @@ function RepositoryImportsContent({
             )}
           </div>
           {r.projectId && !r.agentCreation && !machine && (
-            <p className="text-xs">Ask for a template, CLI/model, access, orchestration and connection choices. Approve the exact creation in Needs you. Create only leaves it asleep; starting it is a separate requested and authorized action.</p>
+            <p className="text-xs">Creating an agent needs your approval in Needs you. It stays asleep until you start it.</p>
           )}
+          <details className="text-xs text-ctp-subtext0">
+            <summary>Details</summary>
+            <div className="flex flex-col gap-1 mt-1">
+              <p>Repository: {r.plan.url}</p>
+              <p>Import receipt: {r.id}{r.projectId ? `; project: ${r.projectId}` : ''}{r.agentCreation?.agentId ? `; agent: ${r.agentCreation.agentId}` : ''}</p>
+              {done && <p>{r.recovery}</p>}
+              {r.agentRecovery && agentSettled && <p>{r.agentRecovery}</p>}
+            </div>
+          </details>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

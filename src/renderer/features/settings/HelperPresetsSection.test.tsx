@@ -74,8 +74,8 @@ describe('HelperPresetsSection (#2671)', () => {
     app().getHelperRouting.mockResolvedValue(shown);
     render(<HelperPresetsSection />);
     await screen.findByTestId('helper-budget-enabled');
-    expect(screen.getByText(/Prefers eligible weekly budget within 48 hours of reset/)).toBeTruthy();
-    expect(screen.getByText(/respecting each CLI’s reserve/)).toBeTruthy();
+    expect(screen.getByText(/New Auto helpers use weekly budget that resets within 48 hours/)).toBeTruthy();
+    expect(screen.getByText(/keeping each CLI’s reserve/)).toBeTruthy();
     fireEvent.click(screen.getByTestId('helper-budget-enabled'));
     await waitFor(() => expect(app().updateHelperRouting).toHaveBeenCalledWith({ revision: 'r1.0', autoBudgetPolicy: defaultAutoBudgetPolicy() }));
   });
@@ -235,7 +235,7 @@ describe('HelperPresetsSection (#2671)', () => {
     expect(screen.queryByTestId('helper-presets-other-cli')).toBeNull();
     expect(screen.queryByTestId('helper-presets-claude-code-not-candidate')).toBeNull();
     expect((screen.getByTestId('helper-preset-claude-code-hard-model') as HTMLSelectElement).value).toBe('opus');
-    expect(screen.getByText(/starting model and effort/)).toBeTruthy();
+    expect(screen.getByText(/Pick a model and effort per difficulty/)).toBeTruthy();
   });
 
   it('shows the level a start really uses, even when the list gives the model none', async () => {
@@ -388,7 +388,7 @@ describe('HelperPresetsSection (#2671)', () => {
     it('says what it is for in one sentence, and the ordinary read doesn\'t refresh', async () => {
       render(<HelperPresetsSection />);
       await screen.findByTestId('helper-presets-claude-code');
-      expect(screen.getByText('Asks each CLI again for its models and limits, for after you sign in.')).toBeTruthy();
+      expect(screen.getByText('Signed in to a CLI? Reload its models and limits.')).toBeTruthy();
       expect(screen.getByRole('button', { name: 'Check again' })).toBeTruthy();
       expect(app().getHelperRouting).toHaveBeenCalledWith();
     });

@@ -45,6 +45,7 @@ export function useSettingsCategories(): { app: SettingsCategory[]; project: Set
     { label: 'Group Projects', page: 'group-projects' },
     { label: 'Display & UI', page: 'display' },
     { label: 'External editor', page: 'editor' },
+    { label: 'Artifact storage', page: 'artifact-storage' },
     { label: 'Keyboard shortcuts', page: 'keyboard-shortcuts' },
     { label: 'Notifications & alerts', page: 'notifications' },
     { label: 'Plugins', page: 'plugins' },

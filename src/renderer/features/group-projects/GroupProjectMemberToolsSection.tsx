@@ -11,11 +11,12 @@ import { WireToolPermissionsDialog } from '../../plugins/builtin/canvas/WireTool
 import { ConnectionEditorDialog } from '../agents/helpers/ConnectionEditorDialog';
 import { SettingsBlock, SettingsSection, settingsError, settingsHelp } from '../settings/SettingsLayout';
 
-/** Who a member is and where it runs, as the roster names its computer. A binding held here with no roster row is this computer's. */
+/** Who a member is and where it runs, as the roster names its computer. With no roster to say, or two rows that could be it, the computer is unknown. */
 function memberOnHost(binding: McpBindingEntry, roster: GroupProjectRosterView | null): string {
   const rows = roster?.status === 'available' ? roster.members.filter((m) => m.agentId === binding.agentId) : [];
   const row = rows.find((m) => m.thisComputer) ?? (rows.length === 1 ? rows[0] : undefined);
-  return `${binding.agentName || row?.label || binding.agentId} · ${row?.machineLabel ?? 'This computer'}`;
+  const unlisted = roster?.status === 'available' && rows.length === 0;
+  return `${binding.agentName || row?.label || binding.agentId} · ${row?.machineLabel ?? (unlisted ? 'This computer' : 'Computer unknown')}`;
 }
 
 type Editing = { binding: McpBindingEntry; kind: 'tools' | 'instructions' } | null;
@@ -68,7 +69,7 @@ export function GroupProjectMemberToolsSection({ groupProjectId }: { groupProjec
     <SettingsSection title="Member tools and instructions">
       <SettingsBlock>
         <p className={`${settingsHelp} mb-2`}>
-          Each member can have its own tool switches and instructions for this group project.
+          Per-member tool switches and instructions. A switch offers a tool; Lead and Admin are granted separately above.
         </p>
         {members.length === 0 && <p className={settingsHelp}>No members.</p>}
         {members.length > 0 && (

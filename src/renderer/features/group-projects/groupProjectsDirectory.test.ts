@@ -66,7 +66,7 @@ describe('buildDirectory, all groups', () => {
 
   it('says a copy\'s coverage is not verified here, and what a legacy group is', () => {
     expect(dir.sections[2].note).toContain(COVERAGE_NOT_VERIFIED);
-    expect(dir.sections[4].note).toContain('no scope is inferred');
+    expect(dir.sections[4].note).toContain('no scope is assumed');
   });
 
   it('puts a project that is no longer here under its own heading rather than dropping the group', () => {
@@ -240,8 +240,8 @@ describe('shortRowState', () => {
     expect(shortRowState(appNetwork)).toBe('Network');
     expect(shortRowState({ ...appWide, metadata: { grants: { deliver: 'off' } } })).toBe('Notifications off');
     expect(shortRowState(replica, cov({ localUnknown: true, complete: false }))).toBe('Not verified');
-    expect(shortRowState({ ...replica, network: { role: 'replica', state: 'cached', waitingWrites: 0, refusals: [] } })).toBe('Offline');
-    expect(shortRowState({ ...replica, network: { role: 'replica', state: 'cached', waitingWrites: 2, refusals: [] } })).toBe('Offline, 2 waiting');
+    expect(shortRowState({ ...replica, network: { role: 'replica', state: 'cached', waitingWrites: 0, refusals: [] } })).toBe('Host offline');
+    expect(shortRowState({ ...replica, network: { role: 'replica', state: 'cached', waitingWrites: 2, refusals: [] } })).toBe('Host offline, 2 waiting');
     expect(shortRowState({ ...replica, network: { role: 'replica', state: 'online', waitingWrites: 1, refusals: [] } })).toBe('1 waiting');
     expect(shortRowState({ ...replica, network: { role: 'replica', state: 'host-removed', waitingWrites: 0, refusals: [] } })).toBe('Read-only');
   });

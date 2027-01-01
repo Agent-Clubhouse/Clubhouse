@@ -4,7 +4,7 @@ Durable agents are for ongoing work. Each keeps its own Git worktree and branch,
 
 ## Creating one
 
-1. Click **New** at the top of the sidebar and choose **Durable agent…**. Or hover a project and click its **+** button.
+1. Click **New agent** at the top of the sidebar and choose **Durable agent…**. Or hover a project and click its **+** button.
 2. Set the **Name** and **Color**. With **Clubhouse managed** on, choose **Start with template** or **Build from scratch** to pick its instructions, skills and MCP servers. Turn it off for a plain agent: set its **Runs on** and **Model**, and optionally its **MCP servers** and **Access**. A plain agent keeps its own files.
 3. For a plain agent, leave **Own worktree and branch** on to give it a `<name>/standby` branch from the current branch, checked out in `.clubhouse/agents/<name>`. Turned off, it works in the project folder on whatever branch is checked out there. A managed agent always gets its own worktree.
 4. Click **Create**, or **Create agent** after the template or builder step. The agent appears under its project and starts right away. Select it to give it work.

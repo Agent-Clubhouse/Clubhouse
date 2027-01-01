@@ -11,7 +11,7 @@ export function RemotePairingRecoveryPanel() {
   const [host, select] = useState('');
   const lifetime = useRemoteHumanLifetime(host), peer = peers.find(value => value.fingerprint === host);
   return <SettingsSection title="Help another device pair">
-    <p className={`${settingsHelp} mb-2`}>If your phone lost its pairing, use a computer that is still paired to show a new code from the host. The phone must still verify and complete secure pairing. If no paired device is available, use the host’s screen.</p>
+    <p className={`${settingsHelp} mb-2`}>Phone lost its pairing? Show a new code from a computer that’s still paired, or from the host’s screen. The phone must still verify and finish secure pairing.</p>
     <SettingsField label="Computer to pair with" htmlFor="pairing-recovery-computer">
       <select id="pairing-recovery-computer" aria-label="Pairing recovery computer" className={settingsInput} value={host} onChange={event => select(event.target.value)}>
         <option value="">Choose a computer</option>

@@ -4,7 +4,7 @@ import { titleBarPadding } from './platform';
 /**
  * The bare title bar for popout windows in the new layout (spec §2): the
  * window's title, room for the platform's window controls, and the popout's
- * own actions on the right (#2018: Show in main window, Stop or Wake).
+ * own actions on the right (#2018: Pop back in, Stop or Wake).
  */
 export function PopoutTitleBar({ title, actions }: { title: ReactNode; actions?: ReactNode }) {
   return (

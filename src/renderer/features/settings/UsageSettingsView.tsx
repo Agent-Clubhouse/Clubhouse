@@ -191,7 +191,7 @@ export function UsageSettingsView() {
     <SettingsPage
       title="Usage"
       actions={<Button kind="ghost" onClick={refresh} disabled={refreshing}>Refresh</Button>}
-      description="Plan limits as each CLI reports them, and the tokens your agents used. Read from this computer only."
+      description="Plan limits and tokens used, read from this computer only."
       testId="usage-settings"
     >
       {error && <p className={settingsError}>{error}</p>}
@@ -281,7 +281,7 @@ export function UsageSettingsView() {
               </p>
             )
           ) : (
-            <p className={settingsHelp}>Provider-specific role breakdown is unavailable from this summary. Global role totals are available in Summary.</p>
+            <p className={settingsHelp}>No role breakdown for this provider. See Summary for totals.</p>
           )}
         </SettingsSection>
       )}

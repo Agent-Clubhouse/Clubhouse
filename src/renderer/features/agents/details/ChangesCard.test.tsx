@@ -171,3 +171,9 @@ describe('ChangesCard', () => {
     expect(screen.getByText('No main or master branch to compare with.')).toBeInTheDocument();
   });
 });
+
+it('says a failed branch read failed instead of staying on reading', () => {
+  render(<ChangesCard open onToggle={() => {}} cwd="/w" branch={{ available: false, readFailed: true, files: [], ahead: 0, uncommitted: 0 }} agentId="a" scope="branch" onScope={() => {}} />);
+  expect(screen.getByTestId('details-card-changes-summary')).toHaveTextContent('couldn’t read');
+  expect(screen.queryByText(/Reading changes/)).toBeNull();
+});

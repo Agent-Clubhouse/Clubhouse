@@ -12,6 +12,7 @@ import { AnnexNetworkSettingsView } from './AnnexNetworkSettingsView';
 import { WhatsNewSettingsView } from './WhatsNewSettingsView';
 import { KeyboardShortcutsSettingsView } from './KeyboardShortcutsSettingsView';
 import { EditorSettingsView } from './EditorSettingsView';
+import { ArtifactStorageSettingsView } from './ArtifactStorageSection';
 import { ExperimentalSettingsView } from './ExperimentalSettingsView';
 import { SettingsPage as SettingsPageLayout, settingsHelp } from './SettingsLayout';
 import { HelpersSettingsView } from './HelpersSettingsView';
@@ -116,6 +117,17 @@ function RemoteSettingsContent({
   }
   if (settingsSubPage === 'editor') return <RemoteEditorSettingsView key={key} {...props} />;
   if (settingsSubPage === 'keyboard-shortcuts') return <RemoteKeyboardShortcutsSettingsView key={key} {...props} />;
+  if (settingsSubPage === 'artifact-storage') {
+    return (
+      <RemoteReadOnlySettingsPage
+        title="Artifact storage"
+        description="What artifacts have saved."
+        fieldLabel="Artifact storage"
+        reason={remoteControlReason('app.artifact-storage.retention', props.hostName)}
+        testId="remote-artifact-storage-settings"
+      />
+    );
+  }
   if (settingsSubPage === 'notifications') return <RemoteNotificationsSettingsView key={key} {...props} />;
   if (settingsSubPage === 'plugins' || settingsSubPage === 'plugin-detail') return <RemotePluginsSettingsView key={key} {...props} />;
   if (settingsSubPage === 'logging') return <RemoteLoggingSettingsView key={key} {...props} />;
@@ -169,6 +181,7 @@ export function SettingsPage({ settingsContext, settingsSubPage, hostId, hostNam
   if (settingsSubPage === 'logging') return <LoggingSettingsView />;
   if (settingsSubPage === 'display') return <DisplaySettingsView />;
   if (settingsSubPage === 'editor') return <EditorSettingsView />;
+  if (settingsSubPage === 'artifact-storage') return <ArtifactStorageSettingsView />;
   if (settingsSubPage === 'plugin-detail') return <PluginDetailSettings />;
   if (settingsSubPage === 'plugins') return <PluginListSettings />;
   // One page for the whole network (#3067); the old Annex control id still opens it.

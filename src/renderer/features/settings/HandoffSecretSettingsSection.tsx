@@ -30,7 +30,7 @@ export function HandoffSecretSettingsSection({ projectId }: { projectId: string 
     }
   }
   return <SettingsSection title="Handoff secret exceptions">
-    <p className={`${textRole.help} pb-2`}>Handoffs check every selected file for secrets. Only you can confirm that a flagged file is non-secret, such as a test fixture. Each confirmation and use is recorded in action history. Exceptions apply only to this project on this computer.</p>
+    <p className={`${textRole.help} pb-2`}>Handoffs check every selected file for secrets. Only you can clear a flagged file, such as a test fixture. Each confirmation and use is recorded in action history. Applies to this project on this computer.</p>
     <label htmlFor="handoff-not-secret-paths" className={textRole.label}>Confirmed non-secret paths</label>
     <textarea id="handoff-not-secret-paths" className={`${settingsInput} w-full min-h-24`} value={text} disabled={!saved || busy} onChange={(event) => setText(event.target.value)} placeholder="One exact relative file path per line" />
     <p className={`${textRole.help} pb-2`}>No wildcards or folders. Clear the list to revoke all exceptions.</p>

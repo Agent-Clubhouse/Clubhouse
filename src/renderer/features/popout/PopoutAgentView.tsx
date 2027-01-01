@@ -38,7 +38,7 @@ export function PopoutAgentView({ agentId, projectId }: PopoutAgentViewProps) {
   }
 
   // A headless run has no terminal: show its monitor, stacked (#2019). Stop and
-  // Show in main window are in the popout's title bar.
+  // Pop back in are in the popout's title bar.
   if (agent.kind === 'quick' && agent.headless) {
     return (
       <div className="w-full h-full" data-testid="popout-agent-view">
@@ -92,7 +92,7 @@ function PopoutDispatcherView({ agentId }: { agentId: string }) {
 /**
  * The popout's content under its title bar (#2018): ChatView brings its own
  * 32px toolbar; a terminal gets the same toolbar docked above it, so nothing
- * floats over the terminal's Bottom button. Show in main window and Stop or
+ * floats over the terminal's Bottom button. Pop back in and Stop or
  * Wake are in the title bar (PopoutAgentActions).
  */
 function PopoutAgentBody({ agent }: { agent: Agent }) {

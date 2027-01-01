@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { useToastStore } from '../../stores/toastStore';
+import { useChatDraftStore } from '../agents/chat/useChatSession';
 import { useProjectStore } from '../../stores/projectStore';
 import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
@@ -38,6 +39,8 @@ describe('PopoutAgentActions', () => {
     window.clubhouse.agent.killAgent = vi.fn().mockResolvedValue(undefined);
     window.clubhouse.pty.kill = vi.fn().mockResolvedValue(undefined);
     window.clubhouse.window.focusMain = vi.fn().mockResolvedValue(undefined);
+    // Popping back in closes this window; jsdom would take the document with it.
+    vi.spyOn(window, 'close').mockImplementation(() => {});
     setWidth(800);
   });
   afterEach(() => setWidth(width));
@@ -57,10 +60,10 @@ describe('PopoutAgentActions', () => {
     await waitFor(() => expect(useToastStore.getState().toasts[0]?.message).toContain('Host refused'));
   });
 
-  it('shows Show in main window and Sleep while a durable agent runs', () => {
+  it('shows Pop back in and Sleep while a durable agent runs', () => {
     mockAgents['agent-1'] = agent();
     render(<PopoutAgentActions agentId="agent-1" projectId="proj-1" />);
-    expect(screen.getByTestId('popout-view-button')).toHaveTextContent('Show in main window');
+    expect(screen.getByTestId('popout-view-button')).toHaveTextContent('Pop back in');
     expect(screen.getByTestId('popout-stop-button')).toHaveTextContent('Sleep');
     expect(screen.getByTestId('popout-stop-button').querySelector('path[d^="M21 12.79"]')).not.toBeNull();
     expect(screen.queryByTestId('popout-wake-button')).not.toBeInTheDocument();
@@ -144,6 +147,37 @@ describe('PopoutAgentActions', () => {
     });
   });
 
+  it.each([
+    ['text', { drafts: { a1: 'half a thought' } }],
+    ['an attachment', { attachments: { a1: [{} as never] } }],
+  ])('keeps the pop-out open when it holds unsent %s', async (_what, held) => {
+    mockAgents.a1 = agent({ id: 'a1', status: 'running' });
+    useChatDraftStore.setState(held);
+    window.clubhouse.window.focusMain = vi.fn().mockResolvedValue(true);
+    const close = vi.mocked(window.close);
+    close.mockClear();
+    render(<PopoutAgentActions agentId="a1" projectId="proj-1" />);
+    fireEvent.click(screen.getByTestId('popout-view-button'));
+    await waitFor(() => expect(useToastStore.getState().toasts.some((t) => t.message.includes('unsent message'))).toBe(true));
+    expect(window.clubhouse.window.focusMain).toHaveBeenCalledWith('a1');
+    expect(close).not.toHaveBeenCalled();
+    useChatDraftStore.setState({ drafts: {}, attachments: {} });
+  });
+
+  it('closes the pop-out once the main window has the agent, and stays when there is no main window', async () => {
+    mockAgents['agent-1'] = agent();
+    const close = vi.spyOn(window, 'close').mockImplementation(() => {});
+    window.clubhouse.window.focusMain = vi.fn().mockResolvedValue(false);
+    render(<PopoutAgentActions agentId="agent-1" projectId="proj-1" />);
+    fireEvent.click(screen.getByTestId('popout-view-button'));
+    await waitFor(() => expect(useToastStore.getState().toasts.some((toast) => toast.message.includes('stays here'))).toBe(true));
+    expect(close).not.toHaveBeenCalled();
+    window.clubhouse.window.focusMain = vi.fn().mockResolvedValue(true);
+    fireEvent.click(screen.getByTestId('popout-view-button'));
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    close.mockRestore();
+  });
+
   it('toasts when Sleep fails', async () => {
     window.clubhouse.agent.killAgent = vi.fn().mockRejectedValue(new Error('gone'));
     mockAgents['agent-1'] = agent();
@@ -166,7 +200,7 @@ describe('PopoutAgentActions', () => {
     act(() => { setWidth(400); window.dispatchEvent(new Event('resize')); });
     const view = screen.getByTestId('popout-view-button');
     expect(view).toHaveTextContent('');
-    expect(view).toHaveAttribute('aria-label', 'Show in main window');
+    expect(view).toHaveAttribute('aria-label', 'Pop back in');
     expect(screen.getByTestId('popout-stop-button')).toHaveAttribute('aria-label', 'Sleep agent');
   });
 });

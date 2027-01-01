@@ -70,18 +70,30 @@ function useSections() {
   return sections;
 }
 export function CanvasHubView() {
-  const sections = useSections();
+  const all = useSections();
+  const [query, setQuery] = useState('');
+  const term = query.trim().toLowerCase();
+  // A matching project keeps all its canvases; otherwise only its matching canvases show.
+  const sections = !term ? all : all.flatMap(section => {
+    if (section.name.toLowerCase().includes(term)) return [section];
+    const boards = section.boards.filter(board => board.name.toLowerCase().includes(term));
+    return boards.length ? [{ ...section, boards }] : [];
+  });
   return <div className="h-full overflow-auto p-6 text-ctp-text" data-testid="canvas-hub">
-    <h1 className="text-xl font-semibold mb-4">All canvases</h1>
-    {sections.length === 0 && <p role="status">Loading canvases…</p>}
+    <h1 className="text-xl font-semibold">All canvases</h1>
+    <p className="mt-1 text-sm text-ctp-subtext0">Open a saved canvas, or start a new one.</p>
+    <input type="search" aria-label="Search canvases" placeholder="Search canvases" value={query} onChange={event => setQuery(event.target.value)}
+      className={`my-3 w-full max-w-sm h-8 rounded-md border border-surface-1 bg-ctp-crust px-2 text-sm ${focus}`} />
+    {all.length === 0 && <p role="status">Loading canvases…</p>}
+    {all.length > 0 && sections.length === 0 && <p role="status" className="text-sm">No canvases match.</p>}
     {sections.map(section => <section key={section.projectId ?? 'app'} className="mb-6" aria-label={section.name} aria-busy={section.loading === true}>
-      <h2 className="font-medium">{section.name}</h2>
+      <h2 className="text-base font-semibold border-b border-surface-0 pb-1 mb-1">{section.name}</h2>
       {section.error ? <p role="alert">Canvases could not be read. Reopen the hub to retry.</p> : <>
         {section.loading ? <p role="status">Loading canvases…</p> : section.boards.length === 0 && <>
           <p className="text-sm text-ctp-subtext0">No saved canvases yet.</p>
           <button aria-label={`Open canvas in ${section.name}`} className={`rounded px-2 py-1 text-sm text-ctp-blue ${focus}`} onClick={() => openCanvas(section.projectId, undefined, false)}>Open canvas<span className="sr-only"> in {section.name}</span></button>
         </>}
-        <ul>{section.boards.map(board => <li key={board.id}><button className={`rounded px-2 py-1 hover:bg-surface-0 ${focus}`} onClick={() => openCanvas(section.projectId, board.id)}>{board.name}</button></li>)}</ul>
+        <ul>{section.boards.map(board => <li key={board.id}><button className={`flex w-full max-w-sm items-center justify-between gap-3 rounded px-2 py-1 text-left hover:bg-surface-0 ${focus}`} onClick={() => openCanvas(section.projectId, board.id)}><span className="truncate">{board.name}</span><span aria-hidden="true" className="text-xs text-ctp-blue">Open</span></button></li>)}</ul>
         <button disabled={section.loading} className={`rounded px-2 py-1 text-sm text-ctp-blue ${focus}`} onClick={() => openCanvas(section.projectId)}>New canvas<span className="sr-only"> in {section.name}</span></button>
       </>}
     </section>)}

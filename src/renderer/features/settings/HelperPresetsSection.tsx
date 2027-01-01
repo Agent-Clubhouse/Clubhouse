@@ -297,10 +297,10 @@ export function HelperPresetsSection() {
               <span>Prefer useful work before quota resets</span>
             </label>
             <p className={settingsHelp}>
-              Prefers eligible weekly budget within 48 hours of reset for new Auto helpers while respecting each CLI’s reserve.
+              New Auto helpers use weekly budget that resets within 48 hours, keeping each CLI’s reserve.
             </p>
             {settings.autoBudget.invalid && (
-              <p className={textRole.error} role="alert">The saved budget policy could not be read. Smart routing starts are paused. Choose this preference again, or turn it off, to save a valid policy.</p>
+              <p className={textRole.error} role="alert">The saved budget setting could not be read, so Smart routing starts are paused. Turn it on or off again to fix it.</p>
             )}
             {settings.autoBudget.invalid && (
               <Button kind="quiet" disabled={busy || !settings.autoBudget.editable}
@@ -309,11 +309,11 @@ export function HelperPresetsSection() {
           </div>
         )}
         <p className={settingsHelp}>
-          Set the starting model and effort for each difficulty on each CLI; Minimum and Maximum follow Easy and Hard until set.
+          Pick a model and effort per difficulty. Minimum and Maximum follow Easy and Hard until set.
         </p>
         <div className="mt-1.5 flex items-center gap-2.5">
-          <p className={`${settingsHelp} min-w-0 flex-1`}>Asks each CLI again for its models and limits, for after you sign in.</p>
-          <Button kind="quiet" disabled={busy} aria-busy={checking} onClick={() => void checkAgain()} data-testid="helper-presets-check-again">
+          <p className={`${settingsHelp} min-w-0 flex-1`}>Signed in to a CLI? Reload its models and limits.</p>
+          <Button disabled={busy} aria-busy={checking} onClick={() => void checkAgain()} data-testid="helper-presets-check-again">
             {checking ? 'Checking…' : 'Check again'}
           </Button>
         </div>

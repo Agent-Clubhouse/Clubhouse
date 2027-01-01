@@ -187,7 +187,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
   return (
     <SettingsPage
       title="Smart routing"
-      description="How Clubhouse picks a CLI and a model when an agent asks it to, by difficulty or with Auto."
+      description="Which CLI and model agents get, by difficulty or Auto."
       actions={<Button kind="ghost" disabled={locked} onClick={() => void load(true)}>Refresh host settings</Button>}
       testId="remote-smart-selection-settings"
     >

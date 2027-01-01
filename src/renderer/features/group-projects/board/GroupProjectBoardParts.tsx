@@ -42,12 +42,12 @@ export function ProjectScopeLine({ ctx }: { ctx: GroupProjectContextValue }) {
   const scope = ctx.project?.scope;
   useEffect(() => { if (scope?.reach === 'network' && !fingerprint) void loadStatus(); }, [scope?.reach, fingerprint, loadStatus]);
   if (!scope) return null;
-  const label = `${scope.level === 'app' ? 'App' : 'Project'} / ${scope.reach === 'network' ? 'Network' : 'Local'}`;
+  const label = `${scope.level === 'app' ? 'App-wide' : 'Project'} · ${scope.reach === 'network' ? 'Network' : 'This computer only'}`;
   const machine = ctx.project?.host?.machine;
   const resolvedName = (ctx.project as (typeof ctx.project & { hostName?: string }))?.hostName;
   const hostName = !machine ? 'This computer' : !fingerprint ? 'Unknown'
-    : machine.toLowerCase() === fingerprint.toLowerCase() ? 'This computer' : resolvedName || machine;
-  return <div className="px-3 text-xs text-ctp-overlay1" data-testid="group-project-scope">{label}{scope.reach === 'network' && ` · Computer: ${hostName}`}</div>;
+    : machine.toLowerCase() === fingerprint.toLowerCase() ? 'This computer' : resolvedName || 'Unknown';
+  return <div className="px-3 text-xs text-ctp-overlay1" data-testid="group-project-scope" title={machine ? `Computer ID: ${machine}` : undefined}>{label}{scope.reach === 'network' && ` · Computer: ${hostName}`}</div>;
 }
 
 /* ---------- Shared pieces ---------- */

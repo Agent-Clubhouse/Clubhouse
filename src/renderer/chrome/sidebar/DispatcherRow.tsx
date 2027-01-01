@@ -158,7 +158,7 @@ function GroupRow({ name, dot, avatar, note, noteClass = 'text-ctp-overlay1', ..
     <RowShell {...row} describedBy={note ? noteId : undefined} className="h-[30px]" bodyClassName="h-full pr-1 items-center gap-2 text-[13px]">
       <StatusDot dot={dot} />
       {avatar}
-      <span className="truncate font-medium">{name}</span>
+      <span className="truncate font-medium" title={name}>{name}</span>
       {note && <span id={noteId} className={`ml-auto flex-shrink-0 text-xs ${noteClass}`}>{note}</span>}
     </RowShell>
   );
@@ -242,7 +242,7 @@ function ChildRow({ name, avatarLetter = name, tag, dot, children, ...row }: Omi
       <div className="flex items-center gap-1.5 min-w-0 text-[12.5px]">
         <StatusDot dot={dot} />
         <FallbackAvatar name={avatarLetter} />
-        <span className="truncate font-medium">{name}</span>
+        <span className="truncate font-medium" title={name}>{name}</span>
         {tag && <span className="ml-auto flex-shrink-0 text-[11px] text-ctp-overlay1" data-testid="debug-row-kind">{tag}</span>}
       </div>
       {children}

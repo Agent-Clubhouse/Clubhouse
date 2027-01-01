@@ -37,12 +37,12 @@ function UsedBy({ part }: { part: ManagedPartSummary }) {
   if (n === 0) return <span className="text-xs text-ctp-overlay1">No agents</span>;
   return (
     <span className="flex items-center gap-1.5 min-w-0" aria-label={`Used by ${n} agent${n === 1 ? '' : 's'}`}>
-      <span className="flex items-center -space-x-1 flex-shrink-0">
+      <span className="flex items-center gap-0.5 flex-shrink-0">
         {part.usedBy.slice(0, 3).map((u) => (
-          <span key={`${u.projectPath}:${u.agentId}`} className="rounded-full ring-2 ring-ctp-base"><AgentDot name={u.agentName} color={u.color} /></span>
+          <AgentDot key={`${u.projectPath}:${u.agentId}`} name={u.agentName} color={u.color} />
         ))}
       </span>
-      <span className="text-xs text-ctp-subtext1 truncate">{n}</span>
+      <span className="text-xs text-ctp-subtext1 truncate">{n} agent{n === 1 ? '' : 's'}</span>
     </span>
   );
 }
@@ -354,7 +354,7 @@ export function PartLibraryView({ kind }: { kind: ManagedPartKind }) {
   return (
     <SettingsPage
       title={plural}
-      description="Agent parts your agents use. Built-in parts update with Clubhouse."
+      description="Reusable parts for your agents. Built-in parts update with Clubhouse."
       actions={libraryTab === 'parts' ? <Button kind="primary" onClick={() => setDialog({})} data-testid="managed-library-new">New {singular}</Button> : undefined}
       testId={`managed-library-${kind}`}
     >
@@ -383,6 +383,7 @@ export function PartLibraryView({ kind }: { kind: ManagedPartKind }) {
                 {hidden > 0 && <span className="text-ctp-overlay1" data-testid="managed-library-hidden">{hidden} hidden</span>}
               </label>
             </div>
+            {hidden > 0 && <p className={`${settingsHelp} mb-2`}>Parts only one agent uses, usually forks, are hidden to keep this list short.</p>}
             {(error || actionError) && <p role="alert" className={`${settingsError} mb-2`}>{error ?? actionError}</p>}
             <LibraryColumns />
             <ul className="border-t border-surface-0" data-testid="managed-library-rows">

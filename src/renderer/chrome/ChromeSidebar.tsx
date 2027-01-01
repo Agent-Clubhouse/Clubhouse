@@ -618,7 +618,7 @@ export function ChromeSidebar() {
         <PaletteButton onOpen={() => { useCommandPaletteStore.getState().open(); reportChromeFeature('search_open'); }} />
         <MenuButton label="New agent" testId="chrome-new" items={newItems} disabled={projects.length === 0}>
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-          New
+          New agent
         </MenuButton>
       </div>
 

@@ -4,7 +4,7 @@
  * with reset boundary markers and optional Auto reserve ceiling reference line.
  */
 import { useState } from 'react';
-import { glyphText, textRole } from '../../components/typography';
+import { textRole } from '../../components/typography';
 import { sameReset, type QuotaHistorySampleV2 } from '../../../shared/quota-pace';
 import type { ProviderQuotaHistorySeries } from '../../../shared/usage-summary';
 import { settingsHelp } from './SettingsLayout';
@@ -208,7 +208,7 @@ export function UsageBurnChart({ providerName, quotaKind, series, ceiling }: Usa
                 y={y + 3}
                 textAnchor="end"
                 fill="currentColor"
-                className={glyphText.chartTick}
+                className={textRole.caption}
               >
                 {pct}%
               </text>
@@ -269,15 +269,15 @@ export function UsageBurnChart({ providerName, quotaKind, series, ceiling }: Usa
 
         <circle cx={geo.latestDot.x} cy={geo.latestDot.y} r={3} fill="currentColor" className="text-ctp-blue" />
 
-        <text x={PAD_LEFT} y={SVG_H - 6} textAnchor="start" fill="currentColor" className={glyphText.chartTick}>
+        <text x={PAD_LEFT} y={SVG_H - 6} textAnchor="start" fill="currentColor" className={textRole.caption}>
           {geo.startLabel}
         </text>
-        <text x={SVG_W - PAD_RIGHT} y={SVG_H - 6} textAnchor="end" fill="currentColor" className={glyphText.chartTick}>
+        <text x={SVG_W - PAD_RIGHT} y={SVG_H - 6} textAnchor="end" fill="currentColor" className={textRole.caption}>
           {geo.endLabel}
         </text>
       </svg>
 
-      <p className={`${settingsHelp} mt-1`} data-testid="usage-burn-summary">
+      <p className={`${textRole.caption} mt-1`} data-testid="usage-burn-summary">
         Latest: {geo.latestUsed}% used · Peak: {geo.maxUsed}% used · {samples.length} readings
         {geo.resetLines.length > 0 ? ` · ${geo.resetLines.length} ${geo.resetLines.length === 1 ? 'reset' : 'resets'}` : ''}
         {validCeiling !== undefined ? ` · Reserve ceiling: ${validCeiling}% used` : ''}

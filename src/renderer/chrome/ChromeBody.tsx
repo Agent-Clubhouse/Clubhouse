@@ -122,6 +122,25 @@ function useNarrowSidebar(): boolean {
   return narrow;
 }
 
+/** Esc in these belongs to them, not to the sidebar drawn over the page. */
+const OWNS_ESCAPE = 'input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"], [role="listbox"], [aria-haspopup][aria-expanded="true"]';
+
+/** On a narrow window the sidebar covers the page, so Esc puts it away, like its backdrop. */
+function useEscapeClosesNarrowSidebar(open: boolean): void {
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (e.target instanceof Element && e.target.closest(OWNS_ESCAPE)) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      e.preventDefault();
+      useChromeStore.getState().closeNarrowSidebar();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]);
+}
+
 export function ChromeBody() {
   const previewOpen = useFilePreviewStore(s => s.target !== null);
   const panelScope = useAgentPanelScope();
@@ -142,6 +161,7 @@ export function ChromeBody() {
   const resizeSidebar = useChromeStore((s) => s.resizeSidebar);
   const toggleSidebar = useChromeStore((s) => s.toggleSidebar);
   const narrowWindow = useNarrowSidebar();
+  useEscapeClosesNarrowSidebar(narrowWindow && !sidebarCollapsed);
   const newAgent = useChromeStore((s) => s.newAgent);
   const activeAgentId = useAgentStore((s) => s.activeAgentId);
   const dispatcherOpen = useUIStore((s) => s.dispatcherOpen);

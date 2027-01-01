@@ -756,3 +756,28 @@ describe('ChromeBody in a narrow window', () => {
     expect(screen.queryByTestId('chrome-sidebar')).toBeNull();
   });
 });
+
+describe('the narrow sidebar overlay', () => {
+  it('closes on Escape, but not while a field owns the key', () => {
+    const width = window.innerWidth;
+    window.innerWidth = 600;
+    try {
+      render(<>
+        <input aria-label="field" />
+        <button type="button" aria-haspopup="menu" aria-expanded="true">menu trigger</button>
+        <div role="treeitem" aria-expanded="true" aria-selected="false" tabIndex={0}>project row</div>
+        <ChromeBody />
+      </>);
+      act(() => { useChromeStore.setState({ narrowWindow: true, narrowSidebarOpen: true }); });
+      fireEvent.keyDown(screen.getByLabelText('field'), { key: 'Escape' });
+      expect(useChromeStore.getState().narrowSidebarOpen).toBe(true);
+      fireEvent.keyDown(screen.getByText('menu trigger'), { key: 'Escape' });
+      expect(useChromeStore.getState().narrowSidebarOpen).toBe(true);
+      // An expanded row in the project tree doesn't own the key.
+      fireEvent.keyDown(screen.getByRole('treeitem'), { key: 'Escape' });
+      expect(useChromeStore.getState().narrowSidebarOpen).toBe(false);
+    } finally {
+      window.innerWidth = width;
+    }
+  });
+});

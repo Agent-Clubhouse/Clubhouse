@@ -131,7 +131,7 @@ describe('GroupProjectWorkspace routing', () => {
   it('names the group, what it covers, and which computer holds it', async () => {
     mount();
     expect(await screen.findByRole('heading', { name: 'Release checks' })).toBeInTheDocument();
-    expect(screen.getByTestId('group-project-workspace-summary')).toHaveTextContent('App-wide. This computer. Computer: This computer');
+    expect(screen.getByTestId('group-project-workspace-summary')).toHaveTextContent('App-wide. This computer only. Computer: This computer');
   });
 
   it('says so, with a way back, when the group project is not on this computer', async () => {
@@ -377,7 +377,7 @@ describe('GroupProjectWorkspace Actions', () => {
       ] } }] as never,
     });
     mount({ section: 'actions' });
-    expect(await screen.findByText(/Runs on Studio Mac. Read-only here/)).toBeInTheDocument();
+    expect(await screen.findByText(/Runs on Studio Mac. Edit them there/)).toBeInTheDocument();
     expect(screen.getByText('Daily board')).toBeInTheDocument();
     expect(screen.getByText('Every day at 9:00 AM')).toBeInTheDocument();
     expect(screen.queryByText('Other group')).toBeNull();
@@ -387,7 +387,7 @@ describe('GroupProjectWorkspace Actions', () => {
   it('says unavailable, not none, when the host has shared no summary', async () => {
     useGroupProjectStore.setState({ projects: [copy] });
     mount({ section: 'actions' });
-    expect(await screen.findByText(/Unavailable/)).toBeInTheDocument();
+    expect(await screen.findByText(/hasn’t shared these Actions/)).toBeInTheDocument();
     expect(screen.queryByText('No Actions yet.')).toBeNull();
   });
 });
@@ -409,7 +409,7 @@ describe('GroupProjectWorkspace other sections', () => {
 
   it('shows the Canvases section with a plain note when no canvas holds it', async () => {
     mount({ section: 'canvases' });
-    expect(await screen.findByText('This group project is not on a canvas. It works without one.')).toBeInTheDocument();
+    expect(await screen.findByText('Not on any canvas. That’s fine: the board and members work without one.')).toBeInTheDocument();
   });
 
   it('shows the host\'s refusals in every section, and clearing them is not a retry', async () => {

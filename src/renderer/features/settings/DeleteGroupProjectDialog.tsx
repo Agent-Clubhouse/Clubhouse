@@ -52,7 +52,7 @@ export function DeleteGroupProjectDialog({ name, loadImpact, confirmDelete, onCl
       <div className={`flex max-h-[60vh] flex-col gap-3 overflow-y-auto ${textRole.caption}`}>
         <p>This permanently deletes the group project and its board. There is no undo.</p>
         {error && <div role="alert">Could not complete deletion: {error} <Button onClick={() => setAttempt((n) => n + 1)}>Refresh impact</Button></div>}
-        {!impact && !error && <p role="status">Checking impact...</p>}
+        {!impact && !error && <p role="status">Checking what will be deleted…</p>}
         {impact && <dl className="flex flex-col gap-2">
           {list('Members', impact.members)}
           {list('Exclusions', impact.exclusions)}

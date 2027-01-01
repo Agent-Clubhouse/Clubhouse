@@ -14,6 +14,7 @@ const hostLibrary: Reason = (hostName) => `Only available directly on ${hostName
 
 const CONTROL_REASONS = {
   'app.about.cli-install': viewOrChangeThere,
+  'app.artifact-storage.retention': viewOrChangeThere,
   'app.dispatcher.open-card': viewOrChangeThere,
   'app.display.idle-projects': windowOnly,
   'app.display.sidebar-order': windowOnly,

@@ -42,6 +42,10 @@ const TOOL_HINTS: Record<string, string> = {
   sleep_agent: 'Put a member of this group project to sleep',
   clear_topic: 'Delete a topic and all its messages',
   delete_messages: 'Delete specific messages by ID',
+  subscribe_topic: 'Choose which channels send notices',
+  clear_agent: 'Start a member’s conversation over; its context is lost',
+  compact_agent: 'Summarize a member’s conversation to free up context',
+  set_project_info: 'Change this group project’s description and instructions',
 };
 
 interface WireToolPermissionsDialogProps {
@@ -113,6 +117,9 @@ function WireScopedToolPermissionsDialog({ binding, member, onSave, onClose }: W
         <div className="px-4 pt-3 text-xs text-ctp-overlay1 break-words" data-testid="wire-permissions-subject">
           {member && <div className="text-[13px] text-ctp-text">{member}</div>}
           <div>{member ? `In ${binding.label}` : binding.label}</div>
+          {binding.targetKind === 'group-project' && (
+            <div className="mt-1">Switches only offer tools. Wake, sleep, clear, compact and delete also need Lead; Set Project Info needs Admin.</div>
+          )}
         </div>
         <div className="px-3 py-2 flex gap-1">
           <Button kind="quiet" onClick={handleEnableAll} data-testid="wire-permissions-enable-all">Turn all on</Button>
@@ -133,7 +140,7 @@ function WireScopedToolPermissionsDialog({ binding, member, onSave, onClose }: W
                   {toolLabel(suffix)}
                 </div>
                 {TOOL_HINTS[suffix] && (
-                  <div className="text-xs text-ctp-overlay1 truncate">
+                  <div className="text-xs text-ctp-overlay1">
                     {TOOL_HINTS[suffix]}
                   </div>
                 )}
