@@ -18,6 +18,7 @@ import { type AgentRuntimeMode, type ChatRuntimeSettings } from '../../../shared
 import { isGraduatedFlagOn } from '../../../shared/graduated-flags';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { useChatIdleSettingsStore } from '../../stores/chatIdleSettingsStore';
+import { tel } from '../../telemetry';
 import { CHAT_IDLE_TIMEOUT_CHOICES } from '../../../shared/settings-definitions';
 
 interface Props {
@@ -67,8 +68,9 @@ function useChatRuntimeSettings() {
         setRichChatEnabled(isGraduatedFlagOn(experimental, RICH_CHAT_CONTENT_FLAG));
         const settings = await window.clubhouse.chat.getRuntimeSettings();
         if (!cancelled) setRuntimeSettings(settings ?? {});
-      } catch {
+      } catch (err) {
         // Leave the control hidden / at defaults.
+        tel.exception(err, { handled: true });
       } finally {
         if (!cancelled) setChatResolved(true);
       }

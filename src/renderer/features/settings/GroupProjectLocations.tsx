@@ -26,7 +26,7 @@ export function GroupProjectLocations({ id }: { id: string }) {
     if (opening) return;
     setOpening(true); setCanvasError(null);
     try { await jumpToConnectionCanvas('group-project', id, hit, new AbortController().signal); }
-    catch (error) { setCanvasError(ipcErrorMessage(error)); }
+    catch (error) { /* telemetry-exempt: shown in the canvases alert */ setCanvasError(ipcErrorMessage(error)); }
     finally { setOpening(false); }
   };
 
