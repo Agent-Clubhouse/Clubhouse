@@ -31,6 +31,10 @@ describe('flushOpenCanvases', () => {
     state.windows = [one, two];
     const result = flushOpenCanvases();
     const id = one.webContents.send.mock.calls[0][1];
+    // The request goes out on the flush channel and main itself listens for the flush reply.
+    expect(one.webContents.send).toHaveBeenCalledWith(IPC.CANVAS_CMD.FLUSH_REQUEST, id);
+    expect(two.webContents.send).toHaveBeenCalledWith(IPC.CANVAS_CMD.FLUSH_REQUEST, id);
+    expect(ipcMain.listenerCount(IPC.CANVAS_CMD.FLUSH_RESULT)).toBe(2);
     (ipcMain as unknown as EventEmitter).emit(IPC.CANVAS_CMD.FLUSH_RESULT, createMockHostEvent({ id: 3 }), id, true);
     (ipcMain as unknown as EventEmitter).emit(IPC.CANVAS_CMD.FLUSH_RESULT, createMockHostEvent({ id: 1 }), id, true);
     (ipcMain as unknown as EventEmitter).emit(IPC.CANVAS_CMD.FLUSH_RESULT, createMockHostEvent({ id: 2 }), id, true);

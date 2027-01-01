@@ -170,9 +170,9 @@ describe('checked-in message match baseline', () => {
     for (const file of keys) {
       expect(existsSync(path.join(repoRoot, file)), `Remove the retired file from the baseline: ${file}`).toBe(true);
     }
-    // Lower these ceilings whenever the baseline shrinks; they must never rise.
-    expect(keys.length).toBeLessThanOrEqual(6);
-    expect(Object.values(baseline).reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(10);
+    // The migration is done (#4524 Part B step 3): these ceilings stay at zero.
+    expect(keys.length).toBeLessThanOrEqual(0);
+    expect(Object.values(baseline).reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(0);
   });
 });
 
@@ -208,25 +208,23 @@ describe('message match guard through the actual flat config', () => {
     }
   });
 
-  // `npm run lint` holds every entry to its count; this samples whatever entries
-  // remain as the baseline shrinks: the first, the last and the largest.
-  it('applies the checked-in count to baselined files', async () => {
-    const entries = Object.entries(baseline);
-    const largest = [...entries].sort((a, b) => b[1] - a[1])[0];
-    const sample = new Map([entries[0], entries[entries.length - 1], largest].filter(entry => entry !== undefined));
-    for (const [file, allowed] of sample) {
+  // `npm run lint` holds every file to zero; this samples the last ones migrated.
+  it('finds no message text match left in migrated files', async () => {
+    for (const file of [
+      'src/main/services/annex-client-streams.ts',
+      'src/main/services/annex-held-messages.ts',
+      'src/main/services/annex-server.ts',
+      'src/main/services/managed-agents/index.ts',
+      'src/main/services/windows-staged-save-metadata.ts',
+    ]) {
       const [result] = await eslint.lintFiles([path.join(repoRoot, file)]);
       expect(result.fatalErrorCount, file).toBe(0);
       expect(result.messages.filter(message => message.ruleId === ruleId), file).toEqual([]);
-      expect(await lintActual(planted(allowed), file), file).toEqual([]);
-      expect(await lintActual(planted(allowed + 1), file), file).toEqual([
-        expect.objectContaining({ severity: 2, messageId: 'exceeded' }),
-      ]);
-      expect(await lintActual(planted(allowed - 1), file), file).toEqual([
-        expect.objectContaining({ severity: 2, messageId: 'stale' }),
+      expect(await lintActual(planted(1), file), file).toEqual([
+        expect.objectContaining({ severity: 2, messageId: 'disallowed', line: 1 }),
       ]);
     }
-  }, 60_000);
+  }, 60_000); // real ESLint lintFiles with the repository config on up to three baselined files, plus planted runs
 });
 
 describe('ESLint content cache invalidation', () => {

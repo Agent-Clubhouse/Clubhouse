@@ -31,6 +31,7 @@ export function closePeerSockets(fingerprint: string, code: number, reason: stri
     if (wsPeerFingerprints.get(client) !== fingerprint) continue;
     if (incarnation !== undefined && (wsPeerIncarnations.get(client) ?? '') !== incarnation) continue;
     try { client.close(code, reason); } catch (err) {
+      // telemetry-exempt: logged by logFailure; a hard cut terminates the socket next.
       logFailure('core:annex', 'Failed to close peer WebSocket connection', err, { fingerprint }, 'debug');
     }
     // Revoked: cut the socket rather than wait for the other end to finish the close.

@@ -59,7 +59,7 @@ describe.runIf(process.platform === 'win32')('killStructuredChild on a real .cmd
     await killStructuredChild(child);
 
     await expect.poll(() => alive(fakePid!), { timeout: 5_000, interval: 50 }).toBe(false);
-  }, 20_000);
+  }, 20_000); // real cmd.exe and fake CLI processes on Windows: polls up to 10 s for the fake to start, then up to 5 s for the tree kill
 });
 
 describe.runIf(process.platform === 'win32')('discovery and launch of a real npm-style install', () => {
@@ -107,7 +107,7 @@ describe.runIf(process.platform === 'win32')('discovery and launch of a real npm
       expect(code).toBe(0);
       expect(JSON.parse(out)).toEqual(args);
     },
-    20_000,
+    20_000, // runs a real .cmd shim through cmd.exe into a Node child on Windows
   );
 });
 
@@ -168,7 +168,7 @@ describe.runIf(process.platform === 'win32')('arguments through a real launch ar
 
     expect(cmd.binary).toBe('cmd.exe');
     expect(argv).toEqual(TRICKY_ARGS);
-  }, 20_000);
+  }, 20_000); // runs a real batch shim through cmd.exe into a Node child on Windows
 
   it('through an executable behind a command prefix', async () => {
     const { echo } = await writeEcho();
@@ -178,7 +178,7 @@ describe.runIf(process.platform === 'win32')('arguments through a real launch ar
 
     expect(cmd.binary).toBe('cmd.exe');
     expect(argv).toEqual(TRICKY_ARGS);
-  }, 20_000);
+  }, 20_000); // runs a real Node child behind a command prefix through cmd.exe on Windows
 
   it('through an npm shim, including line breaks (#2341)', async () => {
     const { dir } = await writeEcho();
@@ -196,7 +196,7 @@ describe.runIf(process.platform === 'win32')('arguments through a real launch ar
 
     expect(cmd.binary).toBe('node');
     expect(argv).toEqual(args);
-  }, 20_000);
+  }, 20_000); // runs a real Node child through an npm cmd-shim on Windows
 });
 
 

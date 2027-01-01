@@ -88,7 +88,7 @@ export function readReadOnlyLaunchAgentPrimary(projectPath: string): { raw: unkn
 
 /** Whether `read` still gives `admitted`, by default what it gives now. A read that fails is a change. */
 function unchanged(read: () => string, admitted = read()): { current(): boolean } {
-  return { current: () => { try { return read() === admitted; } catch { return false; } } };
+  return { current: () => { try { return read() === admitted; } catch { /* telemetry-exempt: a read that fails is a change, so the witness is no longer current */ return false; } } };
 }
 
 function absentAgentInventory(projectPath: string): string {

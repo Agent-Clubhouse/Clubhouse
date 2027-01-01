@@ -64,6 +64,7 @@ function PreviewActions({ path, preview, allowLocalFiles }: { path: string; prev
 export function FilePreviewHost({ popout }: { popout?: boolean }) {
   const target = useFilePreviewStore((s) => s.target);
   const close = useFilePreviewStore((s) => s.close);
+  const visible = useFilePreviewStore((s) => s.visible);
   const [loaded, setLoaded] = useState<{ target: typeof target; path?: string; preview?: ChatFilePreview; error?: string } | null>(null);
   useEffect(() => {
     if (!target) return;
@@ -88,7 +89,7 @@ export function FilePreviewHost({ popout }: { popout?: boolean }) {
   const selectedPath = target.selectedPath ?? target.path;
   const Icon = preview?.kind === 'image' ? ImageIcon : FileIcon;
   return (
-    <FilePreviewPanel close={close} popout={popout}>
+    <FilePreviewPanel close={close} popout={popout} hidden={!visible}>
       <header className="shrink-0 border-b border-surface-0 bg-ctp-mantle px-3 pb-2 pt-2.5">
         <div className="flex min-w-0 items-center gap-2">
           <Icon size={16} aria-hidden="true" className="shrink-0 text-ctp-subtext0" />

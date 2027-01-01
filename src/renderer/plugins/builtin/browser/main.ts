@@ -12,7 +12,7 @@ export function activate(ctx: PluginContext, api: PluginAPI): void {
           try {
             const parsed = new URL(metadata.url);
             return parsed.hostname || 'Browser';
-          } catch {
+          } catch { // telemetry-exempt: an unparseable URL falls back to the default display name.
             return 'Browser';
           }
         }

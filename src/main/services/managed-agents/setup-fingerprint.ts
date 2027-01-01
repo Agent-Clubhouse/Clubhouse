@@ -4,6 +4,7 @@ import {
 } from '../../../shared/managed-agents-types';
 import type { DurableAgentConfig } from '../../../shared/types';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
+import { DisplayReadError } from '../display-read-error';
 import type { AntigravityInstructionsReceipt } from './antigravity-instructions';
 import type { ManagedAgentsService } from './service';
 import { withClubhouseSetup } from './setup-lists';
@@ -106,7 +107,7 @@ export async function resolveManagedSetupForDisplay(service: ManagedAgentsServic
     || !grantedIds.every((id) => GRANT_GATED_SKILL_IDS.includes(id))) throw new Error('Managed display evidence is unavailable.');
   if (![setup.blocks, setup.skills, setup.mcps].every((list) => Array.isArray(list) && list.every((id) => typeof id === 'string' && id.length > 0 && id.length <= 2048))) throw new Error('Managed display setup is unreadable.');
   const base = withClubhouseSetup(setup), desiredSkills = base.skills.filter((id) => !GRANT_GATED_SKILL_IDS.includes(id)), granted = [...new Set(grantedIds)];
-  if (base.blocks.length + desiredSkills.length + base.mcps.length + granted.length > 100) throw new Error('Managed display setup exceeds the part limit.');
+  if (base.blocks.length + desiredSkills.length + base.mcps.length + granted.length > 100) throw new DisplayReadError('limit', 'Managed display setup exceeds the part limit.');
   const reader = await service.openSetupMetadataForDisplay();
   const out: ResolvedSetupMetadata = { blocks: [], skills: [], mcps: [], missing: [] };
   const folders = new Map<string, string>();
@@ -120,7 +121,7 @@ export async function resolveManagedSetupForDisplay(service: ManagedAgentsServic
     else { out.skills.push({ ...head, builtin: true }); folders.set(id, folder); }
   }
   for (const id of base.mcps) { const head = await reader.head(id); if (!head || head.kind !== 'mcp') out.missing.push(id); else out.mcps.push(head); }
-  if (!reader.receipt.current()) throw new Error('Managed display library metadata changed while reading.');
+  if (!reader.receipt.current()) throw new DisplayReadError('changed', 'Managed display library metadata changed while reading.');
   options.receipts?.push(reader.receipt);
   options.inputs?.push({ field: 'Recorded library heads; revision payloads not verified', source: reader.source, observedAt: reader.observedAt });
   return out;

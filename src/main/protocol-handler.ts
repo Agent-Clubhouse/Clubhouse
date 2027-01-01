@@ -36,6 +36,7 @@ export function parseProtocolUrl(url: string): ProtocolCommand | null {
   try {
     parsed = new URL(url);
   } catch {
+    // telemetry-exempt: a malformed clubhouse:// link is rejected (null) by contract.
     return null;
   }
 

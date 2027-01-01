@@ -3,7 +3,7 @@
  * Shows zone name, theme color dot (opens picker), and delete button.
  */
 
-import React, { useState, useCallback, useRef, useEffect } from 'react';
+import React, { createContext, useContext, useState, useCallback, useRef, useEffect, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
 import type { ZoneCanvasView } from './canvas-types';
 import { ZONE_CARD_HEIGHT, ZONE_CARD_WIDTH } from './canvas-types';
@@ -16,6 +16,12 @@ import { resolveThemeReplacement } from '../../../../shared/theme-replacements';
 import { CANVAS_Z } from './canvas-chrome';
 import { WireIcon } from './canvas-buttons';
 import { Tooltip } from '../../../components/Tooltip';
+
+/**
+ * Changes whenever the canvas moves zone cards on screen without rendering them.
+ * Only an open theme picker reads it, so closed cards stay memoized.
+ */
+export const ZoneCardGeometryContext = createContext<unknown>(null);
 
 interface ZoneCardProps {
   zone: ZoneCanvasView;
@@ -108,7 +114,7 @@ export const ZoneCard = React.memo(function ZoneCard({ zone, dragOffset, onRenam
       </Tooltip>
       {themePickerOpen && createPortal(
         <ZoneThemePicker
-          ref={pickerRef}
+          pickerRef={pickerRef}
           currentThemeId={zone.themeId}
           onSelect={(id) => { onThemeChange(id); setThemePickerOpen(false); }}
           anchorRef={buttonRef}
@@ -152,78 +158,82 @@ interface ZoneThemePickerProps {
   currentThemeId: string;
   onSelect: (themeId: string) => void;
   anchorRef: React.RefObject<HTMLButtonElement | null>;
+  pickerRef: React.RefObject<HTMLDivElement | null>;
 }
 
-const ZoneThemePicker = React.forwardRef<HTMLDivElement, ZoneThemePickerProps>(
-  function ZoneThemePicker({ currentThemeId, onSelect, anchorRef }, ref) {
-    const side = useThemeAppearanceSide();
-    const themeIds = getAllThemeIds();
-    const singles = side ? themeIds.filter((id) => !originalThemePair(id)) : themeIds;
-    const choices = [...(side ? THEME_PAIRS.map((pair) => {
-      const source = getTheme(pair[side].id);
-      const borrowed = themePairStandIn(pair);
-      const standIn = borrowed && getTheme(borrowed.id);
-      return {
-        key: `pair:${pair.id}`, id: canvasPairSelection(pair, side), theme: source && themeSidePalette(pair[side], source),
-        name: pair.name,
-        detail: borrowed && standIn ? `${borrowed.side === 'light' ? 'Light' : 'Dark'} stand-in: ${standIn.name}` : undefined,
-        selected: originalThemePair(currentThemeId)?.pairId === pair.id,
-      };
-    }) : []), ...singles.map((id) => ({
-      key: id, id, theme: getTheme(id), name: getTheme(id)?.name, detail: undefined as string | undefined, selected: id === resolveThemeReplacement(currentThemeId),
-    }))];
+function ZoneThemePicker({ currentThemeId, onSelect, anchorRef, pickerRef }: ZoneThemePickerProps) {
+  const side = useThemeAppearanceSide();
+  const themeIds = getAllThemeIds();
+  const singles = side ? themeIds.filter((id) => !originalThemePair(id)) : themeIds;
+  const choices = [...(side ? THEME_PAIRS.map((pair) => {
+    const source = getTheme(pair[side].id);
+    const borrowed = themePairStandIn(pair);
+    const standIn = borrowed && getTheme(borrowed.id);
+    return {
+      key: `pair:${pair.id}`, id: canvasPairSelection(pair, side), theme: source && themeSidePalette(pair[side], source),
+      name: pair.name,
+      detail: borrowed && standIn ? `${borrowed.side === 'light' ? 'Light' : 'Dark'} stand-in: ${standIn.name}` : undefined,
+      selected: originalThemePair(currentThemeId)?.pairId === pair.id,
+    };
+  }) : []), ...singles.map((id) => ({
+    key: id, id, theme: getTheme(id), name: getTheme(id)?.name, detail: undefined as string | undefined, selected: id === resolveThemeReplacement(currentThemeId),
+  }))];
+  useContext(ZoneCardGeometryContext);
+  // Position after every commit: during render the button is still at its old place.
+  useLayoutEffect(() => {
+    const picker = pickerRef.current;
     const rect = anchorRef.current?.getBoundingClientRect();
-    if (!rect) return null;
+    if (!picker || !rect) return;
+    picker.style.top = `${rect.bottom + 8}px`;
+    picker.style.left = `${rect.left + rect.width / 2}px`;
+  });
 
-    return (
-      <div
-        ref={ref}
-        className="fixed bg-ctp-mantle border border-surface-1 rounded-lg shadow-xl p-2 min-w-[200px]"
-        style={{
-          top: rect.bottom + 8,
-          left: rect.left + rect.width / 2,
-          transform: 'translateX(-50%)',
-          zIndex: CANVAS_Z.zonePopover,
-        }}
-        onMouseDown={(e) => e.stopPropagation()}
-        onWheel={(e) => e.stopPropagation()}
-        data-testid="zone-theme-picker"
-      >
-        <div className="grid grid-cols-2 gap-1.5 max-h-[300px] overflow-y-auto">
-          {choices.map(({ key, id, theme, name, detail, selected }) => {
-            if (!theme) return null;
-            return (
-              <button
-                key={key}
-                onClick={(e) => { e.stopPropagation(); onSelect(id); }}
-                className={`flex min-w-0 flex-col rounded-md border-2 p-2 transition-all cursor-pointer ${
-                  selected
-                    ? 'border-ctp-accent'
-                    : 'border-transparent hover:border-surface-2'
-                }`}
-                style={{ backgroundColor: theme.colors.base }}
-                aria-pressed={selected}
-                title={detail}
-                aria-label={detail ? `${name}. ${detail}` : undefined}
-              >
-                <div className="flex gap-1 mb-1">
-                  <div className="w-3 h-3 rounded-full" style={{ backgroundColor: theme.colors.mantle }} />
-                  <div className="w-3 h-3 rounded-full" style={{ backgroundColor: theme.colors.text }} />
-                  <div className="w-3 h-3 rounded-full" style={{ backgroundColor: theme.colors.accent }} />
-                </div>
-                <span className="text-xs font-medium text-left truncate w-full" style={{ color: theme.colors.text }}>
-                  {name}
+  return (
+    <div
+      ref={pickerRef}
+      className="fixed bg-ctp-mantle border border-surface-1 rounded-lg shadow-xl p-2 min-w-[200px]"
+      style={{
+        transform: 'translateX(-50%)',
+        zIndex: CANVAS_Z.zonePopover,
+      }}
+      onMouseDown={(e) => e.stopPropagation()}
+      onWheel={(e) => e.stopPropagation()}
+      data-testid="zone-theme-picker"
+    >
+      <div className="grid grid-cols-2 gap-1.5 max-h-[300px] overflow-y-auto">
+        {choices.map(({ key, id, theme, name, detail, selected }) => {
+          if (!theme) return null;
+          return (
+            <button
+              key={key}
+              onClick={(e) => { e.stopPropagation(); onSelect(id); }}
+              className={`flex min-w-0 flex-col rounded-md border-2 p-2 transition-all cursor-pointer ${
+                selected
+                  ? 'border-ctp-accent'
+                  : 'border-transparent hover:border-surface-2'
+              }`}
+              style={{ backgroundColor: theme.colors.base }}
+              aria-pressed={selected}
+              title={detail}
+              aria-label={detail ? `${name}. ${detail}` : undefined}
+            >
+              <div className="flex gap-1 mb-1">
+                <div className="w-3 h-3 rounded-full" style={{ backgroundColor: theme.colors.mantle }} />
+                <div className="w-3 h-3 rounded-full" style={{ backgroundColor: theme.colors.text }} />
+                <div className="w-3 h-3 rounded-full" style={{ backgroundColor: theme.colors.accent }} />
+              </div>
+              <span className="text-xs font-medium text-left truncate w-full" style={{ color: theme.colors.text }}>
+                {name}
+              </span>
+              {detail && (
+                <span className="text-xs text-left wrap-anywhere" style={{ color: theme.colors.text }}>
+                  {detail}
                 </span>
-                {detail && (
-                  <span className="text-xs text-left wrap-anywhere" style={{ color: theme.colors.text }}>
-                    {detail}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
+              )}
+            </button>
+          );
+        })}
       </div>
-    );
-  },
-);
+    </div>
+  );
+}

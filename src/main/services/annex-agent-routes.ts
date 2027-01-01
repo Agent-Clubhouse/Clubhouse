@@ -147,7 +147,7 @@ export async function handleFullQueuedPermissionRoute(ctx: AnnexRouteContext, ma
   if (!principal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
   let agentId: string, requestId: string;
   try { agentId = decodeURIComponent(match[1]); requestId = decodeURIComponent(match[2]); }
-  catch { sendJson(ctx.res, 400, { error: 'invalid_path' }); return; } // telemetry-exempt: malformed path has no request content to log.
+  catch { sendJson(ctx.res, 400, { error: 'invalid_path' }); return; /* telemetry-exempt: malformed path has no request content to log. */ }
   if (await refusedAsDispatcherHelper(ctx.res, agentId, {}, ctx)) return;
   if (refuseIfAccessEnded(ctx)) return;
   const request = permissionQueue.listPending().find(item => item.requestId === requestId && item.agentId === agentId);
@@ -246,6 +246,7 @@ export async function handleDurableDeleteRoute(ctx: AnnexRouteContext, match: Re
         // The paths stay on this computer.
         return { status: 200, body: { ...result, ...(result.helpers && { helpers: helperResult }) } };
       } catch (err) {
+        // telemetry-exempt: answered to the caller as a 500 with the error's own message.
         return { status: 500, body: { error: err instanceof Error ? err.message : 'delete_failed' } };
       }
     });
@@ -292,6 +293,7 @@ export async function handleAgentRuntimeRoute(ctx: AnnexRouteContext, match: Reg
     broadcastAgentChange(target.project.id, agentId);
     sendJson(ctx.res, 200, result);
   } catch (error) {
+    // telemetry-exempt: each failure is answered with a typed refusal, and the unexpected one is logged below.
     if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: { code: 'too_large', message: 'Runtime request is too large.' } }); return; }
     if (error instanceof RuntimeSwitchError) { sendJson(ctx.res, error.status, { error: { code: error.code, message: error.message } }); return; }
     if (error instanceof SyntaxError || error instanceof URIError) { sendJson(ctx.res, 400, { error: { code: 'invalid_runtime', message: 'Invalid runtime request.' } }); return; }

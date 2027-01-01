@@ -84,7 +84,7 @@ export async function receiveHandoffArtifact(options: ReceiveHandoffArtifactOpti
         const raw = result.raw;
         let bytes: Uint8Array;
         try { bytes = decodeHandoffArtifactChunk(raw, offset, manifest.file.size, base64 => Buffer.from(base64, 'base64')); }
-        catch { return fail('hash_mismatch'); }
+        catch { /* telemetry-exempt: an undecodable chunk is a closed hash_mismatch result */ return fail('hash_mismatch'); }
         if (createHash('sha256').update(bytes).digest('hex') !== (raw as { sha256: string }).sha256
           || Buffer.from(bytes).toString('base64') !== (raw as { data: string }).data) return fail('hash_mismatch');
         await check();
@@ -115,7 +115,7 @@ export async function receiveHandoffArtifact(options: ReceiveHandoffArtifactOpti
         if (options.signal?.aborted) fail('cancelled');
         await check();
         if (options.signal?.aborted) fail('cancelled');
-      } catch (retired) { failure = artifactFailure(retired); } // telemetry-exempt: preserve cancellation/authority failure for cleanup below.
+      } catch (retired) { failure = artifactFailure(retired); /* telemetry-exempt: preserve cancellation/authority failure for cleanup below. */ }
       if (failure instanceof HandoffTransferInterrupted) throw failure;
     }
     const error = failure instanceof HandoffTransferRefused ? new HandoffArtifactError('refused') : artifactFailure(failure);

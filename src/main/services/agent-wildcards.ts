@@ -22,10 +22,13 @@ export function buildWildcardContext(
     : `.clubhouse/agents/${agent.name}/`;
   // Forward slashes work for git on every OS and need no escaping in JSON.
   const scratchPath = agentScratchDir(agent.id)?.replace(/\\/g, '/');
+  // An agent with a folder but no recorded branch works in a plain folder, so don't name it one (#6810).
+  // One with neither is a draft being previewed, or has no folder of its own.
+  const noBranch = agent.worktreePath ? 'none (this folder has no Git branch)' : `${agent.name}/standby`;
   return {
     scratchPath,
     agentName: agent.name,
-    standbyBranch: agent.branch || `${agent.name}/standby`,
+    standbyBranch: agent.branch || noBranch,
     agentPath,
     sourceControlProvider,
     buildCommand: commands?.buildCommand,

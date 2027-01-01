@@ -50,6 +50,7 @@ function applyNetworkSettings(settings: AnnexSettings, previous: AnnexSettings):
       annexServer.start();
       appLog('core:annex', 'info', 'Annex server started via settings');
     } catch (err) {
+      // telemetry-exempt: logged at error; start() only schedules the listen, whose own failures the server logs
       logFailure('core:annex', 'Failed to start Annex server', err, {}, 'error');
     }
   } else if (!settings.enableServer && previous.enableServer) {
@@ -300,6 +301,7 @@ export function maybeStartAnnex(): void {
       annexServer.start();
       appLog('core:annex', 'info', 'Annex server auto-started on launch');
     } catch (err) {
+      // telemetry-exempt: logged at error; start() only schedules the listen, whose own failures the server logs
       logFailure('core:annex', 'Failed to auto-start Annex server', err, {}, 'error');
     }
   }
@@ -314,6 +316,7 @@ export function maybeStartAnnexClient(): void {
     annexClient.startClient();
     appLog('core:annex', 'info', 'Annex client auto-started on launch');
   } catch (err) {
+    // telemetry-exempt: logged at error; the client stays off and Settings can start it again
     logFailure('core:annex', 'Failed to auto-start Annex client', err, {}, 'error');
   }
 }

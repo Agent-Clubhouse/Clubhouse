@@ -145,6 +145,25 @@ describe('the Dispatcher\'s defaults (#3050, #3034)', () => {
     ]) expect(defaultGrants(facts).some((g) => g.action === 'agent.watch')).toBe(false);
   });
 
+  it('asks before an agent changes its own remote MCP servers, and only the Dispatcher can ask for another agent\'s', () => {
+    const other = { kind: 'agent' as const, relations: ['connected' as const, 'my_helper' as const, 'group_member' as const] };
+    const own = { kind: 'agent' as const, relations: ['self' as const] };
+    const base = { dispatcher: false, helper: false, orchestrates: false, crossProject: false };
+    const outcome = (facts: Parameters<typeof defaultGrants>[0], target: typeof own | typeof other) =>
+      evaluateGrant({ caller: { kind: 'agent' }, action: 'remote_mcp.manage', target }, defaultGrants(facts)).outcome;
+    for (const facts of [base, { ...base, helper: true }, { ...base, orchestrates: true, crossProject: true }]) {
+      expect(outcome(facts, own)).toBe('ask');
+      expect(outcome(facts, other)).toBe('refuse');
+    }
+    for (const target of [own, other]) {
+      expect(outcome({ ...base, dispatcher: true }, target)).toBe('ask');
+      expect(outcome({ ...base, dispatcherChat: true }, target)).toBe('refuse');
+      expect(outcome({ ...base, scribe: true }, target)).toBe('refuse');
+    }
+    const keys = defaultGrants({ ...base, dispatcher: true }).map((grant) => JSON.stringify([grant.action, grant.target]));
+    expect(keys.filter((key) => key.includes('remote_mcp.manage'))).toHaveLength(2);
+  });
+
   it('has broad power over connected agents, plus connections', () => {
     for (const action of ['agent.read', 'agent.message', 'agent.wake', 'agent.sleep', 'agent.reset', 'agent.display', 'agent.configure', 'connection.manage'] as const) {
       expect(mode(dispatcher, action, connected), action).toBe('allow');
@@ -189,6 +208,15 @@ describe('the Dispatcher\'s defaults (#3050, #3034)', () => {
       { dispatcher: false, helper: true, orchestrates: true, crossProject: true },
       { dispatcher: true, dispatcherChat: true, helper: false, orchestrates: false, crossProject: false },
     ]) expect(defaultGrants(facts).some((g) => g.action === 'app.update')).toBe(false);
+  });
+
+  it('only the Dispatcher may restart itself, and it asks first', () => {
+    expect(mode(dispatcher, 'dispatcher.restart', { kind: 'app' })).toBe('ask');
+    for (const facts of [
+      { dispatcher: false, helper: false, orchestrates: false, crossProject: false },
+      { dispatcher: false, helper: true, orchestrates: true, crossProject: true },
+      { dispatcher: true, dispatcherChat: true, helper: false, orchestrates: false, crossProject: false },
+    ]) expect(defaultGrants(facts).some((g) => g.action === 'dispatcher.restart')).toBe(false);
   });
 
   it('asks first to delete any agent; no other agent deletes one outside its helpers (#3182)', () => {

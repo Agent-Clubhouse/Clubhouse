@@ -41,7 +41,7 @@ export function createAnnexGroupScopeApply(overrides: Partial<GroupScopeApplyHos
     if (!await deps.allowed(asker, target.groupProjectId)) return reject('target_unavailable');
     current();
     try { const state = await deps.state(target.groupProjectId, scope); current(); state.check(); return state; }
-    catch (error) { return refusal(error); }
+    catch (error) { return refusal(error); /* telemetry-exempt: refusal() turns it into a typed refusal for the caller */ }
   };
   const summary = (target: GroupScopeTarget, state: GroupScopeApplyWitness): GroupScopeApplySummary => ({ version: 1, target: structuredClone(target), ...structuredClone(state.preview) });
   async function read(target: GroupScopeTarget, scope: GroupProjectScope, owner: string, asker: string, current: () => void) {
@@ -97,6 +97,7 @@ export function createAnnexGroupScopeApply(overrides: Partial<GroupScopeApplyHos
               });
             });
           } catch (error) {
+            // telemetry-exempt: reported to the controller as a typed outcome_unknown result or a refusal.
             if (held?.effects.size) return { applied: null, error: `${PREFIX}_outcome_unknown`, result: { members } };
             return refusal(error);
           }

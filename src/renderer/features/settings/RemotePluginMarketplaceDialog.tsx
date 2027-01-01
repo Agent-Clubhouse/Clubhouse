@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceEntry, RemoteMarketplaceOperation, MarketplaceWarning } from '../../../shared/annex-marketplace';
+import { textRole } from '../../components/typography';
 import { PERMISSION_DESCRIPTIONS, type PluginPermission } from '../../../shared/plugin-types';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
@@ -32,7 +33,7 @@ export function RemotePluginMarketplaceDialog({ host, hostLabel, hostSelector, o
   const load = async () => {
     setLoading(true); setError('');
     try { const value = await window.clubhouse.annexClient.marketplaceCatalog(host); if (mounted.current) setCatalog(value); }
-    catch (err) { if (mounted.current) setError(err instanceof Error ? err.message : 'Host marketplace is unavailable'); }
+    catch (err) { /* telemetry-exempt: the host catalog failure is shown in the dialog. */ if (mounted.current) setError(err instanceof Error ? err.message : 'Host marketplace is unavailable'); }
     finally { if (mounted.current) setLoading(false); }
   };
   useEffect(() => { mounted.current = true; void load(); return () => { mounted.current = false; }; }, [host]);
@@ -41,7 +42,7 @@ export function RemotePluginMarketplaceDialog({ host, hostLabel, hostSelector, o
       const result = await window.clubhouse.annexClient.marketplaceStatus(host, outcome.operation);
       if (result.operation !== outcome.operation || result.pluginId !== outcome.pluginId) throw new Error('marketplace_outcome_mismatch');
       publish(result);
-    } catch (err) { publish({ ...outcome, state: 'unconfirmed', error: err instanceof Error ? err.message : 'Outcome is unconfirmed' }); }
+    } catch (err) { /* telemetry-exempt: an unconfirmed reviewed-operation outcome is shown with a check button. */ publish({ ...outcome, state: 'unconfirmed', error: err instanceof Error ? err.message : 'Outcome is unconfirmed' }); }
   };
   useEffect(() => {
     const running = [...outcomes.values()].filter(o => o.state === 'running');
@@ -61,6 +62,7 @@ export function RemotePluginMarketplaceDialog({ host, hostLabel, hostSelector, o
       if (result.operation !== operation || result.pluginId !== entry.id || result.version !== entry.version) throw new Error('marketplace_outcome_mismatch');
       publish(result);
     } catch (err) {
+      // telemetry-exempt: a host refusal or unconfirmed outcome of a reviewed operation is shown on the plugin row.
       const error = err instanceof Error ? err.message : 'Submission outcome is unconfirmed';
       if (['marketplace_review_expired', 'marketplace_action_unavailable', 'marketplace_plugin_busy', 'marketplace_operation_budget', 'invalid_marketplace_intent', 'marketplace_intent_conflict'].includes(error)) {
         publish({ operation, pluginId: entry.id, version: entry.version, state: 'failed', phase: 'complete', warnings: [], error: `Host refused the reviewed action (${error}). Refresh the host catalog before trying again.` });
@@ -93,10 +95,10 @@ export function RemotePluginMarketplaceDialog({ host, hostLabel, hostSelector, o
         const blocked = outcome?.state === 'running' || outcome?.state === 'unconfirmed' || outcome?.state === 'unknown' || outcome?.version === entry.version && (outcome.state === 'installed' || outcome.state === 'installed-reload-needed');
         return <section key={`${entry.source}:${entry.id}:${entry.version}`} data-testid={`remote-marketplace-plugin-${entry.id}`} className="py-3 border-t border-surface-1">
           <p>{entry.name} · {entry.version} · {entry.source} · by {entry.author}</p>
-          <p>{entry.description}</p>
+          <p className={`${textRole.body} text-ctp-subtext1 leading-snug break-words`}>{entry.description}</p>
           <p>{entry.installedVersion ? `Installed on ${hostLabel}: ${entry.installedVersion}` : `Not installed on ${hostLabel}`}</p>
           {entry.warnings.map((w, i) => <p key={`${w}:${i}`}>{warningText[w]}</p>)}
-          <details><summary>View permissions ({entry.permissions.length})</summary>{entry.permissions.map(p => <p key={p}>{p}: {PERMISSION_DESCRIPTIONS[p as PluginPermission] ?? 'Unknown permission'}</p>)}</details>
+          <details><summary>View permissions ({entry.permissions.length})</summary>{entry.permissions.map(p => <p key={p} className={`${textRole.label} leading-snug break-words py-0.5`}>{p}: {PERMISSION_DESCRIPTIONS[p as PluginPermission] ?? 'Unknown permission'}</p>)}</details>
           {entry.action && <Button onClick={() => void submit(entry)} disabled={blocked}>{entry.action === 'update' ? `Update to ${entry.version}` : 'Install'}</Button>}
           {outcome && <div role="status">
             {outcome.state === 'running' ? `${hostLabel}: ${outcome.phase}…` : outcome.state === 'unconfirmed' ? `${hostLabel}: outcome unconfirmed. No install was resubmitted.` : `${hostLabel}: ${outcome.state}`}
@@ -105,7 +107,7 @@ export function RemotePluginMarketplaceDialog({ host, hostLabel, hostSelector, o
             {(outcome.state === 'unconfirmed' || outcome.state === 'unknown') && <Button onClick={() => void check(outcome)}>Check outcome on {hostLabel}</Button>}
             {(outcome.state === 'unconfirmed' || outcome.state === 'unknown') && <Button onClick={async () => {
               try { const fresh = await window.clubhouse.annexClient.marketplaceCatalog(host); if (mounted.current) setReconciliation({ outcome, fresh }); }
-              catch (err) { if (mounted.current) setError(err instanceof Error ? err.message : 'Host reconciliation failed'); }
+              catch (err) { /* telemetry-exempt: the reconciliation failure is shown in the dialog. */ if (mounted.current) setError(err instanceof Error ? err.message : 'Host reconciliation failed'); }
             }}>Review current host state</Button>}
           </div>}
         </section>;

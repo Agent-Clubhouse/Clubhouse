@@ -28,6 +28,7 @@ function loadFromStorage(groupProjectId: string): LastReadMap {
     }
     return map;
   } catch {
+    // telemetry-exempt: missing or corrupt stored read state starts empty
     return {};
   }
 }
@@ -36,7 +37,7 @@ function saveToStorage(groupProjectId: string, map: LastReadMap): void {
   try {
     localStorage.setItem(storageKey(groupProjectId), JSON.stringify(map));
   } catch {
-    // Ignore quota / serialization errors — read state is best-effort.
+    // telemetry-exempt: read state is best-effort (quota or serialization)
   }
 }
 
@@ -110,7 +111,7 @@ export const useBulletinReadStore = create<BulletinReadState>((set, get) => ({
     try {
       localStorage.removeItem(storageKey(groupProjectId));
     } catch {
-      // Ignore
+      // telemetry-exempt: read state is best-effort; the in-memory entry is still cleared
     }
     set((s) => {
       const next = { ...s.lastRead };

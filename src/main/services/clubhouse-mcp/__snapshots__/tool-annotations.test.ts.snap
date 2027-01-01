@@ -46,6 +46,7 @@ global:check_app_update readOnly=false destructive=false openWorld=true
 global:check_handoff readOnly=true destructive=false openWorld=false
 global:clear_group_project_board readOnly=false destructive=true openWorld=false
 global:close_project readOnly=false destructive=false openWorld=false
+global:configure_remote_mcp_server readOnly=false destructive=true openWorld=true
 global:confirm_group_project_unlinked_members readOnly=false destructive=false openWorld=false
 global:connect_agents readOnly=false destructive=false openWorld=false
 global:connect_orchestrators readOnly=false destructive=false openWorld=false
@@ -61,6 +62,7 @@ global:delete_agents readOnly=false destructive=true openWorld=false
 global:delete_group_project readOnly=false destructive=true openWorld=false
 global:disconnect_agents readOnly=false destructive=true openWorld=false
 global:disconnect_orchestrators readOnly=false destructive=true openWorld=false
+global:disconnect_remote_mcp_server readOnly=false destructive=true openWorld=true
 global:discover_agent_assets readOnly=true destructive=false openWorld=false
 global:dismiss_group_project_refusals readOnly=false destructive=false openWorld=false
 global:dispose_helper readOnly=false destructive=true openWorld=false
@@ -110,6 +112,7 @@ global:list_other_dispatchers readOnly=true destructive=false openWorld=false
 global:list_pending_approvals readOnly=true destructive=false openWorld=false
 global:list_project_links readOnly=true destructive=false openWorld=false
 global:list_projects readOnly=true destructive=false openWorld=false
+global:list_remote_mcp_servers readOnly=true destructive=false openWorld=false
 global:list_remote_requests readOnly=true destructive=false openWorld=false
 global:list_scribes readOnly=true destructive=false openWorld=false
 global:list_settings readOnly=true destructive=false openWorld=false
@@ -149,6 +152,7 @@ global:request_app_update readOnly=false destructive=false openWorld=false
 global:request_grant readOnly=false destructive=false openWorld=false
 global:respond_to_handoff readOnly=false destructive=false openWorld=true
 global:restart_agent readOnly=false destructive=true openWorld=false
+global:restart_dispatcher readOnly=false destructive=true openWorld=false
 global:run_action readOnly=false destructive=true openWorld=false
 global:save_agent_template readOnly=false destructive=false openWorld=false
 global:search_memory readOnly=true destructive=false openWorld=false
@@ -172,6 +176,7 @@ global:sleep_helper readOnly=false destructive=true openWorld=false
 global:sleep_remote_agent readOnly=false destructive=false openWorld=false
 global:start_adding_device readOnly=false destructive=false openWorld=false
 global:start_helper readOnly=false destructive=false openWorld=true
+global:start_remote_mcp_sign_in readOnly=false destructive=false openWorld=true
 global:start_scribe readOnly=false destructive=false openWorld=true
 global:start_work readOnly=false destructive=true openWorld=false
 global:stop_scribe readOnly=false destructive=false openWorld=false

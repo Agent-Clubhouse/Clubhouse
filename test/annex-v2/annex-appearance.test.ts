@@ -245,7 +245,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
         (p) => p.agentIcons[agentId] === dataUrl(bytes),
       );
       expect(agentIn(snapshot)).toBeDefined();
-    }, 30_000);
+    }, 30_000); // real Annex server over wss: an agent icon save through IPC, then up to 10s for the phone's snapshot (and icon-ref snapshot)
 
     it('a second crop replaces the first image', async () => {
       const bytes = png(2);
@@ -253,21 +253,21 @@ describe('every appearance change reaches a phone as a snapshot', () => {
         () => ipc(IPC.AGENT.SAVE_ICON, projectPath, agentId, dataUrl(bytes)),
         (p) => p.agentIcons[agentId] === dataUrl(bytes),
       );
-    }, 30_000);
+    }, 30_000); // real Annex server over wss: a replacement agent icon crop, then up to 10s for the phone's snapshot
 
     it('icon removed', async () => {
       await expectSnapshotAfter(
         () => ipc(IPC.AGENT.REMOVE_ICON, projectPath, agentId),
         (p) => p.agentIcons[agentId] === undefined,
       );
-    }, 30_000);
+    }, 30_000); // real Annex server over wss: agent icon removal through IPC, then up to 10s for the phone's snapshot
 
     it('name and color through Settings', async () => {
       await expectSnapshotAfter(
         () => ipc(IPC.AGENT.UPDATE_DURABLE, projectPath, agentId, { name: 'renamed-agent', color: 'emerald' }),
         (p) => agentIn(p)?.name === 'renamed-agent' && agentIn(p)?.color === 'emerald',
       );
-    }, 30_000);
+    }, 30_000); // real Annex server over wss: an agent name and color update through IPC, then up to 10s for the phone's snapshot
 
     it('update_agent: emoji, then image, then cleared', async () => {
       await expectSnapshotAfter(
@@ -284,7 +284,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
         () => callTool(agentId, 'update_agent', { image_path: '' }),
         (p) => p.agentIcons[agentId] === undefined,
       );
-    }, 30_000);
+    }, 30_000); // real Annex server over wss: three update_agent MCP tool calls in sequence, each waiting up to 10s for its phone snapshot
 
     it('the CLI: color, then image', async () => {
       await expectSnapshotAfter(async () => {
@@ -295,7 +295,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       await expectSnapshotAfter(async () => {
         expect((await cli('/cli/v1/agents/update', { agentId, imagePath: file })).status).toBe(200);
       }, (p) => p.agentIcons[agentId] === dataUrl(bytes));
-    }, 30_000);
+    }, 30_000); // real Annex server over wss: two real CLI endpoint HTTP requests, each waiting up to 10s for its phone snapshot
 
     it('an agents.json edit, and another after it, so the watcher is still on', async () => {
       const file = path.join(projectPath, '.clubhouse', 'agents.json');
@@ -307,7 +307,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       };
       await edit('edited-by-hand');
       await edit('edited-again');
-    }, 120_000);
+    }, 120_000); // real Annex server over wss: two hand edits of agents.json, each resaved every 2s for up to 45s until the real file watcher's snapshot arrives
 
     it('a write that changes nothing shown sends no snapshot', async () => {
       await quiet();
@@ -315,7 +315,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       await agentConfig.updateSessionName(projectPath, agentId, 'session-1', 'a session');
       await settle();
       expect(snapshots()).toHaveLength(before);
-    }, 30_000);
+    }, 30_000); // real Annex server over wss: waits out real 800ms snapshot debounces until quiet, then one more to prove no snapshot is sent
 
     // The contract: no trigger, and the next snapshot has it, because the thumbnail cache checks mtime and size.
     it('a file replaced directly under the same name: no snapshot, and the next one has it', async () => {
@@ -338,7 +338,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       fs.writeFileSync(file, sameSize);
       fs.utimesSync(file, new Date(), new Date(Date.now() + 5000));
       await expectSnapshotAfter(() => annexServer.broadcastSnapshotRefresh(), (p) => p.agentIcons[agentId] === dataUrl(sameSize));
-    }, 30_000);
+    }, 30_000); // real Annex server over wss: an icon save, real 800ms quiet and settle windows, then two broadcast refreshes each waiting up to 10s
   });
 
   describe('a project', () => {
@@ -350,18 +350,18 @@ describe('every appearance change reaches a phone as a snapshot', () => {
           (p) => p.projectIcons[projectId] === dataUrl(bytes),
         );
       }
-    }, 30_000);
+    }, 30_000); // real Annex server over wss: two project icon crops in sequence, each waiting up to 10s for its phone snapshot
 
     it('icon removed', async () => {
       await expectSnapshotAfter(() => ipc(IPC.PROJECT.UPDATE, projectId, { icon: '' }), (p) => p.projectIcons[projectId] === undefined);
-    }, 30_000);
+    }, 30_000); // real Annex server over wss: project icon removal through IPC, then up to 10s for the phone's snapshot
 
     it('name, color and emoji through Settings', async () => {
       await expectSnapshotAfter(
         () => ipc(IPC.PROJECT.UPDATE, projectId, { displayName: 'Shown name', color: 'emerald', emoji: '🚀' }),
         (p) => projectIn(p)?.displayName === 'Shown name' && projectIn(p)?.color === 'emerald' && projectIn(p)?.emoji === '🚀',
       );
-    }, 30_000);
+    }, 30_000); // real Annex server over wss: a project name, color and emoji update through IPC, then up to 10s for the phone's snapshot
 
     it('update_project, and the CLI', async () => {
       await expectSnapshotAfter(() => callTool(agentId, 'update_project', { display_name: 'From a tool' }), (p) => projectIn(p)?.displayName === 'From a tool');
@@ -371,7 +371,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       await expectSnapshotAfter(async () => {
         expect((await cli('/cli/v1/projects/update', { project: projectId, displayName: 'From the CLI' })).status).toBe(200);
       }, (p) => projectIn(p)?.displayName === 'From the CLI');
-    }, 30_000);
+    }, 30_000); // real Annex server over wss: two update_project MCP tool calls and a real CLI endpoint request, each waiting up to 10s for its snapshot
 
     it('a file replaced directly under the same name: no snapshot, and the next one has it', async () => {
       const first = png(14);
@@ -385,7 +385,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       expect(snapshots()).toHaveLength(before);
 
       await expectSnapshotAfter(() => annexServer.broadcastSnapshotRefresh(), (p) => p.projectIcons[projectId] === dataUrl(replaced));
-    }, 30_000);
+    }, 30_000); // real Annex server over wss: a project icon save, real 800ms quiet and settle windows, then a broadcast refresh waiting up to 10s
 
     it('added, then removed', async () => {
       const other = path.join(A.dir, 'project-two');
@@ -395,7 +395,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
         otherId = ((await ipc(IPC.PROJECT.ADD, other)) as { id: string }).id;
       }, (p) => p.projects.some((project: { id: string }) => project.id === otherId));
       await expectSnapshotAfter(() => ipc(IPC.PROJECT.REMOVE, otherId), (p) => !p.projects.some((project: { id: string }) => project.id === otherId));
-    }, 30_000);
+    }, 30_000); // real Annex server over wss: a real project add then remove through IPC, each waiting up to 10s for its phone snapshot
   });
 
   describe('a phone on icon references', () => {
@@ -423,7 +423,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       await refsShow(() => annexServer.broadcastSnapshotRefresh(), (r) => r.agents[agentId]?.version === version(replaced));
 
       await refsShow(() => ipc(IPC.AGENT.REMOVE_ICON, projectPath, agentId), (r) => !!r && r.agents[agentId] === undefined);
-    }, 60_000);
+    }, 60_000); // real Annex server over wss: four icon-ref changes for an agent, each waiting up to 10s for the ref snapshot plus real 800ms quiet windows
 
     it('a project crop, a replacement crop, then removal', async () => {
       for (const fill of [33, 34]) {
@@ -431,7 +431,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
         await refsShow(() => ipc(IPC.PROJECT.SAVE_CROPPED_ICON, projectId, dataUrl(bytes)), (r) => r.projects[projectId]?.version === version(bytes));
       }
       await refsShow(() => ipc(IPC.PROJECT.UPDATE, projectId, { icon: '' }), (r) => !!r && r.projects[projectId] === undefined);
-    }, 60_000);
+    }, 60_000); // real Annex server over wss: three icon-ref changes for a project, each waiting up to 10s for the ref snapshot plus real 800ms quiet windows
   });
 
   describe('the Dispatcher', () => {
@@ -445,7 +445,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       phoneId = dispatcher.getDispatcherChatAgentId()!;
       expect(shown(snapshots().at(-1)).id).toBe(phoneId);
       expect(phoneId).not.toBe(dispatcherId);
-    }, 30_000);
+    }, 30_000); // real Annex server over wss: turning on the real Dispatcher service, then up to 10s for the phone's snapshot
 
     it('color and emoji, from the CLI and from itself', async () => {
       await expectSnapshotAfter(async () => {
@@ -454,7 +454,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       agentRegistry.register(dispatcherId, { projectPath: dispatcherPath(), orchestrator: 'claude-code', runtime: 'chat' } as never);
       setMcpCaller(dispatcherId, dispatcherPath(), null);
       await expectSnapshotAfter(() => callTool(dispatcherId, 'update_agent', { emoji: '🛰️' }), (p) => shown(p)?.emoji === '🛰️');
-    }, 30_000);
+    }, 30_000); // real Annex server over wss: a real CLI endpoint request and an update_agent MCP tool call on the Dispatcher, each waiting up to 10s for its snapshot
 
     it('delivers an image after a deferred Dispatcher mirror read', async () => {
       await dispatcher._whenIdleForTesting();
@@ -483,7 +483,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
         await ipc(IPC.AGENT.REMOVE_ICON, dispatcherPath(), dispatcherId);
         await dispatcher._whenIdleForTesting();
       }, p => p.agentIcons[phoneId] === undefined);
-    }, 30_000);
+    }, 30_000); // real Annex server over wss: a Dispatcher icon save with its mirror read held and released, then a removal, each waiting up to 10s for its snapshot
 
     /** Follows config reports: whose was the last one, and a wait until none has come for a while. */
     const followReports = () => {
@@ -563,10 +563,10 @@ describe('every appearance change reaches a phone as a snapshot', () => {
     };
 
     it('keeps a user image when an older mirror pauses after the native update read',
-      () => keepsTheUserImage({ olderWriteReportedLast: false }), 30_000);
+      () => keepsTheUserImage({ olderWriteReportedLast: false }), 30_000); // real Annex server over wss: two Dispatcher icon snapshots up to 10s each around a held native update, plus store flushes and reads
 
     it('keeps a user image when the older write is reported after the newer one',
-      () => keepsTheUserImage({ olderWriteReportedLast: true }), 60_000);
+      () => keepsTheUserImage({ olderWriteReportedLast: true }), 60_000); // real Annex server over wss: as the paused-mirror case plus a real agents.json resave loop waiting up to 15s for watcher reports and 500ms quiet
 
     // The report drops the store's copy of the record, and the later save loads it again before announcing itself.
     it.each(['work', 'chat'] as const)('keeps a %s image saved after an earlier report of that record the store couldn’t compare', async (newer) => {
@@ -603,7 +603,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
           expect(row?.icon === filename).toBe(true); expect(!!row?.emoji).toBe(false);
         }
       } finally { release(); read.mockRestore(); await dispatcher._whenIdleForTesting(); }
-    }, 60_000);
+    }, 60_000); // real Annex server over wss: two Dispatcher snapshots up to 10s each plus real agents.json watcher report waits of up to 15s each
 
     it('image through the Settings crop, a replacement crop, then removed', async () => {
       let phase: 'first_crop' | 'replacement_crop' | 'remove' = 'first_crop', saved = false;
@@ -630,7 +630,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
           chat_record_has_icon: !!dispatcher.getDispatcherChatConfig()?.icon }));
         throw error;
       }
-    }, 30_000);
+    }, 30_000); // real Annex server over wss: three Dispatcher icon changes (crop, replacement, removal), each waiting up to 10s for its phone snapshot
 
     it('its agents.json edited', async () => {
       const file = path.join(dispatcherPath(), '.clubhouse', 'agents.json');
@@ -638,7 +638,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       const agents = await readJson(file);
       agents[0].color = 'indigo';
       await expectSnapshotAfterEdit(file, JSON.stringify(agents, null, 2), (p) => shown(p)?.color === 'indigo');
-    }, 60_000);
+    }, 60_000); // real Annex server over wss: a hand edit of the Dispatcher's agents.json resaved every 2s for up to 45s until the real watcher's snapshot arrives
 
     it('turned off', async () => {
       await expectSnapshotAfter(async () => {
@@ -647,6 +647,6 @@ describe('every appearance change reaches a phone as a snapshot', () => {
         await dispatcher.setDispatcherEnabled(false);
       // Its record stays listed while it is off, so history isn't lost.
       }, (p) => p.dispatcher?.enabled === false && p.dispatcher.offReason === 'switched_off' && !!shown(p));
-    }, 30_000);
+    }, 30_000); // real Annex server over wss: turning off the real Dispatcher service, then up to 10s for the phone's snapshot
   });
 });

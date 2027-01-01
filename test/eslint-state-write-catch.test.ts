@@ -79,11 +79,11 @@ export async function probe(file: string) { try { await fs.unlink(file); } catch
   }
 
   const enforcedFiles: ReadonlyArray<readonly [string, 1 | 2]> = [
-    ['src/main/services/auto-update-service.ts', 1],
+    ['src/main/services/auto-update-service.ts', 2],
     ['src/main/services/dispatcher/dispatcher-memory-migration.ts', 2],
     ['src/main/services/dispatcher/dispatcher-memory.ts', 2],
     ['src/main/services/dispatcher/dispatcher-news.ts', 2],
-    ['src/main/services/plugin-storage.ts', 1],
+    ['src/main/services/plugin-storage.ts', 2],
   ];
 
   it.each(enforcedFiles)(
@@ -107,11 +107,11 @@ export async function probe(fs: { unlink(file: string): Promise<void> }, file: s
     ['a TypeScript import-equals binding', `import fs = require('fs');
 export function probe(file: string) { try { fs.unlinkSync(file); } catch {} }`],
   ])('does not treat %s as the fs module', async (_label, code) => {
-    expect(await lint(code, 'src/main/services/plugin-storage.ts')).toEqual([[telemetryRuleId, 1]]);
+    expect(await lint(code, 'src/main/services/plugin-storage.ts')).toEqual([[telemetryRuleId, 2]]);
   });
 
   it.each([
-    ['src/main/services/__state_write_probe.ts', 1],
+    ['src/main/services/__state_write_probe.ts', 2],
     ['src/main/services/scribe/__state_write_probe.ts', 2],
     ['src/main/services/dispatcher/dispatcher-service.ts', 2],
     ['src/main/services/dispatcher/__state_write_probe.ts', 2],

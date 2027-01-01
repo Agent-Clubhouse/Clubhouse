@@ -293,6 +293,7 @@ async function localRuntimeInfo(agentId: string): Promise<{ live: boolean | unde
     const live = info?.live ?? info?.chat;
     return { live: typeof live === 'boolean' ? live : undefined, ...(info?.session && { session: info.session }) };
   } catch {
+    // telemetry-exempt: main cannot say: returned as unknown liveness
     return { live: undefined };
   }
 }
@@ -359,6 +360,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
           events = (await window.clubhouse.chat.readTranscript(agentId, tail)) ?? [];
         }
       } catch (err) {
+        // telemetry-exempt: an unreadable transcript keeps what this window has, handled below
         // Unreadable right now: handled below by keeping what this window has.
         // Evict disposed/deleted remote agents on 404 so subsequent snapshots stop refetching them (#4722).
         if (remote && err instanceof Error && /\bHTTP 404\b/.test(err.message)) {

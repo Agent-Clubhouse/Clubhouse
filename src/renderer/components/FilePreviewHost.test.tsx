@@ -282,3 +282,29 @@ it('keeps the splitter usable when storage is unavailable and commits a drag on 
   fireEvent.keyDown(divider, { key: 'End' });
   expect(divider).toHaveAttribute('aria-valuenow', '1020');
 });
+
+it.each([800, 1500])('keeps focus in the preview when the link that opened the next file goes away at %ipx', async width => {
+  vi.stubGlobal('innerWidth', width);
+  render(<FilePreviewHost />);
+  await open();
+  const inside = screen.getByRole('button', { name: 'Copy text' });
+  inside.focus();
+  act(() => useFilePreviewStore.getState().open('~/next.txt'));
+  expect(inside).not.toBeInTheDocument();
+  expect(screen.getByTestId('local-file-preview')).toHaveFocus();
+  await screen.findByTestId('readonly-editor');
+});
+
+it('keeps Tab inside a pop-out drawer, which has no rail', async () => {
+  vi.stubGlobal('innerWidth', 800);
+  render(<><button type="button">Behind</button><FilePreviewHost popout /></>);
+  await open();
+  const drawer = screen.getByRole('dialog', { name: 'File preview' });
+  expect(drawer).toHaveFocus();
+  expect(drawer).not.toHaveAttribute('aria-owns');
+  const last = screen.getByRole('button', { name: 'Open' });
+  fireEvent.keyDown(drawer, { key: 'Tab', shiftKey: true });
+  expect(last).toHaveFocus();
+  fireEvent.keyDown(last, { key: 'Tab' });
+  expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus();
+});

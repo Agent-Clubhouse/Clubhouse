@@ -243,6 +243,24 @@ describe('ChangesReview before its reads finish', () => {
     expect(screen.getByText('Uncommitted', { selector: 'span' }).parentElement).toHaveTextContent(/^Uncommitted$/);
   });
 
+  it('claims no commit count for a branch that is ahead until its status is read, even with an empty log', async () => {
+    git.branchLog = vi.fn(async () => []);
+    const props = { agentName: 'gallant-swift', cwd: '/w', onChanged: vi.fn() };
+    const view = render(<ChangesReview {...props} branch={null} />);
+    // The log has answered (empty) while the branch is still being read.
+    await waitFor(() => expect(git.branchLog).toHaveBeenCalled());
+    await screen.findByText('notes.md');
+    const review = screen.getByTestId('changes-review');
+    expect(screen.getByTestId('review-ahead')).toHaveTextContent('Reading commits…');
+    expect(review).not.toHaveTextContent(/0 commits ahead|No commits since/);
+    expect(screen.getByText('Commits on this branch').parentElement).toHaveTextContent(/^Commits on this branch$/);
+
+    git.branchLog = vi.fn(async () => [{ hash: 'abc123', shortHash: 'abc123', subject: 'feat: rows', author: 'A', date: 'now' }]);
+    view.rerender(<ChangesReview {...props} branch={{ ...branch, ahead: 3 }} />);
+    expect(screen.getByTestId('review-ahead')).toHaveTextContent('3 commits ahead of main');
+    expect(review).not.toHaveTextContent('No commits since');
+  });
+
   it('claims nothing is uncommitted in the project root until git status is in', async () => {
     const status = deferred<Awaited<ReturnType<typeof git.info>>>();
     const clean = { ...await git.info('/w'), status: [] as never[] };

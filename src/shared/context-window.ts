@@ -157,6 +157,7 @@ export function parseCodexContextCatalog(stdout: string): CodexContextEntry[] | 
   try {
     parsed = JSON.parse(stdout);
   } catch {
+    // telemetry-exempt: unparseable CLI output is the documented null result for the caller to handle.
     return null;
   }
   const models = (parsed as { models?: unknown } | null)?.models;

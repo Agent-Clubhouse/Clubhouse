@@ -207,7 +207,7 @@ it.skipIf(process.platform !== 'win32')('refuses allocation and sweeping under a
   await expect(create()).rejects.toMatchObject({ code: 'git_failed', message: expect.stringContaining('stderr=path_too_long.') });
   await sweepHandoffQuarantines({ roots: [short] });
   expect(fs.readdirSync(short)).toEqual([path.basename(stale)]);
-}, 30_000);
+}, 30_000); // real PowerShell ACL verification refuses the allocation, then a sweep, on Windows
 
 // Injected verification: deterministic on every platform.
 const failClosed = { code: 'git_failed', message: expect.stringContaining('stderr=path_too_long.') };

@@ -82,5 +82,5 @@ export function guardedGroupAgentCallEnvelope(body: string | undefined): boolean
     const value = JSON.parse(body);
     if (!value || typeof value !== 'object' || Array.isArray(value) || Object.prototype.hasOwnProperty.call(value, 'group') || Object.prototype.hasOwnProperty.call(value, 'heldMessage') || value.tool === WAKE_TOOL) return true;
     return parseBody(value) === null;
-  } catch { return true; }
+  } catch { return true; /* telemetry-exempt: an unparseable envelope is answered as guarded, not as a failure. */ }
 }

@@ -170,7 +170,7 @@ describe('migrateNotesToMemory', () => {
     expect(Buffer.byteLength(index, 'utf-8')).toBeLessThanOrEqual(MEMORY_INDEX_CAP_BYTES);
     expect(index).toMatch(/- \d+ more pages in `topics\/`/);
     expect(fs.readdirSync(path.join(memoryRoot, 'topics'))).toHaveLength(60);
-  }, 30_000);
+  }, 30_000); // writes and migrates 60 real tempdir notes into memory pages plus a capped index
 });
 
 describe('withMemoryIndex', () => {

@@ -29,6 +29,8 @@ export function UsageQuotaForecast({ providerIds, quotaRefreshing }: { providerI
   const rows = insights?.quotaPacing.filter((row) => providerIds.includes(row.provider)) ?? [];
   const hints = insights?.advisorySignals.autoRuleHints.filter((hint) => providerIds.includes(hint.provider)) ?? [];
   if (rows.length === 0 && hints.length === 0) return null;
+  const windowName = (window: 'weekly' | 'fiveHour') => window === 'weekly' ? 'Weekly' : '5-hour';
+  const windows = [...new Set(rows.map((row) => windowName(row.window)))].join(' and ');
   return (
     <div className="mt-2" data-testid="usage-quota-forecast">
       {hints.map((hint) => (
@@ -38,11 +40,11 @@ export function UsageQuotaForecast({ providerIds, quotaRefreshing }: { providerI
       ))}
       {rows.length > 0 && (
         <details className={textRole.compact}>
-          <summary className="cursor-pointer focus-ring rounded-sm">Reset pacing and forecast</summary>
+          <summary className="cursor-pointer focus-ring rounded-sm">{windows} reset pacing and forecast</summary>
           <ul>
             {rows.map((row) => (
               <li key={`${row.provider}-${row.window}`} className="py-2 mt-1 border-t border-surface-1">
-                <div>{providerName(row.provider)} · {row.window === 'weekly' ? 'Weekly' : '5-hour'}</div>
+                <div>{providerName(row.provider)} · {windowName(row.window)}</div>
                 <div className="text-ctp-subtext1">{percentage(row.usedPercent)} used · {percentage(row.pacePercent)} even pace · resets {clock(row.resetsAt)}</div>
                 <div className="text-ctp-subtext1">
                   {row.burnPerHour !== null && `${row.burnPerHour.toFixed(2)} points per hour · `}

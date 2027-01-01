@@ -105,6 +105,7 @@ export function createAgentIconHost(overrides: Partial<AgentIconHostDeps> = {}) 
             if (request.action === 'set') await deps.save(project.path, agent.id, request.dataUrl);
             else await deps.remove(project.path, agent.id);
           } catch {
+            // telemetry-exempt: reported to the controller as a typed outcome_unknown result.
             // The writer may have removed the old file or updated the record before failing.
             return { applied: null, error: `${PREFIX}_outcome_unknown` };
           }
@@ -112,7 +113,7 @@ export function createAgentIconHost(overrides: Partial<AgentIconHostDeps> = {}) 
             const after = await resolve(request.target, () => undefined);
             const matches = request.action === 'set' ? after.agent.icon === `${agent.id}.png` : !after.agent.icon;
             return matches ? { applied: true } : { applied: null, error: `${PREFIX}_outcome_unknown` };
-          } catch { return { applied: null, error: `${PREFIX}_outcome_unknown` }; }
+          } catch { return { applied: null, error: `${PREFIX}_outcome_unknown` }; /* telemetry-exempt: the re-read failure is reported as a typed outcome_unknown result */ }
         } };
     },
   };

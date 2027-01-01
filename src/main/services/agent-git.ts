@@ -7,7 +7,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { DurableAgentConfig } from '../../shared/types';
 import { projectGitEnv } from './project-git-env';
-import { probeGitRepo } from './git-repo';
+import { findGitCommonDir, probeGitRepo } from './git-repo';
 import { orIfMissing } from '../util/missing-file';
 import { appLog } from './log-service';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -78,6 +78,7 @@ export async function creationInsideGitRepo(projectPath: string, expectGit = fal
         known = await hasRepositoryMarker(projectPath) || known;
         return true;
       } catch {
+        // telemetry-exempt: marker read failure falls through to the Git probe, which diagnoses and reports the real cause
         // The probe still gets a chance to diagnose a missing cwd or Git failure.
         return false;
       }
@@ -110,6 +111,20 @@ export async function creationInsideGitRepo(projectPath: string, expectGit = fal
     throw new Error('The imported project is no longer a verified Git checkout. No plain-folder fallback is permitted.');
   }
   return true;
+}
+
+/**
+ * The shared Git folder of the project in `dir`, or null only when it really is outside Git.
+ * `findGitCommonDir` also answers null when Git could not run, so a null is checked with the
+ * creation probe, which retries once, logs and throws (#6810).
+ */
+export async function gitCommonDirOrNone(dir: string): Promise<string | null> {
+  const common = await findGitCommonDir(dir);
+  if (common) return common;
+  if (!await creationInsideGitRepo(dir)) return null;
+  const again = await findGitCommonDir(dir);
+  if (!again) throw new Error('Git could not report where the repository is. Restore the checkout or Git access, then try again.');
+  return again;
 }
 
 /**

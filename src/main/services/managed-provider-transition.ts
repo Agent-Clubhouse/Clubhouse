@@ -149,7 +149,7 @@ function parentsOf(rootReal: string, rel: string): { file: string; assertSame: (
     for (const { dir: parentDir, st: before } of parents) {
       let after: sync.BigIntStats;
       try { after = sync.lstatSync(parentDir, { bigint: true }); }
-      catch { return refuse('stale_state'); }
+      catch { /* telemetry-exempt: an unreadable parent directory refuses the transition as stale_state */ return refuse('stale_state'); }
       if (!after.isDirectory() || after.isSymbolicLink() || !sameExactFileIdentity(before, after)) return refuse('stale_state');
     }
   };

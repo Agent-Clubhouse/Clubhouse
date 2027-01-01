@@ -215,5 +215,5 @@ describe('#4012 mixed advertised ranges with the representative full-server harn
       await b.call('acceptOnlyFeatures', null);
       a.retryControl();
     }
-  }, 20_000);
+  }, 20_000); // a real reverse control retry to the worker peer on a legacy feature profile: up to 10s to renegotiate, then the forwarded event
 });

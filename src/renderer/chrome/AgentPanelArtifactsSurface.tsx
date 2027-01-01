@@ -354,9 +354,9 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     }, shown ? 'This action could not complete. Your draft says whether it was sent.' : failedAction);
   };
   // Explicit removal only. An open thread stays open with an empty reply.
-  const removeDraft = (): Promise<void> => run(async (id, live) => {
+  const removeDraft = (arrived = false): Promise<void> => run(async (id, live) => {
     if (!store || !editorKey) return;
-    if (!await store.remove(editorKey, id) || !live()) return;
+    if (!await (arrived ? store.arrived(editorKey, id) : store.remove(editorKey, id)) || !live()) return;
     setDraft(value => value + 1);
     if (activePinId) setDraftKey(null); else closeCard();
   });
@@ -445,6 +445,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
       setDraftKey(editorKey);
     },
     onRemove: entry ? () => { void removeDraft(); } : undefined,
+    onArrived: entry ? () => { void removeDraft(true); } : undefined,
     onRetry: () => { void store.settle(editorKey, opened.view); },
     onKeepMine: () => store.keepMine(editorKey, opened.view),
     onUseSaved: () => store.useSaved(editorKey),

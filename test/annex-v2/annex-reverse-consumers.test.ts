@@ -230,4 +230,4 @@ it('preserves binary bytes through one forward and retires the whole owned consu
       rmSync(root, { recursive: true, force: true });
     }
   }
-}, 20_000);
+}, 20_000); // two isolated desktop contexts with real identities and pinned TLS: a reverse control link, transfer, icon, file and PTY consumers, then stop and socket teardown

@@ -641,3 +641,21 @@ it('puts plan limits above the usage stats and the ledger, and dates a local per
   expect(screen.getByText('Since Dec 31, 2026 · partial')).toBeVisible();
   expect(screen.getByTestId('usage-partial-history').textContent).toBe('Some turns since Dec 31, 2026 may be missing, so these totals are a lower bound.');
 });
+
+it('names the meter each forecast is about, so a model pool is not read as the weekly one', () => {
+  const projections = [{ lookback: '2h' as const, newestAt: Date.now(), outcome: 'left' as const, leftPercent: 20 }];
+  const bar = (key: string, label: string, limitName: string, usedPercent: number, group?: string) => ({
+    key, label, limitName, usedPercent, ...(group && { group }), windowMs: null, resetsAt: null, asOf: null, projections,
+  });
+  render(<UsagePlanLimits refreshing={false} missed={new Set()} providerIds={['claude-code']} quotas={{ 'claude-code': { asOf: null, latest: null, bars: [
+    bar('weekly', 'Weekly', 'weekly limit', 77),
+    bar('fiveHour', '5-hour', '5-hour limit', 10),
+    bar('model:opus', 'Weekly, Opus', 'Opus weekly limit', 0),
+    bar('model:sonnet', 'Weekly, Sonnet', 'Sonnet weekly limit', 0),
+    bar('model:Fable', 'Weekly, Fable', 'Fable weekly limit', 0),
+    bar('bucket:x', 'Weekly', 'weekly limit', 5, 'Flash Models'),
+  ] } }} />);
+  const names = Array.from(screen.getByTestId('usage-quota-claude-code').querySelectorAll('summary'), (el) => el.textContent)
+    .filter((text) => text?.endsWith('forecast'));
+  expect(names).toEqual(['Weekly forecast', '5-hour forecast', 'Opus forecast', 'Sonnet forecast', 'Fable forecast', 'Flash Models · Weekly forecast']);
+});

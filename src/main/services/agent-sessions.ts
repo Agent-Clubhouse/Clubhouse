@@ -33,7 +33,7 @@ export async function captureSession(
   params: SpawnAgentParams,
   provider: OrchestratorProvider,
   agentId: string,
-  { exitCode, buffer, killed, runMs, assignedId }: { exitCode: number; buffer?: string; killed: boolean; runMs: number; assignedId?: string },
+  { exitCode, buffer, killed, spawnedAt, assignedId }: { exitCode: number; buffer?: string; killed: boolean; spawnedAt: number; assignedId?: string },
 ): Promise<void> {
   noteSessionCaptureOutcome(agentId, null);
   const resumedId = params.resume ? params.sessionId : undefined;
@@ -47,7 +47,10 @@ export async function captureSession(
     recordSessionCapture({ orchestrator: provider.id, agentId, runtime: 'pty', result, source, exitCode });
   // The run's own session and bounds, for its usage line (terminal-usage.ts).
   let usageSessionId: string | undefined;
+  // One read of the clock for the run's end. The run's start is the spawn time the caller took, not a
+  // duration worked out from a second read (#6792): a clock that moves between reads would move the start.
   const exitedAt = Date.now();
+  const runMs = exitedAt - spawnedAt;
   try {
     // The tail only: a long session's own conversation may mention such errors.
     if (failedResume && isSessionNotFound(buffer?.slice(-RESUME_ERROR_TAIL))) {
@@ -86,7 +89,7 @@ export async function captureSession(
     // run's own; it's checked too, as the CLI may have quit before creating it.
     let sessionId: string | null = assignedId ? await exists(assignedId, true) : null;
     if (sessionId) source = 'assigned';
-    const hooked = takeHookSessionId(agentId, provider.id, Date.now() - runMs);
+    const hooked = takeHookSessionId(agentId, provider.id, spawnedAt);
     if (!sessionId && buffer && isSessionCapable(provider)) {
       sessionId = await scraped(provider.extractSessionId(buffer));
       if (sessionId) source = 'output_scrape';
@@ -100,7 +103,7 @@ export async function captureSession(
     // A resume that failed wrote no session of its own, so there's nothing to look up.
     if (!sessionId && !failedResume && isSessionCapable(provider) && provider.findRunSession) {
       const endedAt = Date.now();
-      sessionId = await provider.findRunSession({ cwd: params.cwd, startedAt: endedAt - runMs, endedAt, resumedId });
+      sessionId = await provider.findRunSession({ cwd: params.cwd, startedAt: spawnedAt, endedAt, resumedId });
       if (sessionId) source = 'run_store';
     }
     if (!sessionId && resumedId && exitCode === 0) {
@@ -151,7 +154,7 @@ export async function captureSession(
   } finally {
     if (resumedId) recordResumeOutcome(provider.id, agentId, resumeResult, 'pty');
     // Not awaited: reading the CLI's session file never holds up the exit.
-    void recordTerminalRunUsage({ agentId, provider, cwd: params.cwd, nativeSessionId: usageSessionId, captureSource: source, startedAt: exitedAt - runMs, endedAt: exitedAt, exitCode });
+    void recordTerminalRunUsage({ agentId, provider, cwd: params.cwd, nativeSessionId: usageSessionId, captureSource: source, startedAt: spawnedAt, endedAt: exitedAt, exitCode });
   }
 }
 
@@ -218,6 +221,7 @@ export async function listSessions(
     try {
       providerSessions = await provider.listSessions(cwd);
     } catch (err) {
+      // telemetry-exempt: logged via logFailure; listing falls back to Clubhouse-recorded sessions
       logFailure('core:agent', 'Failed to list provider sessions', err, { agentId });
     }
   }

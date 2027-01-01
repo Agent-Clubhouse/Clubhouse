@@ -180,6 +180,7 @@ export class TerminalFileDrops {
         if (!r.attempted) return refuse('terminal_drop_not_inserted');
         r.state = 'inserted';
       } catch {
+        // telemetry-exempt: the failure is the drop's recorded receipt state (unknown or refused).
         r.state = r.attempted ? 'unknown' : 'refused'; r.error = r.attempted ? 'terminal_drop_insertion_unknown' : 'terminal_drop_not_inserted';
         if (!r.attempted) { r.cleanupAt = this.now(); await this.cleanRefused(r); }
       }
@@ -192,7 +193,7 @@ export class TerminalFileDrops {
       if (r.state === 'refused') { await this.cleanRefused(r); this.schedule(); return this.receipt(r); }
       if (r.state === 'receiving') {
         try { this.current(r, requestCurrent); }
-        catch { await this.cleanRefused(r); this.schedule(); return this.receipt(r); }
+        catch { /* telemetry-exempt: a request or target that is no longer current retires the batch; its receipt is the answer. */ await this.cleanRefused(r); this.schedule(); return this.receipt(r); }
       } else requestCurrent();
       return this.receipt(r);
     });

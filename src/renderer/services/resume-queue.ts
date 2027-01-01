@@ -116,6 +116,7 @@ async function readDurableConfig(entry: RestartSessionEntry): Promise<DurableAge
   try {
     return await window.clubhouse.agent.getDurableConfig(entry.projectPath, entry.agentId, true);
   } catch {
+    // telemetry-exempt: no readable config: falls back to entry-only values
     // Config unavailable — fall back to entry-only values
     return null;
   }
@@ -207,6 +208,7 @@ async function resumeAgent(entry: RestartSessionEntry): Promise<void> {
     });
     markResumed(entry.agentId);
   } catch (err) {
+    // telemetry-exempt: shown on the agent as a failed resume status, and logged
     let failure: unknown = err;
     // If we had a specific sessionId and it failed, try --continue fallback
     if (entry.sessionId && entry.resumeStrategy === 'auto') {
@@ -219,6 +221,7 @@ async function resumeAgent(entry: RestartSessionEntry): Promise<void> {
         markResumed(entry.agentId);
         return;
       } catch (fallbackErr) {
+        // telemetry-exempt: the fallback failure is the one shown below
         failure = fallbackErr;
       }
     }
@@ -263,6 +266,7 @@ export async function resumeFromBanner(agentId: string): Promise<void> {
     try {
       running = await window.clubhouse.agent.getRunningStatuses([agentId]);
     } catch (err) {
+      // telemetry-exempt: shown on the agent as a failed resume status
       useAgentStore.getState().setResumeStatus(agentId, 'failed', undefined, ipcErrorMessage(err));
       return;
     }

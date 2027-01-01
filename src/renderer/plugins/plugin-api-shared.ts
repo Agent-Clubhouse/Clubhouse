@@ -1,5 +1,6 @@
 import type { Disposable, PluginContext, PluginManifest, PluginPermission } from '../../shared/plugin-types';
 import { rendererLog } from './renderer-logger';
+import { tel } from '../telemetry';
 import { usePluginStore } from './plugin-store';
 import { saveAppEnabled } from './system-storage';
 
@@ -96,6 +97,7 @@ export function handlePermissionViolation(pluginId: string, permission: PluginPe
       // Saved first, without waiting for it: a failed save still stops the plugin, and a slow stop is already saved.
       await Promise.all([saveAppEnabled(), loader.stopPlugin(pluginId)]);
     } catch (err) {
+      tel.exception(err, { handled: true });
       rendererLog('core:plugins', 'error', `Failed to disable plugin '${pluginId}' after permission violation`, {
         meta: { error: err instanceof Error ? err.message : String(err) },
       });

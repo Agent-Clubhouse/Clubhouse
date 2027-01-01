@@ -101,6 +101,12 @@ export function focusHelperPreset(control: HTMLElement | null, row = control): v
   control.focus({ preventScroll: true });
 }
 
+/** Scrolls only as far as needed, so the chart and its benchmark stay in view where they fit. Focus stays put. */
+function bringIntoView(element: HTMLElement | null): void {
+  const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  element?.scrollIntoView?.({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'nearest' });
+}
+
 /** Which tiers run each observation, by observation key. */
 function tierUses(view: ParetoView, include: (point: ParetoPoint) => boolean = () => true): Map<string, AutoLevel[]> {
   const uses = new Map<string, AutoLevel[]>();
@@ -171,7 +177,7 @@ function SuboptimalAlert({ choices, tuning, onTune, onPreviewOptimize }: {
           return (
             <li key={first.provider} className="flex flex-wrap items-center gap-2">
               <span className="min-w-0 flex-1"><span className={`${textRole.emphasis} text-ctp-text`}>{providerName(first.provider)}</span> · {tierList(tiers)}</span>
-              <Button kind="quiet" onClick={() => onTune(first)}>Tune {providerName(first.provider)}</Button>
+              <Button onClick={() => onTune(first)}>Tune {providerName(first.provider)}</Button>
             </li>
           );
         })}
@@ -182,9 +188,9 @@ function SuboptimalAlert({ choices, tuning, onTune, onPreviewOptimize }: {
 
 /** A view choice, not an action: the same neutral segments as the app's other two-way switches. */
 const segmentClass = (selected: boolean) =>
-  `h-6 px-2 rounded-[5px] ${textRole.help} cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-ring ${selected ? 'bg-surface-1 text-ctp-text' : 'text-ctp-subtext0 hover:text-ctp-text'}`;
+  `h-6 px-2 rounded-[5px] ${textRole.compact} cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-ring ${selected ? 'bg-surface-1 text-ctp-text' : 'text-ctp-subtext1 hover:text-ctp-text'}`;
 const tabClass = (selected: boolean) =>
-  `focus-ring rounded-md border px-2.5 py-1 ${textRole.compact} ${textRole.emphasis} ${selected ? 'border-surface-1 bg-surface-0 text-ctp-text' : 'border-transparent text-ctp-subtext0 hover:bg-surface-0/60'}`;
+  `focus-ring rounded-md border px-2.5 py-1 ${textRole.compact} ${textRole.emphasis} ${selected ? 'border-ctp-overlay1 bg-surface-0 text-ctp-text' : 'border-surface-1 text-ctp-subtext1 hover:bg-surface-0/60 hover:text-ctp-text'}`;
 
 const plottedCosts = (view: ParetoView | undefined) =>
   view?.providers.flatMap(({ points }) => points.flatMap(({ match }) => (match.plottable ? [match.entry.costUsdPerTask] : []))) ?? [];
@@ -205,6 +211,7 @@ export function HelperParetoChart({
   const axisHelpId = useId();
   const inspectionId = useId();
   const panel = useRef<HTMLElement>(null);
+  const detail = useRef<HTMLDivElement>(null);
   const inspectionTrigger = useRef<Element | null>(null);
   const dataToggle = useRef<HTMLButtonElement>(null);
   const landscapeTableId = useId();
@@ -302,8 +309,9 @@ export function HelperParetoChart({
     });
   };
   const activate = (point: LandscapePoint) => {
-    setPinnedKey(point.key);
+    flushSync(() => setPinnedKey(point.key));
     assign(point);
+    bringIntoView(detail.current);
   };
   const unplotted = candidates.flatMap(({ points }) => points.filter(({ entry }) => !isPlottableEntry(entry))).length;
 
@@ -393,7 +401,7 @@ export function HelperParetoChart({
       <div {...(tunable.length ? tabPanelProps(tabsId, tuned ?? ALL_PROVIDERS) : {})} className="space-y-4">
         {tuned !== undefined && tunedSeries && (
           <div className="flex flex-wrap items-center gap-2" data-testid="helper-pareto-tuning">
-            <svg viewBox="-9 -9 18 18" aria-hidden="true" className={`h-4 w-4 shrink-0 ${providerStyle(tuned).color}`}><ProviderMarker shape={providerStyle(tuned).shape} /></svg>
+            <svg viewBox="-8 -8 16 16" aria-hidden="true" className={`h-5 w-5 shrink-0 ${providerStyle(tuned).color}`}><ProviderMarker shape={providerStyle(tuned).shape} /></svg>
             <p className="min-w-0 flex-1">
               <span className={textRole.emphasis}>{providerName(tuned)}</span>
               <span className="text-ctp-subtext0">{tunedStatus && ` · ${tunedStatus}`} · {coverageSummary(tunedSeries.coverage, benchmarkName)}</span>
@@ -404,7 +412,7 @@ export function HelperParetoChart({
         <SuboptimalAlert choices={suboptimal} tuning={tuned !== undefined} onPreviewOptimize={onPreviewOptimize}
           onTune={({ provider, tiers }) => openProviderFromPanel(provider, tiers[0])} />
         {tuned === undefined ? (
-          <div role="group" aria-label="Provider visibility" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div role="group" aria-label="Provider visibility" className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,230px),1fr))] gap-2">
             {providers.map(([provider, providerView]) => {
               const visibleSeries = view.providers.find((item) => item.provider === provider);
               const coverage = visibleSeries?.coverage ?? buildParetoView({
@@ -415,11 +423,11 @@ export function HelperParetoChart({
               return (
                 <button key={provider} type="button" aria-pressed={!!visibleSeries}
                   onClick={() => toggleProvider(provider)} data-shape={style.shape}
-                  className={`focus-ring flex items-start gap-2 rounded-md border border-surface-1 p-2 text-left ${visibleSeries ? 'bg-surface-0/30' : 'text-ctp-subtext0 opacity-70'}`}>
-                  <svg viewBox="-9 -9 18 18" aria-hidden="true" className={`h-4 w-4 shrink-0 ${style.color}`}><ProviderMarker shape={style.shape} hollow={!visibleSeries} /></svg>
-                  <span>
-                    <span className={textRole.emphasis}>{providerName(provider)}</span>{status && <span className="text-ctp-subtext0"> · {status}</span>}
-                    <span className="block text-ctp-subtext0">{coverageSummary(coverage, benchmarkName)}</span>
+                  className={`focus-ring flex min-w-0 items-start gap-2.5 rounded-md border p-2.5 text-left cursor-pointer hover:bg-surface-0 ${visibleSeries ? 'border-ctp-overlay1 bg-surface-0/50' : 'border-dashed border-ctp-overlay1 text-ctp-subtext1'}`}>
+                  <svg viewBox="-8 -8 16 16" aria-hidden="true" className={`h-5 w-5 shrink-0 ${style.color}`}><ProviderMarker shape={style.shape} hollow={!visibleSeries} /></svg>
+                  <span className="min-w-0">
+                    <span className={`${textRole.label} ${textRole.emphasis}`}>{providerName(provider)}</span>{status && <span className="text-ctp-subtext1"> · {status}</span>}
+                    <span className="block text-ctp-subtext1">{coverageSummary(coverage, benchmarkName)}</span>
                   </span>
                 </button>
               );
@@ -455,9 +463,13 @@ export function HelperParetoChart({
           onLandscapeHover={setHoverKey} onLandscapeFocus={setFocusKey} onLandscapeActivate={activate} onLandscapeDismiss={clearLandscape}
           metricLabel={metricLabel} logarithmic={logarithmic} activeTier={comparing ? activeTier : assigning ? tier : undefined} inspected={inspected?.point}
           onPointFocus={setTier}
-          onInspect={(point) => { inspectionTrigger.current = document.activeElement; inspect(point); }} onDismiss={() => setSelection(undefined)} />
+          onInspect={(point) => {
+            inspectionTrigger.current = document.activeElement;
+            flushSync(() => inspect(point));
+            bringIntoView(panel.current);
+          }} onDismiss={() => setSelection(undefined)} />
         {costs.length > 0 && (
-          <div className="min-h-[52px] space-y-0.5 text-ctp-subtext0" data-testid="helper-pareto-landscape-detail">
+          <div ref={detail} className="min-h-[52px] space-y-0.5 text-ctp-subtext0" data-testid="helper-pareto-landscape-detail">
             {landscapePoint ? (
               <>
                 <p className={`${textRole.emphasis} text-ctp-text`}>{entryName(landscapePoint.entry)} · {providerName(landscapePoint.provider)}</p>
@@ -469,7 +481,7 @@ export function HelperParetoChart({
               <p>Marks are the models your difficulties use. Point or select for score and cost; open a provider for its other models.</p>
             ) : (
               <p>
-                Labeled marks are your difficulties. Small filled marks are on this CLI’s Pareto frontier, and hollow ones are beaten by a cheaper or
+                Marks labeled with a difficulty are your choices. Small filled marks are on this CLI’s Pareto frontier, and hollow ones are beaten by a cheaper or
                 higher-scoring result. The faintest aren’t in its model list.
               </p>
             )}
@@ -499,6 +511,10 @@ export function HelperParetoChart({
             <h5 id={inspectionId} className={textRole.subheading}>Preset inspection{inspected ? ` · ${pointName(inspected.point)}` : ''}</h5>
             <Button kind="quiet" onClick={dismiss}>Dismiss inspection</Button>
           </div>
+          {/* The panel can be scrolled to on its own, so it says what its numbers are measured by. */}
+          <p className={textRole.caption}>
+            {benchmarkName} · {benchmark.metric} · Snapshot {benchmark.snapshotDate}. Advisory only. Press Escape or Dismiss inspection to return to the chart.
+          </p>
           {related.map(({ point, warnings, provenance: source, resolvedModel }) => {
             const entry = point.match.entry;
             const goTo = jump(point);
@@ -564,7 +580,8 @@ export function HelperParetoChart({
           onInspect={(point, trigger) => {
             inspectionTrigger.current = trigger;
             flushSync(() => inspect(point));
-            panel.current?.focus();
+            panel.current?.focus({ preventScroll: true });
+            bringIntoView(panel.current);
           }}
           caption={`${benchmarkName} · ${benchmark.snapshotDate} · ${benchmark.harnessSummary}`} />}
         {showLandscape && (

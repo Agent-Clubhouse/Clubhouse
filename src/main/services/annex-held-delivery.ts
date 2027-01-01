@@ -8,6 +8,11 @@ export const HELD_MESSAGE_TTL_MS = 24 * 60 * 60_000;
 export const HELD_MESSAGE_PER_AGENT = 20;
 export const HELD_MESSAGE_PER_HOST = 200;
 type Held = NonNullable<ReceiverDelivery['heldMessage']>;
+/** A held message refused because its recipient (20) or this host (200) already holds the most allowed. */
+export class HeldMessageCapacityError extends Error {
+  readonly code = 'held_message_capacity' as const;
+  constructor() { super('held_message_capacity'); this.name = 'HeldMessageCapacityError'; }
+}
 export interface HeldMessageHooks {
   runtimeQueueSession?: string;
   /** Captures this attempt's original pairing, connection, saved target and service lifetime. */
@@ -47,7 +52,7 @@ export class HeldAgentDeliveryQueue {
       }
       const waiting = file.inbox.filter(record => !!record.heldMessage && (record.state === 'retry_later' || record.state === 'claimed'));
       if (waiting.length >= this.perHost || waiting.filter(record => record.heldMessage!.body.to === body.to).length >= HELD_MESSAGE_PER_AGENT) {
-        throw new Error('held_message_capacity');
+        throw new HeldMessageCapacityError();
       }
       if (held.version !== 1 || body.tool !== 'send_message' || !body.heldMessage || body.group || body.wake
         || Buffer.byteLength(JSON.stringify(body)) > 512 * 1024

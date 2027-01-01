@@ -152,7 +152,7 @@ async function boundedSettingsPeek(filename: string, maxBytes: number, admittedP
   const file = admittedPath ?? path.join(app.getPath('userData'), filename);
   let handle: Awaited<ReturnType<typeof fs.promises.open>>;
   try { handle = await fs.promises.open(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK); }
-  catch (error) { return readErrorKind(error); } // telemetry-exempt: caller reports uncertainty
+  catch (error) { /* telemetry-exempt: caller reports uncertainty */ return readErrorKind(error); }
   try {
     const before = await handle.stat({ bigint: true });
     if (!before.isFile() || before.size > BigInt(maxBytes)) return 'unreadable';
@@ -161,7 +161,7 @@ async function boundedSettingsPeek(filename: string, maxBytes: number, admittedP
     if (!samePeekFile(before, await handle.stat({ bigint: true }))
       || !samePeekFile(before, await fs.promises.stat(file, { bigint: true }))) return 'unreadable';
     return decodePeek(bytes);
-  } catch { return 'unreadable'; } // telemetry-exempt: caller reports uncertainty
+  } catch { /* telemetry-exempt: caller reports uncertainty */ return 'unreadable'; }
   finally { await handle.close(); }
 }
 
@@ -170,7 +170,7 @@ function boundedSettingsPeekSync(filename: string, maxBytes: number, admittedPat
   const file = admittedPath ?? path.join(app.getPath('userData'), filename);
   let handle: number;
   try { handle = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK); }
-  catch (error) { return readErrorKind(error); } // telemetry-exempt: caller reports uncertainty
+  catch (error) { /* telemetry-exempt: caller reports uncertainty */ return readErrorKind(error); }
   try {
     const before = fs.fstatSync(handle, { bigint: true });
     if (!before.isFile() || before.size > BigInt(maxBytes)) return 'unreadable';
@@ -179,7 +179,7 @@ function boundedSettingsPeekSync(filename: string, maxBytes: number, admittedPat
     if (!samePeekFile(before, fs.fstatSync(handle, { bigint: true }))
       || !samePeekFile(before, fs.statSync(file, { bigint: true }))) return 'unreadable';
     return decodePeek(bytes);
-  } catch { return 'unreadable'; } // telemetry-exempt: caller reports uncertainty
+  } catch { /* telemetry-exempt: caller reports uncertainty */ return 'unreadable'; }
   finally { fs.closeSync(handle); }
 }
 
@@ -254,7 +254,7 @@ export function countLeftoverTempFiles(filePath: string): number {
 function forEachLeftover(dir: string, pidOf: (name: string) => string | undefined, visit: (file: string) => void): void {
   let names: string[];
   try { names = fs.readdirSync(dir); }
-  catch { return; } // telemetry-exempt: no leftovers to find when the folder can't be listed
+  catch { /* telemetry-exempt: no leftovers to find when the folder can't be listed */ return; }
   const oldest = Date.now() - LEFTOVER_TEMP_AGE_MS;
   for (const name of names) {
     const pid = pidOf(name);
@@ -347,6 +347,7 @@ export function createSettingsStore<T>(
   function notifyLoad(result: { raw: string } | { error: unknown }): void {
     try { options?.onLoad?.(result); }
     catch (err) {
+      // telemetry-exempt: logged; an observer must not turn a successful load into a reset
       // An observer must not turn a successful load into a reset to defaults.
       console.warn(`[settings-store] Load observer for ${filename} failed:`, err instanceof Error ? err.message : err);
     }
@@ -362,6 +363,7 @@ export function createSettingsStore<T>(
       cacheLoaded = true;
       notifyLoad({ raw });
     } catch (err) {
+      // telemetry-exempt: the reset to defaults is recorded by persist.recovery telemetry and logged
       notifyLoad({ error: err });
       if (fs.existsSync(filePath)) {
         needsRecoveryCopy = true;
@@ -369,6 +371,7 @@ export function createSettingsStore<T>(
           backupUnreadableSettings(filename);
           needsRecoveryCopy = false;
         } catch (backupError) {
+          // telemetry-exempt: logged; the recovery-copy flag blocks a save that would destroy the only copy
           // Defaults remain readable, but a save must not destroy the only copy.
           console.warn(`[settings-store] Could not preserve unreadable ${filename}:`, backupError instanceof Error ? backupError.message : backupError);
         }
@@ -422,6 +425,7 @@ export function createSettingsStore<T>(
     try {
       return cloneSettings(store.get());
     } catch (err) {
+      // telemetry-exempt: logged; the audit is skipped and the write proceeds
       console.warn(`[settings-store] Audit of ${filename} skipped:`, err instanceof Error ? err.message : err);
       return undefined;
     }
@@ -442,6 +446,7 @@ export function createSettingsStore<T>(
         }),
       };
     } catch (err) {
+      // telemetry-exempt: logged; the audit is skipped and the write proceeds
       console.warn(`[settings-store] Audit of ${filename} skipped:`, err instanceof Error ? err.message : err);
       return undefined;
     }
@@ -452,6 +457,7 @@ export function createSettingsStore<T>(
     try {
       await storeAuditor(event);
     } catch (err) {
+      // telemetry-exempt: logged; the write itself succeeded
       // Note: appLog cannot be imported here. The write itself succeeded.
       console.warn(`[settings-store] Audit of ${filename} failed:`, err instanceof Error ? err.message : err);
     }

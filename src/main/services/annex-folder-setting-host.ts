@@ -36,11 +36,11 @@ export async function validateHostFolder(typed: string, platform: NodeJS.Platfor
   if (!typed || typed.length > LIMIT.pathChars || hasAsciiControl(typed) || !path.isAbsolute(typed)) return fail('path_invalid');
   const resolved = path.resolve(typed);
   let real: string;
-  try { real = await fsp.realpath(resolved); } catch { return fail('path_not_found'); }
+  try { real = await fsp.realpath(resolved); } catch { return fail('path_not_found'); /* telemetry-exempt: refused to the caller as path_not_found */ }
   let stat;
-  try { stat = await fsp.stat(real); } catch { return fail('path_not_found'); }
+  try { stat = await fsp.stat(real); } catch { return fail('path_not_found'); /* telemetry-exempt: refused to the caller as path_not_found */ }
   if (!stat.isDirectory()) return fail('not_a_directory');
-  try { await fsp.access(real, fsConstants.R_OK); } catch { return fail('path_unreadable'); }
+  try { await fsp.access(real, fsConstants.R_OK); } catch { return fail('path_unreadable'); /* telemetry-exempt: refused to the caller as path_unreadable */ }
   return resolved;
 }
 
@@ -91,7 +91,7 @@ export function createFolderSettingHost(overrides: Partial<FolderSettingHostDeps
     if (target.scope === 'app' ? manifest.scope === 'project' : manifest.scope === 'app') return fail('target_unavailable');
     // A plugin that is off is not on the local settings page either; its setting is not offered or changed from here.
     let on: boolean;
-    try { on = await deps.enabled(manifest, target.scope); } catch { return fail('storage_unavailable'); }
+    try { on = await deps.enabled(manifest, target.scope); } catch { return fail('storage_unavailable'); /* telemetry-exempt: refused to the caller as storage_unavailable */ }
     current();
     if (!on) return fail('target_unavailable');
     if (target.scope !== 'app') {
@@ -101,7 +101,7 @@ export function createFolderSettingHost(overrides: Partial<FolderSettingHostDeps
       scope = (matches[0].displayName || matches[0].name).slice(0, 300);
     }
     let stored: unknown;
-    try { stored = await deps.readSettings(target.scope, target.pluginId); } catch { return fail('storage_unavailable'); }
+    try { stored = await deps.readSettings(target.scope, target.pluginId); } catch { return fail('storage_unavailable'); /* telemetry-exempt: refused to the caller as storage_unavailable */ }
     current();
     if (stored !== undefined && !isRecord(stored)) return fail('storage_unavailable');
     const values = (stored ?? {}) as Record<string, unknown>;
@@ -152,13 +152,13 @@ export function createFolderSettingHost(overrides: Partial<FolderSettingHostDeps
           fence();
           try {
             await deps.writeSettings(request.target.scope, request.target.pluginId, { ...latest.stored, [request.target.key]: value });
-          } catch { return { applied: null, error: `${PREFIX}_outcome_unknown` }; }
+          } catch { return { applied: null, error: `${PREFIX}_outcome_unknown` }; /* telemetry-exempt: reported to the controller as a typed outcome_unknown result */ }
           try {
             const after = await state(request.target, () => undefined);
             if (after.value !== value) return { applied: null, error: `${PREFIX}_outcome_unknown` };
-            try { onApplied(structuredClone(request.target), value); } catch { /* Open windows catch up on reload; the saved value stands. */ }
+            try { onApplied(structuredClone(request.target), value); } catch { /* telemetry-exempt: open windows catch up on reload; the saved value stands. */ }
             return { applied: true };
-          } catch { return { applied: null, error: `${PREFIX}_outcome_unknown` }; }
+          } catch { return { applied: null, error: `${PREFIX}_outcome_unknown` }; /* telemetry-exempt: reported to the controller as a typed outcome_unknown result */ }
         } };
     },
   };

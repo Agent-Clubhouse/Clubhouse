@@ -11,7 +11,7 @@ export function fileCalls(send: AnnexSend) {
     });
     if (response.status !== 200) {
       let code = 'file_operation_failed';
-      try { code = JSON.parse(response.body.toString('utf8')).error ?? code; } catch { /* legacy refusal */ }
+      try { code = JSON.parse(response.body.toString('utf8')).error ?? code; } catch { /* telemetry-exempt: a legacy refusal need not be JSON; the default code stands. */ }
       throw new Error(response.status === 404 && code !== 'ENOENT' ? 'not_supported' : code);
     }
     return JSON.parse(response.body.toString('utf8')) as RemoteFileResults[K];
@@ -45,7 +45,7 @@ export function fileCalls(send: AnnexSend) {
         try {
           const error: unknown = JSON.parse(response.body.toString('utf8'));
           if (error && typeof error === 'object' && 'error' in error && typeof error.error === 'string') code = error.error;
-        } catch { /* A legacy refusal need not be JSON; preserve the HTTP failure. */ }
+        } catch { /* telemetry-exempt: a legacy refusal need not be JSON; preserve the HTTP failure. */ }
         throw new Error(code);
       }
       return response.body.toString('utf8');

@@ -133,6 +133,7 @@ export function createAgentHelperTemplateHost(overrides: Partial<AgentHelperTemp
           if (now.length !== 1 || !eligible(now[0])) throw new Error('observation_unavailable');
           return { applied: true, persistence: helperValue(now[0]) === value ? 'observed' : 'conflict' };
         } catch {
+          // telemetry-exempt: reported to the controller as a typed persistence_unknown result.
           // Accepted cache state may still be active/dirty. Status never flushes, retries or restores it.
           return { applied: true, persistence: 'unknown', error: 'agent_helper_template_persistence_unknown' };
         }

@@ -12,7 +12,7 @@ export function removeHomeViewData(storage: Storage = localStorage): string[] {
       storage.removeItem(VIEW_PREFS_KEY);
       changed.push(VIEW_PREFS_KEY);
     }
-  } catch { /* ignore */ }
+  } catch { /* telemetry-exempt: best-effort: a storage failure leaves the dead value in place */ }
   if (changed.length > 0) {
     rendererLog('core:startup', 'info', 'Removed data left by the Home view', { meta: { keys: changed } });
   }

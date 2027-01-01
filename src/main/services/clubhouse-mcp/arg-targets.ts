@@ -224,7 +224,8 @@ async function resolveDeclaration(lookup: Lookup, d: ToolGrantDeclaration, args:
     const projectRef = refsOf(args[from.project])[0];
     if (projectRef) {
       const p = await lookup.project(projectRef);
-      if (!p) return null;
+      // No target would mean nothing to check, and so an allowed call: a strict tool gets one that no narrow grant covers.
+      if (!p) return !d.strictTargets && !d.allowRemote ? null : d.target === 'project_arg' ? [{ kind: 'project' }] : [{ kind: 'agent', relations: [] }];
       inProject = p.path;
     }
   }

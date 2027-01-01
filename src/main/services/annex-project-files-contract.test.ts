@@ -123,7 +123,7 @@ describe('projectFiles contract fixture (#4112)', () => {
     const generated = await generate();
     if (process.env.UPDATE_PROJECT_FILES_FIXTURE === '1') fs.writeFileSync(FIXTURE_FILE, `${JSON.stringify(generated, null, 2)}\n`);
     expect(generated).toEqual(JSON.parse(JSON.stringify(fixture)));
-  }, 60_000);
+  }, 60_000); // creates ~510 real tempdir files (incl. a sparse over-limit file) and runs every real file operation to rebuild the contract
   it('carries the advertised capability, and the on-disk text is the stable rendering of it', () => {
     expect(fixture.capability).toEqual(JSON.parse(JSON.stringify(MOBILE_PROJECT_FILES_CAPABILITY)));
     expect(`${JSON.stringify(stable(fixture), null, 2)}\n`.replace(/\r\n/g, '\n')).toBe(fs.readFileSync(FIXTURE_FILE, 'utf8').replace(/\r\n/g, '\n'));

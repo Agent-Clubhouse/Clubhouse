@@ -377,7 +377,10 @@ export function registerAgentHandlers(): void {
             dispatched = true; return deleteAgent(projectPath, agentId, { mode, savePath, helpers: helperChoice as HelperDeleteChoice | undefined }); });
           if (result?.ok || (result?.helpers?.helperIds?.length ?? 0) > 0) broadcastSnapshotRefresh();
           return result ?? { ok: false, message: 'cancelled' };
-        } catch (error) { return { ok: false, message: `${savePatchRefusal(error).message} ${dispatched ? 'Deletion did not finish; its effects must be reconciled.' : 'Nothing was stopped or deleted.'}` }; }
+        } catch (error) {
+          // telemetry-exempt: returned to the caller as a refusal; the save path logs its own git failures
+          return { ok: false, message: `${savePatchRefusal(error).message} ${dispatched ? 'Deletion did not finish; its effects must be reconciled.' : 'Nothing was stopped or deleted.'}` };
+        }
       }
       if (mode === 'save-patch') return { ok: false, message: 'Refresh the original export preview before saving. Nothing was stopped or deleted.' };
       // The service records the clubhouse.agent.delete flow, as for a delete over MCP.
@@ -614,6 +617,7 @@ export function registerAgentHandlers(): void {
           const events = normalizeSessionEvents(rawEvents);
           return paginateEvents(events, offset, limit);
         } catch (err) {
+          // telemetry-exempt: logged; a transcript that can't be read is shown as none
           logFailure('core:ipc', 'Failed to read session transcript', err, { agentId, sessionId });
           return null;
         }
@@ -643,6 +647,7 @@ export function registerAgentHandlers(): void {
       timing.summarizeMs = lap();
       return summary;
     } catch (err) {
+      // telemetry-exempt: logged, and marked failed in the timing line; no summary is shown
       timing.failed = true;
       logFailure('core:ipc', 'Failed to get session summary', err, { agentId, sessionId });
       return null;

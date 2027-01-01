@@ -64,7 +64,7 @@ function loadLegacyOverrides(): ShortcutOverrides {
       return Object.fromEntries(Object.entries(parsed).flatMap(([id, binding]) =>
         typeof binding === 'string' ? [[id, binding.replace('Comma', ',')]] : []));
     }
-  } catch { /* ignore */ }
+  } catch { /* telemetry-exempt: unreadable legacy overrides are treated as none */ }
   return {};
 }
 
@@ -77,7 +77,7 @@ function loadChromeOverrides(): ShortcutOverrides | null {
     return Object.fromEntries(
       Object.entries(stored.overrides as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === 'string'),
     );
-  } catch { /* ignore */ }
+  } catch { /* telemetry-exempt: unreadable overrides are treated as not seeded yet */ }
   return null;
 }
 
@@ -85,7 +85,7 @@ function saveChromeOverrides(overrides: ShortcutOverrides): void {
   try {
     const raw = localStorage.getItem(CHROME_STORAGE_KEY);
     let state: Record<string, unknown> = {};
-    try { state = raw ? JSON.parse(raw) ?? {} : {}; } catch { /* corrupt: chromeStore rewrites its own fields */ }
+    try { state = raw ? JSON.parse(raw) ?? {} : {}; } catch { /* telemetry-exempt: corrupt: chromeStore rewrites its own fields */ }
     state.shortcuts = { version: CHROME_SHORTCUTS_VERSION, overrides };
     localStorage.setItem(CHROME_STORAGE_KEY, JSON.stringify(state));
   } catch (err) {

@@ -72,7 +72,7 @@ async function readPrimary(proof: ReturnType<typeof capturePath>, current: () =>
     const bytes = Buffer.alloc(AGENT_PROVIDER_MCP_LIMITS.encodedBytes + 1); let size = 0;
     while (size < bytes.length) { const next = await handle.read(bytes, size, bytes.length - size, size); current(); if (!next.bytesRead) break; size += next.bytesRead; }
     if (size > AGENT_PROVIDER_MCP_LIMITS.encodedBytes) return fail('too_large');
-    let text: string; try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size)); } catch { return fail('invalid_utf8'); }
+    let text: string; try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size)); } catch { /* telemetry-exempt: invalid UTF-8 is user content; surfaced as a typed invalid_utf8 refusal (fail throws) */ return fail('invalid_utf8'); }
     if (!AGENT_PROVIDER_MCP.isText(text)) return fail('too_large'); return text;
   } finally { await handle.close(); }
 }
@@ -90,15 +90,15 @@ export async function captureAgentProviderMcpFile(projectPath: string, agentId: 
     const codex = providerDescriptor(native.provider.id)?.providerLocalMcpFile?.format === 'toml';
     if (codex && !proof.original) return fail('missing_file');
     const content = await readPrimary(proof, current); current();
-    if (codex) { try { planCodexMcpEdits(content); } catch { return fail('invalid_toml'); } }
+    if (codex) { try { planCodexMcpEdits(content); } catch { /* telemetry-exempt: malformed TOML is user content; surfaced as a typed invalid_toml refusal (fail throws) */ return fail('invalid_toml'); } }
     const warning = await deps.warning(native.root, native.provider.conventions); current();
     const revision = createHash('sha256').update(JSON.stringify([native.project, native.agent, native.provider.id, native.provider.conventions, proof.signature, shadow?.signature, content])).digest('hex');
     return { projectId: native.project.id, provider: native.provider.id, relative: native.provider.conventions.mcpConfigFile, scope: native.scope,
       missing: !proof.original, warning, content, revision, editable: !native.running(), current, publicationCurrent, close: native.close,
       async replace(next: string, beforeEffect: () => void): Promise<{ saved: true; created: boolean; cleanupFailed: boolean }> {
         if (!AGENT_PROVIDER_MCP.isText(next)) return fail('too_large');
-        if (codex) { try { validateCodexMcpReplacement(content, next); } catch { return fail('invalid_toml'); } }
-        else { try { parseMcpJson(next); } catch { return fail('invalid_json'); } }
+        if (codex) { try { validateCodexMcpReplacement(content, next); } catch { /* telemetry-exempt: malformed TOML is user input; surfaced as a typed invalid_toml refusal (fail throws) */ return fail('invalid_toml'); } }
+        else { try { parseMcpJson(next); } catch { /* telemetry-exempt: malformed JSON is user input; surfaced as a typed invalid_json refusal (fail throws) */ return fail('invalid_json'); } }
         return deps.transition(agentId, async () => {
           const owned = new Map<string, string>();
           let temporary: string | undefined, temporaryIdentity: string | undefined, directoryOutcome: boolean | null = false, fileOutcome: false | null = false;
@@ -163,6 +163,7 @@ export async function captureAgentProviderMcpFile(projectPath: string, agentId: 
             } finally { fs.closeSync(fd); }
             result = { saved: true, created: !proof.original, cleanupFailed: false };
           } catch (error) {
+            // telemetry-exempt: converted to a typed ProviderMcpWriteError outcome that is thrown after cleanup
             const code = fileOutcome === null || directoryOutcome === null ? 'outcome_unknown' : directoryOutcome ? 'directory_created_file_unwritten'
               : error instanceof Error && /^agent_provider_mcp_[a-z_]+$/.test(error.message) ? error.message.slice('agent_provider_mcp_'.length) : 'not_applied';
             failure = new ProviderMcpWriteError(`agent_provider_mcp_${code}`, directoryOutcome, fileOutcome);

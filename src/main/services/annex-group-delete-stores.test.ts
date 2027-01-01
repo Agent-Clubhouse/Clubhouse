@@ -105,7 +105,7 @@ it('remote execution removes exactly the local cascade stores while preserving u
   await expect(fs.stat(path.join(fixture.home, '.clubhouse-dev', 'group-projects', project.id))).rejects.toMatchObject({ code: 'ENOENT' });
 // The whole real cascade (board, membership, Actions, canvases, guidance), each store saved durably:
 // past the 15s default on hosted Windows (#4086).
-}, 60_000);
+}, 60_000); // runs the real delete cascade over tempdir stores (board, membership, Actions, canvases, guidance), each saved durably; slow on hosted Windows (#4086)
 
 
 it('a real membership change after review deletes zero stores, bindings or board data', async () => {

@@ -312,6 +312,7 @@ app.on('ready', async () => {
   } catch {
     blockStartup();
     appLog('core:safe-mode', 'error', 'Startup is blocked; a local safe-mode decision or status teardown did not complete.');
+    tel.exception(Object.assign(new Error('startup_choice_failed'), { stack: undefined }), { origin: 'main', handled: true });
     return;
   }
   if (app.isPackaged) {
@@ -358,11 +359,11 @@ app.on('ready', async () => {
     try {
       const { notifyResume } = require('./services/clipboard-guard');
       notifyResume();
-    } catch { /* clipboard guard may not be loaded */ }
+    } catch { /* telemetry-exempt: clipboard guard may not be loaded */ }
     try {
       const annexClient = require('./services/annex-client');
       annexClient.resumeAllConnections();
-    } catch { /* annex client may not be loaded */ }
+    } catch { /* telemetry-exempt: annex client may not be loaded */ }
     // The network may have changed while asleep: advertise again on it (#1921).
     try { annexServer.republishAdvertisement(); } catch { /* telemetry-exempt: Annex may not be running */ }
   });
@@ -410,7 +411,7 @@ app.on('ready', async () => {
           headers: { 'content-type': 'text/html; charset=utf-8' },
         });
       } catch {
-        // Fall through to default handling if read fails
+        // telemetry-exempt: fall through to the default file loader, which answers the failed read itself
       }
     }
 
@@ -472,6 +473,7 @@ app.on('ready', async () => {
     void initializeDurableProjects(projects);
   } catch (err) {
     logFailure('core:agent-config', 'Could not initialize project agent settings', err);
+    tel.exception(Object.assign(new Error('durable_projects_init_failed'), { stack: undefined }), { origin: 'main', handled: true });
   }
   // Before the window, so no delete there is too early to end the agent's connections (#4598).
   setDeletionCleanup(async (agentId) => (await import('./services/disposed-helper-cleanup')).endConnectionsOf(agentId));

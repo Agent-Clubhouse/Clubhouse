@@ -39,13 +39,14 @@ export async function handleMobileNetworkMembersRoute(ctx: AnnexRouteContext): P
   if (!ctx.mobilePrincipal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
   let raw: string;
   try { raw = (await readCappedBody(ctx.req, NETWORK_MESSAGE_MAX_BYTES)).toString(); } catch (err) {
+    // telemetry-exempt: an unreadable body is refused to the phone as too large or invalid_json.
     if (isBodyTooLarge(err)) { refuseOversizedBody(ctx.req, ctx.res); return; }
     sendJson(ctx.res, 400, { error: 'invalid_json' }); return;
   }
   // Checked once the body is here: the phone may have been removed meanwhile.
   if (!annexSettings.networkEnabled() || !isPhoneMember(ctx.mobilePrincipal)) { sendJson(ctx.res, 403, { error: 'not_a_member', message: "This phone isn't in this computer's Annex Network. Pair it again with Annex Network on." }); return; }
   let members: unknown;
-  try { members = (JSON.parse(raw) as { members?: unknown }).members; } catch { sendJson(ctx.res, 400, { error: 'invalid_json' }); return; }
+  try { members = (JSON.parse(raw) as { members?: unknown }).members; } catch { /* telemetry-exempt: a body that isn't JSON is refused to the phone with invalid_json. */ sendJson(ctx.res, 400, { error: 'invalid_json' }); return; }
   // Members as GET /api/v1/mobile/network lists them are taken as they are: what this desktop says
   // about its own connections (`online`, `self`, `client`) isn't part of the record.
   if (Array.isArray(members)) {
@@ -73,7 +74,7 @@ export async function handleMobilePairingReviewRoute(ctx: AnnexRouteContext): Pr
     const review = selfPairingReviews.issue(pairing.key + ':' + serverGeneration, current);
     current();
     sendJson(ctx.res, 200, { version: 1, pairingMode: mode, review, expiresInMs: 60_000 });
-  } catch { sendJson(ctx.res, 409, { error: 'pairing_review_unavailable' }); }
+  } catch { /* telemetry-exempt: an unavailable pairing review is answered with 409 pairing_review_unavailable. */ sendJson(ctx.res, 409, { error: 'pairing_review_unavailable' }); }
 }
 
 export async function handleMobilePairingDeleteRoute(ctx: AnnexRouteContext): Promise<void> {
@@ -92,10 +93,10 @@ export async function handleMobilePairingDeleteRoute(ctx: AnnexRouteContext): Pr
   } };
   let bytes: Buffer;
   try { original.current(); bytes = await readCappedBody(ctx.req, 1024); original.current(); }
-  catch { sendJsonAndDrain(ctx.req, ctx.res, 409, { error: 'pairing_changed_reopen_required' }); return; }
+  catch { /* telemetry-exempt: a changed pairing is answered with 409 pairing_changed_reopen_required. */ sendJsonAndDrain(ctx.req, ctx.res, 409, { error: 'pairing_changed_reopen_required' }); return; }
   if (bytes.length) {
     let value: unknown;
-    try { value = JSON.parse(bytes.toString('utf8')); } catch { sendJson(ctx.res, 400, { error: 'invalid_pairing_review' }); return; }
+    try { value = JSON.parse(bytes.toString('utf8')); } catch { /* telemetry-exempt: a body that isn't JSON is refused to the phone with invalid_pairing_review. */ sendJson(ctx.res, 400, { error: 'invalid_pairing_review' }); return; }
     if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 2
       || Object.keys(value).some(key => key !== 'version' && key !== 'review')
       || (value as { version?: unknown }).version !== 1 || !pairing.key
@@ -136,7 +137,7 @@ export async function handlePairingRecoveryRoute(ctx: AnnexRouteContext): Promis
   const current = pairingRequestFence(ctx);
   let raw: unknown;
   try { current(); raw = JSON.parse((await readCappedBody(ctx.req, 1024)).toString('utf8')); }
-  catch { sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_pairing_recovery_request' }); return; }
+  catch { /* telemetry-exempt: a body that isn't JSON is refused to the phone with invalid_pairing_recovery_request. */ sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_pairing_recovery_request' }); return; }
   const request = parsePairingRecoveryRequest(raw);
   if (!request) { sendJson(ctx.res, 400, { error: 'invalid_pairing_recovery_request' }); return; }
   const boundedStatus = () => {
@@ -159,7 +160,7 @@ export async function handlePairingRecoveryRoute(ctx: AnnexRouteContext): Promis
     },
   });
   // The await above is another retirement boundary. Never serialize stale secret bytes.
-  try { current(); } catch { sendJson(ctx.res, 409, { outcome: 'unconfirmed' }); return; }
+  try { current(); } catch { /* telemetry-exempt: a retired request is answered with an unconfirmed outcome. */ sendJson(ctx.res, 409, { outcome: 'unconfirmed' }); return; }
   sendJson(ctx.res, outcome.outcome === 'ready' ? 200 : 409, outcome);
 }
 

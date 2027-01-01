@@ -135,7 +135,7 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
       try {
         bd = await window.clubhouse.agentSettings.getProjectConfigBreakdown(projectPath, pluginIdsRef.current);
       } catch {
-        // Without it the page only leaves out the uninstalled plugins; the save still keeps plugin parts.
+        // telemetry-exempt: optional attribution. Without it the page only leaves out the uninstalled plugins; the save still keeps plugin parts.
       }
       if (seq !== loadSeq.current) return;
       const next = editorValuesFrom(d);
@@ -146,6 +146,7 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
       setLoadError(null);
       setLoaded(true);
     } catch (err) {
+      // telemetry-exempt: the read error is shown on the page.
       if (seq !== loadSeq.current) return;
       setLoadError(ipcErrorMessage(err));
     }
@@ -156,7 +157,7 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
     try {
       setBreakdown(await window.clubhouse.agentSettings.getProjectConfigBreakdown(projectPath, pluginIdsRef.current));
     } catch {
-      // Fallback — breakdown not available
+      // telemetry-exempt: optional attribution refresh; the page keeps the breakdown it already has.
     }
   }, [projectPath]);
 

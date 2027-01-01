@@ -152,14 +152,14 @@ describe('the cleanup itself', () => {
     ]);
     expect(exited(child)).toBe(true);
     expect(Date.now() - started).toBeLessThan(5_200);
-  }, 10_000);
+  }, 10_000); // spawns a real node child; cleanUp waits out its 200ms close bound, then up to 5s kill grace until the child is seen to exit
 
   it('reports nothing when close works', async () => {
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
     owned.children.push(child);
     const closing = { close: () => { child.kill(); return exitOf(child); } } as unknown as ChatDriverSession;
     expect(await cleanUp([closing], [child], { closeMs: 5_000, killMs: 5_000 })).toEqual([]);
-  }, 10_000);
+  }, 10_000); // spawns a real node child and waits on cleanUp's real close, which kills it and awaits its exit (5s close/kill bounds)
 });
 
 describe('an established ACP agent that stops reading but stays alive (real process)', () => {
@@ -167,18 +167,21 @@ describe('an established ACP agent that stops reading but stays alive (real proc
     const { session, drafts, done, child, isEnded } = await establishedAndStopped(SPEC);
     // Interrupt: session/cancel is written into an unread pipe. It returns, but the turn stays open.
     await session.interrupt();
+    // Kept real (#4529): an absence window against a real child process. Nothing
+    // positive happens to wait for (the agent never reads the cancel), and fake
+    // timers can't cross the real stdio pipe.
     await new Promise((r) => setTimeout(r, 1_000));
     expect(isEnded()).toBe(false);
     expect(drafts.filter((d) => d.type === 'turn_ended')).toEqual([]);
     expect(session.isClosed?.()).toBe(false);
     expect(exited(child)).toBe(false);
     await stopAndCheck(session, drafts, done, child);
-  }, 30_000);
+  }, 30_000); // real stdio ACP agent process: start, up to 5s for its first chunk, a 1s real absence window, then close bounded by STOP_BOUND_MS (15s)
 
   it('close without an interrupt first ends it the same way', async () => {
     const { session, drafts, done, child } = await establishedAndStopped(SPEC);
     await stopAndCheck(session, drafts, done, child);
-  }, 30_000);
+  }, 30_000); // real stdio ACP agent process: start, up to 5s for its first chunk, then close bounded by STOP_BOUND_MS (15s)
 
   it('with the steer claim: a steer to the stopped reader is reported written, and close leaves both prompts unknown', async () => {
     const { session, drafts, done, child, isEnded } = await establishedAndStopped({ ...SPEC, claims: { steer: true } });
@@ -186,11 +189,12 @@ describe('an established ACP agent that stops reading but stays alive (real proc
     // up, so the driver reports the steer as written. Whether the bytes sit
     // in the OS pipe or in Node's queue isn't asserted.
     expect(await session.send([{ type: 'text', text: 'also this' }], 'steer')).toBe('steer');
+    // Kept real (#4529): the same absence window, for the unread steer.
     await new Promise((r) => setTimeout(r, 500));
     expect(isEnded()).toBe(false);
     expect(session.isClosed?.()).toBe(false);
     expect(drafts.filter((d) => d.type === 'turn_ended')).toEqual([]);
     expect(drafts.filter((d) => d.type === 'notice')).toEqual([]);
     await stopAndCheck(session, drafts, done, child);
-  }, 30_000);
+  }, 30_000); // real stdio ACP agent process with steer: start, up to 5s for its first chunk, a 500ms real absence window, then close bounded by STOP_BOUND_MS (15s)
 });

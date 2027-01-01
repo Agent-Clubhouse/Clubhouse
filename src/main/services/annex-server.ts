@@ -33,6 +33,7 @@ import { sniffImage } from './agent-runtime/chat-attachments';
 
 import * as networkChannel from './annex-network-channel';
 import * as annexControl from './annex-control';
+import { ControlRevokedError } from './annex-control-revoked';
 import { CLIPBOARD_IMAGE_MAX_BASE64 } from '../../shared/annex-binary-limits';
 import { decodeControlBody, type ControlHttpRequest } from '../../shared/annex-control-protocol';
 import * as membership from './annex-network-membership';
@@ -280,6 +281,7 @@ export function handleClipboardImage(agentId: string, base64: string, _mimeType:
     // as the file exists, so a paste that fails after this doesn't leave it behind.
     setTimeout(() => {
       try { fs.unlinkSync(filePath); } catch (err) {
+        // telemetry-exempt: logged at debug; the file may already be removed.
         logFailure('core:annex', 'Clipboard image cleanup failed (file may already be removed)', err, { filePath }, 'debug');
       }
     }, CLIPBOARD_IMAGE_CLEANUP_MS);
@@ -292,6 +294,7 @@ export function handleClipboardImage(agentId: string, base64: string, _mimeType:
     // so the terminal treats it as pasted content (same as Cmd+V text paste).
     ptyManager.write(agentId, `\x1b[200~${filePath}\x1b[201~`);
   } catch (err) {
+    // telemetry-exempt: logged as an error; the sender gets a fixed code, never the error text.
     logFailure('core:annex-server', 'clipboard:image — failed to write temp file', err, { agentId }, 'error');
     // The sender gets a fixed code (#5602), never the error text or anything of the image.
     const code = err instanceof AgentWorkClosedError ? err.code : 'internal_error';
@@ -351,6 +354,7 @@ async function dispatchRoute(ctx: AnnexRouteContext, route: AnnexHttpRoute, matc
   try {
     await route.handler(ctx, match);
   } catch (error) {
+    // telemetry-exempt: failRouteRequest answers the request with a closed failure.
     failRouteRequest(ctx, error);
   }
 }
@@ -1156,7 +1160,7 @@ const controlMessages: Record<string, (ws: WebSocket, payload: Record<string, un
         broadcastSnapshotRefresh();
         safeSend(ws, JSON.stringify({ type: 'agent:reorder:ack', payload: { projectId } }));
       }).catch((err) => {
-        const revoked = err instanceof Error && err.message === 'authorization_revoked';
+        const revoked = err instanceof ControlRevokedError;
         sendWsError(ws, revoked ? 'authorization_revoked' : 'reorder_failed');
       });
     }).catch((err) => {
@@ -1178,6 +1182,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
   try {
     msg = JSON.parse(data);
   } catch {
+    // telemetry-exempt: logged as a warning by size only; the message is dropped.
     appLog('core:annex', 'warn', 'Malformed JSON in WebSocket message', {
       meta: { bytes: Buffer.byteLength(data) },
     });
@@ -1820,6 +1825,7 @@ export function stop(): void {
   if (wss) {
     for (const client of wss.clients) {
       try { client.close(); } catch (err) {
+        // telemetry-exempt: logged at debug; the socket is being closed for shutdown.
         logFailure('core:annex', 'Failed to close WebSocket client during shutdown', err, {}, 'debug');
       }
     }

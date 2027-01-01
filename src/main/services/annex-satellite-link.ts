@@ -49,6 +49,7 @@ export class SatelliteLink {
     this.held = null;
     if (!ws || how === 'gone') return;
     try { ws[how](); } catch (err) {
+      // telemetry-exempt: logged at debug; the socket is being let go anyway.
       logFailure('core:annex-client', 'Failed to close a satellite WebSocket', err, { fingerprint: this.fingerprint, how }, 'debug');
     }
   }

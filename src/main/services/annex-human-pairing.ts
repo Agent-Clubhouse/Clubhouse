@@ -10,7 +10,7 @@ export class HumanPairingLifetimes {
     private readonly trustOf: (peer: AnnexPeer) => unknown) {}
   private sample(fingerprint: string) {
     let selected: ReturnType<HumanPairingLifetimes['read']>;
-    try { selected = this.read(fingerprint); } catch { selected = undefined; }
+    try { selected = this.read(fingerprint); } catch { selected = undefined; /* telemetry-exempt: an unreadable pairing is treated as no pairing */ }
     if (!selected) { this.observed.delete(fingerprint); return undefined; }
     const { peer, session } = selected;
     let incarnation = session ? undefined : savedPairingIncarnation(peer);

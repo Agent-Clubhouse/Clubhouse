@@ -392,6 +392,7 @@ export async function serializeRawWithin(
   try {
     mods = await loadXterm();
   } catch (err) {
+    // telemetry-exempt: logged as an error; no snapshot is returned and the caller falls back
     appLog('core:pty', 'error', 'Failed to load headless xterm chunk for raw snapshot', {
       meta: { error: err instanceof Error ? err.message : String(err) },
     });

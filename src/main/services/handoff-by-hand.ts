@@ -34,6 +34,7 @@ export async function runHandoffByHand(command: MobileHandoffCommand, controller
   controller();
   try { return await runSavedHandoffByHand(command, controller, owner); }
   catch {
+    // telemetry-exempt: the phone gets a closed handoff_unavailable code, never error text
     controller();
     return compactResult({ code: 'handoff_unavailable' }, true);
   }

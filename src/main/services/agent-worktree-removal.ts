@@ -1063,6 +1063,7 @@ async function missingWorktreeStatus(
   try {
     if (loss === undefined) loss = await commitsLostWith(agent, gitProjectPath, false, alsoDeletedBranches);
   } catch (error) {
+    // telemetry-exempt: returned as a typed couldNotCheck review that blocks deletion
     return couldNotCheck("couldn't list the commits deleting it would lose", error);
   }
   // The worktree folder and the branch are both gone already.
@@ -1123,6 +1124,7 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
     }
     wtExists = kind === 'git';
   } catch (error) {
+    // telemetry-exempt: returned as a typed couldNotCheck review that blocks deletion
     return couldNotCheck('could not inspect its folder', error);
   }
   if (!wtExists) {
@@ -1135,6 +1137,7 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
           : { isValid: false, ...nothing };
       }
     } catch (err) {
+      // telemetry-exempt: returned as a typed couldNotCheck review that blocks deletion
       return couldNotCheck("couldn't read the project's repository", err);
     }
     // With the folder gone, the branch is checked from the project.

@@ -226,7 +226,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
 
           <SettingsSection
             title="Difficulty presets"
-            actions={<Button kind="ghost" disabled={locked} onClick={() => setConfirmReset(true)}>Reset helper presets</Button>}
+            actions={<Button kind="danger" disabled={locked} onClick={() => setConfirmReset(true)}>Reset helper presets</Button>}
           >
             {!satellite?.needsPairing && (
               <SettingsBlock>

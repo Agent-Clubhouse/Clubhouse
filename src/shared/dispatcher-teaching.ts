@@ -69,6 +69,7 @@ const ABILITIES: Readonly<Record<GrantAction, Ability | null>> = {
   'agent.restart': { group: 'agents', verb: 'restart', noun: 'agent' },
   'agent.display': { group: 'agents', verb: 'rename', noun: 'agent' },
   'agent.configure': { group: 'agents', verb: 'edit the setup of', noun: 'agent', line: (target) => target.kind === 'any' ? 'edit the setup of any agent' : undefined },
+  'remote_mcp.manage': { group: 'agents', verb: 'set up remote MCP servers for', noun: 'agent', line: (target) => target.kind === 'any' ? 'set up remote MCP servers for any agent on this computer' : undefined },
   // Held for assigning setup and creating agents, but no general permissions setter is exposed.
   'agent.grant': null,
   'agent.dispose': { group: 'agents', verb: 'delete', noun: 'agent' },
@@ -105,6 +106,7 @@ const ABILITIES: Readonly<Record<GrantAction, Ability | null>> = {
   'project.configure': { group: 'projects', verb: 'change the defaults of', noun: 'project' },
   'settings.app.read': { group: 'projects', verb: 'see app settings', noun: 'app' },
   'settings.app.write': { group: 'projects', verb: 'change app settings', noun: 'app' },
+  'dispatcher.restart': { group: 'projects', verb: 'restart myself, keeping saved chat and memory', noun: 'app' },
   'app.update': { group: 'projects', verb: 'request a Clubhouse update for your approval', noun: 'app' },
   'annex.read': { group: 'projects', verb: 'read local Annex status', noun: 'app' },
   'device.read': { group: 'projects', verb: 'see your devices', noun: 'app' },

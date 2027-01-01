@@ -185,6 +185,7 @@ describe('entire registered Clubhouse MCP schema inventory (#4537)', () => {
     expect(placeholderTools.sort()).toEqual([
       'answer_helper_question',
       'call_wire_tool',
+      'configure_remote_mcp_server',
       'create_agent_part',
       'create_managed_agent',
       'offer_handoff',
@@ -200,6 +201,7 @@ describe('entire registered Clubhouse MCP schema inventory (#4537)', () => {
     const ajv = new Ajv({ strict: true });
     const payloads: Array<{ tool: string; args: Record<string, unknown> }> = [
       { tool: 'call_wire_tool', args: { target: 'agent-2', tool: 'send_message', arguments: { message: 'x' } } },
+      { tool: 'configure_remote_mcp_server', args: { name: 'Tracker', url: 'https://example.com/mcp', wake: { enabled: true, check: { mode: 'tool', tool: 'list_unread', args: { limit: 5 } } } } },
       { tool: 'offer_handoff', args: { to: 'agent-2', task: 'Fix bug', brief: 'Summary', mode: 'branch', manifest: { fileCount: 2, totalBytes: 128, sha256: 'abc' } } },
       { tool: 'offer_handoff_to_remote_dispatcher', args: { machine: 'desktop-1', task: 'Fix bug', brief: 'Summary', mode: 'branch', manifest: { fileCount: 1, totalBytes: 64, sha256: 'def' } } },
       { tool: 'answer_helper_question', args: { requestId: 'req-1', answers: { '1': 'yes', '2': ['a', 'b'] } } },

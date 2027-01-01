@@ -6,7 +6,7 @@ import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { onAppEvent } from '../app-event-bus';
 import { knownAgent } from '../app-event-sources';
 import { getBaseDirPath } from '../base-dir';
-import { isDispatcherAgentId } from '../dispatcher/dispatcher-service';
+import { getDispatcherAgentId, getDispatcherChatAgentId, isDispatcherAgentId, isDispatcherChatAgentId } from '../dispatcher/dispatcher-service';
 import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import { createRemoteHttp } from './http';
@@ -18,10 +18,27 @@ import { wakeForRemoteActivity } from './wake';
 
 let service: RemoteMcpService | undefined;
 
-/** A saved agent on this computer, or the Dispatcher. Quick runs can't have servers. */
+/**
+ * A saved agent on this computer, or the Dispatcher. Quick runs can't have
+ * servers, nor can the Dispatcher's chat: it uses the Dispatcher's, so none is
+ * ever kept under both ids.
+ */
 export function isRemoteMcpAgent(agentId: string): boolean {
+  if (isDispatcherChatAgentId(agentId)) return false;
   const known = knownAgent(agentId);
   return isDispatcherAgentId(agentId) || (!!known && !('quick' in known && known.quick));
+}
+
+/** The Dispatcher's chat uses the Dispatcher's servers. Every other agent, its helpers included, has only its own. */
+function toolOwner(agentId: string): string {
+  return isDispatcherChatAgentId(agentId) ? getDispatcherAgentId() ?? agentId : agentId;
+}
+
+function changed(agentId: string): void {
+  remoteToolsChanged(agentId);
+  const chatId = isDispatcherAgentId(agentId) ? getDispatcherChatAgentId() : null;
+  if (chatId) remoteToolsChanged(chatId);
+  broadcastToAllWindows(IPC.REMOTE_MCP.CHANGED, agentId);
 }
 
 export function remoteMcpService(): RemoteMcpService {
@@ -34,10 +51,8 @@ export function remoteMcpService(): RemoteMcpService {
     openExternal: (url) => shell.openExternal(url),
     agentExists: isRemoteMcpAgent,
     wake: wakeForRemoteActivity,
-    changed: (agentId) => {
-      remoteToolsChanged(agentId);
-      broadcastToAllWindows(IPC.REMOTE_MCP.CHANGED, agentId);
-    },
+    toolOwner,
+    changed,
     log: (message, meta) => appLog('core:mcp', 'info', message, { meta }),
   });
   setRemoteToolSource(service.toolSource);

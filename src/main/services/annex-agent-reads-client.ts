@@ -33,8 +33,7 @@ const SCOPES = exactly({
   })),
 });
 function isCliConfigScopes(value: unknown): value is CliConfigScopes {
-  // telemetry-exempt: the caller is told; the answer itself is never repeated.
-  try { const { status, scopes } = SCOPES(value); return status === 'ok' || !scopes.length; } catch { return false; }
+  try { const { status, scopes } = SCOPES(value); return status === 'ok' || !scopes.length; } catch { return false; /* telemetry-exempt: the caller is told; the answer itself is never repeated. */ }
 }
 
 function assertStrictId(value: string, label: string): void {

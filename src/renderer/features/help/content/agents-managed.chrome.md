@@ -35,7 +35,7 @@ Clubhouse joins the agent's blocks in order, with a blank line between each one,
 |----------|---------|
 | `@@AgentName` | The agent's name |
 | `@@Path` | The agent's folder |
-| `@@StandbyBranch` | The agent's branch |
+| `@@StandbyBranch` | The agent's branch, or "none" for an agent whose folder has no Git branch |
 
 Any other `@@` word stays as you wrote it. **Preview** shows the result, with each block marked, and **Show wildcards** shows the text before the wildcards are filled in. Preview also lists the skills, MCP servers and settings the agent gets, and any instruction files its CLI reads besides the ones Clubhouse writes.
 

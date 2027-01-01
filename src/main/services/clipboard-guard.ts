@@ -68,6 +68,7 @@ export async function readImageSafe(): Promise<ClipboardImageResult | null> {
     const png = image.toPNG();
     return { base64: png.toString('base64'), mimeType: 'image/png' };
   } catch {
+    // telemetry-exempt: clipboard content that isn't a readable image means there is no image to offer.
     return null;
   }
 }

@@ -1,14 +1,8 @@
 {
   "version": 1,
-  "sourceCommit": "fde39cd349e0e468299c2a2b02a27d5057a7ad17",
+  "sourceCommit": "33ed273c9511e47c03d8d13f306a9f444de2c92a",
   "files": {
     "scripts/ci/stable-candidate.test.ts": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/main/index.ts": 1
-      }
-    },
-    "src/main/browser-session-guard.test.ts": {
       "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
       "targets": {
         "src/main/index.ts": 1
@@ -20,18 +14,6 @@
         "src/main/chat/acp/schema/LICENSE": 1,
         "src/main/chat/acp/schema/PROVENANCE.md": 1,
         "src/main/chat/acp/schema/schema.v1.json": 1
-      }
-    },
-    "src/main/orchestrators/provider-doc-contract.test.ts": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/renderer/features/help/content/settings-orchestrators.md": 1
-      }
-    },
-    "src/main/services/annex-terminal-file-drops.test.ts": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/main/index.ts": 1
       }
     },
     "src/main/services/clubhouse-mcp/tools/group-project-author-boundary.test.ts": {
@@ -49,28 +31,8 @@
         "src/main/services/annex-command-client.ts": 1
       }
     },
-    "src/main/services/framebriar/feedback-service.diagnostics.test.ts": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/main/services/framebriar/feedback-service.ts": 1,
-        "src/main/services/framebriar/index.ts": 1
-      }
-    },
-    "src/main/services/group-project-person-author-boundary.test.ts": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/main/services/annex-group-project-routes.ts": 1
-      }
-    },
-    "src/main/services/managed-agents/group-projects-text.test.ts": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/renderer/features/help/content/group-project-glossary.md": 1,
-        "src/renderer/features/help/content/group-projects.md": 1
-      }
-    },
     "src/main/startup-order.test.ts": {
-      "reason": "Legacy startup-order source guard; behavioral composition-root replacement remains #4530/#4524 work.",
+      "reason": "Composition-root startup-order guard, one read of src/main/index.ts (also owns the Browser session guard and terminal-drop reclaim ordering); behavioral replacement remains #4530/#4524 work.",
       "targets": {
         "src/main/index.ts": 1
       }
@@ -85,13 +47,6 @@
       "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
       "targets": {
         "src/renderer/index.html": 1
-      }
-    },
-    "src/renderer/plugins/PluginDialog.test.tsx": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/renderer/index.css": 1,
-        "src/renderer/plugins/PluginDialog.tsx": 1
       }
     },
     "src/renderer/scrollbar-autohide.test.ts": {
@@ -110,24 +65,6 @@
       "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
       "targets": {
         "src/renderer/index.css": 1
-      }
-    },
-    "src/shared/helper-routing.test.ts": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/main/services/managed-agents/builtin-text/orchestrator.md": 1
-      }
-    },
-    "src/shared/ipc-channel-sync.test.ts": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/main/services/canvas-flush.ts": 1
-      }
-    },
-    "test/mcp-target-tools.test.ts": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/main/services/clubhouse-mcp/tool-registry.ts": 1
       }
     },
     "test/tailwind-theme-color-classes.test.ts": {

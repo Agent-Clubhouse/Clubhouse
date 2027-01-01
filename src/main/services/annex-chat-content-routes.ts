@@ -119,7 +119,7 @@ export function createChatContentRoutes(deps: ChatContentRouteDeps) {
     ctx.assertRecoveryCurrent = current;
     try {
       let agentId: string;
-      try { agentId = decodeURIComponent(match[1]); } catch { sendJson(ctx.res, 400, { error: 'invalid_query' }); return; } // telemetry-exempt: a malformed id is answered.
+      try { agentId = decodeURIComponent(match[1]); } catch { sendJson(ctx.res, 400, { error: 'invalid_query' }); return; /* telemetry-exempt: a malformed id is answered. */ }
       if (!isRunTranscriptAgentId(agentId)) { sendJson(ctx.res, 404, { error: 'agent_not_found' }); return; }
       const durable = await deps.findAgent(agentId);
       if ((!durable || isDisposedAgent(durable.config)) && !deps.isQuickAgent(agentId) && !knownQuickAgents().has(agentId)) {
@@ -260,7 +260,7 @@ export function createChatContentRoutes(deps: ChatContentRouteDeps) {
     if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
     try {
       let agentId: string;
-      try { agentId = decodeURIComponent(match[1]); } catch { sendJson(ctx.res, 400, { error: 'invalid_query' }); return; }
+      try { agentId = decodeURIComponent(match[1]); } catch { sendJson(ctx.res, 400, { error: 'invalid_query' }); return; /* telemetry-exempt: a malformed id is answered. */ }
       const seq = /^\d+$/.test(match[2]) ? Number(match[2]) : NaN;
       const sessionId = new URL(ctx.url, 'http://localhost').searchParams.get('sessionId');
       if (!Number.isSafeInteger(seq) || seq < 1 || !sessionId || sessionId.length > 256) {

@@ -39,6 +39,7 @@ export function isBrowserFileAccessAllowed(kvDir: string = browserSettingsKvDir(
   try {
     names = fs.readdirSync(kvDir);
   } catch {
+    // telemetry-exempt: fail closed; no settings folder means file:// access is off.
     return false;
   }
   for (const name of names) {
@@ -49,7 +50,7 @@ export function isBrowserFileAccessAllowed(kvDir: string = browserSettingsKvDir(
         return true;
       }
     } catch {
-      // Unreadable or corrupt: treat this scope as off.
+      // telemetry-exempt: fail closed; an unreadable or corrupt file treats this scope as off.
     }
   }
   return false;

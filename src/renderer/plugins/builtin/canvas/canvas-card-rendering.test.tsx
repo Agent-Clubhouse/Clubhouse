@@ -89,17 +89,36 @@ it('drags the latest selection together while leaving the other cards alone', as
   const before = store.getState().views;
   rendered.length = 0;
   fireEvent.mouseDown(card(0).getByTestId('canvas-view-titlebar'), { button: 0, clientX: 100, clientY: 100 });
+  const primary = screen.getByTestId(`canvas-view-${ids[0]}`);
   const secondary = screen.getByTestId(`canvas-view-${ids[1]}`);
+  const start = before.find(view => view.id === ids[0])!.position;
+  const expectPrimaryMovedBy = (dx: number, dy: number) => {
+    expect(primary.style.left).toBe(`${start.x + dx}px`);
+    expect(primary.style.top).toBe(`${start.y + dy}px`);
+  };
   fireEvent.mouseMove(window, { clientX: 140, clientY: 120 });
+  expectPrimaryMovedBy(40, 20);
+  expect(primary.style.willChange).toBe('transform');
   expect(secondary.style.transform).toBe('translate(40px, 20px)');
   const checkpoint = rendered.length;
   fireEvent.mouseMove(window, { clientX: 180, clientY: 140 });
   expect(secondary.style.transform).toBe('translate(80px, 40px)');
-  expect(rendered.slice(checkpoint)).not.toContain('agent-1');
+  expectPrimaryMovedBy(80, 40);
+  expect(rendered.slice(checkpoint)).toEqual([]);
+  act(() => store.getState().updateView(ids[0], { displayName: 'Primary updated during drag' }));
+  expect(primary).toHaveTextContent('Primary updated during drag');
+  expectPrimaryMovedBy(80, 40);
   act(() => store.getState().updateView(ids[1], { displayName: 'Updated during drag' }));
   expect(secondary).toHaveTextContent('Updated during drag');
   expect(secondary.style.transform).toBe('translate(80px, 40px)');
-  fireEvent.mouseUp(window, { clientX: 180, clientY: 140 });
+  // End off the grid: the frame follows the mouse exactly, then the drop snaps.
+  fireEvent.mouseMove(window, { clientX: 187, clientY: 143 });
+  expectPrimaryMovedBy(87, 43);
+  expect(secondary.style.transform).toBe('translate(87px, 43px)');
+  fireEvent.mouseUp(window, { clientX: 187, clientY: 143 });
+  expect(screen.getByTestId(`canvas-view-${ids[0]}`)).toBe(primary);
+  expectPrimaryMovedBy(80, 40);
+  expect(primary.style.willChange).toBe('');
   expect(screen.getByTestId(`canvas-view-${ids[1]}`)).toBe(secondary);
   expect(secondary.style.transform).toBe('');
   for (const view of before) {

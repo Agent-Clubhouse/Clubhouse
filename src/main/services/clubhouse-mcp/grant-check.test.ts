@@ -1061,7 +1061,9 @@ describe('grant check parity (#2968)', () => {
       ...CALLERS.map((caller) => `${caller}: send_file_to_computer`), // New send permission defaults to Ask first.
       ...['helper', 'orchestrator', 'plain'].flatMap((caller) => localAnnexTools.map((tool) => `${caller}: ${tool}`)),
       // check_app_update (#4702) uses the existing app.update grant, Ask first for the Dispatcher by default.
-      'dispatcher: check_app_update', 'dispatcher: message_parent', ...manage.map((t) => `dispatcher: ${t}`), 'dispatcher: set_helper_presets',
+      'dispatcher: check_app_update', 'dispatcher: message_parent', ...manage.map((t) => `dispatcher: ${t}`),
+      // restart_dispatcher uses its own dispatcher.restart grant, Ask first for the Dispatcher by default.
+      'dispatcher: restart_dispatcher', 'dispatcher: set_helper_presets',
       ...deviceTools.map((t) => `helper: ${t}`), 'helper: set_helper_presets',
       ...deviceTools.slice(0, 1).map((t) => `orchestrator: ${t}`), 'orchestrator: message_parent', ...deviceTools.slice(1).map((t) => `orchestrator: ${t}`), 'orchestrator: set_helper_presets',
       ...deviceTools.slice(0, 1).map((t) => `plain: ${t}`), 'plain: message_parent', ...deviceTools.slice(1).map((t) => `plain: ${t}`), 'plain: set_helper_presets',

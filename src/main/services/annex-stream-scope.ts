@@ -15,13 +15,13 @@ export class AnnexStreamScopes<S extends ScopeSocket> {
   private retire(token: string) {
     const record = this.scopes.get(token); if (!record) return;
     this.scopes.delete(token); this.sockets.delete(record.socket); record.socket.off('close', record.close);
-    for (const listener of record.listeners) { try { listener(); } catch { /* One cleanup cannot retain other scopes or listeners. */ } }
+    for (const listener of record.listeners) { try { listener(); } catch { /* telemetry-exempt: one cleanup cannot retain other scopes or listeners. */ } }
     record.listeners.clear();
   }
   tokenFor(socket: S): string | undefined {
     const token = this.sockets.get(socket), record = token && this.scopes.get(token);
     if (!record || !token) return undefined;
-    try { record.check(); return token; } catch { this.retire(token); return undefined; }
+    try { record.check(); return token; } catch { /* telemetry-exempt: a scope whose check fails is retired and has no token. */ this.retire(token); return undefined; }
   }
   capture(token: unknown, owner: string): CapturedAnnexStream<S> {
     const record = typeof token === 'string' ? this.scopes.get(token) : undefined;
@@ -34,7 +34,7 @@ export class AnnexStreamScopes<S extends ScopeSocket> {
     return { socket: record.socket, current, onRetired: listener => { current(); record.listeners.add(listener); return () => { record.listeners.delete(listener); }; } };
   }
   revalidate() {
-    for (const [token, record] of this.scopes) { try { record.check(); } catch { this.retire(token); } }
+    for (const [token, record] of this.scopes) { try { record.check(); } catch { /* telemetry-exempt: a scope whose check fails is retired. */ this.retire(token); } }
   }
   clear() { for (const token of this.scopes.keys()) this.retire(token); }
 }

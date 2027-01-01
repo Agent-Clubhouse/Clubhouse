@@ -109,6 +109,7 @@ async function fetchOfficialRegistry(span: SpanHandle): Promise<MarketplaceFetch
       featured = await featuredRes.json();
     }
   } catch {
+    // telemetry-exempt: the featured list is optional; logged locally
     // Featured list is optional — non-fatal
     appLog('marketplace', 'warn', 'Could not fetch featured.json');
   }
@@ -220,6 +221,7 @@ export async function fetchAllRegistries(customMarketplaces: CustomMarketplace[]
     try {
       return { marketplace, ...await fetchCustomRegistry(marketplace) };
     } catch (err) {
+      // telemetry-exempt: logged; the registry's error is returned to the marketplace view
       const error = errorText(err);
       appLog('marketplace', 'warn', `Failed to fetch custom registry "${marketplace.name}": ${error}`);
       return { marketplace, registry: { version: 1, updated: '', plugins: [] }, featured: null, error };
@@ -410,6 +412,7 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
     // A reviewed release was read from the registries on this computer just before this.
     release = execution ? { ...req, ...execution.expected } : await resolveListedRelease(req);
   } catch (err: unknown) {
+    // telemetry-exempt: logged as an error and returned as a refused install
     const message = errorText(err);
     appLog('marketplace', 'error', `Refusing to install plugin: ${message}`);
     return { success: false, error: message };
@@ -488,6 +491,7 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
     try {
       await fsp.access(path.join(extractDir, 'manifest.json'));
     } catch {
+      // telemetry-exempt: returned as a failed install the caller shows
       return { success: false, error: 'Downloaded plugin does not contain a manifest.json' };
     }
 
@@ -534,7 +538,7 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
       } catch { // telemetry-exempt: the returned disposition distinguishes refused and uncertain publication without exposing paths.
         if (published) { preserveStaging = true; return { success: false, disposition: 'unknown', error: 'marketplace_publication_unknown' }; }
         if (hadPrevious) {
-          try { fs.renameSync(backupDir, pluginDir); } catch { preserveStaging = true; return { success: false, disposition: 'unknown', error: 'marketplace_restore_unknown' }; }
+          try { fs.renameSync(backupDir, pluginDir); } catch { /* telemetry-exempt: the returned unknown disposition tells the caller the restore is uncertain */ preserveStaging = true; return { success: false, disposition: 'unknown', error: 'marketplace_restore_unknown' }; }
         }
         return { success: false, disposition: 'not-committed', error: 'marketplace_precommit_refused' };
       }
@@ -556,6 +560,7 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
         try {
           await fsp.rename(backupDir, pluginDir);
         } catch (restoreErr: unknown) {
+          // telemetry-exempt: logged as an error; staging is preserved for recovery and the install error is rethrown
           appLog('marketplace', 'error', `Failed to restore previous install of ${pluginId} from ${backupDir}: ${errorText(restoreErr)}`);
           // Leave the staging directory (and the backup in it) for manual recovery.
           preserveStaging = true;
@@ -568,6 +573,7 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
     appLog('marketplace', 'info', `Plugin ${pluginId} installed successfully`);
     return { success: true };
   } catch (err: unknown) {
+    // telemetry-exempt: logged as an error and returned as a failed install
     const message = errorText(err);
     appLog('marketplace', 'error', `Failed to install ${pluginId}: ${message}`);
     return { success: false, error: message };
@@ -575,7 +581,7 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
     // Clean up the staging directory (temp zip, failed extraction, or the
     // superseded previous install after a successful swap).
     if (!preserveStaging) {
-      try { await fsp.rm(stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      try { await fsp.rm(stagingDir, { recursive: true, force: true }); } catch { /* telemetry-exempt: staging cleanup is best effort after the result is decided */ }
     }
   }
 }

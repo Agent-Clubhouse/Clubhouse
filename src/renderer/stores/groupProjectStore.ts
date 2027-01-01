@@ -70,6 +70,7 @@ export const useGroupProjectStore = create<GroupProjectStoreState>((set) => ({
       const projects = Array.isArray(raw) ? raw.filter(isGroupProject) : [];
       set({ projects, loaded: true, loadError: null });
     } catch (err) {
+      // telemetry-exempt: shown to the user through loadError
       const message = err instanceof Error ? err.message : String(err);
       console.error('[group-project] loadProjects failed:', message);
       set({ loaded: true, loadError: message });

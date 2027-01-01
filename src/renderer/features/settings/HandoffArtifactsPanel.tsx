@@ -78,7 +78,7 @@ export function HandoffArtifactsPanel({ devices, enabled }: { devices: AnnexDevi
   const refresh = async (id?: string) => {
     const generation = lifetime.current;
     try { const result = await window.clubhouse.project.listHandoffArtifactOffers(id); if (current(generation)) { if (result.ok === false) setMessage(failure(result)); else setOffers(result.value); } }
-    catch { if (current(generation)) setMessage('Status could not be read. No file action was retried.'); }
+    catch { /* telemetry-exempt: private file-offer flow; the outcome is shown as bounded UI text and native errors must not enter telemetry. */ if (current(generation)) setMessage('Status could not be read. No file action was retried.'); }
   };
   const choose = async () => {
     const generation = lifetime.current; setBusy(true); setMessage('');
@@ -87,7 +87,7 @@ export function HandoffArtifactsPanel({ devices, enabled }: { devices: AnnexDevi
       if (!current(generation)) { if (result.ok && result.value.kind === 'selection') cancelReference(result.value.selection.reference); return; }
       if (result.ok === false) setMessage(failure(result));
       else if (result.value.kind === 'selection') { selected.current = result.value.selection; setSelection(result.value.selection); }
-    } catch { if (current(generation)) setMessage('The file picker did not finish.'); }
+    } catch { /* telemetry-exempt: private file-offer flow; the outcome is shown as bounded UI text and native errors must not enter telemetry. */ if (current(generation)) setMessage('The file picker did not finish.'); }
     finally { if (current(generation)) setBusy(false); }
   };
   const send = async () => {
@@ -96,7 +96,7 @@ export function HandoffArtifactsPanel({ devices, enabled }: { devices: AnnexDevi
     // Consume the UI draft before the one explicit offer; uncertainty never restores a Send button.
     selected.current = undefined; setSelection(undefined); setBusy(true); setMessage('');
     try { const result = await window.clubhouse.project.pickHandoffArtifact({ action: 'offer', reference, machine }); if (current(generation)) { if (result.ok === false) setMessage(failure(result)); await refresh(); } }
-    catch { if (current(generation)) setMessage('The offer outcome is unknown. Check status; do not send again.'); }
+    catch { /* telemetry-exempt: private file-offer flow; the outcome is shown as bounded UI text and native errors must not enter telemetry. */ if (current(generation)) setMessage('The offer outcome is unknown. Check status; do not send again.'); }
     finally { if (current(generation)) setBusy(false); }
   };
   const settle = async (id: string, action: 'save' | 'decline') => {
@@ -110,7 +110,7 @@ export function HandoffArtifactsPanel({ devices, enabled }: { devices: AnnexDevi
         else if (result.value.kind === 'declined') setMessage(result.value.cleanupFailed ? 'The file offer was declined; private temporary-file cleanup could not be confirmed.' : 'The file offer was declined.');
         await refresh();
       }
-    } catch { if (current(generation)) setMessage(action === 'save' ? 'The save outcome is unknown. Check status; do not save again.' : 'Decline could not be confirmed. Refresh to check its status.'); }
+    } catch { /* telemetry-exempt: private file-offer flow; the outcome is shown as bounded UI text and native errors must not enter telemetry. */ if (current(generation)) setMessage(action === 'save' ? 'The save outcome is unknown. Check status; do not save again.' : 'Decline could not be confirmed. Refresh to check its status.'); }
     finally { if (current(generation)) setSaving(undefined); }
   };
   const previewFile = async (id: string) => {
@@ -134,7 +134,7 @@ export function HandoffArtifactsPanel({ devices, enabled }: { devices: AnnexDevi
     try {
       const result = activeSave ? await window.clubhouse.project.saveHandoffArtifact({ action: 'cancel', id }) : await window.clubhouse.project.pickHandoffArtifact({ action: 'cancel', id });
       if (current(generation)) { if (result.ok === false) setMessage(failure(result, activeSave ? 'receive' : 'send')); else setMessage(previewOnly ? 'Preview cancellation requested.' : 'Cancellation requested. A completed save cannot be undone.'); await refresh(); }
-    } catch { if (current(generation)) setMessage('Cancellation could not be confirmed. Check status.'); }
+    } catch { /* telemetry-exempt: private file-offer flow; the outcome is shown as bounded UI text and native errors must not enter telemetry. */ if (current(generation)) setMessage('Cancellation could not be confirmed. Check status.'); }
   };
   const shownPreview = previewScope.current === scope ? preview : undefined;
   return <SettingsSection title="File offers" actions={<Button kind="quiet" onClick={() => { void refresh(); }} disabled={!available}>Refresh file offers</Button>}>

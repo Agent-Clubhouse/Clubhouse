@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { AgentArtifactApi, AgentArtifactStorageRow } from '../../../shared/agent-artifact-types';
-import { ArtifactStorageSection } from './ArtifactStorageSection';
+import { ArtifactStorageSection, storedSize } from './ArtifactStorageSection';
 const row: AgentArtifactStorageRow = { hostId: 'host', pairingIncarnation: 'local', projectId: 'project', agentId: 'agent', artifactId: 'report', snapshotBytes: 200, dataBytes: 30, commentBytes: 10, draftBytes: 18, versions: [1, 2], clearGeneration: 0 };
 let api: AgentArtifactApi;
 let original: AgentArtifactApi;
@@ -14,7 +14,7 @@ afterEach(() => { cleanup(); window.clubhouse.agentArtifact = original; });
 describe('artifact retention controls', () => {
   it('lists all byte categories and never clears without explicit confirmation', async () => {
     render(<ArtifactStorageSection />);
-    expect(await screen.findByText('Data: 30 bytes · Snapshots: 200 bytes · Comments: 10 bytes · Drafts: 18 bytes')).toBeInTheDocument();
+    expect(await screen.findByTestId('artifact-sizes')).toHaveTextContent('Saved dataUnder 1 KBPublished versionsUnder 1 KBCommentsUnder 1 KBDraftsUnder 1 KB');
     fireEvent.click(screen.getByRole('button', { name: 'Clear data' }));
     expect(api.clear).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog')).toHaveTextContent('comments and unsent drafts');
@@ -43,7 +43,11 @@ describe('artifact retention controls', () => {
   it('still lists storage from a host with no draft size', async () => {
     vi.mocked(api.storage).mockResolvedValue([{ ...row, draftBytes: undefined }]);
     render(<ArtifactStorageSection />);
-    expect(await screen.findByText('Data: 30 bytes · Snapshots: 200 bytes · Comments: 10 bytes')).toBeInTheDocument();
+    expect(await screen.findByTestId('artifact-sizes')).not.toHaveTextContent('Drafts');
+  });
+  it('shows sizes a person can read', () => {
+    expect([0, 2, 1023, 1024, 1234, 20 * 1024, 1024 * 1024 - 1, 5 * 1024 * 1024, 3 * 1024 ** 3].map(storedSize))
+      .toEqual(['None', 'Under 1 KB', 'Under 1 KB', '1 KB', '1.2 KB', '20 KB', '1 MB', '5 MB', '3 GB']);
   });
   it('reports refusal without losing storage rows or retrying the mutation', async () => {
     vi.mocked(api.clear).mockRejectedValue(new Error('stale'));

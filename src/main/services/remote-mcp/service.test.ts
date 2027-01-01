@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { setTimeout as realDelay } from 'timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultRemoteMcpInput, type RemoteMcpServerInput, type RemoteMcpWake } from '../../../shared/remote-mcp';
 
@@ -93,6 +94,33 @@ describe('signing in', () => {
     const [exchange] = mock.to('/oauth/token');
     expect(exchange.form.get('grant_type')).toBe('authorization_code');
     expect(exchange.form.get('resource')).toBe(mock.url);
+  });
+
+  it('can be started without waiting for the person, or for a service that never answers', async () => {
+    await setUp();
+    browse = async () => {};
+    const { id } = await service.save('agent-1', null, input());
+    expect(await service.startSignIn('agent-1', id)).toMatchObject({ opened: true, server: { signingIn: true, status: 'not_connected' } });
+    await expect(service.startSignIn('agent-1', id)).rejects.toThrow('already open');
+    expect(opened).toHaveLength(1);
+    await mock.browse(opened[0]);
+    await vi.waitFor(async () => expect(await service.list('agent-1')).toMatchObject([{ signingIn: false, status: 'connected' }]));
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const other = await service.save('agent-2', null, input());
+    http = ({ signal }) => new Promise((_resolve, reject) => { signal?.addEventListener('abort', () => reject(new Error('stopped'))); });
+    const slow = service.startSignIn('agent-2', other.id);
+    await vi.waitFor(async () => expect((await service.list('agent-2'))[0].signingIn).toBe(true));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await slow).toMatchObject({ opened: false, server: { signingIn: true } });
+    // Nothing is left behind: it can be cancelled, then started again.
+    service.cancelSignIn('agent-2', other.id);
+    await vi.waitFor(async () => expect((await service.list('agent-2'))[0].signingIn).toBe(false));
+    vi.useRealTimers();
+    http = createRemoteHttp({ allowLoopbackHttp: true });
+    expect(await service.startSignIn('agent-2', other.id)).toMatchObject({ opened: true, server: { signingIn: true } });
+    await mock.browse(opened[1]);
+    await vi.waitFor(async () => expect(await service.list('agent-2')).toMatchObject([{ signingIn: false, status: 'connected' }]));
   });
 
   it('finds the dedicated document without a hint, before the parent one', async () => {
@@ -548,5 +576,51 @@ describe('checking for new activity', () => {
     await service.remove('agent-1', id);
     await vi.advanceTimersByTimeAsync(IDLE * 3);
     expect(checks()).toBe(before);
+  });
+
+  /** Checks with `list_unread`; the tests' own calls are to other tools unless they say so. */
+  const polls = (): number => mock.rpc('tools/call').filter((request) => (request.json?.params as { name?: string }).name === 'list_unread').length;
+  const send = async (): Promise<void> => { expect((await service.toolSource.call('agent-1', 'remote__Tracker__send', {})).isError).toBeUndefined(); };
+
+  it('checks at the busy interval after the agent calls a tool, then eases back', async () => {
+    await watching({ mode: 'tool', tool: 'list_unread', args: {}, field: 'unreadCount' });
+    await send();
+    // The checks themselves call no tool through the agent's side, so nothing bumps them again.
+    for (const gap of [BURST, 45_000, 67_500, 101_250, 151_875, 227_813, 341_720, 512_580, IDLE, IDLE]) {
+      const before = polls();
+      // A second short: waiting for a check moves the faked time on a few milliseconds.
+      await vi.advanceTimersByTimeAsync(gap - 1000);
+      await realDelay(20);
+      expect(polls(), `before ${gap}`).toBe(before);
+      await nextCheck(1000);
+      expect(polls(), `at ${gap}`).toBe(before + 1);
+    }
+  });
+
+  it.each([
+    ['the tool the checks call', true, 'remote__Tracker__list_unread'],
+    ['a tool of a server that is not checked', false, 'remote__Tracker__send'],
+  ])('keeps its pace after a call to %s', async (_what, enabled, tool) => {
+    const id = await watching({ mode: 'tool', tool: 'list_unread', args: {}, field: 'unreadCount' });
+    if (!enabled) await service.save('agent-1', id, input());
+    expect((await service.toolSource.call('agent-1', tool, {})).isError).toBeUndefined();
+    const before = polls();
+    await vi.advanceTimersByTimeAsync(IDLE - 1000);
+    await realDelay(100);
+    expect(polls()).toBe(before);
+  });
+
+  it('checks nothing after a call that a disconnect stopped', async () => {
+    const id = await watching({ mode: 'tool', tool: 'list_unread', args: {}, field: 'unreadCount' });
+    const held: Array<() => void> = [];
+    mock.state.held = held;
+    const open = service.toolSource.call('agent-1', 'remote__Tracker__send', {});
+    await vi.waitFor(() => expect(held).toHaveLength(1), { interval: 5 });
+    await service.disconnect('agent-1', id);
+    expect((await open).isError).toBe(true);
+    const before = polls();
+    await vi.advanceTimersByTimeAsync(IDLE * 3);
+    await realDelay(100);
+    expect(polls()).toBe(before);
   });
 });

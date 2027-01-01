@@ -33,5 +33,5 @@ describe.runIf(process.env.CLUBHOUSE_ANNEX_REVERSE_PEER === '1')('isolated rever
       if (!closed) await peer.close();
       rpc.close();
     }
-  }, 120_000);
+  }, 120_000); // child-process reverse consumer peer stays up serving the parent parity run over IPC until the parent sends stop
 });

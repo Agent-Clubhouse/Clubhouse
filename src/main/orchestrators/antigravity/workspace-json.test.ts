@@ -367,7 +367,7 @@ it('restores the original moved bytes after remote revocation before publishing 
   expect(await store.get(file)).toBeUndefined();
   expect(await fsp.readdir(path.dirname(file))).toEqual([path.basename(file)]);
   expect(await fileReceiptStore(() => path.join(home, 'remote-receipts.json')).get(file)).toBeUndefined();
-}, 30_000);
+}, 30_000); // real file-backed receipt store: synced temp writes, renames and links of the store and hooks file, slow under Windows CI disk load
 
 it('records a completed provider-file publication durably even if the remote link retires just after it', async () => {
   await write(USER_HOOKS);
@@ -383,4 +383,4 @@ it('records a completed provider-file publication durably even if the remote lin
   const committed = await fileReceiptStore(() => path.join(home, 'remote-receipts.json')).get(file);
   expect(committed?.pending).toBeUndefined();
   expect(committed?.committed.members[slotOf(HOOK.container, HOOK.key)]).toBeDefined();
-}, 30_000);
+}, 30_000); // real file-backed receipt store: synced temp writes, renames and links of the store and hooks file, slow under Windows CI disk load

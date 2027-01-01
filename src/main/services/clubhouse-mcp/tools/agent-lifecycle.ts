@@ -505,7 +505,8 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
           sessionId: resume ? agentConfig.lastSessionId : undefined,
           // Every caller is an agent, an Action, a group or a handoff.
           unattended: true,
-          ...(pendingMove && { providerMoveBootstrapHandled: true }),
+          // This tool delivers the saved work itself, also when an explicit resume keeps the session.
+          ...((pendingMove || isPendingAutoFailover) && { providerMoveBootstrapHandled: true }),
           onOutcome: (o) => { outcome = o; },
           ...(admission && { beforeCreate: (runtime?: AgentRuntime) => {
             if (!admits('create', durable)) throw new Error(wakeRefusal);

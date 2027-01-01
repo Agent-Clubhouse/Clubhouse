@@ -222,6 +222,7 @@ async function handleToolsCall(
 
     return jsonRpcSuccess(id, result);
   } catch (err) {
+    // telemetry-exempt: recordMcpToolCall below records the 'threw' clubhouse.mcp.tool_call span; the redacted error is logged and returned as a JSON-RPC error
     recordMcpToolCall(toolName, callStartMs, 'threw', isGlobal, { agentId });
     appLog('core:mcp', 'error', 'Tool call threw exception', {
       meta: { agentId, toolName, error: logRedactor.text(errorText(err)) },
@@ -281,7 +282,7 @@ function notifyToolsChanged(agentId: string): void {
     try {
       res.write(`data: ${notification}\n\n`);
     } catch {
-      // Connection dead — will be cleaned up on close event
+      // telemetry-exempt: connection dead — will be cleaned up on close event
     }
   }
 }
@@ -347,6 +348,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     try {
       rpcRequest = JSON.parse(body);
     } catch {
+      // telemetry-exempt: malformed client body, answered with a JSON-RPC parse error
       jsonResponse(res, 200, jsonRpcError(null, -32700, 'Parse error'));
       return;
     }
@@ -494,7 +496,7 @@ export function start(beforeStart?: () => Promise<void>): Promise<number> {
     subscriptions.push(bindingManager.onChange((agentId) => notifyToolsChanged(agentId)));
     // Turning orchestration on or off adds or removes the orchestration tools (#2228).
     subscriptions.push(onOrchestrationGateChange(notifyToolsChanged));
-    // Signing in to a remote server, or out of it, changes that agent's list.
+    // Signing in to a remote server, or out of it, changes that agent's list. The Dispatcher's chat is told of the Dispatcher's too.
     subscriptions.push(onRemoteToolsChange(notifyToolsChanged));
     // A new nonce or an untracked agent invalidates its sessions, and wakes or
     // sleeps it as a wire target: the agents wired to it have a new tool list (#2564).
@@ -528,7 +530,7 @@ export function stop(): void {
   // Close all SSE connections
   for (const connections of sseConnections.values()) {
     for (const res of connections) {
-      try { res.end(); } catch { /* ignore */ }
+      try { res.end(); } catch { /* telemetry-exempt: best-effort close of an SSE stream during shutdown */ }
     }
   }
   sseConnections.clear();

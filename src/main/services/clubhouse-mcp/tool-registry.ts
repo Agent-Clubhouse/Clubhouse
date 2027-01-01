@@ -146,7 +146,15 @@ export interface ToolRegistrationOptions {
   group?: ToolGroups;
   /** Synchronous refusal only; it cannot grant or bypass ordinary authorization. Global tools only. */
   preGrantRefusal?: (args: Record<string, unknown>, caller: string) => AskFirstRefusal | undefined;
+  /**
+   * Runs for a call set to Ask first, before the person is asked and again when the call is
+   * repeated. It refuses a call that would fail anyway, or gives the text the person sees.
+   * `basis` is what that text was made from: an approval ends when it changes. Global tools only.
+   */
+  askReview?: (args: Record<string, unknown>, caller: string) => Promise<AskReview>;
 }
+
+export type AskReview = { refusal: string } | { detail: string; basis: string };
 
 const INTERNAL_READ: Readonly<McpToolAnnotations> = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const INTERNAL_WRITE: Readonly<McpToolAnnotations> = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
@@ -229,6 +237,8 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     check_handoff: INTERNAL_READ,
     clear_group_project_board: INTERNAL_DESTRUCTIVE,
     close_project: INTERNAL_WRITE,
+    // A changed address or scope ends the sign-in, at the service too.
+    configure_remote_mcp_server: OPEN_DESTRUCTIVE,
     confirm_group_project_unlinked_members: INTERNAL_WRITE,
     connect_agents: INTERNAL_WRITE,
     connect_orchestrators: INTERNAL_WRITE,
@@ -244,6 +254,7 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     delete_group_project: INTERNAL_DESTRUCTIVE,
     disconnect_agents: INTERNAL_DESTRUCTIVE,
     disconnect_orchestrators: INTERNAL_DESTRUCTIVE,
+    disconnect_remote_mcp_server: OPEN_DESTRUCTIVE,
     discover_agent_assets: INTERNAL_READ,
     dismiss_group_project_refusals: INTERNAL_WRITE,
     dispose_helper: INTERNAL_DESTRUCTIVE,
@@ -295,6 +306,7 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     list_pending_approvals: INTERNAL_READ,
     list_project_links: INTERNAL_READ,
     list_projects: INTERNAL_READ,
+    list_remote_mcp_servers: INTERNAL_READ,
     list_remote_requests: INTERNAL_READ,
     list_scribes: INTERNAL_READ,
     list_settings: INTERNAL_READ,
@@ -335,6 +347,7 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     request_grant: INTERNAL_WRITE,
     respond_to_handoff: OPEN_WRITE,
     restart_agent: INTERNAL_DESTRUCTIVE,
+    restart_dispatcher: INTERNAL_DESTRUCTIVE,
     run_action: INTERNAL_DESTRUCTIVE,
     save_agent_template: INTERNAL_WRITE,
     search_memory: INTERNAL_READ,
@@ -358,6 +371,7 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     sleep_remote_agent: INTERNAL_WRITE,
     start_adding_device: INTERNAL_WRITE,
     start_helper: OPEN_WRITE,
+    start_remote_mcp_sign_in: OPEN_WRITE,
     start_scribe: OPEN_WRITE,
     start_work: INTERNAL_DESTRUCTIVE,
     stop_scribe: INTERNAL_WRITE,
@@ -479,6 +493,7 @@ const globalTools = new Map<string, {
   grant?: ToolGrant;
   group?: ToolGroups;
   preGrantRefusal?: ToolRegistrationOptions['preGrantRefusal'];
+  askReview?: ToolRegistrationOptions['askReview'];
 }>();
 
 let mcpToolsLoader: (() => Promise<void>) | null = null;
@@ -604,6 +619,7 @@ export function registerGlobalTool(
     ...(options?.grant && { grant: options.grant }),
     ...(options?.group && { group: options.group }),
     ...(options?.preGrantRefusal && { preGrantRefusal: options.preGrantRefusal }),
+    ...(options?.askReview && { askReview: options.askReview }),
   });
   invalidateToolListCache();
 }
@@ -889,7 +905,7 @@ export function getScopedToolList(agentId: string): McpToolDefinition[] {
     tools.push(remoteOnlyForDispatcher && !isDispatcherAgent(agentId) ? withoutRemoteArguments(tool.definition) : tool.definition);
   }
 
-  // Tools of the remote servers this agent, and no other, is signed in to. Scribes never act (#4750).
+  // Tools of the remote servers this agent is signed in to; the Dispatcher's chat gets the Dispatcher's. Scribes never act (#4750).
   if (!scribeCaller) tools.push(...listRemoteTools(agentId));
 
   // Cache the result
@@ -981,7 +997,15 @@ export async function callTool(
     }
     let approval: ConsumedCallApproval | undefined;
     if (granted.ok === false) {
-      const outcome = await grantRefusal(agentId, toolName, granted, args, grantApprovalContext(agentId, toolName, args, globalTool.grant, targets) + (closePreview ? JSON.stringify(closePreview) : ''), closePreview, finalCheck);
+      let detail: string | undefined;
+      let context = grantApprovalContext(agentId, toolName, args, globalTool.grant, targets) + (closePreview ? JSON.stringify(closePreview) : '');
+      if (granted.reason === 'ask_first' && globalTool.askReview) {
+        const review = await globalTool.askReview(args, agentId);
+        if ('refusal' in review) return refuse('invalid_args', review.refusal);
+        detail = review.detail;
+        context += review.basis;
+      }
+      const outcome = await grantRefusal(agentId, toolName, granted, args, context, closePreview, finalCheck, detail);
       if ('refusal' in outcome) return outcome.refusal;
       approval = outcome.approval;
     }
@@ -992,7 +1016,7 @@ export async function callTool(
     }, () => withSettingsSurface('mcp', agentId, () => withLocalCausalCall(agentId, args, () => globalTool.handler(agentId, args))));
   }
 
-  // Looked up under the authenticated caller's own id: another agent's tool name finds nothing.
+  // Looked up for the authenticated caller, never for an id it names: another agent's tool name finds nothing.
   if (isRemoteToolName(toolName)) {
     if (isMcpCallerScribe(agentId)) return refuse('tool_denied', 'Scribes can only observe.');
     return callRemoteTool(agentId, toolName, args);
@@ -1243,14 +1267,14 @@ function wireOf(binding: McpBinding): GrantCheckWire {
  * (#2970). An approval retains the user's original scope; a refusal never
  * says whether the target exists.
  */
-async function grantRefusal(agentId: string, toolName: string, check: Extract<GrantCheck, { ok: false }>, args: Record<string, unknown>, context: string, closePreview?: unknown, finalCheck?: () => AskFirstRefusal | undefined): Promise<{ refusal: McpToolResult } | { approval: ConsumedCallApproval }> {
+async function grantRefusal(agentId: string, toolName: string, check: Extract<GrantCheck, { ok: false }>, args: Record<string, unknown>, context: string, closePreview?: unknown, finalCheck?: () => AskFirstRefusal | undefined, detail?: string): Promise<{ refusal: McpToolResult } | { approval: ConsumedCallApproval }> {
   if (check.reason === 'tool_denied') return { refusal: refuse(check.reason, check.message) };
   if (check.reason === 'ask_first') {
     const description = closePreview
-      ? `Close this registration only. Agents and files stay untouched; re-adding restores the project. ${args.force === true ? 'WARNING: force allows the work at risk below.' : ''}\n${JSON.stringify(closePreview, null, 2)}` : undefined;
+      ? `Close this registration only. Agents and files stay untouched; re-adding restores the project. ${args.force === true ? 'WARNING: force allows the work at risk below.' : ''}\n${JSON.stringify(closePreview, null, 2)}` : detail;
     const outcome = finalCheck
       ? await askFirst(agentId, toolName, args, check.asks, context, undefined, description, finalCheck)
-      : closePreview ? await askFirst(agentId, toolName, args, check.asks, context, undefined, description)
+      : description !== undefined ? await askFirst(agentId, toolName, args, check.asks, context, undefined, description)
         : await askFirst(agentId, toolName, args, check.asks, context);
     if (outcome.kind === 'refused') return { refusal: compactResult({ code: outcome.refusal.code, message: outcome.refusal.message }, true) };
     if (outcome.kind === 'approved') return { approval: outcome.approval };

@@ -8,6 +8,7 @@ import * as https from 'https';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { AnnexPeer } from '../../shared/types';
 import { type AnnexAuthorizerDeps, authorize } from './annex-authorizer';
+import { ControlRevokedError } from './annex-control-revoked';
 import type { ShellDevice } from './annex-controller-shells';
 import { HumanPairingLifetimes } from './annex-human-pairing';
 import { annexLinkId, type AnnexLiveLink } from './annex-link-status';
@@ -150,7 +151,7 @@ export function controlStillAllowed(ws: WebSocket): boolean {
  * stops them there.
  */
 export function controlFence(ws: WebSocket): () => void {
-  return () => { if (!controlStillAllowed(ws)) throw new Error('authorization_revoked'); };
+  return () => { if (!controlStillAllowed(ws)) throw new ControlRevokedError(); };
 }
 
 export function deviceOf(ws: WebSocket): ShellDevice | null {

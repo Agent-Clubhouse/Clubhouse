@@ -1,12 +1,14 @@
 /** Layout pieces shared by the New agent page and its managed steps (#2031, #2893). */
 import { TabList } from '../../components/TabList';
+import { textRole } from '../../components/typography';
 
 export { tabPanelProps } from '../../components/TabList';
 
 export const IS_MAC = typeof window !== 'undefined' && window.clubhouse?.platform === 'darwin';
 
 export const inputClass = 'h-7 px-2 rounded-md border border-surface-1 bg-ctp-crust text-[13px] text-ctp-text placeholder:text-ctp-placeholder focus-ring';
-export const selectClass = `${inputClass} cursor-pointer`;
+/** A picker is a control to press, so its border is stronger than a text field's. */
+export const selectClass = `h-7 px-2 rounded-md border border-ctp-overlay1 bg-ctp-crust ${textRole.label} cursor-pointer focus-ring disabled:opacity-50 disabled:cursor-not-allowed`;
 export const mono = 'font-mono text-xs';
 /** The quiet text link in a footer's left corner ("Copy another agent…", "Back"). */
 export const footerLinkClass = 'text-xs text-ctp-subtext0 hover:text-ctp-text cursor-pointer focus-ring rounded disabled:opacity-50 disabled:cursor-not-allowed';

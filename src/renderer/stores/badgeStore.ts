@@ -130,7 +130,7 @@ export function initDockBadgeSync(): () => void {
       setDockBadge(count);
       lastSentDockCount = count;
     } catch {
-      // Preload bridge may not be available in tests
+      // telemetry-exempt: the preload bridge may be missing (tests, early start); the next change sends again
     }
   };
   const unsubBadges = useBadgeStore.subscribe(syncDockBadge);

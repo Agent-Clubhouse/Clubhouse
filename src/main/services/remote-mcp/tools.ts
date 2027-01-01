@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import { isRecord } from '../../../shared/records';
 import type { McpToolDefinition, McpToolResult } from '../clubhouse-mcp/types';
 import type { RemoteTool } from './mcp-client';
+import { scrubData } from './redact';
 import type { RemoteMcpEntry } from './store';
 import { REMOTE_TOOL_PREFIX } from './tool-source';
 
@@ -49,14 +50,16 @@ export function toolDefinition({ name, entry, tool }: NamedRemoteTool): McpToolD
 
 /** A service's answer in the content kinds the bridge carries. Anything else becomes its JSON. */
 export function toolResult(result: Record<string, unknown>, scrub: (text: string) => string): McpToolResult {
+  // Before it becomes JSON, which would escape a token inside a text that is JSON itself once more. Then again as a whole.
+  const json = (value: unknown): string => scrub(JSON.stringify(scrubData(value, scrub)));
   const content: McpToolResult['content'] = [];
   for (const part of Array.isArray(result.content) ? result.content : []) {
     if (!isRecord(part)) continue;
     if (part.type === 'text' && typeof part.text === 'string') content.push({ type: 'text', text: scrub(part.text) });
-    else if (part.type === 'image' && typeof part.data === 'string' && typeof part.mimeType === 'string') content.push({ type: 'image', data: part.data, mimeType: part.mimeType });
-    else content.push({ type: 'text', text: scrub(JSON.stringify(part)) });
+    else if (part.type === 'image' && typeof part.data === 'string' && typeof part.mimeType === 'string') content.push({ type: 'image', data: scrub(part.data), mimeType: scrub(part.mimeType) });
+    else content.push({ type: 'text', text: json(part) });
   }
-  if (!content.length && result.structuredContent !== undefined) content.push({ type: 'text', text: scrub(JSON.stringify(result.structuredContent)) });
+  if (!content.length && result.structuredContent !== undefined) content.push({ type: 'text', text: json(result.structuredContent) });
   if (!content.length) content.push({ type: 'text', text: 'The service answered with nothing.' });
   return { content, ...(result.isError === true && { isError: true }) };
 }

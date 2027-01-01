@@ -64,6 +64,10 @@ describe('starting membership controls', () => {
     await chooseProject();
     expect(screen.getByLabelText('Start with every agent in Atlas')).toBeChecked();
     expect(screen.getByLabelText('Include linked computers')).toBeChecked();
+    // The member list sits under the Create button, unbulleted and with its own scroll.
+    const members = screen.getByRole('list', { name: 'Agents who will join' });
+    expect(members).toHaveClass('list-none', 'max-h-40', 'overflow-y-auto');
+    expect(screen.getByRole('button', { name: 'Create group project' }).compareDocumentPosition(members) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(screen.getByLabelText('Bea (Atlas on Laptop)'));
     expect(screen.getByText('1 agent will join now.')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('New group project name'), { target: { value: 'Group' } });

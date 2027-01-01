@@ -138,6 +138,7 @@ describe('dispatcherCapabilities: built from the real grants (#3048)', () => {
     // Deleting agents (#3182) asks first by default, while controller helpers default to Allow (#4749).
     const agents = dispatcherCapabilities(DISPATCHER).find((g) => g.id === 'agents')!;
     expect(agents.lines.find((l) => l.actions.includes('agent.dispose') && l.asks)).toMatchObject({ text: 'Delete any agent, after asking you', asks: true });
+    expect(agents.lines.find((l) => l.actions.includes('remote_mcp.manage'))).toMatchObject({ text: 'Set up remote MCP servers for any agent on this computer, after asking you', asks: true });
     expect(agents.lines.find((l) => l.actions.includes('agent.dispose') && !l.asks)).toMatchObject({ text: 'Message, wake, put to sleep or delete my helpers', asks: false });
   });
 

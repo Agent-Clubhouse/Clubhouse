@@ -117,13 +117,13 @@ it('binds a real preparation, accepts locally and automatically wakes the sleepi
     expect(fs.readdirSync(path.join(state.dir, 'handoff-data', 'prepared'))).toEqual([]);
     expect(fs.readdirSync(path.join(state.dir, 'handoff-data', 'received'))).toEqual([]);
   }, { timeout: 15_000 }); // Cleanup of the prepared and received folders trails the apply; the default 1s missed it on Windows.
-}, 30_000);
+}, 30_000); // real Git preparation, transfer and worktree apply before the wake; the cleanup wait alone allows 15s
 it('lets the addressed Dispatcher select the agent in a matching registered project', async () => {
   const prepared = standardPrepared(); const host = handoffHost(); await host.ready;
   const offered = await host.coordinator.offer({ to: { machine: state.machine, via: 'dispatcher' }, task: { title: 'Continue', brief: 'Finish' }, mode: 'worktree', manifest: prepared.summary }, localHandoffAgent('sender'));
   expect(await defaultHandoffReceivingAgent('dispatcher', offered.id)).toEqual(localHandoffAgent('receiver'));
   expect(state.wake).not.toHaveBeenCalled();
-}, 30_000);
+}, 30_000); // copies the prepared Git snapshot and starts the real handoff host before the offer
 
 async function dispatched() {
   const prepared = standardPrepared(); const host = handoffHost(); await host.ready;
@@ -144,32 +144,32 @@ it.each(['target-off', 'target-ask', 'wake-off', 'wake-ask', 'message-ask', 'dis
   expect(f.host.store.get(f.offered.id)?.acceptance).toBeUndefined();
   expect(() => f.host.coordinator.service.get(f.offered.id, localHandoffAgent('receiver'))).toThrow('unavailable');
   expect(f.host.store.get(f.offered.id)?.checkpoint).toBeUndefined(); expect(state.wake).not.toHaveBeenCalled(); expect(briefDelivered()).toBe(false);
-}, 30_000);
+}, 30_000); // each case copies the prepared Git snapshot and starts the real handoff host before the refusal
 it('rechecks target acceptance rights after verification and before applying', async () => {
   const f = await dispatched(); const advance = f.host.coordinator.advance.bind(f.host.coordinator);
   vi.spyOn(f.host.coordinator, 'advance').mockImplementation(async (...args) => { const record = await advance(...args); if (record.state === 'verifying') state.targetMode = 'off'; return record; });
   await f.accept(); await vi.waitFor(() => expect(f.host.store.get(f.offered.id)?.state).toBe('failed'), { timeout: 15_000 });
   expect(f.host.store.get(f.offered.id)?.checkpoint).toBeUndefined(); expect(state.wake).not.toHaveBeenCalled(); expect(briefDelivered()).toBe(false);
-}, 30_000);
+}, 30_000); // real host verifies the prepared snapshot before the revoked target fails it; the wait allows 15s
 // Real Git/checkpoint work precedes the revocation lookup on loaded Windows runners.
 it.each(['target', 'connection', 'wake'])('rechecks revoked %s rights after real wake configuration lookup, before spawning', async (right) => {
   const f = await dispatched();
   state.onLocate = () => { if (right === 'target') state.targetMode = 'off'; if (right === 'connection') state.dispatcherConnected = false; if (right === 'wake') state.wakeMode = 'off'; };
   await f.accept(); await vi.waitFor(() => expect(f.host.store.get(f.offered.id)?.state).toBe('failed'), { timeout: 30_000 });
   expect(f.host.store.get(f.offered.id)?.checkpoint).toBeDefined(); expect(state.wake).not.toHaveBeenCalled(); expect(briefDelivered()).toBe(false);
-}, 60_000);
+}, 60_000); // real Git checkpoint and worktree precede the wake lookup; the failed-state wait alone allows 30s
 it.each(['target', 'message'])('rechecks %s rights after wake preparation and never delivers the brief after revocation', async (right) => {
   const f = await dispatched(); state.wake.mockImplementation(async () => { state.asleep = false; if (right === 'target') state.targetMode = 'off'; else state.messageMode = 'off'; });
   await f.accept(); await vi.waitFor(() => expect(f.host.store.get(f.offered.id)?.state).toBe('failed'), { timeout: 15_000 });
   expect(state.wake).toHaveBeenCalledTimes(1); expect(briefDelivered()).toBe(false);
-}, 30_000);
+}, 30_000); // real verify, Git apply and wake preparation before the revocation fails it; the wait allows 15s
 it('allows Dispatcher-selected targets only with their own acceptance and the Dispatcher wake/message grants', async () => {
   const f = await dispatched(); await f.accept();
   // A real apply runs Git in a fresh worktree; 'applying' always ends in 'applied' or 'failed' (the worker's
   // attempt deadline fails it), so wait for the terminal state as long as the sibling live-binding test does.
   await vi.waitFor(() => expect(f.host.store.get(f.offered.id)?.state).toBe('applied'), { timeout: 30_000 });
   expect(state.wake).toHaveBeenCalledTimes(1); expect(briefDelivered()).toBe(true);
-}, 60_000);
+}, 60_000); // full real Git apply in a fresh worktree; the applied-state wait alone allows 30s
 
 it.each(['absent', 'empty', 'fallback-absent', 'fallback-empty', 'fallback-message-off', 'fallback-wake-disabled'])('refuses a canonical local switch that is %s before acceptance', async (kind) => {
   const f = await dispatched();
@@ -180,14 +180,14 @@ it.each(['absent', 'empty', 'fallback-absent', 'fallback-empty', 'fallback-messa
   if (kind === 'fallback-wake-disabled') { state.bindingEnabled = ['wake_agent']; state.bindingDisabled = ['wake_agent']; }
   await expect(f.accept()).rejects.toThrow('not authorized');
   expect(f.host.store.get(f.offered.id)?.acceptance).toBeUndefined(); expect(state.wake).not.toHaveBeenCalled(); expect(briefDelivered()).toBe(false);
-}, 30_000);
+}, 30_000); // each case copies the prepared Git snapshot and starts the real handoff host before the refused acceptance
 // A full real apply (checkpoint, worktree, wake, delivery), like the revoked-rights sibling above:
 // on loaded hosted Windows it ran past 30s, so it gets that sibling's budget (#4086).
 it('uses the live binding starting switches when no direction is saved', async () => {
   const f = await dispatched(); state.savedDirection = false;
   await f.accept(); await vi.waitFor(() => expect(f.host.store.get(f.offered.id)?.state).toBe('applied'), { timeout: 30_000 });
   expect(briefDelivered()).toBe(true);
-}, 60_000);
+}, 60_000); // full real apply (checkpoint, worktree, wake, delivery) ran past 30s on loaded Windows (#4086)
 it.each(['message-switch', 'wake-switch', 'target-grant'])('rejects %s revoked during the final asynchronous Dispatcher grant lookup', async (right) => {
   const f = await dispatched();
   state.wake.mockImplementation(async () => {
@@ -204,7 +204,7 @@ it.each(['message-switch', 'wake-switch', 'target-grant'])('rejects %s revoked d
   });
   await f.accept(); await vi.waitFor(() => expect(f.host.store.get(f.offered.id)?.state).toBe('failed'), { timeout: 15_000 });
   expect(state.wake).toHaveBeenCalledTimes(1); expect(briefDelivered()).toBe(false);
-}, 30_000);
+}, 30_000); // real verify and Git apply through the wake before the final grant lookup fails it; the wait allows 15s
 
 // Real host + real preparation/snapshot/descriptors; only the saved grant
 // fixture is controlled. Revoke-and-restore must invalidate the old lease.
@@ -246,7 +246,7 @@ it.each(['grant-generation', 'agent-policy-generation', 'orchestration-off', 'or
     expect((await pending) instanceof Error).toBe(true); expect(read).not.toHaveBeenCalled();
     statSpy.mockRestore(); read.mockRestore();
   } finally { openSpy.mockRestore(); }
-}, 30_000);
+}, 30_000); // each case starts the real host and reads a real prepared descriptor twice around a held stat
 
 it('P6 accepted handoff synchronizes during a real manifest stat, transfers a selected ignored file over 512 KiB, and publishes before wake', async () => {
   const { HandoffService } = await import('./handoff-service');
@@ -322,7 +322,7 @@ it('P6 accepted handoff synchronizes during a real manifest stat, transfers a se
     });
     expect(reads).toEqual([0, 256 * 1024, 512 * 1024]); expect(wake).toHaveBeenCalledOnce();
   } finally { release(); statSpy.mockRestore(); receive.mockRestore(); await worker.stop(); }
-}, 30_000);
+}, 30_000); // real Git preparation with a 600 KiB ignored file, three chunked transfers and a worktree apply
 
 
 it.each(['unchanged', 'metadata', 'unrelated_agent', 'other_target', 'membership', 'permissions', 'membership_restored', 'permissions_restored', 'tool_grants', 'tool_grants_restored'] as const)('P6 binding authority %s during a real descriptor stat', async (change) => {
@@ -377,4 +377,4 @@ it.each(['unchanged', 'metadata', 'unrelated_agent', 'other_target', 'membership
       expect(read).toHaveBeenCalledOnce();
     }
   } finally { release(); await pending; openSpy.mockRestore(); vi.restoreAllMocks(); }
-}, 30_000);
+}, 30_000); // each case starts the real host and reads a real prepared descriptor around a held stat

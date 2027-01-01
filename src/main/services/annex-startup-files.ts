@@ -20,7 +20,7 @@ export async function readStartupFile(name: StartupFile, maxBytes: number): Prom
         if (!read.bytesRead) return null;
         offset += read.bytesRead;
       }
-      const current = () => { try { const now = fs.statSync(file, { bigint: true }); return now.isFile() && stamp(now) === stamp(before); } catch { return false; } };
+      const current = () => { try { const now = fs.statSync(file, { bigint: true }); return now.isFile() && stamp(now) === stamp(before); } catch { /* telemetry-exempt: a file that can't be read again is no longer the same file. */ return false; } };
       if (!current() || stamp(await handle.stat({ bigint: true })) !== stamp(before)) return null;
       return { value: JSON.parse(bytes.toString('utf8')), current };
     } finally { await handle.close(); }

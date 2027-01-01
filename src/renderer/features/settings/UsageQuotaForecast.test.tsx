@@ -20,5 +20,6 @@ it('shows pacing and hints for the shown providers only, in a readable color', a
   expect(screen.getByText(/2% left at reset/)).toHaveClass('text-ctp-subtext1');
   expect(screen.getByText(/Review Auto preferences for Claude Code/)).toBeVisible();
   expect(screen.queryByText(/Codex/)).toBeNull();
+  expect(screen.getByText('Weekly reset pacing and forecast')).toBeVisible();
   expect(usageLedger).toHaveBeenCalledWith({ operation: 'read', query: { timeframe: 'today' } });
 });

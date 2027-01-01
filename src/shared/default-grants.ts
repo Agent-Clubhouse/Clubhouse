@@ -136,6 +136,8 @@ export function defaultGrants(facts: GrantCallerFacts): Grant[] {
     every('action.write', SELF), every('action.run', SELF),
   ];
   if (!facts.orchestrates && !facts.dispatcher) out.push(every('connection.manage', SELF, 'ask'));
+  // Its own remote MCP servers only. The Dispatcher has its own rows below.
+  if (!facts.dispatcher) out.push(every('remote_mcp.manage', SELF, 'ask'));
   if (facts.dispatcher || facts.dispatcherConnected) out.push(structural('agent.message', { kind: 'remote_dispatcher' }));
   // Agreements retain their normal Ask first flow, including the Dispatcher.
   if (facts.dispatcher || facts.dispatcherConnected) out.push(structural('handoff.offer', { kind: 'remote_dispatcher' }, 'ask'));
@@ -182,6 +184,8 @@ export function defaultGrants(facts: GrantCallerFacts): Grant[] {
       // Reaching an agent for the first time needs the person's approval (#3467).
       structural('connection.manage', ANY, 'ask'),
       structural('agent.configure', ANY, 'ask'),
+      // Its own remote MCP servers, and those of any agent on this computer.
+      structural('remote_mcp.manage', SELF, 'ask'), structural('remote_mcp.manage', ANY, 'ask'),
       structural('agent.watch', APP),
       // Admin of any group project, asking first each time (#3360).
       structural('group_project.admin', ANY, 'ask'),
@@ -190,6 +194,8 @@ export function defaultGrants(facts: GrantCallerFacts): Grant[] {
       structural('annex.read', APP),
       structural('device.read', APP), structural('device.manage', APP, 'ask'),
       structural('app.update', APP, 'ask'),
+      // Restarting itself (restart_dispatcher) asks first.
+      structural('dispatcher.restart', APP, 'ask'),
     );
   }
   return out;

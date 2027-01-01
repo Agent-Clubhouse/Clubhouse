@@ -90,7 +90,7 @@ async function knownPluginIds(): Promise<string[]> {
 export function withoutLegacyServers(current: ProjectAgentDefaults, pluginId: string, knownIds: string[], keep: Set<string>): ProjectAgentDefaults | null {
   if (!current.mcpJson) return null;
   let config: Record<string, unknown>;
-  try { config = JSON.parse(current.mcpJson) as Record<string, unknown>; } catch { return null; } // telemetry-exempt: invalid JSON is left as it is
+  try { config = JSON.parse(current.mcpJson) as Record<string, unknown>; } catch { return null; /* telemetry-exempt: invalid JSON is left as it is */ }
   const servers = (config.mcpServers ?? {}) as Record<string, unknown>;
   const ids = new Set([...knownIds, pluginId]);
   const prefix = pluginMcpPrefix(pluginId);

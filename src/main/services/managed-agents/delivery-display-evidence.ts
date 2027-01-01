@@ -1,5 +1,6 @@
 /** Selected delivery metadata only. Receipts never retain running snapshots or payload/config objects. */
 import { createHash } from 'crypto';
+import { DisplayReadError } from '../display-read-error';
 import type { DisplayReceipt } from '../display-settings';
 import type { ManagedMcpProblem } from '../../../shared/managed-agents-types';
 import type { DeliveryRecord } from './delivery';
@@ -13,7 +14,7 @@ function identity(value: object | undefined): object | undefined {
   return token;
 }
 const text = (value: unknown, nullable = false): boolean => typeof value === 'string' && value.length <= 2048 || nullable && value === null;
-function limited(): never { throw new Error('Managed display delivery metadata exceeds the read limit.'); }
+function limited(): never { throw new DisplayReadError('limit', 'Managed display delivery metadata exceeds the read limit.'); }
 function invalid(): never { throw new Error('Managed display delivery metadata is unreadable.'); }
 
 function selected(agentId: string, running: boolean) {

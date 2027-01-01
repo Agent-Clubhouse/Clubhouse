@@ -16,8 +16,6 @@ vi.mock('./browser-file-access', () => ({
 import { net, session } from 'electron';
 import { isBrowserFileAccessAllowed } from './browser-file-access';
 import { appLog } from './services/log-service';
-import * as fs from 'fs';
-import * as path from 'path';
 import { _resetBrowserSessionGuardForTesting, handleBrowserFileRequest, installBrowserSessionGuard } from './browser-session-guard';
 
 describe('Browser session file:// gate (#3869)', () => {
@@ -54,15 +52,7 @@ describe('Browser session file:// gate (#3869)', () => {
     expect(setUserAgent).toHaveBeenCalledTimes(1);
   });
 
-  it('is installed on app ready before the first window, so before any Browser webview can attach', () => {
-    const source = fs.readFileSync(path.join(__dirname, 'index.ts'), 'utf8');
-    const ready = source.indexOf("app.on('ready'");
-    const install = source.indexOf('installBrowserSessionGuard();', ready);
-    const firstWindow = source.indexOf('createWindow();', ready);
-    expect(ready).toBeGreaterThan(-1);
-    expect(install).toBeGreaterThan(ready);
-    expect(firstWindow).toBeGreaterThan(install);
-  });
+  // Installed on app ready before the first window: the composition-root guard in startup-order.test.ts.
 
   // Chromium lowercases the scheme before a handler sees it, and file://localhost
   // and file://host forms are still the file scheme, so they reach this handler too.

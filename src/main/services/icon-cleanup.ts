@@ -25,7 +25,7 @@ function references(files: readonly IconReferenceFile[]): Set<string> | undefine
       }
     }
     return result;
-  } catch { return undefined; } // Unreadable references never authorize deletion.
+  } catch { /* telemetry-exempt: unreadable references never authorize deletion */ return undefined; }
 }
 const same = (a: fs.BigIntStats, b: fs.BigIntStats) => a.dev === b.dev && a.ino === b.ino && a.mode === b.mode
   && a.nlink === b.nlink && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
@@ -42,7 +42,7 @@ export function captureIconCleanup(directory: string, id: string, files: readonl
     try {
       const stat = fs.lstatSync(file, { bigint: true });
       if (stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1n) candidates.push({ file, name, stat });
-    } catch { /* Missing/unknown old images are never cleanup authority. */ }
+    } catch { /* telemetry-exempt: missing/unknown old images are never cleanup authority. */ }
   }
   if (!candidates.length) return undefined;
   return async () => {
@@ -58,7 +58,7 @@ export function captureIconCleanup(directory: string, id: string, files: readonl
         assertRemoteManagementAuthority();
         if (!settled()) continue;
         await fsp.unlink(candidate.file);
-      } catch { /* A completed metadata commit stays true; uncertain cleanup retains the image. */ }
+      } catch { /* telemetry-exempt: a completed metadata commit stays true; uncertain cleanup retains the image. */ }
     }
   };
 }
