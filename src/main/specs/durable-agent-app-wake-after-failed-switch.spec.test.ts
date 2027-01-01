@@ -246,6 +246,18 @@ afterEach(() => {
   fs.rmSync(project, { recursive: true, force: true });
 });
 
+const unknownOutcome = () => Object.assign(new Error('Restart interrupted the first prompt.'), { code: 'chat_input_outcome_unknown' });
+
+/** The first prompt may have been accepted, so the next wake must not send the queued messages again. */
+async function expectNoResendAfterUnknownOutcome(record: Partial<DurableAgentConfig> = {}): Promise<void> {
+  await failedSwitch(record);
+  host.chat.mockRejectedValueOnce(unknownOutcome());
+  await expect(wakeFromApp()).rejects.toMatchObject({ code: 'chat_input_outcome_unknown' });
+  expect(await queue()).toEqual([]);
+  await wakeFromApp();
+  expect(delivered()).toHaveLength(1);
+}
+
 const scenarios: Record<string, () => Promise<void>> = {
   'Waking from the app after a failed switch delivers the saved context and queue': async () => {
     await failedSwitch();
@@ -302,6 +314,29 @@ const scenarios: Record<string, () => Promise<void>> = {
     await restartApp();
     expect((await saved()).providerMove?.bootstrapPending).toBe(false);
     expect(await queue()).toEqual([]);
+  },
+  'An unknown delivery outcome does not send the queued messages again': async () => {
+    await expectNoResendAfterUnknownOutcome();
+  },
+  'An unknown delivery outcome on a quota handoff does not send the queued messages again': async () => {
+    await expectNoResendAfterUnknownOutcome({ orchestrator: codex, providerMove: { ...move, reason: 'quota_failover_action' } });
+  },
+  'A queue that cannot be cleared after an unknown outcome is reported': async () => {
+    await failedSwitch();
+    const { bootstrap } = await modules();
+    vi.spyOn(bootstrap, 'removePreservedQueueMessages').mockRejectedValueOnce(new Error('disk full'));
+    host.chat.mockRejectedValueOnce(unknownOutcome());
+    await expect(wakeFromApp()).rejects.toMatchObject({
+      code: 'chat_input_outcome_unknown', preservedQueueRemovalFailed: true, message: expect.stringContaining('do not wake this agent again'),
+    });
+    expect(await queue()).toEqual([queued]);
+  },
+  'A damaged pending record does not block waking': async () => {
+    await failedSwitch({ providerMove: { ...move, reason: 7 as unknown as string } });
+    await wakeFromApp();
+    expect(host.chat).toHaveBeenCalledTimes(1);
+    expect(delivered()).toHaveLength(0);
+    expect(await queue()).toEqual([queued]);
   },
   'A quota handoff is delivered as before': async () => {
     const quota = { ...move, reason: 'quota_failover_action' };

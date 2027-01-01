@@ -69,6 +69,7 @@ import { syncOrchestrationGate } from './orchestration-policy';
 import * as orchestratorSettings from './orchestrator-settings';
 import { getProviderRecovery, noteProviderRecovery } from './provider-recovery';
 import * as ptyManager from './pty-manager';
+import { trackSessionCapture } from './session-capture-barrier';
 import { noteQuickAgentRuntime, type QuickAgentRun } from './quick-agent-events';
 import { outsideRemoteManagementCall } from './remote-management-authority';
 import { cleanupStaleJsonInTomlConfigs, stripLegacyClubhouseBridgeToml } from './toml-config-cleanup';
@@ -158,6 +159,7 @@ export class AgentLaunch {
       if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') {
         await this.settleHelperWake('cancelled', err);
         if (this.chatStartRuntime && getAgentRuntime(this.params.agentId) === this.chatStartRuntime && !this.chatStartRuntime.isRunning()) untrackAgent(this.params.agentId);
+        await this.dropAttemptedQueue(err);
         throw err;
       }
       await this.settleHelperWake('spawn_failed', err);
@@ -178,7 +180,7 @@ export class AgentLaunch {
     const { providerMoveBootstrapHandled, autoFailoverSwitch, strictResume, mission, missionRouted } = this.params;
     if (providerMoveBootstrapHandled || autoFailoverSwitch || strictResume || !move?.bootstrapPending) return;
     const quotaMove = move.reason === QUOTA_FAILOVER_REASON && move.targetProvider === this.firstConfig?.orchestrator;
-    if (!quotaMove && !move.reason?.startsWith('auto_failover:')) return;
+    if (!quotaMove && !(typeof move.reason === 'string' && move.reason.startsWith('auto_failover:'))) return;
     const { buildProviderMoveBootstrap, readPreservedQueue } = await import('./provider-move-bootstrap');
     const bootstrap = await buildProviderMoveBootstrap(this.params.agentId, move, await readPreservedQueue(this.params.agentId));
     this.moveWake = { move, deliveredIds: bootstrap.deliveredQueuedIds };
@@ -204,6 +206,23 @@ export class AgentLaunch {
     } catch (err) {
       // telemetry-exempt: the running agent already received the handoff; log failed bookkeeping.
       logFailure('core:agent', 'Could not record completion of the provider handoff', err, { agentId });
+    }
+  }
+
+  /** The first prompt may have been accepted, so the queued messages it carried are never sent again. */
+  private async dropAttemptedQueue(cause: unknown): Promise<void> {
+    if (!this.moveWake?.deliveredIds.length) return;
+    const { agentId } = this.params;
+    const { removePreservedQueueMessages } = await import('./provider-move-bootstrap');
+    const removal = removePreservedQueueMessages(agentId, this.moveWake.deliveredIds);
+    // Quit waits for this write, so a later wake cannot replay the messages.
+    trackSessionCapture(agentId, removal.then(() => {}));
+    try {
+      await removal;
+    } catch (error) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      throw Object.assign(new Error(`${message} The saved queue could not be updated; do not wake this agent again until the storage error is fixed.`),
+        { code: 'chat_input_outcome_unknown', preservedQueueRemovalFailed: true, cause: error });
     }
   }
 

@@ -38,6 +38,29 @@ Feature: Waking from the app after a failed automatic switch
     Then the saved work is delivered
     And the handoff is still finished after another restart
 
+  Scenario: An unknown delivery outcome does not send the queued messages again
+    Given a failed automatic switch left a saved queue and a pending handoff
+    When a wake from the app cannot tell whether its first prompt was accepted
+    Then the attempted messages are removed from the saved queue
+    And the next wake does not send them again
+
+  Scenario: An unknown delivery outcome on a quota handoff does not send the queued messages again
+    Given a quota Action left a saved queue and a pending handoff
+    When a wake from the app cannot tell whether its first prompt was accepted
+    Then the attempted messages are removed from the saved queue
+    And the next wake does not send them again
+
+  Scenario: A queue that cannot be cleared after an unknown outcome is reported
+    Given a wake from the app cannot tell whether its first prompt was accepted
+    When the saved queue cannot be updated
+    Then the error says not to wake the agent again until storage is fixed
+
+  Scenario: A damaged pending record does not block waking
+    Given a saved pending handoff whose reason is not text
+    When the agent is woken from the app
+    Then it starts without replaying the handoff
+    And the saved queue is kept
+
   Scenario: A quota handoff is delivered as before
     Given a quota Action left a saved queue and a pending handoff
     When the agent is woken from the app
