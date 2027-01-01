@@ -424,7 +424,7 @@ describe('annex-tls', () => {
         expect(await get(server.port, options)).toEqual({ status: 200 });
         expect(server.requests).toEqual(['POST /api/v1/status']);
       } finally { await server.close(); }
-    }, 30_000);
+    }, 30_000); // synchronous RSA-2048 key generation for the satellite certificate, then a pinned HTTPS request to a loopback server
 
     describe.each(['rsa', 'ecdsa'] as const)('with an %s server', (serverKind) => {
       it.each(['rsa', 'ecdsa'] as const)('pins, identifies and resumes an %s client over TLS 1.3', async (clientKind) => {
@@ -489,7 +489,7 @@ describe('annex-tls', () => {
         expect(result.code).toBeTruthy();
         expect(server.requests).toEqual([]);
       } finally { await server.close(); }
-    }, 30_000);
+    }, 30_000); // two synchronous RSA-2048 key generations (satellite and same-name impostor), then a refused loopback HTTPS handshake
 
     it('refuses the right key behind a different certificate', async () => {
       const pinnedCert = certificateFor('satellite');
@@ -500,7 +500,7 @@ describe('annex-tls', () => {
           .toThrow(expect.objectContaining({ code: PIN_MISMATCH_CODE }));
         expect(server.requests).toEqual([]);
       } finally { await server.close(); }
-    }, 30_000);
+    }, 30_000); // synchronous RSA-2048 key generation for the pinned certificate, and a loopback HTTPS server
 
     it("enforces the satellite certificate's end date, so an expired one needs pairing again", async () => {
       const expired = certificateFor('satellite', { notBefore: new Date(Date.now() - 2 * 86_400_000), notAfter: new Date(Date.now() - 86_400_000) });
@@ -510,7 +510,7 @@ describe('annex-tls', () => {
         expect(await get(server.port, options)).toEqual({ code: 'CERT_HAS_EXPIRED' });
         expect(server.requests).toEqual([]);
       } finally { await server.close(); }
-    }, 30_000);
+    }, 30_000); // synchronous RSA-2048 key generation for the expired certificate, then a refused loopback HTTPS handshake
 
     describe('checking a saved route (#3608)', () => {
       /** A TLS server that records every byte of application data it receives after the handshake. */
@@ -565,7 +565,7 @@ describe('annex-tls', () => {
           await server.closed;
           expect(Buffer.concat(server.received).length).toBe(0);
         } finally { await server.close(); }
-      }, 30_000);
+      }, 30_000); // synchronous RSA-2048 key generation, then a real pinned TLS handshake against a loopback server
 
       it('rejects another certificate during the handshake, before any application data', async () => {
         const pinned = getOrCreateCert(makeTestIdentity());
@@ -576,7 +576,7 @@ describe('annex-tls', () => {
           await server.closed;
           expect(Buffer.concat(server.received).length).toBe(0);
         } finally { await server.close(); }
-      }, 30_000);
+      }, 30_000); // two synchronous RSA-2048 key generations (pinned and impostor), then a refused loopback TLS handshake
 
       it('gives up after its time limit on an address that never completes a handshake', async () => {
         const held: net.Socket[] = [];
@@ -590,7 +590,7 @@ describe('annex-tls', () => {
             .rejects.toMatchObject({ code: 'ETIMEDOUT' });
           expect(Date.now() - started).toBeLessThan(5_000);
         } finally { held.forEach((socket) => socket.destroy()); await new Promise<void>((r) => silent.close(() => r())); }
-      }, 30_000);
+      }, 30_000); // synchronous RSA-2048 key generation, then a real handshake time limit against a silent loopback socket
 
       it('works through a byte-transparent forward, fails while it is down, and works again when it is back', async () => {
         const satellite = getOrCreateCert(makeTestIdentity());
@@ -606,7 +606,7 @@ describe('annex-tls', () => {
           await expect(verifyPinnedEndpoint('127.0.0.1', port, pinnedFor(satellite.certPem), 5_000)).resolves.toBeUndefined();
           expect(Buffer.concat(server.received).length).toBe(0);
         } finally { await fwd.close(); await server.close(); }
-      }, 30_000);
+      }, 30_000); // synchronous RSA-2048 key generation, then three loopback TLS handshakes through a TCP forward that is closed and reopened
     });
 
     it('reads a server certificate for comparison without sending a request', async () => {
@@ -618,7 +618,7 @@ describe('annex-tls', () => {
         expect(sameCertificateFingerprint(certificateFingerprint(probed.certPem), probed.fingerprint)).toBe(true);
         expect(server.requests).toEqual([]);
       } finally { await server.close(); }
-    }, 30_000);
+    }, 30_000); // synchronous RSA-2048 key generation, then a loopback TLS handshake to read the server certificate
   });
 
   describe('certificate binding', () => {

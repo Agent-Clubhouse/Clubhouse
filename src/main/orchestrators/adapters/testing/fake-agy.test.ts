@@ -63,7 +63,7 @@ describe('fake agy helper', () => {
     const shell = process.platform === 'win32';
     expect((await run(shim, ['--version'], { shell })).stdout).toBe('1.5.99\n');
     expect((await run(shim, ['models'], { shell })).stdout).toBe('m-1   Model One\n');
-  }, 20_000);
+  }, 20_000); // spawns the fake agy shim as a real Node child twice (through cmd.exe on Windows)
 
   it('builds the CLUBHOUSE_TEST_CLI_BINARIES entry, keeping other providers', () => {
     expect(JSON.parse(fakeAgyTestBinaries('/x/agy', JSON.stringify({ 'claude-code': '/x/claude' })))).toEqual({ 'claude-code': '/x/claude', 'antigravity-cli': '/x/agy' });
@@ -77,19 +77,19 @@ describe('fake agy helper', () => {
     const report = await agy.readReport('headless');
     expect(report).toMatchObject({ personality: 'headless', source: 'document-derived', argv: ['-p', 'hi'] });
     expect(fs.existsSync(`${agy.reportPath}.version.json`)).toBe(false);
-  }, 20_000);
+  }, 20_000); // spawns the fake agy shim as a real Node child twice (through cmd.exe on Windows)
 });
 
 describe('neutral ACP driver against the fake agy', () => {
   it('probes the handshake and reads the version from agentInfo', async () => {
     const { shim } = await fake({ version: '1.5.12' });
     expect(await driver.probe(shim)).toMatchObject({ handshakeOk: true, cliVersion: '1.5.12' });
-  }, 20_000);
+  }, 20_000); // spawns the fake agy as a real child for an ACP handshake over stdio
 
   it('refuses an agent that answers with another protocol version', async () => {
     const { shim } = await fake({ acp: { protocolVersion: 2 } });
     expect(await driver.probe(shim)).toMatchObject({ handshakeOk: false });
-  }, 20_000);
+  }, 20_000); // spawns the fake agy as a real child for an ACP handshake over stdio
 
   it('runs a turn, and sends Clubhouse as clientInfo', async () => {
     const { agy, shim } = await fake();
@@ -100,7 +100,7 @@ describe('neutral ACP driver against the fake agy', () => {
     expect(drafts.filter((d) => d.type === 'agent_message_chunk').map((d) => (d.data as { text: string }).text).join('')).toBe('hello');
     const report = await agy.readReport('acp');
     expect(report.acp?.initialized?.clientInfo).toMatchObject({ name: 'clubhouse' });
-  }, 20_000);
+  }, 20_000); // spawns the fake agy as a real ACP child and runs a turn, each event wait allowed up to 10 s
 
   it('a permission request is answered through the driver', async () => {
     const { shim } = await fake();
@@ -110,7 +110,7 @@ describe('neutral ACP driver against the fake agy', () => {
     await session.respondPermission((request.data as { requestId: string }).requestId, 'allow');
     expect((await until('turn_ended'))[0].data).toMatchObject({ stopReason: 'end_turn' });
     expect(drafts.some((d) => d.type === 'tool_call_update')).toBe(true);
-  }, 20_000);
+  }, 20_000); // spawns the fake agy as a real ACP child and runs a permission round trip, each event wait allowed up to 10 s
 
   it('interrupt cancels a held turn: the agent answers cancelled', async () => {
     const { agy, shim } = await fake();
@@ -120,7 +120,7 @@ describe('neutral ACP driver against the fake agy', () => {
     await session.interrupt();
     expect((await until('turn_ended'))[0].data).toMatchObject({ stopReason: 'cancelled' });
     expect((await agy.readReport('acp')).acp?.cancels).toBe(1);
-  }, 20_000);
+  }, 20_000); // spawns the fake agy as a real ACP child, holds a turn and cancels it, each event wait allowed up to 10 s
 
   it('resumes a stored session without replaying its history', async () => {
     const { agy, shim } = await fake();
@@ -130,11 +130,11 @@ describe('neutral ACP driver against the fake agy', () => {
     const methods = (await agy.readReport('acp')).acp?.received.map((r) => r.method);
     expect(methods).toContain('session/resume');
     expect(methods).not.toContain('session/load');
-  }, 20_000);
+  }, 20_000); // spawns the fake agy as a real ACP child and resumes a stored session over stdio
 
   it('auth required: the start fails and the driver never calls authenticate', async () => {
     const { agy, shim } = await fake({ acp: { auth: 'required' } });
     await expect(driver.start({ agentId: 'a1', provider: ANTIGRAVITY_PROVIDER_ID, cwd: process.cwd(), binaryPath: shim, level: 'ask' })).rejects.toThrow(/Authentication required/);
     expect((await agy.readReport('acp')).acp?.authenticateCalls).toBe(0);
-  }, 20_000);
+  }, 20_000); // spawns the fake agy as a real ACP child whose session start is refused
 });

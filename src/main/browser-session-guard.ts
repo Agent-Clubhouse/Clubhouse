@@ -36,6 +36,7 @@ function hostOf(url: string): string {
   try {
     return new URL(url).host;
   } catch {
+    // telemetry-exempt: an unparseable URL has no host to log.
     return '';
   }
 }
@@ -49,6 +50,7 @@ export async function handleBrowserFileRequest(request: Request, deps: BrowserFi
     try {
       return await deps.passThrough(request);
     } catch {
+      // telemetry-exempt: a missing or unreadable local file is an expected 404, not a fault.
       return new Response('This local file could not be read.', {
         status: 404,
         headers: { 'content-type': 'text/plain; charset=utf-8' },

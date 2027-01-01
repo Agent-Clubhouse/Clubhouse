@@ -20,7 +20,7 @@ export const window = {
     const projectArg = process.argv.find((a: string) => a.startsWith('--popout-project-id='));
     const titleArg = process.argv.find((a: string) => a.startsWith('--popout-title='));
     let title: string | undefined;
-    try { title = titleArg ? decodeURIComponent(titleArg.slice('--popout-title='.length)) : undefined; } catch { title = undefined; }
+    try { title = titleArg ? decodeURIComponent(titleArg.slice('--popout-title='.length)) : undefined; } catch { /* telemetry-exempt: a malformed popout title argument just leaves the window untitled. */ title = undefined; }
     return {
       type,
       agentId: agentArg?.split('=')[1],

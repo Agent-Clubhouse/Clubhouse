@@ -49,7 +49,7 @@ describe.runIf(process.platform === 'win32')('plugin process argv on real Window
     });
     expect({ stderr: result.stderr, exitCode: result.exitCode }).toEqual({ stderr: '', exitCode: 0 });
     expect(JSON.parse(result.stdout)).toEqual(hostile);
-  }, 20_000);
+  }, 20_000); // runs a real Node child on Windows, through cmd.exe and a .cmd shim in the npm case
 
   it.each(['cmd', 'bat'])('refuses a plugin %s even when allowed by its manifest', async (extension) => {
     const command = `tool.${extension}`;

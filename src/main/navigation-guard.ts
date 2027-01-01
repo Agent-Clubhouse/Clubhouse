@@ -26,11 +26,12 @@ export function documentUrl(url: string): string {
     try {
       pathname = decodeURIComponent(pathname);
     } catch {
-      // Malformed escapes: compare as spelled.
+      // telemetry-exempt: malformed escapes are compared as spelled.
     }
     pathname = pathname.replace(/^\/([A-Za-z]):/, (_m, drive: string) => `/${drive.toLowerCase()}:`);
     return `${u.protocol}//${u.host.toLowerCase()}${pathname}`;
   } catch {
+    // telemetry-exempt: fail closed; an unparseable URL matches no app page.
     return '';
   }
 }
@@ -43,6 +44,7 @@ export function isAllowedNavigation(url: string, entryUrl: string): boolean {
     target = new URL(url);
     entry = new URL(entryUrl);
   } catch {
+    // telemetry-exempt: fail closed; an unparseable URL is never an allowed navigation.
     return false;
   }
   if (entry.protocol === 'http:' || entry.protocol === 'https:') {
@@ -59,6 +61,7 @@ export function isOpenExternalAllowed(url: string): boolean {
   try {
     return OPEN_EXTERNAL_ALLOWED_PROTOCOLS.includes(new URL(url).protocol);
   } catch {
+    // telemetry-exempt: fail closed; an unparseable URL is never opened externally.
     return false;
   }
 }

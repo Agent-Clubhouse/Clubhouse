@@ -301,7 +301,7 @@ describe('telemetry egress allowlist', () => {
 
     assertOnlyConfiguredHost();
     assertNoMachineIdentifiers();
-  }, 30_000);
+  }, 30_000); // starts the real OpenTelemetry SDK and Azure exporter and flushes every signal to a loopback HTTPS server
 
   it('OTLP destination only contacts the configured endpoint, as HTTP/JSON', async () => {
     port = httpPort;
@@ -320,7 +320,7 @@ describe('telemetry egress allowlist', () => {
 
     assertOnlyConfiguredHost();
     assertNoMachineIdentifiers();
-  }, 30_000);
+  }, 30_000); // starts the real OpenTelemetry SDK and OTLP exporters and flushes every signal to a loopback HTTP server
 });
 
 describe('OTLP loopback hardening', () => {
@@ -332,7 +332,7 @@ describe('OTLP loopback hardening', () => {
     expect(received.length).toBeGreaterThan(0);
     expect(lookups).toEqual([]);
     for (const c of connects) expect(c.port).toBe(port);
-  }, 30_000);
+  }, 30_000); // starts the real OpenTelemetry SDK and OTLP exporters and flushes every signal to a loopback HTTP server
 
   it("refuses to post into Clubhouse's own loopback ports", async () => {
     const { spanExporter } = createOtlpExporters({ endpoint: `http://127.0.0.1:${httpPort}`, reservedPorts: () => [httpPort] });
