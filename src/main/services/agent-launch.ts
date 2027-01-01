@@ -25,6 +25,7 @@ import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { getShellEnvironment, waitForShellEnvironment } from '../util/shell';
 import { getDurableConfig, initializeDurableProject, updateDurableConfig } from './agent-config';
 import { broadcastAgentExit } from './agent-exit-broadcast';
+import { saveHelperGrant } from './helper-granted-level';
 import { announceAwake, assertDispatcherCanStart, capHelperLaunch, prepareMcpBridge, runtimePreference, unverifiedPolicyError } from './agent-launch-checks';
 import { agentSpawnEnv, mcpLaunchArgs, refuseAntigravityMcpCollisions, resolveCommandPrefix, wrapLaunch } from './agent-launch-command';
 import { agentRegistry, type LaunchAccess, readProjectOrchestrator, resolveOrchestrator, untrackAgent } from './agent-registry';
@@ -624,13 +625,15 @@ export class AgentLaunch {
       }
       // Never above its orchestrator's five-level level, nor what start_helper asked (#3000).
       access = lowerFiveLevel(access, capped.ceilingAccess);
-      const parentPolicy = isAgentRunning(this.durableConfig.parentAgentId) ? agentRegistry.get(this.durableConfig.parentAgentId)?.launchCap : undefined;
+      const parentPolicy = (isAgentRunning(this.durableConfig.parentAgentId) ? agentRegistry.get(this.durableConfig.parentAgentId)?.launchCap : undefined)
+        ?? capped.heldPolicy;
       try {
         this.params = { ...this.params, ...helperExecutionPolicy(this.params, parentPolicy, capped.ceilingAccess) };
         assertExecutionPolicy(this.provider.id, 'chat', this.params);
       } catch (error) {
         throw tagError(error instanceof Error ? error : new Error(String(error)), 'preflight_failed');
       }
+      if (capped.grant) await saveHelperGrant(this.params.agentId, { ...capped.grant, access });
     }
     this.params = { ...this.params, access, freeAgentMode: launch.freeAgentMode, permissionMode: launch.permissionMode };
     this.permissionMode = launch.permissionMode;

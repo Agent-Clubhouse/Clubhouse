@@ -2351,6 +2351,21 @@ describe('start_helper cli "auto" (#2671)', () => {
     } finally { agyQuota = null; }
   });
 
+  it('wake_helper keeps an Auto helper at Auto after its orchestrator is raised to Full access (#6894)', async () => {
+    setLiveAccess({ freeAgentMode: true, permissionMode: 'auto' });
+    const creation = controllableCreation();
+    await start({ task: 'Initial' });
+    creation.ready('helper_h');
+    await _settleHelperStartsForTesting();
+    // The level it was created at, as the launch saved it.
+    agents.set('helper_h', { ...agents.get('helper_h')!, access: 'auto', freeAgentMode: true });
+    running.delete('helper_h');
+    setLiveAccess({ freeAgentMode: true, permissionMode: 'skip-all' });
+    mockSpawnAgent.mockClear();
+    await callTool('orch', 'wake_helper', { helper: 'helper_h' });
+    expect(mockSpawnAgent).toHaveBeenLastCalledWith(expect.objectContaining({ access: 'auto', freeAgentMode: true, permissionMode: 'auto' }));
+  });
+
   it('reports actual launcher access in wake_helper receipt, lowers unsupported Auto on Antigravity, and refuses incompatible retained sandbox (#5260)', async () => {
     const now = Date.now();
     setLiveAccess({ freeAgentMode: true, permissionMode: 'skip-all' });

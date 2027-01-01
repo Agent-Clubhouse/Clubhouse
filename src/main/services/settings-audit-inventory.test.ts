@@ -50,6 +50,8 @@ const NOT_SETTINGS = new Set([
   // Annex Network membership state (removals, confirmations), kept by Clubhouse: not settings.
   'annex-network.json',
   'finished-quick-agents.json',
+  // The level a running orchestrator last started each helper at (#6894): a record of a launch, not a choice.
+  'helper-granted-levels.json',
   'project-state.json',
   // Pin and Mark inactive of linked copies: the shared form of project-state.json.
   'network-linked-project-state.json',

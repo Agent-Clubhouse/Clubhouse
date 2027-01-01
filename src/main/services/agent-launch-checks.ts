@@ -1,5 +1,6 @@
 /** What a start checks or prepares whichever runtime it ends in: the Dispatcher's switch, saved settings that can't be trusted, the Clubhouse MCP bridge, and a helper's access ceiling. */
 import type { AccessLevel } from '../../shared/agent-access';
+import type { ExecutionPolicy } from '../../shared/execution-policy';
 import type { AgentRuntimeMode } from '../../shared/chat';
 import { IPC } from '../../shared/ipc-channels';
 import {
@@ -11,6 +12,7 @@ import { tagError } from '../telemetry/facade';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { noteAgentAwake } from './agent-display-state';
 import { forgetLastSleepReason } from './agent-runtime/last-sleep-reason';
+import { agentRegistry } from './agent-registry';
 import { resolveLaunchRuntimePreference } from './agent-runtime/launch-runtime-preference';
 import type { SpawnAgentParams } from './agent-spawn-request';
 import { publishAppEvent } from './app-event-bus';
@@ -19,6 +21,7 @@ import { waitReady as waitMcpBridgeReady } from './clubhouse-mcp/bridge-server';
 import { isDispatcherPath } from './dispatcher/dispatcher-paths';
 import { dispatcherEnablement } from './dispatcher/dispatcher-settings';
 import { findParent } from './helper-index';
+import { type OrchestratorAtGrant, orchestratorAtGrant, stoppedOrchestratorLimits } from './helper-granted-level';
 import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { ensureMcpBridge } from './mcp-bridge-starter';
@@ -48,6 +51,14 @@ export async function prepareMcpBridge(config: DurableAgentConfig | null | undef
   await waitMcpBridgeReady().catch((err: unknown) => { throw helperMcpError(err); });
 }
 
+/** How far a helper may go on this start, and what to remember of it. */
+export interface HelperCeiling {
+  ceiling: AgentAccessLevel;
+  ceilingAccess: AccessLevel;
+  grant?: OrchestratorAtGrant;
+  heldPolicy?: ExecutionPolicy;
+}
+
 /**
  * The launch access a helper may start with: `asked` (what the caller passed,
  * or the project's free-agent setting filled in for it), lowered to its
@@ -61,11 +72,16 @@ export async function prepareMcpBridge(config: DurableAgentConfig | null | undef
  *
  * The ceiling is the orchestrator's live level, read from the orchestrator's
  * own project, which may not be the helper's (#2513). An orchestrator that
- * isn't running (or can't be found or read) counts as standard, so a helper the user wakes
- * while its orchestrator sleeps starts at standard. That is deliberate. A
- * user can raise a chat helper afterwards from the chat level menu
- * (setUserLaunchAccess); a terminal (PTY) helper has no such path and stays
- * at its cap until it is restarted.
+ * isn't running counts as the level this helper was last started at under it
+ * (#6894, helper-granted-level.ts), so a wake or resume keeps the helper's
+ * level. With no such record, or an orchestrator that can't be found or read,
+ * it counts as standard. A user can raise a chat helper afterwards from the
+ * chat level menu (setUserLaunchAccess); a terminal (PTY) helper has no such
+ * path and stays at its cap until it is restarted.
+ *
+ * `grant` is set when the orchestrator is running, for the caller to save with
+ * the level the helper starts at. `heldPolicy` is the orchestrator's sandbox
+ * and approval policy the helper starts under, running or not.
  */
 export async function capHelperLaunch(
   projectPath: string,
@@ -73,13 +89,26 @@ export async function capHelperLaunch(
   helper: DurableAgentConfig & { parentAgentId: string },
   providerId: string,
   asked: AgentLaunchAccess,
-): Promise<AgentLaunchAccess & { ceiling: AgentAccessLevel; ceilingAccess: AccessLevel }> {
+): Promise<AgentLaunchAccess & HelperCeiling> {
+  const seen: Pick<HelperCeiling, 'grant' | 'heldPolicy'> = {};
   let cap: Pick<HelperLaunch, 'freeAgentMode' | 'permissionMode' | 'level' | 'access'>;
   let ceilingAccess: AccessLevel = 'ask';
   try {
     const parent = await findParent(projectPath, helper);
     if (!parent) throw new Error('Orchestrator not found');
-    const resolved = await resolveHelperLaunchSettings(parent.projectPath, helper.parentAgentId, { helperProvider: providerId });
+    const resolved = await resolveHelperLaunchSettings(parent.projectPath, helper.parentAgentId, {
+      helperProvider: providerId,
+      countsAs: (saved, running) => {
+        if (running) {
+          seen.grant = orchestratorAtGrant(saved, agentRegistry.get(helper.parentAgentId)?.launchCap ?? running);
+          seen.heldPolicy = seen.grant.parentPolicy;
+          return running;
+        }
+        const limits = stoppedOrchestratorLimits(agentId, saved);
+        seen.heldPolicy = limits?.policy;
+        return limits?.launch;
+      },
+    });
     cap = rankHelperLaunch(resolved, effectiveHelperRequestedAccess(helper), providerId);
     // The five-level ceiling (#3000): the orchestrator's live level, lowered to the helper's effective access ceiling (#5260).
     ceilingAccess = cap.access;
@@ -89,11 +118,11 @@ export async function capHelperLaunch(
     cap = { ...launchAccessFor('standard'), level: 'standard', access: 'ask' };
   }
   const askedLevel = providerAccessLevel(providerId, asked);
-  if (!isLowerAccess(cap.level, askedLevel)) return { ...asked, ceiling: cap.level, ceilingAccess };
+  if (!isLowerAccess(cap.level, askedLevel)) return { ...asked, ...seen, ceiling: cap.level, ceilingAccess };
   appLog('core:orchestration', 'info', 'Lowered a helper\'s launch access to its orchestrator\'s ceiling', {
     meta: { agentId, orchestratorId: helper.parentAgentId, asked: askedLevel, level: cap.level },
   });
-  return { freeAgentMode: cap.freeAgentMode, permissionMode: cap.permissionMode, ceiling: cap.level, ceilingAccess };
+  return { freeAgentMode: cap.freeAgentMode, permissionMode: cap.permissionMode, ...seen, ceiling: cap.level, ceilingAccess };
 }
 
 /** The agent is up: tell windows, and the app event bus (#2950). */

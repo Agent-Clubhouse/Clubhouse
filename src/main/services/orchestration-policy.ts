@@ -34,7 +34,7 @@ import * as agentConfig from './agent-config';
 import { assertDeleteReview, assertDeleteReviewCurrent, hasDeleteReview, noteDeleteReviewEffect, noteDeleteReviewProgress } from './delete-review-guard';
 import { RemoteManagementAuthorityError } from './remote-management-authority';
 import { isAgentRunning, killAgent } from './agent-system';
-import { agentRegistry } from './agent-registry';
+import { agentRegistry, type LaunchAccess } from './agent-registry';
 import { OrchestratorNotFoundError } from './agent-errors';
 export { OrchestratorNotFoundError };
 import * as orchestrationSettings from './orchestration-settings';
@@ -532,21 +532,27 @@ export async function turnOffOrchestration(
  * lowering). Terminal Codex and Copilot report no mode, so for them the
  * ceiling stays the level they were launched with. An orchestrator
  * that isn't running in this project, or whose mode is unknown, counts as
- * standard. The level is ranked for `helperProvider` (default: the
- * orchestrator's own provider), so its real flags never exceed the ceiling.
+ * standard, unless `countsAs` says what it counts as (a wake, #6894). The
+ * level is ranked for `helperProvider` (default: the orchestrator's own
+ * provider), so its real flags never exceed the ceiling.
  * The result always carries an explicit permission mode.
  */
 export async function resolveHelperLaunchSettings(
   projectPath: string,
   orchestratorId: string,
-  options: { helperProvider?: string } = {},
+  options: {
+    helperProvider?: string;
+    /** Given the saved orchestrator and what it runs with now, what its level counts as. */
+    countsAs?: (saved: DurableAgentConfig, running: LaunchAccess | undefined) => LaunchAccess | undefined;
+  } = {},
 ): Promise<HelperAccessResolution> {
   const agent = await agentConfig.getDurableConfig(projectPath, orchestratorId);
   if (!agent) throw new OrchestratorNotFoundError();
   const policy = await resolveFor(projectPath, agent, agent.orchestration);
   const registration = isLiveIn(projectPath, orchestratorId) ? agentRegistry.get(orchestratorId) : undefined;
   const helperProvider = options.helperProvider ?? registration?.orchestrator ?? agent.orchestrator;
-  return resolveHelperAccess(registration?.launchAccess, policy.access, helperProvider);
+  const running = registration?.launchAccess;
+  return resolveHelperAccess(options.countsAs ? options.countsAs(agent, running) : running, policy.access, helperProvider);
 }
 
 async function countLiveHelpers(projectPath: string): Promise<number> {
