@@ -2,6 +2,7 @@ import { afterEach, expect, it } from 'vitest';
 import { delivered, failedDeliveries, mcpProblems, forgetDelivery } from './delivery-records';
 import { readSelectedDeliveryForDisplay } from './delivery-display-evidence';
 import type { DeliveryRecord } from './delivery';
+import { DisplayReadError } from '../display-read-error';
 
 const record = (): DeliveryRecord => ({ fingerprint: 'synthetic', deliveredAt: '2026-11-19T00:00:00Z',
   parts: { chosen: { name: 'Chosen', revision: 1 } }, order: ['chosen'], deliveredSkillIds: ['chosen'],
@@ -48,4 +49,6 @@ it.each(['parts', 'order', 'skills', 'failure', 'problems', 'env'] as const)('bo
   if (kind === 'problems') mcpProblems.set('selected', Array.from({ length: 101 }, () => ({ server: 'Chosen', missingEnv: [] })));
   if (kind === 'env') mcpProblems.set('selected', [{ server: 'Chosen', missingEnv: Array(101).fill('KEY_NAME') }]);
   expect(() => readSelectedDeliveryForDisplay('selected', true, () => true)).toThrow('read limit');
+  expect(() => readSelectedDeliveryForDisplay('selected', true, () => true)).toThrow(DisplayReadError);
+  try { readSelectedDeliveryForDisplay('selected', true, () => true); } catch (error) { expect(error).toMatchObject({ reason: 'limit' }); }
 });

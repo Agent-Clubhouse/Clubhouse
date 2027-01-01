@@ -33,6 +33,7 @@ import { sniffImage } from './agent-runtime/chat-attachments';
 
 import * as networkChannel from './annex-network-channel';
 import * as annexControl from './annex-control';
+import { ControlRevokedError } from './annex-control-revoked';
 import { CLIPBOARD_IMAGE_MAX_BASE64 } from '../../shared/annex-binary-limits';
 import { decodeControlBody, type ControlHttpRequest } from '../../shared/annex-control-protocol';
 import * as membership from './annex-network-membership';
@@ -1156,7 +1157,7 @@ const controlMessages: Record<string, (ws: WebSocket, payload: Record<string, un
         broadcastSnapshotRefresh();
         safeSend(ws, JSON.stringify({ type: 'agent:reorder:ack', payload: { projectId } }));
       }).catch((err) => {
-        const revoked = err instanceof Error && err.message === 'authorization_revoked';
+        const revoked = err instanceof ControlRevokedError;
         sendWsError(ws, revoked ? 'authorization_revoked' : 'reorder_failed');
       });
     }).catch((err) => {

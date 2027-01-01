@@ -17,9 +17,17 @@ export interface WindowsSaveStat {
 export interface WindowsSaveSecurity {
   owner: Buffer; group: Buffer; dacl: Buffer | null; sacl: Buffer | null; control: number; saclVisible: boolean;
 }
-export function windowsAbsentDaclError(error: unknown): boolean {
-  const native = error as NodeJS.ErrnoException | undefined;
-  return native?.code === 'ENOTSUP' && native.message === 'security_absent_acl';
+/** SE_DACL_PRESENT: a descriptor without it has no DACL the native setter can write. */
+export const SE_DACL_PRESENT = 0x4;
+/**
+ * Write security through the native setter, refusing an absent DACL first. The native
+ * setter refuses the same `control` bit before it writes, but names that refusal only in
+ * its error text; deciding from the requested descriptor here keeps the specific
+ * `unsupported_windows_absent_dacl` refusal a typed code (#4524).
+ */
+export function setWindowsSecurity(sys: Pick<WindowsSaveSyscalls, 'setSecurity'>, handle: number, security: WindowsSaveSecurity): void {
+  if (!(security.control & SE_DACL_PRESENT)) throw new RemoteFileError('unsupported_windows_absent_dacl');
+  sys.setSecurity(handle, security);
 }
 export interface WindowsSaveOpen {
   openReparsePoint: true; backupSemantics: true; access: 'inspect' | 'read' | 'stage' | 'write' | 'directoryWrite' | 'writeCheck' | 'delete';
@@ -188,7 +196,7 @@ export class WindowsStagedSaveMetadata implements StagedSaveMetadataBackend {
       if (before.metadata !== expected.metadata || nodeVersion(before.stat) !== expected.originalVersion) fail('changed_since_read');
       if (staged.stat.nodeDev !== expected.stage.dev || staged.stat.nodeIno !== expected.stage.ino || expected.stage.identity && expected.stage.identity !== staged.stat.identity) fail('windows_staging_identity_changed');
       const digest = this.digest(replacement, staged.stat);
-      this.sys.setSecurity(replacement.handle, before.security);
+      setWindowsSecurity(this.sys, replacement.handle, before.security);
       this.sys.setBasicInfo(replacement.handle, before.stat.attributes, before.stat.times);
       if (this.stageIO) this.stageIO.flush(stage, replacement.handle); else this.sys.flushFile(replacement.handle);
       const after = this.capture(replacement), current = this.capture(original);
@@ -201,7 +209,7 @@ export class WindowsStagedSaveMetadata implements StagedSaveMetadataBackend {
       if (this.digest(replacement, after.stat) !== digest) fail('windows_staging_content_changed');
     } catch (error) {
       if (error instanceof RemoteFileError) throw error;
-      fail(windowsAbsentDaclError(error) ? 'unsupported_windows_absent_dacl' : 'unsupported_windows_metadata_restore_failed');
+      fail('unsupported_windows_metadata_restore_failed');
     }
     finally { try { replacement?.close(); } finally { original?.close(); } }
   }

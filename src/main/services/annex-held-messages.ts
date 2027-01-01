@@ -15,7 +15,7 @@ import {
   deliveries, type DeliveryAuthorization, describe, lifecycle, logFlushError, runtimeQueueSession, runTool, service, transport, wakePairings,
 } from './annex-agent-call-state';
 import { deliveryHash, type DeliveryOutboxItem, DeliveryStoreError, type ReceiverDelivery, type SenderDelivery } from './annex-delivery-store';
-import { HELD_MESSAGE_TTL_MS, HeldAgentDeliveryQueue } from './annex-held-delivery';
+import { HELD_MESSAGE_TTL_MS, HeldAgentDeliveryQueue, HeldMessageCapacityError } from './annex-held-delivery';
 import type { HeldMessageRecipient, HeldMessageTarget } from './annex-held-recipient';
 import { directPermission, remoteCallers } from './annex-remote-caller';
 import { textResult } from './clubhouse-mcp/tool-result';
@@ -242,7 +242,7 @@ export function receiveHeldMessage(machine: string, body: AgentCallBody, authori
         kickHeldMessages(); current(); return replayReceipt(body, record);
       },
       failure: (error) => {
-        if (error instanceof Error && error.message === 'held_message_capacity' || error instanceof DeliveryStoreError && error.code === 'delivery_store_full') return { status: 429, error: 'held_message_capacity', message: 'The held-message queue or its bounded storage is full (20 per recipient, 200 per host). No older message was dropped.' };
+        if (error instanceof HeldMessageCapacityError || error instanceof DeliveryStoreError && error.code === 'delivery_store_full') return { status: 429, error: 'held_message_capacity', message: 'The held-message queue or its bounded storage is full (20 per recipient, 200 per host). No older message was dropped.' };
         return refuse('held_message_unavailable');
       },
     });
