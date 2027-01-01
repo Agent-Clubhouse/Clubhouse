@@ -72,10 +72,11 @@ export const CONNECTION_DIRECTIONS_ROUTE: NetworkReplicaRoute = {
 async function readAgentCallBody(ctx: AnnexRouteContext): Promise<unknown | undefined> {
   let raw: string;
   try { raw = (await readCappedBody(ctx.req, agentCalls.AGENT_CALL_MAX_BYTES)).toString(); } catch (err) {
+    // telemetry-exempt: an unreadable body is refused to the peer as too large or invalid_json.
     if (isBodyTooLarge(err)) { refuseOversizedBody(ctx.req, ctx.res); return undefined; }
     sendJson(ctx.res, 400, { error: 'invalid_json' }); return undefined;
   }
-  try { return JSON.parse(raw); } catch { sendJson(ctx.res, 400, { error: 'invalid_json' }); return undefined; }
+  try { return JSON.parse(raw); } catch { /* telemetry-exempt: a body that isn't JSON is refused to the peer with invalid_json. */ sendJson(ctx.res, 400, { error: 'invalid_json' }); return undefined; }
 }
 
 export interface NetworkRouteDeps {
@@ -163,12 +164,12 @@ export function createNetworkRoutes(deps: NetworkRouteDeps) {
     if (!protectedEnvelope) ctx.assertRecoveryCurrent = priorPublication;
     const group = !!body && typeof body === 'object' && ('group' in body || 'heldMessage' in body || 'tool' in body && body.tool === 'wake_agent');
     if (group) {
-      try { assertRequest(); } catch { sendJson(ctx.res, 403, { error: 'authorization_revoked', message: 'The original group call authorization changed.' }); return; }
+      try { assertRequest(); } catch { /* telemetry-exempt: a changed authorization is refused to the peer with authorization_revoked. */ sendJson(ctx.res, 403, { error: 'authorization_revoked', message: 'The original group call authorization changed.' }); return; }
     }
     const outcome = group ? await agentCalls.receiveAgentCall(machine, body, undefined, { key: caller.pairingKey ?? '', assertOperation, assertRequest, bindPublication: current => { ctx.assertRecoveryCurrent = combinePrivateReadAssertions(priorPublication, assertRequest, current); } })
       : await agentCalls.receiveAgentCall(machine, body);
     if (group) {
-      try { assertRequest(); } catch { sendJson(ctx.res, 403, { error: 'authorization_revoked', message: 'The group outcome is not confirmed under this request.' }); return; }
+      try { assertRequest(); } catch { /* telemetry-exempt: a changed authorization is refused to the peer with authorization_revoked. */ sendJson(ctx.res, 403, { error: 'authorization_revoked', message: 'The group outcome is not confirmed under this request.' }); return; }
     }
     if (protectedEnvelope) {
       const payload = 'result' in outcome ? outcome : { error: outcome.error, message: outcome.message, ...(outcome.delivery && { delivery: outcome.delivery }) };
@@ -369,6 +370,7 @@ export function createNetworkRoutes(deps: NetworkRouteDeps) {
       const reply = await receiveHandoffTransfer(machine, body, beforeRead);
       if (stillCalling(ctx, machine)) sendJson(ctx.res, 200, reply);
     } catch (error) {
+      // telemetry-exempt: logged with a closed diagnostic and refused to the peer.
       const diagnostic = handoffTransferDiagnostic(error);
       appLog('core:annex', 'warn', 'Handoff transfer refused', { meta: { diagnostic, operation: (body as { op?: unknown })?.op === 'read' ? 'read' : 'manifest', via: ctx.principal.via } });
       sendJson(ctx.res, error instanceof HandoffTransferBusy ? 503 : 400, { error: 'handoff_transfer_refused', reason: diagnostic });
@@ -389,6 +391,7 @@ export function createNetworkRoutes(deps: NetworkRouteDeps) {
     try {
       current(); body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await readCappedBody(ctx.req, HANDOFF_ARTIFACT_LIMITS.bodyBytes))); current();
     } catch (error) {
+      // telemetry-exempt: an oversized or invalid artifact body is refused to the peer with a closed code.
       if (isBodyTooLarge(error)) sendPrivateJson(ctx.res, 413, { error: 'artifact_bounds_exceeded' }, current);
       else sendPrivateJson(ctx.res, 400, { error: 'artifact_invalid' }, current);
       ctx.req.resume(); return;
@@ -406,6 +409,7 @@ export function createNetworkRoutes(deps: NetworkRouteDeps) {
         sendPrivateJson(ctx.res, 200, result, current);
       }
     } catch (error) {
+      // telemetry-exempt: classified to a closed artifact code and returned to the peer; no native detail leaves the host.
       const failure = artifactFailure(error);
       // No raw native error, filename, matched value, body or private pairing owner enters diagnostics.
       sendPrivateJson(ctx.res, failure.code === 'busy' ? 503 : failure.code === 'outcome_unknown' ? 500 : 400,

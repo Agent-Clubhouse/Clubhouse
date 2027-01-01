@@ -41,7 +41,7 @@ export function captureDisplayProvider(target: AgentConfigTarget): DisplayProvid
     try {
       const now = read(), current = now.state === 'ok' ? getProvider(now.value) : undefined;
       return current === provider && signature(now, current) === admitted;
-    } catch { return false; }
+    } catch { return false; /* telemetry-exempt: a receipt that cannot be checked withholds what was read. */ }
   } };
   return { selection, provider, receipt, matchesTarget: (candidate) => candidate.agent.id === agentId && candidate.project.id === projectId
     && candidate.project.path === folder && candidate.agent.orchestrator === override && candidate.project.orchestrator === registered };

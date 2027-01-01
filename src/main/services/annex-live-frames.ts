@@ -39,7 +39,7 @@ export function issuePrivateStreamScope(ws: WebSocket): void {
     const token = privateStreamScopes.issue(ws, streamScopeOwner(fingerprint, wsPeerPins.get(ws), reverseSockets.has(ws) ? 'reverse' : 'direct'), current);
     // Direct to this socket only: no replay, renderer broadcast or payload diagnostic.
     current(); ws.send(JSON.stringify({ type: ANNEX_STREAM_SCOPE_FRAME, payload: { version: 1, token } }));
-  } catch { privateStreamScopes.revalidate(); }
+  } catch { /* telemetry-exempt: a failed or retired stream-scope issue revalidates the scopes; the socket just gets no scope frame. */ privateStreamScopes.revalidate(); }
 }
 
 export interface BackgroundLease {
@@ -255,6 +255,7 @@ export function broadcastFrame(type: string, frame: string, form?: SnapshotForm,
           sent?.(client);
         }
       } catch (err) {
+        // telemetry-exempt: send failures are counted in sendFailures and logged; an audience-scoped viewer is retired by its own scope.
         sendFailures++;
         if (audience) continue;
         logFailure('core:annex', 'broadcastWs: failed to send to client', err);

@@ -380,7 +380,7 @@ function loadedOwnPairingForDisplay(): PairingRecord | undefined {
 }
 /** Separate scope retains only two bounded selected scalars, no cache/record/config/caller objects. */
 function pairingDisplayObservation(id: string | undefined, joinedAt: string | undefined): { value: OwnPairingDisplayEvidence; receipt: DisplayReceipt } {
-  const receipt: DisplayReceipt = { current: () => { try { const now = loadedOwnPairingForDisplay(); return now?.id === id && now?.joinedAt === joinedAt; } catch { return false; } } };
+  const receipt: DisplayReceipt = { current: () => { try { const now = loadedOwnPairingForDisplay(); return now?.id === id && now?.joinedAt === joinedAt; } catch { /* telemetry-exempt: a failed read means the displayed pairing is no longer current. */ return false; } } };
   return { receipt, value: {
     state: id !== undefined && joinedAt !== undefined ? 'ok' : 'unavailable',
     inputs: [{ field: 'Existing host network pairing metadata', source: 'host-cache', observedAt: Date.now() }],

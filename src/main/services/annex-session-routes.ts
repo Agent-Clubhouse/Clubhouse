@@ -67,7 +67,7 @@ export function createSessionRoutes({
       const rows = await listAgentResumeSessions(target.project, agentId, current, query.get('orchestrator') || undefined);
       current();
       sendJson(ctx.res, 200, rows);
-    } catch (error) { sessionRequestFailure(ctx, error); }
+    } catch (error) { /* telemetry-exempt: sessionRequestFailure answers with a closed error code. */ sessionRequestFailure(ctx, error); }
   }
 
   async function handleSessionResumeRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -89,7 +89,7 @@ export function createSessionRoutes({
       current();
       broadcastAgentChange(target.project.id, agentId);
       sendJson(ctx.res, 200, result);
-    } catch (error) { sessionRequestFailure(ctx, error); }
+    } catch (error) { /* telemetry-exempt: sessionRequestFailure answers with a closed error code. */ sessionRequestFailure(ctx, error); }
   }
 
   /** A route that reads one of an agent's sessions: null when its CLI keeps none, or there is nothing to read. */

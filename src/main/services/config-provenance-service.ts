@@ -76,7 +76,7 @@ export async function getProjectConfigBreakdown(
           provenance: provenanceOf(name),
         });
       }
-    } catch { /* ignore invalid JSON */ }
+    } catch { /* telemetry-exempt: an invalid MCP config file has no servers to list; provenance shows none */ }
   }
 
   // ── Orphans ───────────────────────────────────────────────────────────

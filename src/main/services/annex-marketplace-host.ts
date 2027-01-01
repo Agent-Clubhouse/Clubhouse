@@ -20,7 +20,7 @@ export const annexMarketplace = new AnnexMarketplace({
     return plugins.flatMap(p => {
       if (!isValidPluginId(p.manifest.id) || typeof p.manifest.version !== 'string') return [];
       let identity: string | null;
-      try { identity = path.resolve(p.pluginPath) === path.resolve(marketplace.marketplacePluginInstallPath(p.manifest.id)) ? marketplace.installedPluginIdentity(p.manifest.id) : 'unavailable'; } catch { identity = 'unavailable'; }
+      try { identity = path.resolve(p.pluginPath) === path.resolve(marketplace.marketplacePluginInstallPath(p.manifest.id)) ? marketplace.installedPluginIdentity(p.manifest.id) : 'unavailable'; } catch { /* telemetry-exempt: an unreadable installed identity is reported as unavailable for that plugin. */ identity = 'unavailable'; }
       return identity ? [{ id: p.manifest.id, version: p.manifest.version, identity }] : [];
     });
   },

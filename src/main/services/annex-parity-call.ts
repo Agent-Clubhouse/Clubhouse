@@ -61,8 +61,7 @@ export function readParityRefusal({ status, body }: { status: number; body: Buff
 
 /** Undefined for what isn't JSON. */
 export function parseParityJson(body: Buffer): unknown {
-  // telemetry-exempt: the caller refuses what isn't JSON, without repeating it.
-  try { return JSON.parse(body.toString('utf8')); } catch { return undefined; }
+  try { return JSON.parse(body.toString('utf8')); } catch { /* telemetry-exempt: the caller refuses what isn't JSON, without repeating it. */ return undefined; }
 }
 
 /** Fills in the transport, for functions that take it first. */

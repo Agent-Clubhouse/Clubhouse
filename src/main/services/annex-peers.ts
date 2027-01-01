@@ -254,13 +254,13 @@ export function assertSavedPairingCurrent(expected: PeerTrust & Pick<AnnexPeer, 
  * reporting a failed directory flush; that disposition still requires cleanup. */
 export function removePeerIfCurrent(expected: PeerTrust & Pick<AnnexPeer, 'kind'>, current: () => void): 'removed' | 'not-removed' | 'removed-unconfirmed' {
   current();
-  try { assertSavedPairingCurrent(expected); } catch { return 'not-removed'; }
+  try { assertSavedPairingCurrent(expected); } catch { /* telemetry-exempt: a saved pairing that changed is reported as not removed. */ return 'not-removed'; }
   const peers = loadPeers().map(peer => ({ ...peer }));
   const matches = peers.filter(peer => typeof peer.fingerprint === 'string' && peer.fingerprint.toLowerCase() === expected.fingerprint.toLowerCase());
   if (matches.length !== 1 || matches[0].kind !== expected.kind || !sameTrust(trustOf(matches[0]), expected)) return 'not-removed';
   const proposed = peers.filter(peer => peer !== matches[0]);
   try { savePeers(proposed); return 'removed'; }
-  catch { return annexPeerStore().hasCommitted(proposed) ? 'removed-unconfirmed' : 'not-removed'; }
+  catch { /* telemetry-exempt: a failed save is classified as removed-unconfirmed or not-removed for the caller. */ return annexPeerStore().hasCommitted(proposed) ? 'removed-unconfirmed' : 'not-removed'; }
 }
 
 /**

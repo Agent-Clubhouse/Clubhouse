@@ -74,7 +74,7 @@ export function withLifecycleSlot(ws: WebSocket, op: string, work: () => Promise
   }
   lifecycleInFlight.set(ws, running + 1);
   let done: Promise<unknown>;
-  try { done = work(); } catch (err) { done = Promise.reject(err); } // telemetry-exempt: settled and logged by the caller's own catch
+  try { done = work(); } catch (err) { /* telemetry-exempt: settled and logged by the caller's own catch */ done = Promise.reject(err); }
   void done.catch((): undefined => undefined).finally(() => {
     const left = (lifecycleInFlight.get(ws) ?? 1) - 1;
     if (left > 0) lifecycleInFlight.set(ws, left);
@@ -130,6 +130,7 @@ export async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, 
     try {
       cwd = await resolveConfinedWorktreeById(project.path, worktreeId, { carryPrefix: true, requireExistingPrefix: true });
     } catch (err) {
+      // telemetry-exempt: logged as a warning and refused to the controller with a closed reason.
       if (refuseIfRevoked()) return;
       if (err instanceof GitTargetError) { refuse(err.message); return; }
       appLog('core:annex', 'warn', 'Remote worktree shell resolution failed', { meta: boundedErrorMeta(err) });
@@ -185,6 +186,7 @@ export async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, 
   try {
     await ptyManager.spawnShell(sessionId, cwd, { beforeSpawn });
   } catch (err) {
+    // telemetry-exempt: the held shell is released and the spawn failure is refused to the controller.
     if (shells.isHeldUnder(sessionId, ws, claim) && !ptyManager.isRunning(sessionId)) {
       shells.release(sessionId);
     }

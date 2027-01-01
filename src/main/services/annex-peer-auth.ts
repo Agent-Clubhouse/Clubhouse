@@ -122,6 +122,7 @@ export function readJsonBody(
     try {
       raw = await readBody(req, maxBytes);
     } catch (err) {
+      // telemetry-exempt: logged with appLog and answered with 400 invalid_body.
       if (isBodyTooLarge(err) && !res.headersSent && !res.destroyed && !res.writableEnded) { refuseOversizedBody(req, res, maxBytes); return; }
       appLog('core:annex', 'error', 'readBody failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
       if (res.writableEnded || res.destroyed) return;
