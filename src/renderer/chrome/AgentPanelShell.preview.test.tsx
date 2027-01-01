@@ -14,6 +14,8 @@ vi.mock('./AgentPanelArtifactsSurface', () => ({ AgentPanelArtifactsSurface: () 
 
 const scope = { hostId: 'local', projectId: 'project', agentId: 'agent' };
 const read = vi.fn();
+const guestState = { id: 'v1', partition: 'html-preview-v1', url: 'https://v1.invalid/bootstrap', remote: false, state: 'starting' as const, canRememberFile: true, canRememberProject: true };
+let htmlPreview: { open: ReturnType<typeof vi.fn>; status: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> };
 let available = 1000;
 
 beforeEach(() => {
@@ -26,6 +28,8 @@ beforeEach(() => {
   useFilePreviewStore.getState().close();
   read.mockReset().mockResolvedValue({ path: '/scratch/report.html', preview: { kind: 'text', size: 15, name: 'report.html', text: '<h1>Report</h1>' } });
   window.clubhouse.file.preview = read;
+  htmlPreview = { open: vi.fn(async () => guestState), status: vi.fn(async () => guestState), close: vi.fn(async () => {}) };
+  Object.assign(window.clubhouse, { htmlPreview });
 });
 afterEach(() => {
   cleanup();
@@ -40,7 +44,7 @@ function Shell({ withScope = true }: { withScope?: boolean }) {
   return <AgentPanelShell scope={withScope ? scope : null} preview={<FilePreviewHost />} previewOpen={previewOpen}>Chat</AgentPanelShell>;
 }
 const shell = (withScope = true) => <Shell withScope={withScope} />;
-const toggle = () => screen.getByRole('button', { name: 'Preview' });
+const toggle = () => screen.getByRole('button', { name: 'File preview' });
 const panel = () => screen.getByTestId('local-file-preview');
 const openReport = async () => {
   act(() => useFilePreviewStore.getState().open('/scratch/report.html'));
@@ -56,7 +60,7 @@ const panelState = () => useAgentPanelStore.getState().panels[panelScopeKey(scop
 describe('file preview as a rail item', () => {
   it('appears only while a file is open', async () => {
     render(shell());
-    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'File preview' })).toBeNull();
     await openReport();
     expect(toggle()).toHaveAttribute('aria-pressed', 'true');
     expect(toggle()).toHaveAttribute('aria-controls', panel().id);
@@ -64,8 +68,6 @@ describe('file preview as a rail item', () => {
 
   it.each([1500, 564])('hides and restores the same guest without closing or re-reading at %ipx', async width => {
     setWidth(width);
-    const close = vi.spyOn(window.clubhouse.htmlPreview, 'close');
-    const open = vi.spyOn(window.clubhouse.htmlPreview, 'open');
     render(shell());
     const guest = await openReport();
     const aside = panel();
@@ -92,8 +94,8 @@ describe('file preview as a rail item', () => {
     expect(aside).not.toHaveClass('invisible');
     expect(screen.getByTestId('html-preview-guest')).toBe(guest);
     expect(read).toHaveBeenCalledOnce();
-    expect(open).toHaveBeenCalledOnce();
-    expect(close).not.toHaveBeenCalled();
+    expect(htmlPreview.open).toHaveBeenCalledOnce();
+    expect(htmlPreview.close).not.toHaveBeenCalled();
   });
 
   it('shows again when a file is opened while hidden', async () => {
@@ -118,7 +120,7 @@ describe('file preview as a rail item', () => {
     fireEvent.click(dismiss);
     expect(useFilePreviewStore.getState().target).toBeNull();
     expect(screen.queryByTestId('local-file-preview')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'File preview' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Opener' })).toHaveFocus();
   });
 

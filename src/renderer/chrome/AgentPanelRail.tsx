@@ -43,8 +43,8 @@ export function AgentPanelRail({ state, onToggle, pluginTabs = [], allowedSurfac
     }}>
     {core.map(surface => button(surface, SURFACE_LABELS[surface],
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">{paths[surface]}</svg>))}
-    {preview && <Tooltip content="Preview" side="left">
-      <button type="button" aria-label="Preview" aria-pressed={preview.shown} aria-controls="file-preview-panel" data-file-preview-toggle=""
+    {preview && <Tooltip content="File preview" side="left">
+      <button type="button" aria-label="File preview" aria-pressed={preview.shown} aria-controls="file-preview-panel" data-file-preview-toggle=""
         onClick={preview.onToggle}
         className={`focus-ring-inset relative w-full h-10 flex-shrink-0 flex items-center justify-center ${preview.shown ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext0 hover:bg-surface-0'}`}>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></svg>
