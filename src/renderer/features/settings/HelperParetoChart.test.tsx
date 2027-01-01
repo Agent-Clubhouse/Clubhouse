@@ -652,6 +652,42 @@ describe('Labels in a crowded narrow plot', () => {
   });
 });
 
+describe('The label of a mark at the right edge', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it.each([56, 57.6, 60])('sits above or below the mark, off the line that reaches it from a score of %s', (from) => {
+    // As wide as the plot is in a 1024px window.
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private report: (entries: unknown[]) => void) {}
+      observe() { this.report([{ contentRect: { width: 774 } }]); }
+      disconnect() {}
+    });
+    const model = 'claude-opus-5.6';
+    render(<Chart providers={[[claude, provider({ easy: preset(sonnet), hard: preset(model, 'xhigh'), maximum: preset(model, 'max') })]]}
+      catalog={catalog(run(claude, sonnet, 0.02, 15), run(claude, model, 3.12, from, { effort: 'xhigh' }), run(claude, model, 12.68, 56, { effort: 'max' }))} />);
+    const [x, y] = plottedPoint(/^Claude Code Maximum,/).getAttribute('transform')!.match(/[\d.]+/g)!.map(Number);
+    expect(x).toBeCloseTo(774 - 35);
+
+    const label = screen.getAllByTestId('helper-pareto-label').find((text) => text.textContent === 'opus-5.6 max')!;
+    const width = 'opus-5.6 max'.length * 6 + 4;
+    const left = Number(label.getAttribute('x')) - width / 2;
+    const top = Number(label.getAttribute('y')) - 10;
+    expect(left + width).toBeLessThanOrEqual(774 - 2);
+    // Over or under the mark itself, and as near as a centred label, so it needs no leader.
+    expect(left).toBeLessThan(x);
+    expect(left + width).toBeGreaterThan(x);
+    expect(Math.max(top - y, y - top - 13)).toBeCloseTo(12);
+    expect(screen.queryAllByTestId('helper-pareto-leader').map((leader) => leader.getAttribute('data-label-for'))).not.toContain(`${claude}/maximum`);
+
+    const line = screen.getAllByTestId('helper-pareto-segment').find((segment) => segment.getAttribute('data-to') === 'maximum')!;
+    const [x1, y1, x2, y2] = ['x1', 'y1', 'x2', 'y2'].map((name) => Number(line.getAttribute(name)));
+    for (let step = 0; step <= 1000; step++) {
+      const at = { x: x1 + (x2 - x1) * step / 1000, y: y1 + (y2 - y1) * step / 1000 };
+      expect(at.x > left && at.x < left + width && at.y > top && at.y < top + 13).toBe(false);
+    }
+  });
+});
+
 describe('Difficulty labels while tuning in a narrow plot', () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 

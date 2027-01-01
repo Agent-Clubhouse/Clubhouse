@@ -105,11 +105,18 @@ function distanceToLine(point: Mark, a: Mark, b: Mark): number {
   return Math.hypot(point.x - a.x - along * dx, point.y - a.y - along * dy);
 }
 
-/** Places for a `w` by `h` label around a mark: square on above, below and beside it, then ever further out. */
-function candidates(x: number, y: number, w: number, h: number, reach: number): Array<{ box: Box; squareOn: boolean }> {
+/**
+ * Places for a `w` by `h` label around a mark: square on above, below and beside
+ * it, then ever further out. Near either end of a `width` plot, above and below
+ * also slide inward to fit, before beside, where the mark's own line often runs.
+ */
+function candidates(x: number, y: number, w: number, h: number, reach: number, width: number): Array<{ box: Box; squareOn: boolean }> {
   const at = (left: number, top: number) => ({ left, top, right: left + w, bottom: top + h });
   // 12 clears the ring a selected or dominated mark draws around itself.
-  const square = [at(x - w / 2, y - 12 - h), at(x - w / 2, y + 12), at(x + 12, y - h / 2), at(x - 12 - w, y - h / 2)];
+  const centred = x - w / 2;
+  const fitted = clamp(centred, LEFT + 2, width - 2 - w);
+  const square = [...new Set([centred, fitted])].flatMap((left) => [at(left, y - 12 - h), at(left, y + 12)]);
+  square.push(at(x + 12, y - h / 2), at(x - 12 - w, y - h / 2));
   const further: Array<{ box: Box; cost: number }> = [];
   for (let left = x - w - reach; left <= x + reach; left += 5) {
     for (let top = y - h - reach; top <= y + reach; top += 5) {
@@ -141,7 +148,7 @@ function placeLabels(requests: readonly LabelRequest[], marks: readonly Mark[], 
     const h = 13 + 12 * (models.length - (tiers ? 0 : 1));
     // Marks at the same spot are this label's too.
     const others = marks.filter((mark) => !sameSpot(mark, request));
-    for (const { box, squareOn } of candidates(x, y, w, h, reach)) {
+    for (const { box, squareOn } of candidates(x, y, w, h, reach, width)) {
       // A label square on a mark at the y axis may straddle it; one that needs a leader stays inside the plot.
       if (box.left < (squareOn ? 24 : LEFT + 2) || box.right > width - 2 || box.top < 1 || box.bottom > bottom - 2 || taken.some((other) => overlaps(box, other))) continue;
       const own = distanceTo({ x, y }, box);
