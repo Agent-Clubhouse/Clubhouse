@@ -5,7 +5,7 @@ import { ACCESS_LEVELS, accessFromLegacy, accessLabel, type AccessLevel, legacyL
 import { QUOTA_FAILOVER_REASON } from '../../shared/actions/types';
 import { type DurableAgentAutoSelectionResult, formatAutoSwitchNotice } from '../../shared/agent-auto-routing';
 import { isDisposedAgent, isEffortValue } from '../../shared/agent-helpers';
-import type { AgentRuntime } from '../../shared/chat';
+import type { AgentRuntime, PreservedQueuedMessage } from '../../shared/chat';
 import { claudeMcpToolPrefix } from '../../shared/chat/provider-inventory';
 import { assertExecutionPolicy, helperExecutionPolicy, validateStoredExecutionPolicy } from '../../shared/execution-policy';
 import { IPC } from '../../shared/ipc-channels';
@@ -69,6 +69,7 @@ import { syncOrchestrationGate } from './orchestration-policy';
 import * as orchestratorSettings from './orchestrator-settings';
 import { getProviderRecovery, noteProviderRecovery } from './provider-recovery';
 import * as ptyManager from './pty-manager';
+import { trackSessionCapture } from './session-capture-barrier';
 import { noteQuickAgentRuntime, type QuickAgentRun } from './quick-agent-events';
 import { outsideRemoteManagementCall } from './remote-management-authority';
 import { cleanupStaleJsonInTomlConfigs, stripLegacyClubhouseBridgeToml } from './toml-config-cleanup';
@@ -84,7 +85,12 @@ export class AgentLaunch {
   private readonly inParams: SpawnAgentParams;
   private params: SpawnAgentParams;
   private firstConfig: DurableAgentConfig | null = null;
-  private quotaWake?: { move: NonNullable<DurableAgentConfig['providerMove']>; deliveredIds: string[] };
+  private moveWake?: {
+    move: NonNullable<DurableAgentConfig['providerMove']>;
+    deliveredIds: string[];
+    /** Saved messages that did not fit in the summary. */
+    rest: PreservedQueuedMessage[];
+  };
   private assertReadOnlyManaged?: () => void;
   private strictManagedAtWake = false;
   private strictManagedSelectedProvider?: OrchestratorId;
@@ -137,7 +143,7 @@ export class AgentLaunch {
     await this.readSavedConfig();
     await this.checkManagedStart();
     await this.initializeSavedConfig();
-    await this.prepareQuotaWake();
+    await this.prepareProviderMoveWake();
     await this.prepareDispatcher();
     await this.autoRouteDurable();
     await this.rerouteHelper();
@@ -158,6 +164,7 @@ export class AgentLaunch {
       if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') {
         await this.settleHelperWake('cancelled', err);
         if (this.chatStartRuntime && getAgentRuntime(this.params.agentId) === this.chatStartRuntime && !this.chatStartRuntime.isRunning()) untrackAgent(this.params.agentId);
+        await this.dropAttemptedQueue(err);
         throw err;
       }
       await this.settleHelperWake('spawn_failed', err);
@@ -169,20 +176,28 @@ export class AgentLaunch {
   }
 
   /**
-   * The first wake after a quota Action, whoever asks for it, starts a new session with the summary and the
-   * preserved queue ahead of the caller's own mission. A strict resume names its session, so it is left alone.
+   * The first wake after a quota Action or a failed Auto switch, whoever asks for it, starts a new session with
+   * the summary and the preserved queue ahead of the caller's own mission. A strict resume names its session, so
+   * it is left alone. A quota Action's handoff runs on its target; a failed Auto switch keeps the saved provider.
    */
-  private async prepareQuotaWake(): Promise<void> {
+  private async prepareProviderMoveWake(): Promise<void> {
     const move = this.firstConfig?.providerMove;
     const { providerMoveBootstrapHandled, autoFailoverSwitch, strictResume, mission, missionRouted } = this.params;
-    if (providerMoveBootstrapHandled || autoFailoverSwitch || strictResume || !move?.bootstrapPending
-      || move.reason !== QUOTA_FAILOVER_REASON || move.targetProvider !== this.firstConfig?.orchestrator) return;
+    if (providerMoveBootstrapHandled || autoFailoverSwitch || strictResume || !move?.bootstrapPending) return;
+    const quotaMove = move.reason === QUOTA_FAILOVER_REASON && move.targetProvider === this.firstConfig?.orchestrator;
+    if (!quotaMove && !(typeof move.reason === 'string' && move.reason.startsWith('auto_failover:'))) return;
     const { buildProviderMoveBootstrap, readPreservedQueue } = await import('./provider-move-bootstrap');
-    const bootstrap = await buildProviderMoveBootstrap(this.params.agentId, move, await readPreservedQueue(this.params.agentId));
-    this.quotaWake = { move, deliveredIds: bootstrap.deliveredQueuedIds };
+    const queued = await readPreservedQueue(this.params.agentId);
+    const incompleteSwitchOn = quotaMove ? undefined
+      : (await resolveOrchestrator(this.params.projectPath, this.params.orchestrator ?? this.firstConfig?.orchestrator)).id;
+    const bootstrap = incompleteSwitchOn
+      ? await buildProviderMoveBootstrap(this.params.agentId, move, queued, { incompleteSwitchOn })
+      : await buildProviderMoveBootstrap(this.params.agentId, move, queued);
+    const delivered = new Set(bootstrap.deliveredQueuedIds);
+    this.moveWake = { move, deliveredIds: bootstrap.deliveredQueuedIds, rest: queued.filter((m) => !delivered.has(m.messageId)) };
     this.params = {
       ...this.params,
-      orchestrator: move.targetProvider,
+      ...(quotaMove && { orchestrator: move.targetProvider }),
       resume: false,
       sessionId: undefined,
       mission: mission ? `${bootstrap.text}\n\n---\n\n${mission}` : bootstrap.text,
@@ -191,17 +206,78 @@ export class AgentLaunch {
     };
   }
 
-  private async settleQuotaWake(): Promise<void> {
-    if (!this.quotaWake) return;
-    const { move, deliveredIds } = this.quotaWake;
+  private async settleMoveWake(): Promise<void> {
+    if (!this.moveWake) return;
+    const { move, deliveredIds } = this.moveWake;
     const { agentId, projectPath } = this.params;
     try {
       const { removePreservedQueueMessages } = await import('./provider-move-bootstrap');
       await removePreservedQueueMessages(agentId, deliveredIds);
+      // Anything the session did not take keeps the handoff pending, so the next wake delivers it.
+      if (await this.sendQueueRest()) return;
       await updateDurableConfig(projectPath, agentId, { providerMove: { ...move, bootstrapPending: false } });
     } catch (err) {
       // telemetry-exempt: the running agent already received the handoff; log failed bookkeeping.
-      logFailure('core:agent', 'Could not record completion of the quota handoff', err, { agentId });
+      logFailure('core:agent', 'Could not record completion of the provider handoff', err, { agentId });
+    }
+  }
+
+  /** Sends what did not fit in the summary, part by part. Returns how many messages are still unsent. */
+  private async sendQueueRest(): Promise<number> {
+    let rest = this.moveWake?.rest ?? [];
+    if (!rest.length) return 0;
+    const { agentId, beforeInput } = this.params;
+    const { formatPreservedQueueChunk, removePreservedQueueMessages } = await import('./provider-move-bootstrap');
+    const { deliverNow } = await import('./clubhouse-mcp/tools/helper-delivery');
+    const { mayHaveLanded } = await import('./agent-runtime/terminal-input-guard');
+    const drop = async (ids: string[]) => {
+      const removal = removePreservedQueueMessages(agentId, ids);
+      trackSessionCapture(agentId, removal.then(() => {}));
+      try {
+        await removal;
+      } catch (err) {
+        noteNextStartNotice(agentId, { level: 'warn', code: 'preserved_queue_not_cleared', message: 'Some saved messages were sent but could not be cleared, so they may be sent again.' });
+        throw err;
+      }
+    };
+    while (rest.length) {
+      const chunk = formatPreservedQueueChunk(rest);
+      if (!chunk.deliveredIds.length) break;
+      const sent = new Set(chunk.deliveredIds);
+      try {
+        const status = await deliverNow(agentId, chunk.text,
+          [{ fromClubhouse: true, text: `Delivering ${chunk.deliveredIds.length} additional preserved queued message(s).` }], undefined, beforeInput);
+        if (status !== 'delivered') break;
+      } catch (err) {
+        // telemetry-exempt: logged below; the session is running and unsent messages stay saved.
+        // A part that may have been accepted is dropped, never sent again.
+        if (mayHaveLanded(err)) {
+          await drop(chunk.deliveredIds);
+          rest = rest.filter((m) => !sent.has(m.messageId));
+        }
+        logFailure('core:agent', 'Could not send the rest of the saved queue', err, { agentId });
+        break;
+      }
+      await drop(chunk.deliveredIds);
+      rest = rest.filter((m) => !sent.has(m.messageId));
+    }
+    return rest.length;
+  }
+
+  /** The first prompt may have been accepted, so the queued messages it carried are never sent again. */
+  private async dropAttemptedQueue(cause: unknown): Promise<void> {
+    if (!this.moveWake?.deliveredIds.length) return;
+    const { agentId } = this.params;
+    const { removePreservedQueueMessages } = await import('./provider-move-bootstrap');
+    const removal = removePreservedQueueMessages(agentId, this.moveWake.deliveredIds);
+    // Quit waits for this write, so a later wake cannot replay the messages.
+    trackSessionCapture(agentId, removal.then(() => {}));
+    try {
+      await removal;
+    } catch (error) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      throw Object.assign(new Error(`${message} The saved queue could not be updated; do not wake this agent again until the storage error is fixed.`),
+        { code: 'chat_input_outcome_unknown', preservedQueueRemovalFailed: true, cause: error });
     }
   }
 
@@ -804,7 +880,7 @@ export class AgentLaunch {
       return true;
     }
     if (chatStart === 'chat') {
-      await this.settleQuotaWake();
+      await this.settleMoveWake();
       await this.settleHelperWake('started');
       this.noteAutoSwitch();
       this.facts.runtime = 'chat';
@@ -976,6 +1052,7 @@ export class AgentLaunch {
     }
     await spawnPtyAgent(this.nativeSubagentsOff ? { ...this.params, nativeSubagentsOff: this.nativeSubagentsOff } : this.params, this.provider, this.allowedTools, this.commandPrefix, this.wrapperConfig, this.resolvedMcpIds, this.resolvedMcpConfigs, this.facts, this.quickManaged,
       this.quickRun ? (identity) => this.observeQuickRuntime(() => !!identity && ptyManager.processIdentity(this.params.agentId) === identity) : undefined, this.recoveryAttempt);
+    await this.settleMoveWake();
     this.noteAutoSwitch();
     await this.settleHelperWake('started');
     announceAwake(this.params.agentId);

@@ -105,6 +105,8 @@ export interface ProviderMoveBootstrapOptions {
   maxTurns?: number;
   maxEventChars?: number;
   moveHandoff?: ProviderMoveHandoff | null;
+  /** The provider this session runs on when the recorded switch did not complete. */
+  incompleteSwitchOn?: OrchestratorId;
 }
 
 export interface PreservedQueueChunkResult {
@@ -748,10 +750,14 @@ export async function buildProviderMoveBootstrap(
   }
 
   const resetsLine = provenance.resetsAt ? `, previous provider quota resets at ${provenance.resetsAt}` : '';
+  const { incompleteSwitchOn } = options;
+  const why = `(reason: ${sanitizeText(provenance.reason, 128).text}, moved at: ${provenance.movedAt}${resetsLine})`;
   const noticeLines = [
     '[PROVIDER MOVE CONTINUITY BOOTSTRAP]',
-    `Notice: Your provider was switched from ${provenance.previousProvider} to ${provenance.targetProvider} (reason: ${sanitizeText(provenance.reason, 128).text}, moved at: ${provenance.movedAt}${resetsLine}).`,
-    `Native provider session continuity was reset: you are starting a fresh native session on ${provenance.targetProvider} and prior native context was not transferred automatically.`,
+    incompleteSwitchOn
+      ? `Notice: A provider switch from ${provenance.previousProvider} to ${provenance.targetProvider} did not complete ${why}.`
+      : `Notice: Your provider was switched from ${provenance.previousProvider} to ${provenance.targetProvider} ${why}.`,
+    `Native provider session continuity was reset: you are starting a fresh native session on ${incompleteSwitchOn ?? provenance.targetProvider} and prior native context was not transferred automatically.`,
     'Your agent identity, role, managed setup, worktree, branch, and prior session history are preserved intact.',
   ];
   const pointerLines = [
@@ -804,7 +810,9 @@ export async function buildProviderMoveBootstrap(
     ? `${noticeLines.join('\n')}\n\n${handoffText}\n\n${excerptText}`
     : excerptText;
   const text = queueChunk.text ? `${primaryText}\n\n${queueChunk.text}` : primaryText;
-  const routedSummary = resolvedHandoff
+  const routedSummary = incompleteSwitchOn
+    ? `A provider switch from ${provenance.previousProvider} to ${provenance.targetProvider} did not complete. Starting a fresh session on ${incompleteSwitchOn} with a deterministic transcript bootstrap.`
+    : resolvedHandoff
     ? `Provider moved from ${provenance.previousProvider} to ${provenance.targetProvider} (${sanitizeText(provenance.reason, 64).text}). Starting a fresh session with your saved move handoff and deterministic transcript bootstrap.`
     : `Provider moved from ${provenance.previousProvider} to ${provenance.targetProvider} (${sanitizeText(provenance.reason, 64).text}). Starting a fresh session with a deterministic transcript bootstrap.`;
 
