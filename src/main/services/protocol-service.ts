@@ -43,6 +43,7 @@ export async function dispatchProtocolUrl(url: string, deps: ProtocolHandlerDeps
   try {
     projects = await deps.listProjects();
   } catch (err) {
+    // telemetry-exempt: logged locally; the URL still resolves with no projects.
     appLog('core:protocol', 'error', 'Failed to list projects for protocol dispatch', {
       meta: { error: err instanceof Error ? err.message : String(err) },
     });

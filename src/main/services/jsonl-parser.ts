@@ -46,7 +46,7 @@ export class JsonlParser extends EventEmitter {
         const parsed: StreamJsonEvent = JSON.parse(line);
         this.emit('line', parsed);
       } catch {
-        // Skip malformed lines
+        // telemetry-exempt: a malformed stream line is skipped; the parser keeps reading the rest.
       }
     }
 
@@ -62,7 +62,7 @@ export class JsonlParser extends EventEmitter {
         const parsed: StreamJsonEvent = JSON.parse(buffer);
         this.emit('line', parsed);
       } catch {
-        // Skip
+        // telemetry-exempt: a malformed trailing fragment is skipped at end of stream.
       }
     }
     this.chunks = [];

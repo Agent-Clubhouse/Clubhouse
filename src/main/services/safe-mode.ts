@@ -14,6 +14,7 @@ export function readMarker(): StartupMarker | null {
     const raw = fs.readFileSync(getMarkerPath(), 'utf-8');
     return JSON.parse(raw) as StartupMarker;
   } catch {
+    // telemetry-exempt: a missing or unreadable marker is treated as no marker, so safe mode is not triggered by it.
     return null;
   }
 }
@@ -48,6 +49,7 @@ export function clearMarker(): void {
   try {
     fs.unlinkSync(getMarkerPath());
   } catch (err) {
+    // telemetry-exempt: logged locally with the errno code only; clearing the marker must not block startup.
     const code = (err as { code?: unknown } | null)?.code;
     if (code === 'ENOENT') return;
     appLog('core:safe-mode', 'warn', 'Could not remove the startup marker', {

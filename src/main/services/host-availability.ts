@@ -27,7 +27,7 @@ export class HostAvailabilityService {
     const platform = ['darwin', 'win32', 'linux'].includes(this.adapter.platform) ? this.adapter.platform : 'unsupported';
     let active: boolean | null = this.untrackedBlocker ? null : false;
     if (this.blocker !== undefined) {
-      try { active = this.adapter.power.isStarted(this.blocker); } catch { active = null; /* OS state is unknown, not disabled. */ }
+      try { active = this.adapter.power.isStarted(this.blocker); } catch { active = null; /* telemetry-exempt: OS state is unknown, not disabled, and is shown as unknown. */ }
     }
     let login: HostAvailability['startAtLogin'] = { supported: false, openAtLogin: null, effective: null, status: 'unsupported' };
     if (platform === 'darwin' || platform === 'win32') {

@@ -193,6 +193,7 @@ async function detectDefaults(
         const result = await p.checkAvailability();
         return { id: p.id, available: result.available };
       } catch {
+        // telemetry-exempt: a provider whose probe fails is not available; detection falls back.
         return { id: p.id, available: false };
       }
     }),
