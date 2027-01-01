@@ -195,7 +195,7 @@ export function DisposeHelperDialog({ helper, projectPath, requestedBy, onClose,
       )}
       {(!failed || unlisted) && (
         <Button kind="danger-solid" onClick={() => void dispose()} disabled={busy || phase === 'checking' || !checks} data-testid="dispose-confirm">
-          {phase === 'disposing' ? 'Deleting…' : atRisk || unlisted ? 'Delete everything, including unsaved work' : 'Delete'}
+          {phase === 'disposing' ? 'Deleting…' : atRisk || unlisted ? 'Delete all (unsaved work lost)' : 'Delete'}
         </Button>
       )}
     </>
