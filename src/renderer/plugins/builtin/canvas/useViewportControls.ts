@@ -12,6 +12,7 @@ import { zoomTowardPoint, clampZoom, viewportToCenterView, viewportToFitViews, r
 import { useBatchedViewportChange } from './canvas-viewport-batching';
 import type { AutolayoutOptions } from './CanvasControls';
 import type { McpBindingEntry } from '../../../stores/mcpBindingStore';
+import { tel } from '../../../telemetry';
 
 /** Pixels to pan per arrow key press. */
 const ARROW_PAN_STEP = 40;
@@ -212,6 +213,7 @@ export function useViewportControls(
 
       requestAnimationFrame(animateStep);
     } catch (err) {
+      tel.exception(err, { handled: true });
       console.error('[Autolayout] layout failed:', err);
     }
   }, [views, wireDefinitions, selectedViewId, layoutCenterId, onMoveViews, onRouteWires]);

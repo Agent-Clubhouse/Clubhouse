@@ -94,7 +94,7 @@ export function useBrowserWebview({
         isDomReady.current = true;
         registerWebview(widgetId, existingWcId);
       }
-    } catch {
+    } catch { // telemetry-exempt: expected before dom-ready; the dom-ready listener registers it.
       // getWebContentsId throws if dom-ready hasn't fired yet — the
       // listener above will handle registration once it does.
     }

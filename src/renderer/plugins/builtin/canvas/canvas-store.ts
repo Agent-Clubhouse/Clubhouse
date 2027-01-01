@@ -37,7 +37,7 @@ async function refreshGroupNames(wires: McpBindingEntry[]): Promise<void> {
     try {
       const project = await withCanvasPersistenceTimeout(window.clubhouse.groupProject.get(id)) as { name?: string } | null;
       if (project?.name) for (const wire of group) wire.projectName = project.name;
-    } catch {
+    } catch { // telemetry-exempt: best-effort name refresh; the cached names stay.
       // Keep the cached names.
     }
   }));
@@ -62,7 +62,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       request.assertCurrent();
       await request.storage.write(key, request.value);
       request.resolve();
-    } catch (error) {
+    } catch (error) { // telemetry-exempt: passed to the caller through request.reject.
       request.reject(error);
     } finally {
       const next = queue.pending;
@@ -267,6 +267,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
             );
           }
         } catch (err) {
+          tel.exception(err, { handled: true });
           // Unreadable — don't let saveCanvas persist the empty list over it.
           nextZoneWiresBlocked = true;
           rendererLog('canvas', 'error', 'Zone wires unreadable — zone wire saves disabled for this session', {
@@ -341,7 +342,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
         let savedActive: string | null = null;
         try {
           savedActive = await readWithRetry(storage, STORAGE_KEY_ACTIVE) as string | null;
-        } catch (err) {
+        } catch (err) { // telemetry-exempt: the active canvas id is cosmetic; defaults to the first canvas and is logged.
           rendererLog('canvas', 'warn', 'Active canvas id unreadable — defaulting to first canvas', {
             meta: { error: errorText(err) },
           });
@@ -365,7 +366,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
           ATTR.canvasCount(canvases.length),
           ATTR.canvasViewCount(countBucket(canvases.reduce((n, c) => n + c.views.length, 0))),
         );
-      } catch (err) {
+      } catch (err) { // telemetry-exempt: clubhouse.canvas.load reports it as canvas_load_failed, and loadError shows it.
         if (generation !== _loadGeneration) return 'ok';
         // Unexpected failure — never substitute an empty canvas, which the
         // next autosave would persist over the user's data.
@@ -495,6 +496,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
           // Unreadable — mark loaded so canvas autosave isn't held up, but
           // block saveWires so the empty list never overwrites the real wires.
           if (generation !== _loadGeneration) return;
+          tel.exception(err, { handled: true });
           rendererLog('canvas', 'error', 'Canvas wires unreadable — wire saves disabled for this session', {
             meta: { error: errorText(err) },
           });
@@ -560,7 +562,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
           try {
             if (showNow) await withCanvasPersistenceTimeout(binding);
             else await binding;
-          } catch {
+          } catch { // telemetry-exempt: a slow bind is awaited later with the delayed binds.
             delayed.push(binding);
           }
         }
@@ -570,6 +572,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
         // Restore failed part-way — keep whatever was persisted rather than
         // overwriting it with a partial list, but don't hold up canvas autosave.
         if (generation !== _loadGeneration) return;
+        tel.exception(err, { handled: true });
         rendererLog('canvas', 'error', 'Canvas wire restore failed — wire saves disabled for this session', {
           meta: { error: errorText(err) },
         });
@@ -642,6 +645,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
           }
         }
       } catch (error) {
+        tel.exception(error, { handled: true });
         rendererLog('canvas', 'warn', 'Could not resume retained canvas save', { meta: { error: errorText(error) } });
       }
       return true;

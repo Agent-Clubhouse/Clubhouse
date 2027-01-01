@@ -26,7 +26,7 @@ function workspaceFiles(root: string) {
       try {
         await files.stat(relativePath);
         return true;
-      } catch {
+      } catch { // telemetry-exempt: a failed stat is the answer: the path does not exist.
         return false;
       }
     },

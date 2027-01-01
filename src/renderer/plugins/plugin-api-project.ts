@@ -42,7 +42,7 @@ export function createProjectAPI(ctx: PluginContext): ProjectAPI {
       try {
         await window.clubhouse.file.read(fullPath);
         return true;
-      } catch {
+      } catch { // telemetry-exempt: a failed read is the answer: the file does not exist.
         return false;
       }
     },
