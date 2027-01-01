@@ -21,7 +21,7 @@ import { contrastRatio, gradientBackdrops } from '../../../shared/theme-colors';
 import { THEME_PAIRS, themeSidePalette } from '../../../shared/theme-pairs';
 import type { ThemeDefinition } from '../../../shared/types';
 import { BUILTIN_THEMES } from '../../themes';
-import { terminalContrastRatio } from './terminal-contrast';
+import { keepInverseTextColor, terminalContrastRatio } from './terminal-contrast';
 
 const PALETTES: [string, ThemeDefinition][] = [
   ...Object.entries(BUILTIN_THEMES),
@@ -64,6 +64,7 @@ async function render(theme: ITheme, minimumContrastRatio: number, sgrs: string[
   const host = document.body.appendChild(document.createElement('div'));
   terminal = new Terminal({ theme, minimumContrastRatio, allowTransparency: true, cols: sgrs.length + 1, rows: 2 });
   terminal.open(host);
+  keepInverseTextColor(terminal);
   const letters = LETTERS.slice(0, sgrs.length);
   await new Promise<void>((resolve) => terminal!.write(sgrs.map((sgr, i) => sgr + letters[i]).join(''), resolve));
   const spans = () => [...host.querySelectorAll<HTMLSpanElement>('.xterm-rows > div:first-child > span')];

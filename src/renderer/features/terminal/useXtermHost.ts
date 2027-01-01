@@ -14,7 +14,7 @@ import type { FitAddon } from '@xterm/addon-fit';
 import { useThemeStore } from '../../stores/themeStore';
 import { useZoneTheme } from '../../themes/use-zone-theme';
 import { rendererLog } from '../../plugins/renderer-logger';
-import { terminalContrastRatio } from './terminal-contrast';
+import { keepInverseTextColor, terminalContrastRatio } from './terminal-contrast';
 
 /** Font of a new terminal; the experimental mono font is applied over it. */
 export const DEFAULT_TERMINAL_FONT_FAMILY = '"SF Mono", "Cascadia Code", "Fira Code", Menlo, monospace';
@@ -179,6 +179,7 @@ export function useXtermHost(
       try {
         created.loadAddon(fitAddon);
         created.open(xtermHostRef.current);
+        keepInverseTextColor(created);
         terminalRef.current = created;
         fitAddonRef.current = fitAddon;
         detach = onAttachRef.current(created, fitAddon);
