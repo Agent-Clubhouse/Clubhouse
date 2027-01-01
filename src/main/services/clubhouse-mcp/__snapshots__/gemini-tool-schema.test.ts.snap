@@ -80,6 +80,9 @@ exports[`entire registered Clubhouse MCP schema inventory (#4537) > checks every
   "global:clear_group_project_board": [
     "$.additionalProperties: unsupported keyword",
   ],
+  "global:configure_remote_mcp_server": [
+    "$.wake.check.args.properties: empty object",
+  ],
   "global:confirm_group_project_unlinked_members": [
     "$.additionalProperties: unsupported keyword",
   ],

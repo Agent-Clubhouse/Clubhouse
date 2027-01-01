@@ -25,6 +25,23 @@ By default the agent can use every tool the service has, including ones that sen
 
 The tools reach the CLI through the Clubhouse MCP. Codex runs every Clubhouse tool without asking first, so it can send or change things in the service with no prompt. Turn on **Read-only tools only** if you don't want that, above all when the agent also wakes for new activity.
 
+## Let an agent set it up
+
+Agents have four Clubhouse tools for remote servers. They follow the same rules as the settings page.
+
+| Tool | What it does | Permission |
+| --- | --- | --- |
+| `list_remote_mcp_servers` | Shows an agent's servers, their sign-in status and settings. | See status, output and settings (`agent.read`) |
+| `configure_remote_mcp_server` | Adds a server, or changes one. A new server allows read-only tools only, unless the call says otherwise. | Manage remote MCP servers (`remote_mcp.manage`) |
+| `disconnect_remote_mcp_server` | Ends the sign-in. With `remove`, deletes the server too. | Manage remote MCP servers |
+| `start_remote_mcp_sign_in` | Opens your browser to sign in. It doesn't wait for you to finish. | Manage remote MCP servers |
+
+**Manage remote MCP servers** is **Ask first** by default. You see the agent, the server, its address and what the agent could do there before anything happens. If the server changes after you allow a call, you are asked again.
+
+An agent can manage only its own servers. The Dispatcher can also manage those of any agent on this computer. The Dispatcher's chat can only look, and hands changes to the Dispatcher. Scribes can't change anything.
+
+If you set the permission to **Allow**, the agent can add servers and give itself all of a service's tools without asking you. You still sign in yourself in the browser, though a service you are already signed in to may ask for little or nothing there. No tool returns a token, a code or a client secret.
+
 ## Wake for new activity
 
 This is off until you turn it on for a server. While the app is open, Clubhouse checks the service and wakes the agent when something is new.
