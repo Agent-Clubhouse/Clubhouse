@@ -61,6 +61,29 @@ Feature: Waking from the app after a failed automatic switch
     Then it starts without replaying the handoff
     And the saved queue is kept
 
+  Scenario: A queue too large for one summary is delivered in full
+    Given a failed automatic switch saved more messages than one summary can carry
+    When the agent is woken from the app
+    Then the remaining messages follow the summary in order
+    And each message is sent once
+
+  Scenario: Messages the new session cannot take stay pending for the next wake
+    Given a saved queue larger than one summary
+    When the new session cannot take the later messages
+    Then they stay saved and the handoff stays pending
+    And the next wake delivers them
+
+  Scenario: A later part with an unknown outcome is not sent again
+    Given a saved queue larger than one summary
+    When it is unknown whether a later part was accepted
+    Then that part is not sent again
+
+  Scenario: The summary names the provider the new session runs on
+    Given a failed automatic switch left a saved queue and a pending handoff
+    When the agent is woken from the app
+    Then the summary says the switch did not complete
+    And it names the saved provider as the one now running
+
   Scenario: A quota handoff is delivered as before
     Given a quota Action left a saved queue and a pending handoff
     When the agent is woken from the app

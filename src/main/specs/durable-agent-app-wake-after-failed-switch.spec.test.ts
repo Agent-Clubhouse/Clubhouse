@@ -9,6 +9,7 @@ import type { DurableAgentConfig, ProviderMoveProvenance } from '../../shared/ty
 // Only the host boundaries (CLI processes, terminals, the MCP bridge) are stood in for.
 const host = vi.hoisted(() => ({
   userData: '', scratchBase: '',
+  deliverNow: vi.fn(),
   available: vi.fn(),
   mcpArgs: vi.fn(),
   outcome: vi.fn(),
@@ -159,6 +160,8 @@ vi.mock('../orchestrators/shared', async importOriginal => ({
 }));
 
 
+vi.mock('../services/clubhouse-mcp/tools/helper-delivery', () => ({ deliverNow: host.deliverNow }));
+
 const FEATURE = 'specs/durable-agent-app-wake-after-failed-switch.feature';
 const id = 'durable_app_wake';
 const codex = 'codex-cli';
@@ -238,6 +241,7 @@ beforeEach(() => {
   host.enabled.mockReturnValue({ enabled: true });
   host.inspect.mockResolvedValue({ findings: [] });
   host.route.mockResolvedValue({ action: 'keep' });
+  host.deliverNow.mockResolvedValue('delivered');
 });
 
 afterEach(() => {
@@ -256,6 +260,22 @@ async function expectNoResendAfterUnknownOutcome(record: Partial<DurableAgentCon
   expect(await queue()).toEqual([]);
   await wakeFromApp();
   expect(delivered()).toHaveLength(1);
+}
+
+/** Far more than one summary can carry. */
+const longQueue = Array.from({ length: 20 }, (_, i) => ({
+  messageId: `long-${i}`, source: 'user' as const, queuedAt: i + 1, text: `Task number ${i} ${'detail '.repeat(120)}`.trim(),
+}));
+
+async function failedSwitchWithLongQueue(): Promise<void> {
+  seed({ providerMove: move });
+  await (await modules()).bootstrap.preserveQueuedMessagesForMove(id, longQueue);
+}
+
+/** How many times each long message reached the agent, across session starts and follow-up sends. */
+function timesSent(): number[] {
+  const sent = [...host.chat.mock.calls.map(([params]) => String(params.mission ?? '')), ...host.deliverNow.mock.calls.map(([, text]) => String(text))].join('\n');
+  return longQueue.map((_, i) => sent.split(`Task number ${i} detail`).length - 1);
 }
 
 const scenarios: Record<string, () => Promise<void>> = {
@@ -337,6 +357,42 @@ const scenarios: Record<string, () => Promise<void>> = {
     expect(host.chat).toHaveBeenCalledTimes(1);
     expect(delivered()).toHaveLength(0);
     expect(await queue()).toEqual([queued]);
+  },
+  'A queue too large for one summary is delivered in full': async () => {
+    await failedSwitchWithLongQueue();
+    await wakeFromApp();
+    expect(host.deliverNow).toHaveBeenCalled();
+    expect(timesSent()).toEqual(longQueue.map(() => 1));
+    expect(await queue()).toEqual([]);
+    expect((await saved()).providerMove?.bootstrapPending).toBe(false);
+  },
+  'Messages the new session cannot take stay pending for the next wake': async () => {
+    await failedSwitchWithLongQueue();
+    host.deliverNow.mockResolvedValueOnce('not_running');
+    await wakeFromApp();
+    expect((await queue()).length).toBeGreaterThan(0);
+    expect((await saved()).providerMove?.bootstrapPending).toBe(true);
+    host.deliverNow.mockClear();
+    await wakeFromApp();
+    expect(await queue()).toEqual([]);
+    expect((await saved()).providerMove?.bootstrapPending).toBe(false);
+  },
+  'A later part with an unknown outcome is not sent again': async () => {
+    await failedSwitchWithLongQueue();
+    host.deliverNow.mockRejectedValueOnce(unknownOutcome());
+    await wakeFromApp();
+    await wakeFromApp();
+    expect(timesSent()).toEqual(longQueue.map(() => 1));
+    expect(await queue()).toEqual([]);
+  },
+  'The summary names the provider the new session runs on': async () => {
+    await failedSwitch();
+    await wakeFromApp();
+    const [params] = host.chat.mock.calls[0];
+    expect(params.mission).toContain(`switch from ${claude} to ${codex} did not complete`);
+    expect(params.mission).toContain(`fresh native session on ${claude}`);
+    expect(params.mission).not.toContain(`session on ${codex}`);
+    expect(params.missionRouted[0].text).toContain(`Starting a fresh session on ${claude}`);
   },
   'A quota handoff is delivered as before': async () => {
     const quota = { ...move, reason: 'quota_failover_action' };

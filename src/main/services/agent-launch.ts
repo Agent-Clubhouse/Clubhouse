@@ -5,7 +5,7 @@ import { ACCESS_LEVELS, accessFromLegacy, accessLabel, type AccessLevel, legacyL
 import { QUOTA_FAILOVER_REASON } from '../../shared/actions/types';
 import { type DurableAgentAutoSelectionResult, formatAutoSwitchNotice } from '../../shared/agent-auto-routing';
 import { isDisposedAgent, isEffortValue } from '../../shared/agent-helpers';
-import type { AgentRuntime } from '../../shared/chat';
+import type { AgentRuntime, PreservedQueuedMessage } from '../../shared/chat';
 import { claudeMcpToolPrefix } from '../../shared/chat/provider-inventory';
 import { assertExecutionPolicy, helperExecutionPolicy, validateStoredExecutionPolicy } from '../../shared/execution-policy';
 import { IPC } from '../../shared/ipc-channels';
@@ -85,7 +85,12 @@ export class AgentLaunch {
   private readonly inParams: SpawnAgentParams;
   private params: SpawnAgentParams;
   private firstConfig: DurableAgentConfig | null = null;
-  private moveWake?: { move: NonNullable<DurableAgentConfig['providerMove']>; deliveredIds: string[] };
+  private moveWake?: {
+    move: NonNullable<DurableAgentConfig['providerMove']>;
+    deliveredIds: string[];
+    /** Saved messages that did not fit in the summary. */
+    rest: PreservedQueuedMessage[];
+  };
   private assertReadOnlyManaged?: () => void;
   private strictManagedAtWake = false;
   private strictManagedSelectedProvider?: OrchestratorId;
@@ -182,8 +187,14 @@ export class AgentLaunch {
     const quotaMove = move.reason === QUOTA_FAILOVER_REASON && move.targetProvider === this.firstConfig?.orchestrator;
     if (!quotaMove && !(typeof move.reason === 'string' && move.reason.startsWith('auto_failover:'))) return;
     const { buildProviderMoveBootstrap, readPreservedQueue } = await import('./provider-move-bootstrap');
-    const bootstrap = await buildProviderMoveBootstrap(this.params.agentId, move, await readPreservedQueue(this.params.agentId));
-    this.moveWake = { move, deliveredIds: bootstrap.deliveredQueuedIds };
+    const queued = await readPreservedQueue(this.params.agentId);
+    const incompleteSwitchOn = quotaMove ? undefined
+      : (await resolveOrchestrator(this.params.projectPath, this.params.orchestrator ?? this.firstConfig?.orchestrator)).id;
+    const bootstrap = incompleteSwitchOn
+      ? await buildProviderMoveBootstrap(this.params.agentId, move, queued, { incompleteSwitchOn })
+      : await buildProviderMoveBootstrap(this.params.agentId, move, queued);
+    const delivered = new Set(bootstrap.deliveredQueuedIds);
+    this.moveWake = { move, deliveredIds: bootstrap.deliveredQueuedIds, rest: queued.filter((m) => !delivered.has(m.messageId)) };
     this.params = {
       ...this.params,
       ...(quotaMove && { orchestrator: move.targetProvider }),
@@ -202,11 +213,46 @@ export class AgentLaunch {
     try {
       const { removePreservedQueueMessages } = await import('./provider-move-bootstrap');
       await removePreservedQueueMessages(agentId, deliveredIds);
+      // Anything the session did not take keeps the handoff pending, so the next wake delivers it.
+      if (await this.sendQueueRest()) return;
       await updateDurableConfig(projectPath, agentId, { providerMove: { ...move, bootstrapPending: false } });
     } catch (err) {
       // telemetry-exempt: the running agent already received the handoff; log failed bookkeeping.
       logFailure('core:agent', 'Could not record completion of the provider handoff', err, { agentId });
     }
+  }
+
+  /** Sends what did not fit in the summary, part by part. Returns how many messages are still unsent. */
+  private async sendQueueRest(): Promise<number> {
+    let rest = this.moveWake?.rest ?? [];
+    if (!rest.length) return 0;
+    const { agentId, beforeInput } = this.params;
+    const { formatPreservedQueueChunk, removePreservedQueueMessages } = await import('./provider-move-bootstrap');
+    const { deliverNow } = await import('./clubhouse-mcp/tools/helper-delivery');
+    while (rest.length) {
+      const chunk = formatPreservedQueueChunk(rest);
+      if (!chunk.deliveredIds.length) break;
+      const sent = new Set(chunk.deliveredIds);
+      try {
+        const status = await deliverNow(agentId, chunk.text,
+          [{ fromClubhouse: true, text: `Delivering ${chunk.deliveredIds.length} additional preserved queued message(s).` }], undefined, beforeInput);
+        if (status !== 'delivered') break;
+      } catch (err) {
+        // telemetry-exempt: logged below; the session is running and unsent messages stay saved.
+        // A part that may have been accepted is dropped, never sent again.
+        if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') {
+          const removal = removePreservedQueueMessages(agentId, chunk.deliveredIds);
+          trackSessionCapture(agentId, removal.then(() => {}));
+          await removal;
+          rest = rest.filter((m) => !sent.has(m.messageId));
+        }
+        logFailure('core:agent', 'Could not send the rest of the saved queue', err, { agentId });
+        break;
+      }
+      await removePreservedQueueMessages(agentId, chunk.deliveredIds);
+      rest = rest.filter((m) => !sent.has(m.messageId));
+    }
+    return rest.length;
   }
 
   /** The first prompt may have been accepted, so the queued messages it carried are never sent again. */
