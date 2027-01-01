@@ -526,7 +526,7 @@ describe('queued, applied and refused outcomes for changes made on a copy (#3550
     expect(read.omittedQueued).toBe(150);
     expect(ofKind(read.operations, 'deleteMessage')).toEqual([expect.objectContaining({ section: 'cleanup', outcome: { status: 'refused', reason: expect.stringContaining('Too many changes') } })]);
     expect(await outboxIds(B)).toHaveLength(200);
-  }, 60_000);
+  }, 60_000); // 200 queued posts written one by one to the simulated copy's on-disk outbox
 
   it('a removed host: waiting changes are refused with its name, and a new change is refused as read-only', async () => {
     const id = await sharedProject();

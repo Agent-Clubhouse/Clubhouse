@@ -169,7 +169,7 @@ describe('runHeadlessPrompt with a fake CLI', () => {
     const diagnostics = vi.mocked(appLog).mock.calls.filter((call) => call[2] === 'Process tree cleanup failed').map((call) => call[3]?.meta);
     expect(result, JSON.stringify(diagnostics)).toEqual({ ok: true, text: 'inert answer' });
     await expect.poll(() => alive(Number(fs.readFileSync(pidFile, 'utf8'))), { timeout: 10_000 }).toBe(false);
-  }, 45_000);
+  }, 45_000); // real fake agy CLI and child on Windows under a 30s run timeout, then a 10s cleanup poll
 
   it.each([{ cause: 'incomplete cleanup', expected: 'Process tree cleanup is incomplete.' }, { cause: BACKGROUND_TREE_CLEANUP_ERROR, expected: BACKGROUND_TREE_CLEANUP_ERROR }])('reports $expected rather than returning an answer', async ({ cause, expected }) => {
     vi.mocked(killStructuredChild).mockRejectedValueOnce(new Error(cause));
@@ -291,7 +291,7 @@ describe.runIf(process.platform === 'win32')('runHeadlessPrompt through a .cmd s
     } finally {
       if (pid && alive(pid)) process.kill(pid);
     }
-  }, 30_000);
+  }, 30_000); // real cmd.exe shim and node CLI on Windows: an 8s run timeout, then a 10s kill poll
 });
 
 describe('headlessAnswer', () => {

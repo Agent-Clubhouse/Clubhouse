@@ -226,7 +226,7 @@ describe('message match guard through the actual flat config', () => {
         expect.objectContaining({ severity: 2, messageId: 'stale' }),
       ]);
     }
-  }, 60_000);
+  }, 60_000); // real ESLint lintFiles with the repository config on up to three baselined files, plus planted runs
 });
 
 describe('ESLint content cache invalidation', () => {

@@ -407,7 +407,7 @@ describe('a retired built-in swapped for its copy while the agent runs (D99)', (
       fs.rmSync(root, { recursive: true, force: true });
     }
     // Installs every built-in twice on a real catalog: slow on a loaded machine.
-  }, 20_000);
+  }, 20_000); // installs every built-in twice into a real on-disk catalog
 });
 
 describe('a setup saved before the Clubhouse MCP part was required (D69)', () => {

@@ -85,11 +85,11 @@ it('leaves dirty receiving work intact and publishes byte-exact changes on a fre
   expect(fs.readFileSync(path.join(result.worktree, 'new.txt'), 'utf8')).toBe('untracked'); expect(fs.readFileSync(path.join(result.worktree, 'fixtures', 'selected.bin'))).toEqual(large);
   expect(fs.existsSync(path.join(result.worktree, 'fixtures', 'unselected.dat'))).toBe(false); expect((await git(result.worktree, 'rev-parse', 'HEAD')).stdout.trim()).toBe(options.snapshot.manifest.repo.base);
   expect((await git(result.worktree, 'status', '--porcelain')).stdout).toContain(' M public.txt'); expect(fs.existsSync(handoffApplyPaths(receiver, options.id).pending)).toBe(false);
-}, 60_000);
+}, 60_000); // real Git prepare, receive and apply into a fresh worktree, with a 600 KiB selected file
 it('applies branch mode at the exact commit without creating a commit of its own', async () => {
   const options = await prepare('branch'); const result = await applyHandoffSnapshot(options);
   expect((await git(result.worktree, 'rev-parse', 'HEAD')).stdout.trim()).toBe(options.snapshot.manifest.repo.base); expect((await git(result.worktree, 'status', '--porcelain')).stdout).toBe('');
-}, 60_000);
+}, 60_000); // real Git prepare, receive and branch-mode worktree apply
 it('rejects a combined base/overlay link escape before allocating a worktree', async () => {
   fs.mkdirSync(path.join(sender, 'dir')); fs.mkdirSync(path.join(sender, 'outside')); fs.writeFileSync(path.join(sender, 'outside', 'keep.txt'), 'inside');
   // Create the base link with a regular index payload; no platform symlink privilege is required.
@@ -101,7 +101,7 @@ it('rejects a combined base/overlay link escape before allocating a worktree', a
   options.snapshot.manifest.manifest_sha256 = createHash('sha256').update(canonicalHandoffManifest(options.snapshot.manifest)).digest('hex');
   await expect(applyHandoffSnapshot(options)).rejects.toMatchObject({ code: 'unsafe_entry' }); expect(options.checkpoint).not.toHaveBeenCalled();
   expect(fs.existsSync(handoffApplyPaths(receiver, options.id).worktree)).toBe(false);
-}, 60_000);
+}, 60_000); // real Git link commit, then prepare and receive before the refused apply
 it('cleans its own fresh worktree after authorization is revoked during copying', async () => {
   const options = await prepare(); const paths = handoffApplyPaths(receiver, options.id);
   options.authorize = async () => { if (fs.existsSync(path.join(paths.pending, 'public.txt'))) throw new Error('revoked'); };
@@ -109,7 +109,7 @@ it('cleans its own fresh worktree after authorization is revoked during copying'
   expect(fs.existsSync(paths.pending)).toBe(false); expect(fs.existsSync(paths.worktree)).toBe(false);
   await expect(git(receiver, 'show-ref', '--verify', `refs/heads/${paths.branch}`)).rejects.toThrow();
   expect(fs.readFileSync(path.join(receiver, 'public.txt'), 'utf8')).toBe('Receiver original');
-}, 60_000);
+}, 60_000); // real Git prepare and receive, then an apply that removes its own worktree and branch
 
 it('still returns the published worktree when its temporary hooks directory cannot be removed', async () => {
   const options = await prepare('branch'); const cleanup = refuseHooksRemoval('empty-hooks-');
@@ -149,12 +149,12 @@ it('removes only an unpublished checkpoint-owned worktree during crash recovery'
   expect(await recoverPendingHandoffApply(receiver, options.id, checkpoint)).toBe('removed');
   expect(fs.existsSync(paths.pending)).toBe(false); await expect(git(receiver, 'show-ref', '--verify', `refs/heads/${paths.branch}`)).rejects.toThrow();
   expect(fs.readFileSync(path.join(receiver, 'public.txt'), 'utf8')).toBe('Receiver original');
-}, 60_000);
+}, 60_000); // real Git prepare, receive and worktree add, then two recovery passes
 it('preserves a fully published worktree when recovery cannot know whether its mission was delivered', async () => {
   const options = await prepare('branch'); const result = await applyHandoffSnapshot(options);
   expect(await recoverPendingHandoffApply(receiver, options.id, { projectId: 'registered', stagingId: options.id, worktree: result.worktree, branch: result.branch })).toBe('published');
   expect((await git(result.worktree, 'rev-parse', 'HEAD')).stdout.trim()).toBe(result.commit);
-}, 60_000);
+}, 60_000); // real Git prepare, receive and apply, then a recovery check
 
 it('preserves unstaged CRLF worktree edits while the index and HEAD keep LF with Windows autocrlf enabled', async () => {
   // Restore one representative of the inherited Windows configuration without
@@ -194,4 +194,4 @@ it('preserves unstaged CRLF worktree edits while the index and HEAD keep LF with
   expect((await git(result.worktree, 'rev-parse', 'HEAD')).stdout.trim()).toBe(base);
   expect((await git(result.worktree, 'status', '--porcelain', '-z')).stdout).toBe(` M ${name}\0`);
   expect((await git(sender, 'status', '--porcelain', '-z')).stdout).toBe(` M ${name}\0`);
-}, 60_000);
+}, 60_000); // real Git autocrlf commit and checkout, then prepare, receive and apply

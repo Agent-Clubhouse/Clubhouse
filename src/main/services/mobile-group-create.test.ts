@@ -85,7 +85,7 @@ describe('human paired-desktop group creation native boundary', () => {
       release();
       await Promise.allSettled(creates);
     }
-  }, 30_000);
+  }, 30_000); // two concurrent creates with durable registry writes; the publication wait alone allows 10s
   it.each(['mcp', 'dispatcher', 'system', 'ui'] as const)('refuses %s without a paired human authority', async surface => {
     await expect(withSettingsSurface(surface, surface === 'ui' ? undefined : 'agent', () => runMobileGroupCreate(input, () => {}))).rejects.toThrow('human_required');
     expect(await groupProjectRegistry.list()).toEqual([]); expect(fx.join).not.toHaveBeenCalled();
@@ -145,7 +145,7 @@ describe('human paired-desktop group creation native boundary', () => {
       const disk = JSON.parse(fs.readFileSync(path.join(fx.dir, '.clubhouse-dev/group-projects/registry.json'), 'utf8'));
       expect(disk.map((p: { id: string }) => p.id)).toEqual([other.id]);
     } finally { release(); await blocker; await create?.catch(() => {}); }
-  }, 30_000);
+  }, 30_000); // a held registry rename with two 10s waits before the native commit is released
   it.each(['authority', 'registration'] as const)('rechecks original %s after native temp fsync, before final registry rename', async kind => {
     let live = true, injected = false;
     const originalOpen = fs.promises.open;

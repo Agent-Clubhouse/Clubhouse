@@ -154,7 +154,7 @@ it.skipIf(process.platform !== 'win32')('inspects a real root: recoverable only 
     fs.symlinkSync(path.join(parent, 'target'), directory, 'junction');
     expect(await inspectWindowsQuarantineRoot(directory)).toBe(false);
   } finally { fs.rmSync(parent, { recursive: true, force: true }); }
-}, 30_000);
+}, 30_000); // real PowerShell ACL initialization, then three PowerShell inspections on Windows
 
 it.skipIf(process.platform !== 'win32')('initializes and verifies a private SID/DACL and refuses inherited or broadened ACLs', async () => {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-q-acl-'));
@@ -168,7 +168,7 @@ it.skipIf(process.platform !== 'win32')('initializes and verifies a private SID/
     await exec(path.join(systemRoot, 'System32', 'icacls.exe'), [directory, '/grant', '*S-1-1-0:(OI)(CI)R']);
     await expect(verifyWindowsQuarantineRoot(directory, false)).rejects.toThrow();
   } finally { fs.rmSync(parent, { recursive: true, force: true }); }
-}, 30_000);
+}, 30_000); // four real PowerShell ACL verifications and an icacls grant on Windows
 
 it.skipIf(process.platform !== 'win32')('accepts the normal LOCALAPPDATA ancestor chain', async () => {
   expect(process.env.LOCALAPPDATA).toBeDefined();
@@ -177,4 +177,4 @@ it.skipIf(process.platform !== 'win32')('accepts the normal LOCALAPPDATA ancesto
     await verifyWindowsQuarantineRoot(directory, true);
     await verifyWindowsQuarantineRoot(directory, false);
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
-}, 30_000);
+}, 30_000); // two real PowerShell ACL verifications under LOCALAPPDATA on Windows
