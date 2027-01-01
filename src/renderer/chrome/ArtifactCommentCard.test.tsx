@@ -327,6 +327,22 @@ describe('saved draft', () => {
     expect(screen.getByText(/^An earlier version may have arrived/)).toBeInTheDocument();
   });
 
+  // Given an earlier version may be out there and nothing is waiting or in doubt
+  // When the new words are reviewed
+  // Then the review warns about the earlier version
+  it('warns in the review about an earlier version when nothing is unconfirmed', () => {
+    show({ editor: editor({ edited: true }), preview: { token: 't', kind: 'comment', payload: 'exact', expiresAt: 1 } });
+    // The composer's own copy is hidden, so this is the review's.
+    expect(screen.getAllByText(/^An earlier version may have arrived/, { ignore: '[hidden] *' })).toHaveLength(1);
+  });
+
+  // Given a recipient with a very long name missed the send
+  // Then the warning shortens the name
+  it('shortens a very long recipient name in the warning', () => {
+    show({ editor: editor({ uncertain: true, missed: ['long'] }), targets: [{ agentId: 'long', name: 'n'.repeat(200), kind: 'agent' }] });
+    expect(screen.getByText(`${'n'.repeat(59)}… didn’t get this. It may have reached the others: check their chats first. Sending again could repeat it there.`)).toBeInTheDocument();
+  });
+
   it.each([{ awaiting: true, uncertain: true }, { uncertain: true }])('says before removal that a sent message is not cancelled: %o', change => {
     const onRemove = vi.fn();
     show({ editor: editor({ ...change, onRemove }) });

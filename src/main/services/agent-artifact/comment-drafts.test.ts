@@ -184,6 +184,37 @@ describe('a set of drafts', () => {
     expect(confirmedAsIs(drafts.list()[0])).toEqual(['b']);
   });
 
+  // Given a recipient confirmed earlier words
+  // When other words are sent to them and may have arrived, and the draft goes back to the earlier ones
+  // Then they are not left out of the next send
+  it.each(['awaiting', 'uncertain'] as const)('forgets an older confirmation once newer words may have arrived (%s)', outcome => {
+    const drafts = new AgentArtifactDrafts('report', 0);
+    const added = drafts.add(1, anchor, body('first'));
+    drafts.claim(added.id, added.revision, 1, AS)('refused', ['a', 'b']);
+    const edit = (text: string) => { const [{ id, revision }] = drafts.list(); return drafts.update(id, revision, 1, body(text)); };
+    const second = edit('second');
+    const settle = drafts.claim(second.id, second.revision, 1, AS);
+    // Saved before anything is known, so a restart does not skip anyone either.
+    expect(drafts.list()[0].sent?.confirmed).toBeUndefined();
+    settle(outcome, [], ['b']);
+    if (outcome === 'awaiting') settle('uncertain', [], ['b']);
+    // b certainly missed the newer words and keeps its confirmation of the earlier ones.
+    expect(confirmedAsIs(edit('first'))).toEqual(['b']);
+  });
+
+  // Given the draft was marked before sending
+  // When saving who missed it fails, as on a full disk
+  // Then the draft still says who missed it while the app runs
+  it('still says who missed it when that can\'t be saved', () => {
+    let full = false;
+    const drafts = new AgentArtifactDrafts('report', 0, () => { if (full) throw new Error('disk-budget'); });
+    const added = drafts.add(1, anchor, body('first'));
+    const settle = drafts.claim(added.id, added.revision, 1, AS);
+    full = true;
+    settle('uncertain', [], ['b']);
+    expect(drafts.list()[0]).toMatchObject({ deliveryUncertain: true, sent: { missed: ['b'] } });
+  });
+
   it('keeps who certainly missed the words, but not someone an earlier send of them may have reached', () => {
     const drafts = store();
     const added = drafts.add(1, anchor, body('Send'));
