@@ -70,6 +70,7 @@ async function ownerOf(callerId: string, args: Args): Promise<Owner> {
   if (!named && project) throw new Refused('project only places an agent named with agent.');
   const ref = named ?? callerId;
   if (isDispatcherAgentId(ref) || isDispatcherChatAgentId(ref)) {
+    if (project) throw new Refused('The Dispatcher isn’t in a project. Leave project out.');
     const id = getDispatcherAgentId();
     if (!id) throw new Refused('The Dispatcher isn’t set up on this computer.');
     return { id, label: 'Dispatcher' };
@@ -145,8 +146,7 @@ function settingsOf(args: Args, current: RemoteMcpServerView | undefined): unkno
 
 interface Plan { owner: Owner; before?: RemoteMcpServerView; input: RemoteMcpServerInput }
 
-async function planOf(callerId: string, args: Args): Promise<Plan> {
-  const owner = await ownerOf(callerId, args);
+async function planOf(owner: Owner, args: Args): Promise<Plan> {
   const before = args.server_id === undefined ? undefined : await serverOf(owner, args);
   const input = await (await load()).remoteMcpService().check(owner.id, before?.id ?? null, settingsOf(args, before));
   return { owner, before, input };
@@ -160,7 +160,7 @@ const accessText = (access: RemoteMcpServerInput['toolAccess']): string => (acce
 
 function wakeText({ enabled, idleMinutes, burstSeconds, check }: RemoteMcpWake): string {
   if (!enabled) return 'Off';
-  const field = check.field ? `, watching ${check.field}` : '';
+  const field = check.field ? `, watching ${plain(check.field)}` : '';
   const what = check.mode === 'endpoint' ? `${check.method} ${check.url}`
     : check.tool ? `the tool or event "${plain(check.tool)}" with arguments ${plain(JSON.stringify(check.args))}. A tool here runs on every check, even one that isn’t read-only`
       : 'the first event the service offers';
@@ -209,38 +209,58 @@ const signInDetail = (owner: Owner, server: RemoteMcpServerView): string => [
 const basisOf = (owner: Owner, server?: RemoteMcpServerView): string =>
   JSON.stringify([owner.id, server && [server.id, server.name, server.url, server.scopes, server.toolAccess, server.wake]]);
 
-type Review = (callerId: string, args: Args) => Promise<{ owner: Owner; detail: string; basis: string }>;
+/** What the person is shown, what that rests on, and the same state for `run` to act on. */
+interface Reviewed<T> { detail: string; basis: string; subject: T }
+type Review<T> = (owner: Owner, args: Args) => Promise<Reviewed<T>>;
 
-const reviewConfigure: Review = async (callerId, args) => {
-  const plan = await planOf(callerId, args);
-  return { owner: plan.owner, detail: configureDetail(plan), basis: basisOf(plan.owner, plan.before) };
+const reviewConfigure: Review<Plan> = async (owner, args) => {
+  const plan = await planOf(owner, args);
+  return { subject: plan, detail: configureDetail(plan), basis: basisOf(owner, plan.before) };
 };
-const reviewDisconnect: Review = async (callerId, args) => {
-  const owner = await ownerOf(callerId, args);
+const reviewDisconnect: Review<RemoteMcpServerView> = async (owner, args) => {
   const server = await serverOf(owner, args);
-  return { owner, detail: disconnectDetail(owner, server, args.remove === true), basis: basisOf(owner, server) };
+  return { subject: server, detail: disconnectDetail(owner, server, args.remove === true), basis: basisOf(owner, server) };
 };
-const reviewSignIn: Review = async (callerId, args) => {
-  const owner = await ownerOf(callerId, args);
+const reviewSignIn: Review<RemoteMcpServerView> = async (owner, args) => {
   const server = await serverOf(owner, args);
   if (server.signingIn) throw new Refused('Sign-in is already open in the user’s browser. Wait for them to finish it.');
-  return { owner, detail: signInDetail(owner, server), basis: basisOf(owner, server) };
+  return { subject: server, detail: signInDetail(owner, server), basis: basisOf(owner, server) };
 };
 
+const NOT_ALLOWED = 'You don’t have a Clubhouse permission for this. Ask the user if you need it.';
+
+interface Authorized {
+  owner: Owner;
+  /** Whether the call may act now: its permission, or the person's approval of exactly this `basis`, still holds. */
+  assertApproved(basis?: string): void;
+}
+
 /**
- * Checked again on the agent the call really reaches, right before it acts: a
- * name or a server may have come to mean another one since the first check.
+ * The agent a call is about, once the caller may make this call on it, or ask
+ * to. Comes before anything is looked up about its servers: a caller without
+ * the permission gets one answer, whatever that agent has.
  */
-async function assertAllowed(callerId: string, tool: string, args: Args, grant: ToolGrantDeclaration, owner: Owner, basis = ''): Promise<void> {
+async function authorize(callerId: string, tool: string, args: Args, grant: ToolGrantDeclaration): Promise<Authorized> {
   const targets = await resolveArgTargets(callerId, grant, args);
-  const reached = targets.get(grant);
-  // The chat stands for the controller. Named by another agent it resolves to nobody, so only a grant on any agent covers it.
-  const reachedId = reached?.[0]?.agentId ?? textArg(args, 'agent') ?? '';
-  const same = reached?.length === 1 && (reachedId === owner.id || (isDispatcherAgentId(owner.id) && isDispatcherChatAgentId(reachedId)));
-  const context = grantApprovalContext(callerId, tool, args, grant, targets) + basis;
-  if (!same || !callGrantIsApproved(callerId, tool, args, checkToolGrant(callerId, grant, args, undefined, targets), context)) {
-    throw new Refused('The agent, its server or your permissions changed, so nothing was done. Look again with list_remote_mcp_servers, then repeat the call.');
-  }
+  const check = () => checkToolGrant(callerId, grant, args, undefined, targets);
+  const reached = targets.get(grant) ?? [];
+  const first = check();
+  // Nothing resolved is nothing checked, never a yes.
+  if (reached.length === 0 || (first.ok === false && first.reason !== 'ask_first')) throw new Refused(NOT_ALLOWED);
+  const owner = await ownerOf(callerId, args);
+  // The chat stands for the controller. Named by another agent it resolves to nobody, so only a grant on any agent got it here.
+  const named = textArg(args, 'agent') ?? '';
+  const reachedId = reached[0].agentId ?? (isDispatcherChatAgentId(named) ? named : undefined);
+  const same = reached.length === 1 && !!reachedId && (reachedId === owner.id || (isDispatcherAgentId(owner.id) && isDispatcherChatAgentId(reachedId)));
+  if (!same) throw new Refused(NOT_ALLOWED);
+  return {
+    owner,
+    assertApproved(basis = '') {
+      if (!callGrantIsApproved(callerId, tool, args, check(), grantApprovalContext(callerId, tool, args, grant, targets) + basis)) {
+        throw new Refused('The agent, its server or your permissions changed, so nothing was done. Look again with list_remote_mcp_servers, then repeat the call.');
+      }
+    },
+  };
 }
 
 // ── The tools ────────────────────────────────────────────────────────
@@ -271,13 +291,14 @@ const WAKE_FIELD = {
   description: 'Waking the agent for new activity. Parts left out stay as they are; off for a new server.',
 };
 
-/** A tool that changes something: the same review before the person is asked and before it acts. */
-function registerManageTool(name: string, definition: Parameters<typeof registerGlobalTool>[1], review: Review, run: (callerId: string, args: Args, owner: Owner) => Promise<McpToolResult>): void {
+/** A tool that changes something: permission first, then the same review before the person is asked and before it acts. */
+function registerManageTool<T>(name: string, definition: Parameters<typeof registerGlobalTool>[1], review: Review<T>, run: (owner: Owner, subject: T, args: Args) => Promise<McpToolResult>): void {
   registerGlobalTool(name, definition, async (callerId, args) => {
     try {
-      const { owner, basis } = await review(callerId, args);
-      await assertAllowed(callerId, name, args, MANAGE_GRANT, owner, basis);
-      const result = await run(callerId, args, owner);
+      const { owner, assertApproved } = await authorize(callerId, name, args, MANAGE_GRANT);
+      const { subject, basis } = await review(owner, args);
+      assertApproved(basis);
+      const result = await run(owner, subject, args);
       appLog('core:mcp', 'info', 'An agent managed a remote MCP server', { meta: { agentId: callerId, ownerId: owner.id, tool: name } });
       return result;
     } catch (err) {
@@ -289,7 +310,8 @@ function registerManageTool(name: string, definition: Parameters<typeof register
     grant: MANAGE_GRANT,
     askReview: async (args, callerId): Promise<AskReview> => {
       try {
-        const { detail, basis } = await review(callerId, args);
+        const { owner } = await authorize(callerId, name, args, MANAGE_GRANT);
+        const { detail, basis } = await review(owner, args);
         return { detail, basis };
       } catch (err) {
         // telemetry-exempt: the agent gets the reason, and nobody is asked about a call that can't work
@@ -305,9 +327,9 @@ export function registerRemoteMcpTools(): void {
     inputSchema: objectSchema(AGENT_FIELDS),
   }, async (callerId, args) => {
     try {
-      const owner = await ownerOf(callerId, args);
-      await assertAllowed(callerId, 'list_remote_mcp_servers', args, READ_GRANT, owner);
+      const { owner, assertApproved } = await authorize(callerId, 'list_remote_mcp_servers', args, READ_GRANT);
       const servers = await (await load()).remoteMcpService().list(owner.id);
+      assertApproved();
       return compactResult({ agent: { id: owner.id, name: owner.label }, servers: servers.map(forAgent) });
     } catch (err) {
       // telemetry-exempt: the agent gets the reason, and the bridge records the failed call
@@ -326,10 +348,8 @@ export function registerRemoteMcpTools(): void {
       scopes: stringListField('Sign-in scopes. Leave out unless the service says which to use.'),
       wake: WAKE_FIELD,
     }),
-  }, reviewConfigure, async (callerId, args, owner) => {
-    const service = (await load()).remoteMcpService();
-    const before = args.server_id === undefined ? undefined : await serverOf(owner, args);
-    const server = await service.save(owner.id, before?.id ?? null, settingsOf(args, before));
+  }, reviewConfigure, async (owner, { before, input }) => {
+    const server = await (await load()).remoteMcpService().save(owner.id, before?.id ?? null, input);
     return compactResult({
       saved: true, agent: { id: owner.id, name: owner.label }, server: forAgent(server),
       ...(server.status !== 'connected' && { next: 'The user has to sign in before its tools work. start_remote_mcp_sign_in opens their browser.' }),
@@ -339,9 +359,8 @@ export function registerRemoteMcpTools(): void {
   registerManageTool('disconnect_remote_mcp_server', {
     description: 'End an agent’s sign-in to a remote MCP server and delete its tokens, keeping the server’s settings. With remove: true, delete the server as well. Asks the user first by default.',
     inputSchema: objectSchema({ ...AGENT_FIELDS, server_id: SERVER_ID, remove: booleanField('true also deletes the server and its settings. Default false.') }, ['server_id']),
-  }, reviewDisconnect, async (callerId, args, owner) => {
+  }, reviewDisconnect, async (owner, server, args) => {
     const service = (await load()).remoteMcpService();
-    const server = await serverOf(owner, args);
     const agent = { id: owner.id, name: owner.label };
     if (args.remove === true) {
       await service.remove(owner.id, server.id);
@@ -354,8 +373,7 @@ export function registerRemoteMcpTools(): void {
   registerManageTool('start_remote_mcp_sign_in', {
     description: 'Open the user’s browser to sign an agent in to one of its remote MCP servers. Returns once the page is open, without waiting for the user, who has five minutes. If the service is slow it returns after 30 seconds, and the page opens when the service answers. Check list_remote_mcp_servers afterwards. You never get a token or code. Asks the user first by default.',
     inputSchema: objectSchema({ ...AGENT_FIELDS, server_id: SERVER_ID }, ['server_id']),
-  }, reviewSignIn, async (callerId, args, owner) => {
-    const { id } = await serverOf(owner, args);
+  }, reviewSignIn, async (owner, { id }) => {
     const { opened, server } = await (await load()).remoteMcpService().startSignIn(owner.id, id);
     const agent = { id: owner.id, name: owner.label };
     if (server.signingIn) return compactResult({

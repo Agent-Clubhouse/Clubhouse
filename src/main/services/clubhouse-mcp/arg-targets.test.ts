@@ -124,6 +124,22 @@ describe('targets named in the arguments (#2974)', () => {
     expect((await check('plain', projectDisplay, { project: 'Nowhere' })).ok).toBe(true);
   });
 
+  it.each([{ strictTargets: true }, { allowRemote: true }])('an unknown project never leaves a strict tool without a target (%j)', async (strict) => {
+    const args = { agent: 'peer', project: 'nonexistent' };
+    for (const target of ['agent_arg', 'project_arg'] as const) {
+      const grant: ToolGrant = { actions: ['agent.read'], target, ...strict, from: { args: ['agent'], project: 'project', missing: 'caller', names: 'registered' } };
+      const wanted = target === 'agent_arg' ? { kind: 'agent', relations: [] as string[] } : { kind: 'project' };
+      // With or without an agent: leaving it out doesn't make the call the caller's own.
+      for (const call of [args, { project: 'nonexistent' }]) {
+        expect([...(await resolveArgTargets('plain', grant, call)).values()]).toEqual([[wanted]]);
+        expect(await check('plain', grant, call)).toMatchObject({ ok: false, reason: 'no_grant' });
+      }
+    }
+    // Any other tool still says itself that the project wasn't found.
+    const loose: ToolGrant = { actions: ['agent.read'], target: 'agent_arg', from: { args: ['agent'], project: 'project' } };
+    expect([...(await resolveArgTargets('plain', loose, args)).values()]).toEqual([null]);
+  });
+
   it('an unknown reference in a list doesn\'t switch off the check for the others', async () => {
     const read: ToolGrant = { actions: ['agent.read'], target: 'agent_arg', from: { args: ['agent_ids'], missing: 'caller' } };
     expect((await check('plain', read, { agent_ids: ['plain', 'nobody'] })).ok).toBe(true);

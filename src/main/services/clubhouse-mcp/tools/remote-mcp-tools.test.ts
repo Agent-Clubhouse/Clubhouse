@@ -86,6 +86,7 @@ import { startMockService, type MockService } from '../../remote-mcp/__test-util
 import { bindingManager } from '../binding-manager';
 import { setDispatcherAgent, setDispatcherChatAgent, _resetDispatcherGateForTesting } from '../dispatcher-gate';
 import { setMcpCaller, setMcpCallerQuick, _resetMcpCallGateForTesting } from '../mcp-call-gate';
+import * as argTargets from '../arg-targets';
 import { callTool, getScopedToolList, refusalReasonOf, _resetForTesting } from '../tool-registry';
 import { registerRemoteMcpTools } from './remote-mcp-tools';
 
@@ -434,6 +435,71 @@ describe('disconnect_remote_mcp_server', () => {
     expect(json(await callTool('builder', DISCONNECT, args))).toMatchObject({ removed: true, server: { id: server_id } });
     expect(await service().list('builder')).toEqual([]);
     expect(mock.revoked.length).toBeGreaterThan(0);
+  });
+});
+
+describe('a caller without the permission', () => {
+  /** Calls that would each be answered differently if anything about the agent's servers were looked at. */
+  async function probes(ownerId: string): Promise<Array<[string, Record<string, unknown>]>> {
+    const signedIn = await connect(ownerId);
+    const open = await add(ownerId, { name: 'Opening', url: mock.url });
+    await service().startSignIn(ownerId, open);
+    const check = (url: string) => ({ enabled: true, check: { mode: 'endpoint', url, method: 'GET' } });
+    return [
+      [LIST, {}],
+      [CONFIGURE, { name: 'Tracker', url: URL_A }], [CONFIGURE, { name: 'Unused', url: URL_A }], [CONFIGURE, { name: 'Bad', url: 'http://plain.example' }],
+      ...[signedIn, open, 'no-such-server'].flatMap((server_id): Array<[string, Record<string, unknown>]> => [
+        [CONFIGURE, { server_id, name: 'Renamed' }], [CONFIGURE, { server_id, name: 'Tracker' }],
+        [CONFIGURE, { server_id, wake: check(`${mock.base}/unread`) }], [CONFIGURE, { server_id, wake: check('https://other.example/unread') }],
+        [DISCONNECT, { server_id }], [DISCONNECT, { server_id, remove: true }], [SIGN_IN, { server_id }],
+      ]),
+    ];
+  }
+
+  it.each([CONTROLLER, CHAT, 'writer'])('gets one answer about %s in an unknown project, whatever it guesses', async (agent) => {
+    const calls = await probes(agent === 'writer' ? 'writer' : CONTROLLER);
+    const before = [await service().list(CONTROLLER), await service().list('writer')];
+    const page = app.opened.length;
+    const answers = new Map<string, Set<string>>();
+    for (const [tool, extra] of calls) {
+      for (const target of [agent, 'nobody-at-all']) {
+        const result = await callTool('builder', tool, { agent: target, project: 'nonexistent', ...extra });
+        expect(refusalReasonOf(result), `${tool} ${JSON.stringify(extra)}`).toBe('no_grant');
+        const permission = tool === LIST ? 'read' : 'manage';
+        answers.set(permission, (answers.get(permission) ?? new Set()).add(textOf(result)));
+      }
+    }
+    expect([...answers.values()].map((texts) => texts.size)).toEqual([1, 1]);
+    expect([await service().list(CONTROLLER), await service().list('writer')]).toEqual(before);
+    expect(app.opened).toHaveLength(page);
+    expect(listGrantRequests()).toEqual([]);
+  });
+
+  it('gets one answer from the tools themselves, should the check before them let a call through', async () => {
+    const calls = await probes(CONTROLLER);
+    // As before the unknown project was refused there: no target, so nothing checked.
+    const real = argTargets.resolveArgTargets;
+    const open = vi.spyOn(argTargets, 'resolveArgTargets').mockImplementation(async (...given) => new Map([...await real(...given)].map(([d]) => [d, null])));
+    try {
+      const texts = new Set<string>();
+      for (const [tool, extra] of calls) {
+        const result = await callTool('builder', tool, { agent: CONTROLLER, project: 'nonexistent', ...extra });
+        expect(result.isError).toBe(true);
+        expect(refusalReasonOf(result)).toBeUndefined();
+        texts.add(textOf(result));
+      }
+      expect([...texts]).toEqual(['You don’t have a Clubhouse permission for this. Ask the user if you need it.']);
+    } finally { open.mockRestore(); }
+  });
+
+  it('can’t place the Dispatcher in a project, even as the Dispatcher', async () => {
+    await add(CONTROLLER);
+    for (const agent of [CONTROLLER, CHAT]) {
+      const result = await callTool(CONTROLLER, LIST, { agent, project: 'Alpha' });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).not.toContain('tracker.example');
+    }
+    expect(textOf(await callTool(CONTROLLER, LIST, { agent: CONTROLLER, project: 'Alpha' }))).toContain('isn’t in a project');
   });
 });
 
