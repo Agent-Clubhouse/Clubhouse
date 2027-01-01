@@ -16,6 +16,7 @@ import { app, BrowserWindow, dialog, type WebContents } from 'electron';
 import { logFailure } from './services/log-failure';
 import { appLog } from './services/log-service';
 import { recordBreadcrumb } from './services/breadcrumbs';
+import { tel } from './telemetry/facade';
 import { windowKindFor } from './telemetry/renderer-bridge';
 import { notices, postNotice } from './services/one-time-notices';
 import { RENDERER_RECOVERY_MESSAGE } from '../shared/notice-messages';
@@ -89,6 +90,7 @@ function reloadSafely(wc: WebContents, id: number): void {
     wc.reload();
   } catch (error) {
     logFailure('core:process', 'Could not reload the window after its renderer process was gone', error, {}, 'error');
+    tel.exception(Object.assign(new Error('renderer_recovery_reload_failed'), { stack: undefined }), { origin: 'main', handled: true });
     pendingNotice.delete(id);
   }
 }
@@ -119,6 +121,7 @@ async function offerReloadOrQuit(wc: WebContents, id: number): Promise<void> {
     }
   } catch (error) {
     logFailure('core:process', 'Could not show the renderer recovery dialog', error);
+    tel.exception(Object.assign(new Error('renderer_recovery_dialog_failed'), { stack: undefined }), { origin: 'main', handled: true });
   } finally {
     dialogOpen.delete(id);
   }
@@ -171,6 +174,7 @@ export function installRendererRecovery(): void {
       handleRendererGone(wc, details);
     } catch (error) {
       logFailure('core:process', 'Renderer recovery failed', error, {}, 'error');
+      tel.exception(Object.assign(new Error('renderer_recovery_failed'), { stack: undefined }), { origin: 'main', handled: true });
     }
   });
 }
