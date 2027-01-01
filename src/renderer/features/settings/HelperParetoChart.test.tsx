@@ -474,7 +474,7 @@ describe('Benchmark landscape', () => {
     expect(detail()).toHaveTextContent('Rubric score: 65% · Approx. cost/task: $9.00 · Costs more than claude-opus-5.5 · high for a lower rubric score');
     expect(detail()).toHaveTextContent('Not selected for a tier · Not in the CLI’s model list');
     fireEvent.mouseLeave(max);
-    expect(detail()).toHaveTextContent('Labeled marks are your difficulties');
+    expect(detail()).toHaveTextContent('Marks labeled with a difficulty are your choices');
 
     const first = landscapePoint(/^Benchmark result: claude-sonnet-5.5/);
     expect(first).toHaveAttribute('tabindex', '0');
@@ -489,7 +489,7 @@ describe('Benchmark landscape', () => {
     expect(detail()).toHaveTextContent('claude-opus-5.5 · high · Claude Code');
     fireEvent.keyDown(second, { key: 'Escape' });
     expect(second).toHaveAttribute('aria-pressed', 'false');
-    expect(detail()).toHaveTextContent('Labeled marks are your difficulties');
+    expect(detail()).toHaveTextContent('Marks labeled with a difficulty are your choices');
   });
 
   it('lists every point in a filterable table', () => {
@@ -529,6 +529,161 @@ describe('Benchmark landscape', () => {
     tune('Claude Code');
     expect(landscapePoint(/^Benchmark result: claude-opus-5.5, high effort/)).toHaveAccessibleName(/Selected for Medium/);
     expect(landscapePoint(/^Benchmark result: claude-sonnet-5.5/)).toHaveAccessibleName(/Previewed for Medium/);
+  });
+});
+
+describe('Legible plot and inspection', () => {
+  const inputs: Providers = [
+    [claude, provider({ easy: preset(sonnet), medium: preset(opus), hard: preset(opus) })],
+    [codex, provider({ medium: preset(gpt) })],
+  ];
+  const CATALOG_NEAR = catalog(run(claude, sonnet, 0.23771, 40), run(claude, opus, 4, 70), run(codex, gpt, 4.05, 70.2));
+  const labels = () => screen.getAllByTestId('helper-pareto-model-label');
+  const box = (text: Element) => {
+    const width = Math.max(...[...text.querySelectorAll('tspan')].map((line) => line.textContent!.length)) * 6;
+    return { x: Number(text.getAttribute('x')) - width / 2, y: Number(text.getAttribute('y')), width };
+  };
+
+  it('labels every selected model without hover, together where marks overlap and otherwise clear of each other', () => {
+    render(<Chart providers={inputs} catalog={CATALOG_NEAR} />);
+    expect(labels().map((label) => label.textContent).sort()).toEqual(['gpt-6.2-sol high', 'opus-5.5 high', 'sonnet-5.5 high']);
+    // Opus and GPT are about a pixel apart, so they share one two-line label.
+    const texts = screen.getAllByTestId('helper-pareto-label');
+    expect(texts).toHaveLength(2);
+    const boxes = texts.map(box);
+    for (const [index, a] of boxes.entries()) {
+      for (const b of boxes.slice(index + 1)) {
+        expect(a.x + a.width <= b.x || b.x + b.width <= a.x || Math.abs(a.y - b.y) >= 13).toBe(true);
+      }
+    }
+  });
+
+  it('labels the difficulties and the rest of the frontier while tuning one CLI', () => {
+    render(<Chart providers={inputs} catalog={catalog(run(claude, sonnet, 1, 40), run(claude, opus, 4, 70), run(claude, 'claude-haiku-5.5', 0.5, 20))} />);
+    tune('Claude Code');
+    expect(screen.getAllByTestId('helper-pareto-tier-label').map((label) => label.textContent)).toEqual(['Easy', 'Medium, Hard']);
+    expect(labels().map((label) => label.textContent)).toEqual(['sonnet-5.5 high', 'opus-5.5 high', 'haiku-5.5 high']);
+  });
+
+  it('rounds the log axis prices and keeps the exact cost in the details', () => {
+    render(<Chart providers={inputs} catalog={CATALOG_NEAR} />);
+    const plot = screen.getByRole('region', { name: 'Helper preset Pareto plot' });
+    expect(within(plot).getByText('$0.24')).toBeInTheDocument();
+    expect(plot).not.toHaveTextContent('$0.23771');
+    fireEvent.click(plottedPoint(/^Claude Code Easy/));
+    expect(inspection()).toHaveTextContent('$0.23771');
+  });
+
+  it('scrolls the inspection into view on selecting a point, with its benchmark, and leaves focus on the point', () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    render(<Chart providers={inputs} catalog={CATALOG_NEAR} />);
+    const point = plottedPoint(/^Claude Code Medium/);
+    fireEvent.click(point);
+    expect(scrolled).toHaveBeenCalledWith({ behavior: 'smooth', block: 'nearest' });
+    expect(scrolled.mock.contexts[0]).toBe(inspection());
+    expect(point).toHaveFocus();
+    expect(inspection()).toHaveTextContent('Test benchmark 1.0');
+    delete (Element.prototype as Partial<Element>).scrollIntoView;
+  });
+});
+
+describe('Labels in a crowded narrow plot', () => {
+  type Box = { left: number; right: number; top: number; bottom: number };
+  const LEVELS = ['minimum', 'easy', 'medium', 'hard', 'maximum'] as const;
+  const NAMES = { minimum: 'Minimum', easy: 'Easy', medium: 'Medium', hard: 'Hard', maximum: 'Maximum' };
+  /** Model, effort, cost and score, by difficulty: a cluster that was once labelled beside the wrong marks. */
+  const CHOICES = [
+    [claude, 'Claude Code', [['claude-haiku-5.5', 'low', 0.07, 10.7], ['claude-sonnet-5.5', 'medium', 0.5, 15], ['claude-opus-5.5', 'medium', 1.6, 31.4],
+      ['claude-opus-5.6', 'max', 12.68, 56], ['claude-opus-5.6', 'xhigh', 3.12, 57.6]]],
+    [codex, 'Codex', [['gpt-6-luna', 'low', 0.02, 4], ['gpt-6.1-sol', 'low', 0.35, 26], ['gpt-6.2-sol', 'high', 0.88, 39.7],
+      ['gpt-6.3-astra', 'xhigh', 2.8, 44], ['gpt-6.2-astra', 'low', 1.35, 38.3]]],
+  ] as const;
+
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  const distance = (x: number, y: number, box: Box) => Math.hypot(Math.max(box.left - x, 0, x - box.right), Math.max(box.top - y, 0, y - box.bottom));
+  const numbers = (element: Element, names: string[]) => names.map((name) => Number(element.getAttribute(name)));
+
+  it('keeps every label nearer its own mark, with leaders clear of the axis and other labels', () => {
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private report: (entries: unknown[]) => void) {}
+      observe() { this.report([{ contentRect: { width: 320 } }]); }
+      disconnect() {}
+    });
+    const providers: Providers = CHOICES.map(([id, , choices]) => [id, provider(Object.fromEntries(
+      choices.map(([model, effort], index) => [LEVELS[index], preset(model, effort)])))]);
+    const entries = CHOICES.flatMap(([id, , choices]) => choices.map(([model, effort, cost, score]) => run(id, model, cost, score, { effort })));
+    render(<Chart providers={providers} catalog={catalog(...entries)} />);
+    const plot = screen.getByRole('region', { name: 'Helper preset Pareto plot' });
+    expect(plot.querySelector('svg')).toHaveAttribute('viewBox', '0 0 320 460');
+
+    const marks = new Map(CHOICES.flatMap(([id, name]) => LEVELS.map((level): [string, number[]] => {
+      const point = plottedPoint(new RegExp(`^${name} ${NAMES[level]},`));
+      return [`${id}/${level}`, point.getAttribute('transform')!.match(/[\d.]+/g)!.map(Number)];
+    })));
+    const labels = new Map(screen.getAllByTestId('helper-pareto-label').map((text): [string, Box] => {
+      const [x, y] = numbers(text, ['x', 'y']);
+      const width = text.textContent!.length * 6 + 4;
+      return [text.getAttribute('data-label-for')!, { left: x - width / 2, right: x + width / 2, top: y - 10, bottom: y + 3 }];
+    }));
+    // A label with no honest place is left out, but this cluster has room for nearly all.
+    expect(labels.size).toBeGreaterThanOrEqual(9);
+    for (const [key, box] of labels) {
+      const own = distance(marks.get(key)![0], marks.get(key)![1], box);
+      for (const [other, [x, y]] of marks) {
+        if (other !== key) expect(own, `${key} label against ${other}`).toBeLessThan(distance(x, y, box));
+      }
+    }
+    // The y axis is at 62.
+    for (const leader of screen.queryAllByTestId('helper-pareto-leader')) {
+      const [x1, y1, x2, y2] = numbers(leader, ['x1', 'y1', 'x2', 'y2']);
+      expect(Math.min(x1, x2)).toBeGreaterThanOrEqual(62);
+      expect(Math.max(x1, x2)).toBeGreaterThan(64);
+      for (const [key, box] of labels) {
+        if (key === leader.getAttribute('data-label-for')) continue;
+        for (let step = 0; step <= 100; step++) {
+          const x = x1 + (x2 - x1) * step / 100;
+          const y = y1 + (y2 - y1) * step / 100;
+          expect(x > box.left && x < box.right && y > box.top && y < box.bottom, `${leader.getAttribute('data-label-for')} leader over ${key}`).toBe(false);
+        }
+      }
+    }
+  });
+});
+
+describe('Difficulty labels while tuning in a narrow plot', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('names every difficulty, even among the bundled results that crowd its mark', () => {
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private report: (entries: unknown[]) => void) {}
+      observe() { this.report([{ contentRect: { width: 320 } }]); }
+      disconnect() {}
+    });
+    render(<Chart providers={[[claude, provider({
+      minimum: preset('claude-haiku-5.5', 'low'), easy: preset('claude-sonnet-5.5', 'medium'), medium: preset('claude-opus-5.5', 'medium'),
+      hard: preset('claude-opus-5.6', 'max'), maximum: preset('claude-opus-5.6', 'xhigh'),
+    })]]} />);
+    tune('Claude Code');
+    expect(screen.getAllByTestId('helper-pareto-tier-label').map((label) => label.textContent).sort())
+      .toEqual(['Easy', 'Hard', 'Maximum', 'Medium', 'Minimum']);
+
+    // Each still sits nearer its own mark than any other result.
+    const at = (element: Element) => element.getAttribute('transform')!.match(/[\d.]+/g)!.map(Number);
+    const results = screen.getAllByTestId('helper-pareto-landscape-point').map(at);
+    const chosen = { minimum: 'haiku-5.5, low', easy: 'sonnet-5.5, medium', medium: 'opus-5.5, medium', hard: 'opus-5.6, max', maximum: 'opus-5.6, xhigh' };
+    for (const [level, result] of Object.entries(chosen)) {
+      const text = screen.getAllByTestId('helper-pareto-label').find((label) => label.getAttribute('data-label-for') === `${claude}/${level}`)!;
+      const width = Math.max(...[...text.querySelectorAll('tspan')].map((line) => line.textContent!.length)) * 6;
+      const height = text.querySelectorAll('tspan').length * 12 + 1;
+      const [cx, top] = [Number(text.getAttribute('x')), Number(text.getAttribute('y')) - 10];
+      const distance = ([x, y]: number[]) => Math.hypot(Math.max(cx - width / 2 - x, 0, x - cx - width / 2), Math.max(top - y, 0, y - top - height));
+      const own = at(plottedPoint(new RegExp(`^Benchmark result: claude-${result} effort`)));
+      for (const other of results) {
+        if (other[0] !== own[0] || other[1] !== own[1]) expect(distance(own), level).toBeLessThan(distance(other));
+      }
+    }
   });
 });
 

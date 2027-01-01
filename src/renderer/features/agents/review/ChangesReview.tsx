@@ -112,7 +112,11 @@ function FileBlock({ file, loadDiff, staged, onDiscard, version }: {
           {(file.additions > 0 || file.deletions > 0) && <PlusMinus added={file.additions} removed={file.deletions} />}
           {!open && startsCollapsed(file) && <span className="text-ctp-overlay0">{file.binary ? 'binary' : 'long or generated, collapsed'}</span>}
         </button>
-        {staged !== undefined && <span className="flex-shrink-0">{staged ? 'Staged' : 'Not staged'}</span>}
+        {staged !== undefined && (
+          <span className={`flex-shrink-0 rounded-full border px-2 ${textRole.emphasis} text-ctp-text ${staged ? 'border-ctp-success bg-ctp-success/10' : 'border-ctp-overlay1'}`}>
+            {staged ? 'Staged' : 'Not staged'}
+          </span>
+        )}
         {onDiscard && !confirm && (
           <Button kind="danger" className="h-6" onClick={() => setConfirm(true)} data-testid="review-discard">Discard…</Button>
         )}
@@ -371,7 +375,7 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
             title="Uncommitted"
             count={!info || info.statusError ? undefined : uncommitted.length}
             right={uncommitted.length > stagedCount ? (
-              <button type="button" className="text-ctp-accent hover:underline" onClick={() => { void run('stage', () => git.stageAll()); }} disabled={busy !== null || receipt.blocked}>Stage all</button>
+              <Button className="h-6" onClick={() => { void run('stage', () => git.stageAll()); }} disabled={busy !== null || receipt.blocked}>Stage all</Button>
             ) : undefined}
           >
             {info?.statusError ? <GitStatusReadError reason={info.statusError} onRetry={reloadInfo} /> : !info ? (
