@@ -112,6 +112,7 @@ export function registerProjectHandlers(): void {
         execSync('git init', { cwd: dirPath, encoding: 'utf-8' });
         return true;
       } catch (err) {
+        // telemetry-exempt: logged, and the git_init flow records it as git_init_failed
         appLog('core:project', 'error', 'git init failed', {
           meta: { dirPath, error: errorText(err) },
         });
@@ -183,7 +184,7 @@ export function registerProjectHandlers(): void {
     try {
       await fsp.access(clubhouseDir);
     } catch {
-      return []; // Directory does not exist — expected path
+      return []; // telemetry-exempt: the directory does not exist — expected path
     }
     return loggingFailure('Failed to list .clubhouse files', projectPath, async () => {
       const results: string[] = [];
@@ -207,7 +208,7 @@ export function registerProjectHandlers(): void {
   handle(IPC.PROJECT.RESET_PROJECT, [stringArg()], async (projectPath) => {
     await assertAllowedPath(projectPath);
     const clubhouseDir = path.join(projectPath, '.clubhouse');
-    try { await fsp.access(clubhouseDir); } catch { return true; }
+    try { await fsp.access(clubhouseDir); } catch { /* telemetry-exempt: no .clubhouse directory is already reset */ return true; }
     appLog('core:project', 'warn', 'Resetting project .clubhouse directory', { meta: { projectPath } });
     return loggingFailure('Failed to reset project directory', projectPath, async () => {
       await resetProjectDirectory(projectPath);
