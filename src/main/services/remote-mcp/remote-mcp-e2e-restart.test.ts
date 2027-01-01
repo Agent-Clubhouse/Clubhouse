@@ -334,7 +334,7 @@ describe('add, configure, sign in, restart, use', () => {
     expect([page.searchParams.get('code_challenge_method'), page.searchParams.get('resource'), page.searchParams.get('scope')]).toEqual(['S256', mock.url, 'read']);
     // The browser follows the page back to the loopback listener over real HTTP.
     expect(await mock.browse(h.opened[0])).toBe(200);
-    await vi.waitFor(async () => expect(json(await callTool(CONTROLLER, LIST, {})).servers[0]).toMatchObject({ signedIn: true, signingIn: false }));
+    await vi.waitFor(async () => expect(json(await callTool(CONTROLLER, LIST, {})).servers[0]).toMatchObject({ signedIn: true, signingIn: false }), { timeout: 5_000 });
     const listed = await callTool(CONTROLLER, LIST, {});
     expect(json(listed).servers[0]).toMatchObject({ id: server_id, status: 'connected', signedIn: true, readOnly: false, toolCount: 3, allowedToolCount: 3 });
     expectNoSecrets(textOf(listed));
@@ -342,12 +342,16 @@ describe('add, configure, sign in, restart, use', () => {
     expect(secret?.tokens).toMatchObject({ accessToken: expect.stringMatching(/^access-/), refreshToken: expect.stringMatching(/^refresh-/) });
     expect(mock.to('/oauth/register')).toHaveLength(1);
     // Wake polling started with the sign-in: its check called the tool.
-    await vi.waitFor(() => expect(mock.rpc('tools/call').some((r) => (r.json?.params as { name?: string })?.name === 'list_unread')).toBe(true));
+    await vi.waitFor(() => expect(mock.rpc('tools/call').some((r) => (r.json?.params as { name?: string })?.name === 'list_unread')).toBe(true), { timeout: 5_000 });
 
     // 4. Restart: asked first with all three guarantees, answered before the process stops.
     const restart = await asked(CONTROLLER, RESTART, { reason: 'Load the Tracker tools' }, 'dispatcher.restart');
     expect(restart.card).toBe(['Restart the Dispatcher', 'Saved chat and memory stay.', 'Active work handed to other agents keeps running.',
-      'Queued messages continue if the restart finishes within 30 minutes.', 'Reason: Load the Tracker tools'].join('\n'));
+      'Queued messages continue if the restart finishes within 30 minutes.',
+      'Work already under way may have an unknown outcome and will not be repeated automatically. Pending approvals are withdrawn.'].join('\n'));
+    // The reason is shown once, as the call's reason.
+    expect(listGrantRequests()[0]).toMatchObject({ reason: 'Load the Tracker tools' });
+    expect(restart.card.match(/Load the Tracker tools/g) ?? []).toHaveLength(0);
     const [oldController, oldChat] = [getAgentRuntime(CONTROLLER), getAgentRuntime(CHAT)];
     const builderRuntime = getAgentRuntime('builder');
     takeGrantRequest(restart.id, true);

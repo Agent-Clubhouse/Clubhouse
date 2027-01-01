@@ -57,13 +57,15 @@ describe('registration', () => {
 });
 
 describe('what the person is asked', () => {
-  it('states all three guarantees, and the reason, cleaned of invisible characters', async () => {
+  it('states all three guarantees and the caveat; the reason is only in the basis, cleaned of invisible characters', async () => {
     expect(await review({ reason: 'Load the new\u202e tools\u0007' })).toEqual({
       detail: ['Restart the Dispatcher', 'Saved chat and memory stay.', 'Active work handed to other agents keeps running.',
-        'Queued messages continue if the restart finishes within 30 minutes.', 'Reason: Load the new tools'].join('\n'),
+        'Queued messages continue if the restart finishes within 30 minutes.',
+        'Work already under way may have an unknown outcome and will not be repeated automatically. Pending approvals are withdrawn.'].join('\n'),
       basis: JSON.stringify(['restart_dispatcher', 'Load the new tools']),
     });
-    expect(await review()).toMatchObject({ detail: expect.not.stringContaining('Reason') });
+    expect(tool().definition.description).toContain('fresh session');
+    expect(tool().definition.description).not.toContain('continue in the new process');
   });
 
   it('refuses before asking when the Dispatcher is not set up, or the reason is not text', async () => {
@@ -132,7 +134,8 @@ describe('a restart it asks for', () => {
       await new Promise((resolve) => setImmediate(resolve));
       expect(unhandled).not.toHaveBeenCalled();
       expect(appLog).toHaveBeenCalledWith('core:mcp', 'warn', 'A Dispatcher restart it asked for failed', { meta: { error: 'provider missing' } });
-      expect(JSON.stringify(await call())).toContain('restarted moments ago');
+      expect(JSON.stringify(await call())).toContain('already attempted moments ago');
+      expect(await review()).toEqual({ refusal: expect.stringContaining('already attempted moments ago') });
       clock += RESTART_COOLDOWN_MS;
       expect(JSON.parse((await call()).content[0].text).status).toBe('scheduled');
     } finally { process.off('unhandledRejection', unhandled); }

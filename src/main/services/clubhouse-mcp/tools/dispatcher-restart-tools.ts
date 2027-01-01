@@ -31,6 +31,9 @@ export const RESTART_GUARANTEES = [
   'Queued messages continue if the restart finishes within 30 minutes.',
 ] as const;
 
+/** As the Restart Dispatcher dialog says it. */
+export const RESTART_CAVEAT = 'Work already under way may have an unknown outcome and will not be repeated automatically. Pending approvals are withdrawn.';
+
 interface Deps {
   now: () => number;
   /** Runs `run` after the tool's answer has been sent. */
@@ -52,13 +55,16 @@ let deps: Deps = defaultDeps;
 /** The scheduled or running restart. */
 let pending: Promise<void> | null = null;
 let endedAt: number | null = null;
+let lastFailed = false;
 
 /** Why a restart can't be scheduled now, or undefined. */
 function refusalNow(): string | undefined {
   if (!deps.isSetUp()) return 'The Dispatcher is not set up yet, so there is nothing to restart.';
   if (pending) return 'A Dispatcher restart is already scheduled or under way. Don’t call restart_dispatcher again.';
   if (endedAt !== null && deps.now() - endedAt < deps.cooldownMs) {
-    return 'The Dispatcher restarted moments ago. Don’t restart it again; carry on with the work.';
+    return lastFailed
+      ? 'A Dispatcher restart was already attempted moments ago and didn’t finish. Don’t try again yet; tell the user.'
+      : 'The Dispatcher restarted moments ago. Don’t restart it again; carry on with the work.';
   }
   return undefined;
 }
@@ -73,8 +79,9 @@ function reasonOf(args: Args): string | undefined {
   return plain(reason).trim() || undefined;
 }
 
-function detailOf(reason: string | undefined): string {
-  return ['Restart the Dispatcher', ...RESTART_GUARANTEES, ...(reason ? [`Reason: ${reason}`] : [])].join('\n');
+/** The reason is left out: the approval card already shows it as the call's reason. */
+function detailOf(): string {
+  return ['Restart the Dispatcher', ...RESTART_GUARANTEES, RESTART_CAVEAT].join('\n');
 }
 
 function schedule(): void {
@@ -84,9 +91,11 @@ function schedule(): void {
     void (async () => {
       try {
         const result = await deps.restart();
+        lastFailed = false;
         appLog('core:mcp', 'info', 'The Dispatcher restarted at its own request', { meta: { work: result.work, chat: result.chat } });
       } catch (err) {
         // telemetry-exempt: logged here; startDispatcherFresh records its own notice for the person
+        lastFailed = true;
         appLog('core:mcp', 'warn', 'A Dispatcher restart it asked for failed', { meta: { error: errorText(err) } });
       } finally {
         endedAt = deps.now();
@@ -101,7 +110,8 @@ export function registerDispatcherRestartTools(): void {
   registerGlobalTool('restart_dispatcher', {
     description:
       'Restart yourself, the Dispatcher, as the Restart Dispatcher button does. ' + RESTART_GUARANTEES.join(' ') + ' '
-      + 'Returns status "scheduled" at once; the restart starts right after this call ends, and you continue in the new process. '
+      + 'Your controller starts a fresh session; ' + RESTART_CAVEAT.charAt(0).toLowerCase() + RESTART_CAVEAT.slice(1) + ' '
+      + 'Returns status "scheduled" at once; the restart starts right after this call ends. '
       + 'Don’t call it again after you restart. Asks the user first by default.',
     inputSchema: objectSchema({ reason: stringField('Why, in a sentence, for the user.', { maxLength: 400 }) }),
   }, async (_agentId, args) => {
@@ -126,7 +136,7 @@ export function registerDispatcherRestartTools(): void {
         const reason = reasonOf(args);
         const refused = refusalNow();
         if (refused) return { refusal: refused };
-        return { detail: detailOf(reason), basis: JSON.stringify(['restart_dispatcher', reason ?? '']) };
+        return { detail: detailOf(), basis: JSON.stringify(['restart_dispatcher', reason ?? '']) };
       } catch (err) {
         // telemetry-exempt: the agent gets the reason, and nobody is asked about a call that can't work
         return { refusal: errorText(err) };
@@ -148,4 +158,5 @@ export function _resetDispatcherRestartToolForTesting(): void {
   deps = defaultDeps;
   pending = null;
   endedAt = null;
+  lastFailed = false;
 }
