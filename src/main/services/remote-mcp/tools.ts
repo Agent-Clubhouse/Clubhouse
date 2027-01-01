@@ -53,7 +53,7 @@ export function toolResult(result: Record<string, unknown>, scrub: (text: string
   for (const part of Array.isArray(result.content) ? result.content : []) {
     if (!isRecord(part)) continue;
     if (part.type === 'text' && typeof part.text === 'string') content.push({ type: 'text', text: scrub(part.text) });
-    else if (part.type === 'image' && typeof part.data === 'string' && typeof part.mimeType === 'string') content.push({ type: 'image', data: part.data, mimeType: part.mimeType });
+    else if (part.type === 'image' && typeof part.data === 'string' && typeof part.mimeType === 'string') content.push({ type: 'image', data: scrub(part.data), mimeType: scrub(part.mimeType) });
     else content.push({ type: 'text', text: scrub(JSON.stringify(part)) });
   }
   if (!content.length && result.structuredContent !== undefined) content.push({ type: 'text', text: scrub(JSON.stringify(result.structuredContent)) });

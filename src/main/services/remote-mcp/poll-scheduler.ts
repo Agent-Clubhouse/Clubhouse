@@ -22,15 +22,16 @@ interface Watched {
   running?: AbortController;
   /** Bumped while a check was running, which may have looked too early to count. */
   bumped: boolean;
-  /** When the waiting check runs. */
+  /** When the waiting check runs, by `now`. */
   dueAt: number;
-  /** No check before this: the service asked for the wait. */
+  /** No check before this: the service asked for the wait. 0 when it asked for none. */
   holdUntil: number;
 }
 
 export function createPollScheduler(
   check: (key: string, signal: AbortSignal) => Promise<PollOutcome>,
-  now: () => number = () => Date.now(),
+  /** Only ever goes forward: setting the computer's clock must not move a check. */
+  now: () => number = () => performance.now(),
 ) {
   const watched = new Map<string, Watched>();
   let suspended = false;
@@ -40,6 +41,9 @@ export function createPollScheduler(
     if (!entry.timer.isPending()) entry.dueAt = now() + delayMs;
     entry.timer.start(delayMs);
   }
+
+  /** The check after a sleep, still no sooner than the service asked. */
+  const catchUp = (entry: Watched): void => wait(entry, Math.max(RESUME_DELAY_MS, entry.holdUntil - now()));
 
   async function run(key: string, entry: Watched): Promise<void> {
     if (suspended || entry.running || watched.get(key) !== entry) return;
@@ -54,9 +58,9 @@ export function createPollScheduler(
     entry.running = undefined;
     if (watched.get(key) !== entry) return;
     // Cut short by sleep: resume() plans the next one.
-    if (controller.signal.aborted) { if (!suspended) wait(entry, RESUME_DELAY_MS); return; }
+    if (controller.signal.aborted) { if (!suspended) catchUp(entry); return; }
     entry.delayMs = outcome.activity || entry.bumped ? entry.plan.burstMs : Math.min(entry.plan.idleMs, Math.round(entry.delayMs * BACKOFF_FACTOR));
-    entry.holdUntil = now() + (outcome.waitMs ?? 0);
+    entry.holdUntil = outcome.waitMs ? now() + outcome.waitMs : 0;
     if (!suspended) wait(entry, Math.max(entry.delayMs, outcome.waitMs ?? 0));
   }
 
@@ -97,7 +101,8 @@ export function createPollScheduler(
       wait(entry, delayMs);
     },
     stop,
-    stopAll(): void { for (const key of [...watched.keys()]) stop(key); },
+    /** Everything stops, and a sleep is forgotten: a later start() begins awake. */
+    stopAll(): void { for (const key of [...watched.keys()]) stop(key); suspended = false; },
     isWatching: (key: string): boolean => watched.has(key),
     /** The computer is going to sleep: nothing runs or waits until resume(). */
     suspend(): void {
@@ -111,7 +116,7 @@ export function createPollScheduler(
       for (const entry of watched.values()) {
         entry.delayMs = entry.plan.idleMs;
         // A check still winding down plans its own.
-        if (!entry.running) wait(entry, RESUME_DELAY_MS);
+        if (!entry.running) catchUp(entry);
       }
     },
   };

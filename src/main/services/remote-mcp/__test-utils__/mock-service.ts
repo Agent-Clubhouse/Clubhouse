@@ -15,6 +15,8 @@ export interface MockServiceOptions {
   /** Speaks the per-request protocol with `server/discover`; otherwise only `initialize`. */
   modern?: boolean;
   events?: boolean;
+  /** The event's name, `message.received` unless set. */
+  eventName?: string;
   revocation?: boolean;
   /** The dedicated document is missing: only this parent path (`''` for the whole site) is described. */
   parentOnly?: string;
@@ -41,6 +43,10 @@ export async function startMockService(options: MockServiceOptions = {}) {
     refuseRefresh: false,
     /** Set to hold tool calls open: each entry answers its call with 401. */
     held: undefined as Array<() => void> | undefined,
+    /** Answers a tool call instead of the usual answer, as `{ result }` or `{ error }`. Gets the token it was sent with. */
+    answer: undefined as ((tool: string, bearer: string) => Promise<Record<string, unknown>> | Record<string, unknown>) | undefined,
+    /** The description of `whoami`, from the token the list was asked for with. */
+    describe: undefined as ((bearer: string) => string) | undefined,
     /** Every token stops working, as if it had expired there. */
     expireAccess: () => access.clear(),
     grants: 0,
@@ -133,17 +139,18 @@ export async function startMockService(options: MockServiceOptions = {}) {
       result({ tools: [
         { name: 'list_unread', description: 'Unread messages', inputSchema: { type: 'object', properties: { limit: { type: 'number' } } }, annotations: { readOnlyHint: true } },
         { name: 'send', description: 'Sends', inputSchema: { type: 'object' }, annotations: { destructiveHint: true } },
-        { name: 'whoami', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } },
+        { name: 'whoami', ...(state.describe && { description: state.describe(bearer) }), inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } },
       ] });
       return;
     }
     if (method === 'tools/call') {
       if (state.held) { state.held.push(() => { if (!res.destroyed) json(res, 401, {}); }); return; }
+      if (state.answer) { void Promise.resolve(state.answer(String(params?.name), bearer)).then((message) => { if (!res.destroyed) reply(message); }); return; }
       if (params?.name === 'whoami') { result({ content: [{ type: 'text', text: `you sent ${bearer}` }] }); return; }
       result(state.structured ? { content: [{ type: 'text', text: 'see data' }], structuredContent: state.unread } : { content: [{ type: 'text', text: JSON.stringify(state.unread) }] });
       return;
     }
-    if (method === 'events/list' && options.events) { result({ events: [{ name: 'message.received', delivery: ['poll'], inputSchema: { type: 'object' } }] }); return; }
+    if (method === 'events/list' && options.events) { result({ events: [{ name: options.eventName ?? 'message.received', delivery: ['poll'], inputSchema: { type: 'object' } }] }); return; }
     if (method === 'events/poll' && options.events) {
       const from = params?.cursor === null ? state.events.length : Number(params?.cursor);
       result({ resultType: 'complete', events: state.events.slice(from), cursor: String(state.events.length), hasMore: false, truncated: false });
