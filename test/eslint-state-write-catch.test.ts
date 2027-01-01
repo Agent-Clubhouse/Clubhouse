@@ -79,7 +79,7 @@ export async function probe(file: string) { try { await fs.unlink(file); } catch
   }
 
   const enforcedFiles: ReadonlyArray<readonly [string, 1 | 2]> = [
-    ['src/main/services/auto-update-service.ts', 1],
+    ['src/main/services/auto-update-service.ts', 2],
     ['src/main/services/dispatcher/dispatcher-memory-migration.ts', 2],
     ['src/main/services/dispatcher/dispatcher-memory.ts', 2],
     ['src/main/services/dispatcher/dispatcher-news.ts', 2],
