@@ -266,7 +266,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
               return;
             }
           } catch {
-            // Older host without preview route: fall through to delete which checks on the host.
+            // telemetry-exempt: an older host without the preview route is expected; the delete below is checked on the host.
           }
         }
         await receipt.run(() => sendAgentDeleteDurable(

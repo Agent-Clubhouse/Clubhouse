@@ -119,6 +119,7 @@ export function CheckpointControls({ host, target, generation, connected, onChan
         if (receipt.applied === true && live(candidate)) onChanged?.();
       }
     } catch (reason) {
+      // telemetry-exempt: a host refusal or unconfirmed outcome is shown to the user; it is not a local fault.
       if (!live(candidate)) return;
       if (canceled) setMessage('Checkpoint change canceled. Nothing was submitted.');
       else if (reason instanceof ReviewedOperationError && reason.posted) {
@@ -143,6 +144,7 @@ export function CheckpointControls({ host, target, generation, connected, onChan
         if (receipt.applied === true && live(candidate)) onChanged?.();
       }
     } catch {
+      // telemetry-exempt: an unavailable outcome is not evidence of non-application.
       if (live(candidate)) setError('The original checkpoint outcome is unavailable. Nothing was submitted again.');
     } finally { if (live(candidate)) { lock.current = false; setBusy(false); } }
   };

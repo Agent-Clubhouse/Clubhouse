@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PendingPermissionInfo, PermissionResolveRejection } from '../../../shared/permission-types';
 import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
 import { isRemoteAgentId, parseNamespacedId } from '../../stores/remoteProjectStore';
+import { tel } from '../../telemetry';
 import {
   isValidPermissionRoute,
   permissionContentVersion,
@@ -242,6 +243,7 @@ export function usePermissionDecision(
         : await resolve(agentId, check.live.requestId, decision);
       if (outcome.status === 'rejected') setError(explainRejection(outcome.reason));
     } catch (err) {
+      tel.exception(err, { handled: true });
       setError(isRemoteAgentId(agentId) && err instanceof Error ? err.message : 'Could not reach the agent to send that decision.');
     } finally {
       inFlightRef.current.delete(renderedContentVersion);
