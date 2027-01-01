@@ -2,7 +2,9 @@
  * clubhouse-state/state-write-catch (#4524 Part A step 5).
  *
  * A `catch` that receives a failed persistent write must `throw`, call `tel.*`
- * or `reportMainProcessError`, or call `appLog` at warn, error or fatal.
+ * or `reportMainProcessError`, or call `appLog` at warn, error or fatal, or
+ * `logFailure` imported from log-failure at its default warn or a literal
+ * warn, error or fatal.
  * Comments don't count, `telemetry-exempt:` included. This adds to
  * catch-must-report, which still applies on its own terms.
  *
@@ -19,6 +21,7 @@ const SYNC_WRITES = new Set(FS_WRITES.map((name) => `${name}Sync`));
 const FS_MODULES = new Set(['fs', 'node:fs']);
 const FS_PROMISE_MODULES = new Set(['fs/promises', 'node:fs/promises']);
 const LOG_LEVELS = new Set(['warn', 'error', 'fatal']);
+const LOG_FAILURE_MODULE = /(?:^|\/)log-failure(?:\.[cm]?[jt]s)?$/;
 
 function isFunction(node) {
   return node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression';
@@ -48,15 +51,6 @@ function runs(node, test, findingWrites) {
     && (Array.isArray(child) ? child.some(visit) : visit(child)));
 }
 
-function handles(node) {
-  if (node.type === 'ThrowStatement') return true;
-  if (node.type !== 'CallExpression') return false;
-  const { callee } = node;
-  if (callee.type === 'MemberExpression') return callee.object.type === 'Identifier' && callee.object.name === 'tel';
-  if (callee.name === 'reportMainProcessError') return true;
-  return callee.name === 'appLog' && LOG_LEVELS.has(node.arguments[1]?.value);
-}
-
 export const stateWriteCatch = {
   meta: {
     type: 'problem',
@@ -76,6 +70,38 @@ export const stateWriteCatch = {
       if (definition?.type !== 'ImportBinding' || definition.parent.type !== 'ImportDeclaration') return null;
       const { node, parent } = definition;
       return { source: parent.source.value, name: node.type === 'ImportSpecifier' ? node.imported.name : null };
+    }
+
+    /** Whether `node` is `undefined` or `void 0`, which leaves a default parameter in place. */
+    function isUndefined(node) {
+      if (node.type === 'Identifier') return node.name === 'undefined' && importOf(node) === null && !declared(node);
+      return node.type === 'UnaryExpression' && node.operator === 'void' && node.argument.type === 'Literal';
+    }
+
+    function declared(identifier) {
+      let scope = context.sourceCode.getScope(identifier);
+      while (scope && !scope.set.has(identifier.name)) scope = scope.upper;
+      return Boolean(scope?.set.get(identifier.name)?.defs.length);
+    }
+
+    /** `logFailure` from log-failure, at its default warn level or a literal warn, error or fatal. */
+    function logsFailure(node) {
+      const imported = importOf(node.callee);
+      if (!imported || imported.name !== 'logFailure' || !LOG_FAILURE_MODULE.test(imported.source)) return false;
+      if (node.arguments.slice(0, 5).some((arg) => arg.type === 'SpreadElement')) return false;
+      const level = node.arguments[4];
+      if (!level || isUndefined(level)) return true;
+      return level.type === 'Literal' && LOG_LEVELS.has(level.value);
+    }
+
+    function handles(node) {
+      if (node.type === 'ThrowStatement') return true;
+      if (node.type !== 'CallExpression') return false;
+      const { callee } = node;
+      if (callee.type === 'MemberExpression') return callee.object.type === 'Identifier' && callee.object.name === 'tel';
+      if (callee.name === 'reportMainProcessError') return true;
+      if (callee.type === 'Identifier' && logsFailure(node)) return true;
+      return callee.name === 'appLog' && LOG_LEVELS.has(node.arguments[1]?.value);
     }
 
     /** 'fs' for the `fs` module object, 'promises' for the promise API object. */
