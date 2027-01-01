@@ -295,8 +295,7 @@ function parseVerifiedHandoff(raw: unknown, expectedAgentId: string): ProviderMo
 }
 
 function parseStored(contents: string, agentId: string): ProviderMoveHandoff | null {
-  // telemetry-exempt: a corrupt handoff fails closed to none.
-  try { return parseVerifiedHandoff(JSON.parse(contents), agentId); } catch { return null; }
+  try { return parseVerifiedHandoff(JSON.parse(contents), agentId); } catch { /* telemetry-exempt: a corrupt handoff fails closed to none */ return null; }
 }
 
 /**

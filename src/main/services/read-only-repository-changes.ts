@@ -257,7 +257,7 @@ export async function readOnlyRepositoryChanges(comparison: ReadOnlyComparison, 
     else if (oldBytesRaw.includes(0) || newBytesRaw.includes(0)) evidence = 'binary';
     else {
       try { new TextDecoder('utf-8', { fatal: true }).decode(oldBytesRaw); new TextDecoder('utf-8', { fatal: true }).decode(newBytesRaw); }
-      catch { evidence = 'binary'; }
+      catch { /* telemetry-exempt: bytes that are not valid UTF-8 are classified as binary evidence */ evidence = 'binary'; }
     }
     if (filtered) evidence = 'filtered';
     if (evidence === 'text' && !after && newBytesRaw && attrs?.text !== 'unset'
