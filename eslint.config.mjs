@@ -313,6 +313,8 @@ export default tseslint.config(
       'src/renderer/features/projects/**/*.{ts,tsx}',
       'src/renderer/features/group-projects/**/*.{ts,tsx}',
       'src/renderer/features/terminal/**/*.{ts,tsx}',
+      'src/renderer/features/files/**/*.{ts,tsx}',
+      'src/renderer/features/remote-mcp/**/*.{ts,tsx}',
       'src/renderer/features/agents/chat/**/*.{ts,tsx}',
       'src/renderer/features/agents/helpers/**/*.{ts,tsx}',
       'src/renderer/features/agents/pane/**/*.{ts,tsx}',
