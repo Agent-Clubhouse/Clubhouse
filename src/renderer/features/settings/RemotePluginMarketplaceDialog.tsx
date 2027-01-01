@@ -32,7 +32,7 @@ export function RemotePluginMarketplaceDialog({ host, hostLabel, hostSelector, o
   const load = async () => {
     setLoading(true); setError('');
     try { const value = await window.clubhouse.annexClient.marketplaceCatalog(host); if (mounted.current) setCatalog(value); }
-    catch (err) { if (mounted.current) setError(err instanceof Error ? err.message : 'Host marketplace is unavailable'); }
+    catch (err) { /* telemetry-exempt: the host catalog failure is shown in the dialog. */ if (mounted.current) setError(err instanceof Error ? err.message : 'Host marketplace is unavailable'); }
     finally { if (mounted.current) setLoading(false); }
   };
   useEffect(() => { mounted.current = true; void load(); return () => { mounted.current = false; }; }, [host]);
@@ -41,7 +41,7 @@ export function RemotePluginMarketplaceDialog({ host, hostLabel, hostSelector, o
       const result = await window.clubhouse.annexClient.marketplaceStatus(host, outcome.operation);
       if (result.operation !== outcome.operation || result.pluginId !== outcome.pluginId) throw new Error('marketplace_outcome_mismatch');
       publish(result);
-    } catch (err) { publish({ ...outcome, state: 'unconfirmed', error: err instanceof Error ? err.message : 'Outcome is unconfirmed' }); }
+    } catch (err) { /* telemetry-exempt: an unconfirmed reviewed-operation outcome is shown with a check button. */ publish({ ...outcome, state: 'unconfirmed', error: err instanceof Error ? err.message : 'Outcome is unconfirmed' }); }
   };
   useEffect(() => {
     const running = [...outcomes.values()].filter(o => o.state === 'running');
@@ -61,6 +61,7 @@ export function RemotePluginMarketplaceDialog({ host, hostLabel, hostSelector, o
       if (result.operation !== operation || result.pluginId !== entry.id || result.version !== entry.version) throw new Error('marketplace_outcome_mismatch');
       publish(result);
     } catch (err) {
+      // telemetry-exempt: a host refusal or unconfirmed outcome of a reviewed operation is shown on the plugin row.
       const error = err instanceof Error ? err.message : 'Submission outcome is unconfirmed';
       if (['marketplace_review_expired', 'marketplace_action_unavailable', 'marketplace_plugin_busy', 'marketplace_operation_budget', 'invalid_marketplace_intent', 'marketplace_intent_conflict'].includes(error)) {
         publish({ operation, pluginId: entry.id, version: entry.version, state: 'failed', phase: 'complete', warnings: [], error: `Host refused the reviewed action (${error}). Refresh the host catalog before trying again.` });
@@ -105,7 +106,7 @@ export function RemotePluginMarketplaceDialog({ host, hostLabel, hostSelector, o
             {(outcome.state === 'unconfirmed' || outcome.state === 'unknown') && <Button onClick={() => void check(outcome)}>Check outcome on {hostLabel}</Button>}
             {(outcome.state === 'unconfirmed' || outcome.state === 'unknown') && <Button onClick={async () => {
               try { const fresh = await window.clubhouse.annexClient.marketplaceCatalog(host); if (mounted.current) setReconciliation({ outcome, fresh }); }
-              catch (err) { if (mounted.current) setError(err instanceof Error ? err.message : 'Host reconciliation failed'); }
+              catch (err) { /* telemetry-exempt: the reconciliation failure is shown in the dialog. */ if (mounted.current) setError(err instanceof Error ? err.message : 'Host reconciliation failed'); }
             }}>Review current host state</Button>}
           </div>}
         </section>;
