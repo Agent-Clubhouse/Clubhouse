@@ -48,8 +48,8 @@ export interface GroupProjectWorkspaceProps {
 function scopeLabel(project: GroupProject, projectName: (id: string) => string | undefined): string {
   const scope = project.scope;
   if (!scope) return 'Scope unresolved';
-  const covers = scope.level === 'app' ? 'App-wide' : projectName(scope.projectId) ?? 'A project that is not registered here';
-  return `${covers}. ${scope.reach === 'network' ? 'Network' : 'This computer'}`;
+  const covers = scope.level === 'app' ? 'App-wide' : projectName(scope.projectId) ?? 'A project not on this computer';
+  return `${covers}. ${scope.reach === 'network' ? 'Network' : 'This computer only'}`;
 }
 
 /**
@@ -172,7 +172,8 @@ function WorkspaceFor({ groupId, section, source, onBack }: GroupProjectWorkspac
               </div>
             )
             : (
-              <div className="h-full overflow-y-auto">
+              // Keyed on the section, so each one opens at its top.
+              <div key={active} className="h-full overflow-y-auto">
                 <div className="max-w-[1040px] px-6 pb-20">
                   <RefusalsBand project={project} />
                   <SectionBody section={active} project={project} ctx={ctx} onOpenPermissions={() => setActive('permissions')} />

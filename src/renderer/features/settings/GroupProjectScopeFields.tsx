@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useRead } from '../../hooks/useRead';
 import { useBusy } from '../../hooks/useSaving';
-import type { GroupProject, GroupProjectMemberView, GroupProjectScope, GroupProjectScopeOptions } from '../../../shared/group-project-types';
+import { time } from '../group-projects/useGroupRoster';
+import type { GroupProject, GroupProjectMemberView, GroupProjectNetworkRefusal, GroupProjectScope, GroupProjectScopeOptions } from '../../../shared/group-project-types';
 import type { Project } from '../../../shared/types';
 import { groupProjectLabel } from '../../../shared/group-project-labels';
 import { sameGroupProjectScope } from '../../../shared/group-project-scope';
@@ -29,16 +30,16 @@ export function scopeMeaning(scope: GroupProjectScope, projects: readonly Projec
 }
 
 /** One line on what a group project covers; an unresolved legacy scope is said to be, never guessed. */
-export function scopeDescription(scope: GroupProject['scope']): string {
+export function scopeDescription(scope: GroupProject['scope'], projectName?: string): string {
   if (!scope || (scope.reach !== 'local' && scope.reach !== 'network')
     || (scope.level !== 'app' && scope.level !== 'project')
     || (scope.level === 'project' && (typeof scope.projectId !== 'string' || !scope.projectId.trim()))) {
-    return 'Scope unresolved: legacy or missing scope. No scope is inferred here.';
+    return 'Scope not set. Nothing is assumed about what it covers.';
   }
-  const level = scope.level === 'app' ? 'App' : `Project (${scope.projectId})`;
+  const what = scope.level === 'app' ? 'every project' : projectName ?? 'one project';
   return scope.reach === 'local'
-    ? `${level} / This computer: covers ${scope.level === 'app' ? 'this app' : 'that project'} on this computer.`
-    : `${level} / Network: covers your other computers in your Annex Network too.`;
+    ? `Covers ${what} on this computer.`
+    : `Covers ${what}, including on your other computers.`;
 }
 
 /** Loads whether network reach can be chosen, and why not. */
@@ -62,6 +63,9 @@ interface ScopeFieldsProps {
   projectIds?: readonly string[];
 }
 
+/** With more projects than this, "Covers" gets a search box. */
+const SEARCH_OVER = 5;
+
 /** Project or app, and this computer or network (#3355). Network is disabled with its reason when unavailable. */
 export function GroupProjectScopeFields({ idPrefix, value, onChange, options, optionsUnread = false, disabled, projectLabels, projectIds }: ScopeFieldsProps) {
   const localProjects = useProjectStore((s) => s.projects);
@@ -70,6 +74,14 @@ export function GroupProjectScopeFields({ idPrefix, value, onChange, options, op
   const reasonId = `${idPrefix}-network-reason`;
   const covers = value.level === 'app' ? 'app' : `project:${value.projectId}`;
   const knownProject = value.level !== 'project' || projects.some((p) => p.id === value.projectId);
+
+  const [search, setSearch] = useState('');
+  const labelOf = (project: Project) => projectLabels?.get(project.id) ?? projectLabel(project);
+  const searchable = projects.length > SEARCH_OVER;
+  // The chosen project stays listed whatever is typed, so the select never shows another one.
+  const listed = searchable
+    ? projects.filter((p) => `project:${p.id}` === covers || labelOf(p).toLowerCase().includes(search.trim().toLowerCase()))
+    : projects;
 
   const setCovers = (next: string) => {
     onChange(next === 'app'
@@ -82,6 +94,19 @@ export function GroupProjectScopeFields({ idPrefix, value, onChange, options, op
   return (
     <div className="flex w-full min-w-0 flex-col items-start gap-2">
       <label htmlFor={`${idPrefix}-covers`} className={settingsLabel}>Covers</label>
+      {searchable && (
+        <input
+          type="search"
+          aria-label="Search projects to cover"
+          placeholder="Search projects"
+          className={`${settingsInput} w-full min-w-0`}
+          value={search}
+          disabled={disabled}
+          onChange={(event) => setSearch(event.target.value)}
+          // Enter here must not submit the form around it.
+          onKeyDown={(event) => { if (event.key === 'Enter') event.preventDefault(); }}
+        />
+      )}
       <select
         id={`${idPrefix}-covers`}
         className={`${settingsInput} w-full min-w-0`}
@@ -90,8 +115,8 @@ export function GroupProjectScopeFields({ idPrefix, value, onChange, options, op
         onChange={(event) => setCovers(event.target.value)}
       >
         <option value="app">The whole app</option>
-        {projects.map((project) => (
-          <option key={project.id} value={`project:${project.id}`}>{projectLabels?.get(project.id) ?? projectLabel(project)}</option>
+        {listed.map((project) => (
+          <option key={project.id} value={`project:${project.id}`}>{labelOf(project)}</option>
         ))}
         {!knownProject && <option value={covers}>Unregistered project</option>}
       </select>
@@ -309,17 +334,25 @@ export function GroupProjectRefusals({ project }: { project: GroupProject }) {
   const [error, setError] = useState<string | null>(null);
   const refusals = project.network?.refusals ?? [];
   if (refusals.length === 0) return null;
+  const grouped = new Map<string, { first: GroupProjectNetworkRefusal; count: number; at: string }>();
+  for (const r of refusals) {
+    const key = JSON.stringify([r.op, r.author.agentId ?? r.author.label, r.reason]);
+    const held = grouped.get(key);
+    grouped.set(key, held ? { ...held, count: held.count + 1, at: r.at > held.at ? r.at : held.at } : { first: r, count: 1, at: r.at });
+  }
   return (
     <SettingsSection title="Refused changes">
       <SettingsBlock>
         <div className="flex flex-col items-start gap-2">
           <ul aria-label="Refused changes" className={`list-disc pl-5 ${textRole.control}`}>
-            {refusals.map((r) => (
+            {[...grouped.values()].map(({ first: r, count, at }) => (
               <li key={r.id}>
-                {r.op === 'post' ? 'A post' : 'A change'} by {r.author.label}: {r.reason}
+                {count > 1 ? `${count} ${r.op === 'post' ? 'posts' : 'changes'}` : r.op === 'post' ? 'A post' : 'A change'} by {r.author.label}: {r.reason}
+                <span className="text-ctp-overlay1"> {count > 1 ? 'Latest' : 'At'} {time(at)}.</span>
               </li>
             ))}
           </ul>
+          <p className={settingsHelp}>Refused changes are not applied or retried. Fix the cause, then make them again.</p>
           <Button
             kind="ghost"
             onClick={() => {

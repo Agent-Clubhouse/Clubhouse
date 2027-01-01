@@ -5,7 +5,7 @@ import { useReadFor } from '../../../hooks/useRead';
 import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { createReviewGit } from './review-git';
 import { useProjectStore } from '../../../stores/projectStore';
-import { agentCwd, useBranchChanges } from '../details/agentDetailsHelpers';
+import { agentCwd, BRANCH_READ_FAILED, useBranchChanges, type BranchRead } from '../details/agentDetailsHelpers';
 import { useAgentDetailsStore } from '../details/detailsStore';
 import type { ReviewView } from '../pane/AgentPaneToolbar';
 
@@ -28,9 +28,9 @@ export function useAgentReview(agent: Agent, refreshKey: unknown, enabled = true
   const cwd = enabled ? remote ? agent.worktreePath : agentCwd(agent, projectPath) : undefined;
   const [tick, setTick] = useState(0);
   const localBranch = useBranchChanges(remote ? undefined : cwd, `${String(refreshKey)}:${tick}`);
-  const remoteBranch = useReadFor<BranchChanges | null>(
+  const remoteBranch = useReadFor<BranchRead | null>(
     remote && !!cwd, [agent.id, cwd],
-    () => createReviewGit(cwd!, agent.projectId, agent.id).branchChanges(), null, { again: [agent.projectId, refreshKey, tick] },
+    () => createReviewGit(cwd!, agent.projectId, agent.id).branchChanges(), BRANCH_READ_FAILED, { again: [agent.projectId, refreshKey, tick] },
   );
   const branch = remote ? remoteBranch : localBranch;
   const reload = useCallback(() => setTick((t) => t + 1), []);
@@ -38,7 +38,7 @@ export function useAgentReview(agent: Agent, refreshKey: unknown, enabled = true
   const setReview = useAgentDetailsStore((s) => s.setReview);
   const open = useCallback(() => setReview(agent.id, true), [setReview, agent.id]);
   const close = useCallback(() => setReview(agent.id, false), [setReview, agent.id]);
-  const count = branch?.files.length;
+  const count = (branch as BranchRead | null)?.readFailed ? undefined : branch?.files.length;
   const view = useMemo<ReviewView | undefined>(
     () => (cwd ? { active, count, onOpen: open, onClose: close } : undefined),
     [cwd, active, count, open, close],

@@ -471,8 +471,8 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
       <span className="min-w-0 break-words">{notice}</span>
       <button type="button" className={panelButton + ' ml-auto'} onClick={() => setNotice('')}>Dismiss</button>
     </div>}
-    {scope.hostId !== 'local' ? <p className="p-4 text-sm text-ctp-subtext0">Artifacts are unavailable on this remote panel.</p>
-      : !artifacts.length ? <div className="flex-1 flex items-center justify-center p-4"><EmptyState title="No artifacts yet" description="Your agent can publish a folder with artifact_show." /></div> : <>
+    {scope.hostId !== 'local' ? <p className="p-4 text-sm text-ctp-subtext0">Artifacts can’t be viewed from another computer.</p>
+      : !artifacts.length ? <div className="flex-1 flex items-center justify-center p-4"><EmptyState title="No artifacts yet" description="Ask your agent to show you a page or file." /></div> : <>
       {(status?.dirty || commentMode || olderReply) && <div className="flex items-center gap-2 px-3 py-1 text-xs border-b border-surface-0 text-ctp-subtext0">
         {commentMode && <span>{pins.length ? 'Click the artifact to add a comment, or a number to open one.' : 'Click the artifact to add a comment.'}</span>}
         {olderReply && <span className="min-w-0 break-words">A reply draft for this thread is on v{olderReply.version}. Open it from Drafts.</span>}
@@ -494,7 +494,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
           });
         }}>
         {frame && <img src={frame.image} alt="Artifact rendered in an isolated sandbox" draggable={false} className="w-full h-full object-cover object-left-top pointer-events-none" />}
-        {!view && !error && <p className="p-4">Opening isolated artifact…</p>}
+        {!view && !error && <p className="p-4">Opening artifact…</p>}
         {frame && (commentMode || activePinId) && <ArtifactPinMarkers pins={pins} unsettled={pinStates} version={selection?.version} frame={frame} activeId={activePinId}
           disabled={busy || !!observation || !!preview} onOpen={openPin} />}
         {(observation || activePin || draftCard || preview) && <ArtifactCommentCard key={observation?.token ?? activePinId ?? draftKey ?? 'changes'} anchor={cardAnchor}

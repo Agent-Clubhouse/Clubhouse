@@ -207,7 +207,7 @@ describe('GroupProjectBoard without a canvas', () => {
       useGroupProjectStore.setState({ projects: [{ ...copy, network: { ...copy.network!, state: 'host-removed' } }] });
       await renderBoard();
       expect(screen.getByTestId('group-project-clear-all')).toBeDisabled();
-      expect(screen.getByTestId('group-project-copy-note')).toHaveTextContent('Posting is unavailable.');
+      expect(screen.getByTestId('group-project-copy-note')).toHaveTextContent('you can’t post');
       fireEvent.change(screen.getByLabelText('Bulletin topic'), { target: { value: 't' } });
       fireEvent.change(screen.getByLabelText('Bulletin message'), { target: { value: 'b' } });
       expect(screen.getByRole('button', { name: 'Post' })).toBeDisabled();
@@ -242,7 +242,7 @@ describe('GroupProjectBoard without a canvas', () => {
     it('explains which controls are the host\'s on an online copy', async () => {
       useGroupProjectStore.setState({ projects: [{ ...copy, network: { ...copy.network!, state: 'online' } }] });
       await renderBoard();
-      expect(screen.getByTestId('group-project-copy-note')).toHaveTextContent('Only Studio Mac can clear all messages or change retention.');
+      expect(screen.getByTestId('group-project-copy-note')).toHaveTextContent('Only Studio Mac can clear the board or change retention.');
       expect(screen.getByTestId('group-project-clear-all')).toBeDisabled();
     });
   });

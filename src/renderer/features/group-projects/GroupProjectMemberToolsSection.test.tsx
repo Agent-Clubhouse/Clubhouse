@@ -119,9 +119,9 @@ describe('GroupProjectMemberToolsSection names whose tools these are', () => {
     expect(shown).toHaveTextContent('In Release');
   });
 
-  it('says this computer for a binding held here when the roster can not be read', async () => {
+  it('does not claim this computer when the roster can not be read', async () => {
     vi.spyOn(window.clubhouse.groupProject, 'getRoster').mockRejectedValue(new Error('offline'));
     useMcpBindingStore.setState({ bindings: [member] });
-    expect(await subject('bold-falcon')).toHaveTextContent('bold-falcon · This computer');
+    expect(await subject('bold-falcon')).toHaveTextContent('bold-falcon · Computer unknown');
   });
 });

@@ -32,13 +32,13 @@ export function GroupProjectDeliverySection({ groupProjectId, onOpenPermissions 
           )}
           <p className={settingsHelp}>
             {copy ? `This is a copy. ${project.hostName ?? 'Another computer'} holds this group project. ${project.network?.state === 'host-removed' ? `${project.hostName ?? 'That computer'} left your network, so changes cannot be sent.` : `Changes wait for ${host} to apply them.`}` : 'This computer holds this group project.'}
-            {' '}This is the saved configuration, not confirmation that messages have reached members on other computers.
+            {' '}This is the saved setting, not proof that messages reached members on other computers.
           </p>
           {allowed ? (
             <p className={settingsHelp}>
-              On this computer, members receive a short message when posts reach their subscribed channels or mention them.
-              Members with the Lead role (Allow or Ask first) also receive other members' posts in every channel.
-              Sleeping members receive a summary when they next connect. Nearby posts are combined; senders don't receive their own posts.
+              Members on this computer get a short notice for posts in channels they follow, or that mention them.
+              Leads (Allow or Ask first) get every channel. Sleeping members get a summary when they reconnect.
+              Posts close together are combined, and senders aren’t notified of their own.
             </p>
           ) : (
             <p className={settingsHelp}>

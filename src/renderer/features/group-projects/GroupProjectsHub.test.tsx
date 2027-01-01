@@ -62,7 +62,7 @@ describe('GroupProjectsHub states', () => {
     render(<Harness />);
     const first = await screen.findByTestId('group-projects-first-run');
     expect(first).toHaveTextContent('No group projects yet.');
-    expect(first).toHaveTextContent('Give agents a shared board and coordinate work.');
+    expect(first).toHaveTextContent('A shared board where agents coordinate.');
     fireEvent.click(within(first).getByRole('button', { name: 'Create group project' }));
     expect(await screen.findByLabelText('New group project name')).toBeInTheDocument();
   });
@@ -71,7 +71,7 @@ describe('GroupProjectsHub states', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.mocked(window.clubhouse.groupProject.list).mockRejectedValueOnce(new Error('Registry unreadable'));
     render(<Harness />);
-    expect(await screen.findByRole('alert')).toHaveTextContent('The inventory is unavailable. Registry unreadable');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t load group projects. Registry unreadable');
     expect(screen.queryByText('No group projects yet.')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Retry loading' }));
     expect(await screen.findByRole('button', { name: 'Daily coordination' })).toBeInTheDocument();
@@ -86,7 +86,7 @@ describe('GroupProjectsHub list', () => {
     render(<Harness initial={{ kind: 'project', projectId: 'p-atlas' }} />);
     const title = await screen.findByRole('heading', { name: displayName + ' and app-wide' });
     expect(title).toHaveClass('wrap-anywhere');
-    const actions = screen.getByRole('button', { name: 'All groups' }).parentElement!;
+    const actions = screen.getByRole('button', { name: 'All group projects' }).parentElement!;
     expect(actions).toContainElement(screen.getByRole('button', { name: 'New group project' }));
     expect(actions).toHaveClass('flex-wrap', 'max-w-full');
     expect(actions.parentElement).toHaveClass('flex-wrap');
@@ -103,12 +103,12 @@ describe('GroupProjectsHub list', () => {
     expect(atlasRow).not.toHaveTextContent('Computer:');
     expect(atlasRow).not.toHaveTextContent('Post notifications');
     const copyRow = screen.getByRole('button', { name: 'Release planning' });
-    expect(copyRow).toHaveTextContent('Offline, 1 waiting');
+    expect(copyRow).toHaveTextContent('Host offline, 1 waiting');
     expect(copyRow).toHaveTextContent('2 members');
     expect(copyRow).not.toHaveTextContent('Computer:');
     expect(screen.queryByRole('button', { name: 'Legacy review' })).not.toBeInTheDocument();
     const legacyRow = screen.getByTestId('group-projects-legacy-row');
-    expect(legacyRow).toHaveTextContent('1 group needs a scope');
+    expect(legacyRow).toHaveTextContent('1 group project needs a scope');
     expect(within(legacyRow).getByRole('button', { name: 'Review' })).toBeInTheDocument();
     expect(screen.getByText(/Coverage not verified on this computer/)).toBeInTheDocument();
   });
@@ -126,9 +126,9 @@ describe('GroupProjectsHub list', () => {
     const before = JSON.stringify(useGroupProjectStore.getState().projects);
 
     const legacyRow = screen.getByTestId('group-projects-legacy-row');
-    expect(legacyRow).toHaveTextContent('3 groups need a scope');
+    expect(legacyRow).toHaveTextContent('3 group projects need a scope');
     const reviewButton = within(legacyRow).getByRole('button', { name: 'Review' });
-    expect(reviewButton).toHaveAccessibleDescription('3 groups need a scope');
+    expect(reviewButton).toHaveAccessibleDescription('3 group projects need a scope');
     fireEvent.click(reviewButton);
 
     expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Needs scope review');
@@ -143,9 +143,9 @@ describe('GroupProjectsHub list', () => {
     fireEvent.click(within(list).getByRole('button', { name: 'Old ops' }));
     expect(onOpen).toHaveBeenCalledExactlyOnceWith('g6');
 
-    fireEvent.click(screen.getByRole('button', { name: 'All groups' }));
+    fireEvent.click(screen.getByRole('button', { name: 'All group projects' }));
     expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Group Projects');
-    expect(screen.getByTestId('group-projects-legacy-row')).toHaveTextContent('3 groups need a scope');
+    expect(screen.getByTestId('group-projects-legacy-row')).toHaveTextContent('3 group projects need a scope');
 
     expect(del).not.toHaveBeenCalled();
     expect(upd).not.toHaveBeenCalled();
@@ -173,9 +173,9 @@ describe('GroupProjectsHub list', () => {
     expect(screen.getByRole('button', { name: 'Release checks' })).toBeInTheDocument();
     fireEvent.change(search, { target: { value: 'legacy' } });
     expect(screen.getByText('1 group project')).toBeInTheDocument();
-    expect(screen.getByTestId('group-projects-legacy-row')).toHaveTextContent('1 matching group needs a scope');
+    expect(screen.getByTestId('group-projects-legacy-row')).toHaveTextContent('1 matching group project needs a scope');
     expect(within(screen.getByTestId('group-projects-legacy-row')).getByRole('button', { name: 'Review' }))
-      .toHaveAccessibleDescription('1 matching group needs a scope');
+      .toHaveAccessibleDescription('1 matching group project needs a scope');
     fireEvent.change(search, { target: { value: 'zzz' } });
     expect(screen.getByText('No matches.')).toBeInTheDocument();
     expect(screen.queryByText('No group projects yet.')).not.toBeInTheDocument();
@@ -222,19 +222,19 @@ describe('GroupProjectsHub project view (lens)', () => {
   it('escapes to All groups from the header and from the count of what it hides', async () => {
     render(<Harness initial={{ kind: 'project', projectId: 'p-atlas' }} />);
     await screen.findByRole('button', { name: 'Release checks' });
-    expect(screen.getByRole('status')).toHaveTextContent('2 other groups are not shown.');
+    expect(screen.getByRole('status')).toHaveTextContent('2 other group projects are not shown.');
     fireEvent.click(screen.getByRole('button', { name: 'Show all groups' }));
     expect(await screen.findByRole('button', { name: 'Beacon board' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Group Projects');
-    expect(screen.queryByRole('button', { name: 'All groups' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'All group projects' })).not.toBeInTheDocument();
   });
 
   it('has an All groups button that shows every group', async () => {
     render(<Harness initial={{ kind: 'project', projectId: 'p-atlas' }} />);
     await screen.findByRole('button', { name: 'Release checks' });
-    fireEvent.click(screen.getByRole('button', { name: 'All groups' }));
+    fireEvent.click(screen.getByRole('button', { name: 'All group projects' }));
     const legacyRow = await screen.findByTestId('group-projects-legacy-row');
-    expect(legacyRow).toHaveTextContent('1 group needs a scope');
+    expect(legacyRow).toHaveTextContent('1 group project needs a scope');
     fireEvent.click(within(legacyRow).getByRole('button', { name: 'Review' }));
     expect(await screen.findByRole('button', { name: 'Legacy review' })).toBeInTheDocument();
   });
@@ -277,7 +277,7 @@ describe('GroupProjectsHub verified coverage (#3549)', () => {
     render(<Harness initial={{ kind: 'project', projectId: 'p-atlas' }} />);
     const copyRow = await screen.findByRole('button', { name: 'Release planning' });
     await waitFor(() => expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(['Atlas', 'App-wide']));
-    expect(copyRow).toHaveTextContent('Offline, 1 waiting');
+    expect(copyRow).toHaveTextContent('Host offline, 1 waiting');
     expect(screen.queryByText(/Coverage not verified on this computer/)).not.toBeInTheDocument();
   });
 
@@ -297,7 +297,7 @@ describe('GroupProjectsHub verified coverage (#3549)', () => {
   it('shows not verified, and says so, when coverage cannot be read', async () => {
     vi.spyOn(window.clubhouse.groupProject, 'getCoverage').mockRejectedValue(new Error('boom'));
     render(<Harness initial={{ kind: 'project', projectId: 'p-atlas' }} />);
-    expect(await screen.findByText(/Coverage could not be read/)).toBeInTheDocument();
+    expect(await screen.findByText(/Couldn’t check which projects are covered/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Release planning' })).toBeInTheDocument();
     expect(screen.getAllByText(/Coverage not verified on this computer/).length).toBeGreaterThan(0);
   });

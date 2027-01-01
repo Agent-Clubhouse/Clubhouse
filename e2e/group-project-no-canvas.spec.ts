@@ -29,7 +29,7 @@ test('a group project is created, posted to and managed without opening a canvas
     await expect(window.getByText('posted with no canvas').first()).toBeVisible({ timeout: 15_000 });
 
     await window.getByRole('button', { name: 'Canvases', exact: true }).click();
-    await expect(window.getByText('This group project is not on a canvas. It works without one.')).toBeVisible();
+    await expect(window.getByText('Not on any canvas. That’s fine: the board and members work without one.')).toBeVisible();
 
     // The Canvas entry in the app row was never selected.
     await expect(window.getByTestId('app-row-canvas')).toHaveAttribute('data-active', 'false');

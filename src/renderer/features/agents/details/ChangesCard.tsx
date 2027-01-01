@@ -9,13 +9,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { readThen } from '../../../hooks/useRead';
 import { useBusy } from '../../../hooks/useSaving';
 import type { ChangedFile, ChangesResult, CheckpointTurn, RevertResult } from '../../../../shared/chat-checkpoints';
-import type { BranchChanges } from '../../../../shared/git-branch';
 import type { RemoteChangedFile } from '../../../../shared/remote-agent-changes';
 import { errorText } from '../../../../shared/error-text';
 import { textRole } from '../../../components/typography';
 import { Button } from '../../../components/Button';
 import { DiffCard } from '../chat/DiffCard';
 import { CardNote, DetailsCard, PlusMinus } from './DetailsCard';
+import { BRANCH_READ_FAILED_MESSAGE, type BranchRead } from './agentDetailsHelpers';
 
 export type ChangesScope = 'branch' | 'session' | 'turn';
 
@@ -120,7 +120,10 @@ export function FileList({ files, loadDiff, max }: { files: (ChangedFile | Remot
 }
 
 /** The branch against its merge base with main. */
-function BranchBody({ cwd, changes }: { cwd: string; changes: BranchChanges | null }) {
+const unavailableChanges = (changes: BranchRead) => (changes.readFailed
+  ? BRANCH_READ_FAILED_MESSAGE : 'Changes need the agent to work in a git repository.');
+
+function BranchBody({ cwd, changes }: { cwd: string; changes: BranchRead | null }) {
   const loadDiff = useCallback(async (p: string): Promise<DiffResult> => {
     const r = await window.clubhouse.git.branchFilePatch(cwd, p, undefined);
     if (r.tooLarge) return 'tooLarge';
@@ -131,7 +134,7 @@ function BranchBody({ cwd, changes }: { cwd: string; changes: BranchChanges | nu
     return null;
   }, [cwd]);
   if (!changes) return <CardNote>Loading…</CardNote>;
-  if (!changes.available) return <CardNote>Changes need the agent to work in a git repository.</CardNote>;
+  if (!changes.available) return <CardNote>{unavailableChanges(changes)}</CardNote>;
   if (changes.noBase) return <CardNote>No main or master branch to compare with.</CardNote>;
   if (changes.files.length === 0) return <CardNote>Nothing changed on this branch yet.</CardNote>;
   return <FileList files={changes.files} loadDiff={loadDiff} max={8} />;
@@ -210,7 +213,7 @@ export function CheckpointChanges({ agentId, sessionId, refreshKey, scope }: {
 
   return (
     <>
-      {changes && !changes.available && <CardNote>Changes need the agent to work in a git repository.</CardNote>}
+      {changes && !changes.available && <CardNote>{unavailableChanges(changes)}</CardNote>}
       {changes?.available && files.length === 0 && (
         <CardNote><span data-testid="chat-changes-empty">{scope === 'turn' ? 'No file changes in the last turn.' : 'No file changes in this session yet.'}</span></CardNote>
       )}
@@ -306,7 +309,7 @@ export function ChangesCard({ open, onToggle, cwd, branch, chat, agentId, scope,
   onToggle: () => void;
   /** The agent's folder, for the branch view; absent for remote agents. */
   cwd?: string;
-  branch: BranchChanges | null;
+  branch: BranchRead | null;
   /** The chat session, when the agent runs in chat: offers Session and Last turn. */
   chat?: { sessionId: string | null; refreshKey: string };
   agentId: string;
@@ -316,7 +319,7 @@ export function ChangesCard({ open, onToggle, cwd, branch, chat, agentId, scope,
   onReviewAll?: () => void;
 }) {
   const scopes: ChangesScope[] = chat ? ['branch', 'session', 'turn'] : ['branch'];
-  const summary = !cwd ? 'not available here' : branch?.available === false ? 'not a git repository' : branch ? <ChangesSummary files={branch.files} /> : '';
+  const summary = !cwd ? 'not available here' : branch?.readFailed ? 'couldn’t read' : branch?.available === false ? 'not a git repository' : branch ? <ChangesSummary files={branch.files} /> : '';
   return (
     <DetailsCard id="changes" title="Changes" summary={summary} open={open} onToggle={onToggle}>
       {cwd || chat ? (

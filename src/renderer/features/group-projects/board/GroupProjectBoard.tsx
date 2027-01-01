@@ -257,8 +257,8 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
           <p>{hostLine(project)}</p>
           <p>
             {readOnly
-              ? 'Saved messages stay readable. Posting is unavailable.'
-              : `You are viewing a copy on this computer. Only ${hostName} can clear all messages or change retention.`}
+              ? `Read-only: ${hostName} left your network. Saved messages stay readable, and you can’t post.`
+              : `This is a copy. Only ${hostName} can clear the board or change retention.`}
           </p>
           <GroupOperationStatus groupProjectId={groupProjectId} sections={['cleanup']} label="Cleanup changes" />
         </div>
@@ -467,7 +467,7 @@ function TopicRow({ topic: t, selected, onSelect, onToggleProtection, onDelete }
         aria-current={selected || undefined}
         className={`w-full h-[30px] flex items-center gap-1.5 px-1.5 text-left ${selected ? 'text-ctp-text' : 'text-ctp-subtext1'}`}
       >
-        {t.isProtected && <span className="text-ctp-overlay1 flex-shrink-0" aria-label="Protected"><ShieldIcon size={12} /></span>}
+        {t.isProtected && <span className="text-ctp-overlay1 flex-shrink-0" aria-label="Protected" title="Protected: retention keeps its messages"><ShieldIcon size={12} /></span>}
         <span className="text-[13px] flex-1 truncate">{t.topic}</span>
         {t.newMessageCount > 0 ? (
           <span className="text-xs font-medium text-ctp-text flex-shrink-0 group-hover/topic:hidden group-focus-within/topic:hidden" data-testid="group-project-topic-unread">
@@ -480,13 +480,13 @@ function TopicRow({ topic: t, selected, onSelect, onToggleProtection, onDelete }
       <span className="absolute inset-y-0 right-0.5 hidden group-hover/topic:flex group-focus-within/topic:flex items-center">
         <IconButton
           label="Protect topic"
-          tooltip="Protect topic: retention never removes its messages"
+          tooltip={t.isProtected ? 'Protected: retention keeps its messages. Click to unprotect.' : 'Protect topic: retention keeps its messages'}
           pressed={!!t.isProtected}
           onClick={(e) => { e.stopPropagation(); onToggleProtection(); }}
         >
           <ShieldIcon />
         </IconButton>
-        <IconButton label="Delete topic" onClick={(e) => { e.stopPropagation(); onDelete(); }}>
+        <IconButton label="Delete topic" tooltip={`Delete ${t.topic} and its messages`} onClick={(e) => { e.stopPropagation(); onDelete(); }}>
           <TrashIcon />
         </IconButton>
       </span>

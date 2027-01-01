@@ -38,7 +38,7 @@ function LocalActions({ groupProjectId }: { groupProjectId: string }) {
   const card = cardId ? owned.find((action) => action.id === cardId) : undefined;
   return (
     <>
-      <p className={`${settingsHelp} mb-2`}>Runs on this computer. These Actions stay with the group project if the agent that made one leaves.</p>
+      <p className={`${settingsHelp} mb-2`}>These run on this computer and stay with the group project.</p>
       {error && <p role="alert" className={settingsError}>Could not load Actions. {error} <Button onClick={reload}>Retry</Button></p>}
       {!actions && !error && <p className={settingsHelp}>Loading Actions...</p>}
       {actions && owned.length === 0 && <p className={settingsHelp}>No Actions yet.</p>}
@@ -82,9 +82,9 @@ function HostActionSummaries({ groupProjectId, hostName }: { groupProjectId: str
   });
   return (
     <>
-      <p className={settingsHelp}>Runs on {hostName}. Read-only here. Manage Actions on {hostName} to edit them.</p>
+      <p className={settingsHelp}>Runs on {hostName}. Edit them there.</p>
       {summaries.length === 0
-        ? <p className={`${settingsHelp} mt-2`}>Unavailable. {hostName} has not shared a summary of these Actions with this computer.</p>
+        ? <p className={`${settingsHelp} mt-2`}>{hostName} hasn’t shared these Actions with this computer yet.</p>
         : (
           <ul aria-label={`Group project Actions on ${hostName}`} className="mt-2">
             {summaries.map((action) => (

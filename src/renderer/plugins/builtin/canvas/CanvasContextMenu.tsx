@@ -40,6 +40,12 @@ const LAYOUT_ITEMS: Array<{ type: CanvasViewType; label: string; icon: string }>
   { type: 'zone', label: 'Zone', icon: ZONE_ICON },
 ];
 
+/** Card types that come from a plugin the person can turn off. */
+const OPTIONAL_TYPES = [
+  { pluginId: 'sticky-note', label: 'Sticky note' },
+  { pluginId: 'group-project', label: 'Group project' },
+];
+
 /** An SVG string as a menu icon node. */
 function svgIcon(svg: string) {
   return <span className="flex" dangerouslySetInnerHTML={{ __html: sanitizeSvg(svg) }} />;
@@ -95,6 +101,14 @@ export function CanvasContextMenu({ x, y, onSelect, onDismiss }: CanvasContextMe
       label: sentenceCase(widget.declaration.label),
       icon: widget.declaration.icon ? svgIcon(widget.declaration.icon) : <span>+</span>,
       onSelect: () => handlePluginSelect(widget),
+    })),
+    // A type whose plugin is off is listed and says how to get it, rather than just missing.
+    ...OPTIONAL_TYPES.filter(({ pluginId }) => !visibleWidgets.some((w) => w.pluginId === pluginId)).map(({ pluginId, label }): MenuEntry => ({
+      id: `unavailable-${pluginId}`,
+      label,
+      disabled: true,
+      trailing: 'Turn on in Settings > Plugins',
+      onSelect: () => {},
     })),
     { id: 'separator-layout', separator: true },
     ...LAYOUT_ITEMS.map(builtinItem),

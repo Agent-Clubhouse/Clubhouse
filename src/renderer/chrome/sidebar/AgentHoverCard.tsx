@@ -116,7 +116,7 @@ export const AgentHoverCard = forwardRef<HTMLDivElement, {
     >
       <div className="flex items-center gap-2 min-w-0">
         <StatusDot dot={dot} />
-        <span className="text-[13px] font-medium text-ctp-text truncate">{agent.name}</span>
+        <span className="min-w-0 text-[13px] font-medium text-ctp-text [overflow-wrap:anywhere]">{agent.name}</span>
         <span className="ml-auto flex-shrink-0 text-ctp-overlay1">
           {agent.creationFailed && agent.status === 'error' ? "Couldn't start" : DOT_LABEL[dot]}{running && dot !== 'idle' ? ` for ${formatDuration(Date.now() - since)}` : ''}
         </span>

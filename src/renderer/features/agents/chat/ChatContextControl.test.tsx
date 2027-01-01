@@ -28,7 +28,7 @@ it('saves through the persisted canonical writer without changing the live sessi
   await open();
   fireEvent.change(screen.getByRole('combobox'), { target: { value: 'long_context' } });
   await screen.findByText('Saved for the next start or restart. The current session is unchanged.');
-  expect(screen.getByText(/Persist for this agent/)).toBeInTheDocument();
+  expect(screen.getByText(/For this agent/)).toBeInTheDocument();
   expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledWith('/synthetic', agent.id, { contextWindow: 'long_context' });
   expect(screen.getByText('Unknown (not confirmed)')).toBeInTheDocument();
 });
@@ -85,7 +85,7 @@ it('names its dialog, places focus inside, and dismisses with Escape or an outsi
   expect(trigger).toHaveAttribute('aria-expanded', 'true');
   expect(trigger).toHaveAttribute('aria-controls', dialog.id);
   expect(dialog).toContainElement(document.activeElement as HTMLElement);
-  const evidence = screen.getByText('Saved, requested and reported Context');
+  const evidence = screen.getByText('Details');
   expect(screen.getByText('Requested model')).not.toBeVisible();
   fireEvent.click(evidence);
   expect(screen.getByText('Requested model')).toBeVisible();

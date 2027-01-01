@@ -5,7 +5,7 @@ Clubhouse runs AI coding agents on your projects. You add a project, start agent
 ## First steps
 
 1. **Add a project.** Click **Add project** at the bottom of the sidebar and pick a folder, usually a Git repo. Before your first project, you can also drop a folder on the window.
-2. **Start an agent.** Select the project in the sidebar. The pane shows a box for a quick agent. Describe the task and press `⌘Enter`, or press `⌘N` from anywhere. For longer work, click **New** at the top of the sidebar and choose **Durable agent…**.
+2. **Start an agent.** Select the project in the sidebar. The pane shows a box for a quick agent. Describe the task and press `⌘Enter`, or press `⌘N` from anywhere. For longer work, click **New agent** at the top of the sidebar and choose **Durable agent…**.
 3. **Follow along.** Agents appear under their project in the sidebar. A dot shows each one's status, and anything waiting on you moves to **Needs you**, above the projects.
 4. **Review the result.** Finished quick agents wait under **Finished, waiting on you** on the project's start page, and in a row of their own in the sidebar, until you open or dismiss them.
 
