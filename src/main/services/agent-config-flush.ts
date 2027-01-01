@@ -208,7 +208,10 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
   };
   const checkGuard = (row: PendingAgentPersistence) => {
     try { if (row.refused) throw row.refused; row.precondition.check(); }
-    catch (error) { return refuse(row, error); }
+    catch (error) {
+      // telemetry-exempt: refuse() retires unpersisted changes and unconditionally rethrows error (`never`)
+      return refuse(row, error);
+    }
   };
   const flushPromise = (async () => {
     // A locally disposed conflicted creation no longer has anything to publish.
@@ -225,7 +228,15 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
     const guards = (entry.persistence ?? []).filter(row => row.revision <= revision);
     covered = guards;
     const precondition: SettingsCommitPrecondition | undefined = guards.length ? {
-      prepare: async () => { for (const row of guards) { try { if (row.refused) throw row.refused; await row.precondition.prepare(); } catch (error) { refuse(row, error); } } },
+      prepare: async () => {
+        for (const row of guards) {
+          try { if (row.refused) throw row.refused; await row.precondition.prepare(); }
+          catch (error) {
+            // telemetry-exempt: refuse() retires unpersisted changes and unconditionally rethrows error (`never`)
+            refuse(row, error);
+          }
+        }
+      },
       check: () => { for (const row of guards) checkGuard(row); },
     } : undefined;
     if (precondition) { await precondition.prepare(); precondition.check(); }
@@ -360,6 +371,7 @@ export async function flushAllAgentConfigs(): Promise<void> {
         await flushEntry(projectPath, entry, (failedKind) => { observed.kind = failedKind; });
         return;
       } catch (error) {
+        // telemetry-exempt: bounded I/O retries continue; terminal failures return to flushAllAgentConfigs which logs and throws AgentConfigFlushError
         let kind = observed.kind;
         const used = retries.get(entry) ?? 0;
         if (kind !== 'creation' && configCache.get(projectPath) !== entry) kind = 'policy';
