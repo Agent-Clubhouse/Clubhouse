@@ -8,10 +8,16 @@ vi.mock('./AgentCanvasView', () => ({
   ),
 }));
 
+vi.mock('./ZoneThemeProvider', async (importOriginal) => {
+  const original = await importOriginal<typeof import('./ZoneThemeProvider')>();
+  return { ...original, useZoneTheme: vi.fn(original.useZoneTheme) };
+});
+
 import { canvasApi, workspaceProps } from './__test-utils__/canvas-workspace.qa';
 import { CanvasWorkspace } from './CanvasWorkspace';
 import { useSelectionManager } from './useSelectionManager';
 import { useZoneManager } from './useZoneManager';
+import { useZoneTheme } from './ZoneThemeProvider';
 import { ZoomedViewOverlay } from './ZoomedViewOverlay';
 import { PinnedWidgetBar } from './PinnedWidgetBar';
 import {
@@ -92,6 +98,61 @@ it('uses the latest add handler at the position where the workspace menu opened'
   expect(props.onAddView).not.toHaveBeenCalled();
   expect(onAddView).toHaveBeenCalledExactlyOnceWith('agent', { x: 90, y: 80 });
   expect(screen.queryByTestId('canvas-context-menu-agent')).not.toBeInTheDocument();
+});
+
+describe('workspace zone layers', () => {
+  // Each zone has its own theme, so the theme IDs read show which zones rendered.
+  const first = makeZone({ id: 'first', themeId: 'catppuccin-mocha' });
+  const second = makeZone({ id: 'second', themeId: 'catppuccin-latte', position: { x: 1000, y: 200 } });
+  const themeReads = vi.mocked(useZoneTheme);
+  const themesRead = () => themeReads.mock.calls.map(([themeId]) => themeId);
+
+  it('renders only the zone that moves or changes', () => {
+    const props = workspaceProps({ views: [first, second] });
+    const { rerender } = render(<CanvasWorkspace {...props} />);
+    expect(new Set(themesRead())).toEqual(new Set([first.themeId, second.themeId]));
+
+    themeReads.mockClear();
+    const viewport = { panX: 30, panY: 40, zoom: 2 };
+    rerender(<CanvasWorkspace {...props} viewport={viewport} />);
+    expect(themesRead()).toEqual([]);
+
+    fireEvent.mouseDown(screen.getByTestId('zone-drag-handle-first'), { clientX: 0, clientY: 0 });
+    themeReads.mockClear();
+    fireEvent.mouseMove(window, { clientX: 80, clientY: 40 });
+    expect(themesRead()).toEqual([first.themeId, first.themeId]);
+    for (const layer of ['background', 'card']) {
+      expect(screen.getByTestId(`zone-${layer}-first`).style.transform).toBe('translate(40px, 20px)');
+      expect(screen.getByTestId(`zone-${layer}-second`).style.transform).toBe('');
+    }
+    fireEvent.mouseUp(window, { clientX: 80, clientY: 40 });
+    expect(props.onMoveViews).toHaveBeenCalledExactlyOnceWith(new Map([['first', { x: 40, y: 20 }]]));
+
+    themeReads.mockClear();
+    rerender(<CanvasWorkspace {...props} viewport={viewport} views={[{ ...first, displayName: 'Renamed' }, second]} />);
+    expect(themesRead()).toEqual([first.themeId, first.themeId]);
+    expect(screen.getByTestId('zone-card-first')).toHaveTextContent('Renamed');
+  });
+
+  it('resizes an unchanged zone with the latest zoom and handlers', () => {
+    const props = workspaceProps({ views: [first, second] });
+    const { rerender } = render(<CanvasWorkspace {...props} />);
+    const onResizeView = vi.fn();
+    const onMoveView = vi.fn();
+    themeReads.mockClear();
+    rerender(<CanvasWorkspace {...props} viewport={{ ...DEFAULT_VIEWPORT, zoom: 2 }} onResizeView={onResizeView} onMoveView={onMoveView} />);
+    expect(themesRead()).toEqual([]);
+
+    fireEvent.mouseDown(screen.getByTestId('zone-resize-se-second'), { clientX: 0, clientY: 0 });
+    themeReads.mockClear();
+    fireEvent.mouseMove(window, { clientX: 80, clientY: 40 });
+    expect(themesRead()).toEqual([second.themeId]);
+    expect(screen.getByTestId('zone-background-second')).toHaveStyle({ width: '540px', height: '420px' });
+    fireEvent.mouseUp(window);
+    expect(onResizeView).toHaveBeenCalledExactlyOnceWith('second', { width: 540, height: 420 });
+    expect(onMoveView).toHaveBeenCalledExactlyOnceWith('second', second.position);
+    expect(props.onResizeView).not.toHaveBeenCalled();
+  });
 });
 
 // ── useSelectionManager ────────────────────────────────────────────────
