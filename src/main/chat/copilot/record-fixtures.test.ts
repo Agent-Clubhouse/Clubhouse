@@ -147,7 +147,7 @@ describe.skipIf(!enabled)('record the copilot-sdk fixtures', () => {
   it('handshake', async () => {
     const probe = await new CopilotSdkChatDriver().probe(recorder('handshake', 'Probe: connect, status and login with no session. Logged out, recorded with no credentials.'), env);
     expect(probe.handshakeOk).toBe(true);
-  }, 60_000);
+  }, 60_000); // spawns the real Copilot runtime behind the recorder shim to probe connect, status and login
 
   it('multi-turn', async () => {
     await session('multi-turn', 'Two turns with streamed text and usage, against a local fake model.', async (s, w) => {
@@ -157,7 +157,7 @@ describe.skipIf(!enabled)('record the copilot-sdk fixtures', () => {
       await say(s, 'Now reply with the word two.');
       await w.turns(2);
     });
-  }, 90_000);
+  }, 90_000); // records two real Copilot runtime turns against the fake model, each waited on for up to 45s, plus session start and close
 
   it('interrupt', async () => {
     await session('interrupt', 'A held model call stopped by session.abort; the session stays usable.', async (s, w) => {
@@ -170,7 +170,7 @@ describe.skipIf(!enabled)('record the copilot-sdk fixtures', () => {
       await say(s, 'Are you there?');
       await w.turns(2);
     });
-  }, 90_000);
+  }, 90_000); // real Copilot runtime session: a held model call, a real session.abort, then a second turn, each wait up to 45s
 
   it('permission-approve-edit', async () => {
     await session('permission-approve-edit', 'A file edit the client allows, with the resulting diff.', async (s, w) => {
@@ -180,7 +180,7 @@ describe.skipIf(!enabled)('record the copilot-sdk fixtures', () => {
       await s.respondPermission(w.of('permission_request')[0].data.requestId, COPILOT_OPTION_ALLOW);
       await w.turns(1);
     });
-  }, 90_000);
+  }, 90_000); // real Copilot runtime session: a tool call, its permission request and allow, and the turn end, each wait up to 45s
 
   it('permission-deny', async () => {
     await session('permission-deny', 'A shell command the client denies with a reason, which the model sees before continuing.', async (s, w) => {
@@ -190,7 +190,7 @@ describe.skipIf(!enabled)('record the copilot-sdk fixtures', () => {
       await s.respondPermission(w.of('permission_request')[0].data.requestId, COPILOT_OPTION_DENY, { message: 'not that one' });
       await w.turns(1);
     });
-  }, 90_000);
+  }, 90_000); // real Copilot runtime session: a shell tool call, its permission denial, and the model's follow-up turn, each wait up to 45s
 
   it('turn-error', async () => {
     await session('turn-error', 'The model call fails with a 400 and the turn ends in session.error, then a turn recovers.', async (s, w) => {
@@ -200,7 +200,7 @@ describe.skipIf(!enabled)('record the copilot-sdk fixtures', () => {
       await say(s, 'This one works.');
       await w.turns(2);
     });
-  }, 90_000);
+  }, 90_000); // real Copilot runtime session: a 400 model failure ending in session.error, then a recovering turn, each wait up to 45s
 
   it('session-info', async () => {
     await session('session-info', 'A model and effort change, seen in session.model_change, then a turn.', async (s, w) => {
@@ -210,7 +210,7 @@ describe.skipIf(!enabled)('record the copilot-sdk fixtures', () => {
       await say(s, 'Which model?');
       await w.turns(1);
     });
-  }, 90_000);
+  }, 90_000); // real Copilot runtime session: a model and effort change seen in model_change, then a turn, each wait up to 45s
 
   it('resume', async () => {
     const id = await session('resume-source', 'Scratch: the first half of the resume recording.', async (s, w) => {
@@ -224,11 +224,11 @@ describe.skipIf(!enabled)('record the copilot-sdk fixtures', () => {
       await say(s, 'Do you remember?');
       await w.turns(1);
     }, { resumeNativeSessionId: id });
-  }, 120_000);
+  }, 120_000); // two real Copilot runtime processes in sequence: one records a turn, a second resumes that stored session and runs another
 
   it('resume-not-found', async () => {
     await session('resume-not-found', 'Resuming a session the CLI does not have fails at once; the driver starts a new one.', async () => undefined, { resumeNativeSessionId: '00000000-0000-4000-8000-000000000000' });
-  }, 90_000);
+  }, 90_000); // starts the real Copilot runtime, which rejects the unknown resume id before the driver falls back to a new session
 
   it('steer', async () => {
     await session('steer', 'A message steered into a running turn. It reaches the next model call, and the turn ends once.', async (s, w) => {
@@ -239,7 +239,7 @@ describe.skipIf(!enabled)('record the copilot-sdk fixtures', () => {
       model.release();
       await w.turns(1);
     });
-  }, 90_000);
+  }, 90_000); // real Copilot runtime session: waits for the fake model to hold, steers into the running turn, then waits up to 45s for its end
 
   it('queue', async () => {
     await session('queue', 'A message queued natively during a turn, which runs as its own turn afterwards.', async (s, w) => {
@@ -254,7 +254,7 @@ describe.skipIf(!enabled)('record the copilot-sdk fixtures', () => {
       model.release();
       await w.turns(2);
     });
-  }, 90_000);
+  }, 90_000); // real Copilot runtime session: a held turn, a natively queued message with a 200ms real grace, then two turn ends up to 45s each
 
   it('question', async () => {
     await session('question', 'ask_user with choices, answered by the client.', async (s, w) => {
@@ -265,7 +265,7 @@ describe.skipIf(!enabled)('record the copilot-sdk fixtures', () => {
       await s.answerQuestion(requestId, { [questions[0].id]: 'red' });
       await w.turns(1);
     });
-  }, 90_000);
+  }, 90_000); // real Copilot runtime session: an ask_user question, its answer, and the turn end, each wait up to 45s
 
   it('slash-command', async () => {
     await session('slash-command', 'A command with text output, then one the CLI refuses. Neither reaches the model.', async (s, w) => {
@@ -274,7 +274,7 @@ describe.skipIf(!enabled)('record the copilot-sdk fixtures', () => {
       await say(s, '/compact');
       await w.turns(2);
     });
-  }, 90_000);
+  }, 90_000); // real Copilot runtime session: two slash commands, each its own turn waited on for up to 45s
 
   /** A stdio MCP server whose `ask` tool sends a form and reports what came back. */
   function elicitingServer(): Record<string, unknown> {
@@ -321,7 +321,7 @@ describe.skipIf(!enabled)('record the copilot-sdk fixtures', () => {
       await s.answerQuestion(w.of('question')[0].data.requestId, { name: 'Ann', age: '30' });
       await w.turns(2);
     }, { level: 'full_access', mcpServers: elicitingServer() });
-  }, 90_000);
+  }, 90_000); // real Copilot runtime plus a real stdio MCP server: 1.5s startup grace, two turns, an elicitation permission and form answer
 
   it('elicitation-decline', async () => {
     await session('elicitation-decline', 'A stdio server asks for a form; the client declines.', async (s, w) => {
@@ -329,7 +329,7 @@ describe.skipIf(!enabled)('record the copilot-sdk fixtures', () => {
       await s.respondPermission(w.of('permission_request')[0].data.requestId, 'decline');
       await w.turns(2);
     }, { level: 'full_access', mcpServers: elicitingServer() });
-  }, 90_000);
+  }, 90_000); // real Copilot runtime plus a real stdio MCP server: 1.5s startup grace, two turns and a declined elicitation
 
   it('plan-approval', async () => {
     await session('plan-approval', 'The level changes to Plan, exit_plan_mode asks, and approving returns to the earlier level.', async (s, w) => {
@@ -340,7 +340,7 @@ describe.skipIf(!enabled)('record the copilot-sdk fixtures', () => {
       await s.respondPermission(w.of('permission_request')[0].data.requestId, 'approve');
       await w.turns(1);
     }, { level: 'auto_edit' });
-  }, 90_000);
+  }, 90_000); // real Copilot runtime session: a level change to Plan, an exit_plan_mode permission and approval, then the turn end
 
   it('subagent', async () => {
     await session('subagent', 'A task subagent with its own tool call and message, whose idle does not end the turn.', async (s, w) => {
@@ -353,7 +353,7 @@ describe.skipIf(!enabled)('record the copilot-sdk fixtures', () => {
       await say(s, 'delegate');
       await w.turns(1);
     }, { level: 'full_access' });
-  }, 90_000);
+  }, 90_000); // real Copilot runtime session: a task subagent with its own tool call and message, four fake model calls in one turn
 
   // No real session does these on purpose. Each comes from docs/copilot-sdk-driver.md
   // "Fallback" or from cutting up a recording.

@@ -61,16 +61,6 @@ describe('person authors only at person entry points (#3664)', () => {
     for (const route of routes) expect(route).toEqual({ name: route.name, mtls: true });
   });
 
-  it('finds the same person routes whatever the line endings (Windows checkouts are CRLF)', () => {
-    const lf = fs.readFileSync(path.join(MAIN, 'services/annex-group-project-routes.ts'), 'utf8').replace(/\r\n/g, '\n');
-    const crlf = lf.replace(/\n/g, '\r\n');
-    const fromLf = personRoutes(normalize(lf));
-    expect(fromLf.length).toBeGreaterThanOrEqual(5);
-    expect(personRoutes(normalize(crlf))).toEqual(fromLf);
-    // The original Windows failure: unnormalized CRLF finds no routes at all.
-    expect(personRoutes(crlf)).toEqual([]);
-  });
-
   it.each([['LF', '\n'], ['CRLF', '\r\n']])('reports a person route without mTLS (%s fixture)', (_label, eol) => {
     const fixture = [
       'async function handleGroupProjectGuardedRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {',
@@ -89,6 +79,8 @@ describe('person authors only at person entry points (#3664)', () => {
       ');',
       '',
     ].join(eol);
+    // The original Windows failure: unnormalized CRLF finds no routes at all, so the guard normalizes every read.
+    if (eol === '\r\n') expect(personRoutes(fixture)).toEqual([]);
     expect(personRoutes(normalize(fixture))).toEqual([
       { name: 'handleGroupProjectGuardedRoute', mtls: true },
       { name: 'handleGroupProjectOpenRoute', mtls: false },

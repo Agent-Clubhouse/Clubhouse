@@ -598,7 +598,7 @@ describe('full-server audit inventory over one A to B forward', () => {
       expect(next).not.toBe(committed.head);
       expect(await request({ operation: 'pull' })).toMatchObject({ ok: true });
       expect(await inspect()).toMatchObject({ head: next, remoteHead: next, content: 'external\n' });
-    }, 20_000);
+    }, 20_000); // peer A in process and peer B in a child process over a real pinned-TLS control link: about twenty real Git operations in sequence (stage, commit, checkout, stash, push, pull) on the remote peer
 
     it.each(['A', 'B'] as const)('R07 %s creates, inspects and removes a real worktree', async (who) => {
       const input = { projectId: (who === 'A' ? bGit : aGit).projectId, useWorktree: true };
@@ -613,7 +613,7 @@ describe('full-server audit inventory over one A to B forward', () => {
       await vi.waitFor(async () => {
         expect(who === 'A' ? await b.call('durableState', inspect) : await a.durableState(inspect)).toEqual({ configured: false, persisted: false, worktreeExists: false });
       }, { timeout: 3000 });
-    }, 20_000);
+    }, 20_000); // peer A in process and peer B in a child process over a real pinned-TLS control link: a real git worktree agent create and delete, then up to 3s for its cleanup to show
   });
 
   describe('R11: uncapped working-tree Git diff', () => {
@@ -730,7 +730,7 @@ describe('full-server audit inventory over one A to B forward', () => {
       const cancelled = who === 'A' ? await a.handoffCancel(offer.id) : await b.call('handoffCancel', offer.id);
       expect(cancelled).toMatchObject({ id: offer.id, state: 'cancelled' });
       await expect(who === 'A' ? b.call('handoffPull', offer.id) : a.handoffPull(offer.id)).rejects.toThrow();
-    }, 30_000);
+    }, 30_000); // peer A in process and peer B in a child process over a real pinned-TLS control link: a handoff offer, accept and chunked bundle pull with offset and digest checks
   });
 
   it.each(['A', 'B'] as const)('R18/R19 %s: controller group-project REST adapters preserve persisted board and roles', async (who) => {
@@ -806,7 +806,7 @@ describe('full-server audit inventory over one A to B forward', () => {
       const answer = await mobile(who, command, `surface-${who}-${index}`);
       expect(json(answer), command.type).toMatchObject({ status: 'rejected' });
     }
-  }, 20_000);
+  }, 20_000); // peer A in process and peer B in a child process over a real pinned-TLS control link: about fifteen sequential REST reads and mobile commands through the remote peer
 
   it.each(['A', 'B'] as const)('R05/R15/R22 %s: actual settings, grant answers and helper decisions keep receipts and store effects', async (who) => {
     const opened = who === 'A' ? await b.call<ReturnType<InventoryPeer['openRequests']>>('openRequests') : a.openRequests();
@@ -882,7 +882,7 @@ describe('full-server audit inventory over one A to B forward', () => {
       expect(await chat(who, { type: 'chat.send', ...imageTarget, text: 'Image fixture', attachmentIds: [receipt.attachmentId], delivery: 'steer' })).toMatchObject({ status: 'completed' });
       const received = who === 'A' ? await b.call('receivedImage') : await a.receivedImage();
       expect(received).toEqual({ bytes: size, digest: createHash('sha256').update(sizedPng(size)).digest('hex'), mimeType: 'image/png' });
-    }, 15_000);
+    }, 15_000); // peer A in process and peer B in a child process over a real pinned-TLS control link: a real image upload of up to the chat image cap, a chat send and a digest check on the other peer
     it('uploads with a cold durable config cache (#3750)', async () => {
       expect(who === 'A' ? await b.call('evictImageConfig') : await a.evictImageConfig()).toMatchObject({ cached: false, configUnchanged: true });
       const answer = await upload(64 * 1024);
@@ -989,7 +989,7 @@ describe('full-server audit inventory over one A to B forward', () => {
       await send(who, 'pty:close', { sessionId });
       await expectSatelliteEvent(who, 'pty:close:ack', { sessionId });
     }
-  }, 15_000);
+  }, 15_000); // peer A in process and peer B in a child process over a real pinned-TLS control link: a real PTY shell spawn, five clipboard images of up to the 10 MB base64 cap, and a refused cap+1
 
   it.each(['A', 'B'] as const)('B/fault %s: a dropped in-flight write stays indeterminate without alternate execution and explicitly replays once after reconnect', async (who) => {
     await emitOnTarget(who, { type: 'turn_ended', data: { stopReason: 'end_turn' } });
@@ -1028,7 +1028,7 @@ describe('full-server audit inventory over one A to B forward', () => {
     expect(await chat(who, command, commandId)).toMatchObject({ status: 'completed' });
     expect((await driverOnTarget(who)).sent).toHaveLength(before + 1);
     expect(await page(who)).toMatchObject({ agentId: target(who).agentId });
-  }, 25_000);
+  }, 25_000); // peer A in process and peer B in a child process over a real pinned-TLS control link: a held provider send, a real link cut and up to 15s for both sides to reconnect, then a replay
 
   it.each(['A', 'B'] as const)('B/cancel %s: cancelling an executing write retains uncertainty, one target effect and an explicit same-id receipt', async (who) => {
     await emitOnTarget(who, { type: 'turn_ended', data: { stopReason: 'end_turn' } });
@@ -1092,7 +1092,7 @@ describe('full-server audit inventory over one A to B forward', () => {
     await send(who, 'pty:close', { sessionId });
     await expectSatelliteEvent(who, 'pty:close:ack', { sessionId });
     console.info('P8 terminal-pressure request milliseconds', who, { chat: message.ms, approval: approval.ms, agentCall: call.ms });
-  }, 15_000);
+  }, 15_000); // peer A in process and peer B in a child process over a real pinned-TLS control link: a real PTY shell and a 2 MiB terminal flood raced against chat, approval and agent-call requests
 
   it('a locally cancelled read refuses its delayed real bulk offer without retiring the link', async () => {
     a.seedCancelledRead();
@@ -1116,7 +1116,7 @@ describe('full-server audit inventory over one A to B forward', () => {
       expect(JSON.parse(Buffer.from(next.body, 'base64').toString())).toMatchObject({ alias: 'A' });
       expect((await status('B')).readiness?.acceptedHere).toBe(true);
     } finally { resume(); sent.mockRestore(); }
-  }, 20_000);
+  }, 20_000); // peer A in process and peer B in a child process over a real pinned-TLS control link: a paused forward and a cancelled bulk read, then a fresh read over the same link
 
   const linkRestored = () => vi.waitFor(async () => {
     expect((await status('A')).readiness.openedHere).toBe(true);
@@ -1162,7 +1162,7 @@ describe('full-server audit inventory over one A to B forward', () => {
       }
     }
     throwTestFailure(primaryFailure, restorationFailure);
-  }, 30_000);
+  }, 30_000); // peer A in process and peer B in a child process over a real pinned-TLS control link: a pending member drops the link (up to 10s), a refused chat, then the link is restored
 
   it.each(['A', 'B'] as const)('R/status %s: client metadata and the authorized redacted status use the existing direct/reverse lane', async (who) => {
     const answer = await wire(who, { method: 'GET', path: '/api/v1/annex/status?debug=1' });
@@ -1209,7 +1209,7 @@ describe('full-server audit inventory over one A to B forward', () => {
       }
     }
     throwTestFailure(primaryFailure, restorationFailure);
-  }, 30_000);
+  }, 30_000); // peer A in process and peer B in a child process over a real pinned-TLS control link: a control-less feature profile drops the link (up to 10s), direct fallback reads, then the link is restored
 
   it('B/revocation: losing accepted authority stops the reverse consumer and its private shell independently of #3711', async () => {
     const sessionId = 'revoke-B';
@@ -1223,7 +1223,7 @@ describe('full-server audit inventory over one A to B forward', () => {
     const before = (await driverOnTarget('B')).sent.length;
     await expect(chat('B', { type: 'chat.send', text: 'must not run after revocation' })).rejects.toThrow();
     expect((await driverOnTarget('B')).sent).toHaveLength(before);
-  }, 10_000);
+  }, 10_000); // peer A in process and peer B in a child process over a real pinned-TLS control link: a real PTY shell spawn, a revoke that drops the link and closes the shell (up to 3s), then a refused chat
 
   it('audits process-local dials and target listener accepts independently of the direct-dial sentinel', async () => {
     const aStatus = await status('A'), bStatus = await status('B');

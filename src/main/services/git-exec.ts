@@ -158,6 +158,7 @@ export async function runResultDetailed(
     const output = await gitExec(args, cwd, timeout, op, maxBuffer, literalPathspecs, coalesceReads);
     return { value: { ok: true, message: preserveWhitespace ? output : output.trim() } };
   } catch (err: unknown) {
+    // telemetry-exempt: logged and returned as a classified failure; the gitOp span records it
     const msg = extractGitError(err);
     appLog('core:git', 'warn', 'Git operation failed', {
       meta: { cmd: formatCmd(args), cwd, error: msg },
@@ -187,6 +188,7 @@ export async function gitOp<T>(op: GitOp, fn: () => Promise<Attempt<T>>): Promis
       failure = attempt.failure;
       return attempt.value;
     } catch (err) {
+      // telemetry-exempt: recorded on the enclosing tel.flow span and rethrown after it closes
       threw = true;
       thrown = err;
       failure = err instanceof Error && /^Invalid (branch name|file path|commit hash)/.test(err.message)

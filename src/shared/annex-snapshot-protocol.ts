@@ -38,3 +38,22 @@ export function snapshotVersionProblem(remote: unknown): 'incompatible' | 'incom
   if (range.max < SNAPSHOT_VERSIONS.min) return 'incompatible-remote';
   return 'incompatible';
 }
+
+/**
+ * The `error` frame code a host sends when a connection's first snapshot cannot go out.
+ * On the wire it travels in the payload's `message` field, which for these frames is a
+ * fixed code, never prose; readers decode it here instead of comparing text (#4524).
+ */
+export type SnapshotErrorFrameCode = 'snapshot_failed';
+const SNAPSHOT_ERROR_FRAME_CODES: ReadonlySet<unknown> = new Set<SnapshotErrorFrameCode>(['snapshot_failed']);
+
+export function snapshotErrorFramePayload(code: SnapshotErrorFrameCode): { message: SnapshotErrorFrameCode } {
+  return { message: code };
+}
+
+/** The typed snapshot code an `error` frame payload carries, or undefined for any other error frame. */
+export function readSnapshotErrorFrameCode(payload: unknown): SnapshotErrorFrameCode | undefined {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined;
+  const code: unknown = Object.prototype.hasOwnProperty.call(payload, 'message') ? (payload as Record<string, unknown>).message : undefined;
+  return SNAPSHOT_ERROR_FRAME_CODES.has(code) ? code as SnapshotErrorFrameCode : undefined;
+}

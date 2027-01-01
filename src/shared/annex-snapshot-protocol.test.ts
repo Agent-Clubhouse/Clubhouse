@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { acceptsSnapshotVersion, negotiateSnapshotVersion, parseSnapshotVersions, SNAPSHOT_VERSIONS, snapshotVersionProblem, snapshotVersionsFromQuery } from './annex-snapshot-protocol';
+import { acceptsSnapshotVersion, negotiateSnapshotVersion, parseSnapshotVersions, readSnapshotErrorFrameCode, snapshotErrorFramePayload, SNAPSHOT_VERSIONS, snapshotVersionProblem, snapshotVersionsFromQuery } from './annex-snapshot-protocol';
 import { ANNEX_PROTOCOL_VERSION } from './types';
 
 describe('snapshot wire negotiation', () => {
@@ -39,5 +39,23 @@ describe('snapshot wire negotiation', () => {
     expect(snapshotVersionProblem({ min: 1, max: 1 })).toBe('incompatible-remote');
     expect(snapshotVersionProblem({ min: 2, max: 3 })).toBe('incompatible');
     expect(snapshotVersionProblem(null)).toBe('incompatible');
+  });
+});
+
+describe('snapshot error frame code', () => {
+  it('encodes the shipped wire shape exactly, so older peers read it unchanged', () => {
+    expect(JSON.stringify({ type: 'error', payload: snapshotErrorFramePayload('snapshot_failed') }))
+      .toBe('{"type":"error","payload":{"message":"snapshot_failed"}}');
+    expect(readSnapshotErrorFrameCode(snapshotErrorFramePayload('snapshot_failed'))).toBe('snapshot_failed');
+  });
+  it('decodes only the known code, from the payload itself', () => {
+    expect(readSnapshotErrorFrameCode({ message: 'snapshot_failed', op: 'anything' })).toBe('snapshot_failed');
+    for (const payload of [
+      undefined, null, 'snapshot_failed', ['snapshot_failed'], {}, { message: undefined }, { message: 'project_not_found' },
+      { message: 'snapshot_failed_later' }, { message: 'Snapshot_Failed' }, { code: 'snapshot_failed' },
+      Object.create({ message: 'snapshot_failed' }),
+    ]) {
+      expect(readSnapshotErrorFrameCode(payload), JSON.stringify(payload)).toBeUndefined();
+    }
   });
 });

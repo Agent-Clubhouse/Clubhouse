@@ -1,7 +1,8 @@
 import { createHash } from 'crypto';
 import { describe, expect, it } from 'vitest';
+import { RemoteFileError } from './annex-file-identity';
 import { WINDOWS_METADATA_RESTORE_FIELDS, WINDOWS_METADATA_RESTORE_MISMATCH, type WindowsMetadataRestoreField } from '../../shared/annex-files';
-import { windowsSaveMetadataMismatch, WindowsStagedSaveMetadata, type WindowsSaveOpen, type WindowsSaveSecurity, type WindowsSaveStat, type WindowsSaveSyscalls, type WindowsSaveTimes } from './windows-staged-save-metadata';
+import { SE_DACL_PRESENT, setWindowsSecurity, windowsSaveMetadataMismatch, WindowsStagedSaveMetadata, type WindowsSaveOpen, type WindowsSaveSecurity, type WindowsSaveStat, type WindowsSaveSyscalls, type WindowsSaveTimes } from './windows-staged-save-metadata';
 
 const original = 'C:\\project\\original', stage = 'C:\\project\\.stage\\content';
 const cloneSecurity = (s: WindowsSaveSecurity): WindowsSaveSecurity => ({ ...s, owner: Buffer.from(s.owner), group: Buffer.from(s.group), dacl: s.dacl === null ? null : Buffer.from(s.dacl), sacl: s.sacl === null ? null : Buffer.from(s.sacl) });
@@ -178,14 +179,32 @@ describe('Windows metadata restoration through handle syscalls', () => {
     expect(source).toEqual(before); expect(replacement.security.saclVisible).toBe(true);
     expect(await backend.inspect(stage)).toBe(expected.metadata); expect(sys.handles.size).toBe(0);
   });
-  it.each([
-    ['security_absent_acl', 'unsupported_windows_absent_dacl'],
-    ['security_absent_acl_PRIVATE-SID-ACL-BYTES', 'unsupported_windows_metadata_restore_failed'],
-  ])('maps only the exact native absent-ACL refusal (%s)', async (operation, reason) => {
+  it('refuses an absent source DACL from its control bit, before the native setter runs', async () => {
+    const { sys, backend, source, expected } = await fixture();
+    source.security.control &= ~SE_DACL_PRESENT; expected.metadata = await backend.inspect(original);
+    const before = copy(source), calls: number[] = [];
+    sys.setSecurity = handle => { calls.push(handle); };
+    const reason = 'unsupported_windows_absent_dacl';
+    const refusal = await backend.prepare(original, stage, expected).then(() => undefined, (error: unknown) => error);
+    expect(refusal).toBeInstanceOf(RemoteFileError); expect(refusal).toMatchObject({ code: reason, message: reason });
+    expect(calls).toEqual([]); expect(source).toEqual(before); expect(sys.handles.size).toBe(0);
+  });
+  it.each(['security_absent_acl', 'security_absent_acl_PRIVATE-SID-ACL-BYTES'])('never reads native error text: %s from the setter is a generic restore failure', async text => {
     const { sys, backend, source, expected } = await fixture(), before = copy(source);
-    sys.setSecurity = () => { throw Object.assign(new Error(operation), { code: 'ENOTSUP' }); };
+    sys.setSecurity = () => { throw Object.assign(new Error(text), { code: 'ENOTSUP' }); };
+    const reason = 'unsupported_windows_metadata_restore_failed';
     await expect(backend.prepare(original, stage, expected)).rejects.toMatchObject({ code: reason, message: reason });
     expect(source).toEqual(before); expect(sys.handles.size).toBe(0);
+  });
+  it('setWindowsSecurity passes a descriptor with a DACL through unchanged', () => {
+    const calls: Array<[number, WindowsSaveSecurity]> = [];
+    const security: WindowsSaveSecurity = { owner: Buffer.from([1]), group: Buffer.from([2]), dacl: null, sacl: null, control: SE_DACL_PRESENT, saclVisible: false };
+    setWindowsSecurity({ setSecurity: (handle, value) => { calls.push([handle, value]); } }, 7, security);
+    expect(calls).toEqual([[7, security]]);
+    let refusal: unknown;
+    try { setWindowsSecurity({ setSecurity: () => { calls.push([0, security]); } }, 8, { ...security, control: 0 }); } catch (error) { refusal = error; }
+    expect(refusal).toBeInstanceOf(RemoteFileError); expect(refusal).toMatchObject({ code: 'unsupported_windows_absent_dacl' });
+    expect(calls).toHaveLength(1);
   });
   it('distinguishes an invisible SACL from a visible null SACL and keeps visible metadata fenced', async () => {
     const { sys, backend, source } = await fixture(); source.security.saclVisible = false;
