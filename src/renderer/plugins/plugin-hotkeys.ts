@@ -21,14 +21,14 @@ function loadPluginOverrides(): PluginOverrides {
   try {
     const raw = localStorage.getItem(PLUGIN_OVERRIDES_KEY);
     if (raw) return JSON.parse(raw);
-  } catch { /* ignore */ }
+  } catch { /* telemetry-exempt: unreadable saved overrides fall back to none. */ }
   return {};
 }
 
 function savePluginOverrides(overrides: PluginOverrides): void {
   try {
     localStorage.setItem(PLUGIN_OVERRIDES_KEY, JSON.stringify(overrides));
-  } catch { /* ignore */ }
+  } catch { /* telemetry-exempt: best-effort override save to localStorage. */ }
 }
 
 class PluginHotkeyRegistry {
@@ -166,7 +166,7 @@ class PluginHotkeyRegistry {
       return Object.values(shortcuts).some(
         (s: { currentBinding: string }) => s.currentBinding === binding,
       );
-    } catch {
+    } catch { // telemetry-exempt: the shortcuts store may be unavailable; treated as not a system binding.
       return false;
     }
   }
@@ -178,7 +178,7 @@ class PluginHotkeyRegistry {
   private notifyListeners(): void {
     this.cachedSnapshot = this.shortcuts.values();
     for (const listener of this.listeners) {
-      try { listener(); } catch { /* ignore */ }
+      try { listener(); } catch { /* telemetry-exempt: a failing listener must not break the others. */ }
     }
   }
 }

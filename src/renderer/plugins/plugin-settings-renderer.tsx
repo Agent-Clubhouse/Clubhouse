@@ -26,7 +26,7 @@ export function PluginSettingsRenderer({ pluginId, settings, scope }: Props) {
     // Persist
     try {
       await writeSystemValue(`settings-${scope}-${pluginId}`, { ...currentValues, [key]: value });
-    } catch {
+    } catch { // telemetry-exempt: best-effort persist; the setting still applies for this session.
       // Storage write failed
     }
   };

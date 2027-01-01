@@ -232,7 +232,7 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
       await killShell();
       forget(sessionId);
       return true;
-    } catch (err) {
+    } catch (err) { // telemetry-exempt: showFailure shows the close failure to the user.
       showFailure('close', err);
       return false;
     }

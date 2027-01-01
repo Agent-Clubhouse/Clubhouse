@@ -27,7 +27,7 @@ export function disposeSubscriptions(ctx: PluginContext): void {
   for (const sub of ctx.subscriptions.splice(0).reverse()) {
     try {
       sub.dispose();
-    } catch (err) {
+    } catch (err) { // telemetry-exempt: a third-party plugin dispose error, logged; the other subscriptions still dispose.
       rendererLog('core:plugins', 'error', `Error disposing subscription for ${pluginId}`, {
         meta: { pluginId, error: err instanceof Error ? err.message : String(err) },
       });

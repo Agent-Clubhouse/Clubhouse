@@ -76,7 +76,7 @@ async function waitForSaveBeforeSwitch(store: ReturnType<typeof createCanvasStor
     if (result && timedOutSaves.has(result)) return;
     try {
       await withCanvasPersistenceTimeout(saving);
-    } catch (error) {
+    } catch (error) { // telemetry-exempt: markSaveTimedOut shows the unsaved state to the user.
       // A remount can start a newer save while this waiter still owns the old
       // one. Cancel only the old writer, and leave the newer save's status alone.
       const token = result && saveTokens.get(result);
@@ -513,7 +513,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     try {
       await saveNow();
       await discardDeletedCanvasCopy(storage, deleted.canvas.id);
-    } catch (error) {
+    } catch (error) { // telemetry-exempt: the deleted copy is kept so a later save can finish the undo; logged.
       rendererLog('canvas', 'warn', 'Restored canvas not saved yet; its deleted copy is kept', {
         meta: { error: error instanceof Error ? error.message : String(error) },
       });
@@ -529,7 +529,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
       // The copy is on disk before anything is unbound, closed or removed. If it can't be written, nothing is deleted.
       try {
         await saveDeletedCanvasCopy(storage, snapshot);
-      } catch (error) {
+      } catch (error) { // telemetry-exempt: returned as copy_failed, which the tab bar shows; nothing is deleted.
         rendererLog('canvas', 'error', 'Deleted canvas copy not saved; the canvas was kept', {
           meta: { error: error instanceof Error ? error.message : String(error) },
         });

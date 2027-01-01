@@ -297,6 +297,7 @@ export default tseslint.config(
       'src/renderer/chrome/**/*.{ts,tsx}',
       'src/renderer/components/**/*.{ts,tsx}',
       'src/renderer/panels/**/*.{ts,tsx}',
+      'src/renderer/plugins/**/*.{ts,tsx}',
       'src/renderer/features/dispatcher/**/*.{ts,tsx}',
       'src/renderer/features/command-palette/**/*.{ts,tsx}',
       'src/renderer/features/welcome-tour/**/*.{ts,tsx}',
