@@ -3,19 +3,20 @@
  * Plots count-up `% used` (0% -> 100%) from the 15-day quota-history v2 series,
  * with reset boundary markers and optional Auto reserve ceiling reference line.
  */
-import { useState } from 'react';
+import { useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { textRole } from '../../components/typography';
 import { sameReset, type QuotaHistorySampleV2 } from '../../../shared/quota-pace';
 import type { ProviderQuotaHistorySeries } from '../../../shared/usage-summary';
 import { settingsHelp } from './SettingsLayout';
+import { useElementWidth } from './usage-element-width';
 
-const SVG_W = 560;
+/** Drawn 1:1 with the pane so text stays readable; this is the width before it can be measured. */
+const DEFAULT_W = 560;
 const SVG_H = 160;
 const PAD_LEFT = 36;
 const PAD_RIGHT = 12;
 const PAD_TOP = 12;
 const PAD_BOTTOM = 24;
-const PLOT_W = SVG_W - PAD_LEFT - PAD_RIGHT;
 const PLOT_H = SVG_H - PAD_TOP - PAD_BOTTOM;
 
 const clampPercent = (v: number): number => Math.min(100, Math.max(0, v));
@@ -40,15 +41,16 @@ interface ChartGeometry {
   minUsed: number;
   maxUsed: number;
   latestUsed: number;
+  points: Array<{ x: number; y: number; at: number; used: number }>;
 }
 
-function buildGeometry(samples: readonly QuotaHistorySampleV2[]): ChartGeometry {
+function buildGeometry(samples: readonly QuotaHistorySampleV2[], width: number): ChartGeometry {
   const ordered = samples.slice().sort((a, b) => a.at - b.at);
   const firstAt = ordered[0].at;
   const lastAt = ordered[ordered.length - 1].at;
   const span = Math.max(1, lastAt - firstAt);
 
-  const xOf = (at: number): number => PAD_LEFT + ((at - firstAt) / span) * PLOT_W;
+  const xOf = (at: number): number => PAD_LEFT + ((at - firstAt) / span) * (width - PAD_LEFT - PAD_RIGHT);
   const yOf = (used: number): number => PAD_TOP + ((100 - clampPercent(used)) / 100) * PLOT_H;
 
   const groups: Array<Array<{ x: number; y: number }>> = [];
@@ -95,6 +97,7 @@ function buildGeometry(samples: readonly QuotaHistorySampleV2[]): ChartGeometry 
     minUsed: Math.round(minUsed),
     maxUsed: Math.round(maxUsed),
     latestUsed: Math.round(clampPercent(latest.usedPercent)),
+    points: ordered.map((s) => ({ x: xOf(s.at), y: yOf(s.usedPercent), at: s.at, used: Math.round(clampPercent(s.usedPercent)) })),
   };
 }
 
@@ -117,6 +120,8 @@ export function UsageBurnChart({ providerName, quotaKind, series, ceiling }: Usa
   const list = series ?? [];
   const defaultIndex = Math.max(0, list.findIndex((s) => validSamples(s.samples).length >= 2));
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [plotRef, plotWidth] = useElementWidth();
+  const [active, setActive] = useState<number>();
 
   if (quotaKind === 'unknown') {
     return (
@@ -148,7 +153,7 @@ export function UsageBurnChart({ providerName, quotaKind, series, ceiling }: Usa
             key={item.windowKey}
             type="button"
             aria-pressed={selected}
-            onClick={() => setSelectedKey(item.windowKey)}
+            onClick={() => { setSelectedKey(item.windowKey); setActive(undefined); }}
             className={`px-2 py-0.5 ${textRole.compact} rounded border ${selected ? 'bg-surface-1 border-surface-2 text-ctp-text' : 'border-surface-1 text-ctp-subtext0'}`}
           >
             {seriesDisplayName(item)}
@@ -171,7 +176,23 @@ export function UsageBurnChart({ providerName, quotaKind, series, ceiling }: Usa
     );
   }
 
-  const geo = buildGeometry(samples);
+  const width = Math.max(200, plotWidth || DEFAULT_W);
+  const geo = buildGeometry(samples, width);
+  const point = active === undefined ? undefined : geo.points[active];
+  const reading = point && `${new Date(point.at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} · ${point.used}% used`;
+  const hover = (event: PointerEvent<SVGSVGElement>) => {
+    const box = event.currentTarget.getBoundingClientRect();
+    const x = (event.clientX - box.left) * (box.width ? width / box.width : 1);
+    setActive(geo.points.reduce((best, p, index) => Math.abs(p.x - x) < Math.abs(geo.points[best].x - x) ? index : best, 0));
+  };
+  const move = (event: KeyboardEvent) => {
+    const last = geo.points.length - 1;
+    const from = active ?? last;
+    const to = { ArrowLeft: from - 1, ArrowRight: from + 1, Home: 0, End: last }[event.key];
+    if (to === undefined) return;
+    event.preventDefault();
+    setActive(Math.min(last, Math.max(0, to)));
+  };
   const ceilingY = validCeiling !== undefined ? PAD_TOP + ((100 - validCeiling) / 100) * PLOT_H : undefined;
   const resetSummary = geo.resetLines.length > 0
     ? `, ${geo.resetLines.length} ${geo.resetLines.length === 1 ? 'reset' : 'resets'}`
@@ -183,20 +204,23 @@ export function UsageBurnChart({ providerName, quotaKind, series, ceiling }: Usa
     <div className="py-2" data-testid="usage-burn-chart">
       {header}
 
+      <div ref={plotRef} className="min-w-0 focus-ring rounded-sm" tabIndex={0} role="group" aria-label={`${windowName} readings. Arrow keys move between them.`} onKeyDown={move}>
       <svg
         role="img"
         aria-label={ariaLabel}
-        viewBox={`0 0 ${SVG_W} ${SVG_H}`}
+        viewBox={`0 0 ${width} ${SVG_H}`}
         className="w-full h-40 overflow-visible select-none"
+        onPointerMove={hover}
+        onPointerLeave={() => setActive(undefined)}
       >
-        {[0, 50, 100].map((pct) => {
+        {[0, 25, 50, 75, 100].map((pct) => {
           const y = PAD_TOP + ((100 - pct) / 100) * PLOT_H;
           return (
             <g key={pct}>
               <line
                 x1={PAD_LEFT}
                 y1={y}
-                x2={SVG_W - PAD_RIGHT}
+                x2={width - PAD_RIGHT}
                 y2={y}
                 stroke="currentColor"
                 strokeOpacity={pct === 0 ? 0.25 : 0.12}
@@ -237,7 +261,7 @@ export function UsageBurnChart({ providerName, quotaKind, series, ceiling }: Usa
           <line
             x1={PAD_LEFT}
             y1={ceilingY}
-            x2={SVG_W - PAD_RIGHT}
+            x2={width - PAD_RIGHT}
             y2={ceilingY}
             stroke="currentColor"
             strokeDasharray="4 3"
@@ -268,14 +292,24 @@ export function UsageBurnChart({ providerName, quotaKind, series, ceiling }: Usa
         ))}
 
         <circle cx={geo.latestDot.x} cy={geo.latestDot.y} r={3} fill="currentColor" className="text-ctp-blue" />
+        {point && (
+          <g data-testid="usage-burn-cursor" className="text-ctp-text">
+            <line x1={point.x} x2={point.x} y1={PAD_TOP} y2={PAD_TOP + PLOT_H} stroke="currentColor" strokeOpacity={0.4} strokeWidth={1} />
+            <circle cx={point.x} cy={point.y} r={4} fill="currentColor" />
+          </g>
+        )}
 
         <text x={PAD_LEFT} y={SVG_H - 6} textAnchor="start" fill="currentColor" className={textRole.caption}>
           {geo.startLabel}
         </text>
-        <text x={SVG_W - PAD_RIGHT} y={SVG_H - 6} textAnchor="end" fill="currentColor" className={textRole.caption}>
+        <text x={width - PAD_RIGHT} y={SVG_H - 6} textAnchor="end" fill="currentColor" className={textRole.caption}>
           {geo.endLabel}
         </text>
       </svg>
+      </div>
+      <p className={`${textRole.caption} tabular-nums`} aria-live="polite" data-testid="usage-burn-readout">
+        {reading ?? 'Hover the chart or use arrow keys for one reading.'}
+      </p>
 
       <p className={`${textRole.caption} mt-1`} data-testid="usage-burn-summary">
         Latest: {geo.latestUsed}% used · Peak: {geo.maxUsed}% used · {samples.length} readings

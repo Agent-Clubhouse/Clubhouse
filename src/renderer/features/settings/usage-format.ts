@@ -86,7 +86,7 @@ export function asOfText(asOf: string | null, now: number): string | undefined {
   return `as of ${Math.floor(age / DAY_MS)}d ago`;
 }
 
-const plural = (n: number, unit: string): string => `${n} ${unit}${n === 1 ? '' : 's'}`;
+export const plural = (n: number, unit: string): string => `${n} ${unit}${n === 1 ? '' : 's'}`;
 
 function early(ms: number): string {
   if (ms >= 36 * HOUR_MS) return `~${plural(Math.round(ms / DAY_MS), 'day')} early`;

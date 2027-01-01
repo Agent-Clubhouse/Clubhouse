@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { ProviderQuotaHistorySeries } from '../../../shared/usage-summary';
 import { UsageBurnChart } from './UsageBurnChart';
@@ -8,6 +8,7 @@ const BASE = Date.parse('2026-12-10T12:00:00.000Z');
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
 });
 
 describe('UsageBurnChart', () => {
@@ -132,5 +133,26 @@ describe('UsageBurnChart', () => {
     const line = screen.getByTestId('usage-burn-line');
     expect(line.getAttribute('points')).not.toContain('NaN');
     expect(screen.getByTestId('usage-burn-summary')).toHaveTextContent('Latest: 100% used · Peak: 100% used · 2 readings');
+  });
+
+  it('draws at the pane width so narrow text is not scaled down, and reads out a reading by keyboard', () => {
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(300);
+    const series: ProviderQuotaHistorySeries[] = [{
+      windowKey: 'weekly', label: 'Weekly',
+      samples: [
+        { at: BASE - DAY_MS, usedPercent: 10, resetsAt: BASE + 6 * DAY_MS },
+        { at: BASE, usedPercent: 30, resetsAt: BASE + 6 * DAY_MS },
+      ],
+    }];
+    render(<UsageBurnChart providerName="Codex" quotaKind="reader" series={series} />);
+    const img = screen.getByRole('img', { name: /Codex Weekly/ });
+    expect(img).toHaveAttribute('viewBox', '0 0 300 160');
+    for (const tick of ['0%', '25%', '50%', '75%', '100%']) expect(img).toHaveTextContent(tick);
+    const group = screen.getByRole('group', { name: /Weekly readings/ });
+    fireEvent.keyDown(group, { key: 'ArrowLeft' });
+    expect(screen.getByTestId('usage-burn-readout')).toHaveTextContent('10% used');
+    expect(screen.getByTestId('usage-burn-cursor')).toBeInTheDocument();
+    fireEvent.keyDown(group, { key: 'End' });
+    expect(screen.getByTestId('usage-burn-readout')).toHaveTextContent('30% used');
   });
 });
