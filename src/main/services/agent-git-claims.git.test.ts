@@ -11,7 +11,7 @@ import { copyGitFixture } from '../../../test/git-fixture';
 import { removeTestTempDir } from '../../../test/temp-dir';
 import type { DurableAgentConfig } from '../../shared/types';
 import { startDurableCreation } from './agent-creation';
-import { clearAgentConfigCache, createDurable, disposeHelper, recoverInterruptedCreations } from './agent-config';
+import { clearAgentConfigCache, createDurable, disposeHelper, flushAgentConfig, recoverInterruptedCreations } from './agent-config';
 import { agentFolderIdentity } from './agent-folder-review';
 import { gitCommonDirOrNone } from './agent-git';
 import { buildWildcardContext } from './agent-wildcards';
@@ -26,6 +26,8 @@ vi.mock('./log-failure', () => ({ logFailure: vi.fn() }));
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
 const NO_BRANCH = 'none (this folder has no Git branch)';
+// Git versions word a broken `.git` file differently, so either probe reason is right. A missing folder is neither.
+const PROBE_FAILED = /Git could not (find the expected checkout|check the project)/;
 let root: string;
 let project: string;
 let folder: string;
@@ -95,7 +97,7 @@ describe('creating a helper', () => {
   it('Given a Git probe that fails, When a helper is created, Then it is tried twice, refused with the reason, and nothing is claimed', async () => {
     breakRepository(project);
 
-    await expect(createDurable(project, 'helper', 'blue')).rejects.toThrow('Git could not find the expected checkout');
+    await expect(createDurable(project, 'helper', 'blue')).rejects.toThrow(PROBE_FAILED);
 
     const attempts = vi.mocked(appLog).mock.calls.filter(([, , message]) => message === 'Git worktree probe failed during agent creation');
     expect(attempts.map(([, , , entry]) => entry?.meta?.attempt)).toEqual([1, 2]);
@@ -119,7 +121,7 @@ describe('looking for the repository of another project (start_helper with proje
   it('Given a Git probe that fails, When the repository is looked up, Then the failure is reported, not "no repository"', async () => {
     breakRepository(project);
 
-    await expect(gitCommonDirOrNone(project)).rejects.toThrow('Git could not find the expected checkout');
+    await expect(gitCommonDirOrNone(project)).rejects.toThrow(PROBE_FAILED);
     await expect(gitCommonDirOrNone(path.join(root, 'missing'))).rejects.toThrow('missing or unreadable');
   });
 });
@@ -178,6 +180,7 @@ describe('disposing of a helper whose folder has no Git metadata', () => {
       expect(result.ok).toBe(false);
       expect(result.message).toContain(named);
     }
+    await flushAgentConfig(project);
     expect(record(id)).not.toHaveProperty('disposedAt');
     expect(fs.existsSync(kept)).toBe(true);
   };
@@ -187,6 +190,7 @@ describe('disposing of a helper whose folder has no Git metadata', () => {
       const helper = await helperWith(recordedBranch);
 
       expect(await disposeHelper(project, helper.id)).toMatchObject({ ok: true });
+      await flushAgentConfig(project);
 
       expect(fs.existsSync(folder)).toBe(false);
       expect(record(helper.id)?.disposedAt).toBeDefined();
