@@ -12,7 +12,7 @@ export function _resetTelemetryExportDisplaysForTesting(): void { approvalDispla
 
 function host(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
-  try { const u = new URL(raw); return u.username || u.password ? undefined : u.host; } catch { return undefined; }
+  try { const u = new URL(raw); return u.username || u.password ? undefined : u.host; } catch { return undefined; /* telemetry-exempt: an unparseable endpoint is shown as no host, by design */ }
 }
 // Only objects this projector created may be recognized as already safe.
 // Freeze them so an internal consumer cannot add raw fields before a second pass.
@@ -25,7 +25,7 @@ function safeArguments(value: Record<string, unknown>): Record<string, unknown> 
 export function telemetryExportArgumentDisplay(raw: unknown): Record<string, unknown> {
   if (raw && typeof raw === 'object' && projectedArguments.has(raw)) return raw as Record<string, unknown>;
   let args = raw;
-  if (typeof args === 'string') { try { args = JSON.parse(args); } catch { return safeArguments({ credentials: 'not set' }); } }
+  if (typeof args === 'string') { try { args = JSON.parse(args); } catch { return safeArguments({ credentials: 'not set' }); /* telemetry-exempt: unparseable arguments are shown as not set, by design */ } }
   if (!args || typeof args !== 'object' || Array.isArray(args)) return safeArguments({ credentials: 'not set' });
   const a = args as Record<string, unknown>;
   const endpoint = host(a.endpoint);

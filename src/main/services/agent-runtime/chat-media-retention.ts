@@ -26,6 +26,7 @@ import { agentMediaDir, chatTranscriptRoot, isRemovableAgentFolder } from './cha
 import { appLog } from '../log-service';
 import { noteDeleteReviewProgress } from '../delete-review-guard';
 import { logFailure } from '../log-failure';
+import { tel } from '../../telemetry/facade';
 import { lstatSync } from 'node:fs';
 
 export const CHAT_MEDIA_TOTAL_CAP_BYTES = 1024 * 1024 * 1024;
@@ -47,6 +48,7 @@ async function listMediaFiles(now: number): Promise<MediaFile[]> {
   try {
     agents = (await fsp.readdir(chatTranscriptRoot(), { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name);
   } catch {
+    // telemetry-exempt: no readable transcript root means no media to scan; an empty list is the answer
     return files;
   }
   for (const agent of agents) {
@@ -55,6 +57,7 @@ async function listMediaFiles(now: number): Promise<MediaFile[]> {
     try {
       names = await fsp.readdir(dir);
     } catch {
+      // telemetry-exempt: an agent with no readable media folder has nothing to scan; skip it
       continue;
     }
     for (const name of names) {
@@ -93,6 +96,7 @@ export async function pruneChatMedia(opts: { capBytes?: number; targetBytes?: nu
       result.removedBytes += f.size;
     } catch {
       // Left for the next check.
+      tel.exception(Object.assign(new Error('chat_media_prune_remove_failed'), { stack: undefined }), { origin: 'main', handled: true });
     }
   }
   appLog('core:chat', 'info', 'Removed least recently used chat media over the size cap', {
@@ -128,6 +132,7 @@ export async function touchChatMedia(file: string): Promise<boolean> {
     await fsp.utimes(file, now, now);
     return true;
   } catch (error) {
+    // telemetry-exempt: reported to the caller through the boolean result (false only when the file is gone)
     return (error as NodeJS.ErrnoException).code !== 'ENOENT';
   }
 }

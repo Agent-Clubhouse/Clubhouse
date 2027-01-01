@@ -326,6 +326,7 @@ export default tseslint.config(
       'src/main/orchestrators/adapters/*.ts',
       'src/main/orchestrators/antigravity/**/*.ts',
       'src/main/services/actions/**/*.ts',
+      'src/main/services/agent-runtime/**/*.ts',
       'src/main/services/asset-catalog/**/*.ts',
       'src/main/services/canvas-layout/**/*.ts',
       'src/main/services/dispatcher/**/*.ts',
