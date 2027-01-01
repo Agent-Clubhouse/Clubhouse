@@ -24,7 +24,7 @@ import { AgentDot, DroppedEnvNote } from './parts-ui';
 
 /** The columns of a library list, for its header and rows. */
 /** Name first: a narrow page drops the Updated column before it squeezes the name. */
-export const LIBRARY_GRID = 'grid grid-cols-[minmax(0,1fr)_minmax(0,90px)] @min-[560px]:grid-cols-[minmax(0,1fr)_minmax(0,140px)_minmax(0,140px)] gap-x-4 items-center [&>:nth-child(3)]:hidden @min-[560px]:[&>:nth-child(3)]:block';
+export const LIBRARY_GRID = 'grid grid-cols-[minmax(0,1fr)_minmax(0,110px)] @min-[560px]:grid-cols-[minmax(0,1fr)_minmax(0,140px)_minmax(0,140px)] gap-x-4 items-center [&>:nth-child(3)]:hidden @min-[560px]:[&>:nth-child(3)]:block';
 
 function formatLabel(format: ManagedPluginFormat): string {
   // An import format, not a provider id: `antigravity` has no descriptor.
