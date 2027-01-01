@@ -168,6 +168,7 @@ async function deleteCommitAndPushGuardedInner(projectPath: string, agentId: str
   try {
     saved = await saveWorktreeBeforeDelete(wt, agent, { commitMessage: 'Save work before deletion' });
   } catch (err: any) {
+    // telemetry-exempt: logged via appLog and returned as a typed save refusal to the caller.
     appLog('core:agent-config', 'error', 'Failed to commit during agent deletion', {
       meta: { agentId, error: err.message },
     });
@@ -241,6 +242,7 @@ async function deleteWithCleanupBranchGuardedInner(projectPath: string, agentId:
       branch: cleanupBranch,
     });
   } catch (err: any) {
+    // telemetry-exempt: logged via appLog and returned as a typed cleanup-branch refusal to the caller.
     appLog('core:agent-config', 'error', 'Failed to create cleanup branch during agent deletion', {
       meta: { agentId, error: err.message },
     });
@@ -267,6 +269,7 @@ async function deleteSaveAsPatchGuardedInner(projectPath: string, agentId: strin
     if (!scope.worktreeRemoved || !scope.recordRemoved) throw new SavePatchError('removal_not_observed');
     return { ...withFolder(`Patch saved to ${savePath}`, folder), ...(branch && { branch }) };
   } catch (error) {
+    // telemetry-exempt: savePatchFailure maps the error to a typed DeleteResult refusal for the caller.
     return savePatchFailure(error, scope);
   }
 }

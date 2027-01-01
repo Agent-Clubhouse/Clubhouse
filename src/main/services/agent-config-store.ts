@@ -102,6 +102,7 @@ async function readAgentsFromDisk(projectPath: string, verified?: VerifiedRecord
         }
       }
     } catch (err) {
+      // telemetry-exempt: logged via logFailure and recorded as persist.recovery; explicit recovery follows.
       persist.recovery('agents', 'primary_corrupt');
       logFailure('core:agent-config', 'Failed to parse agents.json — explicit recovery required', err, { configPath }, 'error');
     }
@@ -342,6 +343,7 @@ async function runCreationRecovery(projectPath: string, target?: DurableAgentCon
   try {
     await recoverCreations(projectPath, target);
   } catch (err) {
+    // telemetry-exempt: logged via logFailure; background creation recovery is best-effort and retried on next load.
     logFailure('core:agent-config', 'Failed to clean up an interrupted agent creation', err, { projectPath }, 'error');
   }
 }

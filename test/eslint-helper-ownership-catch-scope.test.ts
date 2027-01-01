@@ -49,11 +49,11 @@ describe('helper ownership catch reporting through the actual flat config', () =
     'src/main/services/orchestration-__catch_scope_probe.ts',
     'src/main/services/delete-__catch_scope_probe.ts',
     'src/main/services/__test-utils__/__catch_scope_probe.ts',
-  ])('keeps held root surfaces at warn until #6900/#6913 land: %s', async (file) => {
+  ])('enforces formerly held root surfaces at error severity: %s', async (file) => {
     const config = await eslint.calculateConfigForFile(path.join(root, file));
-    expect(config.rules[ruleId]).toEqual([1]);
+    expect(config.rules[ruleId]).toEqual([2]);
     expect(await lint(swallowed, file)).toEqual([
-      expect.objectContaining({ ruleId, messageId: 'report', severity: 1 }),
+      expect.objectContaining({ ruleId, messageId: 'report', severity: 2 }),
     ]);
   });
 
