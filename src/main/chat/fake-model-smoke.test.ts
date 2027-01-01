@@ -227,6 +227,9 @@ describe.skipIf(!enabled)('Dispatcher flow (real CLI, fake model)', () => {
         // Sleep: the target leaves the registry. Recorded, not asserted: Codex keeps
         // every wire tool on purpose, and Claude Code with tool search off keeps offering them.
         agentRegistry.untrack(alpha);
+        // Kept real (#4529): the bridge writes tools/list_changed synchronously; this
+        // is the real CLI's time to act on it, and some CLIs never do (recorded above),
+        // so there is no signal to wait for.
         await new Promise((r) => setTimeout(r, 1_500));
         await chat.turn('after target sleep');
         mark('target asleep');
@@ -236,6 +239,8 @@ describe.skipIf(!enabled)('Dispatcher flow (real CLI, fake model)', () => {
         // A wire added mid-session is callable on the next turn.
         agentRegistry.register(beta, { projectPath: cwd, orchestrator, runtime: 'pty' });
         bindingManager.bind(self, { targetId: beta, targetKind: 'agent', label: beta, targetName: beta, projectName: 'fake' });
+        // Kept real (#4529): as above, a grace for the real CLI's reaction to
+        // tools/list_changed, which ignoresToolListChanged CLIs never make.
         await new Promise((r) => setTimeout(r, 1_500));
         await chat.turn(`FAKE_CALL:${beta}:send_message:{"message":"HELLO_NEW_WIRE"}`);
         mark('wire added');

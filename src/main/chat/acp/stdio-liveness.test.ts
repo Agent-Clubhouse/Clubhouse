@@ -167,6 +167,9 @@ describe('an established ACP agent that stops reading but stays alive (real proc
     const { session, drafts, done, child, isEnded } = await establishedAndStopped(SPEC);
     // Interrupt: session/cancel is written into an unread pipe. It returns, but the turn stays open.
     await session.interrupt();
+    // Kept real (#4529): an absence window against a real child process. Nothing
+    // positive happens to wait for (the agent never reads the cancel), and fake
+    // timers can't cross the real stdio pipe.
     await new Promise((r) => setTimeout(r, 1_000));
     expect(isEnded()).toBe(false);
     expect(drafts.filter((d) => d.type === 'turn_ended')).toEqual([]);
@@ -186,6 +189,7 @@ describe('an established ACP agent that stops reading but stays alive (real proc
     // up, so the driver reports the steer as written. Whether the bytes sit
     // in the OS pipe or in Node's queue isn't asserted.
     expect(await session.send([{ type: 'text', text: 'also this' }], 'steer')).toBe('steer');
+    // Kept real (#4529): the same absence window, for the unread steer.
     await new Promise((r) => setTimeout(r, 500));
     expect(isEnded()).toBe(false);
     expect(session.isClosed?.()).toBe(false);
