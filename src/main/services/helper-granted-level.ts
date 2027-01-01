@@ -17,6 +17,7 @@ import { isRecord } from '../../shared/records';
 import type { LaunchAccess } from './agent-registry';
 import { agentAccess } from './free-agent-settings';
 import { logFailure } from './log-failure';
+import { outsideRemoteManagementCall } from './remote-management-authority';
 import { createSettingsStore } from './settings-store';
 
 /** What the orchestrator had when it was running: the limits its helper started under. */
@@ -117,10 +118,14 @@ export function stoppedOrchestratorLimits(
  * A write that failed left the older file, which can say more than is granted
  * now. Removing it needs no space, and costs only that a helper woken after a
  * restart gets Ask first until it next starts under a running orchestrator.
+ *
+ * The record is of a start that already happened, so it is written outside any
+ * remote management call: inside one, the store puts the older value back in
+ * memory when a write fails, and the next save would write it out again.
  */
 async function writeGrants(change: (current: StoredGrants) => StoredGrants, helperId: string): Promise<void> {
   try {
-    await store.update(change);
+    await outsideRemoteManagementCall(() => store.update(change));
   } catch (err) {
     // telemetry-exempt: logged; the start goes on.
     logFailure('core:orchestration', 'Could not save a helper\'s granted level', err, { agentId: helperId });

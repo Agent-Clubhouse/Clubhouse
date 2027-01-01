@@ -15,6 +15,7 @@ vi.mock('../util/atomic-file', async (importOriginal) => {
 });
 
 import { orchestratorAtGrant, saveHelperGrant, stoppedOrchestratorLimits } from './helper-granted-level';
+import { withRemoteManagementAuthority } from './remote-management-authority';
 import { resetAllSettingsStoresForTests } from './settings-store';
 
 const lead = (extra: Record<string, unknown> = {}) => ({ id: 'orch-1', name: 'lead', access: 'auto', freeAgentMode: true, ...extra }) as unknown as DurableAgentConfig;
@@ -69,13 +70,13 @@ describe('helper granted levels', () => {
     expect(stoppedOrchestratorLimits('helper-1', lead())?.policy).toEqual({ sandbox: 'workspace-write', approvalPolicy: 'on-request' });
   });
 
-  it.each([
-    ['was lowered in Settings while it ran', 'ask', 'auto', 'ask'],
-    ['ran raised from the chat menu', 'ask', 'ask', 'ask'],
-  ] as const)('Given the orchestrator %s, when it stops, then its helper gets no more than its saved level', async (_what, savedLevel, started, expected) => {
-    const saved = lead({ access: savedLevel, freeAgentMode: false });
-    await saveHelperGrant('helper-1', { ...orchestratorAtGrant(saved, { freeAgentMode: started === 'auto', permissionMode: 'auto', access: started }), access: 'auto' });
-    expect(stoppedOrchestratorLimits('helper-1', saved)?.launch.access).toBe(expected);
+  it('Given a helper started above its orchestrator\'s saved level, then only the saved level is recorded, even once Settings raises the orchestrator', async () => {
+    const saved = lead({ access: 'ask', freeAgentMode: false });
+    // Raised from the chat menu, or lowered in Settings while it ran: either way the start is above what is saved.
+    await saveHelperGrant('helper-1', { ...orchestratorAtGrant(saved, undefined), access: 'auto' });
+    expect(stoppedOrchestratorLimits('helper-1', lead())?.launch.access).toBe('ask');
+    restart();
+    expect(stoppedOrchestratorLimits('helper-1', lead())?.launch.access).toBe('ask');
   });
 
   it('Given an orchestrator lowered through the older on/off field only, then that lowering counts', async () => {
@@ -83,13 +84,25 @@ describe('helper granted levels', () => {
     expect(stoppedOrchestratorLimits('helper-1', lead({ freeAgentMode: false }))?.launch.access).toBe('ask');
   });
 
-  it('Given an earlier, higher record, when saving a lower one fails, then a restart does not bring the higher one back', async () => {
+  it.each([
+    ['here', <T>(work: () => Promise<T>) => work()],
+    ['by a paired computer\'s Dispatcher', <T>(work: () => Promise<T>) => withRemoteManagementAuthority(() => {}, work)],
+  ])('Given an earlier, higher record, when saving a lower one during a start asked for %s fails, then the higher one does not come back', async (_who, asked) => {
     await saveHelperGrant('helper-1', { ...orchestratorAtGrant(lead(), undefined), access: 'auto' });
     vi.mocked(replaceFile).mockRejectedValueOnce(new Error('ENOSPC'));
-    await expect(saveHelperGrant('helper-1', { ...orchestratorAtGrant(lead(), undefined), access: 'ask' })).resolves.toBeUndefined();
+    await expect(asked(() => saveHelperGrant('helper-1', { ...orchestratorAtGrant(lead(), undefined), access: 'ask' }))).resolves.toBeUndefined();
     expect(stoppedOrchestratorLimits('helper-1', lead())?.launch.access).toBe('ask');
     restart();
     expect(stoppedOrchestratorLimits('helper-1', lead())).toBeUndefined();
+  });
+
+  it('Given a failed save from a paired computer\'s Dispatcher, when a later save succeeds, then it does not write the higher record back', async () => {
+    await saveHelperGrant('helper-1', { ...orchestratorAtGrant(lead(), undefined), access: 'auto' });
+    vi.mocked(replaceFile).mockRejectedValueOnce(new Error('ENOSPC'));
+    await withRemoteManagementAuthority(() => {}, () => saveHelperGrant('helper-1', { ...orchestratorAtGrant(lead(), undefined), access: 'ask' }));
+    await saveHelperGrant('helper-2', { ...orchestratorAtGrant(lead(), undefined), access: 'auto' });
+    restart();
+    expect(stoppedOrchestratorLimits('helper-1', lead())?.launch.access).toBe('ask');
   });
 
   it('Given a failed save, then the start goes on and no grant is made up', async () => {

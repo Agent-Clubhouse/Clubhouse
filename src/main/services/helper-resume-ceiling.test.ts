@@ -116,6 +116,9 @@ describe('a helper\'s ceiling while its orchestrator is stopped (#6894)', () => 
     expect(await start('b')).toBe('full_access');
     restart();
     expect(await level('b')).toBe('ask');
+    // Only the saved level was recorded, so raising it later in Settings hands the helper nothing more.
+    change('a', saved('full_access'));
+    expect(await level('b')).toBe('ask');
   });
 
   it('Given three levels all asleep, when the top is lowered to Plan, then the third wakes at Plan', async () => {
