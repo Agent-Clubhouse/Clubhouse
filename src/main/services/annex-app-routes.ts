@@ -64,7 +64,7 @@ export async function handleHumanActionsRoute(ctx: AnnexRouteContext, match: Reg
     let raw: unknown;
     if (ctx.method === 'POST') {
       try { raw = JSON.parse((await readCappedBody(ctx.req, 512 * 1024)).toString('utf8')); }
-      catch (err) { sendJson(ctx.res, isBodyTooLarge(err) ? 413 : 400, { error: 'invalid_action_intent' }); return; }
+      catch (err) { sendJson(ctx.res, isBodyTooLarge(err) ? 413 : 400, { error: 'invalid_action_intent' }); return; /* telemetry-exempt: a malformed or oversized body is answered to the caller */ }
       current();
     }
     let host = loadActionsHost();
@@ -83,6 +83,7 @@ export async function handleHumanActionsRoute(ctx: AnnexRouteContext, match: Reg
     if (Buffer.byteLength(JSON.stringify(result)) > 3 * 1024 * 1024) throw new AnnexActionsError('actions_response_too_large');
     sendJson(ctx.res, 200, result);
   } catch (err) {
+    // telemetry-exempt: answered to the caller as a typed actions error code.
     const code = err instanceof AnnexActionsError ? err.code : 'actions_unavailable';
     sendJson(ctx.res, code === 'action_authorization_revoked' ? 403 : code === 'action_outcome_unknown' ? 404 : code === 'action_intent_conflict' ? 409 : 400, { error: code });
   }
@@ -101,13 +102,14 @@ export async function handleMarketplaceRoute(ctx: AnnexRouteContext, match: RegE
     }
     let body: unknown;
     try { body = JSON.parse((await readCappedBody(ctx.req, 4096)).toString('utf8')); }
-    catch { sendJson(ctx.res, 400, { error: 'invalid_marketplace_intent' }); return; }
+    catch { sendJson(ctx.res, 400, { error: 'invalid_marketplace_intent' }); return; /* telemetry-exempt: a malformed body is answered to the caller */ }
     if (ctx.requireMtls()) return;
     current();
     if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => k !== 'operation' && k !== 'review')) throw new MarketplaceRefusal('invalid_marketplace_intent');
     const result = await annexMarketplace.submit(owner, body as RemoteMarketplaceIntent, current);
     current(); sendJson(ctx.res, 202, result);
   } catch (error) {
+    // telemetry-exempt: answered to the caller as a typed marketplace error code.
     const code = error instanceof MarketplaceRefusal ? error.code : 'marketplace_host_unavailable';
     sendJson(ctx.res, code === 'marketplace_authorization_revoked' ? 403 : code === 'marketplace_outcome_unknown' ? 404 : code.includes('stale') || code.includes('expired') || code.includes('conflict') ? 409 : 400, { error: code });
   }
@@ -138,6 +140,7 @@ export async function handleAppSettingsRoute(ctx: AnnexRouteContext): Promise<vo
       const reply = remoteAppSettingsReply(result, check);
       answer(reply.status, reply.body);
     } catch (error) {
+      // telemetry-exempt: answered to the caller as a typed settings error code.
       const code = error instanceof RemoteAppSettingsError ? error.code : 'settings_write_failed';
       answer(code === 'authorization_changed' ? 403 : code === 'settings_changed' || code === 'settings_unreadable' || code === 'setting_unavailable' ? 409 : code === 'invalid_settings' ? 400 : 500, { error: code });
     } finally {
@@ -171,7 +174,7 @@ export async function handleHumanHelperSettingsRoute(ctx: AnnexRouteContext, mat
     if (ctx.method === 'POST') {
       let raw: unknown;
       try { raw = JSON.parse((await readCappedBody(ctx.req, 4096)).toString('utf8')); }
-      catch (err) { sendJson(ctx.res, isBodyTooLarge(err) ? 413 : 400, { error: 'invalid_helper_settings_intent' }); return; }
+      catch (err) { sendJson(ctx.res, isBodyTooLarge(err) ? 413 : 400, { error: 'invalid_helper_settings_intent' }); return; /* telemetry-exempt: a malformed or oversized body is answered to the caller */ }
       current();
       const peer = findPairedPeer(principal.fingerprint)!;
       result = await withSettingsSurface(controllerSurface(peer), undefined, () => annexHelperSettings.submit(owner, raw, current));
@@ -182,6 +185,7 @@ export async function handleHumanHelperSettingsRoute(ctx: AnnexRouteContext, mat
     if (Buffer.byteLength(JSON.stringify(result)) > 256 * 1024) throw new HelperSettingsError('helper_settings_response_too_large');
     sendJson(ctx.res, 200, result);
   } catch (err) {
+    // telemetry-exempt: answered to the caller as a typed helper-settings error code.
     const code = err instanceof HelperSettingsError ? err.code : 'helper_settings_unavailable';
     sendJson(ctx.res, code === 'helper_settings_authorization_revoked' ? 403 : code === 'helper_settings_outcome_unknown' ? 404 : code === 'helper_settings_intent_conflict' ? 409 : 400, { error: code });
   }
@@ -215,9 +219,9 @@ export async function handleHostAvailabilityRoute(ctx: AnnexRouteContext): Promi
         const result = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () => host.changeHostAvailability(body, current));
         current();
         sendJson(ctx.res, 200, result);
-      } catch (error) { refuse(error); }
+      } catch (error) { refuse(error); /* telemetry-exempt: refuse() answers the caller with a typed error */ }
     });
-  } catch (error) { refuse(error); }
+  } catch (error) { refuse(error); /* telemetry-exempt: refuse() answers the caller with a typed error */ }
 }
 
 /** The person's selected-host controls, using the original effective pairing through the actual writer. */

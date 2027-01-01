@@ -133,7 +133,7 @@ export async function handleProjectFileOperationRoute(ctx: AnnexRouteContext, ma
   if (!project) { ctx.req.resume(); sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
   let body: unknown;
   try { body = JSON.parse((await readCappedBody(ctx.req, MAX_BODY_SIZE)).toString('utf8')); }
-  catch (error) { if (isBodyTooLarge(error)) refuseOversizedBody(ctx.req, ctx.res); else sendJson(ctx.res, 400, { error: 'invalid_json' }); return; }
+  catch (error) { /* telemetry-exempt: a malformed or oversized body is answered to the caller */ if (isBodyTooLarge(error)) refuseOversizedBody(ctx.req, ctx.res); else sendJson(ctx.res, 400, { error: 'invalid_json' }); return; }
   if (ctx.requireMtls()) return;
   if (!body || typeof body !== 'object' || Array.isArray(body)) { sendJson(ctx.res, 400, { error: 'invalid_request' }); return; }
   const request = body as RemoteFileRequest;
@@ -158,6 +158,7 @@ export async function handleProjectFileOperationRoute(ctx: AnnexRouteContext, ma
     const owner = JSON.stringify([caller.principal.fingerprint, pairing, projectId, request.agentId ?? null, root, caller.pairingKey]);
     sendJson(ctx.res, 200, await files.projectFileOperation(root, request, current, owner));
   } catch (error) {
+    // telemetry-exempt: answered to the caller as a typed file error code.
     const code = error instanceof RemoteFileError ? error.code : (error as NodeJS.ErrnoException).code;
     const safe = ['ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'ENOTDIR'].includes(code ?? '') ? code : error instanceof RemoteFileError ? code : 'file_operation_failed';
     sendJson(ctx.res, code === 'authorization_revoked' || code === 'path_denied' ? 403 : code === 'changed' || code === 'stale_target' ? 409 : code === 'ENOENT' ? 404 : 400, { error: safe });
@@ -208,6 +209,7 @@ export async function handleProjectFilesReadRoute(ctx: AnnexRouteContext, match:
     });
     ctx.res.end(content);
   } catch (err) {
+    // telemetry-exempt: answered to the caller as a 404 or a 500 with the error's message.
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') sendJson(ctx.res, 404, { error: 'file_not_found' });
     else sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'read_failed' });
   }
@@ -296,6 +298,7 @@ export async function handleFileWatchRoute(ctx: AnnexRouteContext, match: RegExp
     try { await host.poll(owner, window, credential, Number(after), controller.signal, principal.via === 'reverse' ? REMOTE_FILE_WATCH_LIMITS.reversePollMs : REMOTE_FILE_WATCH_LIMITS.pollMs); requestCurrent(); sendJson(ctx.res, 200, host.currentBatch(owner, window, credential)); }
     finally { ctx.req.off('aborted', abort); ctx.res.off('close', abort); }
   } catch (error) {
+    // telemetry-exempt: answered to the caller as a typed watch error code.
     if (isBodyTooLarge(error)) { refuseOversizedBody(ctx.req, ctx.res); return; }
     const code = error instanceof AnnexStreamScopeError ? 'watch_transport_retired' : error instanceof RemoteFileWatchError
       ? error.code === 'watch_unavailable' && ctx.method !== 'POST' ? 'watch_gone' : error.code : error instanceof SyntaxError ? 'watch_invalid' : 'watch_unavailable';
@@ -352,6 +355,7 @@ export async function handleTerminalFileDropRoute(ctx: AnnexRouteContext, match:
     const work = host.operations.commit(owner, admission, requestCurrent); ctx.trackOperation?.(work);
     sendJson(ctx.res, 200, await work);
   } catch (error) {
+    // telemetry-exempt: answered to the caller as a typed terminal-drop error code.
     if (isBodyTooLarge(error)) { refuseOversizedBody(ctx.req, ctx.res); return; }
     const code = error instanceof AnnexStreamScopeError ? 'terminal_drop_transport_retired' : error instanceof TerminalDropError ? error.code : error instanceof SyntaxError ? 'terminal_drop_invalid' : 'terminal_drop_unavailable';
     sendJson(ctx.res, code.includes('revoked') || code.includes('retired') ? 403 : code.includes('busy') ? 429 : 400, { error: code });

@@ -73,7 +73,7 @@ export const privateScopeRetireListeners = new WeakMap<SatelliteStream, Set<() =
 function retirePrivateScope(stream: SatelliteStream) {
   privateStreamScopes.delete(stream);
   const listeners = privateScopeRetireListeners.get(stream); privateScopeRetireListeners.delete(stream);
-  for (const listener of listeners ?? []) { try { listener(); } catch { /* A retired recipient cannot retain other private subscriptions. */ } }
+  for (const listener of listeners ?? []) { try { listener(); } catch { /* telemetry-exempt: a retired recipient cannot retain other private subscriptions. */ } }
 }
 
 let reconcilingStreams = false;
@@ -774,7 +774,7 @@ function fixedUpdateRecoveryRequest(input: SatelliteRequest): boolean {
   try {
     const command = JSON.parse(input.body ?? 'null');
     return !!command && ['app.update.check', 'app.update.request', 'grant.answer'].includes(command.type);
-  } catch { return false; }
+  } catch { return false; /* telemetry-exempt: a body that is not JSON is not a fixed recovery request */ }
 }
 
 export async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest): Promise<SatelliteResponse> {

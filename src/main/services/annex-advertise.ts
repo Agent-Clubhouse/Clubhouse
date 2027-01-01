@@ -77,6 +77,7 @@ export function advertise(fingerprint: string, published: () => void): void {
 
     published();
   } catch (err) {
+    // telemetry-exempt: the failure is logged as an error and the status change is announced.
     appLog('core:annex', 'error', 'Failed to publish mDNS', {
       meta: { error: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : undefined },
     });

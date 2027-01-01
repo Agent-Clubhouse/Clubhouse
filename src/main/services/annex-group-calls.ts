@@ -108,7 +108,7 @@ export function forwardGroupAgentCall(callerId: string, targetId: string, group:
         if (!await authorized()) return { result: failure('not_sent', 'authorization_changed') };
         if (!await owner.supportsGroupCalls?.(machine)) return { result: failure('not_sent', 'group_calls_unsupported') };
         if (!await authorized()) return { result: failure('not_sent', 'authorization_changed') };
-      } catch { return { result: failure('not_sent', 'group_negotiation_unavailable') }; }
+      } catch { return { result: failure('not_sent', 'group_negotiation_unavailable') }; /* telemetry-exempt: returned to the caller as a typed not_sent failure */ }
       try {
         await store.update(file => {
           const existing = file.deliveries.find(record => record.callId === callId);
@@ -117,7 +117,7 @@ export function forwardGroupAgentCall(callerId: string, targetId: string, group:
           else file.deliveries.push({ callId, callerId, targetId, tool, state: 'indeterminate', queuedAt: body.groupIssuedAt!, updatedAt: at, attempts: 1, payloadHash: hash,
             groupCall: { intent: body.group!, machine } });
         }, Date.now(), { prepare: async () => { if (!await authorized()) throw new Error('group_call_retired'); }, check: () => { if (!current()) throw new Error('group_call_retired'); } });
-      } catch { return { result: failure('not_sent', 'group_admission_unavailable') }; }
+      } catch { return { result: failure('not_sent', 'group_admission_unavailable') }; /* telemetry-exempt: returned to the caller as a typed not_sent failure */ }
       try {
         if (!await authorized()) {
           const result = failure('not_sent', 'authorization_changed');
@@ -132,7 +132,7 @@ export function forwardGroupAgentCall(callerId: string, targetId: string, group:
         const response = await owner.post(machine, '/api/v1/network/agent-call', body as unknown as Record<string, unknown>);
         if (!current()) return { result: failure('unknown', 'authorization_changed') };
         return { response };
-      } catch { return { result: failure('unknown', 'group_outcome_unconfirmed') }; }
+      } catch { return { result: failure('unknown', 'group_outcome_unconfirmed') }; /* telemetry-exempt: returned to the caller as a typed unknown-outcome failure */ }
     },
     settle: (outcome, { original, body, store }) => {
       if ('result' in outcome) return outcome.result;
@@ -145,7 +145,7 @@ export function forwardGroupAgentCall(callerId: string, targetId: string, group:
           if (!pending && receipt.state !== 'delivered' && receipt.state !== 'refused') return failure('unknown', 'group_outcome_unconfirmed');
           if (pending) {
             let parsed: { status?: unknown; callId?: unknown; requestIds?: unknown; expiresAt?: unknown };
-            try { parsed = JSON.parse((result.content[0] as { text: string }).text); } catch { return failure('unknown', 'invalid_group_approval_reply'); }
+            try { parsed = JSON.parse((result.content[0] as { text: string }).text); } catch { return failure('unknown', 'invalid_group_approval_reply'); /* telemetry-exempt: returned to the caller as a typed invalid_group_approval_reply failure */ }
             if (!parsed || parsed.status !== 'needs_approval' || parsed.callId !== callId || !Array.isArray(parsed.requestIds) || !parsed.requestIds.length || parsed.requestIds.length > 2
               || parsed.requestIds.some(id => typeof id !== 'string' || !id || id.length > 200)
               || typeof parsed.expiresAt !== 'string' || !(Date.parse(parsed.expiresAt) > Date.now())) return failure('unknown', 'invalid_group_approval_reply');

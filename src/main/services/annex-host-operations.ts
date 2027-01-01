@@ -32,7 +32,7 @@ export function sameAdmissionToken(a: string, b: string): boolean {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 async function release(prepared?: { close(): Promise<void> }) {
-  try { await prepared?.close(); } catch { /* Lease cleanup cannot reinterpret an accepted effect. */ }
+  try { await prepared?.close(); } catch { /* telemetry-exempt: lease cleanup cannot reinterpret an accepted effect. */ }
 }
 
 /**
@@ -63,7 +63,7 @@ export class AnnexHostOperations<Request, Subject, Summary, Result = never> {
     clearTimeout(this.timer);
     const deadlines = [...this.entries.values()].filter(r => !r.preparing && r.receipt?.state !== 'pending').map(r => r.expires);
     if (deadlines.length && !this.closed) {
-      this.timer = setTimeout(() => { try { this.prune(); } catch { this.close(); } }, Math.max(1, Math.min(...deadlines) - this.now()));
+      this.timer = setTimeout(() => { try { this.prune(); } catch { this.close(); /* telemetry-exempt: the registry closes itself and releases its leases */ } }, Math.max(1, Math.min(...deadlines) - this.now()));
       this.timer.unref();
     }
   }
@@ -106,12 +106,13 @@ export class AnnexHostOperations<Request, Subject, Summary, Result = never> {
         if (result.result !== undefined) receipt.result = structuredClone(result.result);
         receipt.applied = result.applied; if (result.error) receipt.error = result.error;
       } catch (error) {
+        // telemetry-exempt: recorded on the receipt as a typed refusal or outcome_unknown.
         // Only a typed pre-effect refusal proves nothing was applied.
         receipt.applied = error instanceof HostOperationError ? false : null;
         receipt.error = error instanceof HostOperationError ? error.code : `${this.prefix}_outcome_unknown`;
       } finally {
         receipt.state = 'settled'; entry.expires = this.now() + LIMIT.receiptMs;
-        try { this.options.onSettled?.(structuredClone(receipt)); } catch { /* A notification failure never changes the outcome. */ }
+        try { this.options.onSettled?.(structuredClone(receipt)); } catch { /* telemetry-exempt: a notification failure never changes the outcome. */ }
         await release(entry.prepared); delete entry.prepared; this.prune();
       }
     });

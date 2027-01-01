@@ -99,6 +99,7 @@ function decodeSafeDispatcherId(raw: string): string | null {
     const decoded = decodeURIComponent(raw);
     return isSafeRemoteDispatcherId(decoded) ? decoded : null;
   } catch {
+    // telemetry-exempt: a malformed id is refused as null, not treated as a failure.
     return null;
   }
 }
@@ -225,8 +226,7 @@ export const handleDispatcherReadRoute = networkReadRoute((machine, params, curr
   if (!exactly(params, ['callerId', 'targetId', 'tool', 'args', 'sender', 'receiver'])) return null;
   const raw = params.get('args')!;
   let args: unknown;
-  // telemetry-exempt: malformed arguments are refused without echoing them.
-  try { args = Buffer.byteLength(raw, 'utf8') <= agentCalls.DISPATCHER_READ_ARGS_MAX_BYTES ? JSON.parse(raw) : undefined; } catch { return null; }
+  try { args = Buffer.byteLength(raw, 'utf8') <= agentCalls.DISPATCHER_READ_ARGS_MAX_BYTES ? JSON.parse(raw) : undefined; } catch { return null; /* telemetry-exempt: malformed arguments are refused without echoing them. */ }
   if (args === undefined) return null;
   current();
   return agentCalls.receiveDispatcherRead(machine, { callerId: params.get('callerId'), targetId: params.get('targetId'), tool: params.get('tool'), args,
@@ -256,7 +256,7 @@ export async function handleAgentSettingsDetailsRoute(ctx: AnnexRouteContext, ma
   if (!authorized()) { sendJson(ctx.res, 403, { error: 'desktop_controller_required' }); return; }
   let agentId: string;
   try { agentId = decodeURIComponent(match[1]); }
-  catch { sendJson(ctx.res, 400, { error: 'invalid_agent_id' }); return; }
+  catch { sendJson(ctx.res, 400, { error: 'invalid_agent_id' }); return; /* telemetry-exempt: a malformed id is answered to the caller */ }
   if (!agentId || agentId.length > 240) { sendJson(ctx.res, 400, { error: 'invalid_agent_id' }); return; }
   const params = new URL(ctx.url, 'http://localhost').searchParams;
   // The selected board takes exactly card, source, member and selection; member is never accepted for any other source.
