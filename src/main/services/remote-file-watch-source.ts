@@ -51,7 +51,7 @@ export async function openRemoteFileWatch(root: string, glob: string, current: W
   await scope();
   let queued = 0, tail: Promise<void> = Promise.resolve();
   const pending = new Map<string, RemoteFileWatchEvent['type']>();
-  const close = () => { if (!live) return; live = false; clearTimeout(timer); pending.clear(); try { watcher?.close(); } catch { /* A closed watcher never delivers another event from this generation. */ } };
+  const close = () => { if (!live) return; live = false; clearTimeout(timer); pending.clear(); try { watcher?.close(); } catch { /* telemetry-exempt: a closed watcher never delivers another event from this generation. */ } };
   const stop = (reset = false) => { if (!live) return; close(); if (reset) sink.reset(); else sink.error('watch_failed'); };
   const flush = async () => {
     clearTimeout(timer); timer = undefined;
@@ -66,7 +66,7 @@ export async function openRemoteFileWatch(root: string, glob: string, current: W
         let location: string;
         try { location = await (event.type === 'deleted' ? resolveLocation(full) : resolveRealPath(full)); }
         catch {
-          // An unresolvable leaf (including a link loop) cannot poison its siblings.
+          // telemetry-exempt: an unresolvable leaf (including a link loop) cannot poison its siblings.
           // The final scope check still retires an invalid root or native base.
           continue;
         }
@@ -75,7 +75,7 @@ export async function openRemoteFileWatch(root: string, glob: string, current: W
         contained.push(event);
       }
       await scope(); check(); if (contained.length) sink.events(contained);
-    } catch { stop(); }
+    } catch { /* telemetry-exempt: the watch is stopped and the sink is told watch_failed */ stop(); }
   };
   const event = async (nativeType: string, filename: string | Buffer | null) => {
     if (!live) return; check();
@@ -88,7 +88,7 @@ export async function openRemoteFileWatch(root: string, glob: string, current: W
     let real: string;
     try { real = await resolveRealPath(full); }
     catch {
-      // Refuse this leaf; a root/base resolution failure must still retire the watch.
+      // telemetry-exempt: refuse this leaf; a root/base resolution failure must still retire the watch.
       await scope(); return;
     }
     if (!live) return; check();
@@ -113,7 +113,7 @@ export async function openRemoteFileWatch(root: string, glob: string, current: W
   };
   const enqueue = (work: () => Promise<void>) => {
     if (!live) return;
-    try { check(); } catch { stop(); return; }
+    try { check(); } catch { /* telemetry-exempt: the watch is stopped and the sink is told watch_failed */ stop(); return; }
     if (queued >= LIMIT.pending) { stop(true); return; }
     queued++;
     tail = tail.then(() => { if (live) { check(); return work(); } }).catch(() => { stop(); }).finally(() => { queued--; });
@@ -136,5 +136,5 @@ export async function openRemoteFileWatch(root: string, glob: string, current: W
     watcher.on('error', () => stop());
     current.check();
     return { close };
-  } catch { close(); return fail('watch_failed'); }
+  } catch { /* telemetry-exempt: the watch is refused as watch_failed */ close(); return fail('watch_failed'); }
 }

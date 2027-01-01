@@ -263,7 +263,7 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
           try {
             transfer = await prepareQueueTransfer(agentId, freeze);
             await transfer.save();
-          } catch (err) {
+          } catch (err) { /* telemetry-exempt: logged as an error and recorded by recordSwitch as a failed durable_agent_auto_switched event */
             appLog('core:agent', 'error', 'Durable agent Auto failover aborted: could not preserve queued work', {
               meta: { agentId, queuedCount: queued.length, error: errorName(err) },
             });
@@ -311,7 +311,7 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
           };
           await updateDurableConfig(projectPath, agentId, { providerMove: provenance });
           await flushAgentConfig(projectPath);
-        } catch (err) {
+        } catch (err) { /* telemetry-exempt: logged as an error and recorded by recordSwitch as a failed durable_agent_auto_switched event */
           appLog('core:agent', 'error', 'Durable agent Auto failover aborted: could not persist pending providerMove', {
             meta: { agentId, ...providers, error: errorName(err) },
           });
@@ -423,7 +423,7 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
             autoFailoverSwitch: true,
             onOutcome: (outcome) => { spawnOutcome = outcome; },
           });
-        } catch (err) {
+        } catch (err) { /* telemetry-exempt: recordPostKillFailure logs the stage, leaves a next-start notice and records a failed durable_agent_auto_switched event */
           recordPostKillFailure(stage, err);
           return;
         }

@@ -100,7 +100,7 @@ export function createManagedPartSource(overrides: Partial<ManagedPartSourceDeps
       const { consumers, templates } = await partUse(target.partId, 'blocks', library.templates, deps.consumers);
       const targetCurrent = (commit: boolean) => {
         try { if (commit) selected.targetCommitCurrent(); else selected.targetPublicationCurrent(); }
-        catch (error) { return setupRefusal(fail, error); }
+        catch (error) { /* telemetry-exempt: setupRefusal maps a managed-setup refusal to a bounded fail code and rethrows anything else */ return setupRefusal(fail, error); }
       };
       const publicationCurrent = () => { targetCurrent(false); catalog.current(); metadata.current(); contentReceipt?.current(); };
       const commitCurrent = () => { current(); targetCurrent(true); catalog.current(); metadata.current(); contentReceipt?.current(); };
@@ -167,7 +167,7 @@ export function createManagedPartSource(overrides: Partial<ManagedPartSourceDeps
                 refreshMetadata();
               } else if (change.action === 'fork') await service.forkPart({ id: part!.id, agent: { projectPath: selected.projectPath, agentId: target.agentId } }, precondition);
               else await service.backToShared({ projectPath: selected.projectPath, agentId: target.agentId, id: part!.id }, precondition);
-            } catch (error) {
+            } catch (error) { /* telemetry-exempt: notApplied rethrows host errors and maps the rest to bounded codes; a partial write is returned as _partial_or_unknown */
               if (!touched && !accepted && !setupChecked) {
                 return notApplied(fail, error);
               }

@@ -68,7 +68,7 @@ export async function manageRemoteProject(principal: AnnexPrincipal, operation: 
   } else if (operation === 'save-defaults') {
     defaults = await readRemoteProjectDefaults(project!.path);
     try { validateRemoteDefaultsPatch(input.patch, defaults); }
-    catch (error) { return refused('invalid_defaults', error instanceof Error ? error.message : 'Invalid project defaults.'); }
+    catch (error) { /* telemetry-exempt: invalid defaults are refused to the caller as invalid_defaults */ return refused('invalid_defaults', error instanceof Error ? error.message : 'Invalid project defaults.'); }
     preview = { project, current: defaults, changes: input.patch };
   } else if (operation === 'cancel-import') {
     if (typeof input.importId !== 'string' || input.importId.length > 200 || typeof input.destination !== 'string' || input.destination.length > 4096) return refused('invalid_import', 'Name the exact import receipt and destination.');

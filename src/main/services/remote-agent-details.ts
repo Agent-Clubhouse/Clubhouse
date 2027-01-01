@@ -55,7 +55,7 @@ export async function readRemoteAgentDetails(agentId: string, authorized: () => 
     if (quick) return query?.card === 'orchestrate' ? { status: 400, body: { error: 'unsupported_helper_page' } } : readRemoteQuickDetails(quick, authorized, query);
     let target: AgentConfigTarget;
     try { target = await resolveRemoteAgentLookupContext(agentId); }
-    catch (error) { return !authorized() ? refused() : error instanceof AgentConfigTargetNotFoundError
+    catch (error) { /* telemetry-exempt: only bounded public error codes leave this remote read route */ return !authorized() ? refused() : error instanceof AgentConfigTargetNotFoundError
       ? { status: 404, body: { error: 'agent_not_found' } } : { status: 500, body: { error: 'agent_inventory_unreadable' } }; }
     if (!authorized()) return refused();
     const { agent, project } = target;

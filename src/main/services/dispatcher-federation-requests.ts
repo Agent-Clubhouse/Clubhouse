@@ -184,7 +184,7 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
         try {
           await d.present({ ...r, outcome: prompt.outcome, reason: prompt.text, cause: prompt.cause, receivedRevision: prompt.revision }, 'reply');
           await replace(r.id, (saved) => { saved.replyPrompts!.find((p) => p.revision === prompt.revision)!.state = 'accepted'; });
-        } catch (err) {
+        } catch (err) { /* telemetry-exempt: unknown failures report through d.fault (stackless federated_controller_input_unconfirmed); not-ready input is re-queued as pending */
           if (err instanceof FederationInputNotReady) await replace(r.id, (saved) => { saved.replyPrompts!.find((p) => p.revision === prompt.revision)!.state = 'pending'; });
           else d.fault?.(); // Unknown input acceptance remains claimed, never blindly replayed.
         }
@@ -195,7 +195,7 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
     try {
       await d.present(r, r.noticePending);
       await replace(r.id, (saved) => { if (saved.receivedRevision === r.receivedRevision && saved.noticePending === r.noticePending) delete saved.noticePending; });
-    } catch { d.fault?.(); } // telemetry-exempt: the pending notice remains durable for retry
+    } catch { /* telemetry-exempt: d.fault reports it; the pending notice remains durable for retry */ d.fault?.(); }
   }
   /** Counts one crossing on this link, or says why it must wait. A refusal counts nothing. */
   function reserveCrossing(file: FederationRequestFile, machine: string, queueFull = () => false): FederationBackpressure | undefined {
@@ -248,7 +248,7 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
     try {
       await d.present(request, 'triage');
       await replace(request.id, (r) => { r.promptState = 'accepted'; });
-    } catch (err) {
+    } catch (err) { /* telemetry-exempt: unknown failures report through d.fault (stackless federated_controller_input_unconfirmed); the prompt state is kept durable for inspection */
       if (!(err instanceof FederationInputNotReady)) d.fault?.();
       await replace(request.id, (r) => {
         // An unknown runtime failure can follow accepted input. Keep the request
@@ -325,7 +325,7 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
     } catch (err) { if (err instanceof FederationBackpressure) d.recordLimit(); throw err; }
     if (triage) { d.record(updated, 'triage'); if (triage === 'needs_user') await showNotice(updated); }
     d.settleLocal?.(updated);
-    try { await sendPending(updated); } catch { d.fault?.(); } // telemetry-exempt: the admitted report is retained for durable retry
+    try { await sendPending(updated); } catch { /* telemetry-exempt: d.fault reports it; the admitted report is retained for durable retry */ d.fault?.(); }
     if (expiry) await showNotice(read(id)!);
     d.record(updated, 'crossing');
     return updated;
@@ -446,7 +446,7 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
         createdAt: d.now(), expiresAt: d.now() + FEDERATED_REQUEST_LIMITS.ttl, delivery: 'accepted', outcome: 'under_way', revision: 0, receivedRevision: 0, duplicates: 0,
       };
       await admit(request);
-      try { await sendPending(request); } catch { d.fault?.(); } // telemetry-exempt: durable admission is retained and reconciled
+      try { await sendPending(request); } catch { /* telemetry-exempt: d.fault reports it; durable admission is retained and reconciled */ d.fault?.(); }
       return read(id)!;
     },
     async receive(origin: AuthenticatedAnnexOrigin, targetId: string, cause: AnnexCallContext, raw: unknown) {
@@ -488,7 +488,7 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
         if (existing.direction !== 'incoming' || deliveryHash(existing.epoch) !== deliveryHash(epoch) || existing.origin.machineId !== origin.machineId
           || existing.origin.agentId !== origin.agentId || existing.text !== envelope.text || existing.originRequestId !== envelope.originRequestId) throw new Error('Request id conflicts with an existing request.');
         const r = await replace(existing.id, (r) => { r.duplicates++; }); d.record(r, 'duplicate');
-        if (r.promptState === 'pending') { try { await presentIncoming(r); } catch { d.fault?.(); } } // telemetry-exempt: durable admission is retained and reconciled
+        if (r.promptState === 'pending') { try { await presentIncoming(r); } catch { /* telemetry-exempt: d.fault reports it; durable admission is retained and reconciled */ d.fault?.(); } }
         return r;
       }
       const request: FederatedRequest = {
@@ -498,7 +498,7 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
         delivery: 'delivered', outcome: 'under_way', promptState: 'pending', revision: 0, receivedRevision: 0, duplicates: 0,
       };
       await admit(request);
-      try { await presentIncoming(request); } catch { d.fault?.(); } // telemetry-exempt: durable admission is retained and reconciled
+      try { await presentIncoming(request); } catch { /* telemetry-exempt: d.fault reports it; durable admission is retained and reconciled */ d.fault?.(); }
       return read(request.id)!;
     },
     async report(callerId: string, id: string, outcome: FederationOutcome, text: string, triage?: FederationTriage) {

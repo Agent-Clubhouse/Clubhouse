@@ -337,6 +337,13 @@ export default tseslint.config(
       'src/main/services/group-project-notice-ledger/**/*.ts',
       'src/main/services/helper-ownership/**/*.ts',
       'src/main/services/managed-agents/**/*.ts',
+      // Root service files by domain prefix (#4524; single `*`: not subfolders such as dispatcher/ or remote-mcp/).
+      'src/main/services/dispatcher-*.ts',
+      'src/main/services/durable-*.ts',
+      'src/main/services/icon-*.ts',
+      'src/main/services/managed-*.ts',
+      'src/main/services/project-*.ts',
+      'src/main/services/remote-*.ts',
       'src/main/services/project-import/**/*.ts',
       'src/main/services/remote-mcp/**/*.ts',
       'src/main/services/scribe/**/*.ts',
