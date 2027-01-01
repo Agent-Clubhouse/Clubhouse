@@ -1,4 +1,5 @@
 /** Stopping an agent, and waiting for its exit and the session id that exit saves. */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { AgentRuntime } from '../../shared/chat';
 import { OrchestratorId } from '../orchestrators';
 import { agentKillRequested } from '../telemetry/agent-telemetry';
@@ -25,7 +26,7 @@ import { sessionCaptureFor } from './session-capture-barrier';
 export async function waitForAgentStopped(agentId: string): Promise<boolean> {
   if (ptyManager.isRunning(agentId)) {
     // Registered before the check below can yield, so the exit can't slip past.
-    const exited = waitForAgentExit(agentId);
+    const { exited } = waitForAgentExit(agentId);
     await settleKill(agentId, exited);
   } else {
     // Exited already; its session capture may still be in flight.
@@ -56,6 +57,8 @@ export interface KillAgentOptions {
   quickAutoExit?: boolean;
   /** Main-only, synchronous authorization fence before any stop and after asynchronous preparation. */
   beforeStop?: () => void;
+  /** Recheck the stop's authority before each timed terminal escalation. */
+  recheckBeforeEscalation?: boolean;
 }
 
 export async function killAgent(
@@ -112,7 +115,7 @@ export async function killAgent(
     if (opts.confirmRestartExit) throw new Error('This provider cannot confirm process exit for Restart. Its queued messages are still held.');
     if (tracked?.runtime === 'headless' || (!tracked && headlessManager.isHeadless(agentId))) {
       assertMayStop();
-      const exited = opts.waitForExit && headlessManager.isHeadless(agentId) ? waitForAgentExit(agentId) : undefined;
+      const exited = opts.waitForExit && headlessManager.isHeadless(agentId) ? waitForAgentExit(agentId).exited : undefined;
       if (!exited) untrackAgent(agentId);
       headlessManager.kill(agentId);
       if (exited) {
@@ -124,12 +127,27 @@ export async function killAgent(
     }
     const exitCmd = opts.exitCommand ?? (await resolveOrchestrator(projectPath, tracked?.orchestrator || orchestrator)).getExitCommand();
     assertMayStop();
-    const exited = opts.waitForExit && ptyManager.isRunning(agentId) ? waitForAgentExit(agentId) : undefined;
-    ptyManager.gracefulKill(agentId, exitCmd);
-    if (exited) {
-      const didExit = await settleKill(agentId, exited);
-      if (!didExit && opts.throwOnFailure) throw new Error('Timed out waiting for agent exit');
-    }
+    const exit = opts.waitForExit && ptyManager.isRunning(agentId) ? waitForAgentExit(agentId) : undefined;
+    try {
+      if (opts.recheckBeforeEscalation) {
+        // Keep the originating review and remote authority for the timed follow-ups.
+        const allowEscalation = AsyncLocalStorage.bind(() => {
+          try {
+            assertMayStop();
+            return true;
+          } catch (error) {
+            // telemetry-exempt: return the original refusal to the waiting caller.
+            exit?.fail(error);
+            return false;
+          }
+        });
+        ptyManager.gracefulKill(agentId, exitCmd, allowEscalation);
+      } else ptyManager.gracefulKill(agentId, exitCmd);
+      if (exit) {
+        const didExit = await settleKill(agentId, exit.exited);
+        if (!didExit && opts.throwOnFailure) throw new Error('Timed out waiting for agent exit');
+      }
+    } finally { exit?.cancel(); }
   } catch (err) {
     // Driver failures can include arguments, local paths and captured output.
     logFailure('core:agent', 'killAgent failed (process may already be dead)', new Error('Agent stop failed'), { agentId });
@@ -142,23 +160,28 @@ function originalChatExit(runtime: AgentRuntime): { exited: Promise<boolean>; ca
   return waitForExit((exited) => runtime.onExit(exited));
 }
 
-function waitForAgentExit(agentId: string): Promise<boolean> {
-  return waitForExit((exited) => onAgentExit((id) => { if (id === agentId) exited(); })).exited;
+function waitForAgentExit(agentId: string) {
+  return waitForExit((exited) => onAgentExit((id) => { if (id === agentId) exited(); }));
 }
 
-/** True once `subscribe` reports the exit, false after KILL_WAIT_TIMEOUT_MS or `cancel`. */
-function waitForExit(subscribe: (exited: () => void) => () => void): { exited: Promise<boolean>; cancel(): void } {
+/** True on exit, false on timeout or cancellation, or rejects with a stop refusal. */
+function waitForExit(subscribe: (exited: () => void) => () => void) {
   let resolve!: (exited: boolean) => void;
-  const exited = new Promise<boolean>(done => { resolve = done; });
+  let reject!: (error: unknown) => void;
+  const exited = new Promise<boolean>((done, failed) => { resolve = done; reject = failed; });
   let settled = false, off = () => {};
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const finish = (didExit: boolean) => {
-    if (settled) return; settled = true;
-    if (timer) clearTimeout(timer); off(); resolve(didExit);
+  const finish = (settle: () => void) => {
+    if (settled) return;
+    settled = true;
+    if (timer) clearTimeout(timer);
+    off();
+    settle();
   };
-  off = subscribe(() => finish(true));
-  if (settled) off(); else timer = setTimeout(() => finish(false), KILL_WAIT_TIMEOUT_MS);
-  return { exited, cancel: () => finish(false) };
+  const cancel = () => finish(() => resolve(false));
+  off = subscribe(() => finish(() => resolve(true)));
+  if (settled) off(); else timer = setTimeout(cancel, KILL_WAIT_TIMEOUT_MS);
+  return { exited, cancel, fail: (error: unknown) => finish(() => reject(error)) };
 }
 
 /** Await the PTY exit, then the session id it captured. */

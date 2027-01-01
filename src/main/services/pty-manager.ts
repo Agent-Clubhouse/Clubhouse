@@ -105,6 +105,10 @@ interface ManagedSession {
   shellCwd?: string;
   /** The later steps of a graceful kill: end of input, SIGTERM, then a kill. */
   killTimers: Array<ReturnType<typeof setTimeout>>;
+  /** Checked before each later stop step. A refusal cancels the remaining steps. */
+  allowStopEscalation?: () => boolean;
+  /** A SIGTERM already sent before a refusal can still cause an exit. */
+  terminatedBeforeStopRefusal?: boolean;
   requireObservedExit?: boolean;
   /** Invoked by endSession, on whichever path ends the run. */
   onExitCallback?: AgentExitCallback;
@@ -659,13 +663,14 @@ export async function spawn(agentId: string, cwd: string, binary: string, args: 
     // cannot be proven scrubbed, so those runs retain only the output size.
     session.logRedactor.rememberText(stripTerminalEscapes(session.logInput));
     // Scrub known prompt values before cutting any diagnostic output.
-    const failed = exitCode !== 0 && !session.killing;
+    const stopped = session.killing || session.terminatedBeforeStopRefusal === true;
+    const failed = exitCode !== 0 && !stopped;
     diag('core:pty', failed ? 'error' : 'info', 'PTY exited', {
       agentId, exitCode, binary: binaryName(binary), ...(failed ? { lastOutput: session.logInputOverflow ? redactLogValue(fullBuffer) : exitTailForDiag(fullBuffer, session.logRedactor) } : {}),
     });
 
     // Include last PTY output so the renderer can show diagnostics on early exit
-    endSession(agentId, session, { code: exitCode, buffer: fullBuffer, killed: session.killing, tail: ptyBuffer });
+    endSession(agentId, session, { code: exitCode, buffer: fullBuffer, killed: stopped, tail: ptyBuffer });
   });
 }
 
@@ -852,21 +857,30 @@ export function resize(agentId: string, cols: number, rows: number): void {
   flushPendingCommand(session);
 }
 
-export function gracefulKill(agentId: string, exitCommand: string = '/exit\r'): void {
+export function gracefulKill(agentId: string, exitCommand: string = '/exit\r', allowEscalation?: () => boolean): void {
   const session = sessions.get(agentId);
   if (!session) return;
 
-  // If a graceful kill is already in progress, no-op to prevent timer
-  // overwrite races where concurrent calls orphan timer references.
-  if (session.killing) return;
+  // Keep the existing timers. An unrestricted stop takes over their authorization.
+  if (session.killing) {
+    if (!allowEscalation) session.allowStopEscalation = undefined;
+    return;
+  }
 
   session.killing = true;
+  session.allowStopEscalation = allowEscalation;
   if (session.requireObservedExit) session.pendingCommand = undefined;
   agentKillRequested(agentId, 'other'); // no-op when the caller already named a trigger
   // The exit command or EOF could answer the CLI's own prompt, so one that waits only gets signals.
   const waits = waitsForAnswer(agentId);
   const proc = session.process;
-  const terminate = () => { try { proc.kill('SIGTERM'); } catch { /* telemetry-exempt: the process may already be dead */ } };
+  let sentTerminate = false;
+  const terminate = () => {
+    try {
+      proc.kill('SIGTERM');
+      sentTerminate = true;
+    } catch { /* telemetry-exempt: the process may already be dead */ }
+  };
   agentKillStage(agentId, waits ? 'sigterm' : 'exit_command');
   if (waits) terminate();
   else try { proc.write(exitCommand); } catch { /* telemetry-exempt: the process may already be dead; the kill timers escalate */ }
@@ -874,6 +888,16 @@ export function gracefulKill(agentId: string, exitCommand: string = '/exit\r'): 
   const later = (delayMs: number, stage: 'eof' | 'sigterm' | 'sigkill', act: () => void) => setTimeout(() => {
     // A new spawn may have replaced the session.
     if (sessions.get(agentId) !== session) return;
+    if (session.allowStopEscalation?.() === false) {
+      session.killTimers.forEach(clearTimeout);
+      session.killTimers = [];
+      session.allowStopEscalation = undefined;
+      session.killing = false;
+      if (sentTerminate) session.terminatedBeforeStopRefusal = true;
+      diag('core:pty', 'warn', 'Terminal stop escalation refused', { agentId, stage });
+      return;
+    }
+    if (stage === 'sigkill') session.allowStopEscalation = undefined;
     agentKillStage(agentId, stage);
     act();
   }, delayMs);
@@ -917,6 +941,7 @@ export function killAll(exitCommand: string = '/exit\r'): Promise<void> {
   for (const id of ids) {
     const session = sessions.get(id);
     if (!session) continue;
+    session.allowStopEscalation = undefined;
     if (session.requireObservedExit) { session.pendingCommand = undefined; session.killing = true; }
     agentKillRequested(id, 'shutdown');
     // As in gracefulKill, one that waits only gets signals.
