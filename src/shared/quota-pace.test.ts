@@ -137,6 +137,11 @@ describe('projectQuota', () => {
       .toMatchObject({ lastUsed: 40, perMs: 0 });
   });
 
+  it('measures a steady rise from its first reading, however closely the next one follows', () => {
+    const samples = readings(reset, [HOUR, 40], [HOUR - MIN, 41], [30 * MIN, 45], [0, 50]);
+    expect(measureQuotaBurn(samples, reset, NOW, TWO_HOURS)).toMatchObject({ lastUsed: 50, perMs: 10 / HOUR });
+  });
+
   it.each([0, 5, 74])('starts over when used falls from 77 to %i', (after) => {
     const before: Array<[number, number]> = [[110 * MIN, 60], [90 * MIN, 77]];
     expect(measureQuotaBurn(readings(reset, ...before, [40 * MIN, after], [20 * MIN, after + 1], [0, after + 2]), reset, NOW, TWO_HOURS))

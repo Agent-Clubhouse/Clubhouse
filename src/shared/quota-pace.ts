@@ -193,8 +193,10 @@ export function measureQuotaBurn(
   const run = recent.slice(from);
   if (run.length < PROJECTION_MIN_SAMPLES) return undefined;
   const firstAt = run[0][0];
-  // The higher of two readers at the start, as at the end, so their difference isn't read as burn.
-  const firstUsed = Math.max(...run.filter(([at]) => at - firstAt <= PROJECTION_START_MS).map(([, used]) => used));
+  // Where readers disagree, take the higher one at the start, as at the end, so their difference isn't read
+  // as burn. A run that never dips keeps its first reading, whichever readings compaction saved after it.
+  const jittered = run.some(([, used], i) => i > 0 && used < run[i - 1][1]);
+  const firstUsed = jittered ? Math.max(...run.filter(([at]) => at - firstAt <= PROJECTION_START_MS).map(([, used]) => used)) : run[0][1];
   const lastAt = run[run.length - 1][0];
   if (lastAt - firstAt < lookback.minSpanMs || !isProjectionCurrent({ newestAt: lastAt }, now)) return undefined;
   if (lastUsed >= 100 || resetsAt <= now) return undefined;
