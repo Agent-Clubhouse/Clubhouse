@@ -652,6 +652,7 @@ describe('route-budget disposition (#3714)', () => {
   });
 
   it.each(['unknown', 'expired', 'cancelled', 'metadata', 'size', 'pin', 'feature'] as const)('keeps a route-oversize %s offer link-fatal before credit or completion', async (guard) => {
+    if (guard === 'expired') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const ws = new FakeSocket();
     control._attachForTesting(ws as never, TARGET, TARGET_PIN, 'in');
     ws.deliver({ v: 1, type: 'hello', features: guard === 'feature' ? ['request'] : ['request', 'bulk'] });
@@ -661,7 +662,7 @@ describe('route-budget disposition (#3714)', () => {
       if (!(error instanceof control.ControlRequestError)) throw error;
       return error;
     });
-    if (guard === 'expired') await new Promise((resolve) => setTimeout(resolve, 5));
+    if (guard === 'expired') await vi.advanceTimersByTimeAsync(5);
     if (guard === 'cancelled') abort.abort();
     if (guard === 'pin') inboundAllowed = false;
     ws.deliver({
@@ -2460,6 +2461,7 @@ describe('P6 bulk negative controls', () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
   it('cancels a bulk response while a socket write is waiting and frees all in-flight work', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { targetWs } = await connected();
     targetWs.bufferedAmount = 256 * 1024;
     handler = async () => ({ status: 200, headers: {}, body: Buffer.alloc(100000) });
@@ -2467,7 +2469,7 @@ describe('P6 bulk negative controls', () => {
     const result = control.request(TARGET, { method: 'GET', path: '/large' }, { signal: abort.signal }).catch((e) => e);
     await flush(); abort.abort(); targetWs.bufferedAmount = 0;
     expect(await result).toMatchObject({ code: 'cancelled', indeterminate: false });
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.advanceTimersByTimeAsync(20);
     expect(sentOfType(targetWs, 'binary')).toHaveLength(0);
   });
 });
