@@ -71,9 +71,13 @@ async function duringRefusedDelete(during: () => Promise<void>): Promise<void> {
   );
   const refused = expect(deleting).rejects.toThrow('refused');
   await checking.promise;
-  await during();
-  gate.resolve();
-  await refused;
+  try {
+    await during();
+  } finally {
+    // A delete left running would hold repairs in every later case.
+    gate.resolve();
+    await refused;
+  }
 }
 
 describe('settings repair while a delete is under way (#6823)', () => {
@@ -161,7 +165,7 @@ describe('settings repair while a delete is under way (#6823)', () => {
     save(other, [keeper, null]);
     fs.writeFileSync(backupFile(other), good);
 
-    await duringRefusedDelete(() => initializeDurableProject(other));
+    await duringRefusedDelete(async () => { await readAgents(other); });
 
     await vi.waitFor(() => expect(saved(other)).toHaveLength(1), { timeout: 5_000 });
     expect(read(backupFile(other))).toBe(good);
