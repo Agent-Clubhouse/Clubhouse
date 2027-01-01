@@ -15,7 +15,7 @@ export type ButtonKind = 'primary' | 'ghost' | 'quiet' | 'danger' | 'danger-soli
 const KIND: Record<ButtonKind, string> = {
   primary: 'bg-ctp-accent border-ctp-accent text-ctp-on-accent enabled:hover:bg-ctp-accent/90',
   ghost: 'bg-transparent border-ctp-overlay1 text-ctp-text enabled:hover:bg-surface-0 enabled:hover:border-ctp-subtext0',
-  quiet: 'bg-surface-0 border-surface-1 text-ctp-text enabled:hover:border-ctp-overlay1',
+  quiet: 'bg-surface-0/40 border-ctp-overlay1 text-ctp-text enabled:hover:bg-surface-0 enabled:hover:border-ctp-subtext0',
   danger: 'bg-transparent border-ctp-error text-ctp-red enabled:hover:bg-surface-0',
   'danger-solid': 'bg-ctp-error border-ctp-error text-ctp-base enabled:hover:bg-ctp-error/90',
 };

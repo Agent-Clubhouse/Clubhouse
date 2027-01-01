@@ -34,8 +34,10 @@ export function ProviderMarker({ shape, hollow = false }: { shape: MarkerShape; 
 
 const LEFT = 62;
 const TOP = 16;
-const HEIGHT = 340;
-const BOTTOM = HEIGHT - 49;
+/** A narrow plot is taller, so that crowded marks still have room for their labels. */
+const plotHeight = (width: number) => (width < 600 ? 460 : 400);
+/** Below the plot area, for the cost ticks and the axis title. */
+const FOOT = 49;
 /** The viewBox width until the plot is measured, and the least it draws at. */
 const DEFAULT_WIDTH = 600;
 const MIN_WIDTH = 320;
@@ -66,48 +68,101 @@ interface LabelRequest extends Mark {
   reach?: number;
 }
 interface Box { left: number; top: number; right: number; bottom: number }
-interface PlacedLabel extends LabelRequest { box: Box; leader: boolean }
+interface PlacedLabel extends LabelRequest { box: Box; leader?: { from: Mark; to: Mark } }
 
 const overlaps = (a: Box, b: Box) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 const markBox = ({ x, y }: Mark): Box => ({ left: x - 7, top: y - 7, right: x + 7, bottom: y + 7 });
+const distanceTo = ({ x, y }: Mark, box: Box) => Math.hypot(Math.max(box.left - x, 0, x - box.right), Math.max(box.top - y, 0, y - box.bottom));
+
+/** Whether the straight line from `a` to `b` passes through the box. */
+function crossesBox(a: Mark, b: Mark, box: Box): boolean {
+  let enter = 0;
+  let leave = 1;
+  for (const [start, delta, min, max] of [[a.x, b.x - a.x, box.left, box.right], [a.y, b.y - a.y, box.top, box.bottom]]) {
+    if (delta === 0) {
+      if (start <= min || start >= max) return false;
+      continue;
+    }
+    const first = (min - start) / delta;
+    const second = (max - start) / delta;
+    enter = Math.max(enter, Math.min(first, second));
+    leave = Math.min(leave, Math.max(first, second));
+  }
+  return enter < leave;
+}
+
+const side = (a: Mark, b: Mark, c: Mark) => Math.sign((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+const crossesLine = (a: Mark, b: Mark, c: Mark, d: Mark) => side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
+
+function distanceToLine(point: Mark, a: Mark, b: Mark): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const along = clamp(((point.x - a.x) * dx + (point.y - a.y) * dy) / (dx * dx + dy * dy || 1), 0, 1);
+  return Math.hypot(point.x - a.x - along * dx, point.y - a.y - along * dy);
+}
+
+/** Places for a `w` by `h` label around a mark: square on above, below and beside it, then ever further out. */
+function candidates(x: number, y: number, w: number, h: number, reach: number): Array<{ box: Box; squareOn: boolean }> {
+  const at = (left: number, top: number) => ({ left, top, right: left + w, bottom: top + h });
+  // 12 clears the ring a selected or dominated mark draws around itself.
+  const square = [at(x - w / 2, y - 12 - h), at(x - w / 2, y + 12), at(x + 12, y - h / 2), at(x - 12 - w, y - h / 2)];
+  const further: Array<{ box: Box; cost: number }> = [];
+  for (let left = x - w - reach; left <= x + reach; left += 5) {
+    for (let top = y - h - reach; top <= y + reach; top += 5) {
+      const box = at(left, top);
+      const own = distanceTo({ x, y }, box);
+      // Of two as near, the one more nearly centred on the mark reads better.
+      if (own >= 8 && own <= reach) further.push({ box, cost: own + Math.abs(left + w / 2 - x) * 0.1 });
+    }
+  }
+  return [...square.map((box) => ({ box, squareOn: true })), ...further.sort((a, b) => a.cost - b.cost).map(({ box }) => ({ box, squareOn: false }))];
+}
 
 /**
- * Puts each label beside its mark, moving further out until it covers no mark
- * or other label. Earlier requests place first. One with no free place is left
- * out rather than drawn over another: its mark still names it on hover or focus.
+ * Puts each label where it reads as its own mark's: nearer that mark than any
+ * other, moving further out until it covers no mark, label or leader. Unless it
+ * sits squarely and clearly beside its mark, a leader joins them, and the leader
+ * may not pass through a mark, label or leader. Earlier requests place first.
+ * One with no such place is left out: its mark still names it on hover or focus.
  */
-function placeLabels(requests: readonly LabelRequest[], marks: readonly Mark[], width: number): PlacedLabel[] {
-  const taken = marks.map(markBox);
-  return requests.flatMap((request) => {
-    const { x, y, tiers, model, reach = 84 } = request;
+function placeLabels(requests: readonly LabelRequest[], marks: readonly Mark[], obstacles: readonly Box[], width: number, bottom: number): PlacedLabel[] {
+  const taken = [...marks.map(markBox), ...obstacles];
+  const placed: PlacedLabel[] = [];
+  for (const request of requests) {
+    const { x, y, tiers, model, reach = 120 } = request;
     const w = Math.max((tiers?.length ?? 0) * 6.6, model.length * 6) + 4;
     const h = tiers ? 25 : 13;
-    const centred = clamp(x - w / 2, LEFT, width - w - 2);
-    for (let gap = 0; gap <= reach; gap += 14) {
-      // 12 clears the ring a selected or dominated mark draws around itself.
-      const above = y - 12 - h - gap;
-      const below = y + 12 + gap;
-      const right = x + 12 + gap;
-      const left = x - 12 - gap - w;
-      const level = y - h / 2;
-      const places = [[centred, above], [centred, below], [right, level], [left, level], [x + 6, above], [x - 6 - w, above], [x + 6, below], [x - 6 - w, below]];
-      for (const [l, t] of places) {
-        const box = { left: l, top: t, right: l + w, bottom: t + h };
-        if (l < LEFT || box.right > width - 2 || t < 1 || box.bottom > BOTTOM - 2 || taken.some((other) => overlaps(box, other))) continue;
-        taken.push(box);
-        return [{ ...request, box, leader: gap > 0 }];
+    // Marks at the same place are this label's too.
+    const others = marks.filter((mark) => Math.hypot(mark.x - x, mark.y - y) > 1);
+    for (const { box, squareOn } of candidates(x, y, w, h, reach)) {
+      if (box.left < LEFT + 2 || box.right > width - 2 || box.top < 1 || box.bottom > bottom - 2 || taken.some((other) => overlaps(box, other))) continue;
+      const own = distanceTo({ x, y }, box);
+      const nearest = Math.min(Infinity, ...others.map((mark) => distanceTo(mark, box)));
+      if (nearest < own + 3) continue;
+      if (placed.some(({ leader }) => leader && crossesBox(leader.from, leader.to, box))) continue;
+      let leader: PlacedLabel['leader'];
+      if (!squareOn || nearest < own + 12) {
+        // Ending inside the label's edge keeps a leader off the y axis, which a mark can sit on.
+        const to = { x: clamp(x, box.left + 6, box.right - 6), y: clamp(y, box.top, box.bottom) };
+        const length = Math.hypot(to.x - x, to.y - y);
+        // Starts at the edge of the marker rather than over it.
+        const from = { x: x + (to.x - x) * Math.min(6 / length, 0.5), y: y + (to.y - y) * Math.min(6 / length, 0.5) };
+        if (others.some((mark) => distanceToLine(mark, from, to) < 6)
+          || placed.some((label) => crossesBox(from, to, label.box) || (label.leader && crossesLine(from, to, label.leader.from, label.leader.to)))) continue;
+        leader = { from, to };
       }
+      taken.push(box);
+      placed.push({ ...request, box, leader });
+      break;
     }
-    return [];
-  });
+  }
+  return placed;
 }
 
 const modelLabel = ({ canonicalModelId, effort }: { canonicalModelId: string; effort: string }) => `${canonicalModelId.replace(/^claude-/, '')} ${effort}`;
 
-const y = (pct: number) => BOTTOM - pct / 100 * (BOTTOM - TOP);
-
-function pointCoordinates(point: ParetoPoint, x: (cost: number) => number) {
+function pointCoordinates(point: ParetoPoint, x: (cost: number) => number, y: (pct: number) => number) {
   if (!point.match.plottable) return null;
   const { costUsdPerTask, successRatePct } = point.match.entry;
   return { x: x(costUsdPerTask), y: y(successRatePct) };
@@ -147,6 +202,9 @@ export function Plot({
   const landscapeControls = useRef(new Map<string, SVGGElement>());
   const { ref: measured, width } = useMeasuredWidth();
   const plotRight = width - 35;
+  const height = plotHeight(width);
+  const bottom = height - FOOT;
+  const y = (pct: number) => bottom - pct / 100 * (bottom - TOP);
   const seriesPoints = view.providers.map(({ points }) => points.filter(({ plottable }) => plottable));
   const points = seriesPoints.flat();
   const landscapeSeries = landscape.map((series) => series.points.filter(({ entry }) => isPlottableEntry(entry)));
@@ -210,27 +268,29 @@ export function Plot({
   };
   const previewed = new Set<string>(currentView ? view.providers.filter((series) => series.points.some(({ pending }) => pending)).map(({ provider }) => provider) : []);
 
-  // Difficulties that share a result share its label. What is selected places first, then the rest of the frontier.
+  // Difficulties that share a result share its label. Labels place in order of importance, so that a lesser one never
+  // crowds out the inspected point's or the active difficulty's: those two, the other selections, then the frontier.
   const used = view.providers.flatMap(({ coincidentGroups }, index) => seriesPoints[index].flatMap((point) => {
-    const coordinates = pointCoordinates(point, x);
+    const coordinates = pointCoordinates(point, x, y);
     const tiers = coincidentGroups.find((group) => group.tiers.includes(point.tier))?.tiers ?? [point.tier];
     if (!coordinates || !point.match.plottable || tiers[0] !== point.tier) return [];
     return [{
       ...coordinates, key: pointKey(point), entryKey: benchmarkEntryKey(point.match.entry), model: modelLabel(point.match.entry),
+      rank: inspected?.provider === point.provider && tiers.includes(inspected.tier) ? 0 : activeTier && tiers.includes(activeTier) ? 1 : 2,
       tiers: detailed ? tiers.map((level) => TIERS[level]).join(', ') : undefined,
     }];
-  }));
+  })).sort((a, b) => a.rank - b.rank);
   const labelled = new Set(used.map(({ entryKey }) => entryKey));
   const frontier = landscapePoints.flatMap(({ key, entry, standing }) => (standing === 'frontier' && isPlottableEntry(entry) && !labelled.has(key)
-    ? [{ key, x: x(entry.costUsdPerTask), y: y(entry.successRatePct), model: modelLabel(entry), reach: 14 }] : []));
+    ? [{ key, x: x(entry.costUsdPerTask), y: y(entry.successRatePct), model: modelLabel(entry), reach: 24 }] : []));
   const marks = [
     ...used,
-    // Keep clear of the ×N beside a shared mark.
-    ...(detailed ? [] : view.providers.flatMap(({ coincidentGroups }) => coincidentGroups.map((group) => (
-      { x: x(group.costUsdPerTask) + 16, y: y(group.successRatePct) - 12 })))),
     ...landscapePoints.flatMap(({ entry }) => (isPlottableEntry(entry) ? [{ x: x(entry.costUsdPerTask), y: y(entry.successRatePct) }] : [])),
   ];
-  const labels = placeLabels([...used, ...frontier], marks, width);
+  // Keep clear of the ×N beside a shared mark.
+  const counts = detailed ? [] : view.providers.flatMap(({ coincidentGroups }) => coincidentGroups.map((group) => (
+    markBox({ x: x(group.costUsdPerTask) + 16, y: y(group.successRatePct) - 12 }))));
+  const labels = placeLabels([...used, ...frontier], marks, counts, width, bottom);
 
   return (
     <div role="region" aria-label="Helper preset Pareto plot" className="rounded-md border border-surface-1 bg-surface-0/30 p-2">
@@ -240,7 +300,7 @@ export function Plot({
           : 'Each mark is a selected difficulty. Use Left and Right to move along a provider, Up and Down to change provider, Enter or Space to inspect, and Escape to dismiss.'}
       </p>
       <div ref={measured}>
-        <svg viewBox={`0 0 ${width} ${HEIGHT}`} className="block w-full h-auto select-none">
+        <svg viewBox={`0 0 ${width} ${height}`} className="block w-full h-auto select-none">
           <g aria-hidden="true" className={`${textRole.meta} text-ctp-subtext0`} fill="currentColor">
             {[0, 25, 50, 75, 100].map((pct) => (
               <g key={pct}>
@@ -250,12 +310,12 @@ export function Plot({
             ))}
             {ticks.map((tick) => (
               <g key={tick.x}>
-                <line x1={tick.x} y1={TOP} x2={tick.x} y2={BOTTOM + 4} stroke="currentColor" strokeOpacity={0.24} />
-                <text x={tick.x} y={BOTTOM + 19} textAnchor="middle">{formatAxisCost(tick.cost)}</text>
+                <line x1={tick.x} y1={TOP} x2={tick.x} y2={bottom + 4} stroke="currentColor" strokeOpacity={0.24} />
+                <text x={tick.x} y={bottom + 19} textAnchor="middle">{formatAxisCost(tick.cost)}</text>
               </g>
             ))}
-            <text x="14" y={(TOP + BOTTOM) / 2} textAnchor="middle" transform={`rotate(-90 14 ${(TOP + BOTTOM) / 2})`}>{metricLabel}</text>
-            <text x={(LEFT + plotRight) / 2} y={HEIGHT - 9} textAnchor="middle">Approximate USD / task ({logarithmic ? 'log' : 'linear'})</text>
+            <text x="14" y={(TOP + bottom) / 2} textAnchor="middle" transform={`rotate(-90 14 ${(TOP + bottom) / 2})`}>{metricLabel}</text>
+            <text x={(LEFT + plotRight) / 2} y={height - 9} textAnchor="middle">Approximate USD / task ({logarithmic ? 'log' : 'linear'})</text>
           </g>
           {landscape.map(({ provider, frontier }) => frontier.length > 1 && (
             <polyline
@@ -301,14 +361,14 @@ export function Plot({
             <g key={provider} data-testid="helper-pareto-current-path" data-provider={provider} aria-hidden="true" pointerEvents="none"
               className={providerStyle(provider).color} opacity="0.6">
               {segments.map(({ from, to }) => {
-                const start = pointCoordinates(from, x);
-                const end = pointCoordinates(to, x);
+                const start = pointCoordinates(from, x, y);
+                const end = pointCoordinates(to, x, y);
                 return start && end && (
                   <line key={to.tier} x1={start.x} y1={start.y} x2={end.x} y2={end.y} stroke="currentColor" strokeWidth="1.8" strokeDasharray="1 4" strokeLinecap="round" />
                 );
               })}
               {current.map((point) => {
-                const coordinates = pointCoordinates(point, x);
+                const coordinates = pointCoordinates(point, x, y);
                 return coordinates && (
                   <g key={point.tier} transform={`translate(${coordinates.x} ${coordinates.y})`}><ProviderMarker shape={providerStyle(provider).shape} hollow /></g>
                 );
@@ -316,8 +376,8 @@ export function Plot({
             </g>
           ))}
           {view.providers.flatMap(({ provider, segments }) => segments.map(({ from, to, regression, regressionReason }) => {
-            const start = pointCoordinates(from, x);
-            const end = pointCoordinates(to, x);
+            const start = pointCoordinates(from, x, y);
+            const end = pointCoordinates(to, x, y);
             if (!start || !end) return null;
             return (
               <line
@@ -335,7 +395,7 @@ export function Plot({
             const style = providerStyle(provider);
             return seriesPoints[providerIndex].map((point) => {
               const key = pointKey(point);
-              const coordinates = pointCoordinates(point, x);
+              const coordinates = pointCoordinates(point, x, y);
               if (!coordinates || !point.match.plottable) return null;
               const { costUsdPerTask, successRatePct } = point.match.entry;
               const coincident = coincidentGroups.find((group) => group.costUsdPerTask === costUsdPerTask && group.successRatePct === successRatePct);

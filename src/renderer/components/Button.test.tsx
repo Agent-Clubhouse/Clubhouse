@@ -17,7 +17,7 @@ describe('Button', () => {
   it.each([
     ['primary', 'bg-ctp-accent', 'text-ctp-on-accent'],
     ['ghost', 'border-ctp-overlay1', 'text-ctp-text'],
-    ['quiet', 'bg-surface-0', 'border-surface-1'],
+    ['quiet', 'bg-surface-0/40', 'border-ctp-overlay1'],
     ['danger', 'border-ctp-error', 'text-ctp-red'],
     ['danger-solid', 'bg-ctp-error', 'text-ctp-base'],
   ] as const)('styles the %s kind', (kind, a, b) => {
