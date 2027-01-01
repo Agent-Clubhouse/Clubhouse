@@ -107,7 +107,7 @@ export interface ChatSpawnParams extends ExecutionPolicy {
   unattended?: boolean;
   /** Main-only; a refusal fails this launch, never another driver or CLI fallback. */
   beforeCreate?: (runtime?: AgentRuntime) => void;
-  /** Main-only Restart queue installation before a candidate driver opens. */
+  /** Main-only Restart queue and resume installation, before the candidate runtime starts opening. */
   prepareRestartCandidate?: (runtime: AgentRuntime) => Promise<void>;
   /** Main-only authority for the initial mission, distinct from process creation. */
   beforeInput?: () => void;
@@ -891,7 +891,6 @@ async function runChatStart(
       startSession: async (resumeId, startSignal, assertAuthorized) => {
         if (guardPending && (params.beforeCreate || params.prepareRestartCandidate)) {
           try {
-            await params.prepareRestartCandidate?.(runtime);
             params.beforeCreate?.(runtime);
             if (getAgentRuntime(params.agentId) !== runtime) throw new Error('The chat runtime changed before process creation.');
           } catch (error) {
@@ -993,9 +992,19 @@ async function runChatStart(
     setAgentIdleSleep(params.agentId, durableConfig?.idleSleep);
     stopIdleWatch = onAgentIdleSleepChange(params.agentId, () => runtime.idleTimeoutChanged());
     try {
-      await outsideRemoteManagementCall(() => saved
-        ? runtime.start(params.mission, params.missionRouted, saved)
-        : runtime.start(params.mission, params.missionRouted));
+      await outsideRemoteManagementCall(async () => {
+        // Before runtime.start(): the runtime takes held input and resume facts only while nothing is opening.
+        // beforeCreate still checks authority right before the process is created.
+        if (params.prepareRestartCandidate) {
+          const stopped = () => signal.aborted || runtime.wasStopped;
+          try { await params.prepareRestartCandidate(runtime); }
+          catch (error) { guardFailed = !stopped(); throw error; }
+          if (stopped()) throw new ChatStartCancelledError();
+        }
+        await (saved
+          ? runtime.start(params.mission, params.missionRouted, saved)
+          : runtime.start(params.mission, params.missionRouted));
+      });
       if (saved && (signal.aborted || runtime.wasStopped)) throw new ChatStartCancelledError();
       try { params.observeStarted?.(runtime); }
       catch { /* telemetry-exempt: read-only display observations never affect runtime lifecycle. */ }
