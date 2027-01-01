@@ -50,6 +50,34 @@ function makeGroupProjectView(id: string, groupProjectId: string, x = 300, y = 0
   };
 }
 
+interface WireFixture {
+  views: CanvasView[];
+  bindings: McpBindingEntry[];
+}
+
+function makeBrowserWire(): WireFixture {
+  return {
+    views: [makeAgentView('a1', 'agent-1', 0, 0), makePluginView('b1', 400, 0)],
+    bindings: [{ agentId: 'agent-1', targetId: 'b1', targetKind: 'browser', label: 'Browser' }],
+  };
+}
+
+function makeAgentPairWire(direction: 'one-way' | 'two-way'): WireFixture {
+  const forward: McpBindingEntry = { agentId: 'agent-1', targetId: 'agent-2', targetKind: 'agent', label: 'Agent 2' };
+  const reverse: McpBindingEntry = { agentId: 'agent-2', targetId: 'agent-1', targetKind: 'agent', label: 'Agent 1' };
+  return {
+    views: [makeAgentView('a1', 'agent-1', 0, 0), makeAgentView('a2', 'agent-2', 400, 0)],
+    bindings: direction === 'two-way' ? [forward, reverse] : [forward],
+  };
+}
+
+function makeGroupProjectWire(): WireFixture {
+  return {
+    views: [makeAgentView('a1', 'agent-1', 0, 0), makeGroupProjectView('gp-view-1', 'gp_abc123', 400, 0)],
+    bindings: [{ agentId: 'agent-1', targetId: 'gp_abc123', targetKind: 'group-project', label: 'My Project' }],
+  };
+}
+
 describe('WireOverlay', () => {
   it('resolves off-board bindings once and only updates geometry during a drag', () => {
     const views = [makeAgentView('first', 'a0'), makeAgentView('second', 'a1', 400)];
@@ -130,13 +158,7 @@ describe('WireOverlay', () => {
   });
 
   it('renders a wire path for a valid binding', () => {
-    const views: CanvasView[] = [
-      makeAgentView('a1', 'agent-1', 0, 0),
-      makePluginView('b1', 400, 0),
-    ];
-    const bindings: McpBindingEntry[] = [
-      { agentId: 'agent-1', targetId: 'b1', targetKind: 'browser', label: 'Browser' },
-    ];
+    const { views, bindings } = makeBrowserWire();
 
     const { container } = render(
       <WireOverlay views={views} bindings={bindings} />,
@@ -178,13 +200,7 @@ describe('WireOverlay', () => {
   });
 
   it('calls onWireClick when hitbox is clicked', () => {
-    const views: CanvasView[] = [
-      makeAgentView('a1', 'agent-1', 0, 0),
-      makePluginView('b1', 400, 0),
-    ];
-    const bindings: McpBindingEntry[] = [
-      { agentId: 'agent-1', targetId: 'b1', targetKind: 'browser', label: 'Browser' },
-    ];
+    const { views, bindings } = makeBrowserWire();
     const onClick = vi.fn();
 
     const { container } = render(
@@ -201,13 +217,7 @@ describe('WireOverlay', () => {
   });
 
   it('renders arrowhead markers in defs', () => {
-    const views: CanvasView[] = [
-      makeAgentView('a1', 'agent-1', 0, 0),
-      makePluginView('b1', 400, 0),
-    ];
-    const bindings: McpBindingEntry[] = [
-      { agentId: 'agent-1', targetId: 'b1', targetKind: 'browser', label: 'Browser' },
-    ];
+    const { views, bindings } = makeBrowserWire();
 
     const { container } = render(
       <WireOverlay views={views} bindings={bindings} />,
@@ -219,13 +229,7 @@ describe('WireOverlay', () => {
   });
 
   it('applies forward arrowhead to unidirectional wire', () => {
-    const views: CanvasView[] = [
-      makeAgentView('a1', 'agent-1', 0, 0),
-      makePluginView('b1', 400, 0),
-    ];
-    const bindings: McpBindingEntry[] = [
-      { agentId: 'agent-1', targetId: 'b1', targetKind: 'browser', label: 'Browser' },
-    ];
+    const { views, bindings } = makeBrowserWire();
 
     const { container } = render(
       <WireOverlay views={views} bindings={bindings} />,
@@ -237,14 +241,7 @@ describe('WireOverlay', () => {
   });
 
   it('applies both arrowheads for bidirectional agent-to-agent wire', () => {
-    const views: CanvasView[] = [
-      makeAgentView('a1', 'agent-1', 0, 0),
-      makeAgentView('a2', 'agent-2', 400, 0),
-    ];
-    const bindings: McpBindingEntry[] = [
-      { agentId: 'agent-1', targetId: 'agent-2', targetKind: 'agent', label: 'Agent 2' },
-      { agentId: 'agent-2', targetId: 'agent-1', targetKind: 'agent', label: 'Agent 1' },
-    ];
+    const { views, bindings } = makeAgentPairWire('two-way');
 
     const { container } = render(
       <WireOverlay views={views} bindings={bindings} />,
@@ -260,13 +257,7 @@ describe('WireOverlay', () => {
   });
 
   it('uses viewPositions overrides for wire path computation', () => {
-    const views: CanvasView[] = [
-      makeAgentView('a1', 'agent-1', 0, 0),
-      makePluginView('b1', 400, 0),
-    ];
-    const bindings: McpBindingEntry[] = [
-      { agentId: 'agent-1', targetId: 'b1', targetKind: 'browser', label: 'Browser' },
-    ];
+    const { views, bindings } = makeBrowserWire();
 
     // Render without overrides
     const { container: c1 } = render(
@@ -286,13 +277,7 @@ describe('WireOverlay', () => {
   });
 
   it('renders flow dots for each wire', () => {
-    const views: CanvasView[] = [
-      makeAgentView('a1', 'agent-1', 0, 0),
-      makePluginView('b1', 400, 0),
-    ];
-    const bindings: McpBindingEntry[] = [
-      { agentId: 'agent-1', targetId: 'b1', targetKind: 'browser', label: 'Browser' },
-    ];
+    const { views, bindings } = makeBrowserWire();
 
     const { container } = render(
       <WireOverlay views={views} bindings={bindings} />,
@@ -304,13 +289,7 @@ describe('WireOverlay', () => {
   });
 
   it('renders wire path def in SVG defs', () => {
-    const views: CanvasView[] = [
-      makeAgentView('a1', 'agent-1', 0, 0),
-      makePluginView('b1', 400, 0),
-    ];
-    const bindings: McpBindingEntry[] = [
-      { agentId: 'agent-1', targetId: 'b1', targetKind: 'browser', label: 'Browser' },
-    ];
+    const { views, bindings } = makeBrowserWire();
 
     const { container } = render(
       <WireOverlay views={views} bindings={bindings} />,
@@ -320,13 +299,7 @@ describe('WireOverlay', () => {
   });
 
   it('renders a wire to a group-project plugin view', () => {
-    const views: CanvasView[] = [
-      makeAgentView('a1', 'agent-1', 0, 0),
-      makeGroupProjectView('gp-view-1', 'gp_abc123', 400, 0),
-    ];
-    const bindings: McpBindingEntry[] = [
-      { agentId: 'agent-1', targetId: 'gp_abc123', targetKind: 'group-project', label: 'My Project' },
-    ];
+    const { views, bindings } = makeGroupProjectWire();
 
     const { container } = render(
       <WireOverlay views={views} bindings={bindings} />,
@@ -341,13 +314,7 @@ describe('WireOverlay', () => {
   });
 
   it('renders flow dots for group-project wire', () => {
-    const views: CanvasView[] = [
-      makeAgentView('a1', 'agent-1', 0, 0),
-      makeGroupProjectView('gp-view-1', 'gp_abc123', 400, 0),
-    ];
-    const bindings: McpBindingEntry[] = [
-      { agentId: 'agent-1', targetId: 'gp_abc123', targetKind: 'group-project', label: 'My Project' },
-    ];
+    const { views, bindings } = makeGroupProjectWire();
 
     const { container } = render(
       <WireOverlay views={views} bindings={bindings} />,
@@ -374,14 +341,7 @@ describe('WireOverlay', () => {
   });
 
   it('sets data-bidir attribute on bidirectional wire group', () => {
-    const views: CanvasView[] = [
-      makeAgentView('a1', 'agent-1', 0, 0),
-      makeAgentView('a2', 'agent-2', 400, 0),
-    ];
-    const bindings: McpBindingEntry[] = [
-      { agentId: 'agent-1', targetId: 'agent-2', targetKind: 'agent', label: 'Agent 2' },
-      { agentId: 'agent-2', targetId: 'agent-1', targetKind: 'agent', label: 'Agent 1' },
-    ];
+    const { views, bindings } = makeAgentPairWire('two-way');
 
     const { container } = render(
       <WireOverlay views={views} bindings={bindings} />,
@@ -392,13 +352,7 @@ describe('WireOverlay', () => {
   });
 
   it('dims wire when source agent is sleeping', () => {
-    const views: CanvasView[] = [
-      makeAgentView('a1', 'agent-1', 0, 0),
-      makePluginView('b1', 400, 0),
-    ];
-    const bindings: McpBindingEntry[] = [
-      { agentId: 'agent-1', targetId: 'b1', targetKind: 'browser', label: 'Browser' },
-    ];
+    const { views, bindings } = makeBrowserWire();
 
     const { container } = render(
       <WireOverlay views={views} bindings={bindings} sleepingAgentIds={new Set(['agent-1'])} />,
@@ -411,13 +365,7 @@ describe('WireOverlay', () => {
   });
 
   it('dims wire when target agent is sleeping', () => {
-    const views: CanvasView[] = [
-      makeAgentView('a1', 'agent-1', 0, 0),
-      makeAgentView('a2', 'agent-2', 400, 0),
-    ];
-    const bindings: McpBindingEntry[] = [
-      { agentId: 'agent-1', targetId: 'agent-2', targetKind: 'agent', label: 'Agent 2' },
-    ];
+    const { views, bindings } = makeAgentPairWire('one-way');
 
     const { container } = render(
       <WireOverlay views={views} bindings={bindings} sleepingAgentIds={new Set(['agent-2'])} />,
@@ -428,13 +376,7 @@ describe('WireOverlay', () => {
   });
 
   it('does not dim wire when neither endpoint is sleeping', () => {
-    const views: CanvasView[] = [
-      makeAgentView('a1', 'agent-1', 0, 0),
-      makePluginView('b1', 400, 0),
-    ];
-    const bindings: McpBindingEntry[] = [
-      { agentId: 'agent-1', targetId: 'b1', targetKind: 'browser', label: 'Browser' },
-    ];
+    const { views, bindings } = makeBrowserWire();
 
     const { container } = render(
       <WireOverlay views={views} bindings={bindings} sleepingAgentIds={new Set(['agent-other'])} />,
@@ -498,13 +440,7 @@ describe('WireOverlay', () => {
   });
 
   it('does not set explicit zIndex on SVG container so DOM order determines stacking', () => {
-    const views: CanvasView[] = [
-      makeAgentView('a1', 'agent-1', 0, 0),
-      makePluginView('b1', 400, 0),
-    ];
-    const bindings: McpBindingEntry[] = [
-      { agentId: 'agent-1', targetId: 'b1', targetKind: 'browser', label: 'Browser' },
-    ];
+    const { views, bindings } = makeBrowserWire();
 
     const { container } = render(
       <WireOverlay views={views} bindings={bindings} />,
@@ -517,13 +453,7 @@ describe('WireOverlay', () => {
   });
 
   it('forceBidirectional renders unidirectional agent wire as bidirectional', () => {
-    const views: CanvasView[] = [
-      makeAgentView('a1', 'agent-1', 0, 0),
-      makeAgentView('a2', 'agent-2', 400, 0),
-    ];
-    const bindings: McpBindingEntry[] = [
-      { agentId: 'agent-1', targetId: 'agent-2', targetKind: 'agent', label: 'Agent 2' },
-    ];
+    const { views, bindings } = makeAgentPairWire('one-way');
 
     const { container } = render(
       <WireOverlay views={views} bindings={bindings} forceBidirectional />,
@@ -539,13 +469,7 @@ describe('WireOverlay', () => {
   });
 
   it('forceBidirectional does not affect non-agent wires', () => {
-    const views: CanvasView[] = [
-      makeAgentView('a1', 'agent-1', 0, 0),
-      makePluginView('b1', 400, 0),
-    ];
-    const bindings: McpBindingEntry[] = [
-      { agentId: 'agent-1', targetId: 'b1', targetKind: 'browser', label: 'Browser' },
-    ];
+    const { views, bindings } = makeBrowserWire();
 
     const { container } = render(
       <WireOverlay views={views} bindings={bindings} forceBidirectional />,
@@ -556,14 +480,7 @@ describe('WireOverlay', () => {
   });
 
   it('forceBidirectional deduplicates already-bidirectional agent wires', () => {
-    const views: CanvasView[] = [
-      makeAgentView('a1', 'agent-1', 0, 0),
-      makeAgentView('a2', 'agent-2', 400, 0),
-    ];
-    const bindings: McpBindingEntry[] = [
-      { agentId: 'agent-1', targetId: 'agent-2', targetKind: 'agent', label: 'Agent 2' },
-      { agentId: 'agent-2', targetId: 'agent-1', targetKind: 'agent', label: 'Agent 1' },
-    ];
+    const { views, bindings } = makeAgentPairWire('two-way');
 
     const { container } = render(
       <WireOverlay views={views} bindings={bindings} forceBidirectional />,
@@ -575,13 +492,7 @@ describe('WireOverlay', () => {
   });
 
   it('turning forceBidirectional off reverts wires to unidirectional', () => {
-    const views: CanvasView[] = [
-      makeAgentView('a1', 'agent-1', 0, 0),
-      makeAgentView('a2', 'agent-2', 400, 0),
-    ];
-    const bindings: McpBindingEntry[] = [
-      { agentId: 'agent-1', targetId: 'agent-2', targetKind: 'agent', label: 'Agent 2' },
-    ];
+    const { views, bindings } = makeAgentPairWire('one-way');
 
     // First render with forceBidirectional on
     const { container, rerender } = render(
@@ -664,13 +575,7 @@ describe('WireOverlay', () => {
   });
 
   it('does not dim wire when sleepingAgentIds is not provided', () => {
-    const views: CanvasView[] = [
-      makeAgentView('a1', 'agent-1', 0, 0),
-      makePluginView('b1', 400, 0),
-    ];
-    const bindings: McpBindingEntry[] = [
-      { agentId: 'agent-1', targetId: 'b1', targetKind: 'browser', label: 'Browser' },
-    ];
+    const { views, bindings } = makeBrowserWire();
 
     const { container } = render(
       <WireOverlay views={views} bindings={bindings} />,
