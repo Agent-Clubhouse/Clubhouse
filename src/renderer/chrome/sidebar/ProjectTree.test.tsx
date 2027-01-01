@@ -449,6 +449,27 @@ describe('ProjectTree sort modes and inactive projects (#2116)', () => {
     expect(shownProjects()).toEqual(['c', 'a', 'b']);
   });
 
+  it('holds the Recent order while keyboard focus is in the tree, but not after a mouse press', () => {
+    useChromeStore.setState({ projectSort: 'recent', collapsedProjectIds: ['a', 'b'] });
+    const props = setup({ projects: [project('a'), project('b')] });
+    const tree = screen.getByTestId('project-tree');
+    const rerender = (projects: ProjectTreeProps['projects']) =>
+      render(<ProjectTree {...props} projects={projects} />, { container: tree.closest('section')!.parentElement! });
+
+    // Focus arrives (Tab) with no key pressed inside the tree yet.
+    act(() => key('project:a').focus());
+    rerender([project('b'), project('a')]);
+    expect(shownProjects()).toEqual(['a', 'b']);
+    act(() => key('project:a').blur());
+    expect(shownProjects()).toEqual(['b', 'a']);
+
+    fireEvent.pointerDown(tree);
+    act(() => key('project:a').focus());
+    fireEvent.pointerUp(tree);
+    rerender([project('a'), project('b')]);
+    expect(shownProjects()).toEqual(['a', 'b']);
+  });
+
   it('does not hold the order in manual mode, so a reorder shows at once', () => {
     const props = setup({ projects: [project('a'), project('b')] });
     fireEvent.pointerEnter(screen.getByTestId('project-tree'));

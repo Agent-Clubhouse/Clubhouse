@@ -110,7 +110,7 @@ describe('Antigravity chat, registered, against the fake agy', () => {
     expect(result).not.toBe('terminal');
     expect(facts.failure).toContain(ANTIGRAVITY_LOGIN_HINT);
     expect(pipeline.restoreForAgent).toHaveBeenCalledWith('agent-e2e');
-  }, 30_000);
+  }, 30_000); // starts the real Antigravity ACP driver over a real stdio child (the fake agy, a .cmd shim on Windows)
 
   it('a start that fails the bridge identity fence fails explicitly too', async () => {
     mcpConfig.fence = { ok: false, reason: 'timeout' };
@@ -118,12 +118,12 @@ describe('Antigravity chat, registered, against the fake agy', () => {
     const facts: ChatStartFacts = { attempts: [] };
     expect(await tryStartChatAgent(params, provider, undefined, null, undefined, facts)).toBe('failed');
     expect(facts.failure).toMatch(/did not authenticate/);
-  }, 30_000);
+  }, 30_000); // starts the real Antigravity ACP driver over a real stdio child (the fake agy, a .cmd shim on Windows)
 
   it('a good start opens chat on the registered driver with no saved preference', async () => {
     const { fake, provider, params } = await setup({});
     expect(await tryStartChatAgent(params, provider, undefined, null)).toBe('chat');
     const report = await fake.waitForReport((r) => (r.acp?.received ?? []).some((m: { method: string }) => m.method === 'session/new'), 'acp', 15_000);
     expect(report.acp?.received.some((m: { method: string }) => m.method === 'session/new')).toBe(true);
-  }, 30_000);
+  }, 30_000); // a real stdio child start, then up to 15 s waiting for the fake agy report to show session/new
 });

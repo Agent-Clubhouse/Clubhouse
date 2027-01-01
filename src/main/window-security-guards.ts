@@ -21,6 +21,7 @@ function parse(url: string): URL | null {
   try {
     return new URL(url);
   } catch {
+    // telemetry-exempt: fail closed; an unparseable URL is refused by the caller.
     return null;
   }
 }

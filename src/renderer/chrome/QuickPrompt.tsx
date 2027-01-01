@@ -194,6 +194,9 @@ function QuickPromptPanel() {
                 data-testid="quick-prompt-access"
                 className={selectClass}
               />
+              <p className="basis-full text-xs leading-normal text-ctp-subtext0" data-testid="quick-prompt-isolation">
+                <span className="text-ctp-text">Isolate MCPs: Off.</span> This agent uses the CLI’s own MCP servers and personal connectors. To isolate one, use New agent and pick a template.
+              </p>
             </div>
           )}
           {error && <p id={errorId} role="alert" className="px-3 py-2 text-xs text-ctp-red border-t border-surface-0">{error}</p>}

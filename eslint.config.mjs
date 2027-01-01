@@ -334,6 +334,9 @@ export default tseslint.config(
       'src/main/services/scribe/**/*.ts',
       'src/main/services/voice/**/*.ts',
       'src/main/util/**/*.ts',
+      // Top-level main files only (single `*`): not src/main/telemetry or the rest of src/main/services.
+      'src/main/*.ts',
+      'src/preload/**/*.ts',
       'src/shared/**/*.ts',
     ],
     // src/shared/telemetry is the pipeline itself, like src/main/telemetry.

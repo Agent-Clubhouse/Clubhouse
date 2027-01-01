@@ -66,7 +66,7 @@ export function installOsSessionEndFlush(): void {
     try {
       powerMonitor.on('shutdown', () => onOsSessionEnd('shutdown'));
     } catch {
-      // Not available on this platform.
+      // telemetry-exempt: powerMonitor shutdown is not available on this platform.
     }
   });
 }

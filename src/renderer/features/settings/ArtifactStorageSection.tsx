@@ -9,6 +9,17 @@ import { useProjectStore } from '../../stores/projectStore';
 import { Button } from '../../components/Button';
 import { SettingsPage, SettingsSection, settingsMeasure } from './SettingsLayout';
 
+/** A saved size as a person reads it; exact byte counts don't help decide what to remove. */
+export function storedSize(bytes: number): string {
+  if (bytes <= 0) return 'None';
+  if (bytes < 1024) return 'Under 1 KB';
+  const units = ['KB', 'MB', 'GB'];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1023.5 && unit < units.length - 1) { value /= 1024; unit += 1; }
+  return `${value < 10 ? Number(value.toFixed(1)) : Math.round(value)} ${units[unit]}`;
+}
+
 export function ArtifactStorageSettingsView() {
   return (
     <SettingsPage title="Artifact storage" description="What artifacts have saved on this computer.">
@@ -44,7 +55,7 @@ export function ArtifactStorageSection() {
     }, () => 'Unable to update artifact storage. Refresh and try again.');
   };
   return <SettingsSection title="Stored artifacts">
-    <div className={`${textRole.caption} ${settingsMeasure} space-y-1`}>
+    <div className={`${textRole.control} ${settingsMeasure} space-y-1 rounded-md border border-surface-1 bg-surface-0/40 px-3 py-2`}>
       <p><strong>Clear data</strong> closes open views and removes saved data, comments and unsent drafts. Published versions stay.</p>
       <p><strong>Delete snapshots</strong> does that and also removes every published version. Neither can be undone.</p>
     </div>
@@ -53,14 +64,22 @@ export function ArtifactStorageSection() {
     <ul>{rows.map(row => <li key={row.artifactId} className={`py-3 border-b border-surface-0 ${textRole.compact}`}>
       <p className={textRole.body}>{titleOf(row.artifactId)}</p>
       <p className={textRole.help}>{ownerOf(row)}</p>
-      <p>Data: {row.dataBytes} bytes · Snapshots: {row.snapshotBytes} bytes · Comments: {row.commentBytes} bytes{row.draftBytes !== undefined && <> · Drafts: {row.draftBytes} bytes</>}</p>
+      <dl className="my-1.5 flex flex-wrap gap-x-5 gap-y-1" data-testid="artifact-sizes">
+        {([['Saved data', row.dataBytes], ['Published versions', row.snapshotBytes], ['Comments', row.commentBytes], ['Drafts', row.draftBytes]] as const)
+          .map(([label, bytes]) => bytes !== undefined && (
+            <div key={label} className="flex items-baseline gap-1.5">
+              <dt className="text-ctp-subtext0">{label}</dt>
+              <dd className={`${textRole.emphasis} text-ctp-text`}>{storedSize(bytes)}</dd>
+            </div>
+          ))}
+      </dl>
       <details className={textRole.help}>
         <summary>Details</summary>
         <p className="font-mono break-all">Artifact {row.artifactId} · Agent {row.agentId} · Project {row.projectId}</p>
       </details>
-      <div className="flex flex-wrap items-center gap-1.5 mt-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 mt-2.5">
         <Button disabled={busy} onClick={() => setPending({ id: row.artifactId, snapshots: false })}>Clear data</Button>
-        <Button kind="danger" className="ml-3" disabled={busy} onClick={() => setPending({ id: row.artifactId, snapshots: true })}>Delete snapshots</Button>
+        <Button kind="danger" disabled={busy} onClick={() => setPending({ id: row.artifactId, snapshots: true })}>Delete snapshots</Button>
       </div>
     </li>)}</ul>
     {pending && <div role="dialog" aria-label="Confirm artifact storage removal" className={`mt-3 p-3 border border-surface-1 rounded-md ${textRole.body}`}>
