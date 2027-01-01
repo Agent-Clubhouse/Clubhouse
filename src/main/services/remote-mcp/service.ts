@@ -237,8 +237,7 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
     if (stopped || !connected(entry)) return;
     const connection = connectionOf(entry);
     try {
-      // Kept in a plain file and shown to the agent, so no token may be in them either.
-      const tools = connection.redact.data(await connection.client.listTools()) as RemoteMcpEntry['tools'];
+      const tools = await connection.client.listTools(connection.redact);
       // Another server's tools by now, or nobody's.
       if (digestOf(tools) !== digestOf(entry.tools)) await store.put(agentId, id, (current) => current && (isCurrent(agentId, id, connection) ? { ...current, tools } : current));
       if (!isCurrent(agentId, id, connection)) return;
@@ -512,8 +511,9 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
           await tokens(key, async () => {
             stillWanted();
             const previous = await secrets.read(agentId, id);
+            // A write that fails leaves the last one as it was, so there is nothing to undo.
+            await secrets.write(agentId, id, secret);
             try {
-              await secrets.write(agentId, id, secret);
               // Cancelled while it was written.
               stillWanted();
               // Reconnecting: the last sign-in's connection ends before this one is saved.

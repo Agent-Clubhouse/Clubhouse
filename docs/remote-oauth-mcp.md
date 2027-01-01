@@ -58,7 +58,7 @@ For a tool, the field is read from `structuredContent`, or from the first text w
 
 **Storage.** Tokens are encrypted with the operating system's keychain, in one file per agent and server. If the keychain isn't available, nothing is saved and the sign-in doesn't start. That includes Linux without a keyring. Tokens stay in the app's main process. They are never written to a CLI's configuration or environment, or shown in the window. If the service repeats a token in an answer, a tool's description or its news, it is removed before the agent sees it. That includes a token renewed while the call was open.
 
-Changing the address, disconnecting or removing the server stops every request still open to it. A sign-in cancelled before it is saved is not kept, and the service is asked to end it. A request made for an earlier address or sign-in is never given a newer token.
+Changing the address, disconnecting or removing the server stops every request still open to it. A sign-in cancelled before it is saved is not kept, and the service is asked to end it. If a new sign-in can't be saved when you reconnect, the one you had stays in place. A request made for an earlier address or sign-in is never given a newer token.
 
 **Isolate MCPs.** The tools come through the Clubhouse bridge, which stays on when [Isolate MCPs](managed-agents.md#isolate-mcps) is on. Each request is checked against the running agent's own key, so one agent can't list or call another's tools. The Dispatcher and its chat count as one agent here.
 

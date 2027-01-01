@@ -15,7 +15,7 @@ import { startMockService, type MockService, type MockServiceOptions } from './_
 import { createRemoteHttp, type RemoteHttp } from './http';
 import { createSecretStore, type RemoteMcpSecretStore } from './secrets';
 import { createRemoteMcpService, type RemoteMcpService, type WakeRequest } from './service';
-import { createRemoteMcpStore } from './store';
+import { createRemoteMcpStore, type RemoteMcpEntry } from './store';
 
 const IDLE = 10 * 60_000;
 const BURST = 30_000;
@@ -68,6 +68,7 @@ async function connect(change: Partial<RemoteMcpServerInput> = {}): Promise<stri
 }
 
 const signIns = (): string[] => (fs.existsSync(path.join(folder, 'sign-ins')) ? fs.readdirSync(path.join(folder, 'sign-ins')) : []);
+const onDisk = (): string => fs.readFileSync(path.join(folder, 'servers.json'), 'utf8');
 /** Nothing listens any more at the address the browser was to come back to. */
 const expectListenerClosed = async (page = opened.at(-1)!): Promise<void> => { await expect(fetch(new URL(page).searchParams.get('redirect_uri')!)).rejects.toThrow(); };
 
@@ -139,6 +140,28 @@ describe('a sign-in that is stopped part of the way', () => {
     expect((await signingIn).status).toBe('connected');
     await until(() => expect(mock.revoked).toHaveLength(2));
     // Only the new one was ended: the old one still works, without being renewed.
+    expect((await call('list_unread')).isError).toBeUndefined();
+    expect(mock.state.grants).toBe(2);
+  });
+
+  it('leaves the sign-in there was alone when the new one can’t be written', async () => {
+    await setUp();
+    const id = await connect();
+    const own = secrets;
+    const before = await own.read('agent-1', id);
+    const removed = vi.fn(own.remove);
+    // The disk or the keychain fails, and would fail again for a second write.
+    const write = vi.fn(async () => { throw new Error('disk'); });
+    secrets = { ...own, write, remove: removed };
+    const after = await service.signIn('agent-1', id);
+    expect(after).toMatchObject({ status: 'connected', signingIn: false });
+    expect(after.problem).toBeDefined();
+    expect(await own.read('agent-1', id)).toEqual(before);
+    expect(removed).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledTimes(1);
+    // Only the new one was ended at the service: the old one still works, without being renewed.
+    await until(() => expect(mock.revoked).toHaveLength(2));
+    expect(mock.revoked).not.toContain(before?.tokens.accessToken);
     expect((await call('list_unread')).isError).toBeUndefined();
     expect(mock.state.grants).toBe(2);
   });
@@ -349,7 +372,41 @@ describe('a token the service repeats', () => {
     mock.state.describe = (bearer) => `for ${bearer}`;
     await connect();
     expect(JSON.stringify(service.toolSource.list('agent-1'))).toContain('for [hidden]');
-    expect(JSON.stringify(service.toolSource.list('agent-1')) + fs.readFileSync(path.join(folder, 'servers.json'), 'utf8')).not.toMatch(/access-/);
+    expect(JSON.stringify(service.toolSource.list('agent-1')) + onDisk()).not.toMatch(/access-/);
+  });
+
+  it('leaves no part of itself where a long description is cut', async () => {
+    await setUp();
+    // The cut at 2000 falls inside the token.
+    mock.state.describe = (bearer) => `${'x'.repeat(1980)}${bearer} and more`;
+    await connect();
+    const listed = JSON.stringify(service.toolSource.list('agent-1'));
+    for (const text of [listed, onDisk()]) {
+      expect(text).toContain(`${'x'.repeat(1980)}[hidden]`);
+      expect(text).not.toMatch(/access-/);
+    }
+  });
+
+  // `name` is too short to be hidden anywhere. The others are hidden in what the service wrote.
+  it.each([
+    ...['inputSchema', 'description', 'readOnly', 'destructive'].map((secret) => [secret, '[hidden]']), ['name', 'name'],
+  ].flatMap(([secret, shown]) => (['client_secret', 'refresh_token'] as const).map((field) => [secret, field, shown] as const)))('equal to %s (a %s) changes no field of ours', async (secret, field, shown) => {
+    await setUp();
+    const address = field === 'client_secret' ? '/oauth/register' : '/oauth/token';
+    http = async (request) => {
+      const response = await real(request);
+      return new URL(request.url).pathname === address ? { ...response, body: JSON.stringify({ ...JSON.parse(response.body) as object, [field]: secret }) } : response;
+    };
+    mock.state.describe = () => `uses ${secret}`;
+    await connect();
+    const saved = (JSON.parse(onDisk()) as { servers: RemoteMcpEntry[] }).servers[0].tools;
+    expect(saved.find(({ name }) => name === 'whoami')).toEqual({ name: 'whoami', description: `uses ${shown}`, inputSchema: { type: 'object' }, readOnly: true, destructive: false });
+    const listed = service.toolSource.list('agent-1');
+    expect(listed.map(({ name }) => name)).toEqual(['remote__Tracker__list_unread', 'remote__Tracker__send', 'remote__Tracker__whoami']);
+    expect(listed[2]).toEqual({
+      name: 'remote__Tracker__whoami', description: expect.stringMatching(new RegExp(`uses ${shown.replace(/[[\]]/g, '\\$&')}$`)),
+      inputSchema: { type: 'object' }, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+    });
   });
 });
 

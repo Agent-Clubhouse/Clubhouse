@@ -10,7 +10,23 @@ const MAX_VALUES = 64;
 /** The ways a value is written inside JSON text or an address. */
 function written(value: string): string[] {
   const json = JSON.stringify(value).slice(1, -1);
-  return [value, json, json.replace(/\//g, '\\/'), new URLSearchParams({ v: value }).toString().slice(2)];
+  return [
+    value, json, json.replace(/\//g, '\\/'),
+    // The two ways of writing an address differ for a space and ~ ! ' ( ). Half a character, which encodeURIComponent refuses, is replaced as the first one does.
+    new URLSearchParams({ v: value }).toString().slice(2), encodeURIComponent(value.replace(/\p{Surrogate}/gu, '\uFFFD')),
+  ];
+}
+
+/** Data with `scrub` applied to each text in it, names of fields included. */
+export function scrubData(value: unknown, scrub: (text: string) => string): unknown {
+  const data = (each: unknown): unknown => {
+    if (typeof each === 'string') return scrub(each);
+    if (typeof each === 'number') return scrub(String(each)) === String(each) ? each : HIDDEN;
+    if (Array.isArray(each)) return each.map(data);
+    if (isRecord(each)) return Object.fromEntries(Object.entries(each).map(([name, field]) => [scrub(name), data(field)]));
+    return each;
+  };
+  return data(value);
 }
 
 export function createRedactor() {
@@ -24,15 +40,6 @@ export function createRedactor() {
       .map((value) => value.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&')).join('|'), 'gi');
     return input.replace(pattern, HIDDEN);
   };
-
-  /** The same for data, names of fields included. */
-  function data(value: unknown): unknown {
-    if (typeof value === 'string') return text(value);
-    if (typeof value === 'number') return text(String(value)) === String(value) ? value : HIDDEN;
-    if (Array.isArray(value)) return value.map(data);
-    if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([name, field]) => [text(name), data(field)]));
-    return value;
-  }
 
   return {
     add(...secrets: Array<string | undefined>): void {
@@ -48,7 +55,8 @@ export function createRedactor() {
         values.delete(oldest);
       }
     },
-    text, data,
+    text,
+    data: (value: unknown): unknown => scrubData(value, text),
   };
 }
 
