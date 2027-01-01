@@ -63,7 +63,8 @@ interface LabelRequest extends Mark {
   key: string;
   /** The difficulties using this mark, while tuning one CLI. */
   tiers?: string;
-  model: string;
+  /** One line each: more than one where marks overlap. */
+  models: string[];
   /** How far from its mark the label may move. Unset, as far as the search goes. */
   reach?: number;
 }
@@ -73,6 +74,8 @@ interface PlacedLabel extends LabelRequest { box: Box; leader?: { from: Mark; to
 const overlaps = (a: Box, b: Box) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 const markBox = ({ x, y }: Mark): Box => ({ left: x - 7, top: y - 7, right: x + 7, bottom: y + 7 });
+/** Marks this close overlap, so no label could sit beside just one: they share one. */
+const sameSpot = (a: Mark, b: Mark) => Math.hypot(a.x - b.x, a.y - b.y) <= 8;
 const distanceTo = ({ x, y }: Mark, box: Box) => Math.hypot(Math.max(box.left - x, 0, x - box.right), Math.max(box.top - y, 0, y - box.bottom));
 
 /** Whether the straight line from `a` to `b` passes through the box. */
@@ -130,11 +133,11 @@ function placeLabels(requests: readonly LabelRequest[], marks: readonly Mark[], 
   const taken = [...marks.map(markBox), ...obstacles];
   const placed: PlacedLabel[] = [];
   for (const request of requests) {
-    const { x, y, tiers, model, reach = 120 } = request;
-    const w = Math.max((tiers?.length ?? 0) * 6.6, model.length * 6) + 4;
-    const h = tiers ? 25 : 13;
-    // Marks at the same place are this label's too.
-    const others = marks.filter((mark) => Math.hypot(mark.x - x, mark.y - y) > 1);
+    const { x, y, tiers, models, reach = 120 } = request;
+    const w = Math.max((tiers?.length ?? 0) * 6.6, ...models.map((model) => model.length * 6)) + 4;
+    const h = 13 + 12 * (models.length - (tiers ? 0 : 1));
+    // Marks at the same spot are this label's too.
+    const others = marks.filter((mark) => !sameSpot(mark, request));
     for (const { box, squareOn } of candidates(x, y, w, h, reach)) {
       if (box.left < LEFT + 2 || box.right > width - 2 || box.top < 1 || box.bottom > bottom - 2 || taken.some((other) => overlaps(box, other))) continue;
       const own = distanceTo({ x, y }, box);
@@ -281,8 +284,22 @@ export function Plot({
     }];
   })).sort((a, b) => a.rank - b.rank);
   const labelled = new Set(used.map(({ entryKey }) => entryKey));
-  const frontier = landscapePoints.flatMap(({ key, entry, standing }) => (standing === 'frontier' && isPlottableEntry(entry) && !labelled.has(key)
-    ? [{ key, x: x(entry.costUsdPerTask), y: y(entry.successRatePct), model: modelLabel(entry), reach: 24 }] : []));
+  const shared: LabelRequest[] = [];
+  for (const { model, ...item } of used) {
+    const group = shared.find((other) => sameSpot(other, item));
+    if (!group) {
+      shared.push({ ...item, models: [model] });
+      continue;
+    }
+    if (!group.models.includes(model)) group.models.push(model);
+    if (item.tiers) group.tiers = `${group.tiers}, ${item.tiers}`;
+  }
+  const frontier = landscapePoints.flatMap(({ key, entry, standing }) => {
+    if (standing !== 'frontier' || !isPlottableEntry(entry) || labelled.has(key)) return [];
+    const mark = { x: x(entry.costUsdPerTask), y: y(entry.successRatePct) };
+    // Beside a selected mark, its label would read as that one's.
+    return shared.some((other) => sameSpot(other, mark)) ? [] : [{ ...mark, key, models: [modelLabel(entry)], reach: 24 }];
+  });
   const marks = [
     ...used,
     ...landscapePoints.flatMap(({ entry }) => (isPlottableEntry(entry) ? [{ x: x(entry.costUsdPerTask), y: y(entry.successRatePct) }] : [])),
@@ -290,7 +307,7 @@ export function Plot({
   // Keep clear of the ×N beside a shared mark.
   const counts = detailed ? [] : view.providers.flatMap(({ coincidentGroups }) => coincidentGroups.map((group) => (
     markBox({ x: x(group.costUsdPerTask) + 16, y: y(group.successRatePct) - 12 }))));
-  const labels = placeLabels([...used, ...frontier], marks, counts, width, bottom);
+  const labels = placeLabels([...shared, ...frontier], marks, counts, width, bottom);
 
   return (
     <div role="region" aria-label="Helper preset Pareto plot" className="rounded-md border border-surface-1 bg-surface-0/30 p-2">
@@ -450,17 +467,19 @@ export function Plot({
             });
           })}
           {/* Every leader first, so each label's halo covers the ones that cross it. */}
-          {labels.map(({ key, x: markX, y: markY, box, leader }) => leader && (
-            <line key={key} x1={markX} y1={markY} x2={clamp(markX, box.left, box.right)} y2={clamp(markY, box.top, box.bottom)}
-              className="text-ctp-subtext0" stroke="currentColor" strokeWidth="1" strokeOpacity="0.7" aria-hidden="true" pointerEvents="none" />
+          {labels.map(({ key, leader }) => leader && (
+            <line key={key} data-testid="helper-pareto-leader" data-label-for={key} x1={leader.from.x} y1={leader.from.y} x2={leader.to.x} y2={leader.to.y}
+              className="text-ctp-subtext0" stroke="currentColor" strokeWidth="1" aria-hidden="true" pointerEvents="none" />
           ))}
-          {labels.map(({ key, tiers, model, box }) => {
+          {labels.map(({ key, tiers, models, box }) => {
             const centre = (box.left + box.right) / 2;
             return (
-              <text key={key} data-testid="helper-pareto-label" x={centre} y={box.top + 10} textAnchor="middle" aria-hidden="true" pointerEvents="none"
+              <text key={key} data-testid="helper-pareto-label" data-label-for={key} x={centre} y={box.top + 10} textAnchor="middle" aria-hidden="true" pointerEvents="none"
                 className={textRole.meta} fill="currentColor" stroke="rgb(var(--ctp-base))" strokeWidth="3" paintOrder="stroke">
                 {tiers && <tspan data-testid="helper-pareto-tier-label" x={centre} className={glyphText.chartLabel}>{tiers}</tspan>}
-                <tspan data-testid="helper-pareto-model-label" x={centre} dy={tiers ? 12 : 0}>{model}</tspan>
+                {models.map((model, line) => (
+                  <tspan key={model} data-testid="helper-pareto-model-label" x={centre} dy={line || tiers ? 12 : 0}>{model}</tspan>
+                ))}
               </text>
             );
           })}

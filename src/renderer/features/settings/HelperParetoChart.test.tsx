@@ -539,16 +539,18 @@ describe('Legible plot and inspection', () => {
   ];
   const CATALOG_NEAR = catalog(run(claude, sonnet, 0.23771, 40), run(claude, opus, 4, 70), run(codex, gpt, 4.05, 70.2));
   const labels = () => screen.getAllByTestId('helper-pareto-model-label');
-  const box = (label: Element) => {
-    const text = label.closest('text')!;
-    const width = label.textContent!.length * 6;
+  const box = (text: Element) => {
+    const width = Math.max(...[...text.querySelectorAll('tspan')].map((line) => line.textContent!.length)) * 6;
     return { x: Number(text.getAttribute('x')) - width / 2, y: Number(text.getAttribute('y')), width };
   };
 
-  it('labels every selected model without hover, one per shared mark and clear of the others', () => {
+  it('labels every selected model without hover, together where marks overlap and otherwise clear of each other', () => {
     render(<Chart providers={inputs} catalog={CATALOG_NEAR} />);
     expect(labels().map((label) => label.textContent).sort()).toEqual(['gpt-6.2-sol high', 'opus-5.5 high', 'sonnet-5.5 high']);
-    const boxes = labels().map(box);
+    // Opus and GPT are about a pixel apart, so they share one two-line label.
+    const texts = screen.getAllByTestId('helper-pareto-label');
+    expect(texts).toHaveLength(2);
+    const boxes = texts.map(box);
     for (const [index, a] of boxes.entries()) {
       for (const b of boxes.slice(index + 1)) {
         expect(a.x + a.width <= b.x || b.x + b.width <= a.x || Math.abs(a.y - b.y) >= 13).toBe(true);
