@@ -142,6 +142,7 @@ async function syncMemberships(agentId: string): Promise<void> {
         const projName = proj?.name || projectId;
         await groupProjectHost.post(projectId, 'system', 'system', `${agentName} left project "${projName}"`);
       } catch (err) {
+        // telemetry-exempt: best-effort leave notice; logged
         logFailure('core:group-project', 'Failed to post leave event', err, { agentId, projectId });
       }
     }
@@ -195,6 +196,7 @@ async function syncMemberships(agentId: string): Promise<void> {
       try {
         project = await groupProjectRegistry.get(projectId);
       } catch {
+        // telemetry-exempt: lookup miss; the project id stands in for its name
         // proceed with fallback name
       }
       const projectName = project?.name || projectId;
@@ -202,7 +204,7 @@ async function syncMemberships(agentId: string): Promise<void> {
       if (!recordDecidesMembers(projectId)) {
         // Each step is tried whatever became of the one before.
         const attempt = async (step: () => Promise<unknown>, failed: string): Promise<void> => {
-          try { await step(); } catch (err) { logFailure('core:group-project', failed, err, { agentId, projectId }); }
+          try { await step(); } catch (err) { /* telemetry-exempt: best-effort join step; logged, and the next steps still run */ logFailure('core:group-project', failed, err, { agentId, projectId }); }
         };
         // Retrofit: projects created before the channel-model redesign won't
         // have general/control seeded. Safe to call on every join — idempotent.

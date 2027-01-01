@@ -233,6 +233,7 @@ export async function saveHandoffArtifact(options: ArtifactSaveAuthority & {
     if (!value.isFile() || value.isSymbolicLink() || identity(value) !== expected.split(':').slice(0, 3).join(':')) throw new HandoffArtifactError('outcome_unknown');
     receipt = { size: options.artifact.manifest.file.size, sha256: options.artifact.manifest.file.sha256, disposition: destination.original ? 'overwritten' : 'created', savedAt: Date.now() };
   } catch (error) {
+    // telemetry-exempt: mapped to a closed artifact failure returned below
     failure = dispatched ? new HandoffArtifactError('outcome_unknown') : artifactFailure(error);
   }
   let cleanupFailed = !!allocated && !ownedIdentity;

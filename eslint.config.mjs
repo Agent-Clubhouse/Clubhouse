@@ -341,6 +341,11 @@ export default tseslint.config(
       'src/main/services/remote-mcp/**/*.ts',
       'src/main/services/scribe/**/*.ts',
       'src/main/services/voice/**/*.ts',
+      // Root service files by domain prefix (single `*`: not subfolders such as group-project-notice-ledger/).
+      'src/main/services/git-*.ts',
+      'src/main/services/group-project-*.ts',
+      'src/main/services/handoff-*.ts',
+      'src/main/services/plugin-*.ts',
       'src/main/util/**/*.ts',
       // Top-level main files only (single `*`): not src/main/telemetry or the rest of src/main/services.
       'src/main/*.ts',
