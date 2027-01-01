@@ -246,8 +246,9 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
     const written = merged ? JSON.stringify(merged) : snapshotText;
     let backupFailure: AgentConfigBackupGuardError | undefined;
     try {
-      await writeAgentsToDisk(projectPath, merged ?? rows, { precondition, snapshot: written, ...(!merged && { text: fileText }), committed: () => {
+      await writeAgentsToDisk(projectPath, merged ?? rows, { precondition, snapshot: written, ...(!merged && { text: fileText }), skipBackup: entry.heldRepair?.skipBackup, committed: () => {
         primaryCommitted = true;
+        delete entry.heldRepair;
         for (const row of guards) for (const writer of row.fields.values()) { writer.committed = true; writer.retired = false; }
       } });
     } catch (error) {

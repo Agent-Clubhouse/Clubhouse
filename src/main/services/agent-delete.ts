@@ -35,6 +35,7 @@ import {
   assertDeleteReview, assertDeleteReviewCurrent, hasDeleteReview,
   noteDeleteReviewEffect, noteDeleteReviewProgress, reviewedDeleteMessage,
 } from './delete-review-guard';
+import { duringDelete } from './delete-in-progress';
 import * as agentConfig from './agent-config';
 import { folderRemoval, type FolderRemoval } from './agent-folder-removal';
 import { FolderInspectionRefusal, hasUnverifiedHelperTarget, INTERRUPTED_HELPER_TARGET } from './agent-errors';
@@ -196,7 +197,7 @@ export async function deleteAgent(projectPath: string, agentId: string, request:
     return { ok: false, message: 'The Dispatcher can\'t be deleted.' };
   }
   const run = () => tel.flow('clubhouse.agent.delete', { attrs: [ATTR.deleteMode(MODE_ATTR[request.mode])] },
-    () => withErrorType('delete_failed', () => withAgentLock(projectPath, agentId, () => deleteLocked(projectPath, agentId, request))),
+    () => withErrorType('delete_failed', () => withAgentLock(projectPath, agentId, () => duringDelete(() => deleteLocked(projectPath, agentId, request)))),
     { classify: (r) => (r.ok ? 'ok' : isDeleteRefusal(r) ? { outcome: 'skipped' } : { error: 'delete_failed' }) });
   const removal = removalFor(agentId, request.mode);
   return removal ? folderRemoval.run(removal, run) : run();

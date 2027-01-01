@@ -6,6 +6,7 @@ import type { GrantCallTarget } from '../../../../shared/agent-grants';
 import * as agentConfig from '../../agent-config';
 import { agentRegistry } from '../../agent-registry';
 import { assertNoQuickAgentsIn, deleteAgent, isDeleteRefusal, QuickAgentInWorktreeError } from '../../agent-delete';
+import { duringDelete } from '../../delete-in-progress';
 import { deleteReviewFingerprint } from '../../delete-review-state';
 import { deleteRecordKey, withDeleteReview, type DeleteReviewProgress, type DeleteRecordAction } from '../../delete-review-guard';
 import { assertRemoteManagementAuthority, RemoteManagementAuthorityError } from '../../remote-management-authority';
@@ -317,7 +318,7 @@ export function registerDeleteAgentsTool(): void {
     const key = callKey(caller, 'delete_agents', args);
     const approval = consumeCallApprovalScope(key);
     const saved = approval?.scope.snapshot as Plan | undefined;
-    if (saved?.kind === 'delete_agents' && saved.context === approval?.scope.context) return execute(caller, args, saved);
+    if (saved?.kind === 'delete_agents' && saved.context === approval?.scope.context) return duringDelete(() => execute(caller, args, saved));
     const waiting = listGrantRequests().find((request) => grantRequestKey(request.requestId) === key);
     if (waiting) return jsonResult({ status: 'needs_approval', requestId: waiting.requestId, items: waiting.deleteReview?.items, message: 'This exact batch is already waiting in Needs you on this computer.' });
     const version = callApprovalVersion(caller);

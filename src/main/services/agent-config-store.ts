@@ -25,6 +25,7 @@ import {
   inFlightColdWrites, invalidateColdWrites, newCacheEntry, notifyAgentConfigChanged, recordAgentFieldWriters,
 } from './agent-config-cache';
 import { closeConfigWatch, configWatchers, ensureConfigWatcher, loggedWatchFailures } from './agent-config-watch';
+import { afterDeletes, isDeleteRunning } from './delete-in-progress';
 import { flushAgentConfig, flushEntry, scheduleFlush, writeAgentsToDisk } from './agent-config-flush';
 
 export { AGENTS_FILE_CHECK_INTERVAL_MS, ensureConfigWatcher, settleAgentsFileChecksForTests } from './agent-config-watch';
@@ -50,8 +51,11 @@ export function isChatTipAgentReadUncertain(): boolean { return chatTipUncertain
 /** Records initialization just parsed from agents.json and checked, with the file's signature from before that read. */
 interface VerifiedRecords { agents: DurableAgentConfig[]; signature: string }
 
+/** `held`: repairs not saved, because a delete is running. `asSaved` is the records as agents.json still holds them. */
+type DiskRead = { agents: DurableAgentConfig[]; uncertain: boolean; unfiled?: boolean; held?: { skipBackup: boolean; asSaved: string } };
+
 /** `verified` saves reading and parsing the file again, as long as it hasn't changed since. */
-async function readAgentsFromDisk(projectPath: string, verified?: VerifiedRecords): Promise<{ agents: DurableAgentConfig[]; uncertain: boolean; unfiled?: boolean }> {
+async function readAgentsFromDisk(projectPath: string, verified?: VerifiedRecords): Promise<DiskRead> {
   const configPath = agentsConfigPath(projectPath);
   const backupPath = agentsBackupPath(projectPath);
 
@@ -126,6 +130,9 @@ async function readAgentsFromDisk(projectPath: string, verified?: VerifiedRecord
     });
   }
 
+  // Taken now: the repairs below change records in place.
+  const asSaved = isDeleteRunning() ? JSON.stringify(agents) : undefined;
+
   // Deduplicate — remove agents with duplicate IDs
   const { agents: deduped, removed } = deduplicateAgents(agents);
   if (removed.length > 0) {
@@ -143,6 +150,7 @@ async function readAgentsFromDisk(projectPath: string, verified?: VerifiedRecord
   }
 
   if (removed.length > 0 || droppedInvalid || normalizedHelpers > 0) {
+    if (asSaved !== undefined) return { agents: deduped, uncertain, held: { skipBackup: droppedInvalid, asSaved } };
     // Persist the cleaned list without clobbering a valid backup when the
     // current file had to be recovered from backup first, or when the current
     // file held invalid records (copying it into the backup would replace the
@@ -151,6 +159,16 @@ async function readAgentsFromDisk(projectPath: string, verified?: VerifiedRecord
   }
 
   return { agents: deduped, uncertain };
+}
+
+/** Save the repairs a load held back, unless a later write already has. A dropped entry is repaired when next loaded. */
+function saveHeldRepair(projectPath: string): void {
+  const entry = configCache.get(projectPath);
+  if (!entry?.heldRepair) return;
+  entry.revision++;
+  entry.dirty = true;
+  invalidateColdWrites(projectPath);
+  scheduleFlush(projectPath, entry);
 }
 
 function exposeAgents(entry: CacheEntry): DurableAgentConfig[] {
@@ -174,7 +192,7 @@ export async function readAgents(projectPath: string, verified?: VerifiedRecords
     entry = {
       // The snapshot is what is on disk, so a reassignment is a pending local
       // change that the flush persists (and merges, if needed).
-      ...newCacheEntry(agents, JSON.stringify(diskAgents), false),
+      ...newCacheEntry(agents, disk.held?.asSaved ?? JSON.stringify(diskAgents), false),
       identity,
       ...(disk.unfiled && { unfiled: true }),
       ...(disk.uncertain && { partial: true }),
@@ -189,7 +207,13 @@ export async function readAgents(projectPath: string, verified?: VerifiedRecords
     });
     // A creation left 'creating' by an earlier run was interrupted by a quit (#2226).
     scheduleCreationRecovery(projectPath, agents);
-    if (reassignment) {
+    // A new ID for a record copied from another project is a repair too.
+    const held = disk.held ?? (reassignment && isDeleteRunning() ? { skipBackup: false } : undefined);
+    if (held) {
+      entry.heldRepair = { skipBackup: held.skipBackup };
+      if (reassignment) await copyIconsForReassignedAgents(reassignment.reassigned);
+      afterDeletes(() => saveHeldRepair(projectPath));
+    } else if (reassignment) {
       // Mark dirty before awaiting so the agents.json watcher cannot drop the
       // reassignment from the cache before it is persisted.
       entry.revision++;
@@ -224,7 +248,8 @@ export async function writeAgents(projectPath: string, agents: DurableAgentConfi
     } finally {
       inFlightColdWrites.delete(coldWrite);
     }
-    baseline = { diskSnapshot: JSON.stringify(disk.agents) };
+    const read = JSON.stringify(disk.agents);
+    baseline = { diskSnapshot: disk.held?.asSaved ?? read, heldRepair: disk.held && { skipBackup: disk.held.skipBackup } };
     // A reader/writer may have installed an entry while disk I/O was pending.
     entry = configCache.get(projectPath);
     assertAgentMutationAuthority();
@@ -233,13 +258,15 @@ export async function writeAgents(projectPath: string, agents: DurableAgentConfi
     if (
       coldWrite.invalidated
       || droppedBaselines.has(projectPath)
-      || (entry && (entry.revision > 0 || entry.dirty || entry.pendingFlush !== null || JSON.stringify(entry.agents) !== baseline.diskSnapshot))
+      || (entry && (entry.revision > 0 || entry.dirty || entry.pendingFlush !== null || JSON.stringify(entry.agents) !== read))
     ) {
       throw new Error('Agent configuration changed while reloading disk baseline; retry the operation');
     }
   }
   if (!entry) {
     entry = newCacheEntry(agents, baseline!.diskSnapshot, true);
+    // This write saves any held repairs along with the change.
+    entry.heldRepair = baseline!.heldRepair;
     configCache.set(projectPath, entry);
   } else {
     // Log when agent count decreases — this is the signal for data loss
