@@ -73,16 +73,20 @@ interface FolderRun {
 const FOLDER_WAIT_MS = 5_000;
 
 async function lookUpFolder(folder: string, paths: Set<string>): Promise<AgentFolder> {
-  try {
-    // Both ways: on Windows only the first writes short folder names and mapped drives out in full.
-    paths.add(cwdKey(await fsp.realpath(folder)));
-    paths.add(cwdKey(await promisify(fs.realpath)(folder)));
-    const { dev, ino } = await fsp.stat(folder, { bigint: true });
-    return { paths, identity: { dev, ino } };
-  } catch {
-    // telemetry-exempt: a folder that can't be read counts as shared
-    return { paths, identity: null };
-  }
+  // telemetry-exempt: a folder that can't be read counts as shared
+  const unread = (): null => null;
+  const add = async (lookup: () => Promise<string>): Promise<boolean> => {
+    const found = await lookup().catch(unread);
+    if (found !== null) paths.add(cwdKey(found));
+    return found !== null;
+  };
+  // Both ways: on Windows only the first writes short folder names and mapped drives out in full.
+  const native = await add(() => fsp.realpath(folder));
+  const plain = await add(() => promisify(fs.realpath)(folder));
+  const stats = await fsp.stat(folder, { bigint: true }).catch(unread);
+  // With neither resolved, a record can name this folder by a path that isn't known here.
+  const identity = stats && (native || plain) ? { dev: stats.dev, ino: stats.ino } : null;
+  return { paths, identity };
 }
 
 function startFolderRun(agentId: string, { orchestrator, cwd, projectPath }: AgentRegistration): FolderRun {
