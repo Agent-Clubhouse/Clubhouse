@@ -41,7 +41,7 @@ describe('CopilotSdkChatDriver handshake failures, which open the CLI view', () 
     const probe = await driver.probe(fakeCli(dir(), 'console.error("unknown option --headless"); process.exit(1);'));
     expect(probe).toMatchObject({ handshakeOk: false, errorCode: 'process_exited' });
     expect(probe.error).toContain('unknown option');
-  }, 30_000);
+  }, 30_000); // spawns a fake copilot CLI as a real Node child (through a .cmd shim on Windows) that exits at launch
 
   it('times out on a CLI that never listens, and leaves nothing running', async () => {
     const pidFile = path.join(dir(), 'pid');
@@ -49,7 +49,7 @@ describe('CopilotSdkChatDriver handshake failures, which open the CLI view', () 
     expect(probe).toMatchObject({ handshakeOk: false, errorCode: 'rpc_timeout' });
     const pid = Number(fs.readFileSync(pidFile, 'utf8'));
     await expect.poll(() => { try { process.kill(pid, 0); return true; } catch { return false; } }, { timeout: 10_000 }).toBe(false);
-  }, 30_000);
+  }, 30_000); // waits out the real 3 s probe timeout, then polls up to 10 s for the fake CLI process to be killed
 
   // Answers every request with the wrong protocol version, over the CLI's Content-Length framing.
   const server = (reply: string) => `
@@ -78,12 +78,12 @@ describe('CopilotSdkChatDriver handshake failures, which open the CLI view', () 
       c.write('Content-Length: ' + Buffer.byteLength(out) + '\\r\\n\\r\\n' + out);
     `)));
     expect(probe).toMatchObject({ handshakeOk: false, errorCode: 'protocol_error' });
-  }, 30_000);
+  }, 30_000); // spawns a fake copilot CLI that starts a real loopback JSON-RPC server for the SDK handshake
 
   it('times out on a CLI that listens and never answers', async () => {
     const probe = await driver.probe(fakeCli(dir(), server('')));
     expect(probe).toMatchObject({ handshakeOk: false, errorCode: 'rpc_timeout' });
-  }, 30_000);
+  }, 30_000); // the fake CLI listens on loopback and never answers, so the probe waits out its real 3 s RPC timeout after the spawn
 });
 
   it('never picks autopilot when approving a plan', () => {

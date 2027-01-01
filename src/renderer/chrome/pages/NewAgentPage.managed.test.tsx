@@ -13,7 +13,7 @@ vi.mock('../../features/agents/chat/Composer', () => ({
 const createDurableAgent = vi.fn();
 vi.mock('../../features/agents/create-agent', () => ({ createDurableAgent: (...args: unknown[]) => createDurableAgent(...args) }));
 
-import { NewAgentPage, quickTemplateHelp } from './NewAgentPage';
+import { NewAgentPage, quickIsolationText, quickTemplateHelp } from './NewAgentPage';
 import { builderSettings, copySeed, draftFromSeed, templateSummary } from './NewManagedAgentSteps';
 import { useAgentStore } from '../../stores/agentStore';
 import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
@@ -660,7 +660,9 @@ describe('NewAgentPage, a quick agent from a template (D25)', () => {
     expect(select.value).toBe('');
     expect(screen.getByTestId('new-agent-quick-template-help').textContent).toBe('Optional. Starts the agent with a template’s instructions and MCP servers.');
 
+    expect(screen.getByTestId('new-agent-quick-isolation').textContent).toBe('Off');
     fireEvent.change(select, { target: { value: 'custom-workiq' } });
+    expect(screen.getByTestId('new-agent-quick-isolation').textContent).toBe('On');
     // The template fills in its model and Access; the rows stay to change them.
     expect((screen.getByRole('combobox', { name: 'Model' }) as HTMLSelectElement).value).toBe('opus');
     expect((screen.getByTestId('new-agent-access') as HTMLSelectElement).value).toBe('full_access');
@@ -776,6 +778,21 @@ describe('NewAgentPage, a quick agent from a template (D25)', () => {
     fireEvent.click(screen.getByTestId('new-agent-submit'));
     await waitFor(() => expect(spawnQuickAgent).toHaveBeenCalled());
     expect(spawnQuickAgent.mock.calls[0][9]).toEqual({ fallbackAccess: 'ask' });
+  });
+});
+
+describe('quickIsolationText', () => {
+  const cli = { name: 'Claude Code', canIsolate: true };
+  const template = (isolateMcps?: boolean) => ({ name: 'Reader', settings: { isolateMcps } });
+
+  it('is off without a template, and follows the template otherwise', () => {
+    expect(quickIsolationText(null, cli).state).toBe('Off');
+    expect(quickIsolationText(template(), cli).state).toBe('On');
+    expect(quickIsolationText(template(false), cli).state).toBe('Off');
+  });
+
+  it('never claims isolation for a CLI that has none', () => {
+    expect(quickIsolationText(template(), { name: 'Antigravity', canIsolate: false }).state).toBe('Not supported');
   });
 });
 

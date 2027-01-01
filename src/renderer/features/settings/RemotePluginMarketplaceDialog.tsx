@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceEntry, RemoteMarketplaceOperation, MarketplaceWarning } from '../../../shared/annex-marketplace';
+import { textRole } from '../../components/typography';
 import { PERMISSION_DESCRIPTIONS, type PluginPermission } from '../../../shared/plugin-types';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
@@ -94,10 +95,10 @@ export function RemotePluginMarketplaceDialog({ host, hostLabel, hostSelector, o
         const blocked = outcome?.state === 'running' || outcome?.state === 'unconfirmed' || outcome?.state === 'unknown' || outcome?.version === entry.version && (outcome.state === 'installed' || outcome.state === 'installed-reload-needed');
         return <section key={`${entry.source}:${entry.id}:${entry.version}`} data-testid={`remote-marketplace-plugin-${entry.id}`} className="py-3 border-t border-surface-1">
           <p>{entry.name} · {entry.version} · {entry.source} · by {entry.author}</p>
-          <p>{entry.description}</p>
+          <p className={`${textRole.body} text-ctp-subtext1 leading-snug break-words`}>{entry.description}</p>
           <p>{entry.installedVersion ? `Installed on ${hostLabel}: ${entry.installedVersion}` : `Not installed on ${hostLabel}`}</p>
           {entry.warnings.map((w, i) => <p key={`${w}:${i}`}>{warningText[w]}</p>)}
-          <details><summary>View permissions ({entry.permissions.length})</summary>{entry.permissions.map(p => <p key={p}>{p}: {PERMISSION_DESCRIPTIONS[p as PluginPermission] ?? 'Unknown permission'}</p>)}</details>
+          <details><summary>View permissions ({entry.permissions.length})</summary>{entry.permissions.map(p => <p key={p} className={`${textRole.label} leading-snug break-words py-0.5`}>{p}: {PERMISSION_DESCRIPTIONS[p as PluginPermission] ?? 'Unknown permission'}</p>)}</details>
           {entry.action && <Button onClick={() => void submit(entry)} disabled={blocked}>{entry.action === 'update' ? `Update to ${entry.version}` : 'Install'}</Button>}
           {outcome && <div role="status">
             {outcome.state === 'running' ? `${hostLabel}: ${outcome.phase}…` : outcome.state === 'unconfirmed' ? `${hostLabel}: outcome unconfirmed. No install was resubmitted.` : `${hostLabel}: ${outcome.state}`}

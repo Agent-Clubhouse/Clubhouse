@@ -28,5 +28,5 @@ describe.skipIf(!enabled)('telemetry chunk size', () => {
     for (const dest of destinations) {
       expect(dest.totalWithSdkBytes).toBeLessThanOrEqual(LIMIT_BYTES);
     }
-  }, 300_000);
+  }, 300_000); // the guard CLI may build the main webpack bundle first (~30-60 s) before measuring the telemetry chunks
 });

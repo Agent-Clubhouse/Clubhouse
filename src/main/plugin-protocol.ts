@@ -58,6 +58,7 @@ export async function realPathWithinRoot(
   try {
     realRoot = await realpathFn(path.resolve(root));
   } catch {
+    // telemetry-exempt: documented fallback; a root that can't be resolved is compared as written.
     realRoot = path.resolve(root);
   }
   const realPath = await realpathFn(path.resolve(filePath));

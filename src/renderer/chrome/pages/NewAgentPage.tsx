@@ -4,6 +4,7 @@ import { CLUBHOUSE_MCP_PART_ID, isListed, type ManagedTemplate, type ManagedTemp
 import { AGENT_COLORS, generateDurableName } from '../../../shared/name-generator';
 import { validateAgentGitName } from '../../../shared/agent-name';
 import type { AccessLevel } from '../../../shared/agent-access';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { useProjectStore } from '../../stores/projectStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -83,6 +84,27 @@ export function quickTemplateHelp(t: Pick<ManagedTemplate, 'setup'> | undefined,
   }
   if (t.setup.skills.length > 0) parts.push(`${t.setup.skills.length === 1 ? 'Its skill isn’t' : 'Its skills aren’t'} used, since a quick agent has no folder of its own.`);
   return parts.join(' ');
+}
+
+/**
+ * Whether this quick launch is MCP-isolated (#6872). Only a template isolates
+ * one; there is no per-launch switch, so the row says what will happen and why.
+ */
+export function quickIsolationText(t: Pick<ManagedTemplate, 'name' | 'settings'> | null | undefined, cli: { name: string; canIsolate: boolean }): { state: 'On' | 'Off' | 'Not supported'; help: string } {
+  if (t && t.settings.isolateMcps !== false && !cli.canIsolate) return { state: 'Not supported', help: `${t.name} asks for isolation, but ${cli.name} still loads your own MCP servers.` };
+  if (!t) return { state: 'Off', help: 'No template, so the agent uses the CLI’s own MCP servers and personal connectors. To isolate it, pick a template that has Isolate MCPs on.' };
+  return t.settings.isolateMcps === false
+    ? { state: 'Off', help: `${t.name} turns it off, so the CLI’s own MCP servers and personal connectors stay available. Change it in the template’s settings.` }
+    : { state: 'On', help: `Set by ${t.name}. Blocks personal and project MCP servers; Clubhouse and the template’s servers stay available.` };
+}
+
+function QuickIsolationRow({ template, cli }: { template: ManagedTemplate | null; cli: { name: string; canIsolate: boolean } }) {
+  const { state, help } = quickIsolationText(template, cli);
+  return (
+    <Row label="Isolate MCPs" help={<span data-testid="new-agent-quick-isolation-help">{help}</span>}>
+      <span className="text-[13px] text-ctp-text" data-testid="new-agent-quick-isolation">{state}</span>
+    </Row>
+  );
 }
 
 /** The Template row of a quick agent, under its task. Mounted only with the flag on, so templates load only then. */
@@ -679,6 +701,10 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
               mcpLaunchFlags={selectedOrch?.mcpLaunchFlags === true}
               cliName={selectedOrch?.displayName ?? 'this CLI'}
             />
+            <QuickIsolationRow
+              template={quickTemplate && quickTemplate.id === quickTemplateId ? quickTemplate : null}
+              cli={{ name: selectedOrch?.displayName ?? 'this CLI', canIsolate: providerDescriptor(runOrchestrator)?.mcpIsolation !== 'unsupported' }}
+            />
             {quickTemplate && quickTemplate.id === quickTemplateId && (
               <QuickRunParts
                 template={quickTemplate}
@@ -705,28 +731,30 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
             ? <span className="text-ctp-warning">{avail.error || 'CLI not found. The agent may fail to start.'}</span>
             : parent ? `Runs on the same CLI as ${parent.name}.` : durable ? 'The model list follows the CLI.' : undefined}
         >
-          <select
-            id="new-agent-orchestrator"
-            value={runOrchestrator}
-            disabled={!!parent}
-            onChange={(e) => { setOrchestrator(e.target.value); setModel('default'); }}
-            className={`${selectClass} w-40 disabled:opacity-60 disabled:cursor-not-allowed`}
-          >
-            <CliOptions clis={parent && !effectiveOrchestrators.some((o) => o.id === runOrchestrator) ? [...effectiveOrchestrators, ...allOrchestrators.filter((o) => o.id === runOrchestrator)] : effectiveOrchestrators} />
-          </select>
-          <select
-            aria-label="Model"
-            value={model}
-            disabled={modelsLoading}
-            onChange={(e) => setModel(e.target.value)}
-            className={`${selectClass} w-[120px]`}
-          >
-            {modelsLoading ? <option value="default">Loading…</option> : modelOptions.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
-            {!durable && !modelsLoading && <option value="custom">Custom…</option>}
-          </select>
-          {model === 'custom' && (
-            <input aria-label="Custom model" value={customModel} onChange={(e) => setCustomModel(e.target.value)} placeholder="Model id" className={`${inputClass} w-36`} />
-          )}
+          <div className="flex flex-1 flex-wrap items-center gap-2 min-w-0">
+            <select
+              id="new-agent-orchestrator"
+              value={runOrchestrator}
+              disabled={!!parent}
+              onChange={(e) => { setOrchestrator(e.target.value); setModel('default'); }}
+              className={`${selectClass} w-40 disabled:opacity-60 disabled:cursor-not-allowed`}
+            >
+              <CliOptions clis={parent && !effectiveOrchestrators.some((o) => o.id === runOrchestrator) ? [...effectiveOrchestrators, ...allOrchestrators.filter((o) => o.id === runOrchestrator)] : effectiveOrchestrators} />
+            </select>
+            <select
+              aria-label="Model"
+              value={model}
+              disabled={modelsLoading}
+              onChange={(e) => setModel(e.target.value)}
+              className={`${selectClass} flex-1 min-w-[190px] max-w-[260px]`}
+            >
+              {modelsLoading ? <option value="default">Loading…</option> : modelOptions.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+              {!durable && !modelsLoading && <option value="custom">Custom…</option>}
+            </select>
+            {model === 'custom' && (
+              <input aria-label="Custom model" value={customModel} onChange={(e) => setCustomModel(e.target.value)} placeholder="Model id" className={`${inputClass} w-36`} />
+            )}
+          </div>
         </Row>}
 
         {durable && !isManaged && <Rule />}

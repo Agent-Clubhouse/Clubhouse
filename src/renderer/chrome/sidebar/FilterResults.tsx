@@ -6,6 +6,7 @@ import { ChevronDown } from './FoldChevron';
 import { ProjectMachineTag, ProjectSquare } from './ProjectGroup';
 import { useTreeKeyboard } from './ProjectTree';
 import { agentDot, filterTree } from './treeModel';
+import { useHeldOrder } from './useHeldOrder';
 
 /**
  * The project tree narrowed by the sidebar filter (#2031): each project with a
@@ -34,7 +35,8 @@ export interface FilterResultsProps {
 }
 
 export function FilterResults(props: FilterResultsProps) {
-  const { query, projects, projectIcons, agentsByProject, detailed, activeAgentId } = props;
+  const { query, projectIcons, detailed, activeAgentId } = props;
+  const { projects, agentsByProject, handlers: hold } = useHeldOrder(props.projects, props.agentsByProject);
   const { groups, count } = useMemo(() => filterTree(query, projects, agentsByProject), [query, projects, agentsByProject]);
   const treeRef = useRef<HTMLDivElement>(null);
   const keyboard = useTreeKeyboard(treeRef, activeAgentId ? `agent:${activeAgentId}` : null);
@@ -77,8 +79,9 @@ export function FilterResults(props: FilterResultsProps) {
         ref={treeRef}
         role="tree"
         aria-label="Matching projects and agents"
-        onKeyDown={keyboard.onKeyDown}
-        onFocus={keyboard.onFocus}
+        {...hold}
+        onKeyDown={(e) => { hold.onKeyDown(); keyboard.onKeyDown(e); }}
+        onFocus={(e) => { hold.onFocus(); keyboard.onFocus(e); }}
         className="flex-1 min-h-0 overflow-y-auto pb-2 flex flex-col gap-px"
       >
         {groups.map(({ project, agents }) => {

@@ -101,7 +101,7 @@ describe.skipIf(!enabled)('Context choice (real CLI, fake model)', () => {
       // A flag only: nothing saved into the CLI's own settings.
       const settings = path.join(home, '.claude', 'settings.json');
       expect(fs.existsSync(settings) ? fs.readFileSync(settings, 'utf8') : '').not.toContain('autoCompactWindow');
-    }, 240_000);
+    }, 240_000); // three real claude CLI starts (start, two resumes) against the loopback fake model, with one full turn of up to 90 s
   });
 
   it('Claude Code: an effort (#2671) reaches the model next to a context choice', async () => {
@@ -113,7 +113,7 @@ describe.skipIf(!enabled)('Context choice (real CLI, fake model)', () => {
     expect(chat.usageSize()).toBe(300000);
     expect(model.requests.slice(before).some((r) => /"effort":"low"/.test(r.body))).toBe(true);
     await chat.close();
-  }, 120_000);
+  }, 120_000); // a real claude CLI start and one turn against the loopback fake model, each turn allowed up to 90 s
 
   it('Codex: an effort (#2671) reaches the model next to a context choice', async () => {
     const { home, cwd } = setup();
@@ -127,7 +127,7 @@ describe.skipIf(!enabled)('Context choice (real CLI, fake model)', () => {
     expect(chat.usageSize()).toBe(475_000);
     expect(model.requests.slice(before).some((r) => /"effort":"low"/.test(r.body))).toBe(true);
     await chat.close();
-  }, 120_000);
+  }, 120_000); // a real codex CLI start and one turn against the loopback fake model, each turn allowed up to 90 s
 
   it('Codex: sets the window at start and on a cold resume, and is not sticky', async () => {
     const { home, cwd } = setup();
@@ -154,7 +154,7 @@ describe.skipIf(!enabled)('Context choice (real CLI, fake model)', () => {
     expect(chat.usageSize()).toBe(258_400);
     await chat.close();
     expect(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8')).toBe(toml);
-  }, 240_000);
+  }, 240_000); // three real codex CLI starts (start, two cold resumes), each running a turn of up to 90 s against the loopback fake model
 
   const copilotEnv = (home: string) => ({
     ...base(home), COPILOT_HOME: path.join(home, '.copilot'), COPILOT_OFFLINE: 'true', COPILOT_PROVIDER_BASE_URL: `${model.url}/v1`, COPILOT_PROVIDER_TYPE: 'openai',
@@ -179,5 +179,5 @@ describe.skipIf(!enabled)('Context choice (real CLI, fake model)', () => {
     chat = await start({ contextWindow: 'default', resumeNativeSessionId: id });
     expect(await tier(chat)).toBe('default');
     await chat.close();
-  }, 240_000);
+  }, 240_000); // three real copilot CLI starts through the SDK (start, two resumes) with one turn of up to 90 s against the loopback fake model
 });

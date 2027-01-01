@@ -141,6 +141,13 @@ describe('catch reporting through the actual flat config', () => {
     ['src/main/ipc/__catch_scope_probe.ts', 2],
     ['src/main/ipc/nested/__catch_scope_probe.ts', 2],
     ['src/main/ipc/app-handlers.ts', 2],
+    ['src/main/__catch_scope_probe.ts', 2],
+    ['src/main/index.ts', 2],
+    ['src/main/navigation-guard.ts', 2],
+    ['src/main/renderer-recovery.ts', 2],
+    ['src/preload/__catch_scope_probe.ts', 2],
+    ['src/preload/nested/__catch_scope_probe.ts', 2],
+    ['src/preload/chat.ts', 2],
     ['src/main/services/__catch_scope_probe.ts', 1],
     ['src/main/services/actions-extra/__catch_scope_probe.ts', 1],
     ['src/renderer/features/__catch_scope_probe.tsx', 1],
@@ -280,6 +287,10 @@ describe('catch reporting through the actual flat config', () => {
     ['src/main/ipc/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
     ['src/main/ipc/nested/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch {} }'],
     ['src/main/ipc/app-handlers.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
+    ['src/main/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
+    ['src/main/window-security-guards.ts', 'export function probe(run: () => void) { try { run(); } catch {} }'],
+    ['src/preload/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
+    ['src/preload/nested/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch { /* telemetry-exempt: */ } }'],
     ['src/renderer/features/command-palette/use-command-source.ts', 'export function probe(run: () => void) { try { run(); } catch { /* ignore read errors for individual projects */ } }'],
     ['src/renderer/features/settings/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
     ['src/renderer/features/settings/nested/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch {} }'],
@@ -365,6 +376,10 @@ describe('catch reporting through the actual flat config', () => {
     ['src/renderer/features/settings/nested/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch { // telemetry-exempt: shown on the page\n return false; } }'],
     ['src/renderer/features/settings/PluginListSettings.tsx', 'export function probe(run: () => void) { try { run(); } catch (error) { throw error; } }'],
     ['src/renderer/features/command-palette/nested/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch (error) { reportChromeActionFailed("probe", error); } }'],
+    ['src/main/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch { tel.exception(Object.assign(new Error("probe_failed"), { stack: undefined }), { origin: "main", handled: true }); } }'],
+    ['src/main/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch { // telemetry-exempt: fail closed on an unparseable URL\n return false; } }'],
+    ['src/preload/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch { /* telemetry-exempt: preload has no telemetry */ return ""; } }'],
+    ['src/preload/nested/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { throw error; } }'],
   ] as const)('accepts existing reporters and exemption markers in newly promoted tree %s', async (file, code) => {
     expect(await lint(code, file)).toEqual([]);
   });
@@ -458,6 +473,12 @@ describe('catch reporting through the actual flat config', () => {
     'src/main/ipc/app-handlers.test.ts',
     'src/main/ipc-extra/__catch_scope_probe.ts',
     'src/shared/__catch_scope_probe.ts',
+    'src/main/__catch_scope_probe.test.ts',
+    'src/main/renderer-recovery.test.ts',
+    'src/main/new-tree/__catch_scope_probe.ts',
+    'src/preload/__catch_scope_probe.test.ts',
+    'src/preload/nested/__catch_scope_probe.test.ts',
+    'src/preload-extra/__catch_scope_probe.ts',
   ])('preserves existing test, pipeline and unrelated-tree exclusions: %s', async file => {
     const config = await eslint.calculateConfigForFile(path.join(root, file));
     expect(config.rules[ruleId]).toBeUndefined();
@@ -602,6 +623,19 @@ describe('catch reporting through the actual flat config', () => {
     'src/main/ipc/process-handlers.ts',
     'src/main/ipc/project-handlers.ts',
     'src/main/ipc/window-handlers.ts',
+    'src/main/browser-file-access.ts',
+    'src/main/browser-session-guard.ts',
+    'src/main/index.ts',
+    'src/main/navigation-guard.ts',
+    'src/main/os-session-end.ts',
+    'src/main/plugin-protocol.ts',
+    'src/main/protocol-handler.ts',
+    'src/main/renderer-recovery.ts',
+    'src/main/window-security-guards.ts',
+    'src/preload/chat.ts',
+    'src/preload/managedAgents.ts',
+    'src/preload/window.ts',
+    'src/preload/index.ts',
   ])('lints representative real file in newly enforced tree without catch-rule errors: %s', async file => {
     const [result] = await eslint.lintFiles([path.join(root, file)]);
     expect(result.fatalErrorCount).toBe(0);

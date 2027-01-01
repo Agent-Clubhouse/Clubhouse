@@ -53,7 +53,7 @@ describe.skipIf(!enabled)('Plan limits (real CLI, no login)', () => {
     }));
     expect(reading).toEqual({ kind: 'not_applicable' });
     expect(model.requests.length).toBe(before);
-  }, 60_000);
+  }, 60_000); // launches the real installed claude CLI with a fresh home, and the probe itself allows 20 s
 
   it('Codex with an API key has no plan to read, and no request reaches a model', async () => {
     const home = fs.mkdtempSync(path.join(root, 'home-'));
@@ -61,5 +61,5 @@ describe.skipIf(!enabled)('Plan limits (real CLI, no login)', () => {
     const reading = await probeCodexQuota(context('codex', { HOME: home, CODEX_HOME: home, OPENAI_API_KEY: 'fake-key-for-a-local-server', CODEX_API_KEY: '' }));
     expect(reading).toEqual({ kind: 'not_applicable' });
     expect(model.requests.length).toBe(before);
-  }, 60_000);
+  }, 60_000); // launches the real installed codex CLI with a fresh home, and the probe itself allows 20 s
 });
