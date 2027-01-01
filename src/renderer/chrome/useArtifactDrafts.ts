@@ -471,6 +471,21 @@ export class ArtifactDraftStore {
     return true;
   }
 
+  /**
+   * "It arrived", from a card that can be a few seconds old: the draft is read again first and removed only if
+   * nothing now says otherwise. True once it is gone.
+   */
+  async arrived(key: string, view: string): Promise<boolean> {
+    const read = await this.load(view);
+    const entry = this.entries.get(key);
+    // Confirmed meanwhile, so the read already dropped it.
+    if (!entry) return true;
+    if (!read) { entry.removeFailed = true; this.emit(); return false; }
+    const { state, uncertain, awaiting, missed, edited } = entry;
+    if (state !== 'saved' || !uncertain || awaiting || missed?.length || edited) return false;
+    return this.remove(key, view);
+  }
+
   /** Forget this editor's copy only. */
   discard(key: string) {
     const entry = this.entries.get(key);

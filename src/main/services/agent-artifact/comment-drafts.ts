@@ -207,7 +207,10 @@ export class AgentArtifactDrafts {
     // An earlier send of these words may have reached whoever it isn't known to have missed.
     const doubted = !!original.deliveryUncertain && original.sent?.body === words;
     const { missed: missedBefore = [], ...past }: Partial<NonNullable<AgentArtifactDraft['sent']>> = original.sent ?? {};
-    const sent = { ...past, ...as, body: words };
+    // Saved before sending: anyone may get these words, so no confirmation of other words can be relied on yet.
+    const { confirmed: before = {}, ...rest } = past;
+    const still = Object.fromEntries(Object.entries(before).filter(([, digest]) => digest === words));
+    const sent = { ...rest, ...as, body: words, ...(Object.keys(still).length > 0 && { confirmed: still }) };
     const marked: AgentArtifactDraft = { ...original, sent, revision: randomUUID(), deliveryUncertain: true };
     this.replace(marked);
     this.live.set(id, 'sending');
@@ -216,21 +219,31 @@ export class AgentArtifactDrafts {
       if (this.retired || current?.revision !== marked.revision) return false;
       if (outcome === 'awaiting') this.live.set(id, 'awaiting');
       else this.live.delete(id);
-      const got: Record<string, string> = { ...past.confirmed, ...Object.fromEntries(confirmed.map(agentId => [agentId, words] as const)) };
+      // An older confirmation holds only for whoever certainly didn't get these words.
+      const older = outcome === 'refused' ? before : Object.fromEntries(Object.entries(before).filter(([agentId, digest]) => digest === words || missed.includes(agentId)));
+      const got: Record<string, string> = { ...older, ...Object.fromEntries(confirmed.map(agentId => [agentId, words] as const)) };
       // Whoever has the current words comes first, so the limit only ever forgets older ones.
       const kept = Object.entries(got).sort(([, a], [, b]) => Number(b === words) - Number(a === words)).slice(0, SENT_AGENTS);
       const known = (body: string | undefined, who: readonly string[]) => {
         const without = who.filter(agentId => got[agentId] !== body).slice(0, SENT_AGENTS);
-        return { ...sent, body, ...(kept.length > 0 && { confirmed: Object.fromEntries(kept) }), ...(without.length > 0 && { missed: without }) };
+        const { confirmed: _confirmed, ...base } = sent;
+        return { ...base, body, ...(kept.length > 0 && { confirmed: Object.fromEntries(kept) }), ...(without.length > 0 && { missed: without }) };
+      };
+      // Kept for this run even when it can't be saved, so nobody who missed it reads as possibly having it.
+      const keep = (next: AgentArtifactDraft) => {
+        try { this.replace(next); } catch {
+          // telemetry-exempt: the saved mark already says "check first".
+          this.records = this.records.map(record => (record.id === next.id ? next : record));
+        }
       };
       try {
         if (outcome === 'sent') this.commit(this.records.filter(record => record.id !== id));
         // Only an earlier send can have arrived now, and it may have had other words.
-        else if (outcome === 'refused') this.replace({ ...original, sent: known(original.sent?.body, missedBefore), notSent: true });
+        else if (outcome === 'refused') keep({ ...original, sent: known(original.sent?.body, missedBefore), notSent: true });
         else {
           // Saved while others are still awaited too, so a restart remembers who has it and who doesn't.
           const next = known(words, missed.filter(agentId => !doubted || missedBefore.includes(agentId)));
-          if (JSON.stringify(next) !== JSON.stringify(current.sent)) this.replace({ ...marked, sent: next });
+          if (JSON.stringify(next) !== JSON.stringify(current.sent)) keep({ ...marked, sent: next });
         }
       } catch {
         // telemetry-exempt: the saved mark already says "check first"; a finished send is never reported as failed.

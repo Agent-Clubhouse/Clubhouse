@@ -109,8 +109,9 @@ Some terminal sends can never be confirmed:
 - Codex or Copilot, if another agent of the same provider has been in the same folder
   since the comment was sent, even briefly or through a link. Their records name the
   folder, not the agent. An agent whose folder can't be identified, for example on a drive
-  that doesn't answer, could be in any folder. While it runs, comments to every other terminal
-  agent of its provider stay **Not confirmed**. Clubhouse stops following such a comment, so
+  that doesn't answer, could be in any folder. A comment to any other terminal agent of its
+  provider that was sent before it ended, and isn't confirmed before it starts, stays
+  **Not confirmed**, even after it ends. Clubhouse stops following such a comment, so
   only **It arrived** or a new send clears it.
 - Codex, in a resumed conversation that started before its 500 newest ones. Clubhouse
   looks no further back.

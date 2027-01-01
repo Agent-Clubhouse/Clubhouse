@@ -704,6 +704,45 @@ describe('trusted artifact surface', () => {
       expect(screen.getByText(/didn’t get this/)).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Send again' })).toBeEnabled();
     });
+    // Given "It arrived" is on screen
+    // When a recipient turns out to have missed the send before the card refreshes, and it is clicked
+    // Then the draft is kept and says who missed it
+    it('reads the draft again before "It arrived" removes it', async () => {
+      await compose(); await close();
+      stored = stored.map(item => ({ ...item, revision: 'doubted', deliveryUncertain: true }));
+      await openDraft(/v2 · Comment · /);
+      stored = stored.map(item => ({ ...item, sent: { threadId: 'pin', missed: ['scout'] } }));
+      fireEvent.click(screen.getByRole('button', { name: 'It arrived' })); await settle();
+      expect(api.removeDraft).not.toHaveBeenCalled();
+      expect(screen.getByText(/didn’t get this/)).toBeInTheDocument();
+    });
+    // Given a draft in doubt and nothing new about it
+    // When "It arrived" is clicked
+    // Then the draft is read again and removed
+    it('removes the draft on "It arrived" when a fresh read still allows it', async () => {
+      await compose(); await close();
+      stored = stored.map(item => ({ ...item, revision: 'doubted', deliveryUncertain: true }));
+      await openDraft(/v2 · Comment · /);
+      const reads = vi.mocked(api.drafts).mock.calls.length;
+      fireEvent.click(screen.getByRole('button', { name: 'It arrived' })); await settle(); await settle();
+      expect(vi.mocked(api.drafts).mock.calls.length).toBeGreaterThan(reads);
+      expect(api.removeDraft).toHaveBeenCalledWith(expect.anything(), expect.any(String), 'doubted');
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    // Given a draft in doubt
+    // When "Send again" is refused because the draft was confirmed meanwhile
+    // Then the card says nothing was sent again
+    it('says why when "Send again" itself is refused', async () => {
+      await compose(); await close();
+      stored = stored.map(item => ({ ...item, revision: 'doubted', deliveryUncertain: true }));
+      await openDraft(/v2 · Comment · /);
+      vi.mocked(api.previewDraft).mockImplementationOnce(async () => {
+        stored = [];
+        throw new Error("Error invoking remote method 'agent-artifact:preview-draft': Error: agent-artifact:not-found");
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Send again' })); await settle(); await settle();
+      expect(screen.getByRole('alert')).toHaveTextContent('This draft was confirmed or removed in the meantime, so nothing was sent again.');
+    });
     it.each(['before', 'after'] as const)('says nothing was sent again when the confirmation arrives %s the drafts are read during a resend review', async when => {
       await compose(); await close();
       stored = stored.map(item => ({ ...item, revision: 'doubted', deliveryUncertain: true }));
