@@ -149,6 +149,17 @@ it.each(['nativeRealpath', 'realpath'])('still knows a folder when only %s fails
   expect(await agentRegistry.sharedFolderSince(linked, now)).toBe(false);
 });
 
+// Given one of the two ways of resolving a folder's path fails
+// When two agents of the provider use the same folder, one through a link
+// Then they are still taken as sharing it
+it.each(['nativeRealpath', 'realpath'])('still sees a shared folder when only %s fails', async (lookup) => {
+  broken.lookups.set(lookup, 'fails');
+  const linked = run('a', 'link');
+  const direct = run('b', 'one');
+  expect(await agentRegistry.sharedFolderSince(linked, now)).toBe(true);
+  expect(await agentRegistry.sharedFolderSince(direct, now)).toBe(true);
+});
+
 // Given neither way resolves the path, so the names a record can use are unknown
 // When another agent of the provider works elsewhere
 // Then the folder is taken as shared

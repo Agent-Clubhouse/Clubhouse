@@ -339,7 +339,7 @@ describe('saved draft', () => {
   // Given a recipient with a very long name missed the send
   // Then the warning shortens the name
   it('shortens a very long recipient name in the warning', () => {
-    show({ editor: editor({ uncertain: true, missed: ['long'] }), targets: [{ agentId: 'long', name: 'n'.repeat(200), kind: 'agent' }] });
+    show({ editor: editor({ uncertain: true, missed: ['long'] }), targets: [{ agentId: 'long', name: 'n'.repeat(200), kind: 'agent', running: true }] });
     expect(screen.getByText(`${'n'.repeat(59)}… didn’t get this. It may have reached the others: check their chats first. Sending again could repeat it there.`)).toBeInTheDocument();
   });
 
