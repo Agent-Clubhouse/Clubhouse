@@ -83,7 +83,7 @@ function PermissionRows({ permissions, added = [], notIn }: { permissions: strin
       <div key={perm} data-testid={`permission-row-${perm}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 min-h-[30px] py-1.5 border-t border-surface-0">
         <span className={`w-[190px] max-w-full flex-none break-words font-mono ${textRole.control}`}>{perm}</span>
         {/* Never cut short: this is what the person agrees to before an install. */}
-        <span className={`flex-1 min-w-[180px] break-words ${textRole.help}`}>
+        <span className={`flex-1 min-w-[180px] break-words leading-snug ${textRole.label}`}>
           {PERMISSION_DESCRIPTIONS[perm as PluginPermission] || 'Unknown permission'}
         </span>
         {added.includes(perm) && <span className={`flex-none ${textRole.compact} text-ctp-warning`}>Not in {notIn}</span>}
@@ -122,7 +122,7 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
             <span className={textRole.label}>{plugin.name}</span>
             <span className={textRole.help}>{meta}</span>
           </div>
-          <p className={`${textRole.help} mt-px`}>{plugin.description}</p>
+          <p className={`${textRole.body} text-ctp-subtext1 leading-snug break-words mt-0.5`}>{plugin.description}</p>
           {tags.length > 0 && (
             <p className={`${textRole.compact} text-ctp-overlay0 mt-px`}>{tags.join(', ')}</p>
           )}
