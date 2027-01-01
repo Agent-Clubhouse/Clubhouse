@@ -140,6 +140,20 @@ describe.each(ofType('light'))('Given the light palette %s in reverse video', (_
   });
 });
 
+describe('Given an xterm whose renderer internals have moved', () => {
+  const background = { css: '#ffffff', rgba: 0xffffffff };
+  const method = () => false;
+  it.each([
+    ['no contrast method', { _themeService: { colors: { background } } }],
+    ['no theme service', { _applyMinimumContrast: method }],
+    ['no theme colors', { _applyMinimumContrast: method, _themeService: {} }],
+  ])('when there is %s, then the renderer is left as it was', (_case, rows) => {
+    const before = { ...rows };
+    keepInverseTextColor({ _core: { _renderService: { _renderer: { value: { _rowFactory: rows } } } } } as unknown as Terminal);
+    expect(rows).toEqual(before);
+  });
+});
+
 describe.each(ofType('dark'))('Given the dark palette %s', (_name, theme) => {
   it('when the same text is written, then every cell keeps the palette colors', async () => {
     const drawn = await draw(theme.terminal, terminalContrastRatio(theme.type));

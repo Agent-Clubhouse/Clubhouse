@@ -42,6 +42,12 @@ vi.mock('@xterm/xterm', () => {
   return { Terminal };
 });
 
+const keepInverseTextColor = vi.hoisted(() => vi.fn());
+vi.mock('./terminal-contrast', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./terminal-contrast')>(),
+  keepInverseTextColor,
+}));
+
 vi.mock('@xterm/addon-fit', () => ({ FitAddon: class {} }));
 
 const terminals = () => state.terminals as FakeTerminal[];
@@ -351,6 +357,15 @@ describe('useXtermHost', () => {
     expect(term.options.minimumContrastRatio).toBe(3);
 
     expect(terminals()).toEqual([term]);
+  });
+
+  it('Given a new terminal, when it has opened, then reverse video is kept readable on it (#6843)', () => {
+    keepInverseTextColor.mockReset();
+    // The renderer it wraps exists only once the terminal is open.
+    keepInverseTextColor.mockImplementation((term: FakeTerminal) => { expect(term.openedOn).not.toBeNull(); });
+    render(createElement(View));
+    expect(keepInverseTextColor).toHaveBeenCalledTimes(1);
+    expect(keepInverseTextColor).toHaveBeenCalledWith(terminals()[0]);
   });
 
   describe('lazy xterm loading', () => {

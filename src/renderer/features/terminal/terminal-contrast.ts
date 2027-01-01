@@ -31,8 +31,8 @@ type ApplyMinimumContrast = (
 /** The private parts of xterm 6.0.0's DOM renderer used below. */
 interface XtermInternals {
   _core?: { _renderService?: { _renderer?: { value?: { _rowFactory?: {
-    _applyMinimumContrast: ApplyMinimumContrast;
-    _themeService: { colors: { background: Color } };
+    _applyMinimumContrast?: ApplyMinimumContrast;
+    _themeService?: { colors?: { background?: Color } };
   } } } } };
 }
 
@@ -48,14 +48,16 @@ interface XtermInternals {
  */
 export function keepInverseTextColor(terminal: Terminal): void {
   const rows = (terminal as unknown as XtermInternals)._core?._renderService?._renderer?.value?._rowFactory;
-  if (!rows) return;
-  const apply = rows._applyMinimumContrast;
+  const apply = rows?._applyMinimumContrast;
+  const theme = rows?._themeService;
+  // Leave a renderer whose internals moved as it is, rather than throw while it draws.
+  if (typeof apply !== 'function' || !theme?.colors?.background) return;
   rows._applyMinimumContrast = (element, bg, fg, cell, ...overrides) => {
     let drawn = fg;
     // After the swap, a default background is what gives the text its default color.
     if (cell.isInverse() && cell.isBgDefault()) {
       // Opaque: over a gradient the theme's background has no alpha.
-      const rgba = (rows._themeService.colors.background.rgba | 0xff) >>> 0;
+      const rgba = (theme.colors!.background!.rgba | 0xff) >>> 0;
       drawn = { rgba, css: `#${(rgba >>> 8).toString(16).padStart(6, '0')}` };
     }
     return apply.call(rows, element, bg, drawn, cell, ...overrides);
