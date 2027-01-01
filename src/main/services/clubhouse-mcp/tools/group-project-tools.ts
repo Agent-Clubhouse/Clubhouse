@@ -148,7 +148,7 @@ async function resolveSenderLabel(agentId: string, targetId: string): Promise<st
         projectName = project.name;
       }
     } catch {
-      // use cached fallback
+      // telemetry-exempt: best-effort name refresh; use cached fallback
     }
   }
 
@@ -262,6 +262,7 @@ export function registerGroupProjectTools(): void {
       annexEventBus.emitBulletinMessage(targetId, msg);
       return compactResult({ posted: true, messageId: msg.id, topic: msg.topic, timestamp: msg.timestamp, ...(warnings.length && { warnings }), ...(wakePreflight.length && { wakePreflight }) });
     } catch (err) {
+      // telemetry-exempt: returned as an isError tool result, which the bridge records as a tool_error clubhouse.mcp.tool_call span
       return errorResult(`Failed to post: ${err instanceof Error ? err.message : String(err)}`);
     }
   }, { grant: { actions: ['group_project.post'], target: 'bound' } });
@@ -430,6 +431,7 @@ export function registerGroupProjectTools(): void {
         message: message || null,
       });
     } catch (err) {
+      // telemetry-exempt: shown to the UI as AGENT_WAKE_FAILED and returned as an isError tool result, which the bridge records as a tool_error clubhouse.mcp.tool_call span
       const errorMessage = err instanceof Error ? err.message : String(err);
       broadcastToAllWindows(IPC.AGENT.AGENT_WAKE_FAILED, member.id, errorMessage);
       return errorResult(`Failed to wake agent: ${errorMessage}`);

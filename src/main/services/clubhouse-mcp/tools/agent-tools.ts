@@ -301,6 +301,7 @@ export function registerAgentTools(): void {
         return compactResult(result);
       }
       catch (err) {
+        // telemetry-exempt: refusal returned as an isError tool result, which the bridge records as a tool_error clubhouse.mcp.tool_call span
         const extra = err instanceof MobileControlError ? err.extra : undefined;
         return compactResult({
           status: 'blocked',
@@ -424,6 +425,7 @@ export function registerAgentTools(): void {
 
       return remoteInputReceipt(textResult(sentText(targetName, isBidirectional)), sent.delivery, true);
     } catch (err) {
+      // telemetry-exempt: sendFailed logs it and it is returned as an isError tool result, which the bridge records as a tool_error clubhouse.mcp.tool_call span
       return sendFailed(call, err, 'Failed to send message to agent', [message]);
     }
   }, { grant: { actions: ['agent.message'], target: 'bound' } });
@@ -546,6 +548,7 @@ export function registerAgentTools(): void {
       }
       return textResult(text);
     } catch (err) {
+      // telemetry-exempt: returned as an isError tool result, which the bridge records as a tool_error clubhouse.mcp.tool_call span
       return errorResult(`Failed to read output: ${errorText(err)}`);
     }
   }, { grant: { actions: ['agent.read'], target: 'bound' } });
@@ -674,6 +677,7 @@ export function registerAgentTools(): void {
       const sent = await sendToRunning(call, runtime, line, 'prompt', { routed: [{ sender: { agentId, name: senderName }, text: `File delivered: ${filePath}` }] });
       return sent ? remoteInputReceipt(delivered, sent.delivery) : sleepingError(agentId, targetId, 'sending files', true);
     } catch (err) {
+      // telemetry-exempt: sendFailed logs it and it is returned as an isError tool result, which the bridge records as a tool_error clubhouse.mcp.tool_call span
       return sendFailed(call, err, 'send_file failed');
     }
   }, { grant: { actions: ['agent.message'], target: 'bound' } });
@@ -707,6 +711,7 @@ export function registerAgentTools(): void {
         appLog('core:mcp', 'info', `${command}_agent: /${command} sent`, { meta: { sourceAgent: agentId, targetAgent: targetId } });
         return textResult(`Sent /${command} to agent ${targetId}.`);
       } catch (err) {
+        // telemetry-exempt: returned as an isError tool result, which the bridge records as a tool_error clubhouse.mcp.tool_call span
         if (isAgentWaitingError(err)) return waitingForAnswer(senderOf(agentId, targetId).targetName, `/${command} command`);
         return errorResult(`Failed to send /${command}: ${errorText(err)}`);
       }
