@@ -81,8 +81,12 @@ test('a wheel over a scrolling region in an unselected card does not pan the can
 
   const before = await viewportTransform();
   await wheel(scroller);
-  // Give a batched pan a frame to land before checking it didn't.
-  await window.waitForTimeout(200);
+  // useBatchedViewportChange schedules pan flushes via requestAnimationFrame and updates
+  // Zustand synchronously, so two animation frames ensure any batched pan and React commit
+  // would have landed before checking it didn't.
+  await window.evaluate(
+    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+  );
   expect(await viewportTransform()).toBe(before);
 
   // The header is card chrome: a wheel there pans the canvas.
