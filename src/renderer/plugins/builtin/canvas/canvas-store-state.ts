@@ -246,7 +246,7 @@ export function normalizeCanvasInstance(
       elkDirection: options.existing?.elkDirection ?? s.elkDirection ?? 'RIGHT',
       layoutCenterId: options.existing?.layoutCenterId ?? s.layoutCenterId ?? null,
     };
-  } catch (err) {
+  } catch (err) { // telemetry-exempt: recorded as a load issue; clubhouse.canvas.load reports the degraded result.
     options.issues?.push(`canvas ${s?.id}: ${errorText(err)}`);
     rendererLog('canvas', 'error', `Skipped malformed canvas instance on ${options.source}`, {
       meta: { id: s?.id, error: err instanceof Error ? err.message : String(err) },

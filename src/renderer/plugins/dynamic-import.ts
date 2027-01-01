@@ -57,7 +57,7 @@ export async function dynamicImportModule(url: string): Promise<PluginModule> {
   if (isPluginScheme && window.location.protocol !== 'file:') {
     try {
       return await _internals.rawImport(url);
-    } catch {
+    } catch { // telemetry-exempt: expected in dev when the cross-origin import is blocked; falls back to the blob import.
       const parsed = parsePluginModuleUrl(url);
       return importViaBlob(parsed?.filePath ?? url);
     }

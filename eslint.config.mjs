@@ -304,6 +304,7 @@ export default tseslint.config(
       'src/renderer/types/**/*.{ts,tsx}',
       // Top-level renderer files only (single `*`): not src/renderer/telemetry or src/renderer/plugins.
       'src/renderer/*.{ts,tsx}',
+      'src/renderer/plugins/**/*.{ts,tsx}',
       'src/renderer/features/dispatcher/**/*.{ts,tsx}',
       'src/renderer/features/command-palette/**/*.{ts,tsx}',
       'src/renderer/features/welcome-tour/**/*.{ts,tsx}',

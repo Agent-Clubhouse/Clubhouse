@@ -67,7 +67,7 @@ export function validateUrl(url: string, settings: ProtocolSettings): Validation
       valid: false,
       error: `Unsupported protocol: ${parsed.protocol} — only https://, http://localhost, and file:// are supported.`,
     };
-  } catch {
+  } catch { // telemetry-exempt: an invalid URL is a validation result returned to the caller.
     return { valid: false, error: 'Invalid URL format.' };
   }
 }

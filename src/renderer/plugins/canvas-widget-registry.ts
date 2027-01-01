@@ -40,7 +40,7 @@ function notifyListeners(): void {
   for (const listener of listeners) {
     try {
       listener();
-    } catch {
+    } catch { // telemetry-exempt: a third-party plugin listener must not break the others.
       // swallow — a failing listener should not break others
     }
   }
@@ -107,7 +107,7 @@ export function generatePluginWidgetDisplayName(
   if (entry.descriptor.generateDisplayName) {
     try {
       return entry.descriptor.generateDisplayName(metadata);
-    } catch {
+    } catch { // telemetry-exempt: a third-party plugin display-name callback falls back to the label.
       // fall through to label
     }
   }

@@ -156,7 +156,7 @@ export function registerAllMonacoThemes(m: any): void {
     // a failure here used to leave every editor stuck on "Loading editor…".
     try {
       m.editor.defineTheme(monacoThemeName(id), generateMonacoTheme(theme as ThemeDefinition) as any);
-    } catch (err) {
+    } catch (err) { // telemetry-exempt: a malformed plugin theme is skipped and logged; the rest register.
       console.warn(`[monaco-theme] Skipped theme "${id}":`, err);
     }
   }
@@ -192,7 +192,7 @@ export function applyMonacoTheme(m: any, themeId: string, theme = getTheme(theme
       m.editor.defineTheme(name, generateMonacoTheme(theme) as any);
     }
     m.editor.setTheme(name);
-  } catch (err) {
+  } catch (err) { // telemetry-exempt: the editor keeps its current theme; logged.
     console.warn(`[monaco-theme] Could not apply theme "${themeId}":`, err);
   }
 }
