@@ -152,6 +152,7 @@ global:request_app_update readOnly=false destructive=false openWorld=false
 global:request_grant readOnly=false destructive=false openWorld=false
 global:respond_to_handoff readOnly=false destructive=false openWorld=true
 global:restart_agent readOnly=false destructive=true openWorld=false
+global:restart_dispatcher readOnly=false destructive=true openWorld=false
 global:run_action readOnly=false destructive=true openWorld=false
 global:save_agent_template readOnly=false destructive=false openWorld=false
 global:search_memory readOnly=true destructive=false openWorld=false

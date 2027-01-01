@@ -330,6 +330,7 @@ describe('tool grant declarations (#2967)', () => {
       request_grant: grant.request, grant.self.write on self
       respond_to_handoff: handoff.accept on handoff_peer
       restart_agent: agent.restart on agent_arg; agent.sleep on agent_arg if now is true
+      restart_dispatcher: dispatcher.restart on app
       run_action: action.run on action_arg; group_project.admin on action_group_project
       save_agent_template: template.write on library
       search_memory: agent.read on self

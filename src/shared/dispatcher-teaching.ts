@@ -106,6 +106,7 @@ const ABILITIES: Readonly<Record<GrantAction, Ability | null>> = {
   'project.configure': { group: 'projects', verb: 'change the defaults of', noun: 'project' },
   'settings.app.read': { group: 'projects', verb: 'see app settings', noun: 'app' },
   'settings.app.write': { group: 'projects', verb: 'change app settings', noun: 'app' },
+  'dispatcher.restart': { group: 'projects', verb: 'restart myself, keeping saved chat and memory', noun: 'app' },
   'app.update': { group: 'projects', verb: 'request a Clubhouse update for your approval', noun: 'app' },
   'annex.read': { group: 'projects', verb: 'read local Annex status', noun: 'app' },
   'device.read': { group: 'projects', verb: 'see your devices', noun: 'app' },
