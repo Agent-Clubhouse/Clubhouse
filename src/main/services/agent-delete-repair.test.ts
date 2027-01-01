@@ -17,9 +17,9 @@ vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
 
 import {
   clearAgentConfigCache, deleteUnregister, flushAgentConfig, flushAllAgentConfigs, initializeDurableProject,
-  readAgents, writeAgents,
 } from './agent-config';
 import { configCache, dropCacheEntry } from './agent-config-cache';
+import { readAgents, writeAgents } from './agent-config-store';
 import { deleteAgent } from './agent-delete';
 import { withDeleteReview } from './delete-review-guard';
 
