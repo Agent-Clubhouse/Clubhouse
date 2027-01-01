@@ -19,6 +19,6 @@ export function requestRemoteReorder(host: string, projectId: string, orderedIds
     try {
       const result = send(host, { type: 'agent:reorder', payload: { projectId, orderedIds } });
       if (!result.sent) finish(new Error(result.error || 'Could not send agent order. Reconnect and try again.'));
-    } catch (error) { finish(error instanceof Error ? error : new Error(String(error))); }
+    } catch (error) { /* telemetry-exempt: a send failure rejects the pending reorder for the caller */ finish(error instanceof Error ? error : new Error(String(error))); }
   });
 }

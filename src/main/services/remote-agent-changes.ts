@@ -145,7 +145,7 @@ export async function readRemoteAgentChanges(agentId: string, query: RemoteChang
     }
     if (!isRemoteAgentChanges(result, agentId, query) || Buffer.byteLength(JSON.stringify(result)) > REMOTE_CHANGES_MAX_BYTES) throw new Error('changes_contract_limit');
     return { status: 200, body: result };
-  } catch (error) {
+  } catch (error) { /* telemetry-exempt: only bounded public error codes leave this remote read route */
     if (!authorized()) return refused();
     return error instanceof AgentConfigTargetNotFoundError ? { status: 404, body: { error: 'agent_not_found' } }
       : { status: 500, body: { error: 'changes_evidence_unreadable' } };

@@ -35,7 +35,7 @@ export function AgentPanelRail({ state, onToggle, pluginTabs = [], allowedSurfac
       </Tooltip>
     );
   };
-  return <div role="toolbar" aria-label="Agent panel surfaces" aria-orientation="vertical" data-testid="agent-panel-rail"
+  return <div id="agent-panel-rail" role="toolbar" aria-label="Agent panel surfaces" aria-orientation="vertical" data-testid="agent-panel-rail"
     className="w-[40px] flex-shrink-0 border-l border-surface-0 bg-ctp-mantle flex flex-col items-stretch overflow-y-auto"
     onKeyDown={event => {
       const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not([disabled])')];

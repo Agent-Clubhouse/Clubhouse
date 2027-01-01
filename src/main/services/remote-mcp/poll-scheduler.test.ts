@@ -76,6 +76,53 @@ describe('createPollScheduler', () => {
     expect(check).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps the wait the service asked for through a sleep', async () => {
+    outcomes = [{ activity: false, waitMs: 120_000 }];
+    const scheduler = createPollScheduler(check);
+    scheduler.start('a', PLAN);
+    await vi.advanceTimersByTimeAsync(10_000);
+    scheduler.suspend();
+    scheduler.resume();
+    await vi.advanceTimersByTimeAsync(109_999);
+    expect(check).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(at).toEqual([0, 120_000]);
+  });
+
+  it('does not keep a wait that was over before the sleep', async () => {
+    outcomes = [{ activity: false, waitMs: 20_000 }];
+    const scheduler = createPollScheduler(check);
+    scheduler.start('a', PLAN);
+    await vi.advanceTimersByTimeAsync(PLAN.idleMs);
+    expect(check).toHaveBeenCalledTimes(2);
+    // Only the moment the network needs is left.
+    scheduler.suspend();
+    scheduler.resume();
+    await vi.advanceTimersByTimeAsync(RESUME_DELAY_MS);
+    expect(check).toHaveBeenCalledTimes(3);
+  });
+
+  it('leaves nothing behind after stopAll, and starts awake again', async () => {
+    let finish!: (outcome: PollOutcome) => void;
+    check.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const scheduler = createPollScheduler(check);
+    scheduler.start('a', PLAN); scheduler.start('b', PLAN);
+    await vi.advanceTimersByTimeAsync(0);
+    scheduler.suspend();
+    scheduler.stopAll();
+    finish({ activity: true });
+    scheduler.resume();
+    scheduler.bump('a');
+    await vi.advanceTimersByTimeAsync(PLAN.idleMs * 2);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(check).toHaveBeenCalledTimes(2);
+    scheduler.suspend();
+    scheduler.stopAll();
+    scheduler.start('a', PLAN);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(check).toHaveBeenCalledTimes(3);
+  });
+
   it('holds an entry turned on during sleep until the computer wakes', async () => {
     const scheduler = createPollScheduler(check);
     scheduler.suspend();
@@ -141,6 +188,38 @@ describe('bump', () => {
     await vi.advanceTimersByTimeAsync(PLAN.burstMs + PLAN.burstMs * 1.5);
     // Only that one check is excused from backing off.
     expect(gaps()).toEqual([30_000, 45_000]);
+  });
+
+  it.each([['back', -3_600_000], ['forward', 3_600_000]])('is not moved by the computer’s clock being set %s', async (_way, shift) => {
+    const scheduler = await quiet();
+    vi.setSystemTime(Date.now() + shift);
+    scheduler.bump('a');
+    await vi.advanceTimersByTimeAsync(PLAN.burstMs - 1);
+    expect(check).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(check).toHaveBeenCalledTimes(2);
+  });
+
+  it('brings a check forward when the clock it was given steps back and no wait was asked for', async () => {
+    let clock = 10_000_000;
+    const scheduler = createPollScheduler(check, () => clock);
+    scheduler.start('a', PLAN);
+    await vi.advanceTimersByTimeAsync(0);
+    clock -= 3_600_000;
+    scheduler.bump('a');
+    await vi.advanceTimersByTimeAsync(PLAN.burstMs);
+    expect(check).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the wait the service asked for when the clock is set back', async () => {
+    outcomes = [{ activity: false, waitMs: 120_000 }];
+    const scheduler = await quiet();
+    vi.setSystemTime(Date.now() - 3_600_000);
+    scheduler.bump('a');
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(check).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(check).toHaveBeenCalledTimes(2);
   });
 
   it('waits as long as the service asked, from when it asked', async () => {

@@ -21,6 +21,7 @@ export function registerAnnexDeliveryTools(): void {
         if (!registration || isTrackedDispatcherChat(agentId) || agentRegistry.get(agentId) !== registration || registration.nonce !== nonce || mcpCallAccess(agentId, registration.projectPath) === 'closed') throw new Error('held_cancellation_retired');
       });
     } catch {
+      // telemetry-exempt: retired or unconfirmed cancellation returned as an isError tool result, which the bridge records as a tool_error clubhouse.mcp.tool_call span
       return errorResult('Cancellation is not confirmed. Read get_delivery before issuing new work.');
     }
   }, { group: 'agentDelivery', grant: { actions: ['agent.read'], target: 'self' } });

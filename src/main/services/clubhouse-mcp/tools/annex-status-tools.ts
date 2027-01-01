@@ -22,6 +22,7 @@ export function registerAnnexStatusTools(): void {
         if (peerId && !status.peers.some((item) => item.id === peerId)) return compactResult({ error: 'peer_not_found' }, true);
         return compactResult(select(status, peerId));
       } catch {
+        // telemetry-exempt: logged with a static code and returned as an isError tool result, which the bridge records as a tool_error clubhouse.mcp.tool_call span
         appLog('core:annex', 'warn', 'Annex status unavailable', { meta: { code: 'annex_status_unavailable' } });
         return compactResult({ error: 'annex_status_unavailable' }, true);
       }

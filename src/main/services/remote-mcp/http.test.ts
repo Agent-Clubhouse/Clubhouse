@@ -44,6 +44,7 @@ describe('where a request may go', () => {
   it.each([
     'https://127.0.0.1/', 'https://2130706433/', 'https://0x7f.1/', 'https://10.0.0.5/', 'https://169.254.169.254/latest/meta-data',
     'https://100.100.100.100/', 'https://[::1]/', 'https://[fe80::1]/', 'https://[fd00::1]/', 'https://[::ffff:127.0.0.1]/', 'https://[::ffff:a00:1]/',
+    'https://[::FFFF:169.254.169.254]/', 'https://[::ffff:0:127.0.0.1]/', 'https://127.0.0.1./', 'https://0177.0.0.1/',
   ])('refuses the address %s', async (url) => {
     await expect(production()({ url, method: 'GET' })).rejects.toMatchObject({ code: 'blocked_address' });
   });
@@ -57,6 +58,12 @@ describe('where a request may go', () => {
   it('refuses a name with any private address, even among public ones', async () => {
     const mixed = async () => [{ address: '93.184.216.34', family: 4 }, { address: '192.168.0.10', family: 4 }];
     await expect(production(mixed)({ url: 'https://example.com/', method: 'GET' })).rejects.toMatchObject({ code: 'blocked_address' });
+  });
+
+  it.each(['::ffff:127.0.0.1', '::ffff:169.254.169.254', '::ffff:a9fe:a9fe', 'fe80::1%en0', '127.0.0.1'])('refuses a name that leads to %s, however it is written', async (address) => {
+    const resolve = vi.fn(async () => [{ address, family: address.includes(':') ? 6 : 4 }]);
+    for (const url of ['https://LocalHost./', 'https://Metadata.Example./']) await expect(production(resolve)({ url, method: 'GET' })).rejects.toMatchObject({ code: 'blocked_address' });
+    expect(resolve.mock.calls).toEqual([['localhost.'], ['metadata.example.']]);
   });
 
   it('looks a name up once and connects to the address it checked, so a changed answer cannot move it', async () => {
@@ -77,6 +84,7 @@ describe('where a request may go', () => {
   });
 
   it('refuses a user name or password in the address', async () => {
+    for (const url of ['https://a@example.com/', 'https://:b@example.com/']) await expect(production()({ url, method: 'GET' })).rejects.toMatchObject({ code: 'protocol' });
     await expect(production()({ url: 'https://a:b@example.com/', method: 'GET' })).rejects.toMatchObject({ code: 'protocol' });
   });
 });
