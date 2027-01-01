@@ -60,7 +60,7 @@ async function deleteDurableGuardedInner(projectPath: string, agentId: string, r
   let agent = agentsById.get(agentId);
   if (agent?.creation?.state === 'creating' && !activeCreations.has(agentId) && !isCreationOwnedElsewhere(agent.creation)) {
     const createdAt = agent.createdAt;
-    await settleCreationRecovery(projectPath);
+    await settleCreationRecovery(projectPath, agent);
     await assertDeleteReview(projectPath, agentId);
     agent = (await readAgentsEntry(projectPath)).agentsById.get(agentId);
     if (agent?.createdAt === createdAt && agent.creation?.state === 'creating' &&

@@ -24,7 +24,7 @@ When a checkout is already missing, its Git registration can still reserve the b
 
 Checking a missing checkout with a branch requires Git 2.31 or later. Clubhouse checks the selected project’s agent folders even when the project is a subfolder of a Git repository. With Git 2.31 through 2.35, which lack `git worktree list --porcelain -z`, Clubhouse can check a missing checkout in a standard repository with a local `.git` directory. It compares the list with Git’s worktree records and locks before and after the read. If a path contains quotation marks or control characters, the repository has a separate Git directory, or a record cannot be verified, Clubhouse stops. Keep your files and use a newer version of Git to retry.
 
-Clubhouse checks for interrupted agent creation when it first loads each project. If creation stops after that check, make sure another window isn’t still creating the agent. Save your work, restart Clubhouse and review the folder again before retrying **Delete**.
+Clubhouse checks for interrupted agent creation when it first loads each project. Project-wide cleanup pauses for an agent delete and resumes after all active deletes finish. A delete can still check the interrupted agent it was asked to remove. If creation stops after the project-wide check, make sure another window isn’t still creating the agent. Save your work, restart Clubhouse and review the folder again before retrying **Delete**.
 
 If a one-time call summary helper cannot be removed, it may still count toward the helper limit. Check the helper list for a name starting with `call-summary-`. Clubhouse records a warning in the local diagnostic log without the folder name or call details.
 

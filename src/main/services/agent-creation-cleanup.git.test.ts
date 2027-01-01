@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { deferredVoid } from '../../../test/deferred';
 import { removeTestTempDir } from '../../../test/temp-dir';
 import type { DurableAgentConfig, DurableCreationEvent } from '../../shared/types';
 import { cancelDurableCreation, onDurableCreationEvent, startDurableCreation } from './agent-creation';
@@ -13,7 +14,9 @@ import {
 } from './agent-config';
 import { captureCreatedCheckout, captureCreationBranch, pinCreationRepository, removeCreatedCheckout } from './agent-durable-creation-cleanup';
 import { agentFolderIdentity, pinAgentStorage } from './agent-folder-review';
+import * as agentGit from './agent-git';
 import { agentScratchDir } from './agent-scratch';
+import { withDeleteReview } from './delete-review-guard';
 import { getControllerHelperWorktreePath, getDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
 import { projectGitEnv } from './project-git-env';
 import * as gitRepo from './git-repo';
@@ -66,10 +69,10 @@ const tracked = () => path.join(checkout, 'tracked.txt');
 const diskAgents = (folder = path.join(project, '.clubhouse')) =>
   JSON.parse(fs.readFileSync(path.join(folder, 'agents.json'), 'utf8')) as DurableAgentConfig[];
 
-function seedInterruptedAgent(store: string, agent: DurableAgentConfig): string {
+function seedAgents(store: string, ...agents: DurableAgentConfig[]): string {
   const configDir = path.join(store, '.clubhouse');
   fs.mkdirSync(configDir, { recursive: true });
-  fs.writeFileSync(path.join(configDir, 'agents.json'), JSON.stringify([agent]));
+  fs.writeFileSync(path.join(configDir, 'agents.json'), JSON.stringify(agents));
   return configDir;
 }
 
@@ -315,7 +318,7 @@ describe('startup recovery of interrupted creation', () => {
       branch, branchOwned, ...(branchOwned && { branchStartSha: start }), createdFromCommit: start,
       creation: { ...claim, state: 'creating', stage: 'config_created', owner: { pid: process.pid, instanceId: 'old' }, heartbeatAt: startedAt },
     };
-    const configDir = seedInterruptedAgent(helpers, record);
+    const configDir = seedAgents(helpers, record);
     fs.renameSync(project, original);
     fs.renameSync(replacement, project);
 
@@ -384,7 +387,7 @@ describe('startup recovery of interrupted creation', () => {
       branchStartSha: start, createdFromCommit: start,
       creation: { state: 'creating', startedAt, stage: 'config_created', folderOwned: true, folderIdentity },
     };
-    const configDir = seedInterruptedAgent(project, record);
+    const configDir = seedAgents(project, record);
     let notify: (() => void) | undefined;
     const watch = watches.watchWithBackstop;
     const watching = vi.spyOn(watches, 'watchWithBackstop').mockImplementation((dir, changed, options) => {
@@ -436,6 +439,90 @@ describe('startup recovery of interrupted creation', () => {
     }]);
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ agentId: id, stage: 'failed' });
+  });
+
+  // Given a deferred recovery has read the tip of an unrelated agent's branch
+  // When a new delete starts before the branch removal is submitted
+  // Then that delete can settle its named creation, and recovery rechecks and removes the unrelated branch once afterwards
+  it('pauses an already-running recovery for a new delete', async () => {
+    const other = path.join(root, 'other');
+    const first = { ...params, id: 'durable_2_first', createdAt: startedAt };
+    const creation = { state: 'creating', startedAt } as const;
+    const unrelated = { ...params, id, createdAt: startedAt, creation, branch, branchOwned: true, branchStartSha: start };
+    const named = { ...params, id: 'durable_2_named', createdAt: startedAt, creation };
+    git('branch', '--', branch, start);
+    seedAgents(project, unrelated, named);
+    seedAgents(other, first);
+
+    const releaseTip = deferredVoid();
+    const exec = agentGit.execGitFileAsync;
+    const watch = watches.watchWithBackstop;
+    const watching = vi.spyOn(watches, 'watchWithBackstop').mockImplementation((dir, changed, options) =>
+      watch(dir, changed, { ...options, watchFn: () => ({ close() {}, on() {} }) }));
+    const readsTip = (args: string[], cwd: string) => cwd === project && args[0] === 'rev-parse' && args.at(-1) === ref;
+    let tipReads = 0;
+    const commands = vi.spyOn(agentGit, 'execGitFileAsync').mockImplementation(async (...args) => {
+      const result = await exec(...args);
+      if (readsTip(args[0], args[1]) && ++tipReads === 1) {
+        await releaseTip.promise;
+      }
+      return result;
+    });
+    const branchRemovals = () => commands.mock.calls.filter(([args, cwd]) =>
+      cwd === project && args[0] === 'branch' && args[1] === '-D' && args.at(-1) === branch);
+
+    const firstReview = deferredVoid(), finishFirst = deferredVoid();
+    const firstDelete = withDeleteReview(async () => {
+      firstReview.resolve();
+      await finishFirst.promise;
+    }, () => deleteUnregister(other, first.id));
+    const secondReview = deferredVoid(), finishSecond = deferredVoid();
+    let secondDelete: Promise<void> | undefined;
+    try {
+      await firstReview.promise;
+      await initializeDurableProject(project);
+      expect(tipReads).toBe(0);
+      finishFirst.resolve();
+      await expect(firstDelete).resolves.toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(tipReads).toBe(1), { timeout: 5_000 });
+
+      secondDelete = withDeleteReview(async () => {
+        secondReview.resolve();
+        await finishSecond.promise;
+      }, () => deleteDurable(project, named.id), undefined, undefined, {
+        force: false,
+        checkRecord: () => {
+          expect(diskAgents().find(row => row.id === named.id)?.creation?.state).toBe('failed');
+          expect(diskAgents().find(row => row.id === unrelated.id)?.creation?.state).toBe('creating');
+        },
+      });
+      await secondReview.promise;
+      releaseTip.resolve();
+      // The paused rev-parse has its result. Its continuation can now reach the removal boundary.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(branchRemovals()).toHaveLength(0);
+      expect(git('rev-parse', '--verify', ref).trim()).toBe(start);
+      expect(diskAgents()).toEqual([unrelated, named]);
+      finishSecond.resolve();
+      await secondDelete;
+
+      const unrelatedEvents = () => events.filter(event => event.agentId === unrelated.id);
+      await vi.waitFor(() => expect(unrelatedEvents()).toHaveLength(1), { timeout: 5_000 });
+      await initializeDurableProject(project);
+      expect(unrelatedEvents()).toHaveLength(1);
+      expect(tipReads).toBe(2);
+      expect(branchRemovals()).toHaveLength(1);
+      expect(() => git('show-ref', '--verify', ref)).toThrow();
+      expect(diskAgents()).toMatchObject([{ id: unrelated.id, creation: { state: 'failed', reason: INTERRUPTED_CREATION_REASON } }]);
+    } finally {
+      finishFirst.resolve();
+      releaseTip.resolve();
+      finishSecond.resolve();
+      await Promise.allSettled([firstDelete, secondDelete]);
+      await initializeDurableProject(project);
+      commands.mockRestore();
+      watching.mockRestore();
+    }
   });
 });
 

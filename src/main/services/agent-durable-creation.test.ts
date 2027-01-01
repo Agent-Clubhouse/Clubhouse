@@ -422,7 +422,8 @@ describe('interrupted creation recovery', () => {
     const ids = ['good', 'outside', 'nested', 'invalid', 'raced'];
     await expect(recoverInterruptedCreations(project)).resolves.toEqual(ids);
     expect(vi.mocked(removeEmptyAgentFolder).mock.calls).toEqual([[worktree('good'), expect.any(Function)]]);
-    expect(deleteAgentBranch).toHaveBeenCalledExactlyOnceWith(project, { id: 'good', branch: 'mine', branchOwned: true, branchStartSha: sha }, undefined, expect.any(Function));
+    expect(deleteAgentBranch).toHaveBeenCalledExactlyOnceWith(project, { id: 'good', branch: 'mine', branchOwned: true, branchStartSha: sha },
+      undefined, expect.any(Function), undefined, expect.any(Function));
     expect(events.map(e => e.agentId)).toEqual(ids);
     for (const event of events) {
       expect(event).toMatchObject({ stage: 'failed', reason: event.agentId === 'good' ? INTERRUPTED_CREATION_REASON : expect.stringContaining('incomplete'), config: { creation: { state: 'failed' } } });

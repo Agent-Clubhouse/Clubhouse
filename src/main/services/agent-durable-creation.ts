@@ -62,6 +62,7 @@ import {
 } from './agent-config-store';
 import { peekDurableConfigs } from './agent-config-queries';
 import { afterDeletion, helpersEnded, releaseForeignHelpersOf, releaseHelpersOf } from './agent-ending';
+import { tryBeginRecoveryEffect, waitForDeletes, withRecoveryEffect } from './delete-in-progress';
 import { deleteAgentBranch } from './agent-worktree-removal';
 import { captureCreatedCheckout, captureCreationBranch, pinCreationRepository, removeCreatedCheckout } from './agent-durable-creation-cleanup';
 
@@ -265,11 +266,11 @@ export async function preserveImportedCreationFailure(projectPath: string, agent
   }, { flush: true }));
 }
 
-/** Apply `fn` to an agent's record and save it. Returns a copy of the result, or null when the record is gone. */
+/** Apply `fn` to an agent's record and save it. Returning false skips the write. */
 async function mutateAgentRecord(
   projectPath: string,
   agentId: string,
-  fn: (agent: DurableAgentConfig) => void,
+  fn: (agent: DurableAgentConfig) => void | false,
   { flush = false, writePrecondition, persistence }: Pick<CreationMutationOptions, 'writePrecondition' | 'persistence'> & { flush?: boolean } = {},
 ): Promise<DurableAgentConfig | null> {
   const scope = currentCreationGit();
@@ -284,7 +285,7 @@ async function mutateAgentRecord(
   assertAgentMutationAuthority();
   if (persistence) persistence.check();
   const before = scope || persistence || writePrecondition ? cloneAgent(agent) : undefined;
-  fn(agent);
+  if (fn(agent) === false) return null;
   await writeCreationMutation(projectPath, agents, agent, before, { deferFlush: activeCreations.get(agentId)?.deferWritesUntilReady, writePrecondition, persistence });
   if (flush) await flushAgentConfig(projectPath);
   return cloneAgent(agent);
@@ -310,10 +311,35 @@ async function removeAgentRecord(projectPath: string, agentId: string, check?: (
   await afterDeletion(agentId);
 }
 
-/**
- * Remove a claimed empty folder or an unchanged checkout proved by the live
- * creation. Interrupted creations have only the persisted folder claim.
- */
+const recoveryPaused = new Error('Waiting for agent deletes before creation recovery.');
+
+async function removeRecoveryBranch(
+  projectPath: string,
+  branch: Parameters<typeof deleteAgentBranch>[1],
+  stillCurrent: () => void,
+  branchDeleted?: () => void,
+): Promise<boolean> {
+  for (;;) {
+    let finish: (() => void) | undefined;
+    try {
+      const removed = await deleteAgentBranch(projectPath, branch, undefined, stillCurrent, undefined, () => {
+        finish = tryBeginRecoveryEffect();
+        if (!finish) throw recoveryPaused;
+      });
+      if (removed) branchDeleted?.();
+      return removed;
+    } catch (error) {
+      // telemetry-exempt: a delete can defer admission. Retry with fresh Git evidence once it ends.
+      if (error !== recoveryPaused) throw error;
+    } finally {
+      finish?.();
+    }
+    await waitForDeletes();
+    stillCurrent();
+  }
+}
+
+/** Remove a claimed empty folder or an unchanged checkout proved by the live creation. */
 async function cleanupPartialWorktree(
   projectPath: string,
   part: Pick<DurableAgentConfig, 'id' | 'branch' | 'branchOwned' | 'branchStartSha'> & {
@@ -323,6 +349,7 @@ async function cleanupPartialWorktree(
     branchDeleted?: () => void;
   },
   stillCurrent: () => void,
+  backgroundRecovery = false,
 ): Promise<boolean> {
   const authorize = () => {
     assertAgentMutationAuthority();
@@ -337,12 +364,17 @@ async function cleanupPartialWorktree(
       checkRemoved = await removeCreatedCheckout(part.checkout, authorize);
       checkRemoved();
     } else if (part.wtPath && part.ownsFolder) {
-      const current = agentFolderIdentity(part.wtPath);
-      if (current && current !== part.folderIdentity) return false;
-      removeEmptyAgentFolder(part.wtPath, () => {
-        authorize();
-        if (agentFolderIdentity(part.wtPath!) !== current) throw new Error('Claimed folder changed.');
-      });
+      const folder = part.wtPath;
+      const remove = () => {
+        const current = agentFolderIdentity(folder);
+        if (current && current !== part.folderIdentity) return false;
+        removeEmptyAgentFolder(folder, () => {
+          authorize();
+          if (agentFolderIdentity(folder) !== current) throw new Error('Claimed folder changed.');
+        });
+        return true;
+      };
+      if (!(backgroundRecovery ? await withRecoveryEffect(remove) : remove())) return false;
     }
     if (part.branchOwned) {
       if (!part.branchStartSha || !SHA_PATTERN.test(part.branchStartSha)) return false;
@@ -353,8 +385,10 @@ async function cleanupPartialWorktree(
       authorize();
       const branch = { id: part.id, branch: part.branch, branchOwned: true, branchStartSha: part.branchStartSha };
       const checkBranch = checkRemoved ?? (() => { authorize(); part.checkBranch?.(); });
-      const removed = await deleteAgentBranch(projectPath, branch, undefined, checkBranch);
-      if (removed) part.branchDeleted?.();
+      const removed = backgroundRecovery
+        ? await removeRecoveryBranch(projectPath, branch, checkBranch, part.branchDeleted)
+        : await deleteAgentBranch(projectPath, branch, undefined, checkBranch);
+      if (!backgroundRecovery && removed) part.branchDeleted?.();
       authorize();
       if (!removed) return false;
     }
@@ -1256,26 +1290,60 @@ function isInterruptedCreation(agent: DurableAgentConfig): boolean {
   return agent.creation?.state === 'creating' && !activeCreations.has(agent.id) && !isCreationOwnedElsewhere(agent.creation);
 }
 
+// A delete can settle a record between the background branch removal and its save.
+const removedRecoveryBranches = new WeakMap<DurableAgentConfig, string>();
+const runningProjectRecoveries = new Map<string, Promise<string[]>>();
+
 /**
  * Clean up creations a previous run of the app left in the 'creating' state
  * (it quit mid-create): remove the partial worktree and branch where ownership
  * can be verified, mark the agent failed and report a 'failed' event.
  * Creations running in this process, or in another live Clubhouse instance,
- * are left alone. Returns the ids it marked failed.
+ * are left alone. When a delete needs to settle a specific record, the pass
+ * is limited to that record's current cache object. Returns the ids it marked failed.
  */
-export async function recoverInterruptedCreations(projectPath: string): Promise<string[]> {
+export function recoverInterruptedCreations(projectPath: string, target?: DurableAgentConfig): Promise<string[]> {
+  if (target !== undefined) return recoverCreationRecords(projectPath, target);
+  const existing = runningProjectRecoveries.get(projectPath);
+  if (existing) return existing;
+
+  // Publish the pass before its cold read can schedule recovery for the same project.
+  const pass = Promise.resolve().then(() => recoverCreationRecords(projectPath)).finally(() => {
+    runningProjectRecoveries.delete(projectPath);
+  });
+  runningProjectRecoveries.set(projectPath, pass);
+  return pass;
+}
+
+async function recoverCreationRecords(projectPath: string, target?: DurableAgentConfig): Promise<string[]> {
   const agents = await readAgents(projectPath);
-  const stale = agents.filter(isInterruptedCreation);
+  const stale = agents.filter((agent) => (target === undefined || agent === target) && isInterruptedCreation(agent));
   const recovered: string[] = [];
   for (const agent of stale) {
     const { id, worktreePath, branch } = agent;
+    const assertStillInterrupted = (record: DurableAgentConfig | undefined) => {
+      if (record !== agent || !isInterruptedCreation(record)) throw new Error('The interrupted creation changed.');
+    };
+    const writeFailure = (mark: (record: DurableAgentConfig, creation: DurableAgentCreation) => void) => {
+      let destination: DurableAgentConfig | undefined;
+      const check = () => {
+        if (configCache.get(projectPath)?.agentsById.get(id) !== destination) throw new Error('The interrupted creation changed.');
+      };
+      const save = () => mutateAgentRecord(projectPath, id, (record) => {
+        if (target) assertStillInterrupted(record);
+        if (record.createdAt !== agent.createdAt || !isInterruptedCreation(record) || !record.creation) return false;
+        destination = record;
+        mark(record, record.creation);
+      }, { flush: true, writePrecondition: { check } });
+      // Hold admission through disk publication. The guarded write retires its own edit if publication fails.
+      return target ? save() : withRecoveryEffect(save);
+    };
     if (agent.creation?.preserveOnInterruption) {
       const reason = 'Imported agent creation was interrupted. Its record, worktree and branch are preserved; inspect and reuse them before any explicit recovery. Creation is not automatically replayed.';
-      const updated = await mutateAgentRecord(projectPath, id, (record) => {
-        if (!isInterruptedCreation(record) || !record.creation) return;
-        const { owner: _owner, heartbeatAt: _beat, ...rest } = record.creation;
+      const updated = await writeFailure((record, creation) => {
+        const { owner: _owner, heartbeatAt: _beat, ...rest } = creation;
         record.creation = { ...rest, state: 'failed', stage: 'failed', reason };
-      }, { flush: true });
+      });
       if (updated?.creation?.state === 'failed') {
         recovered.push(id);
         emitCreationEvent(projectPath, id, 'failed', Date.parse(updated.createdAt) || Date.now(), updated, reason);
@@ -1292,24 +1360,20 @@ export async function recoverInterruptedCreations(projectPath: string): Promise<
       meta: { projectPath, agentId: id, worktreePath, branch },
     });
     const ownsFolder = folderOwned && !!worktreePath && isOwnAgentFolder(projectPath, worktreePath);
-    const stillCurrent = () => {
-      const record = configCache.get(projectPath)?.agentsById.get(id);
-      if (record !== agent || !isInterruptedCreation(record)) throw new Error('The interrupted creation changed.');
-    };
+    const branchClaim = JSON.stringify([branch, agent.branchStartSha]);
     const cleaned = !preserveTarget && (!folderOwned || ownsFolder) && await cleanupPartialWorktree(projectPath, {
       id,
       wtPath: worktreePath,
       ownsFolder,
       folderIdentity: agent.creation?.folderIdentity,
       branch,
-      branchOwned,
+      branchOwned: branchOwned && removedRecoveryBranches.get(agent) !== branchClaim,
       branchStartSha: agent.branchStartSha,
-    }, stillCurrent);
+      branchDeleted: () => { removedRecoveryBranches.set(agent, branchClaim); },
+    }, () => assertStillInterrupted(configCache.get(projectPath)?.agentsById.get(id)), target === undefined);
     const reason = cleaned ? INTERRUPTED_CREATION_REASON
       : 'Agent creation was interrupted. Cleanup was incomplete. Review the retained folder and branch before trying again.';
-    const updated = await mutateAgentRecord(projectPath, id, (record) => {
-      if (isInterruptedCreation(record) && record.creation) markCreationFailed(record, reason, !cleaned);
-    }, { flush: true });
+    const updated = await writeFailure((record) => { markCreationFailed(record, reason, !cleaned); });
     if (updated?.creation?.state === 'failed' && updated.creation.reason === reason) {
       recovered.push(id);
       emitCreationEvent(projectPath, id, 'failed', Date.parse(updated.createdAt) || Date.now(), updated, reason);

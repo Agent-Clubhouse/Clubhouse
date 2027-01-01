@@ -60,6 +60,8 @@ export async function deleteAgentBranch(
   report?: (outcome: NonNullable<DeleteResult['branch']>) => void,
   stillCurrent?: () => void,
   removal?: { missing: boolean; beforeDelete(): void },
+  /** Admission after branch verification, immediately before submitting Git. */
+  beforeRemoval?: () => void,
 ): Promise<boolean> {
   const branch = agent.branch;
   const keep = (why: string, error?: unknown) => {
@@ -152,6 +154,7 @@ export async function deleteAgentBranch(
     }
     check();
     if (removal) check(removal.beforeDelete);
+    if (beforeRemoval) check(beforeRemoval);
     await execGitFileAsync(['branch', agent.branchStartSha ? '-D' : '-d', '--', branch], projectPath);
     if (removal) noteDeleteReviewProgress('branch');
     report?.({ status: 'removed' });
