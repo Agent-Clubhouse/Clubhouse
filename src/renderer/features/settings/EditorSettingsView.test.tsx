@@ -29,7 +29,7 @@ describe('EditorSettingsView', () => {
   it('renders heading and description', () => {
     render(<EditorSettingsView />);
     expect(screen.getByText('External editor')).toBeInTheDocument();
-    expect(screen.getByText(/The editor that opens files/)).toBeInTheDocument();
+    expect(screen.getByText(/Opens files from canvas views/)).toBeInTheDocument();
   });
 
   it('loads settings on mount', () => {

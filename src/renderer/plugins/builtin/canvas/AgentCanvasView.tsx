@@ -39,6 +39,9 @@ interface AgentCanvasViewProps {
   onFocusAgentCard?: (pickerView: AgentCanvasViewType, agentId: string) => boolean;
 }
 
+/** How long a card waits for its agent before saying it couldn't connect. */
+export const CONNECT_TIMEOUT_MS = 15_000;
+
 export function AgentCanvasView({ view, api, onUpdate, zoneThemeId, onCreateAgentCard, onFocusAgentCard }: AgentCanvasViewProps) {
   const isAppMode = api.context.mode === 'app';
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
@@ -168,6 +171,14 @@ export function AgentCanvasView({ view, api, onUpdate, zoneThemeId, onCreateAgen
   // Trigger loadDurableAgents so the store picks up the agent and subsequent
   // renders can show SleepingAgent or AgentTerminal properly.
   const [agentFetchTriggered, setAgentFetchTriggered] = useState(false);
+  const [connectTimedOut, setConnectTimedOut] = useState(false);
+  const connecting = !!view.agentId && !assignedAgent;
+  useEffect(() => {
+    if (!connecting) { setConnectTimedOut(false); return undefined; }
+    if (connectTimedOut) return undefined;
+    const timer = setTimeout(() => setConnectTimedOut(true), CONNECT_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [connecting, connectTimedOut]);
   useEffect(() => {
     if (!view.agentId || assignedAgent || agentFetchTriggered) return;
     setAgentFetchTriggered(true);
@@ -199,9 +210,15 @@ export function AgentCanvasView({ view, api, onUpdate, zoneThemeId, onCreateAgen
     const name = view.displayName || view.title || view.agentId;
     return (
       <div className="flex flex-col items-center justify-center h-full gap-2 p-4">
-        <div className="w-8 h-8 rounded-full bg-surface-1 animate-pulse" />
+        <div className={`w-8 h-8 rounded-full bg-surface-1 ${connectTimedOut ? '' : 'animate-pulse'}`} />
         <span className="text-xs text-ctp-subtext0 truncate max-w-full">{name}</span>
-        <span className="text-xs text-ctp-overlay0">Connecting...</span>
+        {connectTimedOut ? (
+          <>
+            <span role="status" className="text-xs text-ctp-warning text-center">Couldn’t connect. Its computer may be offline, or the agent was removed.</span>
+            <button type="button" className="text-xs text-ctp-accent underline cursor-pointer focus-ring rounded"
+              onClick={() => { setConnectTimedOut(false); setAgentFetchTriggered(false); }}>Retry</button>
+          </>
+        ) : <span className="text-xs text-ctp-overlay0">Connecting...</span>}
       </div>
     );
   }

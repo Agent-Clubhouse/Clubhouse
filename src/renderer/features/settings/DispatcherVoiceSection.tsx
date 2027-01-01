@@ -28,7 +28,7 @@ import {
 import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { VoiceDisclosure } from '../dispatcher/voice/VoiceDisclosure';
-import { SETTING_NOT_SAVED_TEXT, SettingsField, SettingsSection, SettingsToggleField, settingsError, settingsHelp, settingsInput } from './SettingsLayout';
+import { SETTING_NOT_SAVED_TEXT, SettingsBlock, SettingsField, SettingsSection, SettingsToggleField, settingsError, settingsHelp, settingsInput } from './SettingsLayout';
 import { SetupSteps } from './VoiceKeySection';
 import { browserSampleDeps, startVoiceSample, type PlayingSample, type VoiceSampleDeps } from './voice-sample';
 
@@ -56,8 +56,8 @@ function statusLabelFor(reason: VoiceUnavailable, provider: VoiceProviderStatus 
   }
 }
 
-export const VOICE_SWITCH_LABEL = 'Voice';
-export const VOICE_SWITCH_HELP = 'The microphone is used only during a call.';
+export const VOICE_SWITCH_LABEL = 'Enable voice';
+export const VOICE_SWITCH_HELP = 'The mic is used only during a call.';
 export const REMOTE_CALLS_LABEL = 'Allow calls from paired devices';
 export const REMOTE_CALLS_HELP = 'A paired phone or computer can call this Dispatcher. Calls use this computer\'s key. Off by default.';
 export const SPOKEN_APPROVALS_LABEL = 'Spoken approvals';
@@ -300,7 +300,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
   const checkAgainButton = <Button kind="ghost" disabled={busy} onClick={() => void checkAgain()}>{busy ? 'Checking…' : 'Check again'}</Button>;
   return (
     <SettingsSection title="Voice">
-      <p className={`${settingsHelp} mb-2`}>Talk with {name} by voice. Calls start from the mic button.</p>
+      <p className={`${settingsHelp} mb-2`}>Talk with {name} by voice. Start a call from the mic button.</p>
       {voiceSwitch}
       {flagError}
       <SettingsField label="Voice provider">
@@ -407,8 +407,9 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
         </div>
       )}
 
-      <SettingsField label="Voice" htmlFor={`${listId}-search`}>
-        <div className="flex flex-col gap-2 w-72 min-w-0" data-testid="voice-picker">
+      <SettingsBlock className="py-2 border-t border-surface-0">
+        <label htmlFor={`${listId}-search`} className={`block mb-1.5 ${textRole.label}`}>Speaker voice</label>
+        <div className="flex flex-col gap-2 w-72 max-w-full min-w-0" data-testid="voice-picker">
           <input
             id={`${listId}-search`}
             type="search"
@@ -435,7 +436,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
                     if ((e.key === 'Enter' || e.key === ' ') && !controlsLocked && !selected) { e.preventDefault(); void save({ provider: provider.id, voice: v.id }); }
                   }}
                 >
-                  <span>{v.label ?? v.id}{v.id === provider.defaultVoice ? ' (default)' : ''}</span>
+                  <span className={v.label ? undefined : 'capitalize'}>{v.label ?? v.id}{v.id === provider.defaultVoice ? ' (default)' : ''}</span>
                   {v.detail && <span className="text-ctp-overlay1">{v.detail}</span>}
                 </li>
               );
@@ -461,7 +462,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
           {sampleError && <p className={settingsError} role="alert">{sampleError}</p>}
           <audio ref={audio} hidden />
         </div>
-      </SettingsField>
+      </SettingsBlock>
       <SettingsToggleField label={REMOTE_CALLS_LABEL} help={REMOTE_CALLS_HELP}
         checked={remoteCalls}
         disabled={flagSaving}

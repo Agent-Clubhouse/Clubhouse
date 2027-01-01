@@ -1,11 +1,12 @@
 import type { ActionChatSummary } from '../../../shared/actions';
 import { Button } from '../../components/Button';
 import { settingsError } from '../settings/SettingsLayout';
-import { openActionsSettings, useActionChange, useActionsList } from './useActions';
+import { actionTitle, openActionsSettings, useActionChange, useActionNames, useActionsList } from './useActions';
 
 export function ActionSummaryCard({ summary }: { summary: ActionChatSummary }) {
   const { actions, error: loadError, reload } = useActionsList();
   const action = actions?.find((a) => a.id === summary.id);
+  const { names } = useActionNames();
   const { busy, error, change } = useActionChange();
   const enabled = action?.enabled ?? summary.enabled;
   const gone = actions !== null && !action;
@@ -16,7 +17,7 @@ export function ActionSummaryCard({ summary }: { summary: ActionChatSummary }) {
   });
   return (
     <div className="border border-surface-0 rounded-lg p-3 text-[13px]" data-testid="chat-action-summary">
-      <div className="font-medium text-ctp-text">{summary.name}</div>
+      <div className="font-medium text-ctp-text">{actionTitle(action ?? { name: summary.name }, names)}</div>
       <div className="text-ctp-subtext0 mt-1">{summary.trigger}</div>
       <div className="text-ctp-subtext0">{summary.steps}</div>
       <div className="text-ctp-overlay1 mt-1">{gone ? 'No longer saved.' : enabled ? 'On' : 'Off'}</div>

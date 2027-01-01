@@ -360,7 +360,7 @@ describe('trusted artifact surface', () => {
   });
   it('fails closed on a remote panel without using the local artifact catalog', async () => {
     render(<AgentPanelArtifactsSurface scope={{ ...scope, hostId: 'remote:host' }} />); await settle();
-    expect(screen.getByText('Artifacts are unavailable on this remote panel.')).toBeInTheDocument();
+    expect(screen.getByText('Artifacts can’t be viewed from another computer.')).toBeInTheDocument();
     expect(api.list).not.toHaveBeenCalled(); expect(api.open).not.toHaveBeenCalled();
   });
   it('uses MCP artifact/version selection and renders a selector only for multiple owned artifacts', async () => {

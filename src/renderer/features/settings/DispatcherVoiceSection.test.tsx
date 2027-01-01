@@ -208,7 +208,7 @@ describe('DispatcherVoiceSection', () => {
     const { saveExperimentalSettings } = flags({ goobers: true, [VOICE_DISPATCHER_FLAG]: false });
     getSettings.mockResolvedValueOnce(ready({ enabled: false })).mockResolvedValue(ready());
     render(<DispatcherVoiceSection name="Navi" />);
-    const voice = await screen.findByRole('switch', { name: 'Voice' });
+    const voice = await screen.findByRole('switch', { name: 'Enable voice' });
     expect(voice).not.toBeChecked();
     expect(screen.queryByRole('radio')).toBeNull();
     expect(screen.queryByTestId('voice-list')).toBeNull();
@@ -217,14 +217,14 @@ describe('DispatcherVoiceSection', () => {
     expect(screen.queryByRole('switch', { name: 'Spoken approvals' })).toBeNull();
     fireEvent.click(voice);
     await waitFor(() => expect(saveExperimentalSettings).toHaveBeenCalledWith({ goobers: true, [VOICE_DISPATCHER_FLAG]: true }));
-    expect(await screen.findByRole('switch', { name: 'Voice' })).toBeChecked();
+    expect(await screen.findByRole('switch', { name: 'Enable voice' })).toBeChecked();
     expect(screen.getByRole('radio')).toBeInTheDocument();
   });
 
   it('when voice is on, the Voice switch turns it off and nothing else is saved', async () => {
     const { saveExperimentalSettings } = flags({});
     render(<DispatcherVoiceSection name="Navi" />);
-    const voice = await screen.findByRole('switch', { name: 'Voice' });
+    const voice = await screen.findByRole('switch', { name: 'Enable voice' });
     expect(voice).toBeChecked();
     getSettings.mockResolvedValue(ready({ enabled: false }));
     fireEvent.click(voice);
@@ -376,7 +376,7 @@ describe('DispatcherVoiceSection', () => {
     // so there is nothing to choose: provider radios and voice options aren't rendered at all.
     getSettings.mockResolvedValue(ready({ enabled: false }));
     render(<DispatcherVoiceSection name="Navi" />);
-    expect(await screen.findByRole('switch', { name: 'Voice' })).not.toBeChecked();
+    expect(await screen.findByRole('switch', { name: 'Enable voice' })).not.toBeChecked();
     expect(screen.queryByRole('radiogroup', { name: 'Voice provider' })).toBeNull();
     expect(screen.queryByRole('radio')).toBeNull();
     expect(screen.queryAllByRole('option')).toHaveLength(0);
@@ -521,11 +521,11 @@ describe('DispatcherVoiceSection', () => {
   });
 });
 
-it('bounds the picker inside the field control column and keeps tags adjacent', async () => {
+it('bounds the picker width and keeps tags adjacent', async () => {
   render(<DispatcherVoiceSection name="Navi" />);
   const picker = await screen.findByTestId('voice-picker');
   expect(picker).toHaveClass('w-72', 'min-w-0');
-  expect(picker.parentElement).toHaveClass('flex-shrink-0');
+  expect(picker).toHaveClass('max-w-full');
   const rows = screen.getAllByRole('option');
   expect(rows[0]).not.toHaveClass('justify-between');
   expect(rows.find(r => r.getAttribute('aria-selected') === 'true')).toHaveClass('ring-1');

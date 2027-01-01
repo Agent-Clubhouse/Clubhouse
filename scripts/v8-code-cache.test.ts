@@ -214,6 +214,45 @@ describe('cache packaging targets', () => {
     expect(boot()).toMatchObject({ outcome: 'missing', value: 'first' });
   });
 
+  describe('Given a packaged Linux Electron binary that the Fuses plugin rewrites next', () => {
+    function packagedElectron() {
+      const root = path.join(resources, 'linux package');
+      const binary = path.join(root, 'electron');
+      const buildPath = path.join(root, 'resources', 'app');
+      fs.mkdirSync(buildPath, { recursive: true });
+      fs.writeFileSync(binary, 'electron bytes', { mode: 0o755 });
+      return { root, binary, buildPath };
+    }
+
+    it('When the code cache is built, Then only a copy is ever executed and it is removed', () => {
+      const { root, binary, buildPath } = packagedElectron();
+      const executed: string[] = [];
+      generateMainCodeCache(buildPath, '45.8.2', 'linux', 'x64', {
+        host: 'linux',
+        hostArch: 'x64',
+        execFileSync: (bin: string) => {
+          expect(path.dirname(bin)).toBe(root);
+          expect(fs.readFileSync(bin, 'utf8')).toBe('electron bytes');
+          expect(fs.statSync(bin).ino).not.toBe(fs.statSync(binary).ino);
+          executed.push(bin);
+        },
+      });
+      expect(executed).toHaveLength(2);
+      expect(executed).not.toContain(binary);
+      expect(fs.readdirSync(root).sort()).toEqual(['electron', 'resources']);
+    });
+
+    it('When the worker fails, Then the copy is still removed', () => {
+      const { root, buildPath } = packagedElectron();
+      expect(() => generateMainCodeCache(buildPath, '45.8.2', 'linux', 'x64', {
+        host: 'linux',
+        hostArch: 'x64',
+        execFileSync: () => { throw new Error('worker failed'); },
+      })).toThrow('worker failed');
+      expect(fs.readdirSync(root).sort()).toEqual(['electron', 'resources']);
+    });
+  });
+
   it('gives cross-arch Rosetta code-cache workers 180s while keeping native builds at 60s', () => {
     expect(codeCacheTimeoutMs('arm64', 'arm64')).toBe(NATIVE_CACHE_TIMEOUT_MS);
     expect(codeCacheTimeoutMs('x64', 'x64')).toBe(NATIVE_CACHE_TIMEOUT_MS);

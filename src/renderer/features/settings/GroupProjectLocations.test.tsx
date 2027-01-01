@@ -24,12 +24,12 @@ describe('group project locations', () => {
     nav.lookup.mockRejectedValue(new Error('Canvas lookup is incomplete'));
     render(<GroupProjectLocations id="gp" />);
     expect(await screen.findByRole('alert')).toHaveTextContent('Canvas lookup is incomplete');
-    expect(screen.queryByText(/This group project is not on a canvas/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Not on any canvas/)).not.toBeInTheDocument();
   });
 
   it('says the group project works without a canvas when none holds it', async () => {
     nav.lookup.mockResolvedValue({ hits: [] });
     render(<GroupProjectLocations id="gp" />);
-    expect(await screen.findByText('This group project is not on a canvas. It works without one.')).toBeInTheDocument();
+    expect(await screen.findByText('Not on any canvas. That’s fine: the board and members work without one.')).toBeInTheDocument();
   });
 });

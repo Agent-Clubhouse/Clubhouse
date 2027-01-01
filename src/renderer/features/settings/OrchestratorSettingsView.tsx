@@ -178,7 +178,7 @@ function RuntimeModeControl({ value, onChange, disabled }: { value: AgentRuntime
             disabled={disabled}
             onClick={() => { if (!selected) onChange(opt.value); }}
             className={`px-2 rounded ${textRole.compact} cursor-pointer transition-colors focus-ring ${
-              selected ? 'bg-surface-1 text-ctp-text' : 'text-ctp-overlay1 hover:text-ctp-text'
+              selected ? 'bg-ctp-accent text-ctp-on-accent' : 'text-ctp-subtext0 hover:bg-surface-0 hover:text-ctp-text'
             }`}
           >
             {opt.label}
@@ -269,7 +269,7 @@ function AppAgentSettings() {
       </SettingsSection>
 
       <SettingsSection title="Quick agents">
-        <SettingsSelectField label="Default quick agent mode" help="How quick agents run. Headless is faster and gives richer summaries."
+        <SettingsSelectField label="Default quick agent mode" help="Headless is faster, with richer summaries."
           id={`${idBase}-quick-mode`}
           value={defaultMode}
           onChange={(value) => setDefaultMode(value as SpawnMode)}
@@ -283,7 +283,7 @@ function AppAgentSettings() {
 
       {chatEnabled && (
         <SettingsSection title="Durable agents">
-          <SettingsSelectField label="Sleep idle chat agents after" help="A chat agent with no turn for this long goes to sleep."
+          <SettingsSelectField label="Sleep idle chat agents after" help="Idle chat agents go to sleep."
             id={`${idBase}-chat-idle`}
             value={String(idleMinutes)}
             onChange={(value) => { void saveIdle({ idleTimeoutMinutes: Number(value) }); }}
@@ -298,7 +298,7 @@ function AppAgentSettings() {
         <SettingsSection title="Chat">
           <SettingsToggleField
             label="Chat view"
-            help="Off shows every agent in Terminal view."
+            help="Applies to all CLIs. Off: every agent uses Terminal. On: choose per CLI below."
             testId="chat-view-row"
             checked={chatEnabled}
             disabled={flagSaving}
@@ -384,10 +384,7 @@ function AppAgentSettings() {
                       data-testid={`runtime-mode-${o.id}`}
                       data-highlighted={highlightedRuntime === o.id ? 'true' : undefined}
                     >
-                      <SettingsField
-                        label="View"
-                        help="Chat or Terminal for this CLI's agents."
-                      >
+                      <SettingsField label="View">
                         <RuntimeModeControl
                           value={runtimeMode}
                           disabled={runtimeSaving || !chatResolved}
@@ -401,7 +398,7 @@ function AppAgentSettings() {
                   {hookCapable && (
                     <SettingsToggleField
                       label="Hook server"
-                      help={'Permission requests and tool events from Terminal agents. Restart running agents to apply.'
+                      help={'Reports permission requests and tool events from Terminal agents. Restart running agents to apply.'
                         + (providerDescriptor(o.id)?.hookEnableHint ? ` ${providerDescriptor(o.id)?.hookEnableHint}` : '')}
                       aria-label={`Hook server for ${o.displayName}`}
                       checked={hookServerOn}
@@ -492,8 +489,8 @@ export function OrchestratorSettingsView({ projectId }: Props) {
     <SettingsPage
       title="Agents & CLIs"
       description={projectId
-        ? 'Configure the CLI and agent behavior for this project.'
-        : 'Configure CLIs and agent behavior.'}
+        ? 'CLI and agent defaults for this project.'
+        : 'CLIs and agent defaults.'}
     >
       {projectId
         ? <ProjectAgentSettings projectId={projectId} />

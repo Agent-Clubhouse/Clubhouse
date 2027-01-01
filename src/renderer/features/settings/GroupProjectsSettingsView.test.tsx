@@ -71,7 +71,7 @@ describe('GroupProjectsSettingsView', () => {
     await screen.findByRole('button', { name: 'Alpha' });
     openLegacyReview();
     select('Beta', 'Permissions');
-    expect(await screen.findByRole('status', { name: 'Post notifications' })).toHaveTextContent('Post notifications: On');
+    expect(await screen.findByLabelText('Tell members about new posts')).toHaveValue('allow');
     expect(screen.queryByRole('button', { name: 'Use post notifications' })).not.toBeInTheDocument();
   });
 
@@ -127,8 +127,8 @@ describe('GroupProjectsSettingsView', () => {
     expect(screen.queryByText('Computer: This computer')).not.toBeInTheDocument();
     expect(screen.queryByText('Post notifications: On')).not.toBeInTheDocument();
     const legacyRow = screen.getByTestId('group-projects-legacy-row');
-    expect(legacyRow).toHaveTextContent('1 group needs a scope');
-    expect(screen.getByText(/including network copies/)).toBeInTheDocument();
+    expect(legacyRow).toHaveTextContent('1 group project needs a scope');
+    expect(screen.getByText(/plus copies from other computers/)).toBeInTheDocument();
     // Network reach is disabled, with its reason, in creation (#3355) and then in the scope editor.
     openCreate();
     await waitFor(() => expect(screen.getAllByText(/Network reach needs Annex Network/)).toHaveLength(1));
@@ -136,7 +136,7 @@ describe('GroupProjectsSettingsView', () => {
     expect(screen.getByRole('list', { name: 'Needs scope review group projects' })).toHaveTextContent('Beta');
     select('Beta');
     expect(screen.getByLabelText('Name')).toHaveValue('Beta');
-    expect(screen.getAllByText(/Scope unresolved: legacy or missing scope/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Scope not set/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Computer: This computer/).length).toBeGreaterThan(0);
     await waitFor(() => expect(screen.getAllByText(/Network reach needs Annex Network/)).toHaveLength(1));
   });
@@ -209,7 +209,7 @@ describe('GroupProjectsSettingsView', () => {
     fireEvent.change(screen.getByLabelText('Description'), { target: { value: next.description } });
     fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: next.instructions } });
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-    expect(await screen.findByText('Changes saved to the local registry.')).toBeInTheDocument();
+    expect(await screen.findByText('Saved.')).toBeInTheDocument();
     expect(update).toHaveBeenCalledExactlyOnceWith(alpha.id, {
       name: next.name, description: next.description, instructions: next.instructions,
     });
@@ -218,7 +218,7 @@ describe('GroupProjectsSettingsView', () => {
     openLegacyReview();
     select('Beta');
     fireEvent.click(screen.getByRole('button', { name: /^Back to/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'All groups' }));
+    fireEvent.click(screen.getByRole('button', { name: 'All group projects' }));
     select('Renamed');
     expect(screen.getByLabelText('Instructions')).toHaveValue(next.instructions);
   });
@@ -247,7 +247,7 @@ describe('GroupProjectsSettingsView', () => {
     expect(screen.getByLabelText('Name')).toHaveValue('Unsaved name');
     expect(screen.getByLabelText('Instructions')).toHaveValue('  keep this draft\n');
     expect(useGroupProjectStore.getState().projects[0]).toEqual(alpha);
-    expect(screen.queryByText('Changes saved to the local registry.')).not.toBeInTheDocument();
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument();
   });
 
   it('surfaces load errors, hides stale inventory, and retries the actual list request', async () => {
@@ -255,7 +255,7 @@ describe('GroupProjectsSettingsView', () => {
     useGroupProjectStore.setState({ projects: [alpha] });
     vi.mocked(window.clubhouse.groupProject.list).mockRejectedValueOnce(new Error('Registry unreadable'));
     render(<GroupProjectsSettingsView />);
-    expect(await screen.findByRole('alert')).toHaveTextContent('The inventory is unavailable. Registry unreadable');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t load group projects. Registry unreadable');
     expect(screen.queryByRole('button', { name: 'Alpha' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'New group project' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Retry loading' }));
@@ -287,7 +287,7 @@ describe('GroupProjectsSettingsView', () => {
     expect(screen.getByLabelText('Name')).toHaveValue('Beta');
     expect(screen.getByLabelText('Instructions')).toHaveValue('Beta unsaved draft');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(screen.queryByText('Changes saved to the local registry.')).not.toBeInTheDocument();
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument();
   });
 
   describe('scope (#3355)', () => {
@@ -408,7 +408,7 @@ describe('GroupProjectsSettingsView', () => {
       render(<GroupProjectsSettingsView />);
       await screen.findByRole('button', { name: 'Alpha' });
       const launchRow = screen.getByRole('button', { name: 'Launch' });
-      expect(launchRow).toHaveTextContent('Offline, 2 waiting');
+      expect(launchRow).toHaveTextContent('Host offline, 2 waiting');
       expect(screen.queryByText(/aa:aa/)).not.toBeInTheDocument();
       select('Launch', null);
       expect(await screen.findByTestId('group-project-workspace-summary')).toHaveTextContent('Computer: Desk, offline. Showing a saved copy, 2 changes wait for it.');

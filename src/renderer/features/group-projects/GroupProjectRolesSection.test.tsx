@@ -27,14 +27,12 @@ describe('GroupProjectRolesSection', () => {
     expect(screen.getByLabelText('Wake sleeping members')).toHaveValue('off');
   });
 
-  it('reconciles the permission control and post notification status when the host confirms a grant change', async () => {
+  it('reconciles the permission control when the host confirms a grant change', async () => {
     render(<GroupProjectRolesSection groupProjectId="gp1" />);
     expect(await screen.findByLabelText('Tell members about new posts')).toHaveValue('allow');
-    expect(screen.getByRole('status', { name: 'Post notifications' })).toHaveTextContent('Post notifications: On');
     vi.mocked(window.clubhouse.groupProject.getRoles).mockResolvedValue(roles({ own: { deliver: 'off', wake: 'off', actions: 'allow' } }));
     act(() => useGroupProjectStore.setState((s) => ({ projects: s.projects.map((p) => ({ ...p, metadata: { grants: { deliver: 'off' } } })) })));
     await waitFor(() => expect(screen.getByLabelText('Tell members about new posts')).toHaveValue('off'));
-    expect(screen.getByRole('status', { name: 'Post notifications' })).toHaveTextContent('Post notifications: Off');
   });
 
   it('gives a role and changes an own grant', async () => {

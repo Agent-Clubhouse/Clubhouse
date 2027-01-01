@@ -667,6 +667,7 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps) {
       {/* Canvas controls + pinned widgets — hidden while a view is maximized */}
       {!zoomedView && (
         <CanvasControls
+          onAdd={menu.openAddMenu}
           zoom={viewport.zoom}
           onZoomIn={controls.handleZoomIn}
           onZoomOut={controls.handleZoomOut}

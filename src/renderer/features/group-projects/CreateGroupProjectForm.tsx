@@ -249,7 +249,7 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
     <SettingsSection title="Create a group project">
       <SettingsBlock>
         <p className={`${settingsHelp} mb-3`}>
-          App-wide group projects start with no members. Project groups can keep adding agents from their project, now and later. Helpers and quick agents join only when added.
+          App-wide starts with no members. A project’s group project can keep adding its agents. Helpers and quick agents join only when added.
         </p>
         {previewLoading && <p className={settingsHelp}>Loading agents who will join...</p>}
         {previewError && <div className="flex flex-col items-start gap-2"><p role="alert" className={settingsError}>Could not preview members: {previewError}</p><Button onClick={() => void loadPreview()}>Retry preview</Button></div>}
@@ -301,11 +301,16 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
             <label className="flex items-center gap-2 text-xs text-ctp-text"><input type="checkbox" checked={autoJoin} onChange={(event) => setAutoJoin(event.target.checked)} />
               Start with every agent in {resolved?.projectLabels.get(scope.projectId) ?? groupProjectLabel(projects.find((p) => p.id === scope.projectId)?.displayName, projects.find((p) => p.id === scope.projectId)?.name, 'this project')}
             </label>
-            <p className={settingsHelp}>Also adds agents that join the project later. Unchecked agents stay excluded.</p>
+            <p className={settingsHelp}>Agents you uncheck stay excluded.</p>
             {scope.reach === 'network' && <label className="flex items-center gap-2 text-xs text-ctp-text"><input type="checkbox" checked={includeLinkedComputers} disabled={!autoJoin} onChange={(event) => setIncludeLinkedComputers(event.target.checked)} />Include linked computers</label>}
           </fieldset>}
           {network && <HostChoice hosts={hosts} error={hostsError} value={host} disabled={locked}
             onChange={(next) => { setHost(next); draftChanged(); }} onReload={() => void loadHosts()} />}
+          <p className={settingsHelp} data-testid="create-group-summary">
+            {scope.level === 'project' && autoJoin ? 'Agents added to the project later join too. ' : 'Others join only when added. '}
+            {scope.reach === 'network' ? 'Reaches your other computers. ' : 'Stays on this computer. '}
+            Held by {network && host ? hosts?.find((h) => h.machine === host)?.name ?? 'that computer' : 'this computer'}; that can’t be changed later.
+          </p>
           <div className="flex items-center gap-2">
             <Button type="submit" kind="primary" disabled={locked || previewLoading || !!previewError}>
               {creating && !waiting ? 'Creating...' : network && host ? `Create on ${hosts?.find((h) => h.machine === host)?.name ?? 'that computer'}` : 'Create group project'}

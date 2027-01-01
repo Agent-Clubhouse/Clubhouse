@@ -124,7 +124,7 @@ export function AnnexNetworkSettingsView() {
   return (
     <SettingsPage
       title="Annex Network"
-      description="Your computers and phone, joined into one network. Every device in it can control every other."
+      description="Your computers and phone in one network. Every device can control every other."
     >
       <AnnexLeaveRequestNotice devices={devices} />
       <div className="mt-[22px]">
@@ -132,7 +132,7 @@ export function AnnexNetworkSettingsView() {
           label="Annex Network on this computer"
           help={on
             ? 'Pair a new device with any device in the network and it joins all of them.'
-            : 'When it is off, this computer neither answers nor connects to other devices.'}
+            : 'Off: this computer doesn’t answer or connect to other devices.'}
         >
           <div data-testid="annex-network-toggle" className="flex">
             <Toggle aria-label="Annex Network on this computer" checked={on} onChange={(value) => { void setOn(value); }} />

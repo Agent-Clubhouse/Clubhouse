@@ -9,14 +9,14 @@ export function SelectedStartup({ fingerprint, name }: { fingerprint: string; na
     () => window.clubhouse.annexClient.startupStatus(fingerprint),
     `Startup status from ${name} was not confirmed. It may be offline, need pairing, have a different saved address, or need a newer Clubhouse.`);
   return <div>
-    <p>Read-only check of {name}, including while its normal connection is unavailable.</p>
+    <p>Check how {name} started, even if it isn’t connected.</p>
     {loading && <p role="status">Checking {name} startup…</p>}
     {error && <p role="alert">{error}</p>}
     {value && <p role="status">{value.phase === 'awaiting-safe-mode-choice'
       ? 'Last check: ' + name + ' was waiting for a local safe-mode decision. Plugins were paused until that choice.'
       : value.phase === 'ready' ? 'Last check: ' + name + ' had completed startup.' : value.phase === 'blocked' ? 'Last check: ' + name + ' startup was blocked.' : 'Last check: ' + name + ' was starting.'}
       {value.safeMode !== null && (value.safeMode ? ' Safe mode is active.' : ' Safe mode is off.')}</p>}
-    <p>This check does not answer the local dialog, change settings, reconnect controls or restart the computer. Recovery status requires its previously enabled server, saved address and existing pairing.</p>
+    <p>Read-only: it won’t answer dialogs, change settings, reconnect or restart. Needs the existing pairing, saved address and its server turned on.</p>
     <Button disabled={loading} onClick={() => reload(value => value + 1)}>Check {name} startup again</Button>
   </div>;
 }

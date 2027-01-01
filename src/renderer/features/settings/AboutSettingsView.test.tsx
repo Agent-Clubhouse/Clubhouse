@@ -42,7 +42,7 @@ describe('AboutSettingsView', () => {
     render(<AboutSettingsView />);
     await screen.findByText('Clubhouse v1.2.3');
     expect(screen.queryAllByRole('combobox')).toHaveLength(0);
-    expect(screen.getByText('Host availability')).toBeInTheDocument();
+    expect(screen.getByText('Availability')).toBeInTheDocument();
     expect(mockHostAvailability).toHaveBeenCalledTimes(1);
     expect(mockHostAvailability).toHaveBeenCalledWith({ kind: 'local' });
   });

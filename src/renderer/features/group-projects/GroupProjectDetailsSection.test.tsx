@@ -42,7 +42,7 @@ describe('GroupProjectDetailsSection outcomes', () => {
     setup(host, []);
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Release 2' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-    expect(await screen.findByText('Changes saved to the local registry.')).toBeInTheDocument();
+    expect(await screen.findByText('Saved.')).toBeInTheDocument();
     expect(screen.queryByTestId('group-operation-status')).toBeNull();
   });
 

@@ -105,7 +105,7 @@ describe('adjacent project wrapper state isolation', () => {
     fireEvent.click(screen.getByTestId('settings-nav-project-p2'));
     await expectProject('p2');
     await waitFor(() => expect(window.clubhouse.project.readLaunchWrapper).toHaveBeenCalledWith(projects[1].path));
-    await screen.findByText('No launch wrapper configured. A plugin can set one up automatically.');
+    await screen.findByText(/No launch wrapper\. A wrapper is a program/);
     await act(async () => { oldWrapper.resolve({ binary: '/synthetic/alpha-wrapper', separator: '--', orchestratorMap: {} }); });
     await expectProject('p2');
     expect(screen.queryByText('/synthetic/alpha-wrapper')).toBeNull();

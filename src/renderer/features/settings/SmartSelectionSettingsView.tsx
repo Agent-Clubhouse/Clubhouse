@@ -12,7 +12,7 @@ export function SmartSelectionSettingsView() {
   return (
     <SettingsPage
       title="Smart routing"
-      description="How Clubhouse picks a CLI and a model when an agent asks it to, by difficulty or with Auto."
+      description="Which CLI and model agents get, by difficulty or Auto."
       testId="smart-selection-settings"
     >
       <HelperPresetsSection />

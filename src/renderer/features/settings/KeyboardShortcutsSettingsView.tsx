@@ -188,7 +188,7 @@ export function KeyboardShortcutsSettingsView() {
       <SettingsSection title="Compatibility">
         <SettingsToggleField
           label="Clipboard compatibility"
-          help="Use explicit clipboard handling for terminal paste. Turn this on if paste does not work on your platform."
+          help="Turn on if paste doesn’t work in the terminal."
           checked={clipboardCompat}
           onChange={(v) => saveClipboard(v)}
         />

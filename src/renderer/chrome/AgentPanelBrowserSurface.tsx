@@ -264,17 +264,17 @@ function Page({ scope, id, initialUrl, focused, state, activity }: {
     }
   };
   return <div hidden={!focused} className={`h-full flex-col text-xs ${focused ? 'flex' : 'hidden'}`}>
-    <div className="flex flex-wrap items-center gap-1 px-2 py-1.5 border-b border-surface-0 bg-ctp-mantle">
+    <div className="flex flex-wrap min-h-[44px] items-center gap-1 px-2 py-1.5 border-b border-surface-0 bg-ctp-mantle">
       <button type="button" className={navButton} aria-label="Back" title="Back" disabled={!valid || !canGoBack} onClick={() => (guest.current as BrowserGuestElement | null)?.goBack?.()}><NavIcon name="back" /></button>
       <button type="button" className={navButton} aria-label="Forward" title="Forward" disabled={!valid || !canGoForward} onClick={() => (guest.current as BrowserGuestElement | null)?.goForward?.()}><NavIcon name="forward" /></button>
       <button type="button" className={navButton} aria-label="Reload" title="Reload" disabled={!valid} onClick={() => (guest.current as BrowserGuestElement | null)?.reload?.()}><NavIcon name="reload" /></button>
       <input aria-label="Address" placeholder="Address" className={addressField} value={address} onChange={event => setAddress(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') navigate(); }} />
-      <button type="button" className={actionButton} onClick={navigate}>Go</button>
+      <button type="button" className={actionButton} title="Go to address" onClick={navigate}>Go</button>
       {state?.takenOver ? <><span className="px-1 text-ctp-subtext0">You took over</span><button type="button" className={actionButton} onClick={() => void window.clubhouse.panelBrowser.setTakeOver(scope.agentId, id, false).catch(report)}>Hand back</button></>
         : state?.driving && <><span className="px-1 text-ctp-subtext0">Agent driving</span><button type="button" className={actionButton} onClick={() => void window.clubhouse.panelBrowser.setTakeOver(scope.agentId, id, true).catch(report)}>Take over</button></>}
     </div>
     {error && <p role="alert" className="px-3 py-1.5 border-b border-surface-0 bg-ctp-mantle text-ctp-red">{error}</p>}
-    {valid ? <webview ref={guest} src={url} partition="persist:plugin-browser" className="flex-1 w-full" {...({ nodeintegration: 'false', sandbox: 'true', contextIsolation: 'true', ...(browserUserAgent ? { useragent: browserUserAgent } : {}) } as unknown as WebViewHTMLAttributes<HTMLWebViewElement>)} /> : <div className="flex-1 min-h-0 flex items-center justify-center p-4"><EmptyState title="Enter an allowed URL to browse." description="Type an address above and press Enter." /></div>}
+    {valid ? <webview ref={guest} src={url} partition="persist:plugin-browser" className="flex-1 w-full" {...({ nodeintegration: 'false', sandbox: 'true', contextIsolation: 'true', ...(browserUserAgent ? { useragent: browserUserAgent } : {}) } as unknown as WebViewHTMLAttributes<HTMLWebViewElement>)} /> : <div className="flex-1 min-h-0 flex items-center justify-center p-4"><EmptyState title="Enter an address to browse" description="Type it above and press Enter." /></div>}
   </div>;
 }
 /** `allowedTabIds` limits which tabs load before the user has visited Browser. */
@@ -309,7 +309,7 @@ export function AgentPanelBrowserSurface({ scope, allowedTabIds }: { scope: Agen
     void window.clubhouse.panelBrowser.listState().then(snapshot => { if (!received) receive(snapshot); }).catch(report);
     return () => { active = false; off(); seen.current.clear(); void window.clubhouse.panelBrowser.unregisterAgent(scope.agentId).catch(report); };
   }, [scope.hostId, scope.agentId]);
-  if (scope.hostId !== 'local') return <p className="p-4 text-sm text-ctp-subtext0">Browser tabs live on the remote computer. Remote browser streaming is unavailable.</p>;
+  if (scope.hostId !== 'local') return <p className="p-4 text-sm text-ctp-subtext0">These browser tabs can’t be viewed from here. Open them on the agent’s computer.</p>;
   if (!panel.innerTabs.browser?.tabs.length) return <div className="h-full flex items-center justify-center p-4">
     <EmptyState title="No browser tabs open" description="Open a tab to preview a page."
       action={<button type="button" className={`${panelButton} text-xs`} onClick={() => useAgentPanelStore.getState().addTab(scope, 'browser')}>New browser tab</button>} />

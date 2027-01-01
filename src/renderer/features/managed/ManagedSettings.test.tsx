@@ -46,7 +46,7 @@ describe('Agent parts library page', () => {
     expect(rows[1].textContent).toContain('Built-in');
     expect(within(rows[0]).getByLabelText('Used by 4 agents')).toBeTruthy();
     expect(screen.getByTestId('managed-library-hidden').textContent).toBe('1 hidden');
-    expect(screen.getByText('Agent parts your agents use. Built-in parts update with Clubhouse.')).toBeTruthy();
+    expect(screen.getByText('Reusable parts for your agents. Built-in parts update with Clubhouse.')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('switch', { name: 'Show parts used by one agent' }));
     const all = screen.getAllByTestId('managed-library-row');

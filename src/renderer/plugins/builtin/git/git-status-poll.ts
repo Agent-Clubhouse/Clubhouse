@@ -39,6 +39,8 @@ function targetKey(projectPath: string, projectId: string | undefined, agentId: 
 interface Subscriber {
   git: RemoteGitOps;
   onInfo: (info: GitInfo) => void;
+  /** Told when a read fails before any has succeeded, so nothing stays "reading" for good. */
+  onFail?: () => void;
 }
 
 interface ActivePoll {
@@ -85,7 +87,8 @@ async function read(poll: Poll): Promise<void> {
     active.latest = info;
     for (const subscriber of active.subscribers) subscriber.onInfo(info);
   } catch {
-    // A failed read leaves the views as they are; the next tick reads again.
+    // telemetry-exempt: a view with an answer keeps it; one with none is told, and the next tick reads again.
+    if (poll.active === active && !active.latest) for (const subscriber of active.subscribers) subscriber.onFail?.();
   } finally {
     poll.reading = false;
     // The last card may have left and returned during the read. Discard the
@@ -116,10 +119,10 @@ function startPoll(poll: Poll): ActivePoll {
  * joining a running poll gets its last result at once, and a fresh read follows.
  * Canvas cards supply their element to pause while offscreen (#4450).
  */
-export function subscribeGitStatus(target: GitTarget, onInfo: (info: GitInfo) => void, card?: Element | null): () => void {
+export function subscribeGitStatus(target: GitTarget, onInfo: (info: GitInfo) => void, card?: Element | null, onFail?: () => void): () => void {
   const poll: Poll = polls.get(target.key) ?? { subscriptions: new Set(), reading: false, readAgain: false };
   polls.set(target.key, poll);
-  const subscriber: Subscriber = { git: target.git, onInfo };
+  const subscriber: Subscriber = { git: target.git, onInfo, onFail };
   const show = () => {
     const active = poll.active ??= startPoll(poll);
     if (active.subscribers.has(subscriber)) return;

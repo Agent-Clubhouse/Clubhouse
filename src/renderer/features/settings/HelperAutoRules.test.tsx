@@ -17,7 +17,7 @@ describe('Helper Auto provider rule rows', () => {
     expect(within(screen.getByTestId('helper-auto-rule-r1')).getByText('Active')).toBeTruthy();
     expect(within(screen.getByTestId('helper-auto-rule-future')).getByText('Scheduled')).toBeTruthy();
     expect(within(screen.getByTestId('helper-auto-rule-past')).getByText('Expired')).toBeTruthy();
-    expect(screen.getByTestId('helper-auto-rules-why').textContent).toContain('Active rule r1');
+    expect(screen.getByTestId('helper-auto-rules-why').textContent).toContain('is preferred now');
     expect(screen.getAllByText(/America\/Los_Angeles/)).toHaveLength(3);
     act(() => vi.advanceTimersByTime(1000));
     expect(within(screen.getByTestId('helper-auto-rule-r1')).getByText('Expired')).toBeTruthy();
@@ -139,12 +139,12 @@ describe('Helper Auto provider rule rows', () => {
       vi.useFakeTimers();
       const ending = { ...burn, endMs: now + 1000 };
       const view = render(<HelperAutoRules {...props} rules={[broad, ending]} onSave={vi.fn()} />);
-      expect(why()).toBe('Active rule burn prefers Claude Code when eligible. If it is not, the next active rule is tried in order.');
+      expect(why()).toBe('Claude Code is preferred now, when eligible. If it is not, the next active rule is tried.');
       expect(row('broad').getByText('Fallback 1: used when the active rules ahead of it have no eligible provider.')).toBeTruthy();
       expect(row('burn').queryByText(/Fallback/)).toBeNull();
       act(() => vi.advanceTimersByTime(1000));
       expect(row('burn').getByText('Expired')).toBeTruthy();
-      expect(why()).toBe('Active rule broad prefers Antigravity when eligible.');
+      expect(why()).toBe('Antigravity is preferred now, when eligible.');
       expect(screen.queryByText(/Fallback/)).toBeNull();
       view.unmount();
       vi.useRealTimers();
@@ -152,10 +152,10 @@ describe('Helper Auto provider rule rows', () => {
 
     it('names the higher priority as the winner over a shorter window', () => {
       const view = render(<HelperAutoRules {...props} rules={[{ ...broad, priority: 1 }, burn]} onSave={vi.fn()} />);
-      expect(why()).toContain('Active rule broad prefers Antigravity when eligible.');
+      expect(why()).toContain('Antigravity is preferred now, when eligible.');
       expect(row('burn').getByText('Fallback 1: used when the active rules ahead of it have no eligible provider.')).toBeTruthy();
       view.rerender(<HelperAutoRules {...props} rules={[{ ...broad, priority: 1 }, { ...burn, priority: 2 }]} onSave={vi.fn()} />);
-      expect(why()).toContain('Active rule burn prefers Claude Code when eligible.');
+      expect(why()).toContain('Claude Code is preferred now, when eligible.');
       expect(row('broad').getByText('Fallback 1: used when the active rules ahead of it have no eligible provider.')).toBeTruthy();
     });
 
@@ -164,7 +164,7 @@ describe('Helper Auto provider rule rows', () => {
       const later = { ...burn, id: 'later', priority: 100, startMs: now + 1000, endMs: now + 2000 };
       const over = { ...burn, id: 'over', priority: 100, startMs: now - 2000, endMs: now };
       render(<HelperAutoRules {...props} rules={[third, later, broad, over, burn]} onSave={vi.fn()} />);
-      expect(why()).toBe('Active rule burn prefers Claude Code when eligible. If it is not, the next active rule is tried in order.');
+      expect(why()).toBe('Claude Code is preferred now, when eligible. If it is not, the next active rule is tried.');
       expect(row('broad').getByText('Fallback 1: used when the active rules ahead of it have no eligible provider.')).toBeTruthy();
       expect(row('third').getByText('Fallback 2: used when the active rules ahead of it have no eligible provider.')).toBeTruthy();
       for (const id of ['burn', 'later', 'over']) expect(row(id).queryByText(/Fallback/)).toBeNull();
@@ -200,7 +200,7 @@ describe('Helper Auto provider rule rows', () => {
 
     view.rerender(<HelperAutoRules {...props} rules={[agyRule]} onSave={save} />);
     expect(within(screen.getByTestId('helper-auto-rule-agy1')).getByText('Antigravity')).toBeTruthy();
-    expect(screen.getByTestId('helper-auto-rules-why').textContent).toContain('Active rule agy1 prefers Antigravity when eligible.');
+    expect(screen.getByTestId('helper-auto-rules-why').textContent).toContain('Antigravity is preferred now, when eligible.');
     fireEvent.click(screen.getByLabelText('Edit rule agy1'));
     expect((screen.getByLabelText('Rule provider') as HTMLSelectElement).value).toBe('antigravity-cli');
     fireEvent.submit(screen.getByRole('form'));

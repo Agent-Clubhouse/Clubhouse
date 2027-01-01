@@ -455,7 +455,7 @@ function CustomMarketplaceManager() {
     <SettingsSection title="Other marketplaces" meta={String(marketplaces.length)}>
       <div data-testid="custom-marketplace-section">
         <p className={`${settingsHelp} mb-2`}>
-          Private or third-party places to find, install and update plugins from, besides the Clubhouse Workshop.
+          Private or third-party plugin sources, besides the Clubhouse Workshop.
           Each one is a link to a <code className="font-mono text-ctp-subtext1">registry.json</code> file in the Workshop format.
         </p>
         {marketplaces.map((m) => (

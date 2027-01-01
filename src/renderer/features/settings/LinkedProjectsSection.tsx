@@ -64,7 +64,7 @@ export function LinkedProjectsSection({ projectId }: { projectId: string }) {
   return (
     <SettingsSection title="Linked projects">
       <p className={`${textRole.help} pb-2`}>
-        Linked projects show as one group in the sidebar and let accepted handoffs choose the matching local project. Each agent runs on its own computer, in its own folder.
+        Linked projects share a sidebar group, and accepted handoffs can pick the matching one. Each agent still runs on its own computer and folder.
       </p>
       {handoffLinkError && <div role="alert" className={`${textRole.error} pb-2`}>Could not save project links. {linkErrorRetryable && <Button onClick={retryHandoffLinks} kind="ghost">Retry</Button>}</div>}
       {suggestions.map((s) => (

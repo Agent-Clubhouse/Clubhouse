@@ -38,7 +38,7 @@ function CliInstallField() {
     ? <span className="text-ctp-error">{error}</span>
     : status.note ?? (status.installed
       ? <>Installed at <span className="font-mono">{status.commandPath}</span>.</>
-      : 'Lets scripts list projects and agents and change how they look while Clubhouse is open. Needs Node.js on your PATH.');
+      : 'Script your projects and agents while Clubhouse is open. Needs Node.js.');
 
   return (
     <SettingsField label="Command line tool" help={help} testId="cli-install">
@@ -65,6 +65,8 @@ export function AboutSettingsView() {
           <span className={valueClass}>Clubhouse v{appVersion}</span>
         </SettingsField>
 
+        <CliInstallField />
+
         {archInfo && (
           <SettingsField
             label="Architecture"
@@ -82,10 +84,9 @@ export function AboutSettingsView() {
           <span className={valueClass}>{SUPPORTED_PLUGIN_API_VERSIONS.join(', ')}</span>
         </SettingsField>
 
-        <CliInstallField />
         {/* A paired computer's settings, folders, availability and startup are on its own
             About page, chosen with the Computer selector at the top of Settings (#5645). */}
-        <SettingsSection title="Host availability">
+        <SettingsSection title="Availability">
           <SettingsBlock>
             <SelectedAvailability target={LOCAL_HOST} name="This computer" />
           </SettingsBlock>

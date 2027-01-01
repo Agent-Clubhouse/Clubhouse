@@ -5,6 +5,9 @@ interface InlineRenameProps {
   onCommit: (newName: string) => void;
 }
 
+/** The canvas scales cards with --canvas-zoom, so a title grows as the canvas zooms out, up to what the bar holds. */
+const TITLE_SIZE = { fontSize: 'clamp(13px, calc(11px / var(--canvas-zoom, 1)), 20px)' };
+
 export function InlineRename({ value, onCommit }: InlineRenameProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [editValue, setEditValue] = useState(value);
@@ -69,7 +72,7 @@ export function InlineRename({ value, onCommit }: InlineRenameProps) {
 
   return (
     <div className="flex items-center gap-0.5 truncate flex-1 min-w-0">
-      <span className="text-[13px] font-medium text-ctp-text truncate" data-testid="inline-rename-display">{value}</span>
+      <span className="text-[13px] font-medium text-ctp-text truncate" style={TITLE_SIZE} title={value} data-testid="inline-rename-display">{value}</span>
       <button
         className="w-4 h-4 flex items-center justify-center rounded text-ctp-overlay0 hover:text-ctp-text opacity-0 group-hover/titlebar:opacity-100 transition-opacity flex-shrink-0"
         onClick={startEditing}

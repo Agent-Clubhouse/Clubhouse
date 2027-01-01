@@ -66,7 +66,7 @@ function DeleteFor({ project, onClose }: { project: GroupProject; onClose: () =>
     <div className={`flex max-h-[60vh] flex-col gap-3 overflow-y-auto ${textRole.caption}`}>
       <p>This permanently deletes the group project and its board. There is no undo.</p>
       <p>On {project.hostName ?? 'the computer that holds it'}.</p>
-      {!impact && !error && <p role="status">Checking impact...</p>}
+      {!impact && !error && <p role="status">Checking what will be deleted…</p>}
       {impact && <dl className="flex flex-col gap-2">
         {list('Members', impact.members)}{list('Exclusions', impact.exclusions)}{list('Canvases', impact.canvases)}{list('Owned Actions', impact.actions)}{list('Grants', impact.grants)}
         <div><dt className={textRole.emphasis}>Board</dt><dd>{impact.messages} messages in {impact.topics} topics</dd></div>{list('Other computers', impact.machines)}

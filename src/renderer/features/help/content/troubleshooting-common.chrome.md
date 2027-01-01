@@ -63,6 +63,12 @@ Models come from the CLI. Update it, check your API key, and look at its status 
 - **The agent is sleeping or finished.** Sleeping agents fold into **N sleeping**, and finished quick agents into **N finished quick agents**, under the project.
 - **The sidebar shows another computer.** If **Show** at the top of the sidebar names one of your other computers, choose **This computer** or **All computers**.
 
+## Canvas changes didn't save
+
+If local storage fails, unsaved canvas changes stay in memory until they are saved or the window closes. When you come back from another computer, newer local data is kept, and a conflicting unsaved version is saved separately as a versioned recovery bundle with its canvases and connections. It isn't loaded automatically.
+
+The bundle is in the Canvas plugin storage beside the canvas data, under a key beginning `canvas-unsaved-copy-`. The canvas diagnostic log records the exact key.
+
 ## Still stuck?
 
 Report it at [github.com/Agent-Clubhouse/Clubhouse/issues](https://github.com/Agent-Clubhouse/Clubhouse/issues), with:

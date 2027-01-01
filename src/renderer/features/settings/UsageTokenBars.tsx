@@ -22,10 +22,10 @@ export function TokenLegend({ rows }: { rows: ReadonlyArray<UsageRollupTotals | 
   const used = new Set(rows.flatMap((t) => tokenMix(t).parts.map((part) => part.kind)));
   if (used.size === 0) return null;
   return (
-    <ul className={`flex flex-wrap gap-x-3 gap-y-1 py-1.5 ${textRole.caption}`} aria-label="Token types" data-testid="usage-token-legend">
+    <ul className={`flex flex-wrap gap-x-4 gap-y-1 py-1.5 ${textRole.body}`} aria-label="Token types" data-testid="usage-token-legend">
       {Object.entries(KINDS).filter(([key]) => used.has(key as TokenKind)).map(([, kind]) => (
         <li key={kind.name} className="flex items-center gap-1.5">
-          <span aria-hidden="true" className={`w-2 h-2 rounded-full ${kind.color}`} />
+          <span aria-hidden="true" className={`w-2.5 h-2.5 rounded-full ${kind.color}`} />
           {kind.name}
         </li>
       ))}

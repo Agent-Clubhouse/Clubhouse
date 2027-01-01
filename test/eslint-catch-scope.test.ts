@@ -110,6 +110,8 @@ describe('catch reporting through the actual flat config', () => {
     ['src/main/services/actions/nested/__catch_scope_probe.ts', 2],
     ['src/main/services/asset-catalog/nested/__catch_scope_probe.ts', 2],
     ['src/main/services/project-import/nested/__catch_scope_probe.ts', 2],
+    ['src/main/services/remote-mcp/__catch_scope_probe.ts', 2],
+    ['src/main/services/remote-mcp/nested/__catch_scope_probe.ts', 2],
     ['src/main/services/canvas-layout/nested/__catch_scope_probe.ts', 2],
     ['src/main/services/group-project-notice-ledger/__catch_scope_probe.ts', 2],
     ['src/main/services/group-project-notice-ledger/nested/__catch_scope_probe.ts', 2],
@@ -159,6 +161,7 @@ describe('catch reporting through the actual flat config', () => {
     ['src/renderer/features/command/__catch_scope_probe.ts', 1],
     ['src/main/services/asset-catalog-extra/__catch_scope_probe.ts', 1],
     ['src/main/services/project-import-extra/__catch_scope_probe.ts', 1],
+    ['src/main/services/remote-mcp-extra/__catch_scope_probe.ts', 1],
     ['src/main/services/canvas-layout-extra/__catch_scope_probe.ts', 1],
     ['src/main/services/group-project-notice-ledger-extra/__catch_scope_probe.ts', 1],
     ['src/main/services/group-project-notices/__catch_scope_probe.ts', 1],
@@ -215,6 +218,7 @@ describe('catch reporting through the actual flat config', () => {
     ['src/main/services/actions/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
     ['src/main/services/asset-catalog/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
     ['src/main/services/project-import/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
+    ['src/main/services/remote-mcp/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
     ['src/main/services/canvas-layout/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
     ['src/main/services/group-project-notice-ledger/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
     ['src/renderer/utils/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
@@ -343,6 +347,8 @@ describe('catch reporting through the actual flat config', () => {
     'src/main/services/actions/__catch_scope_probe.test.ts',
     'src/main/services/asset-catalog/__catch_scope_probe.test.ts',
     'src/main/services/project-import/__catch_scope_probe.test.ts',
+    'src/main/services/remote-mcp/__catch_scope_probe.test.ts',
+    'src/main/services/remote-mcp/nested/__catch_scope_probe.test.ts',
     'src/main/services/canvas-layout/__catch_scope_probe.test.ts',
     'src/main/services/group-project-notice-ledger/nested/__catch_scope_probe.test.ts',
     'src/main/services/__catch_scope_probe.test.ts',
@@ -456,6 +462,7 @@ describe('catch reporting through the actual flat config', () => {
     'src/renderer/features/agents/chat/useChatSession.ts',
     'src/main/services/canvas-layout/elk-layout.ts',
     'src/main/services/group-project-notice-ledger/durability.ts',
+    'src/main/services/remote-mcp/service.ts',
   ])('lints representative real file in newly enforced tree without catch-rule errors: %s', async file => {
     const [result] = await eslint.lintFiles([path.join(root, file)]);
     expect(result.fatalErrorCount).toBe(0);

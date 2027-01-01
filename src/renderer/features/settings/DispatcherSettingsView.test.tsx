@@ -264,7 +264,7 @@ describe('DispatcherSettingsView', () => {
       await renderOn();
       const name = screen.getByLabelText('Name') as HTMLInputElement;
       expect(name.value).toBe('Rosie');
-      expect(screen.getByText('Shows in the sidebar, in its chat and on your phone. Its internal agent appears as Dispatcher controller.')).toBeInTheDocument();
+      expect(screen.getByText('Shows in the sidebar, chat and on your phone.')).toBeInTheDocument();
       fireEvent.change(name, { target: { value: '  Juniper ' } });
       await act(async () => { fireEvent.keyDown(name, { key: 'Enter' }); fireEvent.blur(name); });
       expect(window.clubhouse.agent.updateDurable).toHaveBeenCalledWith(FOLDER, 'disp', { name: 'Juniper' });
@@ -433,7 +433,7 @@ describe('DispatcherSettingsView', () => {
       const runsOn = screen.getByLabelText('Runs on') as HTMLSelectElement;
       expect(runsOn.value).toBe('codex-cli');
       expect([...runsOn.options].map((o) => o.value)).toEqual(['claude-code', 'codex-cli']);
-      expect(screen.getByText('Switching starts a fresh session. Its memory stays, so it picks up from what it remembers.')).toBeInTheDocument();
+      expect(screen.getByText('Switching starts a fresh session. Its memory stays.')).toBeInTheDocument();
 
       // Cancel changes nothing.
       fireEvent.change(runsOn, { target: { value: 'claude-code' } });

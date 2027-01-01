@@ -57,7 +57,7 @@ function TokenTimeline({ points, hourly }: { points: UsageTimelinePoint[]; hourl
     <div className={tile}>
       <div className="flex justify-between gap-2 mb-2">
         <span className={textRole.label}>Tokens over time</span>
-        <span className={settingsHelp}>{compact.format(max)} peak · UTC</span>
+        <span className={textRole.caption}>{compact.format(max)} peak · UTC</span>
       </div>
       <div role="img" aria-label={`Reported input and output tokens from ${label(points[0].start)} to ${label(points[points.length - 1].end)} UTC. Gaps indicate missing counts.`}
         className="h-24 flex items-end gap-px border-b border-surface-1">
@@ -70,7 +70,7 @@ function TokenTimeline({ points, hourly }: { points: UsageTimelinePoint[]; hourl
           />
         ))}
       </div>
-      <div className={`flex justify-between gap-2 mt-1 ${settingsHelp}`}>
+      <div className={`flex justify-between gap-2 mt-1 ${textRole.caption}`}>
         <span>{label(points[0].start)}</span>
         <span>{label(points[points.length - 1].end)}</span>
       </div>
@@ -82,7 +82,10 @@ function CacheEfficiency({ insights }: { insights: UsageInsights }) {
   return (
     <div className={tile}>
       <h4 className={textRole.label}>Cache efficiency</h4>
-      <p className={`${settingsHelp} my-1`}>Anthropic input adds cache reads and writes to uncached input. OpenAI input already includes cache reads. Rates use turns with the relevant counts reported.</p>
+      <details className={`${settingsHelp} my-1`}>
+        <summary>How this is counted</summary>
+        <p>Anthropic input adds cache reads and writes to uncached input. OpenAI input already includes cache reads. Rates use turns with the relevant counts reported.</p>
+      </details>
       {insights.cache.length === 0 && <p className={settingsHelp}>No cache counts for this selection.</p>}
       {insights.cache.map(({ semantics, totals }) => (
         <div key={semantics} className={`flex flex-wrap justify-between gap-x-3 gap-y-1 border-t border-surface-1 pt-2 mt-2 ${textRole.compact}`}>
@@ -104,11 +107,12 @@ function QuotaPacing({ insights }: { insights: UsageInsights }) {
           <li key={`${row.provider}-${row.window}`} className="py-2 mt-1 border-t border-surface-1">
             <div className={textRole.compact}>{providerName(row.provider)} · {row.window === 'weekly' ? 'Weekly' : '5-hour'}</div>
             <div className={`${textRole.compact} text-ctp-subtext1`}>{percentage(row.usedPercent / 100)} used · {percentage(row.pacePercent === null ? null : row.pacePercent / 100)} even pace · resets {clock.format(row.resetsAt)}</div>
-            <div className={`${textRole.compact} text-ctp-subtext1`}>
-              {row.burnPerHour !== null && `${row.burnPerHour.toFixed(2)} pp/h · `}
-              {row.projectedExhaustionAt !== null ? `Projected exhaustion ${clock.format(row.projectedExhaustionAt)}`
-                : row.projectedRemainingPercent !== null ? `Projected ${percentage(row.projectedRemainingPercent / 100)} left at reset` : 'Forecast gathering readings'}
-            </div>
+            <details className={`${textRole.compact} text-ctp-subtext1`}>
+              <summary>Forecast</summary>
+              {row.burnPerHour !== null && `${row.burnPerHour.toFixed(2)} points per hour · `}
+              {row.projectedExhaustionAt !== null ? `Runs out around ${clock.format(row.projectedExhaustionAt)}`
+                : row.projectedRemainingPercent !== null ? `${percentage(row.projectedRemainingPercent / 100)} left at reset` : 'Not enough readings yet'}
+            </details>
           </li>
         ))}
       </ul>

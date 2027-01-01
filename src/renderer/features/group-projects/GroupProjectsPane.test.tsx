@@ -151,7 +151,7 @@ describe('Settings > Group Projects renders the same UI', () => {
     const before = JSON.stringify(useGroupProjectStore.getState().projects);
 
     const legacyRow = screen.getByTestId('group-projects-legacy-row');
-    expect(legacyRow).toHaveTextContent('2 groups need a scope');
+    expect(legacyRow).toHaveTextContent('2 group projects need a scope');
     fireEvent.click(within(legacyRow).getByRole('button', { name: 'Review' }));
 
     expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Needs scope review');
@@ -159,8 +159,8 @@ describe('Settings > Group Projects renders the same UI', () => {
     expect(await screen.findByTestId('group-project-workspace')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Back to Group Projects' }));
     expect(await screen.findByRole('heading', { level: 2 })).toHaveTextContent('Needs scope review');
-    fireEvent.click(screen.getByRole('button', { name: 'All groups' }));
-    expect(await screen.findByTestId('group-projects-legacy-row')).toHaveTextContent('2 groups need a scope');
+    fireEvent.click(screen.getByRole('button', { name: 'All group projects' }));
+    expect(await screen.findByTestId('group-projects-legacy-row')).toHaveTextContent('2 group projects need a scope');
 
     expect(del).not.toHaveBeenCalled();
     expect(upd).not.toHaveBeenCalled();

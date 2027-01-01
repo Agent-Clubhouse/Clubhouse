@@ -80,11 +80,11 @@ import { useDispatcherPresence } from '../dispatcher/useDispatcherPresence';
 import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, SettingsToggleField, settingsError, settingsHelp, settingsInput, settingsLabel, settingsTextArea } from './SettingsLayout';
 
 const TITLE = 'Dispatcher';
-const DESCRIPTION = 'One agent for the whole app. It remembers what you decided, checks in on your agents and gets work going across projects.';
+const DESCRIPTION = 'One agent for the whole app. It remembers decisions, checks on your agents and gets work moving.';
 
 /** The line under the switch: what it is doing, and what turning it off keeps. */
 export function dispatcherSwitchHelp({ enabled }: Pick<DispatcherState, 'enabled'>): string {
-  const kept = 'Its folder and memory are kept, so turning it back on carries on where it left off.';
+  const kept = 'Its folder and memory are kept.';
   return enabled
     ? `On by default. It stays asleep until you start it. Turning it off stops it. ${kept}`
     : `On by default, and turned off here. ${kept}`;
@@ -130,6 +130,7 @@ function useIconData(icon: string | undefined): string | undefined {
 function PersonalityField({ personality }: { personality: DispatcherPersonality }) {
   const [draft, setDraft] = useState<DispatcherPersonality>(personality);
   const { saving, error, run } = useSaving();
+  const [showPrompt, setShowPrompt] = useState(false);
   // Only a change to what's saved resets the draft; other state broadcasts leave an edit alone.
   useEffect(() => { setDraft({ preset: personality.preset, text: personality.text }); }, [personality.preset, personality.text]);
   const changed = draft.text !== personality.text || draft.preset !== personality.preset;
@@ -137,6 +138,7 @@ function PersonalityField({ personality }: { personality: DispatcherPersonality 
 
   const pick = (value: string) => {
     if (!isPersonalityPreset(value)) return;
+    setShowPrompt(true);
     setDraft((d) => ({ preset: value, text: presetText(value, d.text) }));
   };
   const edit = (text: string) => setDraft({ preset: presetForText(text), text });
@@ -162,7 +164,8 @@ function PersonalityField({ personality }: { personality: DispatcherPersonality 
           {DISPATCHER_PERSONALITY_PRESETS.map((preset) => <option key={preset} value={preset}>{PERSONALITY_PRESET_LABELS[preset].label}</option>)}
         </select>
       </SettingsField>
-      <div className="pb-2" data-testid="dispatcher-personality-field">
+      <details className="pb-2" open={showPrompt || draft.preset === 'custom'} data-testid="dispatcher-personality-field">
+        <summary className={`${textRole.help} cursor-pointer mb-1`}>Edit instructions</summary>
         <label htmlFor="dispatcher-personality" className={`block ${textRole.help} mb-1`}>What it’s told</label>
         <textarea
           id="dispatcher-personality"
@@ -175,7 +178,7 @@ function PersonalityField({ personality }: { personality: DispatcherPersonality 
           data-testid="dispatcher-personality"
         />
         <p id="dispatcher-personality-help" className={`${settingsHelp} mt-1`}>
-          {empty ? 'Empty text uses Concise.' : 'Added to its instructions exactly as written. Its chat follows it from its next start.'}
+          {empty ? 'Empty text uses Concise.' : 'Used exactly as written, from the chat’s next start.'}
         </p>
         {changed && (
           <div className="flex items-center gap-2 mt-2">
@@ -184,7 +187,7 @@ function PersonalityField({ personality }: { personality: DispatcherPersonality 
           </div>
         )}
         {error && <p className={`${settingsError} mt-1.5`} role="alert" data-testid="dispatcher-personality-error">{error}</p>}
-      </div>
+      </details>
     </>
   );
 }
@@ -221,10 +224,10 @@ function IdentitySection({ state, config }: { state: DispatcherState; config: Du
 
   return (
     <SettingsSection title="Identity">
-      <SettingsField label="Setup" help="Name, look, Behavior and personality one step at a time, with Try it out to hear how it sounds.">
+      <SettingsField label="Guided setup" help="Change these step by step and hear how it sounds.">
         <Button onClick={openDispatcherSetup} data-testid="dispatcher-open-setup">Set up…</Button>
       </SettingsField>
-      <SettingsField label="Name" htmlFor="dispatcher-name" help="Shows in the sidebar, in its chat and on your phone. Its internal agent appears as Dispatcher controller.">
+      <SettingsField label="Name" htmlFor="dispatcher-name" help="Shows in the sidebar, chat and on your phone.">
         <input
           id="dispatcher-name"
           className={`${settingsInput} w-48`}
@@ -559,7 +562,7 @@ function BehaviorSection({ state, config }: { state: DispatcherState; config: Du
     <SettingsSection title="Behavior">
       <BehaviorField behavior={state.behavior} modelsByHand={byHand} />
       <ChooseModelsField models={models} chatPath={state.chatPath} workPath={state.path} cliChoices={cliChoices} />
-      {!byHand && <SettingsField label="Runs on" htmlFor="dispatcher-runs-on" help="Switching starts a fresh session. Its memory stays, so it picks up from what it remembers.">
+      {!byHand && <SettingsField label="Runs on" htmlFor="dispatcher-runs-on" help="Switching starts a fresh session. Its memory stays.">
         <select
           id="dispatcher-runs-on"
           className={SELECT_CLASS}
@@ -716,7 +719,13 @@ export function DispatcherSettingsView() {
             It is still running. You can stop it from its view.
           </p>
         )}
-        {state.path && <p className={`${settingsHelp} mt-2`} data-testid="dispatcher-folder">Its folder is {state.path}</p>}
+        {state.path && (
+          <details className={`${settingsHelp} mt-2`}>
+            <summary className="cursor-pointer">Details</summary>
+            <p className="mt-1 break-all" data-testid="dispatcher-folder">Its folder is {state.path}</p>
+            <p className="mt-1">Tools list its internal agent as Dispatcher controller.</p>
+          </details>
+        )}
       </section>
 
       {state.enabled && config && (

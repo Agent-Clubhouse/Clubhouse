@@ -26,7 +26,7 @@ export function BrowserCanvasWidget({ widgetId, api, metadata, onUpdateMetadata,
     return (
       <AnnexUnsupportedPlaceholder
         widgetType="Browser"
-        reason={url ? `Viewing ${url} on ${computerName ?? 'the other computer'}.` : 'Browser webviews cannot be streamed over Annex.'}
+        reason={url ? `Viewing ${url} on ${computerName ?? 'the other computer'}.` : 'This browser can’t be shown from another computer.'}
       />
     );
   }

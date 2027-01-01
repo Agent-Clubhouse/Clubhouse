@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { GROUP_SAVED_ON_HOST_MESSAGE, GROUP_WRITE_UNKNOWN_MESSAGE, type GroupProject, type GroupProjectOperation } from '../../../shared/group-project-types';
 import { Button } from '../../components/Button';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
+import { useProjectStore } from '../../stores/projectStore';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { DeleteGroupProjectDialog } from '../settings/DeleteGroupProjectDialog';
 import { GroupProjectScopeEditor, RemoteGroupProjectScopePreview, hostLine, scopeDescription } from '../settings/GroupProjectScopeFields';
@@ -42,6 +43,12 @@ export function GroupProjectDetailsSection({ project }: { project: GroupProject 
   const hostOnlyScope = hostOnlyReason(project, 'change the scope');
   const openRemoteDelete = useRemoteGroupDelete();
   const remoteDelete = project.network?.role === 'replica';
+  // A copy's project is on another computer, so only one held here can be named.
+  const scopeProjectId = !remoteDelete && project.scope?.level === 'project' ? project.scope.projectId : undefined;
+  const coveredName = useProjectStore((s) => {
+    const found = s.projects.find((p) => p.id === scopeProjectId);
+    return found ? found.displayName || found.name : undefined;
+  });
 
   // A copy's change waits for its host: until the host's own values change, the form keeps what was
   // submitted. It goes back to the host's values once nothing waits and the newest change is not applied (refused, or unknown).
@@ -125,7 +132,7 @@ export function GroupProjectDetailsSection({ project }: { project: GroupProject 
     <>
       <SettingsSection title="Edit group project">
         <SettingsBlock>
-          <p className={`${settingsHelp} mb-3 break-words`}>{scopeDescription(project.scope)}</p>
+          <p className={`${settingsHelp} mb-3 break-words`}>{scopeDescription(project.scope, coveredName)}</p>
           <p className={`${settingsHelp} mb-3 break-words`}>{hostLine(project)}. The computer that holds a group project is chosen when it's created.</p>
           <form onSubmit={submit} className="flex flex-col items-start gap-2">
             <label htmlFor="group-project-name" className={settingsLabel}>Name</label>
@@ -142,7 +149,7 @@ export function GroupProjectDetailsSection({ project }: { project: GroupProject 
               {saving ? 'Saving...' : 'Save changes'}
             </Button>
             {error && <p role="alert" className={settingsError}>{error}</p>}
-            {saved && project.network?.role !== 'replica' && <p role="status" className={settingsHelp}>Changes saved to the local registry.</p>}
+            {saved && project.network?.role !== 'replica' && <p role="status" className={settingsHelp}>Saved.</p>}
             {project.network?.role === 'replica' && <GroupOperationStatus groupProjectId={project.id} sections={['details']} label="Details changes" />}
           </form>
         </SettingsBlock>
@@ -165,6 +172,7 @@ export function GroupProjectDetailsSection({ project }: { project: GroupProject 
           <Button kind="danger" disabled={remoteDelete && !project.host?.machine} onClick={() => remoteDelete && openRemoteDelete ? openRemoteDelete(project) : setDeleting(true)}>
             Delete group project
           </Button>
+          {remoteDelete && !project.host?.machine && <p className={`${settingsHelp} mt-2`}>Can’t delete: the computer that holds it is unknown here.</p>}
           {deleting && remoteDelete && <RemoteGroupProjectDeleteDialog project={project} onClose={() => setDeleting(false)} />}
           {deleting && !remoteDelete && <DeleteGroupProjectDialog name={project.name} loadImpact={loadImpact} confirmDelete={confirmDelete} onClose={() => setDeleting(false)} />}
         </SettingsBlock>

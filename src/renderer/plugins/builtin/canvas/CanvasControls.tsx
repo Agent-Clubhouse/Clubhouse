@@ -70,6 +70,8 @@ function Cycler({ what, testId, goPrev, goNext, children }: {
 
 interface CanvasControlsProps {
   zoom: number;
+  /** Opens the Add menu at a screen point. */
+  onAdd?: (x: number, y: number) => void;
   hasViews?: boolean;
   views: CanvasView[];
   onZoomIn: () => void;
@@ -88,7 +90,7 @@ interface CanvasControlsProps {
   attentionMap?: Map<string, CanvasViewAttention>;
 }
 
-export function CanvasControls({ zoom, hasViews, views, onZoomIn, onZoomOut, onZoomReset, onCenter, onSizeToFit, onSelectView, onAutolayout, hasSelection, elkAlgorithm: storedAlgorithm, elkDirection: storedDirection, layoutCenterId, onElkAlgorithmChange, onElkDirectionChange, attentionMap }: CanvasControlsProps) {
+export function CanvasControls({ zoom, onAdd, hasViews, views, onZoomIn, onZoomOut, onZoomReset, onCenter, onSizeToFit, onSelectView, onAutolayout, hasSelection, elkAlgorithm: storedAlgorithm, elkDirection: storedDirection, layoutCenterId, onElkAlgorithmChange, onElkDirectionChange, attentionMap }: CanvasControlsProps) {
   const zoomPercent = Math.round(zoom * 100);
   const { count, goNext, goPrev } = useViewCycler(useMemo(() => Array.from(attentionMap?.keys() ?? []), [attentionMap]), onSelectView, 'first');
   const anchors = useViewCycler(useMemo(() => views.filter((v) => v.type === 'anchor').map((v) => v.id), [views]), onSelectView, 'last');
@@ -113,6 +115,21 @@ export function CanvasControls({ zoom, hasViews, views, onZoomIn, onZoomOut, onZ
       className="absolute top-2.5 right-2.5 flex items-center gap-0.5 bg-ctp-mantle rounded-lg border border-surface-1 p-0.5 z-raised"
       data-testid="canvas-controls"
     >
+      {onAdd && (
+        <>
+          <button
+            type="button"
+            aria-haspopup="menu"
+            data-testid="canvas-add"
+            className="h-7 px-2 flex items-center gap-1 rounded-md text-xs text-ctp-text hover:bg-surface-0 focus-ring"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => { e.stopPropagation(); const box = e.currentTarget.getBoundingClientRect(); onAdd(box.left, box.bottom + 4); }}
+          >
+            <span aria-hidden="true">+</span> Add
+          </button>
+          <div className="w-px h-4 bg-surface-1 mx-0.5" />
+        </>
+      )}
       {count > 0 && (
         <Cycler what="attention item" testId="canvas-attention" goPrev={goPrev} goNext={goNext}>
           <div
