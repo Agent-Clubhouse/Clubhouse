@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
-import { render } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { canvasApi } from './__test-utils__/canvas-workspace.qa';
 import { CanvasViewComponent } from './CanvasView';
-import type { CanvasView } from './canvas-types';
+import { ANCHOR_HEIGHT, type CanvasView } from './canvas-types';
 
 const { agentRenderCount } = vi.hoisted(() => ({ agentRenderCount: { value: 0 } }));
 
@@ -270,5 +270,99 @@ describe('canvas zoom mouse coordinate adjustment', () => {
     expect(captured.clientY).toBe(187.5);
 
     contentArea!.removeChild(child);
+  });
+});
+
+describe('anchor drag and resize at canvas zoom', () => {
+  const position = { x: 100, y: 100 };
+
+  function renderAnchor(zoom: number, autoCollapse = false) {
+    const onDragEnd = vi.fn();
+    const onResizeEnd = vi.fn();
+    const view = {
+      id: 'cv_anchor_1',
+      type: 'anchor',
+      title: 'Anchor',
+      displayName: 'Anchor',
+      label: 'Anchor',
+      position,
+      size: { width: 400, height: ANCHOR_HEIGHT },
+      zIndex: 0,
+      metadata: {},
+      autoCollapse,
+    } as CanvasView;
+    const api = canvasApi();
+    const tree = (z: number) => (
+      <div style={{ '--canvas-zoom': z } as React.CSSProperties}>
+        <CanvasViewComponent
+          view={view}
+          api={api}
+          isSelected={false}
+          onClose={noop}
+          onFocus={noop}
+          onSelect={noop}
+          onToggleSelect={noop}
+          onCenterView={noop}
+          onZoomView={noop}
+          onDragStart={noop}
+          onDragEnd={onDragEnd}
+          onResizeEnd={onResizeEnd}
+          onUpdate={noop}
+        />
+      </div>
+    );
+    const { rerender } = render(tree(zoom));
+    return {
+      onDragEnd,
+      onResizeEnd,
+      setZoom: (z: number) => rerender(tree(z)),
+      frame: screen.getByTestId('canvas-view-cv_anchor_1'),
+    };
+  }
+
+  // A 60 x 30 screen px drag moves 60 / zoom by 30 / zoom canvas px.
+  it.each([
+    { zoom: 0.5, autoCollapse: false, end: { x: 220, y: 160 } },
+    { zoom: 0.5, autoCollapse: true, end: { x: 220, y: 160 } },
+    { zoom: 2, autoCollapse: false, end: { x: 130, y: 115 } },
+    { zoom: 2, autoCollapse: true, end: { x: 130, y: 115 } },
+  ])('drags with the pointer at zoom $zoom (autoCollapse: $autoCollapse)', ({ zoom, autoCollapse, end }) => {
+    const { frame, onDragEnd } = renderAnchor(zoom, autoCollapse);
+    expect(frame.hasAttribute('data-collapsed')).toBe(autoCollapse);
+
+    fireEvent.mouseDown(screen.getByTestId('canvas-view-titlebar'), { button: 0, clientX: 300, clientY: 200 });
+    fireEvent.mouseMove(window, { clientX: 360, clientY: 230 });
+    expect(frame.style.left).toBe(`${end.x}px`);
+    expect(frame.style.top).toBe(`${end.y}px`);
+
+    fireEvent.mouseUp(window);
+    expect(onDragEnd).toHaveBeenCalledExactlyOnceWith(end);
+  });
+
+  it('uses the live zoom when it changes mid-drag', () => {
+    const { onDragEnd, setZoom } = renderAnchor(2);
+    fireEvent.mouseDown(screen.getByTestId('canvas-view-titlebar'), { button: 0, clientX: 300, clientY: 200 });
+    fireEvent.mouseMove(window, { clientX: 360, clientY: 230 });
+    setZoom(0.5);
+    fireEvent.mouseMove(window, { clientX: 360, clientY: 230 });
+    fireEvent.mouseUp(window);
+    expect(onDragEnd).toHaveBeenCalledExactlyOnceWith({ x: 220, y: 160 });
+  });
+
+  it.each([
+    { zoom: 0.5, direction: 'e', width: 520, x: 100 },
+    { zoom: 0.5, direction: 'w', width: 280, x: 220 },
+    { zoom: 2, direction: 'e', width: 430, x: 100 },
+    { zoom: 2, direction: 'w', width: 370, x: 130 },
+  ])('resizes $direction with the pointer at zoom $zoom', ({ zoom, direction, width, x }) => {
+    const { frame, onResizeEnd } = renderAnchor(zoom);
+    fireEvent.mouseDown(screen.getByTestId(`canvas-view-resize-${direction}`), { button: 0, clientX: 300, clientY: 200 });
+    fireEvent.mouseMove(window, { clientX: 360, clientY: 230 });
+    expect(frame.style.width).toBe(`${width}px`);
+    expect(frame.style.left).toBe(`${x}px`);
+    expect(frame.style.height).toBe(`${ANCHOR_HEIGHT}px`);
+
+    fireEvent.mouseUp(window);
+    expect(onResizeEnd).toHaveBeenCalledExactlyOnceWith({ width, height: ANCHOR_HEIGHT }, { x, y: position.y });
   });
 });
