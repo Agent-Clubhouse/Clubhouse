@@ -51,6 +51,9 @@ export function readHelperAccessNoteForDisplay(agentId: string, projectPath: str
       && now.project === admitted.project && now.cwd === admitted.cwd && now.kind === admitted.kind && now.runtime === admitted.runtime
       && now.runId === admitted.runId && now.session === admitted.session && now.native === admitted.native && now.launch === admitted.launch
       && now.value.state === admitted.value.state && (now.value.state !== 'ok' || admitted.value.state === 'ok' && now.value.value === admitted.value.value);
-  } catch { return false; } } });
+  } catch {
+    // telemetry-exempt: receipt freshness check returns false on read error so callers treat the snapshot as stale
+    return false;
+  } } });
   return admitted.value;
 }
