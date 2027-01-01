@@ -830,6 +830,28 @@ describe('agent-lifecycle', () => {
         bootstrapDelivered: true,
       });
     });
+
+    it('tells the launch not to add the handoff again when an explicit resume follows a failed auto_failover switch (#6790)', async () => {
+      running = false;
+      mocks.listDurable.mockResolvedValue([{
+        id: 'target', name: 'boss', orchestrator: 'claude-code', lastSessionId: 'sess-prev', worktreePath: '/proj/wt',
+        providerMove: {
+          previousProvider: 'claude-code', targetProvider: 'codex-cli', reason: 'auto_failover:current_quota_exhausted',
+          movedAt: '2026-12-06T02:00:00Z', bootstrapPending: true,
+        },
+      }]);
+      mocks.readPreservedQueue.mockResolvedValue([{ messageId: 'q1', source: 'user', queuedAt: 100, text: 'Send once' }]);
+      system.spawnAgent.mockImplementationOnce(async (params: { onOutcome?: (o: unknown) => void }) => {
+        running = true;
+        params.onOutcome?.({ runtime: 'chat', resumed: true });
+      });
+
+      const ok = await wakeWiredAgent({ ...request, resume: true });
+      expect(ok.isError).toBeFalsy();
+      expect(system.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({ resume: true, providerMoveBootstrapHandled: true }));
+      expect(mocks.buildProviderMoveBootstrap).not.toHaveBeenCalled();
+      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledWith('target', ['q1']);
+    });
   });
 
   describe('sleepAgent pending work and approval/question handling (#4765)', () => {
