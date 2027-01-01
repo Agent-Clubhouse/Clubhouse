@@ -3,11 +3,18 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_MANIFEST, BUILTIN_BLOCK_IDS } from './builtins';
 import { BUILTIN_TEXT } from './builtin-text/index';
+import { GROUP_PROJECT_TOPICS } from '../../../renderer/features/help/help-content';
 import { dispatcherSkills } from '../dispatcher/dispatcher-skills';
 
 const text = BUILTIN_TEXT['group-projects.md'];
-const help = readFileSync(join(__dirname, '../../../renderer/features/help/content/group-projects.md'), 'utf8');
-const glossary = readFileSync(join(__dirname, '../../../renderer/features/help/content/group-project-glossary.md'), 'utf8');
+// The articles as the Help view ships them, not re-read from their files.
+const topic = (id: string) => {
+  const found = GROUP_PROJECT_TOPICS.find((t) => t.id === id);
+  if (!found) throw new Error(`Help topic "${id}" not found`);
+  return found.content;
+};
+const help = topic('group-projects');
+const glossary = topic('group-project-glossary');
 
 describe('group project member guidance (#3698)', () => {
   it('keeps the member block identity stable while renaming its display name', () => {

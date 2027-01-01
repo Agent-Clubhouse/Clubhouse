@@ -1,5 +1,5 @@
-import { readFileSync } from 'fs';
 import { describe, expect, it } from 'vitest';
+import { HELP_SECTIONS } from '../../renderer/features/help/help-content';
 import { ClaudeCodeProvider } from './claude-code-provider';
 import { AntigravityCliProvider } from './antigravity-cli-provider';
 import { CodexCliProvider } from './codex-cli-provider';
@@ -41,10 +41,9 @@ function parseCapabilityMatrix(markdown: string): Record<string, Record<string, 
 
 describe('settings-orchestrators.md capability matrix', () => {
   it('matches each provider getCapabilities() output', () => {
-    const markdown = readFileSync(
-      new URL('../../renderer/features/help/content/settings-orchestrators.md', import.meta.url),
-      'utf8',
-    );
+    // The article as the Help view ships it (topic 'orchestrators' is settings-orchestrators.md).
+    const markdown = HELP_SECTIONS.flatMap((section) => section.topics).find((topic) => topic.id === 'orchestrators')?.content;
+    if (!markdown) throw new Error('Help topic "orchestrators" not found');
 
     const matrix = parseCapabilityMatrix(markdown);
     const providers = {

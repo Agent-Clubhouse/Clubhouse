@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "sourceCommit": "1f24960310a600407bc878edfb688e0c738c50ee",
+  "sourceCommit": "33ed273c9511e47c03d8d13f306a9f444de2c92a",
   "files": {
     "scripts/ci/stable-candidate.test.ts": {
       "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
@@ -16,12 +16,6 @@
         "src/main/chat/acp/schema/schema.v1.json": 1
       }
     },
-    "src/main/orchestrators/provider-doc-contract.test.ts": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/renderer/features/help/content/settings-orchestrators.md": 1
-      }
-    },
     "src/main/services/clubhouse-mcp/tools/group-project-author-boundary.test.ts": {
       "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
       "targets": {
@@ -35,13 +29,6 @@
       "targets": {
         "src/main/ipc/annex-client-handlers.ts": 1,
         "src/main/services/annex-command-client.ts": 1
-      }
-    },
-    "src/main/services/managed-agents/group-projects-text.test.ts": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/renderer/features/help/content/group-project-glossary.md": 1,
-        "src/renderer/features/help/content/group-projects.md": 1
       }
     },
     "src/main/startup-order.test.ts": {
@@ -78,12 +65,6 @@
       "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
       "targets": {
         "src/renderer/index.css": 1
-      }
-    },
-    "src/shared/helper-routing.test.ts": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/main/services/managed-agents/builtin-text/orchestrator.md": 1
       }
     },
     "test/tailwind-theme-color-classes.test.ts": {
