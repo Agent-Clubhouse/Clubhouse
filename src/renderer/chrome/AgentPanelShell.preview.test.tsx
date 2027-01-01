@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentPanelShell } from './AgentPanelShell';
 import { panelScopeKey, useAgentPanelStore } from './agentPanelStore';
@@ -55,6 +56,8 @@ const setWidth = (width: number) => act(() => {
   available = width;
   window.dispatchEvent(new Event('resize'));
 });
+const rail = () => screen.getByTestId('agent-panel-rail');
+const dismiss = () => screen.getByRole('button', { name: 'Close' });
 const panelState = () => useAgentPanelStore.getState().panels[panelScopeKey(scope)];
 
 describe('file preview as a rail item', () => {
@@ -171,5 +174,198 @@ describe('file preview as a rail item', () => {
     fireEvent.click(toggle());
     expect(panel()).not.toHaveAttribute('inert');
     expect(screen.getByTestId('html-preview-guest')).toBe(guest);
+  });
+});
+
+/** The page around the shell, with a link and a composer in the chat. */
+function Page() {
+  const previewOpen = useFilePreviewStore(s => s.target !== null && s.visible);
+  return <>
+    <button type="button">Sidebar</button>
+    <AgentPanelShell scope={scope} preview={<FilePreviewHost />} previewOpen={previewOpen}>
+      <button type="button" onClick={() => useFilePreviewStore.getState().open('/scratch/report.html')}>report.html</button>
+      <textarea aria-label="Composer" />
+    </AgentPanelShell>
+  </>;
+}
+
+describe('file preview keyboard focus', () => {
+  const openFromChat = async (user: ReturnType<typeof userEvent.setup>) => {
+    screen.getByRole('button', { name: 'report.html' }).focus();
+    await user.keyboard('{Enter}');
+    return screen.findByTestId('html-preview-guest');
+  };
+
+  it.each([false, true])('goes round the drawer and the rail, never the page behind (shift: %s)', async shift => {
+    const user = userEvent.setup();
+    setWidth(564);
+    render(<Page />);
+    await openFromChat(user);
+    const visited: Element[] = [];
+    for (let i = 0; i < 60; i++) {
+      await user.tab({ shift });
+      if (document.activeElement === visited[0]) break;
+      visited.push(document.activeElement!);
+    }
+    expect(document.activeElement).toBe(visited[0]);
+    expect(visited).toContain(dismiss());
+    expect(visited).toContain(screen.getByRole('button', { name: 'Open' }));
+    for (const item of within(rail()).getAllByRole('button')) expect(visited).toContain(item);
+    for (const item of visited) expect(panel().contains(item) || rail().contains(item)).toBe(true);
+  });
+
+  it('brings Tab back into the drawer from the page behind it', async () => {
+    const user = userEvent.setup();
+    setWidth(564);
+    render(<Page />);
+    await openFromChat(user);
+    screen.getByRole('textbox', { name: 'Composer' }).focus();
+    await user.tab();
+    expect(dismiss()).toHaveFocus();
+    screen.getByRole('textbox', { name: 'Composer' }).focus();
+    await user.tab({ shift: true });
+    expect(rail()).toContainElement(document.activeElement as HTMLElement);
+  });
+
+  it('counts the rail as part of the modal drawer only while they are side by side', async () => {
+    setWidth(564);
+    const view = render(shell());
+    await openReport();
+    expect(panel()).toHaveAttribute('aria-owns', rail().id);
+    fireEvent.click(toggle());
+    expect(panel()).not.toHaveAttribute('aria-owns');
+    fireEvent.click(toggle());
+    view.rerender(shell(false));
+    expect(panel()).toHaveAttribute('aria-modal', 'true');
+    expect(panel()).not.toHaveAttribute('aria-owns');
+  });
+
+  it.each([1500, 564])('focuses the panel, not Close, when a chat link opens or re-shows it at %ipx', async width => {
+    const user = userEvent.setup();
+    setWidth(width);
+    render(<Page />);
+    await openFromChat(user);
+    expect(panel()).toHaveFocus();
+    toggle().focus();
+    await user.keyboard('{Enter}');
+    expect(panel()).toHaveAttribute('inert');
+    await openFromChat(user);
+    expect(panel()).toHaveFocus();
+    await user.keyboard('{Enter} ');
+    expect(useFilePreviewStore.getState()).toMatchObject({ visible: true, target: { path: '/scratch/report.html' } });
+  });
+
+  it.each([[1500, '{Enter}'], [1500, ' '], [564, '{Enter}'], [564, ' ']])('keeps hiding and showing from the rail at %ipx with %j', async (width, key) => {
+    const user = userEvent.setup();
+    setWidth(width);
+    render(<Page />);
+    const guest = await openFromChat(user);
+    toggle().focus();
+    for (const pressed of ['false', 'true', 'false', 'true']) {
+      await user.keyboard(key);
+      expect(toggle()).toHaveAttribute('aria-pressed', pressed);
+      expect(toggle()).toHaveFocus();
+    }
+    expect(screen.getByTestId('html-preview-guest')).toBe(guest);
+  });
+
+  it.each([1500, 564])('returns to the opener when Escape closes it from its rail item at %ipx', async width => {
+    const user = userEvent.setup();
+    setWidth(width);
+    render(<Page />);
+    await openFromChat(user);
+    act(() => toggle().focus());
+    // One press per layer: the rail item's tooltip, then the preview.
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(useFilePreviewStore.getState().target).not.toBeNull();
+    await user.keyboard('{Escape}');
+    expect(useFilePreviewStore.getState().target).toBeNull();
+    expect(screen.getByRole('button', { name: 'report.html' })).toHaveFocus();
+  });
+
+  it('falls back to the rail when nothing had focus before it opened', async () => {
+    setWidth(564);
+    render(shell());
+    await openReport();
+    dismiss().focus();
+    fireEvent.click(dismiss());
+    expect(screen.getByRole('button', { name: 'Files' })).toHaveFocus();
+  });
+
+  it('keeps focus on its rail item when it takes over from an open sheet and gives it back', async () => {
+    const user = userEvent.setup();
+    setWidth(564);
+    render(<Page />);
+    await openFromChat(user);
+    screen.getByRole('button', { name: 'Files' }).focus();
+    await user.keyboard('{Enter}');
+    const sheet = screen.getByRole('dialog', { name: 'Files panel' });
+    expect(sheet).toContainElement(document.activeElement as HTMLElement);
+    toggle().focus();
+    await user.keyboard('{Enter}');
+    expect(toggle()).toHaveAttribute('aria-pressed', 'true');
+    expect(toggle()).toHaveFocus();
+    expect(sheet).not.toHaveAttribute('aria-modal');
+    await user.keyboard('{Enter}');
+    expect(sheet).toHaveAttribute('aria-modal', 'true');
+    expect(toggle()).toHaveFocus();
+    await user.tab();
+    expect(sheet).toContainElement(document.activeElement as HTMLElement);
+  });
+
+  it('takes focus from the sheet whose file it opens, and returns it on close', async () => {
+    const user = userEvent.setup();
+    setWidth(564);
+    render(<Page />);
+    screen.getByRole('button', { name: 'Files' }).focus();
+    await user.keyboard('{Enter}');
+    const inSheet = document.activeElement as HTMLElement;
+    expect(screen.getByTestId('agent-panel')).toContainElement(inSheet);
+    await openReport();
+    expect(panel()).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(inSheet).toHaveFocus();
+    expect(panelState().open).toBe(true);
+    await user.keyboard('{Escape}');
+    expect(panelState().open).toBe(false);
+    expect(hasOpenModal()).toBe(false);
+  });
+
+  it.each([1500, 564])('survives rapid open, hide, switch and close at %ipx', async width => {
+    setWidth(width);
+    render(<Page />);
+    const store = useFilePreviewStore.getState;
+    await openReport();
+    const aside = panel();
+    const scroller = screen.getByTestId('html-preview');
+    scroller.scrollTop = 120;
+    act(() => { store().toggle(); store().toggle(); store().toggle(); });
+    expect(aside).toHaveAttribute('inert');
+    fireEvent.click(screen.getByRole('button', { name: 'Files' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Changes' }));
+    fireEvent.click(toggle());
+    expect(panel()).toBe(aside);
+    expect(screen.getByTestId('html-preview')).toBe(scroller);
+    expect(scroller.scrollTop).toBe(120);
+    expect(htmlPreview.open).toHaveBeenCalledOnce();
+
+    fireEvent.click(toggle());
+    act(() => store().open('/scratch/report.html'));
+    act(() => store().open('/scratch/other.html'));
+    await screen.findByTestId('html-preview-guest');
+    expect(panel()).toBe(aside);
+    expect(toggle()).toHaveAttribute('aria-pressed', 'true');
+    expect(read).toHaveBeenLastCalledWith('/scratch/other.html');
+
+    await act(async () => store().close());
+    expect(screen.queryByTestId('local-file-preview')).toBeNull();
+    expect(screen.queryByTestId('file-preview-backdrop')).toBeNull();
+    expect(store()).toMatchObject({ target: null, visible: false, drawer: false });
+    expect(htmlPreview.close).toHaveBeenCalledTimes(htmlPreview.open.mock.calls.length);
+    act(() => store().toggle());
+    expect(store().visible).toBe(false);
+    act(() => useAgentPanelStore.getState().update(scope, { open: false }));
+    expect(hasOpenModal()).toBe(false);
   });
 });
