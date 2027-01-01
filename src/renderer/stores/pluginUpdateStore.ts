@@ -59,6 +59,7 @@ export const usePluginUpdateStore = create<PluginUpdateStoreState>((set, get) =>
         dismissed: false, // Show banner when new updates found
       });
     } catch {
+      // telemetry-exempt: a failed check keeps the last results; the next check retries
       set({ checking: false });
     }
   },
@@ -83,6 +84,7 @@ export const usePluginUpdateStore = create<PluginUpdateStoreState>((set, get) =>
           // It also starts in the open project, if it is on there
           await hotReloadPlugin(pluginId, undefined, openProjectForPlugins());
         } catch (reloadErr) {
+          // telemetry-exempt: shown to the user as the plugin reload error
           // Hot-reload failed — files are updated on disk but the plugin
           // didn't re-activate. Track the error so the user knows.
           const reloadMsg = reloadErr instanceof Error ? reloadErr.message : String(reloadErr);
@@ -105,6 +107,7 @@ export const usePluginUpdateStore = create<PluginUpdateStoreState>((set, get) =>
 
       return result;
     } catch (err) {
+      // telemetry-exempt: shown to the user and returned as a failed update
       const msg = err instanceof Error ? err.message : String(err);
       set((s) => failed(s, pluginId, msg));
       return { success: false, error: msg };

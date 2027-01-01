@@ -297,6 +297,13 @@ export default tseslint.config(
       'src/renderer/chrome/**/*.{ts,tsx}',
       'src/renderer/components/**/*.{ts,tsx}',
       'src/renderer/panels/**/*.{ts,tsx}',
+      'src/renderer/stores/**/*.{ts,tsx}',
+      'src/renderer/services/**/*.{ts,tsx}',
+      'src/renderer/sync/**/*.{ts,tsx}',
+      'src/renderer/themes/**/*.{ts,tsx}',
+      'src/renderer/types/**/*.{ts,tsx}',
+      // Top-level renderer files only (single `*`): not src/renderer/telemetry or src/renderer/plugins.
+      'src/renderer/*.{ts,tsx}',
       'src/renderer/features/dispatcher/**/*.{ts,tsx}',
       'src/renderer/features/command-palette/**/*.{ts,tsx}',
       'src/renderer/features/welcome-tour/**/*.{ts,tsx}',

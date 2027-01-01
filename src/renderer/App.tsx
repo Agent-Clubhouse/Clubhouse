@@ -177,7 +177,7 @@ export function App() {
         let saved: string[] | undefined;
         try {
           saved = await readSystemValue(`project-enabled-${activeProjectId}`) as string[] | undefined;
-        } catch { /* no saved config — will use builtin defaults */ }
+        } catch { /* telemetry-exempt: no saved (or unreadable) list: the built-in defaults are used */ }
         if (isSuperseded()) return;
         if (Array.isArray(saved)) {
           // Drop removed built-ins (e.g. the Hub) from the persisted list.

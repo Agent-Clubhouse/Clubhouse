@@ -49,7 +49,7 @@ function syncActiveThemeToMain(theme: ThemeDefinition, gradientsOn: boolean, sel
       });
     });
   } catch {
-    /* preload bridge not available yet — the next apply resyncs */
+    /* telemetry-exempt: preload bridge not available yet — the next apply resyncs */
   }
 }
 
@@ -167,6 +167,7 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
       else syncAppliedTheme(theme, experimentalGradients, id, manifestPending);
       set({ themeId: id, theme, paired: settings?.paired, manifestPending, experimentalGradients, availableThemeIds: getAllThemeIds() });
     } catch {
+      // telemetry-exempt: an unreadable theme falls back to a default theme
       if (version !== themeLoadVersion) return;
       const { themeId, theme, manifestPending, experimentalGradients } = get();
       if (manifestPending) {
@@ -276,7 +277,7 @@ function syncPluginThemesToMain(): void {
       /* main process not ready yet — safe to ignore */
     });
   } catch {
-    /* preload bridge not available yet */
+    /* telemetry-exempt: preload bridge not available yet; the next registry change resyncs */
   }
 }
 
@@ -304,7 +305,7 @@ onRegistryChange(() => {
     // overwriting themeId here would strand the user on the fallback (#2096).
     const fallback = fallbackTheme(store.theme.type);
     if (store.theme.id !== fallback.id) {
-      try { localStorage.removeItem('clubhouse-theme-vars'); } catch { /* ignore */ }
+      try { localStorage.removeItem('clubhouse-theme-vars'); } catch { /* telemetry-exempt: the flash-prevention cache is best-effort */ }
       applyTheme(fallback, { experimentalGradients: store.experimentalGradients });
       syncAppliedTheme(fallback, store.experimentalGradients, store.themeId);
       useThemeStore.setState({ theme: fallback });

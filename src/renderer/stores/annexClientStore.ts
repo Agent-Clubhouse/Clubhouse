@@ -111,6 +111,7 @@ async function runLogged(name: string, ids: string[], run: () => Promise<unknown
   try {
     await run();
   } catch (err) {
+    // telemetry-exempt: a satellite request failing is a remote or network condition; logged with the ids it was for
     console.warn(`[annex-client] ${name} failed:`, ...ids, err);
   }
 }
@@ -131,6 +132,7 @@ async function pairingRequest<T>(run: () => Promise<T>): Promise<T | { success: 
   try {
     return await run();
   } catch {
+    // telemetry-exempt: returned to the caller as a pairing-unavailable result
     return { success: false, error: PAIRING_UNAVAILABLE_ERROR };
   }
 }
@@ -151,6 +153,7 @@ export const useAnnexClientStore = create<AnnexClientStoreState>((set) => ({
       if (readId !== satelliteReadId || revision !== satelliteRevision) return;
       reconcileSatellites(satellites);
     } catch (err) {
+      // telemetry-exempt: the satellites shown stay; logged to the console
       console.warn('[annex-client] loadSatellites failed:', err);
     }
   },
@@ -160,6 +163,7 @@ export const useAnnexClientStore = create<AnnexClientStoreState>((set) => ({
       const discoveredServices = await window.clubhouse.annexClient.getDiscovered();
       set({ discoveredServices });
     } catch (err) {
+      // telemetry-exempt: the discovered services shown stay; logged to the console
       console.warn('[annex-client] loadDiscovered failed:', err);
     }
   },
@@ -483,6 +487,7 @@ export function initAnnexClientListener(): () => void {
         return existing && useRemoteProjectStore.getState().satelliteProjects[sat.id] ? existing : sat;
       }), journal);
     } catch (err) {
+      // telemetry-exempt: the satellites shown stay; logged to the console
       console.warn('[annex-client] loadSatellites failed:', err);
     }
   };

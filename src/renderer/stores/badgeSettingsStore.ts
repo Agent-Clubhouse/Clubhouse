@@ -21,6 +21,7 @@ function apply(change: Partial<BadgeSettingsState>): void {
   try {
     persist(useBadgeSettingsStore.getState());
   } catch {
+    // telemetry-exempt: the change is rolled back so what is shown matches what is saved
     useBadgeSettingsStore.setState(before);
   }
 }
@@ -39,7 +40,7 @@ export const useBadgeSettingsStore = create<BadgeSettingsState>((set) => ({
         projectRailBadges: settings?.projectRailBadges ?? true,
       });
     } catch {
-      // Keep defaults
+      // telemetry-exempt: a failed read keeps the default badge settings
     }
   },
 
