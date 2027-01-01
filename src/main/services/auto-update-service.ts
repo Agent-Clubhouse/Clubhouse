@@ -74,7 +74,7 @@ function updateRecord<T>(name: string, op: string, scope: string, label: string)
   const file = () => path.join(app.getPath('userData'), name);
   return {
     async read(): Promise<T | null> {
-      try { return JSON.parse(await fsp.readFile(file(), 'utf-8')) as T; } catch { return null; }
+      try { return JSON.parse(await fsp.readFile(file(), 'utf-8')) as T; } catch { /* telemetry-exempt: a missing or unreadable optional update record reads as none */ return null; }
     },
     /** False when it could not be saved. */
     async write(value: T): Promise<boolean> {
@@ -178,6 +178,7 @@ function queryPackages(command: string, args: string[]): string {
     const printed = execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     return typeof printed === 'string' ? printed : '';
   } catch {
+    // telemetry-exempt: a missing package manager or unknown package means this format is not installed
     return '';
   }
 }
@@ -404,6 +405,7 @@ function broadcastStatus(): void {
     try {
       win.webContents.send(IPC.APP.UPDATE_STATUS_CHANGED, getStatus());
     } catch {
+      // telemetry-exempt: a window destroyed mid-broadcast has no renderer left to update
       // Window may be destroyed
     }
   }
@@ -502,6 +504,7 @@ export function downloadFile(
           try {
             redirectUrl = new URL(res.headers.location, currentUrl);
           } catch {
+            // telemetry-exempt: rejected with a typed redirect error that the download failure path reports
             reject(new Error(`Invalid redirect URL: ${res.headers.location}`));
             return;
           }
@@ -665,6 +668,7 @@ async function runUpdateCheck(
     try {
       await updateSettings((current) => ({ ...current, ...patch, lastCheck: new Date().toISOString(), lastCheckError: error }));
     } catch (saveErr) {
+      // telemetry-exempt: logged locally; failing to save the check time must not fail the check
       logFailure('update:check', 'Saving the last check time failed', saveErr);
     }
   };
@@ -776,6 +780,7 @@ async function runUpdateCheck(
 
     return getStatus();
   } catch (err) {
+    // telemetry-exempt: logged and recorded by recordUpdateCheck update telemetry
     const msg = errorText(err);
     appLog('update:check', 'error', `Update check failed: ${msg}`);
     await stampCheck(shortReason(msg));
@@ -855,6 +860,7 @@ async function downloadUpdate(
         return;
       }
     } catch {
+      // telemetry-exempt: an unverifiable cached installer is re-downloaded
       // Re-download if verification fails
     }
     precheckOp = 'stale-installer-unlink';
@@ -900,6 +906,7 @@ async function downloadUpdate(
     appLog('update:download', 'info', 'Update verified and ready to install');
     await verified('downloaded');
   } catch (err) {
+    // telemetry-exempt: logged and recorded by recordUpdateDownload update telemetry
     const msg = errorText(err);
     appLog('update:download', 'error', `Download failed: ${msg}`);
     setState('error', { error: msg, downloadProgress: 0, errorCategory: 'download' });
@@ -1119,7 +1126,7 @@ export const linuxInstallerTools = {
     for (const directory of ['/usr/bin', '/bin', '/usr/sbin', '/sbin']) {
       const candidate = path.join(directory, name);
       try { await fsp.access(candidate, fs.constants.X_OK); return candidate; }
-      catch { /* A different system directory may contain the tool. */ }
+      catch { /* telemetry-exempt: the next system directory may contain the tool; none found throws AppUpdateError */ }
     }
     throw new AppUpdateError('prerequisites');
   },
@@ -1326,6 +1333,7 @@ async function applyReadyUpdate(updateStatus: UpdateStatus, options: ApplyUpdate
         try {
           shell.showItemInFolder(context.downloadPath);
         } catch {
+          // telemetry-exempt: opening the file manager is only a convenience; the apply failure is logged and recorded above
           // Opening the file manager is only a convenience fallback.
         }
       }
@@ -1377,6 +1385,7 @@ export async function applyUpdateOnQuit(updateStatus: UpdateStatus = status): Pr
     recordUpdateApply({ startMs: applyStartMs, mode: 'on_quit', ok: applied });
     if (applied) await recordSuccessfulApply(context);
   } catch (err) {
+    // telemetry-exempt: logged and recorded by recordUpdateApply update telemetry
     appLog('update:apply-on-quit', 'warn', `Failed to apply update on quit: ${errorText(err)}`);
     recordUpdateApply({ startMs: applyStartMs, mode: 'on_quit', ok: false, error: err });
   }

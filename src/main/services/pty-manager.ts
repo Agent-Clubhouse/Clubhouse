@@ -249,6 +249,7 @@ const staleSweeper = new StaleSweeper<ManagedSession>(sessions, {
       process.kill(session.process.pid, 0);
       return false;
     } catch {
+      // telemetry-exempt: a failed liveness probe means the process is gone
       return true;
     }
   },
@@ -591,7 +592,7 @@ export async function spawn(agentId: string, cwd: string, binary: string, args: 
   if (sessions.has(agentId)) {
     if (managed || sessions.get(agentId)?.requireObservedExit) throw tagError(new Error('The previous managed PTY has not exited.'), 'pty_spawn_failed');
     const existing = sessions.get(agentId)!;
-    try { existing.process.kill(); } catch {}
+    try { existing.process.kill(); } catch { /* telemetry-exempt: the replaced process may already be dead; its session ends either way */ }
     agentRunReplaced(agentId);
     endKilledSession(agentId, existing, { replaced: true });
   }
@@ -680,7 +681,7 @@ export async function spawnShell(id: string, projectPath: string, opts: { before
 
   if (sessions.has(id)) {
     const existing = sessions.get(id)!;
-    try { existing.process.kill(); } catch {}
+    try { existing.process.kill(); } catch { /* telemetry-exempt: the replaced shell may already be dead; its session is cleaned up either way */ }
     cleanupSession(id);
     // Before the new shell's first output: whoever held the old one is told now, not after.
     opts.onReplace?.();
@@ -726,7 +727,7 @@ export function getShellCwd(id: string): string | undefined {
 export function killShell(id: string): boolean {
   const session = sessions.get(id);
   if (!session || session.shellCwd === undefined) return false;
-  try { session.process.kill(); } catch { /* dead */ }
+  try { session.process.kill(); } catch { /* telemetry-exempt: the shell may already be dead; its session is cleaned up either way */ }
   cleanupSession(id);
   return true;
 }
@@ -745,6 +746,7 @@ export function isShellBusy(id: string): boolean {
   try {
     foreground = session.process.process;
   } catch {
+    // telemetry-exempt: an unreadable foreground process is treated as busy
     return true;
   }
   if (!foreground) return true;
@@ -864,10 +866,10 @@ export function gracefulKill(agentId: string, exitCommand: string = '/exit\r'): 
   // The exit command or EOF could answer the CLI's own prompt, so one that waits only gets signals.
   const waits = waitsForAnswer(agentId);
   const proc = session.process;
-  const terminate = () => { try { proc.kill('SIGTERM'); } catch { /* dead */ } };
+  const terminate = () => { try { proc.kill('SIGTERM'); } catch { /* telemetry-exempt: the process may already be dead */ } };
   agentKillStage(agentId, waits ? 'sigterm' : 'exit_command');
   if (waits) terminate();
-  else try { proc.write(exitCommand); } catch { /* already dead */ }
+  else try { proc.write(exitCommand); } catch { /* telemetry-exempt: the process may already be dead; the kill timers escalate */ }
 
   const later = (delayMs: number, stage: 'eof' | 'sigterm' | 'sigkill', act: () => void) => setTimeout(() => {
     // A new spawn may have replaced the session.
@@ -881,9 +883,10 @@ export function gracefulKill(agentId: string, exitCommand: string = '/exit\r'): 
   session.killTimers = [...(waits ? [] : [later(3000, 'eof', () => {
     // The exit command itself can bring up a prompt.
     if (waitsForAnswer(agentId)) return;
-    try { proc.write('\x04'); } catch { /* dead */ }
+    try { proc.write('\x04'); } catch { /* telemetry-exempt: the process may already be dead; the kill timers escalate */ }
   }), later(6000, 'sigterm', terminate)]), later(waits ? 3000 : 9000, 'sigkill', () => {
     try { proc.kill(); } catch (error) {
+      // telemetry-exempt: logged; the process stays tracked so strict callers time out
       // A failed signal is not an exit. Keep the process tracked so strict
       // callers time out instead of acknowledging/deleting a live runtime.
       session.killing = false;
@@ -899,7 +902,7 @@ export function kill(agentId: string): void {
   const session = sessions.get(agentId);
   if (session) {
     if (session.requireObservedExit) { stopCreatedProcessIfCurrent(agentId, processIdentity(agentId)!); return; }
-    try { session.process.kill(); } catch { /* dead */ }
+    try { session.process.kill(); } catch { /* telemetry-exempt: the process may already be dead; its session ends either way */ }
     agentKillRequested(agentId, 'other');
     agentRunKilled(agentId, 'sigkill');
     // The process's own exit event finds no session, so the run ends here.
@@ -925,6 +928,7 @@ export function killAll(exitCommand: string = '/exit\r'): Promise<void> {
       if (waits) session.process.kill('SIGTERM');
       else session.process.write(exitCommand);
     } catch {
+      // telemetry-exempt: the process may already be dead; SIGKILL follows after the grace period
       // ignore
     }
   }
@@ -935,7 +939,7 @@ export function killAll(exitCommand: string = '/exit\r'): Promise<void> {
         const session = sessions.get(id);
         if (!session) continue;
         console.warn(`[pty-manager] killAll: process ${id} did not exit within grace period, sending SIGKILL`);
-        try { session.process.kill(); } catch { /* dead */ }
+        try { session.process.kill(); } catch { /* telemetry-exempt: the process may already be dead; its session ends either way */ }
         agentRunKilled(id, 'sigkill');
         if (!session.requireObservedExit) endKilledSession(id, session);
       }

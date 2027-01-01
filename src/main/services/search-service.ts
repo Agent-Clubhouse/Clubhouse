@@ -37,6 +37,7 @@ async function findRipgrep(): Promise<string | null> {
       candidates.unshift(resolved);
     }
   } catch {
+    // telemetry-exempt: which may be missing; the fixed candidates are still tried
     // which not available or rg not found
   }
 
@@ -45,6 +46,7 @@ async function findRipgrep(): Promise<string | null> {
       await execFileAsync(candidate, ['--version'], { timeout: 3000 });
       return candidate;
     } catch {
+      // telemetry-exempt: this candidate is missing; the next is tried and null means no ripgrep
       // not found, try next
     }
   }
@@ -182,6 +184,7 @@ function parseRipgrepOutput(
     try {
       parsed = JSON.parse(line);
     } catch {
+      // telemetry-exempt: a non-JSON ripgrep line is skipped
       continue;
     }
     const filePath = parsed.data?.path?.text;
@@ -226,6 +229,7 @@ async function searchWithNodeFs(
     const src = options?.regex ? query : escapeRegex(query);
     pattern = new RegExp(options?.wholeWord ? `\\b${src}\\b` : src, options?.caseSensitive ? 'g' : 'gi');
   } catch {
+    // telemetry-exempt: an invalid user regex returns no results
     return { results: [], totalMatches: 0, truncated: false };
   }
 
@@ -271,6 +275,7 @@ async function searchWithNodeFs(
 
       if (matches.length > 0) results.push({ filePath: relativeTo(rootPath, filePath), matches });
     } catch {
+      // telemetry-exempt: an unreadable file is skipped from the results
       // Skip unreadable files
     }
   }
@@ -341,6 +346,7 @@ async function collectFiles(
         }
       }
     } catch {
+      // telemetry-exempt: an unreadable directory is skipped from the results
       // Skip unreadable directories
     }
   }

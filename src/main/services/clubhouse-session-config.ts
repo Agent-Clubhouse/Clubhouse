@@ -235,6 +235,7 @@ function isLoopbackMcpUrl(raw: unknown): boolean {
     if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) return false;
     return parsed.pathname === '/mcp' || parsed.pathname.startsWith('/mcp/');
   } catch {
+    // telemetry-exempt: an unparseable URL is not the loopback bridge; the caller treats it as user-owned
     return false;
   }
 }
@@ -804,6 +805,7 @@ function sanitizeStrictJsonSessionConfig(relPath: string, content: string): Sess
   try {
     parsed = JSON.parse(content);
   } catch {
+    // telemetry-exempt: invalid JSON is returned as a refuse result the caller handles
     return { kind: 'refuse', reason: 'invalid_json' };
   }
   if (!isRecord(parsed)) return { kind: 'refuse', reason: 'unsupported_json_root' };
@@ -811,6 +813,7 @@ function sanitizeStrictJsonSessionConfig(relPath: string, content: string): Sess
   try {
     astRoot = parseJsonc(content);
   } catch {
+    // telemetry-exempt: invalid JSONC is returned as a refuse result the caller handles
     return { kind: 'refuse', reason: 'invalid_json' };
   }
   if (astRoot.kind !== 'object') return { kind: 'refuse', reason: 'unsupported_json_root' };
@@ -885,7 +888,7 @@ function isLiteralTomlSessionKeyValue(fullPath: (string | number)[], node: AST.T
   const parentKey = fullPath.slice(0, -1).reverse().find((seg): seg is string => typeof seg === 'string') ?? '';
   let value: unknown;
   try { value = getStaticTOMLValue(node.value); }
-  catch { return false; }
+  catch { /* telemetry-exempt: a non-static TOML value is not a literal session value */ return false; }
 
   return isLiteralSessionValue(lastKey, parentKey, value);
 }
@@ -945,6 +948,7 @@ function parseToml(content: string): { doc: TomlTable; ast: AST.TOMLProgram } | 
   try {
     return { doc: parseNativeToml(content, { integersAsBigInt: 'asNeeded' }), ast: parseTOML(content, { tomlVersion: '1.0.0' }) };
   } catch {
+    // telemetry-exempt: unparseable TOML is returned as null for the caller to refuse
     return null;
   }
 }
@@ -1088,6 +1092,7 @@ export function isEmptySessionConfigSkeleton(relPath: string, content: string): 
     if (node.kind !== 'object' || hasAnyDuplicateKey(node)) return false;
     parsed = toPlain(node);
   } catch {
+    // telemetry-exempt: unparseable JSONC is not an empty session config
     return false;
   }
   if (!isRecord(parsed)) return false;
@@ -1125,6 +1130,7 @@ export function canonicalJsonText(text: string): string | null {
     if (hasAnyDuplicateKey(node)) return null;
     return canonicalJsonNode(text, node);
   } catch {
+    // telemetry-exempt: unparseable JSONC has no canonical form; the caller handles null
     return null;
   }
 }
@@ -1141,6 +1147,7 @@ export function decodeSessionConfigBuffer(raw: Buffer | string): { ok: true; tex
   try {
     return { ok: true, text: new TextDecoder('utf-8', { fatal: true }).decode(raw) };
   } catch {
+    // telemetry-exempt: invalid UTF-8 is returned as a typed refusal
     return { ok: false, reason: 'session_config_invalid_utf8' };
   }
 }

@@ -41,7 +41,7 @@ export class MarketplaceRendererBridge {
     const reply = raw as MarketplaceHostReply; const pending = reply && this.pending.get(reply.id);
     if (!pending || pending.sender !== sender || pending.operation !== reply.operation || typeof reply.refreshed !== 'boolean') return;
     let runtime: MarketplaceRuntime;
-    try { pending.check(); runtime = publicMarketplaceRuntime(reply.runtime); } catch { pending.fail(); return; }
+    try { pending.check(); runtime = publicMarketplaceRuntime(reply.runtime); } catch { /* telemetry-exempt: a rejected or malformed renderer reply fails the pending request, which rejects to its caller */ pending.fail(); return; }
     pending.done({ id: reply.id, operation: reply.operation, runtime, refreshed: reply.refreshed });
   }
   request(operation: string, action: MarketplaceHostTask['action'], pluginId?: string, check: () => void = () => {}, version?: string): Promise<MarketplaceRuntime> {
