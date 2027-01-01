@@ -23,7 +23,8 @@ import { isDispatcherPath } from './dispatcher/dispatcher-paths';
 import { dispatcherEnablement } from './dispatcher/dispatcher-settings';
 import { findParent } from './helper-index';
 import {
-  type HeldPolicy, type OrchestratorAtGrant, orchestratorAtGrant, policyAtLevel, stoppedOrchestratorLimits, strictestPolicy,
+  type HeldPolicy, type OrchestratorAtGrant, orchestratorAtGrant, policyAtLevel, savedLimits, stoppedOrchestratorLimits,
+  strictestPolicy,
 } from './helper-granted-level';
 import { logFailure } from './log-failure';
 import { appLog } from './log-service';
@@ -81,6 +82,19 @@ interface ResolvedCeiling {
   gap: boolean;
 }
 
+/** The level a start ends up at under its ceiling, as the launch path works it out: a lowered legacy pair lowers it too. */
+function startLevel(
+  providerId: string,
+  asked: AgentLaunchAccess,
+  level: AccessLevel,
+  { cap, ceilingAccess }: Pick<ResolvedCeiling, 'cap' | 'ceilingAccess'>,
+): AccessLevel {
+  const at = lowerFiveLevel(level, ceilingAccess);
+  return isLowerAccess(cap.level, providerAccessLevel(providerId, asked))
+    ? lowerFiveLevel(at, accessFromLegacy(cap.freeAgentMode, cap.permissionMode))
+    : at;
+}
+
 /** What a helper's orchestrator allows it now. `below` is the helpers already walked up from. */
 async function helperCeiling(
   projectPath: string,
@@ -105,32 +119,37 @@ async function helperCeiling(
           return running;
         }
         // A deleted orchestrator can't start again, so nothing would renew or lower its record.
-        const limits = isDisposedAgent(saved) ? undefined : stoppedOrchestratorLimits(agentId, saved, parent.projectPath);
-        if (!limits) {
-          gap = true;
-          return undefined;
-        }
-        held = { policy: limits.policy, granted: limits.granted };
+        const record = isDisposedAgent(saved) ? undefined : stoppedOrchestratorLimits(agentId, saved, parent.projectPath);
+        const now = savedLimits(saved, parent.projectPath);
+        // With no usable record: Ask first at most, and still no looser than what is saved.
+        const atMost = lowerFiveLevel('ask', now.level);
+        const unrecorded = { ...legacyLaunchFor(atMost), access: atMost };
+        const launch = record?.launch ?? unrecorded;
+        gap = !record;
+        held = { policy: record ? record.policy : now.own, granted: record?.granted };
         if (!saved.parentAgentId) {
-          held.stillSaved = limits.own;
-          return limits.launch;
+          held.stillSaved = record && now.own;
+          return launch;
         }
         // The stopped orchestrator is a helper too: what its own orchestrator allows it now holds this one.
         const walked = [...below, agentId];
         if (walked.includes(saved.parentAgentId)) {
           gap = true;
-          return undefined;
+          return unrecorded;
         }
+        const ownProvider = saved.orchestrator ?? providerId;
         const above = await helperCeiling(parent.projectPath, saved.id,
-          { ...saved, parentAgentId: saved.parentAgentId }, saved.orchestrator ?? providerId, walked);
-        gap = above.gap;
-        const inherited = policyAtLevel(above.held, above.ceilingAccess);
+          { ...saved, parentAgentId: saved.parentAgentId }, ownProvider, walked);
+        gap ||= above.gap;
+        // Where this orchestrator would itself start now.
+        const startsAt = startLevel(ownProvider, legacyLaunchFor(now.level), now.level, above);
         held = {
-          policy: strictestPolicy(limits.policy, inherited),
-          granted: limits.granted,
-          stillSaved: gap ? undefined : wouldStartWith(limits.own, inherited, above.ceilingAccess),
+          policy: strictestPolicy(held.policy, policyAtLevel(above.held, startsAt)),
+          granted: held.granted,
+          // From what the link above has saved now, never from what was recorded from it.
+          stillSaved: gap ? undefined : wouldStartWith(now.own, above.held.stillSaved, above.ceilingAccess),
         };
-        const access = lowerFiveLevel(accessFromLaunch(limits.launch), above.ceilingAccess);
+        const access = lowerFiveLevel(accessFromLaunch(launch), startsAt);
         return { ...legacyLaunchFor(access), access };
       },
     });
@@ -160,8 +179,8 @@ async function helperCeiling(
  * own project, which may not be the helper's (#2513). An orchestrator that
  * isn't running counts as the level this helper was last started at under it
  * (#6894, helper-granted-level.ts), so a wake or resume keeps the helper's
- * level. With no such record, or an orchestrator that can't be found or read,
- * it counts as standard. A user can raise a chat helper afterwards from the
+ * level. With no such record it counts as Ask first at most, and no looser
+ * than what is saved on it; one that can't be found or read counts as standard. A user can raise a chat helper afterwards from the
  * chat level menu (setUserLaunchAccess); a terminal (PTY) helper has no such
  * path and stays at its cap until it is restarted.
  *
@@ -181,10 +200,7 @@ export async function capHelperLaunch(
   const { cap, ceilingAccess, grant, held } = await helperCeiling(projectPath, agentId, helper, providerId, []);
   const askedLevel = providerAccessLevel(providerId, asked);
   const lowered = isLowerAccess(cap.level, askedLevel);
-  // The level the start ends up at, worked out as the launch path does.
-  let startsAt = lowerFiveLevel(level ?? ceilingAccess, ceilingAccess);
-  if (lowered) startsAt = lowerFiveLevel(startsAt, accessFromLegacy(cap.freeAgentMode, cap.permissionMode));
-  const heldPolicy = policyAtLevel(held, startsAt);
+  const heldPolicy = policyAtLevel(held, startLevel(providerId, asked, level ?? ceilingAccess, { cap, ceilingAccess }));
   const seen = { ...(grant && { grant }), ...(heldPolicy && { heldPolicy }) };
   if (!lowered) return { ...asked, ...seen, ceiling: cap.level, ceilingAccess };
   appLog('core:orchestration', 'info', 'Lowered a helper\'s launch access to its orchestrator\'s ceiling', {

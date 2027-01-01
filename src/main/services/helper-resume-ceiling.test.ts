@@ -18,7 +18,7 @@ vi.mock('electron', () => ({
 }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
-import { legacyLaunchFor, type AccessLevel } from '../../shared/agent-access';
+import { accessFromLegacy, legacyLaunchFor, type AccessLevel } from '../../shared/agent-access';
 import { codexLevelSettings } from '../../shared/codex-policy-settings';
 import { helperExecutionPolicy, type ExecutionPolicy } from '../../shared/execution-policy';
 import { lowerFiveLevel } from '../../shared/orchestration-policy';
@@ -59,8 +59,12 @@ const asleep = (...ids: string[]) => ids.forEach((id) => agentRegistry.untrack(i
 function check(id: string) {
   const helper = { id, ...agents[id] } as unknown as DurableAgentConfig & { parentAgentId: string };
   const own = agents[id].access as AccessLevel;
-  return capHelperLaunch(project, id, helper, 'codex-cli', { ...legacyLaunchFor(own), access: own }, own)
-    .then((capped) => ({ ...capped, level: lowerFiveLevel(own, capped.ceilingAccess) }));
+  const asked = legacyLaunchFor(own);
+  return capHelperLaunch(project, id, helper, 'codex-cli', { ...asked }, own).then((capped) => {
+    const lowered = capped.freeAgentMode !== asked.freeAgentMode || capped.permissionMode !== asked.permissionMode;
+    const at = lowered ? lowerFiveLevel(own, accessFromLegacy(capped.freeAgentMode, capped.permissionMode)) : own;
+    return { ...capped, level: lowerFiveLevel(at, capped.ceilingAccess) };
+  });
 }
 
 /** A start: the check, then what the launch path records once the helper is up. */
@@ -216,6 +220,67 @@ describe('a helper\'s ceiling while its orchestrator is stopped (#6894)', () => 
     breakChain();
     expect(await level('c')).toBe('ask');
     expect(await codex('c')).toEqual(ASK);
+  });
+
+  /** a (with `LOOSE` saved) → b, both at Full access, → c at `third`, each started under the one above. */
+  async function looseChain(third: AccessLevel): Promise<void> {
+    agents = { a: saved('full_access', LOOSE), b: saved('full_access', { parentAgentId: 'a' }), c: saved(third, { parentAgentId: 'b' }) };
+    writeAgents();
+    awake('a', 'full_access', LOOSE);
+    await start('b');
+    awake('b', 'full_access', LOOSE);
+    await start('c');
+    restart();
+  }
+
+  it.each(['plan', 'ask', 'auto_edit', 'auto'] as const)('Given the top cleared its overrides, then a %s third helper wakes with that level\'s sandbox and approval', async (third) => {
+    await looseChain(third);
+    // While the top still saves them they are handed down, asleep as awake.
+    expect(await codex('c')).toEqual(LOOSE);
+    change('a', CLEARED);
+    expect(await codex('c')).toEqual(codexLevelSettings(third));
+  });
+
+  it('Given the top cleared its overrides and was lowered to Auto, then a third helper lowered to Plan gets Plan\'s', async () => {
+    await looseChain('full_access');
+    change('c', saved('plan'));
+    change('a', saved('auto', CLEARED));
+    expect(await codex('c')).toEqual(PLAN);
+  });
+
+  it('Given the top is lowered to where the middle would itself start at Ask first, then the third does too', async () => {
+    agents = { a: saved('auto'), b: saved('auto', { parentAgentId: 'a' }), c: saved('auto_edit', { parentAgentId: 'b' }) };
+    writeAgents();
+    awake('a', 'auto');
+    await start('b');
+    awake('b', 'auto');
+    expect(await start('c')).toBe('auto_edit');
+    restart();
+    change('a', saved('auto_edit'));
+    // An Auto helper under an Auto-accept edits orchestrator starts at Ask first.
+    expect(await level('b')).toBe('ask');
+    expect(await codex('c')).toEqual(ASK);
+  });
+
+  it('Given no record and an orchestrator saved at Plan, then its helper wakes at Plan', async () => {
+    agents = { a: saved('plan'), b: saved('full_access', { parentAgentId: 'a' }) };
+    writeAgents();
+    expect(await level('b')).toBe('plan');
+    expect(await codex('b')).toEqual(PLAN);
+  });
+
+  it('Given no record and an orchestrator saved with a read-only sandbox, then its helper gets that sandbox', async () => {
+    agents = { a: saved('full_access', { sandbox: 'read-only' }), b: saved('full_access', { parentAgentId: 'a' }) };
+    writeAgents();
+    expect(await codex('b')).toEqual({ sandbox: 'read-only', approvalPolicy: 'untrusted' });
+  });
+
+  it('Given the third has no record under the middle, then a top saved at Plan still holds it', async () => {
+    await chain('full_access');
+    change('a', saved('plan'));
+    agents.c2 = saved('full_access', { parentAgentId: 'b' });
+    writeAgents();
+    expect(await level('c2')).toBe('plan');
   });
 
   it('Given the orchestrator was deleted, then its helper wakes at Ask first', async () => {

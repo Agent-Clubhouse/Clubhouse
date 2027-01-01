@@ -116,6 +116,11 @@ export function policyAtLevel({ policy, granted, stillSaved }: HeldPolicy, level
   return { ...(sandbox && { sandbox }), ...(approvalPolicy && { approvalPolicy }) };
 }
 
+/** What an orchestrator has saved now: its level, and its own sandbox and approval policy. */
+export function savedLimits(saved: DurableAgentConfig, projectPath?: string): { level: AccessLevel; own?: ExecutionPolicy } {
+  return { level: agentAccess(saved, projectPath), own: policyOf(saved) };
+}
+
 /**
  * What a stopped orchestrator counts as for this helper: the level the helper
  * was last started at, lowered by a level, sandbox or approval policy saved
@@ -128,16 +133,16 @@ export function stoppedOrchestratorLimits(
   helperId: string,
   saved: DurableAgentConfig,
   projectPath?: string,
-): ({ launch: LaunchAccess; own?: ExecutionPolicy } & Pick<HeldPolicy, 'policy' | 'granted'>) | undefined {
+): ({ launch: LaunchAccess } & Pick<HeldPolicy, 'policy' | 'granted'>) | undefined {
   const grant = store.get().helpers[helperId];
   if (!grant) return undefined;
   if (grant.parentAgentId !== saved.id) {
     void forgetHelperGrant(helperId);
     return undefined;
   }
-  const access = lowerFiveLevel(grant.access, agentAccess(saved, projectPath));
-  const own = policyOf(saved);
-  return { launch: { ...legacyLaunchFor(access), access }, own, granted: grant.parentPolicy, policy: strictestPolicy(grant.parentPolicy, own) };
+  const now = savedLimits(saved, projectPath);
+  const access = lowerFiveLevel(grant.access, now.level);
+  return { launch: { ...legacyLaunchFor(access), access }, granted: grant.parentPolicy, policy: strictestPolicy(grant.parentPolicy, now.own) };
 }
 
 /**
