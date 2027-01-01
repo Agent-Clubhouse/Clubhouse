@@ -26,8 +26,14 @@ export function readProjectHelperAutoOffForDisplay(projectPath: string, options:
         // Display must not silently pretend the restriction is absent.
         fs.lstatSync(file + '.bak'); return { state: 'unavailable', inputs };
       } catch (error) {
+        // telemetry-exempt: ENOENT is expected when no backup exists; other fs errors fail closed as unavailable
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return { state: 'unavailable', inputs };
-        try { if (!fs.statSync(projectPath).isDirectory()) return { state: 'unavailable', inputs }; } catch { return { state: 'unavailable', inputs }; }
+        try {
+          if (!fs.statSync(projectPath).isDirectory()) return { state: 'unavailable', inputs };
+        } catch {
+          // telemetry-exempt: passive display read fails closed as unavailable when projectPath stat throws
+          return { state: 'unavailable', inputs };
+        }
         return { state: 'ok', value: false, inputs };
       }
     }

@@ -141,6 +141,7 @@ export async function sleepDisposeRequest(projectPath: string, helperId: string,
       stopped = true;
     }
   } catch (err) {
+    // telemetry-exempt: surfaced in returned { ok: false, message } and 'declined' decision is still delivered to the orchestrator
     // The person declined deletion even if stopping failed. Never restore a request another surface could delete.
     await deliverDisposeDecision(config, config.parentAgentId, 'declined');
     return { ok: false, stopped, message: err instanceof Error ? err.message : String(err) };
