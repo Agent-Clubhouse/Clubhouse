@@ -9,7 +9,7 @@ import type { QuotaView } from './helper-routing';
 import type { QuotaHistorySampleV2, QuotaProjection } from './quota-pace';
 import type { UsageRollupTotals } from './usage-rollup.mjs';
 
-/** Days of usage the page can ask for: today (UTC) or the last seven. */
+/** Days of usage the page can ask for: today or the last seven. */
 export const USAGE_SUMMARY_DAYS = [1, 7] as const;
 export type UsageSummaryDays = (typeof USAGE_SUMMARY_DAYS)[number];
 
@@ -52,8 +52,14 @@ export interface UsageSummaryProvider {
 
 export interface UsageSummary {
   days: UsageSummaryDays;
-  /** First UTC day counted, `YYYY-MM-DD`. */
+  /** First day counted, `YYYY-MM-DD`: a UTC day unless `sinceAt` is set. */
   since: string;
+  /**
+   * Set when the days are the host's calendar days (this computer's own page):
+   * the instant the period began. `since` and `coverageStart` are then local
+   * days too. Absent on reads by paired clients and MCP, which count UTC days.
+   */
+  sinceAt?: string;
   /**
    * The UTC day, `YYYY-MM-DD`, from which usage history has no known hole. It
    * can be before `since`. Turns logged before it still count when they fall in

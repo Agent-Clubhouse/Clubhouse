@@ -29,7 +29,7 @@ Clubhouse checks each CLI's version when chat starts. A CLI older than chat supp
 
 ## Usage
 
-**Settings > Usage** shows plan limits as each CLI reports them, and the tokens your agents used. It reads files on this computer only and spends no tokens.
+**Settings > Usage** shows plan limits as each CLI reports them first, then usage stats: the tokens your agents used. It reads files on this computer only and spends no tokens.
 
 - **Plan limits** shows each plan's limits for Claude Code, Codex CLI and newer Antigravity CLIs (via the free `agy usage --json` command). Older Antigravity CLIs show unknown. Clubhouse can't read the plan for Copilot CLI.
   - Each limit is a bar filled to the percent remaining, with when it resets underneath. The tick on a bar is even pace: the share of the window still to go. Fill short of the tick means you're using the limit faster than that.
@@ -38,10 +38,12 @@ Clubhouse checks each CLI's version when chat starts. A CLI older than chat supp
   - With enough recent readings, a line says where the last 2 hours' or 24 hours' rate leads, such as "weekly limit reached ~2 days early" or "~20% left at reset".
 - **Tokens used** covers **Today** or the **Last 7 days**.
 - **By role** splits that between the Dispatcher, orchestrators, helpers, quick agents and other agents.
+- **Usage ledger** breaks tokens down by time, provider, model, project, agent and session, and can import history from local provider files.
+- Days and times are this computer's own.
 
 Usage is recorded while **Record locally** is on in **Settings > Logging**, with the `core:usage` namespace on and **Minimum level** at info or debug. Terminal runs are read from Claude Code and Codex session files, so Copilot and Antigravity runs in Terminal aren't counted.
 
-Usage records are kept in `~/.clubhouse/usage/` for 90 days by date, separate from the diagnostic logs and their rotation. When they don't cover the whole period, Usage says the totals are partial.
+Usage records are kept in `~/.clubhouse/usage/` with no time limit unless you set **Retention** in the ledger, separate from the diagnostic logs and their rotation. When they don't cover the whole period, Usage says the totals are partial.
 
 ## Antigravity CLI (Beta)
 

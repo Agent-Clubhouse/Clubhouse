@@ -326,7 +326,8 @@ export function registerAppHandlers(): void {
     },
   })], (days, options) => {
     if (!(USAGE_SUMMARY_DAYS as readonly number[]).includes(days)) throw new Error('days must be 1 or 7');
-    return readUsageSummary(days as UsageSummaryDays, options);
+    // This computer's own page counts its calendar days; paired clients and MCP keep UTC days.
+    return readUsageSummary(days as UsageSummaryDays, { ...options, localDays: true });
   });
 
   registerUsageLedgerHandler();

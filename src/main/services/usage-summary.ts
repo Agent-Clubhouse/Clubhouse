@@ -16,6 +16,7 @@ import {
   quotaBars, quotaProjections, sameReset,
   type QuotaBar, type QuotaHistorySampleV2, type QuotaProjection,
 } from '../../shared/quota-pace';
+import { localDayStart, localDayString } from '../../shared/local-day';
 import { rollupUsage } from '../../shared/usage-rollup.mjs';
 import type {
   ProviderQuotaHistorySeries, UsageRoleRow, UsageSummary, UsageSummaryDays, UsageSummaryProvider,
@@ -306,12 +307,14 @@ function storeCoverage(storeDir: string | undefined, damagedDay: string | undefi
   };
 }
 
-export async function readUsageSummary(days: UsageSummaryDays, deps: { dir?: string; storeDir?: string; now?: number; refreshQuota?: boolean; readQuota?: typeof readProviderQuota; windowTimes?: typeof peekQuotaWindowTimes; history?: typeof quotaHistoryService.quotaHistory; historyV2?: typeof quotaHistoryService.quotaHistoryV2; linesRecorded?: boolean } = {}): Promise<UsageSummary> {
+export async function readUsageSummary(days: UsageSummaryDays, deps: { dir?: string; storeDir?: string; now?: number; refreshQuota?: boolean; readQuota?: typeof readProviderQuota; windowTimes?: typeof peekQuotaWindowTimes; history?: typeof quotaHistoryService.quotaHistory; historyV2?: typeof quotaHistoryService.quotaHistoryV2; linesRecorded?: boolean; localDays?: boolean } = {}): Promise<UsageSummary> {
   const now = deps.now ?? Date.now();
-  const since = new Date(now - (days - 1) * DAY_MS).toISOString().slice(0, 10);
+  const localStart = deps.localDays ? localDayStart(now, days - 1) : undefined;
+  // Files and lines are cut by UTC day; a local period is then cut to the instant below.
+  const since = new Date(localStart ?? now - (days - 1) * DAY_MS).toISOString().slice(0, 10);
   const dir = deps.dir ?? getLogDir();
   const storeDir = deps.storeDir ?? (deps.dir === undefined ? usageStoreDir(dir) : undefined);
-  const sinceMs = Date.parse(`${since}T00:00:00.000Z`);
+  const sinceMs = localStart ?? Date.parse(`${since}T00:00:00.000Z`);
   const stored = storeDir ? usageStoreFiles(storeDir, since, now) : [];
   const cutoff = clearedAt(storeDir);
   const { records, marks, damagedDay } = await readUsageFiles(stored ?? [], await logFiles(dir, since), since, cutoff);
@@ -319,7 +322,8 @@ export async function readUsageSummary(days: UsageSummaryDays, deps: { dir?: str
   if (!stored) coverage.joinsLogs = false;
   const coverageStartMs = (coverage.joinsLogs ? logsStart(marks, coverage.startMs) : undefined) ?? coverage.startMs;
   // One pass: by provider, by global role, and by (provider, role).
-  const byProvider = rollupUsage(records, { groupBy: ['provider'], alsoGroupBy: [['role'], ['provider', 'role']], since });
+  const counted = localStart === undefined ? records : records.filter((record) => (usageTurnTime(record) ?? Infinity) >= localStart);
+  const byProvider = rollupUsage(counted, { groupBy: ['provider'], alsoGroupBy: [['role'], ['provider', 'role']], since });
   const roleRows = byProvider.also[0] ?? [];
   const providerRoleRows = byProvider.also[1] ?? [];
   // `refreshQuota` is the page just opened: ask each CLI now, and wait longer for the answer.
@@ -382,8 +386,9 @@ export async function readUsageSummary(days: UsageSummaryDays, deps: { dir?: str
   }
   if (cutoff !== clearedAt(storeDir)) throw new Error('Usage history changed during the read.');
   return {
-    days, since,
-    ...(coverageStartMs !== undefined && { coverageStart: new Date(coverageStartMs).toISOString().slice(0, 10) }),
+    days, since: localStart === undefined ? since : localDayString(localStart),
+    ...(localStart !== undefined && { sinceAt: new Date(localStart).toISOString() }),
+    ...(coverageStartMs !== undefined && { coverageStart: localStart === undefined ? new Date(coverageStartMs).toISOString().slice(0, 10) : localDayString(coverageStartMs) }),
     // Only the store can vouch for a whole period, and only while turns are being recorded.
     partialHistory: !linesRecorded || !settingsRead || coverage.startMs === undefined || coverage.startMs > sinceMs,
     providers, roles, otherProviders, noLines: byProvider.noLines, linesRecorded,

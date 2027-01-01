@@ -116,10 +116,12 @@ hand-off and disposal. See [Helper evals](helper-evals.md).
 
 ### Settings › Usage
 
-The legacy token and plan views on the Usage page show live totals for today
-or the last 7 days (UTC). The ledger dashboard on the same page includes
-backfill, six UTC timeframes and provider, model, project, agent and session
-filters. The main
+The page shows plan limits, forecasts and burn history first, then usage
+stats: live totals for today or the last 7 days, and the ledger dashboard with
+backfill, six timeframes and provider, model, project, agent and session
+filters. Both count this computer's calendar days. Paired clients and
+`read_provider_usage({ days })` still count UTC days, and day files are UTC
+either way. The main
 process reads them from the usage store and the local log through the same
 aggregator (`src/main/services/usage-summary.ts`).
 
@@ -355,8 +357,9 @@ Output is capped at 64 KiB, with at most 20 model and 8 other windows per provid
 selects the additive version 1 `UsageInsights` response from
 `src/shared/usage-ledger.ts`. Pass either `insights` or `days`. The default
 timeframe is `7d`; supported values are `today`, `7d`, `30d`, `90d`, `ytd`
-and `all`. All intervals end at the read time and begin at midnight UTC on the
-first included day. Optional exact metadata filters are `provider`, `model`,
+and `all`. All intervals end at the read time and begin at local midnight, on
+the computer being read, of the first included day; `since` is that local day.
+Other times are ISO instants. Optional exact metadata filters are `provider`, `model`,
 `projectId`, `agentId` and `sessionId`; the latter matches a Clubhouse or
 provider session ID. The same optional `machine` uses the existing Annex
 Dispatcher read envelope, authority checks and app-read grant. An older host
@@ -443,8 +446,9 @@ rescans. The import receipt counts malformed ledger rows skipped while
 indexing existing records, including a torn line left by a crash. An attributed live record takes
 precedence over imported records for the same native session, since a
 Clubhouse run can already include several of the provider's requests. Where
-a live record has no native session ID, the import conservatively excludes
-that provider's candidate records through the last unattributed live
-observation. The ledger dashboard and exports read this combined history.
+a live record has no native session ID (a headless run, for example), it owns
+that provider's records stamped while it ran, with 5 seconds of slack. A run
+that reported no tokens owns none. A run whose line gives neither a start nor a
+duration is taken to have run for 24 hours. The ledger dashboard and exports read this combined history.
 Legacy role summaries and the diagnostic CLI report their original live
 scope.

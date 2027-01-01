@@ -308,6 +308,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/UsageBurnOverview.tsx"},
     {"file":"src/renderer/features/settings/UsagePlanLimits.tsx"},
     {"file":"src/renderer/features/settings/UsageLedgerDashboard.tsx"},
+    {"file":"src/renderer/features/settings/UsageQuotaForecast.tsx"},
     {"file":"src/renderer/features/settings/UsageSettingsView.tsx"},
     {"file":"src/renderer/features/settings/UsageTokenBars.tsx"},
     {"file":"src/renderer/features/settings/VoiceKeySection.tsx"},

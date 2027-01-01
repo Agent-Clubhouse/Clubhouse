@@ -3,6 +3,7 @@ import {
   type UsageAdvisorySignals, type UsageCacheSemantics, type UsageDimension, type UsageInsightRow,
   type UsageInsights, type UsageInsightsQuery, type UsageInsightTotals, type UsageLedgerTurn, type UsageOutlier, type UsageQuotaPacing,
 } from '../../shared/usage-ledger';
+import { localDayStart, localDayString } from '../../shared/local-day';
 import { linearWeeklyTargetBp } from './helper-quota-pacing';
 import { measureQuotaBurn, pacePercent, PROJECTION_LOOKBACKS, quotaBars } from '../../shared/quota-pace';
 import { peekProviderQuota, peekQuotaWindowTimes } from './provider-quota';
@@ -11,7 +12,7 @@ import {
   activeUsageStoreDir, projectLedgerTurn, readStoredUsage, readUsageLedgerPreferences, readUsageStoreCoverage,
   recordingUsageLedger, usageStoreDir, usageStoreFiles,
 } from './usage-attribution-store';
-import { usageNativeSession } from './usage-backfill';
+import { addUsageRunSpan, coveredByUsageRun, usageNativeSession, type UsageRunSpans } from './usage-backfill';
 import { getLogDir } from '../telemetry/local-control';
 
 const HOUR_MS = 60 * 60_000;
@@ -22,14 +23,14 @@ const OUTLIER_LIMIT = 8;
 const QUOTA_MAX_AGE = 30 * 60_000;
 const MISSING = '(unattributed)';
 
+/** Where a timeframe begins: local midnight on this computer. Day files stay UTC (see readLedgerWindow). */
 export function usageQueryStart(query: UsageInsightsQuery, now: number): number | null {
-  const today = Math.floor(now / DAY_MS) * DAY_MS;
   switch (query.timeframe ?? '7d') {
-    case 'today': return today;
-    case '7d': return today - 6 * DAY_MS;
-    case '30d': return today - 29 * DAY_MS;
-    case '90d': return today - 89 * DAY_MS;
-    case 'ytd': return Date.UTC(new Date(now).getUTCFullYear(), 0, 1);
+    case 'today': return localDayStart(now);
+    case '7d': return localDayStart(now, 6);
+    case '30d': return localDayStart(now, 29);
+    case '90d': return localDayStart(now, 89);
+    case 'ytd': return new Date(new Date(now).getFullYear(), 0, 1).getTime();
     case 'all': return null;
   }
 }
@@ -48,15 +49,16 @@ export function defaultUsageLedgerDir(): string {
   return activeUsageStoreDir() ?? usageStoreDir(getLogDir());
 }
 
-/** Read only the requested UTC days, and let live attribution own overlapping native sessions. */
+/** Read only the UTC day files that overlap the local period, and let live attribution own overlapping usage. */
 export async function readLedgerWindow(query: UsageInsightsQuery, dir = defaultUsageLedgerDir(), now = Date.now()) {
   const sinceMs = usageQueryStart(query, now);
-  const since = sinceMs === null ? null : new Date(sinceMs).toISOString().slice(0, 10);
+  const since = sinceMs === null ? null : localDayString(sinceMs);
+  const firstFileDay = sinceMs === null ? undefined : new Date(sinceMs).toISOString().slice(0, 10);
   const prefs = readUsageLedgerPreferences(dir);
-  const files = usageStoreFiles(dir, since ?? undefined, now);
+  const files = usageStoreFiles(dir, firstFileDay, now);
   const rows = new Map<string, UsageLedgerTurn>();
   const liveSessions = new Set<string>();
-  const unlinked = new Map<string, number>();
+  const unlinked: UsageRunSpans = new Map();
   const { damagedDay } = await readStoredUsage(files ?? [], (record) => {
     const turn = projectLedgerTurn(record);
     if (!turn?.recordId) return;
@@ -65,7 +67,7 @@ export async function readLedgerWindow(query: UsageInsightsQuery, dir = defaultU
     const session = usageNativeSession(turn);
     if (turn.sourceKind === 'live' && turn.provider) {
       if (session) liveSessions.add(session);
-      else unlinked.set(turn.provider, Math.max(unlinked.get(turn.provider) ?? 0, at));
+      else addUsageRunSpan(unlinked, turn);
     }
     if (matchesUsage(turn, query)) rows.set(turn.recordId, rows.get(turn.recordId) ?? turn);
   }, true);
@@ -73,7 +75,7 @@ export async function readLedgerWindow(query: UsageInsightsQuery, dir = defaultU
   const turns = [...rows.values()].filter((turn) => {
     if (turn.sourceKind !== 'backfill') return true;
     const session = usageNativeSession(turn);
-    return (!session || !liveSessions.has(session)) && Date.parse(turn.timestamp) > (unlinked.get(turn.provider ?? '') ?? -Infinity);
+    return (!session || !liveSessions.has(session)) && !coveredByUsageRun(unlinked, turn.provider, Date.parse(turn.timestamp));
   });
   const recorded = readUsageStoreCoverage(dir, now).startMs;
   const afterDamage = damagedDay ? Date.parse(damagedDay) + DAY_MS : 0;
@@ -181,6 +183,24 @@ function outlierReasons(value: UsageInsightTotals, average: number | null): Usag
   return reasons;
 }
 
+/** Hours within one local day (up to 25 across a DST change), else whole local days. */
+function timelineBuckets(start: number, now: number) {
+  if (now - start <= DAY_MS + HOUR_MS) {
+    const interval = Math.max(1, Math.ceil((now - start + 1) / (SERIES_LIMIT * HOUR_MS))) * HOUR_MS;
+    return {
+      bucketStart: (index: number) => start + interval * index,
+      indexOf: (at: number) => Math.floor((at - start) / interval),
+    };
+  }
+  // A DST day is 23 or 25 hours long, so round rather than divide exactly.
+  const dayOf = (at: number) => Math.round((localDayStart(at) - start) / DAY_MS);
+  const days = Math.max(1, Math.ceil((dayOf(now) + 1) / SERIES_LIMIT));
+  return {
+    bucketStart: (index: number) => localDayStart(start, -index * days),
+    indexOf: (at: number) => Math.floor(dayOf(at) / days),
+  };
+}
+
 export function rollupUsageInsights(turns: readonly UsageLedgerTurn[], sinceMs: number | null, now: number) {
   const map = newDimensionMap();
   const sessionContext = new Map<string, Pick<UsageOutlier, 'provider' | 'agentId' | 'projectId'>>();
@@ -188,9 +208,7 @@ export function rollupUsageInsights(turns: readonly UsageLedgerTurn[], sinceMs: 
   const cache = new Map<UsageCacheSemantics, TotalsAccumulator>();
   const overall = accumulator();
   const oldest = turns.reduce((earliest, turn) => Math.min(earliest, Date.parse(turn.timestamp)), now);
-  const start = sinceMs ?? Math.floor(oldest / DAY_MS) * DAY_MS;
-  const base = now - start <= DAY_MS ? HOUR_MS : DAY_MS;
-  const interval = Math.max(1, Math.ceil((now - start + 1) / (SERIES_LIMIT * base))) * base;
+  const { bucketStart, indexOf } = timelineBuckets(sinceMs ?? localDayStart(oldest), now);
   for (const turn of turns) {
     addTurn(overall, turn);
     addTo(cache, turn.cacheSemantics, turn);
@@ -199,7 +217,7 @@ export function rollupUsageInsights(turns: readonly UsageLedgerTurn[], sinceMs: 
     if (sessionId !== MISSING && !sessionContext.has(sessionId)) {
       sessionContext.set(sessionId, { provider: turn.provider, projectId: turn.projectId, agentId: turn.agentId });
     }
-    const index = Math.floor((Date.parse(turn.timestamp) - start) / interval);
+    const index = indexOf(Date.parse(turn.timestamp));
     const bucket = buckets.get(index) ?? { turns: 0, tokens: null };
     bucket.turns += turn.turns;
     const tokens = tokenTotal({ input: safeInput(turn) ?? null, output: turn.output ?? null });
@@ -224,9 +242,9 @@ export function rollupUsageInsights(turns: readonly UsageLedgerTurn[], sinceMs: 
       const acc = cache.get(semantics);
       return acc ? [{ semantics, totals: totals(acc) }] : [];
     }),
-    timeline: Array.from({ length: Math.floor((now - start) / interval) + 1 }, (_, index) => ({
-      start: new Date(start + interval * index).toISOString(),
-      end: new Date(Math.min(now, start + interval * (index + 1))).toISOString(),
+    timeline: Array.from({ length: indexOf(now) + 1 }, (_, index) => ({
+      start: new Date(bucketStart(index)).toISOString(),
+      end: new Date(Math.min(now, bucketStart(index + 1))).toISOString(),
       ...(buckets.get(index) ?? { turns: 0, tokens: null }),
     })),
     breakdowns,

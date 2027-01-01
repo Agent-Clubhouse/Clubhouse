@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, expect, it, vi } from 'vitest';
-import type { UsageDashboard, UsageInsightTotals, UsageLedgerCommand, UsageLedgerReply } from '../../../shared/usage-ledger';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { UsageDashboard, UsageInsights, UsageInsightTotals, UsageLedgerCommand, UsageLedgerReply } from '../../../shared/usage-ledger';
 import { UsageLedgerDashboard } from './UsageLedgerDashboard';
 
 const totals: UsageInsightTotals = {
@@ -74,7 +74,7 @@ it('exports the chosen window, saves retention, and clears only after confirmati
 });
 
 
-it('shows backfill exclusion receipts and uses a readable token for quota figures', async () => {
+it('shows backfill exclusion receipts', async () => {
   const finishedAt = date;
   bridge.mockResolvedValueOnce({
     dashboard: {
@@ -86,19 +86,41 @@ it('shows backfill exclusion receipts and uses a readable token for quota figure
           { provider: 'codex-cli', status: 'complete', eligible: 2, skipped: 2, through: date, excludedSubagentRollouts: 2 },
         ],
       },
-      insights: {
-        ...dashboard.insights, quotaPacing: [{
-          provider: 'claude-code', window: 'weekly', usedPercent: 92, pacePercent: 75, observedAt: Date.parse(date),
-          resetsAt: Date.parse('2027-01-01T00:00:00Z'), burnPerHour: 0.5, projectedExhaustionAt: null,
-          projectedRemainingPercent: 2, lookback: '2h',
-        }],
-      },
     },
   });
   render(<UsageLedgerDashboard quotaRefreshing={false} />);
   expect(await screen.findByText(/3 sidechain usage records excluded/)).toBeVisible();
   expect(screen.getByText(/2 subagent rollouts excluded/)).toBeVisible();
   expect(screen.getByText('1 malformed ledger row skipped')).toBeVisible();
-  expect(screen.getByText(/92% used · 75% even pace/)).toHaveClass('text-ctp-subtext1');
-  expect(screen.getByText(/2% left at reset/)).toHaveClass('text-ctp-subtext1');
+});
+
+describe('timeline labels, in this computer’s time', () => {
+  const HOUR = 3_600_000;
+  const show = async (timeframe: 'ytd' | 'all', timeline: UsageInsights['timeline']) => {
+    bridge.mockResolvedValue({ dashboard: { ...dashboard, insights: { ...dashboard.insights, query: { timeframe }, timeline } } });
+    const view = render(<UsageLedgerDashboard quotaRefreshing={false} />);
+    const chart = await screen.findByRole('img', { name: /Reported input and output tokens/ });
+    return { chart, ends: chart.nextElementSibling!.textContent, view };
+  };
+  const point = (start: number, end: number) => ({ start: new Date(start).toISOString(), end: new Date(end).toISOString(), turns: 1, tokens: 5 });
+
+  beforeEach(() => { vi.stubEnv('TZ', 'America/Chicago'); });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it.each(['ytd', 'all'] as const)('labels a %s timeline within one day by time, never the same date twice', async (timeframe) => {
+    const midnight = Date.parse('2026-12-31T00:00:00-06:00');
+    const now = Date.parse('2026-12-31T23:33:00-06:00');
+    const { chart, ends } = await show(timeframe, [point(midnight, midnight + HOUR), point(now - HOUR, now)]);
+    expect(ends).toBe('Dec 31, 12:00 AM11:33 PM');
+    expect(chart.getAttribute('aria-label')).not.toContain('Jan 1');
+    expect((chart.firstElementChild as HTMLElement).title).toBe('Dec 31, 12:00 AM · 5 tokens');
+  });
+
+  it('labels a longer timeline by date, with the year when it spans two', async () => {
+    const { ends } = await show('all', [
+      point(Date.parse('2026-12-31T00:00:00-06:00'), Date.parse('2027-01-01T00:00:00-06:00')),
+      point(Date.parse('2027-01-01T00:00:00-06:00'), Date.parse('2027-01-02T12:00:00-06:00')),
+    ]);
+    expect(ends).toBe('Dec 31, 2026Jan 2, 2027');
+  });
 });

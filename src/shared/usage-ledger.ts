@@ -125,7 +125,10 @@ export interface UsageAdvisorySignals {
   }>;
 }
 
-/** Versioned Annex-compatible read body. Dates and bucket boundaries are UTC. */
+/**
+ * Versioned Annex-compatible read body. Times are ISO instants. Timeframes and
+ * buckets begin at local midnight on the host, and `since` is that local day.
+ */
 export interface UsageInsights {
   version: 1;
   query: UsageInsightsQuery;

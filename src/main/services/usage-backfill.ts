@@ -183,12 +183,40 @@ export function usageNativeSession(turn: UsageLedgerTurn): string | undefined {
   return turn.provider && turn.nativeSessionId ? JSON.stringify([turn.provider, turn.nativeSessionId]) : undefined;
 }
 
+/** When live runs with no native session id ran, by provider: [from, to] in ms. */
+export type UsageRunSpans = Map<string, Array<readonly [number, number]>>;
+
+/** Clock slack between Clubhouse's run bounds and the CLI's line stamps. */
+const RUN_SLACK_MS = 5_000;
+/** Assumed length of a run whose line says neither when it started nor how long it took. */
+const UNTIMED_RUN_MS = 24 * 60 * 60_000;
+
+/**
+ * A live run with no native session id can't be matched to its provider history
+ * by session, so it owns its provider's requests made while it ran, and no
+ * others. A run that reported no tokens has none to count twice.
+ */
+export function addUsageRunSpan(spans: UsageRunSpans, turn: UsageLedgerTurn): void {
+  if (!turn.provider || turn.completeness === 'unreported') return;
+  const end = Date.parse(turn.timestamp);
+  // Headless and terminal run lines carry their start in the session id.
+  const named = /^(?:headless|terminal):(\d+)$/.exec(turn.sessionId ?? '')?.[1];
+  const start = Math.min(end, named ? Number(named) : end - (turn.durationMs ?? UNTIMED_RUN_MS));
+  const list = spans.get(turn.provider) ?? [];
+  list.push([start - RUN_SLACK_MS, end + RUN_SLACK_MS]);
+  spans.set(turn.provider, list);
+}
+
+export function coveredByUsageRun(spans: UsageRunSpans, provider: string | undefined, at: number): boolean {
+  return spans.get(provider ?? '')?.some(([from, to]) => at >= from && at <= to) === true;
+}
+
 interface ScanLimits {
   oldest?: string;
   clearedAt?: number;
   now: number;
   ownedSessions: ReadonlySet<string>;
-  ownedThrough: ReadonlyMap<string, number>;
+  ownedRuns: UsageRunSpans;
 }
 
 export async function scanProviderUsageHistory(home: string, provider: UsageLedgerProvider, limits: ScanLimits): Promise<{
@@ -223,7 +251,7 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
       if (target.delete(key)) report.skipped++;
     }
     if (ownedSession || liveRequestIds.has(key) || at > limits.now || at <= (limits.clearedAt ?? -Infinity)
-      || (limits.oldest && turn.timestamp.slice(0, 10) < limits.oldest) || at <= (limits.ownedThrough.get(provider) ?? -Infinity)) {
+      || (limits.oldest && turn.timestamp.slice(0, 10) < limits.oldest) || coveredByUsageRun(limits.ownedRuns, provider, at)) {
       report.skipped++;
       return;
     }
@@ -441,7 +469,7 @@ export async function runUsageBackfill(home?: string, now = Date.now()): Promise
 
   const { clearedAt, retentionDays } = readUsageLedgerPreferences(dir);
   const ownedSessions = new Set<string>();
-  const ownedThrough = new Map<string, number>();
+  const ownedRuns: UsageRunSpans = new Map();
   const files = usageStoreFiles(dir, undefined, now);
   if (!files) throw new Error('Usage history is unavailable.');
   const importedIds = new Set<string>();
@@ -457,14 +485,14 @@ export async function runUsageBackfill(home?: string, now = Date.now()): Promise
     if (!turn.provider) return;
     const session = usageNativeSession(turn);
     if (session) ownedSessions.add(session);
-    else ownedThrough.set(turn.provider, Math.max(ownedThrough.get(turn.provider) ?? 0, Date.parse(turn.timestamp)));
+    else addUsageRunSpan(ownedRuns, turn);
   }, true);
   if (unreadableDays) throw new Error('Usage history contains unreadable days.');
   if (skippedLedgerLines) appLog('core:usage', 'warn', 'Skipped malformed usage ledger records during backfill', { meta: { count: skippedLedgerLines } });
   const providers: UsageBackfillProviderResult[] = [];
   for (const provider of USAGE_LEDGER_PROVIDERS) {
     const { report, turns } = await scanProviderUsageHistory(home ?? path.dirname(path.dirname(dir)), provider, {
-      now, oldest: oldestKeptUsageDay(now, retentionDays), clearedAt, ownedSessions, ownedThrough,
+      now, oldest: oldestKeptUsageDay(now, retentionDays), clearedAt, ownedSessions, ownedRuns,
     });
     providers.push(report);
     turns.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
