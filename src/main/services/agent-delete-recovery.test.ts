@@ -13,10 +13,10 @@ vi.mock('./agent-system', () => ({ resolveOrchestrator: vi.fn(), isAgentRunning:
 vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
 
 import {
-  clearAgentConfigCache, deleteDurable, deleteForce, deleteUnregister, flushAllAgentConfigs, initializeDurableProject,
-  INTERRUPTED_CREATION_REASON,
+  clearAgentConfigCache, deleteDurable, deleteForce, deleteUnregister, flushAllAgentConfigs, getDurableConfig,
+  initializeDurableProject, INTERRUPTED_CREATION_REASON, onDurableCreationEvent,
 } from './agent-config';
-import { agentFolderIdentity } from './agent-folder-review';
+import * as folders from './agent-folder-review';
 import { withDeleteReview } from './delete-review-guard';
 import { RemoteManagementAuthorityError, withRemoteManagementAuthority } from './remote-management-authority';
 
@@ -36,7 +36,7 @@ function interrupted(projectPath: string, id = interruptedId, contents?: string)
   const worktreePath = path.join(projectPath, '.clubhouse', 'agents', id);
   fs.mkdirSync(worktreePath, { recursive: true });
   if (contents !== undefined) fs.writeFileSync(path.join(worktreePath, 'work.txt'), contents);
-  const folderIdentity = agentFolderIdentity(worktreePath);
+  const folderIdentity = folders.agentFolderIdentity(worktreePath);
   expect(folderIdentity).toBeDefined();
   const record = agent(id);
   return {
@@ -143,6 +143,51 @@ describe('interrupted creation recovery during agent deletion (#6825)', () => {
     expect(statesAtRemoval).toEqual(['failed', 'creating']);
     expect(foldersAtRemoval).toEqual([false, true]);
     await expectRecovery(project, unrelated);
+  });
+
+  // Given initialization is recovering an interrupted creation and has removed its claimed empty folder
+  // When a delete starts before recovery can save the failed record and waits for that initialization
+  // Then initialization releases the delete and recovery saves the record once the delete ends
+  it('defers the record write and releases initialization waiters', async () => {
+    save(project, [doomed]);
+    const record = interrupted(other);
+    const original = save(other, [record]);
+    const finish = deferredVoid();
+    let deleting: ReturnType<typeof deleteUnregister> | undefined;
+    const checked = vi.fn();
+    const events = vi.fn();
+    const unsubscribe = onDurableCreationEvent(events);
+    const remove = folders.removeEmptyAgentFolder;
+    const removing = vi.spyOn(folders, 'removeEmptyAgentFolder').mockImplementation((folder, authorize) => {
+      remove(folder, authorize);
+      if (folder !== record.worktreePath) return;
+      deleting = withDeleteReview(async () => {
+        await Promise.race([initializing, finish.promise]);
+        checked();
+        await finish.promise;
+      }, () => deleteUnregister(project, doomed.id));
+    });
+    const initializing = initializeDurableProject(other);
+
+    try {
+      await vi.waitFor(() => expect(checked).toHaveBeenCalled(), { timeout: 5_000 });
+      expect(fs.existsSync(record.worktreePath)).toBe(false);
+      expect((await getDurableConfig(other, record.id))?.creation?.state).toBe('creating');
+      expect(read(other)).toBe(original);
+      expect(events).not.toHaveBeenCalled();
+
+      finish.resolve();
+      await expect(deleting).resolves.toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(events).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: record.id, stage: 'failed' })));
+      await expectRecovery(other, record);
+      expect(removing).toHaveBeenCalledTimes(1);
+    } finally {
+      finish.resolve();
+      await Promise.allSettled([initializing, deleting]);
+      await initializeDurableProject(other);
+      removing.mockRestore();
+      unsubscribe();
+    }
   });
 
   // Given another project opens during a pending remote delete
