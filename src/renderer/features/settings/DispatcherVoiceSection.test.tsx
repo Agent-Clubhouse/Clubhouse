@@ -521,11 +521,11 @@ describe('DispatcherVoiceSection', () => {
   });
 });
 
-it('bounds the picker inside the field control column and keeps tags adjacent', async () => {
+it('bounds the picker width and keeps tags adjacent', async () => {
   render(<DispatcherVoiceSection name="Navi" />);
   const picker = await screen.findByTestId('voice-picker');
   expect(picker).toHaveClass('w-72', 'min-w-0');
-  expect(picker.parentElement).toHaveClass('flex-shrink-0');
+  expect(picker).toHaveClass('max-w-full');
   const rows = screen.getAllByRole('option');
   expect(rows[0]).not.toHaveClass('justify-between');
   expect(rows.find(r => r.getAttribute('aria-selected') === 'true')).toHaveClass('ring-1');

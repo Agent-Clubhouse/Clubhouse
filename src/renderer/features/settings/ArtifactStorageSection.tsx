@@ -66,7 +66,7 @@ export function ArtifactStorageSection() {
     {pending && <div role="dialog" aria-label="Confirm artifact storage removal" className={`mt-3 p-3 border border-surface-1 rounded-md ${textRole.body}`}>
       <p><strong>{titleOf(pending.id)}</strong></p>
       <p>{pending.snapshots
-        ? 'Delete all snapshots (every published version), saved data, comments and unsent drafts? This can’t be undone.'
+        ? 'Delete every published version: all snapshots, saved data, comments and unsent drafts? This can’t be undone.'
         : 'Clear saved data, comments and unsent drafts? Published versions stay. This can’t be undone.'}</p>
       <details className={textRole.help}><summary>Details</summary><p className="font-mono break-all">Artifact {pending.id}</p></details>
       <div className="flex flex-wrap gap-1.5 mt-2">

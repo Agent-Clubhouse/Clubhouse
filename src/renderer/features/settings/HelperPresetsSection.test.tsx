@@ -75,7 +75,7 @@ describe('HelperPresetsSection (#2671)', () => {
     render(<HelperPresetsSection />);
     await screen.findByTestId('helper-budget-enabled');
     expect(screen.getByText(/New Auto helpers use weekly budget that resets within 48 hours/)).toBeTruthy();
-    expect(screen.getByText(/respecting each CLI’s reserve/)).toBeTruthy();
+    expect(screen.getByText(/keeping each CLI’s reserve/)).toBeTruthy();
     fireEvent.click(screen.getByTestId('helper-budget-enabled'));
     await waitFor(() => expect(app().updateHelperRouting).toHaveBeenCalledWith({ revision: 'r1.0', autoBudgetPolicy: defaultAutoBudgetPolicy() }));
   });

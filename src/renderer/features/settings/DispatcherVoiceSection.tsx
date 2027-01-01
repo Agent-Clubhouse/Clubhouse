@@ -195,7 +195,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
   if (!state.enabled) {
     return (
       <SettingsSection title="Voice">
-        <p className={`${settingsHelp} mb-2`}>Talk with {name}.</p>
+        <p className={`${settingsHelp} mb-2`}>Talk with {name} by voice.</p>
         {voiceSwitch}
         {flagError}
       </SettingsSection>
@@ -300,7 +300,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
   const checkAgainButton = <Button kind="ghost" disabled={busy} onClick={() => void checkAgain()}>{busy ? 'Checking…' : 'Check again'}</Button>;
   return (
     <SettingsSection title="Voice">
-      <p className={`${settingsHelp} mb-2`}>Talk with {name}. Start a call from the mic button.</p>
+      <p className={`${settingsHelp} mb-2`}>Talk with {name} by voice. Start a call from the mic button.</p>
       {voiceSwitch}
       {flagError}
       <SettingsField label="Voice provider">
@@ -436,7 +436,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
                     if ((e.key === 'Enter' || e.key === ' ') && !controlsLocked && !selected) { e.preventDefault(); void save({ provider: provider.id, voice: v.id }); }
                   }}
                 >
-                  <span>{v.label ?? v.id.charAt(0).toUpperCase() + v.id.slice(1)}{v.id === provider.defaultVoice ? ' (default)' : ''}</span>
+                  <span className={v.label ? undefined : 'capitalize'}>{v.label ?? v.id}{v.id === provider.defaultVoice ? ' (default)' : ''}</span>
                   {v.detail && <span className="text-ctp-overlay1">{v.detail}</span>}
                 </li>
               );

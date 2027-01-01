@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { actionTitle, type ActionNames } from './useActions';
+import { actionTitle } from './useActions';
 
-const names = {} as ActionNames;
+const names = {} as Parameters<typeof actionTitle>[1];
 
 describe('actionTitle', () => {
   it('keeps a name with no request ID', () => {

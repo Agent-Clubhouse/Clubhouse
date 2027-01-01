@@ -14,7 +14,7 @@ export function ActionOwnerUsage({ onOpen }: { onOpen: (id: string) => void }) {
     <div data-testid="actions-owner-usage">
       <h3 className="text-[13px] text-ctp-text font-medium mt-3">Recent runs by owner</h3>
       <p className={`${settingsHelp} mt-1`}>
-        Includes skipped and cancelled runs. Only 10 runs from 72 hours are kept per action, so 7-day totals are partial.
+        Includes skipped and cancelled runs. Only 10 runs from 72 hours are kept per action, so the last 7 days is not a full total.
       </p>
       {groups === null && !error && <p className={`${settingsHelp} mt-3`}>Loading recent runs.</p>}
       {groups?.length === 0 && <p className={`${settingsHelp} mt-3`}>No actions or recent runs.</p>}
