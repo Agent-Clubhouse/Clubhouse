@@ -652,6 +652,41 @@ describe('Labels in a crowded narrow plot', () => {
   });
 });
 
+describe('Difficulty labels while tuning in a narrow plot', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('names every difficulty, even among the bundled results that crowd its mark', () => {
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private report: (entries: unknown[]) => void) {}
+      observe() { this.report([{ contentRect: { width: 320 } }]); }
+      disconnect() {}
+    });
+    render(<Chart providers={[[claude, provider({
+      minimum: preset('claude-haiku-5.5', 'low'), easy: preset('claude-sonnet-5.5', 'medium'), medium: preset('claude-opus-5.5', 'medium'),
+      hard: preset('claude-opus-5.6', 'max'), maximum: preset('claude-opus-5.6', 'xhigh'),
+    })]]} />);
+    tune('Claude Code');
+    expect(screen.getAllByTestId('helper-pareto-tier-label').map((label) => label.textContent).sort())
+      .toEqual(['Easy', 'Hard', 'Maximum', 'Medium', 'Minimum']);
+
+    // Each still sits nearer its own mark than any other result.
+    const at = (element: Element) => element.getAttribute('transform')!.match(/[\d.]+/g)!.map(Number);
+    const results = screen.getAllByTestId('helper-pareto-landscape-point').map(at);
+    const chosen = { minimum: 'haiku-5.5, low', easy: 'sonnet-5.5, medium', medium: 'opus-5.5, medium', hard: 'opus-5.6, max', maximum: 'opus-5.6, xhigh' };
+    for (const [level, result] of Object.entries(chosen)) {
+      const text = screen.getAllByTestId('helper-pareto-label').find((label) => label.getAttribute('data-label-for') === `${claude}/${level}`)!;
+      const width = Math.max(...[...text.querySelectorAll('tspan')].map((line) => line.textContent!.length)) * 6;
+      const height = text.querySelectorAll('tspan').length * 12 + 1;
+      const [cx, top] = [Number(text.getAttribute('x')), Number(text.getAttribute('y')) - 10];
+      const distance = ([x, y]: number[]) => Math.hypot(Math.max(cx - width / 2 - x, 0, x - cx - width / 2), Math.max(top - y, 0, y - top - height));
+      const own = at(plottedPoint(new RegExp(`^Benchmark result: claude-${result} effort`)));
+      for (const other of results) {
+        if (other[0] !== own[0] || other[1] !== own[1]) expect(distance(own), level).toBeLessThan(distance(other));
+      }
+    }
+  });
+});
+
 describe('Suboptimal choices (#6238)', () => {
   const alert = () => screen.queryByTestId('helper-pareto-alert');
   const listed = (...ids: string[]) => ({ choices: { source: 'live' as const, asOf: null, models: ids.map((id) => ({ id, label: id, efforts: ['high'] })) } });

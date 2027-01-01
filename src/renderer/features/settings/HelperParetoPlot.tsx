@@ -34,8 +34,8 @@ export function ProviderMarker({ shape, hollow = false }: { shape: MarkerShape; 
 
 const LEFT = 62;
 const TOP = 16;
-/** A narrow plot is taller, so that crowded marks still have room for their labels. */
-const plotHeight = (width: number) => (width < 600 ? 460 : 400);
+/** A narrow plot is taller, and more so with every result on it, so that crowded marks still have room for their labels. */
+const plotHeight = (width: number, detailed: boolean) => (width >= 600 ? 400 : detailed ? 560 : 460);
 /** Below the plot area, for the cost ticks and the axis title. */
 const FOOT = 49;
 /** The viewBox width until the plot is measured, and the least it draws at. */
@@ -127,25 +127,30 @@ function candidates(x: number, y: number, w: number, h: number, reach: number): 
  * other, moving further out until it covers no mark, label or leader. Unless it
  * sits squarely and clearly beside its mark, a leader joins them, and the leader
  * may not pass through a mark, label or leader. Earlier requests place first.
- * One with no such place is left out: its mark still names it on hover or focus.
+ * Where one doesn't fit, it is tried narrower, with the effort on its own line,
+ * and a difficulty's then as its name alone. With no place at all it is left
+ * out: its mark still names it on hover or focus.
  */
 function placeLabels(requests: readonly LabelRequest[], marks: readonly Mark[], obstacles: readonly Box[], width: number, bottom: number): PlacedLabel[] {
   const taken = [...marks.map(markBox), ...obstacles];
   const placed: PlacedLabel[] = [];
-  for (const request of requests) {
+  /** Places the request's label as worded, and says whether it could. */
+  const place = (request: LabelRequest): boolean => {
     const { x, y, tiers, models, reach = 120 } = request;
     const w = Math.max((tiers?.length ?? 0) * 6.6, ...models.map((model) => model.length * 6)) + 4;
     const h = 13 + 12 * (models.length - (tiers ? 0 : 1));
     // Marks at the same spot are this label's too.
     const others = marks.filter((mark) => !sameSpot(mark, request));
     for (const { box, squareOn } of candidates(x, y, w, h, reach)) {
-      if (box.left < LEFT + 2 || box.right > width - 2 || box.top < 1 || box.bottom > bottom - 2 || taken.some((other) => overlaps(box, other))) continue;
+      // A label square on a mark at the y axis may straddle it; one that needs a leader stays inside the plot.
+      if (box.left < (squareOn ? 24 : LEFT + 2) || box.right > width - 2 || box.top < 1 || box.bottom > bottom - 2 || taken.some((other) => overlaps(box, other))) continue;
       const own = distanceTo({ x, y }, box);
       const nearest = Math.min(Infinity, ...others.map((mark) => distanceTo(mark, box)));
       if (nearest < own + 3) continue;
       if (placed.some(({ leader }) => leader && crossesBox(leader.from, leader.to, box))) continue;
       let leader: PlacedLabel['leader'];
       if (!squareOn || nearest < own + 12) {
+        if (box.left < LEFT + 2) continue;
         // Ending inside the label's edge keeps a leader off the y axis, which a mark can sit on.
         const to = { x: clamp(x, box.left + 6, box.right - 6), y: clamp(y, box.top, box.bottom) };
         const length = Math.hypot(to.x - x, to.y - y);
@@ -157,8 +162,13 @@ function placeLabels(requests: readonly LabelRequest[], marks: readonly Mark[], 
       }
       taken.push(box);
       placed.push({ ...request, box, leader });
-      break;
+      return true;
     }
+    return false;
+  };
+  for (const request of requests) {
+    if (place(request) || place({ ...request, models: request.models.flatMap((model) => model.split(' ')) })) continue;
+    if (request.tiers) place({ ...request, models: [] });
   }
   return placed;
 }
@@ -205,7 +215,7 @@ export function Plot({
   const landscapeControls = useRef(new Map<string, SVGGElement>());
   const { ref: measured, width } = useMeasuredWidth();
   const plotRight = width - 35;
-  const height = plotHeight(width);
+  const height = plotHeight(width, detailed);
   const bottom = height - FOOT;
   const y = (pct: number) => bottom - pct / 100 * (bottom - TOP);
   const seriesPoints = view.providers.map(({ points }) => points.filter(({ plottable }) => plottable));
@@ -304,10 +314,13 @@ export function Plot({
     ...used,
     ...landscapePoints.flatMap(({ entry }) => (isPlottableEntry(entry) ? [{ x: x(entry.costUsdPerTask), y: y(entry.successRatePct) }] : [])),
   ];
-  // Keep clear of the ×N beside a shared mark.
-  const counts = detailed ? [] : view.providers.flatMap(({ coincidentGroups }) => coincidentGroups.map((group) => (
-    markBox({ x: x(group.costUsdPerTask) + 16, y: y(group.successRatePct) - 12 }))));
-  const labels = placeLabels([...shared, ...frontier], marks, counts, width, bottom);
+  // Keep clear of the percentages left of the axis, and of the ×N beside a shared mark.
+  const text: Box[] = [0, 25, 50, 75, 100].map((pct) => ({ left: LEFT - 36, right: LEFT - 6, top: y(pct) - 7, bottom: y(pct) + 7 }));
+  if (!detailed) {
+    text.push(...view.providers.flatMap(({ coincidentGroups }) => coincidentGroups.map((group) => (
+      markBox({ x: x(group.costUsdPerTask) + 16, y: y(group.successRatePct) - 12 })))));
+  }
+  const labels = placeLabels([...shared, ...frontier], marks, text, width, bottom);
 
   return (
     <div role="region" aria-label="Helper preset Pareto plot" className="rounded-md border border-surface-1 bg-surface-0/30 p-2">
@@ -478,7 +491,8 @@ export function Plot({
                 className={textRole.meta} fill="currentColor" stroke="rgb(var(--ctp-base))" strokeWidth="3" paintOrder="stroke">
                 {tiers && <tspan data-testid="helper-pareto-tier-label" x={centre} className={glyphText.chartLabel}>{tiers}</tspan>}
                 {models.map((model, line) => (
-                  <tspan key={model} data-testid="helper-pareto-model-label" x={centre} dy={line || tiers ? 12 : 0}>{model}</tspan>
+                  // eslint-disable-next-line react/no-array-index-key -- lines of one fixed label; two can read "low".
+                  <tspan key={line} data-testid="helper-pareto-model-label" x={centre} dy={line || tiers ? 12 : 0}>{model}</tspan>
                 ))}
               </text>
             );
