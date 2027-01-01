@@ -345,10 +345,11 @@ describe('news for the Dispatcher', () => {
       const before = { count: checks(), at: await checkedAt() };
       // A millisecond apart at least, so each check's time differs from the last.
       await realDelay(2);
-      await vi.advanceTimersByTimeAsync(afterMs - 1);
+      // A second short: waiting for a check moves the faked time on a few milliseconds.
+      await vi.advanceTimersByTimeAsync(afterMs - 1000);
       await realDelay(20);
       expect(checks(), `before ${afterMs}`).toBe(before.count);
-      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(1000);
       await vi.waitFor(async () => expect(await checkedAt()).not.toBe(before.at), { interval: 5 });
       await settled();
     };

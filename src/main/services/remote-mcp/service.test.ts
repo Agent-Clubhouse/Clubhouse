@@ -561,10 +561,11 @@ describe('checking for new activity', () => {
     // The checks themselves call no tool through the agent's side, so nothing bumps them again.
     for (const gap of [BURST, 45_000, 67_500, 101_250, 151_875, 227_813, 341_720, 512_580, IDLE, IDLE]) {
       const before = polls();
-      await vi.advanceTimersByTimeAsync(gap - 1);
+      // A second short: waiting for a check moves the faked time on a few milliseconds.
+      await vi.advanceTimersByTimeAsync(gap - 1000);
       await realDelay(20);
       expect(polls(), `before ${gap}`).toBe(before);
-      await nextCheck(1);
+      await nextCheck(1000);
       expect(polls(), `at ${gap}`).toBe(before + 1);
     }
   });
@@ -577,7 +578,7 @@ describe('checking for new activity', () => {
     if (!enabled) await service.save('agent-1', id, input());
     expect((await service.toolSource.call('agent-1', tool, {})).isError).toBeUndefined();
     const before = polls();
-    await vi.advanceTimersByTimeAsync(IDLE - 1);
+    await vi.advanceTimersByTimeAsync(IDLE - 1000);
     await realDelay(100);
     expect(polls()).toBe(before);
   });
