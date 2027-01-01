@@ -9,7 +9,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { readThen } from '../../../hooks/useRead';
 import { useBusy } from '../../../hooks/useSaving';
 import type { ChangedFile, ChangesResult, CheckpointTurn, RevertResult } from '../../../../shared/chat-checkpoints';
-import type { BranchChanges } from '../../../../shared/git-branch';
 import type { RemoteChangedFile } from '../../../../shared/remote-agent-changes';
 import { errorText } from '../../../../shared/error-text';
 import { textRole } from '../../../components/typography';
