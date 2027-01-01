@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { QuotaView } from './helper-routing';
 import {
-  FIVE_HOUR_WINDOW_MS, PROJECTION_LOOKBACKS, WEEKLY_WINDOW_MS, isProjectionCurrent, pacePercent, projectQuota, quotaBars, quotaProjections, quotaWindowKey, sameReset, queryQuotaHistory, type QuotaSample,
+  FIVE_HOUR_WINDOW_MS, PROJECTION_LOOKBACKS, WEEKLY_WINDOW_MS, isProjectionCurrent, measureQuotaBurn, pacePercent, projectQuota, quotaBars, quotaProjections, quotaWindowKey, sameReset, queryQuotaHistory, type QuotaSample,
 } from './quota-pace';
 
 const MIN = 60_000;
@@ -114,10 +114,40 @@ describe('projectQuota', () => {
     expect(projectQuota(samples, reset, NOW, TWO_HOURS)).toMatchObject({ outcome: 'left', leftPercent: 60 });
   });
 
-  it('counts only since used last went down', () => {
+  it('counts only since used last fell by more than jitter', () => {
     expect(projectQuota(readings(reset, [100 * MIN, 80], [80 * MIN, 85], [40 * MIN, 10], [20 * MIN, 10], [0, 10]), reset, NOW, TWO_HOURS))
       .toMatchObject({ outcome: 'left', leftPercent: 90 });
     expect(projectQuota(readings(reset, [100 * MIN, 80], [80 * MIN, 85], [10 * MIN, 10], [0, 11]), reset, NOW, TWO_HOURS)).toBeUndefined();
+  });
+
+  it('keeps the run through a reading that rounds a point lower, and measures the rise', () => {
+    const samples = readings(reset, [HOUR, 73], [40 * MIN, 72], [20 * MIN, 74], [0, 75]);
+    expect(measureQuotaBurn(samples, reset, NOW, TWO_HOURS)).toEqual({ lastAt: NOW, lastUsed: 75, perMs: 2 / HOUR });
+  });
+
+  it('reads two readers a point apart, seconds between them, as one run without making up burn', () => {
+    const pairs = (used: number) => [60, 40, 20, 0].flatMap((min): Array<[number, number]> => [[min * MIN + 4000, used], [min * MIN, used + 1]]);
+    expect(measureQuotaBurn(readings(reset, ...pairs(76)), reset, NOW, TWO_HOURS)).toMatchObject({ lastUsed: 77, perMs: 0 });
+  });
+
+  it('rides out a reader lagging by the whole jitter allowance, and never reports a negative rate', () => {
+    expect(measureQuotaBurn(readings(reset, [HOUR, 50], [40 * MIN, 52], [20 * MIN, 50], [0, 54]), reset, NOW, TWO_HOURS))
+      .toMatchObject({ lastUsed: 54, perMs: 4 / HOUR });
+    expect(measureQuotaBurn(readings(reset, [HOUR, 40], [30 * MIN, 39], [0, 38]), reset, NOW, TWO_HOURS))
+      .toMatchObject({ lastUsed: 40, perMs: 0 });
+  });
+
+  it.each([0, 5, 74])('starts over when used falls from 77 to %i', (after) => {
+    const before: Array<[number, number]> = [[110 * MIN, 60], [90 * MIN, 77]];
+    expect(measureQuotaBurn(readings(reset, ...before, [40 * MIN, after], [20 * MIN, after + 1], [0, after + 2]), reset, NOW, TWO_HOURS))
+      .toMatchObject({ lastUsed: after + 2, perMs: 2 / (40 * MIN) });
+    expect(measureQuotaBurn(readings(reset, ...before, [10 * MIN, after], [0, after + 1]), reset, NOW, TWO_HOURS)).toBeUndefined();
+  });
+
+  it('uses nothing from the window before a new reset time', () => {
+    const previous = readings(reset - WEEKLY_WINDOW_MS, [110 * MIN, 75], [90 * MIN, 77]);
+    const current = readings(reset, [40 * MIN, 76], [20 * MIN, 76], [0, 77]);
+    expect(measureQuotaBurn([...previous, ...current], reset, NOW, TWO_HOURS)).toMatchObject({ lastUsed: 77, perMs: 1 / (40 * MIN) });
   });
 
   it('says nothing for a limit already reached', () => {

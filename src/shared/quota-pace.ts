@@ -124,6 +124,14 @@ export const PROJECTION_MIN_SAMPLES = 3;
 export const PROJECTION_MAX_AGE_MS = 30 * MINUTE_MS;
 /** Reset times this close are the same window: some providers restate them a little differently. */
 export const SAME_RESET_TOLERANCE_MS = 5 * MINUTE_MS;
+/**
+ * Points below a run's highest reading that are still the same run. Readers of
+ * one window round and lag differently, so their readings alternate by a point
+ * or two without anything having reset.
+ */
+export const PROJECTION_JITTER_PERCENT = 2;
+/** Readings this close to a run's first one count toward where it started. */
+const PROJECTION_START_MS = 5 * MINUTE_MS;
 
 export type QuotaProjection = {
   lookback: '2h' | '24h';
@@ -164,7 +172,8 @@ export function queryQuotaHistory(
 /**
  * Where one window ends up if it keeps burning at the rate of the last
  * `lookback`. Only readings of the same window count, and only since the last
- * time used went down (a reset, or another login).
+ * time used fell by more than jitter (a reset, or another login). Used is taken
+ * as the highest reading so far, so a lower one never lowers the rate below 0.
  */
 export function measureQuotaBurn(
   samples: readonly QuotaSample[], resetsAt: number, now: number, lookback: (typeof PROJECTION_LOOKBACKS)[number],
@@ -173,11 +182,20 @@ export function measureQuotaBurn(
     .filter(([at, , reset]) => at <= now && at >= now - lookback.ms && reset !== null && sameReset(reset, resetsAt))
     .sort((a, b) => a[0] - b[0]);
   let from = 0;
-  for (let i = 1; i < recent.length; i++) if (recent[i][1] < recent[i - 1][1]) from = i;
+  let lastUsed = recent[0]?.[1] ?? 0;
+  for (let i = 1; i < recent.length; i++) {
+    const used = recent[i][1];
+    if (lastUsed - used > PROJECTION_JITTER_PERCENT) {
+      from = i;
+      lastUsed = used;
+    } else if (used > lastUsed) lastUsed = used;
+  }
   const run = recent.slice(from);
   if (run.length < PROJECTION_MIN_SAMPLES) return undefined;
-  const [firstAt, firstUsed] = run[0];
-  const [lastAt, lastUsed] = run[run.length - 1];
+  const firstAt = run[0][0];
+  // The higher of two readers at the start, as at the end, so their difference isn't read as burn.
+  const firstUsed = Math.max(...run.filter(([at]) => at - firstAt <= PROJECTION_START_MS).map(([, used]) => used));
+  const lastAt = run[run.length - 1][0];
   if (lastAt - firstAt < lookback.minSpanMs || !isProjectionCurrent({ newestAt: lastAt }, now)) return undefined;
   if (lastUsed >= 100 || resetsAt <= now) return undefined;
   return { lastAt, lastUsed, perMs: (lastUsed - firstUsed) / (lastAt - firstAt) };
