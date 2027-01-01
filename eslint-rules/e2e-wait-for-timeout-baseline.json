@@ -6,7 +6,6 @@
     "e2e/agent-real-cli.spec.ts": 1,
     "e2e/annex-v2/remote-control.spec.ts": 1,
     "e2e/browser-webview-guard.spec.ts": 2,
-    "e2e/canvas-card-wheel.spec.ts": 1,
     "e2e/chat-rich/context-menu.spec.ts": 1,
     "e2e/command-palette.spec.ts": 2,
     "e2e/find-replace.spec.ts": 1,
