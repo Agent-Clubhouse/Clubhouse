@@ -183,7 +183,7 @@ async function postContext(call: VoiceCallContext, updateOnly = false): Promise<
   try {
     await deps.postContext(call, updateOnly);
   } catch {
-    // A missing chat runtime cannot prevent storing or displaying the call.
+    // telemetry-exempt: the context post is best effort; a missing chat runtime cannot prevent storing or displaying the call.
   }
 }
 

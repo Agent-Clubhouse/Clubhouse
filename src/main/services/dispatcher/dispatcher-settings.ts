@@ -80,7 +80,7 @@ export function readDispatcherEnablementForDisplay(options: { receipts?: Display
     { state: field.state, value: field.state === 'ok' ? field.value : undefined, inputs: field.inputs.map(({ field, source }) => ({ field, source })) }])));
   if (options.receipts) {
     const admitted = signature(value);
-    options.receipts.push({ current: () => { try { return signature(read()) === admitted; } catch { return false; } } });
+    options.receipts.push({ current: () => { try { return signature(read()) === admitted; } catch { /* telemetry-exempt: a receipt that cannot be re-read is treated as stale, so the caller reads again */ return false; } } });
   }
   return value;
 }
