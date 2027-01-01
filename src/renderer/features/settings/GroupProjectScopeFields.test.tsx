@@ -97,7 +97,7 @@ describe('the Covers search', () => {
     useProjectStore.setState({ projects: ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon', 'Zeta'].map((name) => ({ id: name, name, path: `/${name}` })) as never });
     useGroupProjectStore.setState({ projects: [group({ level: 'project', projectId: 'Alpha', reach: 'local' })] });
     await act(async () => { render(<Editor />); });
-    fireEvent.change(screen.getByRole('textbox', { name: 'Search projects to cover' }), { target: { value: 'zet' } });
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search projects to cover' }), { target: { value: 'zet' } });
     const options = [...screen.getByLabelText('Covers').querySelectorAll('option')].map((o) => o.textContent);
     expect(options).toEqual(['The whole app', 'Alpha', 'Zeta']);
   });

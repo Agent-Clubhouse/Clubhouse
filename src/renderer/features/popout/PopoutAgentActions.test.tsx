@@ -38,6 +38,8 @@ describe('PopoutAgentActions', () => {
     window.clubhouse.agent.killAgent = vi.fn().mockResolvedValue(undefined);
     window.clubhouse.pty.kill = vi.fn().mockResolvedValue(undefined);
     window.clubhouse.window.focusMain = vi.fn().mockResolvedValue(undefined);
+    // Popping back in closes this window; jsdom would take the document with it.
+    vi.spyOn(window, 'close').mockImplementation(() => {});
     setWidth(800);
   });
   afterEach(() => setWidth(width));

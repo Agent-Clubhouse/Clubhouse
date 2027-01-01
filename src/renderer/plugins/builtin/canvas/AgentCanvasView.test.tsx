@@ -781,8 +781,7 @@ describe('AgentCanvasView connecting timeout', () => {
   it('stops saying Connecting after the timeout and offers a retry', () => {
     vi.useFakeTimers();
     useAgentStore.setState({ agents: {} });
-    const api = { projects: { list: () => [] }, agents: { list: () => [], onAnyChange: () => ({ dispose: noop }) } } as unknown as PluginAPI;
-    render(<AgentCanvasView view={makeView({ agentId: 'gone' })} api={api} onUpdate={noop} />);
+    render(<AgentCanvasView view={makeView({ agentId: 'gone' })} api={stubApi({ agents: [] })} onUpdate={noop} />);
     expect(screen.getByText('Connecting...')).toBeInTheDocument();
     act(() => { vi.advanceTimersByTime(CONNECT_TIMEOUT_MS); });
     expect(screen.getByRole('status')).toHaveTextContent('Couldn’t connect.');

@@ -42,6 +42,9 @@ export function GroupProjectRolesSection({ groupProjectId }: { groupProjectId: s
   // #3548: the roles the host enforces, for every member on every computer.
   const roster = useGroupRoster(groupProjectId, members);
   const where = useIsCopy(groupProjectId);
+  // Delivery owns the notification status; a hold or a host notice is also said where the switch is.
+  const deliveryHold = useGroupProjectStore((s) => s.projects.find((p) => p.id === groupProjectId)?.deliveryHold);
+  const hostNotice = useGroupProjectStore((s) => s.projects.find((p) => p.id === groupProjectId)?.hostNotice);
   const copy = where.copy || isCopyRoster(roster);
   const hostName = roster?.hostName ?? where.hostName;
 
@@ -86,6 +89,8 @@ export function GroupProjectRolesSection({ groupProjectId }: { groupProjectId: s
     <>
       <SettingsSection title="Permissions">
         <SettingsBlock>
+          {deliveryHold && <p role="alert" className={settingsError}>{deliveryHold.reason}</p>}
+          {hostNotice && <p role="status" className={settingsHelp}>{hostNotice}</p>}
           {/* A copy only shows what its host has: no local read to retry, and nothing to change. */}
           {copy && (
             <div className="flex flex-col gap-3">
@@ -124,7 +129,7 @@ export function GroupProjectRolesSection({ groupProjectId }: { groupProjectId: s
               <div className="flex flex-col gap-1">
                 <p className={settingsHelp}>
                   Lead: wake, sleep, clear and compact members, and tidy the board. Admin: change the group project’s info.
-                  Nobody has either until you grant it here or on the permissions page. Tool switches below don’t grant them.
+                  Nobody has either until you grant it. Tool switches below don’t grant them.
                 </p>
                 {members.length === 0 && <p className={settingsHelp}>No members.</p>}
                 {members.length > 0 && (

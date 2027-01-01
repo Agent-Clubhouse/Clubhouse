@@ -121,10 +121,10 @@ export function FileList({ files, loadDiff, max }: { files: (ChangedFile | Remot
 }
 
 /** The branch against its merge base with main. */
-const unavailableChanges = (changes: object) => ((changes as Partial<BranchRead>).readFailed
+const unavailableChanges = (changes: BranchRead) => (changes.readFailed
   ? BRANCH_READ_FAILED_MESSAGE : 'Changes need the agent to work in a git repository.');
 
-function BranchBody({ cwd, changes }: { cwd: string; changes: BranchChanges | null }) {
+function BranchBody({ cwd, changes }: { cwd: string; changes: BranchRead | null }) {
   const loadDiff = useCallback(async (p: string): Promise<DiffResult> => {
     const r = await window.clubhouse.git.branchFilePatch(cwd, p, undefined);
     if (r.tooLarge) return 'tooLarge';
@@ -310,7 +310,7 @@ export function ChangesCard({ open, onToggle, cwd, branch, chat, agentId, scope,
   onToggle: () => void;
   /** The agent's folder, for the branch view; absent for remote agents. */
   cwd?: string;
-  branch: BranchChanges | null;
+  branch: BranchRead | null;
   /** The chat session, when the agent runs in chat: offers Session and Last turn. */
   chat?: { sessionId: string | null; refreshKey: string };
   agentId: string;
@@ -320,7 +320,7 @@ export function ChangesCard({ open, onToggle, cwd, branch, chat, agentId, scope,
   onReviewAll?: () => void;
 }) {
   const scopes: ChangesScope[] = chat ? ['branch', 'session', 'turn'] : ['branch'];
-  const summary = !cwd ? 'not available here' : (branch as BranchRead | null)?.readFailed ? 'couldn’t read' : branch?.available === false ? 'not a git repository' : branch ? <ChangesSummary files={branch.files} /> : '';
+  const summary = !cwd ? 'not available here' : branch?.readFailed ? 'couldn’t read' : branch?.available === false ? 'not a git repository' : branch ? <ChangesSummary files={branch.files} /> : '';
   return (
     <DetailsCard id="changes" title="Changes" summary={summary} open={open} onToggle={onToggle}>
       {cwd || chat ? (

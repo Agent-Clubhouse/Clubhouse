@@ -387,7 +387,7 @@ describe('GroupProjectWorkspace Actions', () => {
   it('says unavailable, not none, when the host has shared no summary', async () => {
     useGroupProjectStore.setState({ projects: [copy] });
     mount({ section: 'actions' });
-    expect(await screen.findByText(/Unavailable/)).toBeInTheDocument();
+    expect(await screen.findByText(/hasn’t shared these Actions/)).toBeInTheDocument();
     expect(screen.queryByText('No Actions yet.')).toBeNull();
   });
 });
@@ -409,7 +409,7 @@ describe('GroupProjectWorkspace other sections', () => {
 
   it('shows the Canvases section with a plain note when no canvas holds it', async () => {
     mount({ section: 'canvases' });
-    expect(await screen.findByText('This group project is not on a canvas. It works without one.')).toBeInTheDocument();
+    expect(await screen.findByText('Not on any canvas. That’s fine: the board and members work without one.')).toBeInTheDocument();
   });
 
   it('shows the host\'s refusals in every section, and clearing them is not a retry', async () => {

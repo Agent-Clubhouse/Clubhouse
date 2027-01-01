@@ -105,7 +105,7 @@ test('groups in app and two project scopes list apart, narrow to a project, keep
   await expect(row(page, 'Team A')).toBeVisible();
   await expect(row(page, 'Everyone')).toBeVisible();
   await expect(row(page, 'Team B')).toHaveCount(0);
-  await page.getByRole('button', { name: 'All groups', exact: true }).click();
+  await page.getByRole('button', { name: 'All group projects', exact: true }).click();
   await expect(row(page, 'Team B')).toBeVisible();
   await expect(row(page, 'Team A')).toBeVisible();
 
