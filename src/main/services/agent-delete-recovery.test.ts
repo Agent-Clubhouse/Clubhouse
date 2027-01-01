@@ -14,7 +14,7 @@ vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
 
 import {
   clearAgentConfigCache, deleteDurable, deleteForce, deleteUnregister, flushAllAgentConfigs, getDurableConfig,
-  initializeDurableProject, INTERRUPTED_CREATION_REASON, onDurableCreationEvent,
+  initializeDurableProject, INTERRUPTED_CREATION_REASON, onDurableCreationEvent, recoverInterruptedCreations,
 } from './agent-config';
 import * as folders from './agent-folder-review';
 import { withDeleteReview } from './delete-review-guard';
@@ -99,6 +99,31 @@ describe('interrupted creation recovery during agent deletion (#6825)', () => {
 
     expect(saved(project)[0].creation).toMatchObject({ state: 'failed', reason: INTERRUPTED_CREATION_REASON });
     expect(fs.existsSync(record.worktreePath)).toBe(false);
+  });
+
+  // Given a cold project with an interrupted creation and a file in its folder
+  // When explicit recovery loads the project and the load schedules recovery too
+  // Then one pass reports the saved result and preserves the file
+  it('shares explicit recovery with the recovery scheduled by its cold read', async () => {
+    const record = interrupted(project, interruptedId, 'unconfirmed work');
+    save(project, [record]);
+    const events = vi.fn();
+    const unsubscribe = onDurableCreationEvent(events);
+    const removing = vi.spyOn(folders, 'removeEmptyAgentFolder');
+
+    try {
+      const recovered = await recoverInterruptedCreations(project);
+      expect(recovered).toEqual([record.id]);
+      expect(saved(project)[0].creation).toMatchObject({ state: 'failed', cleanupPending: true });
+      expect(fs.readFileSync(path.join(record.worktreePath, 'work.txt'), 'utf8')).toBe('unconfirmed work');
+      expect(await recoverInterruptedCreations(project)).toEqual([]);
+      expect(events).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: record.id, stage: 'failed' }));
+      expect(removing).toHaveBeenCalledTimes(1);
+    } finally {
+      await initializeDurableProject(project);
+      removing.mockRestore();
+      unsubscribe();
+    }
   });
 
   // Given an approved delete that loads its own cold project and an unrelated interrupted creation

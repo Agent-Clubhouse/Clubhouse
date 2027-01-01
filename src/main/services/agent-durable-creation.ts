@@ -1292,6 +1292,7 @@ function isInterruptedCreation(agent: DurableAgentConfig): boolean {
 
 // A delete can settle a record between the background branch removal and its save.
 const removedRecoveryBranches = new WeakMap<DurableAgentConfig, string>();
+const runningProjectRecoveries = new Map<string, Promise<string[]>>();
 
 /**
  * Clean up creations a previous run of the app left in the 'creating' state
@@ -1301,7 +1302,20 @@ const removedRecoveryBranches = new WeakMap<DurableAgentConfig, string>();
  * are left alone. When a delete needs to settle a specific record, the pass
  * is limited to that record's current cache object. Returns the ids it marked failed.
  */
-export async function recoverInterruptedCreations(projectPath: string, target?: DurableAgentConfig): Promise<string[]> {
+export function recoverInterruptedCreations(projectPath: string, target?: DurableAgentConfig): Promise<string[]> {
+  if (target !== undefined) return recoverCreationRecords(projectPath, target);
+  const existing = runningProjectRecoveries.get(projectPath);
+  if (existing) return existing;
+
+  // Publish the pass before its cold read can schedule recovery for the same project.
+  const pass = Promise.resolve().then(() => recoverCreationRecords(projectPath)).finally(() => {
+    runningProjectRecoveries.delete(projectPath);
+  });
+  runningProjectRecoveries.set(projectPath, pass);
+  return pass;
+}
+
+async function recoverCreationRecords(projectPath: string, target?: DurableAgentConfig): Promise<string[]> {
   const agents = await readAgents(projectPath);
   const stale = agents.filter((agent) => (target === undefined || agent === target) && isInterruptedCreation(agent));
   const recovered: string[] = [];
