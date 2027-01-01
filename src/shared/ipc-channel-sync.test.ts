@@ -41,8 +41,7 @@ function readAllHandlerFiles(): string {
   const handlersDir = path.join(ROOT, 'main', 'ipc');
   const files = fs.readdirSync(handlersDir)
     .filter((f) => f.endsWith('-handlers.ts') && !f.endsWith('.test.ts'));
-  return [...files.map((f) => fs.readFileSync(path.join(handlersDir, f), 'utf-8')),
-    fs.readFileSync(path.join(ROOT, 'main', 'services', 'canvas-flush.ts'), 'utf-8')].join('\n');
+  return files.map((f) => fs.readFileSync(path.join(handlersDir, f), 'utf-8')).join('\n');
 }
 
 /** Read all preload bridge files and concatenate their contents */
@@ -89,6 +88,12 @@ const ISOLATED_GUEST_SANDBOX_CHANNELS = new Set([
   'IPC.AGENT_ARTIFACT.DOCUMENT',
   'IPC.AGENT_ARTIFACT.DATA',
   'IPC.AGENT_ARTIFACT.DELTA',
+]);
+
+/** Renderer→main replies a main service listens for itself, not a main/ipc handler.
+ * Behavior is verified against the real listener: the flush reply in canvas-flush.test.ts. */
+const SERVICE_LISTENED_CHANNELS = new Set([
+  'IPC.CANVAS_CMD.FLUSH_RESULT',
 ]);
 
 /**
@@ -249,7 +254,8 @@ describe('IPC Channel Sync', () => {
 
   describe('all channels defined in ipc-channels.ts have a handler registered', () => {
     for (const [dottedPath, channelValue] of channelMap) {
-      if (MAIN_TO_RENDERER_ONLY_CHANNELS.has(dottedPath) || ISOLATED_GUEST_SANDBOX_CHANNELS.has(dottedPath)) continue;
+      if (MAIN_TO_RENDERER_ONLY_CHANNELS.has(dottedPath) || ISOLATED_GUEST_SANDBOX_CHANNELS.has(dottedPath)
+        || SERVICE_LISTENED_CHANNELS.has(dottedPath)) continue;
 
       it(`${dottedPath} ('${channelValue}') has a handler in src/main/ipc/`, () => {
         // Handler files reference channels via the IPC constant (e.g. IPC.PTY.SPAWN_SHELL)

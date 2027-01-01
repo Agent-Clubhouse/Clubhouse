@@ -1,6 +1,5 @@
 import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -43,12 +42,4 @@ it('does nothing, and creates nothing, when the storage directory does not exist
   try { await host.startExisting(); expect(await exists(root)).toBe(false); } finally { host.dispose(); }
 });
 
-it('is run from the app-ready handler, before the first window, and not only when Annex starts', () => {
-  const source = fs.readFileSync(path.join(__dirname, '..', 'index.ts'), 'utf8');
-  const ready = source.indexOf("app.on('ready'");
-  const reclaim = source.indexOf('annexServer.reclaimTerminalDropStorage();', ready);
-  const firstWindow = source.indexOf('createWindow();', ready);
-  expect(ready).toBeGreaterThan(-1);
-  expect(reclaim).toBeGreaterThan(ready);
-  expect(firstWindow).toBeGreaterThan(reclaim);
-});
+// Run from the app-ready handler before the first window, not only when Annex starts: startup-order.test.ts.
