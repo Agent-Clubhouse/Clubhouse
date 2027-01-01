@@ -65,7 +65,7 @@ export function FilePreviewPanel({ popout, close, hidden = false, children }: Pr
   /** Where focus goes back to on close. The Preview rail item leaves with the preview, so never it. */
   const opener = useRef<HTMLElement | null>(null);
   /** Showing, with no dialog above it. */
-  const ownsKeyboard = useRef(() => false);
+  const ownsKeyboard = useRef<() => boolean>(() => false);
   const [viewport, setViewport] = useState(window.innerWidth);
   const [preferred, setPreferred] = useState(savedWidth);
   const target = useFilePreviewStore(s => s.target);
