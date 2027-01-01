@@ -18,6 +18,17 @@ function displayWindow(rule: HelperAutoRule): string {
   return `${format.format(rule.startMs)} to ${format.format(rule.endMs)} (${rule.zone})`;
 }
 
+/** A rule's state as a badge: the words carry it, and the dot and tint mark the active one. */
+export function RuleStatusBadge({ status }: { status: ReturnType<typeof helperAutoRuleStatus> }) {
+  const active = status === 'Active';
+  return (
+    <span data-status={status} className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 ${textRole.meta} ${textRole.emphasis} text-ctp-text ${active ? 'border-ctp-success bg-ctp-success/10' : 'border-ctp-overlay1'}`}>
+      {active && <span aria-hidden="true" className="h-2 w-2 rounded-full bg-ctp-success" />}
+      {status}
+    </span>
+  );
+}
+
 function TimeWindowRuleRow({ rule, now, fallback, editable, busy, onEdit, onDelete }: {
   rule: HelperAutoRule;
   now: number;
@@ -35,10 +46,10 @@ function TimeWindowRuleRow({ rule, now, fallback, editable, busy, onEdit, onDele
       <div className="flex flex-wrap items-center gap-2">
         <span className={textRole.emphasis}>{providerName(rule.provider)}</span>
         <span className={textRole.help} data-testid={`helper-auto-rule-${rule.id}-kind`}>{RULE_KIND}</span>
-        <span>{status}</span>
+        <RuleStatusBadge status={status} />
         {priority !== DEFAULT_HELPER_AUTO_RULE_PRIORITY && <span className={textRole.help} data-testid={`helper-auto-rule-${rule.id}-priority`}>Priority {priority}</span>}
-        <Button kind="quiet" disabled={busy || !editable} onClick={() => onEdit(rule)} aria-label={`Edit rule ${rule.id}`}>Edit</Button>
-        <Button kind="quiet" disabled={busy || !editable} onClick={() => onDelete(rule.id)} aria-label={`Delete rule ${rule.id}`}>Delete</Button>
+        <Button disabled={busy || !editable} onClick={() => onEdit(rule)} aria-label={`Edit rule ${rule.id}`}>Edit</Button>
+        <Button kind="danger" disabled={busy || !editable} onClick={() => onDelete(rule.id)} aria-label={`Delete rule ${rule.id}`}>Delete</Button>
       </div>
       <p className={settingsHelp}>{displayWindow(rule)}</p>
       {fallback > 0 && <p className={settingsHelp}>Fallback {fallback}: used when the active rules ahead of it have no eligible provider.</p>}
@@ -133,7 +144,7 @@ export function HelperAutoRules({ rules, editable, busy, serverTime, onSave }: {
     <div className="mt-3" data-testid="helper-auto-rules">
       <div className={`flex items-center gap-2 ${textRole.label}`}>
         <span>Routing rules</span>
-        <Button kind="quiet" disabled={busy || !editable} onClick={() => setEditing('new')}>Add rule</Button>
+        <Button disabled={busy || !editable} onClick={() => setEditing('new')}>Add rule</Button>
       </div>
       <p className={settingsHelp}>Steers new Auto helpers. A provider or model you choose yourself still wins.</p>
       <p className={settingsHelp} data-testid="helper-auto-rules-why">

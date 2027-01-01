@@ -474,7 +474,7 @@ describe('Benchmark landscape', () => {
     expect(detail()).toHaveTextContent('Rubric score: 65% · Approx. cost/task: $9.00 · Costs more than claude-opus-5.5 · high for a lower rubric score');
     expect(detail()).toHaveTextContent('Not selected for a tier · Not in the CLI’s model list');
     fireEvent.mouseLeave(max);
-    expect(detail()).toHaveTextContent('Labeled marks are your difficulties');
+    expect(detail()).toHaveTextContent('Marks labeled with a difficulty are your choices');
 
     const first = landscapePoint(/^Benchmark result: claude-sonnet-5.5/);
     expect(first).toHaveAttribute('tabindex', '0');
@@ -489,7 +489,7 @@ describe('Benchmark landscape', () => {
     expect(detail()).toHaveTextContent('claude-opus-5.5 · high · Claude Code');
     fireEvent.keyDown(second, { key: 'Escape' });
     expect(second).toHaveAttribute('aria-pressed', 'false');
-    expect(detail()).toHaveTextContent('Labeled marks are your difficulties');
+    expect(detail()).toHaveTextContent('Marks labeled with a difficulty are your choices');
   });
 
   it('lists every point in a filterable table', () => {
@@ -529,6 +529,60 @@ describe('Benchmark landscape', () => {
     tune('Claude Code');
     expect(landscapePoint(/^Benchmark result: claude-opus-5.5, high effort/)).toHaveAccessibleName(/Selected for Medium/);
     expect(landscapePoint(/^Benchmark result: claude-sonnet-5.5/)).toHaveAccessibleName(/Previewed for Medium/);
+  });
+});
+
+describe('Legible plot and inspection', () => {
+  const inputs: Providers = [
+    [claude, provider({ easy: preset(sonnet), medium: preset(opus), hard: preset(opus) })],
+    [codex, provider({ medium: preset(gpt) })],
+  ];
+  const CATALOG_NEAR = catalog(run(claude, sonnet, 0.23771, 40), run(claude, opus, 4, 70), run(codex, gpt, 4.05, 70.2));
+  const labels = () => screen.getAllByTestId('helper-pareto-model-label');
+  const box = (label: Element) => {
+    const text = label.closest('text')!;
+    const width = label.textContent!.length * 6;
+    return { x: Number(text.getAttribute('x')) - width / 2, y: Number(text.getAttribute('y')), width };
+  };
+
+  it('labels every selected model without hover, one per shared mark and clear of the others', () => {
+    render(<Chart providers={inputs} catalog={CATALOG_NEAR} />);
+    expect(labels().map((label) => label.textContent).sort()).toEqual(['gpt-6.2-sol high', 'opus-5.5 high', 'sonnet-5.5 high']);
+    const boxes = labels().map(box);
+    for (const [index, a] of boxes.entries()) {
+      for (const b of boxes.slice(index + 1)) {
+        expect(a.x + a.width <= b.x || b.x + b.width <= a.x || Math.abs(a.y - b.y) >= 13).toBe(true);
+      }
+    }
+  });
+
+  it('labels the difficulties and the rest of the frontier while tuning one CLI', () => {
+    render(<Chart providers={inputs} catalog={catalog(run(claude, sonnet, 1, 40), run(claude, opus, 4, 70), run(claude, 'claude-haiku-5.5', 0.5, 20))} />);
+    tune('Claude Code');
+    expect(screen.getAllByTestId('helper-pareto-tier-label').map((label) => label.textContent)).toEqual(['Easy', 'Medium, Hard']);
+    expect(labels().map((label) => label.textContent)).toEqual(['sonnet-5.5 high', 'opus-5.5 high', 'haiku-5.5 high']);
+  });
+
+  it('rounds the log axis prices and keeps the exact cost in the details', () => {
+    render(<Chart providers={inputs} catalog={CATALOG_NEAR} />);
+    const plot = screen.getByRole('region', { name: 'Helper preset Pareto plot' });
+    expect(within(plot).getByText('$0.24')).toBeInTheDocument();
+    expect(plot).not.toHaveTextContent('$0.23771');
+    fireEvent.click(plottedPoint(/^Claude Code Easy/));
+    expect(inspection()).toHaveTextContent('$0.23771');
+  });
+
+  it('scrolls the inspection into view on selecting a point, with its benchmark, and leaves focus on the point', () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    render(<Chart providers={inputs} catalog={CATALOG_NEAR} />);
+    const point = plottedPoint(/^Claude Code Medium/);
+    fireEvent.click(point);
+    expect(scrolled).toHaveBeenCalledWith({ behavior: 'smooth', block: 'nearest' });
+    expect(scrolled.mock.contexts[0]).toBe(inspection());
+    expect(point).toHaveFocus();
+    expect(inspection()).toHaveTextContent('Test benchmark 1.0');
+    delete (Element.prototype as Partial<Element>).scrollIntoView;
   });
 });
 
