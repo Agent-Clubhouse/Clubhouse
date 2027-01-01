@@ -52,6 +52,7 @@ export function parsePluginModuleUrl(url: string): { version: string; filePath: 
   try {
     parsed = new URL(url);
   } catch {
+    // telemetry-exempt: an unparseable URL is the documented null result.
     return null;
   }
   if (parsed.protocol !== `${PLUGIN_PROTOCOL_SCHEME}:`) return null;

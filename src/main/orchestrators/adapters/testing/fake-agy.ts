@@ -148,6 +148,7 @@ export async function createFakeAgy(config: FakeAgyConfig = {}, opts: { cliArgs?
         last = JSON.parse(await fs.promises.readFile(fileFor(personality), 'utf8')) as FakeAgyReport;
         if (predicate(last)) return last;
       } catch (err) {
+        // telemetry-exempt: test-only fake harness; a missing or torn report is retried and surfaced by the deadline throw below.
         lastError = err;
       }
       if (Date.now() > deadline) {

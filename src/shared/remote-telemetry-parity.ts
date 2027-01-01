@@ -56,6 +56,7 @@ export function extractAzureConnectionStringHost(connectionString: string): stri
   try {
     return new URL(endpoint).host || undefined;
   } catch {
+    // telemetry-exempt: an unparseable endpoint has no host to show.
     return undefined;
   }
 }
@@ -65,6 +66,7 @@ export function extractOtlpEndpointHost(endpoint: string): string | undefined {
   try {
     return new URL(endpoint.trim()).host || undefined;
   } catch {
+    // telemetry-exempt: an unparseable endpoint has no host to show.
     return undefined;
   }
 }
