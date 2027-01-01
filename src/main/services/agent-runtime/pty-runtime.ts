@@ -232,7 +232,7 @@ export class PtyAgentRuntime implements AgentRuntime {
       if (next !== previous) {
         previous = next;
         try { listener(next === 'unknown' ? 'idle' : next); }
-        catch { appLog('core:annex', 'warn', 'Terminal state subscriber failed'); }
+        catch { appLog('core:annex', 'warn', 'Terminal state subscriber failed'); /* telemetry-exempt: logged via appLog; a failing subscriber must not stop the others */ }
       }
       const activity = hookTurnActivity(this.agentId);
       if (active && activity !== undefined && hookTurnState(this.agentId) === 'working') {

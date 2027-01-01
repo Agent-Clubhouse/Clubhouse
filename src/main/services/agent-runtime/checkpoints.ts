@@ -277,6 +277,7 @@ export async function isWhollyAppManagedOnDisk(root: string, rel: string): Promi
     const decoded = decodeStrictUtf8(raw, rel);
     return sanitizeSessionConfig(rel, decoded).kind === 'omit';
   } catch {
+    // telemetry-exempt: an unreadable or undecodable file is treated as not session config (expected probe fallback)
     return false;
   }
 }
@@ -314,6 +315,7 @@ export async function repoRoot(cwd: string): Promise<string | undefined> {
   try {
     return (await git(cwd, ['rev-parse', '--show-toplevel'])).trim() || undefined;
   } catch {
+    // telemetry-exempt: git failing here means cwd is outside a work tree, which is the documented undefined result
     return undefined;
   }
 }
@@ -339,6 +341,7 @@ async function lstatOrNull(file: string): Promise<Stats | null> {
   try {
     return await fsp.lstat(file);
   } catch {
+    // telemetry-exempt: a missing or unreadable path is the documented null result
     return null;
   }
 }
@@ -356,7 +359,7 @@ async function seedIndex(root: string, indexFile: string, rereadAll: boolean): P
     await fsp.utimes(indexFile, st.atime, rereadAll ? LONG_AGO : st.mtime);
     return;
   } catch {
-    // No index yet: fall back to HEAD.
+    // telemetry-exempt: no index yet (or an unusable one); fall back to HEAD
   }
   await seedFromHead(root, indexFile);
 }
@@ -366,7 +369,7 @@ async function seedFromHead(root: string, indexFile: string): Promise<void> {
   try {
     await git(root, ['read-tree', 'HEAD'], { env: { GIT_INDEX_FILE: indexFile } });
   } catch {
-    // Unborn branch: start from an empty index.
+    // telemetry-exempt: unborn branch; start from an empty index
   }
 }
 
@@ -434,7 +437,7 @@ function snapshotTree(root: string, rereadAll = false): Promise<CheckpointTreeWi
     try {
       left = await add();
     } catch {
-      // A copied index git can't use here (unusual extensions): start over from HEAD.
+      // telemetry-exempt: a copied index git can't use here (unusual extensions); start over from HEAD, and a second failure throws
       await seedFromHead(root, env.GIT_INDEX_FILE);
       left = await add();
     }
@@ -469,7 +472,7 @@ async function commitSnapshot(root: string, message: string, { tree, skipped, re
   try {
     parentArgs = ['-p', (await git(root, ['rev-parse', '--verify', 'HEAD'])).trim()];
   } catch {
-    // No HEAD yet.
+    // telemetry-exempt: no HEAD yet; the snapshot has no parent
   }
   const notes = [
     ...skipped.map((p) => SKIPPED_PREFIX + JSON.stringify(p)),
@@ -498,7 +501,7 @@ export function deleteRef(root: string, ref: string): Promise<void> {
     try {
       await git(root, ['update-ref', '-d', ref]);
     } catch {
-      // Already gone.
+      // telemetry-exempt: ref already gone; deleting is idempotent
     }
   });
 }
@@ -513,7 +516,7 @@ export async function readSkipped(root: string, commit: string): Promise<{ large
     try {
       list.push(JSON.parse(line.slice(line.indexOf(': ') + 2)) as string);
     } catch {
-      // Not ours.
+      // telemetry-exempt: a commit-note line that isn't ours; ignore it
     }
   }
   return out;
@@ -616,6 +619,7 @@ async function sameTree(root: string, a: string, b: string): Promise<boolean> {
     ]);
     return ta.trim() !== '' && ta.trim() === tb.trim();
   } catch {
+    // telemetry-exempt: a missing tree is the documented not-the-same result
     return false;
   }
 }
@@ -687,6 +691,7 @@ async function removePath(root: string, filePath: string, beforeEffect: () => Pr
     try {
       await fsp.rmdir(path.join(root, dir));
     } catch {
+      // telemetry-exempt: directory not empty (or gone) ends the upward prune; expected stop condition
       break;
     }
     dir = path.dirname(dir);
@@ -829,6 +834,7 @@ export async function listCheckpointRefs(root: string, agentId: string): Promise
   try {
     raw = await git(root, ['for-each-ref', '--sort=creatordate', '--format=%(refname)%09%(objectname)%09%(creatordate:unix)', prefix]);
   } catch {
+    // telemetry-exempt: no readable refs means no checkpoints; an empty list is the answer
     return [];
   }
   const out: CheckpointRefInfo[] = [];

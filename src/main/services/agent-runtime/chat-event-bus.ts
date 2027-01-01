@@ -15,7 +15,7 @@ export function publishChatEvent(event: ChatEvent): void {
     try {
       listener(event);
     } catch {
-      // A failing consumer must not break the runtime or other consumers.
+      // telemetry-exempt: a failing consumer must not break the runtime or other consumers; the bus has no error channel of its own
     }
   }
 }
