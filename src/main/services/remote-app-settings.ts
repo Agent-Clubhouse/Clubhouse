@@ -46,7 +46,7 @@ function secretRevision(): string {
     const file = path.join(app.getPath('userData'), 'telemetry-secret.bin');
     if (fs.statSync(file).size > 256 * 1024) return 'unreadable';
     return hash(fs.readFileSync(file).toString('base64'));
-  } catch (error) {
+  } catch (error) { /* telemetry-exempt: the secret state is reported as missing or unreadable in the revision */
     return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable';
   }
 }
