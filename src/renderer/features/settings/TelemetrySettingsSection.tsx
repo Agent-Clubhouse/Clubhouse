@@ -305,8 +305,8 @@ export function TelemetrySettingsSection() {
               <span className={`${textRole.caption} font-mono`} data-testid="telemetry-cs-masked">
                 IKey …{status.azure.ikeyLast4} · {status.azure.host}
               </span>
-              <button type="button" className={linkClass} onClick={() => setReplacingCs(true)}>Replace</button>
-              <button type="button" className={linkClass} onClick={() => void handleResult('azure', () => api().clearAzure())}>Clear</button>
+              <Button onClick={() => setReplacingCs(true)}>Replace</Button>
+              <Button kind="danger" onClick={() => void handleResult('azure', () => api().clearAzure())}>Clear</Button>
             </div>
           ) : (
             <div className="flex gap-2">
@@ -459,14 +459,14 @@ export function TelemetrySettingsSection() {
             <div className={`${textRole.help} mt-px`}>
               Random, not derived from this computer. Resetting it also rotates the hash salt, so nothing sent before can be linked to anything sent after.
             </div>
-            <button type="button" className={`${linkClass} mt-1`} onClick={() => setClearing('resetId')}>Reset telemetry ID</button>
+            <Button kind="danger" className="mt-1.5" onClick={() => setClearing('resetId')}>Reset telemetry ID</Button>
           </div>
           <div className={textRole.label}>
             Offline queue (Application Insights only): {status.offlineItems} {status.offlineItems === 1 ? 'item' : 'items'}{' '}
-            <button type="button" className={linkClass} onClick={() => setClearing('clearOffline')}>Clear</button>
+            <Button kind="danger" className="ml-1.5" onClick={() => setClearing('clearOffline')}>Clear</Button>
           </div>
           <div>
-            <button type="button" className={linkClass} onClick={() => setClearing('deleteLocalData')}>Delete local telemetry data</button>
+            <Button kind="danger" onClick={() => setClearing('deleteLocalData')}>Delete local telemetry data</Button>
           </div>
         </div>
       </details>

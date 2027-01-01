@@ -12,6 +12,7 @@ import {
   MINIMAP_HEIGHT,
   MINIMAP_INITIAL_HIDE_DELAY,
   MINIMAP_INTERACTION_HIDE_DELAY,
+  minimapStartsCollapsed,
 } from './canvas-minimap';
 import type { PluginCanvasView } from './canvas-types';
 import { CANVAS_Z } from './canvas-chrome';
@@ -175,7 +176,12 @@ export function CanvasMinimap({
   autoHide,
   onAutoHideChange,
 }: CanvasMinimapProps) {
-  const [visible, setVisible] = useState(true);
+  const compact = minimapStartsCollapsed(containerSize);
+  const [openedCompact, setOpenedCompact] = useState(false);
+  useEffect(() => { if (!compact) setOpenedCompact(false); }, [compact]);
+  const [timerVisible, setVisible] = useState(true);
+  // Opened by hand on a small canvas, it stays until it is closed by hand.
+  const visible = compact || timerVisible;
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const minimapRef = useRef<HTMLDivElement>(null);
   const mountTimeRef = useRef(Date.now());
@@ -286,6 +292,25 @@ export function CanvasMinimap({
   // Don't show minimap if no views and container is empty
   if (views.length === 0 && containerSize.width === 0) return null;
 
+  if (compact && !openedCompact) {
+    return (
+      <button
+        type="button"
+        aria-label="Show minimap"
+        aria-expanded={false}
+        title="Show minimap"
+        onClick={() => setOpenedCompact(true)}
+        className="absolute right-3 bottom-3 w-7 h-7 rounded-md border border-surface-1 bg-ctp-mantle flex items-center justify-center text-ctp-subtext1 hover:bg-surface-0 hover:text-ctp-text cursor-pointer focus-ring"
+        style={{ zIndex: CANVAS_Z.minimap }}
+        data-testid="canvas-minimap-show"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z" /><path d="M9 4v14M15 6v14" />
+        </svg>
+      </button>
+    );
+  }
+
   return (
     <div
       ref={minimapRef}
@@ -327,8 +352,21 @@ export function CanvasMinimap({
         data-testid="minimap-viewport"
       />
 
-      {/* Auto-hide checkbox */}
-      <label
+      {compact && (
+        <button
+          type="button"
+          aria-label="Hide minimap"
+          title="Hide minimap"
+          onClick={(e) => { e.stopPropagation(); setOpenedCompact(false); }}
+          className="absolute top-1 right-1 w-6 h-6 rounded-md flex items-center justify-center bg-ctp-mantle text-ctp-subtext1 hover:bg-surface-0 hover:text-ctp-text cursor-pointer focus-ring"
+          data-testid="canvas-minimap-hide"
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+        </button>
+      )}
+
+      {/* Auto-hide checkbox. On a small canvas the button above decides instead. */}
+      {!compact && <label
         className="absolute bottom-1 left-1.5 flex items-center gap-1 cursor-pointer"
         style={{ pointerEvents: 'auto' }}
         onClick={(e) => e.stopPropagation()}
@@ -344,8 +382,8 @@ export function CanvasMinimap({
           className="w-2.5 h-2.5 accent-ctp-accent cursor-pointer"
           data-testid="minimap-autohide-checkbox"
         />
-        <span className="text-[8px] text-ctp-overlay0 leading-none select-none">Auto hide</span>
-      </label>
+        <span className="text-[11px] text-ctp-subtext0 leading-none select-none">Auto hide</span>
+      </label>}
     </div>
   );
 }

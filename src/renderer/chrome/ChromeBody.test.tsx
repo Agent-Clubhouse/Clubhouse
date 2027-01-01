@@ -727,3 +727,32 @@ it('keeps project tabs project-scoped, app tabs local, and the covering Dispatch
       .toMatchObject({ id: app ? 'p2' : 'p1', inView: !app });
   }
 });
+
+describe('ChromeBody in a narrow window', () => {
+  const resizeTo = (px: number) => act(async () => { window.innerWidth = px; window.dispatchEvent(new Event('resize')); });
+  afterEach(async () => { await resizeTo(1024); });
+
+  it('gives the content the whole width and opens the sidebar over it, keeping the saved choice', async () => {
+    await renderSettled(<ChromeBody />);
+    expect(screen.getByTestId('chrome-sidebar-slot')).not.toHaveAttribute('data-overlay');
+    await resizeTo(533);
+    expect(screen.queryByTestId('chrome-sidebar')).toBeNull();
+    await act(async () => { useChromeStore.getState().toggleSidebar(); });
+    expect(screen.getByTestId('chrome-sidebar-slot')).toHaveAttribute('data-overlay', 'true');
+    expect(useChromeStore.getState().sidebarCollapsed).toBe(false);
+    fireEvent.click(screen.getByTestId('chrome-sidebar-backdrop'));
+    expect(screen.queryByTestId('chrome-sidebar')).toBeNull();
+    await resizeTo(1024);
+    expect(screen.getByTestId('chrome-sidebar')).toBeTruthy();
+  });
+
+  it('closes once something is picked, but stays for the page list of Settings', async () => {
+    await renderSettled(<ChromeBody />);
+    await resizeTo(533);
+    await act(async () => { useChromeStore.getState().toggleSidebar(); });
+    await act(async () => { useUIStore.setState({ explorerTab: 'settings' }); });
+    expect(screen.getByTestId('chrome-sidebar')).toBeTruthy();
+    await act(async () => { useUIStore.setState({ settingsSubPage: 'about' }); });
+    expect(screen.queryByTestId('chrome-sidebar')).toBeNull();
+  });
+});

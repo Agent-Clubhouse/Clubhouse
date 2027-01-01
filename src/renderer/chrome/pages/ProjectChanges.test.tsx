@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
-import { deferredVoid as deferred } from '../../../../test/deferred';
+import { deferred as typedDeferred, deferredVoid as deferred } from '../../../../test/deferred';
 import { useAgentStore } from '../../stores/agentStore';
 import { AgentBranches, overlaps, runLimited } from './ProjectChanges';
 
@@ -166,5 +166,39 @@ describe('AgentBranches', () => {
       expect(rowFor('b')).toHaveTextContent('turn-2.ts also changed by gallant-swift');
     });
     expect(dotFor('a')).toHaveAttribute('data-dot', 'idle');
+  });
+});
+
+describe('AgentBranches says only what it has read', () => {
+  const agent = { id: 'a', name: 'gallant-swift', projectId: 'p1', kind: 'durable', status: 'running', color: 'teal', worktreePath: '/w/a' };
+  const project = { id: 'p1', name: 'proj', path: '/w' } as never;
+  const row = () => screen.getByTestId('project-agent-branch');
+  beforeEach(() => { useAgentStore.setState({ agents: { a: agent } as never, agentDetailedStatus: {}, loadingAgentLists: {} }); });
+
+  it('shows no file count while a branch is being read, then a confirmed empty branch has nothing to review', async () => {
+    const read = typedDeferred<ReturnType<typeof branch>>();
+    window.clubhouse.git.branchChanges = vi.fn(() => read.promise);
+    render(<AgentBranches project={project} refreshKey={0} />);
+    expect(row()).toHaveTextContent('Reading…');
+    expect(row()).not.toHaveTextContent(/\d+ files?|No changes/);
+    expect(screen.getByTestId('project-agent-review')).toBeEnabled();
+    await act(async () => { read.resolve({ ...branch([]), ahead: 0 }); });
+    expect(row()).toHaveTextContent('No changes');
+    expect(screen.getByTestId('project-agent-review')).toBeDisabled();
+    expect(screen.getByTestId('project-agent-review')).toHaveAttribute('title', 'gallant-swift’s branch has no changes to review');
+  });
+
+  it('keeps Review for a branch whose commits leave no file changed', async () => {
+    window.clubhouse.git.branchChanges = vi.fn(async () => branch([]));
+    render(<AgentBranches project={project} refreshKey={0} />);
+    await waitFor(() => expect(row()).toHaveTextContent('0 files'));
+    expect(screen.getByTestId('project-agent-review')).toBeEnabled();
+  });
+
+  it('says a failed read failed, not that the folder has no repository or no files', async () => {
+    window.clubhouse.git.branchChanges = vi.fn(async () => { throw new Error('timeout'); });
+    render(<AgentBranches project={project} refreshKey={0} />);
+    await waitFor(() => expect(row()).toHaveTextContent('couldn’t read this branch'));
+    expect(row()).not.toHaveTextContent(/not a git repository|0 files/);
   });
 });

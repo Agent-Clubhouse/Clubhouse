@@ -87,7 +87,7 @@ function FallbackAvatar({ name }: { name: string }) {
     <span
       data-testid="dispatcher-avatar-fallback"
       aria-hidden="true"
-      className="w-[18px] h-[18px] flex-shrink-0 rounded-full flex items-center justify-center bg-surface-2 text-ctp-subtext0 text-[8px] font-bold"
+      className="w-[18px] h-[18px] flex-shrink-0 rounded-full flex items-center justify-center bg-surface-2 text-ctp-subtext0 text-[11px] font-bold"
     >
       {Array.from(name.trim())[0]?.toUpperCase() ?? 'D'}
     </span>

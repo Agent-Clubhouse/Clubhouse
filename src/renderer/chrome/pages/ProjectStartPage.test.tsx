@@ -83,6 +83,14 @@ describe('ProjectStartPage', () => {
     await waitFor(() => expect(useChromeStore.getState().projectScopeId).toBeNull());
   });
 
+  it('keeps Start and its shortcut together when the row wraps', () => {
+    render(<ProjectStartPage project={project} />);
+    const group = screen.getByTestId('start-page-start-group');
+    expect(group).toContainElement(screen.getByTestId('start-page-start'));
+    expect(group).toHaveTextContent(/Enter\s*Start$/);
+    expect(group).toHaveClass('whitespace-nowrap', 'flex-shrink-0');
+  });
+
   it('submits with Cmd+Enter', async () => {
     render(<ProjectStartPage project={project} />);
     type('Fix the build');

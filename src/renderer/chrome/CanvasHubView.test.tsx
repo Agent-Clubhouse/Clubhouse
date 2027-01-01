@@ -5,7 +5,7 @@ import { openAppView } from './openAppView';
 import { CanvasHubView, CanvasSwitcher } from './CanvasHubView';
 import { useProjectStore } from '../stores/projectStore';
 import { useUIStore } from '../stores/uiStore';
-import { applyCanvasSelection, cancelPendingCanvasHubSelection } from '../plugins/builtin/canvas/canvas-hub-selection';
+import { applyCanvasSelection, cancelPendingCanvasHubSelection, requestCanvasSelection } from '../plugins/builtin/canvas/canvas-hub-selection';
 import { getProjectCanvasStore, useAppCanvasStore } from '../plugins/builtin/canvas/canvas-stores';
 vi.mock('../plugins/builtin/canvas/canvas-stores', async () => {
   const { createCanvasStore } = await import('../plugins/builtin/canvas/canvas-store');
@@ -77,4 +77,49 @@ it('opens the hydrated default canvas from an empty saved inventory without addi
   });
   expect(useAppCanvasStore.getState().canvases).toBe(before);
   expect(useAppCanvasStore.getState().activeCanvasId).toBe(before[0].id);
+});
+
+describe('the canvas title while another canvas is opening', () => {
+  const label = () => screen.getByRole('button', { name: /^Switch canvas:/ }).getAttribute('aria-label');
+  const seen: Array<string | null> = [];
+
+  it('never names the canvas it is leaving', async () => {
+    const store = useAppCanvasStore.getState();
+    store.renameCanvas(store.activeCanvasId, 'Old board');
+    const next = store.addCanvas();
+    useAppCanvasStore.getState().renameCanvas(next, 'New board');
+    useAppCanvasStore.getState().setActiveCanvas(store.activeCanvasId);
+    await act(async () => { render(<CanvasSwitcher />); });
+    expect(label()).toBe('Switch canvas: Old board');
+    act(() => { requestCanvasSelection(undefined, next); });
+    expect(label()).toBe('Switch canvas: New board');
+    const off = useAppCanvasStore.subscribe(() => { seen.push(label()); });
+    act(() => { applyCanvasSelection(useAppCanvasStore.getState()); });
+    off();
+    expect(label()).toBe('Switch canvas: New board');
+    expect(seen).not.toContain('Switch canvas: Old board');
+  });
+
+  it('says it is loading when the canvas being opened, or this board, has no name yet', async () => {
+    const store = useAppCanvasStore.getState();
+    store.renameCanvas(store.activeCanvasId, 'Old board');
+    await act(async () => { render(<CanvasSwitcher />); });
+    act(() => { requestCanvasSelection(undefined, 'not-read-yet'); });
+    expect(label()).toBe('Switch canvas: Loading canvas…');
+    expect(screen.getByRole('button', { name: /^Switch canvas:/ })).toHaveAttribute('aria-busy', 'true');
+    act(() => { cancelPendingCanvasHubSelection(); });
+    expect(label()).toBe('Switch canvas: Old board');
+    act(() => { useAppCanvasStore.setState({ loaded: false }); });
+    expect(label()).toBe('Switch canvas: Loading canvas…');
+    act(() => { useAppCanvasStore.setState({ loaded: true, dataOrigin: 'remote' }); });
+    expect(label()).toBe('Switch canvas: Loading canvas…');
+  });
+
+  it('is unaffected by a canvas opening in another project', async () => {
+    const store = useAppCanvasStore.getState();
+    store.renameCanvas(store.activeCanvasId, 'App board');
+    await act(async () => { render(<CanvasSwitcher />); });
+    act(() => { requestCanvasSelection('elsewhere', 'x'); });
+    expect(label()).toBe('Switch canvas: App board');
+  });
 });

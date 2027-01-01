@@ -37,7 +37,7 @@ export const aurora = completeTheme({
     mantle: '#08141c',
     crust: '#050e14',
     text: '#e3f1ef',
-    subtext0: '#8fb0b3',
+    subtext0: '#a3c1c4',
     subtext1: '#b5cfcf',
     surface0: '#13293a',
     surface1: '#1a3446',
@@ -50,8 +50,9 @@ export const aurora = completeTheme({
     success: '#b4e37a',
     accent2: '#b48cf2',
     emphasis: '#71efb6',
-    overlay0: '#4b6a73',
-    overlay1: '#5f818a',
+    // Secondary text, so 4.5:1 or better on every gradient stop, card and hover surface.
+    overlay0: '#86a5ac',
+    overlay1: '#93b2b8',
   },
   hljs: {
     keyword: '#b48cf2',

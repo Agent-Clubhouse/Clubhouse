@@ -6,6 +6,7 @@ import { useAgentStore } from '../../../stores/agentStore';
 import { useBulletinReadStore } from '../../../stores/bulletinReadStore';
 import { useGroupProjectStore } from '../../../stores/groupProjectStore';
 import { useMcpBindingStore } from '../../../stores/mcpBindingStore';
+import { BOARD_DETAIL_MIN, boardColumns } from '../../../plugins/builtin/group-project/GroupProjectPanelSidebar';
 import { GroupProjectBoard } from './GroupProjectBoard';
 
 /**
@@ -89,6 +90,9 @@ describe('GroupProjectBoard without a canvas', () => {
     await renderBoard();
     fireEvent.click(await screen.findByText('Checks passed'));
     expect(screen.getAllByText('Checks passed').length).toBeGreaterThan(0);
+    // The field style is full width, so a width class on the input itself would push Post out of view.
+    expect(screen.getByLabelText('Bulletin topic').className).not.toMatch(/\bw-\d/);
+    expect(screen.getByLabelText('Bulletin topic').parentElement).toHaveClass('w-28', 'flex-shrink-0');
     fireEvent.change(screen.getByLabelText('Bulletin topic'), { target: { value: ' general ' } });
     fireEvent.change(screen.getByLabelText('Bulletin message'), { target: { value: ' Please review ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Post' }));
@@ -241,5 +245,98 @@ describe('GroupProjectBoard without a canvas', () => {
       expect(screen.getByTestId('group-project-copy-note')).toHaveTextContent('Only Studio Mac can clear all messages or change retention.');
       expect(screen.getByTestId('group-project-clear-all')).toBeDisabled();
     });
+  });
+});
+describe('GroupProjectBoard before its first read', () => {
+  const never = () => new Promise<never>(() => {});
+
+  it('says it is loading, never that the board is empty or holds 0 messages', async () => {
+    vi.mocked(api().getBulletinDigest).mockImplementation(never);
+    vi.mocked(api().getAllMessages).mockImplementation(never);
+    await act(async () => { render(<Harness />); });
+    expect(screen.getByText('Loading topics…')).toBeInTheDocument();
+    expect(screen.queryByText('No topics yet')).toBeNull();
+    expect(screen.getByRole('button', { name: 'All' })).toHaveTextContent(/^All$/);
+  });
+
+  it('keeps messages loading when only the topics have arrived', async () => {
+    let send!: (value: BulletinMessage[]) => void;
+    vi.mocked(api().getAllMessages).mockImplementation(() => new Promise((resolve) => { send = resolve; }));
+    render(<Harness />);
+    expect(await screen.findByText('Loading messages…')).toBeInTheDocument();
+    expect(screen.queryByText('No messages yet')).toBeNull();
+    await act(async () => { send([]); });
+    expect(screen.getByText('No messages yet')).toBeInTheDocument();
+  });
+
+  it('says the board is empty once both reads confirm it', async () => {
+    vi.mocked(api().getBulletinDigest).mockResolvedValue([]);
+    vi.mocked(api().getAllMessages).mockResolvedValue([]);
+    render(<Harness />);
+    expect(await screen.findByText('No topics yet')).toBeInTheDocument();
+    expect(await screen.findByText('No messages yet')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^All/ })).toHaveTextContent('0');
+  });
+
+  it('says a failed first read failed, not that the board is empty', async () => {
+    vi.mocked(api().getBulletinDigest).mockRejectedValue(new Error('offline'));
+    vi.mocked(api().getAllMessages).mockRejectedValue(new Error('offline'));
+    render(<Harness />);
+    expect(await screen.findByText(/Couldn’t read the topics/)).toBeInTheDocument();
+    expect(await screen.findByText(/Couldn’t read the messages/)).toBeInTheDocument();
+    expect(screen.queryByText(/No topics yet|No messages yet/)).toBeNull();
+  });
+
+  it('loads another topic without calling it empty, and keeps the list when the open topic is picked again', async () => {
+    await renderBoard();
+    vi.mocked(api().getTopicMessages).mockImplementation(never);
+    await screen.findByText('Checks passed');
+    fireEvent.click(screen.getByRole('button', { name: /^All/ }));
+    expect(screen.getByText('Checks passed')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('control'));
+    expect(screen.getByText('Loading messages…')).toBeInTheDocument();
+    expect(screen.queryByText('No messages in control')).toBeNull();
+    expect(screen.queryByText('Checks passed')).toBeNull();
+  });
+});
+
+describe('GroupProjectBoard in the space it has', () => {
+  const width = (px: number) => vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(px);
+
+  it('goes from the messages to one message and back when narrow, with the topics a step away', async () => {
+    width(420);
+    render(<Harness />);
+    fireEvent.click(await screen.findByText('Checks passed'));
+    expect(screen.queryByText('Starting')).toBeNull();
+    expect(screen.getByTestId('group-project-message-detail-scroll')).toHaveTextContent('Checks passed');
+    fireEvent.click(screen.getByRole('button', { name: 'Back to messages' }));
+    expect(screen.getByText('Starting')).toBeInTheDocument();
+    expect(screen.queryByTestId('group-project-message-detail-scroll')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Choose topic' }));
+    expect(screen.queryByText('Starting')).toBeNull();
+    fireEvent.click(screen.getByText('general'));
+    expect(await screen.findByText('Starting')).toBeInTheDocument();
+  });
+
+  it('gives the messages the preview space at a medium width until one is open', async () => {
+    width(700);
+    render(<Harness />);
+    const message = await screen.findByText('Checks passed');
+    expect(screen.getByTestId('group-project-panes')).toHaveAttribute('data-layout', 'medium');
+    expect(screen.queryByText('Select a message')).toBeNull();
+    fireEvent.click(message);
+    expect(screen.getByTestId('group-project-message-detail-scroll')).toBeInTheDocument();
+    expect(screen.getByText('Starting')).toBeInTheDocument();
+  });
+
+  it('keeps room for the open message whatever the saved widths are', () => {
+    const saved = { topicsWidth: 280, topicsCollapsed: false, messagesWidth: 400, messagesCollapsed: false };
+    for (const available of [560, 600, 760, 860, 1100, 1800]) {
+      const { topics, messages } = boardColumns(available, saved);
+      expect(available - topics - messages, `${available}`).toBeGreaterThanOrEqual(BOARD_DETAIL_MIN);
+    }
+    // A width the person chose is kept once it fits, and nothing is measured at 0.
+    expect(boardColumns(1800, saved)).toEqual({ mode: 'wide', topics: 280, messages: 400 });
+    expect(boardColumns(0, saved)).toEqual({ mode: 'wide', topics: 280, messages: 400 });
   });
 });

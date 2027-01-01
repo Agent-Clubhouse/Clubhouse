@@ -180,6 +180,9 @@ function SuboptimalAlert({ choices, tuning, onTune, onPreviewOptimize }: {
   );
 }
 
+/** A view choice, not an action: the same neutral segments as the app's other two-way switches. */
+const segmentClass = (selected: boolean) =>
+  `h-6 px-2.5 rounded-[5px] ${textRole.compact} cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-ring ${selected ? 'bg-surface-1 text-ctp-text' : 'text-ctp-subtext0 hover:text-ctp-text'}`;
 const tabClass = (selected: boolean) =>
   `focus-ring rounded-md border px-2.5 py-1 ${textRole.compact} ${textRole.emphasis} ${selected ? 'border-surface-1 bg-surface-0 text-ctp-text' : 'border-transparent text-ctp-subtext0 hover:bg-surface-0/60'}`;
 
@@ -368,10 +371,10 @@ export function HelperParetoChart({
                 {catalog.benchmarks.map((item) => <option key={item.id} value={item.id}>{item.name} {item.version}</option>)}
               </select>
             </label>
-            <div role="group" aria-label="Cost axis scale" className="flex gap-1">
-              <Button kind={logarithmic ? 'primary' : 'ghost'} aria-pressed={logarithmic} disabled={costDomain.hasZeroCost}
-                aria-describedby={costDomain.hasZeroCost ? axisHelpId : undefined} onClick={() => setPreferLog(true)}>Log</Button>
-              <Button kind={logarithmic ? 'ghost' : 'primary'} aria-pressed={!logarithmic} onClick={() => setPreferLog(false)}>Linear</Button>
+            <div role="group" aria-label="Cost axis scale" className="inline-flex gap-0.5 p-0.5 rounded-[7px] bg-ctp-crust">
+              <button type="button" className={segmentClass(logarithmic)} aria-pressed={logarithmic} disabled={costDomain.hasZeroCost}
+                aria-describedby={costDomain.hasZeroCost ? axisHelpId : undefined} onClick={() => setPreferLog(true)}>Log</button>
+              <button type="button" className={segmentClass(!logarithmic)} aria-pressed={!logarithmic} onClick={() => setPreferLog(false)}>Linear</button>
             </div>
           </div>
         </div>

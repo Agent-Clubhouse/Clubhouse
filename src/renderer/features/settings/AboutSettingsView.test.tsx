@@ -17,7 +17,7 @@ const mockHostAvailability = vi.fn().mockReturnValue(new Promise(() => {}));
 
 // Installed per test: the renderer setup replaces the bridge before each one.
 beforeEach(() => {
-  (window as any).clubhouse = {
+  (window as unknown as { clubhouse: unknown }).clubhouse = {
     app: {
       getVersion: mockGetVersion,
       getArchInfo: mockGetArchInfo,
@@ -95,9 +95,11 @@ describe('AboutSettingsView', () => {
       mockGetCliStatus.mockResolvedValue({ supported: true, installed: false });
       mockInstallCli.mockResolvedValue({ supported: true, installed: true, commandPath: '/x/clubhouse', note: 'Add /x to your PATH to use the clubhouse command.' });
       render(<AboutSettingsView />);
-      fireEvent.click(await screen.findByRole('button', { name: 'Install' }));
+      const install = await screen.findByRole('button', { name: 'Install' });
+      expect(install).toHaveAttribute('data-kind', 'primary');
+      fireEvent.click(install);
       expect(await screen.findByText('Add /x to your PATH to use the clubhouse command.')).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Remove' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Remove' })).toHaveAttribute('data-kind', 'danger');
     });
 
     it('removes it, and shows why if that fails', async () => {

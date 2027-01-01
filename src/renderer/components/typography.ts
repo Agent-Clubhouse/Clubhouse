@@ -27,9 +27,9 @@ export const textRole = {
 
 /** Marks fit fixed-size artwork. Never use these for prose or field labels. */
 export const glyphText = {
-  chartTick: 'text-[10px] text-ctp-overlay1',
-  chartLabel: 'text-[10.5px] font-semibold text-ctp-text',
-  chartCount: 'text-[10px] font-bold',
+  chartTick: 'text-[11px] text-ctp-overlay1',
+  chartLabel: 'text-[11px] font-semibold text-ctp-text',
+  chartCount: 'text-[11px] font-bold',
   provider: 'text-[8.5px] font-semibold text-ctp-overlay1',
   initials: {
     '2xs': 'text-[8px] font-bold',

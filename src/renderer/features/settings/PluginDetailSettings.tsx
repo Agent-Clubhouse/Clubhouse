@@ -74,9 +74,9 @@ function PermissionGroups({ entry }: { entry: PluginRegistryEntry }) {
               <span className={textRole.help}>{list.length} · {group.help}</span>
             </div>
             {list.map((perm) => (
-              <div key={perm} className="flex items-center gap-3 h-[30px] border-t border-surface-0">
-                <span className={`w-[190px] flex-none truncate font-mono ${textRole.control}`}>{perm}</span>
-                <span className={`flex-1 min-w-0 truncate ${textRole.help}`}>
+              <div key={perm} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 min-h-[30px] py-1.5 border-t border-surface-0">
+                <span className={`w-[190px] max-w-full flex-none break-words font-mono ${textRole.control}`}>{perm}</span>
+                <span className={`flex-1 min-w-[180px] break-words ${textRole.help}`}>
                   {describePermission(perm, isAppScoped)}
                 </span>
               </div>
@@ -192,9 +192,9 @@ export function PluginDetailSettings() {
       {entry.manifest.externalRoots && entry.manifest.externalRoots.length > 0 && (
         <SettingsSection title="External roots" meta={String(entry.manifest.externalRoots.length)}>
           {entry.manifest.externalRoots.map((root) => (
-            <div key={root.root} className="flex items-center gap-3 h-[30px] border-t border-surface-0">
-              <span className={`w-[190px] flex-none truncate font-mono ${textRole.control}`}>{root.root}</span>
-              <span className={`flex-1 min-w-0 truncate ${textRole.help}`}>
+            <div key={root.root} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 min-h-[30px] py-1.5 border-t border-surface-0">
+              <span className={`w-[190px] max-w-full flex-none break-words font-mono ${textRole.control}`}>{root.root}</span>
+              <span className={`flex-1 min-w-[180px] break-words ${textRole.help}`}>
                 Set by <code className="font-mono text-ctp-subtext1">{root.settingKey}</code>
               </span>
             </div>
@@ -205,8 +205,8 @@ export function PluginDetailSettings() {
       {entry.manifest.allowedCommands && entry.manifest.allowedCommands.length > 0 && (
         <SettingsSection title="Allowed commands" meta={String(entry.manifest.allowedCommands.length)}>
           {entry.manifest.allowedCommands.map((cmd) => (
-            <div key={cmd} className="flex items-center h-[30px] border-t border-surface-0">
-              <code className={`font-mono ${textRole.control}`}>{cmd}</code>
+            <div key={cmd} className="flex items-center min-h-[30px] py-1.5 border-t border-surface-0">
+              <code className={`min-w-0 break-words font-mono ${textRole.control}`}>{cmd}</code>
             </div>
           ))}
         </SettingsSection>

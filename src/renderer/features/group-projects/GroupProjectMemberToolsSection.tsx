@@ -3,11 +3,20 @@ import { Button } from '../../components/Button';
 import { GROUP_PROJECT_TOOL_SUFFIXES } from '../../../shared/group-project-permissions';
 import { GROUP_KEPT_OFF_HERE_MESSAGE, GROUP_SAVED_ON_HOST_MESSAGE, GROUP_WRITE_UNKNOWN_MESSAGE } from '../../../shared/group-project-types';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
+import type { GroupProjectRosterView } from '../../../shared/group-project-roster';
+import { useGroupRoster } from './useGroupRoster';
 import { useMcpBindingStore, type McpBindingEntry } from '../../stores/mcpBindingStore';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { WireToolPermissionsDialog } from '../../plugins/builtin/canvas/WireToolPermissionsDialog';
 import { ConnectionEditorDialog } from '../agents/helpers/ConnectionEditorDialog';
 import { SettingsBlock, SettingsSection, settingsError, settingsHelp } from '../settings/SettingsLayout';
+
+/** Who a member is and where it runs, as the roster names its computer. A binding held here with no roster row is this computer's. */
+function memberOnHost(binding: McpBindingEntry, roster: GroupProjectRosterView | null): string {
+  const rows = roster?.status === 'available' ? roster.members.filter((m) => m.agentId === binding.agentId) : [];
+  const row = rows.find((m) => m.thisComputer) ?? (rows.length === 1 ? rows[0] : undefined);
+  return `${binding.agentName || row?.label || binding.agentId} · ${row?.machineLabel ?? 'This computer'}`;
+}
 
 type Editing = { binding: McpBindingEntry; kind: 'tools' | 'instructions' } | null;
 
@@ -25,6 +34,7 @@ export function GroupProjectMemberToolsSection({ groupProjectId }: { groupProjec
   const loadBindings = useMcpBindingStore((s) => s.loadBindings);
   const members = bindings.filter((b) => b.targetKind === 'group-project' && b.targetId === groupProjectId);
   const isCopy = useGroupProjectStore((s) => s.projects.find((p) => p.id === groupProjectId)?.network?.role === 'replica');
+  const roster = useGroupRoster(groupProjectId, members.length);
   const keptOff = useGroupProjectStore((s) => s.operations[groupProjectId]?.keptOff);
   useEffect(() => { if (isCopy) void loadOperations(groupProjectId); }, [isCopy, groupProjectId, loadOperations]);
 
@@ -69,7 +79,7 @@ export function GroupProjectMemberToolsSection({ groupProjectId }: { groupProjec
               const hasInstructions = !!binding.instructions && Object.keys(binding.instructions).length > 0;
               const here = keptOff?.find((entry) => entry.agentId === binding.agentId);
               return (
-                <li key={binding.agentId} className="flex items-center justify-between gap-2">
+                <li key={binding.agentId} className="flex flex-wrap items-center justify-between gap-2">
                   <span className="min-w-0 truncate text-sm text-ctp-text">
                     {name}
                     <span className={`${settingsHelp} ml-2`}>
@@ -94,6 +104,7 @@ export function GroupProjectMemberToolsSection({ groupProjectId }: { groupProjec
         {editing?.kind === 'tools' && (
           <WireToolPermissionsDialog
             binding={editing.binding}
+            member={memberOnHost(editing.binding, roster)}
             onSave={(tools, turnOn) => saveTools(editing.binding, tools, turnOn)}
             onClose={() => setEditing(null)}
           />
