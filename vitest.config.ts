@@ -97,7 +97,12 @@ const heavyProducerIoFiles = [
   'src/main/services/handoff-git-receive.git.test.ts',
   'src/main/services/handoff-transfer-integration.git.test.ts',
 ];
-const producerAdmissionFile = 'test/annex-v2/handoff-producer-admission.test.ts';
+const heavyProducerIntegrationFiles = [
+  'test/annex-v2/handoff-producer-admission-continuity.test.ts',
+  'test/annex-v2/handoff-producer-admission-persistence.test.ts',
+  'test/annex-v2/handoff-producer-admission-verification.test.ts',
+  'test/annex-v2/handoff-producer-admission.test.ts',
+];
 
 export const createUnitTestConfig = (mode = 'test') => defineConfig({
   plugins: [rawMarkdown()],
@@ -205,8 +210,8 @@ export const createUnitTestConfig = (mode = 'test') => defineConfig({
         test: {
           name: 'integration',
           ...sharedTestConfig,
-          include: mode === 'unit-heavy-producer' ? [producerAdmissionFile] : ['test/**/*.test.ts'],
-          exclude: [...configDefaults.exclude, ...(mode === 'unit-pool' ? [producerAdmissionFile] : [])],
+          include: mode === 'unit-heavy-producer' ? heavyProducerIntegrationFiles : ['test/**/*.test.ts'],
+          exclude: [...configDefaults.exclude, ...(mode === 'unit-pool' ? heavyProducerIntegrationFiles : [])],
           environment: 'node',
         },
         resolve: { alias: integrationAliases },
