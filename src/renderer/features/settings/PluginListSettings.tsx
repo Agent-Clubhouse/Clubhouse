@@ -21,6 +21,7 @@ import { SettingsPage, SettingsSection, SettingsField, SettingsBlock, SettingsTo
 import { useLeftoverCleanup } from './useLeftoverCleanup';
 import { useBusy } from '../../hooks/useSaving';
 import { Button } from '../../components/Button';
+import { tel } from '../../telemetry';
 
 /** Plain source word shown in a plugin's meta line. */
 export function pluginSourceLabel(entry: PluginRegistryEntry): string | null {
@@ -211,7 +212,8 @@ function OrphanInjectionsBanner({
     try {
       const ids = await window.clubhouse.plugin.listOrphanedPluginIds(projectPath, knownPluginIds);
       setOrphans(ids);
-    } catch {
+    } catch (err) {
+      tel.exception(err, { handled: true });
       setOrphans([]);
     }
   }, [projectPath, knownPluginIdsSerialized]);
@@ -274,7 +276,8 @@ function PluginInjectionsPanel({
     try {
       const data = await window.clubhouse.plugin.listProjectInjections(pluginId, projectPath);
       setInjections(data);
-    } catch {
+    } catch (err) {
+      tel.exception(err, { handled: true });
       setInjections(null);
     }
   }, [pluginId, projectPath]);
@@ -404,8 +407,9 @@ function CustomMarketplaceManager() {
     try {
       const list = await window.clubhouse.marketplace.listCustomMarketplaces();
       setMarketplaces(list);
-    } catch {
-      // ignore
+    } catch (err) {
+      // The list stays as it was.
+      tel.exception(err, { handled: true });
     } finally {
       setLoading(false);
     }
@@ -435,8 +439,9 @@ function CustomMarketplaceManager() {
     try {
       await window.clubhouse.marketplace.removeCustomMarketplace({ id });
       await loadMarketplaces();
-    } catch {
-      // ignore
+    } catch (err) {
+      // The list stays as it was.
+      tel.exception(err, { handled: true });
     }
   };
 
@@ -444,8 +449,9 @@ function CustomMarketplaceManager() {
     try {
       await window.clubhouse.marketplace.toggleCustomMarketplace({ id, enabled });
       await loadMarketplaces();
-    } catch {
-      // ignore
+    } catch (err) {
+      // The list stays as it was.
+      tel.exception(err, { handled: true });
     }
   };
 
@@ -598,7 +604,7 @@ export function PluginListSettings() {
     if (newValue) {
       try {
         await refreshCommunityPlugins(openProjectForPlugins());
-      } catch { /* best effort */ }
+      } catch { /* telemetry-exempt: best-effort re-discovery after the flag is saved; plugins reappear on the next reload */ }
     }
   };
 
@@ -607,7 +613,7 @@ export function PluginListSettings() {
     setShowBetaPlugins(newValue);
     try {
       await window.clubhouse.marketplace.saveMarketplaceSettings({ showBetaPlugins: newValue });
-    } catch { /* ignore */ }
+    } catch (err) { tel.exception(err, { handled: true }); }
   };
 
   const handleUninstall = async (pluginId: string) => {
@@ -651,7 +657,8 @@ export function PluginListSettings() {
       } else {
         setScanResult(parts.join(', ') + '.');
       }
-    } catch {
+    } catch (err) {
+      tel.exception(err, { handled: true });
       setScanResult('Failed to scan for plugins.');
     } finally {
       setScanning(false);

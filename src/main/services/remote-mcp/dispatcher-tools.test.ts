@@ -7,6 +7,7 @@ import * as fs from 'fs';
 import * as http from 'http';
 import * as os from 'os';
 import * as path from 'path';
+import { setTimeout as realDelay } from 'timers/promises';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteMcpServerInput } from '../../../shared/remote-mcp';
 
@@ -333,5 +334,33 @@ describe('news for the Dispatcher', () => {
 
     expect([remoteTools(CONTROLLER), remoteTools(CHAT)]).toEqual([ALL, ALL]);
     expect((await callTool(CONTROLLER, READ, {})).isError).toBeUndefined();
+  });
+
+  it('is checked for sooner after the chat calls a tool', async () => {
+    const id = await connect(CONTROLLER);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const checks = (): number => mock.rpc('tools/call').filter((request) => (request.json?.params as { name?: string }).name === 'list_unread').length;
+    const checkedAt = async () => (await service().list(CONTROLLER))[0].lastCheckedAt;
+    const nextCheck = async (afterMs: number) => {
+      const before = { count: checks(), at: await checkedAt() };
+      // A millisecond apart at least, so each check's time differs from the last.
+      await realDelay(2);
+      // A second short: waiting for a check moves the faked time on a few milliseconds.
+      await vi.advanceTimersByTimeAsync(afterMs - 1000);
+      await realDelay(20);
+      expect(checks(), `before ${afterMs}`).toBe(before.count);
+      await vi.advanceTimersByTimeAsync(1000);
+      await vi.waitFor(async () => expect(await checkedAt()).not.toBe(before.at), { interval: 5 });
+      await settled();
+    };
+    await service().save(CONTROLLER, id, input({
+      wake: { enabled: true, idleMinutes: 10, burstSeconds: 30, check: { mode: 'tool', tool: 'list_unread', args: {}, field: 'unreadCount' } },
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(async () => expect(await checkedAt()).toBeDefined(), { interval: 5 });
+    await settled();
+
+    expect((await callTool(CHAT, SEND, {})).isError).toBeUndefined();
+    for (const gap of [BURST_MS, 45_000, 67_500, 101_250, 151_875, 227_813, 341_720, 512_580, IDLE_MS]) await nextCheck(gap);
   });
 });

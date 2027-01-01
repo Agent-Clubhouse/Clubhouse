@@ -59,6 +59,7 @@ function RemoteUsageSettingsContent({ fingerprint, hostName, connected, generati
         ...unread,
       ]));
     } catch {
+      // telemetry-exempt: the host usage read failure is shown as an error on the page.
       if (attempt !== usageAttemptRef.current) return;
       missedAt.current = new Map(PLAN_PROVIDERS.map((p) => [p.id, Date.now()]));
       setMissed(new Set(PLAN_PROVIDERS.map((p) => p.id)));

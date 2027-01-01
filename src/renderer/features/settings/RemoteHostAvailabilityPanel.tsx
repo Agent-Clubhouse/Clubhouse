@@ -31,6 +31,7 @@ export function SelectedAvailability({ target, name, onBusy = () => {} }: { targ
         ? 'OS approval is required on ' + who + '. Start at login is not confirmed yet.'
         : 'The change on ' + who + ' was not confirmed. The current state is shown; refresh before changing it again.');
     } catch {
+      // telemetry-exempt: the unconfirmed host change is shown and nothing is resubmitted.
       if (active.current && sequence.current === id) {
         setView(null); setUnconfirmed(true);
         setMessage('The change on ' + who + ' was not confirmed. Nothing was resubmitted. Refresh before changing it again.');
