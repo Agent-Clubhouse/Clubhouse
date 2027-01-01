@@ -30,7 +30,7 @@ vi.mock('./base-dir', () => ({ getBaseDirPath: () => path.resolve('base') }));
 vi.mock('./chat-runtime-settings', () => ({ getSettings: vi.fn(), isChatEnabled: vi.fn() }));
 vi.mock('./clubhouse-mcp/bridge-server', () => ({ waitReady: vi.fn() }));
 vi.mock('./dispatcher/dispatcher-settings', () => ({ dispatcherEnablement: vi.fn() }));
-vi.mock('./helper-granted-level', () => ({ orchestratorAtGrant: vi.fn(), stoppedOrchestratorLimits: vi.fn() }));
+vi.mock('./helper-granted-level', () => ({ orchestratorAtGrant: vi.fn(), stoppedOrchestratorLimits: vi.fn(), policyAtLevel: vi.fn() }));
 vi.mock('./helper-index', () => ({ findParent: vi.fn() }));
 vi.mock('./log-failure', () => ({ logFailure: vi.fn() }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));

@@ -78,7 +78,7 @@ A helper never gets more access than its orchestrator has right now. Under an or
 
 A helper woken or resumed while its orchestrator isn't running comes back at the level it last started at while that orchestrator was running, and never above the **Access** saved for the orchestrator then or now. A level picked from the chat level menu lasts for that run, so raising an orchestrator that way doesn't raise what its helpers wake at once it sleeps.
 
-Lowering the helper's **Access**, or the orchestrator's **Access**, sandbox or approval policy, still applies at the helper's next start, and raising **Access** again applies at once up to the earlier level. Anything higher applies once the helper starts while the orchestrator is running. Loosening the helper's own sandbox or approval policy applies at its next start, within what the orchestrator allowed.
+Lowering the helper's **Access**, or the orchestrator's **Access**, sandbox or approval policy, still applies at the helper's next start, and raising **Access** again applies at once up to the earlier level. Anything higher applies once the helper starts while the orchestrator is running. Loosening the helper's own sandbox or approval policy applies at its next start, within what the orchestrator allowed. A sleeping orchestrator hands down a sandbox or approval policy looser than the helper's level allows only if the helper started under it before and the orchestrator still has it saved.
 
 If a sleeping orchestrator is itself a helper, the limits of the orchestrators above it apply too. While its orchestrator isn't running, a helper with no earlier start to go by, or with a gap anywhere in that chain, gets at most **Ask first**.
 

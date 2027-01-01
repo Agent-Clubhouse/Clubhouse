@@ -10,6 +10,7 @@ import { app } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
 import { isAccessLevel, legacyLaunchFor, type AccessLevel } from '../../shared/agent-access';
+import { codexLevelSettings } from '../../shared/codex-policy-settings';
 import { APPROVAL_POLICIES, SANDBOX_MODES, validateStoredExecutionPolicy, type ExecutionPolicy } from '../../shared/execution-policy';
 import { lowerFiveLevel } from '../../shared/orchestration-policy';
 import type { DurableAgentConfig } from '../../shared/types';
@@ -91,18 +92,43 @@ export function strictestPolicy(a: ExecutionPolicy | undefined, b: ExecutionPoli
   return { ...(sandbox && { sandbox }), ...(approvalPolicy && { approvalPolicy }) };
 }
 
+/** A sandbox and approval policy held for a helper, and what lets a value looser than its level stay. */
+export interface HeldPolicy {
+  policy?: ExecutionPolicy;
+  /** What the record held: a helper never given a looser value isn't given one now. */
+  granted?: ExecutionPolicy;
+  /** What the orchestrator would itself start with now. Nothing across a gap in the chain. */
+  stillSaved?: ExecutionPolicy;
+}
+
+/**
+ * `held` for a helper at `level`. An explicit sandbox or approval policy overrides
+ * the level, so one looser than the level allows stays only if the helper was
+ * granted one and the orchestrator would still start with this one.
+ */
+export function policyAtLevel({ policy, granted, stillSaved }: HeldPolicy, level: AccessLevel): ExecutionPolicy | undefined {
+  const limit = codexLevelSettings(level);
+  const kept = <T extends string>(order: readonly T[], value: T | undefined, allowed: T, was: T | undefined, now: T | undefined) =>
+    value && (order.indexOf(value) <= order.indexOf(allowed) || (!!was && now === value)) ? value : undefined;
+  const sandbox = kept(SANDBOX_MODES, policy?.sandbox, limit.sandbox, granted?.sandbox, stillSaved?.sandbox);
+  const approvalPolicy = kept(APPROVAL_POLICIES, policy?.approvalPolicy, limit.approvalPolicy, granted?.approvalPolicy, stillSaved?.approvalPolicy);
+  if (!sandbox && !approvalPolicy) return undefined;
+  return { ...(sandbox && { sandbox }), ...(approvalPolicy && { approvalPolicy }) };
+}
+
 /**
  * What a stopped orchestrator counts as for this helper: the level the helper
  * was last started at, lowered by a level, sandbox or approval policy saved
  * on the orchestrator that is stricter. Never raised by one. Undefined with no
- * grant from this orchestrator; another's is forgotten, so a helper moved away
- * and back doesn't pick up where it was.
+ * grant from this orchestrator, and another's is forgotten when seen. A helper
+ * moved away and back without starting in between still has its earlier record.
+ * `policy` is not yet measured against a level: see `policyAtLevel`.
  */
 export function stoppedOrchestratorLimits(
   helperId: string,
   saved: DurableAgentConfig,
   projectPath?: string,
-): { launch: LaunchAccess; policy?: ExecutionPolicy } | undefined {
+): ({ launch: LaunchAccess; own?: ExecutionPolicy } & Pick<HeldPolicy, 'policy' | 'granted'>) | undefined {
   const grant = store.get().helpers[helperId];
   if (!grant) return undefined;
   if (grant.parentAgentId !== saved.id) {
@@ -110,8 +136,8 @@ export function stoppedOrchestratorLimits(
     return undefined;
   }
   const access = lowerFiveLevel(grant.access, agentAccess(saved, projectPath));
-  const policy = strictestPolicy(grant.parentPolicy, policyOf(saved));
-  return { launch: { ...legacyLaunchFor(access), access }, ...(policy && { policy }) };
+  const own = policyOf(saved);
+  return { launch: { ...legacyLaunchFor(access), access }, own, granted: grant.parentPolicy, policy: strictestPolicy(grant.parentPolicy, own) };
 }
 
 /**

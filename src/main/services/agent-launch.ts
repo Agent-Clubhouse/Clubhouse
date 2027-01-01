@@ -619,7 +619,7 @@ export class AgentLaunch {
     }
     // A helper never starts above its orchestrator's ceiling, whoever wakes it.
     if (this.params.kind === 'durable' && this.durableConfig?.parentAgentId) {
-      const capped = await capHelperLaunch(this.params.projectPath, this.params.agentId, { ...this.durableConfig, parentAgentId: this.durableConfig.parentAgentId }, this.provider.id, launch);
+      const capped = await capHelperLaunch(this.params.projectPath, this.params.agentId, { ...this.durableConfig, parentAgentId: this.durableConfig.parentAgentId }, this.provider.id, launch, access);
       if (capped.freeAgentMode !== launch.freeAgentMode || capped.permissionMode !== launch.permissionMode) {
         // Only ever lower: a level below the cap (Plan) stays.
         access = lowerFiveLevel(access, accessFromLegacy(capped.freeAgentMode, capped.permissionMode));

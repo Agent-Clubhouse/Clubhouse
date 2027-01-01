@@ -19,7 +19,8 @@ vi.mock('electron', () => ({
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 import { legacyLaunchFor, type AccessLevel } from '../../shared/agent-access';
-import type { ExecutionPolicy } from '../../shared/execution-policy';
+import { codexLevelSettings } from '../../shared/codex-policy-settings';
+import { helperExecutionPolicy, type ExecutionPolicy } from '../../shared/execution-policy';
 import { lowerFiveLevel } from '../../shared/orchestration-policy';
 import type { DurableAgentConfig } from '../../shared/types';
 import { capHelperLaunch } from './agent-launch-checks';
@@ -27,7 +28,7 @@ import { agentRegistry } from './agent-registry';
 import { saveHelperGrant } from './helper-granted-level';
 import { resetAllSettingsStoresForTests } from './settings-store';
 
-type Saved = Partial<Record<'access' | 'parentAgentId' | 'sandbox' | 'approvalPolicy', string>> & { freeAgentMode?: boolean };
+type Saved = Partial<Record<'access' | 'parentAgentId' | 'disposedAt', string>> & ExecutionPolicy & { freeAgentMode?: boolean };
 
 let project: string;
 let agents: Record<string, Saved>;
@@ -58,7 +59,7 @@ const asleep = (...ids: string[]) => ids.forEach((id) => agentRegistry.untrack(i
 function check(id: string) {
   const helper = { id, ...agents[id] } as unknown as DurableAgentConfig & { parentAgentId: string };
   const own = agents[id].access as AccessLevel;
-  return capHelperLaunch(project, id, helper, 'codex-cli', { ...legacyLaunchFor(own), access: own })
+  return capHelperLaunch(project, id, helper, 'codex-cli', { ...legacyLaunchFor(own), access: own }, own)
     .then((capped) => ({ ...capped, level: lowerFiveLevel(own, capped.ceilingAccess) }));
 }
 
@@ -71,6 +72,19 @@ async function start(id: string): Promise<AccessLevel> {
 
 const level = async (id: string): Promise<AccessLevel> => (await check(id)).level;
 
+/** What a start would ask Codex for: the level, then the helper's own overrides under what it inherits. */
+async function codex(id: string) {
+  const capped = await check(id);
+  const { sandbox, approvalPolicy } = agents[id];
+  const own = { ...(sandbox && { sandbox }), ...(approvalPolicy && { approvalPolicy }) };
+  return codexLevelSettings(capped.level, helperExecutionPolicy(own, capped.heldPolicy, capped.ceilingAccess));
+}
+
+const LOOSE = { sandbox: 'danger-full-access', approvalPolicy: 'never' } as const;
+const CLEARED = { sandbox: undefined, approvalPolicy: undefined };
+const PLAN = { sandbox: 'read-only', approvalPolicy: 'on-request' };
+const ASK = { sandbox: 'workspace-write', approvalPolicy: 'untrusted' };
+
 /** A app restart: nothing running, nothing in memory. */
 function restart(): void {
   asleep(...Object.keys(agents));
@@ -78,12 +92,12 @@ function restart(): void {
 }
 
 /** a → b → c, all at `all`, each started while the one above it ran, then the app restarted. */
-async function chain(all: AccessLevel): Promise<void> {
-  agents = { a: saved(all), b: saved(all, { parentAgentId: 'a' }), c: saved(all, { parentAgentId: 'b' }) };
+async function chain(all: AccessLevel, middle: ExecutionPolicy = {}): Promise<void> {
+  agents = { a: saved(all), b: saved(all, { parentAgentId: 'a', ...middle }), c: saved(all, { parentAgentId: 'b' }) };
   writeAgents();
   awake('a', all);
   expect(await start('b')).toBe(all);
-  awake('b', all);
+  awake('b', all, middle);
   expect(await start('c')).toBe(all);
   restart();
 }
@@ -141,26 +155,73 @@ describe('a helper\'s ceiling while its orchestrator is stopped (#6894)', () => 
   it('Given the top lowered its sandbox, then the third inherits it through the sleeping middle', async () => {
     await chain('auto');
     change('a', { sandbox: 'read-only' });
-    expect((await check('c')).heldPolicy).toEqual({ sandbox: 'read-only' });
+    expect(await codex('c')).toEqual({ sandbox: 'read-only', approvalPolicy: 'never' });
   });
 
-  it('Given the middle has no record under the top, then the third gets Ask first', async () => {
-    await chain('full_access');
-    agents.other = saved('full_access');
-    change('b', { parentAgentId: 'other' });
-    expect(await level('c')).toBe('ask');
-  });
-
-  it('Given the top is gone, then the third gets Ask first', async () => {
-    await chain('full_access');
-    delete agents.a;
+  /** a with `policy` saved, b started under it while it ran, then the app restarted. */
+  async function pair(lead: AccessLevel, policy: ExecutionPolicy, helper: AccessLevel = lead): Promise<void> {
+    agents = { a: saved(lead, policy), b: saved(helper, { parentAgentId: 'a' }) };
     writeAgents();
-    expect(await level('c')).toBe('ask');
+    awake('a', lead, policy);
+    await start('b');
+    restart();
+  }
+
+  it('Given the orchestrator was lowered to Plan and its overrides cleared, then its sleeping helper gets Plan\'s sandbox and approval', async () => {
+    await pair('full_access', LOOSE);
+    expect(await codex('b')).toEqual(LOOSE);
+    change('a', saved('plan', CLEARED));
+    expect(await codex('b')).toEqual(PLAN);
+    awake('a', 'plan');
+    expect(await codex('b')).toEqual(PLAN);
   });
 
-  it('Given records that form a loop, then it gets Ask first', async () => {
-    await chain('full_access');
-    change('a', { parentAgentId: 'c' });
-    expect(await level('c')).toBe('ask');
+  it('Given that helper has the loose overrides on its own record, then the start is refused, as with the orchestrator awake', async () => {
+    await pair('full_access', LOOSE);
+    change('b', LOOSE);
+    change('a', saved('plan', CLEARED));
+    await expect(codex('b')).rejects.toThrow('exceeds its orchestrator');
+    awake('a', 'plan');
+    await expect(codex('b')).rejects.toThrow('exceeds its orchestrator');
   });
+
+  it('Given an orchestrator that still saves a looser override than its level, then its sleeping helper keeps it', async () => {
+    await pair('ask', { approvalPolicy: 'never' });
+    expect(await codex('b')).toEqual({ sandbox: 'workspace-write', approvalPolicy: 'never' });
+  });
+
+  it('Given an override loosened only after the helper started, then it is not handed to the sleeping helper', async () => {
+    await pair('ask', {});
+    change('a', { approvalPolicy: 'never' });
+    expect(await codex('b')).toEqual(ASK);
+  });
+
+  it('Given the middle of a chain has loose overrides and the top is lowered to Plan, then the third gets Plan\'s', async () => {
+    await chain('full_access', LOOSE);
+    expect(await codex('c')).toEqual(LOOSE);
+    change('a', saved('plan'));
+    await expect(codex('b')).rejects.toThrow('exceeds its orchestrator');
+    expect(await codex('c')).toEqual(PLAN);
+    awake('a', 'plan');
+    expect(await codex('c')).toEqual(PLAN);
+  });
+
+  it.each([
+    ['the top is missing', () => { delete agents.a; writeAgents(); }],
+    ['the top was deleted', () => change('a', { disposedAt: '2026-06-01T00:00:00.000Z' })],
+    ['the records form a loop', () => change('a', { parentAgentId: 'c' })],
+    ['the middle has no record under a new top', () => { agents.other = saved('full_access'); change('b', { parentAgentId: 'other' }); }],
+  ])('Given %s above a middle with loose overrides, then the third gets Ask first in level, sandbox and approval', async (_what, breakChain) => {
+    await chain('full_access', LOOSE);
+    breakChain();
+    expect(await level('c')).toBe('ask');
+    expect(await codex('c')).toEqual(ASK);
+  });
+
+  it('Given the orchestrator was deleted, then its helper wakes at Ask first', async () => {
+    await pair('full_access', LOOSE);
+    change('a', { disposedAt: '2026-06-01T00:00:00.000Z' });
+    expect(await codex('b')).toEqual(ASK);
+  });
+
 });

@@ -5321,6 +5321,26 @@ describe('a helper resumes at its own level (#6894)', () => {
     expect(await wake()).toEqual(own('ask'));
   });
 
+  it('Given a lead lowered to Plan with its overrides cleared, when the helper is woken while it sleeps, then Codex gets Plan\'s sandbox and approval', async () => {
+    const loose = { sandbox: 'danger-full-access', approvalPolicy: 'never' } as const;
+    saveHelper('full_access');
+    trackLead('full_access', loose);
+    orchestratorSaved = { ...settingsRecord('full_access'), ...loose };
+    expect(await wake()).toEqual(own('full_access'));
+    sleepLead();
+    orchestratorSaved = settingsRecord('plan');
+    expect(await wake()).toEqual(own('plan'));
+  });
+
+  it('Given a start asked for below the ceiling, when the lead is asleep, then an override the lead no longer saves is measured against that level', async () => {
+    saveHelper('full_access');
+    trackLead('full_access', { sandbox: 'workspace-write' });
+    await wake();
+    sleepLead();
+    orchestratorSaved = settingsRecord('full_access');
+    expect(await wake({ access: 'plan' })).toEqual(own('plan'));
+  });
+
   it('Given no running lead ever granted a level, when the lead is asleep, then the helper starts at Ask first', async () => {
     sleepLead();
     saveHelper('full_access');

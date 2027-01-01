@@ -1,6 +1,7 @@
 /** What a start checks or prepares whichever runtime it ends in: the Dispatcher's switch, saved settings that can't be trusted, the Clubhouse MCP bridge, and a helper's access ceiling. */
-import { accessFromLaunch, legacyLaunchFor, type AccessLevel } from '../../shared/agent-access';
-import type { ExecutionPolicy } from '../../shared/execution-policy';
+import { accessFromLaunch, accessFromLegacy, legacyLaunchFor, type AccessLevel } from '../../shared/agent-access';
+import { isDisposedAgent } from '../../shared/agent-helpers';
+import { type ExecutionPolicy, helperExecutionPolicy } from '../../shared/execution-policy';
 import type { AgentRuntimeMode } from '../../shared/chat';
 import { IPC } from '../../shared/ipc-channels';
 import {
@@ -21,7 +22,9 @@ import { waitReady as waitMcpBridgeReady } from './clubhouse-mcp/bridge-server';
 import { isDispatcherPath } from './dispatcher/dispatcher-paths';
 import { dispatcherEnablement } from './dispatcher/dispatcher-settings';
 import { findParent } from './helper-index';
-import { type OrchestratorAtGrant, orchestratorAtGrant, stoppedOrchestratorLimits, strictestPolicy } from './helper-granted-level';
+import {
+  type HeldPolicy, type OrchestratorAtGrant, orchestratorAtGrant, policyAtLevel, stoppedOrchestratorLimits, strictestPolicy,
+} from './helper-granted-level';
 import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { ensureMcpBridge } from './mcp-bridge-starter';
@@ -59,6 +62,25 @@ export interface HelperCeiling {
   heldPolicy?: ExecutionPolicy;
 }
 
+/** The policy an orchestrator that is a helper would start with now; nothing if its own would be refused. */
+function wouldStartWith(own: ExecutionPolicy | undefined, inherited: ExecutionPolicy | undefined, ceiling: AccessLevel): ExecutionPolicy | undefined {
+  try {
+    return helperExecutionPolicy(own ?? {}, inherited, ceiling);
+  } catch {
+    // telemetry-exempt: a refused start is the answer, and that start reports it.
+    return undefined;
+  }
+}
+
+interface ResolvedCeiling {
+  cap: Pick<HelperLaunch, 'freeAgentMode' | 'permissionMode' | 'level'>;
+  ceilingAccess: AccessLevel;
+  grant?: OrchestratorAtGrant;
+  held: HeldPolicy;
+  /** No usable limit somewhere up the chain. */
+  gap: boolean;
+}
+
 /** What a helper's orchestrator allows it now. `below` is the helpers already walked up from. */
 async function helperCeiling(
   projectPath: string,
@@ -66,8 +88,10 @@ async function helperCeiling(
   helper: DurableAgentConfig & { parentAgentId: string },
   providerId: string,
   below: readonly string[],
-): Promise<{ cap: Pick<HelperLaunch, 'freeAgentMode' | 'permissionMode' | 'level'>; ceilingAccess: AccessLevel; seen: Pick<HelperCeiling, 'grant' | 'heldPolicy'> }> {
-  const seen: Pick<HelperCeiling, 'grant' | 'heldPolicy'> = {};
+): Promise<ResolvedCeiling> {
+  let grant: OrchestratorAtGrant | undefined;
+  let held: HeldPolicy = {};
+  let gap = false;
   try {
     const parent = await findParent(projectPath, helper);
     if (!parent) throw new Error('Orchestrator not found');
@@ -75,30 +99,49 @@ async function helperCeiling(
       helperProvider: providerId,
       countsAs: async (saved, running) => {
         if (running) {
-          seen.grant = orchestratorAtGrant(saved, agentRegistry.get(helper.parentAgentId)?.launchCap ?? running, parent.projectPath);
-          seen.heldPolicy = seen.grant.parentPolicy;
+          grant = orchestratorAtGrant(saved, agentRegistry.get(helper.parentAgentId)?.launchCap ?? running, parent.projectPath);
+          // A running orchestrator hands down what it runs with, whatever the level.
+          held = { policy: grant.parentPolicy, granted: grant.parentPolicy, stillSaved: grant.parentPolicy };
           return running;
         }
-        const limits = stoppedOrchestratorLimits(agentId, saved, parent.projectPath);
-        seen.heldPolicy = limits?.policy;
-        if (!limits || !saved.parentAgentId) return limits?.launch;
+        // A deleted orchestrator can't start again, so nothing would renew or lower its record.
+        const limits = isDisposedAgent(saved) ? undefined : stoppedOrchestratorLimits(agentId, saved, parent.projectPath);
+        if (!limits) {
+          gap = true;
+          return undefined;
+        }
+        held = { policy: limits.policy, granted: limits.granted };
+        if (!saved.parentAgentId) {
+          held.stillSaved = limits.own;
+          return limits.launch;
+        }
         // The stopped orchestrator is a helper too: what its own orchestrator allows it now holds this one.
         const walked = [...below, agentId];
-        if (walked.includes(saved.parentAgentId)) return undefined;
+        if (walked.includes(saved.parentAgentId)) {
+          gap = true;
+          return undefined;
+        }
         const above = await helperCeiling(parent.projectPath, saved.id,
           { ...saved, parentAgentId: saved.parentAgentId }, saved.orchestrator ?? providerId, walked);
-        seen.heldPolicy = strictestPolicy(limits.policy, above.seen.heldPolicy);
+        gap = above.gap;
+        const inherited = policyAtLevel(above.held, above.ceilingAccess);
+        held = {
+          policy: strictestPolicy(limits.policy, inherited),
+          granted: limits.granted,
+          stillSaved: gap ? undefined : wouldStartWith(limits.own, inherited, above.ceilingAccess),
+        };
         const access = lowerFiveLevel(accessFromLaunch(limits.launch), above.ceilingAccess);
         return { ...legacyLaunchFor(access), access };
       },
     });
     const cap = rankHelperLaunch(resolved, effectiveHelperRequestedAccess(helper), providerId);
     // The five-level ceiling (#3000): the orchestrator's live level, lowered to the helper's effective access ceiling (#5260).
-    return { cap, ceilingAccess: cap.access, seen };
+    return { cap, ceilingAccess: cap.access, grant, held, gap };
   } catch (err) {
     // telemetry-exempt: fails safe to standard and is logged; the spawn goes on.
     logFailure('core:orchestration', 'Could not resolve a helper\'s ceiling; starting it at standard', err, { agentId, orchestratorId: helper.parentAgentId });
-    return { cap: { ...launchAccessFor('standard'), level: 'standard' }, ceilingAccess: 'ask', seen };
+    // Only what the level itself allows: nothing here vouches for a looser value.
+    return { cap: { ...launchAccessFor('standard'), level: 'standard' }, ceilingAccess: 'ask', held: { policy: held.policy }, gap: true };
   }
 }
 
@@ -124,7 +167,8 @@ async function helperCeiling(
  *
  * `grant` is set when the orchestrator is running, for the caller to save with
  * the level the helper starts at. `heldPolicy` is the orchestrator's sandbox
- * and approval policy the helper starts under, running or not.
+ * and approval policy the helper starts under, running or not; for a stopped
+ * one, measured against `level`, the level the caller means to start at.
  */
 export async function capHelperLaunch(
   projectPath: string,
@@ -132,10 +176,17 @@ export async function capHelperLaunch(
   helper: DurableAgentConfig & { parentAgentId: string },
   providerId: string,
   asked: AgentLaunchAccess,
+  level?: AccessLevel,
 ): Promise<AgentLaunchAccess & HelperCeiling> {
-  const { cap, ceilingAccess, seen } = await helperCeiling(projectPath, agentId, helper, providerId, []);
+  const { cap, ceilingAccess, grant, held } = await helperCeiling(projectPath, agentId, helper, providerId, []);
   const askedLevel = providerAccessLevel(providerId, asked);
-  if (!isLowerAccess(cap.level, askedLevel)) return { ...asked, ...seen, ceiling: cap.level, ceilingAccess };
+  const lowered = isLowerAccess(cap.level, askedLevel);
+  // The level the start ends up at, worked out as the launch path does.
+  let startsAt = lowerFiveLevel(level ?? ceilingAccess, ceilingAccess);
+  if (lowered) startsAt = lowerFiveLevel(startsAt, accessFromLegacy(cap.freeAgentMode, cap.permissionMode));
+  const heldPolicy = policyAtLevel(held, startsAt);
+  const seen = { ...(grant && { grant }), ...(heldPolicy && { heldPolicy }) };
+  if (!lowered) return { ...asked, ...seen, ceiling: cap.level, ceilingAccess };
   appLog('core:orchestration', 'info', 'Lowered a helper\'s launch access to its orchestrator\'s ceiling', {
     meta: { agentId, orchestratorId: helper.parentAgentId, asked: askedLevel, level: cap.level },
   });
