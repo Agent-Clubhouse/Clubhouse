@@ -94,6 +94,7 @@ const CONFIGURE = 'configure_remote_mcp_server';
 const DISCONNECT = 'disconnect_remote_mcp_server';
 const SIGN_IN = 'start_remote_mcp_sign_in';
 const MANAGE = [CONFIGURE, DISCONNECT, SIGN_IN];
+const NO_SCOPES = 'Scopes: none set, so the service’s own suggestion is used';
 const URL_A = 'https://tracker.example/api/mcp/1';
 
 let mock: MockService;
@@ -230,6 +231,19 @@ describe('list_remote_mcp_servers', () => {
     expect(json(await callTool('builder', LIST, { agent: 'writer' })).servers).toHaveLength(1);
   });
 
+  it('refuses an agent on another computer in every tool, whoever asks', async () => {
+    const other = Array(32).fill('bb').join(':');
+    for (const caller of ['builder', CONTROLLER]) {
+      for (const tool of [LIST, ...MANAGE]) {
+        const result = await callTool(caller, tool, { agent: `writer@${other}`, server_id: 'any', name: 'Tracker', url: URL_A });
+        expect(refusalReasonOf(result), `${caller} ${tool}`).toBe('other_machine');
+        expect(textOf(result)).toContain('does not accept an agent on another machine');
+      }
+    }
+    expect(listGrantRequests()).toEqual([]);
+    expect(await service().list('writer')).toEqual([]);
+  });
+
   it('has nothing for a quick agent', async () => {
     expect((await callTool('quick', LIST, {})).isError).toBe(true);
   });
@@ -243,7 +257,7 @@ describe('configure_remote_mcp_server', () => {
     const args = { name: 'Tracker', url: URL_A };
     const { id, card } = await asked('builder', CONFIGURE, args);
     expect(card).toBe([
-      'Add remote MCP server', 'Agent: Builder in Alpha', 'Server: Tracker', `Address: ${URL_A}`, 'Tools: Read-only tools only', 'Wake for new activity: Off',
+      'Add remote MCP server', 'Agent: Builder in Alpha', 'Server: Tracker', `Address: ${URL_A}`, 'Tools: Read-only tools only', NO_SCOPES, 'Wake for new activity: Off',
     ].join('\n'));
     expect(await service().list('builder')).toEqual([]);
 
@@ -329,6 +343,23 @@ describe('configure_remote_mcp_server', () => {
     expect(await service().list('builder')).toHaveLength(1);
   });
 
+  it('follows the person’s setting for the Dispatcher, for its own servers and for other agents’', async () => {
+    const set = (own: GrantChange['mode'], any: GrantChange['mode']) => {
+      app.saved = { [CONTROLLER]: [{ action: 'remote_mcp.manage', target: { kind: 'self' }, mode: own }, { action: 'remote_mcp.manage', target: { kind: 'any' }, mode: any }] };
+    };
+    set('allow', 'allow');
+    expect(json(await callTool(CONTROLLER, CONFIGURE, { name: 'Tracker', url: URL_A })).saved).toBe(true);
+    expect(json(await callTool(CONTROLLER, CONFIGURE, { agent: 'writer', name: 'Tracker', url: URL_A })).saved).toBe(true);
+    set('allow', 'off');
+    expect(json(await callTool(CONTROLLER, CONFIGURE, { name: 'Second', url: URL_A })).saved).toBe(true);
+    expect(refusalReasonOf(await callTool(CONTROLLER, CONFIGURE, { agent: 'writer', name: 'Second', url: URL_A }))).toBe('no_grant');
+    set('off', 'off');
+    expect(refusalReasonOf(await callTool(CONTROLLER, CONFIGURE, { name: 'Third', url: URL_A }))).toBe('no_grant');
+    expect(listGrantRequests()).toEqual([]);
+    expect(await service().list(CONTROLLER)).toHaveLength(2);
+    expect(await service().list('writer')).toHaveLength(1);
+  });
+
   it('asks for the Dispatcher too, for its own servers and another agent’s, which then belong to that agent alone', async () => {
     const own = await asked(CONTROLLER, CONFIGURE, { name: 'Tracker', url: URL_A });
     expect(own.card).toContain('Agent: Dispatcher');
@@ -406,11 +437,45 @@ describe('disconnect_remote_mcp_server', () => {
   });
 });
 
+describe('an approval', () => {
+  const WAKE = { ...defaultRemoteMcpInput().wake, enabled: true };
+  const TOOLS: Array<[string, Record<string, unknown>]> = [[CONFIGURE, { name: 'Issues' }], [DISCONNECT, {}], [DISCONNECT, { remove: true }], [SIGN_IN, {}]];
+  const CHANGES: Array<[string, Partial<RemoteMcpServerInput>]> = [
+    ['address', { url: 'https://elsewhere.example/mcp' }], ['tool access', { toolAccess: 'read' }], ['scopes', { scopes: 'write' }], ['wake', { wake: WAKE }],
+  ];
+  it.each(TOOLS.flatMap(([tool, extra]) => CHANGES.map(([what, change]) => [tool, JSON.stringify(extra), what, extra, change] as const)))(
+    'for %s %s ends when the %s changes', async (tool, _extra, _what, extra, change) => {
+      const server_id = await add('builder');
+      const args = { server_id, ...extra };
+      takeGrantRequest((await asked('builder', tool, args)).id, true);
+      await service().save('builder', server_id, input(change));
+      const now = await service().list('builder');
+      await asked('builder', tool, args);
+      expect(await service().list('builder')).toEqual(now);
+      expect(app.opened).toEqual([]);
+    });
+});
+
 describe('start_remote_mcp_sign_in', () => {
+  it('shows the scopes and the checks that start with the sign-in', async () => {
+    const check = { mode: 'tool' as const, tool: 'list_unread', args: { limit: 5 }, field: 'unreadCount' };
+    const wake = { enabled: true, idleMinutes: 5, burstSeconds: 20, check };
+    const server_id = await add('builder', { toolAccess: 'all', scopes: 'read write', wake });
+    const { card } = await asked('builder', SIGN_IN, { server_id });
+    expect(card).toContain('Tools: All tools (agent can send or modify without prompting)');
+    expect(card).toContain('Scopes: read write');
+    expect(card).toContain('Wake for new activity: On, every 5 min when quiet and 20 s after activity, by checking the tool or event "list_unread" with arguments {"limit":5}');
+    expect(card).toContain('The checks for new activity start as soon as you finish signing in.');
+
+    _resetGrantRequestsForTesting();
+    await service().save('builder', server_id, input({ wake: { ...wake, check: { mode: 'endpoint', url: 'https://tracker.example/api/unread', method: 'GET', field: '' } } }));
+    expect((await asked('builder', SIGN_IN, { server_id })).card).toContain('by checking GET https://tracker.example/api/unread');
+  });
+
   it('opens the browser, returns while the person signs in, and has the tools once they have', async () => {
     const server_id = await add('builder', { url: mock.url, toolAccess: 'read' });
     const { id, card } = await asked('builder', SIGN_IN, { server_id });
-    expect(card).toBe(['Sign in to remote MCP server', 'Agent: Builder in Alpha', 'Server: Tracker', `Address: ${mock.url}`, 'Tools: Read-only tools only',
+    expect(card).toBe(['Sign in to remote MCP server', 'Agent: Builder in Alpha', 'Server: Tracker', `Address: ${mock.url}`, 'Tools: Read-only tools only', NO_SCOPES, 'Wake for new activity: Off',
       'Opens your browser so you can sign in. The agent gets the server’s tools once you finish. No tokens are given to the agent.'].join('\n'));
     expect(app.opened).toEqual([]);
 

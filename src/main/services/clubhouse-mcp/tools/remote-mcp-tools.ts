@@ -169,15 +169,22 @@ function wakeText({ enabled, idleMinutes, burstSeconds, check }: RemoteMcpWake):
 
 const changed = (now: string, before: string | undefined): string => (before === undefined || before === now ? now : `${now} (was: ${before})`);
 
+const scopesText = (scopes: string): string => scopes || 'none set, so the service’s own suggestion is used';
+
+/** What the agent could do there, and when Clubhouse goes there by itself. */
+const settingsLines = (now: RemoteMcpServerInput, before?: RemoteMcpServerInput): string[] => [
+  `Tools: ${changed(accessText(now.toolAccess), before && accessText(before.toolAccess))}`,
+  `Scopes: ${changed(scopesText(now.scopes), before && scopesText(before.scopes))}`,
+  `Wake for new activity: ${changed(wakeText(now.wake), before && wakeText(before.wake))}`,
+];
+
 function configureDetail({ owner, before, input }: Plan): string {
   return [
     before ? 'Update remote MCP server' : 'Add remote MCP server',
     `Agent: ${owner.label}`,
     `Server: ${changed(plain(input.name), before && plain(before.name))}`,
     `Address: ${changed(input.url, before?.url)}`,
-    `Tools: ${changed(accessText(input.toolAccess), before && accessText(before.toolAccess))}`,
-    ...(input.scopes || before?.scopes ? [`Scopes: ${changed(input.scopes || 'none', before && (before.scopes || 'none'))}`] : []),
-    `Wake for new activity: ${changed(wakeText(input.wake), before && wakeText(before.wake))}`,
+    ...settingsLines(input, before),
     ...(before && endsSignIn(before, input) ? [`The ${before.url !== input.url ? 'address' : 'scopes'} changed, so any sign-in to this server ends and you will need to sign in again.`] : []),
   ].join('\n');
 }
@@ -193,7 +200,8 @@ const disconnectDetail = (owner: Owner, server: RemoteMcpServerView, remove: boo
 const signInDetail = (owner: Owner, server: RemoteMcpServerView): string => [
   'Sign in to remote MCP server',
   ...serverLines(owner, server),
-  `Tools: ${accessText(server.toolAccess)}`,
+  ...settingsLines(server),
+  ...(server.wake.enabled ? ['The checks for new activity start as soon as you finish signing in.'] : []),
   'Opens your browser so you can sign in. The agent gets the server’s tools once you finish. No tokens are given to the agent.',
 ].join('\n');
 
@@ -344,7 +352,7 @@ export function registerRemoteMcpTools(): void {
   });
 
   registerManageTool('start_remote_mcp_sign_in', {
-    description: 'Open the user’s browser to sign an agent in to one of its remote MCP servers. Returns once the page is open, without waiting for the user; they have five minutes. Check list_remote_mcp_servers afterwards. You never get a token or code. Asks the user first by default.',
+    description: 'Open the user’s browser to sign an agent in to one of its remote MCP servers. Returns once the page is open, without waiting for the user, who has five minutes. If the service is slow it returns after 30 seconds, and the page opens when the service answers. Check list_remote_mcp_servers afterwards. You never get a token or code. Asks the user first by default.',
     inputSchema: objectSchema({ ...AGENT_FIELDS, server_id: SERVER_ID }, ['server_id']),
   }, reviewSignIn, async (callerId, args, owner) => {
     const { id } = await serverOf(owner, args);

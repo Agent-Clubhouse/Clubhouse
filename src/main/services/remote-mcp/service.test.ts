@@ -113,9 +113,14 @@ describe('signing in', () => {
     await vi.waitFor(async () => expect((await service.list('agent-2'))[0].signingIn).toBe(true));
     await vi.advanceTimersByTimeAsync(30_000);
     expect(await slow).toMatchObject({ opened: false, server: { signingIn: true } });
-    // Nothing is left behind: it can still be cancelled, then started again.
+    // Nothing is left behind: it can be cancelled, then started again.
     service.cancelSignIn('agent-2', other.id);
     await vi.waitFor(async () => expect((await service.list('agent-2'))[0].signingIn).toBe(false));
+    vi.useRealTimers();
+    http = createRemoteHttp({ allowLoopbackHttp: true });
+    expect(await service.startSignIn('agent-2', other.id)).toMatchObject({ opened: true, server: { signingIn: true } });
+    await mock.browse(opened[1]);
+    await vi.waitFor(async () => expect(await service.list('agent-2')).toMatchObject([{ signingIn: false, status: 'connected' }]));
   });
 
   it('finds the dedicated document without a hint, before the parent one', async () => {
