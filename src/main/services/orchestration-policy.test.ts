@@ -1034,7 +1034,9 @@ describe('turnOffOrchestration', () => {
     const onEffect = vi.fn();
     const result = await withDeleteReview(async () => {}, () => turnOffOrchestration(PROJECT, 'orch', 'dispose'), onEffect);
     expect(result.ok).toBe(true);
-    expect(mocks.killAgent).toHaveBeenCalledWith('grandchild', PROJECT, undefined, 'user', { waitForExit: true, throwOnFailure: true, beforeStop: expect.any(Function) });
+    expect(mocks.killAgent).toHaveBeenCalledWith('grandchild', PROJECT, undefined, 'user', {
+      waitForExit: true, throwOnFailure: true, beforeStop: expect.any(Function), recheckBeforeEscalation: true,
+    });
     expect(onEffect).toHaveBeenCalledTimes(1);
   });
 

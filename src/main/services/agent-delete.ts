@@ -352,10 +352,13 @@ async function deleteLocked(projectPath: string, agentId: string, request: Agent
           {
             waitForExit: true,
             throwOnFailure: true,
-            ...(reviewed && { beforeStop: () => checkStop(() => {
-              assertDeleteReviewCurrent();
-              assertNoQuickAgentsIn(reviewedWorktree);
-            }) }),
+            ...(reviewed && {
+              recheckBeforeEscalation: true,
+              beforeStop: () => checkStop(() => {
+                assertDeleteReviewCurrent();
+                assertNoQuickAgentsIn(reviewedWorktree);
+              }),
+            }),
           });
       } catch (err) {
         if (isQuickAgentRefusal(err)) throw err;
