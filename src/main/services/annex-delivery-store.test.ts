@@ -303,7 +303,7 @@ describe('durable Annex delivery store', () => {
     } finally {
       fs.rmSync(dirPath, { recursive: true, force: true });
     }
-  });
+  }, 30_000); // ~40 sequential real-disk write/read/remove cycles incl. a 512 KiB boundary file; Windows NTFS + Defender CI measured 23.9 s against the 15 s default
 
   it('prunes deliveries and heldCall identities on exact retention/expiry boundaries and supports clearForTesting', async () => {
     const now = Date.parse('2026-06-01T12:00:00.000Z');
