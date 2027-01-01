@@ -379,7 +379,9 @@ it('saves an MCP opt-out with its original host and paired review handle', async
   });
   read.mockResolvedValueOnce(isolation(true)).mockResolvedValue(isolation(false));
   show();
-  fireEvent.click(await screen.findByRole('switch', { name: 'Isolate MCPs' }));
+  const toggle = await screen.findByRole('switch', { name: 'Isolate MCPs' });
+  await waitFor(() => expect(toggle).toBeEnabled());
+  fireEvent.click(toggle);
   await clickReadyButton('Save settings');
   await screen.findByText('Saved on Studio. Values below were read back from that computer.');
   expect(command).toHaveBeenCalledExactlyOnceWith('sat', {
