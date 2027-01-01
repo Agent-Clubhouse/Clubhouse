@@ -79,19 +79,35 @@ export interface CanvasViewComponentProps {
   isLayoutCenter?: boolean;
 }
 
-// Only the frame needs every external drag position. The card still sees the
-// start and end of the drag, and any changes to its ordinary props in between.
+// Only the frame needs every drag position, whether the card itself is dragged
+// or moves with others. The card still sees the start and end of the drag, and
+// any changes to its ordinary props in between.
 const CardDragOffset = React.createContext<CanvasViewComponentProps['dragOffset']>(undefined);
+const CardDragPosition = React.createContext<Position | null>(null);
 
-function CardFrame({ style, ...props }: React.HTMLAttributes<HTMLDivElement>) {
+function CardFrame({ style, isResizing, ...props }: React.HTMLAttributes<HTMLDivElement> & { isResizing: boolean }) {
   const offset = React.useContext(CardDragOffset);
-  return <div {...props} style={offset ? { ...style, transform: `translate(${offset.dx}px, ${offset.dy}px)` } : style} />;
+  const dragPos = React.useContext(CardDragPosition);
+  return (
+    <div
+      {...props}
+      style={{
+        ...style,
+        // A resize sets its own position, which wins over the drag.
+        ...(dragPos && !isResizing && { left: dragPos.x, top: dragPos.y }),
+        ...(offset && { transform: `translate(${offset.dx}px, ${offset.dy}px)` }),
+      }}
+    />
+  );
 }
 
 export const CanvasViewComponent = memo(function CanvasViewComponent({ dragOffset, ...props }: CanvasViewComponentProps) {
+  const [dragPos, setDragPos] = useState<Position | null>(null);
   return (
     <CardDragOffset.Provider value={dragOffset}>
-      <CardContents {...props} externallyDragged={!!dragOffset} />
+      <CardDragPosition.Provider value={dragPos}>
+        <CardContents {...props} externallyDragged={!!dragOffset} isDragging={dragPos !== null} setDragPos={setDragPos} />
+      </CardDragPosition.Provider>
     </CardDragOffset.Provider>
   );
 });
@@ -103,6 +119,8 @@ const CardContents = memo(function CardContents({
   isSelected,
   isMultiSelected,
   externallyDragged,
+  isDragging,
+  setDragPos,
   attentionLevel,
   zoneThemeId,
   onStartWireDrag,
@@ -121,8 +139,11 @@ const CardContents = memo(function CardContents({
   onFocusAgentCard,
   onViewContextMenu,
   isLayoutCenter,
-}: Omit<CanvasViewComponentProps, 'dragOffset'> & { externallyDragged: boolean }) {
-  const [dragPos, setDragPos] = useState<Position | null>(null);
+}: Omit<CanvasViewComponentProps, 'dragOffset'> & {
+  externallyDragged: boolean;
+  isDragging: boolean;
+  setDragPos: (position: Position | null) => void;
+}) {
   const [resizeState, setResizeState] = useState<ResizeState | null>(null);
   const [anchorHovered, setAnchorHovered] = useState(false);
   const [linkDropdownOpen, setLinkDropdownOpen] = useState(false);
@@ -167,7 +188,8 @@ const CardContents = memo(function CardContents({
     return Number.isFinite(value) && value > 0 ? value : 1;
   }, []);
 
-  const currentPos = resizeState?.position ?? dragPos ?? view.position;
+  // CardFrame replaces this with the live position during a drag.
+  const currentPos = resizeState?.position ?? view.position;
   const currentSize = resizeState?.size ?? view.size;
 
   // ── Permission state (agent views only) ─────────────────────────
@@ -221,13 +243,11 @@ const CardContents = memo(function CardContents({
     setDragPos(view.position);
     // Notify parent for multi-drag coordination
     onMultiDragStart(view.id, e.clientX, e.clientY);
-  }, [view.position, onFocus, onMultiDragStart, view.id]);
+  }, [view.position, onFocus, onMultiDragStart, view.id, setDragPos]);
 
-  // Use `isDragging` boolean so the effect only registers/unregisters when
+  // Use the `isDragging` boolean so the effect only registers/unregisters when
   // drag starts or ends — not on every mouse move or parent re-render.
   // Handlers read current values from refs to avoid stale closures.
-  const isDragging = dragPos !== null;
-
   useEffect(() => {
     if (!isDragging) return;
 
@@ -254,7 +274,7 @@ const CardContents = memo(function CardContents({
     };
 
     return trackWindowDrag(handleMouseMove, handleMouseUp);
-  }, [getZoom, isDragging]);
+  }, [getZoom, isDragging, setDragPos]);
 
   // ── Resize (multi-directional) ─────────────────────────────────
 
@@ -449,7 +469,7 @@ const CardContents = memo(function CardContents({
   const { AgentAvatar } = api.widgets;
 
   // ── Selection & drag highlight ──────────────────────────────────
-  const isDragActive = dragPos !== null || externallyDragged;
+  const isDragActive = isDragging || externallyDragged;
   const selectionShadow = isDragActive
     ? `var(--shadow-elevation), 0 0 0 2px rgb(var(--ctp-accent))`
     : isSelected || isMultiSelected
@@ -477,11 +497,12 @@ const CardContents = memo(function CardContents({
   // ── Compact anchor strip ──────────────────────────────────────
   if (view.type === 'anchor') {
     const anchorView = view as AnchorCanvasViewType;
-    const isCollapsedVisually = !!anchorView.autoCollapse && !anchorHovered && dragPos === null;
+    const isCollapsedVisually = !!anchorView.autoCollapse && !anchorHovered && !isDragging;
     const visualWidth = isCollapsedVisually ? ANCHOR_HEIGHT : currentSize.width;
 
     return (
       <CardFrame
+        isResizing={resizeState !== null}
         className={`absolute flex items-center bg-ctp-mantle border ${attentionLevel ? borderClass : 'border-surface-0'} rounded-lg select-none group/titlebar overflow-hidden`}
         style={{
           left: currentPos.x,
@@ -569,6 +590,7 @@ const CardContents = memo(function CardContents({
 
   return (
     <CardFrame
+      isResizing={resizeState !== null}
       className={`absolute flex flex-col bg-ctp-base border ${borderClass} rounded-lg`}
       style={{
         left: currentPos.x,
