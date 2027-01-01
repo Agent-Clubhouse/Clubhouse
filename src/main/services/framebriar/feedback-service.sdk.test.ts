@@ -98,12 +98,16 @@ function harness({ reportDiagnosticsField = true, online = false, log, breadcrum
   let sdk: RealSdk | undefined;
   const prepared: Array<Promise<unknown>> = [];
   const excerpt = vi.fn();
+  /** The SDK's status() reads the clock only for a grant advertising correlation, so statusThrows needs one. */
+  const grantWithCorrelation = () => {
+    access.redeem = access.refresh = () => json({ ...grant(FIRST_TOKEN, 'r'), feedbackCorrelationVersion: 1 });
+  };
   const service = new FeedbackService({
     safeStorage: asyncOnlySafeStorage(keychain), dataDir, appVersion: '0.42.0', isOnline: () => state.online,
     create: ((opts: Parameters<typeof createFramebriar>[0]) => {
       const real = createFramebriar({
         ...opts, endpoint: 'https://framebriar.test/api', fetchImpl: fetchImpl as never,
-        // access.status() reads the clock, so this makes the SDK's real status() throw.
+        // With grantWithCorrelation(), this makes the SDK's real status() throw.
         now: () => { if (state.statusThrows) throw new Error('clock broke'); return state.now; },
       }) as RealSdk;
       // The SDK's objects are frozen, so this records through a copy.
@@ -126,7 +130,7 @@ function harness({ reportDiagnosticsField = true, online = false, log, breadcrum
   });
   cleanups.push(async () => { state.statusThrows = false; await service.shutdown(); });
   return {
-    service, state, access, excerpt, reports, grant, prepared, fetchImpl,
+    service, state, access, excerpt, reports, grant, grantWithCorrelation, prepared, fetchImpl,
     /** Status once the SDK's own refresh after an enrollment change has landed. */
     settled: async (held: number, enrolled = true) => {
       await vi.waitFor(() => {
@@ -302,6 +306,7 @@ describe('the report field with the real SDK', () => {
 
     it('status() throwing during review: fails closed with nothing saved', async () => {
       const h = harness();
+      h.grantWithCorrelation();
       await h.service.connect(FIRST_INVITE);
       const draft = await h.capture();
       h.state.statusThrows = true;
@@ -492,6 +497,7 @@ describe('the report field with the real SDK', () => {
 
       it('a pinned Send, a failed prepare with no key cached: omitted bytes still fail', async () => {
         const h = harness();
+        h.grantWithCorrelation();
         const { draftId } = await opened(h);
         h.state.statusThrows = true;
         await expect(send(h, draftId, { annotatedPng: b64(INK) })).rejects.toMatchObject({ code: 'feedback-unavailable' });

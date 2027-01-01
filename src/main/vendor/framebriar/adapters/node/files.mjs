@@ -16,6 +16,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const TRANSIENT=new Set(['EPERM','EBUSY','EACCES']);
 // One call waits at most their sum, 1 s.
 export const RETRY_DELAYS_MS=Object.freeze([10,20,40,80,150,250,450]);
+const MAX_EPERM_MS=RETRY_DELAYS_MS.reduce((n,x)=>n+x,0);
 // A locked operation can write 40 times (10 reports, a fence and a release each), so 1 s per write
 // would outlast waitMs in every other process, and so would several short holds queued in this one.
 // So all retries on one lock path in this process share this much waiting, refilled only after a
@@ -27,6 +28,12 @@ export const lockRetryBudgetMs=limits=>Math.min(LOCK_RETRY_BUDGET_MS,Math.floor(
 const retryBudget=new AsyncLocalStorage(),lockPools=new Map();
 // A callback started under a lock keeps this context after the lock is gone, so check it's still held.
 const heldBudget=()=>{const b=retryBudget.getStore();return b?.held?b.pool:null;};
+function debitRetryBudget(delay,cap=Infinity,now=Date.now){
+  const budget=heldBudget(),ms=Math.min(delay,cap,budget?budget.leftMs:Infinity);
+  if(ms<=0)return 0;
+  if(budget){budget.leftMs-=ms;budget.lastWaitAt=now()+ms;}
+  return ms;
+}
 export const isProcessAlive=pid=>{
   if(!Number.isSafeInteger(pid)||pid<=0)return false;
   try{process.kill(pid,0);return true;}catch(e){return e?.code==='EPERM';}
@@ -46,9 +53,8 @@ export function createDurableFiles({platform=process.platform,fs={},wait=sleep}=
     catch(first){
       if(platform!=='win32'||!TRANSIENT.has(first?.code))throw first;
       for(const delay of RETRY_DELAYS_MS){
-        const budget=heldBudget(),ms=budget?Math.min(delay,budget.leftMs):delay;
+        const ms=debitRetryBudget(delay);
         if(ms<=0)break;
-        if(budget){budget.leftMs-=ms;budget.lastWaitAt=Date.now()+ms;}
         await wait(ms);
         try{return await attempt();}catch(e){if(!TRANSIENT.has(e?.code))throw e;}
       }
@@ -60,14 +66,14 @@ export function createDurableFiles({platform=process.platform,fs={},wait=sleep}=
     // The temp file is complete and synced before the first rename and stays until the last attempt.
     // After a final failure it gets one unlink attempt; if that's refused too, it stays beside the
     // target. It never replaces the target.
-    async writeFileDurable(path,data,{mode=0o600}={}){
+    async writeFileDurable(path,data,{mode=0o600,syncDir=true}={}){
       const dir=dirname(path),tmp=join(dir,`.${basename(path)}.${randomUUID()}.tmp`);
       try{
         const h=await io.open(tmp,'wx',mode);
         try{await h.writeFile(data);await h.sync();}finally{await h.close();}
         await retried(()=>io.rename(tmp,path));
       }catch(e){await io.unlink(tmp).catch(()=>{});throw e;}
-      await syncDirectory(dir,platform);
+      if(syncDir)await syncDirectory(dir,platform);
     },
     async renameDurable(from,to){await retried(()=>io.rename(from,to));await syncDirectory(dirname(to),platform);},
     // Atomic removal: the directory leaves its visible name in one rename, then is deleted. A throw
@@ -107,20 +113,17 @@ export function createFileLock(path,{pid=process.pid,isAlive=isProcessAlive,limi
   async function acquire(){
     await io.mkdir(dirname(lockPath),{recursive:true,mode:0o700});
     const nonce=randomUUID(),deadline=now()+limits.waitMs;
-    const maxEpermMs=RETRY_DELAYS_MS.reduce((n,x)=>n+x,0);
-    let epermLeftMs=Math.min(maxEpermMs,limits.waitMs),epermStreak=0,firstEperm;
+    let epermLeftMs=Math.min(MAX_EPERM_MS,limits.waitMs),epermStreak=0,firstEperm;
     // On Windows, NTFS delete-pending or transient sharing refusals can surface EPERM during
     // lockfile open(wx) or stale-lock inspection/rename. Keep polling within the retry schedule,
     // lock deadline, and any enclosing lock's shared retry budget; other platforms fail at once.
     async function retryEperm(e){
       if(platform!=='win32'||e?.code!=='EPERM')throw e;
       firstEperm??=e;
-      const budget=heldBudget(),remaining=deadline-now();
       const delay=RETRY_DELAYS_MS[Math.min(epermStreak,RETRY_DELAYS_MS.length-1)];
-      const ms=Math.min(delay,epermLeftMs,remaining,budget?budget.leftMs:Infinity);
+      const ms=debitRetryBudget(delay,Math.min(epermLeftMs,deadline-now()),now);
       if(ms<=0)throw firstEperm;
       epermLeftMs-=ms;epermStreak++;
-      if(budget){budget.leftMs-=ms;budget.lastWaitAt=now()+ms;}
       await wait(ms);
     }
     for(;;){
@@ -132,9 +135,13 @@ export function createFileLock(path,{pid=process.pid,isAlive=isProcessAlive,limi
       if(h){
         liveNonces.add(nonce);
         try{
-          try{await h.writeFile(JSON.stringify({pid,nonce,at:new Date(now()).toISOString()}));await h.sync();}finally{await h.close();}
+          try{await h.writeFile(JSON.stringify({pid,nonce,at:new Date(now()).toISOString()}));}finally{await h.close();}
           return nonce;
-        }catch(e){liveNonces.delete(nonce);throw e;}
+        }catch(e){
+          liveNonces.delete(nonce);
+          try{const cur=parse(await io.readFile(lockPath,'utf8'));if(!cur||cur.nonce===nonce)await io.unlink(lockPath);}catch{}
+          throw e;
+        }
       }
       let broke;
       try{broke=await breakStale();}
@@ -163,7 +170,7 @@ export function createFileLock(path,{pid=process.pid,isAlive=isProcessAlive,limi
           const pool=lockPools.get(lockPath)??{leftMs:retryMs,lastWaitAt:0};lockPools.set(lockPath,pool);
           if(now()-pool.lastWaitAt>=limits.waitMs)pool.leftMs=retryMs;
           const hold={held:true,pool};
-          try{return await retryBudget.run(hold,fn);}finally{hold.held=false;}
+          try{return await retryBudget.run(hold,fn);}finally{hold.held=false;if(pool.lastWaitAt===0&&lockPools.get(lockPath)===pool)lockPools.delete(lockPath);}
         }finally{await release(nonce);}
       }
       finally{done();if(chains.get(lockPath)===tail)chains.delete(lockPath);}

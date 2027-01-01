@@ -13,16 +13,37 @@ import {createFileLock,writeFileDurable} from './files.mjs';
 
 export const SECURE_STORE_PAYLOAD_MAX=2048;
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
-const NOTICES=['expired','access-required','connection-uncertain'];
+const TOKEN_RE=/^[A-Za-z0-9_-]{43}$/;
+const parseTwo=(s,i)=>{const a=s.charCodeAt(i)-48,b=s.charCodeAt(i+1)-48;return a>=0&&a<=9&&b>=0&&b<=9?a*10+b:-1;};
+const parseFour=(s,i)=>{
+  const a=s.charCodeAt(i)-48,b=s.charCodeAt(i+1)-48,c=s.charCodeAt(i+2)-48,d=s.charCodeAt(i+3)-48;
+  return a>=0&&a<=9&&b>=0&&b<=9&&c>=0&&c<=9&&d>=0&&d<=9?a*1000+b*100+c*10+d:-1;
+};
+const daysInMonth=(y,m)=>m===2?(y%4===0&&(y%100!==0||y%400===0)?29:28):(m===4||m===6||m===9||m===11?30:31);
+function validDate(value){
+  if(typeof value!=='string')return false;
+  const len=value.length;
+  if((len!==20&&len!==24)||value.charCodeAt(4)!==45||value.charCodeAt(7)!==45||value.charCodeAt(10)!==84||value.charCodeAt(13)!==58||value.charCodeAt(16)!==58)return false;
+  if(len===20){if(value.charCodeAt(19)!==90)return false;}
+  else{
+    if(value.charCodeAt(19)!==46||value.charCodeAt(23)!==90)return false;
+    const m0=value.charCodeAt(20)-48,m1=value.charCodeAt(21)-48,m2=value.charCodeAt(22)-48;
+    if(m0<0||m0>9||m1<0||m1>9||m2<0||m2>9)return false;
+  }
+  const y=parseFour(value,0),mo=parseTwo(value,5),d=parseTwo(value,8),h=parseTwo(value,11),mi=parseTwo(value,14),s=parseTwo(value,17);
+  return y>=0&&mo>=1&&mo<=12&&d>=1&&d<=daysInMonth(y,mo)&&h>=0&&h<=23&&mi>=0&&mi<=59&&s>=0&&s<=59;
+}
+const NOTICES=new Set(['expired','access-required','connection-uncertain']);
 // A 2xx redeem reply that failed local validation. Its reason is a closed set, never response text.
 export const RESPONSE_REJECTED='enrollment-response-rejected';
 export const REJECTION_REASONS=Object.freeze(['invalid-deadline','invalid-token','wrong-game','invalid-response']);
+const REJECTION_SET=new Set(REJECTION_REASONS);
 const plain=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
-export const validStoredSession=s=>s===null||(plain(s)&&Object.keys(s).length===2&&
-  typeof s.refreshToken==='string'&&/^[A-Za-z0-9_-]{43}$/.test(s.refreshToken)&&typeof s.expiresAt==='string'&&ISO.test(s.expiresAt));
-export const validStoredNotice=n=>n===null||(plain(n)&&(n.state===RESPONSE_REJECTED?Object.keys(n).length===4&&REJECTION_REASONS.includes(n.reason):Object.keys(n).length===3&&NOTICES.includes(n.state))&&
-  typeof n.enrolled==='boolean'&&(n.expiresAt===null||(typeof n.expiresAt==='string'&&ISO.test(n.expiresAt))));
+function ownKeyCount(x){let n=0;for(const k in x)if(Object.hasOwn(x,k))n++;return n;}
+export const validStoredSession=s=>s===null||(plain(s)&&ownKeyCount(s)===2&&
+  typeof s.refreshToken==='string'&&TOKEN_RE.test(s.refreshToken)&&validDate(s.expiresAt));
+export const validStoredNotice=n=>n===null||(plain(n)&&(n.state===RESPONSE_REJECTED?ownKeyCount(n)===4&&REJECTION_SET.has(n.reason):ownKeyCount(n)===3&&NOTICES.has(n.state))&&
+  typeof n.enrolled==='boolean'&&(n.expiresAt===null||validDate(n.expiresAt)));
 
 // Random local identity of an enrollment (docs/general-feedback-v2.md). Stored beside session,
 // because older readers require exactly two session keys but tolerate an extra top-level one.
@@ -76,6 +97,7 @@ export function createSecureStore({safeStorage,file,scope='',platform=process.pl
   // Re-checked on every operation: encryption can disappear at runtime. Returns the API to use.
   const usable=async()=>{const a=await secureStorageAvailabilityAsync(safeStorage,platform);if(!a.available)throw new SecureStoreError('secure-store-unavailable',{reason:a.reason});return a.api;};
   const encrypt=async(api,text)=>Buffer.from(api==='async'?await safeStorage.encryptStringAsync(text):safeStorage.encryptString(text)).toString('base64');
+  const pack=(revision,session,notice,enrollmentRef)=>JSON.stringify({v:1,revision,scope,session,notice,...(enrollmentRef?{enrollmentRef}:{})});
   async function outer(){
     let raw;
     try{raw=await readFile(file,'utf8');}catch(e){if(e?.code==='ENOENT')return null;throw new SecureStoreError('secure-store-unavailable');}
@@ -117,7 +139,7 @@ export function createSecureStore({safeStorage,file,scope='',platform=process.pl
         // Rewrap under the rotated key with the same revision and contents, so CAS is unaffected.
         // Best effort: the old ciphertext still decrypts if this fails.
         if(reencrypt)try{
-          const data=await encrypt(api,JSON.stringify({v:1,revision:x.revision,scope,session:record.session,notice:record.notice,...(record.enrollmentRef?{enrollmentRef:record.enrollmentRef}:{})}));
+          const data=await encrypt(api,pack(x.revision,record.session,record.notice,record.enrollmentRef));
           await writeFileDurable(file,JSON.stringify({v:1,revision:x.revision,data}));
         }catch{/* keep the readable record */}
         return record;
@@ -128,7 +150,7 @@ export function createSecureStore({safeStorage,file,scope='',platform=process.pl
       if(!(expectedRevision==='missing'||(typeof expectedRevision==='string'&&UUID.test(expectedRevision)))||!validStoredSession(session)||!validStoredNotice(notice)||!validStoredEnrollmentRef(enrollmentRef))
         throw new SecureStoreError('invalid-input');
       const api=await usable();
-      const revision=randomUUID(),body=JSON.stringify({v:1,revision,scope,session,notice,...(enrollmentRef?{enrollmentRef}:{})});
+      const revision=randomUUID(),body=pack(revision,session,notice,enrollmentRef);
       if(Buffer.byteLength(body)>SECURE_STORE_PAYLOAD_MAX)throw new SecureStoreError('invalid-input');
       let data;try{data=await encrypt(api,body);}catch{throw new SecureStoreError('secure-store-unavailable');}
       return locked(async()=>{
