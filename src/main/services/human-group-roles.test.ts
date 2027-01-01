@@ -27,6 +27,15 @@ import { withSettingsSurface } from './settings-audit';
 import type { HumanGroupRoleChange } from '../../shared/human-group-roles';
 let service: ReturnType<typeof createHumanGroupRoles>;
 const human = <T>(work: () => T) => withSettingsSurface('mobile', 'paired-phone', work);
+const waitWithDeadline = (signal: Promise<void>, ms: number, label: string): Promise<void> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    signal,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Timed out after ${ms}ms waiting for ${label}`)), ms);
+    }),
+  ]).finally(() => { if (timer !== undefined) clearTimeout(timer); });
+};
 const change = async (mode: 'allow' | 'ask' | 'off' = 'allow'): Promise<HumanGroupRoleChange> => ({ version: 1, operation: randomUUID(), groupProjectId: 'group', agentId: 'member', role: 'lead', mode, revision: (await service.read('original-pairing', 'group', () => {})).revision });
 beforeEach(async () => {
   state.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'human-group-roles-'));
@@ -90,22 +99,33 @@ describe('one native guarded human role-change service', () => {
     state.replica = true; await expect(service.read('original-pairing', 'group', () => {})).rejects.toThrow('target_unavailable');
   });
   it.each(['authority', 'membership'] as const)('rechecks %s when a role update reaches the native commit queue', async kind => {
-    const intent = await change(); let live = true, release!: () => void;
+    const intent = await change(); let live = true, release!: () => void, markRenamed!: () => void;
     const rename = fs.promises.rename;
     const hold = new Promise<void>(resolve => { release = resolve; });
+    const atRename = new Promise<void>(resolve => { markRenamed = resolve; });
     let first = true;
     const spy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (...args) => {
-      if (first) { first = false; await hold; }
+      if (first) { first = false; markRenamed(); await hold; }
       return rename(...args);
     });
     const blocker = updateAgentGrantChanges('unrelated', () => undefined);
     let work: Promise<unknown> | undefined;
+    let restoreQueued: (() => void) | undefined;
     try {
-      await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
-      const queued = vi.spyOn(grantStore, 'updateAgentGrantChanges');
+      await waitWithDeadline(atRename, 10_000, 'unrelated grant commit to reach rename');
+      let markQueued!: () => void;
+      const atQueue = new Promise<void>(resolve => { markQueued = resolve; });
+      const originalUpdate = grantStore.updateAgentGrantChanges;
+      const queued = vi.spyOn(grantStore, 'updateAgentGrantChanges').mockImplementation((...args) => {
+        markQueued();
+        return originalUpdate(...args);
+      });
+      restoreQueued = () => queued.mockRestore();
       work = human(() => service.submit('original-pairing', intent, () => { if (!live) throw new Error('revoked'); }));
       // The native update has queued behind the unrelated file commit.
-      await vi.waitFor(() => expect(queued).toHaveBeenCalledTimes(1));
+      await waitWithDeadline(atQueue, 10_000, 'role update to reach native commit queue');
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(queued).toHaveBeenCalledTimes(1);
       if (kind === 'authority') live = false; else state.members = [];
       const finished = kind === 'authority' ? expect(work).rejects.toThrow('revoked') : work;
       release(); await blocker; await finished;
@@ -113,7 +133,7 @@ describe('one native guarded human role-change service', () => {
       expect(roleModeOf('member', 'group', 'lead')).toBe('off');
       const disk = JSON.parse(fs.readFileSync(path.join(state.dir, 'agent-grants.json'), 'utf8'));
       expect(disk.agents.member).toBeUndefined();
-    } finally { release(); await blocker; await work?.catch(() => {}); spy.mockRestore(); }
+    } finally { release(); await blocker; await work?.catch(() => {}); restoreQueued?.(); spy.mockRestore(); }
   });
   it.each(['authority', 'membership'] as const)('rechecks %s at the native pre-rename boundary after fsync', async kind => {
     const intent = await change(); let live = true;
