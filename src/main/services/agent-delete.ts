@@ -252,6 +252,7 @@ async function deleteLocked(projectPath: string, agentId: string, request: Agent
       if (request.checkWorktree && !request.forceWorktree) return { ok: false, message: 'Deleting after a nonempty patch needs an explicit worktree force choice for this caller. Nothing was changed.' };
       try { patch = await agentConfig.prepareSaveAsPatch(projectPath, agentId, request.savePath!, patchOriginal); patch.current(); }
       catch (error) {
+        // telemetry-exempt: refusal is logged via appLog and returned as ok: false for the delete flow to record.
         const refused = savePatchRefusal(error);
         appLog('core:agent-config', 'info', 'Plain patch deletion refused', { meta: { agentId, reason: refused.code } });
         return { ok: false, message: `${refused.message} Nothing was stopped or deleted; any saved patch was kept.` };
