@@ -65,7 +65,7 @@ export async function readOnlyWorktreeFile(root: string, relative: string, maxBy
             || (member === lookedIn ? current.mtimeNs !== prior.mtimeNs || current.ctimeNs !== prior.ctimeNs
               : !ancestorStayedInPlace(prior, current))) return { state: 'unreadable' };
         }
-      } catch { return { state: 'unreadable' }; } // telemetry-exempt: caller reports uncertain evidence
+      } catch { /* telemetry-exempt: caller reports uncertain evidence */ return { state: 'unreadable' }; }
     }
     return { state: missing ? 'missing' : 'unreadable' };
   } finally { await handle?.close(); }
