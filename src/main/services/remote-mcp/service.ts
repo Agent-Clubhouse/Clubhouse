@@ -396,7 +396,7 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
     }
   }
 
-  const SIGNED_OUT = { signedIn: false, needsReconnect: false, tools: [], watch: undefined } satisfies Partial<RemoteMcpEntry>;
+  const SIGNED_OUT: Pick<RemoteMcpEntry, 'signedIn' | 'needsReconnect' | 'tools' | 'watch'> = { signedIn: false, needsReconnect: false, tools: [], watch: undefined };
 
   /** Forgets the sign-in here first, then asks the service to end it too, if it can. */
   async function disconnect(agentId: string, id: string): Promise<void> {
