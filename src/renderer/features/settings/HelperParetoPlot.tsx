@@ -491,7 +491,6 @@ export function Plot({
                 className={textRole.meta} fill="currentColor" stroke="rgb(var(--ctp-base))" strokeWidth="3" paintOrder="stroke">
                 {tiers && <tspan data-testid="helper-pareto-tier-label" x={centre} className={glyphText.chartLabel}>{tiers}</tspan>}
                 {models.map((model, line) => (
-                  // eslint-disable-next-line react/no-array-index-key -- lines of one fixed label; two can read "low".
                   <tspan key={line} data-testid="helper-pareto-model-label" x={centre} dy={line || tiers ? 12 : 0}>{model}</tspan>
                 ))}
               </text>
