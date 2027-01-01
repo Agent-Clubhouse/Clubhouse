@@ -1261,17 +1261,22 @@ function isInterruptedCreation(agent: DurableAgentConfig): boolean {
  * (it quit mid-create): remove the partial worktree and branch where ownership
  * can be verified, mark the agent failed and report a 'failed' event.
  * Creations running in this process, or in another live Clubhouse instance,
- * are left alone. Returns the ids it marked failed.
+ * are left alone. When a delete needs to settle a specific record, the pass
+ * is limited to that record's current cache object. Returns the ids it marked failed.
  */
-export async function recoverInterruptedCreations(projectPath: string): Promise<string[]> {
+export async function recoverInterruptedCreations(projectPath: string, target?: DurableAgentConfig): Promise<string[]> {
   const agents = await readAgents(projectPath);
-  const stale = agents.filter(isInterruptedCreation);
+  const stale = agents.filter((agent) => (target === undefined || agent === target) && isInterruptedCreation(agent));
   const recovered: string[] = [];
   for (const agent of stale) {
     const { id, worktreePath, branch } = agent;
+    const assertStillInterrupted = (record: DurableAgentConfig | undefined) => {
+      if (record !== agent || !isInterruptedCreation(record)) throw new Error('The interrupted creation changed.');
+    };
     if (agent.creation?.preserveOnInterruption) {
       const reason = 'Imported agent creation was interrupted. Its record, worktree and branch are preserved; inspect and reuse them before any explicit recovery. Creation is not automatically replayed.';
       const updated = await mutateAgentRecord(projectPath, id, (record) => {
+        if (target) assertStillInterrupted(record);
         if (!isInterruptedCreation(record) || !record.creation) return;
         const { owner: _owner, heartbeatAt: _beat, ...rest } = record.creation;
         record.creation = { ...rest, state: 'failed', stage: 'failed', reason };
@@ -1292,10 +1297,6 @@ export async function recoverInterruptedCreations(projectPath: string): Promise<
       meta: { projectPath, agentId: id, worktreePath, branch },
     });
     const ownsFolder = folderOwned && !!worktreePath && isOwnAgentFolder(projectPath, worktreePath);
-    const stillCurrent = () => {
-      const record = configCache.get(projectPath)?.agentsById.get(id);
-      if (record !== agent || !isInterruptedCreation(record)) throw new Error('The interrupted creation changed.');
-    };
     const cleaned = !preserveTarget && (!folderOwned || ownsFolder) && await cleanupPartialWorktree(projectPath, {
       id,
       wtPath: worktreePath,
@@ -1304,10 +1305,11 @@ export async function recoverInterruptedCreations(projectPath: string): Promise<
       branch,
       branchOwned,
       branchStartSha: agent.branchStartSha,
-    }, stillCurrent);
+    }, () => assertStillInterrupted(configCache.get(projectPath)?.agentsById.get(id)));
     const reason = cleaned ? INTERRUPTED_CREATION_REASON
       : 'Agent creation was interrupted. Cleanup was incomplete. Review the retained folder and branch before trying again.';
     const updated = await mutateAgentRecord(projectPath, id, (record) => {
+      if (target) assertStillInterrupted(record);
       if (isInterruptedCreation(record) && record.creation) markCreationFailed(record, reason, !cleaned);
     }, { flush: true });
     if (updated?.creation?.state === 'failed' && updated.creation.reason === reason) {

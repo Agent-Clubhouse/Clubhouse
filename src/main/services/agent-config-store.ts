@@ -311,30 +311,58 @@ export interface AgentConfigWritePrecondition {
   origin?: symbol;
 }
 
-/** Recovery of interrupted creations, run once per project per launch (not on every cache reload). */
-const creationRecoveries = new Map<string, Promise<void>>();
-
-// A cold read starts recovery in the background. A delete of that same
-// interrupted record must wait before inspecting its folder and branch.
-export async function settleCreationRecovery(projectPath: string): Promise<void> {
-  await creationRecoveries.get(projectPath);
+interface ProjectCreationRecovery {
+  /** Pending scans have no promise yet, so their own delete can keep using the project. */
+  started?: Promise<void>;
+  targets?: WeakMap<DurableAgentConfig, Promise<void>>;
 }
 
-let recoverCreations: (projectPath: string) => Promise<unknown> = () => Promise.reject(new Error('Creation recovery is not registered'));
+/** Recovery of interrupted creations, scheduled once per project per launch. */
+const creationRecoveries = new Map<string, ProjectCreationRecovery>();
+
+/** Settle recovery of the named record before deleting it. The project-wide pass may be held by this delete. */
+export async function settleCreationRecovery(projectPath: string, agent: DurableAgentConfig): Promise<void> {
+  const recovery = creationRecoveries.get(projectPath);
+  if (!recovery) return;
+  if (recovery.started) {
+    await recovery.started;
+    return;
+  }
+  const targets = recovery.targets ??= new WeakMap<DurableAgentConfig, Promise<void>>();
+  const settled = targets.get(agent) ?? runCreationRecovery(projectPath, agent);
+  targets.set(agent, settled);
+  await settled;
+}
+
+type RecoverCreations = (projectPath: string, target?: DurableAgentConfig) => Promise<unknown>;
+let recoverCreations: RecoverCreations = () => Promise.reject(new Error('Creation recovery is not registered'));
 /** `agent-config.ts` creates agents, so it says how to recover a creation that was interrupted. */
-export function setCreationRecovery(recover: (projectPath: string) => Promise<unknown>): void {
+export function setCreationRecovery(recover: RecoverCreations): void {
   recoverCreations = recover;
+}
+
+async function runCreationRecovery(projectPath: string, target?: DurableAgentConfig): Promise<void> {
+  try {
+    await recoverCreations(projectPath, target);
+  } catch (err) {
+    logFailure('core:agent-config', 'Failed to clean up an interrupted agent creation', err, { projectPath }, 'error');
+  }
 }
 
 function scheduleCreationRecovery(projectPath: string, agents: DurableAgentConfig[]): void {
   if (creationRecoveries.has(projectPath)) return;
+  const recovery: ProjectCreationRecovery = {};
+  creationRecoveries.set(projectPath, recovery);
   if (!agents.some((a) => a.creation?.state === 'creating')) {
-    creationRecoveries.set(projectPath, Promise.resolve());
+    recovery.started = Promise.resolve();
     return;
   }
-  creationRecoveries.set(projectPath, recoverCreations(projectPath).then((): void => undefined, (err: unknown): void => {
-    logFailure('core:agent-config', 'Failed to clean up an interrupted agent creation', err, { projectPath }, 'error');
-  }));
+  const start = () => {
+    if (creationRecoveries.get(projectPath) === recovery) recovery.started = runCreationRecovery(projectPath);
+  };
+  // The delete only covers its named agents. Run the whole-project pass after the last delete (#6825).
+  if (isDeleteRunning()) afterDeletes(start);
+  else start();
 }
 
 /**
@@ -400,7 +428,8 @@ export function initializeDurableProject(projectPath: string, turn?: Promise<voi
     }
     const verified = signature && signature !== 'missing' ? { agents: parsed, signature } : undefined;
     await readAgents(projectPath, verified);
-    await creationRecoveries.get(projectPath);
+    // Initialization can be part of a delete. Wait only for recovery that has started.
+    await creationRecoveries.get(projectPath)?.started;
     await flushAgentConfig(projectPath);
   })();
   projectInitializations.set(projectPath, initialize);

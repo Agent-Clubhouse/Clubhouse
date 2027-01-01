@@ -110,7 +110,7 @@ describe('durable deletion', () => {
       rows({ ...agent, createdAt: '2026-02-01', creation: undefined });
     });
     expect(await deleteForce(project, id)).toMatchObject({ ok: false, message: expect.stringContaining('changed') });
-    expect(store.settleCreationRecovery).toHaveBeenCalledWith(project);
+    expect(store.settleCreationRecovery).toHaveBeenCalledWith(project, agent);
     expect(effects.removeScratchWorktrees).not.toHaveBeenCalled();
     expect(effects.removeAgentWorktree).not.toHaveBeenCalled();
     expect(store.writeAgents).not.toHaveBeenCalled();
