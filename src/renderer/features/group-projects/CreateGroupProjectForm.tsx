@@ -4,6 +4,7 @@ import {
   type AutoJoinPreview, type GroupProject, type GroupProjectCreateHost, type GroupProjectCreateOptions, type GroupProjectScope, type RemoteCreateOutcome,
 } from '../../../shared/group-project-types';
 import { Button } from '../../components/Button';
+import { textRole } from '../../components/typography';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { ipcErrorMessage } from '../../utils/ipc-error';
@@ -46,6 +47,7 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
     ? resolveCreatePreview(rawPreview, projects, Object.values(satelliteProjects).flat(), remoteAgents)
     : null, [rawPreview, projects, satelliteProjects, remoteAgents]);
   const preview = resolved?.preview;
+  const joining = preview?.wouldJoin.filter((agent) => !excluded.includes(agent.agentId)).length ?? 0;
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(true);
   const pending = useRef(false);
@@ -251,35 +253,6 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
         <p className={`${settingsHelp} mb-3`}>
           App-wide starts with no members. A project’s group project can keep adding its agents. Helpers and quick agents join only when added.
         </p>
-        {previewLoading && <p className={settingsHelp}>Loading agents who will join...</p>}
-        {previewError && <div className="flex flex-col items-start gap-2"><p role="alert" className={settingsError}>Could not preview members: {previewError}</p><Button onClick={() => void loadPreview()}>Retry preview</Button></div>}
-        {preview && <div className={`${settingsHelp} mb-3`}>
-          <CoverageSummary coverage={preview.coverage} remoteHost={network && host !== null} />
-          <p>{preview.wouldJoin.filter((agent) => !excluded.includes(agent.agentId)).length} {preview.wouldJoin.filter((agent) => !excluded.includes(agent.agentId)).length === 1 ? 'agent will' : 'agents will'} join now.</p>
-          {preview.wouldJoin.length > 0 && <div className="flex gap-2">
-            <Button disabled={locked || preview.wouldJoin.every((agent) => !excluded.includes(agent.agentId))}
-              onClick={() => setExcluded((current) => current.filter((id) => !preview.wouldJoin.some((agent) => agent.agentId === id)))}>Include all</Button>
-            <Button disabled={locked || preview.wouldJoin.every((agent) => excluded.includes(agent.agentId))}
-              onClick={() => setExcluded((current) => [...new Set([...current, ...preview.wouldJoin.map((agent) => agent.agentId)])])}>Exclude all</Button>
-          </div>}
-          {preview.wouldJoin.length > 0 && <ul aria-label="Agents who will join" className="list-disc pl-5">
-            {preview.wouldJoin.map((agent) => <li key={agent.agentId}><label className="flex items-center gap-2"><input type="checkbox" checked={!excluded.includes(agent.agentId)} disabled={locked}
-              onChange={(event) => setExcluded((current) => event.target.checked ? current.filter((id) => id !== agent.agentId) : [...current, agent.agentId])} />
-              {agent.name}{agent.projectName ? ` (${agent.projectName})` : ''}</label></li>)}
-          </ul>}
-          {preview.unreadableProjects.length > 0 && <div>
-            <p>Some agents cannot be confirmed right now. The preview may be incomplete.</p>
-            <ul aria-label="Projects with unconfirmed agents" className="list-disc pl-5">
-              {preview.unreadableProjects.map((project) => <li key={project.projectId}>{project.name}: {project.reason ?? 'The agent list has not synced yet.'}</li>)}
-            </ul>
-          </div>}
-          {preview.lastSeen.length > 0 && <div>
-            <p>Previously synced agents (not counted as joining now)</p>
-            <ul aria-label="Last seen agents" className="list-disc pl-5">
-              {preview.lastSeen.map((agent) => <li key={agent.agentId}>{agent.name}{agent.projectName ? ` (${agent.projectName})` : ''}. Last seen on {agent.machineName}; can't confirm right now.</li>)}
-            </ul>
-          </div>}
-        </div>}
         <form onSubmit={submit} className="flex flex-col items-start gap-2">
           <label htmlFor="new-group-project-name" className={settingsLabel}>New group project name</label>
           <input
@@ -311,6 +284,11 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
             {scope.reach === 'network' ? 'Reaches your other computers. ' : 'Stays on this computer. '}
             Held by {network && host ? hosts?.find((h) => h.machine === host)?.name ?? 'that computer' : 'this computer'}; that can’t be changed later.
           </p>
+          {/* One line in one place, so reading the preview doesn't move the button under it. */}
+          {previewLoading && <p className={settingsHelp}>Loading agents who will join...</p>}
+          {preview && <p className={textRole.control}>{joining} {joining === 1 ? 'agent will' : 'agents will'} join now.</p>}
+          {preview && preview.unreadableProjects.length > 0 && <p className={settingsHelp}>Some agents cannot be confirmed right now. The preview may be incomplete.</p>}
+          {previewError && <div className="flex flex-col items-start gap-2"><p role="alert" className={settingsError}>Could not preview members: {previewError}</p><Button onClick={() => void loadPreview()}>Retry preview</Button></div>}
           <div className="flex items-center gap-2">
             <Button type="submit" kind="primary" disabled={locked || previewLoading || !!previewError}>
               {creating && !waiting ? 'Creating...' : network && host ? `Create on ${hosts?.find((h) => h.machine === host)?.name ?? 'that computer'}` : 'Create group project'}
@@ -326,6 +304,30 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
             onCheck={() => void sendRemote(unknown.requestId)} onStartOver={startOver} />}
           {created&& <p role="status" className={settingsHelp}>{remote?.status === 'created' ? `Created on ${hostName}.` : 'Created.'} Open it from the list.</p>}
         </form>
+        {/* Below the form: a long member list never pushes the name, scope or Create button away. */}
+        {preview && <div className={`${settingsHelp} mt-3 flex flex-col gap-2`} data-testid="create-group-preview">
+          <CoverageSummary coverage={preview.coverage} remoteHost={network && host !== null} />
+          {preview.wouldJoin.length > 0 && <div className="flex gap-2">
+            <Button disabled={locked || preview.wouldJoin.every((agent) => !excluded.includes(agent.agentId))}
+              onClick={() => setExcluded((current) => current.filter((id) => !preview.wouldJoin.some((agent) => agent.agentId === id)))}>Include all</Button>
+            <Button disabled={locked || preview.wouldJoin.every((agent) => excluded.includes(agent.agentId))}
+              onClick={() => setExcluded((current) => [...new Set([...current, ...preview.wouldJoin.map((agent) => agent.agentId)])])}>Exclude all</Button>
+          </div>}
+          {preview.wouldJoin.length > 0 && <ul aria-label="Agents who will join" className="list-none max-h-40 overflow-y-auto rounded-md border border-surface-1 px-2.5 py-1">
+            {preview.wouldJoin.map((agent) => <li key={agent.agentId}><label className={`flex items-center gap-2 min-h-6 ${textRole.control}`}><input type="checkbox" checked={!excluded.includes(agent.agentId)} disabled={locked}
+              onChange={(event) => setExcluded((current) => event.target.checked ? current.filter((id) => id !== agent.agentId) : [...current, agent.agentId])} />
+              {agent.name}{agent.projectName ? ` (${agent.projectName})` : ''}</label></li>)}
+          </ul>}
+          {preview.unreadableProjects.length > 0 && <ul aria-label="Projects with unconfirmed agents" className="list-disc pl-5">
+            {preview.unreadableProjects.map((project) => <li key={project.projectId}>{project.name}: {project.reason ?? 'The agent list has not synced yet.'}</li>)}
+          </ul>}
+          {preview.lastSeen.length > 0 && <div>
+            <p>Previously synced agents (not counted as joining now)</p>
+            <ul aria-label="Last seen agents" className="list-disc pl-5">
+              {preview.lastSeen.map((agent) => <li key={agent.agentId}>{agent.name}{agent.projectName ? ` (${agent.projectName})` : ''}. Last seen on {agent.machineName}; can't confirm right now.</li>)}
+            </ul>
+          </div>}
+        </div>}
       </SettingsBlock>
     </SettingsSection>
   );
