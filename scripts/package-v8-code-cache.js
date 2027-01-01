@@ -62,8 +62,17 @@ function generateMainCodeCache(buildPath, version, platform, arch, opts = {}) {
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
   delete env.NODE_OPTIONS;
   const timeout = codeCacheTimeoutMs(arch, hostArch);
-  for (const action of ['generate', 'verify']) {
-    run(binary, [__filename, action, dir, version, platform, arch], { env, windowsHide: true, timeout });
+  // The Fuses plugin opens `binary` for writing as soon as this hook returns, and
+  // Linux refuses that (ETXTBSY) while anything is still executing the file. So
+  // never execute it there: run a copy beside it, which finds the same libraries.
+  const runner = platform === 'linux' ? `${binary}-v8-code-cache` : binary;
+  try {
+    if (runner !== binary) fs.copyFileSync(binary, runner);
+    for (const action of ['generate', 'verify']) {
+      run(runner, [__filename, action, dir, version, platform, arch], { env, windowsHide: true, timeout });
+    }
+  } finally {
+    if (runner !== binary) fs.rmSync(runner, { force: true });
   }
 }
 
