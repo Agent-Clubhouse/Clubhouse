@@ -23,6 +23,8 @@ const SLOW_CHECK_FACTOR = 10;
 /** How far back a record is read the first time: the message was only just sent. */
 const RECORD_TAIL_BYTES = 1024 * 1024;
 const MAX_OPEN = 64;
+/** Filesystem mtime can trail Date.now() by a kernel/FS clock tick (coarse Linux/NTFS or 1-2s FS granularity). */
+const FILE_MTIME_SLACK_MS = 2_000;
 
 export interface TerminalReceipt {
   /** It may have arrived, but the send failed. Still followed. */
@@ -50,7 +52,7 @@ function evidenceFor(agentId: string, since: number): (() => Promise<readonly Ta
   const cwd = registration.cwd ?? registration.projectPath;
   const cursors = new Map<string, number>();
   const records = async (): Promise<readonly string[]> => {
-    if (provider.sessionFilesSince) return provider.sessionFilesSince(await agentRegistry.folderPaths(registration), since);
+    if (provider.sessionFilesSince) return provider.sessionFilesSince(await agentRegistry.folderPaths(registration), since - FILE_MTIME_SLACK_MS);
     const sessionId = peekHookSessionId(agentId, provider.id, registration.nonce);
     const file = sessionId && await provider.transcriptPath?.(sessionId, cwd);
     return file ? [file] : [];
