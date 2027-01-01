@@ -1,5 +1,6 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useChromeStore } from '../chrome/chromeStore';
+import { useFilePreviewStore } from '../stores/filePreviewStore';
 import { isTextInputTarget } from '../editing-keys';
 import { hasOpenModal, isInLayerPortal, isTopModal, keepTabInside, pushModal, removeModal } from './layers';
 import { FilePreviewRailWidth } from './FilePreviewPanel.layout';
@@ -29,12 +30,19 @@ function rememberWidth(width: number) {
 interface Props {
   popout?: boolean;
   close: () => void;
+  /** Put away but still mounted, so the document, guest and scroll position survive. */
+  hidden?: boolean;
   children: ReactNode;
 }
 
+const RAIL_BUTTONS = '[data-testid="agent-panel-rail"] button:not([data-file-preview-toggle])';
+
 /** Keep the preview (including the guest, editor or player) mounted across layout changes. */
-export function FilePreviewPanel({ popout, close, children }: Props) {
+export function FilePreviewPanel({ popout, close, hidden = false, children }: Props) {
   const panel = useRef<HTMLElement>(null);
+  /** Where focus goes back to on close. The Preview rail item leaves with the preview, so never it. */
+  const opener = useRef<HTMLElement | null>(null);
+  const wasHidden = useRef(false);
   const [viewport, setViewport] = useState(window.innerWidth);
   const [preferred, setPreferred] = useState(savedWidth);
   const railWidth = useContext(FilePreviewRailWidth);
@@ -59,10 +67,24 @@ export function FilePreviewPanel({ popout, close, children }: Props) {
     return () => window.removeEventListener('resize', measure);
   }, []);
 
+  useEffect(() => {
+    useFilePreviewStore.setState({ drawer });
+  }, [drawer]);
+
   useLayoutEffect(() => {
     const root = panel.current!;
+    if (hidden) {
+      wasHidden.current = true;
+      root.querySelectorAll<HTMLMediaElement>('audio, video').forEach(media => media.pause());
+      return;
+    }
+    // Showing it again from the rail leaves focus on the rail, unless it now covers the page.
+    const shownAgain = wasHidden.current;
+    wasHidden.current = false;
     const previous = document.activeElement;
-    if (!hasOpenModal() && (drawer || !isTextInputTarget(previous))) {
+    if (previous instanceof HTMLElement && previous !== document.body && !root.contains(previous)
+      && !previous.closest('[data-file-preview-toggle]')) opener.current = previous;
+    if (!hasOpenModal() && (drawer || (!shownAgain && !isTextInputTarget(previous)))) {
       const initial = drawer ? root.querySelector('button') : root;
       initial?.focus({ preventScroll: true });
     }
@@ -83,26 +105,33 @@ export function FilePreviewPanel({ popout, close, children }: Props) {
     document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('keydown', onKey);
-      if (active() && root.contains(document.activeElement) && previous instanceof HTMLElement && previous.isConnected) {
-        previous.focus({ preventScroll: true });
+      if (active() && root.contains(document.activeElement)) {
+        const back = opener.current;
+        // The opener may have gone since (a closed menu, another agent's chat).
+        const target = back && (!back.isConnected || back.closest('[hidden], [inert]'))
+          ? document.querySelector<HTMLElement>(RAIL_BUTTONS) : back;
+        target?.focus({ preventScroll: true });
       }
       if (drawer) removeModal(token);
     };
-  }, [drawer, close]);
+  }, [drawer, close, hidden]);
 
   return (
     <>
-      {drawer && <div className="fixed inset-0 z-dropdown-backdrop bg-ctp-crust/40" data-testid="file-preview-backdrop" onClick={close} />}
+      {/* Stops short of the rail, so its Preview item can put the drawer away without closing it. */}
+      {drawer && !hidden && <div className="fixed inset-0 z-dropdown-backdrop bg-ctp-crust/40" style={{ right: railWidth }} data-testid="file-preview-backdrop" onClick={close} />}
       <aside
         ref={panel}
+        id="file-preview-panel"
         role={drawer ? 'dialog' : 'region'}
-        aria-modal={drawer || undefined}
+        aria-modal={(drawer && !hidden) || undefined}
+        inert={hidden ? true : undefined}
         aria-label="File preview"
         tabIndex={-1}
         data-testid="local-file-preview"
         data-file-preview=""
-        style={{ width, right: drawer ? railWidth : undefined, paddingTop: underControls ? 38 : undefined }}
-        className={`surface-opaque flex flex-col shrink-0 min-h-0 min-w-0 border-l border-surface-1 bg-ctp-base outline-none ${drawer ? 'fixed inset-y-0 z-dropdown shadow-2xl no-drag' : 'relative'}`}
+        style={{ width, right: drawer || hidden ? railWidth : undefined, paddingTop: underControls ? 38 : undefined }}
+        className={`surface-opaque flex flex-col shrink-0 min-h-0 min-w-0 border-l border-surface-1 bg-ctp-base outline-none ${drawer ? 'fixed inset-y-0 z-dropdown shadow-2xl no-drag' : hidden ? 'absolute inset-y-0' : 'relative'} ${hidden ? 'invisible opacity-0 pointer-events-none' : ''}`}
       >
         {!drawer && <div
           role="separator"

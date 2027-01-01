@@ -10,6 +10,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { hasOpenModal, isInLayerPortal, isTopModal, pushModal, removeModal } from '../components/layers';
 import { Toggle } from '../components/Toggle';
 import { FilePreviewRailWidth } from '../components/FilePreviewPanel.layout';
+import { useFilePreviewStore } from '../stores/filePreviewStore';
 import { AgentPanelRail, SURFACE_LABELS } from './AgentPanelRail';
 import { DEFAULT_PANEL, clampPanelSurface, panelSurfaceAllowed, panelScopeKey, setAgentPanelSheetToken, useAgentPanelStore, type AgentPanelScope, type AgentPanelState, type PanelSurface } from './agentPanelStore';
 import { AgentPanelFilesSurface } from './AgentPanelFilesSurface';
@@ -57,6 +58,8 @@ export function AgentPanelShell({ scope, children, preview, previewOpen }: {
   const sheetToken = useRef<symbol | null>(null);
   const [available, setAvailable] = useState(0);
   const key = scope ? panelScopeKey(scope) : null;
+  const hasPreview = useFilePreviewStore(s => s.target !== null);
+  const previewShown = useFilePreviewStore(s => s.visible);
   const savedState = useAgentPanelStore(s => key ? s.panels[key] ?? DEFAULT_PANEL : DEFAULT_PANEL);
   // Clamp during render as well as in the store: persisted/queued state must never mount a forbidden surface.
   const pluginTab = pluginTabs.find(tab => savedState.surface === `plugin:${tab.id}`);
@@ -95,6 +98,15 @@ export function AgentPanelShell({ scope, children, preview, previewOpen }: {
   const close = () => patch({ open: false });
   const closeRef = useRef(close);
   closeRef.current = close;
+  const toggleSurface = (next: PanelSurface) => {
+    const file = useFilePreviewStore.getState();
+    // A preview drawn over the page would cover the surface just picked: put it away instead.
+    if (file.target && file.visible && file.drawer) {
+      file.toggle();
+      if (state.open && state.surface === next) return;
+    }
+    useAgentPanelStore.getState().toggle(scope!, next);
+  };
 
   // Mounting a Terminal spawns its shells and mounting the Browser loads its pages, so wait until
   // the surface is shown for this scope. It then stays mounted until the scope changes.
@@ -281,6 +293,7 @@ export function AgentPanelShell({ scope, children, preview, previewOpen }: {
     </section>
     </div>
     <FilePreviewRailWidth.Provider value={scope ? RAIL_WIDTH : 0}>{preview}</FilePreviewRailWidth.Provider>
-    {scope && <AgentPanelRail state={state} allowedSurfaces={scope.allowedSurfaces} pluginTabs={pluginTabs} onToggle={surface => useAgentPanelStore.getState().toggle(scope, surface)} />}
+    {scope && <AgentPanelRail state={state} allowedSurfaces={scope.allowedSurfaces} pluginTabs={pluginTabs} onToggle={toggleSurface}
+      preview={hasPreview ? { shown: previewShown, onToggle: () => useFilePreviewStore.getState().toggle() } : undefined} />}
   </div>;
 }
