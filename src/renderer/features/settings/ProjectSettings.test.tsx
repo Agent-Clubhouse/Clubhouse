@@ -577,7 +577,7 @@ describe('ProjectSettings', () => {
       resetStores();
       await renderSettled(<ProjectSettings />);
       expect(
-        await screen.findByText(/No launch wrapper configured/i),
+        await screen.findByText(/No launch wrapper\. A wrapper is a program/i),
       ).toBeInTheDocument();
     });
 

@@ -398,7 +398,7 @@ it('switches enabled provider tabs with arrow, Home and End keys', async () => {
   expect(codex).toHaveFocus();
   expect(codex).toHaveAttribute('aria-selected', 'true');
   expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-labelledby', codex.id);
-  expect(screen.getByText(/Provider-specific role breakdown is unavailable/)).toBeVisible();
+  expect(screen.getByText(/No role breakdown for this provider/)).toBeVisible();
   fireEvent.keyDown(codex, { key: 'Home' });
   expect(summary).toHaveFocus();
   fireEvent.keyDown(summary, { key: 'End' });
@@ -466,7 +466,7 @@ it('renders 15-day burn history chart and provider-scoped role breakdown on prov
   expect(screen.getByTestId('usage-burn-reserve-line')).toBeInTheDocument();
   expect(screen.getByTestId('usage-role-helper')).toHaveTextContent('2 turns, 80 input (70 cached), 4 output');
   expect(screen.queryByTestId('usage-role-dispatcher')).toBeNull();
-  expect(screen.queryByText(/Provider-specific role breakdown is unavailable/)).toBeNull();
+  expect(screen.queryByText(/No role breakdown for this provider/)).toBeNull();
 
   fireEvent.click(screen.getByRole('tab', { name: /GitHub Copilot/i }));
   expect(screen.getByTestId('usage-burn-chart-unavailable')).toBeVisible();

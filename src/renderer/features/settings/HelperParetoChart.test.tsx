@@ -465,7 +465,7 @@ describe('Benchmark landscape', () => {
     fireEvent.mouseEnter(plottedPoint(/^Claude Code Medium,/));
     expect(detail()).toHaveTextContent('Selected for Medium · In the CLI’s model list');
     fireEvent.mouseLeave(plottedPoint(/^Claude Code Medium,/));
-    expect(detail()).toHaveTextContent('Each mark is a model your difficulties use now');
+    expect(detail()).toHaveTextContent('Marks are the models your difficulties use');
 
     tune('Claude Code');
     const max = landscapePoint(/^Benchmark result: claude-opus-5.5, max effort/);

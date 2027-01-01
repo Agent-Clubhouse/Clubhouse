@@ -30,15 +30,15 @@ export const manifest: PluginManifest = {
       {
         key: 'bidirectional-wires',
         type: 'boolean',
-        label: 'Two-way connections',
-        description: 'Show every connection between two agents as two-way, even when only one direction is set up.',
+        label: 'Show connections as two-way',
+        description: 'Display only: one-way connections are drawn as two-way. Access does not change.',
         default: false,
       },
       {
         key: 'create-bidirectional-wires',
         type: 'boolean',
         label: 'Create two-way connections',
-        description: 'When you connect two agents, also make the connection back.',
+        description: 'Changes access: connecting two agents also connects them back.',
         default: true,
       },
     ],

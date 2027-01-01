@@ -201,7 +201,7 @@ export function PairingWizard({ onClose, repairTarget }: PairingWizardProps) {
                 <label htmlFor="annex-manual-endpoint" className={`block ${textRole.label}`}>Address and port</label>
                 <input id="annex-manual-endpoint" value={endpoint} onChange={(e) => setEndpoint(e.target.value)}
                   placeholder="127.0.0.1:7443" spellCheck={false} className={`${settingsInput} w-full font-mono`} />
-                <p className={textRole.help}>Include the main TLS port, not the identity-hint port. For a forward, use its local listening port.</p>
+                <p className={textRole.help}>Use the main TLS port, not the identity-hint port. When forwarding, use the local port.</p>
                 <label htmlFor="annex-manual-fingerprint" className={`block ${textRole.label}`}>Certificate fingerprint</label>
                 <input id="annex-manual-fingerprint" value={fingerprint} onChange={(e) => setFingerprint(e.target.value)}
                   spellCheck={false} className={`${settingsInput} w-full font-mono`} />

@@ -12,14 +12,14 @@ import { settingsHelp } from '../settings/SettingsLayout';
 import { CardNote, DetailsCard } from '../agents/details/DetailsCard';
 import { ActionCard } from './ActionCard';
 import { ActionForm } from './ActionForm';
-import { openActionsSettings, useActionNames, useActionsList } from './useActions';
+import { actionTitle, openActionsSettings, useActionNames, useActionsList } from './useActions';
 
 function ActionLine({ action, onOpen }: { action: ActionView; onOpen?: (id: string) => void }) {
   const { names } = useActionNames();
   return (
     <li className="py-2 border-t border-surface-0">
       <button type="button" className="w-full text-left cursor-pointer group" onClick={() => onOpen ? onOpen(action.id) : openActionsSettings({ cardId: action.id })} data-testid="agent-action-row">
-        <ActionLineContent name={action.name} enabled={action.enabled} description={describeAction(action, names)} lastRun={action.lastRun} />
+        <ActionLineContent name={actionTitle(action, names)} enabled={action.enabled} description={describeAction(action, names)} lastRun={action.lastRun} />
       </button>
     </li>
   );

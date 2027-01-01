@@ -67,7 +67,7 @@ export function RemoteAboutSettingsView(page: RemotePageProps) {
         <SettingsField label="Command line tool" help={remoteControlReason('app.about.cli-install', hostName)} disabled />
       </div>
 
-      <SettingsSection title="Host availability">
+      <SettingsSection title="Availability">
         <SettingsBlock>
           {connected ? (
             <SelectedAvailability

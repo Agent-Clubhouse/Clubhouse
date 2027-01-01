@@ -18,7 +18,7 @@ function IdleProjectsSetting() {
   return (
     <SettingsSelectField
       label="Idle projects"
-      help="Unpinned projects with no agent runs and no opened tabs for this long fold into one row at the bottom of the sidebar."
+      help="Unused, unpinned projects fold into one row at the bottom of the sidebar."
       aria-label="Idle after"
       data-testid="idle-days"
       value={idleDays}
@@ -40,8 +40,8 @@ function SidebarSortSetting({ kind }: { kind: 'project' | 'agent' }) {
     <SettingsSelectField
       label={kind === 'project' ? 'Project order' : 'Agent order'}
       help={kind === 'project'
-        ? 'Manual keeps the order you set by dragging or Move up and Move down. Most recent first puts the projects with the latest agent activity on top.'
-        : 'Manual keeps the order you set by dragging or Move up and Move down. Most recent first puts the agents that woke or worked last on top.'}
+        ? 'Manual is the order you set by dragging or with Move up and Move down. Most recent first puts the latest agent activity on top.'
+        : 'The same choice for agents within a project.'}
       aria-label={`Order ${noun}`}
       data-testid={`${kind}-sort`}
       value={sort}
@@ -249,16 +249,10 @@ export function DisplaySettingsView() {
 
   return (
     <SettingsPage title="Display & UI" description="App appearance and sidebar views.">
-      <SettingsSection title="Views">
-        <IdleProjectsSetting />
-        <SidebarSortSetting kind="project" />
-        <SidebarSortSetting kind="agent" />
-      </SettingsSection>
-
       <SettingsSection title="Color theme">
         <SettingsToggleField
           label="Theme gradients & fonts"
-          help="Let themes use their own font families and background gradients. Themes that don't define any look the same either way."
+          help="Use a theme's own fonts and background gradients, if it has them."
           testId="theme-gradients-row"
           checked={gradientsEnabled}
           busy={gradientsSaving}
@@ -275,6 +269,12 @@ export function DisplaySettingsView() {
             paired={paired} onPick={(id) => { void saveTheme(() => setTheme(id)); }}
             onChange={(change) => { void saveTheme(() => changeSelection(change)); }} />
         </SettingsBlock>
+      </SettingsSection>
+
+      <SettingsSection title="Views">
+        <IdleProjectsSetting />
+        <SidebarSortSetting kind="project" />
+        <SidebarSortSetting kind="agent" />
       </SettingsSection>
     </SettingsPage>
   );

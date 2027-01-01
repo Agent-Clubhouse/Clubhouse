@@ -28,35 +28,44 @@ export function SelectedAvailability({ target, name, onBusy = () => {} }: { targ
       setView(result.availability);
       setUnconfirmed(result.outcome === 'unconfirmed');
       if (result.outcome === 'unconfirmed') setMessage(result.reason === 'os-approval-required'
-        ? 'OS approval is required on ' + name + '. Login registration is not confirmed effective.'
-        : 'The change on ' + name + ' was not confirmed. Its observed OS state is shown; reload before another change.');
+        ? 'OS approval is required on ' + who + '. Start at login is not confirmed yet.'
+        : 'The change on ' + who + ' was not confirmed. The current state is shown; refresh before changing it again.');
     } catch {
       if (active.current && sequence.current === id) {
         setView(null); setUnconfirmed(true);
-        setMessage('The change on ' + name + ' was not confirmed. Nothing was resubmitted. Reload its state before another change.');
+        setMessage('The change on ' + who + ' was not confirmed. Nothing was resubmitted. Refresh before changing it again.');
       }
     } finally { if (active.current) { setBusy(false); onBusy(false); } }
   };
+  const who = target.kind === 'local' ? 'this computer' : name;
   const locked = busy || unconfirmed;
-  return <div data-testid="host-availability-settings">
-    <p>Changes apply to {name}. Keeping awake lasts only for this Clubhouse process; it does not wake a sleeping computer or guarantee network access.</p>
+  const issues = view ? [
+    view.keepAwake.requested && view.keepAwake.active === false && `Keeping ${who} awake is on, but not working right now.`,
+    view.startAtLogin.status === 'requires-approval' && `Approve Clubhouse in system settings on ${who} to start it at login.`,
+    view.startAtLogin.status === 'unsupported' && `Start at login isn't available on ${who}.`,
+  ].filter((issue): issue is string => !!issue) : [];
+  return <div data-testid="host-availability-settings" className="space-y-1">
     {message && <p role="alert">{message}</p>}
-    {!view && !message && <p role="status">Reading {name} availability…</p>}
+    {!view && !message && <p role="status">Checking {who}…</p>}
+    {view && (issues.length
+      ? issues.map(issue => <p key={issue} role="status" className="text-ctp-warning">{issue}</p>)
+      : <p role="status">{view.keepAwake.requested ? 'Staying awake while Clubhouse is open.' : 'Sleeps as usual.'}</p>)}
     {view && <>
-      <SettingsField label={'Keep ' + name + ' awake while Clubhouse is open'} help="Requests app-suspension prevention without keeping the display on. Resets when Clubhouse exits.">
-        <Toggle aria-label={'Keep ' + name + ' awake'} checked={view.keepAwake.requested} disabled={locked || !view.keepAwake.supported}
+      <SettingsField label={'Keep ' + who + ' awake while Clubhouse is open'} help="The display can still turn off. Resets when Clubhouse quits, and can’t wake a sleeping computer or guarantee network access.">
+        <Toggle aria-label={'Keep ' + who + ' awake'} checked={view.keepAwake.requested} disabled={locked || !view.keepAwake.supported}
           onChange={value => { void change('keepAwake', value); }} />
       </SettingsField>
-      <p>Awake request: {view.keepAwake.requested ? 'on' : 'off'}. Active app blocker: {view.keepAwake.active === null ? 'unknown' : view.keepAwake.active ? 'yes' : 'no'}.</p>
-      <SettingsField label={'Start Clubhouse at login on ' + name}>
-        <Toggle aria-label={'Start Clubhouse at login on ' + name} checked={view.startAtLogin.openAtLogin === true}
+      <SettingsField label={'Start Clubhouse at login on ' + who}>
+        <Toggle aria-label={'Start Clubhouse at login on ' + who} checked={view.startAtLogin.openAtLogin === true}
           disabled={locked || !view.startAtLogin.supported || view.startAtLogin.openAtLogin === null}
           onChange={value => { void change('startAtLogin', value); }} />
       </SettingsField>
-      <p>Login registration: {view.startAtLogin.openAtLogin === null ? 'unknown' : view.startAtLogin.openAtLogin ? 'on' : 'off'}. OS launch state: {view.startAtLogin.status}.</p>
-      {view.startAtLogin.status === 'unsupported' && <p>Login registration is unavailable through this OS API on {name}.</p>}
-      {view.startAtLogin.status === 'requires-approval' && <p>The OS on {name} still requires its own approval.</p>}
+      <details>
+        <summary>Diagnostics</summary>
+        <p>Awake request: {view.keepAwake.requested ? 'on' : 'off'}. Active app blocker: {view.keepAwake.active === null ? 'unknown' : view.keepAwake.active ? 'yes' : 'no'}.</p>
+        <p>Login registration: {view.startAtLogin.openAtLogin === null ? 'unknown' : view.startAtLogin.openAtLogin ? 'on' : 'off'}. OS launch state: {view.startAtLogin.status}.</p>
+      </details>
     </>}
-    <Button disabled={busy} onClick={() => reload(n => n + 1)}>Reload {name} availability</Button>
+    <Button disabled={busy} onClick={() => reload(n => n + 1)}>Refresh status</Button>
   </div>;
 }

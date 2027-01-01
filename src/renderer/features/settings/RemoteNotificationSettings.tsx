@@ -13,7 +13,7 @@ export function RemoteNotificationSettings({ host, name }: { host: string; name:
     () => answerOf(window.clubhouse.annexClient.getNotificationSettings(host), isRemoteNotificationSnapshot),
     `Could not read notification preferences on ${name}. It may be offline or need a newer Clubhouse.`);
   return <SettingsSection title={`Notification preferences on ${name}`}>
-    <p className={textRole.caption}>Read-only preferences from this computer’s saved settings file. These values do not verify its running settings cache, OS notification permission or sound playback.</p>
+    <p className={textRole.caption}>Read-only: this computer’s saved preferences. OS notification permission and sound playback aren’t checked.</p>
     {!value && !error && <p role="status">Reading notification preferences on {name}…</p>}
     {error && <p role="status">{error}</p>}
     {value?.state === 'unavailable' && <p role="status">Notification preferences on {name} are unavailable ({value.reason}). No On or Off values could be verified.</p>}

@@ -49,7 +49,7 @@ describe('OrchestratorSettingsView', () => {
     it('renders the Agents & CLIs heading', async () => {
       await renderSettled(<OrchestratorSettingsView />);
       expect(screen.getByText('Agents & CLIs')).toBeInTheDocument();
-      expect(screen.getByText('Configure CLIs and agent behavior.')).toBeInTheDocument();
+      expect(screen.getByText('CLIs and agent defaults.')).toBeInTheDocument();
     });
 
     it('renders Default quick agent mode dropdown', async () => {
@@ -543,7 +543,6 @@ describe('OrchestratorSettingsView', () => {
       await renderSettled(<OrchestratorSettingsView />);
       const row = await screen.findByTestId('runtime-mode-claude-code');
       expect(within(row).getByText('View')).toBeInTheDocument();
-      expect(within(row).getByText(/Chat or Terminal for this CLI's agents\./)).toBeInTheDocument();
       expect(within(row).getByRole('radio', { name: 'Chat' })).toHaveAttribute('aria-checked', 'true');
       expect(within(row).getByRole('radio', { name: 'Terminal' })).toHaveAttribute('aria-checked', 'false');
       // The hook server toggle is still there alongside it.
@@ -692,7 +691,7 @@ describe('OrchestratorSettingsView', () => {
 
     it('renders project-level description', async () => {
       await renderSettled(<OrchestratorSettingsView projectId="proj-1" />);
-      expect(screen.getByText('Configure the CLI and agent behavior for this project.')).toBeInTheDocument();
+      expect(screen.getByText('CLI and agent defaults for this project.')).toBeInTheDocument();
     });
 
     it('renders Quick Agent Mode dropdown', async () => {

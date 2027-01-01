@@ -32,8 +32,8 @@ function TimeWindowRuleRow({ rule, now, fallback, editable, busy, onEdit, onDele
   const priority = helperAutoRulePriority(rule);
   return (
     <li className={`mt-2 ${textRole.label}`} data-testid={`helper-auto-rule-${rule.id}`}>
-      <div className="flex items-center gap-2">
-        <span>{providerName(rule.provider)}</span>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={textRole.emphasis}>{providerName(rule.provider)}</span>
         <span className={textRole.help} data-testid={`helper-auto-rule-${rule.id}-kind`}>{RULE_KIND}</span>
         <span>{status}</span>
         {priority !== DEFAULT_HELPER_AUTO_RULE_PRIORITY && <span className={textRole.help} data-testid={`helper-auto-rule-${rule.id}-priority`}>Priority {priority}</span>}
@@ -41,8 +41,12 @@ function TimeWindowRuleRow({ rule, now, fallback, editable, busy, onEdit, onDele
         <Button kind="quiet" disabled={busy || !editable} onClick={() => onDelete(rule.id)} aria-label={`Delete rule ${rule.id}`}>Delete</Button>
       </div>
       <p className={settingsHelp}>{displayWindow(rule)}</p>
-      <p className={settingsHelp}>UTC window {new Date(rule.startMs).toISOString()} to {new Date(rule.endMs).toISOString()} (end exclusive).</p>
       {fallback > 0 && <p className={settingsHelp}>Fallback {fallback}: used when the active rules ahead of it have no eligible provider.</p>}
+      <details className={settingsHelp}>
+        <summary>Details</summary>
+        <p className="break-all">Rule ID {rule.id}</p>
+        <p className="break-all">UTC window {new Date(rule.startMs).toISOString()} to {new Date(rule.endMs).toISOString()} (end exclusive).</p>
+      </details>
     </li>
   );
 }
@@ -93,7 +97,7 @@ function TimeWindowRuleForm({ editing, now, editable, busy, onSave, onCancel }: 
       <label className={settingsHelp}>Start (UTC, inclusive)<input className={settingsInput} aria-label="Rule start UTC" type="datetime-local" step="0.001" required disabled={busy} value={start} onChange={(e) => setStart(e.target.value)} /></label>
       <label className={settingsHelp}>End (UTC, exclusive)<input className={settingsInput} aria-label="Rule end UTC" type="datetime-local" step="0.001" required disabled={busy} value={end} onChange={(e) => setEnd(e.target.value)} /></label>
       <label className={settingsHelp}>Display zone<input className={settingsInput} aria-label="Rule display zone" required disabled={busy} value={zone} onChange={(e) => setZone(e.target.value)} /></label>
-      <p className={settingsHelp}>Display zone changes formatting only and keeps the saved UTC instants and creation order.</p>
+      <p className={settingsHelp}>Display zone only changes how times are shown.</p>
       <label className={settingsHelp}>Priority<input className={settingsInput} aria-label="Rule priority" type="number" min={HELPER_AUTO_RULE_PRIORITY_MIN} max={HELPER_AUTO_RULE_PRIORITY_MAX} step={1} required disabled={busy} value={priority} onChange={(e) => setPriority(e.target.value)} /></label>
       <p className={settingsHelp}>When active rules overlap, the higher priority is tried first. At the same priority the shorter window comes first, then the newest rule. If a rule&apos;s provider is not eligible, the next active rule is tried.</p>
       {error && <p className={textRole.error} role="alert">{error}</p>}
@@ -131,10 +135,10 @@ export function HelperAutoRules({ rules, editable, busy, serverTime, onSave }: {
         <span>Routing rules</span>
         <Button kind="quiet" disabled={busy || !editable} onClick={() => setEditing('new')}>Add rule</Button>
       </div>
-      <p className={settingsHelp}>Rules guide new Auto helpers when eligible without overriding explicit provider or model choices.</p>
+      <p className={settingsHelp}>Steers new Auto helpers. A provider or model you choose yourself still wins.</p>
       <p className={settingsHelp} data-testid="helper-auto-rules-why">
-        {!winner ? 'No active rule, so Smart routing uses its usual selection.'
-          : `Active rule ${winner.id} prefers ${providerName(winner.provider)} when eligible.${order.length > 1 ? ' If it is not, the next active rule is tried in order.' : ''}`}
+        {!winner ? 'No active rule. Smart routing picks as usual.'
+          : `${providerName(winner.provider)} is preferred now, when eligible.${order.length > 1 ? ' If it is not, the next active rule is tried.' : ''}`}
       </p>
       <ul>
         {rules.map((rule) => (

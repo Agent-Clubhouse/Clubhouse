@@ -29,7 +29,7 @@ describe('Voice for a paired computer (#5643)', () => {
     getAppSettings.mockResolvedValue(settings(VOICE_ROWS));
     patchAppSettings.mockResolvedValue(settings([setting('experimental.voiceDispatcher', { stored: false, source: 'saved' }), VOICE_ROWS[1]]));
     render(<RemoteVoiceSettingsSection fingerprint="fp" hostName="Studio" connected generation={0} />);
-    const voice = await screen.findByRole('switch', { name: 'Voice' });
+    const voice = await screen.findByRole('switch', { name: 'Enable voice' });
     expect(voice).toHaveAttribute('aria-checked', 'true');
     const remote = screen.getByRole('switch', { name: 'Allow calls from paired devices' });
     expect(remote).toHaveAttribute('aria-checked', 'false');

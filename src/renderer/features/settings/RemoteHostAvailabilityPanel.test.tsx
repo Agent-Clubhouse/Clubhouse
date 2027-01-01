@@ -24,7 +24,7 @@ it('reads and writes only the given remote target', async () => {
 });
 it('reads this computer as the local target', async () => {
   render(<SelectedAvailability target={local} name="This computer" />);
-  await screen.findByRole('switch', { name: 'Keep This computer awake' });
+  await screen.findByRole('switch', { name: 'Keep this computer awake' });
   expect(read).toHaveBeenCalledExactlyOnceWith({ kind: 'local' });
 });
 it('shows a failed remote read without substituting another computer or writing', async () => {
@@ -61,7 +61,7 @@ it('does not replay an unconfirmed write and requires an explicit fresh read', a
   await screen.findByText(/Nothing was resubmitted/);
   expect(screen.queryByRole('switch')).not.toBeInTheDocument();
   expect(change).toHaveBeenCalledTimes(1);
-  fireEvent.click(screen.getByRole('button', { name: 'Reload Studio availability' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
   await screen.findByRole('switch', { name: 'Keep Studio awake' }); expect(change).toHaveBeenCalledTimes(1);
 });
 it('shows OS approval separately and cannot report a registration as effective success', async () => {

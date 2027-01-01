@@ -40,7 +40,7 @@ function Sparkline({ name, windowName, samples, end }: { name: string; windowNam
           : <circle key={i} cx={x(line[0].at)} cy={y(line[0].usedPercent)} r={1.75} fill="currentColor" />)}
         <circle cx={x(latest.at)} cy={y(latest.usedPercent)} r={2.5} fill="currentColor" />
       </svg>
-      <div className={`${settingsHelp} mt-1`}>{windowName} · latest {now}% · peak {peak}%</div>
+      <div className={`${textRole.caption} mt-1`}>{windowName} · latest {now}% · peak {peak}%</div>
     </>
   );
 }

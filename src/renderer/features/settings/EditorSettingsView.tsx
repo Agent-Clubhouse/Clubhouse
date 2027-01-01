@@ -1,5 +1,4 @@
 import { textRole } from '../../components/typography';
-import { ArtifactStorageSection } from './ArtifactStorageSection';
 import { HtmlPreviewPermissions } from './HtmlPreviewPermissions';
 import { useEffect } from 'react';
 import { useEditorSettingsStore } from '../../stores/editorSettingsStore';
@@ -35,7 +34,7 @@ export function EditorSettingsView() {
   };
 
   return (
-    <SettingsPage title="External editor" description="The editor that opens files from canvas views.">
+    <SettingsPage title="External editor" description="Opens files from canvas views.">
       <SettingsSection title="Editor">
         <SettingsBlock>
           <div className="grid grid-cols-2 gap-2">
@@ -66,7 +65,7 @@ export function EditorSettingsView() {
       <SettingsSection title="Custom command">
         <SettingsField
           label="Command"
-          help="Any shell command. Clubhouse adds the file path as the last argument."
+          help="Any shell command. The file path is added at the end."
           htmlFor="editor-custom-command"
         >
           <input
@@ -91,7 +90,6 @@ export function EditorSettingsView() {
         </SettingsField>
       </SettingsSection>
       <HtmlPreviewPermissions />
-      <ArtifactStorageSection />
     </SettingsPage>
   );
 }

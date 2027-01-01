@@ -117,7 +117,7 @@ test('Settings > Dispatcher: identity, behavior, connected agents, and Forget ev
   // Voice shows whenever the Dispatcher is on. Since v1.0 an unset voice flag means on,
   // so with no OPENAI_API_KEY the section says the key is missing.
   await expect(page.getByRole('heading', { level: 3 })).toHaveText(['Identity', 'Voice', 'Behavior', 'Connected agents', 'Scribe', 'Remote servers', 'Reset']);
-  const voiceSwitch = page.getByRole('switch', { name: 'Voice', exact: true });
+  const voiceSwitch = page.getByRole('switch', { name: 'Enable voice', exact: true });
   await expect(voiceSwitch).toBeChecked();
   await expect(page.locator('[data-testid="voice-unavailable"]')).toHaveAttribute('data-reason', 'no_key');
   // Turning Voice off saves voiceDispatcher false; the section keeps only its intro and switch.

@@ -1146,6 +1146,7 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       ['managed-switch', 'remote-managed-switch-settings'],
       ['managed-blocks', 'remote-managed-block-settings'],
       ['editor', 'remote-editor-settings'],
+      ['artifact-storage', 'remote-artifact-storage-settings'],
       ['keyboard-shortcuts', 'remote-keyboard-shortcuts-settings'],
       ['usage', 'remote-usage-settings'],
       ['feedback', 'remote-feedback-settings'],
@@ -1347,7 +1348,7 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     useSettingsHostStore.setState({ hostId: 'mini' });
     const remoteView = render(<MainContentView />);
     expect(await screen.findByTestId('repository-imports-settings')).toBeInTheDocument();
-    fireEvent.click(await screen.findByRole('button', { name: 'Open existing project' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open project' }));
 
     const expectedRemoteProjectId = namespacedProjectId('mini', 'proj-1');
     expect(useUIStore.getState().explorerTab).toBe('agents');
@@ -1366,7 +1367,7 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     useSettingsHostStore.setState({ hostId: null });
     const localView = render(<MainContentView />);
     expect(await screen.findByTestId('repository-imports-settings')).toBeInTheDocument();
-    fireEvent.click(await screen.findByRole('button', { name: 'Open existing project' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open project' }));
 
     expect(useUIStore.getState().explorerTab).toBe('agents');
     expect(useUIStore.getState().activeHostId).toBeNull();
