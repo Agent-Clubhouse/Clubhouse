@@ -319,9 +319,7 @@ export default tseslint.config(
       'src/renderer/features/settings/**/*.{ts,tsx}',
       'src/main/chat/**/*.ts',
       'src/main/ipc/**/*.ts',
-      'src/main/orchestrators/*.ts',
-      'src/main/orchestrators/adapters/*.ts',
-      'src/main/orchestrators/antigravity/**/*.ts',
+      'src/main/orchestrators/**/*.ts',
       'src/main/services/actions/**/*.ts',
       'src/main/services/agent-runtime/**/*.ts',
       'src/main/services/asset-catalog/**/*.ts',
@@ -339,8 +337,10 @@ export default tseslint.config(
       // Top-level main files only (single `*`): not src/main/telemetry or the rest of src/main/services.
       'src/main/*.ts',
       'src/preload/**/*.ts',
+      'src/shared/**/*.ts',
     ],
-    ignores: ['**/*.test.ts', '**/*.test.tsx'],
+    // src/shared/telemetry is the pipeline itself, like src/main/telemetry.
+    ignores: ['**/*.test.ts', '**/*.test.tsx', 'src/shared/telemetry/**'],
     plugins: { 'clubhouse-telemetry': clubhouseTelemetryPlugin },
     rules: { 'clubhouse-telemetry/catch-must-report': 'error' },
   },

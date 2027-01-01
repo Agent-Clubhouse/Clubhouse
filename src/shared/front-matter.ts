@@ -44,6 +44,7 @@ function frontMatterEntries(raw: string): Array<[string, unknown]> | null {
     try {
       value = JSON.parse(rawValue);
     } catch {
+      // telemetry-exempt: pure parser fallback for an expected input shape.
       // Tolerate unquoted scalar strings.
       value = rawValue;
     }
