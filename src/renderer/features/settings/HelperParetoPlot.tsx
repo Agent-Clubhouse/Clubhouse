@@ -107,14 +107,15 @@ function distanceToLine(point: Mark, a: Mark, b: Mark): number {
 
 /**
  * Places for a `w` by `h` label around a mark: square on above, below and beside
- * it, then ever further out. Near either end of a `width` plot, above and below
- * also slide inward to fit, before beside, where the mark's own line often runs.
+ * it, then ever further out. Near the right edge of a `width` plot, above and
+ * below also slide left to fit, before beside, where the line to the mark runs.
+ * At the y axis a label reads better beside its mark, under a rising line.
  */
 function candidates(x: number, y: number, w: number, h: number, reach: number, width: number): Array<{ box: Box; squareOn: boolean }> {
   const at = (left: number, top: number) => ({ left, top, right: left + w, bottom: top + h });
   // 12 clears the ring a selected or dominated mark draws around itself.
   const centred = x - w / 2;
-  const fitted = clamp(centred, LEFT + 2, width - 2 - w);
+  const fitted = Math.min(centred, width - 2 - w);
   const square = [...new Set([centred, fitted])].flatMap((left) => [at(left, y - 12 - h), at(left, y + 12)]);
   square.push(at(x + 12, y - h / 2), at(x - 12 - w, y - h / 2));
   const further: Array<{ box: Box; cost: number }> = [];

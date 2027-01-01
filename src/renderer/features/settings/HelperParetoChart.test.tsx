@@ -688,6 +688,17 @@ describe('The label of a mark at the right edge', () => {
   });
 });
 
+describe('The label of a mark on the y axis', () => {
+  it('stays beside the mark rather than sliding over its rising line', () => {
+    render(<Chart providers={[[codex, provider({ minimum: preset('gpt-6-luna', 'low'), easy: preset(gpt, 'low') })]]}
+      catalog={catalog(run(codex, 'gpt-6-luna', 0.02, 4, { effort: 'low' }), run(codex, gpt, 0.35, 26, { effort: 'low' }))} />);
+    const [x, y] = plottedPoint(/^Codex Minimum,/).getAttribute('transform')!.match(/[\d.]+/g)!.map(Number);
+    const label = screen.getAllByTestId('helper-pareto-label').find((text) => text.textContent === 'gpt-6-luna low')!;
+    expect(Number(label.getAttribute('x')) - ('gpt-6-luna low'.length * 6 + 4) / 2).toBeCloseTo(x + 12);
+    expect(Number(label.getAttribute('y')) - 10 + 6.5).toBeCloseTo(y);
+  });
+});
+
 describe('Difficulty labels while tuning in a narrow plot', () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
