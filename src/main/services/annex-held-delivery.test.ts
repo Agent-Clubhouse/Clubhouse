@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const disk = vi.hoisted(() => ({ base: '' }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => disk.base } }));
 import { createAnnexDeliveryStore, deliveryHash, agentCallPayloadHash, type ReceiverDelivery, type DurableAgentCall } from './annex-delivery-store';
-import { HeldAgentDeliveryQueue, HELD_MESSAGE_PER_AGENT, HELD_MESSAGE_PER_HOST, HELD_MESSAGE_TTL_MS, type HeldMessageHooks } from './annex-held-delivery';
+import { HeldAgentDeliveryQueue, HeldMessageCapacityError, HELD_MESSAGE_PER_AGENT, HELD_MESSAGE_PER_HOST, HELD_MESSAGE_TTL_MS, type HeldMessageHooks } from './annex-held-delivery';
 
 const machine = Array(16).fill('ab').join(':');
 let now: number, live: boolean, ready: boolean, source: 'allow' | 'refused' | 'unavailable';
@@ -160,7 +160,8 @@ describe('receiver-owned held messages', () => {
   it('serializes concurrent admissions at the per-recipient cap without dropping older messages', async () => {
     const outcomes = await Promise.allSettled(Array.from({ length: 21 }, (_, i) => enqueue(`m${i}`)));
     expect(outcomes.filter(result => result.status === 'fulfilled')).toHaveLength(20);
-    expect(outcomes[20]).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: 'held_message_capacity' }) });
+    expect(outcomes[20]).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ code: 'held_message_capacity', message: 'held_message_capacity' }) });
+    expect((outcomes[20] as PromiseRejectedResult).reason).toBeInstanceOf(HeldMessageCapacityError);
     expect(store.get().inbox.map(record => record.heldMessage?.body.callId)).toEqual(Array.from({ length: 20 }, (_, i) => `m${i}`));
   }, 30_000);
 
@@ -172,6 +173,7 @@ describe('receiver-owned held messages', () => {
     queue = new HeldAgentDeliveryQueue(store, hooks, () => now, perHost);
     for (let i = 0; i < perHost; i++) await enqueue(`m${i}`, `recipient${i}`);
     await expect(enqueue('over', 'another')).rejects.toThrow('held_message_capacity');
+    await expect(enqueue('over', 'another')).rejects.toBeInstanceOf(HeldMessageCapacityError);
     expect(store.get().inbox).toHaveLength(perHost);
   }, 30_000);
 

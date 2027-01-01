@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { AnnexPeer } from '../../shared/types';
+import { ControlRevokedError } from './annex-control-revoked';
 import { freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
 import * as peers from './annex-peers';
 import * as settings from './annex-settings';
@@ -60,6 +61,7 @@ describe('authority across control awaits', () => {
     expect(sockets.deviceStillAllowed(device)).toBe(true);
     peer = freshSavedPairing(peer);
     expect(fence).toThrow('authorization_revoked');
+    expect(fence).toThrow(ControlRevokedError);
     expect(sockets.deviceStillAllowed(device)).toBe(false);
   });
 

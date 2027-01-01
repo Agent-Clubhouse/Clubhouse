@@ -6,6 +6,7 @@ import * as os from 'os';
 import { syncBuiltinESMExports } from 'module';
 import { ASSET_CATALOG_VERSION } from '../../../shared/asset-catalog-types';
 import { CATALOG_DISPLAY_MAX_BYTES, CATALOG_DISPLAY_MAX_HEADS, openCatalogMetadataForDisplay } from './display-metadata';
+import { DisplayReadError } from '../display-read-error';
 let root: string;
 const entry = (id: string, name = id) => ({ id, kind: 'block', name, source: { kind: 'user' }, owner: { kind: 'library' }, createdAt: '2026-11-19', headRevision: 1, revisions: [{ revision: 1, savedAt: '2026-11-19', contentHash: 'a'.repeat(64), projection: { kind: 'block', bytes: 10 } }] });
 const put = (assets: Record<string, unknown>, extra: Record<string, unknown> = {}) => fs.writeFileSync(path.join(root, 'catalog.json'), JSON.stringify({ version: ASSET_CATALOG_VERSION, assets, compositions: {}, runs: {}, ...extra }));
@@ -40,6 +41,8 @@ it('admits at most100 head requests and keeps returned metadata detached', async
   const initial = await reader.head('first'); initial!.name = 'caller mutation';
   for (let index = 1; index < CATALOG_DISPLAY_MAX_HEADS; index++) expect((await reader.head('first'))?.name).toBe('first');
   await expect(reader.head('first')).rejects.toThrow('part limit'); expect(reader.receipt.current()).toBe(true);
+  const refusal = await reader.head('first').then(() => undefined, (error: unknown) => error);
+  expect(refusal).toBeInstanceOf(DisplayReadError); expect(refusal).toMatchObject({ reason: 'limit' });
 });
 it('binds exact selected metadata and verified missing identities while ignoring unrelated changes', async () => {
   put({ first: entry('first') }); const reader = await openCatalogMetadataForDisplay(root); await reader.head('first'); expect(await reader.head('missing')).toBeNull(); expect(reader.receipt.current()).toBe(true);

@@ -2,6 +2,7 @@
 import * as path from 'path';
 import { createHash } from 'crypto';
 import { ASSET_CATALOG_VERSION } from '../../../shared/asset-catalog-types';
+import { DisplayReadError } from '../display-read-error';
 import type { DisplayReceipt } from '../display-settings';
 import { peekMetadataFileForDisplay, peekMetadataFileForDisplaySync, type PeekedSettings } from '../settings-store';
 import { isAssetId } from './validation';
@@ -51,7 +52,7 @@ function headReader(index: Assets, observations: Map<string, string>) {
   let calls = 0;
   const admitted = new Map<string, { head: DisplayPartHead | null; stamp: string }>();
   return async (id: string): Promise<DisplayPartHead | null> => {
-    if (++calls > CATALOG_DISPLAY_MAX_HEADS) throw new Error('Managed display setup exceeds the part limit.');
+    if (++calls > CATALOG_DISPLAY_MAX_HEADS) throw new DisplayReadError('limit', 'Managed display setup exceeds the part limit.');
     let result = admitted.get(id);
     if (!result) { result = selected(index, id); admitted.set(id, result); }
     observations.set(id, result.stamp); return result.head ? { ...result.head } : null;
