@@ -48,7 +48,7 @@ it('evicts the oldest record before admitting the 1001st reference', async () =>
   expect(await fsp.readdir(indexDir())).toHaveLength(SENT_FILE_REFERENCE_MAX);
   await expect(fsp.stat(referenceFile(1))).rejects.toMatchObject({ code: 'ENOENT' });
   expect(await fsp.readFile(referenceFile(2), 'utf8')).toBe('private metadata');
-}, 20_000);
+}, 20_000); // writes 1,000 real reference files to disk, then the capture lists them and evicts the oldest
 
 it('tolerates metadata-only changes and legacy ctime, but refuses a same-bytes replacement inode', async () => {
   const file = path.join(state.root, 'file.txt'); await fsp.writeFile(file, 'same bytes');

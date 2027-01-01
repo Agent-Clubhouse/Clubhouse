@@ -52,5 +52,5 @@ describe.skipIf(process.env.CLUBHOUSE_CHECK_COPILOT_SDK_CHUNK !== '1')('Copilot 
     const { report, failures } = await checkCopilotSdkChunk();
     expect(failures).toEqual([]);
     expect(report.sdkBytes).toBeLessThanOrEqual(LIMIT_BYTES);
-  }, 300_000);
+  }, 300_000); // checkCopilotSdkChunk may build the main webpack bundle first (~30-60 s) before checking and running the SDK chunk
 });
