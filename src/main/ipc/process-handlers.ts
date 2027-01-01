@@ -121,6 +121,7 @@ export function registerProcessHandlers(): void {
     try {
       launch = resolveProcessLaunch(command, args, env, cwd, { allowBatch: false });
     } catch (error) {
+      // telemetry-exempt: a command that can't be launched is returned to the plugin as a failed run
       return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: 1 };
     }
 
@@ -144,7 +145,7 @@ export function registerProcessHandlers(): void {
           if (settled) return;
           settled = true;
           if (onSenderDestroyed) {
-            try { event.sender.off('destroyed', onSenderDestroyed); } catch { /* sender already destroyed */ }
+            try { event.sender.off('destroyed', onSenderDestroyed); } catch { /* telemetry-exempt: sender already destroyed */ }
           }
           trackExit(pluginId);
           if (error && (error as any).killed) {

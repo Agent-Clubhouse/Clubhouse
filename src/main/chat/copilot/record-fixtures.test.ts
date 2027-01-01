@@ -11,7 +11,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ChatEventDraft } from '../../../shared/chat/events';
 import type { ChatDriverSession, ChatDriverStartOptions } from '../../../shared/chat/runtime';
 import { COPILOT_OPTION_ALLOW, COPILOT_OPTION_DENY } from './normalizer';
@@ -75,13 +75,10 @@ const RUN_TOOL = { name: 'bash', args: { command: 'echo hi', description: 'say h
 function watch(session: ChatDriverSession) {
   const drafts: ChatEventDraft[] = [];
   void (async () => { for await (const d of session.events) drafts.push(d); })();
-  const until = async (fn: () => boolean): Promise<void> => {
-    const deadline = Date.now() + 45_000;
-    while (!fn()) {
-      if (Date.now() > deadline) throw new Error(`Timed out. Saw: ${drafts.map((d) => d.type).join(' ')}`);
-      await new Promise((r) => setTimeout(r, 20));
-    }
-  };
+  // Polls the observed drafts (or the fake model) with real timers: a real CLI is on the other end.
+  const until = (fn: () => boolean): Promise<void> => vi.waitFor(() => {
+    if (!fn()) throw new Error(`Timed out. Saw: ${drafts.map((d) => d.type).join(' ')}`);
+  }, { timeout: 45_000, interval: 20 });
   const of = <K extends ChatEventDraft['type']>(type: K) => drafts.filter((d) => d.type === type) as Array<Extract<ChatEventDraft, { type: K }>>;
   return { of, until, turns: (n: number) => until(() => of('turn_ended').length >= n) };
 }
@@ -250,6 +247,9 @@ describe.skipIf(!enabled)('record the copilot-sdk fixtures', () => {
       await say(s, 'FIRST');
       await w.until(() => model.holding());
       await s.send([{ type: 'text', text: 'QUEUED-TEXT' }], 'queued');
+      // Kept real (#4529): the awaited send is the CLI's ack, and nothing else is
+      // observable before release (its user.message only comes after the first
+      // turn ends). A short grace for the real CLI to settle the enqueue.
       await new Promise((r) => setTimeout(r, 200));
       model.release();
       await w.turns(2);
@@ -300,6 +300,9 @@ describe.skipIf(!enabled)('record the copilot-sdk fixtures', () => {
   }
 
   async function askThroughServer(s: ChatDriverSession, w: ReturnType<typeof watch>): Promise<void> {
+    // Kept real (#4529): a grace for the real CLI to start the stdio MCP server.
+    // Its session.mcp_servers_loaded (the driver's session_info) arrives only
+    // with a send, so there is no event to wait for before the first one.
     await new Promise((r) => setTimeout(r, 1_500));
     model.script({ text: 'ready' });
     await say(s, 'hi');
