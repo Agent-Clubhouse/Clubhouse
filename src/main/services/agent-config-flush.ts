@@ -11,8 +11,8 @@ import { configWatchers, ensureConfigWatcher, isOwnAgentsText, refreshAgentsFile
 import { assertAgentMutationAuthority, currentCreationGit, ensureCreationDirectory } from './agent-git';
 import { clubhouseDir } from './agent-worktree-plan';
 import {
-  AgentConfigBackupGuardError, agentsBackupPath, agentsConfigPath, agentsFileText, hashAgentsFile, ImportedBackupGuardError, isAgentRecord,
-  mergeExternalAgents, readConfigFileIfPresent, readTextFile,
+  AgentConfigBackupGuardError, agentsBackupPath, agentsConfigPath, agentsFileText, deduplicateAgents, hashAgentsFile, ImportedBackupGuardError,
+  isAgentRecord, mergeExternalAgents, readConfigFileIfPresent, readTextFile,
 } from './agents-file';
 import { pathExists } from './fs-utils';
 import { logFailure } from './log-failure';
@@ -182,6 +182,15 @@ export async function flushEntry(
   }
 }
 
+/** A held repair left the file as it was: take its records as the load did, the first of each ID, under its new ID. */
+function asLoaded(rows: DurableAgentConfig[], held: CacheEntry['heldRepair']): DurableAgentConfig[] {
+  if (!held) return rows;
+  return deduplicateAgents(rows).agents.map((row) => {
+    const id = held.renamed?.get(row.id);
+    return id ? { ...row, id } : row;
+  });
+}
+
 function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEntry['pendingFlush']> {
   const creationScope = currentCreationGit();
   let primaryCommitted = false;
@@ -221,6 +230,8 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
     } : undefined;
     if (precondition) { await precondition.prepare(); precondition.check(); }
     const saved = entry.diskSnapshot;
+    const held = entry.heldRepair;
+    const baseline = () => asLoaded(baselineOf({ diskSnapshot: saved }), held);
     let merged: DurableAgentConfig[] | null = null;
     let externalAgents: DurableAgentConfig[] | null = null;
     const currentRaw = await readConfigFileIfPresent(agentsConfigPath(projectPath));
@@ -239,15 +250,16 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
         appLog('core:agent-config', 'warn', 'Detected external agents.json change; merging instead of overwriting it', {
           meta: { projectPath },
         });
-        externalAgents = currentAgents;
-        merged = mergeExternalAgents(baselineOf({ diskSnapshot: saved }), JSON.parse(snapshotText) as DurableAgentConfig[], currentAgents);
+        externalAgents = asLoaded(currentAgents, held);
+        merged = mergeExternalAgents(baseline(), JSON.parse(snapshotText) as DurableAgentConfig[], externalAgents);
       }
     }
     const written = merged ? JSON.stringify(merged) : snapshotText;
     let backupFailure: AgentConfigBackupGuardError | undefined;
     try {
-      await writeAgentsToDisk(projectPath, merged ?? rows, { precondition, snapshot: written, ...(!merged && { text: fileText }), committed: () => {
+      await writeAgentsToDisk(projectPath, merged ?? rows, { precondition, snapshot: written, ...(!merged && { text: fileText }), skipBackup: entry.heldRepair?.skipBackup, committed: () => {
         primaryCommitted = true;
+        delete entry.heldRepair;
         for (const row of guards) for (const writer of row.fields.values()) { writer.committed = true; writer.retired = false; }
       } });
     } catch (error) {
@@ -272,7 +284,7 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
     } else if (externalAgents) {
       // A newer mutation landed mid-write. Fold the external edits we just
       // merged into it and stay dirty so the barrier writes the newer state.
-      entry.agents = mergeExternalAgents(baselineOf({ diskSnapshot: saved }), entry.agents, externalAgents);
+      entry.agents = mergeExternalAgents(baseline(), entry.agents, externalAgents);
       entry.agentsById = buildAgentsById(entry.agents);
     }
     if (backupFailure) throw backupFailure;

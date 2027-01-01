@@ -19,6 +19,7 @@ import {
 } from '../../delete-review-guard';
 import { RemoteManagementAuthorityError, withRemoteManagementAuthority } from '../../remote-management-authority';
 import { QuickAgentInWorktreeError } from '../../agent-delete';
+import { isDeleteRunning } from '../../delete-in-progress';
 import { registerDeleteAgentsTool } from './delete-agents';
 
 interface MockProject {
@@ -636,6 +637,21 @@ describe('delete_agents approved execution, live guards, and receipt aggregation
     expect(env.deleteAgent).toHaveBeenNthCalledWith(2, '/repo', 'a2', {
       mode: 'unregister', helpers: 'keep', checkWorktree: true, forceWorktree: false, forceHelpers: false,
     });
+  });
+
+  it('Given an approved batch, When it runs, Then its own rechecks count as a delete under way (#6823)', async () => {
+    env.durableByProject.set('/repo', [makeAgent({ id: 'a1', name: 'A1' })]);
+    const args = { items: [makeItem({ agent: 'a1' })] };
+    const reviewRes = await callDeleteAgents(args);
+    approvePending(reviewRes.body.requestId as string);
+    const seen: boolean[] = [];
+    env.listHelpersEverywhere.mockImplementation(async () => { seen.push(isDeleteRunning()); return []; });
+
+    await callDeleteAgents(args);
+
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every(Boolean)).toBe(true);
+    expect(isDeleteRunning()).toBe(false);
   });
 
   it('refuses a snapshot row marked refused even if row.target is still present', async () => {

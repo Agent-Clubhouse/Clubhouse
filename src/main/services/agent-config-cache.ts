@@ -44,6 +44,10 @@ export interface CacheEntry {
   unfiled?: boolean;
   /** Loaded from a read that couldn't vouch for every row (rows dropped); cleared when a flush commits the primary. */
   partial?: boolean;
+  /** Repairs made on load and not yet saved, because a delete was running; cleared when a flush commits the primary.
+   * `skipBackup`: agents.json holds invalid records, so it must not replace the last good backup.
+   * `renamed`: old to new ID, for records copied from another project. */
+  heldRepair?: { skipBackup: boolean; renamed?: Map<string, string> };
 }
 
 export function newCacheEntry(agents: DurableAgentConfig[], diskSnapshot: string, dirty: boolean): CacheEntry {
@@ -198,7 +202,7 @@ export function peekCachedDurableConfig(projectPath: string, agentId: string): R
 // Keep the disk baseline separately until the next read/write, bounded even if
 // projects are never read again. Evicted entries use the guarded cold read.
 const MAX_DROPPED_BASELINES = 128;
-export const droppedBaselines = new Map<string, Pick<CacheEntry, 'diskSnapshot'>>();
+export const droppedBaselines = new Map<string, Pick<CacheEntry, 'diskSnapshot' | 'heldRepair'>>();
 // Cold writes await readAgentsFromDisk before installing or updating a cache entry.
 // Track active per-project cold writes so an intervening write, watcher change, or
 // cache drop/clear invalidates the stale caller list instead of overwriting edits.
@@ -263,7 +267,7 @@ export function dropCacheEntry(projectPath: string, entry: CacheEntry): void {
   invalidateColdWrites(projectPath);
   if (!entry.dirty && !entry.pendingFlush) {
     droppedBaselines.delete(projectPath);
-    droppedBaselines.set(projectPath, { diskSnapshot: entry.diskSnapshot });
+    droppedBaselines.set(projectPath, { diskSnapshot: entry.diskSnapshot, heldRepair: entry.heldRepair });
     if (droppedBaselines.size > MAX_DROPPED_BASELINES) {
       droppedBaselines.delete(droppedBaselines.keys().next().value!);
     }

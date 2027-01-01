@@ -15,6 +15,7 @@ import { assertNotReviewed, prepareSaveAsPatch, savePatchFailure } from './agent
 import { removeAgentChatMedia } from './agent-runtime/chat-media-retention';
 import { removeAgentTranscripts } from './agent-runtime/chat-transcript';
 import { asAgentActivity } from './agent-transition';
+import { asDelete } from './delete-in-progress';
 import { assertAgentFolderRemovalReady, removeAgentWorktree, savePatchScope } from './agent-worktree-removal';
 import {
   assertDeleteReview, assertDeleteReviewCurrent, assertDeleteReviewRecords, hasDeleteReview,
@@ -326,9 +327,9 @@ async function deleteUnregisterGuardedInner(projectPath: string, agentId: string
   }
   return { ok: true, message: 'Removed from agents list (files left on disk)', ...(agent?.branch && { branch: { status: 'kept' as const, reason: 'worktree kept' } }) };
 }
-export const deleteDurable = asAgentActivity(deleteDurableGuardedInner);
-export const deleteCommitAndPush = asAgentActivity(deleteCommitAndPushGuardedInner);
-export const deleteWithCleanupBranch = asAgentActivity(deleteWithCleanupBranchGuardedInner);
-export const deleteSaveAsPatch = asAgentActivity(deleteSaveAsPatchGuardedInner);
-export const deleteForce = asAgentActivity(deleteForceGuardedInner);
-export const deleteUnregister = asAgentActivity(deleteUnregisterGuardedInner);
+export const deleteDurable = asAgentActivity(asDelete(deleteDurableGuardedInner));
+export const deleteCommitAndPush = asAgentActivity(asDelete(deleteCommitAndPushGuardedInner));
+export const deleteWithCleanupBranch = asAgentActivity(asDelete(deleteWithCleanupBranchGuardedInner));
+export const deleteSaveAsPatch = asAgentActivity(asDelete(deleteSaveAsPatchGuardedInner));
+export const deleteForce = asAgentActivity(asDelete(deleteForceGuardedInner));
+export const deleteUnregister = asAgentActivity(asDelete(deleteUnregisterGuardedInner));
