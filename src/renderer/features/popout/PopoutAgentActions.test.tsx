@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { useToastStore } from '../../stores/toastStore';
+import { useChatDraftStore } from '../agents/chat/useChatSession';
 import { useProjectStore } from '../../stores/projectStore';
 import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
@@ -144,6 +145,23 @@ describe('PopoutAgentActions', () => {
       fireEvent.click(screen.getByTestId('popout-view-button'));
       expect(window.clubhouse.window.focusMain).toHaveBeenCalledWith('disp');
     });
+  });
+
+  it.each([
+    ['text', { drafts: { a1: 'half a thought' } }],
+    ['an attachment', { attachments: { a1: [{} as never] } }],
+  ])('keeps the pop-out open when it holds unsent %s', async (_what, held) => {
+    mockAgents.a1 = agent({ id: 'a1', status: 'running' });
+    useChatDraftStore.setState(held);
+    window.clubhouse.window.focusMain = vi.fn().mockResolvedValue(true);
+    const close = vi.mocked(window.close);
+    close.mockClear();
+    render(<PopoutAgentActions agentId="a1" projectId="proj-1" />);
+    fireEvent.click(screen.getByTestId('popout-view-button'));
+    await waitFor(() => expect(useToastStore.getState().toasts.some((t) => t.message.includes('unsent message'))).toBe(true));
+    expect(window.clubhouse.window.focusMain).toHaveBeenCalledWith('a1');
+    expect(close).not.toHaveBeenCalled();
+    useChatDraftStore.setState({ drafts: {}, attachments: {} });
   });
 
   it('closes the pop-out once the main window has the agent, and stays when there is no main window', async () => {

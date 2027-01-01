@@ -11,6 +11,7 @@ import { NARROW_PANE_PX } from '../agents/pane/useNarrow';
 import { wakeDurableAgent } from '../agents/wake-durable-agent';
 import { MoonIcon } from '../agents/chat/icons';
 import { useLocalProject } from '../dispatcher/dispatcherStore';
+import { useChatDraftStore } from '../agents/chat/useChatSession';
 
 /**
  * Pop back in and Sleep (Stop for a quick agent, Wake while sleeping) on the right of a popout
@@ -40,6 +41,12 @@ const StopGlyph = () => (
 const WakeGlyph = () => (
   <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>
 );
+
+/** Text or attachments typed here that no session has taken yet. */
+function hasUnsentInput(agentId: string): boolean {
+  const s = useChatDraftStore.getState();
+  return !!(s.drafts[agentId] || s.attachments[agentId]?.length || s.pendingSends[agentId] || s.failedSends[agentId]?.length);
+}
 
 export function PopoutAgentActions({ agentId, projectId }: { agentId: string; projectId?: string }) {
   const localAgent = useAgentStore((s) => s.agents[agentId]);
@@ -90,6 +97,11 @@ export function PopoutAgentActions({ agentId, projectId }: { agentId: string; pr
       const handedBack: unknown = await window.clubhouse.window.focusMain(agentId);
       if (handedBack === false) {
         useToastStore.getState().addToast('The main window isn’t open, so this agent stays here.', 'info');
+        return;
+      }
+      // Drafts live in this window only, so closing it would lose them.
+      if (hasUnsentInput(agentId)) {
+        useToastStore.getState().addToast('This window stays open because it has an unsent message.', 'info');
         return;
       }
       window.close();

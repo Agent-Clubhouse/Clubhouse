@@ -13,7 +13,7 @@ The quickest way is the project's start page:
 
 Faster still, press `⌘N`. It opens a one-line prompt: type the task and press Enter, and a quick agent starts in the current project with your default settings. **Details** changes the project, CLI, model or access for that one start, and Esc closes the prompt without starting anything. With no project in view, such as in the Dispatcher or Settings, the prompt asks for one, starting with the last you used. While the sidebar shows another computer, `⌘N` switches back to this one first. `⇧⌘N` opens **New agent** with **Durable** selected. On Windows and Linux, use `Ctrl` in place of `⌘`. These are the default bindings; you can change them in **Settings > Keyboard shortcuts**.
 
-For more options, click **New** at the top of the sidebar and choose **Quick agent…**. The **New agent** page opens with **Quick** selected:
+For more options, click **New agent** at the top of the sidebar and choose **Quick agent…**. The **New agent** page opens with **Quick** selected:
 
 - **Project**, where it runs
 - **Task**, what it should do, which it needs

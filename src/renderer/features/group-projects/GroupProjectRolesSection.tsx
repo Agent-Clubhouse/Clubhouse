@@ -128,7 +128,7 @@ export function GroupProjectRolesSection({ groupProjectId }: { groupProjectId: s
               </div>
               <div className="flex flex-col gap-1">
                 <p className={settingsHelp}>
-                  Lead: wake, sleep, clear and compact members, and tidy the board. Admin: change the group project’s info.
+                  Lead: wake, sleep, clear and compact members, and tidy the board. Admin: change the group project itself (members, scope, roles, permissions, Actions) and delete it.
                   Nobody has either until you grant it. Tool switches below don’t grant them.
                 </p>
                 {members.length === 0 && <p className={settingsHelp}>No members.</p>}

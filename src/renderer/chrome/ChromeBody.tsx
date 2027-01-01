@@ -123,7 +123,7 @@ function useNarrowSidebar(): boolean {
 }
 
 /** Esc in these belongs to them, not to the sidebar drawn over the page. */
-const OWNS_ESCAPE = 'input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"], [aria-expanded="true"]';
+const OWNS_ESCAPE = 'input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"], [role="listbox"], [aria-haspopup][aria-expanded="true"]';
 
 /** On a narrow window the sidebar covers the page, so Esc puts it away, like its backdrop. */
 function useEscapeClosesNarrowSidebar(open: boolean): void {
