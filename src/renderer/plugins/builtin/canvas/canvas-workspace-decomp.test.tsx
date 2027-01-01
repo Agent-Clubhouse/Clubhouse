@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, renderHook, act } from '@testing-library/react';
+import { render, screen, fireEvent, renderHook, act, within } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach, onTestFinished } from 'vitest';
 
 vi.mock('./AgentCanvasView', () => ({
@@ -132,6 +132,43 @@ describe('workspace zone layers', () => {
     rerender(<CanvasWorkspace {...props} viewport={viewport} views={[{ ...first, displayName: 'Renamed' }, second]} />);
     expect(themesRead()).toEqual([first.themeId, first.themeId]);
     expect(screen.getByTestId('zone-card-first')).toHaveTextContent('Renamed');
+  });
+
+  it('keeps an open theme picker anchored when the canvas moves or resizes', () => {
+    let notifyResize: ResizeObserverCallback = () => {};
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: ResizeObserverCallback) { notifyResize = callback; }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+
+    const props = workspaceProps({ views: [first] });
+    const { rerender } = render(<CanvasWorkspace {...props} />);
+    const card = screen.getByTestId('zone-card-first');
+    const button = within(card).getByRole('button', { name: 'Zone theme' });
+    let containerLeft = 0;
+    // Read the committed world transform, so measuring during render gives the old place.
+    vi.spyOn(button, 'getBoundingClientRect').mockImplementation(() => {
+      const [zoom, panX, panY] = card.parentElement!.style.transform.match(/-?[\d.]+/g)!.map(Number);
+      return new DOMRect(containerLeft + (100 + panX) * zoom, (50 + panY) * zoom, 20 * zoom, 20 * zoom);
+    });
+    fireEvent.click(button);
+    const picker = screen.getByTestId('zone-theme-picker');
+    expect(picker).toHaveStyle({ left: '110px', top: '78px' });
+
+    themeReads.mockClear();
+    rerender(<CanvasWorkspace {...props} viewport={{ panX: 30, panY: 40, zoom: 1 }} />);
+    expect(picker).toHaveStyle({ left: '140px', top: '118px' });
+    rerender(<CanvasWorkspace {...props} viewport={{ panX: 30, panY: 40, zoom: 2 }} />);
+    expect(picker).toHaveStyle({ left: '280px', top: '228px' });
+
+    containerLeft = 60;
+    act(() => notifyResize([{ contentRect: new DOMRect(0, 0, 700, 600) } as ResizeObserverEntry], {} as ResizeObserver));
+    expect(picker).toHaveStyle({ left: '340px', top: '228px' });
+    expect(screen.getByTestId('zone-theme-picker')).toBe(picker);
+    expect(themesRead()).toEqual([]);
   });
 
   it('resizes an unchanged zone with the latest zoom and handlers', () => {

@@ -5,7 +5,7 @@ import { GRID_SIZE } from './canvas-types';
 import type { ResizeDirection } from './ResizeHandles';
 import { snapSize, snapPosition, screenToCanvas, viewportToCenterView, findAgentCard } from './canvas-operations';
 import { ZoneBackground } from './ZoneBackground';
-import { ZoneCard } from './ZoneCard';
+import { ZoneCard, ZoneCardGeometryContext } from './ZoneCard';
 import { ZoneDeleteDialog } from './ZoneDeleteDialog';
 import { ZoneThemeProvider } from './ZoneThemeProvider';
 import { isGroupProjectView } from './canvas-bindings';
@@ -231,6 +231,7 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps) {
   const { scheduleViewportChange, flushViewportChange } = useBatchedViewportChange(onViewportChange, viewport);
   const [isPanning, setIsPanning] = useState(false);
   const [containerSize, setContainerSize] = useState<Size>({ width: 0, height: 0 });
+  const zoneCardGeometry = useMemo(() => ({ viewport, containerSize }), [viewport, containerSize]);
 
   // ── MCP / wire store subscriptions ───────────────────────────────
   const mcpBindings = useMcpBindingStore((s) => s.bindings);
@@ -597,18 +598,20 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps) {
         </CanvasLinkTargets.Provider>
 
         {/* Layer 4: Zone cards */}
-        {zones.map((zone) => (
-          <WorkspaceZoneCard
-            key={`zone-card-${zone.id}`}
-            zone={zone}
-            dragOffset={zoneDrag?.zoneId === zone.id ? zoneDragDelta : undefined}
-            onUpdateView={onUpdateView}
-            onThemeChange={onUpdateZoneTheme}
-            onDelete={deleteZone}
-            onDragStart={startZoneDrag}
-            onStartWireDrag={startWireDrag}
-          />
-        ))}
+        <ZoneCardGeometryContext.Provider value={zoneCardGeometry}>
+          {zones.map((zone) => (
+            <WorkspaceZoneCard
+              key={`zone-card-${zone.id}`}
+              zone={zone}
+              dragOffset={zoneDrag?.zoneId === zone.id ? zoneDragDelta : undefined}
+              onUpdateView={onUpdateView}
+              onThemeChange={onUpdateZoneTheme}
+              onDelete={deleteZone}
+              onDragStart={startZoneDrag}
+              onStartWireDrag={startWireDrag}
+            />
+          ))}
+        </ZoneCardGeometryContext.Provider>
 
         {selectionRect && (
           <div
