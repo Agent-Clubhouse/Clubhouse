@@ -131,7 +131,7 @@ async function dispatchWakeCall(original: SourceWakeCall, body: AgentCallBody): 
   try {
     if (!await owner.supportsWakeGrants?.(machine)) return failure('not_sent', 'wake_grants_unsupported');
     if (!authorized()) return failure('not_sent', 'authorization_changed');
-  } catch { return failure('not_sent', 'wake_negotiation_unavailable'); }
+  } catch { /* telemetry-exempt: returned as a closed not_sent failure. */ return failure('not_sent', 'wake_negotiation_unavailable'); }
   if (original.body && payloadHash(original.body) !== payloadHash(body)) return failure('not_sent', 'idempotency_conflict');
   original.pending = false;
   original.body ??= structuredClone(body);
@@ -149,7 +149,7 @@ async function dispatchWakeCall(original: SourceWakeCall, body: AgentCallBody): 
         file.deliveries.push(record);
       }
     }, Date.now(), { prepare: async () => { if (!authorized()) throw new Error('wake_call_retired'); }, check: () => { if (!authorized()) throw new Error('wake_call_retired'); } });
-  } catch { return failure('not_sent', 'wake_admission_unavailable'); }
+  } catch { /* telemetry-exempt: returned as a closed not_sent failure. */ return failure('not_sent', 'wake_admission_unavailable'); }
   if (!authorized()) return failure('not_sent', 'authorization_changed');
   try {
     const response = await owner.post(machine, '/api/v1/network/agent-call', body as unknown as Record<string, unknown>);
@@ -172,7 +172,7 @@ async function dispatchWakeCall(original: SourceWakeCall, body: AgentCallBody): 
     }, Date.now(), pending ? { prepare: async () => { if (!authorized()) throw new Error('wake_call_retired'); }, check: () => { if (!authorized()) throw new Error('wake_call_retired'); } } : undefined);
     if (pending && authorized()) { original.pending = true; original.requestIds = requestIds; original.expiresAt = expiresAt; }
     return result;
-  } catch { return failure('unknown', 'wake_outcome_unconfirmed'); }
+  } catch { /* telemetry-exempt: returned as a closed unknown failure: the outcome is unconfirmed. */ return failure('unknown', 'wake_outcome_unconfirmed'); }
 }
 
 /** A known pending Ask alone can continue; a missing in-memory lease never rebinds it. */

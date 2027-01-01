@@ -50,6 +50,7 @@ export function voiceDeviceRevoked(deviceId: string): Promise<void> {
 
 async function guarded(what: string, run: () => Promise<void>): Promise<void> {
   try { await run(); } catch (error) {
+    // telemetry-exempt: logged as a warning by error kind only.
     // Kinds only, as the broker logs: an error's text could carry call content.
     appLog('core:annex', 'warn', `Voice broker ${what} failed`, { meta: { errorType: error instanceof Error ? error.name : typeof error } });
   }

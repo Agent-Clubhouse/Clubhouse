@@ -124,6 +124,7 @@ export function voiceRouteHandler(kind: VoiceRouteKind): AnnexHttpRoute['handler
     if (voiceRouteTakesBody(kind)) {
       let raw: string;
       try { raw = (await readCappedBody(ctx.req, VOICE_BODY_MAX_BYTES)).toString(); } catch (err) {
+        // telemetry-exempt: an unreadable body is refused to the phone as too large or a bad request.
         if (isBodyTooLarge(err)) {
           startRefused(413, 'too_large');
           if (!ctx.res.headersSent && !ctx.res.destroyed && !ctx.res.writableEnded) sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'too_large', maxBytes: VOICE_BODY_MAX_BYTES });

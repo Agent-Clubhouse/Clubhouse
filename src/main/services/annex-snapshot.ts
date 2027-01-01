@@ -236,6 +236,7 @@ function firstSnapshotFailed(ws: WebSocket): void {
   try {
     if (!held.retrying) ws.send(JSON.stringify({ type: 'error', payload: snapshotErrorFramePayload('snapshot_failed') }));
   } catch (sendErr) {
+    // telemetry-exempt: logged at debug; the client is likely disconnected.
     logFailure('core:annex', 'Failed to send error to client (client likely disconnected)', sendErr, {}, 'debug');
   }
   held.retrying = true;
@@ -754,6 +755,7 @@ function startSnapshotBuild(): void {
         if (!deliverFirstSnapshot(ws, held, built, 'connect', dirtyRevision)) oversize = true;
         else if (raced) refreshOwed.add(ws);
       } catch (err) {
+        // telemetry-exempt: logged as an error and recorded as a send_failed snapshot failure.
         sendFailed = true;
         recordSnapshotFailure('send_failed');
         logFailure('core:annex', 'Failed to send snapshot on connect', err, {}, 'error');

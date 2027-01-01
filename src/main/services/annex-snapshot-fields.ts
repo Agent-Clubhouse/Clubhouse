@@ -136,6 +136,7 @@ export async function catalogOrchestration(projectPath: string, durables: Durabl
   try {
     return await resolveOrchestrationPolicies(projectPath, durables);
   } catch (err) {
+    // telemetry-exempt: logged; the catalog loads without orchestration policies.
     logFailure('core:annex', 'Could not resolve orchestration policies for the mobile catalog', err);
     return new Map<string, never>();
   }
