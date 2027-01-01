@@ -280,17 +280,9 @@ export default tseslint.config(
     },
   },
   {
-    // Swallowed errors must reach telemetry (telemetry spec §12.4). Warn on the
-    // remaining legacy feature/service trees; enforce as error in clean UI and
-    // service subtrees (below).
-    // src/main/telemetry and src/renderer/telemetry are outside both lists on
-    // purpose: the pipeline can't report its own failures into itself.
-    files: ['src/renderer/features/**/*.{ts,tsx}', 'src/main/services/**/*.ts'],
-    ignores: ['**/*.test.ts', '**/*.test.tsx'],
-    plugins: { 'clubhouse-telemetry': clubhouseTelemetryPlugin },
-    rules: { 'clubhouse-telemetry/catch-must-report': 'warn' },
-  },
-  {
+    // Swallowed errors must reach telemetry (telemetry spec §12.4).
+    // src/main/telemetry, src/renderer/telemetry and src/shared/telemetry are
+    // outside this list on purpose: the pipeline can't report its own failures into itself.
     files: [
       'src/renderer/utils/**/*.{ts,tsx}',
       'src/renderer/hooks/**/*.{ts,tsx}',
@@ -305,30 +297,12 @@ export default tseslint.config(
       // Top-level renderer files only (single `*`): not src/renderer/telemetry or src/renderer/plugins.
       'src/renderer/*.{ts,tsx}',
       'src/renderer/plugins/**/*.{ts,tsx}',
-      'src/renderer/features/dispatcher/**/*.{ts,tsx}',
-      'src/renderer/features/command-palette/**/*.{ts,tsx}',
-      'src/renderer/features/welcome-tour/**/*.{ts,tsx}',
-      'src/renderer/features/scribe/**/*.{ts,tsx}',
-      'src/renderer/features/help/**/*.{ts,tsx}',
-      'src/renderer/features/managed/**/*.{ts,tsx}',
-      'src/renderer/features/annex/**/*.{ts,tsx}',
-      'src/renderer/features/skills/**/*.{ts,tsx}',
-      'src/renderer/features/feedback/**/*.{ts,tsx}',
-      'src/renderer/features/app/**/*.{ts,tsx}',
-      'src/renderer/features/remote/**/*.{ts,tsx}',
-      'src/renderer/features/plugins/**/*.{ts,tsx}',
-      'src/renderer/features/popout/**/*.{ts,tsx}',
-      'src/renderer/features/projects/**/*.{ts,tsx}',
-      'src/renderer/features/group-projects/**/*.{ts,tsx}',
-      'src/renderer/features/terminal/**/*.{ts,tsx}',
-      'src/renderer/features/files/**/*.{ts,tsx}',
-      'src/renderer/features/remote-mcp/**/*.{ts,tsx}',
-      'src/renderer/features/agents/**/*.{ts,tsx}',
-      'src/renderer/features/settings/**/*.{ts,tsx}',
+      // Every feature folder, including future ones (#4524).
+      'src/renderer/features/**/*.{ts,tsx}',
       'src/main/chat/**/*.ts',
       'src/main/ipc/**/*.ts',
       'src/main/orchestrators/**/*.ts',
-      // All main services (#4524). Held surfaces (#6900/#6913) stay at warn via ignores below.
+      // All main services (#4524).
       'src/main/services/**/*.ts',
       'src/main/util/**/*.ts',
       // Top-level main files only (single `*`): not src/main/telemetry or the rest of src/main/services.
@@ -341,13 +315,6 @@ export default tseslint.config(
       '**/*.test.ts',
       '**/*.test.tsx',
       'src/shared/telemetry/**',
-      // Temporarily held at warn by open PRs #6900/#6913 (single `*`: not subfolders
-      // such as agent-runtime/, agent-artifact/ or helper-ownership/).
-      'src/main/services/agent-*.ts',
-      'src/main/services/helper-*.ts',
-      'src/main/services/orchestration-*.ts',
-      'src/main/services/delete-*.ts',
-      'src/main/services/__test-utils__/**/*.ts',
     ],
     plugins: { 'clubhouse-telemetry': clubhouseTelemetryPlugin },
     rules: { 'clubhouse-telemetry/catch-must-report': 'error' },

@@ -394,6 +394,7 @@ async function cleanupPartialWorktree(
     }
     return true;
   } catch {
+    // telemetry-exempt: logged via appLog; the partial creation is preserved for review and reported as not cleaned.
     appLog('core:agent-config', 'warn', 'Partial agent creation was preserved for review', { meta: { agentId: part.id } });
     return false;
   }
@@ -873,7 +874,7 @@ async function runDurableCreation(
 
   // Heartbeat, so another Clubhouse instance can tell this creation is alive.
   const heartbeat = setInterval(() => {
-    try { checkStorage(); } catch { return; } // A stale root cannot receive a heartbeat.
+    try { checkStorage(); } catch { /* telemetry-exempt: expected stale-root skip */ return; } // A stale root cannot receive a heartbeat.
     void mutateAgentRecord(projectPath, id, (agent) => {
       if (agent.creation?.state === 'creating') agent.creation.heartbeatAt = new Date().toISOString();
     }, { flush: true }).catch(() => { /* telemetry-exempt: a missed beat only shortens the lease */ });
@@ -1129,6 +1130,7 @@ async function runDurableCreation(
         try {
           removeEmptyAgentFolder(plan.controllerHelperDir, authorizeRemoval);
         } catch {
+          // telemetry-exempt: best-effort empty-folder cleanup; cleaned=false keeps the retained record as the failure signal.
           cleaned = false;
         }
       }
