@@ -35,6 +35,11 @@ export function useProjectPath(projectId: string | undefined): string | undefine
   return known ?? fetched ?? undefined;
 }
 
+/** The branch read, or the fact that it failed: a failed read is not "not a git repository". */
+export type BranchRead = BranchChanges & { readFailed?: true };
+export const BRANCH_READ_FAILED: BranchRead = { available: false, files: [], readFailed: true };
+export const BRANCH_READ_FAILED_MESSAGE = 'Couldn’t read this branch’s changes.';
+
 /** Minimum gap between branch reads while an agent is busy (each tool event bumps the refresh key). */
 export const BRANCH_REFRESH_MS = 2_000;
 
@@ -43,8 +48,8 @@ export const BRANCH_REFRESH_MS = 2_000;
  * status). Reads are throttled to one per BRANCH_REFRESH_MS and never
  * overlap: a change during a read runs once more after it.
  */
-export function useBranchChanges(cwd: string | undefined, refreshKey: unknown): BranchChanges | null {
-  const [changes, setChanges] = useState<BranchChanges | null>(null);
+export function useBranchChanges(cwd: string | undefined, refreshKey: unknown): BranchRead | null {
+  const [changes, setChanges] = useState<BranchRead | null>(null);
   const lastRun = useRef(0);
   const inFlight = useRef(false);
   const pending = useRef(false);
@@ -66,8 +71,8 @@ export function useBranchChanges(cwd: string | undefined, refreshKey: unknown): 
       const dir = cwd;
       Promise.resolve().then(() => window.clubhouse.git.branchChanges(dir, undefined)).then(
         (r) => { if (alive && cwdRef.current === dir) setChanges(r); },
-        // telemetry-exempt: the card shows "not a git repository" and the rest of details keeps working.
-        () => { if (alive && cwdRef.current === dir) setChanges({ available: false, files: [] }); },
+        // telemetry-exempt: said where the changes would show; the rest of details keeps working.
+        () => { if (alive && cwdRef.current === dir) setChanges(BRANCH_READ_FAILED); },
       ).finally(() => {
         inFlight.current = false;
         if (pending.current) scheduleRef.current?.();

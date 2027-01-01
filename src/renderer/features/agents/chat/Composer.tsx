@@ -235,25 +235,25 @@ function ModelPill({ models, efforts, model, modelUnknown, effort, effortIsDefau
         <ControlPopover label={canChange ? 'Model' : 'Context'} role={canChange ? 'menu' : 'dialog'}
           summary={canChange ? note || 'Choose the model for this session.' : 'A Context change applies at the next start. The current session is unchanged.'}
           trigger={trigger} descriptionId={canChange && contextLine ? contextId : undefined} onClose={() => setOpen(false)} testId="chat-model-menu">
-          {canChange && <div className="px-2 py-1.5 text-[11.5px] font-semibold text-ctp-secondary-text">Model</div>}
+          {canChange && <div className="px-2 py-1.5 text-xs font-semibold text-ctp-secondary-text">Model</div>}
           {canChange && models.map((m) => {
             const selected = m.id === current?.id;
             return (
               <ControlOption key={m.id} selected={selected} onClick={() => { setOpen(false); if (!selected) onChange(m.id, keptEffort); }}>
                 <span className="flex flex-col min-w-0">
                   <span className="truncate">{m.label}</span>
-                  {m.description && <span className="text-[11px] text-ctp-secondary-text truncate">{m.description}</span>}
+                  {m.description && <span className="text-xs text-ctp-secondary-text truncate">{m.description}</span>}
                 </span>
-                {m.costHint && <span className="ml-auto text-[11px] text-ctp-secondary-text whitespace-nowrap">{m.costHint}</span>}
+                {m.costHint && <span className="ml-auto text-xs text-ctp-secondary-text whitespace-nowrap">{m.costHint}</span>}
               </ControlOption>
             );
           })}
           <ControlDetails label="Current model details"><p>{fullName}</p></ControlDetails>
           {context && contextLine && (
             <ControlDetails label="Current and next-start Context"><div id={contextId} data-testid="chat-model-menu-context">
-              <div className="px-2 py-1 text-[11.5px] font-semibold text-ctp-secondary-text">Context</div>
+              <div className="px-2 py-1 text-xs font-semibold text-ctp-secondary-text">Context</div>
               <div className="px-2 text-[12px] text-ctp-text">{context.now ?? 'Not reported yet'}</div>
-              <div className="px-2 pt-0.5 text-[11px] text-ctp-overlay1">
+              <div className="px-2 pt-0.5 text-xs text-ctp-overlay1">
                 {context.next && context.next !== context.now ? `Next start ${context.next}. ` : ''}A running session keeps its context. A change applies the next time the agent starts.
               </div>
               {context.onOpen && (
@@ -261,7 +261,7 @@ function ModelPill({ models, efforts, model, modelUnknown, effort, effortIsDefau
                   type="button"
                   role={canChange ? 'menuitem' : undefined}
                   onClick={() => { setOpen(false); context.onOpen?.(); }}
-                  className="mx-2 mt-1 text-[11.5px] text-ctp-link underline focus-ring rounded-sm"
+                  className="mx-2 mt-1 text-xs text-ctp-link underline focus-ring rounded-sm"
                   data-testid="chat-model-menu-context-open"
                 >
                   Change for next start
@@ -321,12 +321,12 @@ function EffortPill({ efforts, model, effort, effortIsDefault, effortReported = 
       </CompactControlTrigger>
       {open && canChange && (
         <ControlPopover label="Effort" role="menu" summary={note || 'Choose reasoning effort for this session.'} trigger={trigger} onClose={() => setOpen(false)} testId="chat-effort-menu">
-          <div className="px-2 py-1.5 text-[11.5px] font-semibold text-ctp-secondary-text">Effort</div>
+          <div className="px-2 py-1.5 text-xs font-semibold text-ctp-secondary-text">Effort</div>
           {capabilities?.effortDefault && (
             <ControlOption selected={onDefault} onClick={() => { setOpen(false); if (!onDefault) apply(null); }} data-testid="chat-effort-default">
               <span className="flex flex-col">
                 <span>Default</span>
-                <span className="text-[11px] text-ctp-secondary-text">The model&apos;s own default</span>
+                <span className="text-xs text-ctp-secondary-text">The model&apos;s own default</span>
               </span>
             </ControlOption>
           )}
@@ -339,7 +339,7 @@ function EffortPill({ efforts, model, effort, effortIsDefault, effortReported = 
             >
               <span>{effortWord(e)}</span>
               {/* The level the default resolved to, marked the same for every provider (#2181). */}
-              {effortIsDefault && e === effort && <span className="ml-auto text-[11px] text-ctp-secondary-text">default</span>}
+              {effortIsDefault && e === effort && <span className="ml-auto text-xs text-ctp-secondary-text">default</span>}
             </ControlOption>
           ))}
           <ControlDetails label="Reported effort details"><p>{label}</p></ControlDetails>
@@ -748,7 +748,7 @@ export function Composer(props: ComposerProps) {
     />
     </>
   );
-  const attachErrorNote = attachError && <p className="px-3.5 pb-1 text-[11.5px] text-ctp-red" role="alert" data-testid="chat-attach-error">{attachError}</p>;
+  const attachErrorNote = attachError && <p className="px-3.5 pb-1 text-xs text-ctp-red" role="alert" data-testid="chat-attach-error">{attachError}</p>;
 
   return (
     <div className="relative">
@@ -768,7 +768,7 @@ export function Composer(props: ComposerProps) {
               className={`w-full flex items-baseline gap-2 px-2 py-1 rounded text-left text-[12.5px] ${i === cmdIndex ? 'bg-surface-0' : ''}`}
             >
               <span className="font-mono text-ctp-text truncate" title={`/${c.name}`}>/{c.name}</span>
-              {c.description && <span className="text-[11.5px] text-ctp-secondary-text truncate">{c.description}</span>}
+              {c.description && <span className="text-xs text-ctp-secondary-text truncate">{c.description}</span>}
             </button>
           ))}
         </div>

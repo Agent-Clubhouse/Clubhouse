@@ -6,7 +6,7 @@ Open **Canvas** in the left navigation beside **Group Projects** for a hub of ca
 
 ## Adding to a canvas
 
-Right-click an empty spot and choose from **Add to canvas**.
+Click **Add** at the top right, or right-click an empty spot, and choose from **Add to canvas**. A type whose plugin is off is listed as unavailable; turn it on in **Settings > Plugins**.
 
 | Item | What it is |
 |------|------------|
@@ -41,3 +41,7 @@ A group project's card on a canvas and its workspace show the same board. **Open
 An agent on another computer can be in a group project whose board its host left out. Its **Canvases** card then offers **Preview board (read-only)**.
 
 See also [Connections](#help:agents-connections), [Group projects](#help:group-projects)
+
+## Saving
+
+Your cards, positions, zoom and canvases are saved automatically. If a save fails or two versions conflict, see [Common issues](#help:troubleshooting-common).

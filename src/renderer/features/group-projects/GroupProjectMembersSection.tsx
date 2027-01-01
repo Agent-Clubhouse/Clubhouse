@@ -137,8 +137,8 @@ function MembersOf({ groupProjectId }: { groupProjectId: string }) {
               <p className={settingsHelp}>
                 {view.autoJoin
                   ? view.automaticMembership
-                    ? 'Top-level agents in this project join now and later, unless excluded. Agents on linked computers follow the toggle below. Helpers and quick agents join only when added.'
-                    : 'Every top-level agent in scope is a member, including agents created later, unless excluded. Helpers and quick agents join only when added.'
+                    ? 'Agents in this project join now and later unless excluded; linked computers follow the switch below. Helpers and quick agents join only when added.'
+                    : 'Every agent in scope is a member, now and later, unless excluded. Helpers and quick agents join only when added.'
                   : 'Only the agents listed here are members.'}
               </p>
             )}
@@ -257,6 +257,12 @@ function MembersOf({ groupProjectId }: { groupProjectId: string }) {
   );
 }
 
+/** "3 members on 2 computers.", so the count can be checked against the rows below. */
+function rosterCountLine(members: Extract<GroupProjectRosterView, { status: 'available' }>['members']): string {
+  const computers = new Set(members.map((m) => m.machineLabel)).size;
+  return `${members.length} ${members.length === 1 ? 'member' : 'members'} on ${computers} ${computers === 1 ? 'computer' : 'computers'}.`;
+}
+
 /**
  * The host's roster (#3548). Says what it can't vouch for, and offers Exclude
  * or Remove only where this computer can make that change today: on the host
@@ -287,6 +293,7 @@ function RosterMembers({ roster, view, busy, onRemove }: {
           <p className={settingsHelp}>This list may be incomplete.</p>
           {gaps.map((gap) => <p key={gap} className={settingsHelp}>{gap}</p>)}
         </div>}
+      {roster.members.length > 0 && <p className={settingsHelp} data-testid="members-count">{rosterCountLine(roster.members)}</p>}
       {elsewhere && <p className={settingsHelp}>Members on other computers can be changed on {roster.hostName}.</p>}
       {roster.members.length === 0
         ? <p className={settingsHelp}>No members.</p>

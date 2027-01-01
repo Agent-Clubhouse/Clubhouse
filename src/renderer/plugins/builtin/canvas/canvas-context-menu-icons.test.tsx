@@ -186,3 +186,14 @@ describe('CanvasContextMenu MCP gating', () => {
     expect(screen.getByTestId('canvas-context-menu-plugin:terminal:shell')).toBeTruthy();
   });
 });
+
+describe('CanvasContextMenu unavailable types', () => {
+  it('lists a type whose plugin is off as disabled, and says how to get it', () => {
+    usePluginStore.setState({ appEnabled: [] });
+    vi.mocked(widgetRegistry.getRegisteredWidgetTypes).mockReturnValue([]);
+    render(<CanvasContextMenu x={0} y={0} onSelect={vi.fn()} onDismiss={vi.fn()} />);
+    const item = screen.getByRole('menuitem', { name: /Sticky note/ });
+    expect(item).toHaveTextContent('Turn on in Settings > Plugins');
+    expect(item).toHaveAttribute('aria-disabled', 'true');
+  });
+});

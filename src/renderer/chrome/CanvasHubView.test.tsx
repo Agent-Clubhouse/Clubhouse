@@ -123,3 +123,14 @@ describe('the canvas title while another canvas is opening', () => {
     expect(label()).toBe('Switch canvas: App board');
   });
 });
+
+it('searches saved canvases by name and says when none match', async () => {
+  act(() => { useAppCanvasStore.getState().renameCanvas(useAppCanvasStore.getState().activeCanvasId, 'Release board'); });
+  await act(async () => { render(<CanvasHubView />); });
+  const search = screen.getByRole('textbox', { name: 'Search canvases' });
+  fireEvent.change(search, { target: { value: 'release' } });
+  expect(screen.getByRole('button', { name: /Release board/ })).toBeTruthy();
+  fireEvent.change(search, { target: { value: 'zzz' } });
+  expect(screen.queryByRole('button', { name: /Release board/ })).toBeNull();
+  expect(screen.getByText('No canvases match.')).toBeTruthy();
+});

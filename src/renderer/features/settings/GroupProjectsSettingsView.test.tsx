@@ -136,7 +136,7 @@ describe('GroupProjectsSettingsView', () => {
     expect(screen.getByRole('list', { name: 'Needs scope review group projects' })).toHaveTextContent('Beta');
     select('Beta');
     expect(screen.getByLabelText('Name')).toHaveValue('Beta');
-    expect(screen.getAllByText(/Scope unresolved: legacy or missing scope/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Scope not set/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Computer: This computer/).length).toBeGreaterThan(0);
     await waitFor(() => expect(screen.getAllByText(/Network reach needs Annex Network/)).toHaveLength(1));
   });
@@ -209,7 +209,7 @@ describe('GroupProjectsSettingsView', () => {
     fireEvent.change(screen.getByLabelText('Description'), { target: { value: next.description } });
     fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: next.instructions } });
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-    expect(await screen.findByText('Changes saved to the local registry.')).toBeInTheDocument();
+    expect(await screen.findByText('Saved.')).toBeInTheDocument();
     expect(update).toHaveBeenCalledExactlyOnceWith(alpha.id, {
       name: next.name, description: next.description, instructions: next.instructions,
     });
@@ -247,7 +247,7 @@ describe('GroupProjectsSettingsView', () => {
     expect(screen.getByLabelText('Name')).toHaveValue('Unsaved name');
     expect(screen.getByLabelText('Instructions')).toHaveValue('  keep this draft\n');
     expect(useGroupProjectStore.getState().projects[0]).toEqual(alpha);
-    expect(screen.queryByText('Changes saved to the local registry.')).not.toBeInTheDocument();
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument();
   });
 
   it('surfaces load errors, hides stale inventory, and retries the actual list request', async () => {
@@ -287,7 +287,7 @@ describe('GroupProjectsSettingsView', () => {
     expect(screen.getByLabelText('Name')).toHaveValue('Beta');
     expect(screen.getByLabelText('Instructions')).toHaveValue('Beta unsaved draft');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(screen.queryByText('Changes saved to the local registry.')).not.toBeInTheDocument();
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument();
   });
 
   describe('scope (#3355)', () => {

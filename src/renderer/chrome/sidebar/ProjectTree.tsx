@@ -160,11 +160,13 @@ export function ProjectTree({
   const onReorder = projectSort === 'manual' ? saveOrder : undefined;
   const onReorderAgents = agentSort === 'manual' ? saveAgentOrder : undefined;
 
-  // Hold a Recent order still while the pointer is over the tree.
+  // Hold a Recent order still while someone is using the tree: the pointer is over it, or keys are moving through it.
   const [pointerInside, setPointerInside] = useState(false);
+  const [keysInside, setKeysInside] = useState(false);
+  const inUse = pointerInside || keysInside;
   const held = useRef<{ projects: string[]; agents: Record<string, string[]> }>({ projects: [], agents: {} });
-  const holdProjects = pointerInside && projectSort === 'recent';
-  const holdAgents = pointerInside && agentSort === 'recent';
+  const holdProjects = inUse && projectSort === 'recent';
+  const holdAgents = inUse && agentSort === 'recent';
   const projects = useMemo(
     () => (holdProjects ? holdOrder(givenProjects, held.current.projects) : givenProjects),
     [holdProjects, givenProjects],
@@ -400,8 +402,9 @@ export function ProjectTree({
         role="tree"
         data-testid="project-tree"
         aria-label="Projects and agents"
-        onKeyDown={keyboard.onKeyDown}
+        onKeyDown={(e) => { setKeysInside(true); keyboard.onKeyDown(e); }}
         onFocus={keyboard.onFocus}
+        onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setKeysInside(false); }}
         onPointerEnter={() => setPointerInside(true)}
         onPointerLeave={() => setPointerInside(false)}
         className="flex-1 min-h-0 overflow-y-auto pb-2 flex flex-col gap-px"

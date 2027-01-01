@@ -56,7 +56,7 @@ vi.mock('../../../features/agents/AddAgentDialog', () => ({
   ),
 }));
 
-import { AgentCanvasView } from './AgentCanvasView';
+import { AgentCanvasView, CONNECT_TIMEOUT_MS } from './AgentCanvasView';
 import type { AgentCanvasView as AgentCanvasViewType } from './canvas-types';
 import type { PluginAPI, AgentInfo } from '../../../../shared/plugin-types';
 import { DISPATCHER_PROJECT_ID } from '../../../../shared/dispatcher-types';
@@ -772,5 +772,21 @@ describe('AgentCanvasView — picker assignment, durable filtering, and hook ord
     expect(listeners.size).toBe(1);
     unmount();
     expect(listeners.size).toBe(0);
+  });
+});
+
+describe('AgentCanvasView connecting timeout', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('stops saying Connecting after the timeout and offers a retry', () => {
+    vi.useFakeTimers();
+    useAgentStore.setState({ agents: {} });
+    const api = { projects: { list: () => [] }, agents: { list: () => [], onAnyChange: () => ({ dispose: noop }) } } as unknown as PluginAPI;
+    render(<AgentCanvasView view={makeView({ agentId: 'gone' })} api={api} onUpdate={noop} />);
+    expect(screen.getByText('Connecting...')).toBeInTheDocument();
+    act(() => { vi.advanceTimersByTime(CONNECT_TIMEOUT_MS); });
+    expect(screen.getByRole('status')).toHaveTextContent('Couldn’t connect.');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(screen.getByText('Connecting...')).toBeInTheDocument();
   });
 });

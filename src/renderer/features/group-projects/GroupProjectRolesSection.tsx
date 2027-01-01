@@ -7,7 +7,6 @@ import { useGroupProjectStore } from '../../stores/groupProjectStore';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { SettingsBlock, SettingsSection, settingsError, settingsHelp } from '../settings/SettingsLayout';
 import type { GroupProjectRosterView } from '../../../shared/group-project-roster';
-import { GroupProjectDeliverySection } from './GroupProjectDeliverySection';
 import { isCopyRoster, rosterGaps, rosterUnavailableText, rosterVouched, time, useGroupRoster, useIsCopy } from './useGroupRoster';
 
 /**
@@ -124,8 +123,8 @@ export function GroupProjectRolesSection({ groupProjectId }: { groupProjectId: s
               </div>
               <div className="flex flex-col gap-1">
                 <p className={settingsHelp}>
-                  A lead can wake and put members to sleep, and tidy the board. An admin can change the
-                  group project itself. No agent has either until you give it here or on the permissions page.
+                  Lead: wake, sleep, clear and compact members, and tidy the board. Admin: change the group project’s info.
+                  Nobody has either until you grant it here or on the permissions page. Tool switches below don’t grant them.
                 </p>
                 {members.length === 0 && <p className={settingsHelp}>No members.</p>}
                 {members.length > 0 && (
@@ -154,7 +153,6 @@ export function GroupProjectRolesSection({ groupProjectId }: { groupProjectId: s
           )}
         </SettingsBlock>
       </SettingsSection>
-      <GroupProjectDeliverySection groupProjectId={groupProjectId} />
     </>
   );
 }

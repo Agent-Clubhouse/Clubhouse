@@ -49,7 +49,7 @@ describe('agent panel Changes host', () => {
     fireEvent.click(screen.getByTestId('changes-file-row'));
     await waitFor(() => expect(window.clubhouse.git.branchFilePatch).toHaveBeenCalledWith('/work/agent', 'branch.ts', undefined));
     choose('turn');
-    await screen.findByText(/No last-turn baseline has been recorded yet/);
+    await screen.findByText(/Nothing recorded for the last turn yet/);
     expect(window.clubhouse.chat.getChanges).not.toHaveBeenCalled();
     expect(screen.queryByTestId('changes-file-row')).toBeNull();
     expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)].changesScope).toBe('turn');
@@ -134,7 +134,7 @@ describe('agent panel Changes host', () => {
       operation: 'branch-changes', agentId: 'agent', expectedWorktreePath: '/host/worktree',
     }));
     choose('turn');
-    await screen.findByText(/No last-turn baseline has been recorded yet/);
+    await screen.findByText(/Nothing recorded for the last turn yet/);
     expect(window.clubhouse.annexClient.agentChanges).toHaveBeenCalledWith('paired', 'agent', { scope: 'turn', offset: 0 });
     expect(window.clubhouse.git.info).not.toHaveBeenCalled();
     expect(window.clubhouse.git.branchChanges).not.toHaveBeenCalled();

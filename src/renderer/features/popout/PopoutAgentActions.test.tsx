@@ -57,10 +57,10 @@ describe('PopoutAgentActions', () => {
     await waitFor(() => expect(useToastStore.getState().toasts[0]?.message).toContain('Host refused'));
   });
 
-  it('shows Show in main window and Sleep while a durable agent runs', () => {
+  it('shows Pop back in and Sleep while a durable agent runs', () => {
     mockAgents['agent-1'] = agent();
     render(<PopoutAgentActions agentId="agent-1" projectId="proj-1" />);
-    expect(screen.getByTestId('popout-view-button')).toHaveTextContent('Show in main window');
+    expect(screen.getByTestId('popout-view-button')).toHaveTextContent('Pop back in');
     expect(screen.getByTestId('popout-stop-button')).toHaveTextContent('Sleep');
     expect(screen.getByTestId('popout-stop-button').querySelector('path[d^="M21 12.79"]')).not.toBeNull();
     expect(screen.queryByTestId('popout-wake-button')).not.toBeInTheDocument();
@@ -144,6 +144,20 @@ describe('PopoutAgentActions', () => {
     });
   });
 
+  it('closes the pop-out once the main window has the agent, and stays when there is no main window', async () => {
+    mockAgents['agent-1'] = agent();
+    const close = vi.spyOn(window, 'close').mockImplementation(() => {});
+    window.clubhouse.window.focusMain = vi.fn().mockResolvedValue(false);
+    render(<PopoutAgentActions agentId="agent-1" projectId="proj-1" />);
+    fireEvent.click(screen.getByTestId('popout-view-button'));
+    await waitFor(() => expect(useToastStore.getState().toasts.some((toast) => toast.message.includes('stays here'))).toBe(true));
+    expect(close).not.toHaveBeenCalled();
+    window.clubhouse.window.focusMain = vi.fn().mockResolvedValue(true);
+    fireEvent.click(screen.getByTestId('popout-view-button'));
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    close.mockRestore();
+  });
+
   it('toasts when Sleep fails', async () => {
     window.clubhouse.agent.killAgent = vi.fn().mockRejectedValue(new Error('gone'));
     mockAgents['agent-1'] = agent();
@@ -166,7 +180,7 @@ describe('PopoutAgentActions', () => {
     act(() => { setWidth(400); window.dispatchEvent(new Event('resize')); });
     const view = screen.getByTestId('popout-view-button');
     expect(view).toHaveTextContent('');
-    expect(view).toHaveAttribute('aria-label', 'Show in main window');
+    expect(view).toHaveAttribute('aria-label', 'Pop back in');
     expect(screen.getByTestId('popout-stop-button')).toHaveAttribute('aria-label', 'Sleep agent');
   });
 });

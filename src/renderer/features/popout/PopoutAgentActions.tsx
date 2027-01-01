@@ -13,7 +13,7 @@ import { MoonIcon } from '../agents/chat/icons';
 import { useLocalProject } from '../dispatcher/dispatcherStore';
 
 /**
- * Show in main window and Sleep (Stop for a quick agent, Wake while sleeping) on the right of a popout
+ * Pop back in and Sleep (Stop for a quick agent, Wake while sleeping) on the right of a popout
  * agent's title bar (#2018). They used to sit in a bar of their own that
  * repeated the agent's name and, over a terminal, covered its Bottom button.
  * Below 640px wide they are icons with tooltips.
@@ -84,8 +84,19 @@ export function PopoutAgentActions({ agentId, projectId }: { agentId: string; pr
     }
   }, [agent, resolveProject]);
 
-  const handleView = useCallback(() => {
-    window.clubhouse.window.focusMain(agentId);
+  // Hands the agent back: the main window shows it, then this window closes (the agent keeps running).
+  const handleView = useCallback(async () => {
+    try {
+      const handedBack: unknown = await window.clubhouse.window.focusMain(agentId);
+      if (handedBack === false) {
+        useToastStore.getState().addToast('The main window isn’t open, so this agent stays here.', 'info');
+        return;
+      }
+      window.close();
+    } catch (err) {
+      // telemetry-exempt: shown as a toast; the agent stays in this window.
+      useToastStore.getState().addToast(`Couldn't pop the agent back in: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    }
   }, [agentId]);
 
   if (!agent) return null;
@@ -107,7 +118,7 @@ export function PopoutAgentActions({ agentId, projectId }: { agentId: string; pr
 
   return (
     <span className="no-drag flex items-center gap-1 flex-shrink-0" data-testid="popout-actions">
-      {action('popout-view-button', 'Show in main window', 'quiet', <ShowIcon />, handleView)}
+      {action('popout-view-button', 'Pop back in', 'quiet', <ShowIcon />, () => { void handleView(); })}
       {/* A durable agent's CLI ends and the agent sleeps; only a quick agent's run stops (#2764). */}
       {isRunning && (agent.kind === 'durable'
         ? action('popout-stop-button', 'Sleep agent', 'danger', <MoonIcon />, () => { void handleKill(); }, 'Sleep')

@@ -43,30 +43,30 @@ export function AgentPanelChangesSurface({ scope }: { scope: AgentPanelScope }) 
       if (changesScope === 'branch') {
         const result = await git.branchChanges(undefined);
         return { key: readKey, files: result.files,
-          note: !result.available ? 'This worktree is not a Git repository.' : result.noBase ? 'No main or master baseline is available for this branch.' : undefined };
+          note: !result.available ? 'This worktree is not a Git repository.' : result.noBase ? 'No main or master branch to compare with.' : undefined };
       }
       if (changesScope === 'turn') {
         if (target.satelliteId) {
           const query = { scope: 'turn' as const, offset };
           const response = await window.clubhouse.annexClient.agentChanges(target.satelliteId, scope.agentId, query);
-          if (response.status !== 'ok') return { key: readKey, files: [], note: 'Last turn changes are unavailable from this host. Reconnect or update the host, or choose Uncommitted or Branch.' };
+          if (response.status !== 'ok') return { key: readKey, files: [], note: 'Can’t get last-turn changes from that computer. Reconnect or update it, or choose Uncommitted or Branch.' };
           if (!isRemoteAgentChanges(response.value, scope.agentId, query)) throw new Error('The host returned changes for a different selection.');
           const value = response.value;
           return { key: readKey, files: value.files, remote: value,
-            note: value.state === 'no-checkpoint' ? 'No last-turn baseline has been recorded yet. Choose Uncommitted or Branch.'
+            note: value.state === 'no-checkpoint' ? 'Nothing recorded for the last turn yet. Choose Uncommitted or Branch.'
               : value.state !== 'ok' ? 'Last turn changes are unavailable for this agent worktree.'
                 : [value.shared ? 'This turn includes edits from another agent sharing the worktree.' : '',
-                  value.live ? 'Compared with the current worktree from the recorded turn baseline.' : '',
-                  value.uncompared || value.skippedOmitted || value.skippedLarge.length || value.skippedRepos.length ? 'Some paths could not be compared by the host; this list is partial.' : ''].filter(Boolean).join(' ') || undefined };
+                  value.live ? 'Compared with the files as they are now.' : '',
+                  value.uncompared || value.skippedOmitted || value.skippedLarge.length || value.skippedRepos.length ? 'Some files couldn’t be compared, so this list is partial.' : ''].filter(Boolean).join(' ') || undefined };
         }
         const turns = await window.clubhouse.chat.listCheckpoints(scope.agentId);
         const turn = turns.reduce<typeof turns[number] | undefined>((latest, item) => !latest || item.startedAt > latest.startedAt ? item : latest, undefined);
-        if (!turn?.start) return { key: readKey, files: [], note: 'No last-turn baseline has been recorded yet. Choose Uncommitted or Branch.' };
+        if (!turn?.start) return { key: readKey, files: [], note: 'Nothing recorded for the last turn yet. Choose Uncommitted or Branch.' };
         if (!panelTargetCurrent(target)) throw new Error('This worktree selection changed.');
         const result = await window.clubhouse.chat.getChanges(scope.agentId, { turnId: turn.turnId });
         return { key: readKey, files: result.files, turnId: turn.turnId,
           note: !result.available ? 'The recorded last-turn baseline is unavailable.' : turn.shared ? 'This turn includes edits from another agent sharing the worktree.'
-            : result.skippedLarge?.length || result.skippedRepos?.length ? 'Some large files or nested repositories could not be checkpointed; this list is partial.' : undefined };
+            : result.skippedLarge?.length || result.skippedRepos?.length ? 'Some large files or nested repositories were skipped, so this list is partial.' : undefined };
       }
       const info: GitInfo = await git.info();
       if (info.statusError) throw new Error('Could not read Git status. Refresh to try again.');
@@ -76,7 +76,7 @@ export function AgentPanelChangesSurface({ scope }: { scope: AgentPanelScope }) 
         status: file.status.includes('D') ? 'deleted' : file.status.includes('A') || file.status === '??' ? 'added'
           : file.status.includes('R') ? 'renamed' : 'modified', additions: 0, deletions: 0, binary: false,
         fileKey: file.path, countsKnown: false, evidence: 'unreadable' as const })),
-        note: 'Uncommitted files, including staged and unstaged edits. Line totals are not calculated in this scope.' };
+        note: 'Staged and unstaged edits. No line totals here.' };
     };
     void load().then(result => { if (active && panelTargetCurrent(target)) {
       setRead(previous => JSON.stringify(previous) === JSON.stringify(result) ? previous : result); setError(null);

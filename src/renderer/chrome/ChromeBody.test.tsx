@@ -756,3 +756,20 @@ describe('ChromeBody in a narrow window', () => {
     expect(screen.queryByTestId('chrome-sidebar')).toBeNull();
   });
 });
+
+describe('the narrow sidebar overlay', () => {
+  it('closes on Escape, but not while a field owns the key', () => {
+    const width = window.innerWidth;
+    window.innerWidth = 600;
+    try {
+      render(<><input aria-label="field" /><ChromeBody /></>);
+      act(() => { useChromeStore.setState({ narrowWindow: true, narrowSidebarOpen: true }); });
+      fireEvent.keyDown(screen.getByLabelText('field'), { key: 'Escape' });
+      expect(useChromeStore.getState().narrowSidebarOpen).toBe(true);
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(useChromeStore.getState().narrowSidebarOpen).toBe(false);
+    } finally {
+      window.innerWidth = width;
+    }
+  });
+});

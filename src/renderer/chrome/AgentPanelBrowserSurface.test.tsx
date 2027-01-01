@@ -309,7 +309,7 @@ it('shows a New browser tab action after the last tab closes', () => {
   render(<AgentPanelBrowserSurface scope={scope} />);
   fireEvent.click(screen.getByRole('button', { name: 'New browser tab' }));
   expect(screen.getByLabelText('Address')).toHaveValue('');
-  expect(screen.getByText('Enter an allowed URL to browse.')).toBeInTheDocument();
+  expect(screen.getByText('Enter an address to browse')).toBeInTheDocument();
 });
 
 it('applies flex layout only to the focused browser tab', () => {

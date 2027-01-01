@@ -48,6 +48,15 @@ export function useCanvasContextMenu(
     setContextMenu({ x: e.clientX, y: e.clientY, canvasX: canvasPos.x, canvasY: canvasPos.y });
   }, [viewport, containerRef]);
 
+  /** From the Add button: the menu opens there, and the card lands in the middle of what's visible. */
+  const openAddMenu = useCallback((x: number, y: number) => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const centre = screenToCanvas(rect.left + rect.width / 2, rect.top + rect.height / 2, rect, viewport);
+    setViewContextMenu(null);
+    setContextMenu({ x, y, canvasX: centre.x, canvasY: centre.y });
+  }, [viewport, containerRef]);
+
   const handleContextMenuAction = useCallback((selection: ContextMenuSelection) => {
     if (!contextMenu) { setContextMenu(null); return; }
     const pos = { x: contextMenu.canvasX, y: contextMenu.canvasY };
@@ -94,6 +103,7 @@ export function useCanvasContextMenu(
     contextMenu,
     viewContextMenu,
     handleContextMenu,
+    openAddMenu,
     handleContextMenuAction,
     handleDismissContextMenu,
     handleViewContextMenu,

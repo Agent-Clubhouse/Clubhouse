@@ -116,7 +116,7 @@ describe('PopoutWindow', () => {
     expect(screen.getByTestId('popout-title-bar').className).not.toContain('justify-center');
   });
 
-  it('puts Show in main window and Stop in the title bar once synced', async () => {
+  it('puts Pop back in and Stop in the title bar once synced', async () => {
     mockAgentState.agents = { a1: { id: 'a1', name: 'snazzy-fox', status: 'running', kind: 'durable' } } as never;
     render(<PopoutWindow />);
     const bar = screen.getByTestId('popout-title-bar');

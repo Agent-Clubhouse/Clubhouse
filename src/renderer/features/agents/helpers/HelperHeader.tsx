@@ -7,9 +7,10 @@
  * it. Renders nothing for an agent without a parent.
  */
 
+import { useState } from 'react';
 import { textRole } from '../../../components/typography';
 import type { Agent } from '../../../../shared/types';
-import { describeRouting } from '../../../../shared/helper-routing';
+import { describeRouting, type HelperRouting } from '../../../../shared/helper-routing';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useProjectPath } from '../details/agentDetailsHelpers';
 import { AgentAvatar } from '../AgentAvatar';
@@ -50,11 +51,40 @@ export function HelperHeader({ agent }: { agent: Agent }) {
           · {parent.name} may delete it when the work is done
         </span>
       )}
-      {link.routing && (
-        <span className="min-w-0 truncate" title={describeRouting(link.routing)} data-testid="helper-header-routing">
-          · {describeRouting(link.routing)}{link.routing.warning && ` ${link.routing.warning.message}`}
+      {link.routing && <RoutingLine routing={link.routing} />}
+    </div>
+  );
+}
+
+/** What the helper runs on and why. Auto's plan-limit margin and any rule sit behind a button. */
+function RoutingLine({ routing }: { routing: HelperRouting }) {
+  const [open, setOpen] = useState(false);
+  const { autoBudget, appliedRule } = routing;
+  const reserve = autoBudget?.retainedPercent;
+  const line = describeRouting({ ...routing, autoBudget: undefined, appliedRule: undefined });
+  return (
+    <>
+      <span className="min-w-0 truncate" title={line} data-testid="helper-header-routing">
+        · {line}{routing.warning && ` ${routing.warning.message}`}
+      </span>
+      {(reserve !== undefined || appliedRule) && (
+        <span className="relative flex-shrink-0">
+          <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)}
+            onKeyDown={(e) => { if (e.key === 'Escape' && open) { e.preventDefault(); setOpen(false); } }}
+            className="underline cursor-pointer rounded focus-ring hover:text-ctp-text">
+            Limits
+          </button>
+          {open && (
+            <span role="note" className="absolute right-0 top-full z-dropdown mt-1 flex w-72 flex-col gap-1 rounded-md border border-surface-1 bg-ctp-crust p-2 text-ctp-subtext1 shadow-xl whitespace-normal">
+              {reserve !== undefined && <span>Auto keeps {reserve}% of the plan limit free when it picks. Running or outside work can still use more. Burn pace wasn’t measured.</span>}
+              {appliedRule && <span>Rule {appliedRule.id} preferred {appliedRule.provider} until {new Date(appliedRule.endMs).toLocaleString()}.</span>}
+              {appliedRule && (
+                <details><summary className="cursor-pointer">Details</summary><span className="font-mono break-all">{new Date(appliedRule.endMs).toISOString()}</span></details>
+              )}
+            </span>
+          )}
         </span>
       )}
-    </div>
+    </>
   );
 }
