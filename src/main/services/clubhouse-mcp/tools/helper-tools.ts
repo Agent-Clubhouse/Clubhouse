@@ -53,6 +53,7 @@ import { waitReady as waitBridgeReady } from '../bridge-server';
 import { ensureMcpBridge } from '../../mcp-bridge-starter';
 import type { McpToolResult } from '../types';
 import * as agentConfig from '../../agent-config';
+import { gitCommonDirOrNone } from '../../agent-git';
 import { agentScratchDir } from '../../agent-scratch';
 import { agentRegistry, type LaunchAccess } from '../../agent-registry';
 import { startDurableCreation } from '../../agent-creation';
@@ -235,6 +236,16 @@ function namedProject(projects: readonly Project[], ref: string): Project | unde
 
 const notAProject = (ref: string) => `"${ref}" is not a project in Clubhouse. Call list_projects to see them.`;
 
+/** The repository of a project a helper could start in, or null when it is outside Git. A failed check refuses (#6810). */
+async function targetRepository(dir: string, name: string): Promise<string | null> {
+  try {
+    return await gitCommonDirOrNone(dir);
+  } catch (err) {
+    // telemetry-exempt: the probe logged it; the refusal reaches the calling agent as the tool result
+    throw new HelperToolError(`Couldn't check ${name} with Git, so no helper was started. ${errorText(err)}`);
+  }
+}
+
 /**
  * The project start_helper's `project` names (a registered local project, by
  * name or path), checked for a helper of `orchestratorId` (an agent in
@@ -255,7 +266,7 @@ async function resolveTargetProject(homePath: string, orchestratorId: string, re
     if (!target) throw new HelperToolError(notAProject(ref));
     const name = projectName(target);
     if (!(await isCrossProjectAllowed(homePath, orchestratorId))) throw new HelperToolError(CROSS_PROJECT_OFF_MESSAGE);
-    const targetGit = await findGitCommonDir(target.path);
+    const targetGit = await targetRepository(target.path, name);
     if (!targetGit) throw new HelperToolError(`${name} is not a git repository, so a helper can't get a worktree there.`);
     return { path: storePath, projectId: target.id, name, cross: true, controllerHelper: true, targetProjectPath: target.path };
   }
@@ -271,7 +282,7 @@ async function resolveTargetProject(homePath: string, orchestratorId: string, re
 
   const name = projectName(target);
   if (!(await isCrossProjectAllowed(homePath, orchestratorId))) throw new HelperToolError(CROSS_PROJECT_OFF_MESSAGE);
-  const [targetGit, homeGit] = await Promise.all([findGitCommonDir(target.path), findGitCommonDir(homePath)]);
+  const [targetGit, homeGit] = await Promise.all([targetRepository(target.path, name), targetRepository(homePath, 'your project')]);
   if (!targetGit) throw new HelperToolError(`${name} is not a git repository, so a helper can't get a worktree there.`);
   if (homeGit && samePath(targetGit, homeGit)) {
     throw new HelperToolError(
