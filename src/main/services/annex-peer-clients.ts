@@ -73,7 +73,7 @@ export class AnnexPeerClientsStore {
     const file = this.file;
     this.writing = (async () => {
       try { await replaceFile(file, body, 0o600); this.savedRevision = revision; }
-      catch { appLog('core:annex', 'warn', 'Could not persist Annex client metadata', { meta: { code: 'client_info_store_failed' } }); }
+      catch { /* telemetry-exempt: logged as a warning with a closed code. */ appLog('core:annex', 'warn', 'Could not persist Annex client metadata', { meta: { code: 'client_info_store_failed' } }); }
     })();
     await this.writing;
     this.writing = undefined;

@@ -156,7 +156,7 @@ export function AgentCanvasView({ view, api, onUpdate, zoneThemeId, onCreateAgen
       });
       setShowCreateDialog(false);
       placeSiblingCard(agentId);
-    } catch (err) {
+    } catch (err) { // telemetry-exempt: the failure is shown to the user in the create dialog.
       const message = err instanceof Error ? err.message : String(err);
       console.error('Failed to create durable agent:', err);
       // Surface the failure in the dialog instead of a silently dead Create

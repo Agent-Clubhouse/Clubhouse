@@ -35,6 +35,7 @@ import { HandoffSecretSettingsSection } from './HandoffSecretSettingsSection';
 import { LinkedProjectsSection } from './LinkedProjectsSection';
 import { ProjectColorField } from './ProjectColorField';
 import { joinNames } from '../../../shared/join-names';
+import { tel } from '../../telemetry';
 
 function NameField({ projectId }: { projectId: string }) {
   const { projects, updateProject } = useProjectStore();
@@ -271,6 +272,7 @@ function LaunchWrapperSection({ projectId, projectPath }: { projectId: string; p
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error('[wrapper] refresh failed:', err);
+      tel.exception(err, { handled: true });
       addToast(`Refresh failed: ${message}`, 'error');
     } finally {
       setRefreshing(false);
@@ -401,7 +403,8 @@ function AgentFolderReview({ projectId }: { projectId: string }) {
     setState('loading');
     try {
       setState(await window.clubhouse.project.reviewAgentFolders(projectId));
-    } catch {
+    } catch (err) {
+      tel.exception(err, { handled: true });
       setState('error');
     }
   }
@@ -465,7 +468,7 @@ function AgentFolderReview({ projectId }: { projectId: string }) {
                   {asking.step === 'erase' && "Permanently delete this folder? Everything in it is erased, including unsaved work. This can't be undone."}
                 </p>
                 <div className="flex flex-wrap gap-2">
-                  {asking.step === 'confirm' && <Button kind="danger" disabled={busy} onClick={() => void remove(name, false)}>{link ? 'Remove the link' : 'Delete everything, including unsaved work'}</Button>}
+                  {asking.step === 'confirm' && <Button kind="danger" disabled={busy} onClick={() => void remove(name, false)}>{link ? 'Remove the link' : 'Delete all (unsaved work lost)'}</Button>}
                   {asking.step === 'failed' && <Button kind="danger" disabled={busy} onClick={() => setAsking({ name, step: 'erase' })}>Delete permanently…</Button>}
                   {asking.step === 'erase' && <Button kind="danger" disabled={busy || !eraseArmed} onClick={() => void remove(name, true)}>Delete permanently</Button>}
                   <Button kind="ghost" disabled={busy} onClick={() => setAsking(null)}>Cancel</Button>

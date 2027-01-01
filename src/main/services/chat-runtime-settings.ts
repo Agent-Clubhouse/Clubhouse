@@ -32,7 +32,7 @@ const store = createSettingsStore<ChatRuntimeSettings>('chat-runtime-settings.js
       return;
     }
     try { chatTipRuntimeReadUncertain = !validRuntimeSettings(JSON.parse(result.raw)); }
-    catch { chatTipRuntimeReadUncertain = true; } // telemetry-exempt: the toast defers
+    catch { chatTipRuntimeReadUncertain = true; /* telemetry-exempt: unparseable settings mark the read uncertain and the toast defers */ }
   },
 });
 

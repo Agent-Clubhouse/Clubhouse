@@ -46,7 +46,7 @@ function mobileHandoffReadRoute(targets: boolean) {
       sendPrivateJson(ctx.res, 200, body, readCurrent);
     } catch (error) {
       // telemetry-exempt: no store errors, task text, project paths or manifest internals.
-      try { current(); } catch { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      try { current(); } catch { /* telemetry-exempt: a retired authority is refused with 403 authorization_revoked. */ sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
       sendJson(ctx.res, error instanceof MobileControlError ? error.statusCode : 503,
         { error: error instanceof MobileControlError ? error.code : 'handoffs_unavailable' });
     }

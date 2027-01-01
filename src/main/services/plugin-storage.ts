@@ -54,6 +54,7 @@ async function ensurePluginDataLocalGitignored(projectPath: string): Promise<voi
     const separator = content.length > 0 && !content.endsWith('\n') ? '\n' : '';
     await fs.writeFile(gitignorePath, content + separator + pattern + '\n', 'utf-8');
   } catch (err) {
+    // telemetry-exempt: best-effort .gitignore write; logged and retried on the next write
     // Best-effort — don't break storage if .gitignore can't be written. Logged,
     // and forgotten so the next write to this project tries again.
     gitignoreEnsured.delete(projectPath);
@@ -157,6 +158,7 @@ async function readJsonFileOrQuarantine(file: string): Promise<JsonFileRead> {
     });
     quarantined = true;
   } catch (err) {
+    // telemetry-exempt: logged; the corrupt read is still treated as absent
     // If the file vanished or is already quarantined, keep the read as absent.
     // Any other failure leaves the corrupt file in place; the read is still absent.
     if (!isMissingFileError(err)) {
@@ -306,6 +308,7 @@ export async function listKeys(req: PluginStorageListRequest): Promise<string[]>
       .filter((f) => f.endsWith('.json'))
       .map((f) => f.slice(0, -5));
   } catch {
+    // telemetry-exempt: a missing kv dir lists no keys
     return [];
   }
 }

@@ -1,6 +1,6 @@
 # Remote MCP servers for one agent
 
-An agent can sign in to a remote MCP server, such as a project tracker, a chat tool or another web service. The server belongs to that agent alone. It works the same for the Dispatcher and for any other saved agent on this computer.
+An agent can sign in to a remote MCP server, such as a project tracker, a chat tool or another web service. The server belongs to that agent alone. It works the same for the Dispatcher and for any other saved agent on this computer. The Dispatcher's servers are kept once, and both the Dispatcher and the chat you talk to it in can use their tools. Its helpers can't.
 
 ## Set one up
 
@@ -31,7 +31,8 @@ This is off until you turn it on for a server. While the app is open, Clubhouse 
 
 - **Check every** (1–60 minutes) is the pace when it's quiet.
 - **After new activity, check every** (15–60 seconds) is the pace right after something new. Each quiet check waits half as long again, until it is back at the usual pace.
-- Checks pause while the computer sleeps. After it wakes there is one catch-up check.
+- When the agent finishes a call to one of the server's tools, a reply may be close, so the checks move to that quicker pace and ease off in the same way. Calling the tool that the checks use doesn't do this. Nor does a call that failed. A wait the service asked for is still kept.
+- Checks pause while the computer sleeps. After it wakes there is one catch-up check. That one also keeps a wait the service asked for.
 - The first check only remembers where things stand. It wakes nobody.
 - If the agent is waiting for an answer from you, or a helper is waiting for one from it, the news is held until a later check.
 
@@ -55,11 +56,11 @@ For a tool, the field is read from `structuredContent`, or from the first text w
 
 **Sign-in.** OAuth 2.1 with PKCE (`S256`) and dynamic client registration (RFC 7591). Clubhouse finds the sign-in service from the server's 401 answer or its well-known addresses (RFC 9728, RFC 8414), and requires `S256` support. The document for the server's exact address is used first. One for a parent address is used only to find the sign-in service. The `resource` sent when signing in, exchanging the code and renewing (RFC 8707) is always the server's own address, never the parent's. The browser returns to `http://127.0.0.1:<port>/callback`, a listener that serves one sign-in, checks `state` and `iss`, and closes after one use or five minutes.
 
-**Storage.** Tokens are encrypted with the operating system's keychain, in one file per agent and server. If the keychain isn't available, nothing is saved and the sign-in doesn't start. That includes Linux without a keyring. Tokens stay in the app's main process. They are never written to a CLI's configuration or environment, or shown in the window. If the service repeats a token in an answer, it is removed before the agent sees it.
+**Storage.** Tokens are encrypted with the operating system's keychain, in one file per agent and server. If the keychain isn't available, nothing is saved and the sign-in doesn't start. That includes Linux without a keyring. Tokens stay in the app's main process. They are never written to a CLI's configuration or environment, or shown in the window. If the service repeats a token in an answer, a tool's description or its news, it is removed before the agent sees it. That includes a token renewed while the call was open.
 
-Changing the address, disconnecting or removing the server stops every request still open to it. A request made for an earlier address or sign-in is never given a newer token.
+Changing the address, disconnecting or removing the server stops every request still open to it. A sign-in cancelled before it is saved is not kept, and the service is asked to end it. If a new sign-in can't be saved when you reconnect, the one you had stays in place. A request made for an earlier address or sign-in is never given a newer token.
 
-**Isolate MCPs.** The tools come through the Clubhouse bridge, which stays on when [Isolate MCPs](managed-agents.md#isolate-mcps) is on. Each request is checked against the running agent's own key, so one agent can't list or call another's tools.
+**Isolate MCPs.** The tools come through the Clubhouse bridge, which stays on when [Isolate MCPs](managed-agents.md#isolate-mcps) is on. Each request is checked against the running agent's own key, so one agent can't list or call another's tools. The Dispatcher and its chat count as one agent here.
 
 **Requests.** Only `https` to public addresses. Clubhouse looks a name up once, refuses it if any of its addresses is private, local or reserved, and connects to the address it checked. It never follows a redirect and sends no `Origin` header. Answers to a check are limited to 256 KiB. A server on your own network can't be used.
 

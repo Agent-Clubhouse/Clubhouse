@@ -31,7 +31,7 @@ describe('ACP over stdio', () => {
     const drafts = await collect(session.events, (d) => d.type === 'turn_ended');
     expect(drafts.filter((d) => d.type === 'agent_message_chunk').map((d) => (d.data as { text: string }).text)).toEqual(['he', 'llo']);
     await session.close();
-  }, 20_000);
+  }, 20_000); // spawns the stdio agent as a real Node child twice (probe, then a session) and runs a turn over its pipes
 
   it('reports an exit mid-turn without inventing the turn outcome', async () => {
     const session = await driver.start({ agentId: 'a', provider: 'acp-test', cwd: __dirname, binaryPath: process.execPath, level: 'ask' });
@@ -39,7 +39,7 @@ describe('ACP over stdio', () => {
     const drafts = await collect(session.events, () => false);
     expect(drafts.map((d) => d.type)).toEqual(['session_info', 'turn_started', 'error']);
     expect(drafts[2].data).toMatchObject({ code: 'process_exited', fatal: true, message: expect.stringContaining('code 3') });
-  }, 20_000);
+  }, 20_000); // spawns the stdio agent as a real Node child and waits for it to exit mid-turn
 
   // POSIX only. On Windows the child closing its stdin did not make the
   // parent's write fail within 20s (Validate 45301872891), and real-process
@@ -63,10 +63,10 @@ describe('ACP over stdio', () => {
     // Not accepted and not resent: a later send is refused locally.
     await expect(session.send([{ type: 'text', text: 'again' }], 'prompt')).rejects.toThrow(/not open/);
     await session.close();
-  }, 20_000);
+  }, 20_000); // a real Node child stops reading stdin; the session must end on the EPIPE, up to 15 s before the agent exits on its own
 
   it('reports a binary that cannot start', async () => {
     const probe = await driver.probe(path.join(__dirname, 'no-such-agent-binary'));
     expect(probe).toMatchObject({ handshakeOk: false, errorCode: 'spawn_failed' });
-  }, 20_000);
+  }, 20_000); // a real spawn attempt of a missing binary, with the same child-process budget as the other stdio cases
 });

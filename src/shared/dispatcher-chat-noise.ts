@@ -30,6 +30,7 @@ function looksLikeJson(text: string): boolean {
     JSON.parse(t);
     return true;
   } catch {
+    // telemetry-exempt: pure heuristic; a parse failure is an expected answer, not an error.
     // A brace pair that doesn't parse can still be a JSON dump cut short.
     return /^[{[]\s*"[^"\n]+"\s*:/.test(t);
   }

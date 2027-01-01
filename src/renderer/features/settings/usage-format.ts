@@ -86,7 +86,7 @@ export function asOfText(asOf: string | null, now: number): string | undefined {
   return `as of ${Math.floor(age / DAY_MS)}d ago`;
 }
 
-const plural = (n: number, unit: string): string => `${n} ${unit}${n === 1 ? '' : 's'}`;
+export const plural = (n: number, unit: string): string => `${n} ${unit}${n === 1 ? '' : 's'}`;
 
 function early(ms: number): string {
   if (ms >= 36 * HOUR_MS) return `~${plural(Math.round(ms / DAY_MS), 'day')} early`;
@@ -170,26 +170,33 @@ export function countdownText(bar: Pick<QuotaBar, 'resetsAt'>, now: number): str
   return `resets in ${Math.floor(minutes / (24 * 60))}d ${Math.floor((minutes % (24 * 60)) / 60)}h`;
 }
 
-type Coverage = Pick<UsageSummary, 'since' | 'coverageStart' | 'partialHistory'> & { linesRecorded?: boolean };
+type Coverage = Pick<UsageSummary, 'since' | 'sinceAt' | 'coverageStart' | 'partialHistory'> & { linesRecorded?: boolean };
+
+/** "Dec 31, 2026" for a local `YYYY-MM-DD` day, or the UTC day as it is, said to be UTC. */
+function dayText(day: string, local: boolean): string {
+  if (!local) return `${day} (UTC)`;
+  const [year, month, date] = day.split('-').map(Number);
+  return new Date(year, month - 1, date).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
 
 /**
  * The period the token totals were asked for. Only `partialHistory` says whether
  * it is whole: `coverageStart` can be on or before `since` and it still isn't.
  */
-export function periodText(summary: Coverage): string {
-  return `Since ${summary.since} (UTC)${summary.partialHistory ? ' · partial' : ''}`;
+export function periodText({ since, sinceAt, partialHistory }: Coverage): string {
+  return `Since ${dayText(since, !!sinceAt)}${partialHistory ? ' · partial' : ''}`;
 }
 
 /**
  * Why the totals are a lower bound, or nothing when history covers the period.
  * Turns before `coverageStart` still count; it only says where known holes end.
  */
-export function partialHistoryText({ since, coverageStart, partialHistory, linesRecorded }: Coverage): string | undefined {
+export function partialHistoryText({ since, sinceAt, coverageStart, partialHistory, linesRecorded }: Coverage): string | undefined {
   if (!partialHistory) return undefined;
-  const lead = `Some turns since ${since} (UTC) may be missing, so these totals are a lower bound.`;
+  const lead = `Some turns since ${dayText(since, !!sinceAt)} may be missing, so these totals are a lower bound.`;
   // With recording off there is no unbroken run up to now to point at.
   if (!coverageStart || coverageStart <= since || linesRecorded === false) return lead;
-  return `${lead} Usage history has no known gap from ${coverageStart} (UTC). Turns recorded before then are still counted.`;
+  return `${lead} Usage history has no known gap from ${dayText(coverageStart, !!sinceAt)}. Turns recorded before then are still counted.`;
 }
 
 /** `allInput` is input whose cached share isn't known for the same turns, so it isn't split. */

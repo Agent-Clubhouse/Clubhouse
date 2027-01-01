@@ -7,6 +7,7 @@
 import { isRecord } from '../../../shared/records';
 import { RemoteMcpError } from './errors';
 import type { RemoteHttp, RemoteResponse } from './http';
+import type { Redactor } from './redact';
 
 export interface RemoteTool {
   name: string;
@@ -37,6 +38,7 @@ const UNSUPPORTED_VERSION = -32022;
 const MAX_TOOLS = 200;
 const MAX_PAGES = 20;
 const MAX_SCHEMA_CHARS = 20_000;
+const MAX_DESCRIPTION_CHARS = 2000;
 const ANSWER_MAX_BYTES = 4 * 1024 * 1024;
 const CLIENT_INFO = { name: 'clubhouse', version: '1' };
 
@@ -133,14 +135,16 @@ export function statusError(response: RemoteResponse): RemoteMcpError {
   return new RemoteMcpError('http', undefined, { status, ...(retryAfterMs(response) !== undefined && { retryAfterMs: retryAfterMs(response) }) });
 }
 
-function toolOf(value: unknown): RemoteTool | undefined {
+/** One listed tool, with tokens taken out of what the service wrote. The names of our own fields stay as they are. */
+function toolOf(value: unknown, redact: Pick<Redactor, 'text' | 'data'>): RemoteTool | undefined {
   if (!isRecord(value) || typeof value.name !== 'string' || !value.name || value.name.length > 128) return undefined;
   const schema = isRecord(value.inputSchema) && value.inputSchema.type === 'object' && JSON.stringify(value.inputSchema).length <= MAX_SCHEMA_CHARS ? value.inputSchema : { type: 'object' };
   const hints = isRecord(value.annotations) ? value.annotations : {};
   return {
-    name: value.name,
-    description: typeof value.description === 'string' ? value.description.slice(0, 2000) : '',
-    inputSchema: schema,
+    name: redact.text(value.name),
+    // Before the cut: half a token would no longer be found.
+    description: typeof value.description === 'string' ? redact.text(value.description).slice(0, MAX_DESCRIPTION_CHARS) : '',
+    inputSchema: redact.data(schema) as Record<string, unknown>,
     readOnly: hints.readOnlyHint === true && hints.destructiveHint !== true,
     destructive: hints.destructiveHint === true,
   };
@@ -276,8 +280,9 @@ export function createMcpClient({ http, url, authorize, onRefused }: McpClientDe
   }
 
   return {
-    async listTools(): Promise<RemoteTool[]> {
-      const tools = (await pages('tools/list', 'tools')).map(toolOf).filter((tool): tool is RemoteTool => !!tool);
+    /** Never holds a token: the list is kept in a plain file and shown to the agent. */
+    async listTools(redact: Pick<Redactor, 'text' | 'data'>): Promise<RemoteTool[]> {
+      const tools = (await pages('tools/list', 'tools')).map((tool) => toolOf(tool, redact)).filter((tool): tool is RemoteTool => !!tool);
       return tools.filter((tool, index) => tools.findIndex((other) => other.name === tool.name) === index);
     },
     /** The raw outcome: a service's refusal is the agent's to read. */

@@ -540,6 +540,7 @@ export class GroupWriteSender {
       }
       return { response: { v: 1, results: [...refused, ...results] }, notSent: false };
     } catch (error) {
+      // telemetry-exempt: the writes stay in the outbox; outcome unknown is the answer
       // Only the transport's explicit non-dispatch proof can make this queued again.
       if (error instanceof ControlRequestError && !error.indeterminate) { await this.outbox.clearAttempts(batch); return { notSent: true }; }
       return { notSent: false };

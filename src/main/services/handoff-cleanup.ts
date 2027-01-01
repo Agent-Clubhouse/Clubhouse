@@ -13,6 +13,7 @@ export type HandoffTemporary = 'quarantine' | 'apply_hooks' | 'recovery_hooks' |
 export async function removeHandoffTemporary(temporary: HandoffTemporary, remove: () => Promise<void>, warned?: Set<string>): Promise<void> {
   try { await remove(); }
   catch (error) {
+    // telemetry-exempt: best-effort temporary cleanup; logged once per failure class
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
     const failure = code === 'EBUSY' ? 'busy' : code === 'EACCES' || code === 'EPERM' ? 'permission' : code === 'ENOTEMPTY' ? 'not_empty' : 'other';
     if (warned?.has(failure)) return;

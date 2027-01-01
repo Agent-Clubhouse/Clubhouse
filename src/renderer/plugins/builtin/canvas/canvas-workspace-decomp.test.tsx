@@ -1,6 +1,6 @@
 import React from 'react';
-import { render, screen, fireEvent, renderHook, act } from '@testing-library/react';
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { render, screen, fireEvent, renderHook, act, within } from '@testing-library/react';
+import { describe, it, expect, vi, afterEach, onTestFinished } from 'vitest';
 
 vi.mock('./AgentCanvasView', () => ({
   AgentCanvasView: ({ view }: { view: { id: string } }) => (
@@ -8,10 +8,16 @@ vi.mock('./AgentCanvasView', () => ({
   ),
 }));
 
+vi.mock('./ZoneThemeProvider', async (importOriginal) => {
+  const original = await importOriginal<typeof import('./ZoneThemeProvider')>();
+  return { ...original, useZoneTheme: vi.fn(original.useZoneTheme) };
+});
+
 import { canvasApi, workspaceProps } from './__test-utils__/canvas-workspace.qa';
 import { CanvasWorkspace } from './CanvasWorkspace';
 import { useSelectionManager } from './useSelectionManager';
 import { useZoneManager } from './useZoneManager';
+import { useZoneTheme } from './ZoneThemeProvider';
 import { ZoomedViewOverlay } from './ZoomedViewOverlay';
 import { PinnedWidgetBar } from './PinnedWidgetBar';
 import {
@@ -92,6 +98,98 @@ it('uses the latest add handler at the position where the workspace menu opened'
   expect(props.onAddView).not.toHaveBeenCalled();
   expect(onAddView).toHaveBeenCalledExactlyOnceWith('agent', { x: 90, y: 80 });
   expect(screen.queryByTestId('canvas-context-menu-agent')).not.toBeInTheDocument();
+});
+
+describe('workspace zone layers', () => {
+  // Each zone has its own theme, so the theme IDs read show which zones rendered.
+  const first = makeZone({ id: 'first', themeId: 'catppuccin-mocha' });
+  const second = makeZone({ id: 'second', themeId: 'catppuccin-latte', position: { x: 1000, y: 200 } });
+  const themeReads = vi.mocked(useZoneTheme);
+  const themesRead = () => themeReads.mock.calls.map(([themeId]) => themeId);
+
+  it('renders only the zone that moves or changes', () => {
+    const props = workspaceProps({ views: [first, second] });
+    const { rerender } = render(<CanvasWorkspace {...props} />);
+    expect(new Set(themesRead())).toEqual(new Set([first.themeId, second.themeId]));
+
+    themeReads.mockClear();
+    const viewport = { panX: 30, panY: 40, zoom: 2 };
+    rerender(<CanvasWorkspace {...props} viewport={viewport} />);
+    expect(themesRead()).toEqual([]);
+
+    fireEvent.mouseDown(screen.getByTestId('zone-drag-handle-first'), { clientX: 0, clientY: 0 });
+    themeReads.mockClear();
+    fireEvent.mouseMove(window, { clientX: 80, clientY: 40 });
+    expect(themesRead()).toEqual([first.themeId, first.themeId]);
+    for (const layer of ['background', 'card']) {
+      expect(screen.getByTestId(`zone-${layer}-first`).style.transform).toBe('translate(40px, 20px)');
+      expect(screen.getByTestId(`zone-${layer}-second`).style.transform).toBe('');
+    }
+    fireEvent.mouseUp(window, { clientX: 80, clientY: 40 });
+    expect(props.onMoveViews).toHaveBeenCalledExactlyOnceWith(new Map([['first', { x: 40, y: 20 }]]));
+
+    themeReads.mockClear();
+    rerender(<CanvasWorkspace {...props} viewport={viewport} views={[{ ...first, displayName: 'Renamed' }, second]} />);
+    expect(themesRead()).toEqual([first.themeId, first.themeId]);
+    expect(screen.getByTestId('zone-card-first')).toHaveTextContent('Renamed');
+  });
+
+  it('keeps an open theme picker anchored when the canvas moves or resizes', () => {
+    let notifyResize: ResizeObserverCallback = () => {};
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: ResizeObserverCallback) { notifyResize = callback; }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+
+    const props = workspaceProps({ views: [first] });
+    const { rerender } = render(<CanvasWorkspace {...props} />);
+    const card = screen.getByTestId('zone-card-first');
+    const button = within(card).getByRole('button', { name: 'Zone theme' });
+    let containerLeft = 0;
+    // Read the committed world transform, so measuring during render gives the old place.
+    vi.spyOn(button, 'getBoundingClientRect').mockImplementation(() => {
+      const [zoom, panX, panY] = card.parentElement!.style.transform.match(/-?[\d.]+/g)!.map(Number);
+      return new DOMRect(containerLeft + (100 + panX) * zoom, (50 + panY) * zoom, 20 * zoom, 20 * zoom);
+    });
+    fireEvent.click(button);
+    const picker = screen.getByTestId('zone-theme-picker');
+    expect(picker).toHaveStyle({ left: '110px', top: '78px' });
+
+    themeReads.mockClear();
+    rerender(<CanvasWorkspace {...props} viewport={{ panX: 30, panY: 40, zoom: 1 }} />);
+    expect(picker).toHaveStyle({ left: '140px', top: '118px' });
+    rerender(<CanvasWorkspace {...props} viewport={{ panX: 30, panY: 40, zoom: 2 }} />);
+    expect(picker).toHaveStyle({ left: '280px', top: '228px' });
+
+    containerLeft = 60;
+    act(() => notifyResize([{ contentRect: new DOMRect(0, 0, 700, 600) } as ResizeObserverEntry], {} as ResizeObserver));
+    expect(picker).toHaveStyle({ left: '340px', top: '228px' });
+    expect(screen.getByTestId('zone-theme-picker')).toBe(picker);
+    expect(themesRead()).toEqual([]);
+  });
+
+  it('resizes an unchanged zone with the latest zoom and handlers', () => {
+    const props = workspaceProps({ views: [first, second] });
+    const { rerender } = render(<CanvasWorkspace {...props} />);
+    const onResizeView = vi.fn();
+    const onMoveView = vi.fn();
+    themeReads.mockClear();
+    rerender(<CanvasWorkspace {...props} viewport={{ ...DEFAULT_VIEWPORT, zoom: 2 }} onResizeView={onResizeView} onMoveView={onMoveView} />);
+    expect(themesRead()).toEqual([]);
+
+    fireEvent.mouseDown(screen.getByTestId('zone-resize-se-second'), { clientX: 0, clientY: 0 });
+    themeReads.mockClear();
+    fireEvent.mouseMove(window, { clientX: 80, clientY: 40 });
+    expect(themesRead()).toEqual([second.themeId]);
+    expect(screen.getByTestId('zone-background-second')).toHaveStyle({ width: '540px', height: '420px' });
+    fireEvent.mouseUp(window);
+    expect(onResizeView).toHaveBeenCalledExactlyOnceWith('second', { width: 540, height: 420 });
+    expect(onMoveView).toHaveBeenCalledExactlyOnceWith('second', second.position);
+    expect(props.onResizeView).not.toHaveBeenCalled();
+  });
 });
 
 // ── useSelectionManager ────────────────────────────────────────────────
@@ -293,6 +391,142 @@ describe('useZoneManager', () => {
     // mouseUp snaps clamped size/position to GRID_SIZE (20px): 150 -> 160, 350 -> 360
     expect(onResizeView).toHaveBeenCalledWith('z1', { width: 200, height: 160 });
     expect(onMoveView).toHaveBeenCalledWith('z1', { x: 300, y: 360 });
+  });
+
+  describe('zone resize lifecycle', () => {
+    function setupResize(wrapper?: typeof React.StrictMode) {
+      const zones = [
+        makeZone({ id: 'z1', position: { x: 100, y: 100 }, size: { width: 400, height: 400 } }),
+        makeZone({ id: 'z2', position: { x: 1000, y: 200 }, size: { width: 600, height: 500 } }),
+      ];
+      const commits: unknown[][] = [];
+      const hook = renderHook(() => useZoneManager({
+        views: zones,
+        viewport: { ...DEFAULT_VIEWPORT, zoom: 2 },
+        onRemoveZone: vi.fn(),
+        onMoveViews: vi.fn(),
+        onMoveView: (...args) => { commits.push(['move', ...args]); },
+        onResizeView: (...args) => { commits.push(['resize', ...args]); },
+      }, zones, vi.fn()), { wrapper });
+      const start = (zoneId = 'z1') => act(() => {
+        hook.result.current.handleZoneResizeStart(zoneId, 'nw', {
+          clientX: 100, clientY: 100, preventDefault: vi.fn(), stopPropagation: vi.fn(),
+        } as unknown as React.MouseEvent);
+      });
+      return { ...hook, commits, start };
+    }
+
+    /** Record window drag listeners from here on; returns the types still attached. */
+    function trackListeners() {
+      const live: { type: string; listener: unknown }[] = [];
+      const add = window.addEventListener.bind(window);
+      const remove = window.removeEventListener.bind(window);
+      const addSpy = vi.spyOn(window, 'addEventListener').mockImplementation(
+        (type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
+          if (['mousemove', 'mouseup', 'blur'].includes(type)) live.push({ type, listener });
+          add(type, listener, options);
+        },
+      );
+      const removeSpy = vi.spyOn(window, 'removeEventListener').mockImplementation(
+        (type: string, listener: EventListenerOrEventListenerObject, options?: boolean | EventListenerOptions) => {
+          const index = live.findIndex((l) => l.type === type && l.listener === listener);
+          if (index >= 0) live.splice(index, 1);
+          remove(type, listener, options);
+        },
+      );
+      onTestFinished(() => { addSpy.mockRestore(); removeSpy.mockRestore(); });
+      return () => live.map((l) => l.type).sort();
+    }
+
+    // zoom 2: a (-80, -40) px move grows the nw corner by (40, 20)
+    const Z1_COMMIT = [
+      ['resize', 'z1', { width: 440, height: 420 }],
+      ['move', 'z1', { x: 60, y: 80 }],
+    ];
+
+    it('removes every window listener when unmounted without a mouseup', () => {
+      const attached = trackListeners();
+      for (let i = 0; i < 3; i++) {
+        const { start, unmount, commits } = setupResize();
+        start();
+        expect(attached()).toEqual(['blur', 'mousemove', 'mouseup']);
+        act(() => { fireEvent.mouseMove(window, { clientX: 20, clientY: 60 }); });
+        unmount();
+        expect(attached()).toEqual([]);
+        fireEvent.mouseMove(window, { clientX: 0, clientY: 0 });
+        fireEvent.mouseUp(window);
+        expect(commits).toEqual([]);
+      }
+    });
+
+    it('cancels the preview on blur without committing, and a later resize still commits once', () => {
+      const attached = trackListeners();
+      const { result, start, commits } = setupResize();
+      start();
+      act(() => { fireEvent.mouseMove(window, { clientX: 20, clientY: 60 }); });
+      expect(result.current.zoneResize).not.toBeNull();
+
+      act(() => { fireEvent.blur(window); });
+      expect(result.current.zoneResize).toBeNull();
+      expect(attached()).toEqual([]);
+
+      act(() => { fireEvent.mouseMove(window, { clientX: 300, clientY: 300 }); });
+      expect(result.current.zoneResize).toBeNull();
+      act(() => { fireEvent.mouseUp(window); });
+      expect(commits).toEqual([]);
+
+      start();
+      act(() => { fireEvent.mouseMove(window, { clientX: 20, clientY: 60 }); });
+      act(() => { fireEvent.mouseUp(window); });
+      expect(commits).toEqual(Z1_COMMIT);
+      expect(attached()).toEqual([]);
+    });
+
+    it('replaces an unfinished resize when a second one starts', () => {
+      const attached = trackListeners();
+      const { result, start, commits } = setupResize();
+      start('z1');
+      act(() => { fireEvent.mouseMove(window, { clientX: 20, clientY: 60 }); });
+      expect(result.current.zoneResize?.zoneId).toBe('z1');
+
+      start('z2');
+      expect(result.current.zoneResize).toBeNull();
+      expect(attached()).toEqual(['blur', 'mousemove', 'mouseup']);
+
+      act(() => { fireEvent.mouseMove(window, { clientX: 20, clientY: 60 }); });
+      expect(result.current.zoneResize?.zoneId).toBe('z2');
+      act(() => { fireEvent.mouseUp(window); });
+      expect(commits).toEqual([
+        ['resize', 'z2', { width: 640, height: 520 }],
+        ['move', 'z2', { x: 960, y: 180 }],
+      ]);
+      expect(attached()).toEqual([]);
+    });
+
+    it('commits the latest same-tick move exactly once in StrictMode, ignoring mouseup coordinates', () => {
+      const { result, start, commits } = setupResize(React.StrictMode);
+      start();
+      act(() => {
+        fireEvent.mouseMove(window, { clientX: 90, clientY: 90 });
+        fireEvent.mouseMove(window, { clientX: 20, clientY: 60 });
+        fireEvent.mouseUp(window, { clientX: 400, clientY: 400 });
+      });
+      expect(commits).toEqual(Z1_COMMIT);
+      expect(result.current.zoneResize).toBeNull();
+
+      act(() => { fireEvent.mouseUp(window); });
+      expect(commits).toHaveLength(2);
+    });
+
+    it('does not commit when released without a move', () => {
+      const attached = trackListeners();
+      const { result, start, commits } = setupResize();
+      start();
+      act(() => { fireEvent.mouseUp(window, { clientX: 400, clientY: 400 }); });
+      expect(commits).toEqual([]);
+      expect(result.current.zoneResize).toBeNull();
+      expect(attached()).toEqual([]);
+    });
   });
 
   it('deletes empty zones directly and confirms/cancels deletion dialog for non-empty zones', () => {

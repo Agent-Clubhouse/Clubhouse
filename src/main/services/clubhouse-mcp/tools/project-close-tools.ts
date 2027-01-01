@@ -46,6 +46,7 @@ export async function previewCloseProject(projectId: string) {
       const unpushedCommits = hasHead && (remotes || hasUpstream) ? await git(path, ['log', '--format=%H %s', 'HEAD', '--not', '--remotes']) : '';
       return { path, hasRemote: !!remotes, uncommittedFiles, unpushedCommits };
     } catch {
+      // telemetry-exempt: surfaced as inspectionError, which the close tool treats as work at risk
       return { path, hasRemote: false, uncommittedFiles: '', unpushedCommits: '', inspectionError: true };
     }
   }));
@@ -73,6 +74,9 @@ export function registerProjectCloseTools(): void {
       if (closeRefusesRisk(preview.worktrees.some(w => !!(w.uncommittedFiles || w.unpushedCommits || w.inspectionError)), args.force === true && approvedClosePreview(preview))) return compactResult({ status: 'refused', reason: 'work_at_risk', preview }, true);
       await projectStore.remove(preview.projectId);
       return compactResult({ status: 'closed', preview, agents: closePolicy.agents, message: 'Files and agents are untouched. Re-add the folder to restore the project.' });
-    } catch (error) { return compactResult({ status: 'refused', reason: 'inspection_failed', message: String(error) }, true); }
+    } catch (error) {
+      // telemetry-exempt: returned as an isError tool result, which the bridge records as a tool_error clubhouse.mcp.tool_call span
+      return compactResult({ status: 'refused', reason: 'inspection_failed', message: String(error) }, true);
+    }
   }, { group: 'dispatcher', grant: { actions: [name === 'close_project' ? 'project.remove' : 'project.read'], target: 'project_arg', from: { args: ['projectId'] } } });
 }

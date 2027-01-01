@@ -116,7 +116,7 @@ export function DeleteAgentDialog() {
 /** For a computer that moves folders to the Trash: replaces "Force delete". */
 const DELETE_EVERYTHING: OptionCard = {
   mode: 'trash',
-  label: 'Delete everything, including unsaved work',
+  label: 'Delete all (unsaved work lost)',
   description: `Moves the whole folder to the Trash, where you can restore files. ${STAGED_NOT_RESTORED} Commits on branches stay in your project. ${LOOSE_COMMIT_KEPT}`,
   icon: '\u2717',
   destructive: true,
@@ -266,7 +266,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
               return;
             }
           } catch {
-            // Older host without preview route: fall through to delete which checks on the host.
+            // telemetry-exempt: an older host without the preview route is expected; the delete below is checked on the host.
           }
         }
         await receipt.run(() => sendAgentDeleteDurable(

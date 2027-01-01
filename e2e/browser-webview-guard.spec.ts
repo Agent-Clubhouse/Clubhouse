@@ -240,6 +240,7 @@ test('a Browser webview takes agent tools and refuses programmatic file:// loads
     await webview.evaluate((el) => el.setAttribute('src', 'data:text/html,<p>data-two</p>'));
     await expect.poll(dataBlocks, { timeout: 15_000 }).toBeGreaterThan(afterLoadUrl);
 
+    // Absence window: give a data: load that slipped past the guard time to commit, then check none did.
     await w.waitForTimeout(2_000);
     expect(await electronApp.evaluate(() => (globalThis as unknown as { __e2eDataCommits: string[] }).__e2eDataCommits)).toEqual([]);
     expect(await guestUrl()).toEqual([pageUrl]);

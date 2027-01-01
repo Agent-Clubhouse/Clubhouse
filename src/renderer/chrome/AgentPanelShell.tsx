@@ -10,6 +10,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { hasOpenModal, isInLayerPortal, isTopModal, pushModal, removeModal } from '../components/layers';
 import { Toggle } from '../components/Toggle';
 import { FilePreviewRailWidth } from '../components/FilePreviewPanel.layout';
+import { useFilePreviewStore } from '../stores/filePreviewStore';
 import { AgentPanelRail, SURFACE_LABELS } from './AgentPanelRail';
 import { DEFAULT_PANEL, clampPanelSurface, panelSurfaceAllowed, panelScopeKey, setAgentPanelSheetToken, useAgentPanelStore, type AgentPanelScope, type AgentPanelState, type PanelSurface } from './agentPanelStore';
 import { AgentPanelFilesSurface } from './AgentPanelFilesSurface';
@@ -57,6 +58,8 @@ export function AgentPanelShell({ scope, children, preview, previewOpen }: {
   const sheetToken = useRef<symbol | null>(null);
   const [available, setAvailable] = useState(0);
   const key = scope ? panelScopeKey(scope) : null;
+  const hasPreview = useFilePreviewStore(s => s.target !== null);
+  const previewShown = useFilePreviewStore(s => s.visible);
   const savedState = useAgentPanelStore(s => key ? s.panels[key] ?? DEFAULT_PANEL : DEFAULT_PANEL);
   // Clamp during render as well as in the store: persisted/queued state must never mount a forbidden surface.
   const pluginTab = pluginTabs.find(tab => savedState.surface === `plugin:${tab.id}`);
@@ -87,14 +90,23 @@ export function AgentPanelShell({ scope, children, preview, previewOpen }: {
   const overlay = !canSplit || state.sheet;
   const expanded = visible && state.expanded;
   const modal = visible && overlay && !expanded && !previewOpen;
-  const currentMode = useRef({ visible, key, modal });
-  currentMode.current = { visible, key, modal };
+  const currentMode = useRef({ visible, key, modal, previewOpen });
+  currentMode.current = { visible, key, modal, previewOpen };
   const patch = (value: Partial<AgentPanelState>) => {
     if (scope) useAgentPanelStore.getState().update(scope, value);
   };
   const close = () => patch({ open: false });
   const closeRef = useRef(close);
   closeRef.current = close;
+  const toggleSurface = (next: PanelSurface) => {
+    const file = useFilePreviewStore.getState();
+    // A preview drawn over the page would cover the surface just picked: put it away instead.
+    if (file.target && file.visible && file.drawer) {
+      file.toggle();
+      if (state.open && state.surface === next) return;
+    }
+    useAgentPanelStore.getState().toggle(scope!, next);
+  };
 
   // Mounting a Terminal spawns its shells and mounting the Browser loads its pages, so wait until
   // the surface is shown for this scope. It then stays mounted until the scope changes.
@@ -124,7 +136,7 @@ export function AgentPanelShell({ scope, children, preview, previewOpen }: {
     return () => useAgentPanelStore.getState().setActiveScope(null);
   }, [scope]);
 
-  // If a focused plugin control or rail button disappears, keep keyboard
+  // If a focused plugin control or rail button (Preview's goes with its file) disappears, keep keyboard
   // navigation in the shell. Leave chat and any nested dialog's focus alone.
   const pluginFocus = useRef<HTMLElement | null>(null);
   const firstRailButton = () => root.current?.querySelector<HTMLElement>('[aria-controls="agent-panel"]');
@@ -157,7 +169,8 @@ export function AgentPanelShell({ scope, children, preview, previewOpen }: {
     sheetToken.current = token;
     setAgentPanelSheetToken(token);
     const previousFocus = isTopModal(token) && document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    if (!state.backgroundOpen && previousFocus && !panel.current?.contains(previousFocus)) panel.current?.querySelector<HTMLElement>(focusable)?.focus();
+    // Hiding the preview that covered this sheet leaves focus on its rail item, so pressing it again shows the preview.
+    if (!state.backgroundOpen && previousFocus && !previousFocus.closest('[data-file-preview-toggle]') && !panel.current?.contains(previousFocus)) panel.current?.querySelector<HTMLElement>(focusable)?.focus();
     const onKey = (event: KeyboardEvent) => {
       if (!isTopModal(token) || event.defaultPrevented) return;
       if (event.key === 'Escape') { event.preventDefault(); closeRef.current(); return; }
@@ -179,8 +192,9 @@ export function AgentPanelShell({ scope, children, preview, previewOpen }: {
       sheetToken.current = null;
       setAgentPanelSheetToken(null);
       // Leaving modal mode returns focus to chat; closing the whole panel uses
-      // its original opener above. A nested dialog always retains its focus.
-      if (mayRestore && currentMode.current.visible && currentMode.current.key === key
+      // its original opener above. A nested dialog always retains its focus, and so
+      // does a file preview that has just taken over from the sheet.
+      if (mayRestore && !currentMode.current.previewOpen && currentMode.current.visible && currentMode.current.key === key
         && previousFocus?.isConnected && !previousFocus.closest('[hidden], [inert]')) previousFocus.focus();
     };
   }, [modal, key]);
@@ -200,7 +214,7 @@ export function AgentPanelShell({ scope, children, preview, previewOpen }: {
   return <div ref={root} className="relative flex h-full min-w-0 min-h-0" data-testid="agent-panel-shell"
     onFocusCapture={event => {
       const el = event.target;
-      pluginFocus.current = el.closest('[data-plugin-surface]') ? el : null;
+      pluginFocus.current = el.closest('[data-plugin-surface], [data-file-preview-toggle]') ? el : null;
     }}>
     <div ref={workspace} className="relative flex flex-1 min-w-0 min-h-0">
     <div className="flex-1 min-w-0 min-h-0" hidden={expanded} inert={visible && (overlay || expanded) ? true : undefined}>{children}</div>
@@ -281,6 +295,7 @@ export function AgentPanelShell({ scope, children, preview, previewOpen }: {
     </section>
     </div>
     <FilePreviewRailWidth.Provider value={scope ? RAIL_WIDTH : 0}>{preview}</FilePreviewRailWidth.Provider>
-    {scope && <AgentPanelRail state={state} allowedSurfaces={scope.allowedSurfaces} pluginTabs={pluginTabs} onToggle={surface => useAgentPanelStore.getState().toggle(scope, surface)} />}
+    {scope && <AgentPanelRail state={state} allowedSurfaces={scope.allowedSurfaces} pluginTabs={pluginTabs} onToggle={toggleSurface}
+      preview={hasPreview ? { shown: previewShown, onToggle: () => useFilePreviewStore.getState().toggle() } : undefined} />}
   </div>;
 }

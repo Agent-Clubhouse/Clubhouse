@@ -1,11 +1,11 @@
-import React, { useCallback, useMemo, useRef, useState, useEffect, useLayoutEffect } from 'react';
+import React, { type ComponentProps, useCallback, useMemo, useRef, useState, useEffect, useLayoutEffect } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { CanvasView, ZoneCanvasView, AgentCanvasView as AgentCanvasViewType, Viewport, Position, Size } from './canvas-types';
 import { GRID_SIZE } from './canvas-types';
 import type { ResizeDirection } from './ResizeHandles';
 import { snapSize, snapPosition, screenToCanvas, viewportToCenterView, findAgentCard } from './canvas-operations';
 import { ZoneBackground } from './ZoneBackground';
-import { ZoneCard } from './ZoneCard';
+import { ZoneCard, ZoneCardGeometryContext } from './ZoneCard';
 import { ZoneDeleteDialog } from './ZoneDeleteDialog';
 import { ZoneThemeProvider } from './ZoneThemeProvider';
 import { isGroupProjectView } from './canvas-bindings';
@@ -170,6 +170,35 @@ const CanvasViewCard = React.memo(function CanvasViewCard({
   );
 });
 
+// Both zone layers take id-based handlers, so a pan or another zone's drag skips unchanged zones.
+const WorkspaceZoneBackground = React.memo(function WorkspaceZoneBackground({ onResizeStart, ...props }: Omit<ComponentProps<typeof ZoneBackground>, 'onResizeStart'> & {
+  onResizeStart: (zoneId: string, direction: ResizeDirection, event: React.MouseEvent) => void;
+}) {
+  return <ZoneBackground {...props} onResizeStart={(direction, event) => onResizeStart(props.zone.id, direction, event)} />;
+});
+
+const WorkspaceZoneCard = React.memo(function WorkspaceZoneCard({
+  zone, dragOffset, onUpdateView, onThemeChange, onDelete, onDragStart, onStartWireDrag,
+}: Pick<ComponentProps<typeof ZoneCard>, 'zone' | 'dragOffset'> & {
+  onUpdateView: (zoneId: string, updates: Partial<CanvasView>) => void;
+  onThemeChange: (zoneId: string, themeId: string) => void;
+  onDelete: (zoneId: string) => void;
+  onDragStart: (zoneId: string, event: React.MouseEvent) => void;
+  onStartWireDrag: (zone: ZoneCanvasView) => void;
+}) {
+  return (
+    <ZoneCard
+      zone={zone}
+      dragOffset={dragOffset}
+      onRename={(name) => onUpdateView(zone.id, { displayName: name, title: name })}
+      onThemeChange={(themeId) => onThemeChange(zone.id, themeId)}
+      onDelete={() => onDelete(zone.id)}
+      onDragStart={(event) => onDragStart(zone.id, event)}
+      onStartWireDrag={() => onStartWireDrag(zone)}
+    />
+  );
+});
+
 // A wire can reach a paired computer outside the plugin's project. Only a
 // different set of sleeping endpoints needs to change how the wires look.
 const remoteSleepers = new WeakMap<object, ReadonlySet<string>>();
@@ -202,6 +231,7 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps) {
   const { scheduleViewportChange, flushViewportChange } = useBatchedViewportChange(onViewportChange, viewport);
   const [isPanning, setIsPanning] = useState(false);
   const [containerSize, setContainerSize] = useState<Size>({ width: 0, height: 0 });
+  const zoneCardGeometry = useMemo(() => ({ viewport, containerSize }), [viewport, containerSize]);
 
   // ── MCP / wire store subscriptions ───────────────────────────────
   const mcpBindings = useMcpBindingStore((s) => s.bindings);
@@ -350,6 +380,9 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps) {
   const { selectedIds, selectionRect, multiDrag, multiDragDelta, singleDragPos, startSelectionRect } = selection;
   const zoneManager = useZoneManager(props, zones, selection.setSingleDragPos);
   const { zoneDrag, zoneDragDelta, zoneResize, zoneDeleteDialog } = zoneManager;
+  const startZoneDrag = useCardAction(zoneManager.handleZoneDragStart);
+  const startZoneResize = useCardAction(zoneManager.handleZoneResizeStart);
+  const deleteZone = useCardAction(zoneManager.handleZoneDelete);
   const menu = useCanvasContextMenu(props, containerRef);
   const { contextMenu, viewContextMenu } = menu;
 
@@ -489,12 +522,12 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps) {
       >
         {/* Layer 1: Zone backgrounds */}
         {zones.map((zone) => (
-          <ZoneBackground
+          <WorkspaceZoneBackground
             key={`zone-bg-${zone.id}`}
             zone={zone}
             dragOffset={zoneDrag?.zoneId === zone.id ? zoneDragDelta : undefined}
-            resizeOverride={zoneResize?.zoneId === zone.id ? { size: zoneResize.size, position: zoneResize.position } : undefined}
-            onResizeStart={(dir: ResizeDirection, e: React.MouseEvent) => zoneManager.handleZoneResizeStart(zone.id, dir, e)}
+            resizeOverride={zoneResize?.zoneId === zone.id ? zoneResize : undefined}
+            onResizeStart={startZoneResize}
           />
         ))}
 
@@ -565,18 +598,20 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps) {
         </CanvasLinkTargets.Provider>
 
         {/* Layer 4: Zone cards */}
-        {zones.map((zone) => (
-          <ZoneCard
-            key={`zone-card-${zone.id}`}
-            zone={zone}
-            dragOffset={zoneDrag?.zoneId === zone.id ? zoneDragDelta : undefined}
-            onRename={(name) => onUpdateView(zone.id, { displayName: name, title: name })}
-            onThemeChange={(themeId) => onUpdateZoneTheme(zone.id, themeId)}
-            onDelete={() => zoneManager.handleZoneDelete(zone.id)}
-            onDragStart={(e) => zoneManager.handleZoneDragStart(zone.id, e)}
-            onStartWireDrag={() => startWireDrag(zone)}
-          />
-        ))}
+        <ZoneCardGeometryContext.Provider value={zoneCardGeometry}>
+          {zones.map((zone) => (
+            <WorkspaceZoneCard
+              key={`zone-card-${zone.id}`}
+              zone={zone}
+              dragOffset={zoneDrag?.zoneId === zone.id ? zoneDragDelta : undefined}
+              onUpdateView={onUpdateView}
+              onThemeChange={onUpdateZoneTheme}
+              onDelete={deleteZone}
+              onDragStart={startZoneDrag}
+              onStartWireDrag={startWireDrag}
+            />
+          ))}
+        </ZoneCardGeometryContext.Provider>
 
         {selectionRect && (
           <div

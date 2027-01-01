@@ -17,4 +17,18 @@ describe('vendored Framebriar SDK', () => {
       'adapters/node/index.mjs', 'adapters/browser/telemetry.mjs', 'adapters/browser/otel-exporter.mjs', 'src/protocol.mjs',
     ]));
   });
+
+  it('reports an import that leaves the vendored set', async () => {
+    const { unvendoredImports } = await import('./vendor-framebriar.mjs');
+    const source = [
+      "import {a} from './here.mjs';",
+      "export {b} from '../browser/gone.mjs';",
+      "const c = await import('../../src/lazy.mjs');",
+      "import './effect.mjs';",
+      "import http from 'node:http';",
+    ].join('\n');
+    expect(unvendoredImports('adapters/node/index.mjs', source, ['adapters/node/here.mjs'])).toEqual([
+      'adapters/browser/gone.mjs', 'src/lazy.mjs', 'adapters/node/effect.mjs',
+    ]);
+  });
 });

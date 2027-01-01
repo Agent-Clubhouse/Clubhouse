@@ -123,6 +123,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
         pickRole(value, role);
       }
     } catch (e) {
+      // telemetry-exempt: the host read error is shown on the page.
       observation.reject();
       if (attempt === attemptRef.current) setReadError(errorText(e));
     }

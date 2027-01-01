@@ -238,6 +238,7 @@ async function stageOwnChanges(op: GitOp, dirPath: string, filePath?: string): P
     }
     if (refused.length > 0) commands.push(['add', '--', ...refused]);
   } catch (err) {
+    // telemetry-exempt: staging failure is returned as a classified result; the gitOp span records it
     const refused = err instanceof SessionConfigRefusalError;
     return {
       value: { ok: false, message: `${extractGitError(err)} Nothing was staged.` },
@@ -308,6 +309,7 @@ export async function discardFile(dirPath: string, filePath: string, isUntracked
         await fs.promises.unlink(path.join(dirPath, filePath));
         return { value: { ok: true, message: 'Deleted untracked file' } };
       } catch (err: any) {
+        // telemetry-exempt: delete failure is returned as a refusal; the gitOp span records it
         // A filesystem error, not a git exit; the span still records the failure.
         return refused(err?.message || 'Failed to delete file', 'nonzero_exit');
       } finally {

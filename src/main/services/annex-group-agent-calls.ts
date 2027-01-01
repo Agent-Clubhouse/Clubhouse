@@ -192,7 +192,7 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
           ? sleepAgent({ callerId: address, targetId: body.to, targetName: body.to, force: body.args.force === true, assertAuthorized: check })
           : wakeWiredAgent({ callerId: address, targetId: body.to, targetName: body.to, resume: body.args.resume === true,
             groupWakeRegistration,
-            admission: () => { try { check(); return true; } catch { return false; } } }));
+            admission: () => { try { check(); return true; } catch { return false; /* telemetry-exempt: a revoked authorization is a refused admission */ } } }));
         let nativeStatus: unknown, nativeReason: unknown;
         try {
           const known = JSON.parse((result.content[0] as { text: string }).text);

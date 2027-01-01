@@ -98,12 +98,16 @@ function harness({ reportDiagnosticsField = true, online = false, log, breadcrum
   let sdk: RealSdk | undefined;
   const prepared: Array<Promise<unknown>> = [];
   const excerpt = vi.fn();
+  /** The SDK's status() reads the clock only for a grant advertising correlation, so statusThrows needs one. */
+  const grantWithCorrelation = () => {
+    access.redeem = access.refresh = () => json({ ...grant(FIRST_TOKEN, 'r'), feedbackCorrelationVersion: 1 });
+  };
   const service = new FeedbackService({
     safeStorage: asyncOnlySafeStorage(keychain), dataDir, appVersion: '0.42.0', isOnline: () => state.online,
     create: ((opts: Parameters<typeof createFramebriar>[0]) => {
       const real = createFramebriar({
         ...opts, endpoint: 'https://framebriar.test/api', fetchImpl: fetchImpl as never,
-        // access.status() reads the clock, so this makes the SDK's real status() throw.
+        // With grantWithCorrelation(), this makes the SDK's real status() throw.
         now: () => { if (state.statusThrows) throw new Error('clock broke'); return state.now; },
       }) as RealSdk;
       // The SDK's objects are frozen, so this records through a copy.
@@ -126,7 +130,7 @@ function harness({ reportDiagnosticsField = true, online = false, log, breadcrum
   });
   cleanups.push(async () => { state.statusThrows = false; await service.shutdown(); });
   return {
-    service, state, access, excerpt, reports, grant, prepared, fetchImpl,
+    service, state, access, excerpt, reports, grant, grantWithCorrelation, prepared, fetchImpl,
     /** Status once the SDK's own refresh after an enrollment change has landed. */
     settled: async (held: number, enrolled = true) => {
       await vi.waitFor(() => {
@@ -302,6 +306,7 @@ describe('the report field with the real SDK', () => {
 
     it('status() throwing during review: fails closed with nothing saved', async () => {
       const h = harness();
+      h.grantWithCorrelation();
       await h.service.connect(FIRST_INVITE);
       const draft = await h.capture();
       h.state.statusThrows = true;
@@ -368,7 +373,7 @@ describe('the report field with the real SDK', () => {
       expect(h.prepared).toHaveLength(before + 11);
       const saved = (await h.saved()).find((report) => report.id === first.report.id);
       expect(JSON.stringify(saved)).toBe(JSON.stringify(first.report));
-    }, 30_000);
+    }, 30_000); // fills the real SDK outbox with 10 fsynced reports before the failed save and its retry
 
     it('through the service: a retry after a change reopens with a new id and the same capture time, and only a new Send saves', async () => {
       const h = harness();
@@ -398,7 +403,7 @@ describe('the report field with the real SDK', () => {
       expect(saved?.capturedAt).toBe(old.report.capturedAt);
       expect(await h.saved()).toHaveLength(count + 1);
       expect(h.excerpt).not.toHaveBeenCalled();
-    }, 30_000);
+    }, 30_000); // fills the real SDK outbox with 10 fsynced reports, then disconnects, re-enrolls and saves again
 
     it('reopens at prepare too, carrying only the reviewed drawing', async () => {
       const h = harness();
@@ -437,7 +442,7 @@ describe('the report field with the real SDK', () => {
       h.access.redeem = () => json(h.grant(SECOND_TOKEN, 's'));
       await h.service.connect(SECOND_INVITE);
       await expect(h.service.send({ draftId: draft.draftId, notes: 'edited', includeScreenshot: true, includeDiagnostics: true })).resolves.toMatchObject({ status: 'enrollment-changed' });
-    }, 30_000);
+    }, 30_000); // fills the real SDK outbox with 10 fsynced reports, then disconnects and re-enrolls
 
   });
 
@@ -492,6 +497,7 @@ describe('the report field with the real SDK', () => {
 
       it('a pinned Send, a failed prepare with no key cached: omitted bytes still fail', async () => {
         const h = harness();
+        h.grantWithCorrelation();
         const { draftId } = await opened(h);
         h.state.statusThrows = true;
         await expect(send(h, draftId, { annotatedPng: b64(INK) })).rejects.toMatchObject({ code: 'feedback-unavailable' });
@@ -1749,7 +1755,7 @@ describe('the report field with the real SDK', () => {
         await expect(h.service.clearHeldReports(clearToken)).resolves.toMatchObject({ cleared: 0, remaining: 0, code: 'stale-release' });
         await deliver(h);
         await vi.waitFor(() => expect(h.reports.map((report) => report.body.id)).toEqual([id]), { timeout: 10_000 });
-      }, 30_000);
+      }, 30_000); // a real SDK outbox save, resume and flush, then up to 10 s waiting for delivery
 
       it('if it is still unreadable, Send delivers it', async () => {
         const h = harness({ online: true });
@@ -1757,7 +1763,7 @@ describe('the report field with the real SDK', () => {
         await expect(h.service.releaseHeldReports(releaseToken)).resolves.toMatchObject({ released: 1, remaining: 0, failed: 0 });
         await deliver(h);
         await vi.waitFor(() => expect(h.reports.map((report) => report.body.id)).toEqual([id]), { timeout: 10_000 });
-      }, 30_000);
+      }, 30_000); // a real SDK outbox save, resume and flush, then up to 10 s waiting for delivery
 
       // Upstream keeps this on purpose, so the copy says a held report may still be sendable.
       it('if it is still unreadable, a confirmed Clear deletes that same report', async () => {
@@ -1801,7 +1807,7 @@ describe('the report field with the real SDK', () => {
       await h.service.connect(SECOND_INVITE);
       const draft = await h.capture();
       await expect(h.send(draft.draftId)).rejects.toThrow(/10 held reports take up space\. You can send or clear them in Settings, Feedback\./);
-    }, 30_000);
+    }, 30_000); // saves 10 reports through the real SDK outbox, then disconnects and re-enrolls
   });
 
   describe('enrollments longer than 30 days (#2787)', () => {
@@ -1985,7 +1991,7 @@ describe('the report field with the real SDK', () => {
         // A second release does nothing, and the queue is empty.
         await expect(h.service.releaseHeldReports(releaseToken as string)).resolves.toMatchObject({ released: 0, code: 'stale-release' });
         await vi.waitFor(() => expect(h.service.status().outbox.pending).toBe(0));
-      }, 30_000);
+      }, 30_000); // fsynced real SDK enrollments and saves across two invitations, then up to 10 s waiting for both deliveries
 
       it('after the new connection, Clear is the other way out: nothing is sent', async () => {
         const h = harness({ online: true });
@@ -2105,7 +2111,7 @@ describe('the report field with the real SDK', () => {
         await h.service.connect(SECOND_INVITE);
         const draft = await h.capture();
         await expect(h.send(draft.draftId)).rejects.toThrow(/10 saved reports take up space\. Settings, Feedback says how to send or clear them\./);
-      }, 30_000);
+      }, 30_000); // saves 10 fsynced reports through the real SDK outbox, then re-enrolls
     });
   });
 
@@ -2144,7 +2150,7 @@ describe('the report field with the real SDK', () => {
         await vi.waitFor(() => expect(h.reports).toHaveLength(2), { timeout: 10_000 });
         expect(h.reports.map((report) => report.body.id).sort()).toEqual(ids);
         expect(h.reports.every((report) => report.authorization === `Bearer ${SECOND_TOKEN}`)).toBe(true);
-      }, 30_000);
+      }, 30_000); // fsynced real SDK saves and a second enrollment, then up to 10 s waiting for both deliveries
 
       it('with no invitation, Disconnect keeps them, and Clear can delete them', async () => {
         const h = harness();
@@ -2182,7 +2188,7 @@ describe('the report field with the real SDK', () => {
       expect(h.reports.every((report) => report.authorization === `Bearer ${FIRST_TOKEN}`)).toBe(true);
       expect((await h.fb().access.enrollmentState()).enrollmentRef).toBe(enrollmentRef);
       expect(h.service.status().outbox.heldForEnrollment).toBe(0);
-    }, 30_000);
+    }, 30_000); // fsynced real SDK saves while offline, then a refresh and up to 10 s waiting for both deliveries
   });
 
   describe('upgrading from v0.7.0 (#2787)', () => {
@@ -2273,7 +2279,7 @@ describe('the report field with the real SDK', () => {
       await h.fb().outbox.flush();
       await vi.waitFor(() => expect(h.reports.map((report) => report.body.id)).toEqual([saved.id]), { timeout: 10_000 });
       expect(h.service.status().outbox).toMatchObject({ pending: 0, heldForEnrollment: 0, heldUnreadable: 0, heldUnreadableBytes: 0 });
-    }, 30_000);
+    }, 30_000); // a fsynced real SDK save, held and recovered, then up to 10 s waiting for delivery
 
     it('rechecks online state across async awaits before sending unsent reports, then delivers when online', async () => {
       const h = harness({ online: false });
@@ -2325,7 +2331,7 @@ describe('the report field with the real SDK', () => {
       await outbox.flush();
       await vi.waitFor(() => expect(receipts).toEqual([saved.id]), { timeout: 10_000 });
       expect(delivered).toEqual([saved.id]);
-    }, 30_000);
+    }, 30_000); // a fsynced real SDK save, then a second real outbox on the same folder and up to 10 s waiting for its receipt
 
     it('preserves saved enrollment and queue across upgrade, reconnects silently, delivers offline report, and refuses stale Clear token', async () => {
       // Simulate state written prior to upgrade: 1 earlier-enrollment held report, 1 unreadable-state report, 1 queued current-enrollment report.
@@ -2378,6 +2384,6 @@ describe('the report field with the real SDK', () => {
       await vi.waitFor(() => expect(after.service.status().received).toContain(queuedOffline.id), { timeout: 10_000 });
       expect(after.reports.map((report) => report.body.id)).toEqual([queuedOffline.id]);
       expect((await after.saved()).map((report) => report.id).sort()).toEqual([earlierHeld.id, unreadableReport.id].sort());
-    }, 30_000);
+    }, 30_000); // two real SDK service instances over one folder: fsynced enrollments and saves before the restart, then up to 10 s waiting for delivery
   });
 });

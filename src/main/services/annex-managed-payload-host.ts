@@ -22,7 +22,7 @@ function stagingFor(kind: { prefix: string; oversize?: string }, fail: Fail, sta
   return new Proxy(staging, { get(target, property) {
     const value = Reflect.get(target, property);
     if (typeof value !== 'function') return value;
-    return (...args: unknown[]) => { try { const result = Reflect.apply(value, target, args); return result instanceof Promise ? result.catch(mapped) : result; } catch (error) { return mapped(error); } };
+    return (...args: unknown[]) => { try { const result = Reflect.apply(value, target, args); return result instanceof Promise ? result.catch(mapped) : result; } catch (error) { /* telemetry-exempt: mapped() rethrows the error or turns it into the closed staging refusal. */ return mapped(error); } };
   } });
 }
 const noCancel = () => {};

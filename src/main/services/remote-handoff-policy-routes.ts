@@ -24,7 +24,7 @@ export async function dispatchHandoffPolicyRoute(service: RemoteHandoffPolicy,
     current(); return { status: (result as { state?: string }).state === 'pending' ? 202 : 200, body: result };
   } catch (error) {
     // telemetry-exempt: only bounded public errors leave this human policy surface.
-    try { authority?.current(); } catch { return { status: 403, body: { error: 'handoff_policy_authorization_changed' } }; }
+    try { authority?.current(); } catch { /* telemetry-exempt: a changed authority is answered as handoff_policy_authorization_changed */ return { status: 403, body: { error: 'handoff_policy_authorization_changed' } }; }
     if (!authority) return { status: 403, body: { error: 'handoff_policy_authorization_changed' } };
     return error instanceof HandoffPolicyError ? { status: error.status, body: { error: error.code } }
       : { status: (error as { code?: string })?.code === 'too_large' ? 413 : 400, body: { error: 'invalid_handoff_policy' } };

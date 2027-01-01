@@ -115,7 +115,7 @@ export class HumanArtifactService {
   }
   private validateReply(raw: unknown, original: HandoffArtifactOffer): HandoffArtifactOffer {
     let reply: HandoffArtifactOffer;
-    try { reply = parseHandoffArtifactOffer(raw); } catch { return fail('outcome_unknown'); }
+    try { reply = parseHandoffArtifactOffer(raw); } catch { /* telemetry-exempt: an unparseable reply is a closed outcome_unknown result */ return fail('outcome_unknown'); }
     if (!isDeepStrictEqual(immutable(reply), immutable(original))) return fail('outcome_unknown'); return reply;
   }
   async offer(document: ArtifactHumanDocument, reference: string, machine: string): Promise<HandoffArtifactOffer> {
@@ -223,7 +223,7 @@ export class HumanArtifactService {
     }
     if (!['offer', 'cancel'].includes(raw.op) || Object.keys(raw).length !== 2) return fail('invalid');
     let incoming: HandoffArtifactOffer;
-    try { incoming = parseHandoffArtifactOffer(raw.offer); } catch { return fail('invalid'); }
+    try { incoming = parseHandoffArtifactOffer(raw.offer); } catch { /* telemetry-exempt: an unparseable offer is a closed invalid result */ return fail('invalid'); }
     if (incoming.from.machine !== authority.machine || incoming.to.machine !== this.options.machine || incoming.state !== 'offered'
       || incoming.expiresAt <= this.now() || incoming.createdAt > this.now() + 5 * 60_000) return fail('refused');
     const value: StoredHandoffArtifact = { offer: incoming, direction: 'received', owner: authority.owner };
@@ -287,7 +287,7 @@ export class HumanArtifactService {
   }
   async transfer(authority: ArtifactNetworkAuthority, raw: unknown): Promise<{ body: unknown; current(): void }> {
     let request: ReturnType<typeof parseHandoffTransferRequest>;
-    try { request = parseHandoffTransferRequest(raw); } catch { return fail('invalid'); }
+    try { request = parseHandoffTransferRequest(raw); } catch { /* telemetry-exempt: an unparseable request is a closed invalid result */ return fail('invalid'); }
     authority.current(); await this.init(); authority.current();
     const record = this.store.get(request.id), source = this.sources.get(request.id);
     if (!record || !source || record.direction !== 'sent' || record.offer.to.machine !== authority.machine || record.owner !== authority.owner || terminal(record.offer)) return fail('refused');
@@ -549,7 +549,7 @@ export class HumanArtifactService {
       if (error instanceof HandoffTransferInterrupted) {
         // A cancel/retirement after receiver teardown must still release owned staging.
         try { check(); }
-        catch (retired) { error = artifactFailure(retired); } // telemetry-exempt: use the normal cleanup/reservation-release path.
+        catch (retired) { error = artifactFailure(retired); /* telemetry-exempt: use the normal cleanup/reservation-release path. */ }
         if (error instanceof HandoffTransferInterrupted) throw new HandoffArtifactError('interrupted');
       }
       const failure = applied ? new HandoffArtifactError('outcome_unknown') : artifactFailure(error);

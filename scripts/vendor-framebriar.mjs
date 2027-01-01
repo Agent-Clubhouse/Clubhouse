@@ -9,10 +9,11 @@
  *       Fail if a vendored file was edited locally (hash differs from the manifest), or,
  *       with --from, if the pinned commit's files differ from what's vendored.
  *
- * The files are the ones adapters/node/README.md lists: adapters/node/*.mjs,
- * adapters/browser/telemetry.mjs (pure helpers), adapters/browser/otel-exporter.mjs and
- * src/protocol.mjs. They have no npm dependencies and are never edited here; the
- * Clubhouse-owned typings next to them (adapters/node/index.d.mts) aren't vendored.
+ * The files are adapters/node/*.mjs, src/protocol.mjs and the adapters/browser/*.mjs modules
+ * those import, directly or indirectly (see adapters/node/README.md upstream). --check fails
+ * if a vendored module imports a file outside that set. They have no npm dependencies and are
+ * never edited here; the Clubhouse-owned typings next to them (adapters/node/index.d.mts)
+ * aren't vendored.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -24,7 +25,12 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const VENDOR_DIR = path.join(root, 'src/main/vendor/framebriar');
 export const MANIFEST = path.join(VENDOR_DIR, 'VENDORED.json');
 const REPO = 'https://github.com/masra91/framebriar';
-const EXTRA = ['adapters/browser/telemetry.mjs', 'adapters/browser/otel-exporter.mjs', 'src/protocol.mjs'];
+const BROWSER = [
+  'durable-feedback', 'enrollment-store', 'feedback-runtime', 'migration', 'otel-exporter', 'playtest-access',
+  'public-feedback', 'queue', 'storage', 'submit-feedback', 'telemetry',
+];
+const EXTRA = [...BROWSER.map((name) => `adapters/browser/${name}.mjs`), 'src/protocol.mjs'];
+const RELATIVE_IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s+)['"](\.{1,2}\/[^'"]+)['"]/gm;
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024 });
@@ -44,14 +50,28 @@ export function readManifest() {
   return JSON.parse(readFileSync(MANIFEST, 'utf8'));
 }
 
-/** Local integrity: every manifest file exists and matches its recorded hash; no extra .mjs files. */
+/** Relative imports in `source` (the text of `file`) that resolve outside `files`. */
+export function unvendoredImports(file, source, files) {
+  return [...source.matchAll(RELATIVE_IMPORT)]
+    .map(([, specifier]) => path.posix.join(path.posix.dirname(file), specifier))
+    .filter((target) => !files.includes(target));
+}
+
+/** Local integrity: every manifest file exists, matches its recorded hash and imports only manifest files. */
 export function checkLocal() {
   const manifest = readManifest();
   const problems = [];
   for (const [file, hash] of Object.entries(manifest.files)) {
     const p = path.join(VENDOR_DIR, file);
-    if (!existsSync(p)) problems.push(`missing ${file}`);
-    else if (sha256(readFileSync(p)) !== hash) problems.push(`edited locally: ${file}`);
+    if (!existsSync(p)) {
+      problems.push(`missing ${file}`);
+      continue;
+    }
+    const bytes = readFileSync(p);
+    if (sha256(bytes) !== hash) problems.push(`edited locally: ${file}`);
+    for (const target of unvendoredImports(file, bytes.toString('utf8'), Object.keys(manifest.files))) {
+      problems.push(`${file} imports ${target}, which isn't vendored`);
+    }
   }
   return { manifest, problems };
 }

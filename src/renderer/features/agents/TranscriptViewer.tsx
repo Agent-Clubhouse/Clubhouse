@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { formatDuration } from '../../utils/format';
 import { textRole } from '../../components/typography';
 import { Spinner } from '../../components/Spinner';
+import { tel } from '../../telemetry';
 
 /** Page size for paginated transcript loading */
 const PAGE_SIZE = 100;
@@ -47,7 +48,8 @@ export function TranscriptViewer({ agentId }: Props) {
       if (newEvents.length === 0) return;
       loadedOffsetRef.current = offset;
       setEvents((prev) => prepend ? [...newEvents, ...prev] : newEvents);
-    } catch {
+    } catch (err) {
+      tel.exception(err, { handled: true });
       setError(true);
     }
   }, [agentId]);
@@ -74,7 +76,8 @@ export function TranscriptViewer({ agentId }: Props) {
         // Load the last PAGE_SIZE events (most recent)
         const offset = Math.max(0, info.totalEvents - PAGE_SIZE);
         await loadPage(offset, PAGE_SIZE, false);
-      } catch {
+      } catch (err) {
+        tel.exception(err, { handled: true });
         setError(true);
       } finally {
         if (!cancelled) setLoading(false);

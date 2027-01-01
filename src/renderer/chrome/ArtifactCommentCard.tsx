@@ -96,6 +96,7 @@ function matchTargets(targets: readonly AgentArtifactMentionTarget[], query: str
   }).slice(0, 20);
 }
 
+const shortName = (name: string) => name.length > 60 ? `${name.slice(0, 59)}…` : name;
 const targetName = (target: AgentArtifactMentionTarget) => target.projectName ? `${target.name} (${target.projectName})` : target.name;
 
 /** One plain sentence for each target that did not certainly get the message. Reasons and IDs are never shown. */
@@ -104,7 +105,7 @@ export function deliveryNotice(deliveries: readonly AgentArtifactDeliveryOutcome
   const issues = (deliveries ?? []).filter(item => item.status !== 'delivered' && item.status !== 'woken_and_delivered' && item.reason !== AGENT_ARTIFACT_AWAITING_RECEIPT);
   if (!issues.length) return '';
   const lines = issues.slice(0, 4).map(({ agentId, name, status }) => {
-    const who = !name.trim() || name === agentId ? 'One agent' : name.length > 60 ? `${name.slice(0, 59)}…` : name;
+    const who = !name.trim() || name === agentId ? 'One agent' : shortName(name);
     switch (status) {
       case 'waiting': return `${who} is waiting for an answer in its terminal and didn’t get it.`;
       case 'ambiguous': return `More than one agent is named ${who}. Pick one from the @ list.`;
@@ -156,6 +157,8 @@ export interface ArtifactDraftEditor {
   blocked?: string;
   onChange(body: AgentArtifactDraftBody): void;
   onRemove?(): void;
+  /** "It arrived": removes the draft only if that still holds once it is read again. */
+  onArrived?(): void;
   onRetry?(): void;
   onKeepMine?(): void;
   onUseSaved?(): void;
@@ -181,7 +184,7 @@ const sameAsSent = (editor: ArtifactDraftEditor) => !editor.edited && editor.sta
 const mayHaveArrived = (editor: ArtifactDraftEditor) => editor.uncertain && !editor.awaiting && !editor.missed?.length && sameAsSent(editor);
 /** Names who didn't get it, as far as the agent list still knows them. */
 function missedNames(missed: readonly string[], targets: readonly AgentArtifactMentionTarget[] | null): string {
-  const names = missed.flatMap(agentId => targets?.filter(target => target.agentId === agentId && target.name.trim()).map(targetName) ?? []);
+  const names = missed.flatMap(agentId => targets?.filter(target => target.agentId === agentId && target.name.trim()).map(target => shortName(targetName(target))) ?? []);
   if (names.length < missed.length || names.length > 3) return missed.length === 1 ? 'One recipient' : `${missed.length} recipients`;
   return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
 }
@@ -339,7 +342,7 @@ function Composer({ reply, targets: loaded, dispatcherName, busy, hidden, editor
             {editor?.onRemove && <button type="button" className={panelButton + ' mr-auto'} disabled={disabled || editor.status === 'conflict'} onClick={() => setRemoving(true)}>Remove draft</button>}
             {!editor && <button type="button" className={panelButton} disabled={busy} onClick={onCancel}>Cancel</button>}
             {editor?.onRemove && mayHaveArrived(editor) && <button type="button" className={panelButton} disabled={disabled || stuck}
-              title="Remove the draft: the agent has it" onClick={() => editor.onRemove?.()}>It arrived</button>}
+              title="Remove the draft: the agent has it" onClick={() => (editor.onArrived ?? editor.onRemove)?.()}>It arrived</button>}
             {!awaiting && <button type="button" className={primary} disabled={disabled || stuck || tooMany || !text.trim()} onClick={review}>
               {editor && wasSent(editor) ? 'Send again' : <>Review &amp; send</>}</button>}
           </>}

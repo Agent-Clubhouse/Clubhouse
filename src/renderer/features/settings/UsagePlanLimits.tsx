@@ -25,6 +25,15 @@ function useNow(): number {
   return now;
 }
 
+/**
+ * Which meter a forecast is about: "Weekly forecast", "5-hour forecast",
+ * "Sonnet forecast". A grouped pool leads with its group.
+ */
+function forecastName(bar: ShownBar): string {
+  const window = /^(.+) weekly limit$/.exec(bar.limitName)?.[1] ?? bar.label;
+  return bar.group ? `${bar.group} · ${window} forecast` : `${window} forecast`;
+}
+
 function PlanBar({ provider, bar, now, ceiling, headlined }: {
   provider: string; bar: ShownBar; now: number; ceiling?: number;
   /** The card's headline already shows this window's percent and countdown. */
@@ -63,7 +72,7 @@ function PlanBar({ provider, bar, now, ceiling, headlined }: {
       {resets && <div className={headlined && countdownText(bar, now) ? 'sr-only' : 'text-ctp-subtext1'}>{resets}</div>}
       {used !== null && projections.length > 0 && (
         <details className="text-ctp-subtext1">
-          <summary>Forecast</summary>
+          <summary>{forecastName(bar)}</summary>
           {projections.map((p) => <div key={p.lookback}>{projectionText(bar, p)}</div>)}
         </details>
       )}

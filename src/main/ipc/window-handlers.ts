@@ -74,6 +74,7 @@ export function getThemeColors(): { bg: string; mantle: string; text: string } {
     const { base: bg, mantle, text } = completeThemePalette(palette).colors;
     return { bg, mantle, text };
   } catch {
+    // telemetry-exempt: unreadable theme settings fall back to the default title bar colors
     return getThemeColorsForTitleBar('catppuccin-mocha');
   }
 }
@@ -292,6 +293,7 @@ export function registerWindowHandlers(): void {
           try {
             entry.window.webContents.send(IPC.WINDOW.CANCEL_CANVAS_POPOUT_REVEAL, request.requestId);
           } catch (error) {
+            // telemetry-exempt: logged; the caller still gets the error result, and the window is closing or gone
             appLog('core:window', 'warn', 'Canvas reveal cancellation could not be delivered', {
               meta: { requestId: request.requestId, error: String(error) },
             });
@@ -410,7 +412,7 @@ export function registerWindowHandlers(): void {
           annexServer.broadcastAppCanvasStateToClients(state);
         }
       } catch {
-        // Annex not available — ignore
+        // telemetry-exempt: Annex not available — ignore
       }
     }
   }, IPC.WINDOW.CANVAS_STATE_CHANGED));

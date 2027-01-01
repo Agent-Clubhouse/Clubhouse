@@ -570,13 +570,13 @@ describe('rendererProbeSource', () => {
       dispatcherRow: false, wakesInChat: false, settingsPages: ['Annex Network', 'Experimental'],
     });
     expect(calls).toEqual([['agent', 'claude-code', { projectPath: '/project', starting: true }], ['nav-settings'], ['nav-settings']].map((c) => expect.arrayContaining(c.map((v) => (typeof v === 'object' ? expect.objectContaining(v as object) : v)))));
-  }, 30_000);
+  }, 30_000); // the probe runs on real timers: a 1 s poll for the absent dispatcher row, then a fixed 2 s wait with Settings open
 
   it('skips the agent question with no project', async () => {
     const { observed, calls } = await run(['title-bar'], ['Updates'], null);
     expect(observed.wakesInChat).toBeNull();
     expect(calls).toHaveLength(2);
-  }, 30_000);
+  }, 30_000); // the probe runs on real timers: a 1 s poll for the absent dispatcher row, then a fixed 2 s wait with Settings open
 });
 
 describe('pickRendererTarget', () => {

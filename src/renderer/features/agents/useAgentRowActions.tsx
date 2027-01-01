@@ -16,6 +16,7 @@ import { openRestartStatus, requestManagedRestart } from '../managed/restart';
 import { openAgentSettingsOn } from './agentSettingsPages';
 import { MoonIcon } from './chat/icons';
 import { useClickOutside } from '../../chrome/sidebar/useClickOutside';
+import { reportChromeActionFailed } from '../../chrome/telemetry';
 
 /**
  * The agent row's actions, shared by the legacy list row and the new chrome's
@@ -156,6 +157,7 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
           if (receipt?.status !== 'completed') throw new Error(receipt?.error?.message || 'The host did not confirm removal');
           useRemoteProjectStore.getState().removeRemoteAgent(remoteParts.satelliteId, remoteParts.agentId);
         } catch (err) {
+          reportChromeActionFailed('agent_stop', err);
           useToastStore.getState().addToast(`Couldn't remove ${agent.name}: ${err instanceof Error ? err.message : String(err)}`, 'error');
         }
       } else removeAgent(agent.id);

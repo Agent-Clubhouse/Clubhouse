@@ -305,7 +305,7 @@ export async function spawnPtyAgent(
       }
       if (!replaced && (kill || !killed)) trackSessionCapture(exitAgentId, recordSleep(params.projectPath, exitAgentId, sleepInfoForExit(kill, exitCode, undefined, startFailure)));
       const capture = captureSession(params, provider, exitAgentId, {
-        exitCode, buffer, killed: killed === true, runMs: Date.now() - spawnedAt, assignedId: spawnCmd.sessionId,
+        exitCode, buffer, killed: killed === true, spawnedAt, assignedId: spawnCmd.sessionId,
       });
       if (capture) trackSessionCapture(exitAgentId, capture);
     }

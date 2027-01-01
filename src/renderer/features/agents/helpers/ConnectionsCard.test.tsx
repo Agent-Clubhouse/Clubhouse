@@ -417,7 +417,7 @@ describe('Connections card (#2232)', () => {
     await act(async () => { useProjectStore.setState({ projects: [] }); });
     // The dynamic import of AgentDetails transforms its whole card tree on a
     // cold run, which can take longer than the default 5s on its own.
-  }, 60_000);
+  }, 60_000); // cold dynamic import of AgentDetails transforms its whole card tree, then the full details disconnect flow runs
 
   describe('links the Dispatcher made (#2661)', () => {
     const link = (agentId: string, targetId: string, extra: Partial<DispatcherLink> = {}): DispatcherLink => ({

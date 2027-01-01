@@ -20,6 +20,7 @@ export function registerFederatedRequestTools(): void {
     const api = federatedRequests();
     if (!api || typeof args.id !== 'string' || typeof args.reason !== 'string') return result('Give id, choice and reason.', true);
     try { return result(await api.triage(agentId, args.id, args.choice as FederationTriage, args.reason)); }
+    // telemetry-exempt: refusal returned as an isError tool result, which the bridge records as a tool_error clubhouse.mcp.tool_call span
     catch (err) { return result(err instanceof FederationRefusal ? { error: err.details() } : err instanceof Error ? err.message : String(err), true); }
   }, { group: 'dispatcher', grant: { actions: ['agent.message'], target: 'self' } });
   registerGlobalTool('report_remote_request', {
@@ -29,6 +30,7 @@ export function registerFederatedRequestTools(): void {
     const api = federatedRequests();
     if (!api || typeof args.id !== 'string' || typeof args.message !== 'string' || !['under_way', 'waiting_user', 'answered', 'declined', 'failed'].includes(String(args.outcome))) return result('Give id, outcome and message.', true);
     try { return result(await api.report(agentId, args.id, args.outcome as FederationOutcome, args.message)); }
+    // telemetry-exempt: refusal returned as an isError tool result, which the bridge records as a tool_error clubhouse.mcp.tool_call span
     catch (err) { return result(err instanceof FederationRefusal ? { error: err.details() } : err instanceof Error ? err.message : String(err), true); }
   }, { group: 'dispatcher', grant: { actions: ['agent.message'], target: 'self' } });
 }

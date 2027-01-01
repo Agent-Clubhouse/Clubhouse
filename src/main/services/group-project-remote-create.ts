@@ -223,6 +223,7 @@ class GroupProjectRemoteCreate {
     let project: GroupProject | null;
     try { project = await groupProjectHost.get(entry.answer.groupProjectId); }
     catch (err) {
+      // telemetry-exempt: logged; the create stays pending and is retried
       // A failed lookup is not an absent group: stay pending so the next request, startPending or a restart starts it (#3592 L1).
       logFailure('core:group-project', 'Could not look up a remote create to start it', err);
       return;

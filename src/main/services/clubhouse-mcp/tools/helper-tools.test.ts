@@ -262,6 +262,16 @@ vi.mock('../../agent-runtime', () => ({
     : undefined),
 }));
 
+/** Targets whose Git probe fails; the real lookup is covered in agent-git-claims.git.test.ts. */
+const failingGit = new Set<string>();
+vi.mock('../../agent-git', async (original) => ({
+  ...await original<typeof import('../../agent-git')>(),
+  gitCommonDirOrNone: async (dir: string) => {
+    if (failingGit.has(dir)) throw new Error('Git reported invalid repository configuration or metadata.');
+    return gitDirs.has(dir) ? gitDirs.get(dir) : path.join(dir, '.git');
+  },
+}));
+
 const mockGetGitInfo = vi.fn();
 vi.mock('../../git-service', () => ({
   getGitInfo: (...args: unknown[]) => mockGetGitInfo(...args),
@@ -3857,6 +3867,20 @@ describe('helpers in another project', () => {
       for (const r of [unknown, notGit, sameRepo]) expect(r.isError).toBe(true);
       expect(mockStartDurableCreation).not.toHaveBeenCalled();
     });
+
+    it.each([['target', FAR, 'Far Away'], ['home project', PROJECT, 'your project']])(
+      'is refused as unchecked, not as outside Git, when the %s Git probe fails (#6810)', async (_which, dir, name) => {
+        failingGit.add(dir);
+        try {
+          const result = await callTool('orch', 'start_helper', { name: 'a', task: 't', project: 'far' });
+          expect(result.isError).toBe(true);
+          expect(result.content[0].text).toContain(`Couldn't check ${name} with Git, so no helper was started.`);
+          expect(result.content[0].text).not.toContain('not a git repository');
+          expect(mockStartDurableCreation).not.toHaveBeenCalled();
+        } finally {
+          failingGit.clear();
+        }
+      });
 
     it('drops a persona before the creation in the other project', async () => {
       controllableCreation();

@@ -100,5 +100,8 @@ describe('the Covers search', () => {
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search projects to cover' }), { target: { value: 'zet' } });
     const options = [...screen.getByLabelText('Covers').querySelectorAll('option')].map((o) => o.textContent);
     expect(options).toEqual(['The whole app', 'Alpha', 'Zeta']);
+    // Filtering doesn't choose: the selection is stated, and typing says so.
+    expect(screen.getByTestId('scope-selection')).toHaveTextContent('Selected: Alpha');
+    expect(screen.getByText('1 project matches. Choose one in the Covers list; typing here doesn’t change what’s covered.')).toBeInTheDocument();
   });
 });

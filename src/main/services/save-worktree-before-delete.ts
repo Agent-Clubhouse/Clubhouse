@@ -507,6 +507,7 @@ export async function saveWorktreeBeforeDelete(
   try {
     await execGitFileAsync(['symbolic-ref', '--quiet', 'HEAD'], wt);
   } catch {
+    // telemetry-exempt: symbolic-ref fails on a detached HEAD, which is the answer; that case is handled below.
     onBranch = false;
   }
   if (!onBranch) {

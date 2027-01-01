@@ -95,7 +95,7 @@ export function withPluginParts(
     const prefix = pluginMcpPrefix(pluginId);
     let mcpConfig: Record<string, unknown> = {};
     if (current.mcpJson) {
-      try { mcpConfig = JSON.parse(current.mcpJson); } catch { /* replaced, as before #3262 */ }
+      try { mcpConfig = JSON.parse(current.mcpJson); } catch { /* telemetry-exempt: an unparseable mcpJson is replaced, as before #3262. */ }
     }
     const servers = (mcpConfig.mcpServers as Record<string, unknown>) || {};
     const kept = Object.entries(servers).filter(([name]) => !name.startsWith(prefix));

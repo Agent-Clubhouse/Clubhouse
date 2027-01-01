@@ -540,5 +540,5 @@ describe('source ids', () => {
     expect([HELPER_WIRE_SOURCE_ID, DISPATCHER_WIRE_SOURCE_ID, ORCHESTRATOR_CONNECTION_SOURCE_ID, DISPATCHER_CONNECTION_SOURCE_ID, CARD_CONNECTION_SOURCE_ID])
       .toEqual(['helper-wires', 'dispatcher-wires', 'orchestrator-connections', 'dispatcher-connections', 'connections-card']);
     // Loading the real source modules transforms a large part of main on a cold run.
-  }, 60_000);
+  }, 60_000); // imports five real source modules, which transforms a large part of main on a cold run
 });

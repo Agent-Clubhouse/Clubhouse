@@ -67,7 +67,7 @@ export class RemoteFileWatchClient {
   private retire(e: Entry, error?: string) {
     if (this.entries.get(this.key(e.window, e.local)) !== e) return;
     this.entries.delete(this.key(e.window, e.local)); e.controller.abort(); e.off?.();
-    if (error && e.current()) { try { e.send({ watch: e.local, state: 'closed', events: [], error }); } catch { /* The window may already have retired. */ } }
+    if (error && e.current()) { try { e.send({ watch: e.local, state: 'closed', events: [], error }); } catch { /* telemetry-exempt: the window may already have retired. */ } }
     this.cleanup(e);
   }
   async start(window: number, host: string, local: string, raw: unknown, send: Entry['send'], current: Entry['current']): Promise<void> {
@@ -114,7 +114,7 @@ export class RemoteFileWatchClient {
         if (b.state !== 'active') { this.retire(e); return; }
       }
       this.retire(e);
-    } catch (error) { this.retire(e, watchFailure(error)); }
+    } catch (error) { /* telemetry-exempt: the watch is retired and its bounded failure is sent to the window */ this.retire(e, watchFailure(error)); }
   }
   stop(window: number, local: string) { const e = this.entries.get(this.key(window, local)); if (e) this.retire(e); }
   retireWindow(window: number) { this.windows.delete(window); for (const e of this.entries.values()) if (e.window === window) this.retire(e); }

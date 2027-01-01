@@ -277,6 +277,7 @@ function persist(next: TriageState): void {
     try {
       await writeNews(body);
     } catch (error) {
+      // telemetry-exempt: kept as the unsaved error that later calls rethrow, and logged below
       unsaved = { error };
       logFailure(NS, 'Dispatcher news state not saved', error);
     } finally {

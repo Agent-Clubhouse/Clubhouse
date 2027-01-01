@@ -33,7 +33,7 @@ describe('helper ownership catch reporting through the actual flat config', () =
   it.each([
     'src/main/services/helper-ownership-extra/__catch_scope_probe.ts',
     'src/main/services/helper-owner/__catch_scope_probe.ts',
-    'src/main/services/dispatcher/__catch_scope_probe.ts',
+    'src/main/services/clubhouse-mcp-extra/__catch_scope_probe.ts',
     'src/main/services/__catch_scope_probe.ts',
   ])('keeps the existing warn-only boundary in %s', async (file) => {
     const config = await eslint.calculateConfigForFile(path.join(root, file));

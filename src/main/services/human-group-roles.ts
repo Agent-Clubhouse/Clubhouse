@@ -91,6 +91,7 @@ export function createHumanGroupRoles(overrides: Partial<HumanGroupRolesDeps> = 
         outcome.applied = observed[change.role] === change.mode ? true : null;
         if (outcome.applied !== true) outcome.error = 'group_roles_outcome_unknown';
       } catch (error) {
+        // telemetry-exempt: the failure is the operation's recorded outcome, read back through outcome().
         outcome.applied = scope.effects.size ? null : false;
         outcome.error = error instanceof HumanGroupRolesError ? error.code : scope.effects.size ? 'group_roles_outcome_unknown' : 'group_roles_refused';
       } finally { scope.active = false; outcome.state = 'settled'; entry.until = deps.now() + LIMIT.receiptMs; }

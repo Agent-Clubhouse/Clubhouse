@@ -9,7 +9,7 @@ export const withoutInputs = (value: unknown): string => JSON.stringify(value, (
 
 export const isCurrent = (receipt: DisplayReceipt): boolean => {
   try { return receipt.current(); }
-  catch { return false; } // telemetry-exempt: a receipt that cannot be checked withholds what was read.
+  catch { return false; /* telemetry-exempt: a receipt that cannot be checked withholds what was read. */ }
 };
 
 /** Reads once and leaves a receipt that is current while reading again gives the same `answer`. */

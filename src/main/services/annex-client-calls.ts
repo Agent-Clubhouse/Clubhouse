@@ -91,6 +91,7 @@ function sendToSatelliteNow(fingerprint: string, message: Record<string, unknown
     }
     return { sent: true };
   } catch (err) {
+    // telemetry-exempt: logged as a warning and returned to the caller as a send_failed result.
     const errorMsg = err instanceof Error ? err.message : String(err);
     appLog('core:annex-client', 'warn', 'sendToSatellite: send failed', {
       meta: { fingerprint, error: errorMsg },

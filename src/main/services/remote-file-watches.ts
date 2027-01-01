@@ -56,27 +56,27 @@ export class RemoteFileWatches {
   private close(r: Entry, error: string, reset = false) {
     if (r.retired) return;
     r.retired = true; r.state = reset ? 'reset' : 'closed'; r.error = error; r.events = []; r.bytes = 0; r.sequence++;
-    try { r.source?.close(); } catch { /* Teardown of one failed native watcher must not retain the other leases. */ } r.source = undefined; r.expires = this.now() + LIMIT.leaseMs; this.flush(r);
+    try { r.source?.close(); } catch { /* telemetry-exempt: teardown of one failed native watcher must not retain the other leases. */ } r.source = undefined; r.expires = this.now() + LIMIT.leaseMs; this.flush(r);
     if (r.opening) this.entries.delete(r.id);
     else this.trimTombstones(r.pair);
   }
   revalidate() {
     for (const r of this.entries.values()) {
-      try { r.target.current(); } catch { this.close(r, 'watch_authorization_revoked'); }
+      try { r.target.current(); } catch { /* telemetry-exempt: a revoked target closes the watch as watch_authorization_revoked */ this.close(r, 'watch_authorization_revoked'); }
     }
     this.schedule();
   }
   private current(r: Entry) {
     if (r.retired || this.entries.get(r.id) !== r) return fail('watch_unavailable');
     if (r.expires <= this.now()) { this.close(r, 'watch_expired'); return fail('watch_unavailable'); }
-    try { r.target.current(); } catch { this.close(r, 'watch_authorization_revoked'); return fail('watch_authorization_revoked'); }
+    try { r.target.current(); } catch { /* telemetry-exempt: a revoked target closes the watch and refuses as watch_authorization_revoked */ this.close(r, 'watch_authorization_revoked'); return fail('watch_authorization_revoked'); }
   }
   private lookup(owner: string, window: string, ticket: RemoteFileWatchTicket, closed = false) {
     const r = this.entries.get(ticket.watch);
     if (!r || r.owner !== owner || r.window !== window || r.token !== ticket.token || r.generation !== ticket.generation) return fail('watch_unavailable');
     if (r.retired && r.expires <= this.now()) { this.entries.delete(r.id); return fail('watch_unavailable'); }
     // Even a minimal terminal disposition is private to the original live stream/owner.
-    try { r.target.current(); } catch { this.close(r, 'watch_authorization_revoked'); return fail('watch_authorization_revoked'); }
+    try { r.target.current(); } catch { /* telemetry-exempt: a revoked target closes the watch and refuses as watch_authorization_revoked */ this.close(r, 'watch_authorization_revoked'); return fail('watch_authorization_revoked'); }
     if (!r.retired || !closed) this.current(r); return r;
   }
   async start(owner: string, window: string, intent: RemoteFileWatchIntent, target: RemoteWatchTarget, pair = owner): Promise<RemoteFileWatchTicket> {
@@ -90,7 +90,7 @@ export class RemoteFileWatches {
     try {
       const source = await target.open({
         events: events => {
-          try { this.current(r); } catch { return; }
+          try { this.current(r); } catch { /* telemetry-exempt: current() already closed a stale or revoked watch; later events are dropped */ return; }
           for (const event of events) {
             if (!['created', 'modified', 'deleted'].includes(event.type) || typeof event.path !== 'string' || !event.path || event.path.startsWith('/') || event.path.startsWith('\\')
               || /^[a-z]:/i.test(event.path) || event.path.split('/').includes('..') || event.path.includes('\0') || Buffer.byteLength(event.path) > LIMIT.pathBytes) { this.close(r, 'watch_failed'); return; }
@@ -119,7 +119,7 @@ export class RemoteFileWatches {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (r.waiter !== waiting) return;
-        try { this.current(r); } catch (error) { waiting.cleanup(); r.waiter = undefined; reject(error); return; }
+        try { this.current(r); } catch (error) { /* telemetry-exempt: the refusal rejects the waiting poll */ waiting.cleanup(); r.waiter = undefined; reject(error); return; }
         r.waiter = undefined; waiting.cleanup(); resolve(this.batch(r));
       }, pollMs);
       timer.unref?.();

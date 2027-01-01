@@ -1,24 +1,17 @@
-import { useEffect, useId, useState } from 'react';
-import { isUsageIdentifier, USAGE_DIMENSIONS, USAGE_RETENTION, type UsageBackfillState, type UsageDashboard, type UsageDimension, type UsageInsights, type UsageInsightsQuery,
-  type UsageLedgerCommand, type UsageTimeframe, type UsageTimelinePoint } from '../../../shared/usage-ledger';
-import { providerDescriptor } from '../../../shared/providers/descriptors';
+import { useEffect, useId, useRef, useState } from 'react';
+import { isUsageIdentifier, USAGE_DIMENSIONS, USAGE_LEDGER_PROVIDERS, USAGE_RETENTION, type UsageBackfillState, type UsageDashboard, type UsageDimension, type UsageInsights, type UsageInsightsQuery,
+  type UsageLedgerCommand, type UsageTimeframe } from '../../../shared/usage-ledger';
 import { Button } from '../../components/Button';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { textRole } from '../../components/typography';
-import { useAgentStore } from '../../stores/agentStore';
-import { useProjectStore } from '../../stores/projectStore';
 import { SettingsSection, settingsHelp, settingsInput } from './SettingsLayout';
+import { plural } from './usage-format';
+import { providerName, useUsageNames } from './usage-names';
+import { DIMENSION_LABELS, UsageBreakdowns } from './UsageSessions';
+import { TokenTimeline } from './UsageTimeline';
 
 const TIMEFRAME_LABELS: Record<UsageTimeframe, string> = {
   today: 'Today', '7d': '7d', '30d': '30d', '90d': '90d', ytd: 'YTD', all: 'All time',
-};
-const DIMENSION_LABELS: Record<UsageDimension, string> = {
-  provider: 'Provider', model: 'Model', projectId: 'Project', agentId: 'Agent', sessionId: 'Session',
-};
-const OUTLIER_LABELS = {
-  high_turn_count: 'High turn count',
-  cache_write_heavy: 'Heavy cache writes, low hits',
-  high_tokens_per_turn: 'High tokens per turn',
 };
 const CACHE_LABELS = {
   anthropic_additive: 'Anthropic additive',
@@ -38,45 +31,12 @@ const BACKFILL_REASON = {
   bounded_or_unreadable: 'scan limit reached or files unreadable',
   logging_disabled: 'usage recording is disabled',
 };
-const providerName = (id: string): string => providerDescriptor(id)?.displayName ?? id;
 const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
 const ratio = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 });
 const currency = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 4 });
-const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
-const clock = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC', timeZoneName: 'short' });
-const chartTime = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', hour12: false, timeZone: 'UTC' });
 const value = (n: number | null): string => n === null ? '—' : compact.format(n);
 const percentage = (n: number | null): string => n === null ? '—' : ratio.format(n);
 const tile = 'min-w-0 rounded-md border border-surface-1 bg-ctp-mantle p-3';
-
-function TokenTimeline({ points, hourly }: { points: UsageTimelinePoint[]; hourly: boolean }) {
-  if (!points.some((point) => point.tokens !== null)) return <p className={settingsHelp}>No token counts reported for this selection.</p>;
-  const label = (iso: string) => (hourly ? chartTime : date).format(new Date(iso));
-  const max = Math.max(1, ...points.map((point) => point.tokens ?? 0));
-  return (
-    <div className={tile}>
-      <div className="flex justify-between gap-2 mb-2">
-        <span className={textRole.label}>Tokens over time</span>
-        <span className={textRole.caption}>{compact.format(max)} peak · UTC</span>
-      </div>
-      <div role="img" aria-label={`Reported input and output tokens from ${label(points[0].start)} to ${label(points[points.length - 1].end)} UTC. Gaps indicate missing counts.`}
-        className="h-24 flex items-end gap-px border-b border-surface-1">
-        {points.map((point) => (
-          <div
-            className={`min-w-0 flex-1 rounded-t-sm ${point.tokens === null ? 'bg-surface-1' : 'bg-ctp-blue'}`}
-            key={point.start}
-            style={{ height: point.tokens === null ? 1 : `${Math.max(2, 100 * point.tokens / max)}%` }}
-            title={`${label(point.start)} UTC · ${point.tokens === null ? 'No token counts' : point.tokens.toLocaleString() + ' tokens'}`}
-          />
-        ))}
-      </div>
-      <div className={`flex justify-between gap-2 mt-1 ${textRole.caption}`}>
-        <span>{label(points[0].start)}</span>
-        <span>{label(points[points.length - 1].end)}</span>
-      </div>
-    </div>
-  );
-}
 
 function CacheEfficiency({ insights }: { insights: UsageInsights }) {
   return (
@@ -97,81 +57,54 @@ function CacheEfficiency({ insights }: { insights: UsageInsights }) {
   );
 }
 
-function QuotaPacing({ insights }: { insights: UsageInsights }) {
-  return (
-    <div className={tile}>
-      <h4 className={textRole.label}>Quota reset pacing</h4>
-      {insights.quotaPacing.length === 0 && <p className={settingsHelp}>Waiting for current plan-limit readings.</p>}
-      <ul>
-        {insights.quotaPacing.map((row) => (
-          <li key={`${row.provider}-${row.window}`} className="py-2 mt-1 border-t border-surface-1">
-            <div className={textRole.compact}>{providerName(row.provider)} · {row.window === 'weekly' ? 'Weekly' : '5-hour'}</div>
-            <div className={`${textRole.compact} text-ctp-subtext1`}>{percentage(row.usedPercent / 100)} used · {percentage(row.pacePercent === null ? null : row.pacePercent / 100)} even pace · resets {clock.format(row.resetsAt)}</div>
-            <details className={`${textRole.compact} text-ctp-subtext1`}>
-              <summary>Forecast</summary>
-              {row.burnPerHour !== null && `${row.burnPerHour.toFixed(2)} points per hour · `}
-              {row.projectedExhaustionAt !== null ? `Runs out around ${clock.format(row.projectedExhaustionAt)}`
-                : row.projectedRemainingPercent !== null ? `${percentage(row.projectedRemainingPercent / 100)} left at reset` : 'Not enough readings yet'}
-            </details>
-          </li>
-        ))}
-      </ul>
-      {insights.advisorySignals.autoRuleHints.map((hint) => (
-        <p key={hint.provider} className={settingsHelp}>{hint.kind === 'review_preference'
-          ? `Review Auto preferences for ${providerName(hint.provider)} before its weekly reset.`
-          : `Consider ${providerName(hint.provider)} for Auto helpers while its weekly headroom is available.`}</p>
-      ))}
-    </div>
-  );
+/** Why the headline totals are short of everything used, shortest first. Empty when nothing is known to be missing. */
+function coverageGaps(insights: UsageInsights, backfill: UsageBackfillState | null | undefined, provider: string | undefined): string[] {
+  const { totals } = insights;
+  const gaps = (backfill?.providers ?? []).filter((row) => !provider || row.provider === provider).flatMap((row) => {
+    const name = providerName(row.provider);
+    if (row.status === 'partial') return [`${name} scan partial${row.reason === 'bounded_or_unreadable' ? ' (capped or unreadable)' : ''}`];
+    if (row.status !== 'skipped') return [];
+    if (row.reason === 'unsupported_format') return [`${name} not imported (unsupported format)`];
+    return row.reason === 'logging_disabled' ? [`${name} not scanned (recording off)`] : [];
+  });
+  if (insights.partialHistory) gaps.push('recording may have gaps in this period');
+  if (totals.unreportedTurns > 0) gaps.push(`${plural(totals.unreportedTurns, 'turn')} without tokens`);
+  if (totals.partialTurns > 0) gaps.push(`${plural(totals.partialTurns, 'turn')} with partial counts`);
+  if (backfill?.skippedLedgerLines) gaps.push(`${plural(backfill.skippedLedgerLines, 'malformed ledger row')} skipped`);
+  return gaps;
 }
 
-function UsageBreakdowns({ insights, label, select }: {
-  insights: UsageInsights;
-  label: (field: UsageDimension, id: string) => string;
-  select: (field: UsageDimension, id: string) => void;
-}) {
+/** What the turn and cost figures are counted over. */
+function TurnMath({ insights }: { insights: UsageInsights }) {
+  const { totals, coverageStart, partialHistory } = insights;
+  const uncosted = totals.turns - totals.costReportedTurns;
   return (
-    <>
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-2">
-        {USAGE_DIMENSIONS.map((field) => (
-          <div className={tile} key={field}>
-            <h4 className={textRole.label}>{DIMENSION_LABELS[field]} breakdown</h4>
-            <ul className="mt-1">
-              {insights.breakdowns[field].slice(0, 5).map(({ id, totals }) => (
-                <li key={id} className={`flex items-baseline justify-between gap-2 border-t border-surface-1 py-1 ${textRole.compact}`}>
-                  <button className="text-left break-all focus-ring rounded-sm hover:underline disabled:no-underline" disabled={id === '(unattributed)'} onClick={() => select(field, id)} title={id}>
-                    {label(field, id)}
-                  </button>
-                  <span className="shrink-0 tabular-nums" title={`${totals.turns} turns · ${value(totals.tokensPerTurn)} tokens/turn${totals.costUsdEquiv === null ? '' : ` · ${currency.format(totals.costUsdEquiv)} reported`}`}>
-                    {totals.input === null && totals.output === null ? '—' : compact.format((totals.input ?? 0) + (totals.output ?? 0))}
-                  </span>
-                </li>
-              ))}
-            </ul>
-            {insights.breakdowns[field].length === 0 && <p className={settingsHelp}>No matching entries.</p>}
-          </div>
-        ))}
-      </div>
-      <div className={tile}>
-        <h4 className={textRole.label}>Sessions to review</h4>
-        {insights.outliers.length === 0 && <p className={settingsHelp}>No outlier sessions in this selection.</p>}
-        <ul className="mt-1">
-          {insights.outliers.map((row) => (
-            <li key={row.id} className="py-1.5 border-t border-surface-1">
-              <button className={`${textRole.compact} text-left break-all focus-ring rounded-sm hover:underline`} onClick={() => select('sessionId', row.id)}>{row.id}</button>
-              <p className={settingsHelp}>{row.reasons.map((reason) => OUTLIER_LABELS[reason]).join(' · ')} · {row.totals.turns} turns · {value(row.totals.tokensPerTurn)} tokens/turn</p>
-            </li>
-          ))}
-        </ul>
-      </div>
-    </>
+    <div className={settingsHelp} data-testid="usage-turn-math">
+      {totals.turns > 0 && (
+        <p>
+          Tokens per turn divides by the {totals.pairedTurns} of {plural(totals.turns, 'counted turn')} that reported both input and output.
+          {totals.unreportedTurns > 0 && ` ${plural(totals.unreportedTurns, 'turn')} had no reported tokens.`}
+          {totals.partialTurns > 0 && ` ${plural(totals.partialTurns, 'turn')} reported partial counts.`}
+        </p>
+      )}
+      {totals.costUsdEquiv !== null && totals.costUsdPerTurn !== null ? (
+        <p>
+          Reported cost {currency.format(totals.costUsdEquiv)} covers {totals.costReportedTurns} of {plural(totals.turns, 'turn')}, {currency.format(totals.costUsdPerTurn)} per reported turn.
+          {uncosted > 0 && ` The other ${plural(uncosted, 'turn')} reported no cost and ${uncosted === 1 ? 'is' : 'are'} left out, not counted as $0.`}
+        </p>
+      ) : totals.turns > 0 && <p>No turn in this selection reported a cost.</p>}
+      {totals.backfilledTurns > 0 && (
+        <p>{plural(totals.backfilledTurns, 'turn')} came from local provider history, where each model request counts as one.</p>
+      )}
+      {partialHistory && coverageStart && (
+        <p>Recording has had no known gap since {new Date(coverageStart).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })}.</p>
+      )}
+    </div>
   );
 }
 
 export function UsageLedgerDashboard({ quotaRefreshing, onHistoryChanged }: { quotaRefreshing: boolean; onHistoryChanged?: () => void }) {
   const prefix = useId();
-  const projects = useProjectStore((store) => store.projects);
-  const agents = useAgentStore((store) => store.agents);
   const [query, setQuery] = useState<UsageInsightsQuery>({ timeframe: '7d' });
   const [draft, setDraft] = useState<UsageInsightsQuery>({});
   const [dashboard, setDashboard] = useState<UsageDashboard>();
@@ -181,6 +114,10 @@ export function UsageLedgerDashboard({ quotaRefreshing, onHistoryChanged }: { qu
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [readError, setReadError] = useState('');
+  /** The filters the figures on screen were read with. */
+  const [shownQuery, setShownQuery] = useState<UsageInsightsQuery>();
+  const history = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState('');
 
   useEffect(() => {
@@ -188,31 +125,42 @@ export function UsageLedgerDashboard({ quotaRefreshing, onHistoryChanged }: { qu
     if (!bridge) return;
     let current = true;
     setLoading(true);
+    setReadError('');
     void bridge({ operation: 'read', query }).then((reply) => {
       if (!current) return;
       setDashboard(reply.dashboard);
+      setShownQuery(query);
       setLoading(false);
     }, () => {
       if (!current) return;
       setDashboard(undefined);
-      setError('Couldn’t read the usage ledger.');
+      setReadError('Couldn’t read the usage ledger.');
       setLoading(false);
     });
     return () => { current = false; };
   }, [query, revision, quotaRefreshing]);
 
+  const names = useUsageNames(dashboard?.insights);
   if (!window.clubhouse.app.usageLedger) return null;
   const insights = dashboard?.insights;
   const backfill = lastScan ?? dashboard?.backfill;
+  // The figures still on screen were read with other filters.
+  const stale = loading && !!insights && shownQuery !== query;
+  const rows = (field: UsageDimension) => (insights?.breakdowns[field] ?? []).filter(({ id }) => id !== '(unattributed)');
   const label = (field: UsageDimension, id: string): string => {
     if (id === '(unattributed)') return 'Unattributed';
     if (field === 'provider') return providerName(id);
-    if (field === 'projectId') {
-      const project = projects.find((p) => p.id === id);
-      return project?.displayName ?? project?.name ?? id;
-    }
-    return field === 'agentId' ? (agents[id]?.name ?? id) : id;
+    if (field === 'model') return id;
+    // Rows that can't be named are numbered, so two of them stay apart.
+    const position = rows(field).findIndex((row) => row.id === id);
+    const unlisted = (kind: string) => `Unlisted ${kind}${position < 0 ? '' : ` ${position + 1}`}`;
+    if (field === 'projectId') return names.project(id) ?? unlisted('project');
+    if (field === 'agentId') return names.agent(id) ?? unlisted('agent');
+    const row = rows('sessionId')[position] ?? insights?.outliers.find((o) => o.id === id);
+    return row ? names.session(row) : 'Selected session';
   };
+  const applied = USAGE_DIMENSIONS.filter((field) => query[field]);
+  const gaps = insights ? coverageGaps(insights, backfill, shownQuery?.provider) : [];
 
   function update(field: UsageDimension, id: string): void {
     if (id && !isUsageIdentifier(id, field === 'model')) {
@@ -227,6 +175,17 @@ export function UsageLedgerDashboard({ quotaRefreshing, onHistoryChanged }: { qu
       else delete next[field];
       return next;
     });
+  }
+
+  function reset(): void {
+    setError('');
+    setDraft({});
+    setQuery((before) => ({ timeframe: before.timeframe }));
+  }
+
+  function showHistory(): void {
+    history.current?.scrollIntoView?.({ block: 'nearest' });
+    history.current?.focus();
   }
 
   async function run(command: UsageLedgerCommand, done: string): Promise<void> {
@@ -250,7 +209,7 @@ export function UsageLedgerDashboard({ quotaRefreshing, onHistoryChanged }: { qu
   }
 
   return (
-    <SettingsSection title="Usage ledger" meta="UTC">
+    <SettingsSection title="Usage ledger" meta="Local time">
       <div className="flex flex-col gap-2 pb-4">
         <div className="flex flex-wrap gap-1" role="group" aria-label="Ledger timeframe">
           {(Object.entries(TIMEFRAME_LABELS) as [UsageTimeframe, string][]).map(([frame, label]) => (
@@ -263,49 +222,89 @@ export function UsageLedgerDashboard({ quotaRefreshing, onHistoryChanged }: { qu
         </div>
         <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,7rem),1fr))] gap-2">
           {USAGE_DIMENSIONS.map((field) => (
-            <label key={field} className={settingsHelp}>
+            <label key={field} className={`min-w-0 ${settingsHelp}`}>
               {DIMENSION_LABELS[field]}
-              <input className={`${settingsInput} block w-full mt-0.5`} list={`${prefix}-${field}`} value={draft[field] ?? ''}
-                maxLength={128} placeholder="All" onChange={(event) => setDraft((before) => ({ ...before, [field]: event.target.value }))}
-                onBlur={(event) => { if (event.target.value.trim() !== (query[field] ?? '')) update(field, event.target.value.trim()); }}
-                onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
-              <datalist id={`${prefix}-${field}`}>
-                {insights?.breakdowns[field].filter(({ id }) => id !== '(unattributed)').map(({ id }) => <option key={id} value={id}>{label(field, id)}</option>)}
-              </datalist>
+              {field === 'provider' ? (
+                <select className={`${settingsInput} block w-full mt-0.5`} value={query.provider ?? ''}
+                  onChange={(event) => update('provider', event.target.value)}>
+                  <option value="">All</option>
+                  {[...new Set<string>([...USAGE_LEDGER_PROVIDERS, ...(query.provider ? [query.provider] : [])])].map((id) => <option key={id} value={id}>{providerName(id)}</option>)}
+                </select>
+              ) : (
+                <>
+                  <input className={`${settingsInput} block w-full mt-0.5`} list={`${prefix}-${field}`} value={draft[field] ?? ''}
+                    maxLength={128} placeholder="All" onChange={(event) => {
+                      const next = event.target.value;
+                      setDraft((before) => ({ ...before, [field]: next }));
+                      // Picking a suggestion isn't typing: Chromium says so, and it applies at once.
+                      const how = (event.nativeEvent as InputEvent).inputType;
+                      if ((!how || how === 'insertReplacementText') && rows(field).some((row) => row.id === next)) update(field, next);
+                    }}
+                    onBlur={(event) => { if (event.target.value.trim() !== (query[field] ?? '')) update(field, event.target.value.trim()); }}
+                    onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
+                  <datalist id={`${prefix}-${field}`}>
+                    {rows(field).map(({ id }) => <option key={id} value={id}>{label(field, id)}</option>)}
+                  </datalist>
+                </>
+              )}
             </label>
           ))}
         </div>
-        {USAGE_DIMENSIONS.some((field) => query[field]) && <div><Button kind="quiet" onClick={() => {
-          setDraft({});
-          setQuery({ timeframe: query.timeframe });
-        }}>Reset filters</Button></div>}
-        {loading && <p className={settingsHelp} role="status">Reading usage history…</p>}
+        {/* One row that is always there, so applying a filter or reading again moves nothing below it. */}
+        <div className="flex flex-wrap items-center gap-1.5 min-h-7" data-testid="usage-applied-filters">
+          {applied.length === 0 && <span className={settingsHelp}>No filters applied.</span>}
+          {applied.map((field) => (
+            <button key={field} type="button" aria-label={`Remove ${DIMENSION_LABELS[field]} filter`} onClick={() => update(field, '')}
+              className={`max-w-full inline-flex items-center gap-1 rounded-full border border-surface-2 bg-surface-0 px-2 py-0.5 focus-ring ${textRole.compact}`}>
+              <span className="truncate">{DIMENSION_LABELS[field]}: {label(field, query[field]!)}</span>
+              <span aria-hidden="true">×</span>
+            </button>
+          ))}
+          {applied.length > 0 && <Button kind="quiet" onClick={reset}>Reset filters</Button>}
+          <span className={`ml-auto ${settingsHelp}`} role="status">
+            {loading ? stale ? 'Updating. Figures below are from the previous filters…' : 'Reading usage history…' : ''}
+          </span>
+        </div>
+        {readError && <p className={textRole.error} role="alert">{readError}</p>}
+        {!insights && loading && (
+          <div aria-hidden="true" className="flex flex-col gap-2 min-h-[34rem]" data-testid="usage-ledger-skeleton">
+            <div className="h-6" />
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">{[0, 1, 2, 3].map((n) => <div key={n} className={`${tile} h-16`} />)}</div>
+            <div className={`${tile} h-48`} />
+            <div className={`${tile} h-40`} />
+          </div>
+        )}
         {insights && (
-          <>
+          <div className={`flex flex-col gap-2 ${stale ? 'opacity-60' : ''}`} aria-busy={loading} data-testid="usage-ledger-results">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-h-6" data-testid="usage-coverage">
+              {gaps.length > 0 ? (
+                <>
+                  <span className={`inline-flex items-center gap-1.5 rounded-full border border-surface-1 bg-ctp-mantle px-2 py-0.5 ${textRole.compact}`}>
+                    <span aria-hidden="true" className="w-2 h-2 rounded-full bg-ctp-yellow" />
+                    Totals are partial
+                  </span>
+                  <span className={`min-w-0 ${settingsHelp}`}>{gaps.join(' · ')}</span>
+                  <Button kind="quiet" onClick={showHistory}>Scan details</Button>
+                </>
+              ) : <span className={settingsHelp}>No known gaps in this selection.</span>}
+            </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {[
-                ['Input', value(insights.totals.input)], ['Output', value(insights.totals.output)],
+                ['Input, incl. cache', value(insights.totals.input)], ['Output', value(insights.totals.output)],
                 ['Counted turns', compact.format(insights.totals.turns)], ['Tokens per turn', value(insights.totals.tokensPerTurn)],
               ].map(([name, amount]) => <div key={name} className={tile}><div className={settingsHelp}>{name}</div><div className={`${textRole.label} tabular-nums`}>{amount}</div></div>)}
             </div>
-            <p className={settingsHelp}>
-              {insights.partialHistory && 'History coverage is partial. '}
-              {insights.totals.unreportedTurns > 0 && `${insights.totals.unreportedTurns} turns had no reported tokens. `}
-              {insights.totals.partialTurns > 0 && `${insights.totals.partialTurns} turns reported partial counts. `}
-              {insights.totals.backfilledTurns > 0 && `${insights.totals.backfilledTurns} counts came from local provider history. `}
-              {insights.totals.costUsdEquiv !== null && insights.totals.costUsdPerTurn !== null
-                && `Reported cost ${currency.format(insights.totals.costUsdEquiv)} · ${currency.format(insights.totals.costUsdPerTurn)} per reported turn.`}
-            </p>
-            <TokenTimeline points={insights.timeline} hourly={query.timeframe === 'today'} />
-            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))] gap-2">
-              <CacheEfficiency insights={insights} />
-              <QuotaPacing insights={insights} />
-            </div>
-            <UsageBreakdowns insights={insights} label={label} select={update} />
-          </>
+            {insights.totals.turns === 0 && (
+              <p className={settingsHelp}>Nothing in the ledger for this selection. It holds turns recorded on this computer and history imported with Backfill from local history.</p>
+            )}
+            <TurnMath insights={insights} />
+            <TokenTimeline points={insights.timeline} />
+            <CacheEfficiency insights={insights} />
+            <UsageBreakdowns insights={insights} names={names} label={label} select={update} />
+          </div>
         )}
       </div>
-      <div className="border-t border-surface-1 pt-3">
+      <div className="border-t border-surface-1 pt-3 focus-ring rounded-sm" ref={history} tabIndex={-1} aria-label="History retention, export and scan" role="group">
         <div className="flex flex-wrap items-center gap-2">
           <label className={settingsHelp}>Retention{' '}
             <select className={settingsInput} disabled={busy || !dashboard} value={dashboard?.retentionDays ?? 'unbounded'} onChange={(event) => {
@@ -322,15 +321,18 @@ export function UsageLedgerDashboard({ quotaRefreshing, onHistoryChanged }: { qu
         </div>
         {status && <p className={`${settingsHelp} mt-1`} role="status">{status}</p>}
         {error && <p className={`${textRole.error} mt-1`} role="alert">{error}</p>}
+        {backfill?.providers.some((row) => row.reason === 'bounded_or_unreadable') && (
+          <p className={`${settingsHelp} mt-1`}>A partial scan imports only some of a CLI’s history: files over 4 MB, and anything past 32 MB per CLI, are left out.</p>
+        )}
         {backfill && <ul aria-label="Last history scan" className={`${settingsHelp} mt-1 flex flex-wrap gap-x-3`}>
           {backfill.providers.map((row) => (
             <li key={row.provider}>
-              {providerName(row.provider)} {BACKFILL_STATUS[row.status]}{row.reason ? ` (${BACKFILL_REASON[row.reason]})` : ` · ${row.eligible} eligible`}
-              {row.excludedSidechainRecords ? ` · ${row.excludedSidechainRecords} sidechain usage records excluded` : ''}
-              {row.excludedSubagentRollouts ? ` · ${row.excludedSubagentRollouts} subagent rollouts excluded` : ''}
+              {providerName(row.provider)} {BACKFILL_STATUS[row.status]}{row.reason ? ` (${BACKFILL_REASON[row.reason]})` : ` · ${row.eligible} eligible ${row.eligible === 1 ? 'event' : 'events'}`}
+              {row.excludedSidechainRecords ? ` · ${plural(row.excludedSidechainRecords, 'sidechain usage record')} excluded` : ''}
+              {row.excludedSubagentRollouts ? ` · ${plural(row.excludedSubagentRollouts, 'subagent rollout')} excluded` : ''}
             </li>
           ))}
-          {backfill.skippedLedgerLines ? <li>{backfill.skippedLedgerLines} malformed ledger {backfill.skippedLedgerLines === 1 ? 'row' : 'rows'} skipped</li> : null}
+          {backfill.skippedLedgerLines ? <li>{plural(backfill.skippedLedgerLines, 'malformed ledger row')} skipped</li> : null}
         </ul>}
       </div>
       <ConfirmDestructiveAction open={confirm} title="Clear usage history?" confirmLabel="Clear history"

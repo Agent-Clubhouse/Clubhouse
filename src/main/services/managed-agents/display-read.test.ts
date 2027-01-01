@@ -24,6 +24,7 @@ import { withSettingsSurface, _resetSettingsAuditForTesting } from '../settings-
 import { createManagedAgentsService, type ManagedAgentsService } from './service';
 import { createManagedStateStore } from './state-store';
 import { readManagedStatusForDisplay, statusFor, _setManagedAgentsForTesting } from './index';
+import { DisplayReadError } from '../display-read-error';
 import { readRemoteAgentSettings } from '../remote-agent-settings';
 import { DEFAULT_HELPER_TEMPLATE_ID } from './builtins';
 import { resolveManagedSetupForDisplay, setupFingerprint, setGrantedSkills } from './delivery';
@@ -73,6 +74,15 @@ it('takes explicit empty granted skills without invoking the registered ordinary
 it('counts the implicit Clubhouse MCP and granted skill reads in the part budget', async () => {
   agent.managed!.blocks = Array.from({ length: 100 }, (_, index) => `missing-${index}`); const head = vi.spyOn(service, 'headContent'); const open = vi.spyOn(service, 'openSetupMetadataForDisplay');
   expect.soft(await readManagedStatusForDisplay(agent)).toMatchObject({ state: 'unavailable', reason: 'limit' }); expect.soft(head).not.toHaveBeenCalled(); expect.soft(open).not.toHaveBeenCalled();
+});
+it.each([
+  [new DisplayReadError('changed', 'any wording'), 'changed'],
+  [new DisplayReadError('limit', 'any wording'), 'limit'],
+  [new Error('Managed display library metadata changed while reading.'), 'unreadable'],
+  [new Error('Managed display setup exceeds the part limit.'), 'unreadable'],
+])('reports the typed display-read reason, never one spelled in error text (%s)', async (error, reason) => {
+  vi.spyOn(service, 'openSetupMetadataForDisplay').mockRejectedValue(error);
+  expect(await readManagedStatusForDisplay(agent)).toMatchObject({ state: 'unavailable', reason });
 });
 it('reads selected template metadata without global Access normalization, unrelated templates, setup content or recovery', async () => {
   const state = path.join(root, 'managed', 'state.json'); await fs.mkdir(path.dirname(state), { recursive: true });

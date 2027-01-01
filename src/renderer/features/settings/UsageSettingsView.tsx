@@ -1,6 +1,7 @@
 /**
  * App settings, Usage (docs/usage-attribution.md): each provider's plan
- * limits, and the tokens Clubhouse's agents used, from the local usage log.
+ * limits first, then usage stats: the tokens Clubhouse's agents used, from the
+ * local usage log, and the usage ledger.
  * Opening the page shows the limits it last showed and asks each CLI again;
  * nothing is sent anywhere.
  */
@@ -16,6 +17,7 @@ import { SettingsField, SettingsPage, SettingsSection, settingsError, settingsHe
 import { isQuotaAnswer, loadShownQuotas, nextShownQuota, saveShownQuotas } from './usage-quota-cache';
 import { partialHistoryText, periodText, providerUsageText, roleName, tokenMix, usageText } from './usage-format';
 import { UsageLedgerDashboard } from './UsageLedgerDashboard';
+import { UsageQuotaForecast } from './UsageQuotaForecast';
 import { UsageBurnChart } from './UsageBurnChart';
 import { UsageBurnOverview } from './UsageBurnOverview';
 import { ProviderShareBar, TokenLegend, TokenMixBar } from './UsageTokenBars';
@@ -195,8 +197,6 @@ export function UsageSettingsView() {
       testId="usage-settings"
     >
       {error && <p className={settingsError}>{error}</p>}
-      <UsageLedgerDashboard quotaRefreshing={refreshing} onHistoryChanged={refreshTokens} />
-
       <TabList
         label="Usage providers"
         idPrefix="usage"
@@ -212,6 +212,7 @@ export function UsageSettingsView() {
         // The card goes away with the Summary panel, so focus moves to the tab it opened.
         document.getElementById(`usage-tab-${id}`)?.focus();
       } : undefined} />
+      <UsageQuotaForecast providerIds={visibleIds} quotaRefreshing={refreshing} />
       {active === 'summary' && providers.length > 0 && (
         <SettingsSection title="Burn history" meta="Last 15 days">
           <UsageBurnOverview providers={providers.map((p) => {
@@ -233,6 +234,10 @@ export function UsageSettingsView() {
       )}
       {usageNote && <p className={settingsHelp}>{usageNote}</p>}
 
+      <div className="mt-8 pt-1 border-t border-surface-2" data-testid="usage-stats-heading">
+        <h3 className={`mt-4 ${textRole.pageTitle}`}>Usage stats</h3>
+        <p className={`${settingsHelp} mt-[3px]`}>Tokens your agents used. Plan limits above come from each provider and are counted separately.</p>
+      </div>
       <SettingsSection title="Tokens used" meta={summary ? periodText(summary) : undefined} actions={period}>
         {partial && (
           <p className={`border border-surface-1 rounded-md bg-ctp-mantle px-3 py-2 mb-2 ${textRole.caption}`} data-testid="usage-partial-history">
@@ -286,6 +291,7 @@ export function UsageSettingsView() {
         </SettingsSection>
       )}
       </div>
+      <UsageLedgerDashboard quotaRefreshing={refreshing} onHistoryChanged={refreshTokens} />
       <p className={`${settingsHelp} mt-4`}>
         Copilot and Antigravity terminal runs aren’t counted. Input includes cached input and cache writes.
       </p>

@@ -24,5 +24,5 @@ describe.skipIf(!enabled)('Claude Agent SDK chunk', () => {
     console.log(`bundle checked: ${report.bundle}`);
     expect(report.failures).toEqual([]);
     expect(report.sdkBytes).toBeLessThanOrEqual(LIMIT_BYTES);
-  }, 300_000);
+  }, 300_000); // the guard CLI may build the main webpack bundle first (~30-60 s) before checking the SDK chunk and running it against a fake claude
 });

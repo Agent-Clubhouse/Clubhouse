@@ -17,6 +17,7 @@ export function registerHandoffArtifactTools(): void {
       || typeof args.machine !== 'string' || !args.machine.trim() || args.machine.length > 256) return compactResult({ code: 'invalid', message: 'Give one absolute local file path and a saved paired desktop computer only.' }, true);
     try { return compactResult(await (await import('../../handoff-artifact-agent')).sendCallerArtifact(agentId, args)); }
     catch (error) {
+      // telemetry-exempt: classified failure code returned as an isError tool result, which the bridge records as a tool_error clubhouse.mcp.tool_call span
       const failure = artifactFailure(error);
       return compactResult({ code: failure.code, findingClasses: failure.findingClasses, indeterminate: failure.indeterminate, cleanupFailed: failure.cleanupFailed }, true);
     }

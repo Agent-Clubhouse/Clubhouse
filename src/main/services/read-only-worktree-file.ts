@@ -1,6 +1,7 @@
 import { constants, type BigIntStats } from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { ancestorStayedInPlace } from '../util/exact-file-identity';
 import { fillBuffer } from '../util/fill-buffer';
 
 export type WorktreeFile = { state: 'ok'; bytes: Buffer; mode: '100644' | '100755'; truncated?: boolean } | { state: 'missing' | 'unsafe' | 'too-large' | 'directory' | 'unreadable' };
@@ -53,12 +54,16 @@ export async function readOnlyWorktreeFile(root: string, relative: string, maxBy
     if (missing && options.strictMissing) {
       // Once observed, disappearance cannot establish initial absence. A leaf
       // never observed is missing only while its observed ancestors remain pinned.
+      // The last one observed is where the name was looked up, so nothing in it may have changed.
+      // Unrelated entries may come and go in those above it, such as `/tmp`.
+      const lookedIn = [...expected.keys()].pop();
       if (leafObserved || rootResolved && expected.size === 0) return { state: 'unreadable' };
       try {
         for (const [member, prior] of expected) {
           const current = await fs.lstat(member, { bigint: true });
           if (current.isSymbolicLink() || current.dev !== prior.dev || current.ino !== prior.ino
-            || current.mtimeNs !== prior.mtimeNs || current.ctimeNs !== prior.ctimeNs) return { state: 'unreadable' };
+            || (member === lookedIn ? current.mtimeNs !== prior.mtimeNs || current.ctimeNs !== prior.ctimeNs
+              : !ancestorStayedInPlace(prior, current))) return { state: 'unreadable' };
         }
       } catch { return { state: 'unreadable' }; } // telemetry-exempt: caller reports uncertain evidence
     }

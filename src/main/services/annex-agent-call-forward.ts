@@ -96,7 +96,7 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
     ?? (previous ? { rootId: callId, depth: 0 } : undefined);
   if (!retainedContext && !context && !fixedRoot) {
     try { context = resolveCause?.(args); }
-    catch (err) { return textResult(federationRefusalText(err), true); } // telemetry-exempt: invalid ancestry selection is returned to the caller
+    catch (err) { return textResult(federationRefusalText(err), true); /* telemetry-exempt: invalid ancestry selection is returned to the caller */ }
   }
   context = fixedRoot ? { rootId: callId, depth: 0 } : retainedContext ?? context ?? { rootId: callId, depth: 0 };
   delete args.caused_by; // Local selector is not remote task data or part of idempotent payload identity.
@@ -132,7 +132,7 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
     admit: async () => {
       if (controllerLink && LOOP_TOOLS.has(tool)) {
         try { await federationRequestRouter()?.before(callerId, machine, to, context, args, tool); }
-        catch (err) { return { result: textResult(federationRefusalText(err), true) }; }
+        catch (err) { return { result: textResult(federationRefusalText(err), true) }; /* telemetry-exempt: the federation refusal is returned to the caller */ }
       }
       // Counted here too, so the limit holds for messages both ways (D233).
       if (LOOP_TOOLS.has(tool) && !hit(pairKey({ machine: self, agentId: callerId }, { machine, agentId: to }), LOOP_LIMIT.windowMs, LOOP_LIMIT.messages, now)) return { result: textResult(LOOP_MESSAGE, true) };
@@ -218,6 +218,7 @@ async function send(machine: string, body: AgentCallBody, machineName: string, a
         file.deliveries.push(record);
       });
     } catch (error) {
+      // telemetry-exempt: logged by logFlushError and returned as a not_sent result.
       logFlushError(error);
       return textResult(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'delivery_store_unavailable' }), true);
     }
@@ -238,6 +239,7 @@ async function send(machine: string, body: AgentCallBody, machineName: string, a
       return textResult(refusal.message, true);
     }
   } catch (err) {
+    // telemetry-exempt: logged by logFailure; the caller gets an indeterminate or unusable-reply result.
     logFailure('core:annex', 'An agent call to another machine failed', err, { tool: body.tool });
   }
   if (isReadTool(body.tool)) return textResult(`No usable reply to the read from ${machineName}. Try again when the connection is available.`, true);

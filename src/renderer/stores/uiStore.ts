@@ -108,6 +108,7 @@ function loadActiveHost(): string | null {
   try {
     return localStorage.getItem(ACTIVE_HOST_KEY) || null;
   } catch {
+    // telemetry-exempt: unreadable storage means no saved host
     return null;
   }
 }
@@ -151,6 +152,7 @@ export const useUIStore = create<UIState>((set, get) => ({
         localStorage.removeItem(ACTIVE_HOST_KEY);
       }
     } catch (err) {
+      // telemetry-exempt: best-effort localStorage persistence (quota); logged
       rendererLog('store:ui', 'warn', 'Failed to persist active host to localStorage (quota?)', {
         meta: { key: ACTIVE_HOST_KEY, error: err instanceof Error ? err.message : String(err) },
       });

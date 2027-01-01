@@ -92,7 +92,7 @@ describe('Delete helper dialog (#2232)', () => {
     await waitFor(() => expect(window.clubhouse.agent.disposeHelper).toHaveBeenLastCalledWith(PROJECT, 'h1', true, { dirty: 1, unpushed: 3, unmerged: 3 }));
   });
 
-  it('lists work at risk and forces only with Delete everything', async () => {
+  it('lists work at risk and offers the destructive confirmation', async () => {
     checks = { dirty: 3, unpushed: 2, unmerged: 4 };
     renderDialog();
     const list = await screen.findByTestId('dispose-checks');
@@ -103,7 +103,7 @@ describe('Delete helper dialog (#2232)', () => {
     expect(list).toHaveTextContent('4 commits not merged into the base branch');
     expect(screen.getByTestId('dispose-risk-note')).toHaveTextContent('to the Trash, where you can restore files. Changes that were only staged');
     const confirm = screen.getByTestId('dispose-confirm');
-    expect(confirm).toHaveTextContent('Delete everything, including unsaved work');
+    expect(confirm).toHaveTextContent('Delete all (unsaved work lost)');
     fireEvent.click(confirm);
     await waitFor(() => expect(window.clubhouse.agent.disposeHelper).toHaveBeenCalledWith(PROJECT, 'h1', true, { dirty: 3, unpushed: 2, unmerged: 4 }));
   });
@@ -125,12 +125,12 @@ describe('Delete helper dialog (#2232)', () => {
     expect(window.clubhouse.agent.getDisposeChecks).toHaveBeenCalledTimes(2);
   });
 
-  it('still offers to delete everything when a check couldn\'t run but the folder can be moved', async () => {
+  it('still offers the destructive confirmation when a check couldn\'t run but the folder can be moved', async () => {
     checks = { dirty: 0, unpushed: 0, unmerged: null, error: 'couldn\'t check, git failed', canDeleteAll: true };
     renderDialog();
     await screen.findByTestId('dispose-checks');
     expect(screen.getByTestId('dispose-blocked-note')).toHaveTextContent('Some files could not be listed. Everything in this folder will be deleted.');
-    fireEvent.click(screen.getByRole('button', { name: 'Delete everything, including unsaved work' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete all (unsaved work lost)' }));
     await waitFor(() => expect(window.clubhouse.agent.disposeHelper).toHaveBeenCalledWith(PROJECT, 'h1', true, checks));
   });
 
@@ -179,7 +179,7 @@ describe('Delete helper dialog (#2232)', () => {
     const list = await screen.findByTestId('dispose-checks');
     expect(list).toHaveTextContent('Unfinished rebase');
     expect(list).not.toHaveTextContent('No uncommitted files');
-    fireEvent.click(screen.getByRole('button', { name: 'Delete everything, including unsaved work' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete all (unsaved work lost)' }));
     await waitFor(() => expect(window.clubhouse.agent.disposeHelper).toHaveBeenCalledWith(PROJECT, 'h1', true, checks));
   });
 
@@ -225,7 +225,7 @@ describe('Delete helper dialog (#2232)', () => {
     fireEvent.click(screen.getByTestId('dispose-confirm'));
     expect(await screen.findByTestId('dispose-error')).toHaveTextContent('impl-ipc has work that deleting would lose. Nothing was deleted.');
     expect(screen.getByTestId('dispose-checks')).toHaveTextContent('1 file not committed');
-    expect(screen.getByTestId('dispose-confirm')).toHaveTextContent('Delete everything, including unsaved work');
+    expect(screen.getByTestId('dispose-confirm')).toHaveTextContent('Delete all (unsaved work lost)');
     expect(onClose).not.toHaveBeenCalled();
   });
 

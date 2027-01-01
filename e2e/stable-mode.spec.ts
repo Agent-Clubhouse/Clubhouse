@@ -223,6 +223,8 @@ test('Preview off, fresh install: new layout, Preview toggle roundtrip, Chat def
   await expect(preview).toHaveAttribute('aria-checked', 'true');
   await expect(settingsNav(w, 'Experimental')).toBeVisible({ timeout: 10_000 });
   await expect(settingsNav(w, 'Annex Network')).toBeVisible();
+  // Absence window: turning Preview on must not also write flags. A wrong write lands
+  // async with no signal to await, so give it time before checking none are in force.
   await w.waitForTimeout(1_000);
   expect(await eligible(w)).toBe(true);
   expect(await flagsInForce(w)).toEqual({});
@@ -386,6 +388,8 @@ test('saved beta state survives Preview on, then off, then on', async () => {
   // A beta user chose Chat, so there's nothing to tell them.
   await expect.poll(() => chatTipRuledOut(w)).toBe('saved_choice');
   // A saved layout. The store's own writes have settled, and nothing writes it again on the way out.
+  // Quiescence window: chromeStore saves on a private 300 ms debounce timer with no observable
+  // "flushed" signal, so a pending save could overwrite the seed below.
   await w.waitForTimeout(1_000);
   await w.evaluate(({ key, width }) => {
     const saved = JSON.parse(localStorage.getItem(key) ?? '{}');

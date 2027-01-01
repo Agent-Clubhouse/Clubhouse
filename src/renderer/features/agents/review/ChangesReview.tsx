@@ -96,23 +96,31 @@ function FileBlock({ file, loadDiff, staged, onDiscard, version }: {
 
   return (
     <div className="flex-shrink-0 rounded-lg border border-surface-0 overflow-hidden" data-testid="review-file" data-path={file.path} data-open={open || undefined}>
-      <div className={`h-8 flex items-center gap-2 px-2.5 bg-ctp-mantle ${textRole.help} ${open ? 'border-b border-surface-0' : ''}`}>
+      <div className={`min-h-8 flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-0.5 bg-ctp-mantle ${textRole.help} ${open ? 'border-b border-surface-0' : ''}`}>
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}
           aria-expanded={open}
-          className="flex items-center gap-2 min-w-0 flex-1 text-left"
+          className="flex items-center gap-1.5 min-w-[min(100%,220px)] min-h-7 flex-1 text-left"
           data-testid="review-file-toggle"
         >
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-shrink-0 text-ctp-overlay0">
             <path d={open ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6'} />
           </svg>
           <span className={`flex-shrink-0 w-2.5 font-mono ${textRole.meta} ${textRole.emphasis} ${STATUS_TONE[file.status]}`}>{STATUS_LETTER[file.status]}</span>
-          <span className={`font-mono ${textRole.meta} text-ctp-text truncate`} title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>{file.path}</span>
+          {/* The folder gives way first, so the file's name stays readable. */}
+          <span className={`flex min-w-0 font-mono ${textRole.meta} text-ctp-text`} title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
+            <span className="truncate">{file.path.slice(0, file.path.lastIndexOf('/') + 1)}</span>
+            <span className="flex-shrink-0 max-w-full truncate">{file.path.slice(file.path.lastIndexOf('/') + 1)}</span>
+          </span>
           {(file.additions > 0 || file.deletions > 0) && <PlusMinus added={file.additions} removed={file.deletions} />}
           {!open && startsCollapsed(file) && <span className="text-ctp-overlay0">{file.binary ? 'binary' : 'long or generated, collapsed'}</span>}
         </button>
-        {staged !== undefined && <span className="flex-shrink-0">{staged ? 'Staged' : 'Not staged'}</span>}
+        {staged !== undefined && (
+          <span className={`flex-shrink-0 rounded-full border px-2 ${textRole.emphasis} text-ctp-text ${staged ? 'border-ctp-success bg-ctp-success/10' : 'border-ctp-overlay1'}`}>
+            {staged ? 'Staged' : 'Not staged'}
+          </span>
+        )}
         {onDiscard && !confirm && (
           <Button kind="danger" className="h-6" onClick={() => setConfirm(true)} data-testid="review-discard">Discard…</Button>
         )}
@@ -311,7 +319,8 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
   const loader = focus.kind === 'commit' ? loadCommitDiff : focus.kind === 'uncommitted' ? loadUncommittedDiff : loadBranchDiff;
   const { added, removed } = totals(shown);
   const base = branch?.base ?? pr?.base ?? 'main';
-  const ahead = branch?.ahead ?? log?.length;
+  // While the branch is still being read, an empty log isn't a count of zero.
+  const ahead = branch?.ahead ?? (log?.length || (branch && !branchUnread ? log?.length : undefined));
   const aheadLine = root ? 'Project root'
     : branchUnread && ahead === undefined ? BRANCH_READ_FAILED_MESSAGE
     : branch?.noBase ? 'No main or master branch to compare with'
@@ -371,7 +380,7 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
             title="Uncommitted"
             count={!info || info.statusError ? undefined : uncommitted.length}
             right={uncommitted.length > stagedCount ? (
-              <button type="button" className="text-ctp-accent hover:underline" onClick={() => { void run('stage', () => git.stageAll()); }} disabled={busy !== null || receipt.blocked}>Stage all</button>
+              <Button className="h-6" onClick={() => { void run('stage', () => git.stageAll()); }} disabled={busy !== null || receipt.blocked}>Stage all</Button>
             ) : undefined}
           >
             {info?.statusError ? <GitStatusReadError reason={info.statusError} onRetry={reloadInfo} /> : !info ? (
@@ -381,7 +390,7 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
             ) : (
               <ul className="flex flex-col">
                 {uncommitted.map((f) => (
-                  <li key={f.path} className="h-7 flex items-center gap-[7px] pl-3.5 pr-2.5 mx-1.5 rounded-md hover:bg-surface-0">
+                  <li key={f.path} className="min-h-7 flex items-center gap-1.5 pl-2.5 pr-1.5 py-0.5 mx-1 rounded-md hover:bg-surface-0">
                     <input
                       type="checkbox"
                       checked={f.staged}
@@ -391,8 +400,10 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
                       data-testid="review-stage"
                     />
                     <span className={`flex-shrink-0 w-2.5 font-mono ${textRole.meta} ${textRole.emphasis} ${STATUS_TONE[f.status]}`}>{f.untracked ? 'U' : STATUS_LETTER[f.status]}</span>
-                    <span className={`${textRole.label} whitespace-nowrap`}>{f.path.split('/').pop()}</span>
-                    <span className={`min-w-0 truncate ${textRole.help}`}>{f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : ''}</span>
+                    <span className="flex flex-col min-w-0 flex-1" title={f.path}>
+                      <span className={`${textRole.label} truncate`}>{f.path.split('/').pop()}</span>
+                      {f.path.includes('/') && <span className={`truncate ${textRole.help}`}>{f.path.slice(0, f.path.lastIndexOf('/'))}</span>}
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -438,11 +449,15 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
 
           {!root && <div className="h-px bg-surface-0 mx-3.5 my-2 flex-shrink-0" />}
 
-          {!root && <Section title="Commits on this branch" count={log?.length}>
+          {!root && <Section title="Commits on this branch" count={log?.length || (branch && !branchUnread ? log?.length : undefined)}>
             {logState !== 'read' && !log ? (
               <p role="status" className={`px-3.5 pb-1.5 ${textRole.help}`}>{logState === 'failed' ? 'Couldn’t read this branch’s commits.' : 'Reading commits…'}</p>
             ) : (log ?? []).length === 0 ? (
-              <p className={`px-3.5 pb-1.5 ${textRole.help}`}>No commits since it left {base}.</p>
+              <p role="status" className={`px-3.5 pb-1.5 ${textRole.help}`}>
+                {!branch ? 'Reading commits…'
+                  : branchUnread || branch.ahead ? 'Couldn’t list this branch’s commits.'
+                    : `No commits since it left ${base}.`}
+              </p>
             ) : (
               <ul className="flex flex-col">
                 {(log ?? []).map((c) => {
@@ -527,7 +542,7 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
             </>
           )}
         </div>
-        {showAside ? <div className="flex-1 min-h-0 overflow-y-auto">{root?.aside}</div> : <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 flex flex-col gap-2.5" data-testid="review-files">
+        {showAside ? <div className="flex-1 min-h-0 overflow-y-auto">{root?.aside}</div> : <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-2.5 flex flex-col gap-2.5" data-testid="review-files">
           {commitUnreadable && (
             <p className={textRole.error} role="alert">Couldn’t read this commit’s files.</p>
           )}

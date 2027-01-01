@@ -50,7 +50,7 @@ import { appLog } from '../services/log-service';
 import { logFailure } from '../services/log-failure';
 
 import { consumePendingProtocolAction } from '../services/protocol-service';
-import { flushBeforeExit } from '../telemetry/facade';
+import { flushBeforeExit, tel } from '../telemetry/facade';
 import { getLogDir, syncLocalRecording } from '../telemetry/local-control';
 import { getDiagNamespaces } from '../telemetry/diag';
 import { listLogNamespaces } from '../../shared/log-namespaces';
@@ -80,6 +80,8 @@ export async function runExperimentalSettingsFollowUps(): Promise<void> {
     try {
       await run();
     } catch (err) {
+      // Static and stackless: the thrown value may carry paths or settings.
+      tel.exception(Object.assign(new Error('experimental_settings_follow_up_failed'), { stack: undefined }), { origin: 'main', handled: true });
       appLog('core:ipc', 'warn', 'Experimental settings were saved, but a follow-up failed', {
         meta: { followUp: name, errorType: err instanceof Error ? err.name : typeof err },
       });
@@ -157,7 +159,7 @@ export function registerAppHandlers(): void {
         const result = execSync('sysctl -n sysctl.proc_translated', { encoding: 'utf8' }).trim();
         rosetta = result === '1';
       } catch {
-        // sysctl key doesn't exist on Intel Macs — not Rosetta
+        // telemetry-exempt: the sysctl key doesn't exist on Intel Macs — not Rosetta
       }
     }
     return { arch: process.arch, platform: process.platform, rosetta };
@@ -326,7 +328,8 @@ export function registerAppHandlers(): void {
     },
   })], (days, options) => {
     if (!(USAGE_SUMMARY_DAYS as readonly number[]).includes(days)) throw new Error('days must be 1 or 7');
-    return readUsageSummary(days as UsageSummaryDays, options);
+    // This computer's own page counts its calendar days; paired clients and MCP keep UTC days.
+    return readUsageSummary(days as UsageSummaryDays, { ...options, localDays: true });
   });
 
   registerUsageLedgerHandler();

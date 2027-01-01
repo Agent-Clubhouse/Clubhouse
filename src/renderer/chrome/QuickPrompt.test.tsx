@@ -113,6 +113,12 @@ describe('QuickPrompt (#2812)', () => {
     expect(spawnQuickAgent).toHaveBeenCalledWith('p2', '/tmp/gb', 'look around', 'opus', undefined, 'claude-code', 'plan', undefined, undefined, { fallbackAccess: 'auto' });
   });
 
+  it('says in details that a quick agent started here is not MCP-isolated', () => {
+    render(<QuickPrompt />);
+    fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+    expect(screen.getByTestId('quick-prompt-isolation')).toHaveTextContent('Isolate MCPs: Off.');
+  });
+
   it('keeps the task and says why when the start fails', async () => {
     spawnQuickAgent.mockRejectedValue(new Error('no CLI'));
     render(<QuickPrompt />);

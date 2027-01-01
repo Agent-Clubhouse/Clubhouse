@@ -95,7 +95,7 @@ export const federationReceiver: DispatcherAgentCallReceiver = {
     let input: Awaited<ReturnType<typeof receiveFederatedNewsCause>>;
     if (request.tool === 'send_message' || request.tool === 'send_file') {
       try { input = await receiveFederatedNewsCause(request); }
-      catch (err) { return refused(err instanceof FederationRefusal ? err.code : 'controller_limit', federationRefusalText(err)); }
+      catch (err) { /* telemetry-exempt: a refused federated news cause is returned to the caller as a bounded refusal code */ return refused(err instanceof FederationRefusal ? err.code : 'controller_limit', federationRefusalText(err)); }
     }
     if (FEDERATION_DISPATCHER_RUN_TOOLS.has(request.tool)) return runManagement(request.targetId, request.tool, request.args, caller as { agentId: string; machineId: string });
     const run = (args: Record<string, unknown>) => {
@@ -205,10 +205,10 @@ async function runManagement(targetId: string, tool: string, args: Record<string
     }
   };
   try { current(); }
-  catch { return refused('authorization_revoked', 'The calling Dispatcher or its connection changed before this call ran. Nothing ran.'); }
+  catch { /* telemetry-exempt: a revoked authority is returned to the caller as an authorization_revoked refusal; nothing ran */ return refused('authorization_revoked', 'The calling Dispatcher or its connection changed before this call ran. Nothing ran.'); }
   // Observe every transition while any owned continuation lives. A revoke
   // followed by reconnect never re-authorizes the original call.
-  const changed = () => { try { current(); } catch { /* refusal is latched for the next effect */ } };
+  const changed = () => { try { current(); } catch { /* telemetry-exempt: refusal is latched for the next effect */ } };
   const stop = [onDevicePresenceChanged(changed), onFederationControllersChanged(changed),
     onDispatcherChanged(changed),
     agentRegistry.onAuthChange(id => { if (id === targetId) changed(); })];
@@ -285,7 +285,7 @@ async function runOwnControl(dispatcherId: string, own: (typeof OWN_CONTROLS)[st
   const wire = () => bindingManager.getBindingsForAgent(dispatcherId).filter((b) => b.targetKind === 'agent' && b.targetId === targetId);
   const current = () => {
     const live = wire();
-    try { assertRemoteManagementAuthority(); } catch { return false; }
+    try { assertRemoteManagementAuthority(); } catch { /* telemetry-exempt: a revoked authority answers false, which refuses the owned control */ return false; }
     return getDispatcherAgentId() === dispatcherId && isDispatcherEnabled()
       && live.length === 1 && !dispatcherControlOff(live[0], own.tool)
       && getAgentGrantRevision(dispatcherId) === grantRevision

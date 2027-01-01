@@ -134,7 +134,7 @@ describe('ProjectSettings', () => {
   it('deletes a leftover folder to the Trash only after confirmation, then reviews again', async () => {
     const remove = vi.fn().mockResolvedValue({ ok: true, message: 'The folder is in the Trash.' });
     await askToDelete(remove);
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Delete everything, including unsaved work' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Delete all (unsaved work lost)' })); });
     expect(remove).toHaveBeenCalledWith(baseProject.id, 'old-agent', false);
     expect(screen.getByText('The folder is in the Trash.')).toBeInTheDocument();
     expect(screen.getByText('No leftover agent folders found.')).toBeInTheDocument();
@@ -145,7 +145,7 @@ describe('ProjectSettings', () => {
       .mockResolvedValueOnce({ ok: false, message: 'Not moved to the Trash.', trashFailed: true })
       .mockResolvedValueOnce({ ok: true, message: 'The folder was permanently deleted.' });
     await askToDelete(remove);
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Delete everything, including unsaved work' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Delete all (unsaved work lost)' })); });
     expect(screen.getByRole('alert')).toHaveTextContent('Not moved to the Trash.');
     fireEvent.click(screen.getByRole('button', { name: 'Delete permanently…' }));
     expect(screen.getByText(/This can't be undone/)).toBeInTheDocument();
@@ -170,7 +170,7 @@ describe('ProjectSettings', () => {
     expect(again).toHaveFocus();
 
     fireEvent.click(again);
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Delete everything, including unsaved work' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Delete all (unsaved work lost)' })); });
     expect(screen.getByText('The folder is in the Trash.')).toHaveFocus();
   });
 

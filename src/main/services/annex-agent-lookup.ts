@@ -60,7 +60,7 @@ export async function routeGroupProject(ctx: AnnexRouteContext, id: string) {
 
 /** Runs a route's work. What it throws is answered with the error's own message, or `fallback` without one. */
 export async function answerFailure(ctx: AnnexRouteContext, fallback: string, work: () => Promise<void>, status = 500): Promise<void> {
-  try { await work(); } catch (err) { sendJson(ctx.res, status, { error: err instanceof Error ? err.message : fallback }); }
+  try { await work(); } catch (err) { sendJson(ctx.res, status, { error: err instanceof Error ? err.message : fallback }); /* telemetry-exempt: the failure is answered to the caller with its own message */ }
 }
 
 export type AgentLookupEntry = {

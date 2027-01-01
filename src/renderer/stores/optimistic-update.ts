@@ -52,6 +52,7 @@ export async function optimisticUpdate<State>(
   try {
     await ipcCall();
   } catch {
+    // telemetry-exempt: the optimistic change is rolled back so what is shown matches what is saved
     // Only rollback keys whose version token still matches ours — i.e. no
     // concurrent optimistic write has claimed ownership of that key since
     // our update was applied.

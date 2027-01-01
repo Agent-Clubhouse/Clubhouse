@@ -11,6 +11,7 @@ import { inputClass } from './agentSettingsUi';
 import { formatAgo } from './states/format';
 import type { SessionListEntry } from '../../../shared/types';
 import { errorText } from '../../../shared/error-text';
+import { tel } from '../../telemetry';
 
 const RECENT_COUNT = 5;
 
@@ -164,6 +165,7 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
       }))) throw new Error('The host returned an invalid session list.');
       if (current()) setSessions(result as SessionListEntry[]);
     } catch (error) {
+      tel.exception(error, { handled: true });
       if (current()) setListError(`Could not load sessions: ${errorText(error)}`);
     } finally {
       if (current()) setLoading(false);
@@ -187,6 +189,7 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
         await onResume(sessionId);
         if (current()) onClose();
       } catch (error) {
+        tel.exception(error, { handled: true });
         if (current()) setResumeError(`Could not resume session: ${errorText(error)}`);
       } finally {
         if (current()) { resumeBusyRef.current = false; setResumeBusy(false); }
@@ -213,6 +216,7 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
         void loadSessions();
       }
     } catch (error) {
+      tel.exception(error, { handled: true });
       if (current()) setResumeError(`Could not rename session: ${errorText(error)}`);
     }
   };

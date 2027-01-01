@@ -46,7 +46,7 @@ export function decodeGroupScopeQuery(query: string): GroupProjectScope | null {
     if (seen.has(key)) return null;
     let value: string;
     try { value = decodeURIComponent(part.slice(eq + 1)); }
-    catch { return null; }
+    catch { /* telemetry-exempt: a malformed percent-encoding makes the scope unparseable (null). */ return null; }
     seen.set(key, value);
   }
   const level = seen.get('level'), scopeReach = seen.get('reach'), projectId = seen.get('projectId');

@@ -19,6 +19,17 @@ export function formatCost(value: number | null | undefined): string {
   return value > 0 && value < 0.00001 ? `$${value.toExponential(2)}` : dollars.format(value);
 }
 
+/**
+ * A cost on the chart's axis. A log axis puts ticks at arbitrary values, so they
+ * are rounded: cents from $0.10 up, two significant digits below it.
+ */
+export function formatAxisCost(value: number): string {
+  if (value <= 0) return '$0';
+  if (value < 0.00001) return `$${value.toExponential(1)}`;
+  if (value >= 100) return `$${Math.round(value).toLocaleString('en-US')}`;
+  return value >= 0.1 ? `$${value.toFixed(2)}` : `$${Number(value.toPrecision(2))}`;
+}
+
 export function formatSuccess(entry: BenchmarkMatchResult['entry']): string {
   if (entry?.successRatePct == null) return UNAVAILABLE;
   const uncertainty = entry.uncertaintyPct == null ? '' : ` ± ${number.format(entry.uncertaintyPct)} pp`;

@@ -22,7 +22,10 @@ export function contentMenuItems(context: ContentContextMenu, contents: Electron
         const zoom = contents.getZoomFactor();
         if (!Number.isFinite(zoom) || zoom <= 0) { failed(); return; }
         contents.copyImageAt(Math.round(point.x * zoom), Math.round(point.y * zoom));
-      } catch { failed(); }
+      } catch {
+        // telemetry-exempt: the user is shown a Copy failed dialog; a page that can't copy its image is not an app fault
+        failed();
+      }
     } });
     if (image.address) items.push({ label: 'Copy image address', click: () => write(image.address!) });
   }

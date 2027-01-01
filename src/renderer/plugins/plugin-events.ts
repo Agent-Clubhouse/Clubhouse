@@ -25,7 +25,7 @@ class PluginEventBus {
     for (const handler of handlers) {
       try {
         handler(...args);
-      } catch (err) {
+      } catch (err) { // telemetry-exempt: a third-party plugin handler error, logged; the other handlers still run.
         rendererLog('core:plugin-events', 'error', `Error in event handler for "${event}"`, {
           meta: { event, error: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : undefined },
         });

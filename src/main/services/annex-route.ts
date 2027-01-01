@@ -60,6 +60,7 @@ export function parseJsonBody(raw: string): Record<string, unknown> | null {
   try {
     return JSON.parse(raw);
   } catch {
+    // telemetry-exempt: the caller treats null as a body that isn't JSON.
     return null;
   }
 }

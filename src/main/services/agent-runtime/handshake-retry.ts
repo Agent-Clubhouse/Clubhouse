@@ -114,6 +114,7 @@ export interface HandshakeRetryFence {
 export async function retryAgentHandshake(projectPath: string, agentId: string, fence?: HandshakeRetryFence): Promise<ChatHandshakeRetryResult> {
   let selected: Awaited<ReturnType<typeof context>>;
   try { selected = await context(projectPath, agentId); } catch (err) {
+    // telemetry-exempt: surfaced to the caller as a cannot_probe result
     return { status: 'cannot_probe', message: err instanceof RetryContextError ? err.message : 'Could not resolve the selected CLI. Check its installation and launch settings.' };
   }
   const stillCurrent = async () => {

@@ -28,7 +28,7 @@ export const chat = {
         if (!target?.machine || !target.agentId) throw new Error('Invalid remote image target');
         // Derive only whether the File came from the clipboard vs disk; never publish a controller path.
         let diskPath = '';
-        try { diskPath = webUtils.getPathForFile(file); } catch { diskPath = ''; }
+        try { diskPath = webUtils.getPathForFile(file); } catch { /* telemetry-exempt: no disk path means a pasted File; preload has no telemetry. */ diskPath = ''; }
         const pasted = !diskPath;
         if (pasted) {
           if (opts?.imagesAllowed === false) throw new Error("This agent's chat can't take pasted images");

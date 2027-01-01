@@ -71,7 +71,7 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
       const projectPath = sessionProjectPath(agentId);
       if (!projectPath) return none;
       return await readLocal(projectPath, useAgentStore.getState().agents[agentId]?.orchestrator) as T;
-    } catch {
+    } catch { // telemetry-exempt: optional plugin API read; the plugin gets the empty value.
       return none;
     }
   }
@@ -235,7 +235,7 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
       try {
         const result = await window.clubhouse.agent.getModelOptions(project.path, orchestrator);
         return Array.isArray(result) && result.length > 0 ? result : DEFAULT_OPTIONS;
-      } catch {
+      } catch { // telemetry-exempt: optional plugin API probe; the plugin gets the default model options.
         return DEFAULT_OPTIONS;
       }
     },
@@ -252,7 +252,7 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
       try {
         const result = await window.clubhouse.agent.checkOrchestrator(ctx.projectPath, orchestratorId);
         return { available: !!result?.available, error: result?.error };
-      } catch (err) {
+      } catch (err) { // telemetry-exempt: the failure is returned to the plugin as the availability result.
         return { available: false, error: err instanceof Error ? err.message : String(err) };
       }
     },

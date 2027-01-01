@@ -78,10 +78,13 @@ export function GroupProjectScopeFields({ idPrefix, value, onChange, options, op
   const [search, setSearch] = useState('');
   const labelOf = (project: Project) => projectLabels?.get(project.id) ?? projectLabel(project);
   const searchable = projects.length > SEARCH_OVER;
+  const query = searchable ? search.trim().toLowerCase() : '';
+  const matching = (p: Project) => labelOf(p).toLowerCase().includes(query);
+  const matches = projects.filter(matching).length;
   // The chosen project stays listed whatever is typed, so the select never shows another one.
-  const listed = searchable
-    ? projects.filter((p) => `project:${p.id}` === covers || labelOf(p).toLowerCase().includes(search.trim().toLowerCase()))
-    : projects;
+  const listed = query ? projects.filter((p) => `project:${p.id}` === covers || matching(p)) : projects;
+  const chosen = value.level === 'project' ? projects.find((p) => p.id === value.projectId) : undefined;
+  const chosenLabel = value.level === 'app' ? 'The whole app' : chosen ? labelOf(chosen) : 'Unregistered project';
 
   const setCovers = (next: string) => {
     onChange(next === 'app'
@@ -94,19 +97,6 @@ export function GroupProjectScopeFields({ idPrefix, value, onChange, options, op
   return (
     <div className="flex w-full min-w-0 flex-col items-start gap-2">
       <label htmlFor={`${idPrefix}-covers`} className={settingsLabel}>Covers</label>
-      {searchable && (
-        <input
-          type="search"
-          aria-label="Search projects to cover"
-          placeholder="Search projects"
-          className={`${settingsInput} w-full min-w-0`}
-          value={search}
-          disabled={disabled}
-          onChange={(event) => setSearch(event.target.value)}
-          // Enter here must not submit the form around it.
-          onKeyDown={(event) => { if (event.key === 'Enter') event.preventDefault(); }}
-        />
-      )}
       <select
         id={`${idPrefix}-covers`}
         className={`${settingsInput} w-full min-w-0`}
@@ -120,6 +110,27 @@ export function GroupProjectScopeFields({ idPrefix, value, onChange, options, op
         ))}
         {!knownProject && <option value={covers}>Unregistered project</option>}
       </select>
+      {searchable && (
+        <>
+          <input
+            type="search"
+            aria-label="Search projects to cover"
+            aria-describedby={`${idPrefix}-search-note`}
+            placeholder="Filter the list of projects"
+            className={`${settingsInput} w-full min-w-0`}
+            value={search}
+            disabled={disabled}
+            onChange={(event) => setSearch(event.target.value)}
+            // Enter here must not submit the form around it.
+            onKeyDown={(event) => { if (event.key === 'Enter') event.preventDefault(); }}
+          />
+          <p id={`${idPrefix}-search-note`} className={settingsHelp}>
+            {query
+              ? `${matches} ${matches === 1 ? 'project matches' : 'projects match'}. Choose one in the Covers list; typing here doesn’t change what’s covered.`
+              : 'Filtering only narrows the Covers list.'}
+          </p>
+        </>
+      )}
       <fieldset className="flex flex-col gap-1" disabled={disabled}>
         <legend className={settingsLabel}>Reach</legend>
         <label className={`flex items-center gap-2 ${textRole.control}`}>
@@ -139,7 +150,10 @@ export function GroupProjectScopeFields({ idPrefix, value, onChange, options, op
         </label>
         {networkReason && <p id={reasonId} className={settingsHelp}>{networkReason}</p>}
       </fieldset>
-      <p className={settingsHelp}>{scopeMeaning(value, projects, projectLabels)}</p>
+      <div className="w-full rounded-md border border-surface-1 bg-surface-0/40 px-3 py-1.5" data-testid="scope-selection">
+        <p className={textRole.control}>Selected: <strong>{chosenLabel}</strong></p>
+        <p className={settingsHelp}>{scopeMeaning(value, projects, projectLabels)}</p>
+      </div>
     </div>
   );
 }

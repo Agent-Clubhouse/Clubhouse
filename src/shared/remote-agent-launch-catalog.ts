@@ -18,7 +18,7 @@ const isView = closedRecord({
 });
 export type AgentLaunchCatalogView = Checked<typeof isView>;
 export function launchCatalogFits(v: unknown): boolean {
-  try { return new TextEncoder().encode(JSON.stringify(v)).length <= LAUNCH_CATALOG_LIMITS.encodedBytes; } catch { return false; }
+  try { return new TextEncoder().encode(JSON.stringify(v)).length <= LAUNCH_CATALOG_LIMITS.encodedBytes; } catch { /* telemetry-exempt: a value that can't be encoded doesn't fit; the guard returns false. */ return false; }
 }
 export function isAgentLaunchCatalogView(v: unknown, target: AgentLaunchCatalogTarget): v is AgentLaunchCatalogView {
   return isView(v) && v.target.projectId === target.projectId && v.target.agentId === target.agentId

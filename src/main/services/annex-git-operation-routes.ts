@@ -79,6 +79,7 @@ async function selectedGitCwd(
     if (refuseIfGitAuthChanged(ctx, pairing, send)) return null;
     return cwd;
   } catch (err) {
+    // telemetry-exempt: refused to the caller, and the unexpected failure is logged as a warning below.
     if (refuseIfGitAuthChanged(ctx, pairing, send)) return null;
     if (err instanceof GitTargetError) {
       send(err.status, { error: err.message });
@@ -334,6 +335,7 @@ export function createGitOperationRoutes(deps: GitOperationRouteDeps) {
             }
             return { status: 200, body: result };
           } catch (err) {
+            // telemetry-exempt: answered to the caller as a 500 with the error's own message.
             return { status: 500, body: { error: err instanceof Error ? err.message : 'git_operation_failed' } };
           }
         }, offProjects));

@@ -109,7 +109,7 @@ function makeBulkLane(link: Link): ControlBulkLane {
           const timer = setTimeout(send, 10); timer.unref?.(); return;
         }
         if (!stillOwned()) { written(); return; }
-        try { link.ws.send(bytes, written); } catch { closeLink(link, 1001, 'write_failed'); }
+        try { link.ws.send(bytes, written); } catch { closeLink(link, 1001, 'write_failed'); /* telemetry-exempt: a failed write closes the link with a write_failed code */ }
       };
       send(); return true;
     },
@@ -246,7 +246,7 @@ function onHello(link: Link, message: ControlMessage): void {
     ? inboundAuthority?.stillAllowed(link.fingerprint, link.pin)
     : target?.authorize({ fingerprint: link.fingerprint, pin: link.pin, via: 'reverse' }).ok)) {
     try { target?.observeClientInfo?.(link.fingerprint, link.pin, message.client); }
-    catch { appLog('core:annex', 'warn', 'Could not retain Annex client metadata', { meta: { code: 'client_info_store_failed' } }); }
+    catch { /* telemetry-exempt: logged as a warning, and metadata never refuses the link. */ appLog('core:annex', 'warn', 'Could not retain Annex client metadata', { meta: { code: 'client_info_store_failed' } }); }
   }
   if (link.helloTimer) clearTimeout(link.helloTimer);
   link.helloTimer = null;

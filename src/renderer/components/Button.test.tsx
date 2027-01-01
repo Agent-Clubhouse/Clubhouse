@@ -11,14 +11,14 @@ describe('Button', () => {
     expect(b.className).toContain('h-7');
     expect(b.className).toContain('rounded-md');
     expect(b.className).toContain('text-xs');
-    expect(b.className).toContain('border-surface-1');
+    expect(b.className).toContain('border-ctp-overlay1');
   });
 
   it.each([
     ['primary', 'bg-ctp-accent', 'text-ctp-on-accent'],
-    ['ghost', 'border-surface-1', 'text-ctp-subtext1'],
-    ['quiet', 'border-transparent', 'text-ctp-subtext1'],
-    ['danger', 'border-surface-1', 'text-ctp-red'],
+    ['ghost', 'border-ctp-overlay1', 'text-ctp-text'],
+    ['quiet', 'bg-surface-0/40', 'border-ctp-overlay1'],
+    ['danger', 'border-ctp-error', 'text-ctp-red'],
     ['danger-solid', 'bg-ctp-error', 'text-ctp-base'],
   ] as const)('styles the %s kind', (kind, a, b) => {
     render(<Button kind={kind}>Go</Button>);
@@ -30,6 +30,18 @@ describe('Button', () => {
   it('fills the danger kind with surface0 on hover, the fill themes.test.ts checks its text against (#5826)', () => {
     render(<Button kind="danger">Delete</Button>);
     expect(screen.getByRole('button').className).toContain('enabled:hover:bg-surface-0');
+  });
+
+  it.each(['ghost', 'quiet', 'danger'] as const)('gives a labelled %s button a visible shape at rest and a keyboard focus outline', (kind) => {
+    render(<Button kind={kind}>Go</Button>);
+    const el = screen.getByRole('button');
+    expect(el).not.toHaveClass('border-transparent');
+    expect(el).toHaveClass('focus-visible:outline-2');
+  });
+
+  it('keeps an icon-only quiet button borderless', () => {
+    render(<Button kind="quiet" icon={<svg />} aria-label="Close" />);
+    expect(screen.getByRole('button')).toHaveClass('border-transparent', 'bg-transparent');
   });
 
   it('is square when it has only an icon', () => {

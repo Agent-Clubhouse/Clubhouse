@@ -53,7 +53,7 @@ describe('a terminal snapshot within a byte limit', () => {
     expect(fromLimited.cursorY).toBe(fromFull.cursorY);
     expect(fromLimited.scrollback).toBe(limited!.scrollbackLines);
     expect(fromLimited.screen.at(-1)).toContain('prompt> half typed');
-  }, 120_000);
+  }, 120_000); // 11,000 truecolor lines (over 16 MiB) through headless xterm, two snapshots and two replays
 
   it('keeps the most recent scrollback, whole lines and characters, with wide text', async () => {
     headless.reset(ID, { cols: 80, rows: 10 });
@@ -68,7 +68,7 @@ describe('a terminal snapshot within a byte limit', () => {
     expect(shown.screen.join('\n')).toContain('#2999#');
     expect(shown.screen.join('\n')).not.toContain('�');
     expect(shown.scrollback).toBe(limited!.scrollbackLines);
-  }, 120_000);
+  }, 120_000); // 3,000 truecolor wide-text lines through headless xterm, then a limited snapshot and replay
 
   it('gives the whole thing, with no note, when it fits', async () => {
     headless.reset(ID, { cols: 80, rows: 10 });
@@ -84,7 +84,7 @@ describe('a terminal snapshot within a byte limit', () => {
     const limited = await headless.snapshot(ID, { maxEncodedBytes: 2 * 1024 });
     expect(limited!.scrollbackLines).toBe(0);
     expect((await replay(limited!.data, 80, 5)).scrollback).toBe(0);
-  }, 60_000);
+  }, 60_000); // 2,000 truecolor lines through headless xterm, then a limited snapshot and replay
 
   describe('raw output with no mirror', () => {
     it('replays it through a terminal and fits it, keeping the screen and cursor', async () => {
@@ -103,13 +103,13 @@ describe('a terminal snapshot within a byte limit', () => {
       expect(fromFitted.cursorX).toBe(fromLive.cursorX);
       expect(fromFitted.cursorY).toBe(fromLive.cursorY);
       expect(fitted!.data).toContain('\x1b[?1h');
-    }, 120_000);
+    }, 120_000); // 11,000 truecolor lines through headless xterm twice (mirror and raw fit), plus two replays
 
     it('comes down to the screen alone, and is null when even that is over', async () => {
       const raw = Array.from({ length: 2000 }, (_, i) => `${colorful(80, `#${i}`)}\r\n`).join('');
       const screen = await headless.serializeRawWithin(raw, { cols: 80, rows: 5, maxEncodedBytes: 16 * 1024 });
       expect(encoded(screen!.data)).toBeLessThanOrEqual(16 * 1024);
       expect(await headless.serializeRawWithin(raw, { cols: 80, rows: 5, maxEncodedBytes: 1024 })).toBeNull();
-    }, 60_000);
+    }, 60_000); // 2,000 truecolor raw lines replayed through headless xterm twice to fit two limits
   });
 });

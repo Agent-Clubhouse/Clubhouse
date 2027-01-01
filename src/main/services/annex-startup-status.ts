@@ -85,7 +85,7 @@ export function openStartupStatus(signal: AbortSignal): StartupStatusLease {
         const peer = getPeer(fingerprint!);
         if (!current() || !peers.current() || req.aborted || socket.destroyed || res.destroyed || res.writableEnded || !peer || JSON.stringify(trustOf(peer)) !== original || !reauthorize(auth.principal, deps).ok) { refuse(403, 'startup_status_unauthorized'); return; }
         req.resume(); res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(data), Connection: 'close' }); res.end(data);
-      } catch { if (!res.destroyed && !res.writableEnded) refuse(503, 'startup_status_unavailable'); }
+      } catch { /* telemetry-exempt: answered with 503 startup_status_unavailable. */ if (!res.destroyed && !res.writableEnded) refuse(503, 'startup_status_unavailable'); }
     });
     server.headersTimeout = 5000; server.requestTimeout = 5000; server.maxConnections = 16;
     server.on('connection', socket => { if (retired) { socket.destroy(); return; } sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
@@ -99,9 +99,9 @@ export function openStartupStatus(signal: AbortSignal): StartupStatusLease {
           try {
             if (!current()) throw new Error('startup_status_retired');
             resolve();
-          } catch { fail(); }
+          } catch { /* telemetry-exempt: fail() rejects the start with startup_status_unavailable. */ fail(); }
         });
-      } catch { fail(); }
+      } catch { /* telemetry-exempt: fail() rejects the start with startup_status_unavailable. */ fail(); }
     });
   });
   return { ready, close };

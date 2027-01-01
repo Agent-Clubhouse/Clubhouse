@@ -42,7 +42,7 @@ export async function readRemoteManagedSettings(agent: DurableAgentConfig, shown
   let templateName: string | null = null;
   if (setup.templateId) {
     try { template = await service.getTemplateForDisplay(setup.templateId, { receipts }); templateName = display(template.name, 240); }
-    catch { templateName = 'Template unavailable'; shown.notes.push('The selected template is unavailable. Other setup fields are shown independently.'); }
+    catch { /* telemetry-exempt: an unavailable template is shown as unavailable, with a note */ templateName = 'Template unavailable'; shown.notes.push('The selected template is unavailable. Other setup fields are shown independently.'); }
     if (!authorized()) throw new Error('revoked');
   }
   const name = (id: string) => names.get(id) ?? 'Unavailable from library metadata';

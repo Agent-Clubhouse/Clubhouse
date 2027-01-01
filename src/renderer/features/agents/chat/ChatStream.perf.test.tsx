@@ -36,7 +36,7 @@ describe('ChatStream with a long transcript', () => {
     expect(screen.getAllByTestId('chat-agent-message').at(-1)).toHaveTextContent('Done with step 1000. Everything passes and npm test is green.');
     // Each turn is 4 rows, with its tool calls folded into one.
     expect(screen.getAllByTestId('chat-agent-message')[0]).toHaveTextContent('Done with step 938.');
-  }, 30_000);
+  }, 30_000); // folds a 1,000-turn (5,000+ item) transcript and renders ChatStream over it in jsdom
 
   it('navigates older windows and returns directly to the latest tail', async () => {
     const { state } = longStream(100);

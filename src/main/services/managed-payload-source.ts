@@ -26,7 +26,7 @@ const defaults = { target: createManagedSetupTarget(), catalogDir: assetCatalogD
   retire: (...args: Parameters<typeof config.retireUnpersistedAgentConfig>) => config.retireUnpersistedAgentConfig(...args) };
 export type ManagedPayloadSourceDeps = typeof defaults;
 function targetFence(fail: Fail, current: () => void) {
-  return () => { try { current(); } catch (error) { return setupRefusal(fail, error); } };
+  return () => { try { current(); } catch (error) { /* telemetry-exempt: setupRefusal maps a managed-setup refusal to a bounded fail code and rethrows anything else */ return setupRefusal(fail, error); } };
 }
 /** Separate closure: a delayed private response retains witnesses, never the complete payload. */
 function publicationWitness(fail: Fail, target: () => void, catalog: () => void, metadata: () => void, revision: (() => void) | undefined, primary: () => void,
@@ -144,7 +144,7 @@ export function createManagedPayloadSource<Draft extends PayloadDraft>(kind: Man
             check();
             if (action !== 'update') { if (!agents.accepted) return fail('selection_unconfirmed'); await deps.flush(selected.projectPath); check(); }
             return { applied: true as const, result: { ...result(true), selection: action === 'update' ? 'not_requested' as const : 'observed' as const } };
-          } catch (error) {
+          } catch (error) { /* telemetry-exempt: notApplied rethrows host errors and maps the rest to bounded codes; a partial write is returned as _partial_or_unknown */
             deps.retire(persistence);
             if (!touched && !accepted && !setupChecked) {
               return notApplied(fail, error);

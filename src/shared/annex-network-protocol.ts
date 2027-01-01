@@ -122,7 +122,7 @@ export function parseNetworkMessage(raw: string | Buffer): ParseResult {
   const size = typeof raw === 'string' ? Buffer.byteLength(raw) : raw.length;
   if (size > NETWORK_MESSAGE_MAX_BYTES) return { ok: false, reason: 'too-large' };
   let data: unknown;
-  try { data = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8')); } catch { return { ok: false, reason: 'not-json' }; }
+  try { data = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8')); } catch { /* telemetry-exempt: an untrusted message that isn't JSON is refused with a typed parse result. */ return { ok: false, reason: 'not-json' }; }
   if (!isRecord(data)) return { ok: false, reason: 'malformed' };
   const type = data.type as NetworkMessage['type'];
   if (!Object.keys(MESSAGES).includes(type)) return { ok: false, reason: 'not-membership' };
