@@ -27,6 +27,8 @@ import {
   type ProviderBurnDecomposition,
 } from '../../shared/helper-quota-pacing';
 import {
+  PROJECTION_JITTER_PERCENT,
+  PROJECTION_START_MS,
   SAME_RESET_TOLERANCE_MS,
   sameReset,
   type QuotaHistorySampleV2,
@@ -88,6 +90,46 @@ function recencyDecay(ageMs: number): number {
   return FAST_DECAY_WEIGHT * w24 + BASELINE_DECAY_WEIGHT * w72;
 }
 
+/** Whether `used` is further below `peak` than readers of one window disagree. Compared in whole basis points. */
+function fellPastJitter(peak: number, used: number): boolean {
+  return Math.round((peak - used) * 100) > PROJECTION_JITTER_PERCENT * 100;
+}
+
+/**
+ * Burn (bp) each reading of a same-reset chain adds above the highest one before
+ * it, so readers that alternate by a point or two don't add a point per cycle.
+ * A fall past jitter (a reset, or another login) starts a new run with its own
+ * high-water mark. `null` marks a run's first reading, which measures nothing.
+ */
+function burnAboveHighWater(chain: readonly QuotaHistorySampleV2[]): Array<number | null> {
+  const burn = chain.map((): number | null => null);
+  let start = 0;
+  while (start < chain.length) {
+    const first = chain[start];
+    let peak = first.usedPercent;
+    let dipped = false;
+    let end = start + 1;
+    for (; end < chain.length && !fellPastJitter(peak, chain[end].usedPercent); end++) {
+      if (chain[end].usedPercent < chain[end - 1].usedPercent) dipped = true;
+      peak = Math.max(peak, chain[end].usedPercent);
+    }
+    // Where a run's readers disagree, start from the higher one, as `measureQuotaBurn` does, so that their
+    // difference isn't read as burn. Anything beyond jitter above the first reading is a real rise.
+    let mark = first.usedPercent;
+    if (dipped) {
+      for (let i = start + 1; i < end && chain[i].at - first.at <= PROJECTION_START_MS; i++) {
+        if (!fellPastJitter(chain[i].usedPercent, first.usedPercent)) mark = Math.max(mark, chain[i].usedPercent);
+      }
+    }
+    for (let i = start + 1; i < end; i++) {
+      burn[i] = Math.max(0, chain[i].usedPercent - mark) * 100;
+      mark = Math.max(mark, chain[i].usedPercent);
+    }
+    start = end;
+  }
+  return burn;
+}
+
 export interface LocalBurnDecomposition extends ProviderBurnDecomposition {
   /** Fraction (0, 1] of recency-weighted tagged interval time with active fixed work. */
   fixedDutyCycle?: number;
@@ -98,7 +140,8 @@ export interface LocalBurnDecomposition extends ProviderBurnDecomposition {
  * steerable helper excess (`helperRateBpPerHr`), external/idle residual
  * (`residualRateBpPerHr`), and aggregate observed burn (`totalRateBpPerHr`).
  *
- * Drops cross-reset boundaries, prior-epoch chains, negative jumps, and gaps > 2h.
+ * Drops cross-reset boundaries, prior-epoch chains, falls past reader jitter, and gaps > 2h.
+ * Smaller falls are zero burn, and only a rise above the run's highest reading counts.
  * Cold-start or stale histories return `confidence: 'insufficient'` with `null`
  * rates so callers never mistake missing evidence for zero burn.
  */
@@ -141,16 +184,16 @@ export function computeBurnDecomposition(input: BurnDecompositionInput): LocalBu
   let newestValidEnd: number | null = null;
 
   for (const chain of activeChains) {
+    const burn = burnAboveHighWater(chain);
     for (let i = 1; i < chain.length; i++) {
       const prev = chain[i - 1];
       const curr = chain[i];
       const dtMs = curr.at - prev.at;
       if (dtMs <= 0 || dtMs > BURN_RATE_MAX_GAP_MS) continue;
-      const deltaU = curr.usedPercent - prev.usedPercent;
-      if (deltaU < 0) continue;
+      const deltaBp = burn[i];
+      if (deltaBp === null) continue;
 
       const dtHr = dtMs / HOUR_MS;
-      const deltaBp = deltaU * 100;
       const rateBpPerHr = deltaBp / dtHr;
       const recencyWeight = recencyDecay(input.now - curr.at);
 

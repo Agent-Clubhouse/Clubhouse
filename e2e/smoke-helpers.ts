@@ -402,8 +402,9 @@ export async function navigateToDisplaySettings(window: Page) {
 
 /** Select the smoke project, from wherever the sidebar is. */
 export async function navigateToSmokeProject(window: Page) {
+  // selectProject waits for the row's data-active="true", rendered from the store's
+  // activeProjectId; callers then wait on the surface they need.
   await selectProject(window, 'project-smoke');
-  await window.waitForTimeout(500);
 }
 
 /** Read the current CSS variable for --ctp-base (background color). */

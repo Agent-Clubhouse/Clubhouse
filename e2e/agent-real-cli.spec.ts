@@ -191,6 +191,8 @@ async function createThenWakeProviderAgent(providerCase: ProviderCase): Promise<
     await wakeButton.click();
 
     await assertCliRunning(window, sleeperId);
+    // Absence window: a real CLI that dies after its first output flips its row back to
+    // sleeping with no earlier signal, so give both agents time to fall over before checking they didn't.
     await window.waitForTimeout(2_000);
     await expectNotSleeping(window, createdItem);
     await expectNotSleeping(window, sleeperItem);

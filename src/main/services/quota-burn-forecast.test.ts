@@ -503,6 +503,103 @@ describe('computeBurnDecomposition (#5935 Phase 2)', () => {
   });
 });
 
+describe('computeBurnDecomposition reader jitter', () => {
+  const MIN = 60_000;
+  const FIXED = { fixedActive: 1, helperActive: 0 };
+  const HELPER = { fixedActive: 0, helperActive: 1 };
+  const IDLE = { fixedActive: 0, helperActive: 0 };
+
+  /** Readings `stepMs` apart, the last one now. */
+  const every = (stepMs: number, used: number[], activity = FIXED, resetsAt: number | null = RESET) =>
+    used.map((value, i) => sample((i - used.length + 1) * stepMs, value, resetsAt, activity));
+  const burn = (samples: QuotaHistorySampleV2[], resetsAtMs: number | null = RESET) => computeBurnDecomposition({
+    provider: 'claude-code', pool: 'default', windowKey: 'weekly', now: NOW, usedBp: 7700, ceilingBp: 9000,
+    resetsAtMs, samples, activeFixedCount: 0, activeHelperCount: 0,
+  });
+  const repeat = (pair: number[], times: number) => Array.from({ length: times }, () => pair).flat();
+
+  it.each([
+    ['one point, from the higher reading', [77, 76], 20 * MIN],
+    ['two points, from the higher reading', [77, 75], 20 * MIN],
+    ['one point, from the lower reading', [76, 77], 5 * MIN],
+    ['two points, from the lower reading', [75, 77], 5 * MIN],
+  ])('reads readers alternating by %s as no burn, whoever is active', (_name, pair, step) => {
+    const used = repeat(pair, 10);
+    const fixed = burn(every(step, used, FIXED));
+    expect(fixed).toMatchObject({ confidence: 'qualified', totalRateBpPerHr: 0, fixedRateBpPerHr: 0 });
+    // The lower readings are zero burn over real time, not missing time.
+    expect(fixed.fixedIntervalCount).toBe(used.length - 1);
+    expect(fixed.sampleSpanMs).toBe((used.length - 1) * step);
+    expect(burn(every(step, used, HELPER))).toMatchObject({ confidence: 'qualified', totalRateBpPerHr: 0, helperRateBpPerHr: 0 });
+    expect(burn(every(step, used, IDLE))).toMatchObject({ confidence: 'qualified', totalRateBpPerHr: 0, residualRateBpPerHr: null, residualIntervalCount: 0 });
+  });
+
+  it('counts a slow alternation that starts low once, not once a cycle', () => {
+    // One point in 9.5 hours is about 10 bp/hr. A point per cycle would be over 100.
+    const { totalRateBpPerHr } = burn(every(30 * MIN, repeat([76, 77], 10)));
+    expect(totalRateBpPerHr).toBeGreaterThan(0);
+    expect(totalRateBpPerHr).toBeLessThan(11);
+  });
+
+  it('measures a jittery climb as its net rise', () => {
+    // 73 to 79 in 90 minutes is 400 bp/hr, and recency weighs the later rises slightly more.
+    const climb = burn(every(15 * MIN, [73, 72, 74, 75, 77, 76, 79]));
+    expect(climb).toMatchObject({ confidence: 'qualified', fixedIntervalCount: 6, sampleSpanMs: 90 * MIN });
+    expect(climb.totalRateBpPerHr).toBeGreaterThanOrEqual(400);
+    expect(climb.totalRateBpPerHr).toBeLessThan(410);
+  });
+
+  it('keeps a real rise of more than jitter in the first minutes of a run that later dips', () => {
+    // 73 to 78 in an hour: none of the first four points may be taken for a disagreement.
+    const rate = burn([sample(-60 * MIN, 73), sample(-57 * MIN, 77), sample(-30 * MIN, 76), sample(0, 78)]).totalRateBpPerHr;
+    expect(rate).toBeGreaterThan(480);
+    expect(rate).toBeLessThanOrEqual(500);
+  });
+
+  it('credits the activity that took used past its highest reading, not the one that regained it', () => {
+    const result = burn([
+      sample(-4 * HOUR, 76, RESET, FIXED), sample(-3 * HOUR, 77, RESET, FIXED), sample(-2 * HOUR, 76, RESET, IDLE),
+      sample(-HOUR, 77, RESET, IDLE), sample(-30 * MIN, 77, RESET, IDLE), sample(0, 79, RESET, HELPER),
+    ]);
+    expect(result).toMatchObject({ confidence: 'qualified', residualRateBpPerHr: null, residualIntervalCount: 0, helperRateBpPerHr: 400 });
+  });
+
+  it.each([0, 5, 74])('measures burn after a fall from 77 to %s from there, not from the old peak', (after) => {
+    const result = burn(every(30 * MIN, [76, 77, after, after + 1, after + 2, after + 3]));
+    expect(result.confidence).toBe('qualified');
+    // The fall itself is no interval, and every other one rose a point in half an hour.
+    expect(result.fixedIntervalCount).toBe(4);
+    expect(result.totalRateBpPerHr).toBe(200);
+  });
+
+  it('starts over after a fall in a window with no reset time', () => {
+    expect(burn(every(30 * MIN, [77, 0, 1, 2, 3], FIXED, null), null)).toMatchObject({ totalRateBpPerHr: 200, fixedIntervalCount: 3 });
+  });
+
+  // As floats, 64.1 - 62.1 is a hair under 2 and 64.4 - 62.4 a hair over.
+  it.each([[64.1, 62.1], [64.4, 62.4]])('takes exactly two points as jitter, however %s and %s round', (high, low) => {
+    expect(burn(every(30 * MIN, [high, low, high, low, high]))).toMatchObject({ totalRateBpPerHr: 0, fixedIntervalCount: 4 });
+  });
+
+  it('starts over at a new reset time even when used is within jitter of the old peak', () => {
+    const result = burn([
+      ...[-5, -4, -3].map((h, i) => sample(h * HOUR, 75 + i, RESET - 7 * DAY, FIXED)),
+      ...every(30 * MIN, [76, 76, 77, 78]),
+    ]);
+    // Two points in 90 minutes, both counted though the old window peaked at 77.
+    expect(result).toMatchObject({ confidence: 'qualified', fixedIntervalCount: 3 });
+    expect(result.totalRateBpPerHr).toBeGreaterThanOrEqual(133);
+    expect(result.totalRateBpPerHr).toBeLessThan(140);
+  });
+
+  it('drops a gap over two hours, but not the peak before it', () => {
+    const result = burn([
+      sample(-6 * HOUR, 76.5, RESET, FIXED), sample(-5 * HOUR, 77, RESET, FIXED), ...every(30 * MIN, [76, 77, 76, 77], HELPER),
+    ]);
+    expect(result).toMatchObject({ confidence: 'qualified', fixedIntervalCount: 1, helperIntervalCount: 3, helperRateBpPerHr: 0 });
+  });
+});
+
 describe('parseAnnexQuotaForecastSnapshot & fail-closed peer congruence (#5935 Phase 2)', () => {
   function peerPool(overrides: Partial<PeerPoolForecast> = {}): PeerPoolForecast {
     return {
