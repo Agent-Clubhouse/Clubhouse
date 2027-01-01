@@ -133,20 +133,27 @@ it('keeps the paths a folder had when its agent started', async () => {
   expect(await agentRegistry.folderPaths(linked)).toEqual(paths);
 });
 
-/** Every way a record can name the linked folder. */
-const linkedPaths = () => {
+/**
+ * Every way a record can name the linked folder, less what a failed lookup would have written. The two can spell a
+ * folder differently, as on Windows with a short (8.3) temporary folder name.
+ */
+const linkedPaths = (failed?: string) => {
   const one = path.join(root, 'one');
-  return new Set([path.join(root, 'link'), fs.realpathSync(one), fs.realpathSync.native(one)].map(name => cwdKey(name)));
+  return new Set([
+    path.join(root, 'link'),
+    ...(failed === 'realpath' ? [] : [fs.realpathSync(one)]),
+    ...(failed === 'nativeRealpath' ? [] : [fs.realpathSync.native(one)]),
+  ].map(name => cwdKey(name)));
 };
 
 // Given one of the two ways of resolving a folder's path fails
 // When another agent of the provider works in a different folder
-// Then the folder is still known, by its resolved path too, and is not taken as shared
+// Then the folder is still known, by the other's resolved path too, and is not taken as shared
 it.each(['nativeRealpath', 'realpath'])('still knows a folder when only %s fails', async (lookup) => {
   broken.lookups.set(lookup, 'fails');
   const linked = run('a', 'link');
   run('b', 'two');
-  expect(await agentRegistry.folderPaths(linked)).toEqual(linkedPaths());
+  expect(await agentRegistry.folderPaths(linked)).toEqual(linkedPaths(lookup));
   expect(await agentRegistry.sharedFolderSince(linked, now)).toBe(false);
 });
 
