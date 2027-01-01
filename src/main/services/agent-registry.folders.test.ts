@@ -5,7 +5,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 /** Real lookups, unless a test names one that fails or never answers for a folder of this name. */
-const broken = vi.hoisted(() => ({ lookups: new Map<string, 'fails' | 'hangs'>(), hung: vi.fn() }));
+const broken = vi.hoisted(() => ({ lookups: new Map<string, 'fails' | 'throws' | 'hangs'>(), hung: vi.fn() }));
 vi.mock('fs', async (importActual) => {
   const actual = await importActual<typeof import('fs')>();
   const realpath = ((folder: string, done: (error: Error | null, found?: string) => void) => {
@@ -19,6 +19,7 @@ vi.mock('fs/promises', async (importActual) => {
   const through = <A extends unknown[], R>(name: string, real: (...args: A) => Promise<R>) => (...args: A): Promise<R> => {
     const how = broken.lookups.get(name);
     if (!how) return real(...args);
+    if (how === 'throws') throw new Error(name);
     if (how === 'fails') return Promise.reject(new Error(name));
     broken.hung();
     return new Promise<R>(() => {});
@@ -158,6 +159,16 @@ it.each(['nativeRealpath', 'realpath'])('still sees a shared folder when only %s
   const direct = run('b', 'one');
   expect(await agentRegistry.sharedFolderSince(linked, now)).toBe(true);
   expect(await agentRegistry.sharedFolderSince(direct, now)).toBe(true);
+});
+
+// Given a lookup that throws at once, as one missing from a stand-in for the file system does
+// When another agent of the provider works in a different folder
+// Then nothing is left unhandled, and a lookup that fails this way counts like any other failure
+it.each([['nativeRealpath', false], ['stat', true]] as const)('survives %s throwing at once', async (lookup, shared) => {
+  broken.lookups.set(lookup, 'throws');
+  const one = run('a', 'one');
+  run('b', 'two');
+  expect(await agentRegistry.sharedFolderSince(one, now)).toBe(shared);
 });
 
 // Given neither way resolves the path, so the names a record can use are unknown

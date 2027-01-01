@@ -73,17 +73,24 @@ interface FolderRun {
 const FOLDER_WAIT_MS = 5_000;
 
 async function lookUpFolder(folder: string, paths: Set<string>): Promise<AgentFolder> {
-  // telemetry-exempt: a folder that can't be read counts as shared
-  const unread = (): null => null;
+  // A try, not .catch(): a lookup can also throw before it returns a promise.
+  const attempt = async <T>(lookup: () => Promise<T>): Promise<T | null> => {
+    try {
+      return await lookup();
+    } catch {
+      // telemetry-exempt: a folder that can't be read counts as shared
+      return null;
+    }
+  };
   const add = async (lookup: () => Promise<string>): Promise<boolean> => {
-    const found = await lookup().catch(unread);
+    const found = await attempt(lookup);
     if (found !== null) paths.add(cwdKey(found));
     return found !== null;
   };
   // Both ways: on Windows only the first writes short folder names and mapped drives out in full.
   const native = await add(() => fsp.realpath(folder));
   const plain = await add(() => promisify(fs.realpath)(folder));
-  const stats = await fsp.stat(folder, { bigint: true }).catch(unread);
+  const stats = await attempt(() => fsp.stat(folder, { bigint: true }));
   // With neither resolved, a record can name this folder by a path that isn't known here.
   const identity = stats && (native || plain) ? { dev: stats.dev, ino: stats.ino } : null;
   return { paths, identity };
