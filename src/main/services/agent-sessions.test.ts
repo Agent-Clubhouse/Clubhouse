@@ -193,13 +193,21 @@ describe('clearResume', () => {
 });
 
 describe('captureSession', () => {
+  // The clock is held still, so a run's start is its spawn time, EXIT_AT minus the run's length.
+  const EXIT_AT = 1_800_000_000_000;
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(EXIT_AT);
+  });
+  afterEach(() => vi.useRealTimers());
+
   it('clears stale resume when a failed resume prints session-not-found in the tail buffer', async () => {
     const provider = makeSessionProvider();
     await captureSession(
       { ...baseParams, resume: true, sessionId: 'dead-sess' },
       provider,
       'agent-1',
-      { exitCode: 1, buffer: 'No conversation found with session ID: dead-sess', killed: false, runMs: 15_000 },
+      { exitCode: 1, buffer: 'No conversation found with session ID: dead-sess', killed: false, spawnedAt: EXIT_AT - 15_000 },
     );
 
     expect(mocks.clearStaleResume).toHaveBeenCalledWith('/repo', 'agent-1', 'dead-sess', 'not_found');
@@ -228,7 +236,7 @@ describe('captureSession', () => {
       { ...baseParams, resume: true, sessionId: 'live-sess' },
       provider,
       'agent-1',
-      { exitCode: 1, buffer: oldNotFound, killed: false, runMs: 20_000 },
+      { exitCode: 1, buffer: oldNotFound, killed: false, spawnedAt: EXIT_AT - 20_000 },
     );
 
     expect(mocks.clearStaleResume).not.toHaveBeenCalled();
@@ -250,7 +258,7 @@ describe('captureSession', () => {
       exitCode: 0,
       buffer: 'output',
       killed: false,
-      runMs: 5_000,
+      spawnedAt: EXIT_AT - 5_000,
       assignedId: 'assigned-id',
     });
     expect(mocks.addSessionEntry).toHaveBeenLastCalledWith('/repo', 'agent-1', expect.objectContaining({
@@ -277,7 +285,7 @@ describe('captureSession', () => {
       exitCode: 0,
       buffer: 'printed session',
       killed: false,
-      runMs: 5_000,
+      spawnedAt: EXIT_AT - 5_000,
     });
     expect(hasSessionForCwd).toHaveBeenCalledWith('scraped-id', '/repo/wt');
     expect(mocks.addSessionEntry).toHaveBeenLastCalledWith('/repo', 'agent-1', expect.objectContaining({
@@ -301,7 +309,7 @@ describe('captureSession', () => {
       exitCode: 0,
       buffer: 'no id',
       killed: false,
-      runMs: 5_000,
+      spawnedAt: EXIT_AT - 5_000,
     });
     expect(mocks.addSessionEntry).toHaveBeenLastCalledWith('/repo', 'agent-1', expect.objectContaining({
       sessionId: 'hook-id',
@@ -313,7 +321,7 @@ describe('captureSession', () => {
       source: 'provider_reported',
     }));
 
-    // 4. run_store wins when neither output nor hook reported an id, with bounded startedAt = endedAt - runMs.
+    // 4. run_store wins when neither output nor hook reported an id, with startedAt = the run's spawn time.
     const findRunSession = vi.fn().mockResolvedValue('store-id');
     const providerRunStore = makeSessionProvider({
       hasSession,
@@ -324,7 +332,7 @@ describe('captureSession', () => {
       exitCode: 1,
       buffer: 'no id',
       killed: false,
-      runMs: 5_000,
+      spawnedAt: EXIT_AT - 5_000,
     });
     const runQuery = findRunSession.mock.calls[0][0] as { cwd: string; startedAt: number; endedAt: number };
     expect(runQuery.cwd).toBe('/repo/wt');
@@ -352,7 +360,7 @@ describe('captureSession', () => {
       exitCode: 0,
       buffer: '',
       killed: false,
-      runMs: 5_000,
+      spawnedAt: EXIT_AT - 5_000,
     });
     expect(findCleanResumeSession).toHaveBeenCalledWith(expect.objectContaining({
       cwd: '/repo/wt',
@@ -378,7 +386,7 @@ describe('captureSession', () => {
       exitCode: 0,
       buffer: '',
       killed: false,
-      runMs: 5_000,
+      spawnedAt: EXIT_AT - 5_000,
     });
     expect(mocks.addSessionEntry).toHaveBeenLastCalledWith('/repo', 'agent-1', expect.objectContaining({
       sessionId: 'resumed-1',
@@ -397,7 +405,7 @@ describe('captureSession', () => {
       exitCode: 0,
       buffer: '',
       killed: false,
-      runMs: 5_000,
+      spawnedAt: EXIT_AT - 5_000,
     });
     expect(mocks.recordSessionCapture).toHaveBeenLastCalledWith(expect.objectContaining({
       result: 'kept_previous',
@@ -416,7 +424,7 @@ describe('captureSession', () => {
       exitCode: 0,
       buffer: 'mentions other-agent-id',
       killed: false,
-      runMs: 5_000,
+      spawnedAt: EXIT_AT - 5_000,
     });
     expect(mocks.addSessionEntry).not.toHaveBeenCalled();
     expect(mocks.recordSessionCapture).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -434,7 +442,7 @@ describe('captureSession', () => {
       exitCode: 0,
       buffer: 'nothing here',
       killed: false,
-      runMs: 5_000,
+      spawnedAt: EXIT_AT - 5_000,
     });
     expect(hasSessionForCwd).not.toHaveBeenCalled();
 
@@ -446,7 +454,7 @@ describe('captureSession', () => {
       exitCode: 0,
       buffer: 'made-up-id',
       killed: false,
-      runMs: 5_000,
+      spawnedAt: EXIT_AT - 5_000,
     });
     expect(mocks.recordSessionCapture).toHaveBeenLastCalledWith(expect.objectContaining({
       result: 'ignored_not_in_store',
@@ -464,7 +472,7 @@ describe('captureSession', () => {
       exitCode: 0,
       buffer: '',
       killed: false,
-      runMs: 5_000,
+      spawnedAt: EXIT_AT - 5_000,
     });
     expect(mocks.recordSessionCapture).toHaveBeenLastCalledWith(expect.objectContaining({
       result: 'ignored_not_in_store',
@@ -476,7 +484,7 @@ describe('captureSession', () => {
       exitCode: 0,
       buffer: '',
       killed: false,
-      runMs: 5_000,
+      spawnedAt: EXIT_AT - 5_000,
     });
     expect(mocks.recordSessionCapture).toHaveBeenLastCalledWith(expect.objectContaining({
       result: 'ignored_not_in_store',
@@ -492,7 +500,7 @@ describe('captureSession', () => {
       exitCode: 0,
       buffer: '',
       killed: false,
-      runMs: 5_000,
+      spawnedAt: EXIT_AT - 5_000,
       assignedId: 'uncreated-assigned',
     });
     expect(mocks.recordSessionCapture).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -509,7 +517,7 @@ describe('captureSession', () => {
       exitCode: 1,
       buffer: 'boom',
       killed: false,
-      runMs: 9_999,
+      spawnedAt: EXIT_AT - 9_999,
     });
     expect(findRunSession).not.toHaveBeenCalled();
     expect(mocks.clearStaleResume).toHaveBeenCalledWith('/repo', 'agent-1', 'flaky-id', 'exited_early');
@@ -524,7 +532,7 @@ describe('captureSession', () => {
       exitCode: 1,
       buffer: 'boom',
       killed: false,
-      runMs: 10_000,
+      spawnedAt: EXIT_AT - 10_000,
     });
     expect(mocks.clearStaleResume).not.toHaveBeenCalled();
     expect(mocks.recordSessionCapture).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -539,7 +547,7 @@ describe('captureSession', () => {
       exitCode: 1,
       buffer: 'No conversation found with session ID: killed-id',
       killed: true,
-      runMs: 500,
+      spawnedAt: EXIT_AT - 500,
     });
     expect(findOnKilled).toHaveBeenCalledTimes(1);
     expect(mocks.clearStaleResume).not.toHaveBeenCalled();
@@ -559,7 +567,7 @@ describe('captureSession', () => {
       exitCode: 0,
       buffer: 'good-id',
       killed: false,
-      runMs: 2_000,
+      spawnedAt: EXIT_AT - 2_000,
     });
     expect(hasSessionCaptureFailure('agent-1')).toBe(true);
     expect(mocks.recordSessionCapture).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -577,7 +585,7 @@ describe('captureSession', () => {
       exitCode: 0,
       buffer: 'anything',
       killed: false,
-      runMs: 2_000,
+      spawnedAt: EXIT_AT - 2_000,
     });
     expect(hasSessionCaptureFailure('agent-2')).toBe(true);
     expect(mocks.recordSessionCapture).toHaveBeenLastCalledWith(expect.objectContaining({
