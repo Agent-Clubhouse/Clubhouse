@@ -111,7 +111,7 @@ export function probe(file: string) { try { fs.unlinkSync(file); } catch {} }`],
   });
 
   it.each([
-    ['src/main/services/__state_write_probe.ts', 1],
+    ['src/main/services/__state_write_probe.ts', 2],
     ['src/main/services/scribe/__state_write_probe.ts', 2],
     ['src/main/services/dispatcher/dispatcher-service.ts', 2],
     ['src/main/services/dispatcher/__state_write_probe.ts', 2],
