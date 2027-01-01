@@ -42,6 +42,7 @@ import { chat } from './chat';
 import { dispatcher } from './dispatcher';
 import { actions } from './actions';
 import { scribe } from './scribe';
+import { remoteMcp } from './remoteMcp';
 import { plugin } from './plugin';
 import { marketplace } from './marketplace';
 import { file } from './file';
@@ -154,6 +155,7 @@ describe('preload IPC bridge', () => {
       dispatcher,
       actions,
       scribe,
+      remoteMcp,
     ];
     const expectedApi = {
       platform: api.platform,

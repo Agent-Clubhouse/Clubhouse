@@ -123,13 +123,16 @@ describe('AgentSettingsView composition', () => {
       expect(container.querySelector('.uppercase')).toBeNull();
     });
 
-    it('has no Instructions, Skills, MCP servers or Allow and deny pages (#3979)', async () => {
+    it('has no Instructions, Skills or Allow and deny pages (#3979), and only remote servers under MCP servers', async () => {
       await renderSettings();
       expect(screen.getByTestId('agent-settings-page-grants')).toContainElement(await screen.findByTestId('agent-grants-settings'));
       expect(screen.getByTestId('agent-settings-page-quick')).toBeInTheDocument();
-      for (const page of ['instructions', 'skills', 'mcp', 'permissions']) {
+      for (const page of ['instructions', 'skills', 'permissions']) {
         expect(screen.queryByTestId(`agent-settings-page-${page}`)).not.toBeInTheDocument();
       }
+      const mcp = screen.getByTestId('agent-settings-page-mcp');
+      expect(mcp).toContainElement(await screen.findByTestId('remote-mcp-servers'));
+      expect(mcp).not.toHaveTextContent('Sign-in comes from your environment');
     });
   });
 

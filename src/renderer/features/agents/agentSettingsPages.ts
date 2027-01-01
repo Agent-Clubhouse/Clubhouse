@@ -185,11 +185,12 @@ export function useAgentSettingsTarget(explorerTab: string): Agent | null {
 /**
  * The pages an agent leaves out (#2232): Helpers for a helper, which can't
  * orchestrate in v1. The same rule as the Orchestration card.
+ * MCP servers is there for every agent: any of them can sign in to a remote one.
  */
 export function hiddenAgentSettingsPages(agent: Pick<Agent, 'parentAgentId'>, managed: boolean): AgentSettingsPage[] {
   // Clubhouse-managed agents (#2893): the builder takes over the file pages for
   // a managed agent; an unmanaged agent keeps one basic page plus orchestration.
   // A managed agent's Settings page holds what Helpers had (#2895).
   if (managed) return ['helpers', 'permissions'];
-  return [...(agent.parentAgentId ? ['helpers' as const] : []), 'instructions', 'skills', 'mcp', 'settings', 'permissions', 'preview'];
+  return [...(agent.parentAgentId ? ['helpers' as const] : []), 'instructions', 'skills', 'settings', 'permissions', 'preview'];
 }

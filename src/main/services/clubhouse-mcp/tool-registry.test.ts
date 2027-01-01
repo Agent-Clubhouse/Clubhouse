@@ -50,6 +50,7 @@ vi.mock('../dispatcher/dispatcher-settings', () => ({
 }));
 
 import { updateAgentGrantChanges } from '../agent-grants-store';
+import { remoteToolsChanged, setRemoteToolSource } from '../remote-mcp/tool-source';
 import { FEDERATION_TOOLS, FEDERATION_DISABLED_TOOLS, setFederationLookup } from '../dispatcher-federation-policy';
 import { registerToolTemplate, registerGlobalTool, getConnectionToolCatalog, getScopedToolList, callTool, refusalReasonOf, buildToolName, buildToolKey, parseToolName, shortHash, invalidateToolListCache, agentsWiredTo, sanitizeWireInstruction, prefersCallWireTool, _resetForTesting } from './tool-registry';
 import { bindingManager } from './binding-manager';
@@ -96,6 +97,41 @@ describe('ToolRegistry', () => {
     agentRegistry.untrack('agent-2');
     agentRegistry.untrack('agent-3');
     agentRegistry.untrack('agent.2');
+  });
+
+  describe('remote servers an agent is signed in to', () => {
+    const definition = (name: string) => ({ name, description: '', inputSchema: { type: 'object' as const } });
+    const call = vi.fn(async (_agentId: string, _name: string, _args: Record<string, unknown>) => ({ content: [{ type: 'text' as const, text: 'there' }] }));
+    let owned: Record<string, string[]>;
+    beforeEach(() => {
+      owned = { 'agent-1': ['remote__Tracker__list'] };
+      call.mockClear();
+      setRemoteToolSource({ list: (agentId) => (owned[agentId] ?? []).map(definition), call });
+    });
+    afterEach(() => { setRemoteToolSource(undefined); });
+    const remote = (agentId: string) => getScopedToolList(agentId).map((t) => t.name).filter((name) => name.startsWith('remote__'));
+
+    it('lists them for that agent only, and follows a change', () => {
+      expect(remote('agent-1')).toEqual(['remote__Tracker__list']);
+      expect(remote('agent-2')).toEqual([]);
+      owned = {};
+      remoteToolsChanged('agent-1');
+      expect(remote('agent-1')).toEqual([]);
+    });
+
+    it('calls them as the authenticated agent', async () => {
+      await callTool('agent-2', 'remote__Tracker__list', { a: 1 });
+      expect(call).toHaveBeenCalledWith('agent-2', 'remote__Tracker__list', { a: 1 });
+    });
+
+    it('lists and calls nothing for a caller the gate does not know', async () => {
+      gate.access = 'closed';
+      try {
+        expect(remote('agent-1')).toEqual([]);
+        expect((await callTool('agent-1', 'remote__Tracker__list', {})).isError).toBe(true);
+        expect(call).not.toHaveBeenCalled();
+      } finally { gate.access = 'open'; }
+    });
   });
 
   describe('MCP05 remote ordinary-agent wake authority', () => {

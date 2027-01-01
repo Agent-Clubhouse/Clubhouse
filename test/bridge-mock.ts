@@ -1261,6 +1261,15 @@ export function createBridgeMock() {
       openNotes: async () => undefined,
       onChanged: () => noop,
     },
+    remoteMcp: {
+      list: async () => [],
+      save: async () => undefined,
+      remove: async () => undefined,
+      signIn: async () => undefined,
+      cancelSignIn: async () => undefined,
+      disconnect: async () => undefined,
+      onChanged: () => noop,
+    },
     // Windows only, from the launch arguments; undefined elsewhere, as in the real bridge.
     windowsPty: undefined,
     bootTheme: null,

@@ -32,6 +32,7 @@ import { registerFeedbackHandlers } from './feedback-handlers';
 import { registerDispatcherHandlers } from './dispatcher-handlers';
 import { registerActionsHandlers } from './actions-handlers';
 import { registerScribeHandlers } from './scribe-handlers';
+import { registerRemoteMcpHandlers } from './remote-mcp-handlers';
 import * as hookServer from '../services/hook-server';
 import { publishCliEndpoint } from '../services/cli-endpoint';
 import { refreshInstalledCli } from '../services/cli-install';
@@ -111,6 +112,7 @@ export function registerAllHandlers(): Promise<void> {
   registerDispatcherHandlers();
   registerActionsHandlers();
   registerScribeHandlers();
+  registerRemoteMcpHandlers();
   // After the group-project lifecycle listener is attached, so restored
   // group-project wires post their joins and start polling.
   restorePersistedBindings();

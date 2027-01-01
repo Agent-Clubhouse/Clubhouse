@@ -36,6 +36,7 @@ import { chat } from './chat';
 import { dispatcher } from './dispatcher';
 import { actions } from './actions';
 import { scribe } from './scribe';
+import { remoteMcp } from './remoteMcp';
 import { htmlPreview } from './html-preview';
 import { agentArtifact } from './agentArtifact';
 
@@ -95,6 +96,7 @@ export const api = {
   ...dispatcher,
   ...actions,
   ...scribe,
+  ...remoteMcp,
   htmlPreview,
 };
 
