@@ -10,7 +10,7 @@ it('renders saved/default text without switches, local reads, writes or OS opera
   expect(screen.getByLabelText('Saved notification preferences on Desk')).toHaveTextContent('On — default (not saved)');
   expect(screen.queryByRole('switch')).toBeNull(); expect(screen.queryByRole('textbox')).toBeNull();
   expect(window.clubhouse.annexClient.getNotificationSettings).toHaveBeenCalledWith('host-a');
-  expect(screen.getByText(/do not verify its running settings cache/)).toBeInTheDocument();
+  expect(screen.getByText(/may differ from what’s running/)).toBeInTheDocument();
 });
 it.each(['unavailable', 'older-host', 'malformed'])('keeps %s visibly unknown rather than Off/default', async kind => {
   if (kind === 'older-host') vi.mocked(window.clubhouse.annexClient.getNotificationSettings).mockRejectedValue(new Error('404 PRIVATE'));

@@ -224,7 +224,7 @@ function LaunchWrapperSection({ projectId, projectPath }: { projectId: string; p
       <SettingsSection title="Launch wrapper">
         <SettingsBlock>
           <p className={settingsHelp}>
-            No launch wrapper configured. A plugin can set one up automatically.
+            No launch wrapper. A wrapper is a program that starts each agent&apos;s CLI for you. A plugin can set one up.
           </p>
         </SettingsBlock>
       </SettingsSection>
@@ -553,10 +553,10 @@ export function ProjectSettings({ projectId }: { projectId?: string }) {
       title={name}
       description={<>Project settings · <span className="font-mono" title={project.path}>{project.path}</span></>}
     >
-      <div className="mt-4">
+      <SettingsSection title="Name and icon">
         <NameField projectId={project.id} />
         <AppearanceFields projectId={project.id} />
-      </div>
+      </SettingsSection>
       {/* Pending wrapper work belongs to the project where it started. */}
       <LaunchWrapperSection key={`wrapper-${project.id}`} projectId={project.id} projectPath={project.path} />
       <LinkedProjectsSection projectId={project.id} />

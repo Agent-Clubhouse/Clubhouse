@@ -22,7 +22,7 @@ import { ipcErrorMessage } from '../../utils/ipc-error';
 import { describeRouting } from '../../../shared/helper-routing';
 import { openAgent } from '../agents/helpers/orchestration-hooks';
 import { settingsError, settingsHelp } from '../settings/SettingsLayout';
-import { ownerLabel, useActionChange, useActionNames } from './useActions';
+import { actionTitle, ownerLabel, useActionChange, useActionNames } from './useActions';
 import { useActionsApi, useActionsHost } from './ActionsSurface';
 import { ActionDryRunResult } from './ActionDryRunResult';
 import { OutcomeDot, outcomeWords, formatWhen } from './ActionOutcome';
@@ -129,12 +129,13 @@ export function ActionCard({ action, onClose, onEdit }: { action: ActionView; on
     <Modal
       open
       onClose={onClose}
-      title={action.name}
+      title={actionTitle(action, names)}
       width="w-[560px] max-w-[calc(100vw-1rem)]"
       testId="action-card"
       footer={(
         <>
           <Button kind="danger" className="mr-auto" onClick={() => setConfirmDelete(true)}>Delete</Button>
+          {api.dryRun && <Button kind="ghost" title="Preview what would happen. Nothing runs." disabled={previewing} onClick={() => void preview()}>Dry run</Button>}
           <Button kind="ghost" onClick={() => { void change('action_run', () => api.runNow(action.id, action)); }}>Run now</Button>
           <Button kind="primary" onClick={onEdit}>Edit</Button>
         </>
@@ -146,9 +147,11 @@ export function ActionCard({ action, onClose, onEdit }: { action: ActionView; on
             onChange={(on) => { void change('action_toggle', () => api.setEnabled(action.id, on, action)); }} />
           <span className="text-ctp-text" data-testid="action-card-status">{statusLine(action)}</span>
         </div>
+        <ActionDryRunResult busy={previewing} report={dryRun?.actionId === action.id ? dryRun : undefined} />
+        {dryRunError && <div role="alert" className={settingsError}>{dryRunError}</div>}
         {action.problem && (
           <div className="mt-2 text-xs text-ctp-subtext1">
-            Last run couldn’t finish: {action.problem} Fix the agent or the step, or edit the action. It stays on, and the next run happens as usual.
+            Last run couldn’t finish: {action.problem} Fix it or edit the action. It stays on and will run again.
           </div>
         )}
 
@@ -182,12 +185,12 @@ export function ActionCard({ action, onClose, onEdit }: { action: ActionView; on
           <dt className="text-ctp-overlay1">If still running</dt>
           <dd className="text-ctp-text">{OVERLAP_LABELS[action.overlap]}</dd>
           <dt className="text-ctp-overlay1">Owned by</dt>
-          <dd className="text-ctp-text">{ownerLabel(action.owner, names)}{action.owner.kind !== 'user' && ', and its usage counts toward it'}</dd>
+          <dd className="text-ctp-text">{ownerLabel(action.owner, names)}{action.owner.kind !== 'user' && ` (runs count toward ${ownerLabel(action.owner, names)}’s usage)`}</dd>
         </dl>
 
-        {api.dryRun && <Button kind="ghost" className="mt-3" disabled={previewing} onClick={() => void preview()}>Dry run</Button>}
-        <ActionDryRunResult busy={previewing} report={dryRun?.actionId === action.id ? dryRun : undefined} />
-        {dryRunError && <div role="alert" className={settingsError}>{dryRunError}</div>}
+        {actionTitle(action, names) !== action.name && (
+          <details className={`${settingsHelp} mt-3`}><summary>Details</summary><p className="break-all mt-1">Saved name: {action.name}</p></details>
+        )}
         <h3 className="text-[13px] font-semibold text-ctp-text mt-5">Recent runs</h3>
         <div className={`${settingsHelp} mb-1`}>The last 10 runs within 72 hours.</div>
         {runs === null && !error && <div className={settingsHelp}>Loading…</div>}
@@ -198,7 +201,7 @@ export function ActionCard({ action, onClose, onEdit }: { action: ActionView; on
       <ConfirmDestructiveAction
         open={confirmDelete}
         title="Delete this action?"
-        description={`“${action.name}” will stop running. Its history goes too.`}
+        description={`“${actionTitle(action, names)}” will stop running. Its history goes too.`}
         confirmLabel="Delete"
         onCancel={() => setConfirmDelete(false)}
         onConfirm={() => { setConfirmDelete(false); void change('action_delete', () => api.delete(action.id, action)).then((ok) => { if (ok) onClose(); }); }}

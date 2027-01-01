@@ -15,7 +15,7 @@ import { ActionCard } from './ActionCard';
 import { ActionForm } from './ActionForm';
 import { OutcomeDot, formatWhen, outcomeWords } from './ActionOutcome';
 import { ActionOwnerUsage } from './ActionOwnerUsage';
-import { actionProjectId, ownerLabel, useActionChange, useActionNames, useActionsList, useActionsNav } from './useActions';
+import { actionProjectId, actionTitle, ownerLabel, useActionChange, useActionNames, useActionsList, useActionsNav } from './useActions';
 import { RemoteActionsSurface, useActionsApi, useActionsHost } from './ActionsSurface';
 
 type Filter = 'all' | 'you' | 'agents' | 'off' | 'owners';
@@ -68,12 +68,12 @@ function ActionRow({ action, onOpen }: { action: ActionView; onOpen: () => void 
   const attention = !action.enabled ? action.offReason : action.problem;
   return (
     <li className="flex flex-wrap items-start gap-x-3 gap-y-1 py-2.5 border-t border-surface-0" data-testid="action-row">
-      <Toggle className="mt-0.5" checked={action.enabled} aria-label={action.name}
+      <Toggle className="mt-0.5" checked={action.enabled} aria-label={actionTitle(action, names)}
         // Keep remote host toggle failures inline-only pending remote telemetry consent clarification.
         onChange={(on) => void change(host ? null : 'action_toggle', () => api.setEnabled(action.id, on, action))} />
       <button type="button" className="flex-1 min-w-[min(100%,220px)] text-left cursor-pointer group" onClick={onOpen}>
         <div className="flex flex-wrap items-baseline gap-x-2">
-          <span className="min-w-0 text-[13px] text-ctp-text break-words group-hover:underline">{action.name}</span>
+          <span className="min-w-0 text-[13px] text-ctp-text break-words group-hover:underline">{actionTitle(action, names)}</span>
           {project && <span className="text-xs text-ctp-overlay1 flex-shrink-0">{project}</span>}
         </div>
         {attention && <div className="text-xs text-ctp-subtext1 break-words" data-testid="action-row-reason">{attention}</div>}
@@ -153,7 +153,7 @@ function ActionsScreen({ onEditorChange }: { onEditorChange(open: boolean): void
   return (
     <SettingsPage
       title="Actions"
-      description="Workflows that run on a schedule, after an event, at a quota threshold, or once. They run whenever Clubhouse is open, even with no project open."
+      description="Run steps on a schedule, event or quota threshold, whenever Clubhouse is open."
       actions={<Button kind="primary" onClick={() => setForm({})} data-testid="actions-new">New action</Button>}
       testId="actions-settings"
     >
@@ -166,7 +166,7 @@ function ActionsScreen({ onEditorChange }: { onEditorChange(open: boolean): void
       {actions && actions.length === 0 && filter !== 'owners' && (
         <div className="mt-6" data-testid="actions-empty">
           <p className="text-[13px] text-ctp-text">
-            An action runs one to three steps when its trigger fires. You can inspect a saved action’s trigger and steps with Dry run.
+            An action runs one to three steps when triggered. Dry run previews it.
           </p>
           <p className={`${settingsHelp} mt-1`}>Agents and the Dispatcher can make actions too. Start from one of these:</p>
           <ul className="mt-3">

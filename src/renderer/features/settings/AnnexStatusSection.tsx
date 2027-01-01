@@ -63,15 +63,18 @@ export function AnnexPeerStatusSummary({ peerId, observation, debug }: { peerId:
   const links = snapshot?.links.filter(link => link.peerId === peerId) ?? [];
   const health = snapshot?.health.filter(item => item.peerId === peerId) ?? [];
   return <div className={`${textRole.help} space-y-1`} data-testid="annex-peer-status">
-    <p>Last status read: {peer?.online === true ? 'Online' : peer?.online === false ? 'Offline' : 'Unknown'}{observation?.stale ? ' (stale; current state unconfirmed)' : ''}</p>
-    <p><StatusVersionText version={peer?.version} /></p>
-    <p>Duplex: {snapshot ? duplexStatus(snapshot, peerId) : 'Unknown — status unavailable'}.</p>
-    <p>Route type: {[...new Set(links.map(link => link.transport))].join(', ') || 'Unknown'}.</p>
     {peer?.mismatch?.protocol && <p>Protocol mismatch</p>}
     {peer?.mismatch?.version && <p>Different app version</p>}
     {!!peer?.mismatch?.missingFeatures.length && <p>Feature missing: {peer.mismatch.missingFeatures.join(', ')}</p>}
     {health.some(item => (item.reconnectCount ?? 0) > 0 || (item.handshakeTimeouts ?? 0) > 0) && <p>Recent connection instability observed. Open debug details for the retained counts.</p>}
     {debug && snapshot && <AnnexLinkDebug snapshot={snapshot} peerId={peerId} />}
+    <details>
+      <summary className="cursor-pointer">Diagnostics</summary>
+      <p>Last status read: {peer?.online === true ? 'Online' : peer?.online === false ? 'Offline' : 'Unknown'}{observation?.stale ? ' (stale; current state unconfirmed)' : ''}</p>
+      <p><StatusVersionText version={peer?.version} /></p>
+      <p>Duplex: {snapshot ? duplexStatus(snapshot, peerId) : 'Unknown — status unavailable'}.</p>
+      <p>Route type: {[...new Set(links.map(link => link.transport))].join(', ') || 'Unknown'}.</p>
+    </details>
   </div>;
 }
 export function AnnexLinkDebug({ snapshot, peerId }: { snapshot: StatusSnapshot; peerId: string }) {

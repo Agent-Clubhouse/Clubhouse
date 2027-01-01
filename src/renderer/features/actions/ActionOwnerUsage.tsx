@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { Button } from '../../components/Button';
 import { settingsError, settingsHelp } from '../settings/SettingsLayout';
-import { ownerLabel, useActionNames, useActionsRead } from './useActions';
+import { actionTitle, ownerLabel, useActionNames, useActionsRead } from './useActions';
 
 export function ActionOwnerUsage({ onOpen }: { onOpen: (id: string) => void }) {
   const { names } = useActionNames();
@@ -14,7 +14,7 @@ export function ActionOwnerUsage({ onOpen }: { onOpen: (id: string) => void }) {
     <div data-testid="actions-owner-usage">
       <h3 className="text-[13px] text-ctp-text font-medium mt-3">Recent runs by owner</h3>
       <p className={`${settingsHelp} mt-1`}>
-        Counts come from retained history, including skipped and cancelled runs. Each action keeps at most 10 runs within 72 hours, so the last 7 days is not a full total.
+        Includes skipped and cancelled runs. Only 10 runs from 72 hours are kept per action, so the last 7 days is not a full total.
       </p>
       {groups === null && !error && <p className={`${settingsHelp} mt-3`}>Loading recent runs.</p>}
       {groups?.length === 0 && <p className={`${settingsHelp} mt-3`}>No actions or recent runs.</p>}
@@ -32,7 +32,7 @@ export function ActionOwnerUsage({ onOpen }: { onOpen: (id: string) => void }) {
                 <ul className="mt-1">
                   {group.actions.map((action) => (
                     <li key={action.id}>
-                      <button type="button" className="text-xs text-ctp-text hover:underline cursor-pointer" onClick={() => onOpen(action.id)}>{action.name}</button>
+                      <button type="button" className="text-xs text-ctp-text hover:underline cursor-pointer" onClick={() => onOpen(action.id)}>{actionTitle(action, names)}</button>
                     </li>
                   ))}
                 </ul>

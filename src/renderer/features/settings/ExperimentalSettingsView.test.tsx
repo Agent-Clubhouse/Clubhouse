@@ -96,7 +96,7 @@ describe('ExperimentalSettingsView', () => {
     await waitFor(() => {
       expect(screen.getByText('Experimental')).toBeInTheDocument();
     });
-    expect(screen.getByText(/may change or go away in future releases/)).toBeInTheDocument();
+    expect(screen.getByText(/may change or go away/)).toBeInTheDocument();
     expect(screen.getByText(/unstable and may be buggy/)).toBeInTheDocument();
   });
 

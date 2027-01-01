@@ -21,7 +21,7 @@ it('renders distinct stored/default/next-start/effective evidence without contro
   expect(screen.getByRole('row', { name: /Quick mode/ })).toHaveTextContent('structured'); expect(screen.getByRole('row', { name: /Quick mode/ })).toHaveTextContent('interactive (legacy)');
   expect(screen.getByRole('row', { name: /Default Access/ })).toHaveTextContent('Unavailable (host cache not observed)');
   expect(screen.queryByRole('switch')).toBeNull(); expect(screen.queryByRole('textbox')).toBeNull();
-  expect(screen.getByText(/These values grant no access/)).toBeInTheDocument();
+  expect(screen.getByText(/Grants no access/)).toBeInTheDocument();
 });
 it('does not render an unreadable selected preference as its default or Off', async () => {
   const value = fixture(); value.promptForName.stored = { state: 'unavailable', reason: 'unreadable' }; value.promptForName.resolved = { state: 'unavailable', reason: 'unreadable' };

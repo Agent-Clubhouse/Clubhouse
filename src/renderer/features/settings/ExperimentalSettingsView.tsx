@@ -87,7 +87,7 @@ export function ExperimentalSettingsView() {
       description="These features are unstable and may be buggy. Use at your own risk."
     >
       <p className={`${textRole.help} mt-3`}>
-        Experimental features may change or go away in future releases. Turning one on or off may need a restart to take full effect.
+        Experimental features may change or go away. Some changes need a restart.
       </p>
 
       {saveFailed && <p className={`${settingsError} mt-3`} role="alert">{SETTING_NOT_SAVED_TEXT}</p>}

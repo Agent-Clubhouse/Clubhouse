@@ -182,7 +182,7 @@ function SuboptimalAlert({ choices, tuning, onTune, onPreviewOptimize }: {
 
 /** A view choice, not an action: the same neutral segments as the app's other two-way switches. */
 const segmentClass = (selected: boolean) =>
-  `h-6 px-2.5 rounded-[5px] ${textRole.compact} cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-ring ${selected ? 'bg-surface-1 text-ctp-text' : 'text-ctp-subtext0 hover:text-ctp-text'}`;
+  `h-6 px-2 rounded-[5px] ${textRole.help} cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-ring ${selected ? 'bg-surface-1 text-ctp-text' : 'text-ctp-subtext0 hover:text-ctp-text'}`;
 const tabClass = (selected: boolean) =>
   `focus-ring rounded-md border px-2.5 py-1 ${textRole.compact} ${textRole.emphasis} ${selected ? 'border-surface-1 bg-surface-0 text-ctp-text' : 'border-transparent text-ctp-subtext0 hover:bg-surface-0/60'}`;
 
@@ -371,6 +371,7 @@ export function HelperParetoChart({
                 {catalog.benchmarks.map((item) => <option key={item.id} value={item.id}>{item.name} {item.version}</option>)}
               </select>
             </label>
+            <span className={settingsHelp} aria-hidden="true">Cost axis</span>
             <div role="group" aria-label="Cost axis scale" className="inline-flex gap-0.5 p-0.5 rounded-[7px] bg-ctp-crust">
               <button type="button" className={segmentClass(logarithmic)} aria-pressed={logarithmic} disabled={costDomain.hasZeroCost}
                 aria-describedby={costDomain.hasZeroCost ? axisHelpId : undefined} onClick={() => setPreferLog(true)}>Log</button>
@@ -465,7 +466,7 @@ export function HelperParetoChart({
                 {landscapeAssignment && <p>{landscapeAssignment.text}</p>}
               </>
             ) : tuned === undefined ? (
-              <p>Each mark is a model your difficulties use now. Point at one for its score and cost, or select it to inspect. Open a provider to see its other models.</p>
+              <p>Marks are the models your difficulties use. Point or select for score and cost; open a provider for its other models.</p>
             ) : (
               <p>
                 Labeled marks are your difficulties. Small filled marks are on this CLI’s Pareto frontier, and hollow ones are beaten by a cheaper or

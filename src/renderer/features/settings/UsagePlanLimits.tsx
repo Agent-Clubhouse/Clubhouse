@@ -25,7 +25,11 @@ function useNow(): number {
   return now;
 }
 
-function PlanBar({ provider, bar, now, ceiling }: { provider: string; bar: ShownBar; now: number; ceiling?: number }) {
+function PlanBar({ provider, bar, now, ceiling, headlined }: {
+  provider: string; bar: ShownBar; now: number; ceiling?: number;
+  /** The card's headline already shows this window's percent and countdown. */
+  headlined?: boolean;
+}) {
   const used = usedFill(bar, now);
   const label = usedText(bar, now);
   const projections = (bar.projections ?? []).filter((p) => isProjectionCurrent(p, now));
@@ -38,7 +42,7 @@ function PlanBar({ provider, bar, now, ceiling }: { provider: string; bar: Shown
     <div className="mt-1.5" data-testid="usage-bar">
       <div className="flex justify-between gap-3">
         <span className="text-ctp-text">{bar.label}</span>
-        <span className="text-ctp-subtext1 tabular-nums">{label}</span>
+        <span className={headlined ? 'sr-only' : 'text-ctp-subtext1 tabular-nums'}>{label}</span>
       </div>
       <div className="relative h-1.5 my-1">
         <div
@@ -56,8 +60,13 @@ function PlanBar({ provider, bar, now, ceiling }: { provider: string; bar: Shown
       </div>
       {ceiling !== undefined && used !== null && <span className="sr-only">Auto reserve ceiling ({ceiling}% used — {100 - ceiling}% kept for manual CLI).</span>}
       {paceNote && <span className="sr-only">{paceNote}.</span>}
-      {resets && <div className="text-ctp-subtext1">{resets}</div>}
-      {used !== null && projections.map((p) => <div key={p.lookback} className="text-ctp-subtext1">{projectionText(bar, p)}</div>)}
+      {resets && <div className={headlined && countdownText(bar, now) ? 'sr-only' : 'text-ctp-subtext1'}>{resets}</div>}
+      {used !== null && projections.length > 0 && (
+        <details className="text-ctp-subtext1">
+          <summary>Forecast</summary>
+          {projections.map((p) => <div key={p.lookback}>{projectionText(bar, p)}</div>)}
+        </details>
+      )}
     </div>
   );
 }
@@ -80,10 +89,10 @@ function remotePlanBars(bars: ShownBar[], group?: string): ShownBar[] {
   });
 }
 
-function PlanBars({ provider, providerId, shown, now, remote, ceiling }: { ceiling?: number; provider: string; providerId: string; shown: ShownQuota; now: number; remote: boolean }) {
+function PlanBars({ provider, providerId, shown, now, remote, ceiling, headlineKey }: { ceiling?: number; provider: string; providerId: string; shown: ShownQuota; now: number; remote: boolean; headlineKey?: string }) {
   const { ungrouped, groups } = groupPlanBars(shown.bars, now, providerId);
   const renderBars = (bars: ShownBar[], group?: string) => (remote ? remotePlanBars(bars, group) : bars).map((bar) => (
-    <PlanBar key={bar.key} provider={provider} bar={bar} now={now} ceiling={ceiling} />
+    <PlanBar key={bar.key} provider={provider} bar={bar} now={now} ceiling={ceiling} headlined={bar.key === headlineKey} />
   ));
   return (
     <>
@@ -176,11 +185,12 @@ export function UsagePlanLimits({ quotas, refreshing, missed, remote = false, re
               {age && <span className={`ml-2 ${textRole.help}`}>{age}{!refreshing && missed.has(p.id) ? ', couldn’t refresh' : ''}</span>}
             </>
           );
+          const top = onOpenProvider && shown ? limitingBar(p.id, shown, now) : undefined;
           const help = shown
-            ? <PlanBars ceiling={ceiling} providerId={p.id} provider={p.name} shown={shown} now={now} remote={remote} />
+            ? <PlanBars headlineKey={top?.bar.key} ceiling={ceiling} providerId={p.id} provider={p.name} shown={shown} now={now} remote={remote} />
             : p.quotaKind === 'reader' && refreshing ? 'Reading…' : 'unknown';
           return onOpenProvider
-            ? <PlanCard key={p.id} id={p.id} name={p.name} label={label} help={help} top={shown && limitingBar(p.id, shown, now)} ceiling={ceiling} now={now} onOpen={onOpenProvider} />
+            ? <PlanCard key={p.id} id={p.id} name={p.name} label={label} help={help} top={top} ceiling={ceiling} now={now} onOpen={onOpenProvider} />
             : <SettingsField key={p.id} label={label} help={help} testId={`usage-quota-${p.id}`} />;
         })}
       </div>

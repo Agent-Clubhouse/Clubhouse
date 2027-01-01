@@ -40,13 +40,26 @@ function stateLabel(device: AnnexDevice, now: number): string {
   if (device.problem?.code === 'incompatible') return 'Incompatible';
   switch (device.state) {
     case 'connected': return 'Connected';
-    case 'connecting': return 'Connecting…';
+    case 'connecting': {
+      const seen = device.lastSeen ? Date.parse(device.lastSeen) : NaN;
+      return Number.isNaN(seen) ? 'Connecting…' : `Connecting…, last seen ${formatAgo(seen, now)}`;
+    }
     case 'needs-pairing': return 'Needs pairing again';
     case 'removing': return device.confirmation?.stillOn && device.confirmation.waitingOn.length === 0 ? 'Removed here' : 'Removing';
     case 'offline': {
       const seen = device.lastSeen ? Date.parse(device.lastSeen) : NaN;
       return Number.isNaN(seen) ? 'Offline' : `Offline, last seen ${formatAgo(seen, now)}`;
     }
+  }
+}
+
+/** What to do about a device that isn't connected, when nothing more specific is known. */
+function nextStep(device: AnnexDevice, canConnect: boolean): string | null {
+  switch (device.state) {
+    case 'connecting': return 'Waiting for it to answer.';
+    case 'offline': return canConnect && connectsTo(device) ? 'Check that it’s awake with Clubhouse open, then Reconnect.' : 'It reconnects when it’s back.';
+    case 'needs-pairing': return 'Pair it again to reconnect.';
+    default: return null;
   }
 }
 
@@ -135,7 +148,7 @@ function AddressEditor({ device, onDone }: { device: AnnexDevice; onDone: () => 
         <Button onClick={onDone} kind="ghost">Cancel</Button>
       </div>
       <div className={error ? textRole.error : textRole.help}>
-        {error ?? 'A name or address this computer reaches it at, such as its tailnet name or a local forward like 127.0.0.1:7443. It is checked before it is saved, and it stays on this computer.'}
+        {error ?? 'Its name or address, such as a tailnet name or a forward like 127.0.0.1:7443. Checked before saving; stays on this computer.'}
       </div>
     </div>
   );
@@ -240,6 +253,9 @@ export function AnnexDeviceList({ devices, canConnect = true, onPairAgain, debug
                     <div className={textRole.help} data-testid="annex-device-held-address">
                       {debug ? `The address ${device.heldTypedHost} was saved` : 'An address was saved'} before it paired again with a new certificate, so it isn&apos;t used. Save it under Address to check it again.
                     </div>
+                  )}
+                  {!device.problem && nextStep(device, canConnect) && (
+                    <div className={textRole.help} data-testid="annex-device-next-step">{nextStep(device, canConnect)}</div>
                   )}
                   {device.problem && device.state !== 'connected' && (
                     <div className={textRole.help} data-testid="annex-device-problem">

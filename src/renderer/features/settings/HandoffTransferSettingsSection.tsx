@@ -26,7 +26,7 @@ export function HandoffTransferSettingsSection({ projectId }: { projectId: strin
   }
   const changed = saved && (Number(total) * MiB !== saved.totalBytes || Number(perFile) * MiB !== saved.perFileBytes);
   return <SettingsSection title="Handoff transfer limits">
-    <p className={`${textRole.help} pb-2`}>Limits apply to handoffs sent or received in this project. Only you can change them. The default total is 1 GiB, with 256 MiB per file.</p>
+    <p className={`${textRole.help} pb-2`}>For handoffs this project sends or receives. Only you can change these. Default: 1 GiB total, 256 MiB per file.</p>
     <label className={textRole.label} htmlFor="handoff-total-mib">Total limit (MiB)</label>
     <input id="handoff-total-mib" type="number" min="1" max="16384" className={settingsInput} value={total} disabled={!saved || busy} onChange={(event) => setTotal(event.target.value)} />
     <label className={textRole.label} htmlFor="handoff-per-file-mib">Per-file limit (MiB)</label>

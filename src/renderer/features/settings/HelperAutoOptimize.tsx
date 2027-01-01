@@ -93,8 +93,8 @@ export function AutoOptimizeControls({ optimize, disabled, busy, error, onApply 
     <div className={`mb-3 space-y-2 ${textRole.compact}`}>
       <div className="flex items-center gap-2.5">
         <p className={`${settingsHelp} min-w-0 flex-1`}>
-          {canOptimize ? 'Suggests presets from the selected benchmark, using only models your CLIs offer. You review the changes before anything is saved.'
-            : 'Auto-optimize needs a CLI that is turned on, with a live model list that includes benchmarked models.'}
+          {canOptimize ? 'Suggests presets from the chosen benchmark. Nothing saves until you approve.'
+            : 'Turn on a CLI with benchmarked models to use Auto-optimize.'}
         </p>
         <Button ref={trigger} disabled={disabled || busy || open || !canOptimize} aria-expanded={shown} onClick={() => setOpen(true)} data-testid="helper-optimize">
           Auto-optimize

@@ -27,7 +27,7 @@ export function RemoteAgentAppDefaults({ host, name }: { host: string; name: str
     () => answerOf(window.clubhouse.annexClient.getAgentAppDefaults(host), isAgentAppDefaultsSnapshot),
     `Could not read agent app defaults on ${name}. It may be offline or need a newer Clubhouse.`);
   return <SettingsSection title={`Agent app defaults on ${name}`}>
-    <p className={textRole.caption}>Read-only app preferences. Next-start values resolve the saved files; host-effective evidence can differ or be unavailable. Running agents, CLI availability and project or agent overrides were not inspected. These values grant no access.</p>
+    <p className={textRole.caption}>Read-only saved defaults for the next start; the running app may differ. Running agents, CLI availability and project or agent overrides weren’t checked. Grants no access.</p>
     {!value && !error && <p role="status">Reading agent app defaults on {name}…</p>}
     {error && <p role="status">{error}</p>}
     {value?.state === 'unavailable' && <p role="status">Agent app defaults on {name} are unavailable ({reason(value.reason)}). No effective values could be verified.</p>}
