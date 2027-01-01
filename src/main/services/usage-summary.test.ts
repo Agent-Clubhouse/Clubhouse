@@ -78,6 +78,27 @@ describe('readUsageSummary', () => {
     expect(summary.roles.map((r) => r.role)).toEqual(['agent', 'dispatcher', 'helper']);
   });
 
+  it('counts this computer’s calendar days when asked to, and UTC days otherwise', async () => {
+    vi.stubEnv('TZ', 'America/Chicago');
+    try {
+      const turn = (id: string, ts: string) => line({ recordId: id, agentId: id, provider: 'codex-cli', output: 1 }, ts);
+      fs.writeFileSync(path.join(dir, 'telemetry-a.jsonl'), [
+        turn('yesterday', '2026-12-31T05:59:00.000Z'), turn('morning', '2026-12-31T06:05:00.000Z'), turn('night', '2027-01-01T05:00:00.000Z'),
+      ].join('\n') + '\n');
+      const now = Date.parse('2026-12-31T23:33:00-06:00');
+      const read = (localDays: boolean) => readUsageSummary(1, { dir, now, localDays, readQuota: async () => quota, linesRecorded: true });
+      const local = await read(true);
+      expect(local).toMatchObject({ since: '2026-12-31', sinceAt: '2026-12-31T06:00:00.000Z' });
+      expect(local.providers.find((p) => p.id === 'codex-cli')?.usage?.turns).toBe(2);
+      const utc = await read(false);
+      expect(utc.since).toBe('2027-01-01');
+      expect(utc.sinceAt).toBeUndefined();
+      expect(utc.providers.find((p) => p.id === 'codex-cli')?.usage?.turns).toBe(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('says there are no lines, not zero use, and whether lines are being recorded', async () => {
     const summary = await readUsageSummary(7, { dir, now: NOW, readQuota: vi.fn(async () => quota), linesRecorded: false });
     expect(summary).toMatchObject({ days: 7, since: '2026-11-18', noLines: true, linesRecorded: false, roles: [], otherProviders: [] });

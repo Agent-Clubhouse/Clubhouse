@@ -42,37 +42,57 @@ const providerName = (id: string): string => providerDescriptor(id)?.displayName
 const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
 const ratio = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 });
 const currency = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 4 });
-const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
-const clock = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC', timeZoneName: 'short' });
-const chartTime = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', hour12: false, timeZone: 'UTC' });
 const value = (n: number | null): string => n === null ? '—' : compact.format(n);
 const percentage = (n: number | null): string => n === null ? '—' : ratio.format(n);
 const tile = 'min-w-0 rounded-md border border-surface-1 bg-ctp-mantle p-3';
 
-function TokenTimeline({ points, hourly }: { points: UsageTimelinePoint[]; hourly: boolean }) {
+const HOUR_MS = 60 * 60_000;
+const timeOfDay: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' };
+const dayOfYear: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' };
+
+/**
+ * Labels in this computer's time. A timeline within one day (25 hours across a
+ * DST change) is labelled by time of day; a longer one by date.
+ */
+function timelineLabels(points: UsageTimelinePoint[]) {
+  const first = new Date(points[0].start);
+  const last = new Date(points[points.length - 1].end);
+  const format = (at: Date, options: Intl.DateTimeFormatOptions) => at.toLocaleString(undefined, options);
+  if (last.getTime() - first.getTime() <= 25 * HOUR_MS) {
+    const label = (iso: string) => format(new Date(iso), { ...dayOfYear, ...timeOfDay });
+    // The end names its day only when it differs from the start's.
+    const end = format(last, first.toDateString() === last.toDateString() ? timeOfDay : { ...dayOfYear, ...timeOfDay });
+    return { label, start: label(points[0].start), end };
+  }
+  const options: Intl.DateTimeFormatOptions = first.getFullYear() === last.getFullYear() ? dayOfYear : { ...dayOfYear, year: 'numeric' };
+  const label = (iso: string) => format(new Date(iso), options);
+  return { label, start: format(first, options), end: format(last, options) };
+}
+
+function TokenTimeline({ points }: { points: UsageTimelinePoint[] }) {
   if (!points.some((point) => point.tokens !== null)) return <p className={settingsHelp}>No token counts reported for this selection.</p>;
-  const label = (iso: string) => (hourly ? chartTime : date).format(new Date(iso));
+  const { label, start, end } = timelineLabels(points);
   const max = Math.max(1, ...points.map((point) => point.tokens ?? 0));
   return (
     <div className={tile}>
       <div className="flex justify-between gap-2 mb-2">
         <span className={textRole.label}>Tokens over time</span>
-        <span className={textRole.caption}>{compact.format(max)} peak · UTC</span>
+        <span className={textRole.caption}>{compact.format(max)} peak · local time</span>
       </div>
-      <div role="img" aria-label={`Reported input and output tokens from ${label(points[0].start)} to ${label(points[points.length - 1].end)} UTC. Gaps indicate missing counts.`}
+      <div role="img" aria-label={`Reported input and output tokens from ${start} to ${end}. Gaps indicate missing counts.`}
         className="h-24 flex items-end gap-px border-b border-surface-1">
         {points.map((point) => (
           <div
             className={`min-w-0 flex-1 rounded-t-sm ${point.tokens === null ? 'bg-surface-1' : 'bg-ctp-blue'}`}
             key={point.start}
             style={{ height: point.tokens === null ? 1 : `${Math.max(2, 100 * point.tokens / max)}%` }}
-            title={`${label(point.start)} UTC · ${point.tokens === null ? 'No token counts' : point.tokens.toLocaleString() + ' tokens'}`}
+            title={`${label(point.start)} · ${point.tokens === null ? 'No token counts' : point.tokens.toLocaleString() + ' tokens'}`}
           />
         ))}
       </div>
       <div className={`flex justify-between gap-2 mt-1 ${textRole.caption}`}>
-        <span>{label(points[0].start)}</span>
-        <span>{label(points[points.length - 1].end)}</span>
+        <span>{start}</span>
+        <span>{end}</span>
       </div>
     </div>
   );
@@ -92,34 +112,6 @@ function CacheEfficiency({ insights }: { insights: UsageInsights }) {
           <span>{CACHE_LABELS[semantics]}</span>
           <span>Hit {percentage(totals.cacheHitRatio)} · Write {percentage(totals.cacheWriteRatio)} · {value(totals.cacheWrite)} written</span>
         </div>
-      ))}
-    </div>
-  );
-}
-
-function QuotaPacing({ insights }: { insights: UsageInsights }) {
-  return (
-    <div className={tile}>
-      <h4 className={textRole.label}>Quota reset pacing</h4>
-      {insights.quotaPacing.length === 0 && <p className={settingsHelp}>Waiting for current plan-limit readings.</p>}
-      <ul>
-        {insights.quotaPacing.map((row) => (
-          <li key={`${row.provider}-${row.window}`} className="py-2 mt-1 border-t border-surface-1">
-            <div className={textRole.compact}>{providerName(row.provider)} · {row.window === 'weekly' ? 'Weekly' : '5-hour'}</div>
-            <div className={`${textRole.compact} text-ctp-subtext1`}>{percentage(row.usedPercent / 100)} used · {percentage(row.pacePercent === null ? null : row.pacePercent / 100)} even pace · resets {clock.format(row.resetsAt)}</div>
-            <details className={`${textRole.compact} text-ctp-subtext1`}>
-              <summary>Forecast</summary>
-              {row.burnPerHour !== null && `${row.burnPerHour.toFixed(2)} points per hour · `}
-              {row.projectedExhaustionAt !== null ? `Runs out around ${clock.format(row.projectedExhaustionAt)}`
-                : row.projectedRemainingPercent !== null ? `${percentage(row.projectedRemainingPercent / 100)} left at reset` : 'Not enough readings yet'}
-            </details>
-          </li>
-        ))}
-      </ul>
-      {insights.advisorySignals.autoRuleHints.map((hint) => (
-        <p key={hint.provider} className={settingsHelp}>{hint.kind === 'review_preference'
-          ? `Review Auto preferences for ${providerName(hint.provider)} before its weekly reset.`
-          : `Consider ${providerName(hint.provider)} for Auto helpers while its weekly headroom is available.`}</p>
       ))}
     </div>
   );
@@ -250,7 +242,7 @@ export function UsageLedgerDashboard({ quotaRefreshing, onHistoryChanged }: { qu
   }
 
   return (
-    <SettingsSection title="Usage ledger" meta="UTC">
+    <SettingsSection title="Usage ledger" meta="Local time">
       <div className="flex flex-col gap-2 pb-4">
         <div className="flex flex-wrap gap-1" role="group" aria-label="Ledger timeframe">
           {(Object.entries(TIMEFRAME_LABELS) as [UsageTimeframe, string][]).map(([frame, label]) => (
@@ -284,23 +276,24 @@ export function UsageLedgerDashboard({ quotaRefreshing, onHistoryChanged }: { qu
           <>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {[
-                ['Input', value(insights.totals.input)], ['Output', value(insights.totals.output)],
+                ['Input, incl. cache', value(insights.totals.input)], ['Output', value(insights.totals.output)],
                 ['Counted turns', compact.format(insights.totals.turns)], ['Tokens per turn', value(insights.totals.tokensPerTurn)],
               ].map(([name, amount]) => <div key={name} className={tile}><div className={settingsHelp}>{name}</div><div className={`${textRole.label} tabular-nums`}>{amount}</div></div>)}
             </div>
+            {insights.totals.turns === 0 && (
+              <p className={settingsHelp}>Nothing in the ledger for this selection. It holds turns recorded on this computer and history imported with Backfill from local history.</p>
+            )}
             <p className={settingsHelp}>
-              {insights.partialHistory && 'History coverage is partial. '}
+              {insights.partialHistory && `Some usage in this period may be missing. ${insights.coverageStart
+                ? `Recording has had no known gap since ${new Date(insights.coverageStart).toLocaleString(undefined, { ...dayOfYear, year: 'numeric', ...timeOfDay })}. ` : ''}`}
               {insights.totals.unreportedTurns > 0 && `${insights.totals.unreportedTurns} turns had no reported tokens. `}
               {insights.totals.partialTurns > 0 && `${insights.totals.partialTurns} turns reported partial counts. `}
-              {insights.totals.backfilledTurns > 0 && `${insights.totals.backfilledTurns} counts came from local provider history. `}
+              {insights.totals.backfilledTurns > 0 && `${insights.totals.backfilledTurns} turns came from local provider history, where each model request counts as one. `}
               {insights.totals.costUsdEquiv !== null && insights.totals.costUsdPerTurn !== null
                 && `Reported cost ${currency.format(insights.totals.costUsdEquiv)} · ${currency.format(insights.totals.costUsdPerTurn)} per reported turn.`}
             </p>
-            <TokenTimeline points={insights.timeline} hourly={query.timeframe === 'today'} />
-            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))] gap-2">
-              <CacheEfficiency insights={insights} />
-              <QuotaPacing insights={insights} />
-            </div>
+            <TokenTimeline points={insights.timeline} />
+            <CacheEfficiency insights={insights} />
             <UsageBreakdowns insights={insights} label={label} select={update} />
           </>
         )}
@@ -322,6 +315,9 @@ export function UsageLedgerDashboard({ quotaRefreshing, onHistoryChanged }: { qu
         </div>
         {status && <p className={`${settingsHelp} mt-1`} role="status">{status}</p>}
         {error && <p className={`${textRole.error} mt-1`} role="alert">{error}</p>}
+        {backfill?.providers.some((row) => row.reason === 'bounded_or_unreadable') && (
+          <p className={`${settingsHelp} mt-1`}>A partial scan imports only some of a CLI’s history: files over 4 MB, and anything past 32 MB per CLI, are left out.</p>
+        )}
         {backfill && <ul aria-label="Last history scan" className={`${settingsHelp} mt-1 flex flex-wrap gap-x-3`}>
           {backfill.providers.map((row) => (
             <li key={row.provider}>

@@ -1352,9 +1352,9 @@ describe('app-handlers', () => {
   describe('GET_USAGE_SUMMARY (#4788)', () => {
     it('reads from what is cached, or asks each CLI again with { refreshQuota: true }', async () => {
       await handleHandlers.get(IPC.APP.GET_USAGE_SUMMARY)!({}, 7);
-      expect(readUsageSummary).toHaveBeenLastCalledWith(7, undefined);
+      expect(readUsageSummary).toHaveBeenLastCalledWith(7, { localDays: true });
       await handleHandlers.get(IPC.APP.GET_USAGE_SUMMARY)!({}, 1, { refreshQuota: true });
-      expect(readUsageSummary).toHaveBeenLastCalledWith(1, { refreshQuota: true });
+      expect(readUsageSummary).toHaveBeenLastCalledWith(1, { refreshQuota: true, localDays: true });
     });
 
     it.each<[string, unknown]>([

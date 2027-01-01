@@ -624,3 +624,20 @@ describe('provider share', () => {
     expect(widths).toEqual(['50%', '50%', '100%', '50%', '50%']);
   });
 });
+
+it('puts plan limits above the usage stats and the ledger, and dates a local period without UTC', async () => {
+  mount(async () => ({ ...base, since: '2026-12-31', sinceAt: '2026-12-31T06:00:00.000Z', partialHistory: true }));
+  (window as unknown as { clubhouse: { app: Record<string, unknown> } }).clubhouse.app.usageLedger = vi.fn(async () => ({}));
+  await screen.findByText('40% used');
+  const follows = (a: HTMLElement, b: HTMLElement) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const limits = screen.getByRole('heading', { name: 'Plan limits' });
+  const stats = screen.getByRole('heading', { name: 'Usage stats' });
+  const ledger = screen.getByRole('heading', { name: 'Usage ledger' });
+  expect(follows(screen.getByRole('tablist', { name: 'Usage providers' }), limits)).toBe(true);
+  expect(follows(limits, screen.getByRole('heading', { name: 'Burn history' }))).toBe(true);
+  expect(follows(screen.getByRole('heading', { name: 'Burn history' }), stats)).toBe(true);
+  expect(follows(stats, screen.getByRole('heading', { name: 'Tokens used' }))).toBe(true);
+  expect(follows(screen.getByRole('heading', { name: 'By role' }), ledger)).toBe(true);
+  expect(screen.getByText('Since Dec 31, 2026 · partial')).toBeVisible();
+  expect(screen.getByTestId('usage-partial-history').textContent).toBe('Some turns since Dec 31, 2026 may be missing, so these totals are a lower bound.');
+});
