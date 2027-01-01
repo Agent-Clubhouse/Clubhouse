@@ -7,6 +7,15 @@ export const USAGE_DIMENSIONS = ['provider', 'model', 'projectId', 'agentId', 's
 export const USAGE_RETENTION: readonly UsageRetentionDays[] = [null, 30, 90, 365];
 export const USAGE_CACHE_SEMANTICS = ['anthropic_additive', 'openai_inclusive', 'unknown'] as const;
 export const USAGE_LEDGER_PROVIDERS = BUILTIN_PROVIDER_IDS;
+/** What makes a session worth reviewing. The page explains each flag with these. */
+export const USAGE_OUTLIER_LIMITS = {
+  turns: 50,
+  tokensPerTurn: 50_000,
+  /** Times the selection's average tokens per turn. */
+  averageMultiple: 3,
+  cacheWriteRatio: 0.3,
+  cacheHitRatio: 0.2,
+} as const;
 export type UsageTimeframe = (typeof USAGE_TIMEFRAMES)[number];
 export type UsageDimension = (typeof USAGE_DIMENSIONS)[number];
 export type UsageRetentionDays = null | 30 | 90 | 365;
@@ -72,6 +81,8 @@ export interface UsageInsightTotals {
   cacheWrite: number | null;
   reasoning: number | null;
   tokensPerTurn: number | null;
+  /** Turns behind `tokensPerTurn`: those that reported both input and output. */
+  pairedTurns: number;
   /** Reported subtotal. Average uses only observations that report cost. */
   costUsdEquiv: number | null;
   costUsdPerTurn: number | null;
@@ -85,6 +96,12 @@ export interface UsageInsightTotals {
 export interface UsageInsightRow {
   id: string;
   totals: UsageInsightTotals;
+  /** Set on session and agent rows, from the turns that recorded them. */
+  provider?: string;
+  agentId?: string;
+  projectId?: string;
+  /** Session and agent rows: the latest turn in this selection. */
+  lastTimestamp?: string;
 }
 
 export interface UsageTimelinePoint {
@@ -96,9 +113,6 @@ export interface UsageTimelinePoint {
 }
 
 export interface UsageOutlier extends UsageInsightRow {
-  provider?: string;
-  agentId?: string;
-  projectId?: string;
   reasons: Array<'high_turn_count' | 'cache_write_heavy' | 'high_tokens_per_turn'>;
 }
 

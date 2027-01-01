@@ -37,7 +37,7 @@ export function RemoteHelpersSettingsView({ host, label, onDirty }: { host: stri
       setSettings(value); setSettingsLifetime(admitted); loadedLifetime.current = admitted; setError('');
       initialized.current = true;
       if (!keepDraft) { setDraft(String(value.globalHelperCap)); setDraftLifetime(admitted); }
-    } catch (err) { if (live.current) setError(err instanceof Error ? err.message : 'Host helper settings are unavailable.'); }
+    } catch (err) { /* telemetry-exempt: the host read failure is shown on the page. */ if (live.current) setError(err instanceof Error ? err.message : 'Host helper settings are unavailable.'); }
   };
   useEffect(() => { live.current = true; void load(); return () => { live.current = false; }; }, [host]);
   useEffect(() => { onDirty(!!settings && draft !== String(settings.globalHelperCap)); return () => onDirty(false); }, [draft, settings, onDirty]);
@@ -57,6 +57,7 @@ export function RemoteHelpersSettingsView({ host, label, onDirty }: { host: stri
       pendingByHost.delete(host); pendingRef.current = undefined;
       if (live.current) { setPending(undefined); await load(); if (result.state === 'rejected') setError(`The host refused the change: ${result.error}. Your draft was kept.`); }
     } catch (err) {
+      // telemetry-exempt: a refused or unconfirmed host change is shown, and the pending intent is kept for a status check.
       if (live.current) { if (intent) setPending(intent); setError(err instanceof Error ? err.message : 'Host outcome is unconfirmed.'); }
     } finally { active.current = false; if (live.current) setBusy(false); }
   };
@@ -68,14 +69,14 @@ export function RemoteHelpersSettingsView({ host, label, onDirty }: { host: stri
       if (result.operation !== pending.operation || !['completed', 'rejected'].includes(result.state)) { setError('The original change is still pending.'); return; }
       pendingByHost.delete(host); pendingRef.current = undefined; setPending(undefined); await load();
       setError(result.state === 'completed' ? 'The host completed the original change.' : `The host refused the original change: ${result.error}.`);
-    } catch { if (live.current && pendingRef.current?.operation === pending.operation && pendingByHost.get(host)?.operation === pending.operation) setError('The original outcome remains unknown. No change was resubmitted.'); }
+    } catch { /* telemetry-exempt: the unknown outcome is shown; nothing is resubmitted. */ if (live.current && pendingRef.current?.operation === pending.operation && pendingByHost.get(host)?.operation === pending.operation) setError('The original outcome remains unknown. No change was resubmitted.'); }
   };
   const readReview = async () => {
     const operation = pendingRef.current?.operation, admitted = remoteHumanLifetime(host);
     try {
       const value = checked(await window.clubhouse.annexClient.helperSettings(host));
       if (live.current && admitted === remoteHumanLifetime(host) && pendingRef.current?.operation === operation && pendingByHost.get(host)?.operation === operation) setReview({ operation, settings: value, lifetime: admitted });
-    } catch { if (live.current) setError('Current host state is unavailable. The original outcome remains unknown.'); }
+    } catch { /* telemetry-exempt: the unavailable host state is shown; the original outcome stays unknown. */ if (live.current) setError('Current host state is unavailable. The original outcome remains unknown.'); }
   };
   const locked = !settings || busy || !!pending;
   const saveCap = () => {

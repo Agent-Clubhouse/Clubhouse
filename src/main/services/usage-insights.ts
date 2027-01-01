@@ -1,5 +1,5 @@
 import {
-  USAGE_CACHE_SEMANTICS, USAGE_DIMENSIONS, USAGE_LEDGER_PROVIDERS,
+  USAGE_CACHE_SEMANTICS, USAGE_DIMENSIONS, USAGE_LEDGER_PROVIDERS, USAGE_OUTLIER_LIMITS,
   type UsageAdvisorySignals, type UsageCacheSemantics, type UsageDimension, type UsageInsightRow,
   type UsageInsights, type UsageInsightsQuery, type UsageInsightTotals, type UsageLedgerTurn, type UsageOutlier, type UsageQuotaPacing,
 } from '../../shared/usage-ledger';
@@ -153,6 +153,7 @@ function addTurn(acc: TotalsAccumulator, turn: UsageLedgerTurn): void {
 function totals(acc: TotalsAccumulator): UsageInsightTotals {
   return {
     ...acc.counts, ...acc.sum,
+    pairedTurns: acc.pairedTurns,
     tokensPerTurn: acc.pairedTurns ? acc.pairedTokens / acc.pairedTurns : null,
     costUsdPerTurn: acc.counts.costReportedTurns ? acc.sum.costUsdEquiv! / acc.counts.costReportedTurns : null,
     cacheHitRatio: acc.hitInput > 0 ? acc.hits / acc.hitInput : null,
@@ -177,9 +178,10 @@ function addTo<K>(map: Map<K, TotalsAccumulator>, key: K, turn: UsageLedgerTurn)
 
 function outlierReasons(value: UsageInsightTotals, average: number | null): UsageOutlier['reasons'] {
   const reasons: UsageOutlier['reasons'] = [];
-  if (value.turns >= 50) reasons.push('high_turn_count');
-  if ((value.cacheWriteRatio ?? 0) >= 0.3 && value.cacheHitRatio !== null && value.cacheHitRatio < 0.2) reasons.push('cache_write_heavy');
-  if (value.tokensPerTurn !== null && value.tokensPerTurn >= Math.max(50_000, (average ?? 0) * 3)) reasons.push('high_tokens_per_turn');
+  const limits = USAGE_OUTLIER_LIMITS;
+  if (value.turns >= limits.turns) reasons.push('high_turn_count');
+  if ((value.cacheWriteRatio ?? 0) >= limits.cacheWriteRatio && value.cacheHitRatio !== null && value.cacheHitRatio < limits.cacheHitRatio) reasons.push('cache_write_heavy');
+  if (value.tokensPerTurn !== null && value.tokensPerTurn >= Math.max(limits.tokensPerTurn, (average ?? 0) * limits.averageMultiple)) reasons.push('high_tokens_per_turn');
   return reasons;
 }
 
@@ -201,9 +203,22 @@ function timelineBuckets(start: number, now: number) {
   };
 }
 
+type RowContext = Pick<UsageInsightRow, 'provider' | 'agentId' | 'projectId' | 'lastTimestamp'>;
+
+/** Who and when behind a session or agent row. A later turn can name what an earlier one didn't. */
+function addContext(map: Map<string, RowContext>, id: string, turn: UsageLedgerTurn): void {
+  if (id === MISSING) return;
+  const row = map.get(id) ?? {};
+  for (const field of ['provider', 'agentId', 'projectId'] as const) {
+    if (turn[field] !== undefined) row[field] ??= turn[field];
+  }
+  if (!row.lastTimestamp || Date.parse(turn.timestamp) > Date.parse(row.lastTimestamp)) row.lastTimestamp = turn.timestamp;
+  map.set(id, row);
+}
+
 export function rollupUsageInsights(turns: readonly UsageLedgerTurn[], sinceMs: number | null, now: number) {
   const map = newDimensionMap();
-  const sessionContext = new Map<string, Pick<UsageOutlier, 'provider' | 'agentId' | 'projectId'>>();
+  const context = { sessionId: new Map<string, RowContext>(), agentId: new Map<string, RowContext>() };
   const buckets = new Map<number, { turns: number; tokens: number | null }>();
   const cache = new Map<UsageCacheSemantics, TotalsAccumulator>();
   const overall = accumulator();
@@ -213,10 +228,8 @@ export function rollupUsageInsights(turns: readonly UsageLedgerTurn[], sinceMs: 
     addTurn(overall, turn);
     addTo(cache, turn.cacheSemantics, turn);
     for (const dimension of USAGE_DIMENSIONS) addTo(map[dimension], keyOf(turn, dimension), turn);
-    const sessionId = keyOf(turn, 'sessionId');
-    if (sessionId !== MISSING && !sessionContext.has(sessionId)) {
-      sessionContext.set(sessionId, { provider: turn.provider, projectId: turn.projectId, agentId: turn.agentId });
-    }
+    addContext(context.sessionId, keyOf(turn, 'sessionId'), turn);
+    addContext(context.agentId, keyOf(turn, 'agentId'), turn);
     const index = indexOf(Date.parse(turn.timestamp));
     const bucket = buckets.get(index) ?? { turns: 0, tokens: null };
     bucket.turns += turn.turns;
@@ -228,13 +241,14 @@ export function rollupUsageInsights(turns: readonly UsageLedgerTurn[], sinceMs: 
   const breakdowns = {} as UsageInsights['breakdowns'];
   for (const dimension of USAGE_DIMENSIONS) {
     const sorted = [...map[dimension]].map(([id, acc]) => ({ id, totals: totals(acc) })).sort(rank);
-    breakdowns[dimension] = sorted.slice(0, BREAKDOWN_LIMIT);
+    const known = dimension === 'sessionId' || dimension === 'agentId' ? context[dimension] : undefined;
+    breakdowns[dimension] = sorted.slice(0, BREAKDOWN_LIMIT).map((row) => ({ ...row, ...known?.get(row.id) }));
   }
   const matches: UsageOutlier[] = [];
-  for (const [id, context] of sessionContext) {
+  for (const [id, row] of context.sessionId) {
     const value = totals(map.sessionId.get(id)!);
     const reasons = outlierReasons(value, total.tokensPerTurn);
-    if (reasons.length) matches.push({ ...context, id, totals: value, reasons });
+    if (reasons.length) matches.push({ ...row, id, totals: value, reasons });
   }
   return {
     totals: total,

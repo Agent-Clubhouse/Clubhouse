@@ -124,7 +124,7 @@ function SelectedHandoffPolicy({ host, name, label, projectId, cacheKey }: { hos
       }
       settle(cacheKey, state);
       render(n => n + 1);
-    } catch { if (current()) setError(`Could not read handoff settings on ${name}. The host may be offline or need an update.`); }
+    } catch { /* telemetry-exempt: the host read failure is shown as an error on the page. */ if (current()) setError(`Could not read handoff settings on ${name}. The host may be offline or need an update.`); }
     finally { if (current()) { pending.current = false; setBusy(false); } }
   }
   useEffect(() => {
@@ -138,7 +138,7 @@ function SelectedHandoffPolicy({ host, name, label, projectId, cacheKey }: { hos
   async function submit(change: HandoffPolicyChange) {
     if (!view || state.receipt) return;
     try { change = parseHandoffPolicyChange(change); }
-    catch { setError('Use valid transfer limits up to 16,384 MiB, or at most 100 unique exact relative paths.'); return; }
+    catch { /* telemetry-exempt: invalid input is validation, not a failure; the message is shown inline. */ setError('Use valid transfer limits up to 16,384 MiB, or at most 100 unique exact relative paths.'); return; }
     // Nothing is sent unless its receipt will be kept.
     if (settle(cacheKey, state) !== state) { render(n => n + 1); return; }
     const current = begin(); if (!current) return;
@@ -149,6 +149,7 @@ function SelectedHandoffPolicy({ host, name, label, projectId, cacheKey }: { hos
       if (!current() || state.receipt !== receipt) return;
       receipt.outcome = outcome; setView(undefined); render(n => n + 1);
     } catch {
+      // telemetry-exempt: the unconfirmed save outcome is shown and retained for a status check.
       if (current() && state.receipt === receipt) { setView(undefined); setError('The save outcome is unknown. Your draft is retained. Check this operation; it will not be submitted again.'); }
     } finally { if (current() && state.receipt === receipt) { pending.current = false; setBusy(false); } }
   }
@@ -159,7 +160,7 @@ function SelectedHandoffPolicy({ host, name, label, projectId, cacheKey }: { hos
     try {
       const result = await window.clubhouse.annexClient.handoffPolicyStatus(host, receipt.intent);
       if (current() && retained()) { receipt.outcome = result; render(n => n + 1); }
-    } catch { if (current()) setError('The host could not confirm this operation. Your draft remains available.'); }
+    } catch { /* telemetry-exempt: the unconfirmed status is shown; the draft stays available. */ if (current()) setError('The host could not confirm this operation. Your draft remains available.'); }
     finally { if (current() && retained()) { pending.current = false; setBusy(false); } }
   }
   async function showHistory() {
@@ -168,7 +169,7 @@ function SelectedHandoffPolicy({ host, name, label, projectId, cacheKey }: { hos
     try {
       const rows = (await Promise.all(view.historyActionIds.map(id => window.clubhouse.annexClient.actionsHistory(host, id)))).flat();
       if (current()) setHistory(rows);
-    } catch { if (current()) setError('Exception history could not be read from the selected host.'); }
+    } catch { /* telemetry-exempt: the host history read failure is shown as an error on the page. */ if (current()) setError('Exception history could not be read from the selected host.'); }
     finally { if (current()) { pending.current = false; setBusy(false); } }
   }
   const draft = state.draft;

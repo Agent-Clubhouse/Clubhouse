@@ -14,7 +14,7 @@ export function AnnexUpdateRecovery({ fingerprint, name }: { fingerprint: string
     inFlight.current = true;
     setBusy(true); setError(null);
     try { setState(await window.clubhouse.annexClient.updateRecovery(fingerprint, action)); }
-    catch (error) { setState(null); setError(error instanceof Error ? error.message : 'The host did not confirm the update action.'); }
+    catch (error) { /* telemetry-exempt: the host's answer is shown in the alert below */ setState(null); setError(error instanceof Error ? error.message : 'The host did not confirm the update action.'); }
     finally { inFlight.current = false; setBusy(false); }
   };
   const approval = state?.approval;

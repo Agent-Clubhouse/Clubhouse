@@ -302,6 +302,8 @@ describe('annex-client', () => {
   afterEach(async () => {
     // Let scheduled mock socket-open callbacks finish before stopping the client;
     // otherwise they can restart a heartbeat or overwrite the next test's socket.
+    // Kept as a real zero-delay turn (#4529): it queues behind the real zero-delay 'open' timers
+    // the per-test socket mocks arm, and stopClient must then clear native timers natively.
     if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0);
     else await new Promise((resolve) => setTimeout(resolve, 0));
     annexClient.stopClient();
@@ -2258,7 +2260,11 @@ describe('annex-client', () => {
       expect(subscriptions[0].close).toHaveBeenCalledOnce();
       expect(signals.every((signal) => signal.aborted)).toBe(true);
       const published = vi.mocked(broadcastToAllWindows).mock.calls.length;
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      // The aborted requests settle through promises alone; a fake-clock turn yields a real macrotask
+      // first, so they and the workers after them have run out (#4529). Restored before the
+      // describe's stopClient, which must clear native timers with the real clearTimeout.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try { await vi.advanceTimersByTimeAsync(0); } finally { vi.useRealTimers(); }
       expect(https.get).not.toHaveBeenCalled();
       expect(https.request).not.toHaveBeenCalled();
       expect(annexControl.request).toHaveBeenCalledTimes(4);
@@ -2286,12 +2292,12 @@ describe('annex-client', () => {
       devicesChanged();
       expect(annexControl.subscribe).toHaveBeenCalledTimes(2);
       subscriptions[1].handlers.onFrame(iconSnapshot());
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      // Shown only once every worker has finished (#4529), so the count below is the whole fetch.
+      await vi.waitFor(() => expect(annexClient.getSatellite(fingerprint)?.snapshot).toMatchObject({
+        projectIcons: Object.fromEntries(Array.from({ length: 9 }, (_, index) => [`icon-${index}`, 'data:image/png;base64,AP8='])),
+      }));
       expect(annexControl.request).toHaveBeenCalledTimes(13);
       expect(https.get).not.toHaveBeenCalled();
-      expect(annexClient.getSatellite(fingerprint)?.snapshot).toMatchObject({
-        projectIcons: Object.fromEntries(Array.from({ length: 9 }, (_, index) => [`icon-${index}`, 'data:image/png;base64,AP8='])),
-      });
     });
 
     it('asks for an icon by version, and shows only an answer that names it', async () => {
@@ -3148,7 +3154,7 @@ describe('annex-client', () => {
 
       annexClient.startClient();
       await bonjourFindCallback!(makeService());
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await vi.waitFor(() => expect(annexClient.getSatellite(FINGERPRINT)?.state).toBe('connected'));
 
       const accepted: Record<string, unknown> = {
         projects: [],
@@ -3477,8 +3483,11 @@ describe('annex-client', () => {
       await vi.waitFor(() => expect(snapshotEvents().at(-1)?.canvasState).toBeDefined());
       const fetches = requested().length;
 
-      send(truncated(6));
-      await new Promise((r) => setTimeout(r, 10));
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        send(truncated(6));
+        await vi.advanceTimersByTimeAsync(10);
+      } finally { vi.useRealTimers(); }
 
       expect(requested()).toHaveLength(fetches);
       expect(snapshotEvents().at(-1).lastSeq).toBe(6);
@@ -3487,8 +3496,11 @@ describe('annex-client', () => {
 
     it('does not fetch when nothing was left out', async () => {
       await connectedSatellite();
-      send({ type: 'snapshot', payload: { ...truncated(5).payload, snapshotTruncated: undefined, canvasState: { proj_1: STATE }, appCanvasState: null } });
-      await new Promise((r) => setTimeout(r, 10));
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        send({ type: 'snapshot', payload: { ...truncated(5).payload, snapshotTruncated: undefined, canvasState: { proj_1: STATE }, appCanvasState: null } });
+        await vi.advanceTimersByTimeAsync(10);
+      } finally { vi.useRealTimers(); }
       expect(requested()).toEqual([]);
       expect(snapshotEvents().at(-1).canvasState).toEqual({ proj_1: STATE });
     });
@@ -3605,10 +3617,13 @@ describe('annex-client', () => {
       it('asks once, however many truncated snapshots follow, even when it has no canvases', async () => {
         routes[NEW_ROUTE] = { status: 200, body: { projectId: 'proj_new', state: null } };
         await fetched();
-        for (let seq = 6; seq < 12; seq++) send(withNew(seq));
-        await new Promise((r) => setTimeout(r, 20));
-        send(withNew(12));
-        await new Promise((r) => setTimeout(r, 20));
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          for (let seq = 6; seq < 12; seq++) send(withNew(seq));
+          await vi.advanceTimersByTimeAsync(20);
+          send(withNew(12));
+          await vi.advanceTimersByTimeAsync(20);
+        } finally { vi.useRealTimers(); }
 
         expect(requested()).toEqual([NEW_ROUTE]);
       });
@@ -3666,9 +3681,12 @@ describe('annex-client', () => {
       it('does not fetch one a snapshot already gave it', async () => {
         await fetched();
         const frame = withNew(6);
-        send({ type: 'snapshot', payload: { ...frame.payload, snapshotTruncated: undefined, canvasState: { proj_1: STATE, proj_new: NEW_STATE } } });
-        send(withNew(7));
-        await new Promise((r) => setTimeout(r, 20));
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          send({ type: 'snapshot', payload: { ...frame.payload, snapshotTruncated: undefined, canvasState: { proj_1: STATE, proj_new: NEW_STATE } } });
+          send(withNew(7));
+          await vi.advanceTimersByTimeAsync(20);
+        } finally { vi.useRealTimers(); }
 
         expect(requested()).toEqual([]);
         expect(snapshotEvents().at(-1).canvasState.proj_new).toEqual(NEW_STATE);
@@ -3754,8 +3772,11 @@ describe('annex-client', () => {
         send(marker);
         await vi.waitFor(() => expect(release.length).toBe(1));
         send({ type: 'snapshot', payload: { ...full().payload, lastSeq: 6, canvasState: { proj_1: big('Newer') } } });
-        release[0]();
-        await new Promise((r) => setTimeout(r, 20));
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          release[0]();
+          await vi.advanceTimersByTimeAsync(20);
+        } finally { vi.useRealTimers(); }
         expect(snapshotEvents().at(-1).canvasState.proj_1.canvases[0].name).toBe('Newer');
       });
 
@@ -3763,9 +3784,12 @@ describe('annex-client', () => {
         await connectedSatellite();
         send(full());
         routes = {};
-        send(marker);
-        await vi.waitFor(() => expect(requested().length).toBeGreaterThan(0));
-        await new Promise((r) => setTimeout(r, 10));
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          send(marker);
+          await vi.waitFor(() => expect(requested().length).toBeGreaterThan(0));
+          await vi.advanceTimersByTimeAsync(10);
+        } finally { vi.useRealTimers(); }
         const satellite = annexClient.getSatellites().find((s) => s.fingerprint === FINGERPRINT);
         expect(satellite?.state).toBe('connected');
         expect((satellite?.snapshot as any).canvasState).toEqual({ proj_1: STATE });
@@ -3783,20 +3807,26 @@ describe('annex-client', () => {
         send(marker);
         await vi.waitFor(() => expect(release.length).toBe(2));
         routes['/api/v1/mobile/canvas/proj_1'] = { status: 200, body: { state: big('After') } };
-        for (let i = 0; i < 4; i++) {
-          await new Promise((r) => setTimeout(r, 5));
-          for (const go of release.splice(0)) go();
-        }
-        await vi.waitFor(() => expect(snapshotEvents().at(-1)?.canvasState?.proj_1?.canvases[0].name).toBe('After'));
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          for (let i = 0; i < 4; i++) {
+            await vi.advanceTimersByTimeAsync(5);
+            for (const go of release.splice(0)) go();
+          }
+          await vi.waitFor(() => expect(snapshotEvents().at(-1)?.canvasState?.proj_1?.canvases[0].name).toBe('After'));
+        } finally { vi.useRealTimers(); }
       });
     });
 
     it('does not put an older fetch over a full snapshot that came meanwhile', async () => {
       await connectedSatellite();
-      send(truncated(5));
       const newer: typeof STATE = { canvases: [], activeCanvasId: 'newer' };
-      send({ type: 'snapshot', payload: { ...truncated(6).payload, snapshotTruncated: undefined, canvasState: { proj_1: newer } } });
-      await new Promise((r) => setTimeout(r, 20));
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        send(truncated(5));
+        send({ type: 'snapshot', payload: { ...truncated(6).payload, snapshotTruncated: undefined, canvasState: { proj_1: newer } } });
+        await vi.advanceTimersByTimeAsync(20);
+      } finally { vi.useRealTimers(); }
       expect(snapshotEvents().at(-1).canvasState).toEqual({ proj_1: newer });
     });
   });
@@ -3853,8 +3883,12 @@ describe('annex-client', () => {
 
     it('its late error does not bring the new connection down or start another', async () => {
       await replacedSocket();
-      sockets[0].handlers.error(new Error('closed before the connection was established'));
-      await new Promise((r) => setTimeout(r, 10));
+      // A reconnect the late error armed would fire within the longest backoff, 30 s plus 50% jitter (#4529).
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        sockets[0].handlers.error(new Error('closed before the connection was established'));
+        await vi.advanceTimersByTimeAsync(45_000);
+      } finally { vi.useRealTimers(); }
 
       expect(annexClient.getSatellite(FINGERPRINT)?.state).toBe('connected');
       expect(annexClient.getSatellite(FINGERPRINT)?.lastError).toBeFalsy();

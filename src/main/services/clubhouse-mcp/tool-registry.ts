@@ -889,7 +889,7 @@ export function getScopedToolList(agentId: string): McpToolDefinition[] {
     tools.push(remoteOnlyForDispatcher && !isDispatcherAgent(agentId) ? withoutRemoteArguments(tool.definition) : tool.definition);
   }
 
-  // Tools of the remote servers this agent, and no other, is signed in to. Scribes never act (#4750).
+  // Tools of the remote servers this agent is signed in to; the Dispatcher's chat gets the Dispatcher's. Scribes never act (#4750).
   if (!scribeCaller) tools.push(...listRemoteTools(agentId));
 
   // Cache the result
@@ -992,7 +992,7 @@ export async function callTool(
     }, () => withSettingsSurface('mcp', agentId, () => withLocalCausalCall(agentId, args, () => globalTool.handler(agentId, args))));
   }
 
-  // Looked up under the authenticated caller's own id: another agent's tool name finds nothing.
+  // Looked up for the authenticated caller, never for an id it names: another agent's tool name finds nothing.
   if (isRemoteToolName(toolName)) {
     if (isMcpCallerScribe(agentId)) return refuse('tool_denied', 'Scribes can only observe.');
     return callRemoteTool(agentId, toolName, args);
