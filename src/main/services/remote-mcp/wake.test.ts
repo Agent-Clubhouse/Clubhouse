@@ -86,6 +86,21 @@ describe('wakeForRemoteActivity', () => {
     expect(wakeWiredAgent).not.toHaveBeenCalled();
   });
 
+  it('stops waiting for an agent to start once checking was turned off', async () => {
+    vi.useFakeTimers();
+    try {
+      app.runtime = chat('starting');
+      let on = true;
+      const result = wake(() => on);
+      await vi.advanceTimersByTimeAsync(500);
+      on = false;
+      await vi.advanceTimersByTimeAsync(250);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(await result).toBe('held');
+      expect(deliverToAgent).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('reports an agent that can’t be woken', async () => {
     app.runtime = undefined;
     wakeWiredAgent.mockResolvedValue({ content: [], isError: true });

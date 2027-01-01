@@ -38,10 +38,10 @@ function takesInput(agentId: string): boolean {
   return !!runtime?.isRunning() && runtime.getState() !== 'starting' && agentInputReadiness(agentId) === 'running';
 }
 
-async function waitForInput(agentId: string): Promise<boolean> {
+async function waitForInput(agentId: string, allowed: () => boolean): Promise<boolean> {
   const deadline = Date.now() + START_WAIT_MS;
   while (!takesInput(agentId)) {
-    if (Date.now() >= deadline) return false;
+    if (Date.now() >= deadline || !allowed()) return false;
     await new Promise<void>((resolve) => { setTimeout(resolve, START_POLL_MS); });
   }
   return true;
@@ -74,7 +74,7 @@ export async function wakeForRemoteActivity({ agentId, message, allowed }: WakeR
       });
       if (woken.isError) return allowed() ? 'failed' : 'held';
     }
-    if (!await waitForInput(agentId) || !mayDeliver()) return 'held';
+    if (!await waitForInput(agentId, allowed) || !mayDeliver()) return 'held';
     const sent = await deliverToAgent(agentId, message.text, {
       asleep: 'refuse', busy: 'queue', options: { ...options, taskId, routed: message.routed }, beforeInput: check,
     });
