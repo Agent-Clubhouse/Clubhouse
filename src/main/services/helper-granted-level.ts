@@ -1,9 +1,8 @@
 /**
- * The level a running orchestrator last started each helper at (#6894), so a
- * helper woken while its orchestrator isn't running comes back at it rather
- * than at Ask first. Only the launch path writes it, and only from a start
- * under a running orchestrator, so it never holds more than Clubhouse already
- * granted. It is kept in userData, not in the project's agents.json, which an
+ * The level each helper last started at while its orchestrator was running
+ * (#6894), so a helper woken while it isn't comes back at that level rather
+ * than at Ask first. Only the launch path writes it, once such a start
+ * succeeds, so it never holds more than Clubhouse already granted. It is kept in userData, not in the project's agents.json, which an
  * agent working in the project can edit.
  */
 import { ACCESS_LEVELS, accessFromLaunch, isAccessLevel, legacyLaunchFor, type AccessLevel } from '../../shared/agent-access';
@@ -96,14 +95,19 @@ function stricter<T>(order: readonly T[], saved: T, granted: T | undefined): T {
  * What a stopped orchestrator counts as for this helper: the level the helper
  * was last started at, lowered by a level, sandbox or approval policy saved
  * on the orchestrator that is stricter. Never raised by one. Undefined with no
- * grant from this orchestrator.
+ * grant from this orchestrator; another's is forgotten, so a helper moved away
+ * and back doesn't pick up where it was.
  */
 export function stoppedOrchestratorLimits(
   helperId: string,
   saved: DurableAgentConfig,
 ): { launch: LaunchAccess; policy?: ExecutionPolicy } | undefined {
   const grant = store.get().helpers[helperId];
-  if (!grant || grant.parentAgentId !== saved.id) return undefined;
+  if (!grant) return undefined;
+  if (grant.parentAgentId !== saved.id) {
+    void forgetHelperGrant(helperId);
+    return undefined;
+  }
   const now = savedLevel(saved);
   const lowered = ACCESS_LEVELS.indexOf(now) < ACCESS_LEVELS.indexOf(grant.parentSaved);
   const access = lowered ? lowerFiveLevel(grant.access, now) : grant.access;
@@ -115,6 +119,19 @@ export function stoppedOrchestratorLimits(
     launch: { ...legacyLaunchFor(access), access },
     ...(Object.keys(policy).length && { policy }),
   };
+}
+
+async function forgetHelperGrant(helperId: string): Promise<void> {
+  try {
+    await store.update((current) => {
+      if (!(helperId in current.helpers)) return current;
+      const { [helperId]: _gone, ...helpers } = current.helpers;
+      return { version: 1, helpers };
+    });
+  } catch (err) {
+    // telemetry-exempt: logged; the record names another orchestrator, so this start doesn't use it.
+    logFailure('core:orchestration', 'Could not forget a helper\'s old granted level', err, { agentId: helperId });
+  }
 }
 
 /** Saves what a running orchestrator started a helper with. A failed save only costs the next resume, so the start goes on. */

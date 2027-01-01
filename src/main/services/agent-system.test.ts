@@ -5347,6 +5347,39 @@ describe('a helper resumes at its own level (#6894)', () => {
     expect(await wake()).toEqual(own('ask'));
   });
 
+  it.each([
+    ['helper', () => saveHelper('plan'), () => saveHelper('auto'), 'plan'],
+    ['sleeping lead', () => { orchestratorSaved = { access: 'ask' }; }, () => { orchestratorSaved = { access: 'auto' }; }, 'ask'],
+  ] as const)('Given the %s was lowered and then restored, when the lead is still asleep, then the helper comes back to its granted level', async (_who, lower, restore, lowered) => {
+    await wake();
+    sleepLead();
+    lower();
+    expect(await wake()).toEqual(own(lowered));
+    restore();
+    expect(await wake()).toEqual(own('auto'));
+  });
+
+  it('Given the helper moved to another lead and back, when both are asleep, then the old grant is not used again', async () => {
+    trackLead('full_access');
+    saveHelper('full_access');
+    await wake();
+    sleepLead();
+    saved = { ...saved, parentAgentId: 'orch-2' };
+    expect(await wake()).toEqual(own('ask'));
+    saved = { ...saved, parentAgentId: 'orch-1' };
+    expect(await wake()).toEqual(own('ask'));
+  });
+
+  it.each(['failed', 'cancelled'])('Given a start under a lowered lead that %s, when the lead is asleep, then the level of the last good start is kept', async (outcome) => {
+    await wake();
+    trackLead('plan');
+    orchestratorSaved = { access: 'auto' }; // Lowered for its run only, as from the chat menu.
+    mockTryStartChatAgent.mockResolvedValueOnce(outcome);
+    await wake();
+    sleepLead();
+    expect(await wake()).toEqual(own('auto'));
+  });
+
   it('Given the running lead was lowered, when the helper is woken, then the lead stays the ceiling, now and after it sleeps', async () => {
     await wake();
     trackLead('plan');

@@ -26,7 +26,14 @@ describe('helper granted levels', () => {
     restart();
     expect(stoppedOrchestratorLimits('helper-1', lead())).toEqual({ launch: { freeAgentMode: true, permissionMode: 'auto', access: 'auto' } });
     expect(stoppedOrchestratorLimits('helper-2', lead())).toBeUndefined();
+  });
+
+  it('Given another orchestrator asks, then the grant is forgotten, on disk too', async () => {
+    await saveHelperGrant('helper-1', { ...orchestratorAtGrant(lead(), undefined), access: 'auto' });
     expect(stoppedOrchestratorLimits('helper-1', lead({ id: 'orch-2' }))).toBeUndefined();
+    await vi.waitFor(() => expect(JSON.parse(fs.readFileSync(file(), 'utf8')).helpers).toEqual({}));
+    restart();
+    expect(stoppedOrchestratorLimits('helper-1', lead())).toBeUndefined();
   });
 
   it.each([
@@ -37,6 +44,11 @@ describe('helper granted levels', () => {
     ['a null policy', { parentPolicy: { approvalPolicy: null } }],
   ])('Given a grant with %s on disk, then it is no grant', (_what, bad) => {
     fs.writeFileSync(file(), JSON.stringify({ version: 1, helpers: { 'helper-1': { parentAgentId: 'orch-1', access: 'auto', parentSaved: 'auto', ...bad } } }));
+    expect(stoppedOrchestratorLimits('helper-1', lead())).toBeUndefined();
+  });
+
+  it('Given a record file that is not JSON, then there is no grant', () => {
+    fs.writeFileSync(file(), '{"version":1,"helpers":{');
     expect(stoppedOrchestratorLimits('helper-1', lead())).toBeUndefined();
   });
 
