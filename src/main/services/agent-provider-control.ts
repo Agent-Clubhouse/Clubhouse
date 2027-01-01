@@ -348,7 +348,7 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
 
 export async function persistGuidedSessionCapture(projectPath: string, agentId: string): Promise<void> {
   try { await flushAgentConfig(projectPath); }
-  catch { noteSessionCaptureFailure(agentId); return fail('session_capture_failed'); }
+  catch { /* telemetry-exempt: failure is recorded via noteSessionCaptureFailure and surfaced as a typed session_capture_failed refusal (fail throws) */ noteSessionCaptureFailure(agentId); return fail('session_capture_failed'); }
   if (hasSessionCaptureFailure(agentId)) return fail('session_capture_failed');
 }
 
@@ -507,7 +507,7 @@ export async function changeAgentProvider(projectPath: string, agentId: string, 
       } else {
         let failure = err;
         try { await onRejectedPreparation?.(); }
-        catch (retained) { failure = retained; }
+        catch (retained) { /* telemetry-exempt: the rejection-cleanup error replaces the original failure, which is handled and surfaced below */ failure = retained; }
         if (intent && (mutationAdmitted || failure instanceof MobileControlError && failure.extra?.transition)) {
           let savedUnchanged: true | null = mutationAdmitted ? null : true;
           if (mutationAdmitted) {
@@ -563,7 +563,7 @@ export async function changeAgentProvider(projectPath: string, agentId: string, 
           : !saved?.managed || (wakeWitness.delivery !== 'managed_at_wake' && !saved.providerTransition)
             ? { state: 'blocked', code: 'provider_start_unsupported' }
             : { state: 'ready', expectedState: wake.expectedState };
-      } catch (err) { nextWake = { state: 'blocked', code: err instanceof MobileControlError ? err.code : 'next_wake_unverified' }; }
+      } catch (err) { /* telemetry-exempt: verification failure becomes a typed blocked next-wake state returned to the caller */ nextWake = { state: 'blocked', code: err instanceof MobileControlError ? err.code : 'next_wake_unverified' }; }
     }
     return { ...preview, expectedState: undefined as string | undefined, savedProvider: provider, activeProvider: null as string | null,
       status: 'changed' as const, nextStart: preview.savedProvider === provider ? preview.nextStart : 'new_session', state: 'sleeping',

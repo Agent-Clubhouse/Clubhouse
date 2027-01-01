@@ -221,6 +221,7 @@ export async function listSessions(
     try {
       providerSessions = await provider.listSessions(cwd);
     } catch (err) {
+      // telemetry-exempt: logged via logFailure; listing falls back to Clubhouse-recorded sessions
       logFailure('core:agent', 'Failed to list provider sessions', err, { agentId });
     }
   }

@@ -108,6 +108,7 @@ function isOwnAgentsWrite(projectPath: string, entry: CacheEntry): boolean {
     const raw = fs.readFileSync(configPath);
     return hashAgentsFile(raw) === selfWrite.hash;
   } catch {
+    // telemetry-exempt: unreadable or missing agents.json just means not our own write; caller treats it as an external change
     return false;
   }
 }

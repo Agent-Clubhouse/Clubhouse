@@ -39,6 +39,7 @@ export async function projectIdentity(projectPath: string): Promise<string> {
     const stats = await fsp.stat(projectPath, { bigint: true });
     if (stats && stats.ino) return `ino:${stats.dev}:${stats.ino}`;
   } catch {
+    // telemetry-exempt: expected when the directory does not exist yet; falls back to a path identity
     // Fall through — directory may not exist yet (or stat is unavailable).
   }
   return `path:${path.resolve(projectPath)}`;
@@ -84,6 +85,7 @@ async function copyAgentIconForNewId(icon: string, newId: string): Promise<strin
     await fsp.copyFile(path.join(iconsDir, icon), path.join(iconsDir, newIcon));
     return newIcon;
   } catch {
+    // telemetry-exempt: icon copy is best-effort; undefined means the cloned agent uses the default icon
     return undefined;
   }
 }
