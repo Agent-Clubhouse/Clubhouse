@@ -317,6 +317,7 @@ export default tseslint.config(
       'src/renderer/features/remote-mcp/**/*.{ts,tsx}',
       'src/renderer/features/agents/**/*.{ts,tsx}',
       'src/main/chat/**/*.ts',
+      'src/main/ipc/**/*.ts',
       'src/main/orchestrators/*.ts',
       'src/main/orchestrators/adapters/*.ts',
       'src/main/orchestrators/antigravity/**/*.ts',

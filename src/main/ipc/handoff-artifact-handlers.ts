@@ -31,7 +31,7 @@ export function registerHandoffArtifactHandlers(): void {
     const sender = event.sender, frame = event.senderFrame, window = BrowserWindow.fromWebContents(sender);
     if (!window || window.isDestroyed() || sender.isDestroyed() || !frame || frame !== sender.mainFrame) throw new HandoffArtifactError('refused');
     const prior = documents.get(sender);
-    if (prior) { try { prior.document.current(); return prior; } catch { prior.retire(); } }
+    if (prior) { try { prior.document.current(); return prior; } catch { /* telemetry-exempt: a stale document is retired and a fresh one opened */ prior.retire(); } }
     const identity = annexIdentity.getIdentity()?.fingerprint;
     if (!identity) throw new HandoffArtifactError('refused');
     const controller = new AbortController();
@@ -81,7 +81,7 @@ export function registerHandoffArtifactHandlers(): void {
   ipcMain.handle(IPC.PROJECT.SAVE_HANDOFF_ARTIFACT, withHostSender((event, raw: unknown) => result<ArtifactSaveValue>(async () => {
     const { document, window, host } = await human(event as Electron.IpcMainInvokeEvent);
     let input: ReturnType<typeof parseArtifactSaveRequest>;
-    try { input = parseArtifactSaveRequest(raw); } catch { return invalid(); }
+    try { input = parseArtifactSaveRequest(raw); } catch { /* telemetry-exempt: a malformed request is refused as invalid */ return invalid(); }
     if (input.action === 'cancel') { await host.cancelSave(document, input.id); document.current(); return { kind: 'cancellation-requested' }; }
     if (input.action !== 'save' && input.action !== 'decline') return invalid();
     // One answer per offer (#5167): this takes its Needs you request, or refuses while a device's answer is under way.
