@@ -4380,8 +4380,13 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     ws.send.mockClear();
     const before = eventReplay.getLastSeq();
     // Deliberately more granular than the updater, so Annex also guards its own boundary.
-    for (let i = 0; i <= 10_000; i++) publish({ downloadProgress: i / 100 });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      for (let i = 0; i <= 10_000; i++) publish({ downloadProgress: i / 100 });
+      await vi.advanceTimersByTimeAsync(50);
+    } finally {
+      vi.useRealTimers();
+    }
     const progress = frames(ws).filter((f) => f.type === 'app_update:changed');
     expect(progress).toHaveLength(100);
     expect(progress.map((f) => f.payload.downloadProgress)).toEqual(Array.from({ length: 100 }, (_, i) => i + 1));
