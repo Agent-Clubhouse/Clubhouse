@@ -245,5 +245,5 @@ describe('annex direct transport: negotiated TLS protocol', () => {
     const credentials = selfSignedCredentials();
     expect(await negotiate(credentials)).toBe('TLSv1.3');
     expect(await negotiate(credentials, 'TLSv1.2')).toBe('TLSv1.2');
-  }, 30_000);
+  }, 30_000); // generates a 2048-bit RSA cert in pure-JS node-forge, then runs two real loopback TLS handshakes
 });

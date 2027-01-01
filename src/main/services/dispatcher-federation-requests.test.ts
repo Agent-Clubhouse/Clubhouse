@@ -514,7 +514,7 @@ describe('federated request delivery and explicit outcomes (#3347, #3346)', () =
     }
     expect(f.a.file().paused).toEqual({}); expect(f.b.file().paused).toEqual({});
     expect(f.a.deps.recordLimit).not.toHaveBeenCalled(); expect(f.b.deps.recordLimit).not.toHaveBeenCalled();
-  }, 60_000);
+  }, 60_000); // 120 sequential hops, each offering, pumping, reporting and reconciling on both deep-cloned fixture desktops
   it('acknowledges a pause from an older computer without any effect', async () => {
     const f = fixture(); const before = f.a.file();
     for (const reason of ['The cross-machine causal depth limit was reached.', 'The controller link rate limit was reached.', 'The controller link queue is full.', 'An unknown pause']) {
@@ -679,7 +679,7 @@ describe('federated request delivery and explicit outcomes (#3347, #3346)', () =
     await f.a.api.reconcile(); await f.b.api.reconcile();
     expect(f.a.file().paused).toEqual({}); expect(f.b.file().paused).toEqual({});
     expect(f.a.deps.recordLimit).not.toHaveBeenCalled(); expect(f.b.deps.recordLimit).not.toHaveBeenCalled();
-  }, 60_000);
+  }, 60_000); // 200 two-way requests; the fixture deep-clones and freezes every snapshot, so cost grows with the square of the count
   it('recovers a sender crash between the request commit and durable transport queue', async () => {
     const f = fixture();
     vi.mocked(f.a.deps.send).mockRejectedValueOnce(new Error('interrupted before queue'));

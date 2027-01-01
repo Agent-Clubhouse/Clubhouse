@@ -451,7 +451,7 @@ describe('production remote request admission and triage (#3346)', () => {
         expect(federationRequestRouter()!.cause('controller', {})).toEqual({ rootId: `root-${i}`, parentId: `hookless-${i}`, depth: 1 });
       }
     } finally { clock.mockRestore(); }
-  }, 30_000);
+  }, 30_000); // receives 42 federated calls through the real receiver and its on-disk tempdir stores
   it('does not count repeated waiting news attempts against federation bounds during a long terminal turn', async () => {
     stopRequests = startFederatedRequests(); state.running = true; state.runtime = 'pty';
     publishFromHookEvent('controller', { kind: 'pre_tool', rawName: 'UserPromptSubmit' });
@@ -466,7 +466,7 @@ describe('production remote request admission and triage (#3346)', () => {
     expect(federatedRequests()!.list('controller')).toEqual([]); expect(state.send).not.toHaveBeenCalled();
     publishFromHookEvent('controller', { kind: 'stop', rawName: 'Stop' });
     expect(await receiveAgentCall(PEER, call('after-long-terminal'))).toMatchObject({ delivery: { state: 'delivered' } });
-  }, 30_000);
+  }, 30_000); // receives 200 waiting-news deliveries through the real receiver and its on-disk tempdir stores, then one more
   it('keeps terminal causation across stale pre-tool continuations, clearing only on a real new prompt', async () => {
     stopRequests = startFederatedRequests(); state.running = true; state.runtime = 'pty';
     expect(await receiveAgentCall(PEER, { ...call('long-terminal'), context: { rootId: 'long-root', depth: 5 } })).toMatchObject({ delivery: { state: 'delivered' } });

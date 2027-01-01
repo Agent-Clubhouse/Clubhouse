@@ -90,7 +90,7 @@ it('stages a native MCP larger than the skill bundle limit without a remote MCP 
   expect(admission.summary).toMatchObject({ serverKey: 'human-mcp', transport: 'stdio', stageDigest: change.stage.digest });
   expect(await finish(admission)).toMatchObject({ applied: true, result: { complete: true } });
   expect(apply.mock.calls[0][1]).toEqual(value); expect(staging.usage().reservedBytes).toBe(0);
-}, 30_000);
+}, 30_000); // stages, hashes and appends a >26 MiB MCP draft chunk by chunk, then admits and applies it
 it('refuses oversized transfer admission as staging busy without capturing source or treating MCP as invalid', async () => {
   const header = await read(); capture.mockClear();
   await expect(host.begin(target, 'human', { revision: header.data.revision, bytes: MANAGED_PAYLOAD_LIMITS.payloadBytes + 1, digest: 'a'.repeat(64) }, current)).rejects.toThrow('managed_mcps_staging_busy');
