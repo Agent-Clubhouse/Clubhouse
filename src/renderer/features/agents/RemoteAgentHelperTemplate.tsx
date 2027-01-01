@@ -108,7 +108,7 @@ export function AgentHelperTemplateField({ host, target, generation, connected, 
       // A historical lookup cannot replace a newer draft or grant fresh mutation authority.
       if (current(r) && sessions.get(key)?.intent?.admission.operation === outcome.admission.operation && receipt.state === 'settled'
         && (receipt.applied === false || receipt.applied === true && receipt.persistence === 'observed')) {
-        try { await readBack(r); } catch { write(r, s => ({ ...s, view: undefined, fresh: false, error: 'The original outcome is retained; current host state is unavailable.' })); }
+        try { await readBack(r); } catch { /* telemetry-exempt: host read-back unavailable; the retained outcome is shown and nothing is retried. */ write(r, s => ({ ...s, view: undefined, fresh: false, error: 'The original outcome is retained; current host state is unavailable.' })); }
       }
     } catch {
       // telemetry-exempt: unavailable outcome is not evidence of nonapplication.

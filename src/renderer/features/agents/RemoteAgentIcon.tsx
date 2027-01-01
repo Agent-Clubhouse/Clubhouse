@@ -71,6 +71,7 @@ export function AgentIconField({ agent, host, target, generation, connected, dis
       if (live(t)) setMessage(describeReceipt(receipt, 'icon'));
       if (receipt.state === 'settled' && receipt.applied !== null) await read(t);
     } catch (reason) {
+      // telemetry-exempt: a host refusal or unconfirmed outcome is shown to the user; it is not a local fault.
       if (!live(t)) return;
       if (reason instanceof ReviewedOperationError && reason.posted) {
         setError('The host did not confirm the icon change. Check its original outcome; it will not be sent again.');
@@ -96,7 +97,7 @@ export function AgentIconField({ agent, host, target, generation, connected, dis
     if (!file) return;
     setError(undefined); setMessage(undefined);
     if (!file.type.startsWith('image/') || file.size > ICON_SOURCE_MAX_BYTES) { setError('Choose an image file of 20 MB or less.'); return; }
-    try { setCrop(await readFile(file)); } catch { setError('That image could not be read.'); }
+    try { setCrop(await readFile(file)); } catch { /* telemetry-exempt: the chosen file is not a readable image; the user is told and can pick another. */ setError('That image could not be read.'); }
   };
   const confirmCrop = (png: string) => {
     setCrop(undefined);
