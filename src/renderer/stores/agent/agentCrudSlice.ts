@@ -113,7 +113,7 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
       runningIds = [...await window.clubhouse.agent.getRunningStatuses(ids)];
       for (const { projectId } of reads) reconciledProjects.add(projectId);
     } catch {
-      // Non-fatal — status self-corrects on the next poll tick / hook event.
+      // telemetry-exempt: status self-corrects on the next poll tick or hook event
     }
 
     const agents = { ...get().agents };
@@ -357,7 +357,7 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
           });
         }
       } catch {
-        // Non-fatal: status self-corrects on the next poll tick or hook event.
+        // telemetry-exempt: status self-corrects on the next poll tick or hook event
       }
       await Promise.all(added.filter((agent) => agent.icon).map((agent) => get().loadAgentIcon(agent)));
     },

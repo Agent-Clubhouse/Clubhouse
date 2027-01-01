@@ -56,7 +56,7 @@ export const useMcpBindingStore = create<McpBindingStoreState>((set, get) => ({
       const bindings = await window.clubhouse.mcpBinding.getBindings();
       set({ bindings: bindings || [] });
     } catch {
-      // Keep defaults
+      // telemetry-exempt: a failed read keeps the current bindings
     }
   },
 
@@ -113,7 +113,7 @@ export const useMcpBindingStore = create<McpBindingStoreState>((set, get) => ({
     try {
       await window.clubhouse.mcpBinding.registerWebview(widgetId, String(webContentsId));
     } catch {
-      // MCP not enabled — ignore
+      // telemetry-exempt: MCP not enabled: nothing to register
     }
   },
 
@@ -121,7 +121,7 @@ export const useMcpBindingStore = create<McpBindingStoreState>((set, get) => ({
     try {
       await window.clubhouse.mcpBinding.unregisterWebview(widgetId);
     } catch {
-      // MCP not enabled — ignore
+      // telemetry-exempt: MCP not enabled: nothing to unregister
     }
   },
 }));

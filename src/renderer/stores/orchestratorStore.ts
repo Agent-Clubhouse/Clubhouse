@@ -37,7 +37,7 @@ export const useOrchestratorStore = create<OrchestratorState>((set, get) => ({
       });
       if (safe) set(safe);
     } catch {
-      // Keep defaults on error
+      // telemetry-exempt: a failed read keeps the default orchestrator settings
     }
   },
 
@@ -78,6 +78,7 @@ export const useOrchestratorStore = create<OrchestratorState>((set, get) => ({
           const result = await window.clubhouse.agent.checkOrchestrator(undefined, o.id);
           results[o.id] = result;
         } catch {
+          // telemetry-exempt: shown as unavailable (Check failed)
           results[o.id] = { available: false, error: 'Check failed' };
         }
       })

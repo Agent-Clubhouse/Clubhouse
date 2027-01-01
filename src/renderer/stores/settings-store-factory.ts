@@ -75,6 +75,7 @@ export function createSettingsStore<T extends object, U = Partial<T>>(
         const settings = await window.clubhouse.settings.get(definition.key) as T | null;
         values = { ...(getDefaultState() as Record<string, unknown>), ...(settings as Record<string, unknown> | null ?? {}) };
       } catch {
+        // telemetry-exempt: an unreadable setting loads the defaults
         values = getDefaultState() as Record<string, unknown>;
       }
       const safe = applyLoaded(values as Partial<SettingsStoreState<T, U>>);
