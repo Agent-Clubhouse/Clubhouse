@@ -324,7 +324,7 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
     }
   }
 
-  const scheduler = createPollScheduler(checkNow);
+  const scheduler = createPollScheduler(checkNow, now);
 
   /** Starts, restarts or stops the checks to match the entry. */
   function plan(agentId: string, id: string): void {
@@ -332,6 +332,15 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
     const entry = store.get(agentId, id);
     if (connected(entry) && entry.wake.enabled) scheduler.start(key, { idleMs: entry.wake.idleMinutes * 60_000, burstMs: entry.wake.burstSeconds * 1000 });
     else scheduler.stop(key);
+  }
+
+  /** The agent just used the service, so a reply may be close. Calling the tool the checks call says nothing new. */
+  function expectReply(agentId: string, id: string, tool: string): void {
+    const entry = store.get(agentId, id);
+    if (!connected(entry) || !entry.wake.enabled) return;
+    const { check } = entry.wake;
+    if (check.mode === 'tool' && check.tool === tool) return;
+    scheduler.bump(keyOf(agentId, id));
   }
 
   // ── What a person does ───────────────────────────────────────────
@@ -478,7 +487,10 @@ export function createRemoteMcpService(deps: RemoteMcpServiceDeps) {
       const scrub = await scrubberFor(agentId, id);
       // The sign-in it was made with is gone, so its token couldn't be taken out of the answer.
       if (connection.closed.signal.aborted) throw new RemoteMcpError('cancelled');
-      if ('result' in outcome) return toolResult(outcome.result, scrub);
+      if ('result' in outcome) {
+        expectReply(agentId, id, found.tool.name);
+        return toolResult(outcome.result, scrub);
+      }
       return errorResult(`The service refused the call: ${scrub(outcome.error.message).slice(0, 1000)}`);
     } catch (err) {
       // telemetry-exempt: the agent gets the reason, and the bridge records the failed call

@@ -31,6 +31,7 @@ This is off until you turn it on for a server. While the app is open, Clubhouse 
 
 - **Check every** (1–60 minutes) is the pace when it's quiet.
 - **After new activity, check every** (15–60 seconds) is the pace right after something new. Each quiet check waits half as long again, until it is back at the usual pace.
+- When the agent finishes a call to one of the server's tools, a reply may be close, so the checks move to that quicker pace and ease off in the same way. Calling the tool that the checks use doesn't do this. A wait the service asked for is still kept.
 - Checks pause while the computer sleeps. After it wakes there is one catch-up check.
 - The first check only remembers where things stand. It wakes nobody.
 - If the agent is waiting for an answer from you, or a helper is waiting for one from it, the news is held until a later check.
