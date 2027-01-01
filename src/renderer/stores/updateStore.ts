@@ -88,7 +88,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
         status: status || DEFAULT_STATUS,
       });
     } catch {
-      // Keep defaults on error
+      // telemetry-exempt: a failed read keeps the default update settings
     }
   },
 
@@ -140,6 +140,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
       const status = await window.clubhouse.app.checkForUpdates();
       set({ status, dismissed: false });
     } catch (err) {
+      // telemetry-exempt: the IPC call itself failing is shown as the update error state
       // Main records its own failures; this is the IPC call itself failing.
       set((s) => ({
         status: { ...s.status, state: 'error', error: err instanceof Error ? err.message : String(err) },
@@ -156,7 +157,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
         set((s) => ({ settings: { ...s.settings, lastCheck: saved.lastCheck, lastCheckError: saved.lastCheckError ?? null } }));
       }
     } catch {
-      // Keep what is shown
+      // telemetry-exempt: a failed read keeps what is shown
     }
   },
 
@@ -185,7 +186,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
 
       set({ whatsNew: pending, showWhatsNew: true });
     } catch {
-      // Non-critical
+      // telemetry-exempt: What's New is non-critical; it is just not shown
     }
   },
 
@@ -197,7 +198,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
       set((s) => ({ settings: { ...s.settings, lastSeenVersion: currentVersion } }));
       await window.clubhouse.app.saveUpdateSettings({ lastSeenVersion: currentVersion });
     } catch {
-      // Non-critical
+      // telemetry-exempt: non-critical; What's New may show again next launch
     }
   },
 
@@ -210,6 +211,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
         versionHistoryLoading: false,
       });
     } catch (err) {
+      // telemetry-exempt: shown to the user as versionHistoryError
       set({
         versionHistoryLoading: false,
         versionHistoryError: err instanceof Error ? err.message : String(err),

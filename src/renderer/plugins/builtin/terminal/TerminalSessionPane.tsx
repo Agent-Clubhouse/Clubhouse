@@ -78,7 +78,7 @@ export function useShellSession() {
       await run();
       setGeneration((previous) => previous + 1);
       setStatus('running');
-    } catch (error) {
+    } catch (error) { // telemetry-exempt: passed to the caller through onError.
       onError(error);
       setStatus('exited');
     }
@@ -101,7 +101,7 @@ export function useShellSession() {
     try {
       await kill();
       await startAgain();
-    } catch (error) {
+    } catch (error) { // telemetry-exempt: passed to the caller through onError.
       onError(error);
     }
   }, []);

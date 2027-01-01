@@ -30,7 +30,7 @@ export const useHeadlessStore = create<HeadlessState>((set, get) => ({
       });
       if (safe) set(safe);
     } catch {
-      // Keep default
+      // telemetry-exempt: a failed read keeps the default spawn mode
     }
   },
 

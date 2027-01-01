@@ -19,17 +19,18 @@ export function cleanupRemovedOnboardingState(storage?: Pick<Storage, 'getItem' 
     if (target.getItem(REMOVED_ONBOARDING_STORAGE_KEY) === null) return false;
     target.removeItem(REMOVED_ONBOARDING_STORAGE_KEY);
   } catch (err) {
+    // telemetry-exempt: best-effort cleanup of a removed feature key; the failure is logged and the dead key stays
     try {
       rendererLog('core:startup', 'warn', 'Could not delete saved onboarding state', {
         meta: { key: REMOVED_ONBOARDING_STORAGE_KEY, error: err instanceof Error ? err.message : String(err) },
       });
-    } catch { /* logging must not make startup throw */ }
+    } catch { /* telemetry-exempt: logging must not make startup throw */ }
     return false;
   }
   try {
     rendererLog('core:startup', 'info', 'Deleted saved onboarding state (the onboarding modal was removed)', {
       meta: { key: REMOVED_ONBOARDING_STORAGE_KEY },
     });
-  } catch { /* logging must not make startup throw */ }
+  } catch { /* telemetry-exempt: logging must not make startup throw */ }
   return true;
 }

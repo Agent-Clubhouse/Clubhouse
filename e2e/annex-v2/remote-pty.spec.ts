@@ -239,7 +239,8 @@ test.describe('satellite', () => {
       },
       [shellId, SHELL_CWD] as [string, string],
     );
-    await window.waitForTimeout(500);
+    // No settle needed: spawnShell's IPC resolves only after main has registered the
+    // shell session (pty-manager spawnShell sets it before returning), as the buffer test relies on.
 
     const ws = connectMtlsWs('127.0.0.1', satPort, identity);
     try {
@@ -278,7 +279,8 @@ test.describe('satellite', () => {
       },
       [shellId, SHELL_CWD] as [string, string],
     );
-    await window.waitForTimeout(500);
+    // No settle needed: spawnShell's IPC resolves only after main has registered the
+    // shell session (pty-manager spawnShell sets it before returning), as the buffer test relies on.
 
     const ws = connectMtlsWs('127.0.0.1', satPort, identity);
     try {

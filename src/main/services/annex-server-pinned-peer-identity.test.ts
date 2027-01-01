@@ -1247,7 +1247,7 @@ describe('annex-server', () => {
       // Refused entries stay, so Settings can show them as needing pairing again.
       expect(peers.size).toBe(6);
       expect(annexPeers.removePeer).not.toHaveBeenCalled();
-    }, 30_000);
+    }, 30_000); // generates eight 2048-bit RSA client certs, then runs nine real mTLS REST calls and nine WebSocket upgrades on loopback
 
     it('reads a direct call disposition over pinned HTTPS without dispatching a mutation', async () => {
       await startServer();

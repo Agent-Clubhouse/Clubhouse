@@ -23,6 +23,7 @@ function loadFromStorage(projectId: string): CompletedQuickAgent[] {
     const raw = localStorage.getItem(storageKey(projectId));
     return raw ? JSON.parse(raw) : [];
   } catch {
+    // telemetry-exempt: a missing or corrupt stored list starts empty
     return [];
   }
 }
@@ -32,6 +33,7 @@ function saveToStorage(projectId: string, records: CompletedQuickAgent[]): void 
     const capped = records.length > MAX_FINISHED_QUICK_AGENTS ? records.slice(0, MAX_FINISHED_QUICK_AGENTS) : records;
     localStorage.setItem(storageKey(projectId), JSON.stringify(capped));
   } catch (err) {
+    // telemetry-exempt: best-effort localStorage copy (quota); logged
     console.warn('[store:quick-agent] Failed to persist completed agents to localStorage (quota?):', err instanceof Error ? err.message : err);
   }
 }
@@ -45,7 +47,7 @@ function loadAllFromStorage(): FinishedQuickAgents {
       if (key?.startsWith(STORAGE_PREFIX)) out[key.slice(STORAGE_PREFIX.length)] = loadFromStorage(key.slice(STORAGE_PREFIX.length));
     }
   } catch {
-    // No enumerable localStorage: nothing to hand over.
+    // telemetry-exempt: no enumerable localStorage: nothing to hand over
   }
   return sanitizeFinishedQuickAgents(out);
 }

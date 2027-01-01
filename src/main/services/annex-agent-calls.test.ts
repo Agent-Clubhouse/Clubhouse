@@ -3717,7 +3717,7 @@ describe('held messages: pinned receiver queue and source recovery', () => {
         expect.soft(JSON.stringify(createAnnexDeliveryStore().get())).not.toContain('PRIVATE_OFFLINE_HELD_MESSAGE');
         expect.soft(notices).not.toEqual([]);
       } finally { stop(); vi.useRealTimers(); }
-    }, 30_000);
+    }, 30_000); // advances 24 h of fake timers through the offline-retry loop (>100 transport checks) with durable delivery-store saves
 
     it('allows the owner to cancel retained work after its sender message grant is withdrawn', async () => {
       await send('withdrawn'); const item = waitingFor(OTHER)[0];

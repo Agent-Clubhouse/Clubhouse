@@ -29,7 +29,7 @@ import { rendererLog } from './plugins/renderer-logger';
 import { useToastStore } from './stores/toastStore';
 import { processResumeQueue } from './services/resume-queue';
 import type { RestartSessionState } from '../shared/types';
-import { markRendererReady } from './telemetry';
+import { markRendererReady, tel } from './telemetry';
 import { startWelcomeTourIfDue } from './features/welcome-tour/welcomeTourStore';
 
 // ─── Settings Loading ───────────────────────────────────────────────────────
@@ -42,6 +42,7 @@ async function loadProjectsOrSayWhy(): Promise<void> {
   try {
     await useProjectStore.getState().loadProjects();
   } catch (err) {
+    tel.exception(err, { handled: true });
     rendererLog('core:project-store', 'error', 'Could not load the project list', {
       meta: { error: err instanceof Error ? err.message : String(err) },
     });
@@ -164,6 +165,7 @@ export async function initApp(): Promise<() => void> {
   try {
     await initializePluginSystem(useThemeStore.getState().finishManifestStartup);
   } catch (err) {
+    tel.exception(err, { handled: true });
     rendererLog('core:plugins', 'error', 'Failed to initialize plugin system', {
       meta: { error: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : undefined },
     });

@@ -131,7 +131,7 @@ export const SAME_RESET_TOLERANCE_MS = 5 * MINUTE_MS;
  */
 export const PROJECTION_JITTER_PERCENT = 2;
 /** Readings this close to a run's first one count toward where it started. */
-const PROJECTION_START_MS = 5 * MINUTE_MS;
+export const PROJECTION_START_MS = 5 * MINUTE_MS;
 
 export type QuotaProjection = {
   lookback: '2h' | '24h';

@@ -2,8 +2,12 @@ import { execFileSync } from 'child_process';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HTML_PREVIEW_COMPANION_LIMITS as LIMIT, openHtmlPreviewCompanions } from './html-preview-companion';
+vi.mock('fs/promises', async (original) => {
+  const actual = await original<typeof import('fs/promises')>();
+  return { ...actual, open: vi.fn(actual.open) };
+});
 
 const base = 'http://owned.html-preview.invalid/';
 const source = '<p>Saved report</p>';
@@ -161,6 +165,125 @@ it('rejects a new directory at the authorized root after opening the view', asyn
   await fs.mkdir(root);
   await fs.writeFile(path.join(root, 'data.json'), 'replacement');
   expect((await assets.resource(base, base + 'data.json', 'GET', null)).status).toBe(403);
+});
+
+describe('changes while a file is being read', () => {
+  const LONG_AGO = new Date('2000-01-01T00:00:00Z');
+  let outside: string;
+
+  beforeEach(async () => {
+    outside = path.join(scratch, 'outside');
+    await fs.mkdir(path.join(root, 'sub'));
+    await fs.mkdir(outside);
+    await fs.writeFile(path.join(root, 'sub', 'data.json'), 'ordinary');
+    await fs.writeFile(path.join(outside, 'data.json'), 'PRIVATE_');
+    // Any change from here on visibly moves these times, however coarse the clock.
+    for (const entry of [path.join(root, 'sub', 'data.json'), path.join(root, 'sub'), root, scratch]) await fs.utimes(entry, LONG_AGO, LONG_AGO);
+  });
+
+  /** Runs `change` after every path was checked, just before (or just after) the file is opened. */
+  function duringOpen(change: () => Promise<unknown>, when: 'before' | 'after' = 'before') {
+    const actual = vi.mocked(fs.open).getMockImplementation()!;
+    vi.mocked(fs.open).mockImplementationOnce(async (...args: Parameters<typeof fs.open>) => {
+      if (when === 'before') await change();
+      const handle = await actual(...args);
+      if (when === 'after') await change();
+      return handle;
+    });
+  }
+  const read = (assets: Awaited<ReturnType<typeof open>>) => assets.resource(base, base + 'sub/data.json', 'GET', null);
+
+  async function movedAwayAndBack(directory: string) {
+    const ctime = async () => (await fs.lstat(directory, { bigint: true })).ctimeNs;
+    const before = await ctime();
+    do {
+      await fs.rename(directory, directory + '-away');
+      await fs.rename(directory + '-away', directory);
+    } while (await ctime() === before);
+  }
+
+  it('serves a file while unrelated entries come and go in a folder above the preview', async () => {
+    const churn = async () => {
+      await fs.mkdir(path.join(scratch, 'another-program'));
+      await fs.writeFile(path.join(scratch, 'another-file'), '');
+      await fs.rm(path.join(scratch, 'another-file'));
+    };
+    duringOpen(churn);
+    const assets = await open();
+    await fs.rmdir(path.join(scratch, 'another-program'));
+    await fs.utimes(scratch, LONG_AGO, LONG_AGO);
+    duringOpen(churn);
+    const response = await read(assets);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('ordinary');
+  });
+
+  it.each<[string, () => Promise<unknown>]>([
+    ['an entry added to the preview folder', () => fs.writeFile(path.join(root, 'added.json'), '')],
+    ['an entry added beside the file', () => fs.writeFile(path.join(root, 'sub', 'added.json'), '')],
+    ['the file edited', () => fs.writeFile(path.join(root, 'sub', 'data.json'), 'PRIVATE_')],
+    ['the file replaced', async () => {
+      await fs.writeFile(path.join(outside, 'new.json'), 'PRIVATE_');
+      await fs.rename(path.join(outside, 'new.json'), path.join(root, 'sub', 'data.json'));
+    }],
+    ['the file hard-linked', () => fs.link(path.join(root, 'sub', 'data.json'), path.join(outside, 'link.json'))],
+  ])('refuses %s', async (_case, change) => {
+    const assets = await open();
+    duringOpen(change);
+    const response = await read(assets);
+    expect(response.status).toBe(403);
+    expect(await response.text()).toBe('');
+  });
+
+  // Windows doesn't rename a folder that holds an open file, and links need extra rights there.
+  describe.skipIf(process.platform === 'win32')('a folder on the path swapped', () => {
+    afterEach(() => fs.rm(scratch + '-away', { recursive: true, force: true }));
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['the folder holding the file, for a link elsewhere', async () => {
+        await fs.rename(path.join(root, 'sub'), path.join(root, 'sub-away'));
+        await fs.symlink(outside, path.join(root, 'sub'));
+      }],
+      ['the preview folder, for another', async () => {
+        await fs.rename(root, root + '-away');
+        await fs.mkdir(root);
+        await fs.rename(path.join(root + '-away', 'sub'), path.join(root, 'sub'));
+      }],
+      ['the preview folder, for a link to itself', async () => {
+        await fs.rename(root, root + '-away');
+        await fs.symlink(root + '-away', root);
+      }],
+      ['a folder above the preview, for another holding the same preview folder', async () => {
+        await fs.rename(scratch, scratch + '-away');
+        await fs.mkdir(scratch);
+        await fs.rename(path.join(scratch + '-away', 'report'), root);
+      }],
+      ['a folder above the preview, for a link to itself', async () => {
+        await fs.rename(scratch, scratch + '-away');
+        await fs.symlink(scratch + '-away', scratch);
+      }],
+      ['the folder holding the file, away and back', () => movedAwayAndBack(path.join(root, 'sub'))],
+      ['a folder above the preview, away and back', () => movedAwayAndBack(scratch)],
+    ])('refuses %s', async (_case, swap) => {
+      const assets = await open();
+      for (const when of ['before', 'after'] as const) {
+        duringOpen(swap, when);
+        const response = await read(assets);
+        expect(response.status).not.toBe(200);
+        expect(await response.text()).toBe('');
+        if (!_case.endsWith('away and back')) break;
+      }
+    });
+
+    it('refuses to open a view whose parent folder is replaced meanwhile', async () => {
+      duringOpen(async () => {
+        await fs.rename(scratch, scratch + '-away');
+        await fs.mkdir(scratch);
+        await fs.rename(path.join(scratch + '-away', 'report'), root);
+      });
+      expect(await openHtmlPreviewCompanions(html, source)).toBeUndefined();
+    });
+  });
 });
 
 describe('ranges and budgets', () => {

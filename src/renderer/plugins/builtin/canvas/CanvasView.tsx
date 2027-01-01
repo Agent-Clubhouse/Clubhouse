@@ -177,8 +177,10 @@ const CardContents = memo(function CardContents({
   viewIdRef.current = view.id;
 
   const contentRef = useRef<HTMLDivElement>(null);
+  // Anchors have no content area, so they read the zoom from their titlebar.
+  const anchorTitlebarRef = useRef<HTMLDivElement>(null);
   const getZoom = useCallback(() => {
-    let element: HTMLElement | null = contentRef.current;
+    let element: HTMLElement | null = contentRef.current ?? anchorTitlebarRef.current;
     let rawValue = element ? getComputedStyle(element).getPropertyValue('--canvas-zoom') : '';
     while (!rawValue && element) {
       rawValue = element.style.getPropertyValue('--canvas-zoom');
@@ -521,6 +523,7 @@ const CardContents = memo(function CardContents({
       >
         {/* Anchor icon — always visible, acts as drag handle */}
         <div
+          ref={anchorTitlebarRef}
           className="w-[50px] h-[50px] flex items-center justify-center flex-shrink-0 cursor-grab active:cursor-grabbing"
           onMouseDown={handleDragStart}
           data-testid="canvas-view-titlebar"

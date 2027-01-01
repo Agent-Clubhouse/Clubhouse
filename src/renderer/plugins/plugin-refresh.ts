@@ -79,7 +79,7 @@ export async function refreshCommunityPlugins(opts?: {
       && existing.manifest.kind !== 'pack' && activeContextKeys(id).length > 0) {
       try {
         await hotReloadPlugin(id, undefined, { restoreActiveOnly: true });
-      } catch (err) {
+      } catch (err) { // telemetry-exempt: the plugin is marked errored with the reload failure, shown to the user.
         const message = err instanceof Error ? err.message : String(err);
         rendererLog('core:plugins', 'error', `Failed to reload plugin "${id}"`, {
           meta: { pluginId: id, error: message },

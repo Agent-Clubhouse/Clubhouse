@@ -334,7 +334,7 @@ export function FileViewerCanvasWidget({ widgetId, api, metadata, onUpdateMetada
       } else {
         await api.project.writeFile(filePath, content);
       }
-    } catch (err) {
+    } catch (err) { // telemetry-exempt: the save failure is shown to the user with api.ui.showError.
       api.ui.showError(`Failed to save: ${err}`);
       return;
     }

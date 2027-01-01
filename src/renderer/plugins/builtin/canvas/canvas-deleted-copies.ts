@@ -45,7 +45,7 @@ export async function pruneDeletedCanvasCopies(storage: ScopedStorage, keep = MA
   if (keys.length <= keep) return;
   const dated = await Promise.all(keys.map(async (key) => {
     let value: Partial<DeletedCanvasCopy> | undefined;
-    try { value = await storage.read(key) as Partial<DeletedCanvasCopy> | undefined; } catch { value = undefined; }
+    try { value = await storage.read(key) as Partial<DeletedCanvasCopy> | undefined; } catch { /* telemetry-exempt: an unreadable copy sorts oldest and is pruned first. */ value = undefined; }
     // An unreadable copy sorts oldest, so it goes first.
     return { key, deletedAt: typeof value?.deletedAt === 'number' ? value.deletedAt : -Infinity };
   }));
