@@ -120,6 +120,10 @@ export function probe(file: string) { try { fs.unlinkSync(file); } catch {} }`],
     'src/main/services/remote-mcp/__state_write_probe.ts',
     'src/main/services/scribe/__state_write_probe.ts',
     'src/main/services/voice/nested/__state_write_probe.ts',
+    'src/main/services/__state_write_probe.ts',
+    'src/main/services/dispatcher/__state_write_probe.ts',
+    'src/main/services/dispatcher/nested/__state_write_probe.ts',
+    'src/main/util/__state_write_probe.ts',
   ])('enforces at error severity in promoted tree file %s', async file => {
     expect(await lint(probe(''), file)).toEqual([[ruleId, 2], [telemetryRuleId, 2]]);
     expect(await lint(probe(exempt), file)).toEqual([[ruleId, 2]]);
@@ -132,11 +136,10 @@ export function probe(file: string) { try { fs.unlinkSync(file); } catch {} }`],
   });
 
   it.each([
-    ['src/main/services/__state_write_probe.ts', 2],
     ['src/main/services/dispatcher/dispatcher-service.ts', 2],
-    ['src/main/services/dispatcher/__state_write_probe.ts', 2],
-    ['src/main/services/dispatcher/nested/__state_write_probe.ts', 2],
-  ])('is not enabled in %s, where the telemetry severity is unchanged', async (file, severity) => {
+    ['src/main/util/state-file-backup.ts', 2],
+    ['src/main/services/helper-granted-level.ts', 2],
+  ])('is not enabled in explicitly ignored file %s, tracked for cleanup, where the telemetry severity is unchanged', async (file, severity) => {
     expect(await lint(probe(''), file)).toEqual([[telemetryRuleId, severity]]);
     expect(await lint(probe(exempt), file)).toEqual([]);
   });
