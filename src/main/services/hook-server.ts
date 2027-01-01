@@ -285,6 +285,7 @@ function handlePermissionRequest(
         meta: { agentId, requestId, toolName, decision: permissionDecision, queueResult: result, elapsedMs },
       });
     } catch (err) {
+      // telemetry-exempt: logged as an error; the orchestrator's request already ended
       appLog('core:hook-server', 'error', 'Failed to write permission response', {
         meta: {
           agentId,
@@ -325,7 +326,7 @@ function handlePermissionRequest(
     annexEventBus.emitHookEvent(agentId, resolvedEvent as any);
   }).catch((err) => {
     logFailure('core:hook-server', 'Permission decision promise rejected', err, { agentId, requestId, toolName }, 'error');
-    try { if (!res.writableEnded) res.end(); } catch { /* response already closed */ }
+    try { if (!res.writableEnded) res.end(); } catch { /* telemetry-exempt: the response is already closed; the rejection is logged above */ }
   });
 }
 
@@ -463,6 +464,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       return; // Don't respond yet — the promise will handle it
     }
   } catch (err) {
+    // telemetry-exempt: logged as an error and answered with a 200 so the hook does not block the CLI
     logFailure('core:hook-server', 'Failed to parse hook event', err, { agentId, eventHint, bodyBytes }, 'error');
   }
 

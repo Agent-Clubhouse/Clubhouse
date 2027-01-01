@@ -349,6 +349,15 @@ export default tseslint.config(
       'src/main/services/remote-mcp/**/*.ts',
       'src/main/services/scribe/**/*.ts',
       'src/main/services/voice/**/*.ts',
+      // Root service files by domain prefix (single `*`: not subfolders such as clubhouse-mcp/).
+      'src/main/services/auto-*.ts',
+      'src/main/services/clubhouse-*.ts',
+      'src/main/services/hook-*.ts',
+      'src/main/services/marketplace-*.ts',
+      'src/main/services/pty-*.ts',
+      'src/main/services/restart-*.ts',
+      'src/main/services/search-*.ts',
+      'src/main/services/settings-*.ts',
       // Root service files by domain prefix (single `*`: not subfolders such as group-project-notice-ledger/).
       'src/main/services/git-*.ts',
       'src/main/services/group-project-*.ts',

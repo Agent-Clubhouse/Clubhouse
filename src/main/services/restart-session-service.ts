@@ -59,6 +59,7 @@ export async function captureSessionState(
     try {
       config = await getDurableConfig(reg.projectPath, agentId);
     } catch {
+      // telemetry-exempt: a missing durable config resumes from the registered project path
       config = null;
     }
     const worktreePath = meta?.worktreePath || config?.worktreePath;
@@ -99,6 +100,7 @@ export async function captureSessionState(
           // Nothing on disk for this directory while it was running: it never started one
           else sessionStarted = false;
         } catch (err) {
+          // telemetry-exempt: logged; resume falls back to the most recent session
           appLog('update:session-resume', 'warn', 'Session lookup failed; will resume the most recent session', {
             meta: { agentId, cwd, error: err instanceof Error ? err.message : String(err) },
           });
@@ -184,6 +186,7 @@ export async function loadPendingResume(): Promise<RestartSessionState | null> {
   try {
     raw = await fsp.readFile(statePath, 'utf-8');
   } catch {
+    // telemetry-exempt: no saved restart state means nothing to resume
     return null;
   }
 
@@ -191,6 +194,7 @@ export async function loadPendingResume(): Promise<RestartSessionState | null> {
   try {
     state = JSON.parse(raw);
   } catch {
+    // telemetry-exempt: logged; corrupt restart state is deleted and nothing is resumed
     appLog('update:session-resume', 'warn', 'Corrupt restart-session-state.json, deleting');
     await silentUnlink(statePath);
     return null;
@@ -252,6 +256,7 @@ async function silentUnlink(filePath: string): Promise<void> {
   try {
     await fsp.unlink(filePath);
   } catch {
+    // telemetry-exempt: the file may not exist
     // File didn't exist — fine
   }
 }
