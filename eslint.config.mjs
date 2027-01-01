@@ -331,6 +331,7 @@ export default tseslint.config(
       'src/main/services/agent-runtime/**/*.ts',
       'src/main/services/asset-catalog/**/*.ts',
       'src/main/services/canvas-layout/**/*.ts',
+      'src/main/services/clubhouse-mcp/**/*.ts',
       'src/main/services/dispatcher/**/*.ts',
       'src/main/services/framebriar/**/*.ts',
       'src/main/services/group-project-notice-ledger/**/*.ts',

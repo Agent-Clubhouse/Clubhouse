@@ -310,6 +310,7 @@ function recordForGroupChat(req: DispatcherDeliveryRequest): void {
 async function deliver(inboxId: string, req: DispatcherDeliveryRequest, heldForRestart = false, releaseAdmission: () => void = () => {}, wasHeld = false): Promise<DispatcherDelivery> {
   if (heldForRestart || wasHeld) {
     try { releaseAdmission(); }
+    // telemetry-exempt: a revoked restart admission is an expected refusal, returned as an undelivered result
     catch (error) { return { delivered: false, text: errorText(error) }; }
   }
   if (req.admission && !req.admission()) return { delivered: false, text: 'The controller connection was revoked before delivery.' };
@@ -439,6 +440,7 @@ async function deliver(inboxId: string, req: DispatcherDeliveryRequest, heldForR
         stillAllowed?.();
         return true;
       } catch {
+        // telemetry-exempt: a failed admission fence is an expected refusal; wakeController reports it as not admitted
         return false;
       }
     }
