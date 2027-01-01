@@ -14,6 +14,7 @@ import type { FitAddon } from '@xterm/addon-fit';
 import { useThemeStore } from '../../stores/themeStore';
 import { useZoneTheme } from '../../themes/use-zone-theme';
 import { rendererLog } from '../../plugins/renderer-logger';
+import { terminalContrastRatio } from './terminal-contrast';
 
 /** Font of a new terminal; the experimental mono font is applied over it. */
 export const DEFAULT_TERMINAL_FONT_FAMILY = '"SF Mono", "Cascadia Code", "Fira Code", Menlo, monospace';
@@ -101,6 +102,8 @@ export interface XtermHost {
   fitAddonRef: RefObject<FitAddon | null>;
   initialFontFamilyRef: RefObject<string>;
   theme: NonNullable<ITerminalOptions['theme']>;
+  /** Raised on light themes so white text reads: see `terminalContrastRatio`. */
+  minimumContrastRatio: number;
   /** Set only while the experimental mono font applies. */
   monoFont: string | undefined;
   /** Increments when an asynchronously loaded terminal finishes attaching. */
@@ -132,6 +135,8 @@ export function useXtermHost(
     () => hasGradientBg && !zoneThemeId ? { ...terminalColors, background: clearBackground(terminalColors.background) } : terminalColors,
     [terminalColors, hasGradientBg, zoneThemeId],
   );
+  const globalThemeType = useThemeStore((s) => s.theme.type);
+  const minimumContrastRatio = terminalContrastRatio(zoneTheme?.type ?? globalThemeType);
   const monoFont = useThemeStore(
     (s) => s.experimentalGradients ? (s.theme.fonts?.mono ?? s.theme.fontOverride) : undefined,
   );
@@ -139,6 +144,8 @@ export function useXtermHost(
   // Refs keep async first-mount attachment aligned with the latest render values.
   const themeRef = useRef(theme);
   themeRef.current = theme;
+  const minimumContrastRatioRef = useRef(minimumContrastRatio);
+  minimumContrastRatioRef.current = minimumContrastRatio;
   const terminalOptionsRef = useRef(terminalOptions);
   terminalOptionsRef.current = terminalOptions;
   const onAttachRef = useRef(onAttach);
@@ -156,6 +163,7 @@ export function useXtermHost(
 
       const created = new mods.Terminal({
         theme: themeRef.current,
+        minimumContrastRatio: minimumContrastRatioRef.current,
         fontFamily: DEFAULT_TERMINAL_FONT_FAMILY,
         fontSize: 13,
         lineHeight: 1.3,
@@ -206,7 +214,7 @@ export function useXtermHost(
     };
   }, identity);
 
-  return { containerRef, xtermHostRef, terminalRef, fitAddonRef, initialFontFamilyRef, theme, monoFont, hostVersion };
+  return { containerRef, xtermHostRef, terminalRef, fitAddonRef, initialFontFamilyRef, theme, minimumContrastRatio, monoFont, hostVersion };
 }
 
 export interface XtermAppearanceOptions {
@@ -218,7 +226,7 @@ export interface XtermAppearanceOptions {
 
 /** Applies theme and font changes to the live terminal without recreating it. */
 export function useXtermAppearance(
-  { terminalRef, initialFontFamilyRef, theme, monoFont, hostVersion }: XtermHost,
+  { terminalRef, initialFontFamilyRef, theme, minimumContrastRatio, monoFont, hostVersion }: XtermHost,
   { onApplied, reapplyFontKey }: XtermAppearanceOptions = {},
 ): void {
   const themedTerminalRef = useRef<Terminal | null>(null);
@@ -227,8 +235,9 @@ export function useXtermAppearance(
     const term = terminalRef.current;
     if (!term) return;
     term.options.theme = theme;
+    term.options.minimumContrastRatio = minimumContrastRatio;
     onApplied?.(term);
-  }, [theme, hostVersion]);
+  }, [theme, minimumContrastRatio, hostVersion]);
 
   useEffect(() => {
     const term = terminalRef.current;

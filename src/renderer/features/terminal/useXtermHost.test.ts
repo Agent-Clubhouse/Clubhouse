@@ -98,6 +98,7 @@ describe('useXtermHost', () => {
     const term = terminals()[0];
     expect(term.initialOptions).toEqual({
       theme: COLORS,
+      minimumContrastRatio: 1,
       fontFamily: DEFAULT_TERMINAL_FONT_FAMILY,
       fontSize: 13,
       lineHeight: 1.3,
@@ -329,6 +330,27 @@ describe('useXtermHost', () => {
     } finally {
       act(() => { useThemeStore.setState({ paired: previousPaired }); });
     }
+  });
+
+  it('Given a light theme, when the theme or zone changes, then the live terminal follows its type (#6843)', () => {
+    setTheme({ type: 'light' });
+    const { rerender } = render(createElement(View));
+    const term = terminals()[0];
+    expect(term.initialOptions.minimumContrastRatio).toBe(3);
+
+    act(() => { setTheme({ type: 'dark' }); });
+    expect(term.options.minimumContrastRatio).toBe(1);
+
+    // A zone's own theme type wins over the app's, in both directions.
+    rerender(createElement(View, { zoneThemeId: 'catppuccin-latte' }));
+    expect(term.options.minimumContrastRatio).toBe(3);
+    act(() => { setTheme({ type: 'light' }); });
+    rerender(createElement(View, { zoneThemeId: 'dracula' }));
+    expect(term.options.minimumContrastRatio).toBe(1);
+    rerender(createElement(View));
+    expect(term.options.minimumContrastRatio).toBe(3);
+
+    expect(terminals()).toEqual([term]);
   });
 
   describe('lazy xterm loading', () => {
