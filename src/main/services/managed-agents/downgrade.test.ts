@@ -211,7 +211,7 @@ describe('moving between an older and a newer build (D100)', () => {
     expect(copies.every((p) => !p.builtin)).toBe(true);
     expect(agents.get('later')!.managed!.blocks[1]).toBe(copies.find((p) => p.name === 'Older only 2')!.id);
     expect(agents.get('dev')!.managed!.blocks[2]).toBe(copy.id);
-  }, 60_000);
+  }, 60_000); // four build starts, each installing every built-in into a real on-disk catalog
 
   it('reuses the earlier copy for an agent made on the older build when the copy still has the built-in\'s text', async () => {
     agent('dev', { version: 1, blocks: [BUILTIN_BLOCK_IDS.identity, OLDER_ONLY], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] });
@@ -226,5 +226,5 @@ describe('moving between an older and a newer build (D100)', () => {
     expect(await build.deliver('later')).toEqual(before);
     const blocks = await build.user(() => build.service.listParts('block'));
     expect(blocks.filter((p) => p.name.startsWith('Older only')).map((p) => p.id)).toEqual([copy]);
-  }, 60_000);
+  }, 60_000); // four build starts, each installing every built-in into a real on-disk catalog
 });

@@ -172,7 +172,7 @@ describe('headless-manager with a fake CLI (#2813)', () => {
     await expect.poll(() => exits().length, { timeout: 15_000 }).toBe(1);
     expect(appEvents.filter((event) => event.type === 'turn.ended')).toMatchObject([{ outcome: 'completed' }]);
     expect(logLines('Process error')).toEqual([]);
-  }, 60_000);
+  }, 60_000); // real fake agy CLI and descendant on Windows; the polls alone allow 15s, 15s, 20s and 15s
 
   it.runIf(process.platform === 'win32')('Windows never silently succeeds with an unlinked grandchild after its intermediary exits', async () => {
     stopStaleSweep();
@@ -185,7 +185,7 @@ describe('headless-manager with a fake CLI (#2813)', () => {
       expect(appEvents.filter((event) => event.type === 'turn.ended')).toMatchObject([{ outcome: 'failed' }]);
       expect(logLines('Process error')).toMatchObject([{ error: BACKGROUND_TREE_CLEANUP_ERROR }]);
     }
-  }, 60_000);
+  }, 60_000); // real fake agy CLI and grandchild on Windows; the polls alone allow 15s and 20s
 
   it('a normal exit reports at once, with the summary', async () => {
     await start('exit');
