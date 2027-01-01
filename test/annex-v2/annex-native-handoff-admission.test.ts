@@ -213,7 +213,7 @@ it('does not complete a reconnect against an unchanged old accepted link', async
     expect(await pair.request(fresh)).toMatchObject({ status: 'fulfilled', value: { status: 200 } });
     expect(pair.host.store.get(fresh.id)).toEqual(fresh);
   } finally { releaseDial?.(); await pair.cleanup(); }
-}, 30_000);
+}, 30_000); // nativePair boots two isolated desktops with real identities, a real TLS server and a reverse control link, then a held real reconnect dial and a fresh offer round trip
 
 it('admits a current native reverse offer through the real held history queue without receiver outbound readiness', async () => {
   const pair = await nativePair();
@@ -227,7 +227,7 @@ it('admits a current native reverse offer through the real held history queue wi
     expect(pair.host.store.get(record.id)).toEqual(record);
     expect(pair.host.store.get(held.unrelated.id)).toEqual(held.unrelated);
   } finally { await pair.cleanup(); }
-}, 30_000);
+}, 30_000); // nativePair boots two isolated desktops with real identities, a real TLS server and a reverse control link, then an offer held in the real history queue and released
 
 it('refuses an original native request retired before actual queue admission even when a new link serves unrelated work', async () => {
   const pair = await nativePair();
@@ -254,7 +254,7 @@ it('refuses an original native request retired before actual queue admission eve
     expect(pair.host.store.get(unrelated.id)).toEqual(unrelated);
     expect(pair.host.store.get(held.unrelated.id)).toEqual(held.unrelated);
   } finally { await pair.cleanup(); }
-}, 30_000);
+}, 30_000); // nativePair boots two isolated desktops with real identities, a real TLS server and a reverse control link, then a real link close and reconnect while the original offer sits in the held queue
 
 it('retains native new-offer authorization rather than treating a valid reverse principal as receiver permission', async () => {
   const pair = await nativePair();
@@ -269,7 +269,7 @@ it('retains native new-offer authorization rather than treating a valid reverse 
     expect(JSON.parse(result.value.body.toString('utf8'))).toMatchObject({ kind: 'refused', record: { id: record.id, state: 'failed' } });
     expect(pair.host.store.get(record.id)).toBeUndefined();
   } finally { await pair.cleanup(); }
-}, 30_000);
+}, 30_000); // nativePair boots two isolated desktops with real identities, a real TLS server and a reverse control link, then an offer held in the real queue and refused after the Dispatcher is switched off
 
 it('keeps an admitted real save truthful after actual cancellation and replays the same RPC key without readmission', async () => {
   const pair = await nativePair();
@@ -302,7 +302,7 @@ it('keeps an admitted real save truthful after actual cancellation and replays t
     expect(pair.calls).toHaveLength(1);
     expect(pair.host.incoming.size).toBe(0);
   } finally { await pair.cleanup(); }
-}, 30_000);
+}, 30_000); // nativePair boots two isolated desktops with real identities, a real TLS server and a reverse control link, then a held real rename, an aborted request, replays and a conflict, each over the control link
 
 it('handles current native history, cancellation and snapshots without reintroducing new-offer permission gates', async () => {
   const pair = await nativePair();
@@ -333,7 +333,7 @@ it('handles current native history, cancellation and snapshots without reintrodu
     expect(pair.host.store.get(outgoing.id)).toEqual(declined);
     expect(pair.host.incoming.size).toBe(0);
   } finally { await pair.cleanup(); }
-}, 30_000);
+}, 30_000); // nativePair boots two isolated desktops with real identities, a real TLS server and a reverse control link, then a series of offer, cancel and snapshot exchanges over the control link
 
 it('keeps a deadline-destroyed native result unretained while actual slot, owner and save remain held', async () => {
   const pair = await nativePair();
@@ -360,7 +360,7 @@ it('keeps a deadline-destroyed native result unretained while actual slot, owner
     vi.useRealTimers();
     await pair.cleanup();
   }
-}, 30_000);
+}, 30_000); // nativePair boots two isolated desktops with real identities, a real TLS server and a reverse control link, then a held real rename past a 200ms target deadline, then a replay once the save settles
 
 it.each(['before-rename', 'after-real-rename'] as const)(
   'preserves the real native %s IO failure instead of inventing rollback or success', async (stage) => {
@@ -382,7 +382,7 @@ it.each(['before-rename', 'after-real-rename'] as const)(
       else expect(fs.existsSync(file)).toBe(false);
       expect(pair.host.incoming.size).toBe(0);
     } finally { await pair.cleanup(); }
-  }, 30_000);
+  }, 30_000); // nativePair boots two isolated desktops with real identities, a real TLS server and a reverse control link, then an offer whose real handoffs.json rename fails with EIO
 it('normal host stop retains an admitted incoming writer and refuses replacement until its actual save settles', async () => {
   const pair = await nativePair();
   try {
@@ -400,7 +400,7 @@ it('normal host stop retains an admitted incoming writer and refuses replacement
     expect(pair.target.handoff.handoffHost().store.get(record.id)).toEqual(record);
     expect(JSON.parse(await fs.promises.readFile(join(pair.aDir, 'handoffs.json'), 'utf8')).records).toEqual([record]);
   } finally { await pair.cleanup(); }
-}, 30_000);
+}, 30_000); // nativePair boots two isolated desktops with real identities, a real TLS server and a reverse control link, then a real handoff host stop while an admitted rename is held
 
 it('normal host stop refuses queued native work and new admissions until actual queued ownership drains', async () => {
   const pair = await nativePair();
@@ -423,7 +423,7 @@ it('normal host stop refuses queued native work and new admissions until actual 
     expect(await pair.request(unrelated)).toMatchObject({ status: 'fulfilled', value: { status: 200 } });
     expect(pair.target.handoff.handoffHost().store.get(unrelated.id)).toEqual(unrelated);
   } finally { await pair.cleanup(); }
-}, 30_000);
+}, 30_000); // nativePair boots two isolated desktops with real identities, a real TLS server and a reverse control link, then a real handoff host stop while an offer is held in the queue, then a refused and an admitted offer
 
 it.each(['pairingId', 'certificatePem', 'unchanged', 'legacy-undefined', 'route', 'alias', 'lastSeen'] as const)(
   'checks canonical native trust at the real held queue for %s-only updates', async (change) => {
@@ -463,7 +463,7 @@ it.each(['pairingId', 'certificatePem', 'unchanged', 'legacy-undefined', 'route'
       expect(pair.host.store.get(held.unrelated.id)).toEqual(held.unrelated);
       expect(pair.host.incoming.size).toBe(0);
     } finally { await pair.cleanup(); }
-  }, 30_000);
+  }, 30_000); // nativePair boots two isolated desktops with real identities, a real TLS server and a reverse control link, then a peer trust update while an offer is held in the real queue
 
 it.each(['pairing-scalar', 'pin-mismatch'] as const)(
   'refuses an original native request after its saved %s changes while the actual queue is held', async (change) => {
@@ -483,7 +483,7 @@ it.each(['pairing-scalar', 'pin-mismatch'] as const)(
       await reply;
       expect(pair.host.incoming.size).toBe(0);
     } finally { await pair.cleanup(); }
-  }, 30_000);
+  }, 30_000); // nativePair boots two isolated desktops with real identities, a real TLS server and a reverse control link, then a saved pairing change while an offer is held in the real queue, then a real link close
 
 it('does not adopt an original native request across an owned TLS server generation restart', async () => {
   const pair = await nativePair();
@@ -503,5 +503,5 @@ it('does not adopt an original native request across an owned TLS server generat
     expect(await pair.request(fresh)).toMatchObject({ status: 'fulfilled', value: { status: 200 } });
     expect(pair.host.store.get(fresh.id)).toEqual(fresh);
   } finally { await pair.cleanup(); }
-}, 30_000);
+}, 30_000); // nativePair boots two isolated desktops with real identities, a real TLS server and a reverse control link, then a real TLS server stop, verified restart and reconnect while an offer is held, then a fresh offer
 });

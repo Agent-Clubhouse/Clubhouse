@@ -182,4 +182,4 @@ it('assembles actual hosts, durable agreement and command stores over pinned req
       sockets: sockets.size, inFlight: inFlight.size, subscriptions: subscriptions.size, listener: server.listening, forward: forward?.listening ?? false,
     })}\n`);
   }
-}, 30_000);
+}, 30_000); // two desktop contexts over a real pinned-TLS reverse control link: offers, a decline sync, a real link drop and reconnect, then handoff teardown

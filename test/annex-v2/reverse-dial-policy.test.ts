@@ -418,5 +418,5 @@ describe('reverse direct-dial policy calibration', () => {
     assertDialAudit(final.attempts, { host: '127.0.0.1', port: forward.port }, forward.sourcePorts, guard.accepts());
     expect(final.accepts.filter((accepted) => accepted.port === ready.port)).toHaveLength(2);
     expect(() => assertAcceptAudit(final.accepts, ready.port, forward.targetSourcePorts)).toThrow('outside the forward');
-  }, 20_000);
+  }, 20_000); // spawns a real node guard child (its own 15s limit) and drives calibrate, exercise, seal and exit over its stdio through a real TCP forward
 });
