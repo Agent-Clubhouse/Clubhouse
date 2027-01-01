@@ -825,7 +825,7 @@ describe('deletion under review', () => {
     expect(calls).toEqual(['lock:orch', 'kill:orch', 'delete:force']);
     expect(onEffect).toHaveBeenCalledTimes(1);
     expect(killAgent).toHaveBeenCalledWith('orch', PROJECT, undefined, 'user', {
-      waitForExit: true, throwOnFailure: true, beforeStop: expect.any(Function),
+      waitForExit: true, throwOnFailure: true, beforeStop: expect.any(Function), recheckBeforeEscalation: true,
     });
   });
 

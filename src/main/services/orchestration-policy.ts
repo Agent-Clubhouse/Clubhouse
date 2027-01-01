@@ -428,7 +428,7 @@ async function stopReviewedHelper(projectPath: string, helper: DurableAgentConfi
   };
   noteDeleteReviewEffect();
   try {
-    await killAgent(helper.id, projectPath, undefined, 'user', { waitForExit: true, throwOnFailure: true, beforeStop });
+    await killAgent(helper.id, projectPath, undefined, 'user', { waitForExit: true, throwOnFailure: true, beforeStop, recheckBeforeEscalation: true });
     noteDeleteReviewProgress('helperStopped');
   } catch (err) {
     if (refused || err instanceof RemoteManagementAuthorityError) throw err;
