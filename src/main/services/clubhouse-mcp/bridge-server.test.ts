@@ -1259,7 +1259,8 @@ describe('BridgeServer restart after a failed start', () => {
     expect(stream.statusCode).toBe(200);
     bindingManager.bind('agent-1', { targetId: 'agent-2', targetKind: 'agent', label: 'A2' });
     await vi.waitFor(() => expect(stream.chunks.join('')).toContain('list_changed'));
-    await new Promise((r) => setTimeout(r, 100));
+    bridgeServer.stop();
+    await stream.ended;
     expect(stream.chunks.join('').match(/list_changed/g)).toHaveLength(1);
     stream.close();
   });
