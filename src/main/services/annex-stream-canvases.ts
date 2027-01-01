@@ -85,6 +85,7 @@ export class StreamCanvases {
       }
       appCanvasState = await this.host.fetch();
     } catch (err) {
+      // telemetry-exempt: logged with logFailure; the fetch is tried again on the next snapshot.
       // Try again on the next snapshot that leaves them out. Until then it keeps what it has.
       this.started = false;
       this.during = null;
@@ -120,6 +121,7 @@ export class StreamCanvases {
         try {
           state = await host.fetch(projectId);
         } catch (err) {
+          // telemetry-exempt: logged with logFailure; the project is asked again later.
           asked.delete(projectId);
           logFailure('core:annex', 'Could not fetch canvases for a new project on a satellite', err);
           return;
@@ -151,6 +153,7 @@ export class StreamCanvases {
     try {
       state = await this.host.fetch(key || undefined);
     } catch (err) {
+      // telemetry-exempt: logged with logFailure; the canvas keeps what it has.
       logFailure('core:annex', 'Could not fetch a canvas too large for a frame', err);
       return;
     } finally {

@@ -43,6 +43,7 @@ function isAllowedCorsOrigin(origin: string): boolean {
     const parsed = new URL(origin);
     return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
   } catch {
+    // telemetry-exempt: an origin that doesn't parse is not an allowed CORS origin.
     return false;
   }
 }
@@ -305,6 +306,7 @@ export async function handleTlsPair(req: http.IncomingMessage, res: http.ServerR
   try {
     raw = await readBody(req);
   } catch (err) {
+    // telemetry-exempt: logged with appLog and answered with 400.
     recordPairServed(pairStartMs, 'invalid_request');
     if (isBodyTooLarge(err) && !res.headersSent) { refuseOversizedBody(req, res); return; }
     appLog('core:annex', 'error', 'readBody failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
@@ -339,6 +341,7 @@ export async function handleTlsPair(req: http.IncomingMessage, res: http.ServerR
     const keyObj = createPublicKey({ key: Buffer.from(clientPublicKey, 'base64'), format: 'der', type: 'spki' });
     if (keyObj.asymmetricKeyType !== 'ed25519') { pairReply(400, { error: 'invalid_public_key' }); return; }
   } catch {
+    // telemetry-exempt: a public key that doesn't parse is refused with invalid_public_key.
     pairReply(400, { error: 'invalid_public_key' }); return;
   }
   const fingerprint = annexIdentity.computeFingerprint(clientPublicKey);

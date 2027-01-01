@@ -370,6 +370,8 @@ export default tseslint.config(
       'src/main/services/remote-mcp/**/*.ts',
       'src/main/services/scribe/**/*.ts',
       'src/main/services/voice/**/*.ts',
+      // Annex root service files i-z (#4524; single `*`: not subfolders). annex-[a-h]*.ts is promoted separately.
+      'src/main/services/annex-[i-z]*.ts',
       // Root service files by domain prefix (single `*`: not subfolders such as clubhouse-mcp/).
       'src/main/services/auto-*.ts',
       'src/main/services/clubhouse-*.ts',

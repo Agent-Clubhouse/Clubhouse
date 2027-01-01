@@ -119,8 +119,8 @@ export class AnnexMarketplace {
       const refreshFence = () => { current(); if (this.deps.identity && (!installed.installedIdentity || this.deps.identity(r.pluginId) !== installed.installedIdentity)) throw new MarketplaceRefusal('marketplace_installed_artifact_changed'); };
       // Refresh is host-local; the existing loader owns permission escalation and activation gates.
       try { refreshFence(); const runtime = await this.deps.runtime(r.operation, reviewed.display.action === 'update' ? 'update-refresh' : 'install-refresh', r.pluginId, refreshFence, r.version); r.warnings = warningsFor(runtime, r.pluginId); r.state = 'installed'; }
-      catch { r.state = 'installed-reload-needed'; r.warnings = [...reviewed.display.warnings, 'reload-needed']; try { current(); } catch { r.state = 'unknown'; r.warnings = []; r.error = 'marketplace_authority_retired_after_publication'; } }
-    } catch (error) { r.state = 'failed'; r.error = error instanceof MarketplaceRefusal ? error.code : 'marketplace_host_failed'; }
+      catch { /* telemetry-exempt: the plugin is installed; a failed refresh is reported as installed-reload-needed. */ r.state = 'installed-reload-needed'; r.warnings = [...reviewed.display.warnings, 'reload-needed']; try { current(); } catch { /* telemetry-exempt: a retired authority is recorded on the receipt as unknown, with a closed error code. */ r.state = 'unknown'; r.warnings = []; r.error = 'marketplace_authority_retired_after_publication'; } }
+    } catch (error) { /* telemetry-exempt: the failure is recorded on the receipt with a closed error code; no native detail leaves the host. */ r.state = 'failed'; r.error = error instanceof MarketplaceRefusal ? error.code : 'marketplace_host_failed'; }
     finally { r.phase = 'complete'; receipt.expires = this.now() + 15 * 60000; }
   }
 }

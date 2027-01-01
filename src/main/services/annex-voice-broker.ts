@@ -976,6 +976,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       stillWanted();
       if (session.isClosed) throw new Refused('failed');
     } catch (err) {
+      // telemetry-exempt: failStart ends the call and logs its closed code; the phone gets a fixed refusal.
       return failStart(err);
     }
 
@@ -1037,6 +1038,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       call.offs.push(port.onAsksChanged(() => queueMicrotask(attend)));
       stillWanted();
     } catch (err) {
+      // telemetry-exempt: failStart ends the call and logs its closed code; the phone gets a fixed refusal.
       return failStart(err);
     }
     signal?.removeEventListener('abort', onAbort);

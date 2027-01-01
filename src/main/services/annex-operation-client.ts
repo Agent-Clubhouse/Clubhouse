@@ -126,6 +126,7 @@ export class AnnexOperationClient {
       attempt.message = undefined;
       return this.outcome(attempt);
     } catch (error) {
+      // telemetry-exempt: returned as an error or unknown outcome; the caller is told not to submit again.
       if (error instanceof TerminalHttpError) return { ok: false, message: `The original operation returned an error. Earlier effects may remain. ${error.message}` };
       attempt.state = 'unknown';
       return this.outcome(attempt);

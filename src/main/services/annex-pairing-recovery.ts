@@ -62,13 +62,13 @@ export interface SelfPairingRemovalDependencies {
 export function removeOwnPairing(deps: SelfPairingRemovalDependencies): SelfPairingRemovalResult {
   let original: SelfPairingWitness;
   try { deps.current(); original = deps.capture(); original.current(); }
-  catch { return { outcome: 'refused', reason: 'retired' }; }
+  catch { /* telemetry-exempt: a retired pairing is refused with a closed reason. */ return { outcome: 'refused', reason: 'retired' }; }
   const current = () => { deps.current(); original.current(); };
   let touched = false, saving = false, unconfirmed = false;
   try {
     if (original.mode === 'persistent') {
       try { deps.assertWritable(); }
-      catch { return { outcome: 'refused', reason: 'unavailable' }; }
+      catch { /* telemetry-exempt: an unwritable store is refused with a closed reason. */ return { outcome: 'refused', reason: 'unavailable' }; }
       current();
       if (original.member) {
         touched = true; // A throwing tombstone/broadcast may already have changed another file/peer.
@@ -92,6 +92,7 @@ export function removeOwnPairing(deps: SelfPairingRemovalDependencies): SelfPair
     return unconfirmed ? { outcome: 'unconfirmed', pairingMode: original.mode }
       : { outcome: 'revoked', pairingMode: original.mode };
   } catch {
+    // telemetry-exempt: returned as a closed outcome, never as native detail.
     // An unexpected save exception may follow its rename. Only the storage
     // adapter's explicit not-removed disposition proves a pre-commit failure.
     return touched || saving
@@ -118,18 +119,19 @@ export async function recoverPairing(action: PairingRecoveryAction, deps: Pairin
     deps.current();
     let ready: Awaited<ReturnType<PairingRecoveryDependencies['prepare']>>;
     try { ready = await deps.prepare(); }
-    catch { return { outcome: 'refused', reason: 'unavailable' }; }
+    catch { /* telemetry-exempt: an unavailable pairing store is refused with a closed reason. */ return { outcome: 'refused', reason: 'unavailable' }; }
     deps.current();
     if (!ready.available) return { outcome: 'refused', reason: 'unavailable' };
     if (ready.paused && action !== 'allow-pairing') return { outcome: 'refused', reason: 'paused' };
     try { deps.assertWritable(); }
-    catch { return { outcome: 'refused', reason: 'unavailable' }; }
+    catch { /* telemetry-exempt: an unwritable store is refused with a closed reason. */ return { outcome: 'refused', reason: 'unavailable' }; }
     deps.current();
     issuing = true;
     const code = deps.issueCode(action);
     deps.current();
     return { outcome: 'ready', code };
   } catch {
+    // telemetry-exempt: returned as a closed outcome (unconfirmed or retired), never as native detail.
     return issuing ? { outcome: 'unconfirmed' } : { outcome: 'refused', reason: 'retired' };
   }
 }

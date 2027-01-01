@@ -73,6 +73,7 @@ export class AnnexIntentLedger<I extends Intent, Receipt extends IntentReceipt> 
     stored.work = Promise.resolve().then(async () => {
       try { current(); Object.assign(receipt, await this.kind.change(intent.change, current), { state: 'completed' }); }
       catch (err) {
+        // telemetry-exempt: a failed change becomes a rejected receipt with a closed error code; no native detail leaves the host.
         const refused = err instanceof this.kind.Refusal ? err : null;
         receipt.state = 'rejected'; receipt.error = refused?.code ?? `${this.kind.prefix}_change_failed`;
         if (refused?.detail) receipt.detail = refused.detail.slice(0, 2000);

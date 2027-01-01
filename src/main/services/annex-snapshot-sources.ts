@@ -113,7 +113,7 @@ export async function readCanvasState(projectPath?: string): Promise<CanvasState
       ...(Array.isArray(zoneWires) && { zoneWireDefinitions: zoneWires }),
     };
   } catch {
-    // Canvas data not available — skip
+    // telemetry-exempt: optional section: canvas data that can't be read is left out of the snapshot.
     return null;
   }
 }
@@ -180,7 +180,7 @@ export async function readSnapshotSourcesData({ revision, repoKeysChanged, icons
     try {
       bulletinDigests[gp.id] = await groupProjectHost.readDigest(gp.id);
     } catch {
-      // Bulletin not available — skip
+      // telemetry-exempt: optional section: a bulletin digest that can't be read is left out of the snapshot.
     }
   }));
 

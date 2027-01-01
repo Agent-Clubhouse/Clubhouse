@@ -120,7 +120,7 @@ export function assembleSnapshot(sources: AssembledSources): BuiltSnapshot {
       }
     }
   } catch {
-    // Binding manager not available — skip
+    // telemetry-exempt: optional section: group project members are left out while the binding manager is unavailable.
   }
 
   return { icons, iconRefs, payload: {
