@@ -37,6 +37,8 @@ const receiveAgentCall: typeof receiveAgentCallNative = (machine, raw, at, autho
 };
 import { agentRegistry } from './agent-registry';
 import { updateDurableConfig, flushAgentConfig, clearAgentConfigCache, setOrchestrationConfig } from './agent-config';
+import { HeldAgentDeliveryQueue } from './annex-held-delivery';
+import { DELIVERY_RETRY_BASE_MS } from './backoff-constants';
 import { createAnnexDeliveryStore, deliveryHash, agentCallPayloadHash, DELIVERY_MAX_AGE_MS, DELIVERY_RETENTION_MS, type AnnexDeliveryStore, type DeliveryFile, type DurableAgentCall } from './annex-delivery-store';
 import {
   getConnectionDirection, listAllConnectionDirections, putConnectionDirection, markNetworkDirectionRemovedByUser, removeAgentNetworkSources, clearUserRemovedAgentNetworkSources, removeConnectionDirections, reenableConnectionDirection, setConnectionLink, setConnectionTools, updateAgentNetworkLinks,
@@ -2499,9 +2501,14 @@ describe('keeping both machines\' copies of a connection', () => {
     connected = true;
     posts = [];
     respond = (urlPath) => (urlPath === '/api/v1/network/connections' ? { status: 503, body: {} } : { status: 200, body: { result: ok('x') } });
+    // A failed connections exchange ends in its timed retry, the last step of the reconnect catch-up
+    // that skips the flush. A wrongly flushed message posts an agent call instead, so either ends the wait.
+    const timers = vi.spyOn(globalThis, 'setTimeout');
     connectedListener!(OTHER);
-    await vi.waitFor(() => expect(posts.some((p) => p.path === '/api/v1/network/connections')).toBe(true));
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.waitFor(() => expect(
+      timers.mock.calls.some(([, delay]) => delay === DELIVERY_RETRY_BASE_MS) || posts.some((p) => p.path === '/api/v1/network/agent-call'),
+    ).toBe(true));
+    expect(posts.some((p) => p.path === '/api/v1/network/connections')).toBe(true);
     expect(posts.some((p) => p.path === '/api/v1/network/agent-call')).toBe(false);
     expect(waitingFor(OTHER)).toHaveLength(1);
   });
@@ -3460,6 +3467,13 @@ describe('held messages: pinned receiver queue and source recovery', () => {
       args: { message, hold_if_sleeping: true }, heldMessage: { version: 1, issuedAt }, epoch: { sender: state.peerPairing, receiver: state.pairing } });
   };
   const authority = () => ({ key: 'original-pairing', assertOperation: () => {}, assertRequest: () => {} });
+  // Signals the recipient ready, then waits for the held queue's drain that signal kicked, the pass a later check depends on.
+  const readyDrained = async () => {
+    const drain = vi.spyOn(HeldAgentDeliveryQueue.prototype, 'drain');
+    readySignal?.('receiver');
+    await vi.waitFor(() => expect(drain).toHaveBeenCalled());
+    await Promise.allSettled(drain.mock.results.map(result => result.value as Promise<void>));
+  };
   beforeEach(() => {
     ready = false;
     transport.supportsHeldMessages = async () => true;
@@ -3529,8 +3543,7 @@ describe('held messages: pinned receiver queue and source recovery', () => {
     await receiveAgentCall(OTHER, heldBody(), undefined, authority());
     connected = false; ready = true;
     const authorize = vi.spyOn(transport, 'checkHeldMessage');
-    readySignal?.('receiver');
-    await new Promise(resolve => setTimeout(resolve, 20));
+    await readyDrained();
     expect(store.get().inbox[0]).toMatchObject({ state: 'retry_later', reason: 'sleeping_held' });
     expect(authorize).not.toHaveBeenCalled(); expect(seen).toEqual([]);
     connected = true; readySignal?.('receiver');
@@ -3654,7 +3667,7 @@ describe('held messages: pinned receiver queue and source recovery', () => {
     const { agentCallPayloadHash } = await import('./annex-delivery-store');
     const query = { callId: body.callId, callerId: body.from.agentId, targetId: body.to, epoch: body.epoch, payloadHash: agentCallPayloadHash(body) };
     expect(await cancelHeldMessageFromPeer(OTHER, query, () => {})).toBe('cancelled');
-    ready = true; readySignal?.('receiver'); await new Promise(resolve => setTimeout(resolve, 20));
+    ready = true; await readyDrained();
     expect(seen).toEqual([]);
     expect(await receiveAgentCall(OTHER, body, undefined, authority())).toMatchObject({ delivery: { state: 'refused', reason: 'sender_cancelled' } });
   });
