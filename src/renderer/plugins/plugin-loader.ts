@@ -6,6 +6,7 @@ import { _resetAcceptedPermissions, recordPluginsAlreadyOn } from './accepted-pe
 import { validateManifest } from '../../shared/manifest-validator';
 import { getBuiltinPlugins, getDefaultEnabledIds } from './builtin';
 import { rendererLog } from './renderer-logger';
+import { tel } from '../telemetry';
 import { RETIRED_EXPERIMENTAL_FLAGS, stripRetiredPluginIds } from './retired-plugins';
 import { incompatibleManifest, preRegisterCanvasWidgets, skipForIdConflict } from './plugin-manifest-checks';
 import { activeContexts, runsInApp, startsUnderWay } from './plugin-starts';
@@ -131,6 +132,7 @@ export async function initializePluginSystem(onActivationSettled?: (owner: strin
           }
         }
       } catch (err) {
+        tel.exception(err, { handled: true });
         rendererLog('core:plugins', 'error', 'Community plugin discovery failed', {
           meta: { error: err instanceof Error ? err.message : String(err) },
         });
@@ -158,7 +160,7 @@ export async function initializePluginSystem(onActivationSettled?: (owner: strin
           rendererLog('core:plugins', 'info', 'Removed retired built-in plugins from app-enabled list');
         }
       }
-    } catch {
+    } catch { // telemetry-exempt: no saved config; the auto-enabled builtins remain.
       // No saved config — auto-enabled builtins remain
     }
 
@@ -178,7 +180,7 @@ export async function initializePluginSystem(onActivationSettled?: (owner: strin
           for (const k of keysToRemove) {
             rendererLog('core:plugins', 'info', `Cleared stale '${k}' experimental flag`);
           }
-        } catch { /* best effort */ }
+        } catch { /* telemetry-exempt: best-effort cleanup of stale experimental flags. */ }
       }
     }
 
@@ -225,6 +227,7 @@ export async function initializePluginSystem(onActivationSettled?: (owner: strin
       meta: { pluginCount, activeCount, appEnabled: state.appEnabled },
     });
   } catch (err) {
+    tel.exception(err, { handled: true });
     rendererLog('core:plugins', 'error', 'Plugin system initialization failed', {
       meta: { error: err instanceof Error ? err.message : String(err) },
     });

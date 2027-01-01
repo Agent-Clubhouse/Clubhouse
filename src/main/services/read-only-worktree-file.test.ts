@@ -70,6 +70,62 @@ describe('selected worktree passive file evidence', () => {
     } finally { stat.mockRestore(); }
   });
 
+  describe('strict absence while folders change', () => {
+    const LONG_AGO = new Date('2000-01-01T00:00:00Z');
+    beforeEach(async () => {
+      await fs.mkdir(path.join(folder, 'sub'));
+      for (const directory of [folder, path.join(folder, 'sub')]) await fs.utimes(directory, LONG_AGO, LONG_AGO);
+    });
+    afterEach(() => fs.rm(folder + '-away', { recursive: true, force: true }));
+
+    /** Looks for sub/config, running `change` once `folder` (1) or `sub` as well (2) was observed. */
+    async function lookDuring(change: () => Promise<unknown>, observed: 1 | 2 = 2) {
+      const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+      let calls = 0;
+      const stat = vi.spyOn(fs, 'lstat').mockImplementation((async (...args: Parameters<typeof fs.lstat>) => {
+        const result = await actual.lstat(...args);
+        if (++calls === observed) await change();
+        return result;
+      }) as typeof fs.lstat);
+      try {
+        return await readOnlyWorktreeFile(folder, 'sub/config', 1024, { strictMissing: true });
+      } finally { stat.mockRestore(); }
+    }
+
+    it.each([1, 2] as const)('reports a missing file while unrelated entries come and go above its folder (%s observed)', async (observed) => {
+      expect(await lookDuring(async () => {
+        await fs.mkdir(path.join(folder, 'another-program'));
+        await fs.writeFile(path.join(folder, 'another-file'), '');
+        await fs.rm(path.join(folder, 'another-file'));
+      }, observed)).toEqual({ state: 'missing' });
+    });
+
+    it('refuses absence when the folder it looked in changed', async () => {
+      expect(await lookDuring(() => fs.writeFile(path.join(folder, 'sub', 'another'), ''))).toEqual({ state: 'unreadable' });
+    });
+
+    it.skipIf(process.platform === 'win32')('refuses absence when a folder above was swapped, linked or moved away and back', async () => {
+      const ctime = async () => (await vi.importActual<typeof import('fs/promises')>('fs/promises')).lstat(folder, { bigint: true }).then((s) => s.ctimeNs);
+      const before = await ctime();
+      expect(await lookDuring(async () => {
+        do {
+          await fs.rename(folder, folder + '-away');
+          await fs.rename(folder + '-away', folder);
+        } while (await ctime() === before);
+      })).toEqual({ state: 'unreadable' });
+      expect(await lookDuring(async () => {
+        await fs.rename(folder, folder + '-away');
+        await fs.mkdir(folder);
+        await fs.rename(path.join(folder + '-away', 'sub'), path.join(folder, 'sub'));
+      })).toEqual({ state: 'unreadable' });
+      await fs.rm(folder + '-away', { recursive: true });
+      expect(await lookDuring(async () => {
+        await fs.rename(folder, folder + '-away');
+        await fs.symlink(folder + '-away', folder);
+      })).toEqual({ state: 'unreadable' });
+    });
+  });
+
   it('refuses a disappearing observed ancestor before leaf inspection in strict mode', async () => {
     await fs.mkdir(path.join(folder, 'sub'));
     const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');

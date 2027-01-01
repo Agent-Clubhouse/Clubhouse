@@ -55,7 +55,7 @@ export function createTerminalAPI(ctx: PluginContext): TerminalAPI {
 
   try {
     ShellTerminalComponent = require('../features/terminal/ShellTerminal').ShellTerminal;
-  } catch {
+  } catch { // telemetry-exempt: expected in tests, where the terminal module is absent; a stub is used.
     // Test environment — return stub
   }
 

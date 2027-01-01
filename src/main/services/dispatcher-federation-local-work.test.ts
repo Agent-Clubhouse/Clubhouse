@@ -242,11 +242,11 @@ describe('durable local delegation through real chat-runtime/ALS input', () => {
   // 51 fsynced saves: ~2s on a good Windows run, past the 5s default when the runner's disk is slow (#3591).
   it('keeps real-runtime round trips in one lineage slim and bounded at realistic text size, through every durable save', async () => {
     await roundTripsStaySlim(25, false);
-  }, 30_000);
+  }, 30_000); // runs 25 real-runtime round trips with an fsynced local-work store save on every one
   it('keeps hundreds of real-runtime round trips in one lineage slim and bounded at realistic text size', async () => {
     // Writes the file once at the end instead of fsyncing every save, so a slow disk can't time the run out.
     await roundTripsStaySlim(300, true);
-  }, 90_000);
+  }, 90_000); // runs 300 real-runtime round trips with 8 KB texts, then writes the local-work store once
   it('queues a human prompt racing an accepted remote prompt until its actual turn ends', async () => {
     const controller = desktop('controller'); await controller.start();
     await withFederationInput(remote(7), () => controller.runtime.sendMessage('Remote first', { source: 'mcp' }));

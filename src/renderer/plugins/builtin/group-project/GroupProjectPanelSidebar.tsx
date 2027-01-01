@@ -46,14 +46,14 @@ export function loadPanelLayout(): GroupProjectPanelLayoutState {
         messagesCollapsed: parsed.messagesCollapsed ?? false,
       };
     }
-  } catch { /* ignore */ }
+  } catch { /* telemetry-exempt: unreadable saved layout falls back to the default layout. */ }
   return { ...DEFAULT_LAYOUT };
 }
 
 export function savePanelLayout(layout: GroupProjectPanelLayoutState): void {
   try {
     localStorage.setItem(PANEL_STORAGE_KEY, JSON.stringify(layout));
-  } catch { /* ignore */ }
+  } catch { /* telemetry-exempt: best-effort layout save to localStorage. */ }
 }
 
 /* ---------- Adapting to the space ---------- */

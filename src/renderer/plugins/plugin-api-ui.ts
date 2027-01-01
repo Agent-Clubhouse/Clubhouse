@@ -220,7 +220,7 @@ export function createWidgetsAPI(): WidgetsAPI {
       QuickAgentGhost: require('../features/agents/QuickAgentGhost').QuickAgentGhost,
       PoppedOutPlaceholder: require('../features/popout/PoppedOutPlaceholder').PoppedOutPlaceholder,
     };
-  } catch {
+  } catch { // telemetry-exempt: expected in tests, where the widget modules are absent; stubs are used.
     // In test environments, return stub components
     const stub = ((): null => null) as unknown as React.ComponentType<any>;
     _widgetsCache = {

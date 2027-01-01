@@ -129,7 +129,7 @@ export function MermaidDiagram({ code }: MermaidDiagramProps): React.ReactElemen
         const result = await mermaid.render(id, code);
         if (myToken !== renderToken.current) return;
         setSvg(result.svg);
-      } catch (err) {
+      } catch (err) { // telemetry-exempt: a diagram syntax error is shown in place of the diagram.
         if (myToken !== renderToken.current) return;
         const message = err instanceof Error ? err.message : String(err);
         setError(message);
