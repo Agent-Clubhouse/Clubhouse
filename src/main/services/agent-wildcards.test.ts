@@ -36,8 +36,13 @@ describe('buildWildcardContext', () => {
     expect(ctx.agentPath).toBe('.clubhouse/agents/bold-falcon/');
   });
 
-  it('falls back to name-based standby branch when no branch set', () => {
+  it('names no branch for a folder that has none (#6810)', () => {
     const ctx = buildWildcardContext({ ...testAgent, branch: undefined }, '/project');
+    expect(ctx.standbyBranch).toBe('none (this folder has no Git branch)');
+  });
+
+  it('falls back to name-based standby branch when there is no folder either, as in a preview', () => {
+    const ctx = buildWildcardContext({ ...testAgent, branch: undefined, worktreePath: undefined }, '/project');
     expect(ctx.standbyBranch).toBe('bold-falcon/standby');
   });
 
