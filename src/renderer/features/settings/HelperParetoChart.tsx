@@ -512,7 +512,7 @@ export function HelperParetoChart({
             <Button kind="quiet" onClick={dismiss}>Dismiss inspection</Button>
           </div>
           {/* The panel can be scrolled to on its own, so it says what its numbers are measured by. */}
-          <p className={settingsHelp}>
+          <p className={textRole.caption}>
             {benchmarkName} · {benchmark.metric} · Snapshot {benchmark.snapshotDate}. Advisory only. Press Escape or Dismiss inspection to return to the chart.
           </p>
           {related.map(({ point, warnings, provenance: source, resolvedModel }) => {

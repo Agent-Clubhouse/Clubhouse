@@ -48,8 +48,11 @@ function TimeWindowRuleRow({ rule, now, fallback, editable, busy, onEdit, onDele
         <span className={textRole.help} data-testid={`helper-auto-rule-${rule.id}-kind`}>{RULE_KIND}</span>
         <RuleStatusBadge status={status} />
         {priority !== DEFAULT_HELPER_AUTO_RULE_PRIORITY && <span className={textRole.help} data-testid={`helper-auto-rule-${rule.id}-priority`}>Priority {priority}</span>}
-        <Button disabled={busy || !editable} onClick={() => onEdit(rule)} aria-label={`Edit rule ${rule.id}`}>Edit</Button>
-        <Button kind="danger" disabled={busy || !editable} onClick={() => onDelete(rule.id)} aria-label={`Delete rule ${rule.id}`}>Delete</Button>
+        {/* One unit, so a narrow row never splits them. */}
+        <span className="flex gap-2">
+          <Button disabled={busy || !editable} onClick={() => onEdit(rule)} aria-label={`Edit rule ${rule.id}`}>Edit</Button>
+          <Button kind="danger" disabled={busy || !editable} onClick={() => onDelete(rule.id)} aria-label={`Delete rule ${rule.id}`}>Delete</Button>
+        </span>
       </div>
       <p className={settingsHelp}>{displayWindow(rule)}</p>
       {fallback > 0 && <p className={settingsHelp}>Fallback {fallback}: used when the active rules ahead of it have no eligible provider.</p>}

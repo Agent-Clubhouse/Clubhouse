@@ -62,6 +62,8 @@ interface LabelRequest extends Mark {
   /** The difficulties using this mark, while tuning one CLI. */
   tiers?: string;
   model: string;
+  /** How far from its mark the label may move. Unset, as far as the search goes. */
+  reach?: number;
 }
 interface Box { left: number; top: number; right: number; bottom: number }
 interface PlacedLabel extends LabelRequest { box: Box; leader: boolean }
@@ -78,15 +80,16 @@ const markBox = ({ x, y }: Mark): Box => ({ left: x - 7, top: y - 7, right: x + 
 function placeLabels(requests: readonly LabelRequest[], marks: readonly Mark[], width: number): PlacedLabel[] {
   const taken = marks.map(markBox);
   return requests.flatMap((request) => {
-    const { x, y, tiers, model } = request;
+    const { x, y, tiers, model, reach = 84 } = request;
     const w = Math.max((tiers?.length ?? 0) * 6.6, model.length * 6) + 4;
     const h = tiers ? 25 : 13;
     const centred = clamp(x - w / 2, LEFT, width - w - 2);
-    for (let gap = 0; gap <= 84; gap += 14) {
-      const above = y - 8 - h - gap;
-      const below = y + 8 + gap;
-      const right = x + 9 + gap;
-      const left = x - 9 - gap - w;
+    for (let gap = 0; gap <= reach; gap += 14) {
+      // 12 clears the ring a selected or dominated mark draws around itself.
+      const above = y - 12 - h - gap;
+      const below = y + 12 + gap;
+      const right = x + 12 + gap;
+      const left = x - 12 - gap - w;
       const level = y - h / 2;
       const places = [[centred, above], [centred, below], [right, level], [left, level], [x + 6, above], [x - 6 - w, above], [x + 6, below], [x - 6 - w, below]];
       for (const [l, t] of places) {
@@ -219,7 +222,7 @@ export function Plot({
   }));
   const labelled = new Set(used.map(({ entryKey }) => entryKey));
   const frontier = landscapePoints.flatMap(({ key, entry, standing }) => (standing === 'frontier' && isPlottableEntry(entry) && !labelled.has(key)
-    ? [{ key, x: x(entry.costUsdPerTask), y: y(entry.successRatePct), model: modelLabel(entry) }] : []));
+    ? [{ key, x: x(entry.costUsdPerTask), y: y(entry.successRatePct), model: modelLabel(entry), reach: 14 }] : []));
   const marks = [
     ...used,
     // Keep clear of the ×N beside a shared mark.
@@ -386,19 +389,19 @@ export function Plot({
               );
             });
           })}
-          {labels.map(({ key, x: markX, y: markY, tiers, model, box, leader }) => {
+          {/* Every leader first, so each label's halo covers the ones that cross it. */}
+          {labels.map(({ key, x: markX, y: markY, box, leader }) => leader && (
+            <line key={key} x1={markX} y1={markY} x2={clamp(markX, box.left, box.right)} y2={clamp(markY, box.top, box.bottom)}
+              className="text-ctp-subtext0" stroke="currentColor" strokeWidth="1" strokeOpacity="0.7" aria-hidden="true" pointerEvents="none" />
+          ))}
+          {labels.map(({ key, tiers, model, box }) => {
             const centre = (box.left + box.right) / 2;
             return (
-              <g key={key} data-testid="helper-pareto-label" aria-hidden="true" pointerEvents="none">
-                {leader && (
-                  <line x1={markX} y1={markY} x2={clamp(markX, box.left, box.right)} y2={clamp(markY, box.top, box.bottom)}
-                    className="text-ctp-subtext0" stroke="currentColor" strokeWidth="1" />
-                )}
-                <text x={centre} y={box.top + 10} textAnchor="middle" className={textRole.meta} fill="currentColor" stroke="rgb(var(--ctp-base))" strokeWidth="3" paintOrder="stroke">
-                  {tiers && <tspan data-testid="helper-pareto-tier-label" x={centre} className={glyphText.chartLabel}>{tiers}</tspan>}
-                  <tspan data-testid="helper-pareto-model-label" x={centre} dy={tiers ? 12 : 0}>{model}</tspan>
-                </text>
-              </g>
+              <text key={key} data-testid="helper-pareto-label" x={centre} y={box.top + 10} textAnchor="middle" aria-hidden="true" pointerEvents="none"
+                className={textRole.meta} fill="currentColor" stroke="rgb(var(--ctp-base))" strokeWidth="3" paintOrder="stroke">
+                {tiers && <tspan data-testid="helper-pareto-tier-label" x={centre} className={glyphText.chartLabel}>{tiers}</tspan>}
+                <tspan data-testid="helper-pareto-model-label" x={centre} dy={tiers ? 12 : 0}>{model}</tspan>
+              </text>
             );
           })}
         </svg>
