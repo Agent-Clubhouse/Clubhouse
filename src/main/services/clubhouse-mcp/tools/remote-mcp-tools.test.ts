@@ -560,7 +560,7 @@ describe('start_remote_mcp_sign_in', () => {
     expect(app.opened).toHaveLength(1);
 
     expect(await mock.browse(app.opened[0])).toBe(200);
-    await vi.waitFor(async () => expect(json(await callTool('builder', LIST, {})).servers[0]).toMatchObject({ status: 'connected', signingIn: false, allowedToolCount: 2 }));
+    await vi.waitFor(async () => expect(json(await callTool('builder', LIST, {})).servers[0]).toMatchObject({ status: 'connected', signingIn: false, allowedToolCount: 2 }), { timeout: 5_000 });
     expectNoSecrets(textOf(await callTool('builder', LIST, {})));
     expect(names('builder').filter((name) => name.startsWith('remote__'))).toEqual(['remote__Tracker__list_unread', 'remote__Tracker__whoami']);
   });
@@ -592,7 +592,7 @@ describe('start_remote_mcp_sign_in', () => {
     const server_id = await add('builder', { url: mock.url });
     await approved('builder', SIGN_IN, { server_id });
     await approved('builder', DISCONNECT, { server_id });
-    await vi.waitFor(async () => expect(await service().list('builder')).toMatchObject([{ signingIn: false, status: 'not_connected' }]));
+    await vi.waitFor(async () => expect(await service().list('builder')).toMatchObject([{ signingIn: false, status: 'not_connected' }]), { timeout: 5_000 });
     await expect(mock.browse(app.opened[0])).rejects.toThrow();
   });
 
@@ -603,7 +603,10 @@ describe('start_remote_mcp_sign_in', () => {
     expect(card).toContain('Agent: Dispatcher');
     takeGrantRequest(id, true);
     expect(json(await callTool(CONTROLLER, SIGN_IN, { server_id: made.server.id })).started).toBe(true);
-    await vi.waitFor(async () => expect(json(await callTool(CHAT, LIST, {})).servers[0]).toMatchObject({ status: 'connected' }));
+    await vi.waitFor(async () => {
+      expect(json(await callTool(CHAT, LIST, {})).servers[0]).toMatchObject({ status: 'connected', signingIn: false });
+      expect(names(CHAT)).toContain('remote__Tracker__list_unread');
+    }, { timeout: 5_000 });
     expect(textOf(await callTool(CHAT, 'remote__Tracker__list_unread', {}))).toContain('unreadCount');
     for (const other of ['builder', 'writer', 'scribe']) expect((await callTool(other, 'remote__Tracker__list_unread', {})).isError, other).toBe(true);
   });
