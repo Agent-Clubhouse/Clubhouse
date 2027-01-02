@@ -126,4 +126,74 @@ describe('changeSavedCanvas', () => {
     await change({ type: 'setActiveCanvas', canvasId: 'c2' }, 'c1', allowed);
     expect(allowed).toHaveBeenCalledTimes(1);
   });
+
+  describe('per-project serialization (#4479)', () => {
+    it('serializes concurrent mutations for the same project so neither clobbers the other', async () => {
+      let releaseFirstRead!: () => void;
+      const firstReadPaused = new Promise<void>((resolve) => { releaseFirstRead = resolve; });
+      let firstReadStarted!: () => void;
+      const started = new Promise<void>((resolve) => { firstReadStarted = resolve; });
+
+      storage.readKey.mockImplementationOnce(async ({ key }) => {
+        firstReadStarted();
+        await firstReadPaused;
+        return structuredClone(storage.saved.get(key));
+      });
+
+      const first = change({ type: 'removeView', viewId: 'v1' });
+      const second = change({ type: 'moveView', viewId: 'v2', position: { x: 99, y: 42 } });
+      await started;
+      // Second mutation must wait behind the first before reading canvas state.
+      expect(storage.readKey).toHaveBeenCalledTimes(1);
+      releaseFirstRead();
+      await Promise.all([first, second]);
+
+      expect(tab().views).toMatchObject([{ id: 'v2', position: { x: 99, y: 42 } }]);
+    });
+
+    it('lets queued mutations proceed after an earlier mutation fails', async () => {
+      let releaseFirstRead!: () => void;
+      const firstReadPaused = new Promise<void>((resolve) => { releaseFirstRead = resolve; });
+      let firstReadStarted!: () => void;
+      const started = new Promise<void>((resolve) => { firstReadStarted = resolve; });
+
+      storage.readKey.mockImplementationOnce(async ({ key }) => {
+        firstReadStarted();
+        await firstReadPaused;
+        return structuredClone(storage.saved.get(key));
+      });
+
+      const first = change({ type: 'removeView', viewId: 'v1' }, 'c1', () => { throw new Error('authorization_revoked'); });
+      const second = change({ type: 'moveView', viewId: 'v1', position: { x: 7, y: 8 } });
+      await started;
+      releaseFirstRead();
+
+      await expect(first).rejects.toThrow('authorization_revoked');
+      await expect(second).resolves.toMatchObject({ change: { canvasId: 'c1' } });
+      expect(tab().views[0]).toMatchObject({ id: 'v1', position: { x: 7, y: 8 } });
+    });
+
+    it('does not block a different project while one project is writing', async () => {
+      let releaseFirstRead!: () => void;
+      const firstReadPaused = new Promise<void>((resolve) => { releaseFirstRead = resolve; });
+      let firstReadStarted!: () => void;
+      const started = new Promise<void>((resolve) => { firstReadStarted = resolve; });
+
+      storage.readKey.mockImplementation(async ({ projectPath, key }) => {
+        if (projectPath === '/project-a' && key === 'canvas-instances') {
+          firstReadStarted();
+          await firstReadPaused;
+        }
+        return structuredClone(storage.saved.get(key));
+      });
+
+      const projectA = changeSavedCanvas('/project-a', 'c1', { type: 'removeView', viewId: 'v1' });
+      await started;
+      const projectB = await changeSavedCanvas('/project-b', 'c1', { type: 'moveView', viewId: 'v2', position: { x: 11, y: 22 } });
+      expect(projectB?.change).toMatchObject({ canvasId: 'c1' });
+
+      releaseFirstRead();
+      await projectA;
+    });
+  });
 });

@@ -3,10 +3,18 @@
  * so it works for a project whose canvas isn't loaded.
  */
 import { randomUUID } from 'crypto';
+import * as path from 'path';
 import type { CanvasChange } from '../../shared/canvas-change';
 import { pickFields } from '../../shared/records';
 import type { CanvasMutation } from '../../shared/types';
+import { keyedSerialQueue } from '../util/serial-queue';
 import { readKey, writeKey } from './plugin-storage';
+
+const enqueueCanvasChange = keyedSerialQueue();
+const projectQueueKey = (projectPath: string): string => {
+  const resolved = path.resolve(projectPath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+};
 
 interface SavedCanvas {
   id: string;
@@ -147,34 +155,37 @@ function applyToCanvas(canvas: SavedCanvas, mutation: CanvasMutation): void {
  * Makes one change to a project's saved canvases. Null when nothing was written; otherwise the
  * canvas to tell controllers about, if there is one.
  */
-export async function changeSavedCanvas(
+export function changeSavedCanvas(
   projectPath: string, canvasId: string, mutation: CanvasMutation, beforeCommit?: () => void,
 ): Promise<{ change?: CanvasChange } | null> {
-  const where = { pluginId: 'canvas', scope: 'project-local', projectPath } as const;
-  const raw = await readKey({ ...where, key: 'canvas-instances' });
-  const canvases: SavedCanvas[] = Array.isArray(raw) && raw.length > 0 ? raw : [emptyCanvas(canvasId)];
-  const active = await readKey({ ...where, key: 'canvas-active-id' });
-  const saved: SavedCanvases = { canvases, activeCanvasId: (typeof active === 'string' && active) || canvases[0]?.id || canvasId };
+  // Serialize read-modify-write per project so concurrent controller mutations cannot clobber each other (#4479).
+  return enqueueCanvasChange(projectQueueKey(projectPath), async () => {
+    const where = { pluginId: 'canvas', scope: 'project-local', projectPath } as const;
+    const raw = await readKey({ ...where, key: 'canvas-instances' });
+    const canvases: SavedCanvas[] = Array.isArray(raw) && raw.length > 0 ? raw : [emptyCanvas(canvasId)];
+    const active = await readKey({ ...where, key: 'canvas-active-id' });
+    const saved: SavedCanvases = { canvases, activeCanvasId: (typeof active === 'string' && active) || canvases[0]?.id || canvasId };
 
-  if (!applyMutation(saved, canvasId, mutation)) return null;
+    if (!applyMutation(saved, canvasId, mutation)) return null;
 
-  // One commit point: access is checked inside the storage write, after its queue and preparation,
-  // right before the first byte. Nothing is written for a controller that lost access meanwhile.
-  // Once the canvas list is written the mutation is accepted, so the active-canvas write that
-  // follows completes it rather than leaving the two keys torn.
-  await writeKey({ ...where, key: 'canvas-instances', value: saved.canvases }, { beforeCommit });
-  await writeKey({ ...where, key: 'canvas-active-id', value: saved.activeCanvasId });
+    // One commit point: access is checked inside the storage write, after its queue and preparation,
+    // right before the first byte. Nothing is written for a controller that lost access meanwhile.
+    // Once the canvas list is written the mutation is accepted, so the active-canvas write that
+    // follows completes it rather than leaving the two keys torn.
+    await writeKey({ ...where, key: 'canvas-instances', value: saved.canvases }, { beforeCommit });
+    await writeKey({ ...where, key: 'canvas-active-id', value: saved.activeCanvasId });
 
-  const { activeCanvasId } = saved;
-  const shown = saved.canvases.find((c) => c.id === canvasId) || saved.canvases.find((c) => c.id === activeCanvasId);
-  return shown ? {
-    change: {
-      canvasId: shown.id,
-      ...pickFields(shown, ['name', 'views', 'viewport', 'nextZIndex']),
-      zoomedViewId: shown.zoomedViewId ?? null,
-      selectedViewId: shown.selectedViewId ?? null,
-      allCanvasTabs: saved.canvases.map((c) => ({ id: c.id, name: c.name })),
-      activeCanvasId,
-    },
-  } : {};
+    const { activeCanvasId } = saved;
+    const shown = saved.canvases.find((c) => c.id === canvasId) || saved.canvases.find((c) => c.id === activeCanvasId);
+    return shown ? {
+      change: {
+        canvasId: shown.id,
+        ...pickFields(shown, ['name', 'views', 'viewport', 'nextZIndex']),
+        zoomedViewId: shown.zoomedViewId ?? null,
+        selectedViewId: shown.selectedViewId ?? null,
+        allCanvasTabs: saved.canvases.map((c) => ({ id: c.id, name: c.name })),
+        activeCanvasId,
+      },
+    } : {};
+  });
 }
