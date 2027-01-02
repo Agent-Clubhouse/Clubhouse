@@ -2,6 +2,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import type { SettingsConventions } from './agent-settings-service';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { readOnlyWorktreeFile } from './read-only-worktree-file';
 import { assertWorkspaceConfigPath, MCP_CONFIG_MAX_BYTES } from './workspace-config-path';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
@@ -44,8 +45,11 @@ export async function cleanupStaleJsonInTomlConfigs(
     try {
       await fsp.unlink(filePath);
       appLog('core:materialization', 'info', 'Removed stale JSON content from TOML config file', { meta: { filePath } });
-    } catch {
-      // telemetry-exempt: this migration is best effort; the CLI verifies any remaining config.
+    } catch (err) {
+      // telemetry-exempt: this migration is best effort; a missing file is expected, unexpected failures are logged.
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        logFailure('core:materialization', 'Failed to remove stale JSON TOML config file', err, { filePath });
+      }
     }
   }
 }
@@ -121,8 +125,12 @@ export async function stripLegacyClubhouseBridgeToml(
   try {
     // rmdir only removes an empty folder, so other config files stay.
     await fsp.rmdir(path.dirname(filePath));
-  } catch {
-    // telemetry-exempt: the folder holds other files, which stay
+  } catch (err) {
+    // telemetry-exempt: an absent or occupied folder is expected; unexpected failures are logged.
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== 'ENOENT' && code !== 'ENOTEMPTY' && code !== 'EEXIST') {
+      logFailure('core:materialization', 'Failed to remove empty legacy Codex config directory', err, { filePath });
+    }
   }
   appLog('core:materialization', 'info', 'Removed the Clubhouse MCP config an older version wrote', {
     meta: { filePath },

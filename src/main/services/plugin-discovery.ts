@@ -6,6 +6,7 @@ import type { ProjectPluginInjections } from '../../shared/types';
 import { getGlobalPluginDataDir } from './plugin-storage';
 import * as agentSettings from './agent-settings-service';
 import { pathExists } from './fs-utils';
+import { logFailure } from './log-failure';
 import { isMissingFileError } from '../util/missing-file';
 import { tel } from '../telemetry/facade';
 import { ATTR } from '../../shared/telemetry/attributes';
@@ -118,9 +119,9 @@ async function uninstallPluginNow(pluginId: string): Promise<void> {
   const dataDir = path.join(getGlobalPluginDataDir(), pluginId);
   try {
     await fsp.rm(dataDir, { recursive: true, force: true });
-  } catch {
-    // telemetry-exempt: best-effort cleanup; the data dir may not exist
-    // Best-effort — data dir may not exist
+  } catch (err) {
+    // telemetry-exempt: best-effort cleanup after plugin removal; unexpected failures are logged.
+    logFailure('core:plugins', 'Failed to remove plugin data directory', err, { pluginId });
   }
 }
 
@@ -213,7 +214,10 @@ export async function cleanupProjectPluginInjections(pluginId: string, projectPa
   const agentConfigDataDir = path.join(projectPath, '.clubhouse', 'plugin-data', `_agentconfig:${pluginId}`);
   try {
     await fsp.rm(agentConfigDataDir, { recursive: true, force: true });
-  } catch { /* telemetry-exempt: best-effort cleanup; the directory may not exist */ /* Best-effort — directory may not exist */ }
+  } catch (err) {
+    // telemetry-exempt: best-effort cleanup of project plugin data; unexpected failures are logged.
+    logFailure('core:plugins', 'Failed to remove project plugin data directory', err, { pluginId });
+  }
 }
 
 /**

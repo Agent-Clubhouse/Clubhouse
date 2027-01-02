@@ -254,7 +254,10 @@ function dropMarker(dir: string): void {
     syncDir(dir);
   } catch (err) {
     // telemetry-exempt: usually there is none; otherwise logged, still known in memory, and tried again
-    if (codeOf(err) !== 'ENOENT') warn('Could not remove the usage record marker', err);
+    if (codeOf(err) !== 'ENOENT') {
+      // The code only: an error message can name the file, and usage lines carry no paths.
+      appLog('core:usage', 'warn', 'Could not remove the usage record marker', { meta: { code: codeOf(err) } });
+    }
   }
 }
 

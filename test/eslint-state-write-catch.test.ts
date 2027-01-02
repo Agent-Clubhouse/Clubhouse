@@ -107,6 +107,8 @@ export async function probe(file: string) { try { await fs.unlink(file); } catch
     ['src/main/services/agent-runtime/chat-transcript-retention.ts', 2],
     ['src/main/services/dispatcher/dispatcher-service.ts', 2],
     ['src/main/services/plugin-storage.ts', 2],
+    ['src/main/services/annex-identity.ts', 2],
+    ['src/main/services/usage-attribution-store.ts', 2],
   ];
 
   it.each(enforcedFiles)(

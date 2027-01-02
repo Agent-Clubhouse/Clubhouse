@@ -4,6 +4,7 @@ import { isAccessLevel } from '../../shared/agent-access';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { agentRegistry, type AgentRegistration } from './agent-registry';
 import { peekHookSessionId } from './hook-session-ids';
 import * as ptyManager from './pty-manager';
@@ -255,9 +256,11 @@ export async function clearPendingResume(): Promise<void> {
 async function silentUnlink(filePath: string): Promise<void> {
   try {
     await fsp.unlink(filePath);
-  } catch {
-    // telemetry-exempt: the file may not exist
-    // File didn't exist — fine
+  } catch (err) {
+    // telemetry-exempt: a missing state file is expected; unexpected unlink failures are logged.
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      logFailure('update:session-resume', 'Failed to remove restart session state file', err);
+    }
   }
 }
 
