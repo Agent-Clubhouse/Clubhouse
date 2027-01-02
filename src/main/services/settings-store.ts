@@ -2,6 +2,7 @@ import { app } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
 import { persist } from '../telemetry/persist';
+import { registerPersistBarrier } from './persist-barrier';
 import { remoteManagementPrecondition } from './remote-management-authority';
 import { replaceFile, syncRecoveryDirectory, tempPrefix } from '../util/atomic-file';
 import type { CommitPrecondition as SettingsCommitPrecondition, ReplaceFileOptions } from '../util/atomic-file';
@@ -334,6 +335,21 @@ export function createSettingsStore<T>(
   let pendingWrite: Promise<void> = Promise.resolve();
   // Serializes read-modify-writes and, for committed-cache stores, full saves.
   let updateLock = serialQueue();
+  const barrierName = path.basename(filename);
+
+  async function settlePendingWrites(): Promise<void> {
+    while (true) {
+      const write = pendingWrite;
+      const locked = updateLock.settled();
+      await Promise.allSettled([locked, write]);
+      if (pendingWrite === write && updateLock.settled() === locked) break;
+    }
+  }
+
+  let unregisterBarrier: (() => void) | null = registerPersistBarrier(barrierName, settlePendingWrites);
+  function ensureBarrierRegistered(): void {
+    unregisterBarrier ??= registerPersistBarrier(barrierName, settlePendingWrites);
+  }
 
   function parseSettings(raw: string): T {
     const merged = {
@@ -389,6 +405,7 @@ export function createSettingsStore<T>(
   }
 
   function queueWrite(settings: T, precondition?: SettingsCommitPrecondition, storedText?: string, onRenamed?: () => void): Promise<void> {
+    ensureBarrierRegistered();
     const snapshot = cloneSettings(settings);
     const serialized = storedText ?? JSON.stringify(snapshot, null, 2);
     const filePath = getFilePath();
@@ -545,6 +562,7 @@ export function createSettingsStore<T>(
       return Object.freeze(cachedSettings!) as T;
     },
     save(settings: T, precondition?: SettingsCommitPrecondition) {
+      ensureBarrierRegistered();
       const write = prepareSave(settings, precondition);
       return options?.rollBackFailedSaves ? updateLock(write) : write();
     },
@@ -552,6 +570,7 @@ export function createSettingsStore<T>(
       if (fs.existsSync(getFilePath())) needsRecoveryCopy = true;
     },
     updateStoredText(fn, precondition) {
+      ensureBarrierRegistered();
       precondition = remoteManagementPrecondition(precondition);
       return updateLock(async (): Promise<T> => {
         await pendingWrite.catch(() => {});
@@ -570,6 +589,7 @@ export function createSettingsStore<T>(
       });
     },
     update(fn: (current: T) => T, precondition?: SettingsCommitPrecondition): Promise<T> {
+      ensureBarrierRegistered();
       const logicalCommit = precondition?.logicalCommit;
       precondition = remoteManagementPrecondition(precondition);
       if (logicalCommit) precondition = { ...precondition!, logicalCommit };
@@ -591,6 +611,8 @@ export function createSettingsStore<T>(
     needsRecoveryCopy = false;
     pendingWrite = Promise.resolve();
     updateLock = serialQueue();
+    unregisterBarrier?.();
+    unregisterBarrier = null;
   });
 
   return store;

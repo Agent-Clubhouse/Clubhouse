@@ -65,7 +65,8 @@ describe('shutdown telemetry hooks', () => {
 });
 
 describe('shutdown step names', () => {
-  it('every step the coordinator reports is a known clubhouse.shutdown.step value, not "other"', () => {
+  it('includes pending_writes and every step the coordinator reports is a known clubhouse.shutdown.step value, not "other"', () => {
+    expect(SHUTDOWN_STEPS).toContain('pending_writes');
     for (const step of SHUTDOWN_STEPS) expect(ATTR.shutdownStep(step).value).toBe(step);
   });
 });

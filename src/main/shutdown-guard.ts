@@ -16,6 +16,7 @@ export const SHUTDOWN_STEPS = [
   'agent_config_flush',
   'group_project_flush',
   'bulletin_flush',
+  'pending_writes',
   'config_restore',
   'update_apply_on_quit',
 ] as const;
@@ -33,7 +34,7 @@ export interface ShutdownTask {
   step: ShutdownStepName;
   /** For the error log: "Failed to <label>". */
   label: string;
-  run: () => Promise<void>;
+  run: (budgetMs?: number) => Promise<void>;
   timeoutMs: number;
 }
 
@@ -118,7 +119,13 @@ async function runTask(
 ): Promise<void> {
   const startMs = Date.now();
   try {
-    await withTimeout(Promise.resolve().then(task.run), budgetMs, () => new ShutdownTimeoutError(task.label, budgetMs));
+    let work: Promise<void>;
+    try {
+      work = Promise.resolve(task.run(budgetMs));
+    } catch (error) { /* telemetry-exempt: turned into a rejected promise and handled in the catch block below */
+      work = Promise.reject(error);
+    }
+    await withTimeout(work, budgetMs, () => new ShutdownTimeoutError(task.label, budgetMs));
     safely(() => telemetry?.step(task.step, startMs, Date.now(), true));
   } catch (error) { /* telemetry-exempt: shutdown isolates telemetry hooks and routes task errors through the supplied error callback */
     safely(() => telemetry?.step(task.step, startMs, Date.now(), false));
@@ -220,7 +227,7 @@ export function createBeforeQuitHandler({
     const applyUpdate: ShutdownTask = {
       step: 'update_apply_on_quit',
       label: 'apply update on quit',
-      run: applyUpdateOnQuit,
+      run: () => applyUpdateOnQuit(),
       timeoutMs: APPLY_UPDATE_ON_QUIT_TIMEOUT_MS,
     };
     void (async () => {

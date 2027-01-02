@@ -13,10 +13,19 @@ const mocks = vi.hoisted(() => ({
   restoreAll: vi.fn(),
   cancelChatStarts: vi.fn(),
   spawnsSettled: vi.fn(),
+  replaceFileOverride: undefined as ((filePath: string, body: string, mode?: number) => Promise<void>) | undefined,
 }));
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../telemetry/lifecycle', () => ({ shutdownStarted: vi.fn(), shutdownStep: vi.fn(), shutdownCompleted: vi.fn() }));
+vi.mock('../util/atomic-file', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../util/atomic-file')>();
+  return {
+    ...actual,
+    replaceFile: (...args: Parameters<typeof actual.replaceFile>) =>
+      mocks.replaceFileOverride ? mocks.replaceFileOverride(args[0], args[1], args[2]) : actual.replaceFile(...args),
+  };
+});
 vi.mock('./pty-manager', () => ({ killAll: () => mocks.killAll() }));
 vi.mock('./headless-manager', () => ({ stopAll: () => mocks.stopAllHeadless() }));
 vi.mock('./agent-runtime/chat-spawn', () => ({ stopAllChatAgents: () => mocks.stopAllChat(), cancelAllChatStarts: () => mocks.cancelChatStarts() }));
@@ -30,7 +39,11 @@ vi.mock('./config-pipeline', () => ({ restoreAll: () => mocks.restoreAll() }));
 
 import { cancelAppShutdown, resetAppShutdownForTests, runAppShutdown, setShutdownBegin } from './app-shutdown';
 import { launchesOpen } from './launch-gate';
+import { appLog } from './log-service';
 import { clearSessionCaptures, trackSessionCapture } from './session-capture-barrier';
+import { createSettingsStore, resetAllSettingsStoresForTests } from './settings-store';
+import { shutdownStep } from '../telemetry/lifecycle';
+import { deferredVoid as deferred } from '../../../test/deferred';
 
 const step = (name: string, ms = 0) => async () => {
   if (ms) await new Promise((r) => setTimeout(r, ms));
@@ -60,6 +73,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
+  mocks.replaceFileOverride = undefined;
+  resetAllSettingsStoresForTests();
   resetAppShutdownForTests();
   clearSessionCaptures();
   setShutdownBegin(() => undefined);
@@ -188,5 +204,73 @@ describe('app shutdown (#2053)', () => {
     mocks.stopAllChat.mockRejectedValue(new Error('driver close failed'));
     await runAppShutdown('quit');
     expect(events.at(-1)).toBe('config-restored');
+  });
+
+  it('delays pending_writes until a held settings-store replaceFile is released (#4461)', async () => {
+    const writeStarted = deferred();
+    const writeGate = deferred();
+    mocks.replaceFileOverride = async () => {
+      writeStarted.resolve();
+      await writeGate.promise;
+      events.push('settings-write-finished');
+    };
+
+    const store = createSettingsStore('held-settings.json', { count: 0 });
+    const savePromise = store.save({ count: 1 });
+    await writeStarted.promise;
+
+    const shutdown = runAppShutdown('quit');
+    await vi.waitFor(() => expect(events).toContain('bulletins-flushed'));
+    await Promise.resolve();
+    expect(events).not.toContain('config-restored');
+
+    writeGate.resolve();
+    await Promise.all([savePromise, shutdown]);
+
+    expect(events.indexOf('bulletins-flushed')).toBeLessThan(events.indexOf('settings-write-finished'));
+    expect(events.indexOf('settings-write-finished')).toBeLessThan(events.indexOf('config-restored'));
+    expect(shutdownStep).toHaveBeenCalledWith('pending_writes', expect.any(Number), expect.any(Number), true);
+    expect(appLog).not.toHaveBeenCalledWith('core:shutdown', 'warn', expect.any(String), expect.anything());
+  });
+
+  it('completes shutdown and logs the timed-out store name when a settings-store write exceeds PERSIST_TIMEOUT_MS (#4461)', async () => {
+    vi.useFakeTimers();
+    const writeStarted = deferred();
+    const writeGate = deferred();
+    mocks.replaceFileOverride = async () => {
+      writeStarted.resolve();
+      await writeGate.promise;
+    };
+
+    const store = createSettingsStore('stuck-settings.json', { count: 0 });
+    const savePromise = store.save({ count: 1 });
+    await writeStarted.promise;
+
+    const shutdown = runAppShutdown('quit');
+    // Drain spawns (5ms) so shutdown enters the persist phase and blocks on pending_writes.
+    await vi.advanceTimersByTimeAsync(5);
+    expect(events).toContain('bulletins-flushed');
+    expect(events).not.toContain('config-restored');
+
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(events).not.toContain('config-restored');
+
+    // Hitting the 5s PERSIST_TIMEOUT_MS logs the stuck store name and proceeds to config_restore (10ms).
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(10);
+    await shutdown;
+
+    expect(events.at(-1)).toBe('config-restored');
+    expect(appLog).toHaveBeenCalledWith(
+      'core:shutdown',
+      'warn',
+      expect.stringContaining('pending store writes'),
+      { meta: { timedOut: ['stuck-settings.json'] } },
+    );
+    expect(shutdownStep).toHaveBeenCalledWith('pending_writes', expect.any(Number), expect.any(Number), false);
+
+    // Release the held write so no dangling promise remains after the test.
+    writeGate.resolve();
+    await savePromise;
   });
 });

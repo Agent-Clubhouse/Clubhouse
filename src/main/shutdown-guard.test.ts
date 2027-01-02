@@ -488,4 +488,41 @@ describe('shutdown deadline and reset (#2053 review)', () => {
     await first;
     expect(coordinator.reset()).toBe(true);
   });
+
+  it('passes the clamped per-task budgetMs to each task runner', async () => {
+    vi.useFakeTimers();
+    const stopStarted = deferred();
+    const stopGate = deferred();
+    const observedBudgets: number[] = [];
+    const run = createShutdownCoordinator({
+      plan: () => ({
+        stop: [task('chat_stop', () => { stopStarted.resolve(); return stopGate.promise; }, 10_000)],
+        persist: [{
+          step: 'pending_writes',
+          label: 'flush pending store writes',
+          run: async (budgetMs) => { observedBudgets.push(budgetMs ?? -1); },
+          timeoutMs: 5_000,
+        }],
+        restore: [{
+          step: 'config_restore',
+          label: 'restore agent configs',
+          run: async (budgetMs) => { observedBudgets.push(budgetMs ?? -1); },
+          timeoutMs: 5_000,
+        }],
+      }),
+      onCleanupError: vi.fn(),
+      deadlineMs: 12_000,
+      restoreReserveMs: 3_000,
+    }).run();
+
+    await stopStarted.promise;
+    await vi.advanceTimersByTimeAsync(7_000);
+    stopGate.resolve();
+    await run;
+
+    // 12s deadline - 3s restore reserve - 7s elapsed = 2s remaining for pending_writes (< 5s task timeout).
+    expect(observedBudgets[0]).toBe(2_000);
+    // Restore has full 5s remaining (12s - 7s = 5s, >= 3s reserve).
+    expect(observedBudgets[1]).toBe(5_000);
+  });
 });
