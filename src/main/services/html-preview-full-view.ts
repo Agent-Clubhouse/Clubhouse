@@ -6,6 +6,7 @@ import { pathToFileURL } from 'url';
 import { verifyWindowsQuarantineRoot } from './handoff-quarantine-windows';
 import { HTML_PREVIEW_LIMITS } from '../../shared/html-preview';
 import { sameExactFileIdentity } from '../util/exact-file-identity';
+import { logFailure } from './log-failure';
 const TTL = 24 * 60 * 60 * 1000;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const digest = (body: string | Buffer) => createHash('sha256').update(body).digest('hex');
@@ -100,8 +101,11 @@ export async function sweepHtmlFullViews(now = Date.now()): Promise<void> {
       await fs.unlink(file);
       await fs.unlink(marker);
       await fs.rmdir(dir);
-    } catch {
+    } catch (err) {
       // telemetry-exempt: unknown/changed/locked copies are retained, never recovered or followed.
+      if ((err as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
+        logFailure('core:file', 'Failed to remove expired HTML full-view copy', err);
+      }
     }
   }
 }

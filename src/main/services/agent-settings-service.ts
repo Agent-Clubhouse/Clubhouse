@@ -11,6 +11,7 @@ import { constants as fsConstants, realpathSync, statSync, type BigIntStats } fr
 import * as path from 'path';
 import * as os from 'os';
 import { McpServerEntry, SkillEntry, AgentTemplateEntry, PermissionsConfig, ProjectAgentDefaults, LaunchWrapperConfig, McpCatalogEntry, WrapperCatalogSnapshot } from '../../shared/types';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { pathExists } from './fs-utils';
 import { backupUnreadableFile } from './settings-store';
@@ -387,8 +388,11 @@ async function writeSafeEntryContent(
       try {
         await assertDirWitnessUnchanged(witness, kind);
         await fsp.unlink(tmpPath);
-      } catch {
+      } catch (cleanupErr) {
         // telemetry-exempt: never unlink through an altered parent chain.
+        if ((cleanupErr as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
+          logFailure(LOG_NS, 'Failed to clean up temporary agent settings file', cleanupErr, { kind });
+        }
       }
     }
     if (err instanceof InvalidEntryPathError && err.kind === kind) throw err;

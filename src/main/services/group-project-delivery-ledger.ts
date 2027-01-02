@@ -894,8 +894,11 @@ export function _clearDeliveryLedgerForTesting(): void {
   for (const target of [live, sidecarPathFor(live)]) {
     try {
       fs.rmSync(target, { force: true });
-    } catch {
+    } catch (err) {
       // telemetry-exempt: test cleanup ignores missing userData path
+      if ((err as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
+        logFailure('core:group-project', 'Failed to clear delivery ledger during test reset', err);
+      }
     }
   }
 }

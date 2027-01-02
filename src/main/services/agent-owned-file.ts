@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { app } from 'electron';
 import { orIfMissing } from '../util/missing-file';
 import { chatTranscriptRoot } from './agent-runtime/chat-transcript';
+import { logFailure } from './log-failure';
 import { windowsJournalAccess, windowsJournalFlush, type WindowsJournalAccess, type WindowsJournalFlush } from './windows-journal-flush';
 
 // Rollback and legacy import check custody in the same turn as the final
@@ -486,8 +487,11 @@ export function agentOwnedFile(
                 await fsp.unlink(tmp);
               }
             }
-          } catch {
+          } catch (cleanupError) {
             // telemetry-exempt: temp cleanup best-effort.
+            if ((cleanupError as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
+              logFailure('core:agent-config', 'Failed to clean up temporary owned file', cleanupError);
+            }
           }
         }
       }
