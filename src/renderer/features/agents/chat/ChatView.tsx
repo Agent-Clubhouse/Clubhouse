@@ -14,7 +14,7 @@ import { PendingApprovals } from '../../dispatcher/PendingApprovals';
 import { DISPATCHER_PROJECT_ID } from '../../../../shared/dispatcher-types';
 import type { Agent } from '../../../../shared/types';
 import type { PermissionLevel } from '../../../../shared/chat';
-import { createChatViewState, useAnswering, useChatStore, type ChatSessionView, type ChatViewState, type PendingPermission, type QuestionItem } from '../../../stores/chatStore';
+import { createChatViewState, useAnswering, useChatStore, type ChatItem, type ChatSessionView, type ChatViewState, type PendingPermission, type PendingQuestion, type QuestionItem } from '../../../stores/chatStore';
 import { ChatHeader, runningToolTitle } from './ChatHeader';
 import { ChatContextControl } from './ChatContextControl';
 import { ChatAccessControl } from './ChatAccessControl';
@@ -42,7 +42,7 @@ import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProj
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { useNarrow, useShortWindow } from '../pane/useNarrow';
 import { CHAT_TRANSCRIPT_TAIL, useChatActions, useChatAttachments, useChatDraft, useChatDraftStore, useChatLoading, useChatSessionView, useChatState, useChatTranscript, useEarlierHistory, useStableCallback, type ChatActions, type PendingChatSend } from './useChatSession';
-import { buildAgentMap, sameAgentMap, implementLevel, isRunningState, isSessionEnded, LEVEL_LABELS, needsManualPlanHandoff, requestPreview, type SendAction } from './view-model';
+import { buildAgentMap, sameAgentMap, implementLevel, isRunningState, isSessionEnded, LEVEL_LABELS, needsManualPlanHandoff, requestPreview, type AgentMap, type SendAction } from './view-model';
 import { HelperHeader } from '../helpers/HelperHeader';
 import { SetupChangedBar } from '../../managed/SetupChangedBar';
 import { groupChatDebugMarks, groupChatState, useGroupChatContext, type GroupChatDebugMark } from '../../dispatcher/group-chat';
@@ -80,6 +80,42 @@ export interface ChatViewBodyProps {
   debugMarks?: ReadonlyMap<string, GroupChatDebugMark>;
 }
 
+type PendingPrompt = { kind: 'permission'; request: PendingPermission } | { kind: 'question'; request: PendingQuestion };
+const EMPTY_PENDING: PendingPrompt[] = [];
+const EMPTY_WAITING: string[] = [];
+
+function affectsAgentMap(item: ChatItem): boolean {
+  return item.kind === 'turn_end' || item.kind === 'tool_call' || ('subagentId' in item && !!item.subagentId);
+}
+
+function canReuseAgentMap(
+  prev: { items: readonly ChatItem[]; subagents: ChatViewState['subagents']; capabilities: ChatViewState['capabilities']; runState: ChatViewState['state'] },
+  next: { items: readonly ChatItem[]; subagents: ChatViewState['subagents']; capabilities: ChatViewState['capabilities']; runState: ChatViewState['state'] },
+): boolean {
+  if (prev.subagents !== next.subagents || prev.capabilities !== next.capabilities || prev.runState !== next.runState) return false;
+  const pn = prev.items.length;
+  const nn = next.items.length;
+  if (pn === nn) {
+    if (nn === 0) return true;
+    const lastIdx = nn - 1;
+    if (prev.items[lastIdx] !== next.items[lastIdx]) {
+      if (affectsAgentMap(prev.items[lastIdx]) || affectsAgentMap(next.items[lastIdx])) return false;
+    }
+    for (let i = lastIdx - 1; i >= 0; i--) {
+      if (prev.items[i] !== next.items[i]) return false;
+    }
+    return true;
+  }
+  if (nn === pn + 1) {
+    if (affectsAgentMap(next.items[pn])) return false;
+    for (let i = pn - 1; i >= 0; i--) {
+      if (prev.items[i] !== next.items[i]) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 /**
  * Unrecognized CLI messages, plus the "newer than tested" CLI note. That note
  * is only shown here, next to a real problem (drift or a fatal error), since
@@ -91,7 +127,7 @@ function ProtocolDriftNote({ state, compact }: { state: ChatViewState; compact: 
   const [dismissedKinds, setDismissedKinds] = useState<number | null>(null);
   const counts = state.protocolUnknown;
   const names = Object.keys(counts);
-  const fatal = state.items.some((i) => i.kind === 'error' && i.fatal);
+  const fatal = !!state.untestedCliNote && names.length === 0 && state.items.some((i) => i.kind === 'error' && i.fatal);
   const versionNote = state.untestedCliNote && (names.length > 0 || fatal) ? state.untestedCliNote : null;
   if (names.length === 0 && !versionNote) return null;
   if (dismissedKinds !== null && names.length <= dismissedKinds) return null;
@@ -204,15 +240,25 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const running = isRunningState(state.state);
   // Only a queue the runtime holds can be edited; a CLI that queues natively (Claude) already has the message.
   const queueEditable = state.capabilities?.queue === 'client';
-  const pending = useMemo(() => [
-    ...state.pendingPermissions.map((request) => ({ kind: 'permission' as const, request })),
-    ...state.pendingQuestions.map((request) => ({ kind: 'question' as const, request })),
-  ].sort((a, b) => {
-    const order = (id: string) => state.items.findIndex((item) =>
-      (item.kind === 'permission' ? item.request.requestId : item.kind === 'question' ? item.requestId : null) === id);
-    return a.request.ts - b.request.ts || order(a.request.requestId) - order(b.request.requestId);
-  }), [state.pendingPermissions, state.pendingQuestions, state.items]);
-  const waiting = useMemo(() => pending.map((p) => p.request.requestId), [pending]);
+  // Only scan items for tie-breaking when multiple prompts are pending, so streamed chunks keep stable empty arrays.
+  const hasMultiplePending = state.pendingPermissions.length + state.pendingQuestions.length > 1;
+  const pendingItems = hasMultiplePending ? state.items : null;
+  const pending = useMemo(() => {
+    if (state.pendingPermissions.length === 0 && state.pendingQuestions.length === 0) return EMPTY_PENDING;
+    const list: PendingPrompt[] = [
+      ...state.pendingPermissions.map((request) => ({ kind: 'permission' as const, request })),
+      ...state.pendingQuestions.map((request) => ({ kind: 'question' as const, request })),
+    ];
+    if (list.length <= 1) return list;
+    const allItems = pendingItems ?? [];
+    return list.sort((a, b) => {
+      if (a.request.ts !== b.request.ts) return a.request.ts - b.request.ts;
+      const order = (id: string) => allItems.findIndex((item) =>
+        (item.kind === 'permission' ? item.request.requestId : item.kind === 'question' ? item.requestId : null) === id);
+      return order(a.request.requestId) - order(b.request.requestId);
+    });
+  }, [state.pendingPermissions, state.pendingQuestions, pendingItems]);
+  const waiting = useMemo(() => (pending.length === 0 ? EMPTY_WAITING : pending.map((p) => p.request.requestId)), [pending]);
   const { unlinkedQueue, queueIndex, selectQueue, requestIndex, selectRequest, answered, answer, respondPermission, currentSession } =
     usePendingAnswers({ agentId: agent.id, sessionId: state.sessionId, waiting, actions });
   const activeQueuePermission = unlinkedQueue[queueIndex];
@@ -258,11 +304,27 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const returnToLatest = () => setLatestRequest((n) => n + 1);
   const { items, subagents, capabilities } = state;
   const runState = state.state;
-  // Rebuilt from the items, but the previous map is kept while the subagents' work is unchanged, so details doesn't redraw for a reply's chunk.
-  const builtMap = useMemo(() => buildAgentMap({ items, subagents, capabilities, state: runState }), [items, subagents, capabilities, runState]);
-  const mapRef = useRef(builtMap);
-  if (mapRef.current !== builtMap && !sameAgentMap(mapRef.current, builtMap)) mapRef.current = builtMap;
-  const agentMap = mapRef.current;
+  // Skip rebuilding the agent map when only a non-subagent tail message/thought changed,
+  // and keep the previous map identity while subagent work is unchanged (#4463).
+  const agentMapCacheRef = useRef<{
+    items: readonly ChatItem[];
+    subagents: ChatViewState['subagents'];
+    capabilities: ChatViewState['capabilities'];
+    runState: ChatViewState['state'];
+    map: AgentMap;
+  } | null>(null);
+  const agentMap = useMemo(() => {
+    const nextInput = { items, subagents, capabilities, runState };
+    const prev = agentMapCacheRef.current;
+    if (prev && canReuseAgentMap(prev, nextInput)) {
+      agentMapCacheRef.current = { ...nextInput, map: prev.map };
+      return prev.map;
+    }
+    const built = buildAgentMap({ items, subagents, capabilities, state: runState });
+    const kept = prev && sameAgentMap(prev.map, built) ? prev.map : built;
+    agentMapCacheRef.current = { ...nextInput, map: kept };
+    return kept;
+  }, [items, subagents, capabilities, runState]);
   // The map exists only when the driver reports subagents and there are some.
   const hasAgentMap = agentMap.mode !== 'none' && agentMap.nodes.length > 0;
   // Details is offered in the main pane; popouts and canvas cards are too small for its column.
