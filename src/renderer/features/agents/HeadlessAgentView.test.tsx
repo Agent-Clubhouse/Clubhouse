@@ -2,6 +2,7 @@ import { render, screen, act, fireEvent } from '@testing-library/react';
 import { installTranscriptShim } from './states/transcript-test-utils';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { HeadlessAgentView } from './HeadlessAgentView';
+import * as timeline from './states/timeline';
 import { useAgentStore } from '../../stores/agentStore';
 import type { Agent } from '../../../shared/types';
 
@@ -511,5 +512,37 @@ describe('HeadlessAgentView', () => {
     render(<HeadlessAgentView agent={headlessAgent} />);
     fireEvent.click(screen.getByTestId('run-transcript-button'));
     expect(screen.getByTestId('run-transcript')).toBeInTheDocument();
+  });
+
+  it('skips re-rendering timeline rows and recomputing 20s buckets on 1-second clock ticks', async () => {
+    const start = Date.now() - 5_000;
+    resetStore(start);
+    transcript.page = vi.fn().mockImplementation(async (_id: string, offset: number) => offset > 0
+      ? { events: [], totalEvents: 2 }
+      : {
+        events: [
+          { type: 'assistant', timestamp: start + 1000, message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'echo hi' } }] } },
+          { type: 'user', timestamp: start + 1500, message: { content: [{ type: 'tool_result', tool_use_id: 't1' }] } },
+        ],
+        totalEvents: 2,
+      });
+    render(<HeadlessAgentView agent={headlessAgent} />);
+    await flushAsyncWork();
+
+    const describeSpy = vi.spyOn(timeline, 'describeTool');
+    const bucketSpy = vi.spyOn(timeline, 'toolCallBuckets');
+    describeSpy.mockClear();
+    bucketSpy.mockClear();
+
+    // Advance 5 seconds within the same 20s bucket (from 5s to 10s elapsed)
+    for (let i = 0; i < 5; i++) {
+      await act(async () => { vi.advanceTimersByTime(1000); });
+    }
+
+    expect(describeSpy).not.toHaveBeenCalled();
+    expect(bucketSpy).not.toHaveBeenCalled();
+    expect(screen.getByText('10s')).toBeInTheDocument();
+    describeSpy.mockRestore();
+    bucketSpy.mockRestore();
   });
 });

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { GroupProject } from '../../../shared/group-project-types';
 import type { GroupDeleteAdmission, GroupDeleteReceipt } from '../../../shared/remote-group-delete';
 import { textRole } from '../../components/typography';
@@ -11,9 +11,11 @@ export const useRemoteGroupDelete = () => useContext(DeleteContext);
 /** Keep original-owner outcome lookup mounted when deletion removes the workspace's project. */
 export function RemoteGroupDeleteProvider({ children }: { children: ReactNode }) {
   const [project, setProject] = useState<GroupProject | null>(null);
-  return <DeleteContext.Provider value={value => setProject(structuredClone(value))}>
+  const openDelete = useCallback((value: GroupProject) => setProject(structuredClone(value)), []);
+  const closeDelete = useCallback(() => setProject(null), []);
+  return <DeleteContext.Provider value={openDelete}>
     {children}
-    {project && <RemoteGroupProjectDeleteDialog project={project} onClose={() => setProject(null)} />}
+    {project && <RemoteGroupProjectDeleteDialog project={project} onClose={closeDelete} />}
   </DeleteContext.Provider>;
 }
 export function RemoteGroupProjectDeleteDialog(props: { project: GroupProject; onClose: () => void }) {

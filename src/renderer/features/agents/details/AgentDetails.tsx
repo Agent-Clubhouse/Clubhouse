@@ -16,7 +16,7 @@ import { useNow } from '../../../hooks/useNow';
  * Settings, Actions and Connections, none of the agent internals.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
 import type { BranchChanges } from '../../../../shared/git-branch';
 import type { ChatItem, ChatSessionView } from '../../../stores/chatStore';
@@ -91,6 +91,31 @@ export interface AgentDetailsProps {
   lastSession?: LastSessionInfo | null;
 }
 
+function LiveSessionDetailsCard({
+  active,
+  spawnedAt,
+  cost,
+  open,
+  onToggle,
+  renderChildren,
+}: {
+  active: boolean;
+  spawnedAt: number | undefined;
+  cost: string | null;
+  open: boolean;
+  onToggle: () => void;
+  renderChildren: (runningFor: string | null) => ReactNode;
+}) {
+  const now = useNow(active && !!spawnedAt);
+  const runningFor = active && spawnedAt ? formatDuration(now - spawnedAt) : null;
+  const sessionSummary = [runningFor, cost].filter(Boolean).join(' · ');
+  return (
+    <DetailsCard id="session" title="Session" summary={sessionSummary} open={open} onToggle={onToggle}>
+      {renderChildren(runningFor)}
+    </DetailsCard>
+  );
+}
+
 export function AgentDetails(props: AgentDetailsProps) {
   return isRemoteProjectId(props.agent.projectId) ? <RemoteAgentDetailsView {...props} /> : <LocalAgentDetails {...props} />;
 }
@@ -147,7 +172,6 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
     const unbind = useMcpBindingStore.getState().unbind;
     for (const pair of c.pairs) await unbind(pair.agentId, pair.targetId);
   }, []);
-  const now = useNow(running && !!spawnedAt);
 
   const open = (id: CardId) => openCards.has(id);
   const providerId = chat?.provider ?? agentCli;
@@ -163,8 +187,6 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
   const cost = session?.costUsd !== undefined ? formatCost(session.costUsd, session.costIsEstimate) : null;
   // Drivers without a session total report per turn: sum those.
   const tokens = tokensOf(session?.tokens ?? chat?.usage.turnTotal ?? undefined);
-  const runningFor = running && spawnedAt ? formatDuration(now - spawnedAt) : null;
-  const sessionSummary = [runningFor, cost].filter(Boolean).join(' · ');
   const ended = agent.lastSleep ? Date.parse(agent.lastSleep.at) : lastSession?.lastActiveAt ?? null;
   const lastSummary = [
     ended !== null && Number.isFinite(ended) ? formatAgo(ended) : null,
@@ -328,49 +350,58 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
         </DetailsCard>
       )}
 
-      {!asleep && !dispatcher && <DetailsCard id="session" title="Session" summary={sessionSummary} open={open('session')} onToggle={() => toggleCard('session')}>
-        <CardRow label="Runs on">
-          {provider}
-          {chat?.driver ? <span className="text-ctp-overlay1"> · {DRIVER_LABELS[chat.driver] ?? chat.driver}{chat.cliVersion ? ` ${chat.cliVersion}` : ''}</span> : !chat ? <span className="text-ctp-overlay1"> · Terminal</span> : null}
-        </CardRow>
-        <CardRow label="Usage">
-          {cost || tokens ? <>{cost}{cost && tokens ? <span className="text-ctp-overlay1"> · </span> : null}{tokens ? <span className={cost ? 'text-ctp-overlay1' : ''}>{formatTokens(tokens)} tokens</span> : null}</>
-            : <span className="text-ctp-overlay1">{chat ? 'none yet' : 'not reported in the Terminal view'}</span>}
-        </CardRow>
-        {/* Only once the agent has reported how full it is. */}
-        {!asleep && !dispatcher && ctx && ctxPct !== null && (
-          <section aria-label="Context window" data-testid="details-session-context">
-            <CardRow label="Context window" labelWidth="wide">
-              <span>{ctxPct}% of {formatTokens(ctx.size)}{ctx.window === 'input' ? ' input' : ''}</span>
+      {!asleep && !dispatcher && <LiveSessionDetailsCard
+        active={running}
+        spawnedAt={spawnedAt}
+        cost={cost}
+        open={open('session')}
+        onToggle={() => toggleCard('session')}
+        renderChildren={(runningFor) => (
+          <>
+            <CardRow label="Runs on">
+              {provider}
+              {chat?.driver ? <span className="text-ctp-overlay1"> · {DRIVER_LABELS[chat.driver] ?? chat.driver}{chat.cliVersion ? ` ${chat.cliVersion}` : ''}</span> : !chat ? <span className="text-ctp-overlay1"> · Terminal</span> : null}
             </CardRow>
-            <div className={`pr-3.5 pl-[33px] pt-1 pb-1.5 flex flex-col gap-2 ${textRole.compact}`}>
-              <UsageBar pct={ctxPct} />
-              <span className="text-ctp-text">{formatTokens(ctx.used)} of {formatTokens(ctx.size)} {ctx.window === 'input' ? 'input ' : ''}tokens</span>
-              {ctx.window === 'input' && (
-                <span className="text-ctp-overlay1">{provider} reports the room left for input after its output reserve, so its own total can be larger.</span>
-              )}
-              <span className="text-ctp-overlay1">{provider} compacts the session on its own near the limit.</span>
-            </div>
-          </section>
-        )}
-        {limits.length > 0 && (
-          <CardRow label="Plan limits">
-            <span className="flex flex-col gap-1">
-              {limits.map((l) => (
-                <span key={l.window} className="flex items-center gap-1.5">
-                  <span className="text-ctp-overlay1">{limitName(l.window)}</span>
-                  {l.utilization !== undefined && <UsageBar pct={Math.round(l.utilization * 100)} className="w-9 h-[5px]" />}
-                  <span>{limitLabel(l)}</span>
-                  {l.resetsAt && <span className="text-ctp-overlay1">resets {new Date(l.resetsAt).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}</span>}
+            <CardRow label="Usage">
+              {cost || tokens ? <>{cost}{cost && tokens ? <span className="text-ctp-overlay1"> · </span> : null}{tokens ? <span className={cost ? 'text-ctp-overlay1' : ''}>{formatTokens(tokens)} tokens</span> : null}</>
+                : <span className="text-ctp-overlay1">{chat ? 'none yet' : 'not reported in the Terminal view'}</span>}
+            </CardRow>
+            {/* Only once the agent has reported how full it is. */}
+            {!asleep && !dispatcher && ctx && ctxPct !== null && (
+              <section aria-label="Context window" data-testid="details-session-context">
+                <CardRow label="Context window" labelWidth="wide">
+                  <span>{ctxPct}% of {formatTokens(ctx.size)}{ctx.window === 'input' ? ' input' : ''}</span>
+                </CardRow>
+                <div className={`pr-3.5 pl-[33px] pt-1 pb-1.5 flex flex-col gap-2 ${textRole.compact}`}>
+                  <UsageBar pct={ctxPct} />
+                  <span className="text-ctp-text">{formatTokens(ctx.used)} of {formatTokens(ctx.size)} {ctx.window === 'input' ? 'input ' : ''}tokens</span>
+                  {ctx.window === 'input' && (
+                    <span className="text-ctp-overlay1">{provider} reports the room left for input after its output reserve, so its own total can be larger.</span>
+                  )}
+                  <span className="text-ctp-overlay1">{provider} compacts the session on its own near the limit.</span>
+                </div>
+              </section>
+            )}
+            {limits.length > 0 && (
+              <CardRow label="Plan limits">
+                <span className="flex flex-col gap-1">
+                  {limits.map((l) => (
+                    <span key={l.window} className="flex items-center gap-1.5">
+                      <span className="text-ctp-overlay1">{limitName(l.window)}</span>
+                      {l.utilization !== undefined && <UsageBar pct={Math.round(l.utilization * 100)} className="w-9 h-[5px]" />}
+                      <span>{limitLabel(l)}</span>
+                      {l.resetsAt && <span className="text-ctp-overlay1">resets {new Date(l.resetsAt).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}</span>}
+                    </span>
+                  ))}
                 </span>
-              ))}
-            </span>
-          </CardRow>
+              </CardRow>
+            )}
+            {runningFor && <CardRow label="Running">{runningFor}</CardRow>}
+            {cwd && <CardRow label="Folder"><span className={`font-mono ${textRole.meta} break-all`}>{relativeFolder(agent.worktreePath, projectPath) ?? cwd}</span></CardRow>}
+            {(branch?.branch || agent.branch) && <CardRow label="Branch"><span className={`font-mono ${textRole.meta} break-all`}>{branch?.branch ?? agent.branch}</span></CardRow>}
+          </>
         )}
-        {runningFor && <CardRow label="Running">{runningFor}</CardRow>}
-        {cwd && <CardRow label="Folder"><span className={`font-mono ${textRole.meta} break-all`}>{relativeFolder(agent.worktreePath, projectPath) ?? cwd}</span></CardRow>}
-        {(branch?.branch || agent.branch) && <CardRow label="Branch"><span className={`font-mono ${textRole.meta} break-all`}>{branch?.branch ?? agent.branch}</span></CardRow>}
-      </DetailsCard>}
+      />}
 
       {showCanvases && <DetailsCard
         id="canvases"
