@@ -128,4 +128,36 @@ describe('useGroupRoster (#5470)', () => {
     await wait(ROSTER_REREAD_MS);
     expect(getRoster).toHaveBeenCalledTimes(2);
   });
+
+  it('pauses fallback roster polling while hidden and preserves roster identity when unchanged', async () => {
+    setHost({});
+    const fixed = roster({ fetchedAt: '2027-01-01T00:00:00Z' });
+    getRoster.mockImplementation(async () => ({ ...fixed }));
+    const { result } = renderHook(() => useGroupRoster('gp1', null));
+    await wait(0);
+    const first = result.current;
+    expect(first).not.toBeNull();
+
+    // An unchanged poll keeps the exact same roster object reference.
+    await wait(ROSTER_REREAD_MS);
+    expect(getRoster).toHaveBeenCalledTimes(2);
+    expect(result.current).toBe(first);
+
+    // Pausing when document.hidden becomes true skips polls until visible again.
+    const hiddenDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden');
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    try {
+      getRoster.mockClear();
+      await intervals(3);
+      expect(getRoster).not.toHaveBeenCalled();
+
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      await wait(0);
+      expect(getRoster).toHaveBeenCalledTimes(1);
+    } finally {
+      if (hiddenDescriptor) Object.defineProperty(document, 'hidden', hiddenDescriptor);
+      else Reflect.deleteProperty(document, 'hidden');
+    }
+  });
 });

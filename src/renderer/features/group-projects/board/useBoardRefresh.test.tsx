@@ -1,5 +1,5 @@
 /** #5470: when a board and its canvas card read again. Reads are counted, so a hidden timer shows up. */
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { ChangedGroupIds } from '../../../../shared/group-change-events';
 import type { GroupProject, TopicDigest } from '../../../../shared/group-project-types';
@@ -213,5 +213,33 @@ describe('a board on another computer (#5470)', () => {
     expect(digests).toHaveBeenCalledTimes(2);
     await wait(MINUTE);
     expect(digests).toHaveBeenCalledTimes(2);
+  });
+
+  it('pauses fallback polling while document.hidden is true and prevents overlapping slow polls', async () => {
+    setHost({});
+    let finishSlow!: (value: TopicDigest[]) => void;
+    digests.mockImplementationOnce(() => new Promise((resolve) => { finishSlow = resolve; }));
+    renderRemoteBoard();
+    await wait(0);
+    // Still in flight across two poll intervals — no overlapping second poll fires.
+    await wait(10_000);
+    expect(digests).toHaveBeenCalledTimes(1);
+    await act(async () => { finishSlow([topic('general')]); await vi.advanceTimersByTimeAsync(0); });
+
+    const hiddenDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden');
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    try {
+      digests.mockClear();
+      await wait(30_000);
+      expect(digests).not.toHaveBeenCalled();
+
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+      fireEvent(document, new Event('visibilitychange'));
+      await wait(0);
+      expect(digests).toHaveBeenCalledTimes(1);
+    } finally {
+      if (hiddenDescriptor) Object.defineProperty(document, 'hidden', hiddenDescriptor);
+      else Reflect.deleteProperty(document, 'hidden');
+    }
   });
 });

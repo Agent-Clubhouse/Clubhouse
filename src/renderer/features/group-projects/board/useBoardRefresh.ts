@@ -32,9 +32,18 @@ export function useBoardRefresh({ groupProjectId, isRemote, satelliteId, followR
     const onLocalChange = window.clubhouse.groupProject?.onBulletinChanged;
 
     if (host !== null ? !hostTells : !onLocalChange) {
-      void load(current);
-      const interval = setInterval(() => { void load(current); }, POLL_INTERVAL_MS);
-      return () => { cancelled = true; clearInterval(interval); };
+      let running = false;
+      const poll = async (): Promise<void> => {
+        if (running || !current()) return;
+        running = true;
+        try { await load(current); }
+        finally { running = false; }
+      };
+      const onVisibilityChange = () => { if (!document.hidden) void poll(); };
+      void poll();
+      const interval = setInterval(() => { if (!document.hidden) void poll(); }, POLL_INTERVAL_MS);
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      return () => { cancelled = true; clearInterval(interval); document.removeEventListener('visibilitychange', onVisibilityChange); };
     }
 
     // One read at a time, so an older answer never lands on a newer one; a change meanwhile reads once more.
