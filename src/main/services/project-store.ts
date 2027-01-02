@@ -88,7 +88,7 @@ async function preserveIcon(project: Project): Promise<string | undefined> {
   } catch (err) { /* telemetry-exempt: an icon that cannot be copied is not preserved; the project is still removed (authority is rechecked) */
     assertRemoteManagementAuthority();
     if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-      logFailure('core:projects', 'Failed to preserve project icon', err);
+      logFailure('core:project-store', 'Failed to preserve project icon', err);
     }
     return undefined;
   }
@@ -170,7 +170,7 @@ async function restorePreservedIcon(project: Project, selected?: string): Promis
   } catch (err) { /* telemetry-exempt: an icon that cannot be restored falls back to no icon (authority is rechecked) */
     assertRemoteManagementAuthority();
     if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-      logFailure('core:projects', 'Failed to restore preserved project icon', err);
+      logFailure('core:project-store', 'Failed to restore preserved project icon', err);
     }
     return null;
   }
