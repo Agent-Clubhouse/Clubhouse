@@ -12,6 +12,7 @@ import { useChatStore } from '../../../stores/chatStore';
 import { useAgentDetailsStore } from '../details/detailsStore';
 import { chatFixture, FIXTURE_AGENT_ID } from './fixtures';
 import { ChatView } from './ChatView';
+import * as viewModel from './view-model';
 
 const renders = vi.hoisted(() => ({ header: 0, composer: 0, details: 0 }));
 
@@ -76,5 +77,36 @@ describe('streaming into the chat pane', () => {
     expect(renders.header - before.header).toBe(0);
     expect(renders.composer - before.composer).toBe(0);
     expect(renders.details - before.details).toBe(0);
+  });
+
+  it('skips buildAgentMap on non-subagent streamed chunks and rebuilds when subagent work arrives', async () => {
+    const history = chatFixture('claude', 'conversation');
+    window.clubhouse.chat.readTranscript = vi.fn(async () => history);
+    const mapSpy = vi.spyOn(viewModel, 'buildAgentMap');
+    try {
+      render(<ChatView agent={agent} context="main" />);
+      await screen.findByTestId('chat-turn-footer');
+      const last = history[history.length - 1];
+      let seq = last.seq;
+      const next = (type: ChatEvent['type'], data: unknown): ChatEvent =>
+        ({ ...last, seq: ++seq, ts: last.ts + seq, type, data, turnId: 'streaming-turn' }) as ChatEvent;
+      act(() => { useChatStore.getState().applyEvent(next('turn_started', { trigger: 'prompt' })); });
+      await act(async () => {});
+      mapSpy.mockClear();
+
+      for (let i = 0; i < 20; i++) {
+        act(() => { useChatStore.getState().applyEvent(next('agent_message_chunk', { messageId: 'streamed', text: `chunk${i} ` })); });
+      }
+      await waitFor(() => expect(screen.getByTestId('chat-stream').textContent).toContain('chunk19'));
+      expect(mapSpy).toHaveBeenCalledTimes(0);
+
+      // A subagent item invalidates the cache and triggers buildAgentMap.
+      act(() => {
+        useChatStore.getState().applyEvent(next('agent_message_chunk', { messageId: 'sub-msg', text: 'hello', subagentId: 'sub-1' }));
+      });
+      expect(mapSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      mapSpy.mockRestore();
+    }
   });
 });
