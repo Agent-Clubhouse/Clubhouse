@@ -109,6 +109,8 @@ export async function probe(file: string) { try { await fs.unlink(file); } catch
     ['src/main/services/plugin-storage.ts', 2],
     ['src/main/services/annex-identity.ts', 2],
     ['src/main/services/usage-attribution-store.ts', 2],
+    ['src/main/services/agent-ids.ts', 2],
+    ['src/main/services/project-store.ts', 2],
   ];
 
   it.each(enforcedFiles)(

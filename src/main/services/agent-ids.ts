@@ -3,6 +3,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { randomBytes } from 'crypto';
 import { DurableAgentConfig } from '../../shared/types';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { getAgentIconsDir } from './agent-icon-files';
 
@@ -84,8 +85,11 @@ async function copyAgentIconForNewId(icon: string, newId: string): Promise<strin
     const newIcon = `${newId}${path.extname(icon) || '.png'}`;
     await fsp.copyFile(path.join(iconsDir, icon), path.join(iconsDir, newIcon));
     return newIcon;
-  } catch {
+  } catch (err) {
     // telemetry-exempt: icon copy is best-effort; undefined means the cloned agent uses the default icon
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      logFailure('core:agent-config', 'Failed to copy agent icon for new ID', err);
+    }
     return undefined;
   }
 }

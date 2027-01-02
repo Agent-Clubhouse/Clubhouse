@@ -281,8 +281,10 @@ export function handleClipboardImage(agentId: string, base64: string, _mimeType:
     // as the file exists, so a paste that fails after this doesn't leave it behind.
     setTimeout(() => {
       try { fs.unlinkSync(filePath); } catch (err) {
-        // telemetry-exempt: logged at debug; the file may already be removed.
-        logFailure('core:annex', 'Clipboard image cleanup failed (file may already be removed)', err, { filePath }, 'debug');
+        // telemetry-exempt: logged at warn on unexpected failure; ENOENT means the file was already removed.
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          logFailure('core:annex', 'Clipboard image cleanup failed', err, {}, 'warn');
+        }
       }
     }, CLIPBOARD_IMAGE_CLEANUP_MS);
 

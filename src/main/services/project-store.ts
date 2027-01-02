@@ -85,8 +85,11 @@ async function preserveIcon(project: Project): Promise<string | undefined> {
     assertRemoteManagementAuthority();
     await fsp.copyFile(path.join(iconsDir, project.icon), path.join(iconsDir, name), fsConstants.COPYFILE_EXCL);
     return name;
-  } catch { /* telemetry-exempt: an icon that cannot be copied is not preserved; the project is still removed (authority is rechecked) */
+  } catch (err) { /* telemetry-exempt: an icon that cannot be copied is not preserved; the project is still removed (authority is rechecked) */
     assertRemoteManagementAuthority();
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      logFailure('core:project-store', 'Failed to preserve project icon', err);
+    }
     return undefined;
   }
 }
@@ -164,8 +167,11 @@ async function restorePreservedIcon(project: Project, selected?: string): Promis
     assertRemoteManagementAuthority();
     await fsp.copyFile(path.join(iconsDir, file), path.join(iconsDir, newName), fsConstants.COPYFILE_EXCL);
     return newName;
-  } catch { /* telemetry-exempt: an icon that cannot be restored falls back to no icon (authority is rechecked) */
+  } catch (err) { /* telemetry-exempt: an icon that cannot be restored falls back to no icon (authority is rechecked) */
     assertRemoteManagementAuthority();
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      logFailure('core:project-store', 'Failed to restore preserved project icon', err);
+    }
     return null;
   }
 }
