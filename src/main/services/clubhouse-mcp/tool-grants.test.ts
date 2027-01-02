@@ -273,6 +273,7 @@ describe('tool grant declarations (#2967)', () => {
       link_projects: project.link on project_arg
       list_abilities: agent.read on self
       list_actions: action.read on app
+      list_agent_mcp_servers: agent.read on agent_arg
       list_agent_parts: library.read on library
       list_agent_templates: library.read on library
       list_agents: agent.read on all_agents

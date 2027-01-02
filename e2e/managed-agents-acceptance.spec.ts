@@ -209,7 +209,7 @@ test('base template, a new skill, a skill from another agent, an MCP server, and
 
   // An MCP server of its own: WorkIQ, by command, with a variable name and no value.
   const mcp = await settingsPage(w, 'mcp');
-  await mcp.locator('[data-testid="managed-mcp-new"]').click();
+  await mcp.locator('[data-testid="unified-mcp-add-local"]').click();
   await expect(dialog).toBeVisible();
   await dialog.locator('[data-testid="managed-part-name"]').fill(MCP_NAME);
   await dialog.locator('[data-testid="managed-part-server-key"]').fill(MCP_KEY);

@@ -12,6 +12,7 @@ import { registerHandoffArtifactTools } from './handoff-artifact-tools';
 import { registerFederatedRequestTools } from './federated-request-tools';
 import { registerRemoteDispatcherTools } from './remote-dispatcher-tools';
 import { registerRemoteMcpTools } from './remote-mcp-tools';
+import { registerAgentMcpTools } from './agent-mcp-tools';
 import { registerDispatcherRestartTools } from './dispatcher-restart-tools';
 import { registerAgentConfigTools } from './agent-config-tools';
 import { registerAgentTools } from './agent-tools';
@@ -68,6 +69,7 @@ export function registerClubhouseMcpTools(): void {
   registerFederatedRequestTools();
   registerRemoteDispatcherTools();
   registerRemoteMcpTools();
+  registerAgentMcpTools();
   registerDispatcherRestartTools();
   registerBrowserTools();
   registerPaneTools();

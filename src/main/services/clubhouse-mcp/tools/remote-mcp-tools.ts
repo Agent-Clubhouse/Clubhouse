@@ -13,7 +13,7 @@
  */
 import { isPlainRecord } from '../../../../shared/records';
 import { defaultRemoteMcpInput, REMOTE_MCP_LIMITS, RemoteMcpInputError, type RemoteMcpServerInput, type RemoteMcpServerView, type RemoteMcpWake } from '../../../../shared/remote-mcp';
-import { resolveAgentConfigTarget } from '../../agent-config-reader';
+import { resolveAgentConfigTarget, type AgentConfigTarget } from '../../agent-config-reader';
 import { AgentConfigTargetNotFoundError } from '../../agent-config-target-error';
 import { getDispatcherAgentId, isDispatcherAgentId, isDispatcherChatAgentId } from '../../dispatcher/dispatcher-service';
 import { appLog } from '../../log-service';
@@ -29,10 +29,12 @@ import type { McpToolResult } from '../types';
 type Args = Record<string, unknown>;
 
 // The same chunk the settings window loads the service from.
-const load = () => import(/* webpackChunkName: "remote-mcp" */ '../../remote-mcp');
+export const loadRemoteMcp = () => import(/* webpackChunkName: "remote-mcp" */ '../../remote-mcp');
+const load = loadRemoteMcp;
 
 const AGENT = { target: 'agent_arg', strictTargets: true, from: { args: ['agent'], project: 'project', missing: 'caller', names: 'registered' } } as const;
-const READ_GRANT: ToolGrantDeclaration = { actions: ['agent.read'], ...AGENT };
+export const REMOTE_MCP_READ_GRANT: ToolGrantDeclaration = { actions: ['agent.read'], ...AGENT };
+const READ_GRANT = REMOTE_MCP_READ_GRANT;
 const MANAGE_GRANT: ToolGrantDeclaration = { actions: ['remote_mcp.manage'], ...AGENT };
 
 /** A reason the agent may read as it is. Anything else that fails is answered in general terms. */
@@ -40,18 +42,24 @@ class Refused extends Error {
   readonly telemetryName = 'RemoteMcpToolRefused';
 }
 
-function problemOf(err: unknown): string {
+export function remoteMcpToolProblem(err: unknown): string {
   if (err instanceof Refused || err instanceof RemoteMcpInputError) return err.message;
   if (err instanceof AgentConfigTargetNotFoundError) return 'No agent on this computer matches that reference.';
   return remoteMcpProblem(err);
 }
+const problemOf = remoteMcpToolProblem;
 
-interface Owner {
+export interface RemoteMcpOwner {
   /** Who the servers are kept under. */
   id: string;
   /** For the person: never only an id. */
   label: string;
+  /** True when the owner is the Dispatcher controller (or chat resolved to controller). */
+  isDispatcher?: boolean;
+  /** Resolved local agent snapshot when not resolved solely via Dispatcher role id. */
+  target?: AgentConfigTarget;
 }
+type Owner = RemoteMcpOwner;
 
 /** Nothing invisible or reordering gets into what the person reads. */
 const plain = (text: string): string => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '');
@@ -73,16 +81,16 @@ async function ownerOf(callerId: string, args: Args): Promise<Owner> {
     if (project) throw new Refused('The Dispatcher isn’t in a project. Leave project out.');
     const id = getDispatcherAgentId();
     if (!id) throw new Refused('The Dispatcher isn’t set up on this computer.');
-    return { id, label: 'Dispatcher' };
+    return { id, label: 'Dispatcher', isDispatcher: true };
   }
   const found = await resolveAgentConfigTarget(ref, project).catch((err: unknown) => {
     if (err instanceof AgentConfigTargetNotFoundError) throw err;
     throw new Refused('That isn’t one agent on this computer. Use its id, or name its project.');
   });
   const { isRemoteMcpAgent } = await load();
-  if (isDispatcherAgentId(found.agent.id)) return { id: found.agent.id, label: 'Dispatcher' };
+  if (isDispatcherAgentId(found.agent.id)) return { id: found.agent.id, label: 'Dispatcher', isDispatcher: true, target: found };
   if (!isRemoteMcpAgent(found.agent.id)) throw new Refused('Only saved agents on this computer can have remote MCP servers.');
-  return { id: found.agent.id, label: `${plain(found.agent.name)} in ${plain(found.project.displayName || found.project.name)}` };
+  return { id: found.agent.id, label: `${plain(found.agent.name)} in ${plain(found.project.displayName || found.project.name)}`, target: found };
 }
 
 async function serverOf(owner: Owner, args: Args): Promise<RemoteMcpServerView> {
@@ -93,7 +101,7 @@ async function serverOf(owner: Owner, args: Args): Promise<RemoteMcpServerView> 
 }
 
 /** What an agent gets to see. Field by field, so nothing added to the view later is shown by accident. */
-function forAgent(server: RemoteMcpServerView): Record<string, unknown> {
+export function remoteMcpViewForAgent(server: RemoteMcpServerView): Record<string, unknown> {
   return {
     id: server.id, name: server.name, url: server.url,
     status: server.status,
@@ -108,6 +116,7 @@ function forAgent(server: RemoteMcpServerView): Record<string, unknown> {
     ...(server.lastCheckedAt !== undefined && { lastCheckedAt: new Date(server.lastCheckedAt).toISOString() }),
   };
 }
+const forAgent = remoteMcpViewForAgent;
 
 // ── The settings a call asks for ─────────────────────────────────────
 
@@ -229,18 +238,19 @@ const reviewSignIn: Review<RemoteMcpServerView> = async (owner, args) => {
 
 const NOT_ALLOWED = 'You don’t have a Clubhouse permission for this. Ask the user if you need it.';
 
-interface Authorized {
+export interface AuthorizedRemoteMcpCall {
   owner: Owner;
   /** Whether the call may act now: its permission, or the person's approval of exactly this `basis`, still holds. */
   assertApproved(basis?: string): void;
 }
+type Authorized = AuthorizedRemoteMcpCall;
 
 /**
  * The agent a call is about, once the caller may make this call on it, or ask
  * to. Comes before anything is looked up about its servers: a caller without
  * the permission gets one answer, whatever that agent has.
  */
-async function authorize(callerId: string, tool: string, args: Args, grant: ToolGrantDeclaration): Promise<Authorized> {
+export async function authorizeRemoteMcpCall(callerId: string, tool: string, args: Args, grant: ToolGrantDeclaration): Promise<Authorized> {
   const targets = await resolveArgTargets(callerId, grant, args);
   const check = () => checkToolGrant(callerId, grant, args, undefined, targets);
   const reached = targets.get(grant) ?? [];
@@ -263,12 +273,15 @@ async function authorize(callerId: string, tool: string, args: Args, grant: Tool
   };
 }
 
+const authorize = authorizeRemoteMcpCall;
+
 // ── The tools ────────────────────────────────────────────────────────
 
-const AGENT_FIELDS = {
+export const REMOTE_MCP_AGENT_FIELDS = {
   agent: stringField('Agent id or unique name on this computer. Leave out for yourself.', { maxLength: 400 }),
   project: stringField('Project id, name or path, when the agent’s name isn’t unique.', { maxLength: 400 }),
 };
+const AGENT_FIELDS = REMOTE_MCP_AGENT_FIELDS;
 const SERVER_ID = stringField('The server’s id from list_remote_mcp_servers.', { maxLength: 400 });
 
 const WAKE_FIELD = {
@@ -323,7 +336,7 @@ function registerManageTool<T>(name: string, definition: Parameters<typeof regis
 
 export function registerRemoteMcpTools(): void {
   registerGlobalTool('list_remote_mcp_servers', {
-    description: 'List the remote MCP servers an agent on this computer is set up with: id, name, address, sign-in status, whether only read-only tools are allowed, how many tools it has, scopes and wake settings. Never returns tokens or secrets. Needs agent.read on the agent.',
+    description: 'List the remote MCP servers an agent on this computer is set up with: id, name, address, sign-in status, whether only read-only tools are allowed, how many tools it has, scopes and wake settings. Use list_agent_mcp_servers to see both local and remote MCP servers together. Never returns tokens or secrets. Needs agent.read on the agent.',
     inputSchema: objectSchema(AGENT_FIELDS),
   }, async (callerId, args) => {
     try {

@@ -570,7 +570,7 @@ export const ATTR = {
     'get_repository_import', 'get_status', 'get_telemetry_export', 'get_voice_settings', 'hand_off',
     'hand_off_request', 'import_agent_asset', 'import_repository', 'inspect_helper', 'join_group_project',
     'keep_projects_separate', 'leave_group_project', 'link_projects', 'list_abilities', 'list_actions',
-    'list_agent_parts', 'list_agent_templates', 'list_agents', 'list_annex_discovered', 'list_annex_links',
+    'list_agent_mcp_servers', 'list_agent_parts', 'list_agent_templates', 'list_agents', 'list_annex_discovered', 'list_annex_links',
     'list_annex_peers', 'list_connections', 'list_devices', 'list_group_projects', 'list_handoffs',
     'list_helpers', 'list_members', 'list_models', 'list_orchestrator_controls',
     'list_other_dispatchers', 'list_pending_approvals', 'list_project_links', 'list_projects', 'list_remote_mcp_servers', 'list_remote_requests',

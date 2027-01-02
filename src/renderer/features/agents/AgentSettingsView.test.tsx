@@ -18,7 +18,7 @@ vi.mock('./RemoteAgentSettingsView', () => ({ RemoteAgentSettingsView: () => <di
 
 // Mock heavy child components
 vi.mock('../../components/SettingsMonacoEditor', () => ({
-  SettingsMonacoEditor: ({ value, onChange, readOnly }: any) => (
+  SettingsMonacoEditor: ({ value, onChange, readOnly }: { value: string; onChange: (v: string) => void; readOnly?: boolean }) => (
     <textarea
       data-testid="monaco-editor"
       value={value}
@@ -73,13 +73,14 @@ describe('AgentSettingsView shell', () => {
       expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
     });
 
-    it('shows the builder on a managed agent\'s Instructions, Skills and MCP pages', async () => {
-      (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ managed: { version: 1, blocks: [], skills: [], mcps: [] } });
+    it('shows the builder on a managed agent\'s Instructions and Skills pages and the unified MCP servers view on MCP', async () => {
+      window.clubhouse.agent.getDurableConfig = vi.fn().mockResolvedValue({ managed: { version: 1, blocks: [], skills: [], mcps: [] } });
       const getSetup = vi.spyOn(window.clubhouse.managed, 'getSetup').mockResolvedValue({ ok: true, value: { version: 1, blocks: [], skills: [], mcps: [] } } as never);
       const { rerender } = await renderSettings();
       expect(await screen.findByTestId('managed-builder-instructions')).toBeInTheDocument();
       expect(screen.getByTestId('managed-builder-skills')).toBeInTheDocument();
-      expect(screen.getByTestId('managed-builder-mcp')).toBeInTheDocument();
+      expect(screen.getByTestId('unified-mcp-servers')).toBeInTheDocument();
+      expect(screen.getByTestId('unified-mcp-add-local')).toBeInTheDocument();
       expect(await screen.findByTestId('managed-preview')).toBeInTheDocument();
       // A re-render with an equal agent doesn't load the setup again.
       const loads = getSetup.mock.calls.length;
@@ -133,7 +134,7 @@ describe('AgentSettingsView shell', () => {
     });
 
     it('opens on a requested page once a managed agent\'s setup shows it (#2896)', async () => {
-      (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ managed: { version: 1, blocks: [], skills: [], mcps: [] } });
+      window.clubhouse.agent.getDurableConfig = vi.fn().mockResolvedValue({ managed: { version: 1, blocks: [], skills: [], mcps: [] } });
       useAgentSettingsPages.getState().setRequestedPage({ agentId: defaultAgent.id, page: 'preview' });
       try {
         await renderSettings();
@@ -173,7 +174,7 @@ describe('AgentSettingsView shell', () => {
       expect(useAgentSettingsPages.getState().dirtyPages).toEqual(['quick']);
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); });
       await waitFor(() => {
-        expect((window.clubhouse.agent as any).updateDurableConfig).toHaveBeenCalledWith(
+        expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledWith(
           '/project', 'agent-1', { quickAgentDefaults: { systemPrompt: 'Be brief.' } },
         );
       });
