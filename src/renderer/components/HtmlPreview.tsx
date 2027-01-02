@@ -1,7 +1,23 @@
-import React, { useEffect, useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { Button } from './Button';
 import { GlobeIcon, ShieldIcon } from '../features/agents/chat/icons';
 import type { HtmlPreviewState, HtmlPreviewTarget } from '../../shared/html-preview';
+
+function samePreviewState(a: HtmlPreviewState | undefined, b: HtmlPreviewState): boolean {
+  if (!a) return false;
+  return (
+    a.id === b.id &&
+    a.partition === b.partition &&
+    a.url === b.url &&
+    a.remote === b.remote &&
+    a.companionsAvailable === b.companionsAvailable &&
+    a.state === b.state &&
+    a.reason === b.reason &&
+    a.remembered === b.remembered &&
+    a.canRememberFile === b.canRememberFile &&
+    a.canRememberProject === b.canRememberProject
+  );
+}
 interface Props {
   content: string;
   identity: string;
@@ -17,6 +33,7 @@ function HtmlPreviewView({ content, target, partial }: Props) {
   const api = window.clubhouse?.htmlPreview;
   const browserNote = useId();
   const [view, setView] = useState<HtmlPreviewState>();
+  const viewRef = useRef<HtmlPreviewState | undefined>(undefined);
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [remember, setRemember] = useState<'' | 'file' | 'project'>('');
@@ -25,11 +42,34 @@ function HtmlPreviewView({ content, target, partial }: Props) {
   useEffect(() => {
     if (!api) return;
     let cancelled = false,
+      inFlight = false,
       id: string | undefined,
       timer: ReturnType<typeof setInterval> | undefined;
+    viewRef.current = undefined;
     setView(undefined);
     setFailure(undefined);
     setRemember('');
+    const pollStatus = () => {
+      if (cancelled || !id || document.hidden || inFlight) return;
+      inFlight = true;
+      void api.status(id).then(
+        (state) => {
+          if (!cancelled && !samePreviewState(viewRef.current, state)) {
+            viewRef.current = state;
+            setView(state);
+          }
+        },
+        () => {
+          if (!cancelled) setFailure(unavailable);
+        },
+      ).finally(() => {
+        inFlight = false;
+      });
+    };
+    const onVisibilityChange = () => {
+      if (!document.hidden) pollStatus();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
     void api.open({ source: content, target: { path, root, projectId, agentId, ...(selectedPath && { selectedPath }) } }).then(
       (next) => {
         id = next.id;
@@ -37,17 +77,9 @@ function HtmlPreviewView({ content, target, partial }: Props) {
           void api.close(id);
           return;
         }
+        viewRef.current = next;
         setView(next);
-        timer = setInterval(() => {
-          void api.status(next.id).then(
-            (state) => {
-              if (!cancelled) setView(state);
-            },
-            () => {
-              if (!cancelled) setFailure(unavailable);
-            },
-          );
-        }, 500);
+        timer = setInterval(pollStatus, 500);
       },
       () => {
         if (!cancelled) setFailure(unavailable);
@@ -55,6 +87,7 @@ function HtmlPreviewView({ content, target, partial }: Props) {
     );
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (timer) clearInterval(timer);
       if (id) void api.close(id);
     };
@@ -66,7 +99,9 @@ function HtmlPreviewView({ content, target, partial }: Props) {
     if (!api || !view || busy) return;
     setBusy(true);
     try {
-      setView(await api.allowRemote(view.id, remember || undefined));
+      const next = await api.allowRemote(view.id, remember || undefined);
+      viewRef.current = next;
+      setView(next);
     } catch {
       // telemetry-exempt: private HTML/source/identity errors are represented by bounded UI reasons.
       setFailure('Remote content could not be enabled. Source remains available.');

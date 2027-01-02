@@ -106,3 +106,50 @@ it('keeps Source available and explains unavailable isolation without an iframe 
     }),
   );
 });
+
+it('skips re-renders on identical status polls and pauses polling while hidden', async () => {
+  vi.useFakeTimers();
+  const { Profiler } = await import('react');
+  let renders = 0;
+  render(
+    <Profiler id="html-preview" onRender={() => { renders++; }}>
+      <HtmlPreview content="report" identity="poll-dedup" target={{ path: 'a.html' }} />
+    </Profiler>,
+  );
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  renders = 0;
+  vi.mocked(bridge.status).mockClear();
+
+  // Identical polls do not trigger re-renders
+  for (let i = 0; i < 4; i++) {
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  }
+  expect(bridge.status).toHaveBeenCalledTimes(4);
+  expect(renders).toBe(0);
+
+  // Hidden tab pauses status polling until visible again
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+  vi.mocked(bridge.status).mockClear();
+  await act(async () => {
+    vi.advanceTimersByTime(2500);
+    await Promise.resolve();
+  });
+  expect(bridge.status).toHaveBeenCalledTimes(0);
+
+  // Becoming visible polls immediately and applies genuine state changes
+  vi.mocked(bridge.status).mockResolvedValueOnce({ ...state(), state: 'ready' });
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(bridge.status).toHaveBeenCalledTimes(1);
+  expect(renders).toBe(1);
+  expect(screen.getByTestId('html-preview')).toHaveAttribute('data-html-preview-state', 'ready');
+  vi.useRealTimers();
+});

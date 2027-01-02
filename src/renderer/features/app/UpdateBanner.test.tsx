@@ -572,4 +572,59 @@ describe('UpdateBanner card variant (new chrome)', () => {
     expect(screen.getByTestId('update-error-message')).toHaveTextContent('Disk full');
     expect(screen.getByTestId('update-manual-download-btn')).toBeInTheDocument();
   });
+
+  it('does not re-render when agent or dispatcher stores tick while idle, and pauses gate polling while hidden', async () => {
+    vi.useFakeTimers();
+    const { Profiler } = await import('react');
+    let renders = 0;
+    const { unmount } = render(
+      <Profiler id="update-banner" onRender={() => { renders++; }}>
+        <UpdateBanner />
+      </Profiler>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    renders = 0;
+
+    for (let i = 0; i < 5; i++) {
+      act(() => {
+        useAgentStore.setState({
+          agents: {
+            [`a${i}`]: { id: `a${i}`, projectId: 'p1', name: `A${i}`, kind: 'durable', status: 'running', color: 'indigo' },
+          },
+        });
+        useDispatcherStore.setState({ state: { ...DISPATCHER_OFF, config: { ...DISPATCHER_OFF.config, name: `D${i}` } } });
+      });
+    }
+    expect(renders).toBe(0);
+    unmount();
+
+    // Gate polling pauses when document.hidden is true and resumes on visibilitychange
+    ready();
+    useAgentStore.setState({
+      agents: { a1: { id: 'a1', projectId: 'p1', name: 'A1', kind: 'durable', status: 'running', color: 'indigo' } },
+    });
+    vi.mocked(window.clubhouse.app.getLiveAgentsForUpdate).mockClear();
+    render(<UpdateBanner />);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('update-restart-btn'));
+      await Promise.resolve();
+    });
+    expect(window.clubhouse.app.getLiveAgentsForUpdate).toHaveBeenCalledTimes(1);
+
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    vi.mocked(window.clubhouse.app.getLiveAgentsForUpdate).mockClear();
+    await act(async () => {
+      vi.advanceTimersByTime(6000);
+      await Promise.resolve();
+    });
+    expect(window.clubhouse.app.getLiveAgentsForUpdate).toHaveBeenCalledTimes(0);
+
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(window.clubhouse.app.getLiveAgentsForUpdate).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
 });

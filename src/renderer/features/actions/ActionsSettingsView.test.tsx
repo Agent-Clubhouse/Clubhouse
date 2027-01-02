@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within, act } from '@testing-library/react';
 import type { ActionView } from '../../../shared/actions';
 import { ActionsSettingsView, filterActions } from './ActionsSettingsView';
+import { ActionOwnerUsage } from './ActionOwnerUsage';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
 import { ActionForm } from './ActionForm';
 import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
@@ -502,6 +503,31 @@ it('offers canonical remote message targets by computer only for agent ownership
     await act(async () => { fireEvent.change(screen.getByLabelText('Runs'), { target: { value: 'event' } }); });
     expect(screen.queryByRole('option', { name: 'Worker on Laptop' })).toBeNull();
   } finally { await act(async () => { useRemoteProjectStore.setState({ remoteAgents: {} }); }); await act(async () => { useAnnexStore.setState({ devices: [] }); }); }
+});
+
+it('pauses ActionOwnerUsage periodic refresh while hidden and catches up on return', async () => {
+  vi.useFakeTimers();
+  const usage = vi.fn(async () => []);
+  window.clubhouse.actions.usage = usage;
+  render(<ActionOwnerUsage onOpen={vi.fn()} />);
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(usage).toHaveBeenCalledTimes(1);
+
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+  usage.mockClear();
+  await act(async () => {
+    vi.advanceTimersByTime(120_000);
+    await Promise.resolve();
+  });
+  expect(usage).toHaveBeenCalledTimes(0);
+
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    await Promise.resolve();
+  });
+  expect(usage).toHaveBeenCalledTimes(1);
+  vi.useRealTimers();
 });
 
 // Settle bridge reads triggered by mount before asserting on the resulting UI.
