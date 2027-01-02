@@ -198,10 +198,20 @@ describe('managed MCP isolation', () => {
   });
 
   it('names the failing file and check without echoing private config contents (#6966)', async () => {
+    const rejectedMessage = async (promise: Promise<unknown>): Promise<string> => {
+      try {
+        await promise;
+      } catch (err) {
+        if (err instanceof Error) return err.message;
+        throw err;
+      }
+      throw new Error('Expected buildMcpIsolation to reject');
+    };
+
     const codexFile = await write('.codex/config.toml', '[unclosed private_secret_token');
-    const syntaxErr = await buildMcpIsolation('codex-cli', opts()).catch((err: unknown) => err as Error);
-    expect(syntaxErr.message).toContain(`Failed check: malformed configuration syntax (${codexFile}).`);
-    expect(syntaxErr.message).not.toContain('private_secret_token');
+    const syntaxMessage = await rejectedMessage(buildMcpIsolation('codex-cli', opts()));
+    expect(syntaxMessage).toContain(`Failed check: malformed configuration syntax (${codexFile}).`);
+    expect(syntaxMessage).not.toContain('private_secret_token');
 
     await write('.codex/config.toml', 'mcp_servers = "not-a-table"');
     await expect(buildMcpIsolation('codex-cli', opts())).rejects.toThrow(
@@ -221,9 +231,9 @@ describe('managed MCP isolation', () => {
     await fs.rmdir(codexFile);
 
     const copilotFile = await write('.copilot/mcp-config.json', '{"mcpServers":{"--example=private":{}}}');
-    const nameErr = await buildMcpIsolation('copilot-cli', opts()).catch((err: unknown) => err as Error);
-    expect(nameErr.message).toContain(`Failed check: unsupported MCP server name (${copilotFile}).`);
-    expect(nameErr.message).not.toContain('--example=private');
+    const nameMessage = await rejectedMessage(buildMcpIsolation('copilot-cli', opts()));
+    expect(nameMessage).toContain(`Failed check: unsupported MCP server name (${copilotFile}).`);
+    expect(nameMessage).not.toContain('--example=private');
 
     await write('.copilot/mcp-config.json', ' '.repeat(256 * 1024) + '{}');
     await expect(buildMcpIsolation('copilot-cli', opts())).rejects.toThrow(
