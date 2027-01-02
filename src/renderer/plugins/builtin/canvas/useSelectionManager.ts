@@ -5,7 +5,7 @@
  * full re-render of the viewport or zone layers.
  */
 
-import { useState, useCallback, useEffect, useMemo } from 'react';
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import type { CanvasView, Viewport, Position } from './canvas-types';
 import { screenToCanvas, isViewFullyInRect, snapPosition } from './canvas-operations';
 import { trackWindowDrag } from '../../../utils/window-drag';
@@ -43,39 +43,63 @@ export function useSelectionManager(
   const [multiDragDelta, setMultiDragDelta] = useState<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
   const [singleDragPos, setSingleDragPos] = useState<Map<string, Position>>(new Map());
 
+  const selectionRectRef = useRef<SelectionRect | null>(null);
+  const viewsRef = useRef(views);
+  viewsRef.current = views;
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
+  const selectedIdsRef = useRef(selectedIds);
+  selectedIdsRef.current = selectedIds;
+  const onSetSelectedViewIdsRef = useRef(onSetSelectedViewIds);
+  onSetSelectedViewIdsRef.current = onSetSelectedViewIds;
+  const onMoveViewsRef = useRef(onMoveViews);
+  onMoveViewsRef.current = onMoveViews;
+  const onClearSelectionRef = useRef(onClearSelection);
+  onClearSelectionRef.current = onClearSelection;
+
   const startSelectionRect = useCallback((canvasX: number, canvasY: number) => {
-    setSelectionRect({ startX: canvasX, startY: canvasY, currentX: canvasX, currentY: canvasY });
+    const initial: SelectionRect = { startX: canvasX, startY: canvasY, currentX: canvasX, currentY: canvasY };
+    selectionRectRef.current = initial;
+    setSelectionRect(initial);
   }, []);
 
-  // Lasso selection tracking
+  const isSelecting = selectionRect !== null;
+
+  // Lasso selection tracking — register window listeners once per lasso drag.
   useEffect(() => {
-    if (!selectionRect) return;
+    if (!isSelecting) return;
 
     const handleMouseMove = (e: MouseEvent) => {
       const rect = containerRef.current?.getBoundingClientRect();
       if (!rect) return;
-      const canvasPos = screenToCanvas(e.clientX, e.clientY, rect, viewport);
-      setSelectionRect((prev) => prev ? { ...prev, currentX: canvasPos.x, currentY: canvasPos.y } : null);
+      const prev = selectionRectRef.current;
+      if (!prev) return;
+      const canvasPos = screenToCanvas(e.clientX, e.clientY, rect, viewportRef.current);
+      const next: SelectionRect = { ...prev, currentX: canvasPos.x, currentY: canvasPos.y };
+      selectionRectRef.current = next;
+      setSelectionRect(next);
     };
 
     const handleMouseUp = () => {
-      if (selectionRect) {
+      const latest = selectionRectRef.current;
+      if (latest) {
         const rectObj = {
-          x: Math.min(selectionRect.startX, selectionRect.currentX),
-          y: Math.min(selectionRect.startY, selectionRect.currentY),
-          width: Math.abs(selectionRect.currentX - selectionRect.startX),
-          height: Math.abs(selectionRect.currentY - selectionRect.startY),
+          x: Math.min(latest.startX, latest.currentX),
+          y: Math.min(latest.startY, latest.currentY),
+          width: Math.abs(latest.currentX - latest.startX),
+          height: Math.abs(latest.currentY - latest.startY),
         };
-        const contained = views.filter((v) => isViewFullyInRect(v, rectObj)).map((v) => v.id);
+        const contained = viewsRef.current.filter((v) => isViewFullyInRect(v, rectObj)).map((v) => v.id);
         if (contained.length > 0) {
-          onSetSelectedViewIds(contained);
+          onSetSelectedViewIdsRef.current(contained);
         }
       }
+      selectionRectRef.current = null;
       setSelectionRect(null);
     };
 
     return trackWindowDrag(handleMouseMove, handleMouseUp);
-  }, [selectionRect, viewport, views, onSetSelectedViewIds, containerRef]);
+  }, [isSelecting, containerRef]);
 
   // Multi-drag tracking
   const handleViewMultiDragStart = useCallback((viewId: string, mouseX: number, mouseY: number) => {
@@ -89,8 +113,8 @@ export function useSelectionManager(
     if (!multiDrag) return;
 
     const deltaTo = (e: MouseEvent) => ({
-      dx: (e.clientX - multiDrag.startMouseX) / viewport.zoom,
-      dy: (e.clientY - multiDrag.startMouseY) / viewport.zoom,
+      dx: (e.clientX - multiDrag.startMouseX) / viewportRef.current.zoom,
+      dy: (e.clientY - multiDrag.startMouseY) / viewportRef.current.zoom,
     });
 
     const handleMouseMove = (e: MouseEvent) => setMultiDragDelta(deltaTo(e));
@@ -98,21 +122,21 @@ export function useSelectionManager(
     const handleMouseUp = (e: MouseEvent) => {
       const { dx, dy } = deltaTo(e);
       const positions = new Map<string, Position>();
-      for (const v of views) {
-        if (selectedIds.has(v.id)) {
+      for (const v of viewsRef.current) {
+        if (selectedIdsRef.current.has(v.id)) {
           positions.set(v.id, snapPosition({ x: v.position.x + dx, y: v.position.y + dy }));
         }
       }
       if (positions.size > 0) {
-        onMoveViews(positions);
+        onMoveViewsRef.current(positions);
       }
       setMultiDrag(null);
       setMultiDragDelta({ dx: 0, dy: 0 });
-      onClearSelection();
+      onClearSelectionRef.current();
     };
 
     return trackWindowDrag(handleMouseMove, handleMouseUp);
-  }, [multiDrag, viewport.zoom, views, selectedIds, onMoveViews, onClearSelection]);
+  }, [multiDrag]);
 
   const handleViewDragMove = useCallback((viewId: string, position: Position) => {
     setSingleDragPos((prev) => {

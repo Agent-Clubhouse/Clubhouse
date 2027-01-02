@@ -576,4 +576,76 @@ describe('CanvasWorkspace — multi-drag and zone-drag visual offsets', () => {
     const moved = onMoveViews.mock.calls[0][0] as Map<string, Position>;
     expect(Array.from(moved.keys()).sort()).toEqual(['v1', 'v2', 'z1']);
   });
+
+  it('registers resize window listeners once across multi-frame card resizes and commits final geometry', () => {
+    const onResizeEnd = vi.fn();
+    const view = makeAgentView({ position: { x: 100, y: 100 }, size: { width: 480, height: 480 } });
+    const { container } = render(
+      <CanvasViewComponent
+        view={view}
+        api={stubApi()}
+        isSelected={true}
+        onClose={noop}
+        onFocus={noop}
+        onSelect={noop}
+        onToggleSelect={noop}
+        onCenterView={noop}
+        onZoomView={noop}
+        onDragStart={noop}
+        onDragEnd={noop}
+        onResizeEnd={onResizeEnd}
+        onUpdate={noop}
+      />,
+    );
+
+    const handle = container.querySelector('[data-testid="canvas-view-resize-se"]')!;
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    addSpy.mockClear();
+
+    fireEvent.mouseDown(handle, { button: 0, clientX: 580, clientY: 580 });
+    for (let i = 1; i <= 10; i++) {
+      act(() => {
+        window.dispatchEvent(new MouseEvent('mousemove', { clientX: 580 + i * 10, clientY: 580 + i * 5 }));
+      });
+    }
+    act(() => {
+      window.dispatchEvent(new MouseEvent('mouseup'));
+    });
+
+    const moveAdds = addSpy.mock.calls.filter(([type]) => type === 'mousemove').length;
+    expect(moveAdds).toBe(1);
+    expect(onResizeEnd).toHaveBeenCalledTimes(1);
+    expect(onResizeEnd).toHaveBeenCalledWith({ width: 580, height: 530 }, { x: 100, y: 100 });
+    addSpy.mockRestore();
+  });
+
+  it('registers lasso selection window listeners once across multi-frame drags and selects enclosed views', () => {
+    const onSetSelectedViewIds = vi.fn();
+    const views: CanvasView[] = [
+      makeAgentView({ id: 'v1', position: { x: 50, y: 50 }, size: { width: 100, height: 100 } }),
+      makeAgentView({ id: 'v2', position: { x: 500, y: 500 }, size: { width: 100, height: 100 } }),
+    ];
+    const props = workspaceProps({ api: stubApi(), views, onSetSelectedViewIds });
+    render(<CanvasWorkspace {...props} />);
+    const workspace = screen.getByTestId('canvas-workspace');
+    vi.spyOn(workspace, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1000, 1000));
+
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    addSpy.mockClear();
+
+    fireEvent.mouseDown(workspace, { button: 0, clientX: 10, clientY: 10 });
+    for (let i = 1; i <= 10; i++) {
+      act(() => {
+        window.dispatchEvent(new MouseEvent('mousemove', { clientX: 10 + i * 20, clientY: 10 + i * 20 }));
+      });
+    }
+    act(() => {
+      window.dispatchEvent(new MouseEvent('mouseup'));
+    });
+
+    const moveAdds = addSpy.mock.calls.filter(([type]) => type === 'mousemove').length;
+    expect(moveAdds).toBe(1);
+    expect(onSetSelectedViewIds).toHaveBeenCalledWith(['v1']);
+    addSpy.mockRestore();
+  });
 });
