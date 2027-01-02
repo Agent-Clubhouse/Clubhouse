@@ -1,9 +1,10 @@
+import { memo, Profiler } from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { TERMINAL_REFUSALS } from '../../../../shared/provider-move-guidance';
 import type { ChatItem, ToolCallItem } from '../../../stores/chatStore';
 import { DiffCard } from './DiffCard';
-import { ApprovalDiffPreview, AwaitingApprovalContext, ChatterGroup, CommandCard, LiveTurnContext, ToolCallView } from './ToolBlocks';
+import { ApprovalDiffPreview, AwaitingApprovalContext, ChatterGroup, CommandCard, ExploreGroup, LiveTurnContext, ToolCallView, ToolRow } from './ToolBlocks';
 
 function tool(over: Partial<ToolCallItem>): ToolCallItem {
   return {
@@ -437,5 +438,46 @@ describe('failed output and groups (#2664)', () => {
     fireEvent.click(screen.getByTestId('chat-group-toggle'));
     expect(renderItem).toHaveBeenCalledTimes(2);
     expect(screen.getByTestId('chat-copy')).toBeInTheDocument();
+  });
+
+  it('does not re-render settled tool cards, rows, or groups when LiveTurnContext or AwaitingApprovalContext changes', () => {
+    const settledCmd = command({ id: 'c1', toolCallId: 'c1', status: 'completed' });
+    const settledEdit = edit({ id: 'e1', toolCallId: 'e1', status: 'completed' });
+    const settledMcp = mcp({ id: 'm1', toolCallId: 'm1', status: 'completed' });
+    const settledGroup = { type: 'group' as const, key: 'g1', tools: [settledCmd, settledMcp], messages: [], items: [settledCmd, settledMcp] };
+    const noopRender = () => null;
+
+    let renders = 0;
+    const SettledBlocks = memo(function SettledBlocks() {
+      return (
+        <Profiler id="settled-tools" onRender={() => { renders++; }}>
+          <ToolCallView tool={settledCmd} />
+          <ToolCallView tool={settledEdit} />
+          <ToolCallView tool={settledMcp} />
+          <ToolRow tool={settledCmd} />
+          <ExploreGroup tools={[settledCmd]} />
+          <ChatterGroup block={settledGroup} renderItem={noopRender} />
+        </Profiler>
+      );
+    });
+
+    const wrap = (turn: string | null, awaiting: ReadonlySet<string>) => (
+      <LiveTurnContext.Provider value={turn}>
+        <AwaitingApprovalContext.Provider value={awaiting}>
+          <SettledBlocks />
+        </AwaitingApprovalContext.Provider>
+      </LiveTurnContext.Provider>
+    );
+
+    const { rerender } = render(wrap(null, new Set()));
+    renders = 0;
+
+    // Simulate 5 turn transitions + permission prompt toggles
+    for (let i = 0; i < 5; i++) {
+      rerender(wrap(`turn-${i}`, new Set([`other-${i}`])));
+      rerender(wrap(null, new Set()));
+    }
+
+    expect(renders).toBe(0);
   });
 });
