@@ -68,6 +68,17 @@ function Spin() {
  */
 export const AwaitingApprovalContext = createContext<ReadonlySet<string>>(new Set());
 
+function isActiveStatus(status: ToolCallItem['status']): boolean {
+  return status === 'pending' || status === 'in_progress';
+}
+
+function hasActiveTool(tools: readonly ToolCallItem[]): boolean {
+  for (let i = 0; i < tools.length; i++) {
+    if (isActiveStatus(tools[i].status)) return true;
+  }
+  return false;
+}
+
 function useAwaitingApproval(tool: ToolCallItem): boolean {
   const awaiting = useContext(AwaitingApprovalContext);
   return tool.status === 'pending' && awaiting.has(tool.toolCallId);
@@ -85,7 +96,7 @@ export const LiveTurnContext = createContext<string | null | undefined>(undefine
  * means it's under way. Once its turn is over it isn't, and says so.
  */
 function unfinishedState(tool: ToolCallItem, liveTurn: string | null | undefined): 'running' | 'stopped' | null {
-  if (tool.status !== 'pending' && tool.status !== 'in_progress') return null;
+  if (!isActiveStatus(tool.status)) return null;
   if (liveTurn === undefined) return 'running';
   return liveTurn !== null && (tool.turnId === undefined || tool.turnId === liveTurn) ? 'running' : 'stopped';
 }
@@ -99,21 +110,25 @@ function useAnyRunning(tools: ToolCallItem[]): boolean {
   return tools.some((t) => unfinishedState(t, liveTurn) === 'running');
 }
 
-function StatusMeta({ tool }: { tool: ToolCallItem }) {
+function ActiveStatusMeta({ tool }: { tool: ToolCallItem }) {
   const awaiting = useAwaitingApproval(tool);
   const unfinished = useUnfinished(tool);
   if (awaiting) return <span className="text-ctp-warning">waiting for approval</span>;
   if (unfinished === 'running') return <><Spin /> running</>;
   if (unfinished === 'stopped') return <span>stopped</span>;
+  return tool.durationMs !== undefined ? <span>{formatDuration(tool.durationMs)}</span> : null;
+}
+
+function StatusMeta({ tool }: { tool: ToolCallItem }) {
+  if (isActiveStatus(tool.status)) return <ActiveStatusMeta tool={tool} />;
   if (tool.status === 'failed') return <span className="text-ctp-error">failed</span>;
   if (tool.status === 'cancelled') return <span>cancelled</span>;
   return tool.durationMs !== undefined ? <span>{formatDuration(tool.durationMs)}</span> : null;
 }
 
-export function ToolRow({ tool }: { tool: ToolCallItem }) {
+function ToolRowView({ tool, pending }: { tool: ToolCallItem; pending: boolean }) {
   const Ico = KIND_ICONS[tool.toolKind] ?? ToolIcon;
   const target = toolTarget(tool);
-  const pending = useAwaitingApproval(tool);
   const error = toolErrorText(tool);
   return (
     <div className="flex flex-col" data-testid="chat-tool-row" data-status={tool.status}>
@@ -129,9 +144,28 @@ export function ToolRow({ tool }: { tool: ToolCallItem }) {
   );
 }
 
+function PendingToolRow({ tool }: { tool: ToolCallItem }) {
+  return <ToolRowView tool={tool} pending={useAwaitingApproval(tool)} />;
+}
+
+export function ToolRow({ tool }: { tool: ToolCallItem }) {
+  if (tool.status === 'pending') return <PendingToolRow tool={tool} />;
+  return <ToolRowView tool={tool} pending={false} />;
+}
+
+function ActiveExploreHeading({ tools }: { tools: ToolCallItem[] }) {
+  const running = useAnyRunning(tools);
+  return (
+    <>
+      <span className="font-medium text-ctp-subtext1">{exploreLabel(tools, running)}</span>
+      {running && <Spin />}
+    </>
+  );
+}
+
 export function ExploreGroup({ tools, items = tools, expansionKey }: { tools: ToolCallItem[]; items?: ChatItem[]; expansionKey?: string }) {
   const [open, toggle] = useOpenState(false, expansionKey);
-  const running = useAnyRunning(tools);
+  const active = hasActiveTool(tools);
   return (
     <div className="flex flex-col" data-testid="chat-explore-group">
       <button
@@ -141,8 +175,7 @@ export function ExploreGroup({ tools, items = tools, expansionKey }: { tools: To
         aria-expanded={open}
       >
         {open ? <ChevronDown className="text-ctp-overlay0" /> : <ChevronRight className="text-ctp-overlay0" />}
-        <span className="font-medium text-ctp-subtext1">{exploreLabel(tools, running)}</span>
-        {running && <Spin />}
+        {active ? <ActiveExploreHeading tools={tools} /> : <span className="font-medium text-ctp-subtext1">{exploreLabel(tools, false)}</span>}
       </button>
       {open && (
         <div className="ml-[7px] pl-3 border-l border-surface-1 flex flex-col">
@@ -157,6 +190,16 @@ export function ExploreGroup({ tools, items = tools, expansionKey }: { tools: To
   );
 }
 
+function ActiveChatterHeading({ tools }: { tools: ToolCallItem[] }) {
+  const running = useAnyRunning(tools);
+  return (
+    <>
+      <span className="font-medium text-ctp-subtext1 min-w-0 wrap-anywhere">{groupLabel(tools.length, running)}</span>
+      {running && <Spin />}
+    </>
+  );
+}
+
 /**
  * A run of tool calls on one row (#2664). Its rows aren't built until it
  * opens, and each then keeps its own open state. Messages from others never
@@ -164,8 +207,7 @@ export function ExploreGroup({ tools, items = tools, expansionKey }: { tools: To
  */
 export function ChatterGroup({ block, expansionKey, renderItem }: { block: GroupBlock; expansionKey?: string; renderItem: (item: ChatItem) => ReactNode }) {
   const [open, toggle] = useOpenState(false, expansionKey);
-  const running = useAnyRunning(block.tools);
-  const label = groupLabel(block.tools.length, running);
+  const active = hasActiveTool(block.tools);
   return (
     <div className="flex flex-col" data-testid="chat-group">
       <div className="flex items-center gap-2 min-w-0">
@@ -177,8 +219,9 @@ export function ChatterGroup({ block, expansionKey, renderItem }: { block: Group
           data-testid="chat-group-toggle"
         >
           {open ? <ChevronDown className="text-ctp-overlay0 flex-shrink-0" /> : <ChevronRight className="text-ctp-overlay0 flex-shrink-0" />}
-          <span className="font-medium text-ctp-subtext1 min-w-0 wrap-anywhere">{label}</span>
-          {running && <Spin />}
+          {active
+            ? <ActiveChatterHeading tools={block.tools} />
+            : <span className="font-medium text-ctp-subtext1 min-w-0 wrap-anywhere">{groupLabel(block.tools.length, false)}</span>}
         </button>
         {open && <CopyButton text={() => groupCopyText(block.items)} label="Copy all of this group" />}
       </div>
@@ -223,15 +266,38 @@ export function ApprovalDiffPreview({ diffs }: { diffs: Array<Extract<ToolCallCo
   );
 }
 
+function PendingTranscriptDiffCard({ diff, line, tool, open, onToggle }: {
+  diff: Extract<ToolCallContent, { type: 'diff' }>;
+  line?: number;
+  tool: ToolCallItem;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  return <DiffCard diff={diff} line={line} status={tool.status} awaitingApproval={useAwaitingApproval(tool)} open={open} onToggle={onToggle} />;
+}
+
 /** A diff card in the transcript: collapsed to its header until opened. */
 function TranscriptDiffCard({ diff, line, tool, expansionKey }: { diff: Extract<ToolCallContent, { type: 'diff' }>; line?: number; tool: ToolCallItem; expansionKey?: string }) {
   const [open, toggle] = useToolOpen(tool.status, expansionKey);
-  const awaiting = useAwaitingApproval(tool);
-  return <DiffCard diff={diff} line={line} status={tool.status} awaitingApproval={awaiting} open={open} onToggle={toggle} />;
+  if (tool.status === 'pending') {
+    return <PendingTranscriptDiffCard diff={diff} line={line} tool={tool} open={open} onToggle={toggle} />;
+  }
+  return <DiffCard diff={diff} line={line} status={tool.status} awaitingApproval={false} open={open} onToggle={toggle} />;
 }
 
 /** Output lines kept visible; older lines scroll inside the card. */
 const OUTPUT_MAX_HEIGHT = 'max-h-56';
+
+function ActiveCommandStatus({ tool, exit }: { tool: ToolCallItem; exit: number | undefined }) {
+  const awaiting = useAwaitingApproval(tool);
+  const running = useUnfinished(tool) === 'running' && !awaiting;
+  if (running) return <><Spin /> running</>;
+  if (awaiting) return <span className="text-ctp-warning">waiting for approval</span>;
+  if (exit !== undefined) {
+    return <><span className={exit === 0 ? 'text-ctp-success font-mono' : 'text-ctp-error font-mono'}>exit {exit}</span>{tool.durationMs !== undefined && <span>· {formatDuration(tool.durationMs)}</span>}</>;
+  }
+  return <ActiveStatusMeta tool={tool} />;
+}
 
 export function CommandCard({ tool, expansionKey }: { tool: ToolCallItem; expansionKey?: string }) {
   const command = useMemo(() => commandOf(tool), [tool]);
@@ -239,8 +305,6 @@ export function CommandCard({ tool, expansionKey }: { tool: ToolCallItem; expans
   const failedOutput = useMemo(() => tool.status === 'failed' ? terminalOutput(tool) : undefined, [tool]);
   const [open, toggle] = useToolOpen(tool.status, expansionKey, failedOutput);
   const output = useMemo(() => open && tool.status !== 'failed' ? terminalOutput(tool) : failedOutput, [open, tool, failedOutput]);
-  const awaiting = useAwaitingApproval(tool);
-  const running = useUnfinished(tool) === 'running' && !awaiting;
   const exit = terminalExitCode(tool);
   const error = toolErrorText(tool, open ? output : undefined);
   // The header and its accessible name carry a short form; the full command shows when the card is open.
@@ -252,10 +316,9 @@ export function CommandCard({ tool, expansionKey }: { tool: ToolCallItem; expans
         <TerminalIcon />
         <span className="font-mono text-[11.5px] text-ctp-text truncate min-w-0" title={command}>$ {shortCommand}</span>
         <span className="ml-auto flex items-center gap-1.5 text-[11.5px] text-ctp-muted-text whitespace-nowrap">
-          {running ? <><Spin /> running</>
-            : awaiting ? <span className="text-ctp-warning">waiting for approval</span>
-              : exit !== undefined ? <><span className={exit === 0 ? 'text-ctp-success font-mono' : 'text-ctp-error font-mono'}>exit {exit}</span>{tool.durationMs !== undefined && <span>· {formatDuration(tool.durationMs)}</span>}</>
-                : <StatusMeta tool={tool} />}
+          {isActiveStatus(tool.status) ? <ActiveCommandStatus tool={tool} exit={exit} />
+            : exit !== undefined ? <><span className={exit === 0 ? 'text-ctp-success font-mono' : 'text-ctp-error font-mono'}>exit {exit}</span>{tool.durationMs !== undefined && <span>· {formatDuration(tool.durationMs)}</span>}</>
+              : <StatusMeta tool={tool} />}
         </span>
       </CardHeader>
       {open && cut && (
