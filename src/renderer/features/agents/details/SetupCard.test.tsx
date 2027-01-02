@@ -107,6 +107,10 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   resetPendingRestarts();
+  localStorage.clear();
+  useAgentDetailsStore.setState({ open: false, settingsOpen: false, focus: null });
+  useAgentSettingsPages.getState().reset();
+  useAgentStore.setState({ agents: {}, agentSettingsOpenFor: null });
 });
 
 describe('setupSummary', () => {

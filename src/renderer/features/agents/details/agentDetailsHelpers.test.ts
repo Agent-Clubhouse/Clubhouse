@@ -35,8 +35,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.useRealTimers();
   cleanup();
+  vi.useRealTimers();
   useProjectStore.setState({ projects: [] });
   useDispatcherStore.setState({ state: null, project: null, loadError: null, loadAttempt: 0, setupOpen: false });
 });
