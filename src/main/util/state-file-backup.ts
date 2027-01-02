@@ -3,6 +3,7 @@ import * as path from 'path';
 import { replaceFile, replaceFileSync, renameWithRetry, renameSyncWithRetry } from './atomic-file';
 import type { AtomicReplacementOptions, CommitPrecondition, ReplaceFileOptions } from './atomic-file';
 import { errorText } from '../../shared/error-text';
+import { logFailure } from '../services/log-failure';
 
 /** Errors stay with their file: callers decide what to log, repair, or block. */
 export type StateFileRead<T> =
@@ -172,8 +173,9 @@ export function setAsideStateFileSync(file: string, options: StateFileSetAsideOp
       fs.closeSync(handle);
       renameSyncWithRetry(file, target);
     } catch (error) {
-      try { fs.unlinkSync(target); } catch {
+      try { fs.unlinkSync(target); } catch (cleanupError) {
         // telemetry-exempt: best-effort reservation cleanup; preserve the original move error.
+        logFailure('core:file', 'Failed to remove unused state-file set-aside reservation', cleanupError);
       }
       throw error;
     }
@@ -196,8 +198,9 @@ export async function setAsideStateFile(file: string, options: StateFileSetAside
       await handle.close();
       await renameWithRetry(file, target);
     } catch (error) {
-      try { await fs.promises.unlink(target); } catch {
+      try { await fs.promises.unlink(target); } catch (cleanupError) {
         // telemetry-exempt: best-effort reservation cleanup; preserve the original move error.
+        logFailure('core:file', 'Failed to remove unused state-file set-aside reservation', cleanupError);
       }
       throw error;
     }

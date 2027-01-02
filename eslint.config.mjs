@@ -337,13 +337,6 @@ export default tseslint.config(
       'src/main/services/__test-utils__/**',
       // Held for open PR #6900, which adds this file with a finding.
       'src/main/services/helper-granted-level.ts',
-      // Files with findings on main, tracked for cleanup (#4524). Remove each entry once clean.
-      'src/main/services/agent-runtime/context-telemetry-log.ts',
-      'src/main/services/handoff-quarantine.ts',
-      'src/main/services/marketplace-service.ts',
-      'src/main/services/project-import/store.ts',
-      'src/main/services/retired-dispatcher-lead.ts',
-      'src/main/util/state-file-backup.ts',
     ],
     plugins: { 'clubhouse-state': clubhouseStatePlugin },
     rules: { 'clubhouse-state/state-write-catch': 'error' },
