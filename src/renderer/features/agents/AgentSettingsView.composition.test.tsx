@@ -12,7 +12,7 @@ vi.mock('./RemoteAgentSettingsView', () => ({ RemoteAgentSettingsView: () => <di
 
 // Mock heavy child components
 vi.mock('../../components/SettingsMonacoEditor', () => ({
-  SettingsMonacoEditor: ({ value, onChange, readOnly }: any) => (
+  SettingsMonacoEditor: ({ value, onChange, readOnly }: { value: string; onChange: (v: string) => void; readOnly?: boolean }) => (
     <textarea
       data-testid="monaco-editor"
       value={value}
@@ -139,7 +139,7 @@ describe('AgentSettingsView composition', () => {
 
   describe('legacy configuration with Clubhouse-managed agents (#2901)', () => {
     it('offers no Clubhouse Mode (#2901)', async () => {
-      (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({});
+      window.clubhouse.agent.getDurableConfig = vi.fn().mockResolvedValue({});
       await renderSettings();
       expect(await screen.findByTestId('managed-general-off')).toHaveTextContent('uses the instructions, skills and MCP config in its folder');
       expect(screen.queryByRole('switch', { name: 'Clubhouse Mode for this agent' })).not.toBeInTheDocument();
@@ -149,7 +149,7 @@ describe('AgentSettingsView composition', () => {
     });
 
     it('names the persona of an unmanaged agent, with the offer to switch', async () => {
-      (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ persona: 'qa' });
+      window.clubhouse.agent.getDurableConfig = vi.fn().mockResolvedValue({ persona: 'qa' });
       await renderSettings();
       expect(await screen.findByTestId('managed-general-legacy')).toHaveTextContent('bold-falcon uses the Quality Assurance persona. Switch to managed keeps what it has now.');
       expect(screen.getByRole('button', { name: 'Switch to managed…' })).toBeInTheDocument();
@@ -173,7 +173,7 @@ describe('AgentSettingsView composition', () => {
   describe('orchestrator dropdown', () => {
     it('warns before changing the CLI of an agent with a saved session (#2593)', async () => {
       enableTwoClis();
-      (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ lastSessionId: 's1' });
+      window.clubhouse.agent.getDurableConfig = vi.fn().mockResolvedValue({ lastSessionId: 's1' });
       await renderSettings({ orchestrator: 'claude-code' });
       await act(async () => { fireEvent.change(screen.getByLabelText('Runs on'), { target: { value: 'github-copilot' } }); });
       await screen.findByText(/starts a new session on GitHub Copilot the next time it wakes/);
@@ -194,13 +194,13 @@ describe('AgentSettingsView composition', () => {
   describe('a managed agent', () => {
     it('gives a managed agent one Settings page with its runtime, effort, auto-sleep, orchestration and helper template (#2895)', async () => {
       const managedConfig = { managed: { version: 1, blocks: [], skills: [], mcps: [] }, effort: 'high', helperTemplateId: 'builtin-template-quality-assurance' };
-      (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue(managedConfig);
+      window.clubhouse.agent.getDurableConfig = vi.fn().mockResolvedValue(managedConfig);
       vi.spyOn(window.clubhouse.managed, 'modelEfforts').mockResolvedValue({ ok: true, value: { default: ['low', 'high'] } } as never);
       vi.spyOn(window.clubhouse.managed, 'listTemplates').mockResolvedValue({ ok: true, value: [
         { id: 'builtin-template-helper', name: 'Helper', description: '', builtin: true, setup: { blocks: [], skills: [], mcps: [] }, settings: {}, usedBy: 0 },
         { id: 'builtin-template-quality-assurance', name: 'Quality Assurance', description: '', builtin: true, setup: { blocks: [], skills: [], mcps: [] }, settings: {}, usedBy: 0 },
       ] } as never);
-      (window.clubhouse.agent as any).getOrchestrationPolicy = vi.fn().mockResolvedValue({ policy: { orchestrate: true, access: 'same', control: 'hands-off', maxHelpers: 5, crossProjectHelpers: false, connectToDispatcher: true, autoHelpers: false, sources: {} } });
+      window.clubhouse.agent.getOrchestrationPolicy = vi.fn().mockResolvedValue({ policy: { orchestrate: true, access: 'same', control: 'hands-off', maxHelpers: 5, crossProjectHelpers: false, connectToDispatcher: true, autoHelpers: false, sources: {} } }) as never;
       const apply = vi.spyOn(window.clubhouse.managed, 'applySettings').mockResolvedValue({ ok: true, value: undefined } as never);
       await renderSettings({ status: 'running' });
       await waitFor(() => expect(useAgentSettingsPages.getState().hiddenPages).toEqual(['helpers', 'permissions']));

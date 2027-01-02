@@ -181,7 +181,7 @@ function ManagedLocalMcpRow({
         ) : (
           <div className={`${settingsHelp} mt-0.5 truncate`}>{part.description || part.preview}</div>
         )}
-        <DroppedEnvNote names={part.droppedEnvValues} testId={`managed-part-dropped-env-${part.id}`} className="mt-0.5 truncate" />
+        <DroppedEnvNote names={part.droppedEnvValues} testId={`managed-part-dropped-env-${part.id}`} className="mt-0.5" />
       </div>
       <div className="flex flex-wrap items-center gap-1.5 flex-shrink-0">
         {!part.builtin && (
