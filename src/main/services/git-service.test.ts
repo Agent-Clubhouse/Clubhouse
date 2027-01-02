@@ -404,6 +404,8 @@ describe('getGitInfo — names git would quote (#4458)', () => {
 describe('getFileDiff', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(fs.promises.lstat).mockResolvedValue({ isSymbolicLink: () => false } as unknown as fs.Stats);
+    vi.mocked(fs.promises.realpath).mockImplementation(async (p) => String(p));
   });
 
   it('staged=true reads from index stage 0 (:0:file)', async () => {
@@ -855,6 +857,8 @@ describe('commit — failure case', () => {
 describe('getFileDiff — edge cases', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(fs.promises.lstat).mockResolvedValue({ isSymbolicLink: () => false } as unknown as fs.Stats);
+    vi.mocked(fs.promises.realpath).mockImplementation(async (p) => String(p));
   });
 
   it('returns empty modified when staged read fails', async () => {
@@ -889,6 +893,22 @@ describe('getFileDiff — edge cases', () => {
     const diff = await getFileDiff(DIR, 'phantom.ts', false);
     expect(diff.original).toBe('');
     expect(diff.modified).toBe('');
+  });
+
+  it('fails closed without reading disk when realpath returns undefined or rejects', async () => {
+    mockGitExec((args) => {
+      if (args[1]?.startsWith('HEAD:')) return 'original\n';
+      return '';
+    });
+    vi.mocked(fs.promises.readFile).mockResolvedValue('secret content');
+
+    vi.mocked(fs.promises.realpath).mockImplementation(() => undefined as unknown as Promise<string>);
+    await expect(getFileDiff(DIR, 'file.ts', false)).rejects.toThrow('Invalid file path: resolves outside repository root');
+    expect(fs.promises.readFile).not.toHaveBeenCalled();
+
+    vi.mocked(fs.promises.realpath).mockRejectedValue(new Error('realpath failed'));
+    await expect(getFileDiff(DIR, 'file.ts', false)).rejects.toThrow('Invalid file path: resolves outside repository root');
+    expect(fs.promises.readFile).not.toHaveBeenCalled();
   });
 });
 
