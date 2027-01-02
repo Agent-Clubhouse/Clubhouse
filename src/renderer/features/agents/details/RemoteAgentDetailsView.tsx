@@ -7,7 +7,7 @@ import { RemoteSessionHistory } from './RemoteSessionHistory';
 import { RemoteConnectionsCard } from './RemoteConnectionsCard';
 import { RemoteActionsCard } from './RemoteActionsCard';
 /** Remote container: host reads and shared presentation only; no local config, git or action hooks. */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { RemoteAgentDetails, RemoteDetailsCardId } from '../../../../shared/remote-agent-details';
 import type { ControllerReadResult } from '../../../../shared/controller-chat';
 import { DISPATCHER_PROJECT_ID } from '../../../../shared/dispatcher-types';
@@ -186,9 +186,6 @@ export function RemoteAgentDetailsView({ agent, chat, onShowInStream, missedSuba
   const tokens = tokenStats?.total ?? (tokenStats?.input !== undefined || tokenStats?.output !== undefined ? (tokenStats.input ?? 0) + (tokenStats.output ?? 0) : undefined);
   const spawnedAt = details?.spawnedAt;
   const clockActive = !dispatcher && !runtimeUnconfirmed && !!details?.running && status === 'running' && spawnedAt != null;
-  const now = useNow(clockActive);
-  const runningFor = clockActive && spawnedAt != null ? formatDuration(now - spawnedAt) : null;
-  const sessionSummary = [runningFor, cost].filter(Boolean).join(' · ');
   const { ctx, ctxPct, limits } = contextAndLimits(session, agent.model, details?.providerId ?? agent.orchestrator);
   const skillReport = reportedSkillsFor(agent, session, details ? { orchestrator: details.providerId } : undefined);
   // An older host without the Details read (404/405, unavailable) still shares its snapshot under the same receipt; denials stay withheld.
@@ -250,21 +247,61 @@ export function RemoteAgentDetailsView({ agent, chat, onShowInStream, missedSuba
         evidence={hydrated.evidence} currentRun={!!details?.running && !asleep && !runtimeUnconfirmed} sessionAvailable={!!session} message={resultMessage(result.status)} />
       <SelectedManagedPartsPage agent={agent} details={details} status={result.status} freshnessKey={refreshKey} open={open('skills-mcp')} readable={!snapshotUnavailable && !runtimeUnconfirmed} onRefused={() => setRetry((n) => n + 1)} />
     </DetailsCard>}
-    {!dispatcher && <DetailsCard id="session" title={asleep ? 'Last session' : 'Session'} summary={asleep ? lastSummary : sessionSummary} open={open('session')} onToggle={() => toggleCard('session')}>
-      <CardRow label="Runs on">{provider}{session?.driver ? ` · ${DRIVER_LABELS[session.driver] ?? session.driver}${session.cliVersion ? ` ${session.cliVersion}` : ''}` : agent.executionMode === 'pty' ? ' · Terminal' : ''}</CardRow>
-      {!asleep && <CardRow label="Usage">{cost !== null || tokens !== undefined ? [cost, tokens !== undefined ? `${formatTokens(tokens)} tokens` : null].filter(Boolean).join(' · ') : session ? 'Not reported in the loaded session snapshot' : agent.executionMode === 'pty' && details?.settings?.runtime === 'terminal' ? 'Not reported in the Terminal view' : 'Current usage is not available from the host'}</CardRow>}
-      {hydrated.evidence?.values.turnTotal && !hydrated.evidence.values.sessionUsage?.tokens && <EvidenceDisclosure>
-      {hydrated.evidence?.values.turnTotal && !hydrated.evidence.values.sessionUsage?.tokens && <CardNote>Token sums cover completed turns observed since this runtime opened. Earlier resumed session usage is separate.</CardNote>}
-      </EvidenceDisclosure>}
-      {runningFor !== null && <CardRow label="Running">{runningFor}</CardRow>}
-      {ctx && ctxPct !== null && <section aria-label="Context window" data-testid="details-session-context"><CardRow label="Context window" labelWidth="wide">{ctxPct}% of {formatTokens(ctx.size)}{ctx.window === 'input' ? ' input' : ''}</CardRow><div className={`pr-3.5 pl-[33px] py-1 ${textRole.compact}`}><UsageBar pct={ctxPct} /><p>{formatTokens(ctx.used)} of {formatTokens(ctx.size)} {ctx.window === 'input' ? 'input ' : ''}tokens</p>{ctx.window === 'input' && <p>{provider} reports the room left for input after its output reserve, so its own total can be larger.</p>}<p>{provider} compacts the session on its own near the limit.</p></div></section>}
-      {limits.length > 0 && <CardRow label="Plan limits"><span className="flex flex-col gap-1">{limits.map((l) => <span key={l.window}>{limitName(l.window)} {limitLabel(l)}{l.resetsAt ? ` · resets ${new Date(l.resetsAt).toLocaleString()}` : ''}</span>)}</span></CardRow>}
-      {asleep && !details && agent.lastSleep && <><CardNote>Last loaded host snapshot; these sleep fields may be stale.</CardNote><CardRow label="Ended">{formatAgo(Date.parse(agent.lastSleep.at))}</CardRow><CardRow label="Why">{describeSleep(agent.lastSleep)}</CardRow></>}
-      {runtimeUnconfirmed && <CardNote>Current run state is not confirmed. Refreshing the host’s lifecycle evidence.</CardNote>}
-      {sessionCard ? <Evidence card={{ ...sessionCard, rows: (sessionRows ?? []).filter((r) => !runtimeUnconfirmed || r.label !== 'Status') }} /> : <CardNote>{resultMessage(result.status)}</CardNote>}
-      <RemoteSessionHistory agent={agent} details={details} ready={!!session && !runtimeUnconfirmed} generation={transport.current.generation} />
-    </DetailsCard>}
+    {!dispatcher && <RemoteSessionDetailsCard
+      asleep={asleep}
+      clockActive={clockActive}
+      spawnedAt={spawnedAt}
+      cost={cost}
+      lastSummary={lastSummary}
+      open={open('session')}
+      onToggle={() => toggleCard('session')}
+      renderChildren={(runningFor) => (
+        <>
+          <CardRow label="Runs on">{provider}{session?.driver ? ` · ${DRIVER_LABELS[session.driver] ?? session.driver}${session.cliVersion ? ` ${session.cliVersion}` : ''}` : agent.executionMode === 'pty' ? ' · Terminal' : ''}</CardRow>
+          {!asleep && <CardRow label="Usage">{cost !== null || tokens !== undefined ? [cost, tokens !== undefined ? `${formatTokens(tokens)} tokens` : null].filter(Boolean).join(' · ') : session ? 'Not reported in the loaded session snapshot' : agent.executionMode === 'pty' && details?.settings?.runtime === 'terminal' ? 'Not reported in the Terminal view' : 'Current usage is not available from the host'}</CardRow>}
+          {hydrated.evidence?.values.turnTotal && !hydrated.evidence.values.sessionUsage?.tokens && <EvidenceDisclosure>
+          {hydrated.evidence?.values.turnTotal && !hydrated.evidence.values.sessionUsage?.tokens && <CardNote>Token sums cover completed turns observed since this runtime opened. Earlier resumed session usage is separate.</CardNote>}
+          </EvidenceDisclosure>}
+          {runningFor !== null && <CardRow label="Running">{runningFor}</CardRow>}
+          {ctx && ctxPct !== null && <section aria-label="Context window" data-testid="details-session-context"><CardRow label="Context window" labelWidth="wide">{ctxPct}% of {formatTokens(ctx.size)}{ctx.window === 'input' ? ' input' : ''}</CardRow><div className={`pr-3.5 pl-[33px] py-1 ${textRole.compact}`}><UsageBar pct={ctxPct} /><p>{formatTokens(ctx.used)} of {formatTokens(ctx.size)} {ctx.window === 'input' ? 'input ' : ''}tokens</p>{ctx.window === 'input' && <p>{provider} reports the room left for input after its output reserve, so its own total can be larger.</p>}<p>{provider} compacts the session on its own near the limit.</p></div></section>}
+          {limits.length > 0 && <CardRow label="Plan limits"><span className="flex flex-col gap-1">{limits.map((l) => <span key={l.window}>{limitName(l.window)} {limitLabel(l)}{l.resetsAt ? ` · resets ${new Date(l.resetsAt).toLocaleString()}` : ''}</span>)}</span></CardRow>}
+          {asleep && !details && agent.lastSleep && <><CardNote>Last loaded host snapshot; these sleep fields may be stale.</CardNote><CardRow label="Ended">{formatAgo(Date.parse(agent.lastSleep.at))}</CardRow><CardRow label="Why">{describeSleep(agent.lastSleep)}</CardRow></>}
+          {runtimeUnconfirmed && <CardNote>Current run state is not confirmed. Refreshing the host’s lifecycle evidence.</CardNote>}
+          {sessionCard ? <Evidence card={{ ...sessionCard, rows: (sessionRows ?? []).filter((r) => !runtimeUnconfirmed || r.label !== 'Status') }} /> : <CardNote>{resultMessage(result.status)}</CardNote>}
+          <RemoteSessionHistory agent={agent} details={details} ready={!!session && !runtimeUnconfirmed} generation={transport.current.generation} />
+        </>
+      )}
+    />}
     {!dispatcher && <RemoteCanvasesCard agent={agent} details={details} status={result.status} freshnessKey={refreshKey} open={open('canvases')} readable={!snapshotUnavailable && !runtimeUnconfirmed}
       message={resultMessage(result.status)} onToggle={() => toggleCard('canvases')} onRefused={() => setRetry((n) => n + 1)} />}
   </aside>;
+}
+
+function RemoteSessionDetailsCard({
+  asleep,
+  clockActive,
+  spawnedAt,
+  cost,
+  lastSummary,
+  open,
+  onToggle,
+  renderChildren,
+}: {
+  asleep: boolean;
+  clockActive: boolean;
+  spawnedAt: number | undefined;
+  cost: string | null;
+  lastSummary: string;
+  open: boolean;
+  onToggle: () => void;
+  renderChildren: (runningFor: string | null) => ReactNode;
+}) {
+  const now = useNow(clockActive);
+  const runningFor = clockActive && spawnedAt != null ? formatDuration(now - spawnedAt) : null;
+  const sessionSummary = [runningFor, cost].filter(Boolean).join(' · ');
+  return (
+    <DetailsCard id="session" title={asleep ? 'Last session' : 'Session'} summary={asleep ? lastSummary : sessionSummary} open={open} onToggle={onToggle}>
+      {renderChildren(runningFor)}
+    </DetailsCard>
+  );
 }

@@ -48,4 +48,12 @@ describe('remote group deletion consent and original operation recovery', () => 
     fireEvent.click(screen.getByRole('button', { name: 'Check outcome' }));
     await screen.findByText('Original Ada: binding outcome unknown.'); expect(api().remoteDeleteSubmit).toHaveBeenCalledTimes(1);
   });
+  it('provides a referentially stable context callback across provider re-renders', () => {
+    const seen: Array<ReturnType<typeof useRemoteGroupDelete>> = [];
+    function Consumer(): null { seen.push(useRemoteGroupDelete()); return null; }
+    const view = render(<RemoteGroupDeleteProvider><Consumer /></RemoteGroupDeleteProvider>);
+    view.rerender(<RemoteGroupDeleteProvider><Consumer /></RemoteGroupDeleteProvider>);
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toBe(seen[1]);
+  });
 });

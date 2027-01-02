@@ -8,6 +8,8 @@ import { useAnnexClientStore, type SatelliteConnection } from '../../../stores/a
 import { namespacedAgentId, namespacedProjectId } from '../../../stores/remoteProjectStore';
 import { createChatViewState } from '../../../stores/chatStore';
 import { AgentDetails, BRANCH_REFRESH_MS, relativeFolder, useBranchChanges } from './AgentDetails';
+import * as SettingsCardMod from './SettingsCard';
+import { useAgentStore } from '../../../stores/agentStore';
 import { DetailsToggle } from './DetailsToggle';
 import { useAgentDetailsStore } from './detailsStore';
 import { useMcpBindingStore } from '../../../stores/mcpBindingStore';
@@ -415,6 +417,36 @@ describe('detailsStore', () => {
       expect(localStorage.getItem('clubhouse.agentDetails.open')).toBe('0');
     } finally {
       window.clubhouse.window.isPopout = isPopout;
+    }
+  });
+
+  it('isolates live session duration clock ticks from sibling details cards', async () => {
+    vi.useFakeTimers();
+    const spawnedAt = Date.now() - 60_000;
+    useAgentStore.setState({ agents: { [agent.id]: agent }, agentSpawnedAt: { [agent.id]: spawnedAt } });
+    const origSettings = SettingsCardMod.SettingsCard;
+    let settingsRenders = 0;
+    const settingsSpy = vi.spyOn(SettingsCardMod, 'SettingsCard').mockImplementation((props) => {
+      settingsRenders++;
+      return origSettings(props);
+    });
+    try {
+      await renderSettled(<AgentDetails agent={agent} />);
+      await act(async () => {
+        vi.advanceTimersByTime(3_000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      settingsRenders = 0;
+      await act(async () => {
+        vi.advanceTimersByTime(60_000);
+        await Promise.resolve();
+      });
+      expect(settingsRenders).toBe(0);
+      expect(screen.getByTestId('details-card-session-summary')).toHaveTextContent('2m');
+    } finally {
+      settingsSpy.mockRestore();
+      vi.useRealTimers();
     }
   });
 });

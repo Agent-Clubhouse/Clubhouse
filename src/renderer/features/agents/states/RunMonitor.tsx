@@ -7,7 +7,7 @@
  * and pass the toolbar actions.
  */
 
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { textRole } from '../../../components/typography';
 import { Treehouse, type RunPhase } from './Treehouse';
 import {
@@ -117,6 +117,7 @@ interface RowContext {
   start: number;
   base?: string;
   stats: Map<string, ChangedFileStat>;
+  files: ChangedFileStat[];
   /** The step still running (live) or where a failed run stopped. */
   currentId?: string;
   phase: RunPhase;
@@ -126,9 +127,9 @@ function Time({ ts, start }: { ts: number; start: number }) {
   return <span className={`flex-shrink-0 w-[38px] font-mono ${textRole.meta} text-ctp-overlay0 tabular-nums`}>{clock(ts, start)}</span>;
 }
 
-function statFor(path: string | undefined, stats: Map<string, ChangedFileStat>): ChangedFileStat | undefined {
+function statFor(path: string | undefined, stats: Map<string, ChangedFileStat>, files: ChangedFileStat[]): ChangedFileStat | undefined {
   if (!path) return undefined;
-  return stats.get(path) ?? matchStat(path, [...stats.values()]);
+  return stats.get(path) ?? matchStat(path, files);
 }
 
 function ToolRow({ step, ctx, nested }: { step: ToolStep; ctx: RowContext; nested?: boolean }) {
@@ -140,7 +141,7 @@ function ToolRow({ step, ctx, nested }: { step: ToolStep; ctx: RowContext; neste
   if (running) meta = <span className={`flex items-center gap-1.5 ${textRole.help}`}><StateDot kind="working" />running</span>;
   else if (stopped) meta = <span className={`flex items-center gap-1.5 ${textRole.error}`}><StateDot kind="error" />stopped here</span>;
   else if (d.changedPath) {
-    const s = statFor(d.changedPath, ctx.stats);
+    const s = statFor(d.changedPath, ctx.stats, ctx.files);
     meta = s ? <DiffStat added={s.added} removed={s.removed} /> : null;
   } else if (d.glyph === 'term' && step.endTs !== undefined) meta = <span className={textRole.help}>{step.isError ? 'failed' : 'passed'}</span>;
   else if (step.isError) meta = <span className={textRole.help}>failed</span>;
@@ -199,17 +200,151 @@ function TextRow({ step, start }: { step: TextStep; start: number }) {
   );
 }
 
-function EndRow({ run, start }: { run: RunInfo; start: number }) {
-  const done = run.phase === 'done';
+function EndRow({ phase, endedAt, cancelled, exitCode, start }: {
+  phase: RunPhase;
+  endedAt?: number;
+  cancelled?: boolean;
+  exitCode?: number;
+  start: number;
+}) {
+  const done = phase === 'done';
   return (
     <div className="h-[30px] flex items-center gap-2 px-2 -mx-2 rounded-md" data-testid="timeline-end">
-      <Time ts={run.endedAt ?? start} start={start} />
+      <Time ts={endedAt ?? start} start={start} />
       <span className={`flex-shrink-0 flex ${done ? 'text-ctp-success' : 'text-ctp-error'}`}><Glyph name={done ? 'check' : 'stop'} /></span>
-      <span className={textRole.label}>{done ? 'Finished' : run.cancelled ? 'Stopped' : 'Exited'}</span>
-      {run.exitCode !== undefined && <span className={`${textRole.body} text-ctp-subtext1`}>exit {run.exitCode}</span>}
+      <span className={textRole.label}>{done ? 'Finished' : cancelled ? 'Stopped' : 'Exited'}</span>
+      {exitCode !== undefined && <span className={`${textRole.body} text-ctp-subtext1`}>exit {exitCode}</span>}
     </div>
   );
 }
+
+const RunHeader = memo(function RunHeader({ phase, stacked, mission, meta, summary, error }: {
+  phase: RunPhase;
+  stacked: boolean;
+  mission: string;
+  meta: string;
+  summary?: string | null;
+  error?: string | null;
+}) {
+  return (
+    <header className="flex gap-[22px] items-center pb-[18px] border-b border-surface-0" data-testid="run-header">
+      <Treehouse phase={phase} size={stacked ? 64 : 96} />
+      <div className="flex-1 min-w-0 flex flex-col gap-1.5">
+        <h1 className={`${textRole.headline} leading-normal break-words`} data-testid="run-mission">{mission}</h1>
+        <div className={textRole.help}>{meta}</div>
+        {phase === 'done' && summary && (
+          <div className="mt-1" data-testid="run-summary-text">
+            <Markdown text={summary} className={`${textRole.body} leading-[1.55] text-ctp-subtext1 break-words`} />
+          </div>
+        )}
+        {phase === 'fail' && error && (
+          <pre className={`mt-1 px-2.5 py-2 rounded-md bg-ctp-crust font-mono ${textRole.caption} leading-normal whitespace-pre-wrap break-words max-h-32 overflow-y-auto`} data-testid="run-error">
+            {error}
+          </pre>
+        )}
+      </div>
+    </header>
+  );
+});
+
+const RunTimeline = memo(function RunTimeline({
+  rows, start, cwd, stats, files, currentId, phase, runName, endedAt, cancelled, exitCode, live, showAll, onShowAll,
+}: {
+  rows: ReturnType<typeof foldSteps>;
+  start: number;
+  cwd?: string;
+  stats: Map<string, ChangedFileStat>;
+  files: ChangedFileStat[];
+  currentId?: string;
+  phase: RunPhase;
+  runName: string;
+  endedAt?: number;
+  cancelled?: boolean;
+  exitCode?: number;
+  live: boolean;
+  showAll: boolean;
+  onShowAll: () => void;
+}) {
+  const ctx: RowContext = useMemo(
+    () => ({ start, base: cwd, stats, files, currentId, phase }),
+    [start, cwd, stats, files, currentId, phase],
+  );
+  const eventCount = rows.length;
+  return (
+    <div className="flex-1 min-w-0" data-testid="run-activity">
+      <SectionHead
+        title="Activity"
+        right={live
+          ? <span className="flex items-center gap-1.5"><StateDot kind="working" />live</span>
+          : plural(eventCount, 'event')}
+      />
+      <div className="border-t border-surface-0 pt-1">
+        {!showAll && rows.length > MAX_ROWS && (
+          <button type="button" onClick={onShowAll} className={`h-7 ${textRole.compact} text-ctp-accent hover:underline cursor-pointer focus-ring rounded`} data-testid="run-show-earlier">
+            Show {plural(rows.length - MAX_ROWS, 'earlier step')}
+          </button>
+        )}
+        {rows.length === 0 && phase === 'run' ? (
+          <div data-testid="run-no-steps">
+            <div className={`h-[30px] flex items-center gap-2 ${textRole.body} text-ctp-subtext1`}><StateDot kind="working" />Running {runName}</div>
+            <p className={`pl-4 ${textRole.help} leading-normal`}>No steps to show yet. Some CLIs don't report steps in a form this view can read.</p>
+          </div>
+        ) : rows.length === 0 && live ? (
+          <div data-testid="run-starting">
+            <div className={`h-[30px] flex items-center gap-2 ${textRole.body} text-ctp-subtext1`}><StateDot kind="working" />Starting {runName}</div>
+            <p className={`pl-4 ${textRole.help} leading-normal`}>The first step shows here as soon as the CLI reports it, usually within a few seconds.</p>
+          </div>
+        ) : rows.length === 0 ? (
+          <p className={`py-1 ${textRole.help}`}>No steps were recorded for this run.</p>
+        ) : (
+          (showAll ? rows : rows.slice(-MAX_ROWS)).map((r) => r.kind === 'text' ? <TextRow key={r.id} step={r} start={start} />
+            : r.kind === 'fold' ? <FoldRow key={r.id} fold={r} ctx={ctx} />
+              : r.kind === 'tool' ? <ToolRow key={r.id} step={r} ctx={ctx} />
+                : null)
+        )}
+        {!live && (phase === 'done' || currentId === undefined) && (
+          <EndRow phase={phase} endedAt={endedAt} cancelled={cancelled} exitCode={exitCode} start={start} />
+        )}
+      </div>
+    </div>
+  );
+});
+
+const RunFilesList = memo(function RunFilesList({ files, totalsAdded, totalsRemoved, live, failed, selectedFile, onSelectFile }: {
+  files: ChangedFileStat[];
+  totalsAdded: number;
+  totalsRemoved: number;
+  live: boolean;
+  failed: boolean;
+  selectedFile?: string | null;
+  onSelectFile?: (path: string) => void;
+}) {
+  return (
+    <div data-testid="run-files">
+      <SectionHead
+        title="Files changed"
+        right={files.length ? <span className="flex items-center gap-1.5">{files.length} · <DiffStat added={totalsAdded} removed={totalsRemoved} /></span> : undefined}
+      />
+      {files.length ? files.map((f) => (
+        <FileRow
+          key={f.path}
+          path={f.path}
+          added={f.added}
+          removed={f.removed}
+          binary={f.binary}
+          selected={selectedFile === f.path}
+          onClick={onSelectFile ? () => onSelectFile(f.path) : undefined}
+        />
+      )) : <p className={`py-1 ${textRole.help}`}>{live ? 'None yet' : 'None'}</p>}
+      {failed && files.length > 0 && (
+        <p className={`mt-1.5 ${textRole.help} leading-normal`}>The worktree keeps these changes. Retry continues from them.</p>
+      )}
+    </div>
+  );
+});
+
+const BUCKET_MS = 20_000;
+const EMPTY_BUCKETS: number[] = [];
 
 /* ── The monitor ──────────────────────────────────────────────────── */
 
@@ -236,6 +371,7 @@ export function RunMonitor({ run, steps, totals, files, cwd, now, actions, stack
   const rootRef = useRef<HTMLDivElement>(null);
   const stacked = useStacked(rootRef, forceStacked);
   const [showAll, setShowAll] = useState(false);
+  const handleShowAll = useCallback(() => setShowAll(true), []);
   const start = run.startedAt ?? steps[0]?.ts ?? now;
   const live = run.phase === 'run' || run.phase === 'start';
   const elapsed = (run.endedAt ?? now) - start;
@@ -250,11 +386,16 @@ export function RunMonitor({ run, steps, totals, files, cwd, now, actions, stack
     }
     return undefined;
   }, [steps, run.phase]);
-  const ctx: RowContext = { start, base: cwd, stats, currentId, phase: run.phase };
 
-  const totalsAdded = files.reduce((n, f) => n + (f.added ?? 0), 0);
-  const totalsRemoved = files.reduce((n, f) => n + (f.removed ?? 0), 0);
-  const eventCount = rows.length;
+  const { totalsAdded, totalsRemoved } = useMemo(() => {
+    let added = 0;
+    let removed = 0;
+    for (const f of files) {
+      added += f.added ?? 0;
+      removed += f.removed ?? 0;
+    }
+    return { totalsAdded: added, totalsRemoved: removed };
+  }, [files]);
 
   const meta = [
     run.name,
@@ -265,45 +406,13 @@ export function RunMonitor({ run, steps, totals, files, cwd, now, actions, stack
   ].filter(Boolean).join(' · ');
 
   const cost = totals.costUsd !== undefined ? formatUsd(totals.costUsd) : live ? (run.phase === 'start' ? 'not yet' : 'reported at the end') : 'not reported';
-  const buckets = run.phase === 'start' ? [] : toolCallBuckets(steps, start, Math.max(start + 1, run.endedAt ?? now));
-  const peak = Math.max(1, ...buckets);
-
-  const timeline = (
-    <div className="flex-1 min-w-0" data-testid="run-activity">
-      <SectionHead
-        title="Activity"
-        right={live
-          ? <span className="flex items-center gap-1.5"><StateDot kind="working" />live</span>
-          : plural(eventCount, 'event')}
-      />
-      <div className="border-t border-surface-0 pt-1">
-        {!showAll && rows.length > MAX_ROWS && (
-          <button type="button" onClick={() => setShowAll(true)} className={`h-7 ${textRole.compact} text-ctp-accent hover:underline cursor-pointer focus-ring rounded`} data-testid="run-show-earlier">
-            Show {plural(rows.length - MAX_ROWS, 'earlier step')}
-          </button>
-        )}
-        {rows.length === 0 && run.phase === 'run' ? (
-          <div data-testid="run-no-steps">
-            <div className={`h-[30px] flex items-center gap-2 ${textRole.body} text-ctp-subtext1`}><StateDot kind="working" />Running {run.name}</div>
-            <p className={`pl-4 ${textRole.help} leading-normal`}>No steps to show yet. Some CLIs don't report steps in a form this view can read.</p>
-          </div>
-        ) : rows.length === 0 && live ? (
-          <div data-testid="run-starting">
-            <div className={`h-[30px] flex items-center gap-2 ${textRole.body} text-ctp-subtext1`}><StateDot kind="working" />Starting {run.name}</div>
-            <p className={`pl-4 ${textRole.help} leading-normal`}>The first step shows here as soon as the CLI reports it, usually within a few seconds.</p>
-          </div>
-        ) : rows.length === 0 ? (
-          <p className={`py-1 ${textRole.help}`}>No steps were recorded for this run.</p>
-        ) : (
-          (showAll ? rows : rows.slice(-MAX_ROWS)).map((r) => r.kind === 'text' ? <TextRow key={r.id} step={r} start={start} />
-            : r.kind === 'fold' ? <FoldRow key={r.id} fold={r} ctx={ctx} />
-              : r.kind === 'tool' ? <ToolRow key={r.id} step={r} ctx={ctx} />
-                : null)
-        )}
-        {!live && (run.phase === 'done' || currentId === undefined) && <EndRow run={run} start={start} />}
-      </div>
-    </div>
+  const bucketEnd = Math.max(start + 1, run.endedAt ?? now);
+  const bucketCount = run.phase === 'start' ? 0 : Math.max(1, Math.ceil((bucketEnd - start) / BUCKET_MS));
+  const buckets = useMemo(
+    () => (bucketCount === 0 ? EMPTY_BUCKETS : toolCallBuckets(steps, start, start + bucketCount * BUCKET_MS)),
+    [steps, start, bucketCount],
   );
+  const peak = useMemo(() => Math.max(1, ...buckets), [buckets]);
 
   const summaryColumn = (
     <div className={`flex flex-col gap-[18px] ${stacked ? 'w-full' : 'flex-none w-[300px]'}`} data-testid="run-summary">
@@ -328,26 +437,15 @@ export function RunMonitor({ run, steps, totals, files, cwd, now, actions, stack
           </div>
         )}
       </div>
-      <div data-testid="run-files">
-        <SectionHead
-          title="Files changed"
-          right={files.length ? <span className="flex items-center gap-1.5">{files.length} · <DiffStat added={totalsAdded} removed={totalsRemoved} /></span> : undefined}
-        />
-        {files.length ? files.map((f) => (
-          <FileRow
-            key={f.path}
-            path={f.path}
-            added={f.added}
-            removed={f.removed}
-            binary={f.binary}
-            selected={selectedFile === f.path}
-            onClick={onSelectFile ? () => onSelectFile(f.path) : undefined}
-          />
-        )) : <p className={`py-1 ${textRole.help}`}>{live ? 'None yet' : 'None'}</p>}
-        {run.phase === 'fail' && files.length > 0 && (
-          <p className={`mt-1.5 ${textRole.help} leading-normal`}>The worktree keeps these changes. Retry continues from them.</p>
-        )}
-      </div>
+      <RunFilesList
+        files={files}
+        totalsAdded={totalsAdded}
+        totalsRemoved={totalsRemoved}
+        live={live}
+        failed={run.phase === 'fail'}
+        selectedFile={selectedFile}
+        onSelectFile={onSelectFile}
+      />
     </div>
   );
 
@@ -356,26 +454,32 @@ export function RunMonitor({ run, steps, totals, files, cwd, now, actions, stack
       <StateToolbar status={runStatus(run)} detail={runDetail(run, now)} right={actions} testId="run-toolbar" />
       <div className="flex-1 min-h-0 overflow-y-auto">
         <div className={`max-w-[1000px] mx-auto pb-8 ${stacked ? 'px-4 pt-4' : 'px-8 pt-[26px]'}`}>
-          <header className="flex gap-[22px] items-center pb-[18px] border-b border-surface-0" data-testid="run-header">
-            <Treehouse phase={run.phase} size={stacked ? 64 : 96} />
-            <div className="flex-1 min-w-0 flex flex-col gap-1.5">
-              <h1 className={`${textRole.headline} leading-normal break-words`} data-testid="run-mission">{run.mission || run.name}</h1>
-              <div className={textRole.help}>{meta}</div>
-              {run.phase === 'done' && run.summary && (
-                <div className="mt-1" data-testid="run-summary-text">
-                  <Markdown text={run.summary} className={`${textRole.body} leading-[1.55] text-ctp-subtext1 break-words`} />
-                </div>
-              )}
-              {run.phase === 'fail' && run.error && (
-                <pre className={`mt-1 px-2.5 py-2 rounded-md bg-ctp-crust font-mono ${textRole.caption} leading-normal whitespace-pre-wrap break-words max-h-32 overflow-y-auto`} data-testid="run-error">
-                  {run.error}
-                </pre>
-              )}
-            </div>
-          </header>
+          <RunHeader
+            phase={run.phase}
+            stacked={stacked}
+            mission={run.mission || run.name}
+            meta={meta}
+            summary={run.summary}
+            error={run.error}
+          />
           {inset && <div className="pt-4">{inset}</div>}
           <div className={stacked ? 'flex flex-col gap-6 pt-4' : 'flex gap-10 pt-4'}>
-            {timeline}
+            <RunTimeline
+              rows={rows}
+              start={start}
+              cwd={cwd}
+              stats={stats}
+              files={files}
+              currentId={currentId}
+              phase={run.phase}
+              runName={run.name}
+              endedAt={run.endedAt}
+              cancelled={run.cancelled}
+              exitCode={run.exitCode}
+              live={live}
+              showAll={showAll}
+              onShowAll={handleShowAll}
+            />
             {summaryColumn}
           </div>
         </div>
