@@ -7,13 +7,14 @@ import type { CodexSessionMcpIsolation } from '../../shared/chat/runtime';
 import { isPlainRecord } from '../../shared/records';
 import { providerDescriptor } from '../../shared/providers/descriptors';
 import { ANTIGRAVITY_MCP_ISOLATION_NOTE } from '../../shared/managed-agents-types';
-import { readOnlyWorktreeFile } from './read-only-worktree-file';
+import { readOnlyWorktreeFile, type WorktreeFile } from './read-only-worktree-file';
 import { MCP_CONFIG_MAX_BYTES } from './workspace-config-path';
 
 const MAX_CONFIG_DIRECTORIES = 64;
 const MAX_SERVER_NAMES = 128;
 const MAX_ARGUMENTS = 600;
 const MAX_ARGUMENT_BYTES = 24 * 1024;
+const MAX_TRANSIENT_READ_ATTEMPTS = 3;
 
 const CODEX_FEATURES = [
   'apps', 'plugins', 'remote_plugin', 'computer_use', 'browser_use', 'browser_use_external',
@@ -39,27 +40,67 @@ interface McpIsolationOptions {
   mcpConfigPath?: string;
 }
 
-function isolationError(provider: string): Error {
+class McpIsolationCheckError extends Error {}
+
+function sanitizeTarget(target: string): string {
+  return Array.from(target, (ch) => {
+    const code = ch.charCodeAt(0);
+    return code < 0x20 || code === 0x7f ? '?' : ch;
+  }).join('');
+}
+
+function isolationError(provider: string, check: string, target?: string): McpIsolationCheckError {
   // Schema/parser errors can include raw config and authentication material.
-  return new Error(`Could not verify ${provider} MCP configuration for Isolate MCPs. Use readable, valid config files without symbolic links, up to 256 KiB per file, 64 directory levels and 128 server names within the launch argument limit.`);
+  const detail = target ? `${check} (${sanitizeTarget(target)})` : check;
+  return new McpIsolationCheckError(
+    `Could not verify ${provider} MCP configuration for Isolate MCPs. Failed check: ${detail}. Use readable, valid config files without symbolic links, up to 256 KiB per file, 64 directory levels and 128 server names within the launch argument limit.`,
+  );
 }
 
 async function readMcpTable(file: string, provider: string, parse: (raw: string) => unknown): Promise<Record<string, unknown>> {
-  try {
-    // macOS exposes these standard system directories under alternate names.
-    const absolute = process.platform === 'darwin' && /^\/(?:etc|tmp|var)\//.test(file) ? `/private${file}` : file;
-    const root = path.parse(absolute).root;
-    const relative = path.relative(root, absolute).split(path.sep).join('/');
-    const config = await readOnlyWorktreeFile(root, relative, MCP_CONFIG_MAX_BYTES, { strictMissing: true });
-    if (config.state === 'missing') return {};
-    if (config.state !== 'ok') throw isolationError(provider);
-    const servers = parse(new TextDecoder('utf-8', { fatal: true }).decode(config.bytes));
-    if (!isPlainRecord(servers) || Object.keys(servers).length > MAX_SERVER_NAMES) throw isolationError(provider);
-    return servers;
-  } catch {
-    // telemetry-exempt: surface the fixed message without quoting config values.
-    throw isolationError(provider);
+  // macOS exposes these standard system directories under alternate names.
+  const absolute = process.platform === 'darwin' && /^\/(?:etc|tmp|var)\//.test(file) ? `/private${file}` : file;
+  const root = path.parse(absolute).root;
+  const relative = path.relative(root, absolute).split(path.sep).join('/');
+  let config: WorktreeFile | undefined;
+  for (let attempt = 0; attempt < MAX_TRANSIENT_READ_ATTEMPTS; attempt++) {
+    try {
+      config = await readOnlyWorktreeFile(root, relative, MCP_CONFIG_MAX_BYTES, { strictMissing: true });
+    } catch {
+      // telemetry-exempt: surface the fixed check/file error without raw filesystem diagnostics.
+      throw isolationError(provider, 'file or parent directory could not be read consistently', file);
+    }
+    // Concurrent unrelated writes inside a searched directory (such as ~/.codex
+    // or a helper worktree) can make strictMissing observe a transient unreadable
+    // snapshot; re-verify cleanly without relaxing symlink/size/type refusals.
+    if (config.state !== 'unreadable') break;
   }
+  if (!config) throw isolationError(provider, 'file or parent directory could not be read consistently', file);
+  if (config.state === 'missing') return {};
+  if (config.state === 'unsafe') throw isolationError(provider, 'symbolic link or unsafe path', file);
+  if (config.state === 'too-large') throw isolationError(provider, 'file exceeds 256 KiB limit', file);
+  if (config.state === 'directory') throw isolationError(provider, 'expected file, found directory', file);
+  if (config.state !== 'ok') throw isolationError(provider, 'file or parent directory could not be read consistently', file);
+
+  let raw: string;
+  try {
+    raw = new TextDecoder('utf-8', { fatal: true }).decode(config.bytes);
+  } catch {
+    // telemetry-exempt: surface the fixed check/file error without echoing config bytes.
+    throw isolationError(provider, 'invalid UTF-8', file);
+  }
+
+  let servers: unknown;
+  try {
+    servers = parse(raw);
+  } catch (err) {
+    // telemetry-exempt: surface the fixed check/file error without quoting config values or parser details.
+    if (err instanceof McpIsolationCheckError) throw err;
+    throw isolationError(provider, 'malformed configuration syntax', file);
+  }
+  if (!isPlainRecord(servers)) throw isolationError(provider, 'invalid MCP server table', file);
+  if (Object.keys(servers).length > MAX_SERVER_NAMES) throw isolationError(provider, 'too many MCP server entries (max 128)', file);
+  return servers;
 }
 
 /** Workspace config can cascade from the current directory to its Git root. */
@@ -67,15 +108,16 @@ async function workspaceDirectories(cwd: string, provider: string): Promise<stri
   const directories: string[] = [];
   let directory = path.resolve(cwd);
   while (true) {
-    if (directories.length >= MAX_CONFIG_DIRECTORIES) throw isolationError(provider);
+    if (directories.length >= MAX_CONFIG_DIRECTORIES) throw isolationError(provider, 'workspace exceeds 64 directory levels', directory);
     directories.push(directory);
     const parent = path.dirname(directory);
     if (parent === directory) return directories;
+    const gitMarker = path.join(directory, '.git');
     try {
-      await fs.lstat(path.join(directory, '.git'));
+      await fs.lstat(gitMarker);
       return directories;
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw isolationError(provider);
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw isolationError(provider, 'workspace .git check failed', gitMarker);
     }
     directory = parent;
   }
@@ -94,29 +136,40 @@ function codexMcpTable(file: string): Promise<Record<string, unknown>> {
   });
 }
 
-async function copilotNames(file: string, workspace: boolean): Promise<string[]> {
+async function copilotNames(file: string, workspace: boolean): Promise<Array<readonly [string, string]>> {
   const table = await readMcpTable(file, 'Copilot', (raw) => {
     const errors: ParseError[] = [];
     const config: unknown = workspace ? parseJsonc(raw, errors, { allowTrailingComma: true }) : JSON.parse(raw);
-    if (errors.length) throw isolationError('Copilot');
+    if (errors.length) throw isolationError('Copilot', 'malformed configuration syntax', file);
     if (!isPlainRecord(config)) return config;
     if (Object.prototype.hasOwnProperty.call(config, 'mcpServers')) return config.mcpServers;
     return workspace ? config : {};
   });
-  return Object.keys(table);
+  return Object.keys(table).map((name) => [name, file] as const);
 }
 
-function unmanagedNames(names: readonly string[], managed: readonly string[], safe: RegExp, provider: string): string[] {
+function unmanagedNames(
+  entries: ReadonlyArray<readonly [name: string, source?: string]>,
+  managed: readonly string[],
+  safe: RegExp,
+  provider: string,
+): string[] {
   const keep = new Set(['clubhouse', ...managed]);
-  const configured = new Set(names);
-  if (configured.size > MAX_SERVER_NAMES) throw isolationError(provider);
-  const unmanaged = [...configured].filter((name) => !keep.has(name)).sort();
-  if (unmanaged.some((name) => !safe.test(name))) throw isolationError(provider);
+  const sourceByName = new Map<string, string | undefined>();
+  for (const [name, source] of entries) {
+    if (!sourceByName.has(name)) sourceByName.set(name, source);
+  }
+  if (sourceByName.size > MAX_SERVER_NAMES) throw isolationError(provider, 'too many MCP server entries across configs (max 128)');
+  const unmanaged = [...sourceByName.keys()].filter((name) => !keep.has(name)).sort();
+  const bad = unmanaged.find((name) => !safe.test(name));
+  if (bad !== undefined) throw isolationError(provider, 'unsupported MCP server name', sourceByName.get(bad));
   return unmanaged;
 }
 
 function validateArguments(provider: string, args: string[]): string[] {
-  if (args.length > MAX_ARGUMENTS || args.reduce((size, arg) => size + Buffer.byteLength(arg) + 1, 0) > MAX_ARGUMENT_BYTES) throw isolationError(provider);
+  if (args.length > MAX_ARGUMENTS || args.reduce((size, arg) => size + Buffer.byteLength(arg) + 1, 0) > MAX_ARGUMENT_BYTES) {
+    throw isolationError(provider, 'launch arguments exceed size limit');
+  }
   return args;
 }
 
@@ -142,18 +195,24 @@ export async function buildMcpIsolation(providerId: string, options: McpIsolatio
     const directories = await workspaceDirectories(options.cwd, 'Codex');
     const user = cliHome(options, 'CODEX_HOME', '.codex');
     const system = process.platform === 'win32' ? path.join(options.env.ProgramData || 'C:\\ProgramData', 'OpenAI', 'Codex') : '/etc/codex';
+    const globalFiles = [path.join(user, 'config.toml'), path.join(system, 'config.toml')];
+    const workspaceFiles = directories.reverse().map((directory) => path.join(directory, '.codex', 'config.toml'));
     const [globalTables, workspaceTables] = await Promise.all([
-      Promise.all([path.join(user, 'config.toml'), path.join(system, 'config.toml')].map(codexMcpTable)),
-      Promise.all(directories.reverse().map((directory) => codexMcpTable(path.join(directory, '.codex', 'config.toml')))),
+      Promise.all(globalFiles.map(async (file) => ({ file, table: await codexMcpTable(file) }))),
+      Promise.all(workspaceFiles.map(async (file) => ({ file, table: await codexMcpTable(file) }))),
     ]);
-    const globalNames = new Set(globalTables.flatMap((table) => Object.keys(table)));
-    const workspaceServers = new Map(workspaceTables.flatMap((table) => Object.entries(table)));
-    const configured = [...globalNames, ...workspaceServers.keys()];
+    const globalNames = new Set(globalTables.flatMap(({ table }) => Object.keys(table)));
+    const workspaceServers = new Map(workspaceTables.flatMap(({ table }) => Object.entries(table)));
+    const configuredEntries: Array<readonly [string, string]> = [
+      ...globalTables.flatMap(({ file, table }) => Object.keys(table).map((name) => [name, file] as const)),
+      ...workspaceTables.flatMap(({ file, table }) => Object.keys(table).map((name) => [name, file] as const)),
+    ];
+    const configured = configuredEntries.map(([name]) => name);
     // Codex deep-merges matching entries, even with a whole-table override.
     // Refuse a collision before start so ambient args/env/headers or a disabled
     // bit can't leak into the managed server. A managed name is never disabled.
     const managed = new Set(['clubhouse', ...options.managedServerNames]);
-    const names = unmanagedNames(configured, options.managedServerNames, /^[A-Za-z0-9_-]+$/, 'Codex');
+    const names = unmanagedNames(configuredEntries, options.managedServerNames, /^[A-Za-z0-9_-]+$/, 'Codex');
     const conflicts = [...new Set(configured.filter((name) => managed.has(name)))].sort();
     if (conflicts.length > 0) {
       const safeNames = conflicts.filter((name) => /^[A-Za-z0-9_-]{1,128}$/.test(name));
@@ -182,7 +241,7 @@ export async function buildMcpIsolation(providerId: string, options: McpIsolatio
   if (method === 'server_denylist') {
     const directories = await workspaceDirectories(options.cwd, 'Copilot');
     const names = unmanagedNames([
-      ...COPILOT_BUILTINS,
+      ...COPILOT_BUILTINS.map((name) => [name] as const),
       ...await copilotNames(path.join(cliHome(options, 'COPILOT_HOME', '.copilot'), 'mcp-config.json'), false),
       ...(await Promise.all(directories.flatMap((directory) => [
         copilotNames(path.join(directory, '.mcp.json'), true),

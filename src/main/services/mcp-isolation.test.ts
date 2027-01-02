@@ -1,10 +1,11 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ANTIGRAVITY_MCP_ISOLATION_NOTE, effectiveIsolateMcps } from '../../shared/managed-agents-types';
 import { ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
 import { buildMcpIsolation } from './mcp-isolation';
+import * as readOnlyFile from './read-only-worktree-file';
 
 let root: string;
 let cwd: string;
@@ -16,7 +17,10 @@ beforeEach(async () => {
   await write('project/.git', 'gitdir: elsewhere');
 });
 
-afterEach(async () => fs.rm(root, { recursive: true, force: true }));
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await fs.rm(root, { recursive: true, force: true });
+});
 
 async function write(relative: string, contents: string): Promise<string> {
   const file = path.join(root, relative);
@@ -149,5 +153,91 @@ describe('managed MCP isolation', () => {
       env: {}, extraArgs: [], limitationNote: ANTIGRAVITY_MCP_ISOLATION_NOTE,
     });
     expect(await buildMcpIsolation('unknown-provider', opts())).toEqual({ env: {}, extraArgs: [] });
+  });
+
+  it('retries transient unreadable snapshots without retrying non-transient refusals (#6966)', async () => {
+    const userConfig = await write('.codex/config.toml', '[mcp_servers.personal]\ncommand="fixture"');
+    const canonical = process.platform === 'darwin' && /^\/(?:etc|tmp|var)\//.test(userConfig) ? `/private${userConfig}` : userConfig;
+    const expectedRelative = path.relative(path.parse(canonical).root, canonical).split(path.sep).join('/');
+    const actual = readOnlyFile.readOnlyWorktreeFile;
+    let transientCalls = 0;
+    const spy = vi.spyOn(readOnlyFile, 'readOnlyWorktreeFile').mockImplementation(async (anchor, relative, maxBytes, options) => {
+      if (relative === expectedRelative && transientCalls < 2) {
+        transientCalls++;
+        return { state: 'unreadable' };
+      }
+      return actual(anchor, relative, maxBytes, options);
+    });
+
+    const launch = await buildMcpIsolation('codex-cli', opts());
+    expect(transientCalls).toBe(2);
+    expect(launch.codexMcpIsolation?.disabledServers).toEqual({ personal: { enabled: false } });
+
+    // Sustained unreadable fails closed after bounded retries and names the exact file and check.
+    spy.mockImplementation(async (anchor, relative, maxBytes, options) => {
+      if (relative === expectedRelative) return { state: 'unreadable' };
+      return actual(anchor, relative, maxBytes, options);
+    });
+    await expect(buildMcpIsolation('codex-cli', opts())).rejects.toThrow(
+      `Failed check: file or parent directory could not be read consistently (${userConfig}).`,
+    );
+
+    // Non-transient unsafe (symlink) fails immediately without retrying.
+    let unsafeCalls = 0;
+    spy.mockImplementation(async (anchor, relative, maxBytes, options) => {
+      if (relative === expectedRelative) {
+        unsafeCalls++;
+        return { state: 'unsafe' };
+      }
+      return actual(anchor, relative, maxBytes, options);
+    });
+    await expect(buildMcpIsolation('codex-cli', opts())).rejects.toThrow(
+      `Failed check: symbolic link or unsafe path (${userConfig}).`,
+    );
+    expect(unsafeCalls).toBe(1);
+  });
+
+  it('names the failing file and check without echoing private config contents (#6966)', async () => {
+    const rejectedMessage = async (promise: Promise<unknown>): Promise<string> => {
+      try {
+        await promise;
+      } catch (err) {
+        if (err instanceof Error) return err.message;
+        throw err;
+      }
+      throw new Error('Expected buildMcpIsolation to reject');
+    };
+
+    const codexFile = await write('.codex/config.toml', '[unclosed private_secret_token');
+    const syntaxMessage = await rejectedMessage(buildMcpIsolation('codex-cli', opts()));
+    expect(syntaxMessage).toContain(`Failed check: malformed configuration syntax (${codexFile}).`);
+    expect(syntaxMessage).not.toContain('private_secret_token');
+
+    await write('.codex/config.toml', 'mcp_servers = "not-a-table"');
+    await expect(buildMcpIsolation('codex-cli', opts())).rejects.toThrow(
+      `Failed check: invalid MCP server table (${codexFile}).`,
+    );
+
+    await fs.writeFile(codexFile, Buffer.from([0xff, 0xfe, 0xfd]));
+    await expect(buildMcpIsolation('codex-cli', opts())).rejects.toThrow(
+      `Failed check: invalid UTF-8 (${codexFile}).`,
+    );
+
+    await fs.rm(codexFile);
+    await fs.mkdir(codexFile);
+    await expect(buildMcpIsolation('codex-cli', opts())).rejects.toThrow(
+      `Failed check: expected file, found directory (${codexFile}).`,
+    );
+    await fs.rmdir(codexFile);
+
+    const copilotFile = await write('.copilot/mcp-config.json', '{"mcpServers":{"--example=private":{}}}');
+    const nameMessage = await rejectedMessage(buildMcpIsolation('copilot-cli', opts()));
+    expect(nameMessage).toContain(`Failed check: unsupported MCP server name (${copilotFile}).`);
+    expect(nameMessage).not.toContain('--example=private');
+
+    await write('.copilot/mcp-config.json', ' '.repeat(256 * 1024) + '{}');
+    await expect(buildMcpIsolation('copilot-cli', opts())).rejects.toThrow(
+      `Failed check: file exceeds 256 KiB limit (${copilotFile}).`,
+    );
   });
 });
