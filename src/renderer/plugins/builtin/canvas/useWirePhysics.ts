@@ -181,19 +181,24 @@ export function useWirePhysics(
     }
 
     // Only push to React when offsets changed enough to be visible,
-    // avoiding a new Map + re-render on every animation frame.
+    // avoiding a new Map + re-render on stationary mounts or settled frames.
     const prev = prevOffsetsRef.current;
-    let changed = newOffsets.size !== prev.size;
-    if (!changed) {
-      for (const [key, o] of newOffsets) {
-        const p = prev.get(key);
-        if (
-          !p ||
-          Math.abs(o.fromDx - p.fromDx) > RENDER_THRESHOLD ||
-          Math.abs(o.fromDy - p.fromDy) > RENDER_THRESHOLD ||
-          Math.abs(o.toDx - p.toDx) > RENDER_THRESHOLD ||
-          Math.abs(o.toDy - p.toDy) > RENDER_THRESHOLD
-        ) {
+    let changed = false;
+    for (const [key, o] of newOffsets) {
+      const p = prev.get(key);
+      if (
+        Math.abs(o.fromDx - (p?.fromDx ?? 0)) > RENDER_THRESHOLD ||
+        Math.abs(o.fromDy - (p?.fromDy ?? 0)) > RENDER_THRESHOLD ||
+        Math.abs(o.toDx - (p?.toDx ?? 0)) > RENDER_THRESHOLD ||
+        Math.abs(o.toDy - (p?.toDy ?? 0)) > RENDER_THRESHOLD
+      ) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed && prev.size > 0) {
+      for (const key of prev.keys()) {
+        if (!newOffsets.has(key)) {
           changed = true;
           break;
         }
@@ -230,12 +235,22 @@ export function useWirePhysics(
     };
   }, [enabled, wires.length > 0, tick]);
 
-  // Clean up stale spring entries
+  // Clean up stale spring and previous-position entries
   useEffect(() => {
-    const wireKeys = new Set(wires.map((w) => w.key));
+    const wireKeys = new Set<string>();
+    const activeViewIds = new Set<string>();
+    for (const w of wires) {
+      wireKeys.add(w.key);
+      activeViewIds.add(w.fromViewId);
+      activeViewIds.add(w.toViewId);
+    }
     const springs = springsRef.current;
     for (const key of springs.keys()) {
       if (!wireKeys.has(key)) springs.delete(key);
+    }
+    const prevViewPos = prevViewPosRef.current;
+    for (const viewId of prevViewPos.keys()) {
+      if (!activeViewIds.has(viewId)) prevViewPos.delete(viewId);
     }
   }, [wires]);
 

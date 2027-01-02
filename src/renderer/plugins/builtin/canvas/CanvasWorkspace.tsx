@@ -203,7 +203,7 @@ const WorkspaceZoneCard = React.memo(function WorkspaceZoneCard({
 // different set of sleeping endpoints needs to change how the wires look.
 const remoteSleepers = new WeakMap<object, ReadonlySet<string>>();
 
-function useSleepingAgentIds(api: PluginAPI): Set<string> {
+function useSleepingAgentIds(api: PluginAPI): ReadonlySet<string> {
   const local = useCanvasAgents(api.agents, data => data.sleeping);
   const remote = useRemoteProjectStore(useShallow(({ remoteAgents }) => {
     let ids = remoteSleepers.get(remoteAgents);
@@ -213,7 +213,11 @@ function useSleepingAgentIds(api: PluginAPI): Set<string> {
     }
     return ids;
   }));
-  return useMemo(() => new Set([...local, ...remote]), [local, remote]);
+  return useMemo(() => {
+    if (remote.size === 0) return local;
+    if (local.size === 0) return remote;
+    return new Set([...local, ...remote]);
+  }, [local, remote]);
 }
 
 export function CanvasWorkspace(props: CanvasWorkspaceProps) {
