@@ -125,22 +125,37 @@ const DELETE_EVERYTHING: OptionCard = {
 const ACTIVE_STATUSES = ['running', 'waking', 'spawning'];
 
 function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('../../../shared/types').Agent | undefined }) {
-  const { deleteDialogAgent, closeDeleteDialog, executeDelete, killAgent, agents } = useAgentStore();
+  const deleteDialogAgent = useAgentStore((s) => s.deleteDialogAgent);
+  const closeDeleteDialog = useAgentStore((s) => s.closeDeleteDialog);
+  const executeDelete = useAgentStore((s) => s.executeDelete);
+  const killAgent = useAgentStore((s) => s.killAgent);
+  const isRemote = deleteDialogAgent ? isRemoteAgentId(deleteDialogAgent) : false;
+  const localAgent = useAgentStore((s) => (deleteDialogAgent && !isRemote ? s.agents[deleteDialogAgent] : undefined));
+  const remoteAgent = useRemoteProjectStore((s) => (deleteDialogAgent && isRemote ? s.remoteAgents[deleteDialogAgent] : undefined));
+  const runningQuickChildIdsKey = useAgentStore((s) => {
+    if (!deleteDialogAgent || isRemote) return '';
+    const ids: string[] = [];
+    for (const a of Object.values(s.agents)) {
+      if (a.kind === 'quick' && a.parentAgentId === deleteDialogAgent && ACTIVE_STATUSES.includes(a.status)) {
+        ids.push(a.id);
+      }
+    }
+    return ids.join('\n');
+  });
   const computerName = useRemoteComputerName(deleteDialogAgent);
-  const remoteAgents = useRemoteProjectStore((s) => s.remoteAgents);
-  const { projects, activeProjectId } = useProjectStore();
+  const activeProjectId = useProjectStore((s) => s.activeProjectId);
   const sendAgentDeleteDurable = useAnnexClientStore((s) => s.sendAgentDeleteDurable);
   const requestWorktreeStatus = useAnnexClientStore((s) => s.requestWorktreeStatus);
 
-  const isRemote = deleteDialogAgent ? isRemoteAgentId(deleteDialogAgent) : false;
   const remoteParts = useMemo(() => deleteDialogAgent && isRemote ? parseNamespacedId(deleteDialogAgent) : null, [deleteDialogAgent, isRemote]);
   const agent = deleteDialogAgent
-    ? (isRemote ? remoteAgents[deleteDialogAgent] : agents[deleteDialogAgent]) ?? retainedAgent
+    ? (isRemote ? remoteAgent : localAgent) ?? retainedAgent
     : null;
   // The agent's own project: the new chrome's tree opens this dialog for agents
   // outside the active project. The active project is the fallback.
   const ownProjectId = agent?.projectId ?? activeProjectId;
-  const activeProject = projects.find((p) => p.id === ownProjectId) ?? projects.find((p) => p.id === activeProjectId);
+  const activeProject = useProjectStore((s) =>
+    s.projects.find((p) => p.id === ownProjectId) ?? s.projects.find((p) => p.id === s.activeProjectId));
   const remoteProjectParts = useMemo(() => ownProjectId && isRemoteProjectId(ownProjectId) ? parseNamespacedId(ownProjectId) : null, [ownProjectId]);
 
   const remoteTargetValid = !!remoteParts?.agentId && !!remoteProjectParts?.agentId
@@ -227,13 +242,16 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
   if (!agent || (!activeProject && !isRemote)) return null;
 
   // Stopped before anything is listed, so nothing is being written while the person reads it.
-  const running = isRemote ? [] : [agent, ...Object.values(agents).filter((a) => a.kind === 'quick' && a.parentAgentId === agent.id)]
-    .filter((a) => ACTIVE_STATUSES.includes(a.status));
+  const runningQuickChildIds = runningQuickChildIdsKey ? runningQuickChildIdsKey.split('\n') : [];
+  const runningIds = isRemote ? [] : [
+    ...(ACTIVE_STATUSES.includes(agent.status) ? [agent.id] : []),
+    ...runningQuickChildIds,
+  ];
   const stopAndContinue = async () => {
     setExecuting(true);
     setError(null);
     try {
-      for (const one of running) await killAgent(one.id, activeProject!.path, { waitForExit: true });
+      for (const id of runningIds) await killAgent(id, activeProject!.path, { waitForExit: true });
       setLoading(true);
       await fetchStatus();
     } catch (err) {
@@ -423,7 +441,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
     );
   }
 
-  if (agent.worktreePath && running.length > 0) {
+  if (agent.worktreePath && runningIds.length > 0) {
     return (
       <Modal
         open
@@ -446,11 +464,11 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
         )}
       >
         <p className={`${textRole.body} text-ctp-subtext0`}>
-          {running[0] === agent
+          {runningIds[0] === agent.id
             ? `${agent.name} is still running. Stop it first to see what is unsaved.`
-            : running.length === 1
+            : runningIds.length === 1
               ? `A quick agent of ${agent.name} is still running. Stop it first to see what is unsaved.`
-              : `${running.length} quick agents of ${agent.name} are still running. Stop them first to see what is unsaved.`}
+              : `${runningIds.length} quick agents of ${agent.name} are still running. Stop them first to see what is unsaved.`}
         </p>
         {outcome('mt-3')}
       </Modal>

@@ -60,7 +60,11 @@ function Segmented<T extends string>({ value, options, onChange, disabled, 'aria
 }
 
 export function LoggingSettingsView() {
-  const { settings, namespaces, logPath, loadSettings, saveSettings } = useLoggingStore();
+  const settings = useLoggingStore((s) => s.settings);
+  const namespaces = useLoggingStore((s) => s.namespaces);
+  const logPath = useLoggingStore((s) => s.logPath);
+  const loadSettings = useLoggingStore((s) => s.loadSettings);
+  const saveSettings = useLoggingStore((s) => s.saveSettings);
 
   useEffect(() => {
     loadSettings();

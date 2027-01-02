@@ -38,8 +38,8 @@ import { joinNames } from '../../../shared/join-names';
 import { tel } from '../../telemetry';
 
 function NameField({ projectId }: { projectId: string }) {
-  const { projects, updateProject } = useProjectStore();
-  const project = projects.find((p) => p.id === projectId);
+  const project = useProjectStore((s) => s.projects.find((p) => p.id === projectId));
+  const updateProject = useProjectStore((s) => s.updateProject);
 
   const currentName = project ? (project.displayName || project.name) : '';
   const [value, setValue] = useState(currentName);
@@ -81,14 +81,16 @@ function NameField({ projectId }: { projectId: string }) {
 }
 
 function AppearanceFields({ projectId }: { projectId: string }) {
-  const { projects, projectIcons, updateProject, pickProjectImage, saveCroppedProjectIcon } = useProjectStore();
-  const project = projects.find((p) => p.id === projectId);
+  const project = useProjectStore((s) => s.projects.find((p) => p.id === projectId));
+  const iconDataUrl = useProjectStore((s) => s.projectIcons[projectId]);
+  const updateProject = useProjectStore((s) => s.updateProject);
+  const pickProjectImage = useProjectStore((s) => s.pickProjectImage);
+  const saveCroppedProjectIcon = useProjectStore((s) => s.saveCroppedProjectIcon);
   const [cropImageDataUrl, setCropImageDataUrl] = useState<string | null>(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const emojiButtonRef = useRef<HTMLButtonElement>(null);
   if (!project) return null;
 
-  const iconDataUrl = projectIcons[project.id];
   const hasImage = !!project.icon && !!iconDataUrl;
   const hasEmoji = !!project.emoji;
   const hex = getAgentColorHex(project.color);
@@ -539,9 +541,9 @@ function RemoveProjectSection({ projectId, projectPath, projectName }: { project
 }
 
 export function ProjectSettings({ projectId }: { projectId?: string }) {
-  const { projects, activeProjectId } = useProjectStore();
+  const activeProjectId = useProjectStore((s) => s.activeProjectId);
   const id = projectId ?? activeProjectId;
-  const project = projects.find((p) => p.id === id);
+  const project = useProjectStore((s) => (id ? s.projects.find((p) => p.id === id) : undefined));
 
   if (id && isRemoteProjectId(id)) return <RemoteHandoffProjectSettings projectId={id} />;
 
