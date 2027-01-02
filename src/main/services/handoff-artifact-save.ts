@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'crypto';
 import { HANDOFF_ARTIFACT_CHUNK_BYTES } from '../../shared/handoff-artifacts';
 import type { HandoffArtifactOffer } from '../../shared/handoff-artifacts';
 import { FrozenHandoffArtifact, HandoffArtifactError, artifactFailure } from './handoff-artifact-files';
+import { appLog } from './log-service';
 
 const fail = (code: 'invalid' | 'unsafe_entry' | 'changed' | 'cancelled' | 'hash_mismatch' | 'filesystem_failed'): never => { throw new HandoffArtifactError(code); };
 const identity = (value: fs.BigIntStats) => [value.dev, value.ino, value.mode].join(':');
@@ -235,6 +236,7 @@ export async function saveHandoffArtifact(options: ArtifactSaveAuthority & {
   } catch (error) {
     // telemetry-exempt: mapped to a closed artifact failure returned below
     failure = dispatched ? new HandoffArtifactError('outcome_unknown') : artifactFailure(error);
+    appLog('core:handoff', 'warn', 'Failed to publish handoff artifact', { meta: { code: failure.code } });
   }
   let cleanupFailed = !!allocated && !ownedIdentity;
   if (allocated && ownedIdentity) {
@@ -243,7 +245,11 @@ export async function saveHandoffArtifact(options: ArtifactSaveAuthority & {
       const value = fs.lstatSync(allocated, { bigint: true });
       if (!value.isDirectory() || value.isSymbolicLink() || identity(value) !== ownedIdentity) return fail('changed');
       fs.rmSync(allocated, { recursive: true });
-    } catch { cleanupFailed = true; /* telemetry-exempt: never follow retired parents or remove a replacement during cleanup */ }
+    } catch {
+      // telemetry-exempt: never follow retired parents or remove a replacement during cleanup
+      appLog('core:handoff', 'warn', 'Failed to clean up handoff artifact staging directory');
+      cleanupFailed = true;
+    }
   }
   if (failure) { failure.cleanupFailed = cleanupFailed; throw failure; }
   if (!receipt) return fail('filesystem_failed');

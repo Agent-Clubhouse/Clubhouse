@@ -10,6 +10,7 @@ import { AGENT_PROVIDER_MCP, AGENT_PROVIDER_MCP_LIMITS, MISSING_PROVIDER_MCP_JSO
 import { captureAgentProviderMcpTarget } from './agent-provider-mcp-target';
 import { getMcpShadowWarning } from './agent-settings-service';
 import { withAgentTransition } from './agent-transition';
+import { appLog } from './log-service';
 import { fillBufferSync } from '../util/fill-buffer';
 
 const fail = (reason = 'unavailable'): never => { throw new Error(`agent_provider_mcp_${reason}`); };
@@ -166,6 +167,7 @@ export async function captureAgentProviderMcpFile(projectPath: string, agentId: 
             // telemetry-exempt: converted to a typed ProviderMcpWriteError outcome that is thrown after cleanup
             const code = fileOutcome === null || directoryOutcome === null ? 'outcome_unknown' : directoryOutcome ? 'directory_created_file_unwritten'
               : error instanceof Error && /^agent_provider_mcp_[a-z_]+$/.test(error.message) ? error.message.slice('agent_provider_mcp_'.length) : 'not_applied';
+            appLog('core:mcp', 'warn', 'Failed to write provider MCP file', { meta: { code } });
             failure = new ProviderMcpWriteError(`agent_provider_mcp_${code}`, directoryOutcome, fileOutcome);
           } finally {
             if (temporary && temporaryIdentity) {
@@ -176,7 +178,12 @@ export async function captureAgentProviderMcpFile(projectPath: string, agentId: 
                   if (!value.isFile() || value.isSymbolicLink() || identity(value) !== temporaryIdentity) { if (result) result.cleanupFailed = true; if (failure) failure.cleanupFailed = true; }
                   else fs.unlinkSync(temporary);
                 }
-              } catch { if (result) result.cleanupFailed = true; if (failure) failure.cleanupFailed = true; /* telemetry-exempt: private cleanup is withheld on changed ancestors; no raw MCP values/paths */ }
+              } catch {
+                // telemetry-exempt: private cleanup is withheld on changed ancestors; no raw MCP values/paths
+                appLog('core:mcp', 'warn', 'Withheld provider MCP temporary file cleanup');
+                if (result) result.cleanupFailed = true;
+                if (failure) failure.cleanupFailed = true;
+              }
             } else if (temporaryCreated) {
               // The created temporary could not be identified safely; do not unlink by name.
               if (result) result.cleanupFailed = true; if (failure) failure.cleanupFailed = true;

@@ -88,8 +88,9 @@ async function cleanupCopilotHooksFile(file: string, options?: ConfigCleanupOpti
     checkPath?.();
     await fsp.writeFile(file, JSON.stringify({ ...current, hooks }, null, 2), 'utf-8');
     return true;
-  } catch {
+  } catch (err) {
     // telemetry-exempt: the repair notice reports the unconfirmed cleanup.
+    logFailure('core:config-pipeline', 'Failed to write Copilot hooks cleanup', err);
     reportCopilotRepair(file, 'cleanup write failed; inspect current contents', options);
     return false;
   }
