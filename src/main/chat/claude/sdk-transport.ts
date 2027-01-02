@@ -30,6 +30,7 @@ import {
   type ClaudeTransportOptions,
   type ClaudeUserInput,
 } from './transport';
+import { errorText } from '../../../shared/error-text';
 
 type ClaudeAgentSdk = Awaited<ReturnType<typeof loadClaudeAgentSdk>>;
 
@@ -165,7 +166,7 @@ export class ClaudeSdkTransport extends ClaudeTransportBase implements ClaudeTra
       query.close();
     } catch (err) {
       // telemetry-exempt: best-effort query cleanup after startup has already failed.
-      this.log('warn', 'Claude SDK query close failed', { error: err instanceof Error ? err.message : String(err) });
+      this.log('warn', 'Claude SDK query close failed', { error: errorText(err) });
     }
   }
 
@@ -177,7 +178,7 @@ export class ClaudeSdkTransport extends ClaudeTransportBase implements ClaudeTra
       }
     } catch (err) {
       // telemetry-exempt: logged and pushed as a fatal error event below.
-      reason = err instanceof Error ? err.message : String(err);
+      reason = errorText(err);
       this.log('error', 'Claude SDK stream failed', { error: reason });
       this.pushEvent({ kind: 'error', message: reason, fatal: true });
     } finally {

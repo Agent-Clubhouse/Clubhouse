@@ -51,6 +51,7 @@ import { briefDisposedAgent, isDisposedAgent } from '../../shared/agent-helpers'
 import type { DurableWorktreeOptions } from '../../shared/types';
 import type { DurableCreationCopyOptions } from '../services/agent-config';
 import { onDurableCreationEvent, parseStartCreationParams, parseWorktreeOptions } from '../services/agent-creation';
+import { errorText } from '../../shared/error-text';
 
 export { parseStartCreationParams };
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
@@ -173,7 +174,7 @@ async function refreshSnapshotOnDisplayChange(projectPath: string): Promise<void
   } catch (err) {
     // telemetry-exempt: logged; phones catch up at the next snapshot
     appLog('core:annex', 'warn', 'Snapshot refresh after an agent config change failed', {
-      meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
+      meta: { projectPath, error: errorText(err) },
     });
   }
 }
@@ -348,7 +349,7 @@ export function registerAgentHandlers(): void {
         ? { ok: true, persistence: 'unknown' } : agentConfig.updateDurableConfigResult(projectPath, agentId, updates);
       // Returned to the caller, not swallowed. Remote and target failures carry no classification of their own.
       return save().catch((error: unknown): DurableConfigUpdateResult =>
-        ({ ok: false, kind: 'unclassified', message: error instanceof Error ? error.message : String(error) }));
+        ({ ok: false, kind: 'unclassified', message: errorText(error) }));
     });
 
   handle(IPC.AGENT.REORDER_DURABLE, [stringArg(), arrayArg(stringArg())], async (projectPath, orderedIds) => {
@@ -525,7 +526,7 @@ export function registerAgentHandlers(): void {
           agentId: params.agentId,
           kind: params.kind,
           orchestrator: params.orchestrator,
-          error: logRedactor.text(err instanceof Error ? err.message : String(err)),
+          error: logRedactor.text(errorText(err)),
           stack: err instanceof Error && err.stack ? logRedactor.text(err.stack) : undefined,
         },
       });

@@ -1,5 +1,6 @@
 import { deliverToAgent } from '../deliver-to-agent';
 import { isChatAgentBusy } from '../agent-runtime/chat-busy';
+import { errorText } from '../../../shared/error-text';
 /**
  * What each Actions step does (#2918). A step that couldn't do its job comes
  * back failed with one line of reason: that is a mechanical failure, the only
@@ -301,7 +302,7 @@ export function createStepRunner(deps: StepDeps): StepRunner {
       if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') return fail(step, err instanceof Error ? err.message : 'Delivery unknown. Check the agent before sending again.', id);
       // telemetry-exempt: the reason is the step's result, shown and toasted
       if (isAgentStoppingError(err)) return fail(step, `Couldn’t deliver the message: ${name} was going to sleep.`, id);
-      return fail(step, `Couldn’t deliver the message to ${name}: ${err instanceof Error ? err.message : String(err)}`, id);
+      return fail(step, `Couldn’t deliver the message to ${name}: ${errorText(err)}`, id);
     }
   }
 
@@ -361,7 +362,7 @@ export function createStepRunner(deps: StepDeps): StepRunner {
           try { await deps.groupPost(ctx.action.owner.groupProjectId, step.topic, step.text, ctx.chain); return done(step, `Posted to ${step.topic}`); }
           catch (err) {
             // telemetry-exempt: the reason is the step's result, shown and toasted
-            return fail(step, `Could not post: ${err instanceof Error ? err.message : String(err)}`);
+            return fail(step, `Could not post: ${errorText(err)}`);
           }
         }
         case 'group_tap': {
@@ -373,7 +374,7 @@ export function createStepRunner(deps: StepDeps): StepRunner {
           try { return await deps.groupTap(ctx.action.owner.groupProjectId, step.agentId, step.text) ? done(step, 'Sent the tap', { agentId: step.agentId }) : fail(step, 'Could not deliver the tap.', step.agentId); }
           catch (err) {
             // telemetry-exempt: the reason is the step's result, shown and toasted
-            return fail(step, `Could not deliver the tap: ${err instanceof Error ? err.message : String(err)}`, step.agentId);
+            return fail(step, `Could not deliver the tap: ${errorText(err)}`, step.agentId);
           }
         }
         case 'wake':
@@ -425,7 +426,7 @@ export function createStepRunner(deps: StepDeps): StepRunner {
             return done(step, `Started a quick agent in ${project.name}`, { agentId: started.id, projectId: project.id, ...(started.routing && { routing: started.routing }) });
           } catch (err) {
             // telemetry-exempt: the reason is the step's result, shown and toasted
-            return fail(step, `Couldn’t start a quick agent: ${err instanceof Error ? err.message : String(err)}`);
+            return fail(step, `Couldn’t start a quick agent: ${errorText(err)}`);
           }
         }
         case 'notify': {

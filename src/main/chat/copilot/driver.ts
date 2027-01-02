@@ -52,6 +52,7 @@ import { copilotTierEntry, type CopilotTierEntry } from '../../../shared/context
 import { safeMcpErrorLine } from '../../services/mcp-error-text';
 import { reportedCopilotSkillNames } from '../../../shared/chat/provider-inventory';
 import { DISPATCHER_MENTIONED_TOOLS, isDispatcherCoreTool } from '../../services/dispatcher/dispatcher-internal-tools';
+import { errorText } from '../../../shared/error-text';
 
 export interface CopilotChatStartOptions extends ChatDriverStartOptions {
   /** Main-process replacement authority, rechecked after the SDK handshake. */
@@ -220,7 +221,7 @@ async function connect(server: CopilotServer): Promise<CopilotClient> {
 
 function probeErrorCode(err: unknown): NonNullable<ChatDriverProbe['errorCode']> {
   if (err instanceof CopilotLaunchError) return err.code;
-  const message = err instanceof Error ? err.message : String(err);
+  const message = errorText(err);
   if (/protocol version/i.test(message)) return 'protocol_error';
   if (/exited/i.test(message)) return 'process_exited';
   return 'unknown';
@@ -573,7 +574,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
       ({ commands: listed } = await within(this.requireSession().rpc.commands.list(), COMMAND_LIST_TIMEOUT_MS, 'Listing commands'));
     } catch (err) {
       tel.exception(Object.assign(new Error('copilot_commands_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
-      this.log('warn', 'Could not list Copilot commands', { error: err instanceof Error ? err.message : String(err) });
+      this.log('warn', 'Could not list Copilot commands', { error: errorText(err) });
       return;
     }
     const usable = listed.filter((c) => !HIDDEN_COMMANDS.has(c.name));
@@ -683,7 +684,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
       this.models = await within(this.client.listModels(), MODEL_LIST_TIMEOUT_MS, 'Listing models');
     } catch (err) {
       tel.exception(Object.assign(new Error('copilot_models_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
-      this.log('info', 'Could not list Copilot models', { error: err instanceof Error ? err.message : String(err) });
+      this.log('info', 'Could not list Copilot models', { error: errorText(err) });
       return;
     }
     this.push({
@@ -954,7 +955,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
       if (!decision) throw err;
       // The answer was consumed. Never reopen it or automatically compact
       // again, even if the provider failed after rewriting some history.
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errorText(err);
       tel.exception(Object.assign(new Error('copilot_model_switch_failed'), { stack: undefined }), { origin: 'main', handled: true });
       this.log('warn', 'Copilot model switch decision failed', { error: message });
       if (decision === 'compact' && attempt.compaction !== 'failed') {
@@ -1623,7 +1624,7 @@ export class CopilotSdkChatDriver implements ChatDriver {
       };
     } catch (err) {
       // telemetry-exempt: the probe returns handshakeOk false and the error to its caller.
-      return { handshakeOk: false, capabilities: COPILOT_SDK_CAPABILITIES, error: err instanceof Error ? err.message : String(err), errorCode: probeErrorCode(err) };
+      return { handshakeOk: false, capabilities: COPILOT_SDK_CAPABILITIES, error: errorText(err), errorCode: probeErrorCode(err) };
     } finally {
       await client?.forceStop().catch(ignore);
       await server?.kill();
@@ -1671,7 +1672,7 @@ export class CopilotSdkChatDriver implements ChatDriver {
       } finally {
         logRedactor.endRun();
       }
-      if (isCopilotProtocolMismatch(err instanceof Error ? err.message : String(err))) {
+      if (isCopilotProtocolMismatch(errorText(err))) {
         throw Object.assign(err instanceof Error ? err : new Error(String(err)), { code: 'protocol_error' });
       }
       throw err;

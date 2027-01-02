@@ -23,6 +23,7 @@ import { appLog } from '../log-service';
 import { backupUnreadableSettings, createSettingsStore } from '../settings-store';
 import type { EngineState, EngineStorage, PersistedWait, RunHistory } from './engine-ports';
 import { isRecord } from '../../../shared/records';
+import { errorText } from '../../../shared/error-text';
 
 /** A saved time or duration, in milliseconds. */
 function isMs(value: unknown): value is number {
@@ -198,7 +199,7 @@ const actionsStore = createSettingsStore<StoredActions>(
         backupUnreadableSettings('actions.json');
       } catch (err) {
         // telemetry-exempt: the settings store already records the reset to defaults
-        appLog('core:actions', 'error', 'Could not keep a copy of the unreadable actions file', { meta: { error: err instanceof Error ? err.message : String(err) } });
+        appLog('core:actions', 'error', 'Could not keep a copy of the unreadable actions file', { meta: { error: errorText(err) } });
       }
     },
   },
@@ -207,7 +208,7 @@ const actionsStore = createSettingsStore<StoredActions>(
 function logSaveError(what: string) {
   return (err: unknown) => {
     // telemetry-exempt: logged; the in-memory copy stays and the next change saves again
-    appLog('core:actions', 'error', `Failed to save ${what}`, { meta: { error: err instanceof Error ? err.message : String(err) } });
+    appLog('core:actions', 'error', `Failed to save ${what}`, { meta: { error: errorText(err) } });
   };
 }
 
