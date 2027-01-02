@@ -47,6 +47,44 @@ interface ReadMark { about: string; ok: boolean }
 const NO_TOPICS: TopicDigest[] = [];
 const NO_MESSAGES: BulletinMessage[] = [];
 
+function sameReadMark(a: ReadMark | null, b: ReadMark): boolean {
+  return a !== null && a.about === b.about && a.ok === b.ok;
+}
+
+function sameTopics(a: readonly TopicDigest[], b: readonly TopicDigest[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i], y = b[i];
+    if (x === y) continue;
+    if (x.topic !== y.topic || x.messageCount !== y.messageCount || x.newMessageCount !== y.newMessageCount
+      || x.latestTimestamp !== y.latestTimestamp || x.isProtected !== y.isProtected) return false;
+  }
+  return true;
+}
+
+function sameMessages(a: readonly BulletinMessage[], b: readonly BulletinMessage[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i], y = b[i];
+    if (x === y) continue;
+    if (x.id !== y.id || x.sender !== y.sender || x.senderAddress !== y.senderAddress || x.topic !== y.topic
+      || x.body !== y.body || x.timestamp !== y.timestamp || x.seq !== y.seq
+      || x.housekeeping !== y.housekeeping || x.urgent !== y.urgent
+      || x.pending?.waitingFor !== y.pending?.waitingFor) return false;
+  }
+  return true;
+}
+
+function messageIdTimestamp(id: string): number {
+  const first = id.indexOf('_');
+  if (first === -1) return 0;
+  const second = id.indexOf('_', first + 1);
+  const raw = second === -1 ? id.slice(first + 1) : id.slice(first + 1, second);
+  return parseInt(raw || '0', 10);
+}
+
 /** `loading` until the first read about this board or topic ends. */
 function readState(mark: ReadMark | null, about: string): 'loading' | 'read' | 'failed' {
   if (mark?.about !== about) return 'loading';
@@ -77,6 +115,10 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
   const messagesKey = JSON.stringify([groupProjectId, selectedTopic]);
   const [topicsRead, setTopicsRead] = useState<ReadMark | null>(null);
   const [messagesRead, setMessagesRead] = useState<ReadMark | null>(null);
+  const topicsRef = useRef(heldTopics); topicsRef.current = heldTopics;
+  const messagesRef = useRef(heldMessages); messagesRef.current = heldMessages;
+  const topicsReadRef = useRef(topicsRead); topicsReadRef.current = topicsRead;
+  const messagesReadRef = useRef(messagesRead); messagesReadRef.current = messagesRead;
   const topicsState = readState(topicsRead, groupProjectId);
   const messagesState = readState(messagesRead, messagesKey);
   const topics = topicsState === 'read' ? heldTopics : NO_TOPICS;
@@ -115,13 +157,27 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
         // The channel the user has open counts as read, including messages
         // that arrive while they are sitting on it.
         const open = openChannel(digest, selectedTopic);
-        setTopics(clearUnread(digest, open));
-        setTopicsRead({ about: groupProjectId, ok: true });
+        const nextTopics = clearUnread(digest, open);
+        if (!sameTopics(topicsRef.current, nextTopics)) {
+          topicsRef.current = nextTopics;
+          setTopics(nextTopics);
+        }
+        const nextTopicsRead: ReadMark = { about: groupProjectId, ok: true };
+        if (!sameReadMark(topicsReadRef.current, nextTopicsRead)) {
+          topicsReadRef.current = nextTopicsRead;
+          setTopicsRead(nextTopicsRead);
+        }
         if (open) markTopicRead(groupProjectId, open.topic, open.latestTimestamp);
       }
     } catch {
       ok = false; // telemetry-exempt: read again shortly
-      if (current()) setTopicsRead((mark) => failedRead(mark, groupProjectId));
+      if (current()) {
+        const nextFailed = failedRead(topicsReadRef.current, groupProjectId);
+        if (!sameReadMark(topicsReadRef.current, nextFailed)) {
+          topicsReadRef.current = nextFailed;
+          setTopicsRead(nextFailed);
+        }
+      }
     }
 
     // Message fetches stay unfiltered: `since` drives unread counts only,
@@ -129,12 +185,25 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
     try {
       const shown = await (selectedTopic === ALL_TOPICS_KEY ? fetchAllMessages(groupProjectId) : fetchTopicMessages(groupProjectId, selectedTopic));
       if (current()) {
-        setMessages(shown);
-        setMessagesRead({ about: messagesKey, ok: true });
+        if (!sameMessages(messagesRef.current, shown)) {
+          messagesRef.current = shown;
+          setMessages(shown);
+        }
+        const nextMessagesRead: ReadMark = { about: messagesKey, ok: true };
+        if (!sameReadMark(messagesReadRef.current, nextMessagesRead)) {
+          messagesReadRef.current = nextMessagesRead;
+          setMessagesRead(nextMessagesRead);
+        }
       }
     } catch {
       ok = false; // telemetry-exempt: read again shortly
-      if (current()) setMessagesRead((mark) => failedRead(mark, messagesKey));
+      if (current()) {
+        const nextFailed = failedRead(messagesReadRef.current, messagesKey);
+        if (!sameReadMark(messagesReadRef.current, nextFailed)) {
+          messagesReadRef.current = nextFailed;
+          setMessagesRead(nextFailed);
+        }
+      }
     }
     return ok;
   }, [groupProjectId, selectedTopic, messagesKey, fetchDigest, fetchAllMessages, fetchTopicMessages, getLastRead, markTopicRead]);
@@ -144,17 +213,20 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
   // (msg_<epoch_ms>_<random>) to match the backend's numeric sort order and avoid
   // localeCompare producing wrong results for same-millisecond messages.
   const sortedMessages = useMemo(
-    () => [...messages].sort((a, b) => {
-      const tsA = parseInt(a.id.split('_')[1] || '0', 10);
-      const tsB = parseInt(b.id.split('_')[1] || '0', 10);
-      return tsB - tsA;
-    }),
+    () => messages
+      .map((message, index) => ({ message, ts: messageIdTimestamp(message.id), index }))
+      .sort((a, b) => (b.ts - a.ts) || (a.index - b.index))
+      .map((entry) => entry.message),
     [messages],
   );
 
   const selectedMessage = useMemo(
     () => messages.find((m) => m.id === selectedMessageId) ?? null,
     [messages, selectedMessageId],
+  );
+  const selectedMessageHtml = useMemo(
+    () => (selectedMessage ? renderMarkdownSafe(selectedMessage.body) : ''),
+    [selectedMessage],
   );
 
   /** Moves to a topic, with nothing open; its messages are listed once they are read. */
@@ -182,8 +254,8 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
     // On a copy the change waits for its host, so the message stays until the host's board says otherwise.
     if (copy) return;
     setMessages((prev) => prev.filter((m) => m.id !== messageId));
-    if (selectedMessageId === messageId) setSelectedMessageId(null);
-  }, [groupProjectId, deleteMessage, selectedMessageId, copy]);
+    setSelectedMessageId((prev) => (prev === messageId ? null : prev));
+  }, [groupProjectId, deleteMessage, copy]);
 
   const handleDeleteTopic = useCallback(async (topic: string) => {
     if (!(await showConfirmDialog(`Delete the "${topic}" topic and its messages?`).promise)) return;
@@ -375,34 +447,13 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
           ) : (
             <ul className="p-1.5">
               {sortedMessages.map((m) => (
-                <li
+                <MessageRow
                   key={m.id}
-                  className={`group/msg relative rounded-md hover:bg-surface-0 ${selectedMessageId === m.id ? 'bg-surface-0' : ''}`}
-                >
-                  <button
-                    onClick={() => setSelectedMessageId(m.id)}
-                    aria-current={selectedMessageId === m.id || undefined}
-                    className="w-full text-left px-1.5 py-1.5"
-                  >
-                    <div className="flex items-center gap-2 pr-7">
-                      <span className="text-xs font-medium text-ctp-text truncate">{senderShort(m.sender)}</span>
-                      <span className="ml-auto text-xs text-ctp-overlay1 flex-shrink-0">
-                        {m.pending ? `Waiting for ${m.pending.waitingFor}` : formatTime(m.timestamp)}
-                      </span>
-                    </div>
-                    <div
-                      className="text-xs text-ctp-overlay1 truncate mt-0.5 prose prose-xs prose-invert max-w-none [&>*]:inline [&>*]:m-0"
-                      dangerouslySetInnerHTML={{ __html: renderMarkdownSafe(m.body.slice(0, 80)) }}
-                    />
-                  </button>
-                  {!m.pending && (
-                    <span className="absolute top-0.5 right-0.5 hidden group-hover/msg:block group-focus-within/msg:block">
-                      <IconButton label="Delete message" onClick={(e) => { e.stopPropagation(); void handleDeleteMessage(m.topic, m.id); }}>
-                        <TrashIcon />
-                      </IconButton>
-                    </span>
-                  )}
-                </li>
+                  message={m}
+                  selected={selectedMessageId === m.id}
+                  onSelect={setSelectedMessageId}
+                  onDelete={handleDeleteMessage}
+                />
               ))}
             </ul>
           )}
@@ -433,7 +484,7 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
               </div>
               <div
                 className="border-t border-surface-0 pt-2 mt-1 text-[13px] prose prose-sm prose-invert max-w-none break-words"
-                dangerouslySetInnerHTML={{ __html: renderMarkdownSafe(selectedMessage.body) }}
+                dangerouslySetInnerHTML={{ __html: selectedMessageHtml }}
               />
             </div>
           ) : (
@@ -451,6 +502,43 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
     </div>
   );
 }
+
+/** One message preview row, memoized so typing in the post box does not re-parse every row's markdown. */
+const MessageRow = React.memo(function MessageRow({ message: m, selected, onSelect, onDelete }: {
+  message: BulletinMessage;
+  selected: boolean;
+  onSelect: (id: string) => void;
+  onDelete: (topic: string, id: string) => Promise<void>;
+}) {
+  const previewHtml = useMemo(() => renderMarkdownSafe(m.body.slice(0, 80)), [m.body]);
+  return (
+    <li className={`group/msg relative rounded-md hover:bg-surface-0 ${selected ? 'bg-surface-0' : ''}`}>
+      <button
+        onClick={() => onSelect(m.id)}
+        aria-current={selected || undefined}
+        className="w-full text-left px-1.5 py-1.5"
+      >
+        <div className="flex items-center gap-2 pr-7">
+          <span className="text-xs font-medium text-ctp-text truncate">{senderShort(m.sender)}</span>
+          <span className="ml-auto text-xs text-ctp-overlay1 flex-shrink-0">
+            {m.pending ? `Waiting for ${m.pending.waitingFor}` : formatTime(m.timestamp)}
+          </span>
+        </div>
+        <div
+          className="text-xs text-ctp-overlay1 truncate mt-0.5 prose prose-xs prose-invert max-w-none [&>*]:inline [&>*]:m-0"
+          dangerouslySetInnerHTML={{ __html: previewHtml }}
+        />
+      </button>
+      {!m.pending && (
+        <span className="absolute top-0.5 right-0.5 hidden group-hover/msg:block group-focus-within/msg:block">
+          <IconButton label="Delete message" onClick={(e) => { e.stopPropagation(); void onDelete(m.topic, m.id); }}>
+            <TrashIcon />
+          </IconButton>
+        </span>
+      )}
+    </li>
+  );
+});
 
 /** One topic: name (with a shield when protected) and its count, or how many are new. */
 function TopicRow({ topic: t, selected, onSelect, onToggleProtection, onDelete }: {

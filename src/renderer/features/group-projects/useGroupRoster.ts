@@ -52,14 +52,19 @@ export function useGroupRoster(groupProjectId: string, reload: unknown): GroupPr
   useEffect(() => onChange?.((ids) => { if (namesGroup(ids, groupProjectId)) setTick((n) => n + 1); }), [onChange, groupProjectId]);
   useEffect(() => {
     if (told) return undefined;
-    const timer = setInterval(() => setTick((n) => n + 1), ROSTER_REREAD_MS);
-    return () => clearInterval(timer);
+    const onVisibilityChange = () => { if (!document.hidden) setTick((n) => n + 1); };
+    const timer = setInterval(() => { if (!document.hidden) setTick((n) => n + 1); }, ROSTER_REREAD_MS);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onVisibilityChange); };
   }, [told]);
 
   useEffect(() => { setRoster(null); }, [groupProjectId]);
   useEffect(() => readThen(
     () => window.clubhouse.groupProject.getRoster(groupProjectId),
-    (result) => setRoster(result ?? null),
+    (result) => {
+      const next = result ?? null;
+      setRoster((prev) => (prev === next || (prev !== null && next !== null && JSON.stringify(prev) === JSON.stringify(next)) ? prev : next));
+    },
     // With no roster the section shows only what it already knows, labelled as such.
     () => setRoster(null),
   ), [groupProjectId, reload, seq, state, hostTells, tick]);

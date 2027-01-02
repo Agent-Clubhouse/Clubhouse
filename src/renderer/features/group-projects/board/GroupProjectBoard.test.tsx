@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as safeMarkdown from '../../../utils/safe-markdown';
 import type { BulletinMessage, GroupProject, TopicDigest } from '../../../../shared/group-project-types';
 import { useGroupProjectContext } from '../../../plugins/builtin/group-project/useGroupProjectContext';
 import { useAgentStore } from '../../../stores/agentStore';
@@ -338,5 +339,19 @@ describe('GroupProjectBoard in the space it has', () => {
     // A width the person chose is kept once it fits, and nothing is measured at 0.
     expect(boardColumns(1800, saved)).toEqual({ mode: 'wide', topics: 280, messages: 400 });
     expect(boardColumns(0, saved)).toEqual({ mode: 'wide', topics: 280, messages: 400 });
+  });
+
+  it('does not re-parse message markdown while typing in the bulletin post inputs', async () => {
+    await renderBoard();
+    const msgButton = await screen.findByText('Checks passed');
+    fireEvent.click(msgButton);
+    const mdSpy = vi.spyOn(safeMarkdown, 'renderMarkdownSafe');
+    try {
+      fireEvent.change(screen.getByLabelText('Bulletin topic'), { target: { value: 'release' } });
+      fireEvent.change(screen.getByLabelText('Bulletin message'), { target: { value: 'All green' } });
+      expect(mdSpy).not.toHaveBeenCalled();
+    } finally {
+      mdSpy.mockRestore();
+    }
   });
 });
