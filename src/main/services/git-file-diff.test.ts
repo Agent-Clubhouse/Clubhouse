@@ -141,9 +141,35 @@ describe('working tree and revision alignment', () => {
     vi.mocked(tryGitExec).mockResolvedValue(null);
     fs.writeFileSync(path.join(root, 'notes'), 'private');
     const resolve = vi.spyOn(fs.promises, 'realpath');
+    const read = vi.spyOn(fs.promises, 'readFile');
     if (which === 'file') resolve.mockResolvedValueOnce(root);
     resolve.mockRejectedValueOnce(new Error('unresolvable'));
     await expect(getFileDiff(root, 'notes', false)).rejects.toThrow('Invalid file path: resolves outside repository root');
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['undefined promise', () => Promise.resolve(undefined as unknown as string)],
+    ['synchronous undefined', () => undefined as unknown as Promise<string>],
+    ['non-string value', () => Promise.resolve(123 as unknown as string)],
+    ['empty string', () => Promise.resolve('')],
+  ])('fails closed without reading when realpath returns %s', async (_label, stub) => {
+    vi.mocked(tryGitExec).mockResolvedValue(null);
+    fs.writeFileSync(path.join(root, 'notes'), 'private');
+    vi.spyOn(fs.promises, 'realpath').mockImplementation(stub);
+    const read = vi.spyOn(fs.promises, 'readFile');
+    await expect(getFileDiff(root, 'notes', false)).rejects.toThrow('Invalid file path: resolves outside repository root');
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('still enforces realpath confinement when lstat returns a stub without isSymbolicLink', async () => {
+    vi.mocked(tryGitExec).mockResolvedValue(null);
+    fs.writeFileSync(path.join(root, 'notes'), 'private');
+    vi.spyOn(fs.promises, 'lstat').mockResolvedValueOnce(undefined as unknown as fs.Stats);
+    vi.spyOn(fs.promises, 'realpath').mockResolvedValue(undefined as unknown as string);
+    const read = vi.spyOn(fs.promises, 'readFile');
+    await expect(getFileDiff(root, 'notes', false)).rejects.toThrow('Invalid file path: resolves outside repository root');
+    expect(read).not.toHaveBeenCalled();
   });
 
   it('treats a parent replaced by a file as a deletion', async () => {

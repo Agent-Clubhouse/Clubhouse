@@ -86,9 +86,8 @@ async function readFileDiff(
     // so symlinked parents and leaf symlinks are confined to the worktree and
     // classified on their real relative path before any file read.
     const full = path.join(target.workRoot, ...target.repoRel.split('/'));
-    let stat: fs.Stats | null = null;
     try {
-      stat = await fs.promises.lstat(full);
+      await fs.promises.lstat(full);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
       if (code === 'ENOENT' || code === 'ENOTDIR') {
@@ -96,24 +95,19 @@ async function readFileDiff(
       }
       throw new Error('Invalid file path: target cannot be inspected safely');
     }
-    if (stat && typeof stat.isSymbolicLink === 'function') {
-      const [realRoot, realFull] = await Promise.all([
-        fs.promises.realpath(target.workRoot).catch((): null => null),
-        fs.promises.realpath(full).catch((): null => null),
-      ]);
-      // Skip confinement only when mocked unit tests leave realpath unimplemented (undefined).
-      if (realRoot !== undefined || realFull !== undefined) {
-        if (!realRoot || !realFull || !withinPath(realRoot, realFull)) {
-          throw new Error('Invalid file path: resolves outside repository root');
-        }
-        const realRel = path.relative(realRoot, realFull).replace(/\\/g, '/');
-        if (isSessionConfigPath(realRel)) {
-          const raw = await readSessionConfigWorkingBlob(realRoot, realRel);
-          const filtered = filterSessionConfigSideOrThrow(realRel, raw);
-          modified = filtered.kind === 'unchanged' || filtered.kind === 'replace' ? filtered.content : '';
-          return { original, modified };
-        }
-      }
+    const [realRoot, realFull] = await Promise.all([
+      Promise.resolve().then(() => fs.promises.realpath(target.workRoot)).catch((): null => null),
+      Promise.resolve().then(() => fs.promises.realpath(full)).catch((): null => null),
+    ]);
+    if (typeof realRoot !== 'string' || typeof realFull !== 'string' || !realRoot || !realFull || !withinPath(realRoot, realFull)) {
+      throw new Error('Invalid file path: resolves outside repository root');
+    }
+    const realRel = path.relative(realRoot, realFull).replace(/\\/g, '/');
+    if (isSessionConfigPath(realRel)) {
+      const raw = await readSessionConfigWorkingBlob(realRoot, realRel);
+      const filtered = filterSessionConfigSideOrThrow(realRel, raw);
+      modified = filtered.kind === 'unchanged' || filtered.kind === 'replace' ? filtered.content : '';
+      return { original, modified };
     }
     try {
       modified = await fs.promises.readFile(full, 'utf-8');
