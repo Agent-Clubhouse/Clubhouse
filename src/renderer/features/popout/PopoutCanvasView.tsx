@@ -224,14 +224,28 @@ export function PopoutCanvasView({ canvasId, projectId }: PopoutCanvasViewProps)
   useEffect(() => {
     if (!canvasId) return;
     let disposed = false;
-    const interval = setInterval(() => {
+    let inFlight = false;
+    const reconcile = () => {
+      if (disposed || document.hidden || inFlight || navigationRef.current) return;
+      inFlight = true;
       const generation = snapshotGeneration.current;
       window.clubhouse.window.getCanvasState(canvasId, scope, projectId).then((snapshot) => {
         if (disposed || generation !== snapshotGeneration.current || navigationRef.current) return;
         if (snapshot) showSnapshot(snapshot);
-      }).catch(() => { /* silent — main window may be busy */ });
-    }, RECONCILE_INTERVAL_MS);
-    return () => { disposed = true; clearInterval(interval); };
+      }).catch(() => { /* silent — main window may be busy */ }).finally(() => {
+        inFlight = false;
+      });
+    };
+    const interval = setInterval(reconcile, RECONCILE_INTERVAL_MS);
+    const onVisibilityChange = () => {
+      if (!document.hidden) reconcile();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      clearInterval(interval);
+    };
   }, [canvasId, scope, projectId]);
 
   // ── Mutation forwarding via IPC ───────────────────────────────────

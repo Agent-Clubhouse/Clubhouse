@@ -110,13 +110,18 @@ export function useRunTranscript(agentId: string, live: boolean): RunTranscript 
     });
 
     const poll = setInterval(() => {
-      if (Date.now() - lastHookAt < HOOK_ACTIVE_THRESHOLD_MS) return;
+      if (document.hidden || Date.now() - lastHookAt < HOOK_ACTIVE_THRESHOLD_MS) return;
       void sync();
     }, FALLBACK_POLL_INTERVAL_MS);
+    const onVisibilityChange = () => {
+      if (!document.hidden) void sync();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       cancelled = true;
       removeListener();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       clearInterval(poll);
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       rafRef.current = 0;
