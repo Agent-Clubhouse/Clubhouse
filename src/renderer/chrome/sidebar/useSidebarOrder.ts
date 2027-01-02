@@ -3,6 +3,33 @@ import type { Agent } from '../../../shared/types';
 import { useChromeStore } from '../chromeStore';
 import { sortByRecent, sortProjectsByRecent } from './treeModel';
 
+function sameList<T>(a: readonly T[] | undefined, b: readonly T[]): boolean {
+  return a !== undefined && a.length === b.length && a.every((item, i) => item === b[i]);
+}
+
+/**
+ * Reuses each project's previous `Agent[]` (and the outer map when nothing changed)
+ * so memoized `ProjectGroup` instances skip re-rendering on activity ticks or
+ * unrelated agent updates.
+ */
+export function stabilizeAgentsByProject(
+  prev: Record<string, Agent[]>,
+  next: Record<string, Agent[]>,
+): Record<string, Agent[]> {
+  let changed = Object.keys(prev).length !== Object.keys(next).length;
+  const out: Record<string, Agent[]> = {};
+  for (const [id, list] of Object.entries(next)) {
+    const prevList = prev[id];
+    if (sameList(prevList, list)) {
+      out[id] = prevList;
+    } else {
+      out[id] = list;
+      changed = true;
+    }
+  }
+  return changed ? out : prev;
+}
+
 /**
  * Projects and their agents in the order the sidebar shows them (#2116):
  * as given (the saved, manual order), or most recent activity first for
@@ -24,15 +51,17 @@ export function useSidebarOrder<P extends { id: string }>(
   const previous = useRef<P[]>([]);
   const sortedProjects = useMemo(() => {
     const next = projectSort === 'recent' ? sortProjectsByRecent(projects, { projectActivity, members, agentsByProject, agentActivity }) : projects;
-    const same = next.length === previous.current.length && next.every((p, i) => p === previous.current[i]);
-    if (!same) previous.current = next;
+    if (!sameList(previous.current, next)) previous.current = next;
     return previous.current;
   }, [projectSort, projects, projectActivity, members, agentsByProject, agentActivity]);
-  const sortedAgents = useMemo(
-    () => (agentSort === 'recent'
+  const previousAgents = useRef<Record<string, Agent[]>>({});
+  const sortedAgents = useMemo(() => {
+    const next = agentSort === 'recent'
       ? Object.fromEntries(Object.entries(agentsByProject).map(([id, list]) => [id, sortByRecent(list, agentActivity)]))
-      : agentsByProject),
-    [agentSort, agentsByProject, agentActivity],
-  );
+      : agentsByProject;
+    const stable = stabilizeAgentsByProject(previousAgents.current, next);
+    previousAgents.current = stable;
+    return stable;
+  }, [agentSort, agentsByProject, agentActivity]);
   return { projects: sortedProjects, agentsByProject: sortedAgents };
 }

@@ -16,7 +16,7 @@ import { usePluginStore } from '../plugins/plugin-store';
 import { useOrderedShallow } from '../hooks/useOrderedShallow';
 import type { PluginRegistryEntry } from '../../shared/plugin-types';
 import type { Agent } from '../../shared/types';
-import { useSidebarOrder } from './sidebar/useSidebarOrder';
+import { stabilizeAgentsByProject, useSidebarOrder } from './sidebar/useSidebarOrder';
 import { ProjectTree } from './sidebar/ProjectTree';
 import type { MachineInfo } from './sidebar/AgentRow';
 import { FilterResults } from './sidebar/FilterResults';
@@ -230,6 +230,7 @@ export function ChromeSidebar() {
   const treeDetailed = useMemo(() => ({ ...detailed, ...remoteDetailed }), [detailed, remoteDetailed]);
   const treeIcons = useMemo(() => ({ ...projectIcons, ...remoteProjectIcons }), [projectIcons, remoteProjectIcons]);
   const localProjectIds = useMemo(() => new Set(projects.map((p) => p.id)), [projects]);
+  const prevAgentsByProjectRef = useRef<Record<string, Agent[]>>({});
   const agentsByProject = useMemo(() => {
     // Each group's agents, from every project in it, each still on its own machine.
     const groupOf = new Map<string, string>();
@@ -240,7 +241,9 @@ export function ChromeSidebar() {
       if (!groupId) continue;
       (map[groupId] ??= []).push(agent);
     }
-    return map;
+    const stable = stabilizeAgentsByProject(prevAgentsByProjectRef.current, map);
+    prevAgentsByProjectRef.current = stable;
+    return stable;
   }, [treeAgents, network]);
   // Linked copies share Pin and Mark inactive across computers.
   const isLinkedProject = useCallback((projectId: string) => !!linkGroupOf(links, projectId), [links]);

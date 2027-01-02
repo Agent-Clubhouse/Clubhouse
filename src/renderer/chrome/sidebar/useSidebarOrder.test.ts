@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { renderHook } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
 import type { Agent } from '../../../shared/types';
 import { useChromeStore } from '../chromeStore';
-import { useSidebarOrder } from './useSidebarOrder';
+import { stabilizeAgentsByProject, useSidebarOrder } from './useSidebarOrder';
 import { sidebarProjectGroups, sidebarProjectOrder } from './sidebarProjectOrder';
 
 const NOW = 1_800_000_000_000;
@@ -185,5 +185,52 @@ describe('sidebarProjectOrder Recent order matches the sidebar (#3558)', () => {
       projectSort: 'recent', projectActivity: activity, pinnedProjectIds: [], inactiveProjectIds: [], idleDays: 0,
     }, { runningIds: new Set(['a', 'b']), activeProjectId: null, now: NOW, agentsByProject, agentActivity });
     expect(picker.map((p) => p.id)).toEqual(sidebar);
+  });
+});
+
+describe('stabilizeAgentsByProject and useSidebarOrder agent-list stability', () => {
+  it('reuses unchanged project arrays when another project updates or agentActivity ticks without reordering', () => {
+    const a1 = agent('a1', 'a');
+    const a2 = agent('a2', 'a');
+    const b1 = agent('b1', 'b');
+    useChromeStore.setState({
+      projectSort: 'manual',
+      agentSort: 'recent',
+      agentActivity: { a1: NOW, a2: NOW - 10_000, b1: NOW - 5_000 },
+    });
+    const projects = [{ id: 'a' }, { id: 'b' }];
+    const agentsByProject = { a: [a1, a2], b: [b1] };
+    const { result } = renderHook(() => useSidebarOrder(projects, agentsByProject));
+    const initialMap = result.current.agentsByProject;
+    const initialA = initialMap.a;
+    const initialB = initialMap.b;
+
+    // Activity tick keeps a1 ahead of a2 -> whole map and both lists keep identity.
+    act(() => {
+      useChromeStore.setState((s) => ({ agentActivity: { ...s.agentActivity, a1: NOW + 1_000 } }));
+    });
+    expect(result.current.agentsByProject).toBe(initialMap);
+    expect(result.current.agentsByProject.a).toBe(initialA);
+    expect(result.current.agentsByProject.b).toBe(initialB);
+
+    // Activity tick moves a2 ahead of a1 -> only project a gets a new list; project b keeps its reference.
+    act(() => {
+      useChromeStore.setState((s) => ({ agentActivity: { ...s.agentActivity, a2: NOW + 2_000 } }));
+    });
+    expect(result.current.agentsByProject.a.map((x) => x.id)).toEqual(['a2', 'a1']);
+    expect(result.current.agentsByProject.b).toBe(initialB);
+  });
+
+  it('stabilizeAgentsByProject drops removed projects and preserves untouched ones', () => {
+    const a1 = agent('a1', 'a');
+    const b1 = agent('b1', 'b');
+    const prev = { a: [a1], b: [b1] };
+    const same = stabilizeAgentsByProject(prev, { a: [a1], b: [b1] });
+    expect(same).toBe(prev);
+
+    const trimmed = stabilizeAgentsByProject(prev, { a: [a1] });
+    expect(trimmed).not.toBe(prev);
+    expect(trimmed.a).toBe(prev.a);
+    expect('b' in trimmed).toBe(false);
   });
 });
