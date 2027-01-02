@@ -179,4 +179,38 @@ describe('markdownToPlainText cache', () => {
       parse.mockRestore();
     }
   });
+
+  it('refreshes LRU recency on hits and skips caching oversized strings', () => {
+    const parse = vi.spyOn(DOMParser.prototype, 'parseFromString');
+    try {
+      const hot = 'lru-hot **keep**';
+      const cold = 'lru-cold **evict**';
+      markdownToPlainText(hot);
+      markdownToPlainText(cold);
+      // Fill 198 more entries (total 200), then touch `hot` so `cold` is least-recently-used.
+      for (let i = 0; i < 198; i++) markdownToPlainText(`lru-pad-${i}`);
+      const beforeTouch = parse.mock.calls.length;
+      expect(markdownToPlainText(hot)).toBe('lru-hot keep');
+      expect(parse.mock.calls.length).toBe(beforeTouch);
+
+      // Adding one more entry evicts `cold`, keeping `hot` cached.
+      markdownToPlainText('lru-overflow');
+      const afterOverflow = parse.mock.calls.length;
+      expect(markdownToPlainText(hot)).toBe('lru-hot keep');
+      expect(parse.mock.calls.length).toBe(afterOverflow);
+      expect(markdownToPlainText(cold)).toBe('lru-cold evict');
+      expect(parse.mock.calls.length).toBeGreaterThan(afterOverflow);
+
+      // Oversized inputs are parsed without being stored in the cache.
+      const huge = 'x'.repeat(17_000);
+      const beforeHuge1 = parse.mock.calls.length;
+      expect(markdownToPlainText(huge)).toBe(huge);
+      const afterHuge1 = parse.mock.calls.length;
+      expect(afterHuge1).toBeGreaterThan(beforeHuge1);
+      expect(markdownToPlainText(huge)).toBe(huge);
+      expect(parse.mock.calls.length).toBeGreaterThan(afterHuge1);
+    } finally {
+      parse.mockRestore();
+    }
+  });
 });

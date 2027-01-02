@@ -1,12 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
 import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
+import * as safeMarkdown from '../../../utils/safe-markdown';
 import { StickyNoteCanvasWidget, TINTS, NOTE_COLORS } from './StickyNoteCanvasWidget';
 import type { CanvasWidgetComponentProps, PluginAPI, ThemeInfo } from '../../../../shared/plugin-types';
 
 // ── Mock safe-markdown so tests don't need the full marked/DOMPurify stack ──
 vi.mock('../../../utils/safe-markdown', () => ({
-  renderMarkdownSafe: (content: string) => `<p>${content}</p>`,
+  renderMarkdownSafe: vi.fn((content: string) => `<p>${content}</p>`),
 }));
 
 // ── Stub helpers ─────────────────────────────────────────────────────────────
@@ -114,6 +115,19 @@ describe('StickyNoteCanvasWidget', () => {
     );
     const widget = container.querySelector('[data-testid="sticky-note-widget"]');
     expect(widget?.className).toContain(TINTS.green.light.split(' ')[0]);
+  });
+
+  it('does not re-parse sticky note markdown when only the note color changes', () => {
+    const mdMock = vi.mocked(safeMarkdown.renderMarkdownSafe);
+    mdMock.mockClear();
+    const { rerender } = render(
+      <StickyNoteCanvasWidget {...makeProps({ metadata: { content: '**Keep me**', color: 'yellow' } })} />,
+    );
+    expect(mdMock).toHaveBeenCalledTimes(1);
+    rerender(
+      <StickyNoteCanvasWidget {...makeProps({ metadata: { content: '**Keep me**', color: 'blue' } })} />,
+    );
+    expect(mdMock).toHaveBeenCalledTimes(1);
   });
 });
 

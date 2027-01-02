@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
-import { sanitizeSvg } from './sanitize-svg';
+import { describe, it, expect, vi } from 'vitest';
+import DOMPurify from 'dompurify';
+import { clearSanitizedSvgCache, sanitizeSvg } from './sanitize-svg';
 
 describe('sanitizeSvg', () => {
   it('passes through safe SVG markup', () => {
@@ -121,5 +122,34 @@ describe('sanitizeSvg', () => {
     const malicious = '<svg><rect width="10" height="10"><set attributeName="fill" to="red"/></rect></svg>';
     const result = sanitizeSvg(malicious);
     expect(result).not.toContain('<set');
+  });
+
+  it('caches repeated SVG sanitizations with bounded LRU eviction', () => {
+    clearSanitizedSvgCache();
+    const purifySpy = vi.spyOn(DOMPurify, 'sanitize');
+    try {
+      const first = '<svg><circle cx="1" cy="1" r="1"/></svg>';
+      const second = '<svg><circle cx="2" cy="2" r="2"/></svg>';
+      const out1 = sanitizeSvg(first);
+      const out2 = sanitizeSvg(second);
+      expect(purifySpy).toHaveBeenCalledTimes(2);
+
+      // Repeat hits return cached output without invoking DOMPurify again and refresh LRU order.
+      expect(sanitizeSvg(first)).toBe(out1);
+      expect(purifySpy).toHaveBeenCalledTimes(2);
+
+      // Fill past 256 entries; `second` is evicted before recently-touched `first`.
+      for (let i = 0; i < 255; i++) {
+        sanitizeSvg(`<svg><rect x="${i}" width="1" height="1"/></svg>`);
+      }
+      const callsBefore = purifySpy.mock.calls.length;
+      expect(sanitizeSvg(first)).toBe(out1);
+      expect(purifySpy.mock.calls.length).toBe(callsBefore);
+      expect(sanitizeSvg(second)).toBe(out2);
+      expect(purifySpy.mock.calls.length).toBe(callsBefore + 1);
+    } finally {
+      purifySpy.mockRestore();
+      clearSanitizedSvgCache();
+    }
   });
 });
