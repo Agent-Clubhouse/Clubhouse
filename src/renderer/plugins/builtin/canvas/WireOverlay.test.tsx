@@ -2,6 +2,7 @@ import { Profiler } from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { act, render } from '@testing-library/react';
 import { WireOverlay } from './WireOverlay';
+import * as wireActivity from './useWireActivity';
 import { ACTIVITY_DECAY_MS, _resetForTesting, recordActivity } from './useWireActivity';
 import type { CanvasView, AgentCanvasView, PluginCanvasView } from './canvas-types';
 import type { McpBindingEntry } from '../../../stores/mcpBindingStore';
@@ -695,5 +696,33 @@ describe('WireOverlay — a codex-cli agent on a group project (#2415)', () => {
     ];
     const { container } = render(<WireOverlay views={views} bindings={bindings} />);
     expect(container.querySelector('[data-testid="wire-path-agent-codex--gp-1"]')).toBeTruthy();
+  });
+
+  it('skips re-rendering unaffected WireGroups when unrelated agents sleep or wake', () => {
+    const views = [
+      makeAgentView('a1', 'agent-1', 0, 0),
+      makeAgentView('a2', 'agent-2', 400, 0),
+      makeAgentView('a3', 'agent-3', 800, 0),
+    ];
+    const bindings: McpBindingEntry[] = [
+      { agentId: 'agent-1', targetId: 'agent-2', targetKind: 'agent', label: 'A2' },
+      { agentId: 'agent-2', targetId: 'agent-3', targetKind: 'agent', label: 'A3' },
+    ];
+    const activitySpy = vi.spyOn(wireActivity, 'useWireActivity');
+    const { rerender, getByTestId } = render(
+      <WireOverlay views={views} bindings={bindings} sleepingAgentIds={new Set()} />,
+    );
+    activitySpy.mockClear();
+
+    // Unrelated agent sleeps — zero WireGroups re-render
+    rerender(<WireOverlay views={views} bindings={bindings} sleepingAgentIds={new Set(['agent-99'])} />);
+    expect(activitySpy).toHaveBeenCalledTimes(0);
+
+    // agent-1 sleeps — only the agent-1--agent-2 wire re-renders and dims
+    rerender(<WireOverlay views={views} bindings={bindings} sleepingAgentIds={new Set(['agent-1'])} />);
+    expect(activitySpy).toHaveBeenCalledTimes(1);
+    expect(getByTestId('wire-group-agent-1--agent-2')).toHaveAttribute('data-dimmed', 'true');
+    expect(getByTestId('wire-group-agent-2--agent-3')).not.toHaveAttribute('data-dimmed');
+    activitySpy.mockRestore();
   });
 });

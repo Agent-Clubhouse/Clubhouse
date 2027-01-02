@@ -36,7 +36,7 @@ interface WireOverlayProps {
   /** Optional per-view position overrides (e.g. during drag). */
   viewPositions?: Map<string, { x: number; y: number }>;
   /** Agent IDs whose status is sleeping or error — wires to/from them render dimmed. */
-  sleepingAgentIds?: Set<string>;
+  sleepingAgentIds?: ReadonlySet<string>;
   onWireClick?: (binding: McpBindingEntry, event: React.MouseEvent) => void;
   /** Click handler for a zone wire (e.g. to remove it). Receives the wire id. */
   onZoneWireClick?: (wireId: string, event: React.MouseEvent) => void;
@@ -100,7 +100,7 @@ const WireGroup = React.memo(function WireGroup({
   path,
   binding,
   bidir,
-  sleepingAgentIds,
+  dimmed,
   onWireClick,
 }: {
   wireKey: string;
@@ -109,16 +109,11 @@ const WireGroup = React.memo(function WireGroup({
   path: string;
   binding: McpBindingEntry;
   bidir: boolean;
-  sleepingAgentIds?: Set<string>;
+  dimmed: boolean;
   onWireClick?: (binding: McpBindingEntry, event: React.MouseEvent) => void;
 }) {
   // Keep alive=true so activity indicators fire even for sleeping wires (e.g. wake requests)
   const activity = useWireActivity(activityKey, true);
-
-  // Dim wires when source or target agent is sleeping/error
-  const isDimmed = sleepingAgentIds
-    ? sleepingAgentIds.has(binding.agentId) || sleepingAgentIds.has(binding.targetId)
-    : false;
 
   const fwdMarker = bidir ? 'url(#wire-arrow-fwd-bidir)' : 'url(#wire-arrow-fwd)';
   const revMarker = 'url(#wire-arrow-rev-bidir)';
@@ -128,7 +123,7 @@ const WireGroup = React.memo(function WireGroup({
       data-testid={`wire-group-${wireKey}`}
       data-bidir={bidir ? 'true' : undefined}
       data-activity={activity}
-      data-dimmed={isDimmed ? 'true' : undefined}
+      data-dimmed={dimmed ? 'true' : undefined}
     >
       {/* Invisible thick hitbox for click interaction */}
       <path
@@ -152,7 +147,7 @@ const WireGroup = React.memo(function WireGroup({
         style={{
           stroke: WIRE_COLOR,
           pointerEvents: 'none',
-          opacity: isDimmed ? 0.35 : 1,
+          opacity: dimmed ? 0.35 : 1,
           transition: 'opacity 0.5s ease',
         }}
         data-testid={`wire-path-${wireKey}`}
@@ -270,7 +265,7 @@ export const WireOverlay = React.memo(function WireOverlay({
       const offsets = wireOffsets.get(key);
       result.set(
         key,
-        offsets
+        offsets && (offsets.fromDx !== 0 || offsets.fromDy !== 0 || offsets.toDx !== 0 || offsets.toDy !== 0)
           ? bezierPathWithOffsets(from, to, { dx: offsets.fromDx, dy: offsets.fromDy }, { dx: offsets.toDx, dy: offsets.toDy })
           : path,
       );
@@ -310,7 +305,7 @@ export const WireOverlay = React.memo(function WireOverlay({
           path={resolvedPaths.get(key)!}
           binding={binding}
           bidir={bidir}
-          sleepingAgentIds={sleepingAgentIds}
+          dimmed={sleepingAgentIds ? sleepingAgentIds.has(binding.agentId) || sleepingAgentIds.has(binding.targetId) : false}
           onWireClick={onWireClick}
         />
       ))}

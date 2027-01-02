@@ -145,4 +145,18 @@ describe('useWirePhysics', () => {
       expect(Math.abs(offset.toDy)).toBeLessThanOrEqual(20);
     }
   });
+
+  it('skips pushing a new offsets Map on stationary mounts below the render threshold', () => {
+    const wires = [makeWireSpec('w1'), makeWireSpec('w2')];
+    let renders = 0;
+    renderHook(() => {
+      renders++;
+      return useWirePhysics(wires, undefined, true);
+    });
+    renders = 0;
+    act(() => {
+      for (let i = 0; i < 10; i++) vi.advanceTimersByTime(16);
+    });
+    expect(renders).toBe(0);
+  });
 });
