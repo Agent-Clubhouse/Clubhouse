@@ -119,6 +119,8 @@ export type { PendingPermissionRequest, QuestionRoute } from './chat-asks';
 installTelemetryExportChatDisplay();
 
 export const DEFAULT_CHAT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+/** Default window (ms) to coalesce consecutive streaming text chunks before stamping (#4451). */
+export const DEFAULT_CHUNK_COALESCE_MS = 30;
 /** A late opening may return its stop handle; elapsed time never proves exit. */
 export const RESTART_OPEN_EXIT_WAIT_MS = 5000;
 
@@ -191,6 +193,12 @@ export interface ChatAgentRuntimeOptions extends ChatAskOptions {
   sessionOutputDir?: (nativeSessionId: string) => string | undefined;
   /** Notices written right after the first session_started (untested CLI version, driver fallback). */
   startNotices?: Array<ChatEventDataMap['notice']>;
+  /**
+   * Window in ms to coalesce consecutive streaming text chunks (`agent_message_chunk` /
+   * `agent_thought_chunk`) before stamping and persisting (#4451). Set to `0` to disable delay.
+   * Defaults to {@link DEFAULT_CHUNK_COALESCE_MS}.
+   */
+  chunkCoalesceMs?: number;
   now?: () => number;
   newId?: () => string;
 }
@@ -335,6 +343,10 @@ export class ChatAgentRuntime implements AgentRuntime {
   private startNoticesEmitted = false;
   /** Serializes stamping so seq order matches transcript and bus order. */
   private emitChain: Promise<void> = Promise.resolve();
+  /** Coalescing window for consecutive streaming text chunks before stamping (#4451). 0 disables delay. */
+  private readonly chunkCoalesceMs: number;
+  private pendingChunk: PendingChunk | undefined;
+  private chunkFlushTimer: ReturnType<typeof setTimeout> | undefined;
   /** Tool calls this agent never shows (concealed-tools), so their updates are dropped too. */
   private readonly concealedToolCalls = new Set<string>();
   private readonly telemetryExportDisplay = new TelemetryExportToolDisplay();
@@ -367,6 +379,9 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (this.seq === 0) resetAnnexChatTail(this, this.sessionId);
     this.now = opts.now ?? Date.now;
     this.newId = opts.newId ?? randomUUID;
+    this.chunkCoalesceMs = opts.chunkCoalesceMs !== undefined && Number.isFinite(opts.chunkCoalesceMs)
+      ? Math.max(0, opts.chunkCoalesceMs)
+      : DEFAULT_CHUNK_COALESCE_MS;
     this.queue = new HeldQueue({
       agentId: opts.agentId,
       now: () => this.now(),
@@ -626,6 +641,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (!draft) continue;
         if (draft.type === 'session_ended' || (draft.type === 'error' && draft.data.fatal)) record.terminalReported = true;
         if (draft.type === 'session_ended') {
+          this.flushPendingChunk();
           reported = draft.data;
           continue;
         }
@@ -670,6 +686,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       }
     }
     record.pumping = false;
+    if (this.pendingChunk?.origin === session) this.flushPendingChunk();
     // The stream ends when the CLI process exits. A replaced session (clearContext) is not an end.
     // A crash (the driver's 'error') ends as one, with the CLI's exit code.
     if (this.closingForClear) await this.closingForClear;
@@ -1044,6 +1061,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   private async end(reason: SessionEndReason, exitCode: number | undefined, message?: string, processExitConfirmed = false): Promise<void> {
     if (processExitConfirmed) this.recordRestartExit();
     if (this.ended) return;
+    this.flushPendingChunk();
     this.retireRuntime();
     this.turnPublication?.release();
     this.stopping = false;
@@ -1060,7 +1078,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     await this.uncertain.settled();
     await this.emit({ type: 'session_ended', data: { reason, ...(processExitConfirmed && { processExitConfirmed: true as const }), ...(exitCode !== undefined && { exitCode }), ...(message ? { message } : {}) } });
     await this.setState('sleeping');
-    await this.emitChain;
+    await this.drainEmitChain();
     const code = exitCode ?? (reason === 'error' ? 1 : 0);
     for (const listener of this.exitListeners) listener({ reason, exitCode: code });
     this.opts.onEnded?.(reason, code);
@@ -1806,6 +1824,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   private async failAfterHandOff(session: ChatDriverSession, error: unknown): Promise<void> {
     if (this.session !== session || this.ended) return;
     const message = errorText(error);
+    this.flushPendingChunk();
     this.session = undefined;
     this.failing = true;
     this.retireSession(session, 'session_close', 'error');
@@ -2058,6 +2077,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.cancelOpening();
     if (this.ended) return this.returnedRestartCustody ?? this.restartCustody;
     appLog('core:chat', 'info', 'Abandoning chat start', { meta: { agentId: this.agentId, driver: this.opts.driverId, sessionOpen: !!this.session } });
+    this.flushPendingChunk();
     this.retireRuntime();
     this.turnPublication?.release();
     this.detailsRecorder = undefined;
@@ -2074,7 +2094,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (session) {
       await this.uncertain.settled();
       await this.emit({ type: 'session_ended', data: { reason: 'fallback', message: 'Chat start failed; using the Terminal view' } });
-      await this.emitChain;
+      await this.drainEmitChain();
       await session.close().catch((): void => undefined);
     }
     return returned;
@@ -2114,6 +2134,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     const transferred = this.preservingQueue ? this.queue.items.splice(0) : [];
     this.stopRequested = true;
     this.stopping = true;
+    this.flushPendingChunk();
     clearAnnexChatTail(this);
     const recorder = { details: this.detailsRecorder, runId: this.displayRunId };
     this.detailsRecorder = undefined; this.displayRunId = undefined;
@@ -2419,6 +2440,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   async stopForRestart(): Promise<{ exitConfirmed: boolean }> {
     if (this.preservingQueue) throw new Error('The queue is frozen for preservation.');
     this.setRecoveryHold(true);
+    this.flushPendingChunk();
     if (this.getRestartSourceFacts().exitProven) {
       noteDispatcherProcessStopped(this.agentId);
       if (!this.ended) this.recordRestartWithdrawals(this.pendingRestartWithdrawals());
@@ -2505,6 +2527,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     check?.();
     if (this.swapping || this.stopping || this.ended) throw new Error('The original chat session changed.');
     this.contextReplacement = replacement = Symbol();
+    this.flushPendingChunk();
     const old = this.session;
     this.session = undefined;
     // Before the close: a send the close makes fail is not a definite failure (#5187). The old
@@ -2552,7 +2575,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (assertAuthorized && this.session !== undefined) throw new Error('The original chat session changed.');
       // Finish queued writes, and uncertain settlements, under the old id before starting its replacement.
       await this.uncertain.settled();
-      await this.emitChain;
+      await this.drainEmitChain();
       check?.();
       if (this.ended || this.stopping) throw new ChatStartCancelledError();
       if (assertAuthorized && this.session !== undefined) throw new Error('The original chat session changed.');
@@ -2648,6 +2671,7 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   async setLevel(level: PermissionLevel): Promise<void> {
     const session = this.requireSession();
+    this.flushPendingChunk();
     // Helpers' ceiling (#2228): take a lowering at once, a raise only once
     // the driver accepted it, so the record never runs above the agent.
     // setLevel is the user's choice (chat level menu, Annex), the only thing
@@ -2656,6 +2680,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     const inEffect = (await session.setLevel(level)) || level;
     // It was the old session's level: a new one runs at its own (/clear).
     if (this.session !== session) return;
+    this.flushPendingChunk();
     this.levelSetOn = session;
     // A level the provider didn't apply isn't remembered as the user's ceiling (#3885).
     const rank = (l: PermissionLevel) => FIVE_LEVELS.indexOf(fiveLevelOf(launchAccessForChatLevel(l)));
@@ -2707,7 +2732,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   async readTranscript(opts?: { tail?: number; afterSeq?: number; passive?: boolean }): Promise<RuntimeTranscriptSlice> {
-    await this.emitChain;
+    await this.drainEmitChain();
     const events = opts?.passive ? await readPassiveChatTranscript(this.agentId, this.sessionId, opts.tail ?? 2001) : await readChatTranscript(this.agentId, {
       sessionId: this.sessionId,
       afterSeq: opts?.afterSeq,
@@ -2718,18 +2743,18 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   /** `readTranscript()` cut to a chat page (#4449): the same session, after the same pending writes. */
   async readTranscriptPage(opts: Omit<RuntimeTranscriptPageOptions, 'sessionId'>): Promise<RuntimeTranscriptPage> {
-    await this.emitChain;
+    await this.drainEmitChain();
     return readChatTranscriptPage(this.agentId, { ...opts, sessionId: this.sessionId });
   }
 
   async readSessionFold(): Promise<ChatSessionFold> {
-    await this.emitChain;
+    await this.drainEmitChain();
     return readChatSessionFold(this.agentId, this.sessionId);
   }
 
   /** What `findFullEvent(readTranscript().events, sessionId, seq)` finds, from only the blocks that can hold it (#4449). */
   async readTranscriptEvent(sessionId: string, seq: number): Promise<ChatEvent | undefined> {
-    await this.emitChain;
+    await this.drainEmitChain();
     return readChatTranscriptEvent(this.agentId, { sessionId: this.sessionId, eventSessionId: sessionId, seq });
   }
 
@@ -2778,6 +2803,55 @@ export class ChatAgentRuntime implements AgentRuntime {
     }
   }
 
+  private clearChunkFlushTimer(): void {
+    if (this.chunkFlushTimer !== undefined) {
+      clearTimeout(this.chunkFlushTimer);
+      this.chunkFlushTimer = undefined;
+    }
+  }
+
+  private canMergeChunk(
+    pending: PendingChunk,
+    draft: StreamingChunkDraft,
+    origin: ChatDriverSession | undefined,
+    sessionId: string,
+    displayRecorder: ChatDetailsRecorder | undefined,
+    displayRunId: string | undefined,
+    traceContext: ChatTraceContext | undefined,
+  ): boolean {
+    return pending.type === draft.type
+      && pending.turnId === draft.turnId
+      && pending.messageId === draft.data.messageId
+      && pending.subagentId === draft.data.subagentId
+      && pending.origin === origin
+      && pending.sessionId === sessionId
+      && pending.displayRecorder === displayRecorder
+      && pending.displayRunId === displayRunId
+      && pending.traceContext === traceContext;
+  }
+
+  private flushPendingChunk(): Promise<void> {
+    this.clearChunkFlushTimer();
+    const pending = this.pendingChunk;
+    if (!pending) return Promise.resolve();
+    this.pendingChunk = undefined;
+    const mergedDraft: StreamingChunkDraft = {
+      type: pending.type,
+      ...(pending.turnId !== undefined ? { turnId: pending.turnId } : {}),
+      data: {
+        messageId: pending.messageId,
+        text: pending.texts.length === 1 ? pending.texts[0] : pending.texts.join(''),
+        ...(pending.subagentId !== undefined ? { subagentId: pending.subagentId } : {}),
+      },
+    };
+    return this.enqueueEmit(mergedDraft, pending.origin, pending.displayRecorder, pending.displayRunId, pending.traceContext);
+  }
+
+  private async drainEmitChain(): Promise<void> {
+    this.flushPendingChunk();
+    await this.emitChain;
+  }
+
   private emit(draft: ChatEventDraft, origin?: ChatDriverSession): Promise<void> {
     draft = this.telemetryExportDisplay.project(draft);
     if (draft.type === 'user_message') {
@@ -2797,6 +2871,43 @@ export class ChatAgentRuntime implements AgentRuntime {
     const displayRecorder = this.detailsRecorder, displayRunId = this.displayRunId;
     const traceContext = draft.type === 'user_message'
       ? captureChatTrace(currentRequestTraceparent()) : this.turnTrace;
+    if (this.chunkCoalesceMs > 0 && isCoalesceableChunk(draft)) {
+      const sessionId = this.sessionId;
+      if (this.pendingChunk && this.canMergeChunk(this.pendingChunk, draft, origin, sessionId, displayRecorder, displayRunId, traceContext)) {
+        this.pendingChunk.texts.push(draft.data.text);
+        return Promise.resolve();
+      }
+      const flushed = this.flushPendingChunk();
+      this.pendingChunk = {
+        type: draft.type,
+        turnId: draft.turnId,
+        messageId: draft.data.messageId,
+        subagentId: draft.data.subagentId,
+        texts: [draft.data.text],
+        origin,
+        sessionId,
+        displayRecorder,
+        displayRunId,
+        traceContext,
+      };
+      this.chunkFlushTimer = setTimeout(() => {
+        this.chunkFlushTimer = undefined;
+        void this.flushPendingChunk().catch((): void => undefined);
+      }, this.chunkCoalesceMs);
+      this.chunkFlushTimer.unref?.();
+      return flushed;
+    }
+    this.flushPendingChunk();
+    return this.enqueueEmit(draft, origin, displayRecorder, displayRunId, traceContext);
+  }
+
+  private enqueueEmit(
+    draft: ChatEventDraft,
+    origin: ChatDriverSession | undefined,
+    displayRecorder: ChatDetailsRecorder | undefined,
+    displayRunId: string | undefined,
+    traceContext: ChatTraceContext | undefined,
+  ): Promise<void> {
     const next = this.emitChain.then(async () => {
       const sessionId = this.sessionId;
       const prepared = await this.media.apply(draft).catch((err: unknown) => {
@@ -2897,6 +3008,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     }
     // Take the session before anything awaits, so a prompt arriving now finds
     // the agent asleep rather than starting a turn that is then closed.
+    this.flushPendingChunk();
     const session = this.session;
     this.session = undefined;
     this.retireSession(session, 'session_close', 'idle_timeout');
@@ -2910,6 +3022,28 @@ export class ChatAgentRuntime implements AgentRuntime {
 
 /** Events that set what the composer offers: see getSessionControlEvents. */
 const CONTROL_EVENT_TYPES: ReadonlySet<ChatEvent['type']> = new Set(['session_started', 'session_info', 'mode_changed', 'model_changed', 'commands_available']);
+
+type StreamingChunkDraft = Extract<ChatEventDraft, { type: 'agent_message_chunk' | 'agent_thought_chunk' }>;
+
+interface PendingChunk {
+  type: StreamingChunkDraft['type'];
+  turnId: string | undefined;
+  messageId: string;
+  subagentId: string | undefined;
+  texts: string[];
+  origin: ChatDriverSession | undefined;
+  sessionId: string;
+  displayRecorder: ChatDetailsRecorder | undefined;
+  displayRunId: string | undefined;
+  traceContext: ChatTraceContext | undefined;
+}
+
+function isCoalesceableChunk(draft: ChatEventDraft): draft is StreamingChunkDraft {
+  return (draft.type === 'agent_message_chunk' || draft.type === 'agent_thought_chunk')
+    && typeof draft.data.messageId === 'string'
+    && draft.data.messageId.length > 0
+    && typeof draft.data.text === 'string';
+}
 
 function normalizeLiveModel(model: string | null | undefined): string | null {
   if (typeof model !== 'string') return null;
