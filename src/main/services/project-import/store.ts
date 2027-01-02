@@ -443,6 +443,7 @@ export class ImportStore {
       } catch (error) {
         // telemetry-exempt: cleanup only the exact owned staged bytes; preserve unexpected state.
         failure = error instanceof ImportError ? error : historyUnavailable(category, `${stage}_io`);
+        appLog('core:project', 'warn', 'Import history commit failed', { meta: { category, stage } });
         try {
           if (!staged) throw failure;
           verifySeal(handle.fd, temp, staged, 'temp_seal', 'cleanup');

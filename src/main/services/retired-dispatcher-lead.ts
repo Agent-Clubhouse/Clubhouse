@@ -170,6 +170,7 @@ export async function archiveSavedDispatcherLead(userDataDir: string): Promise<R
     return fail('sync_failed');
   }
 
+  let loggedRemoveFailure = false;
   for (const name of plain) {
     const moved = path.join(archive, `${name}.moved`);
     try {
@@ -177,9 +178,13 @@ export async function archiveSavedDispatcherLead(userDataDir: string): Promise<R
       if (await fsp.lstat(moved).then(() => true, () => false)) throw new Error('name taken');
       await fsp.rename(path.join(userDataDir, name), moved);
     } catch {
-      // telemetry-exempt: startup migration; the caller logs one fixed failure kind
+      // telemetry-exempt: startup migration; log the fixed failure kind once across the loop
       // Across volumes (EXDEV) or a locked file: the original stays, its copy is archived, the next start copies it again.
       result.failure = 'remove_failed';
+      if (!loggedRemoveFailure) {
+        loggedRemoveFailure = true;
+        appLog('core:dispatcher', 'warn', 'Retired Lead files kept', { meta: { kind: 'remove_failed' } });
+      }
       continue;
     }
     result.moved.push(name);
@@ -198,7 +203,6 @@ export async function archiveSavedDispatcherLead(userDataDir: string): Promise<R
   } catch {
     // telemetry-exempt: startup migration; the renames are done and both folders keep what they hold
   }
-  if (result.failure) fail(result.failure);
   appLog('core:dispatcher', 'info', 'Moved retired Lead files to the recovery folder', {
     meta: { archived: result.archived.length, moved: result.moved.length, changed: result.changed.length },
   });

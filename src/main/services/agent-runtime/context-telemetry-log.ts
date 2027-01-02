@@ -13,6 +13,7 @@ import { createScrubber, thisComputer } from '../../telemetry/scrubber';
 import { getTelemetrySettings } from '../../telemetry/settings';
 import { knownAgent } from '../app-event-sources';
 import { isDispatcherAgentId, isDispatcherChatAgentId } from '../dispatcher/dispatcher-service';
+import { logFailure } from '../log-failure';
 import { getSettings as getLoggingSettings } from '../log-settings';
 import { peekListedProject } from '../project-store';
 import { every } from '../timing';
@@ -130,7 +131,10 @@ function createLog(dir: string, {
         rotate(stat);
         const next = openPrivate(active, flags | fs.constants.O_EXCL);
         try { fs.writeFileSync(next, line); } finally { fs.closeSync(next); }
-      } catch { /* telemetry-exempt: local I/O must not interrupt a session */ }
+      } catch (err) {
+        // telemetry-exempt: local I/O must not interrupt a session
+        logFailure('core:telemetry', 'Failed to append context telemetry record', err);
+      }
     },
   };
 }

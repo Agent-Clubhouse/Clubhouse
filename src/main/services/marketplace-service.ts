@@ -536,10 +536,20 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
         execution.check();
         return { success: true, disposition: 'committed', installedIdentity: installed.identity };
       } catch { // telemetry-exempt: the returned disposition distinguishes refused and uncertain publication without exposing paths.
-        if (published) { preserveStaging = true; return { success: false, disposition: 'unknown', error: 'marketplace_publication_unknown' }; }
-        if (hadPrevious) {
-          try { fs.renameSync(backupDir, pluginDir); } catch { /* telemetry-exempt: the returned unknown disposition tells the caller the restore is uncertain */ preserveStaging = true; return { success: false, disposition: 'unknown', error: 'marketplace_restore_unknown' }; }
+        if (published) {
+          appLog('marketplace', 'warn', 'Reviewed marketplace plugin publication disposition uncertain', { meta: { pluginId, disposition: 'unknown' } });
+          preserveStaging = true;
+          return { success: false, disposition: 'unknown', error: 'marketplace_publication_unknown' };
         }
+        if (hadPrevious) {
+          try { fs.renameSync(backupDir, pluginDir); } catch {
+            // telemetry-exempt: the returned unknown disposition tells the caller the restore is uncertain
+            appLog('marketplace', 'warn', 'Reviewed marketplace plugin restore disposition uncertain', { meta: { pluginId, disposition: 'unknown' } });
+            preserveStaging = true;
+            return { success: false, disposition: 'unknown', error: 'marketplace_restore_unknown' };
+          }
+        }
+        appLog('marketplace', 'warn', 'Reviewed marketplace plugin install refused before commit', { meta: { pluginId, disposition: 'not-committed' } });
         return { success: false, disposition: 'not-committed', error: 'marketplace_precommit_refused' };
       }
     }
@@ -581,7 +591,10 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
     // Clean up the staging directory (temp zip, failed extraction, or the
     // superseded previous install after a successful swap).
     if (!preserveStaging) {
-      try { await fsp.rm(stagingDir, { recursive: true, force: true }); } catch { /* telemetry-exempt: staging cleanup is best effort after the result is decided */ }
+      try { await fsp.rm(stagingDir, { recursive: true, force: true }); } catch {
+        // telemetry-exempt: staging cleanup is best effort after the result is decided
+        appLog('marketplace', 'warn', 'Failed to clean up marketplace staging directory', { meta: { pluginId } });
+      }
     }
   }
 }

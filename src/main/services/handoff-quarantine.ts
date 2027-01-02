@@ -155,6 +155,12 @@ function rootFailureClass(failure: RootFailure): string {
   return `${failure.stage}:${kind}`;
 }
 
+/** Closed classification only: never log paths or error text. */
+function cleanupFailureKind(error: unknown): string {
+  const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+  return code === 'EACCES' || code === 'EPERM' ? 'permission' : code === 'EBUSY' ? 'busy' : code === 'ENOENT' ? 'missing' : 'other';
+}
+
 /** Remove a root this call created but could not verify, so the next attempt
  * re-initializes it instead of failing on an uninitialized inherited DACL forever.
  * Non-recursive: fails (and leaves it) if anything is inside or identity changed. */
@@ -164,7 +170,11 @@ async function removeEmptyRoot(root: string, before: fs.BigIntStats): Promise<bo
     if ((await fs.promises.readdir(root)).length) return false;
     await fs.promises.rmdir(root);
     return true;
-  } catch { return false; /* telemetry-exempt: an unremovable root stays and fails closed */ }
+  } catch (error) {
+    // telemetry-exempt: an unremovable root stays and fails closed
+    appLog('core:handoff', 'warn', 'Handoff quarantine empty root cleanup failed', { meta: { failure: cleanupFailureKind(error) } });
+    return false;
+  }
 }
 
 async function prepareRoot(candidate: string, created: boolean, verify: QuarantineRootOptions['verify']): Promise<{ owner: fs.BigIntStats; created: boolean }> {
@@ -231,7 +241,10 @@ async function openRoot(candidate: string, options: QuarantineRootOptions): Prom
     catch (error) {
       // The root was replaced (e.g. a racing recovery) while the child was created:
       // never leave a child in a root that was not the one verified.
-      try { await fs.promises.rmdir(child); } catch { /* telemetry-exempt: best-effort non-recursive removal of the just-created empty child */ }
+      try { await fs.promises.rmdir(child); } catch (cleanupError) {
+        // telemetry-exempt: best-effort non-recursive removal of the just-created empty child
+        appLog('core:handoff', 'warn', 'Handoff quarantine child cleanup failed', { meta: { failure: cleanupFailureKind(cleanupError) } });
+      }
       throw error;
     }
     return { owner: prepared.owner, directory: child };
