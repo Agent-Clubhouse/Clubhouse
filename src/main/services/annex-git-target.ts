@@ -3,6 +3,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { GitWorktreeEntry } from '../../shared/types';
+import { isMissingFile } from '../../shared/errno';
 import { isValidRemoteWorktreeId } from '../../shared/remote-worktree';
 import * as gitService from './git-service';
 
@@ -65,7 +66,7 @@ const orNull = (): null => null;
 export const realPathOf = (target: string): Promise<string | null> => realpath(target).catch(orNull);
 export const statOf = (target: string) => lstat(target).catch(orNull);
 /** Whether a path isn't there, as for a deleted file. Any other failure refuses the target. */
-export const isMissing = (err: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '');
+export const isMissing = isMissingFile;
 
 export const within = (root: string, target: string) =>
   target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep);

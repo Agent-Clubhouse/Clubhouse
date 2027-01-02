@@ -6,6 +6,7 @@ import {
   type UsageBackfillState, type UsageLedgerProvider, type UsageLedgerTurn,
 } from '../../shared/usage-ledger';
 import { PROVIDER_DESCRIPTORS, type UsageHistoryFormat } from '../../shared/providers/descriptors';
+import { isErrno } from '../../shared/errno';
 import { definedFields, isRecord } from '../../shared/records';
 import { appLog } from './log-service';
 import { readCopilotSqliteUsage } from './usage-copilot-history';
@@ -96,7 +97,6 @@ const child = (row: UsageJson | undefined, key: string): UsageJson | undefined =
 const count = (value: unknown): number | undefined => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 const id = (value: unknown): string | undefined => isUsageIdentifier(value) ? value : undefined;
 const modelId = (value: unknown): string | undefined => isUsageIdentifier(value, true) ? value : undefined;
-const errno = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code;
 
 function timestamp(value: unknown): string | undefined {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T/.test(value)) return undefined;
@@ -421,7 +421,7 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
       } finally { fs.closeSync(fd); }
     } catch (err) {
       // telemetry-exempt: a missing optional database falls back to the JSONL source.
-      if (errno(err) !== 'ENOENT') bounded = true;
+      if (!isErrno(err, 'ENOENT')) bounded = true;
       return;
     }
 
@@ -657,7 +657,7 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
     catch (err) {
       if (hasBatchError) throw batchError;
       // telemetry-exempt: distinguish missing from inaccessible or unsafe.
-      if (errno(err) !== 'ENOENT') bounded = true;
+      if (!isErrno(err, 'ENOENT')) bounded = true;
     }
   }
   if (!aborted()) {
@@ -665,7 +665,7 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
     catch (err) {
       if (hasBatchError) throw batchError;
       // telemetry-exempt: distinguish missing from inaccessible or unsafe.
-      if (errno(err) !== 'ENOENT') bounded = true;
+      if (!isErrno(err, 'ENOENT')) bounded = true;
     }
   }
   if (format === 'claude_jsonl' && !aborted()) {
@@ -681,7 +681,7 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
       } finally { fs.closeSync(fd); }
     } catch (err) {
       // telemetry-exempt: optional coverage source only
-      if (errno(err) !== 'ENOENT') bounded = true;
+      if (!isErrno(err, 'ENOENT')) bounded = true;
     }
   }
   if (format === 'copilot_events' && !aborted()) await copilotDatabase();

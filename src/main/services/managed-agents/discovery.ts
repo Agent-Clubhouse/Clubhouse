@@ -16,6 +16,7 @@ import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { adoptNativeMcpServer, MAX_SKILL_BUNDLE_BYTES, MAX_SKILL_FILE_BYTES, MAX_SKILL_FILES, validatePayload } from '../asset-catalog/validation';
 import { adoptedMcpContent, envAsNames } from './agents';
 import { ManagedError } from './service';
+import { isErrno } from '../../../shared/errno';
 import { isRecord } from '../../../shared/records';
 import { fillBuffer } from '../../util/fill-buffer';
 
@@ -59,7 +60,7 @@ export function safeName(name: string): boolean {
 }
 
 export function missing(error: unknown): boolean {
-  return isRecord(error) && error.code === 'ENOENT';
+  return isErrno(error, 'ENOENT');
 }
 
 /** Recheck every component below the registered anchor, including the anchor itself. */

@@ -13,10 +13,10 @@
  * other failure to find, read or write one is thrown, so the dispose checks and
  * a delivery stop rather than carry on without it.
  */
-import { createHash } from 'crypto';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { replaceFile } from '../util/atomic-file';
+import { sha256Hex } from '../util/hash';
 import { getBaseDirPath } from './base-dir';
 import { readOnlyWorktreeFile } from './read-only-worktree-file';
 import { orIfMissing } from '../util/missing-file';
@@ -59,7 +59,7 @@ export class DeliveredReceiptError extends Error {
 }
 
 export function sha256(data: string | Buffer): string {
-  return createHash('sha256').update(data).digest('hex');
+  return sha256Hex(data);
 }
 
 /** lstat, or null when there is genuinely nothing there. */

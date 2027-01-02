@@ -1,6 +1,7 @@
-import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import { canonical } from '../../shared/canonical';
 import { isRecord } from '../../shared/records';
+import { sha256Hex } from '../util/hash';
 
 /** A refusal the controller may read: a stable code and, for some, a detail. */
 export class IntentError extends Error { constructor(readonly code: string, readonly detail?: string) { super(code); } }
@@ -17,8 +18,6 @@ interface LedgerKind<I extends Intent, Receipt> {
   parse(raw: unknown): I;
   change(change: I['change'], current: () => void): Promise<Omit<Receipt, 'operation' | 'state'> | void>;
 }
-
-const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 
 /** Human management only. A duplicate operation observes its original outcome, never runs again. */
 export class AnnexIntentLedger<I extends Intent, Receipt extends IntentReceipt> {
@@ -37,7 +36,7 @@ export class AnnexIntentLedger<I extends Intent, Receipt extends IntentReceipt> 
     current();
     const operation = randomUUID();
     // Five minutes to submit; every consumed receipt lives at least fifteen minutes after completion.
-    const payload = Buffer.from(JSON.stringify({ operation, owner: sha256(owner), expires: this.time() + 5 * 60000 })).toString('base64url');
+    const payload = Buffer.from(JSON.stringify({ operation, owner: sha256Hex(owner), expires: this.time() + 5 * 60000 })).toString('base64url');
     return { operation, admission: `${payload}.${this.sign(payload).toString('hex')}` };
   }
   private checkAdmission(owner: string, intent: I): void {
@@ -47,7 +46,7 @@ export class AnnexIntentLedger<I extends Intent, Receipt extends IntentReceipt> 
     let value: unknown;
     try { value = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')); }
     catch { throw this.refusal('admission_invalid'); }
-    if (!isRecord(value) || value.operation !== intent.operation || value.owner !== sha256(owner)
+    if (!isRecord(value) || value.operation !== intent.operation || value.owner !== sha256Hex(owner)
       || typeof value.expires !== 'number' || !Number.isSafeInteger(value.expires)) throw this.refusal('admission_invalid');
     if (this.time() >= value.expires) throw this.refusal('admission_expired');
   }
@@ -58,7 +57,7 @@ export class AnnexIntentLedger<I extends Intent, Receipt extends IntentReceipt> 
   }
   async submit(owner: string, raw: unknown, current: () => void): Promise<Receipt> {
     this.prune(); current(); const intent = this.kind.parse(raw);
-    const fingerprint = sha256(canonical([intent.admission, intent.change]));
+    const fingerprint = sha256Hex(canonical([intent.admission, intent.change]));
     const existing = this.receipts.get(intent.operation);
     if (existing) {
       if (existing.owner !== owner || existing.fingerprint !== fingerprint) throw this.refusal('intent_conflict');

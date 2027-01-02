@@ -1,9 +1,11 @@
+import { isErrno, isMissingFile } from '../../shared/errno';
+
 /** What a read gives, or `missing` when the file or folder isn't there. Any other failure is thrown. */
 export async function orIfMissing<T>(read: Promise<T>, missing: T): Promise<T> {
   try {
     return await read;
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return missing;
+    if (isErrno(err, 'ENOENT')) return missing;
     throw err;
   }
 }
@@ -15,6 +17,5 @@ export async function orIfMissing<T>(read: Promise<T>, missing: T): Promise<T> {
  * caller hydrate an empty state and autosave it over the real data.
  */
 export function isMissingFileError(err: unknown): boolean {
-  const code = (err as NodeJS.ErrnoException | null)?.code;
-  return code === 'ENOENT' || code === 'ENOTDIR';
+  return isMissingFile(err);
 }

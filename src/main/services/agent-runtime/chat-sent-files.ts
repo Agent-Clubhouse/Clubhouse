@@ -3,13 +3,14 @@ import { app } from 'electron';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { createHash, randomUUID } from 'crypto';
+import { randomUUID } from 'crypto';
 import type { ChatEventDraft, ChatFileAttachment, ContentBlock, SentFileResult } from '../../../shared/chat';
 import { CHAT_ATTACHMENTS_MAX, CHAT_FILE_MAX_BYTES, CHAT_FILE_PREVIEW_TEXT_MAX_BYTES, CHAT_MEDIA_MAX_PIXELS,
   SENT_FILE_PREVIEW_MAX_BYTES, SENT_FILE_REFERENCE_MAX, SENT_FILE_TTL_MS, isChatFileAttachment, isSentFileRef, mediaDimensions, sentFileName } from '../../../shared/chat';
 import { chatFileKind } from './chat-file-kind';
 import { isNetworkOrDevicePath, resolveLocalPath } from './chat-media';
 import { fillBuffer } from '../../util/fill-buffer';
+import { sha256Hex } from '../../util/hash';
 import { serialQueue } from '../../util/serial-queue';
 
 type FileBlock = Extract<ContentBlock, { type: 'file' }>;
@@ -19,7 +20,6 @@ interface RecordFile {
 }
 const dir = () => path.join(app.getPath('userData'), 'sent-file-references');
 const recordPath = (ref: string) => path.join(dir(), ref + '.json');
-const hash = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
 const identity = (st: fs.Stats) => JSON.stringify([st.dev, st.ino, st.size, st.mtimeMs]);
 /** Earlier records included ctime: metadata-only changes do not replace their captured bytes. */
 function storedIdentity(value: string): string | null {
@@ -53,7 +53,7 @@ async function readVersion(real: string) {
     const bytes = Buffer.alloc(st.size);
     const offset = await fillBuffer(handle, bytes);
     if (offset !== st.size || identity(await handle.stat()) !== identity(st)) throw new SentFileReadError('changed');
-    return { bytes, identity: identity(st), digest: hash(bytes) };
+    return { bytes, identity: identity(st), digest: sha256Hex(bytes) };
   } finally { await handle.close(); }
 }
 

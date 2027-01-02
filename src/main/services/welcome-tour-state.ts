@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { app } from 'electron';
 import { createSettingsStore } from './settings-store';
+import { isErrno } from '../../shared/errno';
 import { normalizeWelcomeTourState, WELCOME_TOUR_DEFAULTS, type WelcomeTourState } from '../../shared/welcome-tour';
 
 /**
@@ -44,10 +45,6 @@ export function _resetEarlierRunForTesting(): void {
   earlierRun = null;
 }
 
-function isMissingFile(error: unknown): boolean {
-  return !!error && typeof error === 'object' && (error as { code?: unknown }).code === 'ENOENT';
-}
-
 const store = createSettingsStore<WelcomeTourState>(
   'welcome-tour.json',
   WELCOME_TOUR_DEFAULTS,
@@ -56,7 +53,7 @@ const store = createSettingsStore<WelcomeTourState>(
     // A file that is there but can't be read counts as unreadable, so the tour
     // treats the person as upgrading (that never hides existing work). A
     // missing file is the ordinary first launch.
-    onLoad: (result) => { unreadable = 'error' in result && !isMissingFile(result.error); },
+    onLoad: (result) => { unreadable = 'error' in result && !isErrno(result.error, 'ENOENT'); },
   },
 );
 

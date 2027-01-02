@@ -1,15 +1,15 @@
 import { app, shell } from 'electron';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { randomUUID, createHash } from 'crypto';
+import { randomUUID } from 'crypto';
 import { pathToFileURL } from 'url';
 import { verifyWindowsQuarantineRoot } from './handoff-quarantine-windows';
 import { HTML_PREVIEW_LIMITS } from '../../shared/html-preview';
 import { sameExactFileIdentity } from '../util/exact-file-identity';
+import { sha256Hex } from '../util/hash';
 import { logFailure } from './log-failure';
 const TTL = 24 * 60 * 60 * 1000;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-const digest = (body: string | Buffer) => createHash('sha256').update(body).digest('hex');
 const root = () =>
   path.join(app.getPath(process.platform === 'win32' ? 'userData' : 'temp'), 'clubhouse-html-full-view');
 async function privateRoot(create: boolean): Promise<string | undefined> {
@@ -82,7 +82,7 @@ export async function sweepHtmlFullViews(now = Date.now()): Promise<void> {
         owner.createdAt < 0
       )
         continue;
-      if (digest(await fs.readFile(file)) !== owner.sha256) continue;
+      if (sha256Hex(await fs.readFile(file)) !== owner.sha256) continue;
       const after = await fs.lstat(file, { bigint: true }),
         parent = await fs.lstat(dir, { bigint: true }),
         markerAfter = await fs.lstat(marker, { bigint: true });
@@ -123,7 +123,7 @@ export async function openHtmlFullView(source: string): Promise<void> {
   await fs.writeFile(file, source, { flag: 'wx', mode: 0o600 });
   await fs.writeFile(
     path.join(dir, '.owner.json'),
-    JSON.stringify({ version: 1, id, createdAt: Date.now(), sha256: digest(source) }),
+    JSON.stringify({ version: 1, id, createdAt: Date.now(), sha256: sha256Hex(source) }),
     { flag: 'wx', mode: 0o600 },
   );
   try {

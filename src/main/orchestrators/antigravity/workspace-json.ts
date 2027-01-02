@@ -40,10 +40,11 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { createHash, randomUUID } from 'crypto';
+import { randomUUID } from 'crypto';
 import { app } from 'electron';
 import { ANTIGRAVITY_GLOBAL_MCP_PATH } from '../../../shared/providers/antigravity';
 import { isBoolean, isString, listOf, mapOf, matching, nullable, openRecord, optional, type Checked } from '../../../shared/shapes';
+import { sha256Hex } from '../../util/hash';
 import { keyedSerialQueue } from '../../util/serial-queue';
 import { cutRanges, memberOf, parseJsonc, type JsoncNode } from './profile-reads';
 
@@ -71,7 +72,7 @@ export class AntigravityWorkspaceError extends Error {
   }
 }
 
-export const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
+export const sha256 = (text: string): string => sha256Hex(text);
 
 /** A member's identity in a receipt: its container (null: top level) and key. */
 export const slotOf = (container: string | null, key: string): string => JSON.stringify([container, key]);

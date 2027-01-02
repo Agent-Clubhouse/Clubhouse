@@ -1,7 +1,8 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { HOST_OPERATION_LIMITS, isRevision } from '../../shared/remote-host-operation';
 import { isManagedPartTarget, sameManagedPartTarget, type ManagedPartAction, type ManagedPartTarget } from '../../shared/remote-managed-parts';
 import { MANAGED_PAYLOAD_LIMITS, MANAGED_SKILL_CONTROL_BYTES, isManagedPayloadChunk, isManagedPayloadDescriptor, type ManagedPayloadDescriptor } from '../../shared/remote-managed-payloads';
+import { sha256Hex } from '../util/hash';
 
 /**
  * The controller side of every reviewed change on another computer (HOST-15).
@@ -93,7 +94,6 @@ export function documentCurrent(document: DocumentScope): boolean {
 }
 /** The connection and the page it was made with. Its age is checked only before something is sent. */
 const leaseCurrent = (lease: Lease) => lease.transport.current() && (!lease.document || documentCurrent(lease.document));
-const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
 export function createReviewedOperations({ capture, request, maxLeases = HOST_OPERATION_LIMITS.records }: ReviewTransports) {
   const leases = new Map<string, Lease>();
@@ -240,7 +240,7 @@ export function createReviewedOperations({ capture, request, maxLeases = HOST_OP
             chunks.push(bytes); offset = chunk.next;
           } while (offset < payload.bytes);
           const bytes = Buffer.concat(chunks, payload.bytes);
-          if (sha256(bytes) !== payload.digest) throw invalid();
+          if (sha256Hex(bytes) !== payload.digest) throw invalid();
           const draft = op.parse(bytes, { builtin: part.builtin, preserve: true }); current();
           if (draft.name !== part.name || draft.description !== part.description) throw invalid();
           return proven({ ...part, content: draft.content } as View['part']);
@@ -255,7 +255,7 @@ export function createReviewedOperations({ capture, request, maxLeases = HOST_OP
           let uploaded: PartDraft<Content> | undefined;
           if (draft) {
             const bytes = op.encode(draft); uploaded = op.parse(bytes); proof();
-            const digest = sha256(bytes); let id: string | undefined;
+            const digest = sha256Hex(bytes); let id: string | undefined;
             // Every step must name the same session and count exactly the bytes sent so far.
             const send = async (path: string, body: unknown, state: 'receiving' | 'sealed', offset: number) => {
               const stage = await request(host, prefix, `${route}/stages${path}`, MANAGED_SKILL_CONTROL_BYTES, body, document); proof();
