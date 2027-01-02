@@ -5,7 +5,7 @@ import { useChatStore } from '../../../stores/chatStore';
 import type { GroupChatDebugMark } from '../../dispatcher/group-chat';
 import { stripTaskMarker } from '../../../../shared/chat';
 import { useAgentStore } from '../../../stores/agentStore';
-import { agentMessagesToName, buildStreamBlocks, commandOutputIds, dispatcherRecoveryNotices, isNavigationStop, toolErrorText, type StreamBlock } from './view-model';
+import { deriveChatStreamModel, toolErrorText, type ChatStreamModel, type StreamBlock } from './view-model';
 import { requestStartFresh } from '../../dispatcher/ClearChat';
 import { useDispatcherStore } from '../../dispatcher/dispatcherStore';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
@@ -378,19 +378,20 @@ const ChatStreamInner = memo(function ChatStreamInner({
   // Tool calls whose permission request is still open (only those say "waiting for approval").
   const awaitingKey = state.pendingPermissions.map((p) => p.toolCallId ?? '').join('\n');
   const awaiting = useMemo(() => new Set(awaitingKey.split('\n').filter(Boolean)), [awaitingKey]);
-  const blocks = useMemo(() => buildStreamBlocks({ items, subagents, capabilities }, { mediaVisible: rich, awaitingApproval: awaiting }), [items, subagents, capabilities, rich, awaiting]);
-  const stops = useMemo(() => blocks.flatMap((b, i) => (isNavigationStop(b) ? [i] : [])), [blocks]);
-  const commandOutput = useMemo(() => commandOutputIds(items, commands), [items, commands]);
+  const streamModelRef = useRef<ChatStreamModel | null>(null);
+  const { blocks, stops, commandOutput, recovery, named, turnNumbers } = useMemo(() => {
+    const next = deriveChatStreamModel(streamModelRef.current, { items, subagents, capabilities, rich, awaiting, commands });
+    streamModelRef.current = next;
+    return next;
+  }, [items, subagents, capabilities, rich, awaiting, commands]);
   const storedName = useAgentStore((s) => s.agents[state.agentId]?.name);
   const shownName = agentName ?? storedName ?? 'Agent';
   const remoteParts = useMemo(() => isRemoteAgentId(state.agentId) ? parseNamespacedId(state.agentId) : null, [state.agentId]);
   const localDispatcher = useDispatcherStore((s) => s.state?.chatAgentId === state.agentId);
   const remoteDispatcher = useAnnexClientStore((s) => !!remoteParts && s.satellites.some((sat) => sat.id === remoteParts.satelliteId && sat.snapshot?.dispatcher?.agent?.id === remoteParts.agentId));
-  const recovery = useMemo(() => dispatcherRecoveryNotices(items), [items]);
   const restart = useCallback(() => requestStartFresh(shownName, remoteParts?.satelliteId), [shownName, remoteParts]);
   const currentSessionId = useChatStore((s) => s.agents[state.agentId]?.sessionId);
   const canRestart = currentSessionId === state.sessionId && (localDispatcher || remoteDispatcher);
-  const named = useMemo(() => agentMessagesToName(items), [items]);
   const [windowStart, setWindowStart] = useState(() => Math.max(0, blocks.length - CHAT_STREAM_WINDOW_SIZE));
   const [followTail, setFollowTail] = useState(true);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
@@ -403,25 +404,35 @@ const ChatStreamInner = memo(function ChatStreamInner({
   atTailRef.current = atTail;
   const viewRef = useRef({ blocks, start, end, followTail });
   viewRef.current = { blocks, start, end, followTail };
+  const runOfBlockRef = useRef<{ runs: typeof runs; blocks: StreamBlock[]; map: Map<string, number> | null }>({ runs: undefined, blocks: [], map: null });
   const runOfBlock = useMemo(() => {
-    if (!runs) return null;
+    if (!runs) {
+      runOfBlockRef.current = { runs, blocks, map: null };
+      return null;
+    }
+    const prev = runOfBlockRef.current;
+    if (
+      prev.runs === runs
+      && prev.map !== null
+      && prev.blocks.length === blocks.length
+      && blocks.length > 0
+      && prev.blocks[blocks.length - 1].key === blocks[blocks.length - 1].key
+      && blockItems(prev.blocks[blocks.length - 1])[0]?.ts === blockItems(blocks[blocks.length - 1])[0]?.ts
+      && blocks.every((b, i) => i === blocks.length - 1 || b === prev.blocks[i])
+    ) {
+      runOfBlockRef.current = { runs, blocks, map: prev.map };
+      return prev.map;
+    }
     const m = new Map<string, number>();
     for (const b of blocks) {
       const ts = blockItems(b)[0]?.ts;
       if (ts !== undefined) m.set(b.key, runIndexAt(runs.list, ts));
     }
+    runOfBlockRef.current = { runs, blocks, map: m };
     return m;
   }, [blocks, runs]);
   const activeSince = runs?.activeSince;
   const errorTiming = useMemo(() => (activeSince === undefined ? undefined : { activeSince }), [activeSince]);
-  const turnNumbers = useMemo(() => {
-    const m = new Map<string, number>();
-    let n = 0;
-    for (const item of items) {
-      if (item.kind === 'turn_end') m.set(item.id, ++n);
-    }
-    return m;
-  }, [items]);
 
   // Screen readers hear each reply once it's complete, not every streamed chunk.
   const announcement = useMemo(() => {
