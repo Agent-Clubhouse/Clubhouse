@@ -24,12 +24,14 @@ export interface RecordArtifactPresentationInput {
 }
 
 const active = new Map<string, AgentArtifactPresentation>();
-const resolutionEpochs = new Map<string, number>();
+const inFlightResolutions = new Map<string, { token: number; artifactId?: string }>();
+let nextResolutionToken = 0;
 const listeners = new Set<(event: AgentArtifactPresentationEvent) => void>();
 
 export interface ArtifactPresentationResolverHooks {
   presentFromPane(agentId: string, request: PaneOpen, state: PaneState): void;
   revalidateOwned(agentId: string): void;
+  revalidateDispatcher(): void;
 }
 
 let resolverHooks: ArtifactPresentationResolverHooks | null = null;
@@ -46,13 +48,17 @@ export function notifyPaneArtifactCommand(agentId: string, request: PaneOpen, st
     resolverHooks.presentFromPane(agentId, request, state);
     return;
   }
-  const isCurrent = beginPresentationResolution(agentId);
+  const targetArtifactId = request.artifactId ?? state.innerTabs.artifacts?.activeTab ?? undefined;
+  const resolution = beginPresentationResolution(agentId, targetArtifactId);
   void import('./agent-artifact-presentation-resolver')
     .then(mod => {
-      if (isCurrent()) mod.presentArtifactFromPaneCommand(agentId, request, state);
+      if (resolution.isCurrent()) mod.presentArtifactFromPaneCommand(agentId, request, state);
     })
     .catch(() => {
       // telemetry-exempt: fail closed if the artifact presentation resolver is unavailable.
+    })
+    .finally(() => {
+      resolution.finish();
     });
 }
 
@@ -74,10 +80,31 @@ export function notifyAgentAuthChangeForPresentations(agentId: string): void {
     });
 }
 
-function bumpResolutionEpoch(agentId: string): number {
-  const next = (resolutionEpochs.get(agentId) ?? 0) + 1;
-  resolutionEpochs.set(agentId, next);
-  return next;
+/** Revalidates active shared Dispatcher presentations without statically loading the resolver. */
+export function notifyDispatcherPresentationRevalidation(): void {
+  if (listSharedDispatcherArtifactPresentations().length === 0) return;
+  if (resolverHooks) {
+    resolverHooks.revalidateDispatcher();
+    return;
+  }
+  void import('./agent-artifact-presentation-resolver')
+    .then(mod => mod.revalidateDispatcherArtifactPresentations())
+    .catch(() => {
+      // telemetry-exempt: fail closed on resolver load failure by closing shared presentations.
+      for (const shared of listSharedDispatcherArtifactPresentations()) {
+        closeArtifactPresentationIfMatch(shared.agentId, shared.presentationId);
+      }
+    });
+}
+
+function invalidateResolution(agentId: string): void {
+  inFlightResolutions.delete(agentId);
+}
+
+function invalidateResolutionsForArtifact(artifactId: string): void {
+  for (const [agentId, entry] of inFlightResolutions) {
+    if (entry.artifactId === artifactId) inFlightResolutions.delete(agentId);
+  }
 }
 
 function emit(event: AgentArtifactPresentationEvent): void {
@@ -90,18 +117,30 @@ function emit(event: AgentArtifactPresentationEvent): void {
   }
 }
 
+export interface PresentationResolutionHandle {
+  isCurrent(): boolean;
+  finish(): void;
+}
+
 /**
- * Starts a bounded async resolution window for `agentId`. Returns a predicate that
- * stays true only until another presentation, close, dismiss, or auth change supersedes it.
+ * Starts a bounded async resolution window for `agentId` (optionally scoped to `artifactId`).
+ * Stays current only until superseded by another presentation, close, dismiss, auth change,
+ * or artifact delete/clear, and frees its entry on `finish()`.
  */
-export function beginPresentationResolution(agentId: string): () => boolean {
-  const epoch = bumpResolutionEpoch(agentId);
-  return () => resolutionEpochs.get(agentId) === epoch;
+export function beginPresentationResolution(agentId: string, artifactId?: string): PresentationResolutionHandle {
+  const token = ++nextResolutionToken;
+  inFlightResolutions.set(agentId, { token, artifactId });
+  return {
+    isCurrent: () => inFlightResolutions.get(agentId)?.token === token,
+    finish: () => {
+      if (inFlightResolutions.get(agentId)?.token === token) inFlightResolutions.delete(agentId);
+    },
+  };
 }
 
 /** Records (or replaces) the active artifact presentation for `input.agentId`. */
 export function recordArtifactPresentation(input: RecordArtifactPresentationInput): AgentArtifactPresentation {
-  bumpResolutionEpoch(input.agentId);
+  invalidateResolution(input.agentId);
   const presentation: AgentArtifactPresentation = {
     agentId: input.agentId,
     projectId: input.projectId,
@@ -120,7 +159,7 @@ export function recordArtifactPresentation(input: RecordArtifactPresentationInpu
 
 /** Closes the active presentation for `agentId`, if any, and emits `'closed'`. */
 export function closeArtifactPresentation(agentId: string): boolean {
-  bumpResolutionEpoch(agentId);
+  invalidateResolution(agentId);
   const existing = active.get(agentId);
   if (!existing) return false;
   active.delete(agentId);
@@ -137,7 +176,7 @@ export function closeArtifactPresentation(agentId: string): boolean {
 export function closeArtifactPresentationIfMatch(agentId: string, presentationId: string): boolean {
   const existing = active.get(agentId);
   if (!existing || existing.presentationId !== presentationId) return false;
-  bumpResolutionEpoch(agentId);
+  invalidateResolution(agentId);
   active.delete(agentId);
   emit({
     action: 'closed',
@@ -148,11 +187,12 @@ export function closeArtifactPresentationIfMatch(agentId: string, presentationId
   return true;
 }
 
-/** Closes every active presentation referencing `artifactId` (including Dispatcher shared views). */
+/** Closes every active presentation referencing `artifactId` and cancels in-flight lookups for it. */
 export function closeArtifactPresentationsForArtifact(artifactId: string): number {
+  invalidateResolutionsForArtifact(artifactId);
   const matching = [...active.values()].filter(entry => entry.artifactId === artifactId);
   for (const entry of matching) {
-    bumpResolutionEpoch(entry.agentId);
+    invalidateResolution(entry.agentId);
     active.delete(entry.agentId);
     emit({
       action: 'closed',
@@ -166,12 +206,12 @@ export function closeArtifactPresentationsForArtifact(artifactId: string): numbe
 
 /** Closes every active presentation issued by the Dispatcher (including cancelling in-flight lookups). */
 export function closeArtifactPresentationsForDispatcher(dispatcherAgentId?: string | null): number {
-  if (dispatcherAgentId) bumpResolutionEpoch(dispatcherAgentId);
+  if (dispatcherAgentId) invalidateResolution(dispatcherAgentId);
   const matching = [...active.values()].filter(
     entry => entry.projectId === DISPATCHER_PROJECT_ID || (!!dispatcherAgentId && entry.agentId === dispatcherAgentId),
   );
   for (const entry of matching) {
-    bumpResolutionEpoch(entry.agentId);
+    invalidateResolution(entry.agentId);
     active.delete(entry.agentId);
     emit({
       action: 'closed',
@@ -190,7 +230,7 @@ export function closeArtifactPresentationsForDispatcher(dispatcherAgentId?: stri
 export function dismissArtifactPresentation(agentId: string, presentationId: string): boolean {
   const existing = active.get(agentId);
   if (!existing || existing.presentationId !== presentationId) return false;
-  bumpResolutionEpoch(agentId);
+  invalidateResolution(agentId);
   active.delete(agentId);
   emit({
     action: 'dismissed',
@@ -229,8 +269,12 @@ export function onArtifactPresentationChange(listener: (event: AgentArtifactPres
   return () => { listeners.delete(listener); };
 }
 
+export function inFlightPresentationResolutionCountForTesting(): number {
+  return inFlightResolutions.size;
+}
+
 export function resetArtifactPresentationsForTesting(options?: { keepListeners?: boolean }): void {
   active.clear();
-  resolutionEpochs.clear();
+  inFlightResolutions.clear();
   if (!options?.keepListeners) listeners.clear();
 }

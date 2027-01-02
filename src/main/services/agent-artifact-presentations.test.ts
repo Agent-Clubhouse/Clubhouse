@@ -46,7 +46,10 @@ import {
   closeArtifactPresentationsForDispatcher,
   dismissArtifactPresentation,
   getArtifactPresentation,
+  inFlightPresentationResolutionCountForTesting,
   listArtifactPresentations,
+  notifyAgentAuthChangeForPresentations,
+  notifyDispatcherPresentationRevalidation,
   onArtifactPresentationChange,
   recordArtifactPresentation,
   resetArtifactPresentationsForTesting,
@@ -503,5 +506,63 @@ describe('agent-artifact-presentations', () => {
 
     // Closing non-existent presentation is a no-op
     expect(closeArtifactPresentation('agent-a')).toBe(false);
+  });
+
+  it('does not retain unbounded resolution entries when auth changes fire for unrelated agents', () => {
+    for (let i = 0; i < 50; i += 1) {
+      notifyAgentAuthChangeForPresentations(`ephemeral-helper-${i}`);
+    }
+    expect(inFlightPresentationResolutionCountForTesting()).toBe(0);
+  });
+
+  it('cancels an in-flight Dispatcher lookup when the artifact is cleared before lookup settles', async () => {
+    addPublished({ artifactId: 'art-a', agentId: 'agent-a', projectId: 'proj-1', title: 'A', versions: [1] });
+    let resolveLookup!: (value: unknown) => void;
+    mocks.findDispatcherArtifact.mockReturnValueOnce(new Promise(resolve => { resolveLookup = resolve; }));
+
+    commandPane('disp-chat', { surface: 'artifacts', artifactId: 'art-a' });
+    expect(inFlightPresentationResolutionCountForTesting()).toBe(1);
+
+    // Clear leaves sealed snapshots published, yet must still invalidate the in-flight lookup
+    closeArtifactPresentationsForArtifact('art-a');
+    expect(inFlightPresentationResolutionCountForTesting()).toBe(0);
+
+    resolveLookup({ artifactId: 'art-a', version: 1, title: 'A', ownerAgentId: 'agent-a' });
+    await flushAsync();
+
+    expect(listArtifactPresentations()).toEqual([]);
+    expect(events).toEqual([]);
+  });
+
+  it('coalesces concurrent auth-change revalidations and revalidates Dispatcher presentations via leaf hook', async () => {
+    addPublished({ artifactId: 'art-a', agentId: 'agent-a', projectId: 'proj-1', title: 'A', versions: [1] });
+    mocks.findDispatcherArtifact.mockResolvedValueOnce({
+      artifactId: 'art-a',
+      version: 1,
+      title: 'A',
+      ownerAgentId: 'agent-a',
+    });
+    commandPane('disp-chat', { surface: 'artifacts', artifactId: 'art-a' });
+    await vi.waitFor(() => expect(getArtifactPresentation('disp-chat')).toBeDefined());
+
+    let resolveRevalidate!: (value: unknown) => void;
+    mocks.findDispatcherArtifact.mockReturnValueOnce(new Promise(resolve => { resolveRevalidate = resolve; }));
+
+    // Firing auth change twice concurrently triggers only one lookup
+    notifyAgentAuthChangeForPresentations('agent-a');
+    notifyAgentAuthChangeForPresentations('agent-a');
+    await vi.waitFor(() => expect(mocks.findDispatcherArtifact).toHaveBeenCalledTimes(2));
+
+    resolveRevalidate({ artifactId: 'art-a', version: 1, title: 'A', ownerAgentId: 'agent-a' });
+    await flushAsync();
+
+    // Leaf Dispatcher revalidation closes presentation once visibility drops
+    mocks.findDispatcherArtifact.mockResolvedValueOnce(undefined);
+    notifyDispatcherPresentationRevalidation();
+    await vi.waitFor(() => expect(getArtifactPresentation('disp-chat')).toBeUndefined());
+
+    // Zero-cost no-op once no shared Dispatcher presentations remain
+    notifyDispatcherPresentationRevalidation();
+    expect(mocks.findDispatcherArtifact).toHaveBeenCalledTimes(3);
   });
 });

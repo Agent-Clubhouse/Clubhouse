@@ -11,12 +11,10 @@ import { onAgentArtifactChange } from './agent-artifact/change-signal';
 import {
   closeArtifactPresentationsForArtifact,
   closeArtifactPresentationsForDispatcher,
+  notifyAgentAuthChangeForPresentations,
+  notifyDispatcherPresentationRevalidation,
   onArtifactPresentationChange,
 } from './agent-artifact-presentations';
-import {
-  handleAgentAuthChangeForPresentations,
-  revalidateDispatcherArtifactPresentations,
-} from './agent-artifact-presentation-resolver';
 import { agentRegistry } from './agent-registry';
 import { getAgentRuntime, onChatEvent } from './agent-runtime';
 import { findProjectById } from './annex-agent-lookup';
@@ -165,7 +163,7 @@ export function forwardAppEvents(): void {
   // is answered here; this is presentation only.
   eventSubscriptions.push(onWindowBroadcast((channel, args) => {
     if (channel === IPC.AGENT.CONFIGS_CHANGED) {
-      revalidateDispatcherArtifactPresentations();
+      notifyDispatcherPresentationRevalidation();
       return;
     }
     if (channel === IPC.APP.NOTICE) {
@@ -196,7 +194,7 @@ export function forwardAppEvents(): void {
     }
   }));
   eventSubscriptions.push(agentRegistry.onAuthChange(agentId => {
-    handleAgentAuthChangeForPresentations(agentId);
+    notifyAgentAuthChangeForPresentations(agentId);
     if (hasObservationAudience() && observationDurablePath(agentId)) { observePtyAgent(agentId); pushAgentObservation(agentId); broadcastSnapshotRefresh(); }
   }));
 
@@ -312,6 +310,7 @@ export function forwardAppEvents(): void {
   // A project's name, color or image, wherever it changed, or one added or removed. A burst is one snapshot.
   const projectsChanged = pendingCall(() => { if (refreshHasReader()) scheduleSnapshotRefresh(); });
   eventSubscriptions.push(projectStore.onProjectsChanged(() => {
+    notifyDispatcherPresentationRevalidation();
     noteProjectChange(true);
     projectsChanged.start(PROJECTS_CHANGED_DEBOUNCE_MS);
   }));
@@ -343,7 +342,7 @@ export function forwardAppEvents(): void {
     if (!state.enabled) {
       closeArtifactPresentationsForDispatcher(state.chatAgentId);
     } else {
-      revalidateDispatcherArtifactPresentations();
+      notifyDispatcherPresentationRevalidation();
     }
     const change = dispatcherChangedPayload(state);
     const key = JSON.stringify(change);

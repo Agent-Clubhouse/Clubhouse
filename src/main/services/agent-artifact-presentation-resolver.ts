@@ -66,11 +66,11 @@ export function presentArtifactFromPaneCommand(agentId: string, request: PaneOpe
 
   const registration = agentRegistry.get(agentId);
   const nonce = registration?.nonce;
-  const isCurrent = beginPresentationResolution(agentId);
+  const resolution = beginPresentationResolution(agentId, target.artifactId);
   void import('./agent-artifact/dispatcher-visibility')
     .then(({ findDispatcherArtifact }) => findDispatcherArtifact(manager, agentId, target.artifactId, target.version))
     .then(found => {
-      if (!found || !isCurrent()) return;
+      if (!found || !resolution.isCurrent()) return;
       const liveRegistration = agentRegistry.get(agentId);
       if (!liveRegistration || liveRegistration !== registration || liveRegistration.nonce !== nonce) return;
       if (!isTrackedDispatcherChat(agentId) || !isDispatcherEnabled()) return;
@@ -88,8 +88,13 @@ export function presentArtifactFromPaneCommand(agentId: string, request: PaneOpe
     })
     .catch(() => {
       // telemetry-exempt: fail-closed Dispatcher artifact lookup must not fail pane commands or log private paths.
+    })
+    .finally(() => {
+      resolution.finish();
     });
 }
+
+const inFlightRevalidations = new Set<string>();
 
 function revalidateSharedPresentation(entry: AgentArtifactPresentation): void {
   if (entry.projectId !== DISPATCHER_PROJECT_ID || !isTrackedDispatcherChat(entry.agentId) || !isDispatcherEnabled()) {
@@ -102,6 +107,8 @@ function revalidateSharedPresentation(entry: AgentArtifactPresentation): void {
     closeArtifactPresentationIfMatch(entry.agentId, entry.presentationId);
     return;
   }
+  if (inFlightRevalidations.has(entry.presentationId)) return;
+  inFlightRevalidations.add(entry.presentationId);
   void import('./agent-artifact/dispatcher-visibility')
     .then(({ findDispatcherArtifact }) => findDispatcherArtifact(manager, entry.agentId, entry.artifactId, entry.version ?? undefined))
     .then(found => {
@@ -112,6 +119,9 @@ function revalidateSharedPresentation(entry: AgentArtifactPresentation): void {
     .catch(() => {
       // telemetry-exempt: fail closed by closing the presentation if visibility cannot be confirmed.
       closeArtifactPresentationIfMatch(entry.agentId, entry.presentationId);
+    })
+    .finally(() => {
+      inFlightRevalidations.delete(entry.presentationId);
     });
 }
 
@@ -141,4 +151,5 @@ export function revalidateDispatcherArtifactPresentations(): void {
 registerArtifactPresentationResolver({
   presentFromPane: presentArtifactFromPaneCommand,
   revalidateOwned: revalidateOwnedArtifactPresentations,
+  revalidateDispatcher: revalidateDispatcherArtifactPresentations,
 });

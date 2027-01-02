@@ -151,8 +151,8 @@ const mocks = vi.hoisted(() => {
     onArtifactPresentationChange: vi.fn(),
     closeArtifactPresentationsForArtifact: vi.fn(),
     closeArtifactPresentationsForDispatcher: vi.fn(),
-    handleAgentAuthChangeForPresentations: vi.fn(),
-    revalidateDispatcherArtifactPresentations: vi.fn(),
+    notifyAgentAuthChangeForPresentations: vi.fn(),
+    notifyDispatcherPresentationRevalidation: vi.fn(),
   };
 });
 
@@ -162,11 +162,9 @@ vi.mock('./agent-artifact/change-signal', () => ({ onAgentArtifactChange: mocks.
 vi.mock('./agent-artifact-presentations', () => ({
   closeArtifactPresentationsForArtifact: mocks.closeArtifactPresentationsForArtifact,
   closeArtifactPresentationsForDispatcher: mocks.closeArtifactPresentationsForDispatcher,
+  notifyAgentAuthChangeForPresentations: mocks.notifyAgentAuthChangeForPresentations,
+  notifyDispatcherPresentationRevalidation: mocks.notifyDispatcherPresentationRevalidation,
   onArtifactPresentationChange: mocks.onArtifactPresentationChange,
-}));
-vi.mock('./agent-artifact-presentation-resolver', () => ({
-  handleAgentAuthChangeForPresentations: mocks.handleAgentAuthChangeForPresentations,
-  revalidateDispatcherArtifactPresentations: mocks.revalidateDispatcherArtifactPresentations,
 }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { onAuthChange: mocks.onAuthChange } }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: mocks.getAgentRuntime, onChatEvent: mocks.onChatEvent }));
@@ -1063,13 +1061,15 @@ describe('annex-app-events', () => {
 
       // Auth change triggers presentation cleanup
       mocks.subs.authChange[0].fn('a-1');
-      expect(mocks.handleAgentAuthChangeForPresentations).toHaveBeenCalledWith('a-1');
+      expect(mocks.notifyAgentAuthChangeForPresentations).toHaveBeenCalledWith('a-1');
 
-      // Dispatcher toggled off closes Dispatcher presentations; toggled on revalidates
+      // Dispatcher toggled off closes Dispatcher presentations; toggled on and project changes revalidate
       mocks.subs.dispatcher[0].fn({ enabled: false, chatAgentId: 'disp-1' });
       expect(mocks.closeArtifactPresentationsForDispatcher).toHaveBeenCalledWith('disp-1');
       mocks.subs.dispatcher[0].fn({ enabled: true, chatAgentId: 'disp-1' });
-      expect(mocks.revalidateDispatcherArtifactPresentations).toHaveBeenCalled();
+      expect(mocks.notifyDispatcherPresentationRevalidation).toHaveBeenCalledTimes(1);
+      mocks.subs.projectsChanged[0].fn();
+      expect(mocks.notifyDispatcherPresentationRevalidation).toHaveBeenCalledTimes(2);
     });
   });
 
