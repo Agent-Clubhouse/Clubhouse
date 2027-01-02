@@ -566,4 +566,45 @@ describe('repository import launcher visibility', () => {
     render(<RepositoryImportsPanel machine={null} />);
     expect(await screen.findByText('Imported')).toBeInTheDocument();
   });
+
+  it('skips re-renders on unchanged polls and pauses fallback polling while hidden', async () => {
+    vi.useFakeTimers();
+    withoutImportEvents();
+    const { Profiler } = await import('react');
+    const listImports = vi.mocked(window.clubhouse.project.listImports);
+    listImports.mockResolvedValue({ ok: true, value: [] });
+    let renders = 0;
+    render(
+      <Profiler id="repo-imports" onRender={() => { renders++; }}>
+        <RepositoryImports variant="card" />
+      </Profiler>,
+    );
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    renders = 0;
+    listImports.mockClear();
+
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(listImports).toHaveBeenCalledTimes(1);
+    expect(renders).toBe(0);
+
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    listImports.mockClear();
+    await act(async () => {
+      vi.advanceTimersByTime(180_000);
+      await Promise.resolve();
+    });
+    expect(listImports).toHaveBeenCalledTimes(0);
+
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(listImports).toHaveBeenCalledTimes(1);
+  });
 });

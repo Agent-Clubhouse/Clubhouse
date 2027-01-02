@@ -35,15 +35,20 @@ export function resumeBannerSessions(
   });
 }
 
+const EMPTY_AGENTS: Record<string, Agent> = {};
+const EMPTY_STRINGS: Record<string, string> = {};
+const EMPTY_SESSIONS: ResumeBannerSession[] = [];
+
 export function useResumeBannerSessions(): ResumeBannerSession[] {
   const statuses = useAgentStore((s) => s.resumingAgents);
-  const agents = useAgentStore((s) => s.agents);
-  const names = useAgentStore((s) => s.resumeAgentNames);
-  const errors = useAgentStore((s) => s.resumeErrors);
-  const dispatcher = useDispatcherStore((s) => s.state);
+  const hasResuming = Object.keys(statuses).length > 0;
+  const agents = useAgentStore((s) => (hasResuming ? s.agents : EMPTY_AGENTS));
+  const names = useAgentStore((s) => (hasResuming ? s.resumeAgentNames : EMPTY_STRINGS));
+  const errors = useAgentStore((s) => (hasResuming ? s.resumeErrors : EMPTY_STRINGS));
+  const dispatcher = useDispatcherStore((s) => (hasResuming ? s.state : null));
   return useMemo(
-    () => resumeBannerSessions(statuses, agents, names, dispatcher, errors),
-    [statuses, agents, names, dispatcher, errors],
+    () => (hasResuming ? resumeBannerSessions(statuses, agents, names, dispatcher, errors) : EMPTY_SESSIONS),
+    [hasResuming, statuses, agents, names, dispatcher, errors],
   );
 }
 

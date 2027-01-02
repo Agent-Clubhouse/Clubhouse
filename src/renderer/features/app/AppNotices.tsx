@@ -1,5 +1,5 @@
 import { RepositoryImports } from '../projects/RepositoryImports';
-import { useCallback } from 'react';
+import { memo, useCallback } from 'react';
 import { useAgentStore } from '../../stores/agentStore';
 import { sidebarHidden, useChromeStore } from '../../chrome/chromeStore';
 import { PermissionViolationBanner } from '../plugins/PermissionViolationBanner';
@@ -14,7 +14,7 @@ import { resumeFromBanner } from '../../services/resume-queue';
  * above the sidebar footer; `bar` is the fallback strip while the sidebar is
  * collapsed. Render exactly one of the two at a time.
  */
-export function AppNotices({ variant }: { variant: 'bar' | 'card' }) {
+export const AppNotices = memo(function AppNotices({ variant }: { variant: 'bar' | 'card' }) {
   const sessions = useResumeBannerSessions();
   const onDismiss = useCallback(() => useAgentStore.getState().clearResumingAgents(), []);
 
@@ -38,7 +38,7 @@ export function AppNotices({ variant }: { variant: 'bar' | 'card' }) {
       {notices}
     </div>
   );
-}
+});
 
 /** The new chrome's fallback strip: the notices as bars while the sidebar (and its card) is collapsed. */
 export function CollapsedSidebarNotices() {

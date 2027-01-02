@@ -99,8 +99,11 @@ function useRepositoryImportsState(
     let step = 0;
     let restart = false;
     let seen: string | undefined;
+    let renderedSig = '[]';
     let unchangedSince = 0;
     let unchangedLogged = false;
+    let pausedWhileHidden = false;
+    let pollScheduled = false;
     setReceipts([]);
     setPendingCancels({});
     setActionNotice(null);
@@ -119,12 +122,30 @@ function useRepositoryImportsState(
     let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = (delayMs: number) => {
       clearTimeout(timer);
-      if (!disposed) timer = setTimeout(() => void load(), delayMs);
+      timer = undefined;
+      pollScheduled = false;
+      if (disposed) return;
+      if (document.hidden) {
+        pausedWhileHidden = true;
+        return;
+      }
+      pollScheduled = true;
+      timer = setTimeout(() => {
+        timer = undefined;
+        pollScheduled = false;
+        if (document.hidden) {
+          pausedWhileHidden = true;
+          return;
+        }
+        void load();
+      }, delayMs);
     };
     const load = async () => {
       if (disposed) return;
       if (inFlight) { queued = true; return; }
       clearTimeout(timer);
+      timer = undefined;
+      pollScheduled = false;
       inFlight = true;
       if (restart) { restart = false; step = -1; }
       let hasActive = false;
@@ -138,7 +159,11 @@ function useRepositoryImportsState(
           : await window.clubhouse.project.listImports();
         if (!disposed) {
           if (result.ok === true) {
-            setReceipts(result.value);
+            const nextRenderedSig = result.value.length === 0 ? '[]' : JSON.stringify(result.value);
+            if (nextRenderedSig !== renderedSig) {
+              renderedSig = nextRenderedSig;
+              setReceipts(result.value);
+            }
             setReadError(null);
             hasActive = result.value.some((r) => !r.retirement && ACTIVE.has(r.phase));
             const signature = receiptsSignature(result.value);
@@ -177,10 +202,30 @@ function useRepositoryImportsState(
         }
       }
     };
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (pollScheduled && timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+          pollScheduled = false;
+          pausedWhileHidden = true;
+        }
+      } else if (pausedWhileHidden) {
+        pausedWhileHidden = false;
+        void load();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
     refreshRef.current = () => { restart = true; void load(); };
     readRef.current = () => { void load(); };
     void load();
-    return () => { disposed = true; clearTimeout(timer); refreshRef.current = null; readRef.current = null; };
+    return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      clearTimeout(timer);
+      refreshRef.current = null;
+      readRef.current = null;
+    };
   }, [machine, computer, enabled]);
 
   useEffect(() => {

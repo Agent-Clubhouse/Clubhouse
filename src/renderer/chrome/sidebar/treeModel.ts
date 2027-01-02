@@ -263,7 +263,12 @@ export function selectRemoteNeedsAttention(
 }
 
 /** Local and remote items in one queue, oldest first. */
+const EMPTY_NEEDS_ATTENTION: NeedsAttentionItem[] = [];
+
 export function mergeNeedsAttention(...lists: NeedsAttentionItem[][]): NeedsAttentionItem[] {
+  let total = 0;
+  for (let i = 0; i < lists.length; i++) total += lists[i].length;
+  if (total === 0) return EMPTY_NEEDS_ATTENTION;
   return lists.flat().sort((a, b) => a.at - b.at);
 }
 
