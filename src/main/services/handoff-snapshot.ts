@@ -27,6 +27,7 @@ import {
 import type { HandoffManifestSummary } from '../../shared/handoffs';
 
 import { handoffGitPlatformFlags, reportHandoffGitFailure } from './handoff-git-diagnostics';
+import { appLog } from './log-service';
 
 const exec = promisify(execFile);
 const CHUNK_BYTES = 64 * 1024;
@@ -855,6 +856,7 @@ export async function prepareHandoffSnapshot(options: PrepareHandoffSnapshot): P
         await fs.promises.rm(allocated, { recursive: true, force: true });
       } catch {
         // telemetry-exempt: surfaced on the explicit failure, never reported as successful cleanup
+        appLog('core:handoff', 'warn', 'Failed to clean up handoff snapshot staging directory');
         reported.cleanupFailed = true;
         reported.message += ' Staging cleanup failed.';
       }

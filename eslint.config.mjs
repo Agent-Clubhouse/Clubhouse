@@ -338,14 +338,8 @@ export default tseslint.config(
       // Held for open PR #6900, which adds this file with a finding.
       'src/main/services/helper-granted-level.ts',
       // Files with findings on main, tracked for cleanup (#4524). Remove each entry once clean.
-      'src/main/services/agent-loss-checks.ts',
-      'src/main/services/agent-provider-mcp-files.ts',
       'src/main/services/agent-runtime/context-telemetry-log.ts',
-      'src/main/services/config-pipeline.ts',
-      'src/main/services/git-changes.ts',
-      'src/main/services/handoff-artifact-save.ts',
       'src/main/services/handoff-quarantine.ts',
-      'src/main/services/handoff-snapshot.ts',
       'src/main/services/marketplace-service.ts',
       'src/main/services/project-import/store.ts',
       'src/main/services/retired-dispatcher-lead.ts',

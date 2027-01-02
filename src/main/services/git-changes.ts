@@ -13,6 +13,7 @@ import {
 import { validateBranchName, validateFilePath } from './git-arguments';
 import { type Attempt, extractGitError, gitExec, gitOp, invalidateGitQueryCache, NUMSTAT_MAX_BUFFER, opRun, refused, runResultDetailed, tryGitExec } from './git-exec';
 import { readSessionConfigSide, readSessionConfigTreeSide, reconcileSessionConfigSides, type SessionConfigSide, touchesSessionConfig } from './git-session-config';
+import { logFailure } from './log-failure';
 import { CONFLICT_CODES, indexMarkOptions, isGoneFromWorktree, parseStatusZ, type StatusZEntry } from './session-config-git';
 
 export const unknownBranch = () => refused('Could not determine the current branch. Refresh git status and try again.');
@@ -311,6 +312,7 @@ export async function discardFile(dirPath: string, filePath: string, isUntracked
       } catch (err: any) {
         // telemetry-exempt: delete failure is returned as a refusal; the gitOp span records it
         // A filesystem error, not a git exit; the span still records the failure.
+        logFailure('core:git', 'Failed to delete untracked file', err);
         return refused(err?.message || 'Failed to delete file', 'nonzero_exit');
       } finally {
         invalidateGitQueryCache();

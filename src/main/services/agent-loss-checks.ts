@@ -19,6 +19,7 @@ import { scratchInUse } from './agent-scratch-cleanup';
 import { uncommittedPorcelain } from './clubhouse-owned-files';
 import { assertDeleteReview, hasDeleteReview, noteDeleteReviewEffect, noteDeleteReviewProgress } from './delete-review-guard';
 import { pathExists } from './fs-utils';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { insideWithoutLinks, isWithin } from './managed-agents/worktree-paths';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
@@ -617,8 +618,9 @@ export async function removeScratchWorktrees(
     assertRemoteManagementAuthority();
     await fsp.rmdir(dir);
     noteDeleteReviewProgress('scratch');
-  } catch {
+  } catch (err) {
     // telemetry-exempt: best effort only, nothing more will be removed.
+    logFailure('core:agent-config', 'Failed to remove empty agent scratch directory', err);
     kept(dir, 'could not finish temporary folder cleanup');
   }
 }

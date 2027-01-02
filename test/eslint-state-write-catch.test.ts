@@ -113,6 +113,8 @@ export async function probe(file: string) { try { await fs.unlink(file); } catch
     ['src/main/services/project-store.ts', 2],
     ['src/main/services/agent-settings-service.ts', 2],
     ['src/main/services/local-excludes.ts', 2],
+    ['src/main/services/config-pipeline.ts', 2],
+    ['src/main/services/git-changes.ts', 2],
   ];
 
   it.each(enforcedFiles)(
