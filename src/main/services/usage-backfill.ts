@@ -1,10 +1,9 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { createInterface } from 'readline';
 import { setImmediate } from 'timers/promises';
 import {
-  isUsageIdentifier, USAGE_LEDGER_PROVIDERS, type UsageBackfillProviderResult, type UsageBackfillState,
-  type UsageLedgerProvider, type UsageLedgerTurn,
+  isUsageIdentifier, USAGE_LEDGER_PROVIDERS, type UsageBackfillProgress, type UsageBackfillProviderResult,
+  type UsageBackfillState, type UsageLedgerProvider, type UsageLedgerTurn,
 } from '../../shared/usage-ledger';
 import { PROVIDER_DESCRIPTORS, type UsageHistoryFormat } from '../../shared/providers/descriptors';
 import { definedFields, isRecord } from '../../shared/records';
@@ -17,14 +16,62 @@ import {
 } from './usage-attribution-store';
 import { oldestKeptUsageDay, openPlainFile, requirePlainDir, USAGE_BACKFILL_STATE_FILE } from './usage-store-files.mjs';
 
-const MAX_FILES = 512;
-const MAX_ENTRIES = 12_000;
-const MAX_FILE_BYTES = 4 * 1024 * 1024;
-const MAX_PROVIDER_BYTES = 32 * 1024 * 1024;
+const MAX_STATS_CACHE_BYTES = 4 * 1024 * 1024;
 const MAX_EVENT_BYTES = 512 * 1024;
-const MAX_EVENTS = 25_000;
 const MAX_DEPTH = 6;
 const WRITES_PER_BATCH = 250;
+const ABORT_CHECK_LINES = 64;
+const FILES_PER_YIELD = 16;
+
+/** Frame UTF-8 JSONL lines with a strict per-line byte ceiling so an unbounded line never buffers in RAM. */
+export class BoundedLineFramer {
+  private parts: Buffer[] = [];
+  private length = 0;
+  private oversized = false;
+
+  constructor(private readonly maxBytes: number) {}
+
+  *push(chunk: Buffer): Iterable<string | null> {
+    let at = 0;
+    for (let end = chunk.indexOf(0x0a, at); end !== -1; end = chunk.indexOf(0x0a, at)) {
+      this.append(chunk.subarray(at, end));
+      yield this.flushLine();
+      at = end + 1;
+    }
+    this.append(chunk.subarray(at));
+  }
+
+  finish(): string | null {
+    return this.length === 0 && !this.oversized ? '' : this.flushLine();
+  }
+
+  private append(part: Buffer): void {
+    if (this.oversized || part.length === 0) return;
+    if (this.length + part.length > this.maxBytes) {
+      this.parts = [];
+      this.length = 0;
+      this.oversized = true;
+      return;
+    }
+    // Copy slice so retaining a partial line across chunks never pins the whole read buffer.
+    this.parts.push(Buffer.from(part));
+    this.length += part.length;
+  }
+
+  private flushLine(): string | null {
+    const wasOversized = this.oversized;
+    const parts = this.parts;
+    const length = this.length;
+    this.parts = [];
+    this.length = 0;
+    this.oversized = false;
+    if (wasOversized) return null;
+    if (length === 0) return '';
+    const buf = parts.length === 1 ? parts[0] : Buffer.concat(parts, length);
+    const trimmed = buf.length > 0 && buf[buf.length - 1] === 0x0d ? buf.subarray(0, buf.length - 1) : buf;
+    return trimmed.toString('utf8');
+  }
+}
 
 const CLAUDE_COUNTS = { input_tokens: true, output_tokens: true, cache_read_input_tokens: true, cache_creation_input_tokens: true } as const;
 const CODEX_COUNTS = { input_tokens: true, output_tokens: true, cached_input_tokens: true, cache_write_input_tokens: true, reasoning_output_tokens: true } as const;
@@ -211,12 +258,30 @@ export function coveredByUsageRun(spans: UsageRunSpans, provider: string | undef
   return spans.get(provider ?? '')?.some(([from, to]) => at >= from && at <= to) === true;
 }
 
-interface ScanLimits {
+export interface ScanProgressUpdate {
+  phase: 'scanning' | 'writing';
+  provider: UsageLedgerProvider;
+  filesScanned: number;
+  bytesScanned: number;
+  turnsImported: number;
+  skipped: number;
+}
+
+export interface ScanLimits {
   oldest?: string;
   clearedAt?: number;
   now: number;
   ownedSessions: ReadonlySet<string>;
   ownedRuns: UsageRunSpans;
+  signal?: AbortSignal;
+  /**
+   * When provided, admitted turns flush incrementally in bounded batches instead
+   * of accumulating across the entire provider scan.
+   */
+  onBatch?: (turns: UsageLedgerTurn[]) => Promise<void> | void;
+  onProgress?: (progress: ScanProgressUpdate) => void;
+  /** Override the batch flush size (defaults to WRITES_PER_BATCH). */
+  batchSize?: number;
 }
 
 export async function scanProviderUsageHistory(home: string, provider: UsageLedgerProvider, limits: ScanLimits): Promise<{
@@ -227,16 +292,34 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
   const source = SOURCES[format];
   const root = path.join(home, ...source.root);
   const report: UsageBackfillProviderResult = { provider, status: 'unavailable', eligible: 0, skipped: 0, through: null };
-  const turns = new Map<string, UsageLedgerTurn>();
+  const streaming = typeof limits.onBatch === 'function';
+  const batchSize = Math.max(1, limits.batchSize ?? WRITES_PER_BATCH);
+  const collectedTurns = new Map<string, UsageLedgerTurn>();
+  const pendingTurns = new Map<string, UsageLedgerTurn>();
+  const seenRecordIds = new Set<string>();
   const liveRequestIds = new Set<string>();
-  const result = () => ({ report, turns: [...turns.values()] });
+  const alreadyScanned = new Set<string>();
   let bounded = false;
-  let entries = 0;
   let files = 0;
   let bytes = 0;
   let providerMetadata = false;
   let unsupportedStore = false;
   let attemptedStore = false;
+  let filesSinceYield = 0;
+  let batchError: unknown;
+  let hasBatchError = false;
+
+  const aborted = () => limits.signal?.aborted === true;
+  const emitProgress = (phase: 'scanning' | 'writing') => {
+    limits.onProgress?.({
+      phase,
+      provider,
+      filesScanned: files,
+      bytesScanned: bytes,
+      turnsImported: streaming ? report.eligible : collectedTurns.size,
+      skipped: report.skipped,
+    });
+  };
 
   function admit(turn: UsageLedgerTurn, target: Map<string, UsageLedgerTurn>): void {
     providerMetadata = true;
@@ -249,72 +332,157 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
     if (format === 'claude_jsonl' && ownedSession) {
       liveRequestIds.add(key);
       if (target.delete(key)) report.skipped++;
+      if (streaming && pendingTurns !== target && pendingTurns.delete(key)) report.skipped++;
+      if (!streaming && collectedTurns !== target && collectedTurns.delete(key)) report.skipped++;
     }
     if (ownedSession || liveRequestIds.has(key) || at > limits.now || at <= (limits.clearedAt ?? -Infinity)
       || (limits.oldest && turn.timestamp.slice(0, 10) < limits.oldest) || coveredByUsageRun(limits.ownedRuns, provider, at)) {
       report.skipped++;
       return;
     }
+    if (streaming && seenRecordIds.has(key)) return;
     const previous = target.get(key);
     target.set(key, previous ? { ...previous, ...definedFields(turn) } : turn);
   }
 
-  function copilotDatabase(): void {
+  /** Flush buffered turns in bounded batches of `batchSize` to avoid per-file fsync storms. */
+  async function flushPending(flushRemainder: boolean): Promise<void> {
+    if (!streaming || aborted()) return;
+    while (pendingTurns.size > 0 && (flushRemainder || pendingTurns.size >= batchSize) && !aborted()) {
+      const batch: UsageLedgerTurn[] = [];
+      for (const [key, turn] of pendingTurns) {
+        if (batch.length >= batchSize) break;
+        pendingTurns.delete(key);
+        if (format === 'claude_jsonl' && liveRequestIds.has(key)) {
+          report.skipped++;
+          continue;
+        }
+        if (seenRecordIds.has(key)) continue;
+        batch.push(turn);
+      }
+      if (batch.length === 0) continue;
+      if (aborted()) return;
+      emitProgress('writing');
+      try {
+        await limits.onBatch!(batch);
+      } catch (err) {
+        batchError = err;
+        hasBatchError = true;
+        throw err;
+      }
+      for (const turn of batch) {
+        seenRecordIds.add(turn.recordId!);
+        report.eligible++;
+        if (!report.through || turn.timestamp > report.through) report.through = turn.timestamp;
+      }
+      emitProgress('scanning');
+      await setImmediate();
+    }
+  }
+
+  /** Move completed turns from a per-file map into the bounded cross-file buffer, flushing full batches. */
+  async function enqueueFromMap(sourceMap: Map<string, UsageLedgerTurn>, maxEntries = sourceMap.size): Promise<void> {
+    if (maxEntries <= 0 || sourceMap.size === 0 || aborted()) return;
+    let moved = 0;
+    for (const [key, turn] of sourceMap) {
+      if (moved >= maxEntries || aborted()) break;
+      sourceMap.delete(key);
+      moved++;
+      if (format === 'claude_jsonl' && liveRequestIds.has(key)) {
+        report.skipped++;
+        continue;
+      }
+      if (streaming) {
+        if (seenRecordIds.has(key)) continue;
+        const previous = pendingTurns.get(key);
+        pendingTurns.set(key, previous ? { ...previous, ...definedFields(turn) } : turn);
+        if (pendingTurns.size >= batchSize) await flushPending(false);
+      } else {
+        const previous = collectedTurns.get(key);
+        collectedTurns.set(key, previous ? { ...previous, ...definedFields(turn) } : turn);
+      }
+    }
+  }
+
+  async function copilotDatabase(): Promise<void> {
+    if (aborted()) return;
     const folder = path.join(home, '.copilot');
     const file = path.join(folder, 'session-store.db');
+    let snapshot: ReturnType<typeof readCopilotSqliteUsage>;
     try {
       const ancestry = checkedPath(home, folder);
       const fd = openPlainFile(file);
       try {
         if (checkedPath(home, folder) !== ancestry) throw new Error('Usage history directory changed.');
         attemptedStore = true;
-        const snapshot = readCopilotSqliteUsage(fd);
+        snapshot = readCopilotSqliteUsage(fd);
         if (!snapshot) { unsupportedStore = true; return; }
         bounded ||= snapshot.bounded || (fs.lstatSync(file + '-wal', { throwIfNoEntry: false })?.size ?? 0) > 0;
-        for (const row of snapshot.rows) {
-          if (turns.size >= MAX_EVENTS) { bounded = true; break; }
-          const when = typeof row.created_at === 'string'
-            ? row.created_at.replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/, '$1T$2Z') : undefined;
-          const usage: UsageJson = {};
-          const fields = {
-            inputTokens: row.input_tokens, outputTokens: row.output_tokens, cacheReadTokens: row.cache_read_tokens,
-            cacheWriteTokens: row.cache_write_tokens, reasoningTokens: row.reasoning_tokens, durationMs: row.duration_ms,
-          };
-          for (const [key, value] of Object.entries(fields)) {
-            const number = count(value);
-            if (number !== undefined) usage[key] = number;
-          }
-          const turn = metadataTurn(provider, id(row.session_id), id(row.event_id), timestamp(when), usage, row.model);
-          if (turn) admit(turn, turns);
-          else { bounded = true; report.skipped++; }
-        }
       } finally { fs.closeSync(fd); }
     } catch (err) {
       // telemetry-exempt: a missing optional database falls back to the JSONL source.
       if (errno(err) !== 'ENOENT') bounded = true;
+      return;
     }
+
+    const dbTurns = new Map<string, UsageLedgerTurn>();
+    for (const row of snapshot.rows) {
+      if (aborted()) return;
+      const when = typeof row.created_at === 'string'
+        ? row.created_at.replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/, '$1T$2Z') : undefined;
+      const usage: UsageJson = {};
+      const fields = {
+        inputTokens: row.input_tokens, outputTokens: row.output_tokens, cacheReadTokens: row.cache_read_tokens,
+        cacheWriteTokens: row.cache_write_tokens, reasoningTokens: row.reasoning_tokens, durationMs: row.duration_ms,
+      };
+      for (const [key, value] of Object.entries(fields)) {
+        const number = count(value);
+        if (number !== undefined) usage[key] = number;
+      }
+      const turn = metadataTurn(provider, id(row.session_id), id(row.event_id), timestamp(when), usage, row.model);
+      if (turn) {
+        admit(turn, dbTurns);
+        if (streaming && dbTurns.size >= batchSize) await enqueueFromMap(dbTurns, batchSize);
+      } else {
+        bounded = true;
+        report.skipped++;
+      }
+    }
+    if (!aborted()) await enqueueFromMap(dbTurns);
   }
 
   async function scanFile(file: string): Promise<void> {
+    if (aborted()) return;
     const folder = path.dirname(file);
     const ancestry = checkedPath(home, folder);
-    const fd = openPlainFile(file, { maxBytes: Math.min(MAX_FILE_BYTES, MAX_PROVIDER_BYTES - bytes) });
+    const fd = openPlainFile(file);
     let stream: fs.ReadStream | undefined;
     try {
       const size = fs.fstatSync(fd).size;
-      bytes += size;
       if (checkedPath(home, folder) !== ancestry) throw new Error('Usage history directory changed.');
-      if (!size) return;
+      if (!size) {
+        emitProgress('scanning');
+        return;
+      }
       const context: ImportContext = { session: sessionFromFile(format, root, file) };
-      stream = fs.createReadStream(file, { fd, end: size - 1, encoding: 'utf8' });
+      stream = fs.createReadStream(file, { fd, end: size - 1, highWaterMark: 64 * 1024 });
+      const framer = new BoundedLineFramer(MAX_EVENT_BYTES);
+      const fileTurns = new Map<string, UsageLedgerTurn>();
       const codexRequests = new Map<string, UsageLedgerTurn>();
       const codexCounters = new Map<string, UsageLedgerTurn>();
-      for await (const line of createInterface({ input: stream, crlfDelay: Infinity })) {
-        if (!line) continue;
-        if (Buffer.byteLength(line) > MAX_EVENT_BYTES || turns.size + codexRequests.size + codexCounters.size >= MAX_EVENTS) { bounded = true; break; }
+      let hasCodexRequests = false;
+      let linesSinceAbortCheck = 0;
+
+      const processLine = async (line: string | null): Promise<boolean> => {
+        if (line === null) {
+          bounded = true;
+          report.skipped++;
+          return true;
+        }
+        if (!line) return true;
         // Most lines are message events. No content value is decoded even when
         // one of these markers appears inside its text.
-        if (!/usage|session_meta|turn_context|task_started|token_count/.test(line)) continue;
+        if (!/usage|session_meta|turn_context|task_started|token_count/.test(line)) return true;
         let turn: UsageLedgerTurn | undefined;
         let type: UsageJson[string] | undefined;
         try {
@@ -325,36 +493,139 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
               report.excludedSidechainRecords = (report.excludedSidechainRecords ?? 0) + 1;
               report.skipped++;
             }
-            continue;
+            return true;
           }
           turn = parseEvent(event, provider, format, context);
           if (context.forked) {
             report.excludedSubagentRollouts = (report.excludedSubagentRollouts ?? 0) + 1;
             report.skipped++;
-            break;
+            return false;
           }
         } catch { /* telemetry-exempt: malformed input is counted, never logged */ bounded = true; report.skipped++; }
-        if (!turn) continue;
-        const target = format !== 'codex_rollout' ? turns : type === 'token_usage_record' ? codexRequests : codexCounters;
-        admit(turn, target);
+        if (!turn) return true;
+        if (format === 'codex_rollout') {
+          if (type === 'token_usage_record') {
+            if (!hasCodexRequests) {
+              hasCodexRequests = true;
+              codexCounters.clear();
+            }
+            admit(turn, codexRequests);
+            if (streaming && codexRequests.size >= batchSize * 2) {
+              await enqueueFromMap(codexRequests, batchSize);
+            }
+          } else if (!hasCodexRequests) {
+            admit(turn, codexCounters);
+          }
+        } else {
+          admit(turn, fileTurns);
+          if (streaming && fileTurns.size >= batchSize * 2) {
+            await enqueueFromMap(fileTurns, batchSize);
+          }
+        }
+        return true;
+      };
+
+      let stopped = false;
+      let fileBytesRead = 0;
+      for await (const rawChunk of stream) {
+        if (aborted()) { stopped = true; break; }
+        const chunk = rawChunk as Buffer;
+        fileBytesRead += chunk.length;
+        bytes += chunk.length;
+        for (const line of framer.push(chunk)) {
+          if (++linesSinceAbortCheck >= ABORT_CHECK_LINES) {
+            linesSinceAbortCheck = 0;
+            if (aborted()) { stopped = true; break; }
+          }
+          const keepGoing = await processLine(line);
+          if (!keepGoing || aborted()) { stopped = true; break; }
+        }
+        if (stopped) break;
+        emitProgress('scanning');
+      }
+      if (!stopped && !aborted()) {
+        await processLine(framer.finish());
       }
       // Modern Codex writes both representations for the same requests.
       // Use explicit per-response evidence when available, or the legacy
       // counter fallback for older rollouts.
-      for (const [key, turn] of codexRequests.size ? codexRequests : codexCounters) turns.set(key, turn);
-      // A capped or concurrently truncated stream cannot establish coverage.
-      if (!context.forked && stream.bytesRead !== size) bounded = true;
+      if (!context.forked && !aborted()) {
+        await enqueueFromMap(format === 'codex_rollout' ? (hasCodexRequests ? codexRequests : codexCounters) : fileTurns);
+        // A concurrently truncated stream cannot establish coverage.
+        if (fileBytesRead !== size) bounded = true;
+      }
     } finally {
-      if (stream) stream.destroy();
-      else fs.closeSync(fd);
+      if (stream) {
+        if (!stream.destroyed) stream.destroy();
+        if (!stream.closed) {
+          await new Promise<void>((resolve) => {
+            stream!.once('close', resolve);
+            stream!.once('error', () => resolve());
+          });
+        }
+      } else {
+        fs.closeSync(fd);
+      }
+    }
+  }
+
+  const ownedClaudeSessions = new Set<string>();
+  if (format === 'claude_jsonl') {
+    for (const entry of limits.ownedSessions) {
+      try {
+        const parsed: unknown = JSON.parse(entry);
+        if (Array.isArray(parsed) && parsed[0] === provider && typeof parsed[1] === 'string') {
+          ownedClaudeSessions.add(parsed[1]);
+        }
+      } catch { /* telemetry-exempt: ignore non-JSON session identifiers */ }
+    }
+  }
+
+  /**
+   * Pre-scan owned Claude session files so their request IDs are known before
+   * streaming any forked/copied session files, regardless of directory order.
+   */
+  async function visitOwnedClaude(directory: string, depth: number): Promise<void> {
+    if (aborted()) return;
+    checkedPath(home, directory);
+    const handle = await fs.promises.opendir(directory);
+    for await (const entry of handle) {
+      if (aborted()) break;
+      const candidate = path.join(directory, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory() && depth < MAX_DEPTH) {
+        try { await visitOwnedClaude(candidate, depth + 1); }
+        catch (err) {
+          if (hasBatchError) throw err;
+          /* telemetry-exempt: Pass 2 records unreadable or unsafe directories once. */
+        }
+      } else if (entry.isFile() && source.file.test(entry.name)) {
+        const fileSession = sessionFromFile(format, root, candidate);
+        if (!fileSession || !ownedClaudeSessions.has(fileSession)) continue;
+        alreadyScanned.add(candidate);
+        files++;
+        try {
+          await scanFile(candidate);
+          if (++filesSinceYield >= FILES_PER_YIELD) {
+            filesSinceYield = 0;
+            await setImmediate();
+          }
+        } catch (err) {
+          if (hasBatchError) throw err;
+          // telemetry-exempt: unsafe, missing, or damaged files contribute coverage evidence only.
+          bounded = true;
+          report.skipped++;
+        }
+      }
     }
   }
 
   async function visit(directory: string, depth: number): Promise<void> {
+    if (aborted()) return;
     checkedPath(home, directory);
     const handle = await fs.promises.opendir(directory);
     for await (const entry of handle) {
-      if (++entries > MAX_ENTRIES || files >= MAX_FILES || bytes >= MAX_PROVIDER_BYTES || turns.size >= MAX_EVENTS) { bounded = true; break; }
+      if (aborted()) break;
       const candidate = path.join(directory, entry.name);
       // AGY's home also contains credentials, settings and binary state. Only
       // its explicitly known history file and conversation directory qualify.
@@ -364,29 +635,46 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
         if (entry.isDirectory() && depth < MAX_DEPTH) await visit(candidate, depth + 1);
         else if (entry.isDirectory()) bounded = true;
         else if (entry.isFile() && source.file.test(entry.name)) {
+          if (alreadyScanned.has(candidate)) continue;
           files++;
           await scanFile(candidate);
+          if (++filesSinceYield >= FILES_PER_YIELD) {
+            filesSinceYield = 0;
+            await setImmediate();
+          }
         }
-      } catch {
-        // telemetry-exempt: unsafe, missing, damaged and oversized files contribute coverage evidence only.
+      } catch (err) {
+        if (hasBatchError) throw err;
+        // telemetry-exempt: unsafe, missing, or damaged files contribute coverage evidence only.
         bounded = true;
         report.skipped++;
       }
     }
   }
 
-  try { await visit(root, 0); }
-  catch (err) {
-    // telemetry-exempt: distinguish missing from inaccessible or unsafe.
-    if (errno(err) !== 'ENOENT') bounded = true;
+  if (ownedClaudeSessions.size > 0 && !aborted()) {
+    try { await visitOwnedClaude(root, 0); }
+    catch (err) {
+      if (hasBatchError) throw batchError;
+      // telemetry-exempt: distinguish missing from inaccessible or unsafe.
+      if (errno(err) !== 'ENOENT') bounded = true;
+    }
   }
-  if (format === 'claude_jsonl') {
+  if (!aborted()) {
+    try { await visit(root, 0); }
+    catch (err) {
+      if (hasBatchError) throw batchError;
+      // telemetry-exempt: distinguish missing from inaccessible or unsafe.
+      if (errno(err) !== 'ENOENT') bounded = true;
+    }
+  }
+  if (format === 'claude_jsonl' && !aborted()) {
     // This file describes account-level aggregates. It may establish that a
     // history source existed, but adding its counts would duplicate turns.
     try {
       const folder = path.join(home, '.claude');
       checkedPath(home, folder);
-      const fd = openPlainFile(path.join(folder, 'stats-cache.json'), { maxBytes: MAX_FILE_BYTES });
+      const fd = openPlainFile(path.join(folder, 'stats-cache.json'), { maxBytes: MAX_STATS_CACHE_BYTES });
       try {
         const stats = readUsageJson(fs.readFileSync(fd, 'utf8'), { firstSessionDate: true, totalSessions: true });
         if (timestamp(stats.firstSessionDate) && count(stats.totalSessions)) providerMetadata = true;
@@ -396,11 +684,23 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
       if (errno(err) !== 'ENOENT') bounded = true;
     }
   }
-  if (format === 'copilot_events') copilotDatabase();
-  if (bounded) {
+  if (format === 'copilot_events' && !aborted()) await copilotDatabase();
+  if (streaming && !aborted()) await flushPending(true);
+
+  if (!streaming) {
+    report.eligible = collectedTurns.size;
+    for (const turn of collectedTurns.values()) {
+      if (!report.through || turn.timestamp > report.through) report.through = turn.timestamp;
+    }
+  }
+
+  if (aborted()) {
+    report.status = 'partial';
+    report.reason = 'cancelled';
+  } else if (bounded) {
     report.status = 'partial';
     report.reason = 'bounded_or_unreadable';
-  } else if (turns.size) {
+  } else if (report.eligible > 0) {
     report.status = 'complete';
   } else if (unsupportedStore) {
     report.status = 'skipped';
@@ -411,7 +711,7 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
   } else {
     report.reason = 'no_source';
   }
-  if (format === 'antigravity_usage' && !providerMetadata && !bounded) {
+  if (format === 'antigravity_usage' && !providerMetadata && !bounded && !aborted()) {
     const store = ['.gemini', 'antigravity-cli', 'conversation_summaries.db'];
     try {
       const file = path.join(home, ...store);
@@ -422,9 +722,7 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
       }
     } catch { /* telemetry-exempt: a binary-store probe is optional */ }
   }
-  report.eligible = turns.size;
-  for (const turn of turns.values()) if (!report.through || turn.timestamp > report.through) report.through = turn.timestamp;
-  return result();
+  return { report, turns: streaming ? [] : [...collectedTurns.values()] };
 }
 
 export function readUsageBackfillState(dir: string): UsageBackfillState | null {
@@ -448,7 +746,7 @@ export function readUsageBackfillState(dir: string): UsageBackfillState | null {
           ...(excludedSidechainRecords && { excludedSidechainRecords }),
           ...(excludedSubagentRollouts && { excludedSubagentRollouts }),
           ...((reason === 'no_source' || reason === 'no_usage_events' || reason === 'unsupported_format' || reason === 'bounded_or_unreadable'
-            || reason === 'logging_disabled') && { reason }),
+            || reason === 'logging_disabled' || reason === 'cancelled') && { reason }),
         }];
       });
       const skippedLedgerLines = count(raw.skippedLedgerLines);
@@ -460,13 +758,74 @@ export function readUsageBackfillState(dir: string): UsageBackfillState | null {
   }
 }
 
-export async function runUsageBackfill(home?: string, now = Date.now()): Promise<UsageBackfillState> {
+export interface RunUsageBackfillOptions {
+  signal?: AbortSignal;
+  onProgress?: (progress: UsageBackfillProgress) => void;
+  batchSize?: number;
+  /**
+   * When aborted, controls whether to persist the cancelled state to
+   * `backfill-state.json` (default true). Shutdown aborts return false so
+   * `backfillUsageOnce()` retries cleanly on next launch while keeping turns
+   * already flushed to disk.
+   */
+  shouldPersistCancelled?: () => boolean;
+}
+
+export async function runUsageBackfill(
+  home?: string,
+  now = Date.now(),
+  options: RunUsageBackfillOptions = {},
+): Promise<UsageBackfillState> {
+  const { signal, onProgress, batchSize, shouldPersistCancelled } = options;
   const dir = activeUsageStoreDir();
   if (!dir || !recordingUsageLedger()) return {
     finishedAt: new Date(now).toISOString(),
     providers: USAGE_LEDGER_PROVIDERS.map<UsageBackfillProviderResult>((provider) => ({ provider, status: 'skipped', eligible: 0, skipped: 0, through: null, reason: 'logging_disabled' })),
   };
 
+  let totalFiles = 0;
+  let totalBytes = 0;
+  let totalNewlyImported = 0;
+  let totalSkipped = 0;
+  const emitProgress = (
+    phase: UsageBackfillProgress['phase'],
+    provider?: UsageLedgerProvider,
+    delta?: { files: number; bytes: number; skipped: number },
+  ) => {
+    onProgress?.({
+      running: true,
+      phase,
+      ...(provider && { provider }),
+      filesScanned: totalFiles + (delta?.files ?? 0),
+      bytesScanned: totalBytes + (delta?.bytes ?? 0),
+      turnsImported: totalNewlyImported,
+      skipped: totalSkipped + (delta?.skipped ?? 0),
+    });
+  };
+
+  const persist = (providers: UsageBackfillProviderResult[], skippedLedgerLines = 0): UsageBackfillState => {
+    const state: UsageBackfillState = {
+      finishedAt: new Date(now).toISOString(),
+      providers,
+      ...(skippedLedgerLines && { skippedLedgerLines }),
+    };
+    const wasAborted = signal?.aborted === true;
+    const writeState = !wasAborted || (shouldPersistCancelled ? shouldPersistCancelled() : true);
+    if (writeState) {
+      replaceUsageStoreMetadata(dir, USAGE_BACKFILL_STATE_FILE, JSON.stringify(state));
+    }
+    return state;
+  };
+
+  const cancelledProvider = (provider: UsageLedgerProvider): UsageBackfillProviderResult => ({
+    provider, status: 'partial', eligible: 0, skipped: 0, through: null, reason: 'cancelled',
+  });
+
+  if (signal?.aborted) {
+    return persist(USAGE_LEDGER_PROVIDERS.map(cancelledProvider));
+  }
+
+  emitProgress('indexing');
   const { clearedAt, retentionDays } = readUsageLedgerPreferences(dir);
   const ownedSessions = new Set<string>();
   const ownedRuns: UsageRunSpans = new Map();
@@ -489,24 +848,57 @@ export async function runUsageBackfill(home?: string, now = Date.now()): Promise
   }, true);
   if (unreadableDays) throw new Error('Usage history contains unreadable days.');
   if (skippedLedgerLines) appLog('core:usage', 'warn', 'Skipped malformed usage ledger records during backfill', { meta: { count: skippedLedgerLines } });
+
+  if (signal?.aborted) {
+    return persist(USAGE_LEDGER_PROVIDERS.map(cancelledProvider), skippedLedgerLines);
+  }
+
+  const resolvedHome = home ?? path.dirname(path.dirname(dir));
+  const oldest = oldestKeptUsageDay(now, retentionDays);
   const providers: UsageBackfillProviderResult[] = [];
   for (const provider of USAGE_LEDGER_PROVIDERS) {
-    const { report, turns } = await scanProviderUsageHistory(home ?? path.dirname(path.dirname(dir)), provider, {
-      now, oldest: oldestKeptUsageDay(now, retentionDays), clearedAt, ownedSessions, ownedRuns,
+    if (signal?.aborted) {
+      providers.push(cancelledProvider(provider));
+      continue;
+    }
+    let providerFiles = 0;
+    let providerBytes = 0;
+    emitProgress('scanning', provider);
+    const { report } = await scanProviderUsageHistory(resolvedHome, provider, {
+      now,
+      oldest,
+      clearedAt,
+      ownedSessions,
+      ownedRuns,
+      signal,
+      batchSize,
+      onProgress: (progress) => {
+        providerFiles = progress.filesScanned;
+        providerBytes = progress.bytesScanned;
+        emitProgress(progress.phase, provider, {
+          files: progress.filesScanned,
+          bytes: progress.bytesScanned,
+          skipped: progress.skipped,
+        });
+      },
+      onBatch: async (batch) => {
+        batch.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+        for (let begin = 0; begin < batch.length;) {
+          const day = batch[begin].timestamp.slice(0, 10);
+          let end = begin;
+          while (end < batch.length && end - begin < WRITES_PER_BATCH && batch[end].timestamp.startsWith(day)) end++;
+          if (!recordingUsageLedger()) throw new Error('Usage recording is disabled.');
+          const before = importedIds.size;
+          recordBackfilledTurns(batch.slice(begin, end), importedIds);
+          totalNewlyImported += importedIds.size - before;
+          begin = end;
+        }
+      },
     });
     providers.push(report);
-    turns.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
-    for (let begin = 0; begin < turns.length;) {
-      const day = turns[begin].timestamp.slice(0, 10);
-      let end = begin;
-      while (end < turns.length && end - begin < WRITES_PER_BATCH && turns[end].timestamp.startsWith(day)) end++;
-      if (!recordingUsageLedger()) throw new Error('Usage recording is disabled.');
-      recordBackfilledTurns(turns.slice(begin, end), importedIds);
-      begin = end;
-      await setImmediate();
-    }
+    totalFiles += providerFiles;
+    totalBytes += providerBytes;
+    totalSkipped += report.skipped;
   }
-  const state = { finishedAt: new Date(now).toISOString(), providers, ...(skippedLedgerLines && { skippedLedgerLines }) };
-  replaceUsageStoreMetadata(dir, USAGE_BACKFILL_STATE_FILE, JSON.stringify(state));
-  return state;
+  return persist(providers, skippedLedgerLines);
 }

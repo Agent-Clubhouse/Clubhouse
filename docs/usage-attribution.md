@@ -410,13 +410,24 @@ an Action, Auto rule, provider selection or schedule.
 
 Once per default local profile, while usage recording is on, Clubhouse scans
 local provider history in the background. **Backfill from local history** runs
-the same bounded import again. The source files are opened read-only, checked
-for links and ownership, and never written. The scanner walks JSON syntax and
-decodes only allowlisted scalar metadata. It does not decode message, prompt,
-tool or response-content fields. Imports are limited by directory depth,
-entries, files, bytes per file and provider, event size and number of
-observations. Unreadable and capped sources show partial coverage. The
-watermark records the last scan status per provider and latest eligible time.
+the same streaming import again. The source files are opened read-only, checked
+for links, ownership and path containment, and never written. The scanner walks
+JSON syntax and decodes only allowlisted scalar metadata. It does not decode
+message, prompt, tool or response-content fields. JSONL history files stream
+with bounded memory (no hard cap on file count, per-file size, per-provider
+bytes or total observations) and flush across files in batches of up to 250
+turns, yielding to the event loop between writes. Safety guards remain in place
+for directory depth (6 levels), single-line size (512 KiB per JSONL line via a
+bounded line framer), `~/.claude/stats-cache.json` (4 MiB), and the Copilot
+SQLite snapshot (5,000 rows). Live progress is broadcast throttled to the Usage
+settings view with a **Cancel scan** control that aborts immediately without
+waiting behind the ledger queue. User cancellation keeps turns already flushed
+and persists `partial` (`cancelled`) coverage for interrupted or unscanned
+providers; app shutdown (`will-quit`) aborts cleanly without persisting a
+cancelled watermark so automatic first-run import retries on next launch.
+Unreadable, malformed, linked, oversized-line or capped sources show partial
+coverage. The watermark records the last scan status per provider and latest
+eligible time.
 
 - Claude uses assistant usage blocks from `~/.claude/projects/**/*.jsonl`.
   Copied messages in forked sessions share a message or request ID, so they
