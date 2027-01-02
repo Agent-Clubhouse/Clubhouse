@@ -178,3 +178,27 @@ it('does not promote an old unknown-outcome review after retirement and still pe
   await waitFor(() => expect(window.clubhouse.annexClient.actionsOutcome).toHaveBeenCalledWith(hostA, original.operation));
   await screen.findByText('The host completed the original change.'); expect(window.clubhouse.annexClient.actionsSubmit).toHaveBeenCalledTimes(1);
 });
+
+it('pauses background catalog polling while document.hidden is true and resumes on visibilitychange', async () => {
+  vi.useFakeTimers();
+  const hiddenDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden');
+  try {
+    openHost(hostA);
+    await act(async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); });
+    expect(window.clubhouse.annexClient.actionsCatalog).toHaveBeenCalledTimes(1);
+
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    vi.mocked(window.clubhouse.annexClient.actionsCatalog).mockClear();
+    await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
+    expect(window.clubhouse.annexClient.actionsCatalog).not.toHaveBeenCalled();
+
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    fireEvent(document, new Event('visibilitychange'));
+    await act(async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); });
+    expect(window.clubhouse.annexClient.actionsCatalog).toHaveBeenCalled();
+  } finally {
+    if (hiddenDescriptor) Object.defineProperty(document, 'hidden', hiddenDescriptor);
+    else Reflect.deleteProperty(document, 'hidden');
+    vi.useRealTimers();
+  }
+});

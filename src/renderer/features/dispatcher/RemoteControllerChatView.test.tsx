@@ -1,3 +1,4 @@
+import { Profiler } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ChatEvent } from '../../../shared/chat';
@@ -302,5 +303,47 @@ describe('remote controller desktop chat', () => {
     unmount();
     await act(async () => { resolve(page([message(1, 'Late reply')])); });
     expect(screen.queryByText('Late reply')).toBeNull();
+  });
+
+  it('skips re-renders on empty idle polls and pauses polling while hidden', async () => {
+    vi.useFakeTimers();
+    read().mockResolvedValueOnce(page([message(1, 'Initial message')]))
+      .mockResolvedValue(page([]));
+
+    let renders = 0;
+    render(
+      <Profiler id="remote-controller" onRender={() => { renders += 1; }}>
+        <RemoteControllerChatView machine="peer" />
+      </Profiler>,
+    );
+    await act(async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); });
+    expect(screen.getByText('Initial message')).toBeInTheDocument();
+
+    renders = 0;
+    for (let t = 0; t < 4; t++) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    }
+    expect(read().mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(renders).toBe(0);
+
+    // Pausing when document.hidden becomes true stops polling until visible again.
+    const hiddenDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden');
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    try {
+      fireEvent(document, new Event('visibilitychange'));
+      read().mockClear();
+      for (let t = 0; t < 6; t++) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      }
+      expect(read()).not.toHaveBeenCalled();
+
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+      fireEvent(document, new Event('visibilitychange'));
+      await act(async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); });
+      expect(read()).toHaveBeenCalledTimes(1);
+    } finally {
+      if (hiddenDescriptor) Object.defineProperty(document, 'hidden', hiddenDescriptor);
+      else Reflect.deleteProperty(document, 'hidden');
+    }
   });
 });
