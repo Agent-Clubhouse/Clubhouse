@@ -30,7 +30,40 @@ import { IconButton, Tooltip } from '../../components/Tooltip';
  * out to the parent, Enter opens, Shift+F10 opens the row's menu.
  */
 
+const EMPTY_AGENTS: Agent[] = [];
 const EMPTY_COMPLETED: CompletedQuickAgent[] = [];
+const EMPTY_DETAILED: Record<string, AgentDetailedStatus> = {};
+
+/**
+ * Returns a per-project slice of `detailed`, reusing `prev` when none of the
+ * project's agents changed status so memoized `ProjectGroup` instances skip
+ * unrelated updates.
+ */
+function sliceProjectDetailed(
+  prev: Record<string, AgentDetailedStatus> | undefined,
+  agents: readonly Agent[],
+  detailed: Record<string, AgentDetailedStatus>,
+): Record<string, AgentDetailedStatus> {
+  let count = 0;
+  let same = prev !== undefined;
+  for (const agent of agents) {
+    const status = detailed[agent.id];
+    if (status !== undefined) {
+      count += 1;
+      if (same && prev![agent.id] !== status) same = false;
+    } else if (same && agent.id in prev!) {
+      same = false;
+    }
+  }
+  if (count === 0) return EMPTY_DETAILED;
+  if (same && Object.keys(prev!).length === count) return prev!;
+  const next: Record<string, AgentDetailedStatus> = {};
+  for (const agent of agents) {
+    const status = detailed[agent.id];
+    if (status !== undefined) next[agent.id] = status;
+  }
+  return next;
+}
 
 /**
  * A project on another machine (#3065) is shown with this machine's, and the
@@ -147,11 +180,11 @@ export function useTreeKeyboard(treeRef: React.RefObject<HTMLDivElement | null>,
 }
 
 export function ProjectTree({
-  projects: givenProjects, agentsByProject: givenAgents, projectIcons, members, completedByProject, projectScopeId,
+  projects: givenProjects, agentsByProject: givenAgents, projectIcons, members, detailed, completedByProject, projectScopeId,
+  activeProjectId, activeAgentId, selectedCompletedId,
   onReorder: saveOrder, onReorderAgents: saveAgentOrder, onOpenTerminal, terminalProjectIds,
   isLinkedProject, projectMachines, projectMenuItems, ...groupProps
 }: ProjectTreeProps) {
-  const { activeProjectId, activeAgentId, selectedCompletedId } = groupProps;
   const projectSort = useChromeStore((s) => s.projectSort);
   const agentSort = useChromeStore((s) => s.agentSort);
   const setProjectSort = useChromeStore((s) => s.setProjectSort);
@@ -254,7 +287,13 @@ export function ProjectTree({
   const displayIds = useMemo(() => [...pinned, ...active, ...idle].map((p) => p.id), [pinned, active, idle]);
   const allCollapsed = projectIds.length > 0 && projectIds.every((id) => collapsedProjectIds.includes(id));
 
+  // Read layout order through a ref inside event handlers so switching projects
+  // (which recomputes sidebarProjectGroups) doesn't recreate handlers for every group.
+  const layoutRef = useRef({ displayIds, sectionOf });
+  layoutRef.current = { displayIds, sectionOf };
+
   // Drag-to-reorder projects
+  const dragIdRef = useRef<string | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [overId, setOverId] = useState<string | null>(null);
   const dragHandlers = useMemo(() => ({
@@ -265,43 +304,50 @@ export function ProjectTree({
         showReorderHint('project');
         return;
       }
+      dragIdRef.current = id;
       setDragId(id);
       e.dataTransfer.effectAllowed = 'move';
       e.dataTransfer.setData('text/plain', id);
     },
     onDragOver: (e: React.DragEvent, id: string) => {
+      const dragged = dragIdRef.current;
       // Drops stay inside their section: pinned among pinned, and so on.
-      if (!dragId || sectionOf.get(dragId) !== sectionOf.get(id)) return;
+      if (!dragged || layoutRef.current.sectionOf.get(dragged) !== layoutRef.current.sectionOf.get(id)) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = 'move';
-      setOverId(id);
+      setOverId((prev) => (prev === id ? prev : id));
     },
     onDrop: (e: React.DragEvent, id: string) => {
       e.preventDefault();
-      const sameSection = !!dragId && sectionOf.get(dragId) === sectionOf.get(id);
-      const next = dragId && sameSection ? moveProject(displayIds, dragId, id) : null;
+      const dragged = dragIdRef.current;
+      const { displayIds: ids, sectionOf: sections } = layoutRef.current;
+      const sameSection = !!dragged && sections.get(dragged) === sections.get(id);
+      const next = dragged && sameSection ? moveProject(ids, dragged, id) : null;
+      dragIdRef.current = null;
       setDragId(null);
       setOverId(null);
       if (next) onReorder?.(next);
     },
-    onDragEnd: () => { setDragId(null); setOverId(null); },
-  }), [dragId, displayIds, sectionOf, onReorder]);
+    onDragEnd: () => { dragIdRef.current = null; setDragId(null); setOverId(null); },
+  }), [onReorder]);
 
   /** Move up / Move down: the neighbour in the same section, as shown. */
-  const neighbour = useCallback((id: string, direction: -1 | 1) => {
+  const neighbour = (id: string, direction: -1 | 1) => {
     const i = displayIds.indexOf(id);
     const other = displayIds[i + direction];
     return other && sectionOf.get(other) === sectionOf.get(id) ? other : null;
-  }, [displayIds, sectionOf]);
+  };
   const onMoveProject = useCallback((id: string, direction: -1 | 1) => {
-    const other = neighbour(id, direction);
-    if (!other) return;
-    const next = direction === -1 ? moveProject(displayIds, id, other) : moveProject(displayIds, other, id);
+    const { displayIds: ids, sectionOf: sections } = layoutRef.current;
+    const i = ids.indexOf(id);
+    const other = ids[i + direction];
+    if (!other || sections.get(other) !== sections.get(id)) return;
+    const next = direction === -1 ? moveProject(ids, id, other) : moveProject(ids, other, id);
     if (next) {
       onReorder?.(next);
       reportChromeFeature('project_reorder');
     }
-  }, [neighbour, displayIds, onReorder]);
+  }, [onReorder]);
 
   const [sortMenu, setSortMenu] = useState<{ x: number; y: number } | null>(null);
   const sortItems: MenuEntry[] = [
@@ -323,8 +369,37 @@ export function ProjectTree({
   useChromeStore((s) => s.collapsedAgentIds);
   const keyboard = useTreeKeyboard(treeRef, selectedKey);
 
+  // Stable per-project detailed slices so an agent tick in one project doesn't re-render others.
+  const detailedSlicesRef = useRef(new Map<string, Record<string, AgentDetailedStatus>>());
+  const detailedByProject = useMemo(() => {
+    const prevMap = detailedSlicesRef.current;
+    const nextMap = new Map<string, Record<string, AgentDetailedStatus>>();
+    for (const p of projects) {
+      const list = agentsByProject[p.id] ?? EMPTY_AGENTS;
+      nextMap.set(p.id, sliceProjectDetailed(prevMap.get(p.id), list, detailed));
+    }
+    detailedSlicesRef.current = nextMap;
+    return nextMap;
+  }, [projects, agentsByProject, detailed]);
+
   const renderGroup = (project: Project, idle = false) => {
     const remote = hostOf(project.id) !== null;
+    const projectAgents = agentsByProject[project.id] ?? EMPTY_AGENTS;
+    const projectCompleted = completedByProject[project.id] ?? EMPTY_COMPLETED;
+    const groupHasActiveProject = activeProjectId !== null && (
+      project.id === activeProjectId
+      || (members?.[project.id]?.includes(activeProjectId) ?? false)
+      || projectAgents.some((a) => a.projectId === activeProjectId)
+    );
+    const groupActiveProjectId = groupHasActiveProject ? activeProjectId : null;
+    const groupActiveAgentId = groupHasActiveProject && projectScopeId !== project.id && activeAgentId !== null
+      && projectAgents.some((a) => a.id === activeAgentId)
+      ? activeAgentId
+      : null;
+    const groupSelectedCompletedId = selectedCompletedId !== null
+      && projectCompleted.some((c) => c.id === selectedCompletedId)
+      ? selectedCompletedId
+      : null;
     return (
       <ProjectGroup
         {...groupProps}
@@ -332,10 +407,13 @@ export function ProjectTree({
         idle={idle}
         project={project}
         iconUrl={projectIcons[project.id]}
-        agents={agentsByProject[project.id] ?? []}
-        completed={completedByProject[project.id] ?? EMPTY_COMPLETED}
-        activeAgentId={projectScopeId === project.id ? null : activeAgentId}
+        agents={projectAgents}
+        detailed={detailedByProject.get(project.id) ?? EMPTY_DETAILED}
+        completed={projectCompleted}
+        activeProjectId={groupActiveProjectId}
+        activeAgentId={groupActiveAgentId}
         headerSelected={projectScopeId === project.id && activeProjectId === project.id}
+        selectedCompletedId={groupSelectedCompletedId}
         draggable={!remote}
         onOpenTerminal={terminalProjectIds?.has(project.id) ? onOpenTerminal : undefined}
         dragHandlers={dragHandlers}

@@ -18,6 +18,7 @@ import type { PluginRegistryEntry } from '../../shared/plugin-types';
 import type { Agent } from '../../shared/types';
 import { useSidebarOrder } from './sidebar/useSidebarOrder';
 import { ProjectTree } from './sidebar/ProjectTree';
+import type { MachineInfo } from './sidebar/AgentRow';
 import { FilterResults } from './sidebar/FilterResults';
 import { useKeyboardShortcutsStore } from '../stores/keyboardShortcutsStore';
 import { IconButton, Tooltip, formatShortcut } from '../components/Tooltip';
@@ -83,6 +84,8 @@ function shortMachineLabel(alias: string | undefined, idTail = ''): string {
 }
 
 const NO_NAMES: Record<string, string> = {};
+const EMPTY_MACHINES: MachineInfo[] = [];
+const EMPTY_MENU_ITEMS: MenuItem[] = [];
 
 /** Tells `onRemoved` which ids left the list. An empty list at startup removes nothing. */
 function useRemovedIds(list: ReadonlyArray<{ id: string }>, onRemoved: (removed: string[]) => void) {
@@ -270,14 +273,24 @@ export function ChromeSidebar() {
   const agentMachine = useCallback((agent: Agent) => projectMachine(agent.projectId), [projectMachine]);
   // A header on another computer names every computer in its group, not only its first copy's (#3607).
   // A group headed by this computer's project is this computer's, as before.
-  const projectMachines = useCallback((projectId: string) => {
-    if (!projectMachine(projectId)) return [];
-    const seen = new Set<string>();
-    return (network.members[projectId] ?? [projectId]).flatMap((id) => {
-      const machine = projectMachine(id);
-      return machine && !seen.has(machine.fullName ?? '') && seen.add(machine.fullName ?? '') ? [machine] : [];
-    });
-  }, [projectMachine, network]);
+  // Built once per tree/machine change so memoized ProjectGroup instances receive stable array references.
+  const projectMachinesByProject = useMemo(() => {
+    const map = new Map<string, MachineInfo[]>();
+    for (const p of treeProjects) {
+      if (!projectMachine(p.id)) continue;
+      const seen = new Set<string>();
+      const list = (network.members[p.id] ?? [p.id]).flatMap((id) => {
+        const machine = projectMachine(id);
+        return machine && !seen.has(machine.fullName ?? '') && seen.add(machine.fullName ?? '') ? [machine] : [];
+      });
+      if (list.length > 0) map.set(p.id, list);
+    }
+    return map;
+  }, [treeProjects, projectMachine, network]);
+  const projectMachines = useCallback(
+    (projectId: string) => projectMachinesByProject.get(projectId) ?? EMPTY_MACHINES,
+    [projectMachinesByProject],
+  );
   // Manual or most-recent order (#2116), shared by the tree and the filter results.
   // A row's Recent activity counts its linked copies and its running agents on any machine (#3542).
   const ordered = useSidebarOrder(treeProjects, agentsByProject, network.members);
@@ -531,7 +544,7 @@ export function ChromeSidebar() {
     };
     return new Map(treeProjects.map((p) => [p.id, build(p.id)]));
   }, [treeProjects, network]);
-  const projectMenuItems = useCallback((projectId: string): MenuItem[] => menuItemsByProject.get(projectId) ?? [], [menuItemsByProject]);
+  const projectMenuItems = useCallback((projectId: string): MenuItem[] => menuItemsByProject.get(projectId) ?? EMPTY_MENU_ITEMS, [menuItemsByProject]);
 
   // A project's +, and each New menu item, open the New agent page with that kind chosen (#2031).
   const onNewAgent = useCallback((projectId: string) => {
