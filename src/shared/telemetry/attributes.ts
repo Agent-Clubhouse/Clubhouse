@@ -427,7 +427,7 @@ export const ATTR = {
   ]),
   // App lifecycle (§4.1)
   shutdownStep: enumAttr('clubhouse.shutdown.step', [
-    'pty_kill_all', 'agent_config_flush', 'group_project_flush', 'bulletin_flush', 'update_apply_on_quit',
+    'pty_kill_all', 'agent_config_flush', 'group_project_flush', 'bulletin_flush', 'pending_writes', 'update_apply_on_quit',
     // The lifecycle coordinator's runtime stops and drains (#2053).
     'spawn_drain', 'chat_stop', 'headless_stop', 'voice_stop', 'session_capture', 'transcript_flush', 'checkpoint_drain', 'config_restore',
   ]),

@@ -13,8 +13,9 @@
  * with time kept back for the restore. A failure, timeout or skipped step is
  * logged with its name and the next step runs.
  */
-import { createShutdownCoordinator, type ShutdownCoordinator, type ShutdownTask } from '../shutdown-guard';
+import { createShutdownCoordinator, ShutdownTimeoutError, type ShutdownCoordinator, type ShutdownTask } from '../shutdown-guard';
 import { appLog } from './log-service';
+import { flushRegisteredPersistBarriers } from './persist-barrier';
 import { closeLaunches, reopenLaunches } from './launch-gate';
 import * as ptyManager from './pty-manager';
 import * as headlessManager from './headless-manager';
@@ -60,7 +61,7 @@ export function setShutdownBegin(hook: () => void): void {
   beginHook = hook;
 }
 
-function task(step: ShutdownTask['step'], label: string, run: () => Promise<void>, timeoutMs: number): ShutdownTask {
+function task(step: ShutdownTask['step'], label: string, run: ShutdownTask['run'], timeoutMs: number): ShutdownTask {
   return { step, label, run, timeoutMs };
 }
 
@@ -92,9 +93,16 @@ const coordinator: ShutdownCoordinator = createShutdownCoordinator({
       task('agent_config_flush', 'flush agent configs', flushAllAgentConfigs, PERSIST_TIMEOUT_MS),
       task('group_project_flush', 'flush group projects', () => groupProjectHost.flushRegistry(), PERSIST_TIMEOUT_MS),
       task('bulletin_flush', 'flush bulletin boards', () => groupProjectHost.flushBoards(), PERSIST_TIMEOUT_MS),
+      task('pending_writes', 'flush pending store writes', async (budgetMs = PERSIST_TIMEOUT_MS) => {
+        const { timedOut } = await flushRegisteredPersistBarriers(budgetMs);
+        if (timedOut.length > 0) {
+          appLog('core:shutdown', 'warn', 'Timed out waiting for pending store writes', { meta: { timedOut } });
+          throw new ShutdownTimeoutError('flush pending store writes', budgetMs);
+        }
+      }, PERSIST_TIMEOUT_MS),
     ],
     restore: [
-      task('config_restore', 'restore agent configs', restoreAll, RESTORE_TIMEOUT_MS),
+      task('config_restore', 'restore agent configs', () => restoreAll(), RESTORE_TIMEOUT_MS),
     ],
   }),
   telemetry: { started: () => shutdownStarted(), step: shutdownStep, completed: () => shutdownCompleted() },

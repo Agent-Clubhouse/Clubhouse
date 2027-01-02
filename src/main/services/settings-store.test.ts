@@ -43,6 +43,7 @@ vi.mock('fs', async (importOriginal) => {
 });
 
 import { _setRenameSleepForTesting } from '../util/atomic-file';
+import { flushRegisteredPersistBarriers, listRegisteredPersistBarriers } from './persist-barrier';
 import { withRemoteManagementAuthority } from './remote-management-authority';
 import {
   backupUnreadableFile,
@@ -1085,6 +1086,81 @@ describe('createSettingsStore', () => {
       await plainStore.updateStoredText!((raw) => raw.replace('"p"', '"q"'));
       expect(plainStore.peekLoaded?.()).toBeUndefined();
       expect(plainStore.get().name).toBe('q');
+    });
+  });
+
+  describe('shutdown persist barrier registration (#4461)', () => {
+    it('registers every store created by createSettingsStore and unregisters cleanly on test reset', async () => {
+      const storeA = createSettingsStore<TestSettings>('barrier-a.json', DEFAULTS);
+      const storeB = createSettingsStore<TestSettings>('barrier-b.json', DEFAULTS);
+
+      expect(listRegisteredPersistBarriers()).toContain('barrier-a.json');
+      expect(listRegisteredPersistBarriers()).toContain('barrier-b.json');
+
+      resetAllSettingsStoresForTests();
+      expect(listRegisteredPersistBarriers()).not.toContain('barrier-a.json');
+      expect(listRegisteredPersistBarriers()).not.toContain('barrier-b.json');
+
+      // Re-using a module-level singleton store after reset re-registers its barrier on write,
+      // and the next reset cleans it up again.
+      await storeA.save({ ...DEFAULTS, count: 1 });
+      expect(listRegisteredPersistBarriers()).toContain('barrier-a.json');
+      expect(listRegisteredPersistBarriers()).not.toContain('barrier-b.json');
+      expect(storeB.hasLoaded?.()).toBe(false);
+
+      resetAllSettingsStoresForTests();
+      expect(listRegisteredPersistBarriers()).not.toContain('barrier-a.json');
+    });
+
+    it('awaits in-flight saves including chained saves started while settling', async () => {
+      const store = createSettingsStore<TestSettings>('barrier-chain.json', DEFAULTS);
+      let releaseFirst!: () => void;
+      let firstEntered!: () => void;
+      const firstRenameStarted = new Promise<void>((r) => { firstEntered = r; });
+      const firstRenameGate = new Promise<void>((r) => { releaseFirst = r; });
+
+      let releaseSecond!: () => void;
+      let secondEntered!: () => void;
+      const secondRenameStarted = new Promise<void>((r) => { secondEntered = r; });
+      const secondRenameGate = new Promise<void>((r) => { releaseSecond = r; });
+
+      const realRename = vi.mocked(fs.promises.rename).getMockImplementation()!;
+      let call = 0;
+      vi.mocked(fs.promises.rename).mockImplementation(async (from, to) => {
+        if (String(to).endsWith('barrier-chain.json')) {
+          call++;
+          if (call === 1) {
+            firstEntered();
+            await firstRenameGate;
+          } else if (call === 2) {
+            secondEntered();
+            await secondRenameGate;
+          }
+        }
+        return realRename(from, to);
+      });
+
+      const firstSave = store.save({ ...DEFAULTS, name: 'first', count: 1 });
+      await firstRenameStarted;
+
+      let flushed = false;
+      const flushing = flushRegisteredPersistBarriers(5_000).then((res) => {
+        flushed = true;
+        return res;
+      });
+      await Promise.resolve();
+      expect(flushed).toBe(false);
+
+      // Chain a second save while flushRegisteredPersistBarriers is awaiting the first.
+      const secondSave = store.save({ ...DEFAULTS, name: 'second', count: 2 });
+      releaseFirst();
+      await secondRenameStarted;
+      expect(flushed).toBe(false);
+
+      releaseSecond();
+      await expect(flushing).resolves.toEqual({ timedOut: [] });
+      await Promise.all([firstSave, secondSave]);
+      expect(JSON.parse(fs.readFileSync(path.join(userDataDir, 'barrier-chain.json'), 'utf-8')).name).toBe('second');
     });
   });
 });
