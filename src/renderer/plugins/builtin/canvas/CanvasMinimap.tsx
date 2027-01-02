@@ -165,7 +165,7 @@ const ViewBoxes = React.memo(function ViewBoxes({
   });
 });
 
-export function CanvasMinimap({
+export const CanvasMinimap = React.memo(function CanvasMinimap({
   views,
   viewport,
   containerSize,
@@ -229,10 +229,22 @@ export function CanvasMinimap({
     scheduleHide(MINIMAP_INTERACTION_HIDE_DELAY);
   }, [autoHide, scheduleHide]);
 
-  const worldBounds = useMemo(
-    () => computeMinimapBounds(views, viewport, containerSize),
-    [views, viewport, containerSize],
-  );
+  const prevWorldBoundsRef = useRef<MinimapBounds | null>(null);
+  const worldBounds = useMemo(() => {
+    const next = computeMinimapBounds(views, viewport, containerSize);
+    const prev = prevWorldBoundsRef.current;
+    if (prev && prev.x === next.x && prev.y === next.y && prev.width === next.width && prev.height === next.height) {
+      return prev;
+    }
+    prevWorldBoundsRef.current = next;
+    return next;
+  }, [views, viewport, containerSize]);
+  const worldBoundsRef = useRef(worldBounds);
+  worldBoundsRef.current = worldBounds;
+  const zoomRef = useRef(viewport.zoom);
+  zoomRef.current = viewport.zoom;
+  const onViewportChangeRef = useRef(onViewportChange);
+  onViewportChangeRef.current = onViewportChange;
 
   // Viewport rect on the minimap
   const vpCanvasRect = viewportToCanvasRect(viewport, containerSize);
@@ -275,19 +287,19 @@ export function CanvasMinimap({
       if (!el) return;
 
       // Convert pixel delta on minimap to canvas-space delta
-      const { scale } = fitToMinimap(worldBounds, minimapSize);
+      const { scale } = fitToMinimap(worldBoundsRef.current, minimapSize);
 
       // Dragging the viewport box right means the viewport moves right in
       // canvas-space, which means panX decreases.
-      onViewportChange({
+      onViewportChangeRef.current({
         panX: start.panX - (e.clientX - start.mx) / scale,
         panY: start.panY - (e.clientY - start.my) / scale,
-        zoom: viewport.zoom,
+        zoom: zoomRef.current,
       });
     };
     const handleMouseUp = () => setDragging(false);
     return trackWindowDrag(handleMouseMove, handleMouseUp);
-  }, [dragging, worldBounds, viewport.zoom, onViewportChange]);
+  }, [dragging]);
 
   // Don't show minimap if no views and container is empty
   if (views.length === 0 && containerSize.width === 0) return null;
@@ -386,4 +398,4 @@ export function CanvasMinimap({
       </label>}
     </div>
   );
-}
+});

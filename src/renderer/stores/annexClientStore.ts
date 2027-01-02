@@ -32,7 +32,30 @@ export { onRemoteBoardChanged, onRemoteChatEvent, onRemoteImportsChanged, onSate
 export { REMOTE_SIZE_REFUSED_MESSAGE, _resetSizeRefusalsForTests } from './remoteSizeRefusals';
 
 // Retained across reconnects and listener reinstallations, never hydrated from snapshots.
+const MAX_SEEN_GRANT_ATTENTION = 500;
 const seenGrantAttention = new Set<string>();
+
+function rememberGrantAttention(key: string): boolean {
+  if (seenGrantAttention.has(key)) return false;
+  if (seenGrantAttention.size >= MAX_SEEN_GRANT_ATTENTION) {
+    seenGrantAttention.delete(seenGrantAttention.keys().next().value!);
+  }
+  seenGrantAttention.add(key);
+  return true;
+}
+
+function findSatelliteAgent<T extends { id: string }>(
+  agentsByProject: Record<string, readonly T[]> | undefined,
+  match: (agent: T) => boolean,
+): T | undefined {
+  if (!agentsByProject) return undefined;
+  for (const list of Object.values(agentsByProject)) {
+    for (const agent of list) {
+      if (match(agent)) return agent;
+    }
+  }
+  return undefined;
+}
 
 // Invalidates local reads when any newer IPC update (including an incremental event)
 // arrives. A second read also supersedes the first, regardless of completion order.
@@ -289,7 +312,7 @@ export function initAnnexClientListener(): () => void {
       const satellite = useAnnexClientStore.getState().satellites.find((sat) => sat.id === satelliteId && sat.state === 'connected');
       if (!satellite) return;
       const rawId = typeof p.args[0] === 'string' ? p.args[0] : undefined;
-      const agent = rawId ? Object.values(satellite.snapshot?.agents ?? {}).flat().find((a) => a.id === rawId)
+      const agent = rawId ? findSatelliteAgent(satellite.snapshot?.agents, (a) => a.id === rawId)
         ?? (satellite.snapshot?.dispatcher?.agent?.id === rawId ? satellite.snapshot.dispatcher.agent : undefined) : undefined;
       const name = `${agent?.name ?? rawId ?? 'Action'} @ ${satellite.alias}`;
       const id = rawId ? namespacedAgentId(satelliteId, rawId) : undefined;
@@ -299,8 +322,7 @@ export function initAnnexClientListener(): () => void {
         if (typeof attention?.message !== 'string') return;
         if (typeof attention.requestId === 'string') {
           const key = JSON.stringify([satelliteId, attention.requestId]);
-          if (seenGrantAttention.has(key)) return;
-          seenGrantAttention.add(key);
+          if (!rememberGrantAttention(key)) return;
         }
         useNotificationStore.getState().checkAndNotify(name, 'attention', undefined, id, project, {
           message: attention.message,
@@ -319,7 +341,7 @@ export function initAnnexClientListener(): () => void {
         usePendingPermissionStore.getState().addPending(permission);
         if (fresh) {
           const satellite = useAnnexClientStore.getState().satellites.find((sat) => sat.id === satelliteId);
-          const agent = Object.values(satellite?.snapshot?.agents ?? {}).flat().find((a) => namespacedAgentId(satelliteId, a.id) === permission.agentId);
+          const agent = findSatelliteAgent(satellite?.snapshot?.agents, (a) => namespacedAgentId(satelliteId, a.id) === permission.agentId);
           useNotificationStore.getState().checkAndNotify(`${agent?.name ?? 'Agent'} @ ${satellite?.alias ?? satelliteId}`,
             'permission_request', permission.toolName, permission.agentId,
             agent?.projectId ? namespacedProjectId(satelliteId, agent.projectId) : undefined);
@@ -348,7 +370,7 @@ export function initAnnexClientListener(): () => void {
         if (event && ['stop', 'tool_error', 'permission_request'].includes(event.kind ?? '')) {
           const satellite = useAnnexClientStore.getState().satellites.find((sat) => sat.id === satelliteId);
           if (satellite?.state === 'connected') {
-            const agent = Object.values(satellite.snapshot?.agents ?? {}).flat().find((a) => a.id === p.agentId);
+            const agent = findSatelliteAgent(satellite.snapshot?.agents, (a) => a.id === p.agentId);
             useNotificationStore.getState().checkAndNotify(`${agent?.name ?? p.agentId} @ ${satellite.alias}`,
               event.kind!, event.toolName, namespacedAgentId(satelliteId, p.agentId),
               agent?.projectId ? namespacedProjectId(satelliteId, agent.projectId) : undefined);
