@@ -499,4 +499,49 @@ describe('wire and replay budgets', () => {
     expect(frames()).toEqual([{ type: 'pty:data', payload: { agentId: 'a', data: 'live', outputSeq: 2 }, seq: 3 }]);
     expect(recordBroadcast).toHaveBeenCalledTimes(1);
   });
+
+  it('pauses pty:data for a socket over PTY_SEND_BUFFER_MAX_BYTES until drained and re-synced with a snapshot (#4481)', () => {
+    const slow = connect('slow');
+    const fast = connect('fast');
+    const slowSock = slow.ws as unknown as { bufferedAmount: number };
+    const fastSock = fast.ws as unknown as { bufferedAmount: number };
+    slowSock.bufferedAmount = 0;
+    fastSock.bufferedAmount = 0;
+
+    // Establish initial snapshot cursor on both sockets.
+    live.sendWithCursor(slow.ws, '{"type":"snapshot","seq":0}', 0, 1);
+    live.sendWithCursor(fast.ws, '{"type":"snapshot","seq":0}', 0, 1);
+    slow.send.mockClear();
+    fast.send.mockClear();
+
+    // Slow socket exceeds backpressure limit: pty:data is skipped for slow only, state frames still go through.
+    slowSock.bufferedAmount = live.PTY_SEND_BUFFER_MAX_BYTES;
+    live.broadcastAndBuffer('pty:data', { agentId: 'a', data: 'burst-1', outputSeq: 1 });
+    expect(live.ptyBackpressuredSockets.has(slow.ws)).toBe(true);
+    expect(live.ptyBackpressuredSockets.has(fast.ws)).toBe(false);
+    expect(slow.frames()).toEqual([]);
+    expect(fast.frames()).toEqual([{ type: 'pty:data', payload: { agentId: 'a', data: 'burst-1', outputSeq: 1 }, seq: 1 }]);
+    // Delivered cursor on slow socket stays at 0 (does not advance past skipped pty:data).
+    expect(live.wsDeliveredSeq.get(slow.ws)).toBe(0);
+
+    // State frames still reach the slow socket, and pty:data remains paused even after draining until re-synced.
+    slowSock.bufferedAmount = 0;
+    live.broadcastAndBuffer('permission:request', { id: 'p1', toolName: 'Bash' });
+    live.broadcastAndBuffer('pty:data', { agentId: 'a', data: 'burst-2', outputSeq: 2 });
+    expect(slow.frames()).toEqual([{ type: 'permission:request', payload: { id: 'p1', toolName: 'Bash' }, seq: 2 }]);
+    expect(fast.frames().map(f => f.type)).toEqual(['pty:data', 'permission:request', 'pty:data']);
+
+    // A snapshot while still over the limit does not unpause backpressure.
+    slowSock.bufferedAmount = live.PTY_SEND_BUFFER_MAX_BYTES + 1;
+    live.sendWithCursor(slow.ws, '{"type":"snapshot","seq":3}', 3, 2);
+    expect(live.ptyBackpressuredSockets.has(slow.ws)).toBe(true);
+
+    // Once drained AND re-synced with a fresh snapshot, pty:data resumes.
+    slowSock.bufferedAmount = 0;
+    live.sendWithCursor(slow.ws, '{"type":"snapshot","seq":3}', 3, 3);
+    expect(live.ptyBackpressuredSockets.has(slow.ws)).toBe(false);
+    slow.send.mockClear();
+    live.broadcastAndBuffer('pty:data', { agentId: 'a', data: 'resumed', outputSeq: 3 });
+    expect(slow.frames()).toEqual([{ type: 'pty:data', payload: { agentId: 'a', data: 'resumed', outputSeq: 3 }, seq: 4 }]);
+  });
 });
