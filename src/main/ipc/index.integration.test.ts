@@ -16,9 +16,11 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 // ── Electron mock ──────────────────────────────────────────────────────
 // Captures handlers registered via ipcMain.handle / ipcMain.on / ipcMain.once
 // so we can invoke them directly and check guard coverage in tests.
-const handleHandlers = new Map<string, (...args: any[]) => any>();
-const onHandlers = new Map<string, (...args: any[]) => any>();
-const onceHandlers = new Map<string, (...args: unknown[]) => unknown>();
+type MockIpcHandler = (...args: unknown[]) => unknown;
+
+const handleHandlers = new Map<string, MockIpcHandler>();
+const onHandlers = new Map<string, MockIpcHandler>();
+const onceHandlers = new Map<string, MockIpcHandler>();
 const preloadInvoked = new Set<string>();
 const preloadSent = new Set<string>();
 // Every registration ever made in this file, never cleared: some handler
@@ -27,9 +29,9 @@ const preloadSent = new Set<string>();
 const everHandled = new Set<string>();
 const everOn = new Set<string>();
 const everOnce = new Set<string>();
-const everHandledHandlers = new Map<string, (...args: any[]) => any>();
-const everOnHandlers = new Map<string, (...args: any[]) => any>();
-const everOnceHandlers = new Map<string, (...args: unknown[]) => unknown>();
+const everHandledHandlers = new Map<string, MockIpcHandler>();
+const everOnHandlers = new Map<string, MockIpcHandler>();
+const everOnceHandlers = new Map<string, MockIpcHandler>();
 
 vi.mock('electron', () => ({
   app: {
@@ -47,18 +49,18 @@ vi.mock('electron', () => ({
     showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] as string[] })),
   },
   ipcMain: {
-    handle: vi.fn((channel: string, handler: any) => {
+    handle: vi.fn((channel: string, handler: MockIpcHandler) => {
       handleHandlers.set(channel, handler);
       everHandled.add(channel);
       everHandledHandlers.set(channel, handler);
     }),
-    on: vi.fn(((channel: string, handler: any) => {
+    on: vi.fn((channel: string, handler: MockIpcHandler) => {
       onHandlers.set(channel, handler);
       everOn.add(channel);
       everOnHandlers.set(channel, handler);
-    }) as any),
+    }),
     removeHandler: vi.fn((channel: string) => { handleHandlers.delete(channel); }),
-    once: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
+    once: vi.fn((channel: string, handler: MockIpcHandler) => {
       onceHandlers.set(channel, handler);
       everOnce.add(channel);
       everOnceHandlers.set(channel, handler);
@@ -137,7 +139,9 @@ vi.mock('../services/notification-service', () => ({
 
 vi.mock('../services/theme-service', () => ({
   getSettings: vi.fn(() => ({ themeId: 'catppuccin-mocha' })),
-  saveSettings: vi.fn(),
+  saveSettings: vi.fn(async () => {}),
+  changeSelection: vi.fn(async () => {}),
+  rememberThemeType: vi.fn(async () => {}),
 }));
 
 vi.mock('../services/orchestrator-settings', () => ({
@@ -166,7 +170,7 @@ vi.mock('../services/auto-update-service', () => ({
   getStatus: vi.fn(() => ({ state: 'idle' })),
   onStatusChanged: () => () => {},
   getSelfUpdateUnsupportedReason: () => 'This is a development build.',
-  getReadyUpdateProblem: () => null,
+  getReadyUpdateProblem: (): string | null => null,
   applyUpdate: vi.fn(async () => {}),
   getPendingReleaseNotes: vi.fn(() => null),
   clearPendingReleaseNotes: vi.fn(),
@@ -179,8 +183,8 @@ vi.mock('../services/sound-service', () => ({
 }));
 
 vi.mock('../services/session-settings', () => ({
-  getSettings: vi.fn(() => ({ maxSessions: 10 })),
-  saveSettings: vi.fn(),
+  getSettings: vi.fn(() => ({ promptForName: false })),
+  updateSettings: vi.fn(async () => ({ promptForName: false })),
 }));
 
 vi.mock('../services/log-service', () => ({
@@ -203,6 +207,7 @@ vi.mock('../services/annex-server', () => ({
   start: vi.fn(async () => {}),
   stop: vi.fn(),
   getStatus: vi.fn(() => ({ running: false })),
+  regeneratePin: vi.fn(),
   // The ports Annex is bound to now, as the real server reports them (#3608).
   liveListenerPorts: vi.fn(() => ({ mainPort: 7443, pairingPort: 7444 })),
 }));
@@ -230,7 +235,7 @@ vi.mock('../services/agent-config', () => ({
   getDurableConfig: vi.fn(() => ({})),
   onDurableCreationEvent: vi.fn(() => () => {}),
   listDurable: vi.fn(async () => []),
-  onAgentConfigChanged: vi.fn(() => () => undefined),
+  onAgentConfigChanged: vi.fn(() => (): void => {}),
   renameDurable: vi.fn(), updateDurable: vi.fn(), readAgentIconData: vi.fn(), removeAgentIcon: vi.fn(), getWorktreeStatus: vi.fn(), getDisposeChecks: vi.fn(), getBackupInfo: vi.fn(),
 }));
 
@@ -262,19 +267,19 @@ vi.mock('../services/pty-manager', () => ({
 
 // ── Service mocks (file-handlers deps) ─────────────────────────────────
 vi.mock('../services/file-service', () => ({
-  readTree: vi.fn(() => []),
-  readFile: vi.fn(() => ''),
-  readBinary: vi.fn(() => null),
-  writeFile: vi.fn(),
-  mkdir: vi.fn(),
-  deleteItem: vi.fn(),
-  rename: vi.fn(),
-  copy: vi.fn(),
-  stat: vi.fn(() => null),
+  readTree: vi.fn(async () => []),
+  readFile: vi.fn(async () => ''),
+  readBinary: vi.fn(async () => ''),
+  writeFile: vi.fn(async () => {}),
+  mkdir: vi.fn(async () => {}),
+  deleteFile: vi.fn(async () => {}),
+  rename: vi.fn(async () => {}),
+  copy: vi.fn(async () => {}),
+  stat: vi.fn(async () => ({ size: 0, isDirectory: false, isFile: true, modifiedAt: 0 })),
 }));
 
 vi.mock('../services/search-service', () => ({
-  search: vi.fn(() => []),
+  searchFiles: vi.fn(async () => ({ results: [], totalMatches: 0, truncated: false })),
 }));
 
 vi.mock('../services/file-watch-service', () => ({
@@ -286,19 +291,33 @@ vi.mock('../services/file-watch-service', () => ({
 // ── Service mocks (git-handlers deps) ──────────────────────────────────
 vi.mock('../services/git-service', () => ({
   getOriginUrl: vi.fn(async () => null),
-  info: vi.fn(() => ({})),
-  stage: vi.fn(),
-  unstage: vi.fn(),
-  stageAll: vi.fn(),
-  discard: vi.fn(),
-  commit: vi.fn(),
-  diff: vi.fn(() => ''),
-  discardFile: vi.fn(), pushUpstream: vi.fn(), isInsideGitRepo: vi.fn(),
+  getGitInfo: vi.fn(async () => ({
+    branch: 'main',
+    branches: ['main'],
+    status: [],
+    hasGit: true,
+    ahead: 0,
+    behind: 0,
+    remote: '',
+    log: [],
+  })),
+  stage: vi.fn(async () => {}),
+  unstage: vi.fn(async () => {}),
+  stageAll: vi.fn(async () => {}),
+  discardFile: vi.fn(async () => {}),
+  commit: vi.fn(async () => {}),
+  getFileDiff: vi.fn(async () => ({ original: '', modified: '' })),
+  pushUpstream: vi.fn(async () => ({ ok: true })),
+  isInsideGitRepo: vi.fn(async () => true),
 }));
 
 // ── Service mocks (agent-handlers deps) ────────────────────────────────
 vi.mock('../services/headless-manager', () => ({
-  isHeadlessAgent: vi.fn(() => false),
+  isHeadless: vi.fn(() => false),
+  readTranscript: vi.fn(async () => null),
+  getTranscriptInfo: vi.fn(async () => null),
+  readTranscriptPage: vi.fn(async () => null),
+  readTranscriptFrom: vi.fn(async () => null),
 }));
 
 vi.mock('../orchestrators/shared', () => ({
@@ -314,44 +333,44 @@ vi.mock('../services/session-reader', () => ({
 
 // ── Service mocks (agent-settings-handlers deps) ───────────────────────
 vi.mock('../services/agent-settings-service', () => ({
-  readSettings: vi.fn(() => ({})),
-  writeSettings: vi.fn(),
-  readProjectAgentDefaults: vi.fn(() => ({})),
-  writeProjectAgentDefaults: vi.fn(),
-  getConventions: vi.fn(() => ({})),
-  writeSourceSkillContent: vi.fn(),
-  deleteSourceSkill: vi.fn(),
-  writeSourceAgentTemplateContent: vi.fn(),
-  deleteSourceAgentTemplate: vi.fn(),
+  readMcpConfig: vi.fn(async () => []),
+  readProjectAgentDefaults: vi.fn(async () => ({})),
+  writeProjectAgentDefaults: vi.fn(async () => {}),
+  updateProjectAgentDefaults: vi.fn(async () => ({})),
+  writeSourceSkillContent: vi.fn(async () => {}),
+  deleteSourceSkill: vi.fn(async () => {}),
+  writeSourceAgentTemplateContent: vi.fn(async () => {}),
+  deleteSourceAgentTemplate: vi.fn(async () => {}),
 }));
 
 // ── Service mocks (plugin-handlers deps) ───────────────────────────────
 vi.mock('../services/plugin-storage', () => ({
-  read: vi.fn(() => null),
-  write: vi.fn(),
-  deleteKey: vi.fn(),
-  list: vi.fn(() => []),
-  readFile: vi.fn(() => null),
-  writeFile: vi.fn(),
-  deleteFile: vi.fn(),
-  fileExists: vi.fn(() => false),
-  listDir: vi.fn(() => []),
-  mkdir: vi.fn(),
-  readStartupMarker: vi.fn(() => null),
-  writeStartupMarker: vi.fn(),
-  clearStartupMarker: vi.fn(),
+  readKey: vi.fn(async () => null),
+  writeKey: vi.fn(async () => {}),
+  deleteKey: vi.fn(async () => {}),
+  listKeys: vi.fn(async () => []),
+  mkdirPlugin: vi.fn(async () => {}),
 }));
 
 vi.mock('../services/plugin-discovery', () => ({
-  discoverCommunityPlugins: vi.fn(() => []),
-  uninstallPlugin: vi.fn(),
-  cleanupProjectInjections: vi.fn(),
-  listProjectInjections: vi.fn(() => []),
-  listOrphanedPluginIds: vi.fn(() => []),
+  discoverCommunityPlugins: vi.fn(async () => []),
+  uninstallPlugin: vi.fn(async () => {}),
+  cleanupProjectPluginInjections: vi.fn(async () => {}),
+  listProjectPluginInjections: vi.fn(async () => ({
+    skills: [],
+    agentTemplates: [],
+    hasInstructions: false,
+    permissionAllowCount: 0,
+    permissionDenyCount: 0,
+    mcpServerNames: [],
+  })),
+  listOrphanedPluginIds: vi.fn(async () => []),
 }));
 
 vi.mock('../services/safe-mode', () => ({
   isSafeModeActive: vi.fn(() => false),
+  writeMarker: vi.fn(),
+  clearMarker: vi.fn(),
 }));
 
 // ── Service mocks (annex-handlers deps) ────────────────────────────────
@@ -359,9 +378,16 @@ vi.mock('../services/annex-settings', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../services/annex-settings')>();
   return {
     ...actual,
-    getSettings: vi.fn(() => ({ enabled: false, pin: '1234' })),
-    saveSettings: vi.fn(),
-    regeneratePin: vi.fn(() => '5678'),
+    getSettings: vi.fn(() => ({
+      enableServer: false,
+      enableClient: false,
+      deviceName: 'Test',
+      alias: 'Test',
+      icon: 'computer',
+      color: 'indigo',
+      autoReconnect: true,
+    })),
+    saveSettings: vi.fn(async () => {}),
     networkEnabled: vi.fn(() => false),
   };
 });
@@ -373,20 +399,18 @@ vi.mock('../services/marketplace-service', () => ({
 }));
 
 vi.mock('../services/plugin-update-service', () => ({
-  checkForUpdates: vi.fn(async () => []),
-  updatePlugin: vi.fn(async () => ({})),
+  checkForPluginUpdates: vi.fn(async () => ({ updates: [], checkedAt: '2026-01-01T00:00:00.000Z' })),
+  updatePlugin: vi.fn(async () => ({ success: true })),
 }));
 
 vi.mock('../services/custom-marketplace-service', () => ({
-  list: vi.fn(() => []),
-  add: vi.fn(),
-  remove: vi.fn(),
-  toggle: vi.fn(),
-  addCustomMarketplace: vi.fn(), removeCustomMarketplace: vi.fn(), toggleCustomMarketplace: vi.fn(),
+  listCustomMarketplaces: vi.fn(async () => []),
+  addCustomMarketplace: vi.fn(async () => ({ id: 'custom-1', name: 'Custom', url: 'https://example.com/registry.json', enabled: true })),
+  removeCustomMarketplace: vi.fn(async () => {}),
+  toggleCustomMarketplace: vi.fn(async () => ({ id: 'custom-1', name: 'Custom', url: 'https://example.com/registry.json', enabled: false })),
 }));
 
-// ── Window-handlers: mock the theme helpers it imports ──────────────────
-vi.mock('../services/theme-service');
+// ── Window-handlers: title bar colors ──────────────────────────────────
 vi.mock('../title-bar-colors', () => ({
   getThemeColorsForTitleBar: vi.fn(() => ({ bg: '#000', mantle: '#111', text: '#fff' })),
 }));
@@ -449,7 +473,17 @@ import * as annexServer from '../services/annex-server';
 import * as annexClient from '../services/annex-client';
 import * as notificationService from '../services/notification-service';
 import * as projectStore from '../services/project-store';
-import { getAllowedCommands } from '../services/plugin-manifest-registry';
+import * as fileService from '../services/file-service';
+import * as searchService from '../services/search-service';
+import * as gitService from '../services/git-service';
+import * as headlessManager from '../services/headless-manager';
+import * as agentSettingsService from '../services/agent-settings-service';
+import * as pluginStorage from '../services/plugin-storage';
+import * as pluginDiscovery from '../services/plugin-discovery';
+import * as safeMode from '../services/safe-mode';
+import * as pluginUpdateService from '../services/plugin-update-service';
+import * as customMarketplaceService from '../services/custom-marketplace-service';
+import { getAllowedCommands, getManifest } from '../services/plugin-manifest-registry';
 import { setMcpBridgeStarter } from '../services/mcp-bridge-starter';
 import { ensureMcpBridgeStarted } from './mcp-binding-handlers';
 import * as bridgeServer from '../services/clubhouse-mcp/bridge-server';
@@ -546,7 +580,15 @@ describe('registerAllHandlers — integration', () => {
       expect(startClientSpy.mock.invocationCallOrder[0]).toBeGreaterThan(lastHandleOrder);
     } finally {
       startClientSpy.mockRestore();
-      vi.mocked(annexSettings.getSettings).mockReturnValue({ enabled: false, pin: '1234' } as never);
+      vi.mocked(annexSettings.getSettings).mockReturnValue({
+        enableServer: false,
+        enableClient: false,
+        deviceName: 'Test',
+        alias: 'Test',
+        icon: 'computer',
+        color: 'indigo',
+        autoReconnect: true,
+      });
     }
   });
 
@@ -619,11 +661,11 @@ describe('registerAllHandlers — integration', () => {
 
   it('PROCESS.EXEC rejects commands with path separators', async () => {
     const handler = handleHandlers.get(IPC.PROCESS.EXEC)!;
-    const result = await handler(createMockHostEvent(), {
+    const result = (await handler(createMockHostEvent(), {
       pluginId: 'test-plugin',
       command: '/usr/bin/ls',
       args: [],
-    });
+    })) as { stdout: string; stderr: string; exitCode: number };
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain('Invalid command');
   });
@@ -631,11 +673,11 @@ describe('registerAllHandlers — integration', () => {
   it('PROCESS.EXEC rejects commands not in the server-side manifest', async () => {
     vi.mocked(getAllowedCommands).mockReturnValue(['git']);
     const handler = handleHandlers.get(IPC.PROCESS.EXEC)!;
-    const result = await handler(createMockHostEvent(), {
+    const result = (await handler(createMockHostEvent(), {
       pluginId: 'test-plugin',
       command: 'rm',
       args: ['-rf', '/'],
-    });
+    })) as { stdout: string; stderr: string; exitCode: number };
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain('not allowed');
   });
@@ -643,10 +685,10 @@ describe('registerAllHandlers — integration', () => {
   it('PROCESS.EXEC executes allowed commands and returns output', async () => {
     vi.mocked(getAllowedCommands).mockReturnValue(['node']);
     vi.mocked(execFile).mockImplementation(
-      (_cmd: any, _args: any, _opts: any, callback: any) => {
+      ((_cmd: unknown, _args: unknown, _opts: unknown, callback: (err: Error | null, stdout: string, stderr: string) => void) => {
         callback(null, 'v20.0.0', '');
-        return {} as any;
-      },
+        return {} as ReturnType<typeof execFile>;
+      }) as typeof execFile,
     );
 
     const handler = handleHandlers.get(IPC.PROCESS.EXEC)!;
@@ -665,6 +707,195 @@ describe('registerAllHandlers — integration', () => {
     const handler = handleHandlers.get(IPC.LOG.GET_LOG_PATH)!;
     const result = await handler(createMockHostEvent());
     expect(result).toMatch(/[\\/]\.clubhouse[\\/]logs$/);
+  });
+
+  // ── Real handler-invocation checks for mocked service families (#4532) ──
+
+  it('FILE.READ and FILE.DELETE dispatch to real file-service exports', async () => {
+    vi.mocked(fileService.readFile).mockResolvedValueOnce('hello world');
+    const readHandler = handleHandlers.get(IPC.FILE.READ)!;
+    const content = await readHandler(createMockHostEvent(), '/projects/a/readme.md');
+    expect(fileService.readFile).toHaveBeenCalledWith('/projects/a/readme.md');
+    expect(content).toBe('hello world');
+
+    const deleteHandler = handleHandlers.get(IPC.FILE.DELETE)!;
+    await deleteHandler(createMockHostEvent(), '/projects/a/old.txt');
+    expect(fileService.deleteFile).toHaveBeenCalledWith('/projects/a/old.txt');
+  });
+
+  it('FILE.SEARCH dispatches to searchService.searchFiles', async () => {
+    vi.mocked(searchService.searchFiles).mockResolvedValueOnce({
+      results: [{ filePath: '/projects/a/a.ts', matches: [{ line: 1, column: 1, length: 6, lineContent: 'needle' }] }],
+      totalMatches: 1,
+      truncated: false,
+    });
+    const handler = handleHandlers.get(IPC.FILE.SEARCH)!;
+    const result = (await handler(createMockHostEvent(), '/projects/a', 'needle', { caseSensitive: true })) as { totalMatches: number };
+    expect(searchService.searchFiles).toHaveBeenCalledWith(
+      '/projects/a',
+      'needle',
+      { caseSensitive: true },
+      expect.any(Function),
+    );
+    expect(result.totalMatches).toBe(1);
+  });
+
+  it('GIT.INFO, GIT.DIFF, and GIT.DISCARD dispatch to real git-service exports', async () => {
+    const infoHandler = handleHandlers.get(IPC.GIT.INFO)!;
+    const info = (await infoHandler(createMockHostEvent(), '/projects/a')) as { branch: string };
+    expect(gitService.getGitInfo).toHaveBeenCalledWith('/projects/a', undefined, true);
+    expect(info.branch).toBe('main');
+
+    const diffHandler = handleHandlers.get(IPC.GIT.DIFF)!;
+    const diff = await diffHandler(createMockHostEvent(), '/projects/a', 'src/app.ts', false);
+    expect(gitService.getFileDiff).toHaveBeenCalledWith('/projects/a', 'src/app.ts', false, undefined);
+    expect(diff).toEqual({ original: '', modified: '' });
+
+    const discardHandler = handleHandlers.get(IPC.GIT.DISCARD)!;
+    await discardHandler(createMockHostEvent(), '/projects/a', 'src/app.ts', false);
+    expect(gitService.discardFile).toHaveBeenCalledWith('/projects/a', 'src/app.ts', false);
+  });
+
+  it('AGENT transcript handlers dispatch to real headless-manager exports', async () => {
+    vi.mocked(headlessManager.readTranscript).mockResolvedValueOnce('[{"type":"text"}]');
+    vi.mocked(headlessManager.getTranscriptInfo).mockResolvedValueOnce({ totalEvents: 1, fileSizeBytes: 17 });
+    vi.mocked(headlessManager.readTranscriptPage).mockResolvedValueOnce({ events: [], totalEvents: 1 });
+    vi.mocked(headlessManager.readTranscriptFrom).mockResolvedValueOnce({ events: [], cursor: 1, done: true } as never);
+
+    expect(await handleHandlers.get(IPC.AGENT.READ_TRANSCRIPT)!(createMockHostEvent(), 'agent-1')).toBe('[{"type":"text"}]');
+    expect(headlessManager.readTranscript).toHaveBeenCalledWith('agent-1');
+
+    expect(await handleHandlers.get(IPC.AGENT.GET_TRANSCRIPT_INFO)!(createMockHostEvent(), 'agent-1')).toEqual({ totalEvents: 1, fileSizeBytes: 17 });
+    expect(headlessManager.getTranscriptInfo).toHaveBeenCalledWith('agent-1');
+
+    expect(await handleHandlers.get(IPC.AGENT.READ_TRANSCRIPT_PAGE)!(createMockHostEvent(), 'agent-1', 0, 20)).toEqual({ events: [], totalEvents: 1 });
+    expect(headlessManager.readTranscriptPage).toHaveBeenCalledWith('agent-1', 0, 20);
+
+    await handleHandlers.get(IPC.AGENT.READ_TRANSCRIPT_FROM)!(createMockHostEvent(), 'agent-1', 0);
+    expect(headlessManager.readTranscriptFrom).toHaveBeenCalledWith('agent-1', 0);
+  });
+
+  it('AGENT settings handlers dispatch to real agent-settings-service exports', async () => {
+    vi.mocked(agentSettingsService.readProjectAgentDefaults).mockResolvedValueOnce({ instructions: 'Be concise' });
+    vi.mocked(agentSettingsService.readMcpConfig).mockResolvedValueOnce([{ name: 'srv', command: 'node', scope: 'project' }]);
+
+    const defaults = await handleHandlers.get(IPC.AGENT.READ_PROJECT_AGENT_DEFAULTS)!(createMockHostEvent(), '/projects/a');
+    expect(agentSettingsService.readProjectAgentDefaults).toHaveBeenCalledWith('/projects/a');
+    expect(defaults).toEqual({ instructions: 'Be concise' });
+
+    const mcp = await handleHandlers.get(IPC.AGENT.READ_MCP_CONFIG)!(createMockHostEvent(), '/projects/a');
+    expect(agentSettingsService.readMcpConfig).toHaveBeenCalledWith('/projects/a', undefined);
+    expect(mcp).toEqual([{ name: 'srv', command: 'node', scope: 'project' }]);
+
+    await handleHandlers.get(IPC.AGENT.UPDATE_PLUGIN_AGENT_DEFAULTS)!(
+      createMockHostEvent(),
+      '/projects/a',
+      'my-plugin',
+      { instructions: 'plugin note' },
+    );
+    expect(agentSettingsService.updateProjectAgentDefaults).toHaveBeenCalledWith('/projects/a', expect.any(Function));
+
+    await handleHandlers.get(IPC.AGENT.WRITE_SOURCE_SKILL_CONTENT)!(createMockHostEvent(), '/projects/a', 'my-skill', '# skill');
+    expect(agentSettingsService.writeSourceSkillContent).toHaveBeenCalledWith('/projects/a', 'my-skill', '# skill');
+
+    await handleHandlers.get(IPC.AGENT.DELETE_SOURCE_SKILL)!(createMockHostEvent(), '/projects/a', 'my-skill');
+    expect(agentSettingsService.deleteSourceSkill).toHaveBeenCalledWith('/projects/a', 'my-skill');
+  });
+
+  it('PLUGIN storage and safe-mode handlers dispatch to real plugin-storage and safe-mode exports', async () => {
+    vi.mocked(getManifest).mockReturnValue({ id: 'my-plugin', permissions: ['storage', 'files'] } as never);
+    vi.mocked(pluginStorage.readKey).mockResolvedValueOnce({ saved: true });
+    vi.mocked(pluginStorage.listKeys).mockResolvedValueOnce(['k1']);
+
+    const readReq = { pluginId: 'my-plugin', scope: 'global', key: 'k1' };
+    expect(await handleHandlers.get(IPC.PLUGIN.STORAGE_READ)!(createMockHostEvent(), readReq)).toEqual({ saved: true });
+    expect(pluginStorage.readKey).toHaveBeenCalledWith(readReq);
+
+    const writeReq = { pluginId: 'my-plugin', scope: 'global', key: 'k1', value: { saved: true } };
+    await handleHandlers.get(IPC.PLUGIN.STORAGE_WRITE)!(createMockHostEvent(), writeReq);
+    expect(pluginStorage.writeKey).toHaveBeenCalledWith(writeReq);
+
+    const delReq = { pluginId: 'my-plugin', scope: 'global', key: 'k1' };
+    await handleHandlers.get(IPC.PLUGIN.STORAGE_DELETE)!(createMockHostEvent(), delReq);
+    expect(pluginStorage.deleteKey).toHaveBeenCalledWith(delReq);
+
+    const listReq = { pluginId: 'my-plugin', scope: 'global' };
+    expect(await handleHandlers.get(IPC.PLUGIN.STORAGE_LIST)!(createMockHostEvent(), listReq)).toEqual(['k1']);
+    expect(pluginStorage.listKeys).toHaveBeenCalledWith(listReq);
+
+    await handleHandlers.get(IPC.PLUGIN.MKDIR)!(createMockHostEvent(), 'my-plugin', 'global', 'sub');
+    expect(pluginStorage.mkdirPlugin).toHaveBeenCalledWith('my-plugin', 'global', 'sub', undefined);
+
+    await handleHandlers.get(IPC.PLUGIN.STARTUP_MARKER_WRITE)!(createMockHostEvent(), ['my-plugin']);
+    expect(safeMode.writeMarker).toHaveBeenCalledWith(['my-plugin']);
+
+    await handleHandlers.get(IPC.PLUGIN.STARTUP_MARKER_CLEAR)!(createMockHostEvent());
+    expect(safeMode.clearMarker).toHaveBeenCalled();
+  });
+
+  it('PLUGIN discovery handlers dispatch to real plugin-discovery exports', async () => {
+    const injections = {
+      skills: ['skill-a'],
+      agentTemplates: [] as string[],
+      hasInstructions: false,
+      permissionAllowCount: 0,
+      permissionDenyCount: 0,
+      mcpServerNames: [] as string[],
+    };
+    vi.mocked(pluginDiscovery.listProjectPluginInjections).mockResolvedValueOnce(injections);
+
+    await handleHandlers.get(IPC.PLUGIN.DISCOVER_COMMUNITY)!(createMockHostEvent());
+    expect(pluginDiscovery.discoverCommunityPlugins).toHaveBeenCalledWith({ failOnUnreadable: true });
+
+    expect(
+      await handleHandlers.get(IPC.PLUGIN.LIST_PROJECT_INJECTIONS)!(createMockHostEvent(), 'my-plugin', '/projects/a'),
+    ).toEqual(injections);
+    expect(pluginDiscovery.listProjectPluginInjections).toHaveBeenCalledWith('my-plugin', '/projects/a');
+
+    await handleHandlers.get(IPC.PLUGIN.CLEANUP_PROJECT_INJECTIONS)!(createMockHostEvent(), 'my-plugin', '/projects/a');
+    expect(pluginDiscovery.cleanupProjectPluginInjections).toHaveBeenCalledWith('my-plugin', '/projects/a');
+  });
+
+  it('ANNEX settings and pin handlers dispatch to real annex-settings and annex-server exports', async () => {
+    const current = (await handleHandlers.get(IPC.ANNEX.GET_SETTINGS)!(createMockHostEvent())) as { enableServer: boolean; deviceName: string };
+    expect(annexSettings.getSettings).toHaveBeenCalled();
+    expect(current.enableServer).toBe(false);
+
+    const updated = { ...current, deviceName: 'Updated' };
+    await handleHandlers.get(IPC.ANNEX.SAVE_SETTINGS)!(createMockHostEvent(), updated);
+    expect(annexSettings.saveSettings).toHaveBeenCalledWith(updated);
+
+    const status = await handleHandlers.get(IPC.ANNEX.REGENERATE_PIN)!(createMockHostEvent());
+    expect(annexServer.regeneratePin).toHaveBeenCalled();
+    expect(status).toEqual({ running: false });
+  });
+
+  it('MARKETPLACE plugin-update handlers dispatch to real plugin-update-service exports', async () => {
+    const checkResult = await handleHandlers.get(IPC.MARKETPLACE.CHECK_PLUGIN_UPDATES)!(createMockHostEvent());
+    expect(pluginUpdateService.checkForPluginUpdates).toHaveBeenCalled();
+    expect(checkResult).toEqual({ updates: [], checkedAt: '2026-01-01T00:00:00.000Z' });
+
+    const updateResult = await handleHandlers.get(IPC.MARKETPLACE.UPDATE_PLUGIN)!(createMockHostEvent(), { pluginId: 'my-plugin' });
+    expect(pluginUpdateService.updatePlugin).toHaveBeenCalledWith('my-plugin');
+    expect(updateResult).toEqual({ success: true });
+  });
+
+  it('MARKETPLACE custom-marketplace handlers dispatch to real custom-marketplace-service exports', async () => {
+    const listResult = await handleHandlers.get(IPC.MARKETPLACE.LIST_CUSTOM)!(createMockHostEvent());
+    expect(customMarketplaceService.listCustomMarketplaces).toHaveBeenCalled();
+    expect(listResult).toEqual([]);
+
+    const addReq = { name: 'Custom', url: 'https://example.com/registry.json' };
+    await handleHandlers.get(IPC.MARKETPLACE.ADD_CUSTOM)!(createMockHostEvent(), addReq);
+    expect(customMarketplaceService.addCustomMarketplace).toHaveBeenCalledWith(addReq);
+
+    const toggleReq = { id: 'custom-1', enabled: false };
+    await handleHandlers.get(IPC.MARKETPLACE.TOGGLE_CUSTOM)!(createMockHostEvent(), toggleReq);
+    expect(customMarketplaceService.toggleCustomMarketplace).toHaveBeenCalledWith(toggleReq);
+
+    const removeReq = { id: 'custom-1' };
+    await handleHandlers.get(IPC.MARKETPLACE.REMOVE_CUSTOM)!(createMockHostEvent(), removeReq);
+    expect(customMarketplaceService.removeCustomMarketplace).toHaveBeenCalledWith(removeReq);
   });
 });
 
@@ -692,7 +923,7 @@ async function exercisePreloadApi(node: unknown, seen = new Set<unknown>()): Pro
         // test only cares which channel each call reaches.
         const result = (value as (...args: unknown[]) => unknown)('x', 'x', 'x', 'x', 'x');
         if (result && typeof (result as Promise<unknown>).then === 'function') {
-          await (result as Promise<unknown>).catch(() => undefined);
+          await (result as Promise<unknown>).catch((): void => {});
         }
       } catch {
         // A function that rejects placeholder arguments before reaching IPC
