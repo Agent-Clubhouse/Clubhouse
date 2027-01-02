@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { renderMarkdownSafe } from '../../../utils/safe-markdown';
 import type { NoteColor } from './StickyNoteCanvasWidget';
 
@@ -19,7 +19,7 @@ interface StickyNoteViewerProps {
 }
 
 export function StickyNoteViewer({ content, color, noteColors, onEdit, onColorChange }: StickyNoteViewerProps) {
-  const html = renderMarkdownSafe(content);
+  const html = useMemo(() => renderMarkdownSafe(content), [content]);
 
   return (
     <div className="flex flex-col h-full" data-testid="sticky-note-viewer">
