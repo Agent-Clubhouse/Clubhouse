@@ -1111,13 +1111,52 @@ describe('CodexCliProvider', () => {
       expect(args).toEqual(['-c', 'mcp_servers.docs.url="https://example.com/mcp"']);
     });
 
-    it('never passes `type`, which Codex 0.176+ refuses to start on (#6840)', () => {
+    it('never passes `type`, which Codex 0.175+ (first seen on 0.177.3) refuses to start on (#6840, #6846)', () => {
       const args = provider.buildMcpArgs({
         clubhouse: mockServerDef,
         docs: { type: 'http', url: 'https://example.com/mcp' },
         events: { type: 'sse', url: 'https://example.com/sse' },
       });
       expect(args.filter((a) => /^mcp_servers\.[^.=]+\.type=/.test(a))).toEqual([]);
+    });
+
+    it('skips disabled servers and SSE servers (with notice) and passes HTTP headers matching Chat view (#6846)', () => {
+      vi.mocked(appLog).mockClear();
+      const onNotice = vi.fn();
+      const args = provider.buildMcpArgs({
+        off: { command: 'node', disabled: true },
+        events: { type: 'sse', url: 'https://example.com/sse' },
+        docs: {
+          type: 'http',
+          url: 'https://example.com/mcp',
+          headers: { Authorization: 'Bearer token', 'X-Tenant': 'acme', 'Bad.Header': 'skip', 'Bad=Header': 'skip' },
+          bearer_token_env_var: 'DOCS_TOKEN',
+        },
+        alt: {
+          type: 'streamable-http',
+          url: 'https://alt.example.com/mcp',
+          http_headers: { 'X-Api-Version': '2' },
+        },
+      }, onNotice);
+
+      expect(args.some((a) => a.includes('mcp_servers.off.'))).toBe(false);
+      expect(args.some((a) => a.includes('mcp_servers.events.'))).toBe(false);
+      expect(args).toEqual([
+        '-c', 'mcp_servers.docs.url="https://example.com/mcp"',
+        '-c', 'mcp_servers.docs.http_headers.Authorization="Bearer token"',
+        '-c', 'mcp_servers.docs.http_headers.X-Tenant="acme"',
+        '-c', 'mcp_servers.docs.bearer_token_env_var="DOCS_TOKEN"',
+        '-c', 'mcp_servers.alt.url="https://alt.example.com/mcp"',
+        '-c', 'mcp_servers.alt.http_headers.X-Api-Version="2"',
+      ]);
+
+      expect(onNotice).toHaveBeenCalledTimes(2);
+      expect(onNotice.mock.calls[0][0]).toContain('events');
+      expect(onNotice.mock.calls[0][0]).toContain('no SSE transport');
+      expect(onNotice.mock.calls[1][0]).toContain('docs ("Bad.Header", "Bad=Header")');
+      expect(onNotice.mock.calls[1][0]).not.toContain('Bearer token');
+      const logged = JSON.stringify(vi.mocked(appLog).mock.calls);
+      expect(logged).not.toContain('Bearer token');
     });
 
     it('skips a server whose name would not survive dot-notation keying', () => {

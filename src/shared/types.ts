@@ -234,6 +234,10 @@ export interface McpServerDef {
   env_vars?: string[];
   type?: string;
   url?: string;
+  headers?: Record<string, string>;
+  http_headers?: Record<string, string>;
+  bearer_token_env_var?: string;
+  disabled?: boolean;
 }
 
 export interface QuickAgentDefaults {
