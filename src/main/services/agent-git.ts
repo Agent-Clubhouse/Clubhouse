@@ -69,7 +69,27 @@ async function hasRepositoryMarker(projectPath: string): Promise<boolean> {
   }
 }
 
-export async function creationInsideGitRepo(projectPath: string, expectGit = false, signal?: AbortSignal): Promise<boolean> {
+interface GitProbeMessages {
+  refusalPrefix: string;
+  logMessage: string;
+}
+
+const CREATION_PROBE_MESSAGES: GitProbeMessages = {
+  refusalPrefix: 'Could not create the agent worktree.',
+  logMessage: 'Git worktree probe failed during agent creation',
+};
+
+const REPOSITORY_PROBE_MESSAGES: GitProbeMessages = {
+  refusalPrefix: 'Could not verify the project with Git.',
+  logMessage: 'Git repository probe failed',
+};
+
+async function probeInsideGitRepo(
+  projectPath: string,
+  expectGit: boolean,
+  signal: AbortSignal | undefined,
+  messages: GitProbeMessages,
+): Promise<boolean> {
   const git = currentCreationGit();
   if (!git) {
     let known = expectGit;
@@ -102,10 +122,10 @@ export async function creationInsideGitRepo(projectPath: string, expectGit = fal
       } else {
         reason = 'Git could not find the expected checkout. Check that the project and its Git metadata are still available.';
       }
-      appLog('core:agent-config', 'warn', 'Git worktree probe failed during agent creation', { meta: { attempt: attempt + 1, reason, ...('error' in probe && { failure: probe.error }) } });
+      appLog('core:agent-config', 'warn', messages.logMessage, { meta: { attempt: attempt + 1, reason, ...('error' in probe && { failure: probe.error }) } });
       if (attempt === 0) readable = await marker();
     }
-    throw new Error(`Could not create the agent worktree. ${reason} Restore the checkout or Git access, then try again.`);
+    throw new Error(`${messages.refusalPrefix} ${reason} Restore the checkout or Git access, then try again.`);
   }
   if ((await git.run(['rev-parse', '--is-inside-work-tree'], projectPath)).trim() !== 'true') {
     throw new Error('The imported project is no longer a verified Git checkout. No plain-folder fallback is permitted.');
@@ -113,15 +133,19 @@ export async function creationInsideGitRepo(projectPath: string, expectGit = fal
   return true;
 }
 
+export async function creationInsideGitRepo(projectPath: string, expectGit = false, signal?: AbortSignal): Promise<boolean> {
+  return probeInsideGitRepo(projectPath, expectGit, signal, CREATION_PROBE_MESSAGES);
+}
+
 /**
  * The shared Git folder of the project in `dir`, or null only when it really is outside Git.
  * `findGitCommonDir` also answers null when Git could not run, so a null is checked with the
- * creation probe, which retries once, logs and throws (#6810).
+ * retry-once repository probe, which logs and throws on failure (#6810).
  */
 export async function gitCommonDirOrNone(dir: string): Promise<string | null> {
   const common = await findGitCommonDir(dir);
   if (common) return common;
-  if (!await creationInsideGitRepo(dir)) return null;
+  if (!await probeInsideGitRepo(dir, false, undefined, REPOSITORY_PROBE_MESSAGES)) return null;
   const again = await findGitCommonDir(dir);
   if (!again) throw new Error('Git could not report where the repository is. Restore the checkout or Git access, then try again.');
   return again;
