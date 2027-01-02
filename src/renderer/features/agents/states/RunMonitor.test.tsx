@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import {
   Glyph,
@@ -11,7 +11,7 @@ import {
   type RunInfo,
 } from './RunMonitor';
 import type { RunTotals, Step, ToolStep } from './timeline';
-import { loadRichChatContentFlag } from '../chat/rich/rich-flag';
+import { loadRichChatContentFlag, resetRichChatContentFlag } from '../chat/rich/rich-flag';
 
 const T0 = 1_700_000_000_000;
 
@@ -113,6 +113,10 @@ describe('RunMonitor', () => {
 
   beforeAll(async () => {
     await loadRichChatContentFlag();
+  });
+
+  afterAll(() => {
+    resetRichChatContentFlag();
   });
 
   afterEach(() => {

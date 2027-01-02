@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
-import { renderHook, act } from '@testing-library/react';
+import { renderHook, act, cleanup } from '@testing-library/react';
 import { useRunTranscript } from './useRunTranscript';
 import { installTranscriptShim } from './transcript-test-utils';
 import type { AgentHookEvent } from '../../../../shared/types';
@@ -58,6 +58,7 @@ describe('useRunTranscript', () => {
   });
 
   afterEach(() => {
+    cleanup();
     vi.useRealTimers();
   });
 
@@ -336,6 +337,45 @@ describe('useRunTranscript', () => {
       expect(result.current.steps).toEqual([]);
 
       // Advancing to 5_000ms triggers fallback poll because terminalState did not update lastHookAt.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await flushFrame();
+      expect(readMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('suppresses fallback polling while recent non-terminalState hooks arrive and resumes after 5s quiet', async () => {
+      const readMock = vi.fn(async (): Promise<TranscriptChunk> => ({
+        events: [],
+        cursor: 0,
+        skipped: 0,
+        more: false,
+        reset: false,
+      }));
+      window.clubhouse.agent.readTranscriptFrom = readMock;
+
+      renderHook(() => useRunTranscript('agent-1', true));
+      await flushFrame();
+      expect(readMock).toHaveBeenCalledTimes(1);
+
+      // Advance 4_000ms and emit a real hook event that refreshes lastHookAt.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4_000);
+      });
+      act(() => {
+        hookCallback?.('agent-1', { kind: 'notification', message: 'heartbeat', timestamp: T0 + 4_000 });
+      });
+      await flushFrame();
+      expect(readMock).toHaveBeenCalledTimes(1);
+
+      // At 5_000ms (only 1_000ms since last hook), fallback poll is suppressed.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      await flushFrame();
+      expect(readMock).toHaveBeenCalledTimes(1);
+
+      // After another 5_000ms with no hooks (6_000ms since last hook), fallback poll fires.
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
@@ -633,56 +673,74 @@ describe('useRunTranscript', () => {
     });
 
     it('unsubscribes hook listener, stops polling, and cancels pending animation frame on unmount', async () => {
-      const cancelRafSpy = vi.spyOn(globalThis, 'cancelAnimationFrame');
-      const readMock = vi.fn().mockResolvedValueOnce({
-        events: [{ type: 'assistant', _ts: T0 + 1_000, message: { content: [{ type: 'text', text: 'pending-raf' }] } }],
-        cursor: 20,
-        skipped: 0,
-        more: false,
-        reset: false,
-      });
-      window.clubhouse.agent.readTranscriptFrom = readMock;
-
-      const { unmount } = renderHook(() => useRunTranscript('agent-1', true));
-
-      // Let the first sync resolve and schedule rAF, but unmount before rAF fires.
-      await act(async () => {
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-
-      unmount();
-
-      expect(unsubscribeHook).toHaveBeenCalledTimes(1);
-      expect(cancelRafSpy).toHaveBeenCalled();
-
-      // Advancing time after unmount triggers no further polling.
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(20_000);
-      });
-      expect(readMock).toHaveBeenCalledTimes(1);
-    });
-
-    it('ignores a late readTranscriptFrom resolution after unmount without scheduling a frame', async () => {
-      const rafSpy = vi.spyOn(globalThis, 'requestAnimationFrame');
-      const gate = deferred<TranscriptChunk>();
-      window.clubhouse.agent.readTranscriptFrom = vi.fn(() => gate.promise);
-
-      const { unmount } = renderHook(() => useRunTranscript('agent-1', false));
-      unmount();
-
-      await act(async () => {
-        gate.resolve({
-          events: [{ type: 'assistant', _ts: T0 + 1_000, message: { content: [{ type: 'text', text: 'too-late' }] } }],
-          cursor: 30,
+      const installedCancelRaf = globalThis.cancelAnimationFrame;
+      const cancelRafCalls: number[] = [];
+      globalThis.cancelAnimationFrame = (id: number) => {
+        cancelRafCalls.push(id);
+        return installedCancelRaf(id);
+      };
+      try {
+        const readMock = vi.fn().mockResolvedValueOnce({
+          events: [{ type: 'assistant', _ts: T0 + 1_000, message: { content: [{ type: 'text', text: 'pending-raf' }] } }],
+          cursor: 20,
           skipped: 0,
           more: false,
           reset: false,
         });
-        await Promise.resolve();
-      });
+        window.clubhouse.agent.readTranscriptFrom = readMock;
 
-      expect(rafSpy).not.toHaveBeenCalled();
+        const { unmount } = renderHook(() => useRunTranscript('agent-1', true));
+
+        // Let the first sync resolve and schedule rAF, but unmount before rAF fires.
+        await act(async () => {
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        unmount();
+
+        expect(unsubscribeHook).toHaveBeenCalledTimes(1);
+        expect(cancelRafCalls.length).toBeGreaterThan(0);
+
+        // Advancing time after unmount triggers no further polling.
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(20_000);
+        });
+        expect(readMock).toHaveBeenCalledTimes(1);
+      } finally {
+        globalThis.cancelAnimationFrame = installedCancelRaf;
+      }
+    });
+
+    it('ignores a late readTranscriptFrom resolution after unmount without scheduling a frame', async () => {
+      const installedRaf = globalThis.requestAnimationFrame;
+      let rafCalls = 0;
+      globalThis.requestAnimationFrame = (cb: FrameRequestCallback) => {
+        rafCalls += 1;
+        return installedRaf(cb);
+      };
+      try {
+        const gate = deferred<TranscriptChunk>();
+        window.clubhouse.agent.readTranscriptFrom = vi.fn(() => gate.promise);
+
+        const { unmount } = renderHook(() => useRunTranscript('agent-1', false));
+        unmount();
+
+        await act(async () => {
+          gate.resolve({
+            events: [{ type: 'assistant', _ts: T0 + 1_000, message: { content: [{ type: 'text', text: 'too-late' }] } }],
+            cursor: 30,
+            skipped: 0,
+            more: false,
+            reset: false,
+          });
+          await Promise.resolve();
+        });
+
+        expect(rafCalls).toBe(0);
+      } finally {
+        globalThis.requestAnimationFrame = installedRaf;
+      }
     });
 
     it('handles large multi-event transcripts across multiple pages accurately', async () => {
