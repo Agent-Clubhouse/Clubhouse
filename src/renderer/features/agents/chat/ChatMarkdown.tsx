@@ -39,7 +39,7 @@ const MarkdownBlock = memo(function MarkdownBlock({ source, rich, links, repo }:
   return <div ref={el} className="chat-markdown-block" dangerouslySetInnerHTML={markup} />;
 });
 
-export function Markdown({ text, streaming = false, className = '' }: { text: string; streaming?: boolean; className?: string }) {
+export const Markdown = memo(function Markdown({ text, streaming = false, className = '' }: { text: string; streaming?: boolean; className?: string }) {
   const [shown, setShown] = useState(text);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latest = useRef(text);
@@ -65,6 +65,8 @@ export function Markdown({ text, streaming = false, className = '' }: { text: st
   const [splitBlocks] = useState(createBlockSplitter);
   const blocks = useMemo(() => (streaming ? splitBlocks(shown) : null), [streaming, shown, splitBlocks]);
   const html = useMemo(() => (streaming ? '' : renderHtml(shown, rich)), [streaming, shown, rich]);
+  // Keep the object reference stable across non-HTML re-renders (e.g. lightbox state) so React does not rewrite innerHTML.
+  const wholeMarkup = useMemo(() => ({ __html: html }), [html]);
   const mediaAgent = useContext(ChatMediaContext);
   const [viewing, setViewing] = useState<{ mediaRef: string; mimeType: string } | null>(null);
   // Rich links (#2351) rework the rendered, sanitized DOM; off, the element is exactly as before.
@@ -109,7 +111,7 @@ export function Markdown({ text, streaming = false, className = '' }: { text: st
   const bodyKey = blocks ? 'blocks' : 'whole';
   const body = blocks
     ? { children: blocks.map((source, i) => <MarkdownBlock key={i} source={source} rich={rich} links={!!richLinks} repo={richLinks?.repo ?? null} />) }
-    : { dangerouslySetInnerHTML: { __html: html } };
+    : { dangerouslySetInnerHTML: wholeMarkup };
   if (rich || richLinks) {
     const linkClick = richHandlers.onClick ?? onClick;
     const onRichClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -126,4 +128,4 @@ export function Markdown({ text, streaming = false, className = '' }: { text: st
     );
   }
   return <div key={bodyKey} className={`chat-markdown ${className}`} onClick={onClick} {...body} />;
-}
+});

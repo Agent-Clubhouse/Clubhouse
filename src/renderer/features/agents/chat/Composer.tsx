@@ -10,7 +10,7 @@ import { CompactControlTrigger, ControlPopover, ControlDetails, ControlOption } 
  * the slash menu takes Up/Down/Tab/Enter/Esc only while it's open.
  */
 
-import { useEffect, useId, useMemo, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from 'react';
 import { CHAT_ATTACHMENTS_MAX, messageSummary, switchNote, type AvailableCommand, type ChatCapabilities, type ChatModelOption } from '../../../../shared/chat';
 import type { PlanEntry } from '../../../../shared/chat';
 import { useNow } from '../../../hooks/useNow';
@@ -41,7 +41,7 @@ function KeyHint({ children }: { children: string }) {
 
 // ── Tasks ───────────────────────────────────────────────────────────────────
 
-export function TaskList({ entries }: { entries: PlanEntry[] }) {
+export const TaskList = memo(function TaskList({ entries }: { entries: PlanEntry[] }) {
   const [open, setOpen] = useState(true);
   const done = entries.filter((e) => e.status === 'completed').length;
   const allDone = done === entries.length;
@@ -73,7 +73,7 @@ export function TaskList({ entries }: { entries: PlanEntry[] }) {
       )}
     </div>
   );
-}
+});
 
 // ── Queue ───────────────────────────────────────────────────────────────────
 
@@ -86,7 +86,7 @@ export const QUEUE_VISIBLE_ROWS = 5;
  * helpers) never pushes the composer out of the dock (#2413). `onRemove`
  * shows only where the runtime holds the queue and can drop from it.
  */
-export function QueueList({ queued, onRemove }: {
+export const QueueList = memo(function QueueList({ queued, onRemove }: {
   queued: QueuedMessage[];
   onRemove?: (messageIds: string[]) => void;
 }) {
@@ -159,7 +159,7 @@ export function QueueList({ queued, onRemove }: {
       )}
     </div>
   );
-}
+});
 
 // ── Model menu ──────────────────────────────────────────────────────────────
 
@@ -190,7 +190,7 @@ export function composerContextLine(context: ComposerContext | undefined): strin
   return context.next ? `Context next start ${context.next}` : null;
 }
 
-function ModelPill({ models, efforts, model, modelUnknown, effort, effortIsDefault, capabilities, context, onChange }: {
+const ModelPill = memo(function ModelPill({ models, efforts, model, modelUnknown, effort, effortIsDefault, capabilities, context, onChange }: {
   models: ChatModelOption[];
   efforts: string[];
   model: string | null;
@@ -273,10 +273,10 @@ function ModelPill({ models, efforts, model, modelUnknown, effort, effortIsDefau
       )}
     </div>
   );
-}
+});
 
 /** Reasoning effort for the current model (#2091); absent when the model has none. */
-function EffortPill({ efforts, model, effort, effortIsDefault, effortReported = true, capabilities, onChange, onEffortOnly }: {
+const EffortPill = memo(function EffortPill({ efforts, model, effort, effortIsDefault, effortReported = true, capabilities, onChange, onEffortOnly }: {
   efforts: string[];
   model: string | null;
   effort: string | null;
@@ -347,7 +347,7 @@ function EffortPill({ efforts, model, effort, effortIsDefault, effortReported = 
       )}
     </div>
   );
-}
+});
 
 // ── Composer ────────────────────────────────────────────────────────────────
 
@@ -414,6 +414,8 @@ export interface ComposerProps {
 export type ComposerLayout = 'wide' | 'narrow' | 'line';
 
 const NO_ATTACHMENTS: ComposerAttachment[] = [];
+const EMPTY_MODELS: ChatModelOption[] = [];
+const EMPTY_EFFORTS: string[] = [];
 
 /** Queue row label for a message that's only attachments. */
 function queuedAttachmentLabel(q: QueuedMessage): string {
@@ -422,7 +424,7 @@ function queuedAttachmentLabel(q: QueuedMessage): string {
 }
 
 /** Pending attachments above the text box. */
-function AttachmentChips({ attachments, onRemove }: { attachments: ComposerAttachment[]; onRemove: (id: string) => void }) {
+const AttachmentChips = memo(function AttachmentChips({ attachments, onRemove }: { attachments: ComposerAttachment[]; onRemove: (id: string) => void }) {
   return (
     <div className="flex flex-wrap gap-1.5 px-2.5 pt-2.5" data-testid="chat-attachments">
       {attachments.map((a) => (
@@ -438,7 +440,7 @@ function AttachmentChips({ attachments, onRemove }: { attachments: ComposerAttac
       ))}
     </div>
   );
-}
+});
 
 export function Composer(props: ComposerProps) {
   const { capabilities, running, disabled, text, onTextChange: setText } = props;
@@ -517,10 +519,18 @@ export function Composer(props: ComposerProps) {
     if (added.length) props.onAttachmentsChange?.([...latest.current, ...added]);
   };
 
-  const removeAttachment = (id: string) => {
-    props.onAttachmentsChange?.(attachments.filter((a) => a.id !== id));
+  const onAttachmentsChangeRef = useRef(props.onAttachmentsChange);
+  onAttachmentsChangeRef.current = props.onAttachmentsChange;
+  const onModelChangeRef = useRef(props.onModelChange);
+  onModelChangeRef.current = props.onModelChange;
+  const handleModelChange = useCallback((m: string, e?: string | null) => {
+    onModelChangeRef.current?.(m, e);
+  }, []);
+
+  const removeAttachment = useCallback((id: string) => {
+    onAttachmentsChangeRef.current?.(latest.current.filter((a) => a.id !== id));
     setAttachError(null);
-  };
+  }, []);
 
   const onPaste = (e: ClipboardEvent): boolean => {
     const files = Array.from(e.clipboardData?.files ?? []);
@@ -646,24 +656,24 @@ export function Composer(props: ComposerProps) {
       {props.contextControl}
       {props.accessControl}
       <ModelPill
-        models={props.onModelChange ? props.models ?? [] : []}
-        efforts={props.efforts ?? []}
+        models={props.onModelChange ? props.models ?? EMPTY_MODELS : EMPTY_MODELS}
+        efforts={props.efforts ?? EMPTY_EFFORTS}
         model={props.model}
         modelUnknown={props.modelUnknown}
         effort={props.effort}
         effortIsDefault={props.effortIsDefault}
         capabilities={capabilities}
         context={props.context}
-        onChange={(m, e) => props.onModelChange?.(m, e)}
+        onChange={handleModelChange}
       />
       <EffortPill
-        efforts={props.onModelChange || props.onEffortChange ? props.efforts ?? [] : []}
+        efforts={props.onModelChange || props.onEffortChange ? props.efforts ?? EMPTY_EFFORTS : EMPTY_EFFORTS}
         model={props.model}
         effort={props.effort}
         effortIsDefault={props.effortIsDefault}
         effortReported={props.effortReported}
         capabilities={capabilities}
-        onChange={(m, e) => props.onModelChange?.(m, e)}
+        onChange={handleModelChange}
         onEffortOnly={props.onEffortChange}
       />
       </>)}
