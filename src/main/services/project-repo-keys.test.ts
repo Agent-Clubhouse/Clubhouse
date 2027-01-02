@@ -1,4 +1,8 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const execFileMock = vi.hoisted(() => vi.fn());
+vi.mock('child_process', () => ({ execFile: execFileMock }));
+
 import { cachedRepoKeys, repoKeysFor, _resetRepoKeysForTesting } from './project-repo-keys';
 
 describe('project git remotes as keys (#3066)', () => {
@@ -105,6 +109,37 @@ describe('project git remotes as keys (#3066)', () => {
     await Promise.resolve();
     expect(calls).toHaveLength(4);
     expect(changed).not.toHaveBeenCalled();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    execFileMock.mockReset();
+  });
+
+  it('spawns git with windowsHide, C locale, and GIT_TERMINAL_PROMPT=0 in the default reader', async () => {
+    vi.stubEnv('LC_ALL', 'fr_FR.UTF-8');
+    vi.stubEnv('LANGUAGE', 'de');
+    vi.stubEnv('GIT_TERMINAL_PROMPT', '1');
+    _resetRepoKeysForTesting();
+    execFileMock.mockImplementationOnce((_file: string, _args: string[], _opts: unknown, cb: (err: Error | null, stdout: string) => void) => {
+      cb(null, 'https://github.com/Org/App.git\n');
+    });
+    expect(await repoKeysFor([{ id: 'a', path: '/a' }], 1000)).toEqual({ a: 'github.com/org/app' });
+    expect(execFileMock).toHaveBeenCalledWith(
+      'git',
+      ['config', '--get', 'remote.origin.url'],
+      expect.objectContaining({
+        cwd: '/a',
+        timeout: 3000,
+        windowsHide: true,
+        env: expect.objectContaining({
+          LC_ALL: 'C',
+          LANGUAGE: 'C',
+          GIT_TERMINAL_PROMPT: '0',
+        }),
+      }),
+      expect.any(Function),
+    );
   });
 
   it('notifies when a remote changes or is removed, but not when its normalized key stays the same', async () => {

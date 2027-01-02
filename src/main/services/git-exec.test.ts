@@ -46,30 +46,66 @@ describe('git subprocess contract', () => {
     const args = ['ls-files', '--', ':(glob)* ; $(echo file)'];
     vi.stubEnv('GIT_LITERAL_PATHSPECS', '0');
     vi.stubEnv('GIT_TEST_INHERITED', 'yes');
+    vi.stubEnv('LC_ALL', 'fr_FR.UTF-8');
+    vi.stubEnv('LANGUAGE', 'de');
+    vi.stubEnv('GIT_TERMINAL_PROMPT', '1');
     await gitExec(args, 'repo dir', 37, 'diff', 4096, true);
     const [file, argv, options] = host.exec.mock.calls[0];
     const { env, ...limits } = options as { env: NodeJS.ProcessEnv };
     expect([file, argv]).toEqual(['git', args]);
     expect(limits).toEqual({
-      cwd: 'repo dir', timeout: 37, encoding: 'utf-8', maxBuffer: 4096,
+      cwd: 'repo dir', timeout: 37, encoding: 'utf-8', maxBuffer: 4096, windowsHide: true,
     });
     expect(env.GIT_TEST_INHERITED).toBe('yes');
     expect(env.GIT_LITERAL_PATHSPECS).toBe('1');
+    expect(env.LC_ALL).toBe('C');
+    expect(env.LANGUAGE).toBe('C');
+    expect(env.GIT_TERMINAL_PROMPT).toBe('0');
     expect(process.env.GIT_LITERAL_PATHSPECS).toBe('0');
     await gitExec(['status'], 'repo');
     expect(host.exec).toHaveBeenLastCalledWith('git', ['status'], {
-      cwd: 'repo', encoding: 'utf-8', timeout: 10000,
+      cwd: 'repo',
+      encoding: 'utf-8',
+      timeout: 10000,
+      windowsHide: true,
+      env: expect.objectContaining({
+        GIT_TEST_INHERITED: 'yes',
+        GIT_LITERAL_PATHSPECS: '0',
+        LC_ALL: 'C',
+        LANGUAGE: 'C',
+        GIT_TERMINAL_PROMPT: '0',
+      }),
     }, expect.any(Function));
+    await gitExec(['status'], 'repo', 10000, 'status', undefined, false, false, { CUSTOM_VAR: '1', LC_ALL: 'es_ES.UTF-8' });
+    const [, , customOpts] = host.exec.mock.calls.at(-1)!;
+    expect((customOpts as { env: NodeJS.ProcessEnv }).env).toEqual({
+      CUSTOM_VAR: '1',
+      LC_ALL: 'C',
+      LANGUAGE: 'C',
+      GIT_TERMINAL_PROMPT: '0',
+    });
   });
 
   it('reads binary blobs with limited headroom and propagates a buffer overflow', async () => {
     const bytes = Buffer.from([0, 255, 10]);
     const overflow = Object.assign(new Error('limit'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
+    vi.stubEnv('LC_ALL', 'fr_FR.UTF-8');
+    vi.stubEnv('LANGUAGE', 'fr');
+    vi.stubEnv('GIT_TERMINAL_PROMPT', '1');
     host.exec.mockImplementationOnce((_, _args, _opts, done) => done(null, bytes))
       .mockImplementationOnce((_, _args, _opts, done) => done(overflow, bytes));
     expect(await readBlobBytes('repo', 'oid')).toEqual(bytes);
     expect(host.exec).toHaveBeenCalledWith('git', ['cat-file', 'blob', 'oid'], {
-      cwd: 'repo', encoding: 'buffer', timeout: 10000, maxBuffer: MAX_SESSION_CONFIG_BYTES + 1024,
+      cwd: 'repo',
+      encoding: 'buffer',
+      timeout: 10000,
+      maxBuffer: MAX_SESSION_CONFIG_BYTES + 1024,
+      windowsHide: true,
+      env: expect.objectContaining({
+        LC_ALL: 'C',
+        LANGUAGE: 'C',
+        GIT_TERMINAL_PROMPT: '0',
+      }),
     }, expect.any(Function));
     await expect(readBlobBytes('repo', 'oid')).rejects.toBe(overflow);
   });

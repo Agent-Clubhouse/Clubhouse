@@ -11,5 +11,5 @@ export function projectGitEnv(): NodeJS.ProcessEnv {
   for (const name of Object.keys(env)) {
     if (/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(name)) delete env[name];
   }
-  return { ...env, LC_ALL: 'C' };
+  return { ...env, LC_ALL: 'C', LANGUAGE: 'C', GIT_TERMINAL_PROMPT: '0' };
 }

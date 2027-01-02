@@ -1,8 +1,23 @@
 import { removeTestTempDirSync } from '../../../../../test/temp-dir';
-import { afterAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
+const execSpy = vi.hoisted(() => ({ calls: [] as Array<{ file: string; args: readonly string[]; options: Record<string, unknown> | undefined }> }));
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  const { promisify } = await import('node:util');
+  const custom = (actual.execFile as unknown as Record<symbol, (...args: unknown[]) => unknown>)[promisify.custom];
+  const wrapped = ((file: string, args: readonly string[], options: Record<string, unknown>, ...rest: unknown[]) => {
+    execSpy.calls.push({ file, args, options });
+    return (actual.execFile as (...a: unknown[]) => unknown)(file, args, options, ...rest);
+  }) as typeof actual.execFile;
+  (wrapped as unknown as Record<symbol, unknown>)[promisify.custom] = (file: string, args: readonly string[], options?: Record<string, unknown>) => {
+    execSpy.calls.push({ file, args, options });
+    return custom(file, args, options);
+  };
+  return { ...actual, execFile: wrapped };
+});
 const tmp = vi.hoisted(() => {
   const fs = require('node:fs');
   const root = fs.realpathSync.native(fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'close-project-')));
@@ -29,7 +44,8 @@ async function fixture(gitRepo = false) {
   state.agents = [{ id: 'sleeping', name: 'Sleeping' }];
   return store.add(dir);
 }
-beforeEach(() => { state.approved = false; state.running.clear(); registerProjectCloseTools(); });
+beforeEach(() => { execSpy.calls.length = 0; state.approved = false; state.running.clear(); registerProjectCloseTools(); });
+afterEach(() => { vi.unstubAllEnvs(); });
 afterAll(() => removeTestTempDirSync(tmp.root));
 it('centralizes the decided keep/refuse/force policies', () => {
   expect(closePolicy).toEqual({ agents: 'keep', workAtRisk: 'refuse_unless_forced', awake: 'refuse' });
@@ -113,4 +129,30 @@ it('deduplicates canonical worktree paths across saved aliases and Git output', 
   const preview = await previewCloseProject(project.id);
   expect(preview.worktrees).toHaveLength(1);
   expect(preview.worktrees[0].path).toBe(fs.realpathSync.native(project.path));
+});
+
+it('passes C locale, GIT_TERMINAL_PROMPT=0, and windowsHide: true on git subprocesses', async () => {
+  vi.stubEnv('LC_ALL', 'fr_FR.UTF-8');
+  vi.stubEnv('LANGUAGE', 'fr');
+  vi.stubEnv('GIT_TERMINAL_PROMPT', '1');
+  const project = await fixture(false);
+  execSpy.calls.length = 0;
+  const preview = await previewCloseProject(project.id);
+  expect(preview.worktrees).toHaveLength(1);
+  expect(preview.worktrees[0]).toMatchObject({ hasRemote: false, uncommittedFiles: '', unpushedCommits: '' });
+  expect(preview.worktrees[0].inspectionError).toBeUndefined();
+  expect(execSpy.calls.length).toBeGreaterThan(0);
+  for (const call of execSpy.calls) {
+    expect(call.file).toBe('git');
+    expect(call.options).toMatchObject({
+      timeout: 15000,
+      maxBuffer: 4 * 1024 * 1024,
+      windowsHide: true,
+      env: expect.objectContaining({
+        LC_ALL: 'C',
+        LANGUAGE: 'C',
+        GIT_TERMINAL_PROMPT: '0',
+      }),
+    });
+  }
 });

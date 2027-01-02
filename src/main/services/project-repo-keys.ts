@@ -22,12 +22,24 @@ const inflight = new Map<string, Promise<string | null>>();
 let running = 0;
 const waiting: Array<() => void> = [];
 
-/** Runs git for one folder; the reader is swapped in tests. */
-let readOrigin = (cwd: string): Promise<string | null> => new Promise((resolve) => {
-  execFile('git', ['config', '--get', 'remote.origin.url'], { cwd, timeout: GIT_TIMEOUT_MS, windowsHide: true }, (err, stdout) => {
-    resolve(err ? null : String(stdout).trim() || null);
-  });
+const defaultReadOrigin = (cwd: string): Promise<string | null> => new Promise((resolve) => {
+  execFile(
+    'git',
+    ['config', '--get', 'remote.origin.url'],
+    {
+      cwd,
+      timeout: GIT_TIMEOUT_MS,
+      windowsHide: true,
+      env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C', GIT_TERMINAL_PROMPT: '0' },
+    },
+    (err, stdout) => {
+      resolve(err ? null : String(stdout).trim() || null);
+    },
+  );
 });
+
+/** Runs git for one folder; the reader is swapped in tests. */
+let readOrigin = defaultReadOrigin;
 
 async function slot<T>(work: () => Promise<T>): Promise<T> {
   if (running >= CONCURRENCY) await new Promise<void>((resolve) => waiting.push(resolve));
@@ -95,5 +107,5 @@ export function cachedRepoKeys(
 export function _resetRepoKeysForTesting(reader?: (cwd: string) => Promise<string | null>): void {
   cache.clear();
   inflight.clear();
-  if (reader) readOrigin = reader;
+  readOrigin = reader ?? defaultReadOrigin;
 }

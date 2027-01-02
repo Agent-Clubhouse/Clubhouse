@@ -83,11 +83,24 @@ function coalesceGitRead(
   return running.queued;
 }
 
+const GIT_SUBPROCESS_ENV = {
+  LC_ALL: 'C',
+  LANGUAGE: 'C',
+  GIT_TERMINAL_PROMPT: '0',
+} as const;
+
 /** A blob's raw bytes, up to just over the session config size limit. */
 export function readBlobBytes(cwd: string, oid: string): Promise<Buffer> {
   const startMs = Date.now();
   return new Promise<Buffer>((resolve, reject) => {
-    const opts = { cwd, encoding: 'buffer' as const, timeout: 10000, maxBuffer: MAX_SESSION_CONFIG_BYTES + 1024 };
+    const opts = {
+      cwd,
+      encoding: 'buffer' as const,
+      timeout: 10000,
+      maxBuffer: MAX_SESSION_CONFIG_BYTES + 1024,
+      windowsHide: true,
+      env: { ...process.env, ...GIT_SUBPROCESS_ENV },
+    };
     nodeExecFile('git', ['cat-file', 'blob', oid], opts, (error, stdout) => {
       if (isTelemetryActive()) tel.count('clubhouse.git.subprocess.duration', (Date.now() - startMs) / 1000, [ATTR.gitOp('diff')]);
       if (error) reject(error);
@@ -112,8 +125,13 @@ export function gitExec(
       cwd,
       encoding: 'utf-8' as const,
       timeout,
+      windowsHide: true,
       ...(maxBuffer ? { maxBuffer } : {}),
-      ...(literalPathspecs ? { env: { ...(env ?? process.env), GIT_LITERAL_PATHSPECS: '1' } } : env ? { env } : {}),
+      env: {
+        ...(env ?? process.env),
+        ...GIT_SUBPROCESS_ENV,
+        ...(literalPathspecs ? { GIT_LITERAL_PATHSPECS: '1' } : {}),
+      },
     };
     nodeExecFile('git', args, opts, (error, stdout, stderr) => {
       if (isTelemetryActive()) tel.count('clubhouse.git.subprocess.duration', (Date.now() - startMs) / 1000, [ATTR.gitOp(op)]);

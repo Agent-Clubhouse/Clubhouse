@@ -25,7 +25,16 @@ export async function previewCloseProject(projectId: string) {
   const running = registrations.filter((_, index) => sameProject[index]);
   const agents = durable.map(a => ({ id: a.id, name: a.name, helper: !!a.parentAgentId, state: running.some(([id]) => id === a.id) ? 'running' : 'sleeping', worktreePath: a.worktreePath }));
   for (const [id] of running) if (!agents.some(a => a.id === id)) agents.push({ id, name: id, helper: false, state: 'running', worktreePath: undefined });
-  const git = async (cwd: string, args: string[]) => (await exec('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-C', cwd, ...args], { timeout: 15000, maxBuffer: 4 * 1024 * 1024 })).stdout.trim();
+  const git = async (cwd: string, args: string[]) => (await exec(
+    'git',
+    ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-C', cwd, ...args],
+    {
+      timeout: 15000,
+      maxBuffer: 4 * 1024 * 1024,
+      windowsHide: true,
+      env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C', GIT_TERMINAL_PROMPT: '0' },
+    },
+  )).stdout.trim();
   const paths = new Set([...(folderExists ? [project.path] : []), ...durable.flatMap(a => a.worktreePath ? [a.worktreePath] : [])]);
   if (folderExists) {
     const trees = await git(project.path, ['worktree', 'list', '--porcelain']).catch(() => '');
