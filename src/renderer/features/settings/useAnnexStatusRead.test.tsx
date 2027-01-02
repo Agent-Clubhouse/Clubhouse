@@ -158,6 +158,31 @@ describe('read-only Annex status lifetimes', () => {
         await wait(0);
       }
     });
+
+    it('pauses fallback polling and failure retries while document.hidden is true', async () => {
+      for (const name of ['onStatusChanged', 'onPeersChanged', 'onDevicesChanged']) Reflect.deleteProperty(window.clubhouse.annex, name);
+      const port = serveStatus({ local: vi.fn().mockImplementation(async () => statusFixture()), peer: vi.fn() });
+      renderHook(() => useAnnexStatusRead(false, 'g'));
+      await wait(0);
+      expect(port.local).toHaveBeenCalledTimes(1);
+
+      const hiddenDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden');
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+      try {
+        port.local.mockClear();
+        await wait(15_000);
+        await wait(0);
+        expect(port.local).not.toHaveBeenCalled();
+
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+        act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+        await wait(0);
+        expect(port.local).toHaveBeenCalledTimes(1);
+      } finally {
+        if (hiddenDescriptor) Object.defineProperty(document, 'hidden', hiddenDescriptor);
+        else Reflect.deleteProperty(document, 'hidden');
+      }
+    });
   });
 
   it('keeps StrictMode cleanup from applying a retired read over the active observation', async () => {

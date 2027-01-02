@@ -50,10 +50,13 @@ export function useHelperRefresh(enabled: boolean, refresh: () => Promise<void>,
     if (!enabled) return;
     void refresh();
     const unsubConfigs = window.clubhouse.agent?.onConfigsChanged?.(() => { void refresh(); });
-    const timer = setInterval(() => { void refresh(); }, ms);
+    const onVisibilityChange = () => { if (!document.hidden) void refresh(); };
+    const timer = setInterval(() => { if (!document.hidden) void refresh(); }, ms);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       unsubConfigs?.();
       clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [enabled, refresh, ms]);
 }

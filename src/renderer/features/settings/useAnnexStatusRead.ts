@@ -41,8 +41,10 @@ export function useAnnexStatusRead(debug: boolean, generation: string, peer?: st
     const annex = window.clubhouse.annex;
     // Main sends the status for everything this report shows; the others only tell sooner.
     if (!annex?.onStatusChanged) {
-      const interval = setInterval(() => { if (busy.current === null) refresh(value => value + 1); }, LOCAL_READ_MS);
-      return () => clearInterval(interval);
+      const trigger = () => { if (!document.hidden && busy.current === null) refresh(value => value + 1); };
+      const interval = setInterval(trigger, LOCAL_READ_MS);
+      document.addEventListener('visibilitychange', trigger);
+      return () => { clearInterval(interval); document.removeEventListener('visibilitychange', trigger); };
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const changed = () => {
@@ -61,8 +63,23 @@ export function useAnnexStatusRead(debug: boolean, generation: string, peer?: st
   const failed = !peer && read?.token === token && read.error;
   useEffect(() => {
     if (!failed) return;
-    const timer = setTimeout(() => { if (busy.current === null) refresh(value => value + 1); }, LOCAL_READ_MS);
-    return () => clearTimeout(timer);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      if (document.hidden) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => { if (!document.hidden && busy.current === null) refresh(value => value + 1); }, LOCAL_READ_MS);
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        clearTimeout(timer);
+        timer = undefined;
+      } else if (busy.current === null) {
+        refresh(value => value + 1);
+      }
+    };
+    schedule();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', onVisibilityChange); };
   }, [failed, token]);
   const current = read?.token === token ? read : undefined;
   return { observation: current?.observation, pending: !current || current.pending, error: current?.error === true,

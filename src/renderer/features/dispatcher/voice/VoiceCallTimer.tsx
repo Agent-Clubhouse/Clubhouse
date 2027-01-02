@@ -5,7 +5,7 @@
  * so the call screen and the pill can each drop it in; it reads the window's
  * call (voiceCallStore) and needs no props.
  */
-import { useEffect, useState } from 'react';
+import { useNow } from '../../../hooks/useNow';
 import { useVoiceCallStore, type VoiceCallShellState } from './voiceCallStore';
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -54,14 +54,8 @@ export function useVoiceCallStatus(): VoiceCallStatusWord {
 export function VoiceCallTimer() {
   const connectedAt = useVoiceCallStore((s) => s.connectedAt);
   const endedAt = useVoiceCallStore((s) => s.endedAt);
-  const [now, setNow] = useState(() => Date.now());
   const running = connectedAt !== null && endedAt === null;
-  useEffect(() => {
-    if (!running) return undefined;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [running]);
+  const now = useNow(running, 1000);
   if (connectedAt === null) return null;
   const ms = (endedAt ?? now) - connectedAt;
   return (
