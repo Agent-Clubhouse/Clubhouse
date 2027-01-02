@@ -1,4 +1,5 @@
 import { hostWindowLocation } from './host-window-location';
+import { errorText } from '../../../../shared/error-text';
 /** Dispatcher access to the local group project directory. */
 import { IPC } from '../../../../shared/ipc-channels';
 import { findMainWindow } from '../../../ipc/window-handlers';
@@ -22,7 +23,7 @@ export function registerGroupProjectDirectoryTools(): void {
       return textResult(JSON.stringify(entries));
     } catch (error) {
       // telemetry-exempt: the failure is returned without pretending the inventory is complete.
-      return textResult(`Could not list group projects: ${error instanceof Error ? error.message : String(error)}`, true);
+      return textResult(`Could not list group projects: ${errorText(error)}`, true);
     }
   }, options);
 

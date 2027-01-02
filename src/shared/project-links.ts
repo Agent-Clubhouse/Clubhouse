@@ -1,4 +1,5 @@
 import { isRecord } from './records';
+import { errorText } from './error-text';
 /** Person-owned project display links shared by Annex Network computers (#3479). */
 export interface NetworkProjectRef { machine: string; projectId: string }
 export interface ProjectLinkRecord {
@@ -67,7 +68,7 @@ export function parseIncomingProjectLinkRecords(raw: unknown, max = PROJECT_LINK
 }
 /** IPC preserves messages but strips custom Error properties. Retry only these known temporary failures. */
 export function transientProjectLinksError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = errorText(error);
   return message.includes('Annex identity is not ready for project links.')
     || /\b(?:EAGAIN|EBUSY|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|ENOTCONN|ENETDOWN)\b/.test(message)
     || message === 'Network request failed' || message === 'Failed to fetch';

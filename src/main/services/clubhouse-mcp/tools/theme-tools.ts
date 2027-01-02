@@ -13,6 +13,7 @@ import { checkToolGrant, type AskedAction } from '../grant-check';
 import { registerGlobalTool } from '../tool-registry';
 import { appLog } from '../../log-service';
 import { textResult } from '../tool-result';
+import { errorText } from '../../../../shared/error-text';
 
 /** The grant as it stands now: Ask first is reported, never left out. */
 const GRANT = { actions: ['settings.app.write'], target: 'app' } as const;
@@ -71,7 +72,7 @@ export function registerThemeTools(): void {
       // Checked again just before the write, with Ask first counted: the grant
       // can tighten while this call waits behind another settings write.
       const assertAuthorized = () => {
-        try { validate(); } catch (err) { throw new Refused(err instanceof Error ? err.message : String(err)); }
+        try { validate(); } catch (err) { throw new Refused(errorText(err)); }
         const current = checkToolGrant(agentId, GRANT, args);
         if (current.ok === true) return;
         if (current.reason !== 'ask_first') throw new Refused(current.message);
@@ -90,7 +91,7 @@ export function registerThemeTools(): void {
             throw new Refused(err.message);
           }
           if (err instanceof Refused || err instanceof ApprovalNeeded) throw err;
-          throw new SaveOutcomeUnknown(`The theme change may or may not have been saved: ${err instanceof Error ? err.message : String(err)}`);
+          throw new SaveOutcomeUnknown(`The theme change may or may not have been saved: ${errorText(err)}`);
         }
       };
       // Each time the write finds Ask first without a current approval for
@@ -120,13 +121,13 @@ export function registerThemeTools(): void {
         annex.broadcastThemeChanged();
       } catch (err) {
         // telemetry-exempt: logged; the caller is told the save happened.
-        appLog('core:mcp', 'warn', 'set_theme saved but notifying windows failed', { meta: { agentId, error: err instanceof Error ? err.message : String(err) } });
+        appLog('core:mcp', 'warn', 'set_theme saved but notifying windows failed', { meta: { agentId, error: errorText(err) } });
         return textResult(JSON.stringify({ ...response, saved: true, note: 'The theme was saved, but open windows may not show it until they reload.' }));
       }
       return textResult(JSON.stringify(response));
     } catch (err) {
       // telemetry-exempt: the refusal is logged and returned to the caller.
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errorText(err);
       appLog('core:mcp', 'warn', 'set_theme failed or was refused', { meta: { agentId, error: message } });
       return textResult(message, true);
     }

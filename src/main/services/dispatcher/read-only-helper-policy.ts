@@ -7,6 +7,7 @@ import type { AccessLevel } from '../../../shared/agent-access';
 import { assertExecutionPolicy, helperExecutionPolicy, type ExecutionPolicy } from '../../../shared/execution-policy';
 import { agentRegistry } from '../agent-registry';
 import { callerRunningAccess } from '../clubhouse-mcp/access-ceiling';
+import { errorText } from '../../../shared/error-text';
 
 /** Providers verified in Clubhouse to enforce independent `sandbox: 'read-only'` + `approvalPolicy: 'never'`. */
 const VERIFIED_READ_ONLY_SANDBOX_PROVIDERS: ReadonlySet<string> = new Set(['codex-cli']);
@@ -60,7 +61,7 @@ export function checkReadOnlyHelperPolicy(callerAgentId: string): { ok: true } |
     return { ok: true };
   } catch (err) {
     // telemetry-exempt: execution policy refusal is returned to the caller as a structured refusal result
-    const detail = err instanceof Error ? err.message : String(err);
+    const detail = errorText(err);
     return {
       ok: false,
       message: `Cannot launch a read-only helper with approvalPolicy "never" under the caller's current access ceiling (${ceiling}) or execution policy: ${detail}`,

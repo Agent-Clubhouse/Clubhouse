@@ -1,3 +1,4 @@
+import { errorText } from './error-text';
 /**
  * What a durable-config update did (#5335), so a caller can say why a save
  * failed, or how far a save got, instead of reading a plain resolve or throw.
@@ -60,7 +61,7 @@ export const HOST_SENDER_REFUSED_ERROR = 'IPC request refused: local Clubhouse h
  * only happens before the handler runs: the sender guard, or argument checks.
  */
 export function durableConfigInvokeFailure(error: unknown): DurableConfigUpdateFailure {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = errorText(error);
   if (message.includes(HOST_SENDER_REFUSED_ERROR)) return { ok: false, kind: 'refused', message: HOST_SENDER_REFUSED_ERROR };
   return { ok: false, kind: 'unclassified', message };
 }

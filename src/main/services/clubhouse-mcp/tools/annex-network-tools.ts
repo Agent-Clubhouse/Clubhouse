@@ -8,6 +8,7 @@ import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
 import { textResult } from '../tool-result';
 import { serialQueue } from '../../../util/serial-queue';
+import { errorText } from '../../../../shared/error-text';
 
 export interface AnnexNetworkToolHost {
   /** Applies a saved loopback change to the live server and discovery. */
@@ -39,7 +40,7 @@ export function registerAnnexNetworkTools(): void {
     try { return textResult(JSON.stringify(readAnnexNetworkSettings())); }
     catch (err) {
       tel.exception(Object.assign(new Error('annex_network_settings_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
-      appLog('core:annex', 'warn', 'Could not read Annex Network settings', { meta: { error: err instanceof Error ? err.message : String(err) } });
+      appLog('core:annex', 'warn', 'Could not read Annex Network settings', { meta: { error: errorText(err) } });
       return textResult('The Annex Network profile is invalid or unavailable. No settings state can be confirmed.', true);
     }
   }, { grant: { actions: ['settings.app.read'], target: 'app' } });
@@ -75,7 +76,7 @@ export function registerAnnexNetworkTools(): void {
         return textResult(JSON.stringify({ changed: true, settings: readAnnexNetworkSettings() }));
       } catch (err) {
         tel.exception(Object.assign(new Error('annex_network_settings_change_failed'), { stack: undefined }), { origin: 'main', handled: true });
-        const message = err instanceof Error ? err.message : String(err);
+        const message = errorText(err);
         appLog('core:annex', 'warn', 'An Annex Network settings change failed or was refused', { meta: { agentId, error: message } });
         await appendSettingsAudit({ surface: 'mcp', actorId: agentId, scope: 'app', key: 'annex.loopbackOnly', outcome: 'refused', code: 'network_change_refused' });
         return textResult(message, true);

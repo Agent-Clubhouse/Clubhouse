@@ -62,6 +62,7 @@ import { HELPER_AUTO_RULE_PROVIDERS } from '../../../../shared/helper-auto-rules
 import { isRecord } from '../../../../shared/records';
 import { compactResult, jsonResult } from '../tool-result';
 import { booleanField, enumField, numberField, objectSchema, stringField } from '../input-schema';
+import { errorText } from '../../../../shared/error-text';
 
 /** The permission each tool needs in the agent permission model (#2921). */
 export const ACTION_TOOL_PERMISSIONS = {
@@ -548,7 +549,7 @@ async function guarded(tool: ActionToolName, callerId: string, args: Obj, handle
           await showDispatcherActionSummary(action, actions.actionNames());
         } catch (err) {
           // telemetry-exempt: the change already succeeded; a failed receipt must not invite a duplicate create.
-          appLog('core:dispatcher', 'warn', 'Could not show an Action summary', { meta: { error: err instanceof Error ? err.message : String(err) } });
+          appLog('core:dispatcher', 'warn', 'Could not show an Action summary', { meta: { error: errorText(err) } });
         }
       }
     }
@@ -560,7 +561,7 @@ async function guarded(tool: ActionToolName, callerId: string, args: Obj, handle
       if (!preview) appLog('core:mcp', 'info', `${tool}: refused`, { meta: { agentId: callerId, code: err.code } });
       return actionToolError(err.code === 'hidden' ? 'not_found' : err.code, err.code === 'hidden' ? NOT_FOUND : err.message);
     }
-    const message = err instanceof Error ? err.message : String(err);
+    const message = errorText(err);
     // telemetry-exempt: the error reaches the caller as the tool result
     if (!preview) appLog('core:mcp', 'warn', `${tool} failed`, { meta: { agentId: callerId, error: message } });
     return actionToolError('internal', message);

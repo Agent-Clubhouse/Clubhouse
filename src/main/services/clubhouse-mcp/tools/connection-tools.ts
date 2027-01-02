@@ -65,6 +65,7 @@ import type { GroupProject } from '../../../../shared/group-project-types';
 import type { GrantCallTarget } from '../../../../shared/agent-grants';
 import * as annexIdentity from '../../annex-identity';
 import { isNetworkComputer, syncDirectionsOutcome } from '../../annex-agent-calls';
+import { errorText } from '../../../../shared/error-text';
 
 /** Metadata key naming the agent that created a group project through these tools. */
 export const GROUP_PROJECT_CREATOR_KEY = 'createdByAgentId';
@@ -310,7 +311,7 @@ function errorResult(tool: string, callerId: string, err: unknown, args?: Record
     });
   }
   if (expected) return text(err.message, true);
-  const message = err instanceof Error ? err.message : String(err);
+  const message = errorText(err);
   appLog('core:mcp', 'error', `${tool} failed`, { meta: { agentId: callerId, error: message } });
   return text(`${tool} failed: ${message}`, true);
 }

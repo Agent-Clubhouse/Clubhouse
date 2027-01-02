@@ -14,6 +14,7 @@ import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
 import { McpArgError, requireBoolean, requireNumber, requireString } from './validation';
 import { compactResult } from '../tool-result';
+import { errorText } from '../../../../shared/error-text';
 
 const string = { type: 'string' };
 const boolean = { type: 'boolean' };
@@ -150,7 +151,7 @@ export function registerGroupProjectManagementTools(legacyCreate?: (caller: stri
         return value && typeof value === 'object' && 'content' in value ? value as McpToolResult : compactResult(value);
       } catch (error) {
         // telemetry-exempt: the typed error is returned to the caller, with no invented success.
-        return compactResult({ error: { code: error instanceof McpArgError ? 'invalid_args' : (error as { code?: string }).code ?? 'failed', message: error instanceof Error ? error.message : String(error) } }, true);
+        return compactResult({ error: { code: error instanceof McpArgError ? 'invalid_args' : (error as { code?: string }).code ?? 'failed', message: errorText(error) } }, true);
       }
     }, { group: 'groupProjects', grant: creation
       ? { actions: [spec.action], target: 'app' }
@@ -187,7 +188,7 @@ export function registerGroupProjectManagementTools(legacyCreate?: (caller: stri
     try { preview = await previewCreate(plan); }
     catch (error) {
       // telemetry-exempt: the caller receives the failure and the explicit consumed-review outcome.
-      throw new McpArgError(`Creation review consumed. Review again with preview_group_project_create before creating. ${error instanceof Error ? error.message : String(error)}`);
+      throw new McpArgError(`Creation review consumed. Review again with preview_group_project_create before creating. ${errorText(error)}`);
     }
     if (review.digest !== hash(preview.preview)) throw new McpArgError('Initial membership or coverage changed. Refresh the creation preview.');
     try {
@@ -201,7 +202,7 @@ export function registerGroupProjectManagementTools(legacyCreate?: (caller: stri
       return { status: 'created', project, membership: await membership.describeMembership(project.id) };
     } catch (error) {
       // telemetry-exempt: returned to the caller; a partial create must not invite an unchecked duplicate.
-      throw new McpArgError(`Creation review consumed. Check list_group_projects for the result, then review again with preview_group_project_create. ${error instanceof Error ? error.message : String(error)}`);
+      throw new McpArgError(`Creation review consumed. Check list_group_projects for the result, then review again with preview_group_project_create. ${errorText(error)}`);
     }
   }, true);
 
@@ -260,7 +261,7 @@ export function registerGroupProjectManagementTools(legacyCreate?: (caller: stri
         try { await applyMemberSwitches(b.agentId, id, disabled, enable, author(caller)); }
         catch (err) {
           // telemetry-exempt: returned to the caller for this member; the others are still applied
-          error = err instanceof Error ? err.message : String(err);
+          error = errorText(err);
         }
         const live = memberBindingOf(b.agentId, id);
         if (live) members.push({ agentId: b.agentId, ...switchReport(disabled, enable, live.disabledTools ?? []), ...(error && { error }) });

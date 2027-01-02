@@ -14,6 +14,7 @@ import { askFirst, describeCallsForAsk } from '../ask-first';
 import { checkToolGrant, type AskedAction } from '../grant-check';
 import { registerGlobalTool } from '../tool-registry';
 import { textResult } from '../tool-result';
+import { errorText } from '../../../../shared/error-text';
 
 const WRITE_GRANT = { actions: ['settings.app.write'], target: 'app', askHandledByTool: true } as const;
 /** The write found the grant tightened to Ask first, with no approval for this call. */
@@ -45,7 +46,7 @@ export function registerVoiceSettingsTools(): void {
       return textResult(JSON.stringify(readVoiceControlSettings()));
     } catch (err) {
       // telemetry-exempt: logged; the Dispatcher gets a fixed message.
-      appLog('core:mcp', 'warn', 'get_voice_settings failed', { meta: { agentId, error: err instanceof Error ? err.message : String(err) } });
+      appLog('core:mcp', 'warn', 'get_voice_settings failed', { meta: { agentId, error: errorText(err) } });
       return textResult('Voice settings couldn\'t be read. Nothing about them can be confirmed.', true);
     }
   }, { grant: { actions: ['settings.app.read'], target: 'app' } });
@@ -102,7 +103,7 @@ export function registerVoiceSettingsTools(): void {
       }
       return textResult(JSON.stringify(result));
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errorText(err);
       if (!controls || !(err instanceof controls.VoiceControlError)) {
         // telemetry-exempt: logged; the message is returned to the caller.
         appLog('core:mcp', 'warn', 'update_voice_settings failed or was refused', { meta: { agentId, error: message } });

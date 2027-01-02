@@ -6,6 +6,7 @@ import { agentRegistry } from '../../agent-registry';
 import { mcpCallAccess } from '../mcp-call-gate';
 import { isTrackedDispatcherChat } from '../dispatcher-gate';
 import { compactResult, errorResult } from '../tool-result';
+import { errorText } from '../../../../shared/error-text';
 
 export function registerAnnexDeliveryTools(): void {
   registerGlobalTool('cancel_delivery', {
@@ -43,7 +44,7 @@ export function registerAnnexDeliveryTools(): void {
         : errorResult('No retained delivery with that id belongs to you.');
     } catch (err) {
       tel.exception(Object.assign(new Error('annex_delivery_status_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
-      appLog('core:annex', 'error', 'Could not read durable delivery', { meta: { agentId, error: err instanceof Error ? err.message : String(err) } });
+      appLog('core:annex', 'error', 'Could not read durable delivery', { meta: { agentId, error: errorText(err) } });
       return errorResult('The durable delivery store is unavailable. No delivery state can be confirmed.');
     }
   }, { grant: { actions: ['agent.read'], target: 'self' } });

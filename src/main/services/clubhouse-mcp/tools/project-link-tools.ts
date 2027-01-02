@@ -20,6 +20,7 @@ import { callGrantIsApproved, grantApprovalContext, registerGlobalTool } from '.
 import type { ToolGrantDeclaration } from '../tool-grants';
 import type { McpToolResult } from '../types';
 import { compactResult } from '../tool-result';
+import { errorText } from '../../../../shared/error-text';
 
 type LinkTool = 'link_projects' | 'unlink_project' | 'keep_projects_separate';
 interface VisibleProject {
@@ -166,7 +167,7 @@ export function registerProjectLinkTools(): void {
     try { return await listLinks(); }
     catch (error) {
       // telemetry-exempt: logged; the error reaches the caller as the tool result
-      const message = error instanceof Error ? error.message : String(error);
+      const message = errorText(error);
       appLog('core:mcp', 'warn', 'list_project_links failed', { meta: { error: message } });
       return compactResult({ status: 'failed', message }, true);
     }
@@ -197,7 +198,7 @@ export function registerProjectLinkTools(): void {
         return await calls.run({ agentId, tool, args, approvalVersion }, async () => compactResult(await changeProjectLinks(op)));
       } catch (error) {
         // telemetry-exempt: logged; the refusal or failure reaches the caller as the tool result
-        const message = error instanceof Error ? error.message : String(error);
+        const message = errorText(error);
         appLog('core:mcp', 'warn', `${tool} failed or was refused`, { meta: { agentId, error: message } });
         return compactResult({ status: 'refused', message }, true);
       }
