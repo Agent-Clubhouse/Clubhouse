@@ -543,3 +543,43 @@ describe('AgentRow remote computer identity (#3607)', () => {
     expect(screen.getByTestId('agent-hover-card')).toHaveTextContent('ComputerOther computer');
   });
 });
+
+describe('AgentRow lazy actions and shared clock', () => {
+  it('defers managed status reads until the menu or hover card opens', async () => {
+    const status = vi.fn().mockResolvedValue({ ok: true, value: { managed: true, running: true, waiting: false, changes: [], cliChanged: false } });
+    const statusBatch = vi.fn().mockResolvedValue({ ok: true, value: [] });
+    const onChanged = vi.fn(() => () => {});
+    const origManaged = window.clubhouse.managed;
+    window.clubhouse.managed = { ...origManaged, status, statusBatch, onChanged };
+    try {
+      const { row } = setup(durable({ status: 'running' }));
+      await act(async () => { await Promise.resolve(); });
+      expect(status).not.toHaveBeenCalled();
+      expect(statusBatch).not.toHaveBeenCalled();
+      expect(onChanged).not.toHaveBeenCalled();
+
+      fireEvent.contextMenu(row);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(status).toHaveBeenCalledTimes(1);
+      expect(status).toHaveBeenCalledWith('/src/ch', 'a1');
+      expect(screen.getByTestId('ctx-restart')).toBeInTheDocument();
+      expect(screen.getByTestId('ctx-restart-fresh')).toBeInTheDocument();
+    } finally {
+      window.clubhouse.managed = origManaged;
+    }
+  });
+
+  it('hides the overflow button while creating unless extraActions are provided', () => {
+    const first = setup(durable({ id: 'creating-1', status: 'creating' }), { dot: 'starting' });
+    expect(first.row.querySelector('[data-testid="action-overflow"]')).toBeNull();
+
+    const second = setup(durable({ id: 'creating-2', status: 'creating' }), {
+      dot: 'starting',
+      extraActions: [{ id: 'move-up', label: 'Move up', icon: null, handler: vi.fn() }],
+    });
+    expect(second.row.querySelector('[data-testid="action-overflow"]')).not.toBeNull();
+  });
+});

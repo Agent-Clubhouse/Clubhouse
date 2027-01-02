@@ -1,6 +1,7 @@
 /** Shared local and paired-computer plan-limit presentation. No reads or persisted state. */
-import { useEffect, useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { textRole } from '../../components/typography';
+import { useNow } from '../../hooks/useNow';
 import { autoReserve, isAutoReserveProvider, type AutoBudgetPolicy } from '../../../shared/helper-auto-budget';
 import { PROVIDER_DESCRIPTORS } from '../../../shared/providers/descriptors';
 import { isProjectionCurrent, pacePercent } from '../../../shared/quota-pace';
@@ -15,15 +16,6 @@ export const PLAN_PROVIDERS = Object.values(PROVIDER_DESCRIPTORS)
   .sort((a, b) => Number(a.quotaKind === 'unknown') - Number(b.quotaKind === 'unknown'));
 
 const CLOCK_MS = 30_000;
-
-function useNow(): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), CLOCK_MS);
-    return () => clearInterval(timer);
-  }, []);
-  return now;
-}
 
 /**
  * Which meter a forecast is about: "Weekly forecast", "5-hour forecast",
@@ -180,7 +172,7 @@ export function UsagePlanLimits({ quotas, refreshing, missed, remote = false, re
   /** Draws the providers as overview cards that open a provider's tab. */
   onOpenProvider?: (id: string) => void;
 }) {
-  const now = useNow();
+  const now = useNow(true, CLOCK_MS);
   return (
     <SettingsSection title="Plan limits" meta={refreshing ? <span role="status">Refreshing…</span> : undefined}>
       <div className={onOpenProvider ? 'grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-2 py-1' : undefined}>
