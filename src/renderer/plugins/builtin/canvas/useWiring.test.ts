@@ -258,4 +258,67 @@ describe('LB-CB-008: useWiring does not call bind when sourceView has no agentId
     const bindArgs = mockBind.mock.calls[0];
     expect(bindArgs[0]).toBe('agent-source');
   });
+
+  it('registers wire-drag window listeners once across multi-frame pointer moves', () => {
+    const sourceView: AgentCanvasView = makeAgentView('src', 'agent-source');
+    const targetView: AgentCanvasView = { ...makeAgentView('tgt', 'agent-target'), position: { x: 300, y: 0 } };
+    const views = [sourceView, targetView];
+
+    const container = document.createElement('div');
+    Object.defineProperty(container, 'getBoundingClientRect', {
+      value: () => ({ left: 0, top: 0, width: 1000, height: 1000, right: 1000, bottom: 1000 }),
+    });
+    const containerRef = { current: container };
+
+    const { result } = renderHook(() =>
+      useWiring(views, viewport, containerRef as any),
+    );
+
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    addSpy.mockClear();
+
+    act(() => {
+      result.current.startWireDrag(sourceView);
+    });
+
+    for (let i = 1; i <= 10; i++) {
+      act(() => {
+        window.dispatchEvent(new MouseEvent('mousemove', { clientX: 100 + i * 25, clientY: 100 }));
+      });
+    }
+
+    expect(result.current.wireDrag?.hoveredViewId).toBe('tgt');
+    expect(result.current.wireDrag?.hoveredValid).toBe(true);
+    expect(addSpy.mock.calls.filter(([type]) => type === 'mousemove')).toHaveLength(1);
+    expect(addSpy.mock.calls.filter(([type]) => type === 'keydown')).toHaveLength(1);
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    });
+    expect(result.current.isWireDragging).toBe(false);
+    expect(mockBind).not.toHaveBeenCalled();
+    addSpy.mockRestore();
+  });
+
+  it('hitTestViews breaks zIndex ties by first-in-array order and prioritizes non-zones over zones', () => {
+    const first = { ...makeAgentView('first', 'a1'), zIndex: 5 };
+    const second = { ...makeAgentView('second', 'a2'), zIndex: 5 };
+    const highZone: ZoneCanvasView = {
+      id: 'z-top',
+      type: 'zone',
+      position: { x: 0, y: 0 },
+      size: { width: 300, height: 300 },
+      title: 'Top Zone',
+      displayName: 'Top Zone',
+      zIndex: 99,
+      metadata: {},
+      themeId: 'catppuccin-mocha',
+      containedViewIds: [],
+    };
+    const lowZone: ZoneCanvasView = { ...highZone, id: 'z-low', zIndex: 10 };
+    const tieZone: ZoneCanvasView = { ...highZone, id: 'z-tie', zIndex: 99 };
+
+    expect(hitTestViews({ x: 50, y: 50 }, [highZone, first, second])?.id).toBe('first');
+    expect(hitTestViews({ x: 250, y: 50 }, [lowZone, highZone, tieZone])?.id).toBe('z-top');
+  });
 });

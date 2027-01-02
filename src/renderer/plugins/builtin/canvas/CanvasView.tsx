@@ -166,7 +166,7 @@ const CardContents = memo(function CardContents({
   const dragStartRef = useRef({ mouseX: 0, mouseY: 0, startX: 0, startY: 0 });
   const resizeStartRef = useRef({ mouseX: 0, mouseY: 0, size: view.size, position: view.position, direction: 'se' as ResizeDirection });
 
-  // Refs for stable drag handler closures — avoids effect re-registration on
+  // Refs for stable drag/resize handler closures — avoids effect re-registration on
   // every render which could create a window where the mouseup handler is missing.
   const onDragEndRef = useRef(onDragEnd);
   onDragEndRef.current = onDragEnd;
@@ -175,6 +175,11 @@ const CardContents = memo(function CardContents({
   const dragPosRef = useRef<Position | null>(null);
   const viewIdRef = useRef(view.id);
   viewIdRef.current = view.id;
+  const onResizeEndRef = useRef(onResizeEnd);
+  onResizeEndRef.current = onResizeEnd;
+  const resizeStateRef = useRef<ResizeState | null>(null);
+  const viewTypeRef = useRef(view.type);
+  viewTypeRef.current = view.type;
 
   const contentRef = useRef<HTMLDivElement>(null);
   // Anchors have no content area, so they read the zoom from their titlebar.
@@ -292,11 +297,15 @@ const CardContents = memo(function CardContents({
       position: view.position,
       direction,
     };
-    setResizeState({ size: view.size, position: view.position });
+    const initialResize: ResizeState = { size: view.size, position: view.position };
+    resizeStateRef.current = initialResize;
+    setResizeState(initialResize);
   }, [view.size, view.position, onFocus]);
 
+  const isResizing = resizeState !== null;
+
   useEffect(() => {
-    if (resizeState === null) return;
+    if (!isResizing) return;
 
     const handleMouseMove = (e: MouseEvent) => {
       const ref = resizeStartRef.current;
@@ -305,20 +314,24 @@ const CardContents = memo(function CardContents({
       const dy = (e.clientY - ref.mouseY) / zoom;
       const { size, position } = resizeByDrag(ref.size, ref.position, ref.direction, dx, dy);
       // Anchors have a fixed height — only horizontal resize allowed
-      setResizeState(view.type === 'anchor'
+      const next: ResizeState = viewTypeRef.current === 'anchor'
         ? { size: { width: size.width, height: ANCHOR_HEIGHT }, position: { x: position.x, y: ref.position.y } }
-        : { size, position });
+        : { size, position };
+      resizeStateRef.current = next;
+      setResizeState(next);
     };
 
     const handleMouseUp = () => {
-      if (resizeState) {
-        onResizeEnd(resizeState.size, resizeState.position);
+      const latest = resizeStateRef.current;
+      if (latest) {
+        onResizeEndRef.current(latest.size, latest.position);
       }
+      resizeStateRef.current = null;
       setResizeState(null);
     };
 
     return trackWindowDrag(handleMouseMove, handleMouseUp);
-  }, [getZoom, resizeState, onResizeEnd]);
+  }, [getZoom, isResizing]);
 
   // ── Mouse coordinate compensation for CSS scale(zoom) ─────────
   // The canvas workspace wraps all views in `transform: scale(zoom)`.

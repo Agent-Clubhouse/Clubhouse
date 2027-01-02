@@ -37,25 +37,30 @@ function targetKind(view: CanvasView): 'agent' | 'browser' | 'group-project' | '
 }
 
 export function hitTestViews(canvasPos: Position, views: CanvasView[]): CanvasView | null {
-  // Check in reverse z-order (highest z-index first), but prioritize non-zone
-  // views over zones so users can wire to individual agents inside zones.
-  const sorted = [...views].sort((a, b) => b.zIndex - a.zIndex);
+  // Pick the highest z-index hit without copying or sorting `views` on every
+  // pointer move, prioritizing non-zone views over zones so users can wire to
+  // individual agents inside zones. Strict `>` preserves first-in-array tie-breaking.
+  let bestNonZone: CanvasView | null = null;
   let fallbackZone: CanvasView | null = null;
-  for (const v of sorted) {
+  const { x, y } = canvasPos;
+  for (let i = 0; i < views.length; i++) {
+    const v = views[i];
     if (
-      canvasPos.x >= v.position.x &&
-      canvasPos.x <= v.position.x + v.size.width &&
-      canvasPos.y >= v.position.y &&
-      canvasPos.y <= v.position.y + v.size.height
+      x >= v.position.x &&
+      x <= v.position.x + v.size.width &&
+      y >= v.position.y &&
+      y <= v.position.y + v.size.height
     ) {
       if (v.type === 'zone') {
-        if (!fallbackZone) fallbackZone = v;
-        continue;
+        if (!fallbackZone || v.zIndex > fallbackZone.zIndex) {
+          fallbackZone = v;
+        }
+      } else if (!bestNonZone || v.zIndex > bestNonZone.zIndex) {
+        bestNonZone = v;
       }
-      return v;
     }
   }
-  return fallbackZone;
+  return bestNonZone ?? fallbackZone;
 }
 
 export interface ZoneWireCallback {
@@ -88,7 +93,16 @@ export function useWiring(
   const viewportRef = useRef(viewport);
   viewportRef.current = viewport;
 
+  const wireSourceRef = useRef<AgentCanvasViewType | ZoneCanvasViewType | null>(null);
+  const bindRef = useRef(bind);
+  bindRef.current = bind;
+  const setDisabledToolsRef = useRef(setDisabledTools);
+  setDisabledToolsRef.current = setDisabledTools;
+  const createBidirectionalRef = useRef(createBidirectional);
+  createBidirectionalRef.current = createBidirectional;
+
   const startWireDrag = useCallback((sourceView: AgentCanvasViewType | ZoneCanvasViewType) => {
+    wireSourceRef.current = sourceView;
     // Initialize at the source view center
     const cx = sourceView.position.x + sourceView.size.width / 2;
     const cy = sourceView.position.y + sourceView.size.height / 2;
@@ -100,16 +114,20 @@ export function useWiring(
     });
   }, []);
 
-  // Global mouse tracking during wire drag
+  const isWireDragging = wireDrag !== null;
+
+  // Global mouse tracking during wire drag — register listeners once per drag.
   useEffect(() => {
-    if (!wireDrag) return;
+    if (!isWireDragging) return;
 
     const handleMouseMove = (e: MouseEvent) => {
+      const source = wireSourceRef.current;
+      if (!source) return;
       const rect = containerRef.current?.getBoundingClientRect();
       if (!rect) return;
       const canvasPos = screenToCanvas(e.clientX, e.clientY, rect, viewportRef.current);
       const hitView = hitTestViews(canvasPos, viewsRef.current);
-      const valid = hitView ? isValidWireTarget(wireDrag.sourceView, hitView) : false;
+      const valid = hitView ? isValidWireTarget(source, hitView) : false;
       setWireDrag((prev) => prev ? {
         ...prev,
         canvasPos,
@@ -119,12 +137,15 @@ export function useWiring(
     };
 
     const handleMouseUp = (e: MouseEvent) => {
+      const source = wireSourceRef.current;
+      wireSourceRef.current = null;
       const rect = containerRef.current?.getBoundingClientRect();
-      if (!rect) return;
+      if (!rect || !source) {
+        setWireDrag(null);
+        return;
+      }
       const canvasPos = screenToCanvas(e.clientX, e.clientY, rect, viewportRef.current);
       const hitView = hitTestViews(canvasPos, viewsRef.current);
-
-      const source = wireDrag.sourceView;
 
       if (hitView && isValidWireTarget(source, hitView)) {
         const kind = targetKind(hitView);
@@ -151,8 +172,8 @@ export function useWiring(
             // A new agent wire lets its sender read, message and wake; reset needs turning on (#2969).
             // A pair that already has a binding (a helper or Dispatcher wire) keeps its own list.
             const disabledTools = newWireDisabledTools(existing, from.id, to.id, toKind);
-            void Promise.resolve(bind(from.id, target)).then(() => {
-              if (disabledTools) return setDisabledTools(from.id, to.id, disabledTools, { start: true });
+            void Promise.resolve(bindRef.current(from.id, target)).then(() => {
+              if (disabledTools) return setDisabledToolsRef.current(from.id, to.id, disabledTools, { start: true });
             }).catch(() => {
               // telemetry-exempt: the wire definition keeps the list, and the reconcile loop binds it again
             });
@@ -162,7 +183,7 @@ export function useWiring(
           const to = { id: targetId, name: hitView.displayName || hitView.title };
           connect(from, to, kind as 'agent' | 'browser' | 'group-project');
           // Agent-to-agent wires: optionally create reverse direction
-          if (kind === 'agent' && createBidirectional) connect(to, from, 'agent');
+          if (kind === 'agent' && createBidirectionalRef.current) connect(to, from, 'agent');
         }
       }
 
@@ -171,6 +192,7 @@ export function useWiring(
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        wireSourceRef.current = null;
         setWireDrag(null);
       }
     };
@@ -181,11 +203,11 @@ export function useWiring(
       stopDrag();
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [wireDrag, containerRef, bind, createBidirectional]);
+  }, [isWireDragging, containerRef]);
 
   return {
     wireDrag,
     startWireDrag,
-    isWireDragging: wireDrag !== null,
+    isWireDragging,
   };
 }
