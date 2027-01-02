@@ -4,11 +4,11 @@ const gate = vi.hoisted(() => ({ access: 'open' as 'open' | 'closed' }));
 vi.mock('./mcp-call-gate', async (original) => ({ ...await original<typeof import('./mcp-call-gate')>(), mcpCallAccess: () => gate.access }));
 
 // Grants in memory (#3360); a change still tells the tool list to refresh, as the real store does.
-const grantFx = vi.hoisted(() => ({ changes: new Map<string, unknown>(), revisions: new Map<string, number>() }));
+const grantFx = vi.hoisted(() => ({ changes: new Map<string, unknown>(), revisions: new Map<string, number>(), reads: 0 }));
 vi.mock('../agent-grants-store', async () => {
   const { notifyToolGateChange } = await import('./orchestration-gate');
   return {
-    getAgentGrantChanges: (id: string) => grantFx.changes.get(id),
+    getAgentGrantChanges: (id: string) => { grantFx.reads++; return grantFx.changes.get(id); },
     getAgentGrantRevision: (id: string) => String(grantFx.revisions.get(id) ?? 0),
     listAgentsWithGrantChanges: () => [...grantFx.changes.keys()],
     updateAgentGrantChanges: async (id: string, fn: (c: unknown) => unknown) => {
@@ -2283,4 +2283,67 @@ describe('for a caller the call gate does not know', () => {
     expect(getScopedToolList('agent-1').length).toBe(2);
   });
 
+});
+
+describe('caller grant snapshot reuse (#4498)', () => {
+  const def = (description: string) => ({ description, inputSchema: { type: 'object' as const, properties: {} } });
+  const handler = async () => ({ content: [{ type: 'text' as const, text: 'ok' }] });
+
+  beforeEach(() => {
+    _resetForTesting();
+    bindingManager._resetForTesting();
+    _resetOrchestrationGateForTesting();
+    _resetDispatcherGateForTesting();
+    grantFx.changes.clear();
+    grantFx.revisions.clear();
+    grantFx.reads = 0;
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    agentRegistry.untrack('agent-2');
+  });
+
+  it('evaluates caller grants once per uncached getScopedToolList and wire metadata once per binding', () => {
+    agentRegistry.register('agent-2', { projectPath: '/proj', orchestrator: 'claude-code', runtime: 'pty' });
+    for (const suffix of ['get_status', 'read_output']) {
+      registerToolTemplate('agent', suffix, def(suffix), handler, { grant: { actions: ['agent.read'], target: 'bound' } });
+    }
+    for (const suffix of ['read_bulletin', 'get_project_info', 'list_members']) {
+      registerToolTemplate('group-project', suffix, def(suffix), handler, { grant: { actions: ['group_project.read'], target: 'bound' } });
+    }
+    registerGlobalTool('test_self_1', def('self 1'), handler, { grant: { actions: ['agent.read'], target: 'self' } });
+    registerGlobalTool('test_self_2', def('self 2'), handler, { grant: { actions: ['agent.read'], target: 'self' } });
+    registerGlobalTool('test_handoff_1', def('handoff 1'), handler, { group: 'handoffs', grant: { actions: ['handoff.offer'], target: 'handoff_peer' } });
+    registerGlobalTool('test_handoff_2', def('handoff 2'), handler, { group: 'handoffs', grant: { actions: ['handoff.offer'], target: 'handoff_peer' } });
+    registerGlobalTool('test_conn_1', def('conn 1'), handler, { group: 'connections', grant: { actions: ['connection.manage'], target: 'connected' } });
+    registerGlobalTool('test_conn_2', def('conn 2'), handler, { group: 'connections', grant: { actions: ['connection.manage'], target: 'connected' } });
+    registerGlobalTool('test_gp_1', def('gp 1'), handler, { group: 'groupProjects', grant: { actions: ['group_project.admin'], target: 'group_project_arg' } });
+    registerGlobalTool('test_gp_2', def('gp 2'), handler, { group: 'groupProjects', grant: { actions: ['group_project.admin'], target: 'group_project_arg' } });
+
+    bindingManager.bind('agent-1', { targetId: 'agent-2', targetKind: 'agent', label: 'Agent Two' });
+    bindingManager.bind('agent-1', { targetId: 'gp-1', targetKind: 'group-project', label: 'Group One' });
+    const getSyncSpy = vi.spyOn(groupProjectRegistry, 'getSync').mockReturnValue(undefined);
+
+    grantFx.reads = 0;
+    const listed = getScopedToolList('agent-1');
+
+    expect(listed.map((t) => t.name)).toContain('test_self_1');
+    expect(listed.map((t) => t.name)).toContain('test_self_2');
+    expect(grantFx.reads).toBe(1);
+    expect(getSyncSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('evaluates caller grants once across all templates in getConnectionToolCatalog', () => {
+    for (const suffix of ['get_status', 'read_output', 'send_message', 'wake_agent']) {
+      registerToolTemplate('agent', suffix, def(suffix), handler, { grant: { actions: ['agent.read'], target: 'bound' } });
+    }
+
+    grantFx.reads = 0;
+    const catalog = getConnectionToolCatalog('agent-1', 'agent-2', 'agent');
+
+    expect(catalog.state).toBe('available');
+    expect(catalog.tools).toHaveLength(4);
+    expect(grantFx.reads).toBe(1);
+  });
 });

@@ -10,7 +10,7 @@ import { assertRemoteManagementAuthority } from '../remote-management-authority'
 import { withSettingsSurface } from '../settings-audit';
 import type { McpToolAnnotations, McpToolDefinition, McpToolResult, McpBinding, BindingTargetKind, ConnectionToolCatalog } from './types';
 import { isToolGrantPassThrough, toolGrantDeclarations, type ToolGrant } from './tool-grants';
-import type { GrantAction } from '../../../shared/agent-grants';
+import type { Grant, GrantAction } from '../../../shared/agent-grants';
 import type { GrantToolMap } from '../../../shared/agent-grant-changes';
 import { bindingManager } from './binding-manager';
 import { buildToolKey } from './binding-tool-key';
@@ -26,7 +26,7 @@ import {
   connectionWakeOn, groupOffersDispatcherActions, isListable, keepsFirstToolList,
   setDispatcherConnectionCheck, setHandoffParticipantCheck as setGrantHandoffParticipantCheck, toolGroupAllows, toolGroupRefusal,
   wireToolEligible,
-  type GrantCheck, type GrantCheckWire, type ToolGroups,
+  type CallerEvidence, type GrantCheck, type GrantCheckWire, type ToolGroups,
 } from './grant-check';
 import { askFirst, type AskFirstRefusal } from './ask-first';
 import { approvalCovers, callKey, callApprovalVersion, type ConsumedCallApproval } from '../grant-requests';
@@ -686,9 +686,9 @@ export function dispatcherToolActions(): Set<GrantAction> {
 }
 
 /** Part of the cache key: which agents are the Dispatcher, since a wire to it lists no reset tools (#2968). */
-function conditionsKey(agentId: string): string {
+function conditionsKey(agentId: string, grants: readonly Grant[] = callerGrants(agentId)): string {
   // Browser grants are here for the Dispatcher's chat, whose rows are saved under the controller's id.
-  const listedGrants = callerGrants(agentId).filter((grant) => grant.action === 'connection.manage' || grant.action === 'connection.read'
+  const listedGrants = grants.filter((grant) => grant.action === 'connection.manage' || grant.action === 'connection.read'
     || grant.action === 'browser.read' || grant.action === 'browser.act');
   return `d${dispatcherGateVersion()}s${isMcpCallerScribe(agentId) ? 1 : 0}c${JSON.stringify(listedGrants)}r${getAgentGrantRevision(agentId)}m${remoteToolsVersion()}`;
 }
@@ -755,13 +755,28 @@ function wakeKey(bindings: McpBinding[]): string {
   return bindings.map((b) => b.targetKind !== 'agent' ? '-' : `${agentRegistry.get(b.targetId) ? '1' : '0'}${connectionWakeOn(b.agentId, b) ? 'w' : '-'}`).join('');
 }
 
+function createGroupAllowMemo(agentId: string, evidence: CallerEvidence): (group: ToolGroups | undefined) => boolean {
+  const seen = new Map<ToolGroups, boolean>();
+  const checkOne = (name: ToolGroups): boolean => {
+    let allowed = seen.get(name);
+    if (allowed === undefined) {
+      allowed = toolGroupAllows(agentId, name, undefined, evidence);
+      seen.set(name, allowed);
+    }
+    return allowed;
+  };
+  return (group) => !group || (typeof group === 'string' ? checkOne(group) : group.some(checkOne));
+}
+
 function templateListable(
   binding: McpBinding,
   template: ToolTemplate,
   wire = wireOf(binding),
+  evidence?: CallerEvidence,
+  groupAllowed?: (group: ToolGroups | undefined) => boolean,
 ): boolean {
-  return toolGroupAllows(binding.agentId, template.group)
-    && isListable(checkToolGrant(binding.agentId, template.grant, {}, { ...wire, toolSuffix: template.nameSuffix }, undefined, true));
+  return (groupAllowed ? groupAllowed(template.group) : toolGroupAllows(binding.agentId, template.group, undefined, evidence))
+    && isListable(checkToolGrantWithEvidence(binding.agentId, template.grant, {}, evidence, { ...wire, toolSuffix: template.nameSuffix }, undefined, true));
 }
 
 /**
@@ -779,13 +794,15 @@ export function getConnectionToolCatalog(
     return { state: 'unavailable', reason: 'tools_not_registered', tools: [] };
   }
   const wire: GrantCheckWire = { ...wireOf(binding), wakeOn: true };
+  const evidence: CallerEvidence = { grants: callerGrants(agentId) };
+  const groupAllowed = createGroupAllowMemo(agentId, evidence);
   return {
     state: 'available',
     tools: templates.map((template) => ({
       suffix: template.nameSuffix,
       description: template.definition.description,
       available: wireToolEligible(template.nameSuffix, isRemoteDispatcherNewsWire(binding))
-        && templateListable(binding, template, wire),
+        && templateListable(binding, template, wire, evidence, groupAllowed),
     })),
   };
 }
@@ -828,11 +845,15 @@ export function getScopedToolList(agentId: string): McpToolDefinition[] {
   const remoteDispatcherNewsWires = new Set(bindings.filter(isRemoteDispatcherNewsWire).map((b) => b.targetId));
   const allWireTools = keepsFirstToolList(agentId);
   const currentWakeKey = (allWireTools ? 'all' : wakeKey(bindings)) + bindings.map((b) => remoteDispatcherNewsWires.has(b.targetId) ? 'd' : '-').join('');
-  const currentConditions = conditionsKey(agentId);
+  const grants = callerGrants(agentId);
+  const currentConditions = conditionsKey(agentId, grants);
   const cached = toolListCache.get(agentId);
   if (cached && cached.bindingVersion === currentVersion && cached.wakeKey === currentWakeKey && cached.conditionsKey === currentConditions) {
     return cached.tools;
   }
+  // Snapshot caller grants and group gates once for this synchronous listing pass (#4498).
+  const evidence: CallerEvidence = { grants };
+  const groupAllowed = createGroupAllowMemo(agentId, evidence);
   const tools: McpToolDefinition[] = [];
   const seenNames = new Set<string>();
 
@@ -844,6 +865,7 @@ export function getScopedToolList(agentId: string): McpToolDefinition[] {
     // An agent on another machine is never in this registry: its machine knows its state and answers for it (#3064).
     const followsTargetState = binding.targetKind === 'agent' && !allWireTools && !remoteMachineOf(binding.targetId);
     const isTargetSleeping = followsTargetState && !agentRegistry.get(binding.targetId);
+    const wire = wireOf(binding);
 
     for (const template of templates) {
       if (!wireToolEligible(template.nameSuffix, remoteDispatcherNewsWires.has(binding.targetId))) continue;
@@ -854,7 +876,7 @@ export function getScopedToolList(agentId: string): McpToolDefinition[] {
         continue;
       }
 
-      if (!templateListable(binding, template)) continue;
+      if (!templateListable(binding, template, wire, evidence, groupAllowed)) continue;
 
       const description = buildBindingToolDescription(binding, template.nameSuffix, template.definition.description);
 
@@ -884,9 +906,9 @@ export function getScopedToolList(agentId: string): McpToolDefinition[] {
 
   // Append global tools (available regardless of bindings, unless gated by a group)
   const scribeCaller = isMcpCallerScribe(agentId);
-  const scribeHeldActions = scribeCaller ? new Set(callerGrants(agentId).map((g) => g.action)) : undefined;
+  const scribeHeldActions = scribeCaller ? new Set(grants.map((g) => g.action)) : undefined;
   for (const [, tool] of globalTools) {
-    if (!toolGroupAllows(agentId, tool.group)) continue;
+    if (!groupAllowed(tool.group)) continue;
     // Scribes never act (#4750): omit argument-targeted global tools whose actions the scribe does not hold.
     if (scribeHeldActions && tool.grant && !isToolGrantPassThrough(tool.grant)) {
       const unconditional = toolGrantDeclarations(tool.grant).filter((d) => !d.ifArgs && !d.ifTrue && !d.ifAnyAgentSource);
@@ -896,11 +918,10 @@ export function getScopedToolList(agentId: string): McpToolDefinition[] {
     // an effective grant covers some group; callTool resolves and checks the
     // actual id again. Argument-target listing otherwise has no target to check.
     if (tool.group === 'groupProjects' && tool.grant && !isToolGrantPassThrough(tool.grant)) {
-      const grants = callerGrants(agentId);
       const groupActions = toolGrantDeclarations(tool.grant).filter((d) => d.target === 'group_project_arg').flatMap((d) => d.actions);
       if (groupActions.some((action) => !grants.some((g) => g.action === action && (g.target.kind === 'any' || g.target.kind === 'group_project')))) continue;
     }
-    if (!isListable(checkToolGrant(agentId, tool.grant, {}, undefined, undefined, true))) continue;
+    if (!isListable(checkToolGrantWithEvidence(agentId, tool.grant, {}, evidence, undefined, undefined, true))) continue;
     // Only a Dispatcher reaches another computer's Dispatcher (#4138); list_projects keeps its own catalog read for others.
     const remoteOnlyForDispatcher = FEDERATION_MANAGEMENT_TOOLS.has(tool.definition.name) || (FEDERATION_READ_TOOLS.has(tool.definition.name) && tool.definition.name !== 'list_projects');
     tools.push(remoteOnlyForDispatcher && !isDispatcherAgent(agentId) ? withoutRemoteArguments(tool.definition) : tool.definition);
