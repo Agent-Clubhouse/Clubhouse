@@ -481,4 +481,22 @@ describe('wire and replay budgets', () => {
     expect(frame.payload.event.data.rawInput).toEqual({ file: 'a' });
     expect(replay.getEventsSince(0)![0].payload).toEqual(frame.payload);
   });
+
+  it('skips live encoding and broadcast work when no socket is connected, while keeping replay buffering (#4481)', () => {
+    const encode = vi.fn(() => ({ detail: 'live' }));
+    live.broadcastWs({ type: 'status:ping', payload: { toJSON: encode } });
+    expect(encode).not.toHaveBeenCalled();
+    expect(live.broadcastFrame('pty:data', '{"type":"pty:data"}')).toBe(0);
+    expect(recordBroadcast).not.toHaveBeenCalled();
+
+    live.broadcastAndBuffer('pty:data', { agentId: 'a', data: 'chunk', outputSeq: 1 });
+    live.broadcastAndBuffer('agent:updated', agentPatch('p', 'a', {}));
+    expect(replay.getEventsSince(0)).toHaveLength(2);
+    expect(recordBroadcast).not.toHaveBeenCalled();
+
+    const { frames } = connect('a');
+    live.broadcastAndBuffer('pty:data', { agentId: 'a', data: 'live', outputSeq: 2 });
+    expect(frames()).toEqual([{ type: 'pty:data', payload: { agentId: 'a', data: 'live', outputSeq: 2 }, seq: 3 }]);
+    expect(recordBroadcast).toHaveBeenCalledTimes(1);
+  });
 });

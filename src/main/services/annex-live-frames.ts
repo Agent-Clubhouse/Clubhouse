@@ -193,10 +193,9 @@ export function pairedAudience(): LiveAudience {
 }
 
 export function broadcastWs(message: object, audience?: LiveAudience): void {
+  // Live-only frames have no replay target: skip encoding and frame checks while no socket is connected (#4481).
+  if (!wss?.clients.size) return;
   const type = (message as { type?: string }).type ?? 'other';
-  // Canvas snapshots are live only. The window handler keeps the latest
-  // state for future pop-outs even when there is no socket to send it to.
-  if (type === 'canvas:state' && !wss?.clients.size) return;
   broadcastFrame(type, JSON.stringify(message), undefined, undefined, audience);
 }
 
@@ -233,7 +232,7 @@ export async function sendRosterChange(ids: ChangedGroupIds): Promise<void> {
 }
 
 export function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?: (client: WebSocket) => boolean, audience?: LiveAudience, seq?: number, snapshotRevision?: number, sent?: (client: WebSocket) => void): number {
-  if (!wss) return 0;
+  if (!wss?.clients.size) return 0;
   const data = enforceFrameLimit(frame, type);
   noteFrameSize(data, type);
   let sendFailures = 0;
@@ -300,9 +299,12 @@ export function broadcastAndBuffer(type: string, payload: unknown, context?: str
   const kept = omitted ?? bounded;
   const json = omitted ? JSON.stringify(omitted) : boundedJson;
   const observation = type === 'agent:observation';
+  const payloadBytes = Buffer.byteLength(json);
   // Shared replay carries only a gap. Catch-up reads the transcript under current read authority.
-  const seq = audience ? pushWithheldEvent(observation ? 'observers' : 'controllers') : eventReplay.pushEvent(frameType, kept, tc, Buffer.byteLength(json));
-  if (isEntityPatch(type)) { sendEntityPatch(type, bounded, seq, tc); return; }
+  const seq = audience ? pushWithheldEvent(observation ? 'observers' : 'controllers') : eventReplay.pushEvent(frameType, kept, tc, payloadBytes);
+  // Still buffered for reconnect replay above, but skip frame assembly and broadcast telemetry when nobody is connected (#4481).
+  if (!wss?.clients.size) return;
+  if (isEntityPatch(type)) { sendEntityPatch(type, bounded, seq, payloadBytes, tc); return; }
   broadcastFrame(frameType, `{"type":${JSON.stringify(frameType)},"payload":${json},"seq":${seq}${tc ? `,"tc":${JSON.stringify(tc)}` : ''}}`, undefined, undefined, audience, seq);
   // A phone never observes agents' state, and would otherwise see a jump at the next event it does get.
   if (observation) {
@@ -354,13 +356,14 @@ export function handOffEntityPatch(ws: WebSocket, type: string, payload: unknown
 }
 
 /** A patch to each phone it's for. Other phones get its seq alone. */
-function sendEntityPatch(type: string, payload: unknown, seq: number, tc?: string): void {
+function sendEntityPatch(type: string, payload: unknown, seq: number, payloadBytes: number, tc?: string): void {
+  if (!wss?.clients.size) return;
   let sendFailures = 0;
-  for (const ws of wss?.clients ?? []) {
+  for (const ws of wss.clients) {
     if (!isPhoneSocket(ws) || ws.readyState !== WebSocket.OPEN || parkedSockets.has(ws)) continue;
     if (!handOffEntityPatch(ws, type, payload, seq, { ...(tc && { tc }) }, true)) sendFailures++;
   }
-  recordBroadcast(type, Buffer.byteLength(JSON.stringify(payload)), sendFailures);
+  recordBroadcast(type, payloadBytes, sendFailures);
 }
 
 /** Takes a seq for an event the shared buffer must not hold, keeping only whom it was for. */
