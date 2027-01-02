@@ -2,7 +2,7 @@
 // (adapters/browser/public-feedback.mjs) over a transport the service accepts from native apps.
 import http from 'node:http';
 import https from 'node:https';
-import {createPublicFeedbackClient} from '../browser/public-feedback.mjs';
+import {createPublicFeedbackClient,submitPublicFeedback as submit,donateReplay as donate} from '../browser/public-feedback.mjs';
 
 export {PublicFeedbackError} from '../browser/public-feedback.mjs';
 
@@ -27,8 +27,9 @@ function nativeFetch(url,{method,headers,body,signal}){
     request.end(body);
   });
 }
-export const createPublicFeedback=({fetchImpl=nativeFetch,...options}={})=>createPublicFeedbackClient({...options,fetchImpl});
-export const submitPublicFeedback=async({endpoint,gameId,buildSha,fetchImpl,now,...feedback}={})=>
-  createPublicFeedback({endpoint,gameId,buildSha,fetchImpl,now}).submitFeedback(feedback);
-export const donateReplay=async({endpoint,gameId,buildSha,fetchImpl,now,...donation}={})=>
-  createPublicFeedback({endpoint,gameId,buildSha,fetchImpl,now}).donateReplay(donation);
+// Supplies the transport. Anything but an options object goes through unchanged, for the client to refuse.
+const native=(options={})=>options!==null&&typeof options==='object'&&!Array.isArray(options)
+  ?{...options,fetchImpl:options.fetchImpl===undefined?nativeFetch:options.fetchImpl}:options;
+export const createPublicFeedback=options=>createPublicFeedbackClient(native(options));
+export const submitPublicFeedback=async options=>submit(native(options));
+export const donateReplay=async options=>donate(native(options));

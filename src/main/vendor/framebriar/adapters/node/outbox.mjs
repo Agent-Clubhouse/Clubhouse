@@ -6,7 +6,8 @@
 import {mkdir,readdir,readFile,stat} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {join} from 'node:path';
-import {LIMITS,normalizeReport} from '../../src/protocol.mjs';
+import {DAY,LIMITS,normalizeReport} from '../../src/protocol.mjs';
+import {redactSaved} from '../browser/queue.mjs';
 import {unsubscribeHandle} from '../browser/feedback-runtime.mjs';
 import {UNBOUND,ENROLLMENT_STATES,heldToken,heldTokens,backoffFor,retryDelayFor,validAck,createStatusPublisher,runHeldAction} from '../browser/durable-feedback.mjs';
 import {createFileLock,durableFiles,LOCK_LIMITS} from './files.mjs';
@@ -76,7 +77,8 @@ export function createOutbox(options={}){
         try{
           const saved=JSON.parse(rawReport);
           report=normalizeReport(saved.report);queuedAt=Number.isFinite(saved.queuedAt)?saved.queuedAt:0;
-          if(report.id!==id||(rawReport!==JSON.stringify({v:1,report,queuedAt})&&JSON.stringify(report)!==JSON.stringify(saved.report)))invalid=true;
+          // report.json stays as committed; delivery uses the re-redacted copy above.
+          if(report.id!==id||(rawReport!==JSON.stringify({v:1,report,queuedAt})&&JSON.stringify(report)!==JSON.stringify(redactSaved(saved.report))))invalid=true;
         }catch{invalid=true;}
         reportCache.set(id,{raw:rawReport,report,queuedAt,invalid});
       }
@@ -227,7 +229,7 @@ export function createOutbox(options={}){
         if(effUnreadable)hasUnreadable=true;
         const effItem=patch?{...x,...patch}:x;
         if(delivered.has(x.id)||(effCode!=='permanent'&&(!enrollment||!isHeld(effItem,enrollment.enrollmentRef)))){
-          const nextAt=effItem.nextAttemptAt||0;
+          const nextAt=Math.min(effItem.nextAttemptAt||0,now()+DAY);
           if(nextAt<minAttempt)minAttempt=nextAt;
         }
       }
@@ -249,6 +251,12 @@ export function createOutbox(options={}){
     for(const item of rows){
       if(!running||ticket!==generation)return;
       const confirmed=delivered.get(item.id);
+      // A clock set back after a retry was scheduled must not stall it for more than a day.
+      // Save the shortened wait, or it would move forward with the clock on every pass.
+      if(!confirmed&&item.held!==true&&item.code!=='permanent'&&item.nextAttemptAt>now()+DAY){
+        item.nextAttemptAt=now()+DAY;
+        await deferred(item.id,{attempts:item.attempts||0,nextAttemptAt:item.nextAttemptAt,...(item.code?{code:item.code}:{})});
+      }
       if((!confirmed&&(item.held===true||item.code==='permanent'))||((item.nextAttemptAt||0)>now()&&
         !(item.code==='correlation-unsupported'&&access?.status?.().feedbackCorrelationVersion===1)))continue;
       if(!confirmed){
@@ -315,7 +323,7 @@ export function createOutbox(options={}){
       const rows=await all(),out=new Array(rows.length);
       for(let i=0;i<rows.length;i++){
         const {id,report,queuedAt,bytes,attempts,nextAttemptAt,code}=withUnsaved(rows[i]);
-        out[i]={id,gameId:report?.gameId??null,queuedAt,bytes,attempts,nextAttemptAt,code:code??null};
+        out[i]={id,gameId:report?.gameId??null,queuedAt,bytes,attempts,nextAttemptAt:Math.min(nextAttemptAt,now()+DAY),code:code??null};
       }
       return out;
     },
@@ -335,7 +343,10 @@ export function createOutbox(options={}){
           const ids=(await readdir(reportsDir)).filter(n=>UUID.test(n));
           if(ids.includes(frozen.id)){
             const existing=await readItem(frozen.id);
-            if(JSON.stringify(existing.report)!==JSON.stringify(frozen))throw storageError('conflict','Local feedback identity conflict');
+            // A row reads back normalized once more than it was written, and redaction cut at a length
+            // limit can match again on that pass.
+            const saved=JSON.stringify(existing.report);
+            if(saved!==JSON.stringify(frozen)&&saved!==JSON.stringify(normalizeReport(frozen)))throw storageError('conflict','Local feedback identity conflict');
             return;
           }
           if(ids.length>=LIMITS.queueItems)throw storageError('storage-full','Local feedback storage is full');

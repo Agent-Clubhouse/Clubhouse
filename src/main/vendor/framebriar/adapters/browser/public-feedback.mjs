@@ -2,7 +2,8 @@
 // Nothing is sent until the host calls submitFeedback or donateReplay.
 import {PUBLIC_LIMITS,PUBLIC_MEDIA_MIME,normalizeDonatedReplay,normalizePublicFeedback,digestHex} from '../../src/protocol.mjs';
 
-const TIMEOUT_MS=30_000,MAX_RETRY_AFTER_MS=86_400_000,RECEIPT_CHARS=4096;
+// The image upload gets longer, for slow upstream links.
+const TIMEOUT_MS=30_000,UPLOAD_TIMEOUT_MS=60_000,MAX_RETRY_AFTER_MS=86_400_000,RECEIPT_LIMIT=4096;
 
 // status is the HTTP status, or null when the service did not answer or was never asked.
 export class PublicFeedbackError extends Error{
@@ -15,6 +16,19 @@ export class PublicFeedbackError extends Error{
 const fail=(code,message,extra)=>{throw new PublicFeedbackError(code,message,extra);};
 const need=(ok,code,message,extra)=>{if(!ok)fail(code,message,extra);};
 
+// Options left out mean none. Anything else that is not an object is refused.
+function record(value,message='An options object is required.'){
+  if(value===undefined)return {};
+  need(value!==null&&typeof value==='object'&&!Array.isArray(value),'invalid-input',message);
+  return value;
+}
+function timestamp(now){
+  try{
+    const time=now();
+    if(typeof time==='number')return new Date(time).toISOString();
+  }catch{/* A clock that throws, or a time no Date can hold. */}
+  return fail('invalid-input','The clock did not return a valid time.');
+}
 function baseUrl(endpoint){
   let url;
   try{url=new URL(endpoint);}catch{}
@@ -51,12 +65,26 @@ async function readMedia(media){
   return {bytes,reserve:{type,bytes:bytes.length,sha256}};
 }
 const correlate=correlation=>{
-  const {matchId=null,sessionId=null,traceId=null}=correlation??{};
+  const {matchId=null,sessionId=null,traceId=null}=record(correlation??undefined,'Correlation must be an object.');
   return {matchId,sessionId,traceId};
 };
 function retryAfter(response){
   const seconds=response.headers.get('retry-after')?.trim();
   return /^\d+$/.test(seconds??'')?Math.min(MAX_RETRY_AFTER_MS,Number(seconds)*1000):null;
+}
+// The reply as text, or null as soon as it is over the limit, without reading the rest.
+async function readBoundedText(response,limit){
+  const reader=response.body?.getReader?.();
+  // A simple fetchImpl may offer only text().
+  if(!reader){const text=await response.text();return text.length<=limit?text:null;}
+  const decoder=new TextDecoder();
+  let text='',size=0;
+  for(;;){
+    const {done,value}=await reader.read();
+    if(done)return text+decoder.decode();
+    if((size+=value.byteLength)>limit){reader.cancel().catch(()=>{});return null;}
+    text+=decoder.decode(value,{stream:true});
+  }
 }
 function refuse(response,body){
   const {status}=response;
@@ -70,32 +98,37 @@ function refuse(response,body){
   fail(code,message,{status,retryAfterMs:status===429||status===503?retryAfter(response):null});
 }
 
-export function createPublicFeedbackClient({endpoint,gameId,buildSha=null,fetchImpl=globalThis.fetch,now=()=>Date.now()}={}){
+export function createPublicFeedbackClient(options){
+  const {endpoint,gameId,buildSha=null,fetchImpl=globalThis.fetch,now=()=>Date.now()}=record(options);
   const base=baseUrl(endpoint);
   need(typeof fetchImpl==='function','invalid-input','fetch is unavailable.');
-  const checkAbort=signal=>need(!signal?.aborted,'cancelled','Sending was cancelled. It may already have arrived.');
+  const checkAbort=signal=>{
+    // By tag, like the image below, so that a signal from another realm is accepted.
+    need(signal==null||Object.prototype.toString.call(signal)==='[object AbortSignal]','invalid-input','signal must be an AbortSignal.');
+    need(!signal?.aborted,'cancelled','Sending was cancelled. It may already have arrived.');
+  };
   async function request(path,{method,type,body,headers,signal}){
     checkAbort(signal);
-    const timeout=AbortSignal.timeout(TIMEOUT_MS);
+    const timeout=AbortSignal.timeout(method==='PUT'?UPLOAD_TIMEOUT_MS:TIMEOUT_MS);
     let response,text;
     try{
       response=await fetchImpl(base+path,{method,body,headers:{'content-type':type,...headers},credentials:'omit',redirect:'error',
         cache:'no-store',signal:signal?AbortSignal.any([signal,timeout]):timeout});
-      text=await response.text();
+      text=await readBoundedText(response,RECEIPT_LIMIT);
     }catch{
       checkAbort(signal);
       fail('network','Delivery could not be confirmed. Send the same content again with the same ID.');
     }
     let receipt=null;
-    if(text.length<=RECEIPT_CHARS)try{receipt=JSON.parse(text);}catch{}
+    if(text!==null)try{receipt=JSON.parse(text);}catch{}
     if(!response.ok)refuse(response,receipt);
     return receipt;
   }
   const confirm=(ok,message='The service sent an unexpected reply.')=>need(ok,'invalid-ack',message);
   return Object.freeze({
     // Sending the same content again with the same id and capturedAt never creates a second report.
-    async submitFeedback({category,notes='',media=null,correlation={},id=crypto.randomUUID(),capturedAt=new Date(now()).toISOString(),
-      signal,onProgress}={}){
+    async submitFeedback(input){
+      const {category,notes='',media=null,correlation={},id=crypto.randomUUID(),capturedAt=timestamp(now),signal,onProgress}=record(input);
       checkAbort(signal);
       const image=media===null?null:await readMedia(media);
       const report=normalize(normalizePublicFeedback,{v:2,id,gameId,buildSha,category,notes,capturedAt,...correlate(correlation),
@@ -104,7 +137,7 @@ export function createPublicFeedbackClient({endpoint,gameId,buildSha=null,fetchI
       progress('preparing');
       let receipt=await request('/v2/feedback',{method:'POST',type:'application/json',body:JSON.stringify(report),signal});
       if(receipt?.status==='pending'){
-        confirm(image&&receipt.id===report.id&&/^[A-Za-z0-9_-]{43}$/.test(receipt.ticket));
+        confirm(image&&receipt.id===report.id&&typeof receipt.ticket==='string'&&/^[A-Za-z0-9_-]{43}$/.test(receipt.ticket));
         progress('uploading');
         receipt=await request(`/v2/feedback/${report.id}/media`,{method:'PUT',type:image.reserve.type,body:image.bytes,
           headers:{'x-upload-ticket':receipt.ticket},signal});
@@ -114,7 +147,8 @@ export function createPublicFeedbackClient({endpoint,gameId,buildSha=null,fetchI
       return receipt;
     },
     // Call only from the player's own action, such as a Donate button. Never automatically.
-    async donateReplay({events,startedAt,endedAt,outcome=null,correlation={},feedbackId=null,userConfirmed=false,id=crypto.randomUUID(),signal}={}){
+    async donateReplay(input){
+      const {events,startedAt,endedAt,outcome=null,correlation={},feedbackId=null,userConfirmed=false,id=crypto.randomUUID(),signal}=record(input);
       need(userConfirmed===true,'confirmation-required','The player must confirm before a replay is donated.');
       const donation=normalize(normalizeDonatedReplay,{v:2,id,gameId,buildSha,userConfirmed,startedAt,endedAt,outcome,
         ...correlate(correlation),feedbackId,events},'replay-too-large');
@@ -125,9 +159,11 @@ export function createPublicFeedbackClient({endpoint,gameId,buildSha=null,fetchI
   });
 }
 // One call each, for hosts that keep no client: the client's options and the submission's together.
-export async function submitPublicFeedback({endpoint,gameId,buildSha,fetchImpl,now,...feedback}={}){
+export async function submitPublicFeedback(options){
+  const {endpoint,gameId,buildSha,fetchImpl,now,...feedback}=record(options);
   return createPublicFeedbackClient({endpoint,gameId,buildSha,fetchImpl,now}).submitFeedback(feedback);
 }
-export async function donateReplay({endpoint,gameId,buildSha,fetchImpl,now,...donation}={}){
+export async function donateReplay(options){
+  const {endpoint,gameId,buildSha,fetchImpl,now,...donation}=record(options);
   return createPublicFeedbackClient({endpoint,gameId,buildSha,fetchImpl,now}).donateReplay(donation);
 }
