@@ -31,7 +31,7 @@ import { useAgentDetailsStore } from '../details/detailsStore';
 import { ApprovalAgentContext, InlineApprovalContext, InlineQuestionContext } from './InlineApproval';
 import { PermissionCard, QuestionCard, createQuestionDraft, type QuestionDraft } from './ApprovalDock';
 import { XIcon } from './icons';
-import { Composer, QueueList, TaskList, type ComposerContext, type ComposerLayout } from './Composer';
+import { Composer, QueueList, TaskList, type ComposerContext, type ComposerLayout, type ComposerProps } from './Composer';
 import { contextSummary, pendingContextChoice } from '../ContextWindowField';
 import { useDurableConfig } from '../details/useDurableConfig';
 import { openAgentSettingsOn } from '../agentSettingsPages';
@@ -59,6 +59,41 @@ import { RemoteVoiceCallButton } from '../../dispatcher/voice-remote/RemoteVoice
 const SessionHeader = memo(ChatHeader);
 const SessionComposer = memo(Composer);
 const SessionDetails = memo(AgentDetails);
+
+type DraftComposerProps = Omit<ComposerProps, 'text' | 'onTextChange' | 'attachments' | 'onAttachmentsChange'> & {
+  draftAgentId: string;
+};
+
+/** Isolates draft/attachment keystroke updates from ChatViewBody so typing doesn't re-render the chat pane. */
+const DraftComposer = memo(function DraftComposer({ draftAgentId, ...rest }: DraftComposerProps) {
+  const [draft, setDraft] = useChatDraft(draftAgentId);
+  const [attachments, setAttachments] = useChatAttachments(draftAgentId);
+  return (
+    <SessionComposer
+      {...rest}
+      text={draft}
+      onTextChange={setDraft}
+      attachments={attachments}
+      onAttachmentsChange={setAttachments}
+    />
+  );
+});
+
+function RestoreSavedSendButton({ agentId, pendingSend }: { agentId: string; pendingSend: boolean }) {
+  const hasDraft = useChatDraftStore(
+    (s) => !!s.drafts[agentId] || (s.attachments[agentId]?.length ?? 0) > 0,
+  );
+  return (
+    <button
+      type="button"
+      className="ml-2 underline disabled:opacity-40"
+      disabled={pendingSend || hasDraft}
+      onClick={() => useChatDraftStore.getState().restoreSend(agentId)}
+    >
+      Restore saved message
+    </button>
+  );
+}
 
 /** Where a ChatView is shown; several can show the same agent at once. */
 export type ChatViewContext = 'main' | 'popout' | 'canvas' | 'plugin';
@@ -292,8 +327,6 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   // A popout near its 300px minimum height keeps the conversation, not the composer chrome.
   const short = useShortWindow() && context === 'popout';
   const composerLayout: ComposerLayout = short ? 'line' : narrow ? 'narrow' : 'wide';
-  const [draft, setDraft] = useChatDraft(agent.id);
-  const [attachments, setAttachments] = useChatAttachments(agent.id);
   const uncertainDraft = useChatDraftStore((s) => s.uncertainDrafts[agent.id]);
   const pendingSend = useChatDraftStore((s) => s.pendingSends[agent.id]?.sessionId === state.sessionId ? s.pendingSends[agent.id] : undefined);
   useEffect(() => { useChatDraftStore.getState().retireSend(agent.id, state.sessionId); }, [agent.id, state.sessionId]);
@@ -379,7 +412,8 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
 
   const onSend = (text: string, action: SendAction, blocks?: string[]) => {
     const drafts = useChatDraftStore.getState();
-    const sent = { sessionId: state.sessionId, uncertain: true, startedAt: Date.now(), text, attachments: blocks ? attachments.filter((a) => blocks.includes(a.id)) : [] };
+    const currentAttachments = drafts.attachments[agent.id] ?? [];
+    const sent = { sessionId: state.sessionId, uncertain: true, startedAt: Date.now(), text, attachments: blocks ? currentAttachments.filter((a) => blocks.includes(a.id)) : [] };
     if (!drafts.beginSend(agent.id, sent)) return false;
     returnToLatest();
     let submitted = false;
@@ -440,6 +474,10 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const onStop = useCallback(() => { void actions.interrupt(); }, [actions]);
   const onModelChange = useMemo(() => (actions.setModel ? (m: string, e?: string | null) => { void actions.setModel?.(m, e); } : undefined), [actions]);
   const onEffortChange = useMemo(() => (actions.setEffort ? (e: string | null) => { void actions.setEffort?.(e); } : undefined), [actions]);
+  const onRemoveQueued = useMemo(
+    () => (queueEditable && actions.removeQueued ? (ids: string[]) => { void actions.removeQueued?.(ids); } : undefined),
+    [queueEditable, actions],
+  );
   const controlsDisabled = ended || !!loading;
   const contextControl = useMemo(() => <ChatContextControl agent={agent} state={session} disabled={controlsDisabled} />, [agent, session, controlsDisabled]);
   const accessControl = useMemo(() => <ChatAccessControl agent={agent} state={session} actions={actions} disabled={controlsDisabled} />, [agent, session, actions, controlsDisabled]);
@@ -509,7 +547,8 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
       <>
         <PlanHandoff state={state} onImplement={onImplement} />
         <div className="flex-shrink-0">
-        <SessionComposer
+        <DraftComposer
+          draftAgentId={agent.id}
           agentName={agent.name}
           capabilities={state.capabilities}
           running={running}
@@ -530,12 +569,8 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
           models={state.models}
           efforts={state.efforts}
           commands={state.commands}
-          text={draft}
-          onTextChange={setDraft}
           attachmentAgentId={remote && !state.capabilities ? undefined : agent.id}
           attachmentSessionId={state.sessionId}
-          attachments={attachments}
-          onAttachmentsChange={setAttachments}
           onSend={sendStable}
           onStop={onStop}
           contextControl={contextControl}
@@ -620,7 +655,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
                   {state.queued.length > 0 && (
                     <QueueList
                       queued={state.queued}
-                      onRemove={queueEditable && actions.removeQueued ? (ids) => { void actions.removeQueued?.(ids); } : undefined}
+                      onRemove={onRemoveQueued}
                     />
                   )}
                 </div>
@@ -669,8 +704,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
                 <div role="status" className="text-[12px] text-ctp-subtext0" data-testid="chat-send-recovery">
                   <span>{failedSends.length} saved {failedSends.length === 1 ? 'message' : 'messages'}. {failedSends[0].uncertain ? 'Delivery unconfirmed; this message may have reached the agent. Restoring does not resend it.' : 'Message not sent.'} Clear the composer to restore a saved message.</span>
                   <SavedSendContent send={failedSends[0]} />
-                  <button type="button" className="ml-2 underline disabled:opacity-40" disabled={!!pendingSend || !!draft || attachments.length > 0}
-                    onClick={() => useChatDraftStore.getState().restoreSend(agent.id)}>Restore saved message</button>
+                  <RestoreSavedSendButton agentId={agent.id} pendingSend={!!pendingSend} />
                 </div>
               )}
               {dock}

@@ -12,6 +12,9 @@ import { useChatStore } from '../../../stores/chatStore';
 import { useAgentDetailsStore } from '../details/detailsStore';
 import { chatFixture, FIXTURE_AGENT_ID } from './fixtures';
 import { ChatView } from './ChatView';
+import * as chatSession from './useChatSession';
+import * as effortWordMod from './effort-word';
+import * as sharedChat from '../../../../shared/chat';
 import * as viewModel from './view-model';
 
 const renders = vi.hoisted(() => ({ header: 0, composer: 0, details: 0, inlineApproval: 0 }));
@@ -47,6 +50,7 @@ beforeAll(() => AgentDetails.preload());
 
 beforeEach(() => {
   useChatStore.setState({ agents: {}, loading: {}, loaded: {}, partial: {}, live: {}, remoteReadReceipts: {} });
+  chatSession.useChatDraftStore.setState({ drafts: {}, attachments: {}, pendingSends: {}, failedSends: {}, uncertainDrafts: {} });
   useAgentDetailsStore.setState({ open: true });
 });
 
@@ -141,5 +145,66 @@ describe('streaming into the chat pane', () => {
     }
     await waitFor(() => expect(screen.getByTestId('chat-stream').textContent).toContain('tok19'));
     expect(renders.inlineApproval - beforeInline).toBe(0);
+  });
+
+  it('does not re-render ChatViewBody, header, details, or composer pills across draft keystrokes', async () => {
+    const history = chatFixture('claude', 'conversation');
+    window.clubhouse.chat.readTranscript = vi.fn(async () => history);
+    const sessionViewSpy = vi.spyOn(chatSession, 'useChatSessionView');
+    const modelLabelSpy = vi.spyOn(viewModel, 'modelLabel');
+    const effortWordSpy = vi.spyOn(effortWordMod, 'effortWord');
+    const summarySpy = vi.spyOn(sharedChat, 'messageSummary');
+    try {
+      render(<ChatView agent={agent} context="main" />);
+      await screen.findByTestId('chat-turn-footer');
+      const current = useChatStore.getState().agents[FIXTURE_AGENT_ID]!;
+      act(() => {
+        useChatStore.setState((s) => ({
+          agents: {
+            ...s.agents,
+            [FIXTURE_AGENT_ID]: {
+              ...current,
+              model: 'claude-sonnet-4-5',
+              effort: 'high',
+              models: [{ id: 'claude-sonnet-4-5', label: 'Sonnet 4.5' }],
+              efforts: ['low', 'medium', 'high'],
+              queued: [{
+                messageId: 'q1',
+                text: 'queued follow-up',
+                source: 'user',
+                sessionId: current.sessionId ?? 's1',
+                seq: 999,
+                ts: Date.now() - 60_000,
+                content: [],
+              }],
+            },
+          },
+        }));
+      });
+      await act(async () => {});
+
+      const before = { ...renders };
+      sessionViewSpy.mockClear();
+      modelLabelSpy.mockClear();
+      effortWordSpy.mockClear();
+      summarySpy.mockClear();
+
+      for (let i = 1; i <= 20; i++) {
+        act(() => { chatSession.useChatDraftStore.getState().setDraft(FIXTURE_AGENT_ID, 'typing a prompt here!'.slice(0, i)); });
+      }
+
+      expect(sessionViewSpy).toHaveBeenCalledTimes(0);
+      expect(renders.header - before.header).toBe(0);
+      expect(renders.details - before.details).toBe(0);
+      expect(modelLabelSpy).toHaveBeenCalledTimes(0);
+      expect(effortWordSpy).toHaveBeenCalledTimes(0);
+      expect(summarySpy).toHaveBeenCalledTimes(0);
+      expect(renders.composer - before.composer).toBe(20);
+    } finally {
+      sessionViewSpy.mockRestore();
+      modelLabelSpy.mockRestore();
+      effortWordSpy.mockRestore();
+      summarySpy.mockRestore();
+    }
   });
 });
