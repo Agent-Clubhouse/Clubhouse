@@ -157,10 +157,48 @@ export function htmlPreviewEvidenceFailures(
   return failures;
 }
 
-/** Console proof is emitted by the shared fixture before any hostile action can retire it. */
-export function htmlPreviewFixtureEvidenceFailures(proofs: Array<Array<Record<string, unknown>>>): string[] {
-  return proofs.flatMap((rows, index) => rows.some((row) =>
-    row.attempted === 'true' && row.static === 'static-dns-prefetch.html-preview-test.invalid' &&
-    row.dynamic === 'dynamic-dns-prefetch.html-preview-test.invalid'
-  ) ? [] : [`${index}:no-live-fixture-proof`]);
+function isValidFixtureProof(row: Record<string, unknown>): boolean {
+  return row.attempted === 'true'
+    && row.static === 'static-dns-prefetch.html-preview-test.invalid'
+    && row.dynamic === 'dynamic-dns-prefetch.html-preview-test.invalid';
+}
+
+/**
+ * Console proof is emitted by each hostile fixture before any hostile action can retire it (#6793).
+ *
+ * When `expected` is provided, requires valid proof for every expected hostile fixture id across
+ * all recorded sessions (at least `runsPerFixture` times each) regardless of how Electron assigns
+ * pages across sessions, while still failing any session whose recorded proofs are all invalid.
+ * Without `expected`, keeps the single-session valid-proof check.
+ */
+export function htmlPreviewFixtureEvidenceFailures(
+  proofs: Array<Array<Record<string, unknown>>>,
+  expected?: { fixtureIds: readonly string[]; runsPerFixture: number },
+): string[] {
+  if (!expected) {
+    return proofs.flatMap((rows, index) => rows.some(isValidFixtureProof) ? [] : [`${index}:no-live-fixture-proof`]);
+  }
+  const failures: string[] = [];
+  const validCounts = new Map<string, number>();
+  let totalValid = 0;
+  for (const [index, rows] of proofs.entries()) {
+    if (rows.length > 0 && !rows.some(isValidFixtureProof)) {
+      failures.push(`${index}:no-live-fixture-proof`);
+    }
+    for (const row of rows) {
+      if (!isValidFixtureProof(row)) continue;
+      totalValid++;
+      if (typeof row.fixture === 'string') {
+        validCounts.set(row.fixture, (validCounts.get(row.fixture) ?? 0) + 1);
+      }
+    }
+  }
+  if (totalValid < 1) failures.push('no-live-fixture-proof');
+  for (const id of expected.fixtureIds) {
+    const count = validCounts.get(id) ?? 0;
+    if (count < expected.runsPerFixture) {
+      failures.push(`missing-fixture-proof:${id}:${count}/${expected.runsPerFixture}`);
+    }
+  }
+  return failures;
 }

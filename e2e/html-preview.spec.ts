@@ -187,6 +187,10 @@ test('real-world a–d pages render in default and remote modes with screenshots
   }
 });
 
+const HOSTILE_EVIDENCE_FIXTURES = manifest.fixtures.filter(
+  (value) => value.kind !== 'acceptance' && !['busy-loop', 'memory-bomb'].includes(value.id),
+);
+
 /** Preview-session observations are scoped; shared-browser NetLog totals remain diagnostics. */
 async function beginEvidence(app: App) {
   await app.electronApp.evaluate(installHtmlPreviewEvidence, HTML_PREVIEW_RECORDING_CONTROL);
@@ -203,7 +207,10 @@ async function endEvidence(app: App) {
     diagnostics: captured.diagnostics,
     coverageFailures: [
       ...htmlPreviewEvidenceFailures(classification, captured.distinctSessions),
-      ...htmlPreviewFixtureEvidenceFailures(captured.fixtureProof),
+      ...htmlPreviewFixtureEvidenceFailures(captured.fixtureProof, {
+        fixtureIds: HOSTILE_EVIDENCE_FIXTURES.map((fixture) => fixture.id),
+        runsPerFixture: 2,
+      }),
       ...htmlPreviewSessionEvidenceFailures(captured.sessions),
     ],
     extraWindows: captured.extraWindows,
@@ -247,9 +254,7 @@ test('hostile fixtures keep an opaque origin and deny navigation, nested frames,
         await expect(app.window.getByTestId('html-preview')).toHaveAttribute('data-html-preview-state', 'ready', { timeout: 35_000 });
         await expect.poll(() => guest(app.electronApp, 'document.body.dataset.render'), { timeout: 20_000 }).toBe('ready');
       }
-      for (const fixture of manifest.fixtures.filter(
-        (value) => value.kind !== 'acceptance' && !['busy-loop', 'memory-bomb'].includes(value.id),
-      )) {
+      for (const fixture of HOSTILE_EVIDENCE_FIXTURES) {
         await open(app, fixture.file);
         const preview = app.window.getByTestId('html-preview');
         await expect
@@ -342,7 +347,7 @@ test('hostile fixtures keep an opaque origin and deny navigation, nested frames,
       expect.soft(native.classification).toHaveLength(native.distinctSessions);
       expect.soft(native.coverageFailures).toEqual([]);
       expect.soft(native.unobservedRecords).toBe(0);
-      expect.soft(completed).toHaveLength(2 * manifest.fixtures.filter((value) => value.kind === 'hostile' && !['busy-loop', 'memory-bomb'].includes(value.id)).length);
+      expect.soft(completed).toHaveLength(2 * HOSTILE_EVIDENCE_FIXTURES.length);
       expect.soft(native).toMatchObject({ fixtureDnsTransactions: 0, hostileDnsTasks: 0, extraWindows: 0 });
     }
   }
