@@ -8,7 +8,8 @@ import { ChatViewBody } from './ChatView';
 import { useChatDraftStore, type ChatActions } from './useChatSession';
 import { chatFixture, FEWER_CAPABILITIES, FIXTURE_AGENT_ID, type FixtureProvider } from './fixtures';
 import { buildAgentMap } from './view-model';
-import { FINISHED_SHOWN, subagentSummary } from './AgentMapPanel';
+import * as viewModel from './view-model';
+import { FINISHED_SHOWN, SubagentList, subagentSummary } from './AgentMapPanel';
 import { useAgentDetailsStore } from '../details/detailsStore';
 
 beforeAll(() => AgentDetails.preload());
@@ -294,6 +295,31 @@ describe('a long-running orchestrator\'s subagents (#3250)', () => {
     await act(async () => { fireEvent.click(within(screen.getAllByTestId('chat-subagent')[0]).getByTestId('chat-subagent-open-map')); });
     const node = screen.getAllByTestId('agent-map-node').find((n) => n.getAttribute('data-subagent-id') === 'sub-1')!;
     expect(within(node).getByRole('button', { expanded: true })).toBeInTheDocument();
+  });
+
+  it('isolates 1-second running subagent ticks from finished NodeRows', () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const map = {
+      mode: 'full' as const,
+      nodes: [
+        { subagentId: 'run-1', label: 'Runner', status: 'running' as const, startTs: now - 4000, toolCount: 1, items: [] },
+        { subagentId: 'fin-1', label: 'Done', status: 'completed' as const, startTs: now - 30000, durationMs: 5000, toolCount: 2, items: [] },
+      ],
+    };
+    const durSpy = vi.spyOn(viewModel, 'formatDuration');
+    try {
+      render(<SubagentList agent={agent} state={{ state: 'running' }} map={map} selected={null} onSelect={vi.fn()} onShowInStream={vi.fn()} />);
+      durSpy.mockClear();
+      for (let i = 0; i < 5; i++) {
+        act(() => { vi.advanceTimersByTime(1000); });
+      }
+      expect(durSpy).not.toHaveBeenCalled();
+      expect(screen.getByText(/0:09/)).toBeInTheDocument();
+    } finally {
+      durSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -168,9 +168,18 @@ interface ChatHeaderProps {
   showMenu?: boolean;
 }
 
+function ChatActivitySpan({ state, runningTool }: {
+  state: ChatSessionView & { items?: readonly ChatItem[] };
+  runningTool?: string | null;
+}) {
+  const now = useNow(state.state === 'running' && state.turnStartedAt !== null, 1000);
+  const text = chatActivity(state, now, runningTool !== undefined ? runningTool : runningToolTitle(state.items ?? []));
+  if (!text) return null;
+  return <span className="min-w-0 truncate" title={text} data-testid="pane-activity">{text}</span>;
+}
+
 /** The chat runtime's pane toolbar: AgentPaneToolbar fed from the chat session. */
 export function ChatHeader({ agent, state, runningTool, onSwitchToTerminal, switching, detailsToggle, review, showMenu }: ChatHeaderProps) {
-  const now = useNow(state.state === 'running' && state.turnStartedAt !== null, 1000);
   // The Dispatcher shows working while a request is under way, as its sidebar row does (#3220).
   const requestsUnderWay = useDispatcherStore((s) => (s.state?.chatAgentId === agent.id ? s.state.requestsUnderWay : 0));
   const ownDot = chatDot(state.state);
@@ -180,7 +189,7 @@ export function ChatHeader({ agent, state, runningTool, onSwitchToTerminal, swit
       agent={agent}
       orchestrator={state.provider}
       dot={dot}
-      activity={dot === ownDot ? chatActivity(state, now, runningTool !== undefined ? runningTool : runningToolTitle(state.items ?? [])) : dispatcherWorkingText(requestsUnderWay)}
+      activity={dot === ownDot ? <ChatActivitySpan state={state} runningTool={runningTool} /> : dispatcherWorkingText(requestsUnderWay)}
       model={headerModel(state.model ?? agent.model, state.models)}
       details={chatDetails(agent, state)}
       usage={chatUsage(state, agent.model, agent.orchestrator)}

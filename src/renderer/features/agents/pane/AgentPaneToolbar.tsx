@@ -197,7 +197,7 @@ export interface AgentPaneToolbarProps {
   orchestrator?: string | null;
   dot: AgentDot;
   /** What the agent is doing, after the status word ("3:12 · Edit AgentRow.tsx"). */
-  activity?: string;
+  activity?: ReactNode;
   model?: string | null;
   /** Extra lines for the orchestrator glyph's tooltip: driver, version, branch. */
   details?: string[];
@@ -233,7 +233,9 @@ export function AgentPaneToolbar({ agent, orchestrator, dot, activity, model, de
       {computerName && <span className="truncate" title={computerName} data-testid="pane-computer">On {computerName}</span>}
       <StatusDot dot={dot} />
       <span className="text-ctp-text flex-shrink-0" data-testid="pane-status">{DOT_LABEL[dot]}</span>
-      {activity && <span className="min-w-0 truncate" title={activity} data-testid="pane-activity">{activity}</span>}
+      {typeof activity === 'string'
+        ? (activity && <span className="min-w-0 truncate" title={activity} data-testid="pane-activity">{activity}</span>)
+        : activity}
       <span className="ml-auto min-w-3.5 flex items-center gap-2">
         <OrchestratorGlyph orchestrator={orchestrator ?? agentCli} details={glyphDetails} testId="pane-orchestrator" />
         {shownModel && !narrow && <span className="truncate text-ctp-overlay1" data-testid="pane-model">{shownModel}</span>}

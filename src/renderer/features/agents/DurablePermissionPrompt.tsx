@@ -24,6 +24,15 @@ export function primaryInput(permission: PendingPermissionInfo): string | null {
   return JSON.stringify(input, null, 2);
 }
 
+function PermissionCountdown({ permission }: { permission: PendingPermissionInfo }) {
+  const now = useNow(true, 1000, permission.requestId);
+  return (
+    <span className={`ml-auto ${textRole.caption} tabular-nums shrink-0`} data-testid="permission-countdown">
+      {secondsRemaining(permission, now)}s
+    </span>
+  );
+}
+
 interface Props {
   agentId: string;
 }
@@ -73,9 +82,6 @@ export function DurablePermissionPrompt({ agentId }: Props) {
   const permission = pending[selectedIndex];
   const { busy, displayedError, needsFullReview, reviewed, expanded, setExpanded, decide } = usePermissionDecision(agentId, permission);
 
-  // Tick the countdown only while a prompt is on screen.
-  const now = useNow(!!permission, 1000, permission?.requestId);
-
   if (!permission) {
     // Surface the tail of a refused decision even after the prompt clears.
     return displayedError ? (
@@ -89,7 +95,6 @@ export function DurablePermissionPrompt({ agentId }: Props) {
     ) : null;
   }
 
-  const remaining = secondsRemaining(permission, now);
   const input = reviewed ? expanded ? JSON.stringify(reviewed.input, null, 2) : null : primaryInput(permission);
 
   return (
@@ -110,9 +115,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
           </svg>
           <span className={`${textRole.compact} ${textRole.emphasis} text-ctp-yellow`}>Permission required{computerName ? ` on ${computerName}` : ''}</span>
           <span className={`font-mono ${textRole.control} truncate`}>{permission.toolName}</span>
-          <span className={`ml-auto ${textRole.caption} tabular-nums shrink-0`} data-testid="permission-countdown">
-            {remaining}s
-          </span>
+          <PermissionCountdown permission={permission} />
         </div>
 
         {permission.message && (

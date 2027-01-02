@@ -3,6 +3,7 @@ import { render, screen, fireEvent, act, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { AgentPaneToolbar } from './AgentPaneToolbar';
+import * as ToolbarMod from './AgentPaneToolbar';
 import { ChatHeader, chatActivity, chatUsage } from '../chat/ChatHeader';
 import { useDispatcherStore } from '../../dispatcher/dispatcherStore';
 import { DISPATCHER_OFF } from '../../../../shared/dispatcher-types';
@@ -404,5 +405,29 @@ describe('the Dispatcher\'s pane header (#3220)', () => {
     useDispatcherStore.setState({ state: { ...DISPATCHER_OFF, chatAgentId: 'someone-else', requestsUnderWay: 1 } });
     render(<ChatHeader agent={agent} state={{ ...createChatViewState(), state: 'idle' }} />);
     expect(dotOf()).toBe('idle');
+  });
+
+  it('isolates 1-second turn elapsed ticks from re-rendering AgentPaneToolbar', () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const origToolbar = ToolbarMod.AgentPaneToolbar;
+    let toolbarRenders = 0;
+    const spy = vi.spyOn(ToolbarMod, 'AgentPaneToolbar').mockImplementation((props) => {
+      toolbarRenders++;
+      return origToolbar(props);
+    });
+    try {
+      render(<ChatHeader agent={agent} state={{ ...createChatViewState('a1'), state: 'running', turnStartedAt: now - 5_000, provider: 'claude-code' }} />);
+      expect(screen.getByTestId('pane-activity')).toHaveTextContent('0:05');
+      toolbarRenders = 0;
+      for (let i = 0; i < 5; i++) {
+        act(() => { vi.advanceTimersByTime(1000); });
+      }
+      expect(toolbarRenders).toBe(0);
+      expect(screen.getByTestId('pane-activity')).toHaveTextContent('0:10');
+    } finally {
+      spy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

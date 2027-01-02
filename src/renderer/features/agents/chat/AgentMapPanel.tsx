@@ -100,12 +100,22 @@ const NodeStream = memo(function NodeStream({ items }: { items: ChatItem[] }) {
   );
 }, (a, b) => a.items.length === b.items.length && a.items.every((x, i) => x === b.items[i]));
 
-function NodeRow({ node, open, onToggle, onShowInStream, now, missed }: {
+function NodeMetaLine({ node }: { node: AgentMapNode }) {
+  const ticking = node.status === 'running' && node.durationMs === undefined && !!node.startTs;
+  const now = useNow(ticking, 1000);
+  const meta = nodeMeta(node, now);
+  return (
+    <span className="text-[11.5px] text-ctp-overlay0 truncate tabular-nums">
+      {[node.description ? node.label : '', meta].filter(Boolean).join(' · ')}
+    </span>
+  );
+}
+
+const NodeRow = memo(function NodeRow({ node, open, onSelect, onShowInStream, missed }: {
   node: AgentMapNode;
   open: boolean;
-  onToggle: () => void;
-  onShowInStream: () => void;
-  now: number;
+  onSelect: (subagentId: string | null) => void;
+  onShowInStream: (subagentId: string) => void;
   /** The last "Show in session" for this node found nothing to show. */
   missed: boolean;
 }) {
@@ -115,13 +125,12 @@ function NodeRow({ node, open, onToggle, onShowInStream, now, missed }: {
     const scroller = el?.closest<HTMLElement>('[data-agent-map-scroller]');
     if (open && el && scroller) scrollWithin(scroller, el, 'nearest');
   }, [open]);
-  const meta = nodeMeta(node, now);
   const line = node.status === 'running' && node.activity ? node.activity : STATUS_LABELS[node.status];
   return (
     <div ref={ref} className="flex flex-col" data-testid="agent-map-node" data-subagent-id={node.subagentId} data-status={node.status}>
       <button
         type="button"
-        onClick={onToggle}
+        onClick={() => onSelect(open ? null : node.subagentId)}
         aria-expanded={open}
         className={`flex items-start gap-2 py-[5px] pl-3 pr-2.5 ml-9 mr-1.5 rounded-md text-left ${open ? 'bg-surface-0' : 'hover:bg-surface-0'}`}
       >
@@ -132,7 +141,7 @@ function NodeRow({ node, open, onToggle, onShowInStream, now, missed }: {
             <span className="font-medium text-ctp-text truncate">{node.description ?? node.label}</span>
           </span>
           <span className={`text-xs truncate ${node.status === 'failed' ? 'text-ctp-error' : 'text-ctp-overlay1'}`}>{line}</span>
-          <span className="text-[11.5px] text-ctp-overlay0 truncate tabular-nums">{[node.description ? node.label : '', meta].filter(Boolean).join(' · ')}</span>
+          <NodeMetaLine node={node} />
         </span>
       </button>
       {open && (
@@ -141,7 +150,7 @@ function NodeRow({ node, open, onToggle, onShowInStream, now, missed }: {
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
-              onClick={onShowInStream}
+              onClick={() => onShowInStream(node.subagentId)}
               className="h-7 px-2.5 rounded-md border border-surface-1 text-xs text-ctp-subtext1 hover:bg-surface-0 hover:text-ctp-text"
             >
               Show in session
@@ -156,7 +165,7 @@ function NodeRow({ node, open, onToggle, onShowInStream, now, missed }: {
       )}
     </div>
   );
-}
+});
 
 export interface SubagentListProps {
   /** The subagent whose last jump found no target in the conversation. */
@@ -172,8 +181,6 @@ export interface SubagentListProps {
 
 /** This agent and its subagents, for the Subagents card. */
 export function SubagentList({ missedSubagentId, agent, state, map, selected, onSelect, onShowInStream }: SubagentListProps) {
-  const anyRunning = map.nodes.some((n) => n.status === 'running');
-  const now = useNow(anyRunning, 1000);
   const rootDot = chatDot(state.state);
   const [showAll, setShowAll] = useState(false);
   const { running, finished } = useMemo(() => groupSubagents(map.nodes), [map.nodes]);
@@ -186,10 +193,9 @@ export function SubagentList({ missedSubagentId, agent, state, map, selected, on
     <NodeRow
       key={node.subagentId}
       node={node}
-      now={now}
       open={selected === node.subagentId}
-      onToggle={() => onSelect(selected === node.subagentId ? null : node.subagentId)}
-      onShowInStream={() => onShowInStream(node.subagentId)}
+      onSelect={onSelect}
+      onShowInStream={onShowInStream}
       missed={missedSubagentId === node.subagentId}
     />
   );
