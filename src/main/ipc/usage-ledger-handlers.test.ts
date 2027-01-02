@@ -5,13 +5,23 @@ import { registerUsageLedgerHandler } from './usage-ledger-handlers';
 
 const ledger = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
+  appEvents: new Map<string, Array<() => void>>(),
   read: vi.fn(async () => ({})), clear: vi.fn(), retention: vi.fn(),
-  export: vi.fn(), backfill: vi.fn(),
+  export: vi.fn(), backfill: vi.fn(), cancelBackfill: vi.fn(() => true),
+  withUsageLedger: vi.fn(<T>(operation: () => Promise<T>) => operation()),
   choose: vi.fn(),
   window: {},
 }));
 vi.mock('electron', async (original) => ({
   ...await original<typeof import('electron')>(),
+  app: {
+    ...(await original<typeof import('electron')>()).app,
+    on: (event: string, listener: () => void) => {
+      const list = ledger.appEvents.get(event) ?? [];
+      list.push(listener);
+      ledger.appEvents.set(event, list);
+    },
+  },
   ipcMain: { handle: (channel: string, handler: (...args: unknown[]) => unknown) => ledger.handlers.set(channel, handler) },
   BrowserWindow: { fromWebContents: () => ledger.window },
   dialog: { showSaveDialog: ledger.choose },
@@ -21,14 +31,17 @@ vi.mock('../services/usage-ledger-controls', () => ({
   clearLocalUsageHistory: ledger.clear,
   updateUsageRetention: ledger.retention,
   exportUsageLedger: ledger.export,
-  withUsageLedger: <T>(operation: () => Promise<T>) => operation(),
+  runManagedUsageBackfill: ledger.backfill,
+  cancelUsageBackfill: ledger.cancelBackfill,
+  withUsageLedger: <T>(operation: () => Promise<T>) => ledger.withUsageLedger(operation),
 }));
-vi.mock('../services/usage-backfill', () => ({ runUsageBackfill: ledger.backfill }));
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 
 const entry = 'file:///clubhouse-test/main-window.html';
 beforeEach(() => {
   ledger.handlers.clear();
+  ledger.withUsageLedger.mockImplementation(<T>(operation: () => Promise<T>) => operation());
+  ledger.cancelBackfill.mockReturnValue(true);
   setHostEntryUrl(entry);
   registerUsageLedgerHandler();
 });
@@ -52,17 +65,38 @@ it('routes closed reads and confirmed local maintenance commands', async () => {
   await expect(request({ operation: 'backfill' })).resolves.toEqual({ saved: true, backfill });
 });
 
+it('cancels an active backfill immediately without queueing behind withUsageLedger', async () => {
+  let releaseBackfill!: (value: unknown) => void;
+  ledger.withUsageLedger.mockImplementationOnce(() => new Promise((resolve) => { releaseBackfill = resolve; }));
+  const inFlight = request({ operation: 'backfill' }) as Promise<unknown>;
+
+  // cancel_backfill resolves immediately while withUsageLedger is still blocked.
+  await expect(request({ operation: 'cancel_backfill' })).resolves.toEqual({ saved: true });
+  expect(ledger.cancelBackfill).toHaveBeenCalledTimes(1);
+  expect(ledger.withUsageLedger).toHaveBeenCalledTimes(1);
+
+  releaseBackfill({ saved: true, backfill: { finishedAt: '2026-12-31T12:00:00.000Z', providers: [] } });
+  await expect(inFlight).resolves.toEqual({ saved: true, backfill: { finishedAt: '2026-12-31T12:00:00.000Z', providers: [] } });
+
+  // before-quit cancels active backfill cleanly.
+  ledger.cancelBackfill.mockClear();
+  for (const listener of ledger.appEvents.get('before-quit') ?? []) listener();
+  expect(ledger.cancelBackfill).toHaveBeenCalledTimes(1);
+});
+
 it('refuses foreign senders and unconfirmed or unsafe arguments before dispatch', () => {
   expect(() => request({ operation: 'read', query: {} }, false)).toThrow(HOST_SENDER_REFUSED_ERROR);
   for (const invalid of [
     { operation: 'clear' }, { operation: 'retention', retentionDays: 7 },
     { operation: 'read', query: { projectId: '/private/folder' } },
     { operation: 'export', format: 'csv', query: {}, file: 'arbitrary.csv' },
+    { operation: 'cancel_backfill', extra: true },
   ]) expect(() => request(invalid)).toThrow('Invalid usage ledger request.');
   expect(ledger.clear).not.toHaveBeenCalled();
   expect(ledger.retention).not.toHaveBeenCalled();
   expect(ledger.read).not.toHaveBeenCalled();
   expect(ledger.choose).not.toHaveBeenCalled();
+  expect(ledger.cancelBackfill).not.toHaveBeenCalled();
 });
 
 it('exports only to the location selected in the native dialog', async () => {

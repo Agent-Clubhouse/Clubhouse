@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { UsageDashboard, UsageInsights, UsageInsightTotals, UsageLedgerCommand, UsageLedgerReply } from '../../../shared/usage-ledger';
+import type { UsageBackfillProgress, UsageDashboard, UsageInsights, UsageInsightTotals, UsageLedgerCommand, UsageLedgerReply } from '../../../shared/usage-ledger';
 import { useAgentStore } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { UsageLedgerDashboard } from './UsageLedgerDashboard';
@@ -301,5 +301,116 @@ describe('a narrow pane', () => {
     fireEvent.keyDown(bars[29], { key: 'ArrowLeft' });
     expect(bars[28]).toHaveFocus();
     expect(screen.getByTestId('usage-timeline-reading')).toHaveTextContent('20 tokens · 2 turns');
+  });
+});
+
+describe('live backfill progress and cancellation', () => {
+  it('shows live progress, cancels via cancel_backfill, and reports cancelled state honestly without stale cap copy', async () => {
+    let listener: ((progress: UsageBackfillProgress) => void) | undefined;
+    const onUsageBackfillProgress = vi.fn((cb: (progress: UsageBackfillProgress) => void) => {
+      listener = cb;
+      return () => { listener = undefined; };
+    });
+    let resolveBackfill!: (reply: UsageLedgerReply) => void;
+    bridge.mockImplementation(async (command: UsageLedgerCommand): Promise<UsageLedgerReply> => {
+      if (command.operation === 'read') return { dashboard };
+      if (command.operation === 'backfill') return new Promise<UsageLedgerReply>((resolve) => { resolveBackfill = resolve; });
+      return { saved: true };
+    });
+    (window as unknown as { clubhouse: unknown }).clubhouse = {
+      app: { usageLedger: bridge, onUsageBackfillProgress },
+    };
+
+    const view = render(<UsageLedgerDashboard quotaRefreshing={false} />);
+    await screen.findByTestId('usage-ledger-results');
+    expect(onUsageBackfillProgress).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Backfill from local history' }));
+    expect(screen.getByRole('button', { name: 'Cancel scan' })).toBeVisible();
+    expect(screen.getByTestId('usage-backfill-progress')).toHaveTextContent('Scanning local provider history…');
+
+    act(() => {
+      listener?.({
+        running: true,
+        phase: 'scanning',
+        provider: 'claude-code',
+        filesScanned: 640,
+        bytesScanned: Math.round(48.2 * 1024 * 1024),
+        turnsImported: 1240,
+        skipped: 0,
+      });
+    });
+    expect(screen.getByTestId('usage-backfill-progress')).toHaveTextContent('Scanning Claude Code: 640 files (48.2 MB) · 1,240 turns imported');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel scan' }));
+    await waitFor(() => expect(bridge).toHaveBeenCalledWith({ operation: 'cancel_backfill' }));
+    expect(screen.getByRole('button', { name: 'Cancelling…' })).toBeDisabled();
+
+    const cancelledState: NonNullable<UsageDashboard['backfill']> = {
+      finishedAt: date,
+      providers: [
+        { provider: 'claude-code', status: 'partial', eligible: 1240, skipped: 0, through: date, reason: 'cancelled' },
+        { provider: 'codex-cli', status: 'partial', eligible: 0, skipped: 0, through: null, reason: 'cancelled' },
+      ],
+    };
+    await act(async () => {
+      listener?.({ running: false, phase: 'cancelling', filesScanned: 640, bytesScanned: Math.round(48.2 * 1024 * 1024), turnsImported: 1240, skipped: 0 });
+      resolveBackfill({ saved: true, backfill: cancelledState });
+    });
+
+    expect(await screen.findByText('Local history scan cancelled. Imported turns were kept.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /Cancel/ })).toBeNull();
+    expect(screen.getByTestId('usage-coverage')).toHaveTextContent('Claude Code scan partial (cancelled)');
+    expect(screen.getByRole('list', { name: 'Last history scan' })).toHaveTextContent('Claude Code partial scan (scan cancelled before completion)');
+    expect(view.container.textContent).not.toContain('4 MB');
+    expect(view.container.textContent).not.toContain('32 MB');
+  });
+
+  it('tracks an already-running background scan via progress events and refreshes when it completes', async () => {
+    let listener: ((progress: UsageBackfillProgress) => void) | undefined;
+    const onUsageBackfillProgress = vi.fn((cb: (progress: UsageBackfillProgress) => void) => {
+      listener = cb;
+      return () => { listener = undefined; };
+    });
+    (window as unknown as { clubhouse: unknown }).clubhouse = {
+      app: { usageLedger: bridge, onUsageBackfillProgress },
+    };
+
+    render(<UsageLedgerDashboard quotaRefreshing={false} />);
+    await screen.findByTestId('usage-ledger-results');
+    const readsBefore = bridge.mock.calls.filter(([cmd]) => cmd.operation === 'read').length;
+
+    act(() => {
+      listener?.({ running: true, phase: 'indexing', filesScanned: 0, bytesScanned: 0, turnsImported: 0, skipped: 0 });
+    });
+    expect(screen.getByTestId('usage-backfill-progress')).toHaveTextContent('Indexing existing usage ledger…');
+    expect(screen.getByRole('button', { name: 'Cancel scan' })).toBeVisible();
+
+    act(() => {
+      listener?.({ running: false, phase: 'scanning', filesScanned: 5, bytesScanned: 2048, turnsImported: 3, skipped: 0 });
+    });
+    await waitFor(() => {
+      expect(bridge.mock.calls.filter(([cmd]) => cmd.operation === 'read').length).toBeGreaterThan(readsBefore);
+    });
+    expect(screen.queryByTestId('usage-backfill-progress')).toBeNull();
+  });
+
+  it('updates partial-scan footnote to avoid obsolete 4 MB / 32 MB limits', async () => {
+    bridge.mockResolvedValue({
+      dashboard: {
+        ...dashboard,
+        backfill: {
+          finishedAt: date,
+          providers: [
+            { provider: 'claude-code', status: 'partial', eligible: 1, skipped: 1, through: date, reason: 'bounded_or_unreadable' },
+          ],
+        },
+      },
+    });
+    const view = render(<UsageLedgerDashboard quotaRefreshing={false} />);
+    await screen.findByTestId('usage-ledger-results');
+    expect(view.container.textContent).toContain('oversized-line records');
+    expect(view.container.textContent).not.toContain('4 MB');
+    expect(view.container.textContent).not.toContain('32 MB');
   });
 });

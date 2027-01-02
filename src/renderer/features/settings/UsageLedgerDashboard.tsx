@@ -1,6 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { isUsageIdentifier, USAGE_DIMENSIONS, USAGE_LEDGER_PROVIDERS, USAGE_RETENTION, type UsageBackfillState, type UsageDashboard, type UsageDimension, type UsageInsights, type UsageInsightsQuery,
-  type UsageLedgerCommand, type UsageTimeframe } from '../../../shared/usage-ledger';
+import {
+  isUsageIdentifier, USAGE_DIMENSIONS, USAGE_LEDGER_PROVIDERS, USAGE_RETENTION,
+  type UsageBackfillProgress, type UsageBackfillProviderResult, type UsageBackfillState, type UsageDashboard,
+  type UsageDimension, type UsageInsights, type UsageInsightsQuery, type UsageLedgerCommand, type UsageTimeframe,
+} from '../../../shared/usage-ledger';
 import { Button } from '../../components/Button';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { textRole } from '../../components/typography';
@@ -24,19 +27,42 @@ const BACKFILL_STATUS = {
   skipped: 'skipped',
   unavailable: 'unavailable',
 };
-const BACKFILL_REASON = {
+const BACKFILL_REASON: Record<NonNullable<UsageBackfillProviderResult['reason']>, string> = {
   no_source: 'no local history found',
   no_usage_events: 'no eligible usage events found',
   unsupported_format: 'local format unsupported',
-  bounded_or_unreadable: 'scan limit reached or files unreadable',
+  bounded_or_unreadable: 'some files unreadable or skipped',
   logging_disabled: 'usage recording is disabled',
+  cancelled: 'scan cancelled before completion',
 };
 const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
+const whole = new Intl.NumberFormat();
 const ratio = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 });
 const currency = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 4 });
 const value = (n: number | null): string => n === null ? '—' : compact.format(n);
 const percentage = (n: number | null): string => n === null ? '—' : ratio.format(n);
 const tile = 'min-w-0 rounded-md border border-surface-1 bg-ctp-mantle p-3';
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${whole.format(bytes)} B`;
+}
+
+function formatBackfillProgress(progress: UsageBackfillProgress): string {
+  if (progress.phase === 'cancelling') {
+    return `Cancelling scan… ${whole.format(progress.turnsImported)} ${progress.turnsImported === 1 ? 'turn' : 'turns'} imported so far`;
+  }
+  if (progress.phase === 'indexing') {
+    return 'Indexing existing usage ledger…';
+  }
+  const target = progress.provider ? providerName(progress.provider) : 'local history';
+  const action = progress.phase === 'writing' ? 'Writing' : 'Scanning';
+  const files = `${whole.format(progress.filesScanned)} ${progress.filesScanned === 1 ? 'file' : 'files'}`;
+  const turns = `${whole.format(progress.turnsImported)} ${progress.turnsImported === 1 ? 'turn' : 'turns'} imported`;
+  return `${action} ${target}: ${files} (${formatBytes(progress.bytesScanned)}) · ${turns}`;
+}
 
 function CacheEfficiency({ insights }: { insights: UsageInsights }) {
   return (
@@ -62,7 +88,14 @@ function coverageGaps(insights: UsageInsights, backfill: UsageBackfillState | nu
   const { totals } = insights;
   const gaps = (backfill?.providers ?? []).filter((row) => !provider || row.provider === provider).flatMap((row) => {
     const name = providerName(row.provider);
-    if (row.status === 'partial') return [`${name} scan partial${row.reason === 'bounded_or_unreadable' ? ' (capped or unreadable)' : ''}`];
+    if (row.status === 'partial') {
+      const detail = row.reason === 'cancelled'
+        ? ' (cancelled)'
+        : row.reason === 'bounded_or_unreadable'
+          ? ' (capped or unreadable)'
+          : '';
+      return [`${name} scan partial${detail}`];
+    }
     if (row.status !== 'skipped') return [];
     if (row.reason === 'unsupported_format') return [`${name} not imported (unsupported format)`];
     return row.reason === 'logging_disabled' ? [`${name} not scanned (recording off)`] : [];
@@ -112,6 +145,10 @@ export function UsageLedgerDashboard({ quotaRefreshing, onHistoryChanged }: { qu
   const [revision, setRevision] = useState(0);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [backfillRunning, setBackfillRunning] = useState(false);
+  const [backfillProgress, setBackfillProgress] = useState<UsageBackfillProgress | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const manualBackfillRef = useRef(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [readError, setReadError] = useState('');
@@ -119,6 +156,26 @@ export function UsageLedgerDashboard({ quotaRefreshing, onHistoryChanged }: { qu
   const [shownQuery, setShownQuery] = useState<UsageInsightsQuery>();
   const history = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState('');
+
+  useEffect(() => {
+    const subscribe = window.clubhouse.app.onUsageBackfillProgress;
+    if (!subscribe) return;
+    let sawRunning = false;
+    return subscribe((progress) => {
+      if (progress.running) {
+        sawRunning = true;
+        setBackfillProgress(progress);
+        if (progress.phase === 'cancelling') setCancelling(true);
+      } else {
+        setBackfillProgress(null);
+        setCancelling(false);
+        if (sawRunning) {
+          sawRunning = false;
+          if (!manualBackfillRef.current) setRevision((value) => value + 1);
+        }
+      }
+    });
+  }, []);
 
   useEffect(() => {
     const bridge = window.clubhouse.app.usageLedger;
@@ -161,6 +218,8 @@ export function UsageLedgerDashboard({ quotaRefreshing, onHistoryChanged }: { qu
   };
   const applied = USAGE_DIMENSIONS.filter((field) => query[field]);
   const gaps = insights ? coverageGaps(insights, backfill, shownQuery?.provider) : [];
+  const scanning = backfillRunning || backfillProgress?.running === true;
+  const controlsBusy = busy || scanning;
 
   function update(field: UsageDimension, id: string): void {
     if (id && !isUsageIdentifier(id, field === 'model')) {
@@ -188,14 +247,37 @@ export function UsageLedgerDashboard({ quotaRefreshing, onHistoryChanged }: { qu
     history.current?.focus();
   }
 
-  async function run(command: UsageLedgerCommand, done: string): Promise<void> {
-    setBusy(true);
+  async function cancelBackfill(): Promise<void> {
+    setCancelling(true);
     setError('');
-    setStatus(command.operation === 'backfill' ? 'Scanning local provider history…' : '');
+    try {
+      await window.clubhouse.app.usageLedger({ operation: 'cancel_backfill' });
+    } catch {
+      // telemetry-exempt: main reports the failure without usage metadata or paths.
+      setCancelling(false);
+      setError('Couldn’t cancel the usage history scan.');
+    }
+  }
+
+  async function run(command: UsageLedgerCommand, done: string): Promise<void> {
+    const isBackfill = command.operation === 'backfill';
+    setBusy(true);
+    if (isBackfill) {
+      manualBackfillRef.current = true;
+      setBackfillRunning(true);
+      setCancelling(false);
+    }
+    setError('');
+    setStatus(isBackfill ? 'Scanning local provider history…' : '');
     try {
       const result = await window.clubhouse.app.usageLedger(command);
-      setStatus(result.saved ? done : '');
-      if (command.operation === 'backfill') setLastScan(result.backfill);
+      if (isBackfill) {
+        const cancelled = result.backfill?.providers.some((row) => row.reason === 'cancelled') === true;
+        setStatus(result.saved ? (cancelled ? 'Local history scan cancelled. Imported turns were kept.' : done) : '');
+        setLastScan(result.backfill);
+      } else {
+        setStatus(result.saved ? done : '');
+      }
       if (command.operation === 'clear') setLastScan(undefined);
       if (result.saved && (command.operation === 'clear' || command.operation === 'retention')) onHistoryChanged?.();
     } catch {
@@ -203,6 +285,12 @@ export function UsageLedgerDashboard({ quotaRefreshing, onHistoryChanged }: { qu
       setStatus('');
       setError('Couldn’t finish the usage history request.');
     } finally {
+      if (isBackfill) {
+        manualBackfillRef.current = false;
+        setBackfillRunning(false);
+        setBackfillProgress(null);
+        setCancelling(false);
+      }
       setBusy(false);
       if (command.operation !== 'export') setRevision((value) => value + 1);
     }
@@ -307,22 +395,36 @@ export function UsageLedgerDashboard({ quotaRefreshing, onHistoryChanged }: { qu
       <div className="border-t border-surface-1 pt-3 focus-ring rounded-sm" ref={history} tabIndex={-1} aria-label="History retention, export and scan" role="group">
         <div className="flex flex-wrap items-center gap-2">
           <label className={settingsHelp}>Retention{' '}
-            <select className={settingsInput} disabled={busy || !dashboard} value={dashboard?.retentionDays ?? 'unbounded'} onChange={(event) => {
+            <select className={settingsInput} disabled={controlsBusy || !dashboard} value={dashboard?.retentionDays ?? 'unbounded'} onChange={(event) => {
               const retentionDays = USAGE_RETENTION.find((days) => String(days ?? 'unbounded') === event.target.value);
               if (retentionDays !== undefined) void run({ operation: 'retention', retentionDays }, 'Retention updated.');
             }}>
               {USAGE_RETENTION.map((days) => <option key={days ?? 'unbounded'} value={days ?? 'unbounded'}>{days === null ? 'Unbounded' : `${days} days`}</option>)}
             </select>
           </label>
-          <Button kind="ghost" disabled={busy || !dashboard} onClick={() => void run({ operation: 'export', format: 'json', query }, 'JSON export saved.')}>Export JSON</Button>
-          <Button kind="ghost" disabled={busy || !dashboard} onClick={() => void run({ operation: 'export', format: 'csv', query }, 'CSV export saved.')}>Export CSV</Button>
-          <Button kind="ghost" disabled={busy} onClick={() => void run({ operation: 'backfill' }, 'Local history scan finished.')}>Backfill from local history</Button>
-          <Button kind="ghost" disabled={busy} onClick={() => setConfirm(true)}>Clear history…</Button>
+          <Button kind="ghost" disabled={controlsBusy || !dashboard} onClick={() => void run({ operation: 'export', format: 'json', query }, 'JSON export saved.')}>Export JSON</Button>
+          <Button kind="ghost" disabled={controlsBusy || !dashboard} onClick={() => void run({ operation: 'export', format: 'csv', query }, 'CSV export saved.')}>Export CSV</Button>
+          <Button kind="ghost" disabled={controlsBusy} onClick={() => void run({ operation: 'backfill' }, 'Local history scan finished.')}>Backfill from local history</Button>
+          {scanning && (
+            <Button kind="ghost" disabled={cancelling} onClick={() => void cancelBackfill()}>
+              {cancelling ? 'Cancelling…' : 'Cancel scan'}
+            </Button>
+          )}
+          <Button kind="ghost" disabled={controlsBusy} onClick={() => setConfirm(true)}>Clear history…</Button>
         </div>
-        {status && <p className={`${settingsHelp} mt-1`} role="status">{status}</p>}
+        {scanning ? (
+          <p className={`${settingsHelp} mt-1 tabular-nums`} role="status" data-testid="usage-backfill-progress">
+            {backfillProgress ? formatBackfillProgress(backfillProgress) : 'Scanning local provider history…'}
+          </p>
+        ) : status ? (
+          <p className={`${settingsHelp} mt-1`} role="status">{status}</p>
+        ) : null}
         {error && <p className={`${textRole.error} mt-1`} role="alert">{error}</p>}
         {backfill?.providers.some((row) => row.reason === 'bounded_or_unreadable') && (
-          <p className={`${settingsHelp} mt-1`}>A partial scan imports only some of a CLI’s history: files over 4 MB, and anything past 32 MB per CLI, are left out.</p>
+          <p className={`${settingsHelp} mt-1`}>A partial scan skipped unreadable, linked, malformed, or oversized-line records (or a capped SQLite snapshot).</p>
+        )}
+        {backfill?.providers.some((row) => row.reason === 'cancelled') && (
+          <p className={`${settingsHelp} mt-1`}>The last scan was cancelled before finishing all CLIs. Turns already imported were kept; run Backfill from local history again to import the rest.</p>
         )}
         {backfill && <ul aria-label="Last history scan" className={`${settingsHelp} mt-1 flex flex-wrap gap-x-3`}>
           {backfill.providers.map((row) => (

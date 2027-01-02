@@ -172,7 +172,19 @@ export interface UsageBackfillProviderResult {
   excludedSubagentRollouts?: number;
   /** Watermark for the latest admitted event, not a claim of continuous coverage. */
   through: string | null;
-  reason?: 'no_source' | 'no_usage_events' | 'unsupported_format' | 'bounded_or_unreadable' | 'logging_disabled';
+  reason?: 'no_source' | 'no_usage_events' | 'unsupported_format' | 'bounded_or_unreadable' | 'logging_disabled' | 'cancelled';
+}
+
+export type UsageBackfillPhase = 'indexing' | 'scanning' | 'writing' | 'cancelling';
+
+export interface UsageBackfillProgress {
+  running: boolean;
+  phase: UsageBackfillPhase;
+  provider?: UsageLedgerProvider;
+  filesScanned: number;
+  bytesScanned: number;
+  turnsImported: number;
+  skipped: number;
 }
 
 export interface UsageBackfillState {
@@ -194,6 +206,7 @@ export type UsageLedgerCommand =
   | { operation: 'read'; query: UsageInsightsQuery }
   | { operation: 'retention'; retentionDays: UsageRetentionDays }
   | { operation: 'backfill' }
+  | { operation: 'cancel_backfill' }
   | { operation: 'clear'; confirm: 'clear_usage_history' }
   | { operation: 'export'; format: UsageExportFormat; query: UsageInsightsQuery };
 
@@ -203,6 +216,7 @@ export function isUsageLedgerCommand(value: unknown): value is UsageLedgerComman
     case 'read': return onlyKeys(value, ['operation', 'query']) && isUsageInsightsQuery(value.query);
     case 'retention': return onlyKeys(value, ['operation', 'retentionDays']) && USAGE_RETENTION.some((days) => days === value.retentionDays);
     case 'backfill': return onlyKeys(value, ['operation']);
+    case 'cancel_backfill': return onlyKeys(value, ['operation']);
     case 'clear': return onlyKeys(value, ['operation', 'confirm']) && value.confirm === 'clear_usage_history';
     case 'export': return onlyKeys(value, ['operation', 'format', 'query']) && (value.format === 'json' || value.format === 'csv') && isUsageInsightsQuery(value.query);
     default: return false;

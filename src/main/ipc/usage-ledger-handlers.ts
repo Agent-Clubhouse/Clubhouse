@@ -1,20 +1,29 @@
-import { BrowserWindow, dialog } from 'electron';
+import { app, BrowserWindow, dialog } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { isUsageLedgerCommand, type UsageLedgerCommand, type UsageLedgerReply } from '../../shared/usage-ledger';
-import { runUsageBackfill } from '../services/usage-backfill';
 import {
-  clearLocalUsageHistory, exportUsageLedger, readUsageDashboard, updateUsageRetention, withUsageLedger,
+  cancelUsageBackfill, clearLocalUsageHistory, exportUsageLedger, readUsageDashboard,
+  runManagedUsageBackfill, updateUsageRetention, withUsageLedger,
 } from '../services/usage-ledger-controls';
 import { appLog } from '../services/log-service';
 import { handleWithEvent } from './handle';
 import { objectArg } from './validation';
 
+let quitHookRegistered = false;
+
 /** This surface is registered only for Clubhouse's own app windows. */
 export function registerUsageLedgerHandler(): void {
+  if (!quitHookRegistered) {
+    quitHookRegistered = true;
+    app?.on?.('before-quit', () => { cancelUsageBackfill(); });
+  }
   handleWithEvent(IPC.APP.USAGE_LEDGER, [objectArg<UsageLedgerCommand>({
     validate: (command) => { if (!isUsageLedgerCommand(command)) throw new Error('Invalid usage ledger request.'); },
   })], async (event, command): Promise<UsageLedgerReply> => {
     try {
+      if (command.operation === 'cancel_backfill') {
+        return { saved: cancelUsageBackfill() };
+      }
       if (command.operation === 'export') {
         const window = BrowserWindow.fromWebContents(event.sender);
         if (!window) throw new Error('Usage export requires an app window.');
@@ -32,7 +41,7 @@ export function registerUsageLedgerHandler(): void {
           case 'read': return readUsageDashboard(command.query);
           case 'retention': await updateUsageRetention(command.retentionDays); break;
           case 'clear': clearLocalUsageHistory(); break;
-          case 'backfill': return { saved: true, backfill: await runUsageBackfill() };
+          case 'backfill': return { saved: true, backfill: await runManagedUsageBackfill() };
         }
         return { saved: true };
       });

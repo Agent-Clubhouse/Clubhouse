@@ -5,19 +5,102 @@ import { randomUUID } from 'crypto';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { renameWithRetry, syncRecoveryDirectory } from '../util/atomic-file';
-import type { UsageExportFormat, UsageLedgerReply, UsageLedgerTurn, UsageInsightsQuery } from '../../shared/usage-ledger';
+import { broadcastToAllWindows } from '../util/ipc-broadcast';
+import { IPC } from '../../shared/ipc-channels';
+import type {
+  UsageBackfillProgress, UsageBackfillState, UsageExportFormat, UsageInsightsQuery, UsageLedgerReply, UsageLedgerTurn,
+} from '../../shared/usage-ledger';
 import { runUsageBackfill, readUsageBackfillState } from './usage-backfill';
 import { clearUsageHistory, readUsageLedgerPreferences, setUsageRetentionDays } from './usage-attribution-store';
 import { defaultUsageLedgerDir, readLedgerWindow, readUsageInsights } from './usage-insights';
 import { openPlainFile, removePlainFile, requirePlainDir } from './usage-store-files.mjs';
 
+export const BACKFILL_PROGRESS_THROTTLE_MS = 150;
+
 let pending: Promise<unknown> = Promise.resolve();
+
+interface ActiveBackfill {
+  controller: AbortController;
+  latest: UsageBackfillProgress;
+  emit: (progress: UsageBackfillProgress, force?: boolean) => void;
+}
+
+let activeBackfill: ActiveBackfill | null = null;
 
 /** Serializes retention, import, clear, export and dashboard reads with one another. */
 export function withUsageLedger<T>(operation: () => Promise<T>): Promise<T> {
   const next = pending.then(operation);
   pending = next.catch((): undefined => undefined);
   return next;
+}
+
+export function isUsageBackfillRunning(): boolean {
+  return activeBackfill !== null;
+}
+
+/** Abort the running usage backfill immediately without waiting behind the ledger queue. */
+export function cancelUsageBackfill(): boolean {
+  if (!activeBackfill) return false;
+  if (!activeBackfill.controller.signal.aborted) {
+    activeBackfill.controller.abort();
+    activeBackfill.emit({ ...activeBackfill.latest, running: true, phase: 'cancelling' }, true);
+  }
+  return true;
+}
+
+export async function runManagedUsageBackfill(options: {
+  home?: string;
+  now?: number;
+  onProgress?: (progress: UsageBackfillProgress) => void;
+  batchSize?: number;
+  throttleMs?: number;
+} = {}): Promise<UsageBackfillState> {
+  const controller = new AbortController();
+  const throttleMs = options.throttleMs ?? BACKFILL_PROGRESS_THROTTLE_MS;
+  const sink = options.onProgress ?? ((progress: UsageBackfillProgress) => {
+    broadcastToAllWindows(IPC.APP.USAGE_BACKFILL_PROGRESS, progress);
+  });
+  let lastEmitAt = 0;
+  let lastProvider: UsageBackfillProgress['provider'];
+  let lastPhase: UsageBackfillProgress['phase'] | undefined;
+  let emittedOnce = false;
+  const initial: UsageBackfillProgress = {
+    running: true,
+    phase: 'indexing',
+    filesScanned: 0,
+    bytesScanned: 0,
+    turnsImported: 0,
+    skipped: 0,
+  };
+
+  const emit = (progress: UsageBackfillProgress, force = false): void => {
+    entry.latest = progress;
+    const nowMs = Date.now();
+    const providerChanged = progress.provider !== lastProvider;
+    const cancellingStarted = progress.phase === 'cancelling' && lastPhase !== 'cancelling';
+    const immediate = force || !emittedOnce || !progress.running || cancellingStarted || providerChanged;
+    if (!immediate && nowMs - lastEmitAt < throttleMs) return;
+    emittedOnce = true;
+    lastEmitAt = nowMs;
+    lastProvider = progress.provider;
+    lastPhase = progress.phase;
+    sink(progress);
+  };
+
+  const entry: ActiveBackfill = { controller, latest: initial, emit };
+  activeBackfill = entry;
+  try {
+    return await runUsageBackfill(options.home, options.now, {
+      signal: controller.signal,
+      batchSize: options.batchSize,
+      onProgress: (progress) => {
+        emit(controller.signal.aborted ? { ...progress, phase: 'cancelling' } : progress);
+      },
+    });
+  } finally {
+    if (activeBackfill === entry) activeBackfill = null;
+    emit({ ...entry.latest, running: false, provider: undefined }, true);
+  }
 }
 
 export async function readUsageDashboard(query: UsageInsightsQuery): Promise<UsageLedgerReply> {
@@ -33,7 +116,9 @@ export async function backfillUsageOnce(): Promise<void> {
   // Development and isolated test profiles must never import the user's provider history.
   if (path.resolve(dir) !== path.join(homedir(), '.clubhouse', 'usage')) return;
   await withUsageLedger(async () => {
-    if (readUsageLedgerPreferences(dir).clearedAt === undefined && !readUsageBackfillState(dir)) await runUsageBackfill();
+    if (readUsageLedgerPreferences(dir).clearedAt === undefined && !readUsageBackfillState(dir)) {
+      await runManagedUsageBackfill();
+    }
   });
 }
 

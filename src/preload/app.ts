@@ -1,4 +1,4 @@
-import type { UsageLedgerCommand, UsageLedgerReply } from '../shared/usage-ledger';
+import type { UsageBackfillProgress, UsageLedgerCommand, UsageLedgerReply } from '../shared/usage-ledger';
 import type { UsageSummary, UsageSummaryDays, UsageSummaryOptions } from '../shared/usage-summary';
 import type { HelperRoutingReadOptions, HelperRoutingSettings, HelperRoutingUpdate, HelperRoutingUpdateResult } from '../shared/helper-routing';
 import type { AccessLevel } from '../shared/agent-access';
@@ -98,6 +98,7 @@ export const app = {
     ipcRenderer.invoke(IPC.APP.UPDATE_HELPER_ROUTING, update),
   /** Settings › Usage: each provider's plan limits and the tokens agents used, from the local log. */
   usageLedger: (command: UsageLedgerCommand): Promise<UsageLedgerReply> => ipcRenderer.invoke(IPC.APP.USAGE_LEDGER, command),
+  onUsageBackfillProgress: subscription<[progress: UsageBackfillProgress]>(IPC.APP.USAGE_BACKFILL_PROGRESS),
   getUsageSummary: (days: UsageSummaryDays, options?: UsageSummaryOptions): Promise<UsageSummary> =>
     ipcRenderer.invoke(IPC.APP.GET_USAGE_SUMMARY, days, ...(options ? [options] : [])),
   setDockBadge: (count: number) =>

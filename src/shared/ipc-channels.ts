@@ -395,6 +395,7 @@ export const IPC = {
     /** Settings › Usage: plan limits and local usage totals (docs/usage-attribution.md). */
     GET_USAGE_SUMMARY: 'app:get-usage-summary',
     USAGE_LEDGER: 'app:usage-ledger',
+    USAGE_BACKFILL_PROGRESS: 'app:usage-backfill-progress',
     SET_DOCK_BADGE: 'app:set-dock-badge',
     GET_BADGE_SETTINGS: 'app:get-badge-settings',
     SAVE_BADGE_SETTINGS: 'app:save-badge-settings',
