@@ -457,19 +457,20 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   </>, [remote, onBrowseHistory, detailsAvailable]);
   const onReviewAll = review.cwd ? review.open : undefined;
 
-  const permissionCard = (request: PendingPermission, busy: boolean, compact = false) => (
+  const permissionItems = state.pendingPermissions.length > 0 ? state.items : null;
+  const permissionCard = useCallback((request: PendingPermission, busy: boolean, compact = false) => (
     <PermissionCard
       key={request.requestId}
       agentName={agent.name}
       extras={state.capabilities?.permissionExtras}
       request={request}
       busy={busy}
-      {...requestPreview(state.items, request)}
+      {...requestPreview(permissionItems ?? [], request)}
       compact={compact}
       queueSize={1}
       onRespond={respondPermission}
     />
-  );
+  ), [agent.name, state.capabilities?.permissionExtras, permissionItems, respondPermission]);
   let approval: ReactNode;
   if (permission) {
     approval = permissionCard(permission, permissionBusy, true);
@@ -480,17 +481,23 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
         ...previous, [key]: typeof update === 'function' ? update(previous[key] ?? createQuestionDraft()) : update,
       }))} />;
   }
-  const inlineApproval = (requestId: string, busy: boolean, itemSessionId?: string) => {
-    if (itemSessionId && itemSessionId !== state.sessionId) return null;
-    const p = state.pendingPermissions.find((r) => r.requestId === requestId);
-    return p ? permissionCard(p, busy || answered.has(requestId)) : null;
-  };
-  const inlineQuestion = (item: QuestionItem) => item.sessionId === state.sessionId && state.pendingQuestions.some(request => request.requestId === item.requestId)
-    ? <button type="button" aria-controls={pinnedId} className="self-start text-[12px] text-ctp-subtext0 hover:text-ctp-text" onClick={() => {
-      if (currentSession.current.agentId !== agent.id || currentSession.current.sessionId !== state.sessionId) return;
-      selectRequest(item.requestId);
-      setQuestionFocus(previous => ({ key: questionKey(item.requestId), nonce: (previous?.nonce ?? 0) + 1 }));
-    }}>Go to question</button> : null;
+  const inlineApproval = useMemo(() => {
+    if (state.pendingPermissions.length === 0) return null;
+    return (requestId: string, busy: boolean, itemSessionId?: string) => {
+      if (itemSessionId && itemSessionId !== state.sessionId) return null;
+      const p = state.pendingPermissions.find((r) => r.requestId === requestId);
+      return p ? permissionCard(p, busy || answered.has(requestId)) : null;
+    };
+  }, [state.pendingPermissions, state.sessionId, permissionCard, answered]);
+  const inlineQuestion = useMemo(() => {
+    if (state.pendingQuestions.length === 0) return null;
+    return (item: QuestionItem) => item.sessionId === state.sessionId && state.pendingQuestions.some(request => request.requestId === item.requestId)
+      ? <button type="button" aria-controls={pinnedId} className="self-start text-[12px] text-ctp-subtext0 hover:text-ctp-text" onClick={() => {
+        if (currentSession.current.agentId !== agent.id || currentSession.current.sessionId !== state.sessionId) return;
+        selectRequest(item.requestId);
+        setQuestionFocus(previous => ({ key: JSON.stringify([agent.id, state.sessionId, item.requestId]), nonce: (previous?.nonce ?? 0) + 1 }));
+      }}>Go to question</button> : null;
+  }, [state.pendingQuestions, state.sessionId, pinnedId, currentSession, agent.id, selectRequest]);
   useEffect(() => {
     if (question && questionFocus?.key === questionKey(question.requestId)) {
       pinnedRef.current?.querySelector<HTMLElement>('[data-testid="chat-question"]')?.focus({ preventScroll: true });

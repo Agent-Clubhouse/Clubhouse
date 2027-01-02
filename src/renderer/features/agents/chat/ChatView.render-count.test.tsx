@@ -14,7 +14,7 @@ import { chatFixture, FIXTURE_AGENT_ID } from './fixtures';
 import { ChatView } from './ChatView';
 import * as viewModel from './view-model';
 
-const renders = vi.hoisted(() => ({ header: 0, composer: 0, details: 0 }));
+const renders = vi.hoisted(() => ({ header: 0, composer: 0, details: 0, inlineApproval: 0 }));
 
 vi.mock('./ChatHeader', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./ChatHeader')>();
@@ -27,6 +27,10 @@ vi.mock('./Composer', async (importOriginal) => {
 vi.mock('../details/AgentDetails', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../details/AgentDetails')>();
   return { ...actual, AgentDetails: (props: Parameters<typeof actual.AgentDetails>[0]) => { renders.details++; return actual.AgentDetails(props); } };
+});
+vi.mock('./InlineApproval', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./InlineApproval')>();
+  return { ...actual, InlineApproval: (props: Parameters<typeof actual.InlineApproval>[0]) => { renders.inlineApproval++; return actual.InlineApproval(props); } };
 });
 // jsdom has no layout, so a pane would measure as narrow and hide details.
 vi.mock('../pane/useNarrow', async (importOriginal) => ({
@@ -108,5 +112,34 @@ describe('streaming into the chat pane', () => {
     } finally {
       mapSpy.mockRestore();
     }
+  });
+
+  it('does not re-render historical inline permissions or questions while streaming chunks', async () => {
+    const base = chatFixture('claude', 'conversation');
+    const lastBase = base[base.length - 1];
+    let seq = lastBase.seq;
+    const make = (type: ChatEvent['type'], data: unknown, turnId?: string): ChatEvent =>
+      ({ ...lastBase, seq: ++seq, ts: lastBase.ts + seq, type, data, ...(turnId ? { turnId } : {}) }) as ChatEvent;
+    const history: ChatEvent[] = [
+      ...base,
+      make('permission_request', { requestId: 'p-1', title: 'Run git status', options: [{ optionId: 'allow', label: 'Allow', kind: 'allow_once' }] }),
+      make('permission_resolved', { requestId: 'p-1', decision: 'allow' }),
+      make('question', { requestId: 'q-1', questions: [{ id: 'k', header: 'Choice', prompt: 'Pick one', options: [{ label: 'A' }] }] }),
+      make('question_resolved', { requestId: 'q-1', answers: { k: 'A' } }),
+    ];
+    window.clubhouse.chat.readTranscript = vi.fn(async () => history);
+    render(<ChatView agent={agent} context="main" />);
+    await screen.findByText('Run git status');
+
+    act(() => { useChatStore.getState().applyEvent(make('turn_started', { trigger: 'prompt' }, 'streaming-turn')); });
+    await act(async () => {});
+    const beforeInline = renders.inlineApproval;
+    expect(beforeInline).toBeGreaterThanOrEqual(2);
+
+    for (let i = 0; i < 20; i++) {
+      act(() => { useChatStore.getState().applyEvent(make('agent_message_chunk', { messageId: 'streamed', text: `tok${i} ` }, 'streaming-turn')); });
+    }
+    await waitFor(() => expect(screen.getByTestId('chat-stream').textContent).toContain('tok19'));
+    expect(renders.inlineApproval - beforeInline).toBe(0);
   });
 });
