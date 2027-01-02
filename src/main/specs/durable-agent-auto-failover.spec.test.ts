@@ -195,7 +195,9 @@ vi.mock('../telemetry/helper-usage', () => ({
 
 import {
   _resetDurableAgentAutoFailoverForTesting,
+  _waitForDurableAgentAutoFailoverIdleForTesting,
   startDurableAgentAutoFailover,
+  stopDurableAgentAutoFailover,
 } from '../services/durable-agent-auto-failover';
 import {
   _resetDurableAgentAutoRoutingForTesting,
@@ -310,7 +312,12 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
+// Windows CI temp-dir atomic writes for preserved queues can exceed Vitest's 1 s waitFor default (#6972).
+const FAILOVER_WAIT_OPTS = { timeout: 5_000 };
+
+afterEach(async () => {
+  stopDurableAgentAutoFailover();
+  await _waitForDurableAgentAutoFailoverIdleForTesting();
   _resetDurableAgentAutoFailoverForTesting();
   _resetDurableAgentAutoRoutingForTesting();
   _resetProviderQuotaForTesting();
@@ -435,7 +442,7 @@ describe('Durable agent automatic failover specs (#4766)', () => {
       }
       await vi.waitFor(() => {
         expect(state.configs.get('chat-agent')?.lastAutoSwitch).toBeDefined();
-      });
+      }, FAILOVER_WAIT_OPTS);
 
       expect(state.killCalls).toHaveLength(1);
       expect(state.killCalls[0][0]).toBe('chat-agent');
@@ -498,7 +505,7 @@ describe('Durable agent automatic failover specs (#4766)', () => {
       await vi.waitFor(async () => {
         expect(state.configs.get(inputs.agentId)?.lastAutoSwitch).toBeDefined();
         expect(await readPreservedQueue(inputs.agentId)).toHaveLength(expected.remainingQueuedAfterSuccess);
-      });
+      }, FAILOVER_WAIT_OPTS);
 
       expect(state.spawnCalls).toHaveLength(1);
       const spawned = state.spawnCalls[0];
@@ -571,7 +578,7 @@ describe('Durable agent automatic failover specs (#4766)', () => {
       await vi.waitFor(() => {
         const notices = state.notices.get(inputs.agentId) ?? [];
         expect(notices.some((n) => n.code === expected.warningNoticeCode && n.level === 'warn')).toBe(true);
-      });
+      }, FAILOVER_WAIT_OPTS);
 
       expect(state.killCalls).toHaveLength(1);
       const remaining = await readPreservedQueue(inputs.agentId);
@@ -663,7 +670,7 @@ describe('Durable agent automatic failover specs (#4766)', () => {
       }
       await vi.waitFor(() => {
         expect(state.configs.get(inputs.agentId)?.lastAutoSwitch).toBeDefined();
-      });
+      }, FAILOVER_WAIT_OPTS);
 
       expect(state.spawnCalls).toHaveLength(1);
       expect(state.spawnCalls[0]).toMatchObject({
@@ -774,7 +781,7 @@ describe('Durable agent automatic failover specs (#4766)', () => {
       }
       await vi.waitFor(() => {
         expect(isProviderCoolingDownNow('antigravity-cli', state.nowMs, { pool: 'Gemini Models' })).toBe(true);
-      });
+      }, FAILOVER_WAIT_OPTS);
     } finally {
       stopWatch();
     }
