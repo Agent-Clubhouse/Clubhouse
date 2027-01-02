@@ -107,7 +107,7 @@ import type { McpBinding } from '../types';
 import * as runtimes from '../../agent-runtime';
 import { publishFromHookEvent, resetAppEventBus } from '../../app-event-bus';
 import { terminalPromptState } from '../../terminal-prompt-state';
-import { setFederationMessageLookup } from '../../dispatcher-federation-policy';
+import { startFederation, type FederationLookup } from '../../dispatcher-federation-policy';
 import type { AgentRuntime, ChatSessionState } from '../../../../shared/chat';
 
 function makeBinding(overrides: Partial<McpBinding> & { agentId: string; targetId: string; targetKind: McpBinding['targetKind'] }): McpBinding {
@@ -1669,7 +1669,7 @@ describe('AgentTools', () => {
     });
 
     it.each(['send_message', 'send_file'] as const)('%s from a linked computer whose pairing is not current neither wakes nor reaches the Dispatcher', async tool => {
-      const unlink = setFederationMessageLookup(() => ({ enabled: true } as unknown as ReturnType<Parameters<typeof setFederationMessageLookup>[0]>));
+      const unlink = startFederation({ messageLookup: () => ({ enabled: true } as unknown as ReturnType<FederationLookup>) });
       remoteCaller.value = { name: 'Scout', machineName: 'Studio', agentId: 'sender', machineId: 'studio' };
       pairing.current = false;
       try {

@@ -51,7 +51,7 @@ vi.mock('../dispatcher/dispatcher-settings', () => ({
 
 import { updateAgentGrantChanges } from '../agent-grants-store';
 import { remoteToolsChanged, setRemoteToolSource } from '../remote-mcp/tool-source';
-import { FEDERATION_TOOLS, FEDERATION_DISABLED_TOOLS, setFederationLookup } from '../dispatcher-federation-policy';
+import { FEDERATION_TOOLS, FEDERATION_DISABLED_TOOLS, startFederation } from '../dispatcher-federation-policy';
 import { registerToolTemplate, registerGlobalTool, getConnectionToolCatalog, getScopedToolList, callTool, refusalReasonOf, buildToolName, buildToolKey, parseToolName, shortHash, invalidateToolListCache, agentsWiredTo, sanitizeWireInstruction, prefersCallWireTool, _resetForTesting } from './tool-registry';
 import { bindingManager } from './binding-manager';
 import { MCP_CALLER_UNKNOWN_MESSAGE } from '../../../shared/orchestration-policy';
@@ -1204,9 +1204,11 @@ describe('ToolRegistry', () => {
         registerToolTemplate('agent', suffix, { description: suffix, inputSchema: { type: 'object' } }, vi.fn());
       }
       // The membership-owned lookup verifies BOTH endpoints, independently of labels or tool args.
-      const off = setFederationLookup((from, to) => from.agentId === 'agent-1' && !from.machineId
-        && to.agentId === 'controller' && to.machineId === machine
-        ? { from, to, disabledTools: [...FEDERATION_DISABLED_TOOLS], link: { createdAt: '' }, updatedAt: '' } : undefined);
+      const off = startFederation({
+        lookup: (from, to) => from.agentId === 'agent-1' && !from.machineId
+          && to.agentId === 'controller' && to.machineId === machine
+          ? { from, to, disabledTools: [...FEDERATION_DISABLED_TOOLS], link: { createdAt: '' }, updatedAt: '' } : undefined,
+      });
       bindingManager.bind('agent-1', { targetId: target, targetKind: 'agent', label: 'Controller', disabledTools: [...FEDERATION_DISABLED_TOOLS] });
       const suffixes = (id: string) => getScopedToolList(id).map((tool) => tool.name.split('__').pop()).sort();
       try {

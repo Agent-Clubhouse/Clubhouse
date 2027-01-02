@@ -4,7 +4,7 @@ import type { AgentCallTransport } from './annex-agent-call-state';
 import type { RemoteCaller } from './annex-remote-caller';
 import { createRemoteReads, validDispatcherReadArgs, type RemoteReadHost } from './annex-remote-reads';
 import { textResult } from './clubhouse-mcp/tool-result';
-import { setFederationLookup, setFederationStatus } from './dispatcher-federation-policy';
+import { startFederation } from './dispatcher-federation-policy';
 
 const SELF = Array(16).fill('aa').join(':');
 const PEER = Array(16).fill('bb').join(':');
@@ -48,8 +48,10 @@ function setup() {
     runAs: (caller, run) => local.run(caller, run),
   };
   const reads = createRemoteReads(host);
-  const unlink = setFederationLookup((from, to) => from.agentId === 'caller' && to.machineId === PEER && to.agentId === 'controller'
-    ? { from, to, disabledTools: [], updatedAt: new Date().toISOString() } : undefined);
+  const unlink = startFederation({
+    lookup: (from, to) => from.agentId === 'caller' && to.machineId === PEER && to.agentId === 'controller'
+      ? { from, to, disabledTools: [], updatedAt: new Date().toISOString() } : undefined,
+  });
   return { ...reads, host, transport, get, dispatch, readers, project, actions, dispatcher, admit, result, publication, unlink };
 }
 
@@ -108,7 +110,7 @@ describe('Dispatcher reads', () => {
   });
 
   it('refuses unavailable controllers, offline computers, phones, and unsupported or malformed operations before sending', async () => {
-    const unavailable = setFederationStatus(() => ({ state: 'unavailable', reason: 'controller retired' }));
+    const unavailable = startFederation({ status: () => ({ state: 'unavailable', reason: 'controller retired' }) });
     try { expect(await forward()).toEqual(rejected(/controller retired/)); } finally { unavailable(); }
     api.transport.connected = () => false;
     expect(await forward()).toEqual(rejected(/"status":"offline"/));

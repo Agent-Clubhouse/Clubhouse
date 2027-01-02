@@ -21,36 +21,9 @@ export const REMOTE_MANAGEMENT_PROPERTIES = {
 export const FEDERATION_DISABLED_TOOLS = ['read_output', 'clear_agent', 'compact_agent', 'wake_agent'];
 export const FEDERATION_READ_ONLY = 'This controller connection follows Annex Network membership. Its tools cannot be changed.';
 
-type Lookup = (from: AgentAddress, to: AgentAddress) => ConnectionDirection | undefined;
-let lookup: Lookup = () => undefined;
-export function setFederationLookup(value: Lookup): () => void {
-  lookup = value;
-  return () => { if (lookup === value) lookup = () => undefined; };
-}
-export function federationDirection(from: AgentAddress, to: AgentAddress): ConnectionDirection | undefined {
-  return lookup(from, to);
-}
-let messageLookup: Lookup = () => undefined;
-/** News from a member's authorized agent uses that member's controller link. */
-export function federationMessageDirection(from: AgentAddress, to: AgentAddress): ConnectionDirection | undefined { return messageLookup(from, to); }
-export function setFederationMessageLookup(value: Lookup): () => void {
-  messageLookup = value;
-  return () => { if (messageLookup === value) messageLookup = () => undefined; };
-}
-export function assertEditableConnection(from: AgentAddress, to: AgentAddress): void {
-  if (federationDirection(from, to)) throw new Error(FEDERATION_READ_ONLY);
-}
-
+export type FederationLookup = (from: AgentAddress, to: AgentAddress) => ConnectionDirection | undefined;
 export interface FederationStatus { state: 'paused' | 'unavailable'; reason: string }
-let status: (from: AgentAddress, to: AgentAddress) => FederationStatus | undefined = () => undefined;
-export function federationStatus(from: AgentAddress, to: AgentAddress): FederationStatus | undefined {
-  return status(from, to);
-}
-
-export function setFederationStatus(value: typeof status): () => void {
-  status = value;
-  return () => { if (status === value) status = () => undefined; };
-}
+export type FederationStatusLookup = (from: AgentAddress, to: AgentAddress) => FederationStatus | undefined;
 
 /** Captured before authenticated I/O. Checked again at the metadata commit. */
 export interface FederationPublicationGuard {
@@ -64,19 +37,67 @@ export interface FederationRequestRouter {
   before(callerId: string, machine: string, targetId: string, cause: import('../../shared/annex-delivery').AnnexCallContext | undefined, args: Record<string, unknown>, tool: string): Promise<void>;
   cause(callerId: string, args?: Record<string, unknown>): import('../../shared/annex-delivery').AnnexCallContext | undefined;
 }
-let requests: FederationRequestRouter | undefined;
-export function federationRequestRouter(): FederationRequestRouter | undefined { return requests; }
-export function setFederationRequestRouter(router: FederationRequestRouter): () => void {
-  requests = router;
-  return () => { if (requests === router) requests = undefined; };
-}
 
 /** Agreement visibility does not grant the local controller Handoff participant rights. */
-let handoffObserver: ((record: import('../../shared/handoffs').Handoff) => Promise<void>) | undefined;
-export function setFederationHandoffObserver(observer: NonNullable<typeof handoffObserver>): () => void {
-  handoffObserver = observer;
-  return () => { if (handoffObserver === observer) handoffObserver = undefined; };
+export type FederationHandoffObserver = (record: import('../../shared/handoffs').Handoff) => Promise<void>;
+
+export interface FederationHooks {
+  lookup: FederationLookup;
+  messageLookup: FederationLookup;
+  status: FederationStatusLookup;
+  requestRouter: FederationRequestRouter;
+  handoffObserver: FederationHandoffObserver;
+}
+
+interface HookSlot<T> {
+  token: symbol;
+  value: T;
+}
+
+let lookupSlot: HookSlot<FederationLookup> | undefined;
+let messageLookupSlot: HookSlot<FederationLookup> | undefined;
+let statusSlot: HookSlot<FederationStatusLookup> | undefined;
+let requestRouterSlot: HookSlot<FederationRequestRouter> | undefined;
+let handoffObserverSlot: HookSlot<FederationHandoffObserver> | undefined;
+
+/**
+ * Installs federation hooks and returns one stop() that clears every hook
+ * installed by this call without clobbering hooks replaced by a newer call.
+ * Calling any read function before startFederation (or after stop()) returns
+ * its documented "off" answer (undefined / no-op).
+ */
+export function startFederation(hooks: Partial<FederationHooks>): () => void {
+  const token = Symbol('federation');
+  if (hooks.lookup !== undefined) lookupSlot = { token, value: hooks.lookup };
+  if (hooks.messageLookup !== undefined) messageLookupSlot = { token, value: hooks.messageLookup };
+  if (hooks.status !== undefined) statusSlot = { token, value: hooks.status };
+  if (hooks.requestRouter !== undefined) requestRouterSlot = { token, value: hooks.requestRouter };
+  if (hooks.handoffObserver !== undefined) handoffObserverSlot = { token, value: hooks.handoffObserver };
+  return () => {
+    if (lookupSlot?.token === token) lookupSlot = undefined;
+    if (messageLookupSlot?.token === token) messageLookupSlot = undefined;
+    if (statusSlot?.token === token) statusSlot = undefined;
+    if (requestRouterSlot?.token === token) requestRouterSlot = undefined;
+    if (handoffObserverSlot?.token === token) handoffObserverSlot = undefined;
+  };
+}
+
+export function federationDirection(from: AgentAddress, to: AgentAddress): ConnectionDirection | undefined {
+  return lookupSlot?.value(from, to);
+}
+/** News from a member's authorized agent uses that member's controller link. */
+export function federationMessageDirection(from: AgentAddress, to: AgentAddress): ConnectionDirection | undefined {
+  return messageLookupSlot?.value(from, to);
+}
+export function assertEditableConnection(from: AgentAddress, to: AgentAddress): void {
+  if (federationDirection(from, to)) throw new Error(FEDERATION_READ_ONLY);
+}
+export function federationStatus(from: AgentAddress, to: AgentAddress): FederationStatus | undefined {
+  return statusSlot?.value(from, to);
+}
+export function federationRequestRouter(): FederationRequestRouter | undefined {
+  return requestRouterSlot?.value;
 }
 export async function publishFederationHandoff(record: import('../../shared/handoffs').Handoff): Promise<void> {
-  await handoffObserver?.(record);
+  await handoffObserverSlot?.value(record);
 }

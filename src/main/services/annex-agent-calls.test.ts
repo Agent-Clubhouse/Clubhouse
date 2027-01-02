@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tel } from '../telemetry/facade';
-import { setFederationLookup, setFederationMessageLookup, setFederationRequestRouter } from './dispatcher-federation-policy';
+import { startFederation } from './dispatcher-federation-policy';
 import { startFederationControllerNetwork, FEDERATION_CONTROLLER_REPLICA } from './dispatcher-federation-network';
 
 const state = vi.hoisted(() => ({ base: '', pairing: 'self-epoch', peerPairing: 'peer-epoch', peerPin: 'peer-pin', peerKey: 'peer-key', thirdRole: 'satellite' as 'member' | 'satellite', thirdKind: 'desktop' as 'desktop' | 'phone', thirdPending: false, localMachine: Array(16).fill('aa').join(':') }));
@@ -156,7 +156,7 @@ describe('main-only causal selection at the forwarding clone boundary', () => {
       expect(args).toEqual(input);
       return undefined; // Known-empty ancestry remains a valid ordinary operation.
     });
-    const restore = setFederationRequestRouter({ cause, before: async () => {}, offer: async () => ok('unused') });
+    const restore = startFederation({ requestRouter: { cause, before: async () => {}, offer: async () => ok('unused') } });
     try {
       const send = () => entry === 'ordinary'
         ? forwardAgentCall('here', `there@${OTHER}`, 'Synthetic target', 'send_message', input)
@@ -175,8 +175,11 @@ describe('main-only causal selection at the forwarding clone boundary', () => {
     const store = useMemoryDeliveryStore();
     await setConnectionLink({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }, true);
     const before = vi.fn(async () => {});
-    const restore = setFederationRequestRouter({ before, offer: async () => ok('unused'),
-      cause: () => { throw new Error('Synthetic unavailable ancestry'); },
+    const restore = startFederation({
+      requestRouter: {
+        before, offer: async () => ok('unused'),
+        cause: () => { throw new Error('Synthetic unavailable ancestry'); },
+      },
     });
     try {
       const prior = structuredClone(store.get());
@@ -209,7 +212,7 @@ describe('main-only causal selection at the forwarding clone boundary', () => {
       if (changeDuringDescribe) generation++;
       return { name: 'Synthetic sender' };
     } });
-    const restoreLookup = setFederationLookup((from, to) => ({ from, to, disabledTools: [], updatedAt: '' }));
+    const restoreLookup = startFederation({ lookup: (from, to) => ({ from, to, disabledTools: [], updatedAt: '' }) });
     const proofs = new WeakMap<object, number>();
     const selections: Record<string, unknown>[] = [];
     const newsWrites = vi.fn();
@@ -218,10 +221,13 @@ describe('main-only causal selection at the forwarding clone boundary', () => {
       if (!proofs.has(args) || proofs.get(args) !== generation) throw new Error('Synthetic stale causal selection');
       newsWrites();
     });
-    const restoreRouter = setFederationRequestRouter({ before, offer: async () => ok('unused'),
-      cause: (_caller, args) => {
-        if (!args) throw new Error('Missing current arguments');
-        proofs.set(args, generation); selections.push(args); return undefined;
+    const restoreRouter = startFederation({
+      requestRouter: {
+        before, offer: async () => ok('unused'),
+        cause: (_caller, args) => {
+          if (!args) throw new Error('Missing current arguments');
+          proofs.set(args, generation); selections.push(args); return undefined;
+        },
       },
     });
     const input = { message: 'identical synthetic news' };
@@ -1600,9 +1606,9 @@ describe('durable receipts and crash boundaries (#3334)', () => {
   });
 
   it('dedupes project-agent news before creating a causal root and retains its context after delivery and restart', async () => {
-    const restoreLookup = setFederationMessageLookup((from, to) => ({ from, to, disabledTools: [], updatedAt: new Date().toISOString(), link: { createdAt: new Date().toISOString() } }));
+    const restoreLookup = startFederation({ messageLookup: (from, to) => ({ from, to, disabledTools: [], updatedAt: new Date().toISOString(), link: { createdAt: new Date().toISOString() } }) });
     const before = vi.fn(async (_caller: string, _machine: string, _target: string, _context: import('../../shared/annex-delivery').AnnexCallContext | undefined) => {});
-    const restoreRouter = setFederationRequestRouter({ before, cause: () => undefined, offer: async () => ok('unused') });
+    const restoreRouter = startFederation({ requestRouter: { before, cause: () => undefined, offer: async () => ok('unused') } });
     const direct = { authorization: { policyHash: 'approved' }, current: () => true };
     const args = { message: 'once from a project agent', idempotency_key: 'direct-news-key' };
     try {
@@ -1629,7 +1635,7 @@ describe('durable receipts and crash boundaries (#3334)', () => {
     const context = { rootId: 'delivered-root', depth: 4, parentId: 'delivered-item' };
     const cause = vi.fn(() => context);
     const before = vi.fn(async () => {});
-    const restore = setFederationRequestRouter({ before, cause, offer: async () => ok('unused') });
+    const restore = startFederation({ requestRouter: { before, cause, offer: async () => ok('unused') } });
     try {
       const args = { message: 'News once', caused_by: 'delivered-item', idempotency_key: 'selected-news' };
       const first = await forwardAgentCall('here', `there@${OTHER}`, 'Remote Dispatcher', 'send_message', args, now);
@@ -2064,9 +2070,9 @@ describe('durable receipts and crash boundaries (#3334)', () => {
     vi.useFakeTimers();
     const before = vi.fn(async () => {});
     const cause = { rootId: 'terminal-work', depth: 6, parentId: 'incoming' };
-    const restore = setFederationRequestRouter({ before, cause: () => cause, offer: async () => ok('unused') });
+    const restore = startFederation({ requestRouter: { before, cause: () => cause, offer: async () => ok('unused') } });
     try {
-      const restoreLookup = setFederationMessageLookup((from, to) => ({ from, to, disabledTools: [], updatedAt: new Date().toISOString(), link: { createdAt: new Date().toISOString() } }));
+      const restoreLookup = startFederation({ messageLookup: (from, to) => ({ from, to, disabledTools: [], updatedAt: new Date().toISOString(), link: { createdAt: new Date().toISOString() } }) });
       try {
         respond = (_path, body) => ({ status: 200, body: { result: { ...ok('Waiting for terminal turn'), isError: true }, delivery: { callId: body.callId, state: 'retry_later', reason: 'target_not_ready' } } });
         const direct = { authorization: { policyHash: 'approved' }, current: () => true };
@@ -2692,7 +2698,7 @@ describe('read_agent_config member transport', () => {
     expect(reader.read).toHaveBeenCalledTimes(1);
   });
   it('can read a controller target without enabling its other fixed-off tools', async () => {
-    const clear = setFederationLookup((from, to) => ({ from, to, disabledTools: [], updatedAt: '' }));
+    const clear = startFederation({ lookup: (from, to) => ({ from, to, disabledTools: [], updatedAt: '' }) });
     try {
       await forwardAgentCall('here', `there@${OTHER}`, 'Dispatcher', 'read_agent_config', {});
       expect(posts.some((p) => p.body.tool === 'read_agent_config')).toBe(true);
@@ -2933,7 +2939,7 @@ describe('controller Dispatcher reads (#4011)', () => {
   let clearLookup: () => void = () => {};
   beforeEach(() => {
     transport.readDispatcher = get; get.mockReset();
-    clearLookup = setFederationLookup((from, to) => ({ from, to, disabledTools: [], updatedAt: '' }));
+    clearLookup = startFederation({ lookup: (from, to) => ({ from, to, disabledTools: [], updatedAt: '' }) });
   });
   afterEach(() => { clearLookup(); delete transport.readDispatcher; });
 
@@ -3286,7 +3292,7 @@ describe('controller management calls (#4011)', () => {
   let store: AnnexDeliveryStore;
   beforeEach(() => {
     receive.mockClear();
-    clearLookup = setFederationLookup((from, to) => ({ from, to, disabledTools: [], updatedAt: '' }));
+    clearLookup = startFederation({ lookup: (from, to) => ({ from, to, disabledTools: [], updatedAt: '' }) });
     store = createAnnexDeliveryStore();
     stop(); stop = startFixture(store, { remoteDispatcher: { isTarget: (id) => id === 'controller', isAvailable: () => true, receive } });
   });
@@ -3368,7 +3374,7 @@ describe('controller management calls (#4011)', () => {
     });
     it('keeps one fixed root for a keyed call, so the same key in a later turn is the same call', async () => {
       let turn = 0;
-      const clearRouter = setFederationRequestRouter({ offer: vi.fn(), before: async () => {}, cause: () => ({ rootId: `turn-${++turn}`, depth: 1 }) } as never);
+      const clearRouter = startFederation({ requestRouter: { offer: vi.fn(), before: async () => {}, cause: () => ({ rootId: `turn-${++turn}`, depth: 1 }) } as never });
       try {
         const first = await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'update_agent', { color: 'red', idempotency_key: 'k-turns' }, now);
         const second = await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'update_agent', { color: 'red', idempotency_key: 'k-turns' }, now);
@@ -3405,7 +3411,7 @@ describe('controller management calls (#4011)', () => {
 
 describe('read pairing renewal and capability binding (#4129, #4131)', () => {
   it('a newly accepted pairing retires an in-flight controller read on this side', async () => {
-    const clear = setFederationLookup((from, to) => ({ from, to, disabledTools: [], updatedAt: '' }));
+    const clear = startFederation({ lookup: (from, to) => ({ from, to, disabledTools: [], updatedAt: '' }) });
     transport.readDispatcher = vi.fn(async () => { notePairingRenewed(OTHER.toUpperCase()); return { status: 200, body: { result: ok('PRIVATE-ROW') } }; });
     try {
       const result = await forwardDispatcherRead('here', `dispatcher@${OTHER}`, 'list_agents', {}, () => true);
@@ -3433,7 +3439,7 @@ describe('read pairing renewal and capability binding (#4129, #4131)', () => {
 
 describe('offline answers with the last-heard age (#4011)', () => {
   it('refuses a read and a management call at once, sends and queues nothing, and says how old the last word is', async () => {
-    const clear = setFederationLookup((from, to) => ({ from, to, disabledTools: [], updatedAt: '' }));
+    const clear = startFederation({ lookup: (from, to) => ({ from, to, disabledTools: [], updatedAt: '' }) });
     const read = vi.fn();
     transport.readDispatcher = read;
     transport.lastHeardAt = () => Date.now() - 120_000;
@@ -4283,7 +4289,7 @@ describe('prepared-forward characterization (#5467 Part 2)', () => {
   it('rechecks direct authority after description and rolls back before persistence', async () => {
     let current = true;
     stop(); stop = startFixture(store, { describeLocalAgent: async () => { current = false; return { name: 'Helper' }; } });
-    const restore = setFederationMessageLookup((from, to) => ({ from, to, disabledTools: [], updatedAt: '', link: { createdAt: '' } }));
+    const restore = startFederation({ messageLookup: (from, to) => ({ from, to, disabledTools: [], updatedAt: '', link: { createdAt: '' } }) });
     const prepared = vi.fn((_id: string) => {});
     try {
       await expect(forwardPreparedAgentCall('here', `there@${OTHER}`, 'Dispatcher', 'send_message', args, at, context, prepared,
@@ -4437,7 +4443,7 @@ describe('read-forward byte contracts (#5467 Part 1)', () => {
     actions.mockReset().mockResolvedValue({ status: 200, body: { result: reply } });
     dispatcher.mockReset().mockResolvedValue({ status: 200, body: { result: reply } });
     transport.readProjectCatalog = project; transport.readActionsCatalog = actions; transport.readDispatcher = dispatcher;
-    clearLookup = setFederationLookup((from, to) => ({ from, to, disabledTools: [], updatedAt: '' }));
+    clearLookup = startFederation({ lookup: (from, to) => ({ from, to, disabledTools: [], updatedAt: '' }) });
   });
   afterEach(() => {
     clearLookup(); delete transport.readProjectCatalog; delete transport.readActionsCatalog; delete transport.readDispatcher;
@@ -5241,8 +5247,7 @@ describe('durable receive characterization (#5467 Part 5)', () => {
     const store = useMemoryDeliveryStore();
     await setConnectionLink(inbound.from, inbound.to, true);
     await setConnectionTools(inbound.from, inbound.to, []);
-    if (kind === 'dispatcher') clearLookup = setFederationLookup((from: Parameters<Parameters<typeof setFederationLookup>[0]>[0],
-      to: Parameters<Parameters<typeof setFederationLookup>[0]>[1]) => ({ from, to, disabledTools: [], updatedAt: '' }));
+    if (kind === 'dispatcher') clearLookup = startFederation({ lookup: (from, to) => ({ from, to, disabledTools: [], updatedAt: '' }) });
     transport.checkHeldMessage = async (_machine: string, query: DirectCallReceiptQuery) => ({ status: 200,
       body: { version: 1, allowed: true, callId: query.callId, payloadHash: query.payloadHash } });
     const effectMock = vi.fn(effect);
