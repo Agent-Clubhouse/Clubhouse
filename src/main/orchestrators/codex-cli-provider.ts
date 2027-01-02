@@ -496,8 +496,12 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
   buildMcpArgs(servers: Record<string, McpServerDef>, onNotice?: (message: string) => void): string[] {
     const args: string[] = [];
     const skippedEnv: string[] = [];
+    const skippedHeaders: string[] = [];
+    const skippedSse: string[] = [];
 
     for (const [name, def] of Object.entries(servers)) {
+      if (def.disabled === true) continue;
+
       // A server name lands in a dotted config key, so anything outside this
       // set would produce an unparseable override rather than a clear error.
       if (!/^[A-Za-z0-9_-]+$/.test(name)) {
@@ -507,8 +511,17 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
         continue;
       }
 
+      // Codex has no SSE transport; match Chat view by skipping SSE servers and notifying (#6846).
+      if (def.type === 'sse') {
+        appLog('core:orchestrator', 'warn', 'Skipping SSE MCP server because Codex has no SSE transport', {
+          meta: { server: name },
+        });
+        skippedSse.push(name);
+        continue;
+      }
+
       // `def.type` stays out: Codex picks the transport from `command` or `url`,
-      // and 0.176+ fails to start on a `-c` key it doesn't know (#6840).
+      // and 0.175+ (first seen on 0.177.3) fails to start on a `-c` key it doesn't know (#6840, #6846).
       if (def.command) {
         args.push('-c', `mcp_servers.${name}.command=${tomlValue(def.command)}`);
       }
@@ -518,6 +531,26 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
       }
       if (def.url) {
         args.push('-c', `mcp_servers.${name}.url=${tomlValue(def.url)}`);
+        const headers = def.headers ?? def.http_headers;
+        if (headers) {
+          const skipped: string[] = [];
+          for (const [key, val] of Object.entries(headers)) {
+            if (!isCodexEnvKey(key)) {
+              skipped.push(key);
+              continue;
+            }
+            args.push('-c', `mcp_servers.${name}.http_headers.${key}=${tomlValue(val)}`);
+          }
+          if (skipped.length > 0) {
+            appLog('core:orchestrator', 'warn', 'Skipping MCP server HTTP headers Codex cannot take in a launch flag', {
+              meta: { server: name, keys: skipped },
+            });
+            skippedHeaders.push(`${name} (${skipped.map((key) => JSON.stringify(key)).join(', ')})`);
+          }
+        }
+        if (def.bearer_token_env_var) {
+          args.push('-c', `mcp_servers.${name}.bearer_token_env_var=${tomlValue(def.bearer_token_env_var)}`);
+        }
       }
       if (def.env) {
         const skipped: string[] = [];
@@ -549,8 +582,14 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
       }
     }
 
+    if (skippedSse.length > 0) {
+      onNotice?.(`Left out SSE MCP server${skippedSse.length === 1 ? '' : 's'} because Codex has no SSE transport: ${skippedSse.join(', ')}.`);
+    }
     if (skippedEnv.length > 0) {
       onNotice?.(`Left out MCP server environment variables Codex can't take at launch, because a name is empty or has "." or "=": ${skippedEnv.join('; ')}. Rename them in the MCP configuration.`);
+    }
+    if (skippedHeaders.length > 0) {
+      onNotice?.(`Left out MCP server HTTP headers Codex can't take at launch, because a name is empty or has "." or "=": ${skippedHeaders.join('; ')}. Rename them in the MCP configuration.`);
     }
     return args;
   }
