@@ -4,15 +4,18 @@ import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { registerOwnedPanelWebview, unregisterOwnedPanelWebview, setBrowserTakenOver, onBrowserActivity } from './clubhouse-mcp/tools/browser-tools';
 import { registerPersistedBindingSource } from './persisted-bindings';
 import { agentRegistry } from './agent-registry';
+import { listenerSet } from '../util/listener-set';
 
 interface Target { state: PanelBrowserState; webContentsId: number; active: Set<symbol>; dispose: () => void }
 const targets = new Map<string, Target>();
-const listeners = new Set<(states: PanelBrowserState[]) => void>();
+const listeners = listenerSet<[states: PanelBrowserState[]]>();
 export function listPanelBrowserState(): PanelBrowserState[] { return [...targets.values()].map(t => ({ ...t.state })); }
-function emit(): void { for (const listener of listeners) listener(listPanelBrowserState()); }
+function emit(): void {
+  if (!listeners.size()) return;
+  listeners.emit(listPanelBrowserState());
+}
 export function onPanelBrowserStateChanged(listener: (states: PanelBrowserState[]) => void): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
+  return listeners.on(listener);
 }
 export function unregisterPanelBrowserTab(agentId: string, tabId: string): void {
   const id = panelBrowserTargetId(agentId, tabId), target = targets.get(id);

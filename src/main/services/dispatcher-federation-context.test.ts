@@ -1143,4 +1143,24 @@ describe('runtime-delivered federation ancestry', () => {
       publishAppEvent({ type: 'agent.deleted', agentId: sessionOnlyAgent, projectPath: '/fake' });
     }
   });
+
+  it('isolates throwing onFederationTurnInput listeners so remaining listeners still receive turn inputs', () => {
+    const agentId = 'synthetic-throwing-turn-listener';
+    const stopTracking = startFederationTurnTracking(agentId);
+    const seen: string[][] = [];
+    const stopBroken = onFederationTurnInput(() => { throw new Error('broken turn input listener'); });
+    const stopSurviving = onFederationTurnInput((id, inputs) => {
+      if (id === agentId) seen.push(inputs.map((item) => item.id));
+    });
+    try {
+      prepareFederationInput(agentId, input('req-1'))?.accepted('prompt');
+      expect(() => publishAppEvent({ type: 'turn.started', agentId, via: 'hook', prompt: true })).not.toThrow();
+      expect(seen).toEqual([['req-1']]);
+    } finally {
+      stopBroken();
+      stopSurviving();
+      stopTracking();
+      forgetHookTurn(agentId);
+    }
+  });
 });

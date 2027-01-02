@@ -10,6 +10,7 @@ import type { AgentArtifactPresentation, AgentArtifactPresentationEvent } from '
 import { artifactPanelTitle, type PaneOpen, type PaneState } from '../../shared/agent-panel-mcp';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { sanitizeEmbeddedPaths } from './annex-config-format';
+import { listenerSet } from '../util/listener-set';
 
 export interface RecordArtifactPresentationInput {
   agentId: string;
@@ -26,7 +27,7 @@ export interface RecordArtifactPresentationInput {
 const active = new Map<string, AgentArtifactPresentation>();
 const inFlightResolutions = new Map<string, { token: number; artifactId?: string }>();
 let nextResolutionToken = 0;
-const listeners = new Set<(event: AgentArtifactPresentationEvent) => void>();
+const listeners = listenerSet<[event: AgentArtifactPresentationEvent]>();
 
 export interface ArtifactPresentationResolverHooks {
   presentFromPane(agentId: string, request: PaneOpen, state: PaneState): void;
@@ -108,13 +109,7 @@ function invalidateResolutionsForArtifact(artifactId: string): void {
 }
 
 function emit(event: AgentArtifactPresentationEvent): void {
-  for (const listener of listeners) {
-    try {
-      listener(event);
-    } catch {
-      // telemetry-exempt: listener failures must not disrupt presentation state or leak private titles.
-    }
-  }
+  listeners.emit(event);
 }
 
 export interface PresentationResolutionHandle {
@@ -265,8 +260,7 @@ export function listSharedDispatcherArtifactPresentations(): AgentArtifactPresen
 }
 
 export function onArtifactPresentationChange(listener: (event: AgentArtifactPresentationEvent) => void): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
+  return listeners.on(listener);
 }
 
 export function inFlightPresentationResolutionCountForTesting(): number {

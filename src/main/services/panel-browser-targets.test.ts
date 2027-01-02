@@ -191,4 +191,14 @@ describe('panel Browser tabs', () => {
     startPanelBrowserTargets();
     expect(host.activity).toHaveBeenCalledTimes(2);
   });
+
+  it('isolates throwing state-change listeners so remaining listeners and callers proceed', () => {
+    const surviving = vi.fn();
+    onPanelBrowserStateChanged(() => { throw new Error('broken panel listener'); });
+    onPanelBrowserStateChanged(surviving);
+    const state = registerPanelBrowserTab(tab);
+    expect(surviving).toHaveBeenCalledExactlyOnceWith([state]);
+    expect(() => setPanelBrowserTakeOver('alice', 'docs', true)).not.toThrow();
+    expect(surviving).toHaveBeenCalledTimes(2);
+  });
 });

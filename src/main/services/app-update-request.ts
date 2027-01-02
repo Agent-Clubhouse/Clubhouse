@@ -15,13 +15,14 @@ import { MobileControlError } from './mobile-control';
 import { appLog } from './log-service';
 import { recordGrantRequest as recordAnswer } from './grant-telemetry';
 import { currentSettingsOrigin } from './settings-audit';
+import { listenerSet } from '../util/listener-set';
 
 let request: AppUpdateRequest | null = null;
 let reviewedInstallerIdentity: string | null = null;
 let reviewed = new Map<string, AgentRegistration | undefined>();
 let timer: ReturnType<typeof setTimeout> | null = null;
 let offRequests: (() => void) | null = null;
-const listeners = new Set<() => void>();
+const listeners = listenerSet();
 /** In-memory deduplication for once-per-agent-per-wait chat idle diagnostics (#4727). */
 const loggedIdleWaitAgents = new Set<string>();
 let closing = false;
@@ -34,7 +35,7 @@ function publicUpdaterError(status: UpdateStatus): string | null {
   return status.error ? APP_UPDATE_FAILURE_MESSAGES[status.errorCategory ?? 'check'] : null;
 }
 
-function emit(): void { for (const listener of listeners) listener(); }
+function emit(): void { listeners.emit(); }
 function clearTimer(): void { if (timer) clearTimeout(timer); timer = null; }
 
 export function getAppUpdateStatus(): AppUpdateStatus {
@@ -53,9 +54,9 @@ export function getAppUpdateStatus(): AppUpdateStatus {
 }
 
 export function onAppUpdateChanged(listener: () => void): () => void {
-  listeners.add(listener);
-  const off = updater.onStatusChanged(listener);
-  return () => { listeners.delete(listener); off(); };
+  const offSelf = listeners.on(listener);
+  const offUpdater = updater.onStatusChanged(listener);
+  return () => { offSelf(); offUpdater(); };
 }
 
 function active(): boolean {

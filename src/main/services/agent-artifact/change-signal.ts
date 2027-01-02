@@ -1,3 +1,5 @@
+import { listenerSet } from '../../util/listener-set';
+
 /** A leaf subscription so Annex can listen without loading the artifact engine. */
 export interface AgentArtifactSummary {
   artifactId: string;
@@ -18,19 +20,20 @@ export interface AgentArtifactChange extends AgentArtifactSummary {
   clearGeneration: number;
 }
 
-const listeners = new Set<(change: AgentArtifactChange) => void>();
+const listeners = listenerSet<[change: AgentArtifactChange]>();
 
 export function onAgentArtifactChange(listener: (change: AgentArtifactChange) => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
+  return listeners.on(listener);
 }
 
 export function emitAgentArtifactChange(describe: () => AgentArtifactChange | undefined): void {
-  if (!listeners.size) return;
+  if (!listeners.size()) return;
+  let change: AgentArtifactChange | undefined;
   try {
-    const change = describe();
-    if (change) for (const listener of listeners) listener(change);
+    change = describe();
   } catch {
     // telemetry-exempt: a notification failure must not fail a durable commit or log private metadata.
+    return;
   }
+  if (change) listeners.emit(change);
 }

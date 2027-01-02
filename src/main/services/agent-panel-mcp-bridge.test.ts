@@ -164,3 +164,17 @@ it('permits a partial registry mock without an auth subscription and initializes
   resetAgentPanelBridgeForTesting();
  }
 });
+
+it('isolates throwing pane command listeners so remaining listeners and callers proceed', () => {
+ const surviving = vi.fn();
+ const stopBroken = onPaneCommand(() => { throw new Error('listener failed'); });
+ const stopSurviving = onPaneCommand(surviving);
+ try {
+  const next = commandPane('caller', { surface: 'terminal' });
+  expect(next).toMatchObject({ open: true, surface: 'terminal' });
+  expect(surviving).toHaveBeenCalledExactlyOnceWith({ agentId: 'caller', state: next });
+ } finally {
+  stopBroken();
+  stopSurviving();
+ }
+});

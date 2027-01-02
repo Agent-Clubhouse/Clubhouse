@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'crypto';
 import { HTML_PREVIEW_LIMITS, type HtmlPreviewPermission } from '../../shared/html-preview';
 import { createSettingsStore, peekStoredSettingsSync } from './settings-store';
 import { auditChanged } from './settings-audit';
+import { listenerSet } from '../util/listener-set';
 export interface HtmlPreviewScope {
   fileKey?: string;
   fileLabel: string;
@@ -19,11 +20,8 @@ const FILE = 'html-preview-settings.json';
 const store = createSettingsStore<Preferences>(FILE, { version: 1, choices: [] });
 export const htmlScopeHash = (values: readonly string[]): string =>
   createHash('sha256').update(JSON.stringify(values)).digest('hex');
-const listeners = new Set<(id: string) => void>();
-export const onHtmlPermissionRevoked = (listener: (id: string) => void): (() => void) => {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-};
+const listeners = listenerSet<[id: string]>();
+export const onHtmlPermissionRevoked = (listener: (id: string) => void): (() => void) => listeners.on(listener);
 function read(): Preferences | undefined {
   const raw = peekStoredSettingsSync(FILE, { maxBytes: 256 * 1024 });
   if (raw === 'missing') return { version: 1, choices: [] };
@@ -92,6 +90,6 @@ export async function rememberHtmlPreview(scope: HtmlPreviewScope, kind: 'file' 
 export async function revokeHtmlPreviewPermission(id: string): Promise<void> {
   if (!read()) throw new Error('Saved HTML preview choices are unreadable.');
   await store.update((current) => ({ ...current, choices: current.choices.filter((choice) => choice.id !== id) }));
-  for (const listener of listeners) listener(id);
+  listeners.emit(id);
   await auditChanged('app', 'html_preview');
 }

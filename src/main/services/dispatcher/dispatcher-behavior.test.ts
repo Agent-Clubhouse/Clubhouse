@@ -95,3 +95,11 @@ it('resets both remembered failures and subscribers between sessions', async () 
   expect(listener).not.toHaveBeenCalled();
   expect(behaviorAuto('codex-cli')).toEqual({ ready: true });
 });
+
+it('isolates throwing behavior change listeners so remaining listeners and save succeed', async () => {
+  const surviving = vi.fn();
+  onDispatcherBehaviorChanged(() => { throw new Error('broken behavior listener'); });
+  onDispatcherBehaviorChanged(surviving);
+  await expect(saveDispatcherBehavior('thorough')).resolves.toBe(true);
+  expect(surviving).toHaveBeenCalledExactlyOnceWith('thorough');
+});

@@ -22,10 +22,11 @@ import {
 } from '../../../shared/dispatcher-behavior';
 import { isPresetProvider } from '../../../shared/helper-routing';
 import { resolveAutoLevel } from '../helper-routing';
+import { listenerSet } from '../../util/listener-set';
 import { getSettings, updateSettings } from './dispatcher-settings';
 
 type BehaviorListener = (level: DispatcherBehavior) => void;
-const listeners = new Set<BehaviorListener>();
+const listeners = listenerSet<[level: DispatcherBehavior]>();
 
 /** The last Auto result per `provider:level`, from the last time the models were resolved. */
 const lastAuto = new Map<string, DispatcherBehaviorAuto>();
@@ -45,8 +46,7 @@ export function getDispatcherBehaviorPlan(): DispatcherBehaviorPlan {
  * or a phone. Listeners run synchronously. Returns an unsubscribe function.
  */
 export function onDispatcherBehaviorChanged(listener: BehaviorListener): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
+  return listeners.on(listener);
 }
 
 /** Save a level. Throws for anything that isn't one. Returns whether it changed. */
@@ -54,7 +54,7 @@ export async function saveDispatcherBehavior(level: unknown): Promise<boolean> {
   if (!isDispatcherBehavior(level)) throw new Error(`Unknown Behavior: ${String(level)}. Use light, standard or thorough.`);
   if (getSettings().behavior === level) return false;
   await updateSettings((current) => ({ ...current, behavior: level }));
-  for (const listener of listeners) listener(level);
+  listeners.emit(level);
   return true;
 }
 

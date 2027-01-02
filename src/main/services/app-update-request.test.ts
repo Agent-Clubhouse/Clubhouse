@@ -496,4 +496,18 @@ describe('human-approved Clubhouse updates', () => {
     off();
     expect(fake.listeners.size).toBe(0);
   });
+
+  it('isolates throwing onAppUpdateChanged listeners without failing callers or remaining listeners', async () => {
+    const surviving = vi.fn();
+    const offBroken = onAppUpdateChanged(() => { throw new Error('broken update listener'); });
+    const offSurviving = onAppUpdateChanged(surviving);
+    try {
+      const pending = await requestAppUpdate();
+      expect(pending.state).toBe('pending_approval');
+      expect(surviving).toHaveBeenCalledTimes(1);
+    } finally {
+      offBroken();
+      offSurviving();
+    }
+  });
 });

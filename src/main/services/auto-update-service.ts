@@ -15,6 +15,7 @@ import { errorText } from '../../shared/error-text';
 import { AppUpdateError, APP_UPDATE_FAILURE_MESSAGES } from '../../shared/app-update';
 import { getSettings, saveSettings, updateSettings } from './update-settings';
 import { isMissingFileError } from '../util/missing-file';
+import { listenerSet } from '../util/listener-set';
 import { logFailure } from './log-failure';
 import { appLog, flush as flushLogs, flushSync as flushLogsSync } from './log-service';
 import { pathExists } from './fs-utils';
@@ -162,7 +163,7 @@ const DISCARDED: Partial<UpdateStatus> = { availableVersion: null, downloadPath:
 let status: UpdateStatus = { state: 'idle', ...NO_UPDATE, applyAttempted: false };
 
 let checkTimer: ReturnType<typeof every> | null = null;
-const statusListeners = new Set<() => void>();
+const statusListeners = listenerSet();
 let linuxSelfUpdateSupported: boolean | undefined;
 // Which Squirrel feed holds the version the last check picked. A preview-channel
 // user can be offered a stable build, which the preview feed may not carry.
@@ -399,7 +400,7 @@ export function buildMacQuitUpdateScript(
 }
 
 function broadcastStatus(): void {
-  for (const listener of statusListeners) listener();
+  statusListeners.emit();
   const wins = BrowserWindow.getAllWindows();
   for (const win of wins) {
     try {
@@ -1525,8 +1526,7 @@ export function getStatus(): UpdateStatus {
 }
 
 export function onStatusChanged(listener: () => void): () => void {
-  statusListeners.add(listener);
-  return () => { statusListeners.delete(listener); };
+  return statusListeners.on(listener);
 }
 
 // A packaged app can inherit the test switch from ordinary launch tooling.

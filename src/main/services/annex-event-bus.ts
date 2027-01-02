@@ -1,22 +1,20 @@
 import type { AgentHookEvent } from '../../shared/types';
 import type { GroupProject, BulletinMessage } from '../../shared/group-project-types';
+import { listenerSet } from '../util/listener-set';
 
 let active = false;
 const clears: Array<() => void> = [];
 
 /** One kind of event. It reaches its listeners only while the bus is active. */
 function channel<Args extends unknown[]>() {
-  const listeners = new Set<(...args: Args) => void>();
-  clears.push(() => listeners.clear());
+  const listeners = listenerSet<Args>();
+  clears.push(listeners.clear);
   return {
     emit(...args: Args): void {
       if (!active) return;
-      for (const fn of listeners) fn(...args);
+      listeners.emit(...args);
     },
-    on(fn: (...args: Args) => void): () => void {
-      listeners.add(fn);
-      return () => { listeners.delete(fn); };
-    },
+    on: listeners.on,
   };
 }
 
@@ -28,12 +26,12 @@ export const { emit: emitGroupProjectChanged, on: onGroupProjectChanged } = chan
 export const { emit: emitBulletinMessage, on: onBulletinMessage } = channel<[projectId: string, message: BulletinMessage]>();
 
 type ActiveChangeListener = (active: boolean) => void;
-const activeChangeListeners = new Set<ActiveChangeListener>();
+const activeChangeListeners = listenerSet<[active: boolean]>();
 
 export function setActive(flag: boolean): void {
   if (active === flag) return;
   active = flag;
-  for (const fn of activeChangeListeners) fn(flag);
+  activeChangeListeners.emit(flag);
 }
 
 export function isActive(): boolean {
@@ -41,9 +39,9 @@ export function isActive(): boolean {
 }
 
 export function onActiveChange(fn: ActiveChangeListener): () => void {
-  activeChangeListeners.add(fn);
+  const off = activeChangeListeners.on(fn);
   fn(active);
-  return () => { activeChangeListeners.delete(fn); };
+  return off;
 }
 
 /** Remove all listeners. Used during shutdown. */

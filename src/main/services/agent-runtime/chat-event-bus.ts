@@ -5,24 +5,18 @@
  */
 
 import type { ChatEvent } from '../../../shared/chat';
+import { listenerSet } from '../../util/listener-set';
 
 export type ChatEventListener = (event: ChatEvent) => void;
 
-const listeners = new Set<ChatEventListener>();
+const listeners = listenerSet<[event: ChatEvent]>();
 
 export function publishChatEvent(event: ChatEvent): void {
-  for (const listener of listeners) {
-    try {
-      listener(event);
-    } catch {
-      // telemetry-exempt: a failing consumer must not break the runtime or other consumers; the bus has no error channel of its own
-    }
-  }
+  listeners.emit(event);
 }
 
 export function onChatEvent(listener: ChatEventListener): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
+  return listeners.on(listener);
 }
 
 /** For tests. */

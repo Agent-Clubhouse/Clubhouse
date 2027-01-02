@@ -60,6 +60,15 @@ describe('Dispatcher delivery holds', () => {
     expect(second).toEqual(['a', 'b']);
   });
 
+  it('isolates throwing admission change listeners so remaining listeners still run', () => {
+    const surviving: string[] = [];
+    listen(() => { throw new Error('broken admission listener'); });
+    listen(id => surviving.push(id));
+    expect(() => holdDispatcherUntilRestart('a')).not.toThrow();
+    expect(dispatcherNeedsRestart('a')).toBe(true);
+    expect(surviving).toEqual(['a']);
+  });
+
   it('announces a hold once and every release, after updating the affected agent', () => {
     const changes: Array<[string, boolean, boolean]> = [];
     listen(id => changes.push([id, dispatcherNeedsRestart(id), dispatcherAdmissionsHeld(id)]));

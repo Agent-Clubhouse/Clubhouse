@@ -39,6 +39,7 @@ import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { appLog } from './log-service';
 import { bindCreatedRecords, rebindRecord, recordActive, remotePeers } from './pairing-bindings';
 import { currentSettingsOrigin } from './settings-audit';
+import { listenerSet } from '../util/listener-set';
 
 export const CONNECTION_GRANTS_VERSION = 1;
 
@@ -147,18 +148,18 @@ export function reenableRemoteConnection(agentId: string, machine: string, remot
 }
 
 type Listener = (from: AgentAddress, to: AgentAddress) => void;
-const listeners = new Set<Listener>();
+let activeOnFailure: (() => void) | undefined;
+const listeners = listenerSet<Parameters<Listener>>(() => { activeOnFailure?.(); });
 
 function tellListeners(changed: readonly Pick<ConnectionDirection, 'from' | 'to'>[], onFailure?: () => void): void {
-  for (const d of changed) {
-    for (const listener of [...listeners]) {
-      try {
-        listener(d.from, d.to);
-      } catch {
-        // telemetry-exempt: one listener failing must not stop the others, and its details are never logged
-        onFailure?.();
-      }
+  const prev = activeOnFailure;
+  activeOnFailure = onFailure;
+  try {
+    for (const d of changed) {
+      listeners.emitToCurrent(d.from, d.to);
     }
+  } finally {
+    activeOnFailure = prev;
   }
 }
 
@@ -666,6 +667,5 @@ export async function _forgetConnectionMigrationForTesting(name: string): Promis
 }
 
 export function onConnectionGrantsChanged(listener: Listener): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
+  return listeners.on(listener);
 }

@@ -5,6 +5,7 @@ import type { MessageDelivery } from '../../shared/chat';
 import { isTrackedDispatcher } from './clubhouse-mcp/dispatcher-gate';
 import { HOOK_TURN_STALE_MS, hookTurnActivity } from './app-event-bus';
 import { trackAgentTurns } from './turn-tracking';
+import { listenerSet } from '../util/listener-set';
 
 const input = new AsyncLocalStorage<{ requests: readonly FederatedRequest[]; active: boolean }>();
 export function hasFederationInputScope(): boolean { return input.getStore()?.active === true; }
@@ -210,12 +211,13 @@ export function createFederationTurnContext(now = () => Date.now()) {
   };
 }
 const agents = new Map<string, ReturnType<typeof createFederationTurnContext>>();
-const turnInputListeners = new Set<(agentId: string, inputs: FederatedRequest[]) => void>();
+const turnInputListeners = listenerSet<[agentId: string, inputs: FederatedRequest[]]>();
 export function onFederationTurnInput(listener: (agentId: string, inputs: FederatedRequest[]) => void): () => void {
-  turnInputListeners.add(listener); return () => { turnInputListeners.delete(listener); };
+  return turnInputListeners.on(listener);
 }
 function startedInput(agentId: string, context: ReturnType<typeof createFederationTurnContext>) {
-  for (const listener of turnInputListeners) listener(agentId, context.inputs());
+  if (!turnInputListeners.size()) return;
+  turnInputListeners.emit(agentId, context.inputs());
 }
 export function federationTurnOpen(agentId: string): boolean {
   const context = agents.get(agentId); const activity = hookTurnActivity(agentId);

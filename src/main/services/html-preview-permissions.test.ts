@@ -87,3 +87,20 @@ it.each(['null', 'true', '42', '"text"', '[]'])(
     expect(await fs.readdir(f.root)).toEqual(['html-preview-settings.json']);
   },
 );
+
+it('isolates throwing revocation listeners so remaining listeners and audit still run', async () => {
+  vi.mocked(auditChanged).mockClear();
+  const id = await rememberHtmlPreview(scope, 'file');
+  vi.mocked(auditChanged).mockClear();
+  const surviving = vi.fn();
+  const offBroken = onHtmlPermissionRevoked(() => { throw new Error('broken revoke listener'); });
+  const offSurviving = onHtmlPermissionRevoked(surviving);
+  try {
+    await expect(revokeHtmlPreviewPermission(id)).resolves.toBeUndefined();
+    expect(surviving).toHaveBeenCalledExactlyOnceWith(id);
+    expect(auditChanged).toHaveBeenCalledWith('app', 'html_preview');
+  } finally {
+    offBroken();
+    offSurviving();
+  }
+});

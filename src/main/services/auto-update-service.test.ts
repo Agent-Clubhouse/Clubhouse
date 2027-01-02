@@ -5,7 +5,7 @@ import type { IncomingMessage } from 'http';
 import * as https from 'https';
 import { execFile, execFileSync, spawn } from 'child_process';
 import { app } from 'electron';
-import { isNewerVersion, parseVersion, verifySHA256, appendTelemetryParams, isTransientError, withRetry, shellEscape, buildMacUpdateScript, buildMacQuitUpdateScript, getSquirrelReleasesUrl, getSquirrelUpdateExePath, applyUpdate, applyUpdateOnQuit, applyLinuxUpdate, applyMacUpdate, applyPlatformUpdate, applyWindowsUpdate, platformUpdateHandlers, writePendingUpdateInfo, readPendingUpdateInfo, readApplyAttempt, platformKey, linuxInstallerTools, preflightUpdate, _setStatusForTesting, getStatus, checkForUpdates, _rememberVerifiedInstallerForTesting, getUpdateInstallNotice, getReadyUpdateProblem, getReadyUpdateIdentity } from './auto-update-service';
+import { isNewerVersion, parseVersion, verifySHA256, appendTelemetryParams, isTransientError, withRetry, shellEscape, buildMacUpdateScript, buildMacQuitUpdateScript, getSquirrelReleasesUrl, getSquirrelUpdateExePath, applyUpdate, applyUpdateOnQuit, applyLinuxUpdate, applyMacUpdate, applyPlatformUpdate, applyWindowsUpdate, platformUpdateHandlers, writePendingUpdateInfo, readPendingUpdateInfo, readApplyAttempt, platformKey, linuxInstallerTools, preflightUpdate, _setStatusForTesting, getStatus, onStatusChanged, checkForUpdates, _rememberVerifiedInstallerForTesting, getUpdateInstallNotice, getReadyUpdateProblem, getReadyUpdateIdentity } from './auto-update-service';
 import * as telemetry from '../telemetry/facade';
 import { resetAllSettingsStoresForTests } from './settings-store';
 import { readPreviewChannelForEligibility, DEFAULT_UPDATE_SETTINGS, getSettings, saveSettings } from './update-settings';
@@ -1619,5 +1619,32 @@ describe('auto-update-service', () => {
       expect(script).toContain("'/Applications/My Clubhouse.app'");
       expect(script).toContain("'/tmp/My New.app'");
     });
+  });
+
+  it('isolates throwing onStatusChanged listeners so remaining listeners still receive status updates', async () => {
+    resetAllSettingsStoresForTests();
+    _setStatusForTesting({ ...getStatus(), state: 'idle' });
+    await saveSettings(DEFAULT_UPDATE_SETTINGS);
+
+    vi.mocked(https.get).mockImplementation((_url, _options, callback) => {
+      const response = Object.assign(new PassThrough(), { statusCode: 200 });
+      queueMicrotask(() => {
+        callback?.(response as unknown as IncomingMessage);
+        response.end(JSON.stringify({ version: app.getVersion(), artifacts: {} }));
+      });
+      return new EventEmitter() as ReturnType<typeof https.get>;
+    });
+
+    const surviving = vi.fn();
+    const offBroken = onStatusChanged(() => { throw new Error('broken status listener'); });
+    const offSurviving = onStatusChanged(surviving);
+    try {
+      const result = await checkForUpdates(true);
+      expect(result.state).toBe('idle');
+      expect(surviving).toHaveBeenCalled();
+    } finally {
+      offBroken();
+      offSurviving();
+    }
   });
 });

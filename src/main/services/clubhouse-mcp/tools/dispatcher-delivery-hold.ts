@@ -1,12 +1,14 @@
+import { listenerSet } from '../../../util/listener-set';
+
 /** In-memory delivery gate while a person needs to finish Restart. */
 const temporary = new Map<string, Set<{ waiting: Promise<void>; release: () => void }>>();
 const held = new Map<string, { waiting: Promise<void>; release: () => void }>();
 const stopped = new Map<string, number>();
 export function dispatcherStopGeneration(agentId: string): number { return stopped.get(agentId) ?? 0; }
 export function noteDispatcherProcessStopped(agentId: string): void { stopped.set(agentId, dispatcherStopGeneration(agentId) + 1); }
-const listeners = new Set<(agentId: string) => void>();
-export function onDispatcherAdmissionChange(listener: (agentId: string) => void): () => void { listeners.add(listener); return () => { listeners.delete(listener); }; }
-export function notifyDispatcherAdmissionChange(agentId: string): void { for (const listener of listeners) listener(agentId); }
+const listeners = listenerSet<[agentId: string]>();
+export function onDispatcherAdmissionChange(listener: (agentId: string) => void): () => void { return listeners.on(listener); }
+export function notifyDispatcherAdmissionChange(agentId: string): void { listeners.emit(agentId); }
 export function holdDispatcherUntilRestart(agentId: string): void {
   if (held.has(agentId)) return;
   let release!: () => void;

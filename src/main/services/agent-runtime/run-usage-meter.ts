@@ -14,6 +14,7 @@
  */
 import type { ChatEvent } from '../../../shared/chat';
 import { RunUsageTracker, type UsageSample } from '../../telemetry/helper-usage-accounting';
+import { listenerSet } from '../../util/listener-set';
 import { onChatEvent } from './chat-event-bus';
 
 export interface RunUsageEvent {
@@ -38,7 +39,7 @@ export interface RunUsageReading {
 
 type RunUsageListener = (usage: RunUsageEvent) => void;
 
-const listeners = new Set<RunUsageListener>();
+const listeners = listenerSet<[usage: RunUsageEvent]>();
 /** By agent and chat session. */
 const trackers = new Map<string, RunUsageTracker>();
 let stopListening: (() => void) | null = null;
@@ -81,13 +82,7 @@ function measure(event: ChatEvent): UsageSample[] {
 
 function publish(event: ChatEvent): void {
   const samples = measure(event);
-  for (const listener of listeners) {
-    try {
-      listener({ event, samples });
-    } catch {
-      // telemetry-exempt: one failing listener must not cost the others their figures
-    }
-  }
+  listeners.emit({ event, samples });
   // Only now, so a listener can still read the run its last session closes.
   if (event.type === 'session_ended') trackers.delete(keyOf(event.agentId, event.sessionId));
 }
@@ -115,11 +110,14 @@ export function readRunUsage(agentId: string, sessionIds: Iterable<string>, atMs
 /** Listen for chat events and what they measured. Returns the unsubscribe. */
 export function subscribeRunUsage(listener: RunUsageListener): () => void {
   // Each subscription has its own lifetime, even for the same callback.
-  const entry: RunUsageListener = (usage) => listener(usage);
-  listeners.add(entry);
+  const stop = listeners.on((usage) => listener(usage));
+  let active = true;
   stopListening ??= onChatEvent(publish);
   return () => {
-    if (!listeners.delete(entry) || listeners.size > 0) return;
+    if (!active) return;
+    active = false;
+    stop();
+    if (listeners.size() > 0) return;
     stopListening?.();
     stopListening = null;
     trackers.clear();

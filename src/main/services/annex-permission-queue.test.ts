@@ -131,6 +131,24 @@ describe('annex-permission-queue', () => {
     }
   });
 
+  it('isolates throwing onPermissionRequest and onChange listeners', () => {
+    const survivingRequest = vi.fn();
+    const survivingChange = vi.fn();
+    queue.onPermissionRequest(() => { throw new Error('request listener failed'); });
+    queue.onPermissionRequest(survivingRequest);
+    queue.onChange(() => { throw new Error('change listener failed'); });
+    queue.onChange(survivingChange);
+
+    const { requestId } = queue.createPermission('agent1', 'Bash', { command: 'pwd' });
+    expect(survivingRequest).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ requestId, agentId: 'agent1', toolName: 'Bash' }),
+    );
+    expect(survivingChange).toHaveBeenCalledTimes(1);
+
+    expect(queue.resolvePermission(requestId, 'allow', { expectedAgentId: 'agent1' })).toBe(true);
+    expect(survivingChange).toHaveBeenCalledTimes(2);
+  });
+
   it('reset clears everything', async () => {
     const { decision } = queue.createPermission('agent1', 'Bash');
     queue.reset();

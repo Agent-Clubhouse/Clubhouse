@@ -7,6 +7,7 @@ import { session, webContents } from 'electron';
 import { canonical } from '../../../../shared/canonical';
 import { errorText } from '../../../../shared/error-text';
 import { redactSecretValues } from '../../../telemetry/diag-redaction';
+import { listenerSet } from '../../../util/listener-set';
 import { agentRegistry } from '../../agent-registry';
 import { callApprovalVersion } from '../../grant-requests';
 import { requestBrowserEvaluateApproval } from '../../browser-evaluate-approval';
@@ -69,10 +70,9 @@ export const BROWSER_TAKEN_OVER_MESSAGE = 'User has taken over this Browser tab;
 const takenOverTargets = new Set<string>();
 const targetEpochs = new Map<string, object>();
 const interruptedEpochs = new WeakSet<object>();
-const activityListeners = new Set<(targetId: string, driving: boolean, activity: symbol) => void>();
+const activityListeners = listenerSet<[targetId: string, driving: boolean, activity: symbol]>();
 export function onBrowserActivity(listener: (targetId: string, driving: boolean, activity: symbol) => void): () => void {
-  activityListeners.add(listener);
-  return () => { activityListeners.delete(listener); };
+  return activityListeners.on(listener);
 }
 export function isBrowserTakenOver(targetId: string): boolean { return takenOverTargets.has(targetId); }
 export function setBrowserTakenOver(targetId: string, takenOver: boolean): void {
@@ -99,14 +99,14 @@ function registerBrowserCommand(
     const epoch = targetEpochs.get(targetId);
     const paused = () => isBrowserTakenOver(targetId) || (epoch !== undefined && interruptedEpochs.has(epoch));
     const activity = Symbol();
-    for (const listener of activityListeners) listener(targetId, true, activity);
+    activityListeners.emit(targetId, true, activity);
     try {
       const result = await handler(targetId, agentId, args);
       return paused() ? errorResult(BROWSER_TAKEN_OVER_MESSAGE) : result;
     } catch (err) {
       if (paused()) return errorResult(BROWSER_TAKEN_OVER_MESSAGE);
       throw err;
-    } finally { for (const listener of activityListeners) listener(targetId, false, activity); }
+    } finally { activityListeners.emit(targetId, false, activity); }
   }, options);
 }
 

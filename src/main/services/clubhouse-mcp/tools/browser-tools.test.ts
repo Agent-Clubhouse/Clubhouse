@@ -75,6 +75,7 @@ import {
   snapshotUrl,
   isBrowserTakenOver,
   setBrowserTakenOver,
+  onBrowserActivity,
   BROWSER_TAKEN_OVER_MESSAGE,
   registerOwnedPanelWebview,
   unregisterOwnedPanelWebview,
@@ -1432,6 +1433,22 @@ describe('BrowserTools', () => {
     });
     it.each(['other:tab', '', '../tab', 'x'.repeat(129)])('refuses invalid identity %s', tabId => {
       expect(() => registerPanelBrowserTab({ agentId: 'panel-owner', tabId, webContentsId: 42 })).toThrow();
+    });
+
+    it('isolates throwing onBrowserActivity listeners during tool execution', async () => {
+      registerPanelBrowserTab({ agentId: 'panel-owner', tabId: 'tab-1', webContentsId: 42 });
+      const tool = getScopedToolList('panel-owner').find(t => t.name.endsWith('__navigate'))!;
+      const events: boolean[] = [];
+      const stopBroken = onBrowserActivity(() => { throw new Error('broken activity listener'); });
+      const stopSurviving = onBrowserActivity((_targetId, driving) => { events.push(driving); });
+      try {
+        const result = await callTool('panel-owner', tool.name, { url: 'https://example.com' });
+        expect(result.isError).toBeFalsy();
+        expect(events).toEqual([true, false]);
+      } finally {
+        stopBroken();
+        stopSurviving();
+      }
     });
   });
 

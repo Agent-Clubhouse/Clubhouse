@@ -18,6 +18,7 @@
  */
 
 import { randomUUID } from 'crypto';
+import { listenerSet } from '../util/listener-set';
 import { appLog } from './log-service';
 import { PERMISSION_HOOK_TIMEOUT_SEC } from '../orchestrators/types';
 import type { PendingPermissionInfo, PermissionQueueRejection, PermissionResolveOutcome } from '../../shared/permission-types';
@@ -56,14 +57,13 @@ const deciding = new Set<string>();
 
 /** Listener called when a new permission request is created. */
 type PermissionRequestListener = (permission: PendingPermission) => void;
-const listeners = new Set<PermissionRequestListener>();
-const changeListeners = new Set<() => void>();
-const changed = () => { for (const listener of changeListeners) listener(); };
+const listeners = listenerSet<[permission: PendingPermission]>();
+const changeListeners = listenerSet();
+const changed = () => { changeListeners.emit(); };
 
 /** Subscribers observe changes to the shared list returned by listPending(). */
 export function onChange(listener: () => void): () => void {
-  changeListeners.add(listener);
-  return () => { changeListeners.delete(listener); };
+  return changeListeners.on(listener);
 }
 
 /**
@@ -115,7 +115,7 @@ export function createPermission(
   });
 
   // Notify listeners
-  for (const fn of listeners) fn(info);
+  listeners.emit(info);
   changed();
 
   return { requestId, decision };
@@ -242,8 +242,7 @@ export function listPendingForAgent(agentId: string): PendingPermission[] {
 
 /** Subscribe to new permission requests. Returns unsubscribe function. */
 export function onPermissionRequest(fn: PermissionRequestListener): () => void {
-  listeners.add(fn);
-  return () => { listeners.delete(fn); };
+  return listeners.on(fn);
 }
 
 /**

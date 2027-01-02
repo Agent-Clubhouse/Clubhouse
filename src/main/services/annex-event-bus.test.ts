@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   setActive,
   isActive,
+  onActiveChange,
   emitPtyData,
   emitHookEvent,
   emitPtyExit,
@@ -88,5 +89,29 @@ describe('annex-event-bus', () => {
     emitHookEvent('a', { kind: 'stop', timestamp: 0 });
     emitPtyExit('a', 1);
     expect(fn).not.toHaveBeenCalled();
+  });
+
+  it('isolates throwing channel listeners so remaining listeners still run', () => {
+    const surviving = vi.fn();
+    onPtyData(() => { throw new Error('broken pty listener'); });
+    onPtyData(surviving);
+    setActive(true);
+    expect(() => emitPtyData('agent1', 'hello', 3)).not.toThrow();
+    expect(surviving).toHaveBeenCalledExactlyOnceWith('agent1', 'hello', 3);
+  });
+
+  it('isolates throwing active-change listeners during setActive', () => {
+    const surviving = vi.fn();
+    let shouldThrow = false;
+    onActiveChange(() => {
+      if (shouldThrow) throw new Error('broken active listener');
+    });
+    onActiveChange(surviving);
+    surviving.mockClear();
+
+    shouldThrow = true;
+    expect(() => setActive(true)).not.toThrow();
+    expect(isActive()).toBe(true);
+    expect(surviving).toHaveBeenCalledExactlyOnceWith(true);
   });
 });
