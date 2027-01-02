@@ -6,6 +6,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { ProjectTree, type ProjectTreeProps } from './ProjectTree';
 import { useChromeStore } from '../chromeStore';
 import { useSidebarOrder } from './useSidebarOrder';
+import * as treeModel from './treeModel';
 import type { Agent, Project } from '../../../shared/types';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -769,5 +770,75 @@ describe('ProjectTree helpers whose orchestrator is in another project (#2514)',
     rerender(<ProjectTree {...baseProps()} agentsByProject={{ a: [agent('lead', 'a'), cross({ status: 'sleeping' })] }} activeAgentId="ui" />);
     expect(useChromeStore.getState().expandedFolds).toContain('a:sleeping');
     expect(order()).toEqual(['lead', 'ui']);
+  });
+});
+
+describe('ProjectTree render isolation', () => {
+  it('skips re-rendering sibling project groups on unrelated status ticks and selection switches', () => {
+    useChromeStore.setState({ collapsedProjectIds: [] });
+    const props: ProjectTreeProps = {
+      ...baseProps(),
+      projects: [project('a'), project('b'), project('c')],
+      agentsByProject: {
+        a: [agent('a1', 'a'), agent('a2', 'a')],
+        b: [agent('b1', 'b')],
+        c: [agent('c1', 'c')],
+      },
+      detailed: {
+        a1: { state: 'working', message: 'Reading', timestamp: 1000 },
+        b1: { state: 'idle', message: 'Idle', timestamp: 1000 },
+        c1: { state: 'idle', message: 'Idle', timestamp: 1000 },
+      },
+      activeProjectId: 'a',
+      activeAgentId: 'a1',
+    };
+
+    const rollupSpy = vi.spyOn(treeModel, 'projectRollup');
+    try {
+      const { rerender } = render(<ProjectTree {...props} />);
+      expect(rollupSpy).toHaveBeenCalledTimes(3);
+
+      // Detailed status update in project a re-renders only project a.
+      rollupSpy.mockClear();
+      const nextDetailed = { ...props.detailed, a1: { state: 'working' as const, message: 'Writing', timestamp: 2000 } };
+      rerender(<ProjectTree {...props} detailed={nextDetailed} />);
+      expect(rollupSpy).toHaveBeenCalledTimes(1);
+      expect(rollupSpy.mock.calls[0][0].map((a) => a.id)).toEqual(['a1', 'a2']);
+
+      // Switching active agent within project a re-renders only project a.
+      rollupSpy.mockClear();
+      rerender(<ProjectTree {...props} detailed={nextDetailed} activeAgentId="a2" />);
+      expect(rollupSpy).toHaveBeenCalledTimes(1);
+      expect(rollupSpy.mock.calls[0][0].map((a) => a.id)).toEqual(['a1', 'a2']);
+
+      // Switching active project from a to b re-renders only a and b (not c).
+      rollupSpy.mockClear();
+      rerender(<ProjectTree {...props} detailed={nextDetailed} activeProjectId="b" activeAgentId="b1" />);
+      expect(rollupSpy).toHaveBeenCalledTimes(2);
+      const renderedProjects = rollupSpy.mock.calls.map((call) => call[0][0]?.projectId).sort();
+      expect(renderedProjects).toEqual(['a', 'b']);
+    } finally {
+      rollupSpy.mockRestore();
+    }
+  });
+
+  it('highlights an active agent from a linked member project when that member is active', () => {
+    const remoteProject = 'remote||sat||a';
+    const remoteAgent = agent('remote||sat||r1', remoteProject);
+    useChromeStore.setState({ collapsedProjectIds: [] });
+    const props: ProjectTreeProps = {
+      ...baseProps(),
+      projects: [project('a'), project('b')],
+      members: { a: ['a', remoteProject], b: ['b'] },
+      agentsByProject: {
+        a: [agent('a1', 'a'), remoteAgent],
+        b: [agent('b1', 'b')],
+      },
+      activeProjectId: remoteProject,
+      activeAgentId: remoteAgent.id,
+    };
+    render(<ProjectTree {...props} />);
+    expect(screen.getByTestId(`agent-item-${remoteAgent.id}`)).toHaveAttribute('data-active', 'true');
+    expect(screen.getByTestId('agent-item-a1')).toHaveAttribute('data-active', 'false');
   });
 });
