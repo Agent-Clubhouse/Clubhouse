@@ -20,6 +20,7 @@ import * as path from 'path';
 import { app } from 'electron';
 import { annexEphemeralSession } from './annex-network-profile';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { publishAnnexConfig, readAnnexConfig, type AnnexIdentity } from './annex-identity';
 import { readStartupFile } from './annex-startup-files';
 import { createSelfSignedCertificate, randomCertificateSerial, type CertificateKeyType } from './annex-self-signed-cert';
@@ -370,8 +371,11 @@ export function deleteCert(): void {
     fs.rmSync(`${certPath}.bak`, { force: true });
     fs.unlinkSync(certPath);
     appLog('core:annex', 'info', 'Annex TLS certificate deleted');
-  } catch {
-    // telemetry-exempt: deletion is best-effort; a missing certificate is expected.
+  } catch (err) {
+    // telemetry-exempt: deletion is best-effort; a missing certificate is expected, unexpected failures are logged.
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      logFailure('core:annex', 'Failed to delete Annex TLS certificate', err);
+    }
   }
 }
 

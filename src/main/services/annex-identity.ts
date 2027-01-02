@@ -12,6 +12,7 @@ import * as path from 'path';
 import { app } from 'electron';
 import { annexEphemeralSession } from './annex-network-profile';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { renameSyncWithRetry } from './atomic-rename-retry';
 import { readStateFileSync, readStateFileWithBackupSync, writeStateFileWithBackupSync } from '../util/state-file-backup';
 import type { StateFileRead } from '../util/state-file-backup';
@@ -312,8 +313,11 @@ export function deleteIdentity(): void {
     fs.unlinkSync(getIdentityPath());
     identityWasReset = true;
     appLog('core:annex', 'info', 'Annex identity deleted');
-  } catch {
-    // telemetry-exempt: deletion is best-effort; a missing identity is expected.
+  } catch (err) {
+    // telemetry-exempt: deletion is best-effort; a missing identity is expected, unexpected failures are logged.
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      logFailure('core:annex', 'Failed to delete Annex identity', err);
+    }
   }
 }
 

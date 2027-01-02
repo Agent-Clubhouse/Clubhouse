@@ -163,7 +163,8 @@ class Cleanup {
     try {
       await fsp.mkdir(path.dirname(this.keptMarkerFile), { recursive: true });
       await fsp.writeFile(this.keptMarkerFile, JSON.stringify([...this.alreadyLogged, ...this.newlyLogged]), 'utf-8');
-    } catch { // telemetry-exempt: the kept folders are logged again next launch; harmless
+    } catch (err) { // telemetry-exempt: logged; the kept folders are logged again next launch
+      logFailure('core:plugins', 'Failed to save retired plugin kept marker', err);
     }
   }
 
