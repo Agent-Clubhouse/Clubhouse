@@ -104,23 +104,33 @@ describe('signing in', () => {
     await expect(service.startSignIn('agent-1', id)).rejects.toThrow('already open');
     expect(opened).toHaveLength(1);
     await mock.browse(opened[0]);
-    await vi.waitFor(async () => expect(await service.list('agent-1')).toMatchObject([{ signingIn: false, status: 'connected' }]));
+    // Post-callback token exchange + tool refresh can cross Vitest's 1 s default on loaded Windows CI (#6972).
+    await vi.waitFor(async () => expect(await service.list('agent-1')).toMatchObject([{ signingIn: false, status: 'connected' }]), { timeout: 5_000 });
 
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const other = await service.save('agent-2', null, input());
-    http = ({ signal }) => new Promise((_resolve, reject) => { signal?.addEventListener('abort', () => reject(new Error('stopped'))); });
-    const slow = service.startSignIn('agent-2', other.id);
-    await vi.waitFor(async () => expect((await service.list('agent-2'))[0].signingIn).toBe(true));
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(await slow).toMatchObject({ opened: false, server: { signingIn: true } });
+    let httpEntered!: () => void;
+    const waitingOnHttp = new Promise<void>((resolve) => { httpEntered = resolve; });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      http = ({ signal }) => {
+        httpEntered();
+        return new Promise((_resolve, reject) => { signal?.addEventListener('abort', () => reject(new Error('stopped'))); });
+      };
+      const slow = service.startSignIn('agent-2', other.id);
+      await waitingOnHttp;
+      expect((await service.list('agent-2'))[0].signingIn).toBe(true);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await slow).toMatchObject({ opened: false, server: { signingIn: true } });
+    } finally {
+      vi.useRealTimers();
+    }
     // Nothing is left behind: it can be cancelled, then started again.
     service.cancelSignIn('agent-2', other.id);
-    await vi.waitFor(async () => expect((await service.list('agent-2'))[0].signingIn).toBe(false));
-    vi.useRealTimers();
+    await vi.waitFor(async () => expect((await service.list('agent-2'))[0].signingIn).toBe(false), { timeout: 5_000 });
     http = createRemoteHttp({ allowLoopbackHttp: true });
     expect(await service.startSignIn('agent-2', other.id)).toMatchObject({ opened: true, server: { signingIn: true } });
     await mock.browse(opened[1]);
-    await vi.waitFor(async () => expect(await service.list('agent-2')).toMatchObject([{ signingIn: false, status: 'connected' }]));
+    await vi.waitFor(async () => expect(await service.list('agent-2')).toMatchObject([{ signingIn: false, status: 'connected' }]), { timeout: 5_000 });
   });
 
   it('finds the dedicated document without a hint, before the parent one', async () => {

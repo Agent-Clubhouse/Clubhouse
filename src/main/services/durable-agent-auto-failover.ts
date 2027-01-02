@@ -57,6 +57,7 @@ interface FailoverTrigger {
 }
 
 const inProgress = new Set<string>();
+const activeEvaluations = new Set<Promise<void>>();
 const pendingFailoverCheck = new Set<string>();
 const stalledOnQuotaAgents = new Set<string>();
 
@@ -495,16 +496,24 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
   }
 }
 
+function scheduleEvaluation(agentId: string, trigger: FailoverTrigger): void {
+  const run = evaluateAgentFailover(agentId, trigger);
+  activeEvaluations.add(run);
+  void run.finally(() => {
+    activeEvaluations.delete(run);
+  });
+}
+
 function handleQuotaSignal(signal: ProviderQuotaSignal): void {
   if (signal.kind === 'runtime_rate_limited') {
     stalledOnQuotaAgents.add(signal.agentId);
-    void evaluateAgentFailover(signal.agentId, { stalledOnQuota: true });
+    scheduleEvaluation(signal.agentId, { stalledOnQuota: true });
     return;
   }
   for (const [agentId, reg] of agentRegistry.getAllRegistrations()) {
     if (reg.runtime !== 'chat' || !reg.orchestrator) continue;
     if (isDispatcherIdentityAgentId(agentId) || isDispatcherPath(reg.projectPath)) continue;
-    void evaluateAgentFailover(agentId, {});
+    scheduleEvaluation(agentId, {});
   }
 }
 
@@ -515,7 +524,7 @@ function handleChatEvent(event: ChatEvent): void {
     return;
   }
   if (event.type === 'turn_ended') {
-    void evaluateAgentFailover(event.agentId, { atTurnBoundary: true });
+    scheduleEvaluation(event.agentId, { atTurnBoundary: true });
     return;
   }
   if (
@@ -523,7 +532,7 @@ function handleChatEvent(event: ChatEvent): void {
     && event.data.state === 'idle'
     && (pendingFailoverCheck.has(event.agentId) || stalledOnQuotaAgents.has(event.agentId))
   ) {
-    void evaluateAgentFailover(event.agentId, {});
+    scheduleEvaluation(event.agentId, {});
   }
 }
 
@@ -544,6 +553,12 @@ export function startDurableAgentAutoFailover(opts: DurableAutoFailoverOptions =
 export function stopDurableAgentAutoFailover(): void {
   stopHandle?.();
   stopHandle = null;
+}
+
+export async function _waitForDurableAgentAutoFailoverIdleForTesting(): Promise<void> {
+  while (activeEvaluations.size > 0) {
+    await Promise.allSettled([...activeEvaluations]);
+  }
 }
 
 export function _resetDurableAgentAutoFailoverForTesting(): void {
