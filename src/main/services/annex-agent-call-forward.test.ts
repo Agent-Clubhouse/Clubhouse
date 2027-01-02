@@ -9,7 +9,7 @@ import { type AgentCallTransport, deliveries, nextLifecycle, runWith, service, u
 import { type AnnexDeliveryStore, type DeliveryFile, deliveryHash } from './annex-delivery-store';
 import { textResult } from './clubhouse-mcp/tool-result';
 import type { McpToolResult } from './clubhouse-mcp/types';
-import { setFederationLookup, setFederationRequestRouter } from './dispatcher-federation-policy';
+import { startFederation } from './dispatcher-federation-policy';
 import { heldAgentIdentityKey } from './held-agent-identity';
 
 const env = vi.hoisted(() => ({
@@ -51,7 +51,7 @@ const post = vi.fn<AgentCallTransport['post']>();
 const connected = vi.fn<AgentCallTransport['connected']>();
 const transport: AgentCallTransport = { post, connected, machineName: () => 'Studio', onConnected: vi.fn(), supportsDurableDelivery: vi.fn() };
 const undo: Array<() => void> = [];
-const controller = () => undo.push(setFederationLookup((from, to) => ({ from, to, disabledTools: [], updatedAt: new Date(0).toISOString() })));
+const controller = () => undo.push(startFederation({ lookup: (from, to) => ({ from, to, disabledTools: [], updatedAt: new Date(0).toISOString() }) }));
 const parse = (answer: McpToolResult) => JSON.parse(answer.content[0].text);
 const send = (tool: string, args: Record<string, unknown> = {}, authorize?: () => boolean) =>
   forward('sender', target, 'Agent', tool, args, undefined, undefined, undefined, undefined, undefined, authorize);
@@ -110,8 +110,10 @@ describe('preparing an authorized remote envelope', () => {
 
   it('propagates a controller depth overflow before charging the loop limit or preparing a delivery', async () => {
     controller();
-    undo.push(setFederationRequestRouter({
-      cause: vi.fn(), offer: vi.fn(), before: async (_from, _machine, _to, cause) => { nextFederationDepth(cause.depth); },
+    undo.push(startFederation({
+      requestRouter: {
+        cause: vi.fn(), offer: vi.fn(), before: async (_from, _machine, _to, cause) => { nextFederationDepth(cause.depth); },
+      },
     }));
     const answer = await forward('sender', target, 'Agent', 'send_message', {}, undefined, { rootId: 'root', depth: Number.MAX_SAFE_INTEGER });
     expect(answer.isError).toBe(true);

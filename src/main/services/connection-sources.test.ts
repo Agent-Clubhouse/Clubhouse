@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { setFederationStatus } from './dispatcher-federation-policy';
+import { startFederation } from './dispatcher-federation-policy';
 import type { ConnectionDirection } from '../../shared/connection-grants';
 
 const { key } = vi.hoisted(() => ({ key: (a: string, t: string) => `${a}\u0000${t}` }));
@@ -328,9 +328,11 @@ describe('the sources behind a connection (#2744)', () => {
       from: { agentId: 'lead' }, to: { agentId: 'empty-makers' }, disabledTools: [], updatedAt: '2026-01-01T00:00:00.000Z',
       agentLinks: [{ agentId: 'old', machineId: 'm1', createdAt: '2026-01-01T00:00:00.000Z', removedAt: '2026-01-02T00:00:00.000Z' }],
     });
-    resetFederationStatus = setFederationStatus((_from, to) => (
-      to.agentId === 'fed-paused' ? { state: 'paused', reason: 'Controller is paused.' } : undefined
-    ));
+    resetFederationStatus = startFederation({
+      status: (_from, to) => (
+        to.agentId === 'fed-paused' ? { state: 'paused', reason: 'Controller is paused.' } : undefined
+      ),
+    });
 
     const { pairs } = await listConnectionSources('lead');
     const of = (a: string, t: string) => pairs.find((p) => p.agentId === a && p.targetId === t)!;

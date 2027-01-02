@@ -31,7 +31,7 @@ import { resetAllSettingsStoresForTests, setSettingsStoreAuditor } from './setti
 import { appLog } from './log-service';
 import { configurePairingBindings, PairingNotCurrentError, retireEndedPairings, _resetPairingBindingsForTesting } from './pairing-bindings';
 import { freshSavedPairing } from './annex-pairing-incarnation';
-import { setFederationLookup } from './dispatcher-federation-policy';
+import { startFederation } from './dispatcher-federation-policy';
 import { withSettingsSurface } from './settings-audit';
 import type { AnnexPeer } from '../../shared/types';
 
@@ -560,7 +560,7 @@ describe('pairing-bound authority, activity, and local UI re-enable', () => {
     const fedDir: shared.ConnectionDirection = {
       from: A, to: remoteEnd, disabledTools: ['read_output'], updatedAt: '2026-01-01T00:00:00.000Z',
     };
-    const resetFed = setFederationLookup((f, t) => (f.agentId === A.agentId && t.agentId === remoteEnd.agentId ? fedDir : undefined));
+    const resetFed = startFederation({ lookup: (f, t) => (f.agentId === A.agentId && t.agentId === remoteEnd.agentId ? fedDir : undefined) });
     try {
       expect(getConnectionDirection(A, remoteEnd)).toEqual(fedDir);
       expect(deniedConnectionTools(A, remoteEnd)).toEqual(['read_output']);
@@ -705,7 +705,7 @@ describe('localConnectionWakeOn, deniedConnectionTools, and inspection reads', (
 describe('tools, batch directions, rollback, fill, links, and federation/version guards', () => {
   it('enforces federation read-only and newer-version guards across write APIs', async () => {
     const fedDir: shared.ConnectionDirection = { from: A, to: B, disabledTools: [], updatedAt: '2026-01-01T00:00:00.000Z' };
-    const resetFed = setFederationLookup((f, t) => (f.agentId === 'a' && t.agentId === 'b' ? fedDir : undefined));
+    const resetFed = startFederation({ lookup: (f, t) => (f.agentId === 'a' && t.agentId === 'b' ? fedDir : undefined) });
     try {
       await expect(setConnectionTools(A, B, [])).rejects.toThrow('cannot be changed');
       await expect(setConnectionDirections([{ from: A, to: B, disabledTools: [], enabledTools: [] }], () => {})).rejects.toThrow('cannot be changed');

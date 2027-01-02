@@ -77,7 +77,7 @@ import * as dispatcherService from '../dispatcher/dispatcher-service';
 import { federationReceiver } from '../dispatcher-federation-receiver';
 import {
   FEDERATION_DISABLED_TOOLS, FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS,
-  FEDERATION_TOOLS, federationCallable, setFederationLookup, setFederationMessageLookup,
+  FEDERATION_TOOLS, federationCallable, startFederation,
 } from '../dispatcher-federation-policy';
 
 /**
@@ -725,13 +725,15 @@ function setupNetwork(state: RemoteState, tool: string, recipient: Recipient,
     return admission === 'unlearned-controller' ? undefined
       : { agentId: verified ? CALLER : 'other-published-controller', name: 'Dispatcher', enabled: true };
   });
-  cleanups.push(setFederationLookup((source, target) => state === 'controller'
-    && source.agentId === CALLER && target.agentId === PEER
-    && (!source.machineId || verified)
-    ? { ...direction, from: source, to: target } : undefined));
-  cleanups.push(setFederationMessageLookup((source, target) => admission === 'news-direction'
-    && source.agentId === CALLER && source.machineId === OTHER_MACHINE && target.agentId === PEER
-    ? { ...direction, from: source, to: target } : undefined));
+  cleanups.push(startFederation({
+    lookup: (source, target) => state === 'controller'
+      && source.agentId === CALLER && target.agentId === PEER
+      && (!source.machineId || verified)
+      ? { ...direction, from: source, to: target } : undefined,
+    messageLookup: (source, target) => admission === 'news-direction'
+      && source.agentId === CALLER && source.machineId === OTHER_MACHINE && target.agentId === PEER
+      ? { ...direction, from: source, to: target } : undefined,
+  }));
   vi.spyOn(dispatcherService, 'getDispatcherAgentId').mockReturnValue(recipient === 'agent' ? null : PEER);
   fixture.dispatcherOn = recipient !== 'dispatcher-off';
   if (recipient !== 'agent') {

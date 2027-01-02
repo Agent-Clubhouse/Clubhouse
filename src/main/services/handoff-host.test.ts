@@ -92,7 +92,7 @@ vi.mock('./clubhouse-mcp/grant-check', () => ({
 vi.mock('./clubhouse-mcp/tool-registry', () => ({ callTool: (...args: unknown[]) => state.create(...args), setHandoffParticipantCheck: (check: (id: string) => boolean) => { state.participant = check; } }));
 vi.mock('./clubhouse-mcp/handoff-permissions', () => ({ handoffAgreementCallApproved: async () => state.allowed }));
 vi.mock('./managed-agents', () => ({ managedAgents: () => ({ defaultHelperTemplateId: async () => 'person-helper-template' }) }));
-import { setFederationHandoffObserver } from './dispatcher-federation-policy';
+import { startFederation } from './dispatcher-federation-policy';
 import { listMobileHandoffs } from './mobile-handoff-reads';
 import { prepareNewHandoffHelper, handoffHost, localHandoffAgent, readHandoffTargets, receiveHandoffTransfer, receiveNetworkHandoff, resolveHandoffGrantTarget, resolveHandoffTarget, startHandoffs, stopHandoffs } from './handoff-host';
 const offer = (): HandoffOffer => ({ to: localHandoffAgent('receiver'), task: { title: 'Continue task', brief: 'Goal and remaining checks.' }, mode: 'worktree' });
@@ -563,7 +563,7 @@ it.each(['Receiver', 'new_helper'])('routes machine:<name> to a remote Dispatche
 
  it('publishes an outgoing Dispatcher agreement for local coordination without granting participant access or accepting it', async () => {
   const observe = vi.fn(async () => {});
-  const stop = setFederationHandoffObserver(observe);
+  const stop = startFederation({ handoffObserver: observe });
   state.connected = false;
   state.post.mockRejectedValue(new Error('offline'));
   try {

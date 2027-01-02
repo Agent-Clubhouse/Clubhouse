@@ -58,7 +58,7 @@ import {
   rebuildPersistedBindings, registerPersistedBindingSource, startingTools, _resetPersistedBindingSourcesForTesting,
   type PersistedBinding,
 } from './persisted-bindings';
-import { setFederationLookup } from './dispatcher-federation-policy';
+import { startFederation } from './dispatcher-federation-policy';
 import * as grantTelemetry from './grant-telemetry';
 import { agentRegistry } from './agent-registry';
 import * as mcpCallGate from './clubhouse-mcp/mcp-call-gate';
@@ -1100,11 +1100,12 @@ describe('connection endpoints, federation overrides, target-kind isolation, and
     // Federation controller overrides disabledTools AND clears enabledTools on restore without writing store.
     bindingManager.bind('a', { targetId: 'b', targetKind: 'agent', label: 'beta' });
     bindingManager.setDisabledTools('a', 'b', ['send_file'], ['wake_agent']);
-    const undoFed = setFederationLookup((from, to) =>
-      from.agentId === 'a' && to.agentId === 'b'
-        ? { from, to, disabledTools: ['read_output', 'clear_agent'], updatedAt: '2026-01-01T00:00:00.000Z' }
-        : undefined,
-    );
+    const undoFed = startFederation({
+      lookup: (from, to) =>
+        from.agentId === 'a' && to.agentId === 'b'
+          ? { from, to, disabledTools: ['read_output', 'clear_agent'], updatedAt: '2026-01-01T00:00:00.000Z' }
+          : undefined,
+    });
     try {
       // restoreTools path via applyPersistedBinding (startingTools on already-bound pair) clears enabledTools to []
       applyPersistedBinding({ agentId: 'a', targetId: 'b', targetKind: 'agent', label: 'beta', disabledTools: ['send_file'], enabledTools: ['wake_agent'], startingTools: true });

@@ -9,7 +9,7 @@ import { getIdentity } from './annex-identity';
 import { ownPairing } from './annex-network-membership';
 import { listPeers } from './annex-peers';
 import { controllerDirection, remoteFederationController } from './dispatcher-federation';
-import { setFederationHandoffObserver, setFederationRequestRouter } from './dispatcher-federation-policy';
+import { startFederation } from './dispatcher-federation-policy';
 import { createFederatedRequests, createFederationRequestStore, FederationInputNotReady, type FederatedRequests } from './dispatcher-federation-requests';
 import { dispatcherDisplayName, getDispatcherAgentId, isDispatcherEnabled, onDispatcherChanged } from './dispatcher/dispatcher-service';
 import { beginRemoteRequest, getRequest, noteHandedOff, settleFederatedRequest, workTurnMark } from './dispatcher/dispatcher-requests';
@@ -116,11 +116,6 @@ export function startFederatedRequests(): () => void {
   });
   requests = instance;
   const stopTelemetry = watchFederationTelemetry();
-  const stopHandoffs = setFederationHandoffObserver(async (record) => {
-    if (active && isDispatcherEnabled() && record.from.machine === getIdentity()?.fingerprint.toLowerCase()) {
-      await recordFederationHandoff(record, remoteDispatcherLabelFor(record.to.machine) ?? `Dispatcher on ${record.to.machine}`);
-    }
-  });
   type CauseProof = { caller: string; current: ReturnType<typeof captureKnownFederationTurnInputs>; conflicted: boolean };
   // Main-only snapshots follow the exact cause/args objects through the live
   // forwarding path. Nothing is added to a wire payload or retained receipt.
@@ -135,49 +130,56 @@ export function startFederatedRequests(): () => void {
     }
     causeProofs.set(key, proof);
   };
-  const stopRouter = setFederationRequestRouter({
-    offer: async (callerId, targetId, args) => {
-      if (callerId !== getDispatcherAgentId()) return result('Only this controller may hand off a remote request.', true);
-      const target = parseAgentAddress(targetId);
-      if (!target.machine || typeof args.request !== 'string' || typeof args.request_id !== 'string') return result('Give request and the local request_id on a remote controller connection.', true);
-      const local = getRequest(args.request_id);
-      if (!local) return result('request_id must identify your own existing Dispatcher request.', true);
-      const peer = listPeers().find((p) => p.fingerprint.toLowerCase() === target.machine)?.alias ?? 'the other computer';
-      try {
-        const retry = args.retry_of !== undefined || args.new_intent_id !== undefined;
-        if (retry && (typeof args.retry_of !== 'string' || typeof args.new_intent_id !== 'string')) return result('Give both retry_of and a stable new_intent_id for an explicit separate submission.', true);
-        const request = await instance.offer(callerId, target.machine, target.agentId, args.request_id, args.request, args.caused_by,
-          retry ? { of: args.retry_of as string, intentId: args.new_intent_id as string } : undefined);
-        const finalOutcome = ['answered', 'declined', 'failed'].includes(request.outcome);
-        const stopped = request.outcome !== 'answered' && (request.delivery === 'refused' || request.delivery === 'expired' || finalOutcome);
-        const uncertain = request.deliveryUncertain || request.deliveryId && getDelivery(callerId, request.deliveryId)?.state === 'indeterminate';
-        let message: string;
-        if (finalOutcome) message = `${peer} reports ${request.outcome}. ${request.reason ?? ''}`;
-        else if (uncertain) message = `Delivery outcome on ${peer} is unknown. The recipient may have started work. Inspect that host before an explicit separate submission. ${request.reason ?? ''}`;
-        else if (request.delivery === 'refused' || request.delivery === 'expired') message = `Delivery to ${peer} is ${request.delivery}. ${request.reason ?? ''}`;
-        else if (request.delivery === 'delivered') message = `Delivered to ${peer}; explicit work outcome: ${request.outcome}. Delivery does not confirm completion.`;
-        else message = `Queued for ${peer}; recipient acceptance and completion are unconfirmed. Explicit work outcome: ${request.outcome}.`;
-        return result({ request, message, ...(stopped && { nextIntent: { retry_of: request.id, instruction: 'Inspect this retained outcome. To submit a separate request, call hand_off_request explicitly with retry_of and a fresh stable new_intent_id. Repeating those ids observes that intent without resending it.' } }) }, stopped);
+  const stopPolicy = startFederation({
+    handoffObserver: async (record) => {
+      if (active && isDispatcherEnabled() && record.from.machine === getIdentity()?.fingerprint.toLowerCase()) {
+        await recordFederationHandoff(record, remoteDispatcherLabelFor(record.to.machine) ?? `Dispatcher on ${record.to.machine}`);
       }
-      catch (err) { /* telemetry-exempt: the failure is returned to the calling agent as an error result */ return result(err instanceof FederationRefusal ? { error: err.details() } : errorText(err), true); }
     },
-    before: async (caller, machine, target, cause, args, tool) => {
-      const proofs = new Set([cause && causeProofs.get(cause), causeProofs.get(args)].filter((proof): proof is CauseProof => !!proof));
-      for (const proof of proofs) {
-        if (proof.conflicted || proof.caller !== caller) throw new Error('Causal input selection is ambiguous; no new propagation was admitted.');
-        proof.current();
-      }
-      requireKnownFederationTurnInputs(caller);
-      return instance.outgoingNews(machine, target, cause ?? { rootId: '', depth: 0 }, args, tool, caller);
-    },
-    cause: (caller, args) => {
-      const current = captureKnownFederationTurnInputs(caller);
-      const parent = instance.cause(caller, typeof args?.request_id === 'string' ? args.request_id : undefined, args?.caused_by);
-      const cause = parent ? { rootId: parent.cause.rootId, depth: nextFederationDepth(parent.cause.depth), parentId: parent.id } : undefined;
-      const proof = { caller, current, conflicted: false };
-      if (cause) rememberCause(cause, proof);
-      if (args) rememberCause(args, proof); // Includes known-empty selections.
-      return cause;
+    requestRouter: {
+      offer: async (callerId, targetId, args) => {
+        if (callerId !== getDispatcherAgentId()) return result('Only this controller may hand off a remote request.', true);
+        const target = parseAgentAddress(targetId);
+        if (!target.machine || typeof args.request !== 'string' || typeof args.request_id !== 'string') return result('Give request and the local request_id on a remote controller connection.', true);
+        const local = getRequest(args.request_id);
+        if (!local) return result('request_id must identify your own existing Dispatcher request.', true);
+        const peer = listPeers().find((p) => p.fingerprint.toLowerCase() === target.machine)?.alias ?? 'the other computer';
+        try {
+          const retry = args.retry_of !== undefined || args.new_intent_id !== undefined;
+          if (retry && (typeof args.retry_of !== 'string' || typeof args.new_intent_id !== 'string')) return result('Give both retry_of and a stable new_intent_id for an explicit separate submission.', true);
+          const request = await instance.offer(callerId, target.machine, target.agentId, args.request_id, args.request, args.caused_by,
+            retry ? { of: args.retry_of as string, intentId: args.new_intent_id as string } : undefined);
+          const finalOutcome = ['answered', 'declined', 'failed'].includes(request.outcome);
+          const stopped = request.outcome !== 'answered' && (request.delivery === 'refused' || request.delivery === 'expired' || finalOutcome);
+          const uncertain = request.deliveryUncertain || request.deliveryId && getDelivery(callerId, request.deliveryId)?.state === 'indeterminate';
+          let message: string;
+          if (finalOutcome) message = `${peer} reports ${request.outcome}. ${request.reason ?? ''}`;
+          else if (uncertain) message = `Delivery outcome on ${peer} is unknown. The recipient may have started work. Inspect that host before an explicit separate submission. ${request.reason ?? ''}`;
+          else if (request.delivery === 'refused' || request.delivery === 'expired') message = `Delivery to ${peer} is ${request.delivery}. ${request.reason ?? ''}`;
+          else if (request.delivery === 'delivered') message = `Delivered to ${peer}; explicit work outcome: ${request.outcome}. Delivery does not confirm completion.`;
+          else message = `Queued for ${peer}; recipient acceptance and completion are unconfirmed. Explicit work outcome: ${request.outcome}.`;
+          return result({ request, message, ...(stopped && { nextIntent: { retry_of: request.id, instruction: 'Inspect this retained outcome. To submit a separate request, call hand_off_request explicitly with retry_of and a fresh stable new_intent_id. Repeating those ids observes that intent without resending it.' } }) }, stopped);
+        }
+        catch (err) { /* telemetry-exempt: the failure is returned to the calling agent as an error result */ return result(err instanceof FederationRefusal ? { error: err.details() } : errorText(err), true); }
+      },
+      before: async (caller, machine, target, cause, args, tool) => {
+        const proofs = new Set([cause && causeProofs.get(cause), causeProofs.get(args)].filter((proof): proof is CauseProof => !!proof));
+        for (const proof of proofs) {
+          if (proof.conflicted || proof.caller !== caller) throw new Error('Causal input selection is ambiguous; no new propagation was admitted.');
+          proof.current();
+        }
+        requireKnownFederationTurnInputs(caller);
+        return instance.outgoingNews(machine, target, cause ?? { rootId: '', depth: 0 }, args, tool, caller);
+      },
+      cause: (caller, args) => {
+        const current = captureKnownFederationTurnInputs(caller);
+        const parent = instance.cause(caller, typeof args?.request_id === 'string' ? args.request_id : undefined, args?.caused_by);
+        const cause = parent ? { rootId: parent.cause.rootId, depth: nextFederationDepth(parent.cause.depth), parentId: parent.id } : undefined;
+        const proof = { caller, current, conflicted: false };
+        if (cause) rememberCause(cause, proof);
+        if (args) rememberCause(args, proof); // Includes known-empty selections.
+        return cause;
+      },
     },
   });
   const reconcile = (): void => { void instance.reconcile().catch((err) => {
@@ -185,7 +187,7 @@ export function startFederatedRequests(): () => void {
     appLog('core:dispatcher', 'warn', 'Federated requests could not be reconciled', { meta: { error: errorText(err) } });
   }); };
   const timer = setInterval(reconcile, 5_000); timer.unref(); reconcile();
-  return () => { active = false; clearInterval(timer); stopRouter(); stopControllerWatch(); stopContext(); stopHandoffs(); stopTelemetry(); if (requests === instance) requests = undefined; };
+  return () => { active = false; clearInterval(timer); stopPolicy(); stopControllerWatch(); stopContext(); stopTelemetry(); if (requests === instance) requests = undefined; };
 }
 
 /** `paused: true` answers a pause from an older computer, which expects it. Nothing is paused. */
