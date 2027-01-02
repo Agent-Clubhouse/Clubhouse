@@ -18,6 +18,7 @@ import { MOBILE_COMMAND_TYPES, MOBILE_GRANT_ANSWERS, needsMobileSettingsReview, 
 import { AGENT_IDLE_SLEEP_MINUTES } from '../../shared/idle-sleep';
 import { boundPendingPermissions, hasSupportedDeny, isIncompletePermission } from './annex-chat-bounds';
 import { isDispatcherChatLockedByVoice, VOICE_CALL_ACTIVE_MESSAGE } from './voice/voice-busy';
+import { appLog } from './log-service';
 import { isRecord } from '../../shared/records';
 
 const DENY_OPTION_KINDS: ReadonlySet<string> = new Set(['reject_once', 'reject_always', 'cancel_turn']);
@@ -201,6 +202,7 @@ export function parseMobileCommand(value: unknown): MobileCommand {
 }
 
 interface Entry {
+  principal: string;
   fingerprint: string;
   pairing: string | undefined;
   expires: number;
@@ -212,14 +214,49 @@ interface Entry {
   groupCreate?: true;
 }
 export const MOBILE_COMMAND_WAIT_MS = 15_000;
+export const MOBILE_COMMAND_DEADLINE_MS = 120_000;
+export const MOBILE_COMMAND_DEADLINES: Readonly<Partial<Record<MobileCommand['type'], number>>> = {
+  'app.update.check': 300_000,
+};
 export const MOBILE_COMMAND_TTL_MS = 60 * 60 * 1000;
 export const MOBILE_COMMAND_MAX_ENTRIES = 2048;
+export const MOBILE_COMMAND_MAX_ENTRIES_PER_PRINCIPAL = 512;
+
+export interface MobileCommandServiceOptions {
+  /** Maximum retained receipts per authenticated principal (default 512). */
+  perPrincipalCapacity?: number;
+  /** Default handler deadline in milliseconds (default 120_000). */
+  defaultDeadlineMs?: number;
+  /** Per-command-type handler deadline overrides in milliseconds. */
+  deadlines?: Readonly<Partial<Record<MobileCommand['type'], number>>>;
+}
+
 /** In-memory retry receipts. No credentials or trust settings are changed. */
 export class MobileCommandService {
   epoch = randomUUID();
   private entries = new Map<string, Entry>();
-  constructor(private readonly now = Date.now, private readonly capacity = MOBILE_COMMAND_MAX_ENTRIES) {}
-  reset(): void { this.epoch = randomUUID(); this.entries.clear(); }
+  private activeCancels = new Set<() => void>();
+  private readonly perPrincipalCapacity: number;
+  private readonly defaultDeadlineMs: number;
+  private readonly deadlines: Readonly<Partial<Record<MobileCommand['type'], number>>>;
+  constructor(
+    private readonly now = Date.now,
+    private readonly capacity = MOBILE_COMMAND_MAX_ENTRIES,
+    options?: MobileCommandServiceOptions,
+  ) {
+    this.perPrincipalCapacity = options?.perPrincipalCapacity ?? MOBILE_COMMAND_MAX_ENTRIES_PER_PRINCIPAL;
+    this.defaultDeadlineMs = options?.defaultDeadlineMs ?? MOBILE_COMMAND_DEADLINE_MS;
+    this.deadlines = options?.deadlines ? { ...MOBILE_COMMAND_DEADLINES, ...options.deadlines } : MOBILE_COMMAND_DEADLINES;
+  }
+  private deadlineFor(type: MobileCommand['type']): number {
+    return this.deadlines[type] ?? this.defaultDeadlineMs;
+  }
+  reset(): void {
+    this.epoch = randomUUID();
+    for (const cancel of [...this.activeCancels]) cancel();
+    this.activeCancels.clear();
+    this.entries.clear();
+  }
   reject(code: string, statusCode: number, commandId?: string): MobileResponse {
     return { statusCode, body: { version: 1, epoch: this.epoch, commandId, status: 'rejected', error: { code, message: code } } };
   }
@@ -251,18 +288,23 @@ export class MobileCommandService {
     const groupCreate = command.type === 'group.create';
     if ((quickV2 || policyUpdate || handoff || groupCreate) && !humanPairing) return this.reject('authorization_revoked', 403, command.commandId);
     const lifetime = quickV2 || policyUpdate || handoff || groupCreate ? humanPairing : undefined;
-    for (const [key, entry] of this.entries) if (entry.expires <= this.now() && !entry.groupCreate) this.entries.delete(key);
+    const startedAt = this.now();
+    for (const [key, entry] of this.entries) if (entry.expires <= startedAt && !entry.groupCreate) this.entries.delete(key);
     const key = JSON.stringify([principal, command.commandId]);
     const fingerprint = createHash('sha256').update(canonical(command)).digest('hex');
     const existing = this.entries.get(key);
     if (existing) {
       if (existing.pairing !== pairing || existing.humanPairing !== lifetime) return this.reject('command_scope_changed', 409, command.commandId);
       if (existing.fingerprint !== fingerprint) return this.reject('command_conflict', 409, command.commandId);
-      if (existing.groupCreate && existing.expires <= this.now()) return this.reject('command_expired', 409, command.commandId);
+      if (existing.groupCreate && existing.expires <= startedAt) return this.reject('command_expired', 409, command.commandId);
       if (existing.groupCreate) return { statusCode: 202, body: { version: 1, commandId: command.commandId, epoch: this.epoch, status: 'pending' } };
       return existing.latest.body.status === 'pending' ? existing.firstResponse : existing.latest;
     }
-    if (this.entries.size >= this.capacity) return this.reject('command_capacity', 429, command.commandId);
+    let principalEntries = 0;
+    for (const entry of this.entries.values()) {
+      if (entry.principal === principal) principalEntries++;
+    }
+    if (principalEntries >= this.perPrincipalCapacity || this.entries.size >= this.capacity) return this.reject('command_capacity', 429, command.commandId);
     const epoch = this.epoch;
     // Reserve synchronously before executing, including while the first request is in flight.
     const pending: MobileResponse = { statusCode: 202, body: { version: 1, commandId: command.commandId, epoch, status: 'pending' } };
@@ -279,19 +321,64 @@ export class MobileCommandService {
         return { statusCode: known ? failure.statusCode : 500, body: { version: 1 as const, commandId: command.commandId, epoch, status: known ? failure.outcome : 'failed' as const, error: { code, message }, ...(known && failure.extra) } };
       }
     });
-    // One deadline and one completion listener per command, including concurrent retries.
-    // Keep an unsettled reservation until completion or epoch reset; eviction could repeat an effect.
+    // One wait window, one handler deadline, and one completion listener per command, including concurrent retries.
+    // Keep an unsettled reservation until completion, deadline expiry, or epoch reset; eviction could repeat an effect.
+    const deadlineMs = this.deadlineFor(command.type);
+    let settled = false;
+    let waitTimer: ReturnType<typeof setTimeout> | undefined;
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    let resolveFirst!: (response: MobileResponse) => void;
+    const clearTimers = () => {
+      if (waitTimer !== undefined) { clearTimeout(waitTimer); waitTimer = undefined; }
+      if (deadlineTimer !== undefined) { clearTimeout(deadlineTimer); deadlineTimer = undefined; }
+      this.activeCancels.delete(cancel);
+    };
+    const cancel = () => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      resolveFirst(pending);
+    };
+    const settle = (final: MobileResponse, timedOut = false) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      entry.latest = final;
+      entry.expires = this.now() + MOBILE_COMMAND_TTL_MS;
+      if (timedOut) {
+        appLog('core:annex', 'warn', 'Mobile command handler timed out', {
+          meta: { type: command.type, elapsedMs: Math.max(0, this.now() - startedAt) },
+        });
+      }
+      resolveFirst(final);
+    };
     const firstResponse = new Promise<MobileResponse>((resolve) => {
-      const timer = setTimeout(() => resolve(pending), MOBILE_COMMAND_WAIT_MS);
-      timer.unref();
-      void work.then((final) => {
-        clearTimeout(timer);
-        entry.latest = final;
-        entry.expires = this.now() + MOBILE_COMMAND_TTL_MS;
-        resolve(final);
-      });
+      resolveFirst = resolve;
+      if (!groupCreate) {
+        waitTimer = setTimeout(() => {
+          waitTimer = undefined;
+          resolve(pending);
+        }, MOBILE_COMMAND_WAIT_MS);
+        waitTimer.unref();
+      }
+      deadlineTimer = setTimeout(() => {
+        deadlineTimer = undefined;
+        settle({
+          statusCode: 504,
+          body: {
+            version: 1 as const,
+            commandId: command.commandId,
+            epoch,
+            status: 'failed' as const,
+            error: { code: 'command_timeout', message: 'command_timeout' },
+          },
+        }, true);
+      }, deadlineMs);
+      deadlineTimer.unref();
+      this.activeCancels.add(cancel);
+      void work.then((final) => settle(final));
     });
-    const entry: Entry = { fingerprint, pairing, ...(groupCreate && { groupCreate: true }), ...(lifetime && { humanPairing: lifetime }), expires: Infinity, firstResponse, latest: pending };
+    const entry: Entry = { principal, fingerprint, pairing, ...(groupCreate && { groupCreate: true }), ...(lifetime && { humanPairing: lifetime }), expires: Infinity, firstResponse, latest: pending };
     this.entries.set(key, entry);
     return groupCreate ? pending : firstResponse;
   }

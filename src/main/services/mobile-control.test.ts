@@ -7,11 +7,13 @@ import questionFixture from '../../../test/fixtures/annex-mobile/commands/chat.q
 import { CodexChatEventMapper } from '../orchestrators/adapters/codex-chat-events';
 import { commandApprovalRequest } from '../orchestrators/adapters/codex-protocol/__fixtures__/app-server-session';
 vi.mock('./clubhouse-mcp/injection', () => ({ isInjectedClubhouseBridge: () => false }));
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 import receiptFixture from '../../../test/fixtures/annex-mobile/command-receipts-v1.json';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRuntime, ChatEvent } from '../../shared/chat';
 import { _forgetSentPermissionsForTest } from './annex-chat-bounds';
-import { MobileCommandService, MobileControlError, parseMobileCommand, executeChatCommand, pendingInteractions, MOBILE_COMMAND_TTL_MS, MOBILE_COMMAND_WAIT_MS, chatControls } from './mobile-control';
+import { appLog } from './log-service';
+import { MobileCommandService, MobileControlError, parseMobileCommand, executeChatCommand, pendingInteractions, MOBILE_COMMAND_DEADLINE_MS, MOBILE_COMMAND_DEADLINES, MOBILE_COMMAND_TTL_MS, MOBILE_COMMAND_WAIT_MS, chatControls } from './mobile-control';
 import { _resetVoiceBusyForTesting, setDesktopVoiceBusy, setDispatcherChatIdCheck, setOtherVoiceBusy, VOICE_CALL_ACTIVE_MESSAGE } from './voice/voice-busy';
 
 const command = (service: MobileCommandService, extra = {}) => ({ version: 1, epoch: service.epoch, commandId: 'cmd-1', type: 'chat.send', agentId: 'agent-1', sessionId: 'session-1', text: 'hello', ...extra });
@@ -207,12 +209,164 @@ describe('mobile command receipts', () => {
     const service = new MobileCommandService(); const old = command(service); service.reset(); const run = vi.fn();
     expect((await service.execute('a', old, run)).body.error?.code).toBe('epoch_mismatch'); expect(run).not.toHaveBeenCalled();
   });
-  it('rejects at capacity instead of dropping valid receipts; expires only settled commands', async () => {
-    let now = 1; const service = new MobileCommandService(() => now, 1); const run = vi.fn().mockResolvedValue({});
-    await service.execute('a', command(service), run);
-    expect((await service.execute('a', command(service, { commandId: 'cmd-2' }), run)).statusCode).toBe(429);
-    now += MOBILE_COMMAND_TTL_MS + 1;
-    expect((await service.execute('a', command(service, { commandId: 'cmd-2' }), run)).statusCode).toBe(200);
+  it('settles an unsettled handler as failed/command_timeout at its deadline, logs once, preserves the receipt on late settlement, and prunes after 1 TTL', async () => {
+    vi.useFakeTimers();
+    try {
+      const service = new MobileCommandService(Date.now);
+      const secretText = 'top-secret-user-prompt-4502';
+      const cmd = command(service, { commandId: 'cmd-hang', text: secretText });
+      let lateResolve!: (value: unknown) => void;
+      const run = vi.fn(() => new Promise((resolve) => { lateResolve = resolve; }));
+
+      const first = service.execute('peer', cmd, run);
+      await vi.advanceTimersByTimeAsync(MOBILE_COMMAND_WAIT_MS);
+      expect(await first).toEqual({
+        statusCode: 202,
+        body: { version: 1, commandId: 'cmd-hang', epoch: service.epoch, status: 'pending' },
+      });
+      expect(service.lookup('peer', service.epoch, 'cmd-hang')).toEqual({
+        statusCode: 202,
+        body: { version: 1, commandId: 'cmd-hang', epoch: service.epoch, status: 'pending' },
+      });
+      expect(appLog).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(MOBILE_COMMAND_DEADLINE_MS - MOBILE_COMMAND_WAIT_MS);
+      expect(vi.getTimerCount()).toBe(0);
+
+      const expectedTimeout = {
+        statusCode: 504,
+        body: {
+          version: 1,
+          commandId: 'cmd-hang',
+          epoch: service.epoch,
+          status: 'failed',
+          error: { code: 'command_timeout', message: 'command_timeout' },
+        },
+      };
+      expect(service.lookup('peer', service.epoch, 'cmd-hang')).toEqual({
+        statusCode: 200,
+        body: { version: 1, commandId: 'cmd-hang', epoch: service.epoch, status: 'failed' },
+      });
+      expect(await service.execute('peer', cmd, run)).toEqual(expectedTimeout);
+      expect(run).toHaveBeenCalledOnce();
+
+      // Logged once via core:annex warn with type + elapsedMs and no payload/secrets.
+      expect(appLog).toHaveBeenCalledTimes(1);
+      expect(appLog).toHaveBeenCalledWith('core:annex', 'warn', expect.any(String), {
+        meta: { type: 'chat.send', elapsedMs: MOBILE_COMMAND_DEADLINE_MS },
+      });
+      expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(secretText);
+
+      // A late resolution after timeout must not overwrite the timeout receipt or extend its TTL.
+      lateResolve({ delivery: 'prompt', messageId: 'late-msg' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await service.execute('peer', cmd, run)).toEqual(expectedTimeout);
+      expect(service.lookup('peer', service.epoch, 'cmd-hang')).toEqual({
+        statusCode: 200,
+        body: { version: 1, commandId: 'cmd-hang', epoch: service.epoch, status: 'failed' },
+      });
+      expect(appLog).toHaveBeenCalledTimes(1);
+
+      // After 1 TTL the entry expires and is pruned.
+      await vi.advanceTimersByTimeAsync(MOBILE_COMMAND_TTL_MS + 1);
+      expect(service.lookup('peer', service.epoch, 'cmd-hang').statusCode).toBe(404);
+      const runFresh = vi.fn().mockResolvedValue({ delivery: 'prompt' });
+      expect((await service.execute('peer', cmd, runFresh)).statusCode).toBe(200);
+      expect(runFresh).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+  });
+  it('uses per-type longer deadline for app.update.check and clears all timers on early settle or reset', async () => {
+    vi.useFakeTimers();
+    try {
+      const service = new MobileCommandService(Date.now);
+      const updateCmd = { version: 1, epoch: service.epoch, commandId: 'cmd-update', type: 'app.update.check' };
+      const updateRun = vi.fn(() => new Promise(() => {}));
+      const pending = service.execute('peer', updateCmd, updateRun);
+      await vi.advanceTimersByTimeAsync(MOBILE_COMMAND_WAIT_MS);
+      expect((await pending).body.status).toBe('pending');
+
+      // Still pending after the default deadline (120s), times out at app.update.check's deadline (300s).
+      await vi.advanceTimersByTimeAsync(MOBILE_COMMAND_DEADLINE_MS - MOBILE_COMMAND_WAIT_MS);
+      expect(service.lookup('peer', service.epoch, 'cmd-update').statusCode).toBe(202);
+      const updateDeadline = MOBILE_COMMAND_DEADLINES['app.update.check']!;
+      await vi.advanceTimersByTimeAsync(updateDeadline - MOBILE_COMMAND_DEADLINE_MS);
+      expect(service.lookup('peer', service.epoch, 'cmd-update')).toEqual({
+        statusCode: 200,
+        body: { version: 1, commandId: 'cmd-update', epoch: service.epoch, status: 'failed' },
+      });
+      expect(appLog).toHaveBeenCalledTimes(1);
+      expect(appLog).toHaveBeenCalledWith('core:annex', 'warn', expect.any(String), {
+        meta: { type: 'app.update.check', elapsedMs: updateDeadline },
+      });
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Early settlement leaves zero leaked timers.
+      expect((await service.execute('peer', command(service, { commandId: 'cmd-fast' }), async () => ({ ok: true }))).statusCode).toBe(200);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // reset() clears in-flight wait and deadline timers without logging timeout.
+      let lateReject!: (err: Error) => void;
+      const stuck = service.execute('peer', command(service, { commandId: 'cmd-reset' }), () => new Promise((_, reject) => { lateReject = reject; }));
+      expect(vi.getTimerCount()).toBe(2);
+      service.reset();
+      expect(vi.getTimerCount()).toBe(0);
+      expect((await stuck).body.status).toBe('pending');
+      lateReject(new Error('late failure after reset'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(appLog).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+  it('enforces per-device capacity so one device cannot exhaust the pool for others, while keeping the global cap as a backstop', async () => {
+    const service = new MobileCommandService(Date.now, 3, { perPrincipalCapacity: 2 });
+    const run = vi.fn().mockResolvedValue({ ok: true });
+
+    expect((await service.execute('device-a', command(service, { commandId: 'a-1' }), run)).statusCode).toBe(200);
+    expect((await service.execute('device-a', command(service, { commandId: 'a-2' }), run)).statusCode).toBe(200);
+    const capped = await service.execute('device-a', command(service, { commandId: 'a-3' }), run);
+    expect(capped).toMatchObject({ statusCode: 429, body: { status: 'rejected', error: { code: 'command_capacity' } } });
+
+    // Device B is still accepted because only device A hit its per-device cap.
+    expect((await service.execute('device-b', command(service, { commandId: 'b-1' }), run)).statusCode).toBe(200);
+
+    // Global cap (3) still protects total capacity across devices.
+    const globalCapped = await service.execute('device-c', command(service, { commandId: 'c-1' }), run);
+    expect(globalCapped).toMatchObject({ statusCode: 429, body: { status: 'rejected', error: { code: 'command_capacity' } } });
+    expect(run).toHaveBeenCalledTimes(3);
+  });
+  it('rejects at capacity instead of dropping valid receipts; expires settled and timed-out commands after TTL while never evicting in-flight entries inside their deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const service = new MobileCommandService(Date.now, 1, { defaultDeadlineMs: 30_000 });
+      const run = vi.fn().mockResolvedValue({});
+
+      // Settled command fills capacity until TTL expires.
+      await service.execute('a', command(service, { commandId: 'settled-1' }), run);
+      expect((await service.execute('a', command(service, { commandId: 'cmd-2' }), run)).statusCode).toBe(429);
+      await vi.advanceTimersByTimeAsync(MOBILE_COMMAND_TTL_MS + 1);
+      expect((await service.execute('a', command(service, { commandId: 'cmd-2' }), run)).statusCode).toBe(200);
+
+      // Expire cmd-2, then start an in-flight command that hangs past the 15s wait.
+      await vi.advanceTimersByTimeAsync(MOBILE_COMMAND_TTL_MS + 1);
+      const hanging = service.execute('a', command(service, { commandId: 'hang-1' }), () => new Promise(() => {}));
+      await vi.advanceTimersByTimeAsync(MOBILE_COMMAND_WAIT_MS);
+      expect((await hanging).statusCode).toBe(202);
+
+      // Inside its deadline, the in-flight entry is never evicted.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await service.execute('a', command(service, { commandId: 'after-hang' }), run)).statusCode).toBe(429);
+
+      // At its deadline (30s total), it settles as failed/command_timeout and still occupies capacity for 1 TTL.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect((await service.execute('a', command(service, { commandId: 'hang-1' }), run)).body).toMatchObject({
+        status: 'failed',
+        error: { code: 'command_timeout' },
+      });
+      expect((await service.execute('a', command(service, { commandId: 'after-hang' }), run)).statusCode).toBe(429);
+
+      // After 1 TTL from timeout settlement, the timed-out entry is pruned and new commands are accepted.
+      await vi.advanceTimersByTimeAsync(MOBILE_COMMAND_TTL_MS + 1);
+      expect((await service.execute('a', command(service, { commandId: 'after-hang' }), run)).statusCode).toBe(200);
+    } finally { vi.useRealTimers(); }
   });
   it('preserves unknown conflict diagnostics and failed replay disposition even when saved and proposed are equal', async () => {
     const service = new MobileCommandService();
