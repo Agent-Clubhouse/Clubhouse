@@ -9,8 +9,10 @@ import { ownedRegistration, preservingFailure } from '../../../../test/dispatche
 
 const lifetime = vi.hoisted(() => ({
   current: undefined as CheckpointFixtureLifetime | undefined,
+  caseOwner: undefined as CheckpointFixtureLifetime | undefined,
   closing: false,
   controllers: new Set<AbortController>(),
+  activePerforms: new Set<string>(),
   releases: [] as Array<() => void>,
   restores: [] as Array<() => void>,
   directories: [] as string[],
@@ -87,14 +89,24 @@ Object.defineProperty(ProjectImportService.prototype, 'perform', {
   ...performDescriptor,
   value: new Proxy(performDescriptor.value, {
     apply(target, receiver, args: unknown[]) {
+      const receipt = args[0] as ImportReceipt | undefined;
       const controller = args[1];
+      if (!receipt || typeof receipt.id !== 'string') throw new Error('Import job has no owned receipt');
       if (!(controller instanceof AbortController)) throw new Error('Import job has no owned controller');
       const current = owner();
       lifetime.controllers.add(controller);
       if (lifetime.closing) controller.abort();
       const result: unknown = Reflect.apply(target, receiver, args);
       if (!(result instanceof Promise)) throw new Error('Import job has no completion promise');
-      return current.observeDirect(result);
+      lifetime.activePerforms.add(receipt.id);
+      const tracked = result.finally(() => {
+        lifetime.activePerforms.delete(receipt.id);
+        const terminal = terminalUpdates.get(receipt.id);
+        if (terminal && !terminal.settled) {
+          terminal.reject(new Error(`Import did not persist a terminal outcome: phase=${receipt.phase}, reason=${receipt.reason ?? 'none'}`));
+        }
+      });
+      return current.observeDirect(tracked);
     },
   }),
 });
@@ -114,7 +126,37 @@ const git = (cwd: string, ...args: string[]) => execFileSync(fixtureBinary, ['-c
 const assertCurrent = async (): Promise<void> => {};
 const authorized: ImportAuthorization = vi.fn<ImportAuthorization>(async () => ({ kind: 'approved', assertCurrent }));
 const projects: Project[] = [];
-const terminalUpdates = new Map<string, { promise: Promise<void>; resolve: () => void }>();
+interface TerminalUpdate {
+  promise: Promise<void>;
+  settled: boolean;
+  resolve: () => void;
+  reject: (error: Error) => void;
+}
+const terminalUpdates = new Map<string, TerminalUpdate>();
+function terminalUpdateFor(id: string): TerminalUpdate {
+  let terminal = terminalUpdates.get(id);
+  if (!terminal) {
+    let resolve!: () => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<void>((complete, fail) => {
+      resolve = () => {
+        if (terminal!.settled) return;
+        terminal!.settled = true;
+        complete();
+      };
+      reject = (error: Error) => {
+        if (terminal!.settled) return;
+        terminal!.settled = true;
+        fail(error);
+      };
+    });
+    // Tests that inspect unpersisted failures via status() do not await finished().
+    void promise.catch((): void => {});
+    terminal = { promise, settled: false, resolve, reject };
+    terminalUpdates.set(id, terminal);
+  }
+  return terminal;
+}
 const seed = path.join(temp.root, 'source-baseline');
 let seedCommit: string;
 let seedRefs: string;
@@ -185,13 +227,7 @@ function fixture(sourceEnvironment = environment, preparedRefs?: string) {
   vi.spyOn(store, 'update').mockImplementation(async (fn) => {
     const state = await update(fn);
     for (const receipt of state.receipts) {
-      let terminal = terminalUpdates.get(receipt.id);
-      if (!terminal) {
-        let resolve!: () => void;
-        const promise = new Promise<void>((complete) => { resolve = complete; });
-        terminal = { promise, resolve };
-        terminalUpdates.set(receipt.id, terminal);
-      }
+      const terminal = terminalUpdateFor(receipt.id);
       if (!ACTIVE_PHASES.has(receipt.phase)) terminal.resolve();
     }
     return state;
@@ -222,22 +258,22 @@ async function start(f: ReturnType<typeof fixture>, approval = authorized) {
 async function finished(service: ProjectImportService, id: string): Promise<Awaited<ReturnType<ProjectImportService['status']>>> {
   const terminal = terminalUpdates.get(id);
   if (!terminal) throw new Error('Import has no persisted receipt/completion observable');
-  let persisted = false;
   onTestFailed(async () => {
-    if (persisted) return;
+    if (terminal.settled) return;
     const receipt = await service.status('dispatcher', id);
     console.error(`Import did not persist a terminal outcome before the test deadline: phase=${receipt.phase}, reason=${receipt.reason ?? 'none'}`);
   });
   await terminal.promise;
-  persisted = true;
   return service.status('dispatcher', id);
 }
 
 beforeEach(() => {
   lifetime.current?.assertRetired();
   lifetime.current = new CheckpointFixtureLifetime();
+  lifetime.caseOwner = lifetime.current;
   lifetime.closing = false;
   lifetime.controllers.clear();
+  lifetime.activePerforms.clear();
   lifetime.releases = [];
   lifetime.restores = [];
   lifetime.directories = [];
@@ -258,16 +294,28 @@ function stopImports(): void {
   for (const release of lifetime.releases) release();
 }
 
+function rejectOrphanedTerminals(): void {
+  for (const [id, terminal] of terminalUpdates) {
+    if (!terminal.settled && !lifetime.activePerforms.has(id)) {
+      terminal.reject(new Error('Import fixture closed before a terminal outcome was persisted'));
+    }
+  }
+}
+
 function settleImports(): Promise<void> {
   stopImports();
   return owner().settleEpoch(() => Promise.resolve());
 }
 
 afterEach(async () => {
+  const caseOwner = lifetime.caseOwner;
+  lifetime.caseOwner = undefined;
+  if (!caseOwner) return;
   const directories = lifetime.directories;
   const restores = lifetime.restores;
   stopImports();
-  await owner().close(() => Promise.resolve(), () => {
+  rejectOrphanedTerminals();
+  await caseOwner.close(() => Promise.resolve(), () => {
     for (const restore of restores) restore();
     lifetime.ignores.clear();
     for (const directory of directories) fs.rmSync(directory, { recursive: true, force: true });
@@ -454,7 +502,23 @@ describe('finished imports never use up import capacity (#4523)', { timeout: REA
     expect(kept.length).toBeGreaterThan(0);
     expect(kept.length).toBeLessThan(stopped.length);
     expect(kept.map((r) => r.id)).toEqual(stopped.slice(stopped.length - kept.length).map((r) => r.id));
-  }, 10_000); // Complete real Git checkout and guarded registration.
+  });
+
+  it('a ledger near its byte cap completes with a long destination parent path (#6764)', async () => {
+    const longParent = path.join(f.work, 'nested-parent-segment-'.repeat(4));
+    fs.mkdirSync(longParent, { recursive: true });
+    f.destination = path.join(longParent, 'imported');
+    const completed = earlier('completed', 0);
+    await f.store.update((state) => {
+      state.receipts.push(completed);
+      fill(state, (i) => earlier('failed', recent + i));
+    });
+    const { receipt } = await start(f);
+    expect(await finished(f.service, receipt.id)).toMatchObject({ phase: 'completed', cloneCompleted: true });
+    const after = (await f.store.get()).receipts;
+    expect(after.map((r) => r.id)).toContain(completed.id);
+    expect(after.map((r) => r.id)).toContain(receipt.id);
+  });
 
   async function fillForReservation(plan: ImportPlan, freeBytes: number, layout: 'compact' | 'pretty', ...preserved: ImportReceipt[]) {
     const next: ImportReceipt = {
@@ -512,7 +576,7 @@ describe('finished imports never use up import capacity (#4523)', { timeout: REA
     const releaseAgent = deferredVoid();
     const registering = deferredVoid();
     const releaseImport = deferredVoid();
-    lifetime.releases.push(releaseAgent.resolve, releaseImport.resolve);
+    lifetime.releases.push(creating.resolve, releaseAgent.resolve, registering.resolve, releaseImport.resolve);
     const created = { id: 'a'.repeat(200) } as DurableAgentConfig;
     const agent = owner().observeDirect(f.service.createAgentOnce('dispatcher', previous.id, 'a'.repeat(64), async () => [], async () => {
       creating.resolve();
@@ -571,7 +635,7 @@ describe('finished imports never use up import capacity (#4523)', { timeout: REA
     await fillForReservation(plan, 8, 'compact', stopped);
     const registering = deferredVoid();
     const release = deferredVoid();
-    lifetime.releases.push(release.resolve);
+    lifetime.releases.push(registering.resolve, release.resolve);
     const projectId = '\ud800'.repeat(200);
     f.register.mockImplementationOnce(async (folder) => {
       registering.resolve();
@@ -741,7 +805,7 @@ describe('QA engine regressions with real Git and harmless isolated markers', { 
     let entered!: () => void;
     const paused = new Promise<void>((resolve) => { release = resolve; });
     const ready = new Promise<void>((resolve) => { entered = resolve; });
-    lifetime.releases.push(release);
+    lifetime.releases.push(release, entered);
     lifetime.ignores.set(previous.source, async () => { throw new Error('previous destination refused'); });
     lifetime.ignores.set(next.source, actualEnsureGitignore);
     const late = owner().observeDirect(registerProjectFolder(previous.source, {
@@ -771,7 +835,7 @@ describe('QA engine regressions with real Git and harmless isolated markers', { 
     let entered!: () => void;
     const paused = new Promise<void>((resolve) => { release = resolve; });
     const ready = new Promise<void>((resolve) => { entered = resolve; });
-    lifetime.releases.push(release);
+    lifetime.releases.push(release, entered);
     const approval: ImportAuthorization = async () => ({
       kind: 'approved',
       assertCurrent: async () => { if (++checks === 2) { entered(); await paused; } },
@@ -798,13 +862,27 @@ describe('QA engine regressions with real Git and harmless isolated markers', { 
     }, async () => { await settleImports(); await terminal.promise; });
   });
 
+  it('rejects finished() and retires cleanly when perform() cannot persist a terminal outcome (#6764)', async () => {
+    const f = fixture();
+    const save = vi.mocked(f.store.update).getMockImplementation()!;
+    const plan = await preview(f);
+    vi.mocked(f.store.update).mockImplementationOnce(save).mockRejectedValue(new ImportError('history_unavailable', 'not saved'));
+    const started = await f.service.start('dispatcher', plan.id, plan.destination, authorized);
+    if (!('receipt' in started)) throw new Error('expected receipt');
+    await expect(finished(f.service, started.receipt.id)).rejects.toThrow(
+      'Import did not persist a terminal outcome: phase=failed, reason=history_unavailable',
+    );
+    await settleImports();
+    expect(owner().evidence().teardown.directPending).toBe(0);
+  });
+
   it('awaits actual terminal persistence while a completed Git status callback remains pending beyond 300 polling turns', async () => {
     const f = fixture();
     let release!: () => void;
     let reached!: () => void;
     const blocked = new Promise<void>((resolve) => { release = resolve; });
-    lifetime.releases.push(() => { vi.useRealTimers(); release(); });
     const statusCompleted = new Promise<void>((resolve) => { reached = resolve; });
+    lifetime.releases.push(() => { vi.useRealTimers(); release(); reached(); });
     const run = f.runner.run;
     f.runner.run = vi.fn(async (args, options) => {
       const result = await run(args, options);
@@ -1323,6 +1401,7 @@ describe('cancellation, interruption and unsafe incidental execution', { timeout
     const original = f.runner.run;
     let fetching!: () => void;
     const atFetch = new Promise<void>((resolve) => { fetching = resolve; });
+    lifetime.releases.push(fetching);
     f.runner.run = vi.fn(async (args, options) => {
       if (args[0] !== 'fetch') return original(args, options);
       fetching();
