@@ -712,6 +712,38 @@ describe('window-handlers', () => {
     expect(perRequestOnceCall).toBeUndefined();
   });
 
+  it('GET_CANVAS_STATE relay uses keyed ipcMain.on (not ipcMain.once) and removes the exact listener on timeout (#4991)', async () => {
+    vi.useFakeTimers();
+    const mainWin = new BrowserWindow({});
+    const handler = handlers.get(IPC.WINDOW.GET_CANVAS_STATE)!;
+
+    const statePromise = handler({}, 'canvas-timeout', 'app');
+
+    const relayCalls = vi.mocked(mainWin.webContents.send).mock.calls.filter(
+      (call) => call[0] === IPC.WINDOW.REQUEST_CANVAS_STATE,
+    );
+    expect(relayCalls.length).toBe(1);
+    const requestId = relayCalls[0][1] as string;
+    const expectedChannel = `${IPC.WINDOW.CANVAS_STATE_RESPONSE}:${requestId}`;
+
+    // Must register with ipcMain.on, never ipcMain.once.
+    const onCall = vi.mocked(ipcMain.on).mock.calls.find((call) => call[0] === expectedChannel);
+    expect(onCall).toBeDefined();
+    const registeredListener = onCall![1];
+    const onceCall = vi.mocked(ipcMain.once).mock.calls.find((call) => call[0] === expectedChannel);
+    expect(onceCall).toBeUndefined();
+
+    vi.advanceTimersByTime(1500);
+    await expect(statePromise).resolves.toBeNull();
+
+    // Must remove the exact registered listener reference on timeout.
+    const removeListenerCalls = vi.mocked(ipcMain.removeListener).mock.calls.filter(
+      (call) => call[0] === expectedChannel,
+    );
+    expect(removeListenerCalls.length).toBe(1);
+    expect(removeListenerCalls[0][1]).toBe(registeredListener);
+  });
+
   describe('LB-IPC-005: circular relay guard prevents stall', () => {
     it('returns cached state immediately when relayInProgress is set (no pending relay)', async () => {
       // Seed the agent state cache via broadcast

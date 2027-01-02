@@ -77,23 +77,50 @@ function checkHostSenderRejectionReason(event: IpcEvent): string | null {
   return null;
 }
 
-function logHostSenderBlocked(reason: string, channel?: string): void {
+const TEARDOWN_REJECTION_REASONS: ReadonlySet<string> = new Set([
+  'destroyed_or_missing_sender',
+  'null_sender_frame',
+]);
+
+export interface HostSenderCheckOptions {
+  /**
+   * Downgrade closing-window teardown rejections (`destroyed_or_missing_sender`,
+   * `null_sender_frame`) from `warn` to `debug`. Intended only for
+   * fire-and-forget channels (e.g. renderer telemetry `pagehide` flushes) that
+   * can legitimately race with window destruction; non-teardown rejections
+   * (`non_window_sender`, `no_browser_window`, `subframe_sender`,
+   * `disallowed_entry_url`) still log at `warn`.
+   */
+  quietTeardown?: boolean;
+}
+
+export interface HostListenerOptions extends HostSenderCheckOptions {
+  onRefused?: (event: IpcEvent) => void;
+}
+
+function logHostSenderBlocked(reason: string, channel?: string, level: 'warn' | 'debug' = 'warn'): void {
   // Log only channel + structural reason; never log URLs, paths, or payloads.
-  appLog('core:security', 'warn', 'Blocked IPC request from non-host sender', {
+  appLog('core:security', level, 'Blocked IPC request from non-host sender', {
     meta: { ...(channel ? { channel } : {}), reason },
   });
 }
 
 /**
  * Check whether an IPC event came from a trusted app `BrowserWindow` main frame
- * loaded on the app entry URL. Logs a `core:security` warning and returns
- * `false` without throwing when refused — suitable for fire-and-forget
- * `ipcMain.on` listeners where throwing would become an `uncaughtException`.
+ * loaded on the app entry URL. Logs a `core:security` warning (or `debug` for
+ * teardown reasons when `options.quietTeardown` is set) and returns `false`
+ * without throwing when refused — suitable for fire-and-forget `ipcMain.on`
+ * listeners where throwing would become an `uncaughtException`.
  */
-export function isHostSender(event: IpcEvent, channel?: string): boolean {
+export function isHostSender(
+  event: IpcEvent,
+  channel?: string,
+  options?: HostSenderCheckOptions,
+): boolean {
   const reason = checkHostSenderRejectionReason(event);
   if (reason !== null) {
-    logHostSenderBlocked(reason, channel);
+    const level = options?.quietTeardown && TEARDOWN_REJECTION_REASONS.has(reason) ? 'debug' : 'warn';
+    logHostSenderBlocked(reason, channel, level);
     return false;
   }
   return true;
@@ -137,18 +164,22 @@ export function withHostSender<Args extends unknown[], Result>(
 }
 
 /**
- * Structural IPC `ipcMain.on` wrapper enforcing `isHostSender(event, channel)`
- * before running `listener`. On a refused sender, logs a `core:security` warning
- * and returns without throwing so fire-and-forget sends cannot trigger main-process
- * `uncaughtException` or crash telemetry.
+ * Structural IPC `ipcMain.on` / `ipcMain.once` wrapper enforcing
+ * `isHostSender(event, channel, options)` before running `listener`. On a
+ * refused sender, logs a `core:security` warning (or `debug` for teardown
+ * reasons when `quietTeardown` is enabled) and returns without throwing so
+ * fire-and-forget sends cannot trigger main-process `uncaughtException` or
+ * crash telemetry.
  */
 export function withHostListener<Args extends unknown[]>(
   listener: (event: IpcEvent, ...args: Args) => void,
   channel?: string,
-  onRefused?: (event: IpcEvent) => void,
+  onRefusedOrOptions?: ((event: IpcEvent) => void) | HostListenerOptions,
 ): (event: IpcEvent, ...args: Args) => void {
+  const onRefused = typeof onRefusedOrOptions === 'function' ? onRefusedOrOptions : onRefusedOrOptions?.onRefused;
+  const checkOptions = typeof onRefusedOrOptions === 'function' ? undefined : onRefusedOrOptions;
   const wrapped = (event: IpcEvent, ...args: Args): void => {
-    if (!isHostSender(event, channel)) {
+    if (!isHostSender(event, channel, checkOptions)) {
       onRefused?.(event);
       return;
     }
