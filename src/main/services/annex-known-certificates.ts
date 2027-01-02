@@ -10,6 +10,7 @@ import { backupUnreadableFile, replaceFileSync } from './settings-store';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
 import { annexEphemeralSession } from './annex-network-profile';
+import { errorText } from '../../shared/error-text';
 
 const FILENAME = 'annex-known-certificates.json';
 const PRIVATE_MODE = 0o600;
@@ -69,7 +70,7 @@ function load(): KnownCertificatesFile {
   } catch (err) { // telemetry-exempt: logged; fails closed for network joins until it reads again
     // Fail closed: what it held is unknown. It's copied aside before anything replaces it.
     appLog('core:annex', 'warn', 'Could not read the saved device certificates; network joins of devices not saved here are refused', {
-      meta: { file: FILENAME, error: err instanceof SyntaxError ? 'invalid JSON' : err instanceof Error ? err.message : String(err) },
+      meta: { file: FILENAME, error: err instanceof SyntaxError ? 'invalid JSON' : errorText(err) },
     });
     loaded = { version: 1, certificates: {}, incomplete: true };
     preserved = false;

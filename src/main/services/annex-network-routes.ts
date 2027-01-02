@@ -31,6 +31,7 @@ import { appLog } from './log-service';
 import { trackOperation } from './main-stall-monitor';
 import { readCappedBody } from './mobile-attachments';
 import { projectLinksCapabilities, receiveProjectLinks } from './project-links-network';
+import { errorText } from '../../shared/error-text';
 
 export const agentCallRoutePattern = /^\/api\/v1\/network\/agent-call$/;
 
@@ -351,7 +352,7 @@ export function createNetworkRoutes(deps: NetworkRouteDeps) {
       }
       // #3548: a roster failure says only that it failed: no message, no paths.
       if (kind === 'roster') { sendJson(ctx.res, invalid ? 400 : 500, { error: invalid ? 'invalid_request' : 'failed' }); return; }
-      sendJson(ctx.res, invalid ? 400 : 500, { error: invalid ? 'invalid_request' : 'failed', message: err instanceof Error ? err.message : String(err) });
+      sendJson(ctx.res, invalid ? 400 : 500, { error: invalid ? 'invalid_request' : 'failed', message: errorText(err) });
     }
   }
 

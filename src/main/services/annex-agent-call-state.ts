@@ -16,6 +16,7 @@ import type { McpToolResult } from './clubhouse-mcp/types';
 import type { FederationPublicationGuard } from './dispatcher-federation-policy';
 import { appLog } from './log-service';
 import type { PeerReconnectScheduler } from './peer-reconnect-scheduler';
+import { errorText } from '../../shared/error-text';
 
 export interface AgentCallTransport {
   /** Whether this machine has a connection to `machine` it can send on now. */
@@ -90,7 +91,7 @@ export type OutboxItem = DeliveryOutboxItem;
 export type DeliveryAuthorization = { allowed: true } | { allowed: false; reason: string; notReady?: true };
 
 export function logFlushError(err: unknown): void {
-  appLog('core:annex', 'error', 'Durable agent delivery failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+  appLog('core:annex', 'error', 'Durable agent delivery failed', { meta: { error: errorText(err) } });
 }
 
 /** This run of the app's in-memory input queue: input it accepted is lost once this changes. */

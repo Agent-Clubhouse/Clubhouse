@@ -19,6 +19,7 @@ import * as permissionQueue from './annex-permission-queue';
 import { waitsForAnswer } from './agent-runtime/terminal-input-guard';
 import { recordHookEvent, recordPermission } from '../telemetry/agent-signals';
 import { noteHookSessionId } from './hook-session-ids';
+import { errorText } from '../../shared/error-text';
 
 const MAX_BODY_SIZE = 1024 * 1024; // 1MB
 
@@ -293,7 +294,7 @@ function handlePermissionRequest(
           toolName,
           decision: permissionDecision,
           elapsedMs,
-          error: err instanceof Error ? err.message : String(err),
+          error: errorText(err),
           writableEnded: res.writableEnded,
         },
       });

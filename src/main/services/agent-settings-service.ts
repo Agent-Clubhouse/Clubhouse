@@ -18,6 +18,7 @@ import { backupUnreadableFile } from './settings-store';
 import { readStateFile, readStateFileWithBackup, writeStateFileWithBackup } from '../util/state-file-backup';
 import { ensureLocalExcludesOnce } from './local-excludes';
 import { validateCommandPrefix } from './command-prefix-validation';
+import { errorText } from '../../shared/error-text';
 
 const LOG_NS = 'core:agent-settings';
 import { UnsupportedPermissionRulesError } from './permission-rules-error';
@@ -96,7 +97,7 @@ async function parseMcpServers(filePath: string, scope: 'project' | 'global', st
   } catch (err) {
     if (strict && !isEnoent(err)) throw new Error('MCP configuration is unreadable.');
     if (!isEnoent(err)) {
-      appLog(LOG_NS, 'warn', `Failed to parse MCP config from ${filePath}`, { meta: { error: err instanceof Error ? err.message : String(err) } });
+      appLog(LOG_NS, 'warn', `Failed to parse MCP config from ${filePath}`, { meta: { error: errorText(err) } });
     }
     return [];
   }
@@ -470,7 +471,7 @@ async function readSettings(projectPath: string, strict = false): Promise<Projec
       if (strict || primary.state === 'missing' || primary.state === 'good') return false;
       const err = primary.error;
       appLog(LOG_NS, 'warn', `Failed to read project settings from ${settingsFile} — failed to parse; attempting recovery from backup`, {
-        meta: { error: err instanceof Error ? err.message : String(err) },
+        meta: { error: errorText(err) },
       });
       return true;
     },
@@ -495,7 +496,7 @@ async function readSettings(projectPath: string, strict = false): Promise<Projec
   if (backup && backup.state !== 'missing') {
     const backupErr = backup.error;
     appLog(LOG_NS, 'error', `Failed to parse project settings backup from ${backupFile}`, {
-      meta: { error: backupErr instanceof Error ? backupErr.message : String(backupErr) },
+      meta: { error: errorText(backupErr) },
     });
   }
   return emptySettings;

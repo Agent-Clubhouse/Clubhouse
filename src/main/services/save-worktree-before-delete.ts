@@ -29,6 +29,7 @@ import {
 import { assertAgentMutationAuthority, ownsAgentBranch, execGitFileAsync } from './agent-git';
 import { withoutClubhouseOwnedChanges } from './clubhouse-owned-files';
 import { findHiddenGitEdits, type HiddenGitEdit } from './git-hidden-edits';
+import { errorText } from '../../shared/error-text';
 
 /**
  * Takes credentials out of git or hook output before it reaches a dialog, a
@@ -46,7 +47,7 @@ export function redactGitOutput(text: string): string {
 /** git's own explanation of a failed command (its stderr, else the error message), redacted. */
 export function gitFailureText(err: unknown): string {
   const stderr = (err as { stderr?: unknown } | null)?.stderr;
-  const text = (typeof stderr === 'string' && stderr.trim()) || (err instanceof Error ? err.message : String(err));
+  const text = (typeof stderr === 'string' && stderr.trim()) || (errorText(err));
   const redacted = redactGitOutput(text.trim());
   return redacted.length > 600 ? `${redacted.slice(0, 600)}…` : redacted;
 }
@@ -561,7 +562,7 @@ export async function saveWorktreeBeforeDelete(
       meta: {
         agentId: agent.id,
         ...(isCleanupBranch ? { cleanupBranch: branch } : { branch }),
-        error: redactGitOutput(pushErr instanceof Error ? pushErr.message : String(pushErr)),
+        error: redactGitOutput(errorText(pushErr)),
       },
     });
     throw new Error(`${committed ? `Committed to ${branch} locally, but the push failed` : `Pushing ${branch} failed`}: ${gitFailureText(pushErr)}`);

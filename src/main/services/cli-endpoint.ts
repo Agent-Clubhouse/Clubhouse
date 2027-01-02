@@ -1,4 +1,5 @@
 import { replaceFile } from '../util/atomic-file';
+import { errorText } from '../../shared/error-text';
 /**
  * The clubhouse CLI's endpoint (#2598): display settings for programs outside
  * the app, on the always-running hook server, so it adds no port. That
@@ -174,7 +175,7 @@ export async function handleCliRequest(req: http.IncomingMessage, res: http.Serv
     } else if (err instanceof AppearanceError) {
       refuse(res, APPEARANCE_STATUS[err.code] ?? 400, err.code, err.message);
     } else {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errorText(err);
       // telemetry-exempt: logged; the caller gets it as a 500
       appLog('core:cli', 'error', 'CLI request failed', { meta: { url: req.url?.split('?')[0], error: message } });
       refuse(res, 500, 'internal', message);

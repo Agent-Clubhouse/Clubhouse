@@ -17,6 +17,7 @@ import { type AnnexRouteContext, failRouteRequest, isBodyTooLarge, MAX_BODY_SIZE
 import { authorizerDeps, findPairedPeer, humanPairings, mobileCommands, mobileSessionPeers, serverGeneration, tlsServer } from './annex-sockets';
 import * as annexTls from './annex-tls';
 import { appLog } from './log-service';
+import { errorText } from '../../shared/error-text';
 
 export const callerOf = createAnnexCallers({
   serverRun: () => tlsServer ? serverGeneration : null,
@@ -124,7 +125,7 @@ export function readJsonBody(
     } catch (err) {
       // telemetry-exempt: logged with appLog and answered with 400 invalid_body.
       if (isBodyTooLarge(err) && !res.headersSent && !res.destroyed && !res.writableEnded) { refuseOversizedBody(req, res, maxBytes); return; }
-      appLog('core:annex', 'error', 'readBody failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+      appLog('core:annex', 'error', 'readBody failed', { meta: { error: errorText(err) } });
       if (res.writableEnded || res.destroyed) return;
       if (res.headersSent) { res.destroy(); return; }
       sendJson(res, 400, { error: 'invalid_body' });

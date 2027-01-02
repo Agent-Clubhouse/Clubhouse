@@ -21,6 +21,7 @@ import { remoteDispatcherLabelFor } from './dispatcher-presence';
 import { appLog } from './log-service';
 import { FederationRefusal, nextFederationDepth } from '../../shared/dispatcher-federation-requests';
 import type { McpToolResult } from './clubhouse-mcp/types';
+import { errorText } from '../../shared/error-text';
 
 let requests: FederatedRequests | undefined;
 export function federatedRequests(): FederatedRequests | undefined { return requests; }
@@ -158,7 +159,7 @@ export function startFederatedRequests(): () => void {
         else message = `Queued for ${peer}; recipient acceptance and completion are unconfirmed. Explicit work outcome: ${request.outcome}.`;
         return result({ request, message, ...(stopped && { nextIntent: { retry_of: request.id, instruction: 'Inspect this retained outcome. To submit a separate request, call hand_off_request explicitly with retry_of and a fresh stable new_intent_id. Repeating those ids observes that intent without resending it.' } }) }, stopped);
       }
-      catch (err) { /* telemetry-exempt: the failure is returned to the calling agent as an error result */ return result(err instanceof FederationRefusal ? { error: err.details() } : err instanceof Error ? err.message : String(err), true); }
+      catch (err) { /* telemetry-exempt: the failure is returned to the calling agent as an error result */ return result(err instanceof FederationRefusal ? { error: err.details() } : errorText(err), true); }
     },
     before: async (caller, machine, target, cause, args, tool) => {
       const proofs = new Set([cause && causeProofs.get(cause), causeProofs.get(args)].filter((proof): proof is CauseProof => !!proof));
@@ -181,7 +182,7 @@ export function startFederatedRequests(): () => void {
   });
   const reconcile = (): void => { void instance.reconcile().catch((err) => {
     tel.exception(Object.assign(new Error('federated_request_reconcile_failed'), { stack: undefined }), { origin: 'main', handled: true });
-    appLog('core:dispatcher', 'warn', 'Federated requests could not be reconciled', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    appLog('core:dispatcher', 'warn', 'Federated requests could not be reconciled', { meta: { error: errorText(err) } });
   }); };
   const timer = setInterval(reconcile, 5_000); timer.unref(); reconcile();
   return () => { active = false; clearInterval(timer); stopRouter(); stopControllerWatch(); stopContext(); stopHandoffs(); stopTelemetry(); if (requests === instance) requests = undefined; };
@@ -191,7 +192,7 @@ export function startFederatedRequests(): () => void {
 export async function receiveFederatedRequest(request: Parameters<DispatcherAgentCallReceiver['receive']>[0]) {
   if (!requests) return { ...result('Federated requests are starting. Retry shortly.', true), annexDelivery: { state: 'retry_later' as const, reason: 'starting' } };
   try { return result(await requests.receive(request.origin, request.targetId, request.cause, request.args.envelope) ?? { paused: true }); }
-  catch (err) { /* telemetry-exempt: the refusal is returned to the sending host as a bounded annexDelivery refusal */ return { ...result(err instanceof FederationRefusal ? { error: err.details() } : err instanceof Error ? err.message : String(err), true), annexDelivery: { state: 'refused' as const, reason: err instanceof FederationRefusal ? err.code : 'request_refused' } }; }
+  catch (err) { /* telemetry-exempt: the refusal is returned to the sending host as a bounded annexDelivery refusal */ return { ...result(err instanceof FederationRefusal ? { error: err.details() } : errorText(err), true), annexDelivery: { state: 'refused' as const, reason: err instanceof FederationRefusal ? err.code : 'request_refused' } }; }
 }
 
 export async function receiveFederatedNewsCause(request: Parameters<DispatcherAgentCallReceiver['receive']>[0]) {

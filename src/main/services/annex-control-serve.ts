@@ -17,6 +17,7 @@ import { requestDigest, seen, SEEN_RETAIN_MAX_BYTES, SeenCache, type Stored } fr
 import type { ControlResult, ControlTarget, DispatchContext, DispatchResult, SubscriptionSink } from './annex-control-types';
 import { annexStatusChanged } from './annex-status-signal';
 import { appLog } from './log-service';
+import { errorText } from '../../shared/error-text';
 
 /**
  * Target: runs not yet settled, by requester (identity and certificate). Kept
@@ -157,7 +158,7 @@ function startRun(server: ControlTarget, principal: AnnexPrincipal, request: Con
       // telemetry-exempt: guarded group write errors can carry private native content; return only the disposition.
       if (server.isGuardedPrivateReadRequest?.(request)) appLog('core:annex', 'error', 'A reverse private read failed', { meta: { fingerprint: peer, method: request.method, code: 'private_read_failed' } });
       else if (server.isGuardedGroupCallRequest?.(request)) appLog('core:annex', 'error', 'A reverse group call failed', { meta: { fingerprint: peer, method: request.method, code: 'group_call_failed' } });
-      else if (!server.isGuardedGroupWriteRequest?.(request)) appLog('core:annex', 'error', 'A reverse request failed', { meta: { fingerprint: peer, method: request.method, error: err instanceof Error ? err.message : String(err) } });
+      else if (!server.isGuardedGroupWriteRequest?.(request)) appLog('core:annex', 'error', 'A reverse request failed', { meta: { fingerprint: peer, method: request.method, error: errorText(err) } });
       return { kind: 'failed' };
     })
     .finally(() => clearTimeout(timer));

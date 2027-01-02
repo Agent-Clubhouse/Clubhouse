@@ -26,6 +26,7 @@ import {
   type FinishedQuickAgentsChange,
 } from '../../shared/finished-quick-agents';
 import { listenerSet } from '../util/listener-set';
+import { errorText } from '../../shared/error-text';
 
 interface StoredFinishedQuickAgents {
   version: 1;
@@ -104,7 +105,7 @@ let lastWrite: Promise<void> = Promise.resolve();
 function save(next: StoredFinishedQuickAgents): void {
   lastWrite = store.save(next).catch((err) => {
     appLog('core:finished-quick-agents', 'error', 'Failed to save finished quick agents', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
+      meta: { error: errorText(err) },
     });
   });
 }

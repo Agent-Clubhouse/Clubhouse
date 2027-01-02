@@ -1,5 +1,6 @@
 /** Why a change to an agent's record failed, in a form the window can explain. */
 import { DURABLE_CONFIG_LOCK_CODES, type DurableConfigFailureStage, type DurableConfigUpdateFailure } from '../../shared/durable-config-result';
+import { errorText } from '../../shared/error-text';
 
 /** A durable-config update refused for one field's value (#5335). Keeps the plain Error name, so messages read as before. */
 export class DurableConfigValidationError extends Error {
@@ -9,7 +10,7 @@ export class DurableConfigValidationError extends Error {
 
 export function validatingField(field: string, check: () => void): void {
   try { check(); } catch (error) {
-    throw new DurableConfigValidationError(field, error instanceof Error ? error.message : String(error));
+    throw new DurableConfigValidationError(field, errorText(error));
   }
 }
 
@@ -28,7 +29,7 @@ export function noteFailureStage(error: unknown, stage: DurableConfigFailureStag
  * `unclassified`, never a guess.
  */
 export function durableConfigFailure(error: unknown): DurableConfigUpdateFailure {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = errorText(error);
   if (error instanceof DurableConfigValidationError) return { ok: false, kind: 'validation', field: error.field, message };
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
   if (typeof code === 'string' && /^E[A-Z0-9]+$/.test(code)) {

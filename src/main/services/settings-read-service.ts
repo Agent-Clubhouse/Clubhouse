@@ -54,6 +54,7 @@ import * as projectStore from './project-store';
 import { getAgentRuntime } from './agent-runtime';
 import { captureDisplayProvider } from './display-provider';
 import { captureReadOnlyConfigTargetWitness } from './read-only-config-target';
+import { errorText } from '../../shared/error-text';
 
 /** `uncertain`: the app's settings file couldn't be read, so nothing proves whether the value is saved. */
 export type SettingSource = 'agent' | 'project' | 'app' | 'default' | 'uncertain';
@@ -807,7 +808,7 @@ export async function readSettings(actor: SettingsActor, request: ReadSettingsRe
       row = await read() as Record<string, unknown>;
     } catch (err) {
       // telemetry-exempt: logged; one unreadable target must not hide the others
-      appLog('core:mcp', 'warn', 'Could not read a target\'s settings', { meta: { error: err instanceof Error ? err.message : String(err) } });
+      appLog('core:mcp', 'warn', 'Could not read a target\'s settings', { meta: { error: errorText(err) } });
       row = { error: 'unreadable' };
     }
     let length = JSON.stringify(row).length;

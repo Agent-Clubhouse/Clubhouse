@@ -1,4 +1,5 @@
 import { replaceFile } from '../util/atomic-file';
+import { errorText } from '../../shared/error-text';
 /**
  * Connections an orchestrator made with its connection tools (#2230): its own
  * and its helpers' agent-to-agent wires and group-project memberships.
@@ -121,7 +122,7 @@ async function loadStore(projectPath: string, strict = false): Promise<StoreStat
   } catch (err) {
     // telemetry-exempt: strict reads propagate; ordinary reads log quarantine
     if (strict) throw err;
-    await quarantine(file, err instanceof Error ? err.message : String(err));
+    await quarantine(file, errorText(err));
     return empty;
   }
   const record = data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : null;
@@ -470,7 +471,7 @@ export const orchestratorConnectionSource: PersistedBindingSource = {
       } catch (err) {
         // telemetry-exempt: logged; the project's connections are kept unverified until a read succeeds
         appLog('core:mcp', 'warn', 'Could not read orchestrator connections; keeping that project\'s connections as they are', {
-          meta: { projectPath: project.path, error: err instanceof Error ? err.message : String(err) },
+          meta: { projectPath: project.path, error: errorText(err) },
         });
         unverified.push(...(lastPairs.get(project.path) ?? []));
         continue;

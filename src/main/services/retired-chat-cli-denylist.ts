@@ -1,6 +1,7 @@
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { appLog } from './log-service';
+import { errorText } from '../../shared/error-text';
 
 /**
  * The remote chat CLI kill switch is gone (#3515, decision on #2827). Older
@@ -27,7 +28,7 @@ export async function removeSavedChatCliDenylist(userDataDir: string): Promise<s
   } catch (err) {
     // telemetry-exempt: best-effort startup cleanup, logged to the app log
     appLog('core:chat', 'warn', 'Could not look for the saved chat CLI denylist', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
+      meta: { error: errorText(err) },
     });
     return removed;
   }
@@ -42,7 +43,7 @@ export async function removeSavedChatCliDenylist(userDataDir: string): Promise<s
     } catch (err) {
       // telemetry-exempt: best-effort startup cleanup, logged to the app log
       appLog('core:chat', 'warn', 'Could not remove a saved chat CLI denylist file', {
-        meta: { name, error: err instanceof Error ? err.message : String(err) },
+        meta: { name, error: errorText(err) },
       });
     }
   }

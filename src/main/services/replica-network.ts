@@ -13,6 +13,7 @@ import type { ControlFeature } from '../../shared/annex-control-protocol';
 import { appLog } from './log-service';
 import { createPeerReconnectScheduler, type PeerReconnectScheduler } from './peer-reconnect-scheduler';
 import { isRecord } from '../../shared/records';
+import { errorText } from '../../shared/error-text';
 
 export interface ReplicaChange { source?: string; recordsChanged: boolean }
 type ReplicaPage<R> = { records: R[]; next?: string };
@@ -194,7 +195,7 @@ export function startReplicaNetwork<R>(spec: ReplicaSpec<R>, store: ReplicaStore
     } catch (error) { // telemetry-exempt: a failed sync is retried; no project paths or records are logged
       setSynced(machine, false);
       if (error === handledRefusal) return;
-      appLog('core:annex', 'warn', `${capital(spec.plural)} could not synchronize`, { meta: { machine, error: error instanceof Error ? error.message : String(error) } });
+      appLog('core:annex', 'warn', `${capital(spec.plural)} could not synchronize`, { meta: { machine, error: errorText(error) } });
       if (current() && !reconnect.hasRetry(machine)) reconnect.scheduleRetry(machine, 30_000);
     } finally {
       running.delete(machine);
@@ -226,7 +227,7 @@ export function startReplicaNetwork<R>(spec: ReplicaSpec<R>, store: ReplicaStore
   });
   for (const machine of options.members()) queue(machine);
   // Import saved state even when no other computer is connected yet.
-  void store.migrate().catch((error) => appLog('core:annex', 'warn', `${Noun} migration failed`, { meta: { error: error instanceof Error ? error.message : String(error) } }));
+  void store.migrate().catch((error) => appLog('core:annex', 'warn', `${Noun} migration failed`, { meta: { error: errorText(error) } }));
   return () => {
     stopped = true;
     reconnect.unsubscribe();

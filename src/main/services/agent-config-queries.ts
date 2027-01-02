@@ -24,6 +24,7 @@ import {
 } from './agent-config-store';
 
 import { readOnlyWorktreeFile } from './read-only-worktree-file';
+import { errorText } from '../../shared/error-text';
 
 export async function listDurable(projectPath: string): Promise<DurableAgentConfig[]> {
   await projectInitializations.get(projectPath)?.catch(() => {});
@@ -158,7 +159,7 @@ export async function getDurableConfig(projectPath: string, agentId: string, opt
     }
     return verified;
   } catch (err) {
-    const detail = err instanceof SyntaxError ? 'The saved agent file is not valid JSON.' : err instanceof Error ? err.message : String(err);
+    const detail = err instanceof SyntaxError ? 'The saved agent file is not valid JSON.' : errorText(err);
     throw new Error(`Cannot verify the saved execution policy. Open this agent’s Settings and choose Restore saved backup, or repair .clubhouse/agents.json before starting it. ${detail}`);
   }
 }

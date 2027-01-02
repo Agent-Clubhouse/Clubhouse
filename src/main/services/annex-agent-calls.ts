@@ -60,6 +60,7 @@ import type { DirectReceiverDelivery } from './annex-direct-call-receipts';
 import { forwardPreparedAgentCall } from './annex-agent-call-forward';
 import { receiveWakeAgentCall, sweepWakeCalls } from './annex-wake-calls';
 import { clearGroupCalls, receiveGroupAgentCall } from './annex-group-calls';
+import { errorText } from '../../shared/error-text';
 
 export { DirectCallReceiptStoreError, getDelivery, receiveDirectCallReceipt, reconcileDirectCall } from './annex-direct-call-receipts';
 export { forwardPreparedAgentCall } from './annex-agent-call-forward';
@@ -284,7 +285,7 @@ export function receiveAgentCall(senderMachine: string, raw: unknown, now = Date
           }
           catch (err) {
             tel.exception(Object.assign(new Error('annex_delivery_receiver_tool_failed'), { stack: undefined }), { origin: 'main', handled: true });
-            appLog('core:annex', 'error', 'A receiving agent tool failed after its durable claim', { meta: { callId: body.callId, error: err instanceof Error ? err.message : String(err) } });
+            appLog('core:annex', 'error', 'A receiving agent tool failed after its durable claim', { meta: { callId: body.callId, error: errorText(err) } });
             result = { ...textResult('The receiving tool failed after starting. Its side effect is unknown; this call will not be run again.', true), annexDelivery: { state: 'indeterminate', reason: 'tool_interrupted' } };
           }
         }

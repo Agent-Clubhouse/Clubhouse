@@ -12,6 +12,7 @@ import type { EventEmitter } from 'events';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
 import { annexStatusChanged } from './annex-status-signal';
+import { errorText } from '../../shared/error-text';
 
 export type MdnsRole = 'advertise' | 'discover';
 
@@ -61,7 +62,7 @@ export function markMdnsStopped(role: MdnsRole, now = Date.now()): void {
 export function stopMdnsPart(namespace: string, failed: string, stop: () => void): void {
   try { stop(); } catch (err) {
     // telemetry-exempt: a part that is already gone may throw; it is logged at debug and nothing else is needed.
-    appLog(namespace, 'debug', failed, { meta: { error: err instanceof Error ? err.message : String(err) } });
+    appLog(namespace, 'debug', failed, { meta: { error: errorText(err) } });
   }
 }
 

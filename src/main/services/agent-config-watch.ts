@@ -5,6 +5,7 @@ import { clubhouseDir } from './agent-worktree-plan';
 import { agentsConfigPath, agentsFileSignature, hashAgentsFile } from './agents-file';
 import { appLog } from './log-service';
 import { type BackstopWatch, watchWithBackstop } from './watch-with-backstop';
+import { errorText } from '../../shared/error-text';
 
 /**
  * A project's agents.json watcher. It stays open across its own events and
@@ -43,7 +44,7 @@ export function ensureConfigWatcher(projectPath: string): void {
     return;
   }
   const warnWatchFailed = (err: unknown): void => {
-    const error = err instanceof Error ? err.message : String(err);
+    const error = errorText(err);
     if (loggedWatchFailures.get(projectPath) === error) return;
     loggedWatchFailures.set(projectPath, error);
     appLog('core:agent-config', 'warn', 'Failed to watch agents.json for external changes', { meta: { projectPath, error } });

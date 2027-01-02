@@ -37,6 +37,7 @@ import { beginOperation, trackOperation } from './main-stall-monitor';
 import * as projectStore from './project-store';
 import { every, pendingCall } from './timing';
 import { fsWatch, watchWithBackstop, type BackstopWatch, type WatchFn } from './watch-with-backstop';
+import { errorText } from '../../shared/error-text';
 
 export const GIT_WATCH_DEBOUNCE_MS = 500;
 /**
@@ -926,7 +927,7 @@ async function collectPaths(): Promise<string[]> {
     } catch (err) {
       // telemetry-exempt: logged; the project root is still watched
       appLog('core:app-events', 'warn', 'The git watcher could not read a project\'s agents', {
-        meta: { projectPath: project.path, error: err instanceof Error ? err.message : String(err) },
+        meta: { projectPath: project.path, error: errorText(err) },
       });
     }
     for (const c of configs) {

@@ -2,6 +2,7 @@
 import type { AgentStatus, DurableAgentConfig } from '../../shared/types';
 import { safeMcpErrorLine } from './mcp-error-text';
 import { listenerSet } from '../util/listener-set';
+import { errorText } from '../../shared/error-text';
 
 interface Observation { status: AgentStatus; at: number; spawnedAt?: number; error?: string }
 const observations = new Map<string, Observation>();
@@ -18,7 +19,7 @@ export function noteAgentAwake(id: string): void {
   const started = previous?.status === 'waking' || previous?.status === 'spawning' ? previous.spawnedAt : undefined;
   note(id, { status: 'running', at: Date.now(), spawnedAt: started ?? Date.now() });
 }
-export function noteAgentWakeFailed(id: string, error: unknown): void { note(id, { status: 'error', at: Date.now(), error: safeMcpErrorLine(error instanceof Error ? error.message : String(error)) }); }
+export function noteAgentWakeFailed(id: string, error: unknown): void { note(id, { status: 'error', at: Date.now(), error: safeMcpErrorLine(errorText(error)) }); }
 export function agentDisplayState(agent: Pick<DurableAgentConfig, 'id' | 'creation'>, running: boolean): Observation {
   const observed = observations.get(agent.id);
   if (agent.creation?.state === 'creating') return { status: 'creating', at: observed?.at ?? 0 };

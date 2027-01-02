@@ -1,4 +1,5 @@
 import { resolvedMobileExecutionPolicy } from './mobile-policy-evidence';
+import { errorText } from '../../shared/error-text';
 /**
  * Durable agents from a phone (#2451, #2452): what the New agent page and the
  * Details → Settings card offer, and the agent.create / agent.update mobile
@@ -896,7 +897,7 @@ export async function updateMobileDispatcher(
       await setDispatcherModels({ role: 'chat', ...pick });
     } catch (err) {
       if (err instanceof MobileControlError) throw err;
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errorText(err);
       throw pick.contextWindow ? invalid('invalid_context_window', message) : invalid('invalid_model', message);
     }
   }

@@ -13,6 +13,7 @@ import type { FeedbackService } from './feedback-service';
 import { buildSha } from '../../build-info';
 import { recentBreadcrumbs } from '../breadcrumbs';
 import { notifyFramebriarConnectionChanged, setFramebriarTelemetrySource } from '../../telemetry/destinations/framebriar-source';
+import { errorText } from '../../../shared/error-text';
 
 let service: FeedbackService | null = null;
 let pending: Promise<FeedbackService> | null = null;
@@ -92,7 +93,7 @@ export function startFeedback(): void {
     (err) => {
       if (!quitting) {
         appLog('core:feedback', 'error', 'Failed to load feedback service', {
-          meta: { error: err instanceof Error ? err.message : String(err) },
+          meta: { error: errorText(err) },
         });
       }
     },

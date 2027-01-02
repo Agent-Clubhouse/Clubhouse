@@ -9,6 +9,7 @@ import * as annexSettings from './annex-settings';
 import { annexStatusChanged } from './annex-status-signal';
 import { appLog } from './log-service';
 import { pendingCall } from './timing';
+import { errorText } from '../../shared/error-text';
 
 export let pairingPort = 0;
 export function setPairingPort(port: number): void { pairingPort = port; }
@@ -79,7 +80,7 @@ export function advertise(fingerprint: string, published: () => void): void {
   } catch (err) {
     // telemetry-exempt: the failure is logged as an error and the status change is announced.
     appLog('core:annex', 'error', 'Failed to publish mDNS', {
-      meta: { error: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : undefined },
+      meta: { error: errorText(err), stack: err instanceof Error ? err.stack : undefined },
     });
     annexStatusChanged();
   }

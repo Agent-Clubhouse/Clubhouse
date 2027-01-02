@@ -1,6 +1,7 @@
 import { settleWithin } from './timing';
 import { isChatAgentBusy } from './agent-runtime/chat-busy';
 import type { QuotaCalibrationPlan } from '../../shared/helper-quota-pacing';
+import { errorText } from '../../shared/error-text';
 /**
  * What each CLI says about its plan limits (#2671, docs/helper-auto-routing.md).
  * Read-only: a token-free handshake and one question, never a prompt, and only
@@ -551,7 +552,7 @@ function hasQuotaLimitCode(value: unknown): boolean {
 /** What a failed start tells Auto about the provider. A task's own failure isn't a start's. */
 export function classifyStartFailure(err: unknown): StartFailureClass {
   const code = (err as { code?: unknown } | null)?.code;
-  const message = err instanceof Error ? err.message : String(err);
+  const message = errorText(err);
   if (code === 'auth_required' || code === 'account_issue' || isLoginRequiredError(message)) return 'auth';
   if (hasQuotaLimitCode(err) || QUOTA_LIMIT_MESSAGE.test(message)) return 'quota';
   return 'availability';

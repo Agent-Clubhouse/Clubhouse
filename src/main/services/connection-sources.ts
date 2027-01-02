@@ -1,5 +1,6 @@
 import { activeAgentLinks } from '../../shared/connection-grants';
 import { federationStatus } from './dispatcher-federation-policy';
+import { errorText } from '../../shared/error-text';
 /**
  * The sources behind an agent's connections, and removing one of them
  * (#2744). Sources are read from what each persisted source lists
@@ -192,7 +193,7 @@ export async function removeConnectionSource(
     await rebuildPersistedBindings();
   } catch (err) {
     if (isConnectionsAuthRevokedError(err)) throw err;
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    return { ok: false, error: errorText(err) };
   }
   appLog('core:mcp', 'info', 'Removed one source of a connection', { meta: { agentId, targetId, kind } });
   const after = await pairState(agentId, targetId);
@@ -210,7 +211,7 @@ export async function removeConnectionSource(
   if (kind === 'dispatcher_link') {
     await forgetDispatcherDirection(agentId, targetId).catch((err) => {
       // telemetry-exempt: logged; the link is removed either way, and its entry holds only what the Dispatcher set
-      appLog('core:mcp', 'warn', 'Could not drop the tools the Dispatcher set on a removed link', { meta: { agentId, targetId, error: err instanceof Error ? err.message : String(err) } });
+      appLog('core:mcp', 'warn', 'Could not drop the tools the Dispatcher set on a removed link', { meta: { agentId, targetId, error: errorText(err) } });
     });
   }
   return {

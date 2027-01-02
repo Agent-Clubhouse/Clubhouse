@@ -14,6 +14,7 @@ import { postNotice } from './one-time-notices';
 import { peekStoredSettingsSync } from './settings-store';
 import { getBootThemePack } from './plugin-manifest-registry';
 import { getSettings, getSettingsAfterPendingChanges, updateSettings } from './theme-service';
+import { errorText } from '../../shared/error-text';
 
 /** Set when this run found an old id saved: the window's cached palette may be for anything. */
 let foundReplacedTheme = false;
@@ -161,6 +162,6 @@ export async function migrateStoredTheme(): Promise<void> {
     });
   } catch (err) {
     // telemetry-exempt: logged; reads still give the replacement, and the next start tries again.
-    appLog('core:theme', 'warn', 'Could not save the replacement theme', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    appLog('core:theme', 'warn', 'Could not save the replacement theme', { meta: { error: errorText(err) } });
   }
 }

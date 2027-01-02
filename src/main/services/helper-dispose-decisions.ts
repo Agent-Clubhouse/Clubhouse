@@ -16,6 +16,7 @@ import { mayHaveLanded } from './agent-runtime/terminal-input-guard';
 import { takeDisposeRequest, findDisposeRequest } from './helper-dispose-requests';
 import { wouldLoseWork } from '../../shared/helper-work-summary';
 import type { HelperDisposeChecks, HelperDisposeDecision, HelperDisposeResult } from '../../shared/types';
+import { errorText } from '../../shared/error-text';
 
 /** Work disposing would lose. A check that couldn't run is handled on its own: force never overrides it. */
 export function workAtRisk(checks: HelperDisposeChecks): boolean {
@@ -144,7 +145,7 @@ export async function sleepDisposeRequest(projectPath: string, helperId: string,
     // telemetry-exempt: surfaced in returned { ok: false, message } and 'declined' decision is still delivered to the orchestrator
     // The person declined deletion even if stopping failed. Never restore a request another surface could delete.
     await deliverDisposeDecision(config, config.parentAgentId, 'declined');
-    return { ok: false, stopped, message: err instanceof Error ? err.message : String(err) };
+    return { ok: false, stopped, message: errorText(err) };
   }
   await deliverDisposeDecision(config, config.parentAgentId, 'declined');
   return { ok: true, stopped, message: 'Kept the helper and its files.' };
@@ -181,7 +182,7 @@ async function deliverDisposeDecision(config: { id: string; name: string }, pare
     return { ok: true, delivered: true, message: 'Reported' };
   } catch (err) {
     // telemetry-exempt: logged; the user's decision already stands
-    const message = err instanceof Error ? err.message : String(err);
+    const message = errorText(err);
     appLog('core:orchestration', 'warn', 'Dispose decision not delivered; keeping it for the orchestrator', { meta: { orchestratorId: parentId, error: message } });
     await keepDisposeDecision(config, parentId, text, mayHaveLanded(err));
     return { ok: true, delivered: false, message };

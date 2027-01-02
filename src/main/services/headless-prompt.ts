@@ -20,6 +20,7 @@ import { cleanSpawnEnv, getShellEnvironment } from '../util/shell';
 import type { StreamJsonEvent } from './jsonl-parser';
 import type { PermissionLevel } from '../../shared/chat/capabilities';
 import { providerDescriptor } from '../../shared/providers/descriptors';
+import { errorText } from '../../shared/error-text';
 
 export interface HeadlessPromptRequest {
   provider: string;
@@ -145,7 +146,7 @@ export async function runHeadlessPrompt(req: HeadlessPromptRequest, deps: Headle
     });
   } catch (err) {
     // telemetry-exempt: returned to the caller, which falls back and logs
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    return { ok: false, error: errorText(err) };
   }
   if (!command) return { ok: false, error: `${req.provider} gave no command for the prompt.` };
   const built = command;
@@ -157,7 +158,7 @@ export async function runHeadlessPrompt(req: HeadlessPromptRequest, deps: Headle
       proc = (deps.spawn ?? defaultSpawn)(built.binary, built.args, { cwd, env: cleanSpawnEnv({ ...getShellEnvironment(), ...built.env }), ...(built.processGroup && { processGroup: true }) });
     } catch (err) {
       // telemetry-exempt: returned to the caller, which falls back and logs
-      resolve({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      resolve({ ok: false, error: errorText(err) });
       return;
     }
     let out = '';

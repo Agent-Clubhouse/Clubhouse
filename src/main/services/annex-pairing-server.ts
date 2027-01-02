@@ -34,6 +34,7 @@ import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { readCappedBody } from './mobile-attachments';
 import { pendingCall } from './timing';
+import { errorText } from '../../shared/error-text';
 
 /** Check if a CORS origin is allowed (file:// or localhost). */
 function isAllowedCorsOrigin(origin: string): boolean {
@@ -309,7 +310,7 @@ export async function handleTlsPair(req: http.IncomingMessage, res: http.ServerR
     // telemetry-exempt: logged with appLog and answered with 400.
     recordPairServed(pairStartMs, 'invalid_request');
     if (isBodyTooLarge(err) && !res.headersSent) { refuseOversizedBody(req, res); return; }
-    appLog('core:annex', 'error', 'readBody failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    appLog('core:annex', 'error', 'readBody failed', { meta: { error: errorText(err) } });
     res.writeHead(400);
     res.end();
     return;

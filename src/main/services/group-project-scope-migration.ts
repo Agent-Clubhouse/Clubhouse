@@ -14,6 +14,7 @@ import {
   bindingsFromConnections, peekConnectionsChecked, type OrchestratorConnection, type ScopedAgent,
 } from './orchestrator-connections';
 import { isBindingRemovedByUser, type PersistedBinding } from './persisted-bindings';
+import { errorText } from '../../shared/error-text';
 
 export class GroupProjectScopeMigrationError extends Error {
   constructor(message: string, readonly cause?: unknown) {
@@ -27,7 +28,7 @@ async function checked<T>(label: string, read: () => Promise<T>): Promise<T> {
     return await read();
   } catch (error) {
     throw new GroupProjectScopeMigrationError(
-      `${label}: ${error instanceof Error ? error.message : String(error)}`, error,
+      `${label}: ${errorText(error)}`, error,
     );
   }
 }

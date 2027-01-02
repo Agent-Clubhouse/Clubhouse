@@ -12,6 +12,7 @@ import { appLog } from './log-service';
 import { logFailure } from './log-failure';
 import { agentRegistry } from './agent-registry';
 import { serialQueue } from '../util/serial-queue';
+import { errorText } from '../../shared/error-text';
 
 interface GuidanceEntry {
   key: string;
@@ -287,7 +288,7 @@ async function saveLocked(
       applicationError = 'Its sources or live ownership changed, or could not be checked.';
     } catch (error) {
       // telemetry-exempt: logged below and returned in the committed-but-not-applied notice
-      applicationError = error instanceof Error ? error.message : String(error);
+      applicationError = errorText(error);
       stillOwned = false;
     }
   }
