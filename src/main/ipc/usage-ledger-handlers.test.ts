@@ -6,6 +6,8 @@ import { registerUsageLedgerHandler } from './usage-ledger-handlers';
 const ledger = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   appEvents: new Map<string, Array<() => void>>(),
+  progressListeners: [] as Array<(progress: unknown) => void>,
+  broadcast: vi.fn(),
   read: vi.fn(async () => ({})), clear: vi.fn(), retention: vi.fn(),
   export: vi.fn(), backfill: vi.fn(), cancelBackfill: vi.fn(() => true),
   withUsageLedger: vi.fn(<T>(operation: () => Promise<T>) => operation()),
@@ -33,8 +35,13 @@ vi.mock('../services/usage-ledger-controls', () => ({
   exportUsageLedger: ledger.export,
   runManagedUsageBackfill: ledger.backfill,
   cancelUsageBackfill: ledger.cancelBackfill,
+  onUsageBackfillProgress: (cb: (progress: unknown) => void) => {
+    ledger.progressListeners.push(cb);
+    return () => {};
+  },
   withUsageLedger: <T>(operation: () => Promise<T>) => ledger.withUsageLedger(operation),
 }));
+vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: ledger.broadcast }));
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 
 const entry = 'file:///clubhouse-test/main-window.html';
@@ -82,6 +89,12 @@ it('cancels an active backfill immediately without queueing behind withUsageLedg
   ledger.cancelBackfill.mockClear();
   for (const listener of ledger.appEvents.get('before-quit') ?? []) listener();
   expect(ledger.cancelBackfill).toHaveBeenCalledTimes(1);
+
+  // Backfill progress forwards to all app windows on IPC.APP.USAGE_BACKFILL_PROGRESS.
+  ledger.broadcast.mockClear();
+  const sample = { running: true, phase: 'scanning', provider: 'claude-code', filesScanned: 3, bytesScanned: 1024, turnsImported: 5, skipped: 0 };
+  for (const listener of ledger.progressListeners) listener(sample);
+  expect(ledger.broadcast).toHaveBeenCalledWith(IPC.APP.USAGE_BACKFILL_PROGRESS, sample);
 });
 
 it('refuses foreign senders and unconfirmed or unsafe arguments before dispatch', () => {

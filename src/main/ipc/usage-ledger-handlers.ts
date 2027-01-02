@@ -2,20 +2,22 @@ import { app, BrowserWindow, dialog } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { isUsageLedgerCommand, type UsageLedgerCommand, type UsageLedgerReply } from '../../shared/usage-ledger';
 import {
-  cancelUsageBackfill, clearLocalUsageHistory, exportUsageLedger, readUsageDashboard,
-  runManagedUsageBackfill, updateUsageRetention, withUsageLedger,
+  cancelUsageBackfill, clearLocalUsageHistory, exportUsageLedger, onUsageBackfillProgress,
+  readUsageDashboard, runManagedUsageBackfill, updateUsageRetention, withUsageLedger,
 } from '../services/usage-ledger-controls';
 import { appLog } from '../services/log-service';
+import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { handleWithEvent } from './handle';
 import { objectArg } from './validation';
 
-let quitHookRegistered = false;
+let lifecycleHooksRegistered = false;
 
 /** This surface is registered only for Clubhouse's own app windows. */
 export function registerUsageLedgerHandler(): void {
-  if (!quitHookRegistered) {
-    quitHookRegistered = true;
+  if (!lifecycleHooksRegistered) {
+    lifecycleHooksRegistered = true;
     app?.on?.('before-quit', () => { cancelUsageBackfill(); });
+    onUsageBackfillProgress((progress) => broadcastToAllWindows(IPC.APP.USAGE_BACKFILL_PROGRESS, progress));
   }
   handleWithEvent(IPC.APP.USAGE_LEDGER, [objectArg<UsageLedgerCommand>({
     validate: (command) => { if (!isUsageLedgerCommand(command)) throw new Error('Invalid usage ledger request.'); },

@@ -3,11 +3,9 @@ import { tmpdir } from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
-import { IPC } from '../../shared/ipc-channels';
 import type { UsageBackfillProgress } from '../../shared/usage-ledger';
-import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { _resetUsageStoreForTesting, recordUsageTurn, startUsageStore } from './usage-attribution-store';
-import { cancelUsageBackfill, exportUsageLedger, isUsageBackfillRunning, runManagedUsageBackfill } from './usage-ledger-controls';
+import { cancelUsageBackfill, exportUsageLedger, isUsageBackfillRunning, onUsageBackfillProgress, runManagedUsageBackfill } from './usage-ledger-controls';
 
 const fixture = vi.hoisted(() => ({ root: '' }));
 vi.mock('os', async (original) => ({
@@ -15,7 +13,6 @@ vi.mock('os', async (original) => ({
   homedir: () => fixture.root,
 }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
 
 let destinationDir: string;
 
@@ -75,32 +72,31 @@ it('broadcasts throttled progress across providers and always resets running=fal
     }) + '\n');
   }
 
-  vi.mocked(broadcastToAllWindows).mockClear();
-  expect(cancelUsageBackfill()).toBe(false);
-  expect(isUsageBackfillRunning()).toBe(false);
+  const events: UsageBackfillProgress[] = [];
+  const off = onUsageBackfillProgress((progress) => events.push(progress));
+  try {
+    expect(cancelUsageBackfill()).toBe(false);
+    expect(isUsageBackfillRunning()).toBe(false);
 
-  const state = await runManagedUsageBackfill({ home: fixture.root, throttleMs: 60_000 });
-  expect(state.providers.find((row) => row.provider === 'claude-code')).toMatchObject({ status: 'complete', eligible: 15 });
-  expect(isUsageBackfillRunning()).toBe(false);
+    const state = await runManagedUsageBackfill({ home: fixture.root, throttleMs: 60_000 });
+    expect(state.providers.find((row) => row.provider === 'claude-code')).toMatchObject({ status: 'complete', eligible: 15 });
+    expect(isUsageBackfillRunning()).toBe(false);
 
-  const events = vi.mocked(broadcastToAllWindows).mock.calls
-    .filter(([channel]) => channel === IPC.APP.USAGE_BACKFILL_PROGRESS)
-    .map(([, payload]) => payload as UsageBackfillProgress);
-  expect(events[0]).toMatchObject({ running: true, phase: 'indexing' });
-  expect(events.some((event) => event.running && event.provider === 'claude-code')).toBe(true);
-  expect(events.at(-1)).toMatchObject({ running: false, filesScanned: 15, turnsImported: 15 });
-  // Throttling collapses rapid intra-provider updates: 1 indexing + 4 provider transitions + 1 final reset = 6.
-  expect(events.length).toBeLessThanOrEqual(7);
+    expect(events[0]).toMatchObject({ running: true, phase: 'indexing' });
+    expect(events.some((event) => event.running && event.provider === 'claude-code')).toBe(true);
+    expect(events.at(-1)).toMatchObject({ running: false, filesScanned: 15, turnsImported: 15 });
+    // Throttling collapses rapid intra-provider updates: 1 indexing + 4 provider transitions + 1 final reset = 6.
+    expect(events.length).toBeLessThanOrEqual(7);
 
-  // Also resets running=false if backfill throws (e.g. unreadable ledger day).
-  vi.mocked(broadcastToAllWindows).mockClear();
-  fs.mkdirSync(path.join(fixture.root, 'usage', 'usage-2026-12-30.jsonl'));
-  await expect(runManagedUsageBackfill({ home: fixture.root })).rejects.toThrow('Usage history contains unreadable days.');
-  expect(isUsageBackfillRunning()).toBe(false);
-  const errorEvents = vi.mocked(broadcastToAllWindows).mock.calls
-    .filter(([channel]) => channel === IPC.APP.USAGE_BACKFILL_PROGRESS)
-    .map(([, payload]) => payload as UsageBackfillProgress);
-  expect(errorEvents.at(-1)).toMatchObject({ running: false });
+    // Also resets running=false if backfill throws (e.g. unreadable ledger day).
+    events.length = 0;
+    fs.mkdirSync(path.join(fixture.root, 'usage', 'usage-2026-12-30.jsonl'));
+    await expect(runManagedUsageBackfill({ home: fixture.root })).rejects.toThrow('Usage history contains unreadable days.');
+    expect(isUsageBackfillRunning()).toBe(false);
+    expect(events.at(-1)).toMatchObject({ running: false });
+  } finally {
+    off();
+  }
 });
 
 it('cancels an active managed backfill immediately and emits cancelling followed by running=false', async () => {

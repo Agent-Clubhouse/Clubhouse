@@ -5,8 +5,7 @@ import { randomUUID } from 'crypto';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { renameWithRetry, syncRecoveryDirectory } from '../util/atomic-file';
-import { broadcastToAllWindows } from '../util/ipc-broadcast';
-import { IPC } from '../../shared/ipc-channels';
+import { listenerSet } from '../util/listener-set';
 import type {
   UsageBackfillProgress, UsageBackfillState, UsageExportFormat, UsageInsightsQuery, UsageLedgerReply, UsageLedgerTurn,
 } from '../../shared/usage-ledger';
@@ -26,6 +25,10 @@ interface ActiveBackfill {
 }
 
 let activeBackfill: ActiveBackfill | null = null;
+const progressListeners = listenerSet<[progress: UsageBackfillProgress]>();
+
+/** Subscribe to throttled usage backfill progress snapshots (including running=false resets). */
+export const onUsageBackfillProgress = progressListeners.on;
 
 /** Serializes retention, import, clear, export and dashboard reads with one another. */
 export function withUsageLedger<T>(operation: () => Promise<T>): Promise<T> {
@@ -57,9 +60,10 @@ export async function runManagedUsageBackfill(options: {
 } = {}): Promise<UsageBackfillState> {
   const controller = new AbortController();
   const throttleMs = options.throttleMs ?? BACKFILL_PROGRESS_THROTTLE_MS;
-  const sink = options.onProgress ?? ((progress: UsageBackfillProgress) => {
-    broadcastToAllWindows(IPC.APP.USAGE_BACKFILL_PROGRESS, progress);
-  });
+  const sink = (progress: UsageBackfillProgress) => {
+    options.onProgress?.(progress);
+    progressListeners.emit(progress);
+  };
   let lastEmitAt = 0;
   let lastProvider: UsageBackfillProgress['provider'];
   let lastPhase: UsageBackfillProgress['phase'] | undefined;
