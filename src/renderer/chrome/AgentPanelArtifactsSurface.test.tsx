@@ -1,3 +1,4 @@
+import { Profiler } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { AgentArtifactApi, AgentArtifactConfirmResult, AgentArtifactConsent, AgentArtifactDraft, AgentArtifactDraftWrite, AgentArtifactPin, AgentArtifactFrame, AgentArtifactMetadata } from '../../shared/agent-artifact-types';
@@ -1009,5 +1010,60 @@ describe('trusted artifact surface', () => {
       expect(screen.getByRole('alert')).toHaveTextContent('Copy any unsaved text and check folder access');
       expect(screen.getByRole('alert').textContent).not.toMatch(/reset|discard|delete|clear/i);
     });
+  });
+
+  it('skips re-renders when polled list, status, and pins are unchanged and pauses polling while hidden', async () => {
+    const pin: AgentArtifactPin = { id: 'pin-1', version: 2, anchor, detached: false, comment: 'Looks good', createdAt: 1 };
+    vi.mocked(api.list).mockImplementation(async () => [{ ...artifact, versions: [...artifact.versions] }]);
+    vi.mocked(api.status).mockImplementation(async () => ({ ...status }));
+    vi.mocked(api.pins).mockImplementation(async () => [{ ...pin, anchor: { ...anchor, rect: { ...anchor.rect } } }]);
+
+    let renders = 0;
+    render(
+      <Profiler id="artifact-surface" onRender={() => { renders += 1; }}>
+        <AgentPanelArtifactsSurface scope={scope} />
+      </Profiler>,
+    );
+    await settle();
+    await capture();
+    // Open the pins drawer so list, status, and pins pollers are all active.
+    fireEvent.click(screen.getByRole('button', { name: 'Pins / Comments' }));
+    await settle();
+    await capture();
+
+    renders = 0;
+    for (let s = 0; s < 10; s++) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    }
+    expect(renders).toBe(0);
+
+    // Pausing when document.hidden becomes true stops all three pollers.
+    const hiddenDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden');
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    try {
+      fireEvent(document, new Event('visibilitychange'));
+      await settle();
+      vi.mocked(api.list).mockClear();
+      vi.mocked(api.status).mockClear();
+      vi.mocked(api.pins).mockClear();
+
+      for (let s = 0; s < 6; s++) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      }
+      expect(api.list).not.toHaveBeenCalled();
+      expect(api.status).not.toHaveBeenCalled();
+      expect(api.pins).not.toHaveBeenCalled();
+
+      // Returning visible resumes polling immediately.
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+      fireEvent(document, new Event('visibilitychange'));
+      await settle();
+      expect(api.list).toHaveBeenCalledTimes(1);
+      expect(api.status).toHaveBeenCalledTimes(1);
+      expect(api.pins).toHaveBeenCalledTimes(1);
+    } finally {
+      if (hiddenDescriptor) Object.defineProperty(document, 'hidden', hiddenDescriptor);
+      else Reflect.deleteProperty(document, 'hidden');
+    }
   });
 });

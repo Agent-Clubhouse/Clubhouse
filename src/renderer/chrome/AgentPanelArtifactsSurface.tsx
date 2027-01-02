@@ -22,6 +22,65 @@ const DRAFT_CLOSE_WAIT_MS = 5000;
 const settledDraft = 'draft-settled';
 const failedAction = 'This action could not complete. Review again; the artifact may have changed or its agent may be unavailable.';
 
+function sameStringList(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function sameArtifacts(a: readonly AgentArtifactMetadata[], b: readonly AgentArtifactMetadata[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i], y = b[i];
+    if (x === y) continue;
+    if (x.hostId !== y.hostId || x.pairingIncarnation !== y.pairingIncarnation || x.projectId !== y.projectId
+      || x.agentId !== y.agentId || x.artifactId !== y.artifactId || x.title !== y.title
+      || x.latestVersion !== y.latestVersion || x.shared !== y.shared || x.ownerName !== y.ownerName
+      || x.projectName !== y.projectName || x.versions.length !== y.versions.length) return false;
+    for (let j = 0; j < x.versions.length; j++) if (x.versions[j] !== y.versions[j]) return false;
+    if (x.versionDetails !== y.versionDetails) {
+      if (!x.versionDetails || !y.versionDetails || x.versionDetails.length !== y.versionDetails.length) return false;
+      for (let j = 0; j < x.versionDetails.length; j++) {
+        const xd = x.versionDetails[j], yd = y.versionDetails[j];
+        if (xd.version !== yd.version || xd.createdAt !== yd.createdAt || xd.bytes !== yd.bytes) return false;
+      }
+    }
+  }
+  return true;
+}
+
+function sameStatus(a: AgentArtifactStatus | null, b: AgentArtifactStatus): boolean {
+  return !!a && a.dirty === b.dirty && a.hasRemoteUrls === b.hasRemoteUrls
+    && a.blockedRemoteRequests === b.blockedRemoteRequests && a.documentGeneration === b.documentGeneration;
+}
+
+function samePins(a: readonly AgentArtifactPin[], b: readonly AgentArtifactPin[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i], y = b[i];
+    if (x === y) continue;
+    if (x.id !== y.id || x.version !== y.version || x.detached !== y.detached || x.comment !== y.comment
+      || x.createdAt !== y.createdAt || x.authorName !== y.authorName
+      || x.anchor.selector !== y.anchor.selector || x.anchor.textQuote !== y.anchor.textQuote
+      || x.anchor.offset !== y.anchor.offset || x.anchor.rect.x !== y.anchor.rect.x
+      || x.anchor.rect.y !== y.anchor.rect.y || x.anchor.rect.width !== y.anchor.rect.width
+      || x.anchor.rect.height !== y.anchor.rect.height || !sameStringList(x.mentions, y.mentions)) return false;
+    if (x.replies !== y.replies) {
+      if (!x.replies || !y.replies || x.replies.length !== y.replies.length) return false;
+      for (let j = 0; j < x.replies.length; j++) {
+        const xr = x.replies[j], yr = y.replies[j];
+        if (xr.id !== yr.id || xr.authorKind !== yr.authorKind || xr.authorId !== yr.authorId
+          || xr.authorName !== yr.authorName || xr.body !== yr.body || xr.createdAt !== yr.createdAt
+          || !sameStringList(xr.mentions, yr.mentions)) return false;
+      }
+    }
+  }
+  return true;
+}
+
 /** Host chrome renders trusted native pixels; the artifact never enters the app DOM. */
 export function AgentPanelArtifactsSurface({ scope, active = true, overlay = false, canSplit = true }: { scope: AgentPanelScope; active?: boolean; overlay?: boolean; canSplit?: boolean }) {
   const api = window.clubhouse.agentArtifact;
@@ -47,6 +106,12 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
   const [draftKey, setDraftKey] = useState<string | null>(null);
   const [draftsFor, setDraftsFor] = useState<typeof opened>(null);
   const [pinsRead, setPinsRead] = useState(false);
+  const artifactsRef = useRef(artifacts); artifactsRef.current = artifacts;
+  const selectionRef = useRef(selection); selectionRef.current = selection;
+  const statusRef = useRef(status); statusRef.current = status;
+  const pinsRef = useRef(pins); pinsRef.current = pins;
+  const pinsReadRef = useRef(pinsRead); pinsReadRef.current = pinsRead;
+  const activePinIdRef = useRef(activePinId); activePinIdRef.current = activePinId;
   const pendingDraft = useRef<{ id: string; version: number; key: string } | null>(null);
   const placing = useRef<string | null>(null);
   const reviewed = useRef<{ key: string; draft: ReviewedArtifactDraft } | null>(null);
@@ -98,7 +163,10 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
         const rows = sortArtifactsByRecent((await (dispatcher ? api.list('dispatcher') : api.list())).filter(row => row.versions.length > 0
           && (row.agentId === scope.agentId && row.projectId === scope.projectId || dispatcher && row.shared)));
         if (cancelled) return;
-        setArtifacts(rows);
+        if (!sameArtifacts(artifactsRef.current, rows)) {
+          artifactsRef.current = rows;
+          setArtifacts(rows);
+        }
         // Reconcile pre-title persisted tabs without overwriting newer queued commands.
         const store = useAgentPanelStore.getState();
         const saved = store.panels[panelScopeKey(scope)]?.innerTabs;
@@ -113,24 +181,32 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
             store.update(scope, { innerTabs: { ...saved, artifacts: { ...existing, tabs: reconciled } } });
           }
         }
-        setSelection(previous => {
-          const wanted = rows.find(row => row.artifactId === (requested?.artifactId ?? requested?.id));
-          if (wanted) return { id: wanted.artifactId, version: wanted.versions.includes(requested?.version ?? 0) ? requested!.version! : previous?.id === wanted.artifactId ? previous.version : wanted.latestVersion };
-          if (previous && rows.some(row => row.artifactId === previous.id && row.versions.includes(previous.version))) return previous;
-          return rows[0] ? { id: rows[0].artifactId, version: rows[0].latestVersion } : null;
-        });
+        const previousSelection = selectionRef.current;
+        const wanted = rows.find(row => row.artifactId === (requested?.artifactId ?? requested?.id));
+        const nextSelection = wanted
+          ? { id: wanted.artifactId, version: wanted.versions.includes(requested?.version ?? 0) ? requested!.version! : previousSelection?.id === wanted.artifactId ? previousSelection.version : wanted.latestVersion }
+          : previousSelection && rows.some(row => row.artifactId === previousSelection.id && row.versions.includes(previousSelection.version))
+            ? previousSelection
+            : rows[0] ? { id: rows[0].artifactId, version: rows[0].latestVersion } : null;
+        if (nextSelection?.id !== previousSelection?.id || nextSelection?.version !== previousSelection?.version) {
+          selectionRef.current = nextSelection;
+          setSelection(nextSelection);
+        }
       } catch {
         // telemetry-exempt: no private artifact IDs or content in bounded UI errors.
         if (!cancelled) setError('Artifacts are unavailable.');
       } finally { pending = false; }
     };
+    const onVisibilityChange = () => { if (!document.hidden) void refresh(); };
     void refresh();
-    const timer: number = window.setInterval((): void => { void refresh(); }, 1500);
-    return () => { cancelled = true; window.clearInterval(timer); };
+    const timer: number = window.setInterval((): void => { if (!document.hidden) void refresh(); }, 1500);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => { cancelled = true; window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisibilityChange); };
   }, [api, active, scope.hostId, scope.projectId, scope.agentId, requested?.id, requested?.artifactId, requested?.version]);
 
   useEffect(() => {
     consentRequest.current += 1; setConsentPending(null);
+    statusRef.current = null; pinsRef.current = []; pinsReadRef.current = false; activePinIdRef.current = null;
     setMenu(null); setCommentMode(false); setBusy(false); setOpened(null); currentView.current = null; setStatus(null); setPins([]); setPreview(null); setObservation(null); setActivePinId(null); setNotice(''); setConsent(false); setError('');
     setDraftKey(null); setPinsRead(false); placing.current = null;
     if (!selection || scope.hostId !== 'local') return;
@@ -166,8 +242,11 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
   useEffect(() => {
     if (!view || !active || consentPending) return;
     let cancelled = false;
+    let pending = false;
     let timer: number | undefined;
     const refresh = async () => {
+      if (pending) return;
+      pending = true;
       try {
         const next = await api.status(view);
         if (cancelled) return;
@@ -177,15 +256,25 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
           setObservation(null);
           setPreview(null);
         }
-        setStatus(next);
-        timer = window.setTimeout(() => { void refresh(); }, 1000);
+        if (!sameStatus(statusRef.current, next)) {
+          statusRef.current = next;
+          setStatus(next);
+        }
+        if (!document.hidden) timer = window.setTimeout(() => { if (!document.hidden) void refresh(); }, 1000);
       } catch {
         // telemetry-exempt: guest retirement is reported without exposing private identifiers.
         if (!cancelled) unavailable();
-      }
+      } finally { pending = false; }
+    };
+    const onVisibilityChange = () => {
+      if (cancelled) return;
+      window.clearTimeout(timer);
+      timer = undefined;
+      if (!document.hidden) void refresh();
     };
     void refresh();
-    return () => { cancelled = true; window.clearTimeout(timer); };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => { cancelled = true; window.clearTimeout(timer); document.removeEventListener('visibilitychange', onVisibilityChange); };
   }, [api, view, active, consentPending, unavailable]);
 
   // Overlapping reads may settle out of order; an older one never replaces a newer one.
@@ -194,8 +283,18 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     const value = await api.pins(id);
     if (currentView.current !== id || request < appliedPins.current) return null;
     appliedPins.current = request;
-    setPins(value); setPinsRead(true);
-    setActivePinId(open => open && value.some(pin => pin.id === open) ? open : null);
+    if (!samePins(pinsRef.current, value)) {
+      pinsRef.current = value;
+      setPins(value);
+    }
+    if (!pinsReadRef.current) {
+      pinsReadRef.current = true;
+      setPinsRead(true);
+    }
+    if (activePinIdRef.current !== null && !value.some(pin => pin.id === activePinIdRef.current)) {
+      activePinIdRef.current = null;
+      setActivePinId(null);
+    }
     return value;
   }, [api]);
 
@@ -204,17 +303,27 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
   useEffect(() => {
     if (!view || !active || consentPending) return;
     let cancelled = false;
+    let pending = false;
     let timer: number | undefined;
     const refresh = async () => {
+      if (pending) return;
+      pending = true;
       try { await loadPins(view); }
       catch {
         // telemetry-exempt: bounded pin status, without logging untrusted selectors or comments.
         if (!cancelled && showPins) setError('Artifact comments are unavailable.');
-      }
-      if (!cancelled && (showPins || activePinId)) timer = window.setTimeout(() => { void refresh(); }, 2000);
+      } finally { pending = false; }
+      if (!cancelled && (showPins || activePinId) && !document.hidden) timer = window.setTimeout(() => { if (!document.hidden) void refresh(); }, 2000);
+    };
+    const onVisibilityChange = () => {
+      if (cancelled) return;
+      window.clearTimeout(timer);
+      timer = undefined;
+      if (!document.hidden && (showPins || activePinId)) void refresh();
     };
     void refresh();
-    return () => { cancelled = true; window.clearTimeout(timer); };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => { cancelled = true; window.clearTimeout(timer); document.removeEventListener('visibilitychange', onVisibilityChange); };
   }, [loadPins, view, active, showPins, activePinId, commentMode, consentPending]);
 
   // Read on opening the view, on returning to the panel and around the drafts list.
@@ -234,8 +343,10 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
   const unsettled = drafts.some(item => item.awaiting || item.uncertain);
   useEffect(() => {
     if (!opened || !store || !active || consentPending || !unsettled) return;
-    const timer = window.setInterval(() => { void store.load(opened.view); }, 2000);
-    return () => window.clearInterval(timer);
+    const onVisibilityChange = () => { if (!document.hidden) void store.load(opened.view); };
+    const timer = window.setInterval(() => { if (!document.hidden) void store.load(opened.view); }, 2000);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisibilityChange); };
   }, [opened, store, active, consentPending, unsettled]);
 
   const showDraft = useCallback((item: ArtifactDraftItem) => {
@@ -409,7 +520,9 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     };
   };
   const choose = (id: string, version: number) => {
-    setSelection({ id, version });
+    const next = { id, version };
+    selectionRef.current = next;
+    setSelection(next);
     const existing: SurfaceTabs = tabs ?? { tabs: [], activeTab: null };
     const nextTabs = existing.tabs.some(tab => tab.id === id)
       ? existing.tabs.map(tab => tab.id === id ? { ...tab, artifactId: id, version, pendingVersion: undefined, changed: false } : tab)

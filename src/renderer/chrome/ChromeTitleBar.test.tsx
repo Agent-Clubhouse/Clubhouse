@@ -1,10 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import React from 'react';
+import React, { Profiler } from 'react';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { ChromeTitleBar } from './ChromeTitleBar';
 import { useAgentPanelStore } from './agentPanelStore';
 import { useUIStore } from '../stores/uiStore';
 import { useProjectStore } from '../stores/projectStore';
+import { useRemoteProjectStore } from '../stores/remoteProjectStore';
 import { useAgentStore } from '../stores/agentStore';
 import { usePluginStore } from '../plugins/plugin-store';
 import { useChromeStore, SIDEBAR_DEFAULT } from './chromeStore';
@@ -179,6 +180,50 @@ describe('ChromeTitleBar', () => {
       window.dispatchEvent(new Event('resize'));
     });
     expect(screen.getByTestId('title-bar').textContent).toBe('Agents');
+  });
+
+  it('skips re-renders on window resizes that do not cross the short-breadcrumb threshold and on unrelated remote project updates', () => {
+    let renders = 0;
+    render(
+      <Profiler id="title-bar" onRender={() => { renders += 1; }}>
+        <ChromeTitleBar />
+      </Profiler>,
+    );
+    renders = 0;
+
+    for (const width of [1350, 1300, 1250, 1150, 1100]) {
+      act(() => {
+        window.innerWidth = width;
+        window.dispatchEvent(new Event('resize'));
+      });
+    }
+    expect(renders).toBe(0);
+
+    // Crossing below 1100px switches to the short breadcrumb; further resizes below 1100px do not re-render.
+    act(() => {
+      window.innerWidth = 1099;
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(renders).toBeGreaterThan(0);
+    expect(screen.getByTestId('title-bar').textContent).toBe('Agents');
+
+    renders = 0;
+    for (const width of [1050, 950, 800]) {
+      act(() => {
+        window.innerWidth = width;
+        window.dispatchEvent(new Event('resize'));
+      });
+    }
+    expect(renders).toBe(0);
+
+    // Remote satellite project updates do not re-render when a local project is active.
+    act(() => {
+      useRemoteProjectStore.setState({
+        satelliteProjects: { sat1: [{ id: 'remote-1', name: 'Remote', path: '/remote' } as never] },
+      });
+    });
+    expect(renders).toBe(0);
+    useRemoteProjectStore.setState({ satelliteProjects: {} });
   });
 
 });
