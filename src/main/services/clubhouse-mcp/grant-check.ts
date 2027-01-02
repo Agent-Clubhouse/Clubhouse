@@ -119,9 +119,10 @@ export function setHandoffParticipantCheck(check: (agentId: string) => boolean):
 export type ToolGroups = ToolGroup | readonly ToolGroup[];
 
 type PassiveDispatcherEvidence = { caller: GrantCaller; grants: Grant[] };
+export type CallerEvidence = { caller?: GrantCaller; grants: Grant[] };
 
 interface ToolGroupGate {
-  isEnabled: (agentId: string) => boolean;
+  isEnabled: (agentId: string, evidence?: CallerEvidence) => boolean;
   passiveDispatcher?: true | ((agentId: string, evidence: PassiveDispatcherEvidence) => boolean);
   refusal: string;
 }
@@ -186,7 +187,7 @@ const toolGroupGates: Record<ToolGroup, ToolGroupGate> = {
     refusal: 'Actions aren’t available to you: quick agents can’t own actions, and the Dispatcher can’t use them while it is turned off.',
   },
   handoffs: {
-    isEnabled: (agentId) => !isMcpCallerScribe(agentId) && hasHandoffAccess(agentId, callerGrants(agentId)),
+    isEnabled: (agentId, evidence) => !isMcpCallerScribe(agentId) && hasHandoffAccess(agentId, evidence?.grants ?? callerGrants(agentId)),
     passiveDispatcher: (agentId, { grants }) => hasHandoffAccess(agentId, grants),
     refusal: 'Handoffs require handoff.offer or handoff.accept permissions, or a retained handoff you participate in.',
   },
@@ -196,13 +197,13 @@ const toolGroupGates: Record<ToolGroup, ToolGroupGate> = {
     refusal: 'Group Project management in Dispatcher chat must be handed off to the controller.',
   },
   connectionReads: {
-    isEnabled: (agentId) => !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId) || isDispatcherChatAgent(agentId)) && hasConnectionRead(agentId),
+    isEnabled: (agentId, evidence) => !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId) || isDispatcherChatAgent(agentId)) && hasConnectionRead(agentId, evidence),
     passiveDispatcher: hasConnectionRead,
     refusal: 'Viewing connections needs connection.read or a connection.manage permission it follows.',
   },
   connections: {
-    isEnabled: (agentId) => !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId) || isDispatcherChatAgent(agentId))
-      && hasConnectionManageGrant(callerGrants(agentId)),
+    isEnabled: (agentId, evidence) => !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId) || isDispatcherChatAgent(agentId))
+      && hasConnectionManageGrant(evidence?.grants ?? callerGrants(agentId)),
     passiveDispatcher: (_agentId, { grants }) => hasConnectionManageGrant(grants),
     refusal: 'Connection management needs a connection.manage grant.',
   },
@@ -223,10 +224,10 @@ function groupList(group: ToolGroups): readonly ToolGroup[] {
 }
 
 /** Passive preflight supplies evidence for the validated Dispatcher before its runtime exists. */
-export function toolGroupAllows(agentId: string, group: ToolGroups | undefined, passiveDispatcher?: PassiveDispatcherEvidence): boolean {
+export function toolGroupAllows(agentId: string, group: ToolGroups | undefined, passiveDispatcher?: PassiveDispatcherEvidence, evidence?: CallerEvidence): boolean {
   return !group || groupList(group).some((name) => {
     const gate = toolGroupGates[name];
-    if (!passiveDispatcher) return gate.isEnabled(agentId);
+    if (!passiveDispatcher) return gate.isEnabled(agentId, evidence);
     const preflight = gate?.passiveDispatcher;
     return typeof preflight === 'function' ? preflight(agentId, passiveDispatcher) : preflight === true;
   });
@@ -709,22 +710,28 @@ export function checkToolGrant(agentId: string, grant: ToolGrant | undefined, ar
   return checkToolGrantWithEvidence(agentId, grant, args, undefined, wire, argTargets, listing, originalArgs);
 }
 
+function resolveEvidence(agentId: string, evidence?: CallerEvidence): { caller: GrantCaller; grants: Grant[] } {
+  if (!evidence) return { caller: callerOf(agentId), grants: callerGrants(agentId) };
+  return { caller: (evidence.caller ??= callerOf(agentId)), grants: evidence.grants };
+}
+
 /** Shared viewing rule with the same saved evidence as the baseline own-read exception. */
-export function connectionReadEvidence(agentId: string, evidence = { caller: callerOf(agentId), grants: callerGrants(agentId) }) {
+export function connectionReadEvidence(agentId: string, evidence?: CallerEvidence) {
+  const current = resolveEvidence(agentId, evidence);
   const saved = readAgentGrantChangesForDisplay(agentId);
-  return { ...evidence, saved: saved.state === 'ok' ? saved.value : getAgentGrantChanges(agentId), verified: saved.state === 'ok',
+  return { ...current, saved: saved.state === 'ok' ? saved.value : getAgentGrantChanges(agentId), verified: saved.state === 'ok',
     dispatcher: isDispatcherAgent(agentId), scribe: isMcpCallerScribe(agentId) };
 }
 
-export function hasConnectionRead(agentId: string, evidence?: { caller: GrantCaller; grants: Grant[] }): boolean {
+export function hasConnectionRead(agentId: string, evidence?: CallerEvidence): boolean {
   return canViewConnections(connectionReadEvidence(agentId, evidence));
 }
 
 /** The same evaluator with main-owned caller evidence, for passive admission before a runtime exists. */
-export function checkToolGrantWithEvidence(agentId: string, grant: ToolGrant | undefined, args: Record<string, unknown>, evidence: { caller: GrantCaller; grants: Grant[] } | undefined, wire?: GrantCheckWire, argTargets?: ArgTargets, listing = false, originalArgs?: Readonly<Record<string, unknown>>): GrantCheck {
+export function checkToolGrantWithEvidence(agentId: string, grant: ToolGrant | undefined, args: Record<string, unknown>, evidence: CallerEvidence | undefined, wire?: GrantCheckWire, argTargets?: ArgTargets, listing = false, originalArgs?: Readonly<Record<string, unknown>>): GrantCheck {
   const wireRefusal = listing ? checkChatBrowserTarget(agentId, wire) ?? checkDisabledWireToolGrant(wire) : checkWireToolGrant(agentId, wire);
   if (wireRefusal) return wireRefusal;
-  const currentEvidence = evidence ?? { caller: callerOf(agentId), grants: callerGrants(agentId) };
+  const currentEvidence = resolveEvidence(agentId, evidence);
   const check = checkDeclaredToolGrant(agentId, grant, args, currentEvidence, wire, argTargets, listing, originalArgs);
   // The list checks Wake it once the wire and grants leave the tool eligible.
   return listing && isListable(check) ? checkConnectionWakeGrant(agentId, wire) ?? check : check;
