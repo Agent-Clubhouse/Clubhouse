@@ -26,6 +26,8 @@ import * as annexTls from './annex-tls';
 import { onProjectStateChange } from './project-state-store';
 import { onFinishedQuickAgentsChange } from './finished-quick-agents-store';
 import type { CanvasMutation } from '../../shared/types';
+import { isValidCanvasMutation } from '../../shared/canvas-mutation-validation';
+import { isRecord } from '../../shared/records';
 import { mobileExecutionPolicies } from './mobile-execution-policy';
 import { phoneChatEvent } from './mobile-dispatcher';
 import { clearMobileSettingsCaches } from './mobile-settings-cache';
@@ -1125,11 +1127,23 @@ const controlMessages: Record<string, (ws: WebSocket, payload: Record<string, un
     // in-memory store stays in sync (this is the path that previously was
     // the *only* path, but it fails when the renderer's canvas store for
     // the target project isn't loaded).
-    const projectId = payload.projectId as string;
-    const canvasId = payload.canvasId as string;
-    const scope = (payload.scope as string) || 'project';
-    const mutation = payload.mutation as CanvasMutation;
-    if (!canvasId || !mutation) return;
+    const projectId = typeof payload.projectId === 'string' ? payload.projectId : '';
+    const canvasId = typeof payload.canvasId === 'string' ? payload.canvasId : '';
+    const scope = typeof payload.scope === 'string' && payload.scope ? payload.scope : 'project';
+    const rawMutation = payload.mutation;
+    if (!canvasId) return;
+    if (!isValidCanvasMutation(rawMutation)) {
+      const mutationType = isRecord(rawMutation) && typeof rawMutation.type === 'string' ? rawMutation.type : 'unknown';
+      appLog('core:annex', 'warn', 'Rejected invalid canvas mutation', {
+        meta: { projectId, canvasId, mutationType },
+      });
+      safeSend(ws, JSON.stringify({
+        type: 'canvas:mutation:error',
+        payload: { projectId, canvasId, mutationType, message: 'invalid_canvas_mutation' },
+      }));
+      return;
+    }
+    const mutation: CanvasMutation = rawMutation;
 
     // Server-side: read → apply → write → broadcast. The local renderer is synced only once the
     // mutation is accepted: committed here, or (nothing written here, e.g. an app canvas) still

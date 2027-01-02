@@ -205,6 +205,28 @@ describe('annex-server', () => {
         expect(canvas.views).toEqual([view('v1', updates), view('v2')]);
       });
     });
+
+    it.each([
+      ['unknown mutation type', { type: 'noop' }, 'noop'],
+      ['malformed position coordinates', { type: 'moveView', viewId: 'v1', position: { x: 'bad', y: 0 } }, 'moveView'],
+      ['non-object mutation payload', null, 'unknown'],
+    ])('refuses %s with canvas:mutation:error without writing storage or syncing the renderer', async (_label, mutation, expectedType) => {
+      canvasStorage();
+      const ws = await connectController();
+      try {
+        vi.mocked(pluginStorage.writeKey).mockClear();
+        mockBroadcastToAllWindows.mockClear();
+
+        ws.emit('message', JSON.stringify({ type: 'canvas:mutation', payload: { projectId: 'p', canvasId: 'c1', mutation } }));
+
+        await vi.waitFor(() => expect(framesOf(ws)).toContainEqual({
+          type: 'canvas:mutation:error',
+          payload: { projectId: 'p', canvasId: 'c1', mutationType: expectedType, message: 'invalid_canvas_mutation' },
+        }));
+        expect(pluginStorage.writeKey).not.toHaveBeenCalled();
+        expect(rendererSyncs()).toEqual([]);
+      } finally { annexServer._testing.wss!.clients.delete(ws as never); }
+    });
   });
 
   describe('deprecated group messaging compatibility endpoints', () => {
