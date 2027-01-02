@@ -841,4 +841,31 @@ describe('ProjectTree render isolation', () => {
     expect(screen.getByTestId(`agent-item-${remoteAgent.id}`)).toHaveAttribute('data-active', 'true');
     expect(screen.getByTestId('agent-item-a1')).toHaveAttribute('data-active', 'false');
   });
+
+  it('skips re-rendering sibling project groups when toggling a helper fold in another project', () => {
+    useChromeStore.setState({ collapsedProjectIds: [], collapsedAgentIds: [] });
+    const props: ProjectTreeProps = {
+      ...baseProps(),
+      projects: [project('a'), project('b'), project('c')],
+      agentsByProject: {
+        a: [agent('a1', 'a'), { ...agent('a-helper', 'a'), parentAgentId: 'a1' }],
+        b: [agent('b1', 'b'), { ...agent('b-helper', 'b'), parentAgentId: 'b1' }],
+        c: [agent('c1', 'c')],
+      },
+      activeProjectId: 'a',
+      activeAgentId: 'a1',
+    };
+    const rollupSpy = vi.spyOn(treeModel, 'projectRollup');
+    try {
+      render(<ProjectTree {...props} />);
+      expect(rollupSpy).toHaveBeenCalledTimes(3);
+
+      rollupSpy.mockClear();
+      act(() => { useChromeStore.getState().toggleAgentCollapsed('a1'); });
+      expect(rollupSpy).toHaveBeenCalledTimes(1);
+      expect(rollupSpy.mock.calls[0][0].map((a) => a.id)).toEqual(['a1', 'a-helper']);
+    } finally {
+      rollupSpy.mockRestore();
+    }
+  });
 });
