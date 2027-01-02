@@ -5,6 +5,7 @@ import { getShellEnvironment } from '../util/shell';
 import { resolveProcessLaunch } from '../util/process-launch';
 import { getAllowedCommands, refreshManifest } from '../services/plugin-manifest-registry';
 import { arrayArg, numberArg, objectArg, stringArg, withHostValidatedArgs } from './validation';
+import { errorText } from '../../shared/error-text';
 
 interface ProcessExecRequest {
   pluginId: string;
@@ -122,7 +123,7 @@ export function registerProcessHandlers(): void {
       launch = resolveProcessLaunch(command, args, env, cwd, { allowBatch: false });
     } catch (error) {
       // telemetry-exempt: a command that can't be launched is returned to the plugin as a failed run
-      return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: 1 };
+      return { stdout: '', stderr: errorText(error), exitCode: 1 };
     }
 
     trackSpawn(pluginId);

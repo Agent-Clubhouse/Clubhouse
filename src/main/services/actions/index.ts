@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'crypto';
 import type { HumanActionChange, RemoteActionView, RemoteActionsCatalog } from '../../../shared/remote-actions';
 import { AnnexActionsError } from '../annex-actions';
 import { getAllProviders } from '../../orchestrators/registry';
+import { errorText } from '../../../shared/error-text';
 /**
  * Actions service (#2918): the engine wired to the app. Runs in the main
  * process whenever the app is open, with or without a window or project.
@@ -94,7 +95,7 @@ async function refreshProjects(): Promise<void> {
     projects = await projectStore.list();
   } catch (err) {
     // telemetry-exempt: logged; the last list stays in use
-    appLog('core:actions', 'warn', 'Could not read projects', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    appLog('core:actions', 'warn', 'Could not read projects', { meta: { error: errorText(err) } });
   }
 }
 
@@ -317,7 +318,7 @@ async function deliverActionToDispatcher(req: DispatcherStepDelivery): Promise<{
       decision = await gate({ actionId: req.actionId, name: req.actionName });
     } catch (err) {
       // telemetry-exempt: logged here, since a hidden run's failure is never shown; the step fails
-      appLog('core:actions', 'warn', 'A Clubhouse action could not get ready', { meta: { action: req.actionName, error: err instanceof Error ? err.message : String(err) } });
+      appLog('core:actions', 'warn', 'A Clubhouse action could not get ready', { meta: { action: req.actionName, error: errorText(err) } });
       throw err;
     }
     if ('skip' in decision) return { delivered: false, skipped: true, text: decision.skip };
@@ -410,7 +411,7 @@ function createPresence(): ActionPresence {
           return idle;
         } catch (err) {
           // telemetry-exempt: logged; only explicit lock/suspend signals can qualify an absence
-          if (!idleFailed) appLog('core:actions', 'warn', 'Could not read system idle time for return actions', { meta: { error: err instanceof Error ? err.message : String(err) } });
+          if (!idleFailed) appLog('core:actions', 'warn', 'Could not read system idle time for return actions', { meta: { error: errorText(err) } });
           idleFailed = true;
           return null;
         }
@@ -577,7 +578,7 @@ async function startActionsNow(): Promise<void> {
   // Load group identities before any saved Action is scheduled. Unknown or
   // remotely hosted projects fail closed in the rights check.
   await groupProjectHost.list().catch((err: unknown) => {
-    appLog('core:actions', 'warn', 'Could not load group projects for Actions', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    appLog('core:actions', 'warn', 'Could not load group projects for Actions', { meta: { error: errorText(err) } });
   });
   engine = createEngine();
   presence = createPresence();

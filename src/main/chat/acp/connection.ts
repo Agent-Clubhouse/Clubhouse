@@ -11,6 +11,7 @@
 import { tel } from '../../telemetry/facade';
 import { RpcError } from '../../orchestrators/adapters/rpc-error';
 import { ACP_ERROR_CODES, ACP_PROTOCOL_METHODS } from './protocol';
+import { errorText } from '../../../shared/error-text';
 
 export type JsonRpcId = number | string;
 
@@ -160,7 +161,7 @@ export class AcpConnection {
     } catch (err) {
       tel.exception(Object.assign(new Error('acp_notification_write_failed'), { stack: undefined }), { origin: 'main', handled: true });
       // A notification has no answer to wait for; the transport reports its own end.
-      this.log('warn', 'ACP notification not written', { method, error: err instanceof Error ? err.message : String(err) });
+      this.log('warn', 'ACP notification not written', { method, error: errorText(err) });
     }
   }
 
@@ -235,7 +236,7 @@ export class AcpConnection {
         this.transport.send({ jsonrpc: '2.0', id, ...msg });
       } catch (err) {
         tel.exception(Object.assign(new Error('acp_answer_write_failed'), { stack: undefined }), { origin: 'main', handled: true });
-        this.log('warn', 'ACP answer not written', { error: err instanceof Error ? err.message : String(err) });
+        this.log('warn', 'ACP answer not written', { error: errorText(err) });
       }
     };
     controller.signal.addEventListener('abort', () => answer({
@@ -253,7 +254,7 @@ export class AcpConnection {
       (err: unknown) => answer({
         error: err instanceof RpcError
           ? { code: err.code, message: err.message.replace(/^RPC error -?\d+: /, ''), ...(err.data !== undefined && { data: err.data }) }
-          : { code: ACP_ERROR_CODES.internalError, message: err instanceof Error ? err.message : String(err) },
+          : { code: ACP_ERROR_CODES.internalError, message: errorText(err) },
       }),
     );
   }

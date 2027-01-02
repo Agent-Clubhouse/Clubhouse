@@ -50,6 +50,7 @@ import { isTelemetryExportTool } from '../../services/agent-runtime/telemetry-ex
 import { isRecord } from '../../../shared/records';
 import { QUOTA_NEAR_LIMIT_PERCENT } from '../../../shared/helper-routing';
 import { sameReset } from '../../../shared/quota-pace';
+import { errorText } from '../../../shared/error-text';
 
 const PROVIDER = 'claude-code';
 const DRIVER_ID = 'claude_agent_sdk';
@@ -668,7 +669,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
       if (!same) this.push({ type: 'session_info', data: { contextLimits: limits } }, true);
     } catch (err) {
       tel.exception(Object.assign(new Error('claude_context_limits_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
-      this.log?.('debug', '[claude-chat] Could not read the context limits', { error: err instanceof Error ? err.message : String(err) });
+      this.log?.('debug', '[claude-chat] Could not read the context limits', { error: errorText(err) });
     }
   }
 
@@ -703,7 +704,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
       tel.exception(Object.assign(new Error('claude_mcp_status_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
       // Unanswered: the next init reads again, still once per init.
       if (this.mcpStatusReadFor === key) this.mcpStatusReadFor = undefined;
-      this.log?.('debug', '[claude-chat] Could not read the MCP server status', { error: err instanceof Error ? err.message : String(err) });
+      this.log?.('debug', '[claude-chat] Could not read the MCP server status', { error: errorText(err) });
     }
   }
 
@@ -761,7 +762,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
       // telemetry-exempt: optional data; the rate_limit_event windows still arrive.
       // A CLI that doesn't answer get_usage isn't asked again after a few tries.
       if (++this.planUsageFailures >= 3) this.planUsageAvailable = false;
-      this.log?.('warn', '[claude-chat] Could not read plan usage', { error: err instanceof Error ? err.message : String(err) });
+      this.log?.('warn', '[claude-chat] Could not read plan usage', { error: errorText(err) });
     } finally {
 
       this.planUsageInFlight = false;
@@ -965,7 +966,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
       applied = await withTimeout(this.transport.appliedSettings(), APPLIED_SETTINGS_TIMEOUT_MS, () => new Error(`get_settings timed out after ${APPLIED_SETTINGS_TIMEOUT_MS}ms`));
     } catch (err) {
       tel.exception(Object.assign(new Error('claude_applied_settings_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
-      this.log?.('warn', '[claude-chat] Could not read the applied model and effort', { error: err instanceof Error ? err.message : String(err) });
+      this.log?.('warn', '[claude-chat] Could not read the applied model and effort', { error: errorText(err) });
       return false;
     }
     if (!applied.model && applied.effort === undefined) return false;
@@ -1619,7 +1620,7 @@ export class ClaudeChatDriver implements ChatDriver {
       // telemetry-exempt: the probe returns handshakeOk false and the error to its caller.
       return {
         handshakeOk: false, cliVersion, capabilities,
-        error: err instanceof Error ? err.message : String(err),
+        error: errorText(err),
         ...(err instanceof ClaudeStartupTimeoutError ? { errorCode: err.code } : {}),
       };
     } finally {

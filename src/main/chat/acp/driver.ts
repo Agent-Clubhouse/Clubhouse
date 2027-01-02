@@ -86,6 +86,7 @@ import {
 } from './protocol';
 import { stdioConnector } from './stdio';
 import { ACP_LEGACY_SET_MODEL, legacyModelChoices, readLegacyModels } from './legacy-models';
+import { errorText } from '../../../shared/error-text';
 
 /** What differs between ACP agents. Everything else is protocol. */
 export interface AcpLaunchSpec {
@@ -191,7 +192,7 @@ class AcpChatDriver implements ChatDriver {
       return {
         handshakeOk: false,
         capabilities: acpChatCapabilities(negotiate({ protocolVersion: 0 }), { configOptions: [], commands: false, usage: false }),
-        error: err instanceof Error ? err.message : String(err),
+        error: errorText(err),
         errorCode: probeErrorCode(err),
       };
     } finally {

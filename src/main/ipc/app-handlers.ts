@@ -65,6 +65,7 @@ import type { WelcomeTourState } from '../../shared/welcome-tour';
 import { loadVoiceSession } from '../services/voice-loaders';
 import { VOICE_DISPATCHER_FLAG } from '../../shared/voice';
 import { isGraduatedFlagOn } from '../../shared/graduated-flags';
+import { errorText } from '../../shared/error-text';
 
 const noticeSubscriptions = new WeakSet<Electron.WebContents>();
 
@@ -445,7 +446,7 @@ export function registerAppHandlers(): void {
       try {
         // Before the shutdown stops them: the Dispatchers awake now wake again after the relaunch (#5641).
         await captureAwakeDispatchersForRestart().catch((err) => {
-          appLog('core:shutdown', 'error', `Failed to record the awake Dispatchers: ${err instanceof Error ? err.message : String(err)}`);
+          appLog('core:shutdown', 'error', `Failed to record the awake Dispatchers: ${errorText(err)}`);
         });
         await runAppShutdown('restart');
         await flushBeforeExit();

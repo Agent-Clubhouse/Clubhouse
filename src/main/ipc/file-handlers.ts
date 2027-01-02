@@ -14,6 +14,7 @@ import { assertHumanWindow, handle, handleWithEvent } from './handle';
 import { tel } from '../telemetry/facade';
 import { classifyFsError, classifySearchError, editorBucket, flowClassifyingThrows } from '../telemetry/workspace';
 import { ATTR, countBucket } from '../../shared/telemetry/attributes';
+import { errorText } from '../../shared/error-text';
 
 type FileOp = Parameters<typeof ATTR.fileOp>[0];
 
@@ -35,7 +36,7 @@ async function explained<T>(logged: string, sentence: string, paths: Record<stri
   try {
     return await run();
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = errorText(err);
     const code = (err as NodeJS.ErrnoException).code ?? 'UNKNOWN';
     appLog('core:file', 'error', logged, { meta: { ...paths, code, error: message } });
     throw Object.assign(new Error(`${sentence}: ${code} - ${message}`), { code });

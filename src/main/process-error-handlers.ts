@@ -2,6 +2,7 @@ import { redactActiveRunText } from '../shared/log-redaction';
 import { isFailedCopilotWrite } from './chat/copilot/failed-writes';
 import { appLog } from './services/log-service';
 import { reportMainProcessError } from './telemetry/crash-handlers';
+import { errorText } from '../shared/error-text';
 
 /** Local catch-all diagnostics. Original errors still reach the existing reporter. */
 export function installProcessErrorHandlers(events: Pick<NodeJS.Process, 'on' | 'removeListener'> = process): () => void {
@@ -12,7 +13,7 @@ export function installProcessErrorHandlers(events: Pick<NodeJS.Process, 'on' | 
     reportMainProcessError(err, 'uncaught');
   };
   const rejected = (reason: unknown) => {
-    const msg = redactActiveRunText(reason instanceof Error ? reason.message : String(reason));
+    const msg = redactActiveRunText(errorText(reason));
     const stack = reason instanceof Error && reason.stack !== undefined ? redactActiveRunText(reason.stack) : undefined;
     // A failed Copilot message write whose caller already received the error (#2706).
     if (isFailedCopilotWrite(reason)) {

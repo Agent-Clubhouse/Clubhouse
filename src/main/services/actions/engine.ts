@@ -56,6 +56,7 @@ import { ReadRights } from './read-rights';
 import { RunRecord } from './run-record';
 import { evaluateQuotaTrigger } from './quota-trigger';
 import { SaveChecks } from './save-checks';
+import { errorText } from '../../../shared/error-text';
 
 export type * from './engine-ports';
 
@@ -656,7 +657,7 @@ export class ActionsEngine {
         return await this.deps.steps.dryRun?.(step, ctx) ?? { kind: step.kind, outcome: 'failed', detail: 'Preview is unavailable.' };
       } catch (err) {
         // telemetry-exempt: dry run reports the error without recording it
-        return { kind: step.kind, outcome: 'failed', detail: err instanceof Error ? err.message : String(err) };
+        return { kind: step.kind, outcome: 'failed', detail: errorText(err) };
       }
     }));
     return { actionId: action.id, enabled: action.enabled, trigger: { kind: trigger.kind, wouldFire, detail }, steps };
@@ -1499,7 +1500,7 @@ export class ActionsEngine {
       } catch (err) {
         // telemetry-exempt: recorded on the run and reported as a mechanical failure below
         threw = true;
-        result = { kind: step.kind, outcome: 'failed', detail: err instanceof Error ? err.message : String(err) };
+        result = { kind: step.kind, outcome: 'failed', detail: errorText(err) };
       }
       if (!receipt.finish(result, threw)) break;
     }
