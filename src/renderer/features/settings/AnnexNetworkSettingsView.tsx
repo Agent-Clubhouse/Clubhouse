@@ -67,8 +67,10 @@ export function AnnexNetworkSettingsView() {
   useEffect(() => {
     const told = !!window.clubhouse.annex?.onStatusChanged;
     if (told || !settings.enableServer || status.advertising) return;
-    const interval = setInterval(loadStatus, 2000);
-    return () => clearInterval(interval);
+    const onVisibilityChange = () => { if (!document.hidden) loadStatus(); };
+    const interval = setInterval(() => { if (!document.hidden) loadStatus(); }, 2000);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => { clearInterval(interval); document.removeEventListener('visibilitychange', onVisibilityChange); };
   }, [settings.enableServer, status.advertising, loadStatus]);
 
   useEffect(() => {

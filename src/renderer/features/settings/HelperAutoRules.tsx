@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
+import { useNow } from '../../hooks/useNow';
 import {
   DEFAULT_HELPER_AUTO_RULE_PRIORITY, HELPER_AUTO_RULE_PRIORITY_MAX, HELPER_AUTO_RULE_PRIORITY_MIN, HELPER_AUTO_RULE_PROVIDERS, activeHelperAutoRules, helperAutoRulePriority,
   helperAutoRuleStatus, isHelperAutoRuleChange, type HelperAutoRule, type HelperAutoRuleChange,
@@ -130,15 +131,9 @@ export function HelperAutoRules({ rules, editable, busy, serverTime, onSave }: {
   serverTime: string;
   onSave: (change: HelperAutoRuleChange) => Promise<boolean>;
 }) {
-  const [now, setNow] = useState(Date.parse(serverTime));
+  const offset = useMemo(() => Date.parse(serverTime) - Date.now(), [serverTime]);
+  const now = useNow(true, 1000) + offset;
   const [editing, setEditing] = useState<HelperAutoRule | 'new' | null>(null);
-
-  useEffect(() => {
-    const offset = Date.parse(serverTime) - Date.now();
-    setNow(Date.now() + offset);
-    const timer = setInterval(() => setNow(Date.now() + offset), 1000);
-    return () => clearInterval(timer);
-  }, [serverTime]);
 
   const order = activeHelperAutoRules(rules, now);
   const winner = order[0];

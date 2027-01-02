@@ -62,4 +62,20 @@ describe('call status words', () => {
     expect(at({ call: { ...IDLE_CALL, phase: 'live', mode: 'standby' } })).toBe('On hold');
     expect(at({ call: IDLE_CALL, screen: 'ended' })).toBe('Call ended');
   });
+
+  it('shares a single 1s interval across multiple mounted VoiceCallTimers', () => {
+    const intervalSpy = vi.spyOn(globalThis, 'setInterval');
+    try {
+      useVoiceCallStore.setState({ call: { ...IDLE_CALL, phase: 'live' }, connectedAt: T0 });
+      render(<><VoiceCallTimer /><VoiceCallTimer /></>);
+      expect(intervalSpy.mock.calls.filter((call) => call[1] === 1000)).toHaveLength(1);
+      act(() => { vi.advanceTimersByTime(5_000); });
+      const timers = screen.getAllByRole('timer');
+      expect(timers).toHaveLength(2);
+      expect(timers[0]).toHaveTextContent('00:05');
+      expect(timers[1]).toHaveTextContent('00:05');
+    } finally {
+      intervalSpy.mockRestore();
+    }
+  });
 });
