@@ -88,4 +88,27 @@ describe('useNow', () => {
 
     unmount();
   });
+
+  it('pauses ticks while document.hidden is true and catches up immediately on return', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-10-18T12:00:00Z'));
+    let renders = 0;
+    const { result, unmount } = renderHook(() => {
+      renders += 1;
+      return useNow(true, 1_000);
+    });
+    renders = 0;
+
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    for (let i = 0; i < 5; i++) {
+      act(() => { vi.advanceTimersByTime(1_000); });
+    }
+    expect(renders).toBe(0);
+
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(renders).toBe(1);
+    expect(result.current).toBe(Date.parse('2026-10-18T12:00:05Z'));
+    unmount();
+  });
 });

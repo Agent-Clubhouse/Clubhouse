@@ -186,8 +186,17 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
   const waitingId = remote?.status === 'waiting' ? remote.requestId : null;
   useEffect(() => {
     if (!waitingId || !remoteDraft.current) return;
-    const timer = setInterval(() => void sendRemote(waitingId), APPROVAL_POLL_MS);
-    return () => clearInterval(timer);
+    const timer = setInterval(() => {
+      if (!document.hidden) void sendRemote(waitingId);
+    }, APPROVAL_POLL_MS);
+    const onVisibilityChange = () => {
+      if (!document.hidden) void sendRemote(waitingId);
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      clearInterval(timer);
+    };
   }, [waitingId, sendRemote]);
 
   const submit = async (event: FormEvent) => {

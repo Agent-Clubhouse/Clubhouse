@@ -430,6 +430,30 @@ describe('PopoutCanvasView', () => {
     });
   });
 
+  it('pauses periodic reconciliation while document.hidden and catches up on visibilitychange', async () => {
+    vi.useFakeTimers();
+    const getCanvasState = vi.mocked(window.clubhouse.window.getCanvasState);
+    const { unmount } = render(<PopoutCanvasView canvasId="canvas-1" projectId="proj-1" />);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    getCanvasState.mockClear();
+
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    await act(async () => {
+      vi.advanceTimersByTime(15_000);
+      await Promise.resolve();
+    });
+    expect(getCanvasState).toHaveBeenCalledTimes(0);
+
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(getCanvasState).toHaveBeenCalledTimes(1);
+    unmount();
+    vi.useRealTimers();
+  });
+
   // Avoid unused-var warning on imported helper
   void fireEvent;
 });
