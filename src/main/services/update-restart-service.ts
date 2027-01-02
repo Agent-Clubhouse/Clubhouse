@@ -62,7 +62,7 @@ export function applyUpdateRestart(data: RestartData, validate?: () => void, bef
 
 export function resolveAgentForUpdate(agentId: string, action: UpdateAgentAction): Promise<UpdateAgentActionResult> {
   const startedAt = Date.now();
-  const before = getLiveAgentsForUpdate().find((agent) => agent.agentId === agentId);
+  const before = getLiveAgentsForUpdate({ includePendingWork: true }).find((agent) => agent.agentId === agentId);
   const runtime = getAgentRuntime(agentId);
   const meta = {
     agentId, action, runtime: before?.runtime ?? runtime?.kind ?? 'unknown',
@@ -76,7 +76,7 @@ export function resolveAgentForUpdate(agentId: string, action: UpdateAgentAction
   return new Promise((resolve) => {
     let completed = false;
     let settled = false;
-    const working = () => getLiveAgentsForUpdate().some((agent) => agent.agentId === agentId && agent.isWorking);
+    const working = () => getLiveAgentsForUpdate({ includePendingWork: true }).some((agent) => agent.agentId === agentId && agent.isWorking);
     const finish = (status: UpdateAgentActionResult['status']) => {
       if (settled) return;
       settled = true;
@@ -100,7 +100,8 @@ export function resolveAgentForUpdate(agentId: string, action: UpdateAgentAction
     };
     const check = () => {
       const stopped = runtime?.kind === 'pty' ? !runtime.isRunning()
-        : !runtime ? !headlessManager.isHeadless(agentId) && !ptyManager.isRunning(agentId) : true;
+        : runtime?.kind === 'chat' ? runtime.isRunning?.() !== true
+          : !headlessManager.isHeadless(agentId) && !ptyManager.isRunning(agentId);
       if (!settled && completed && (action === 'kill' ? stopped : !working())) finish('resolved');
     };
     const deadline = setTimeout(() => finish('timeout'), UPDATE_AGENT_ACTION_TIMEOUT_MS);
