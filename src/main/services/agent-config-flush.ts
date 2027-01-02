@@ -12,7 +12,7 @@ import { assertAgentMutationAuthority, currentCreationGit, ensureCreationDirecto
 import { clubhouseDir } from './agent-worktree-plan';
 import {
   AgentConfigBackupGuardError, agentsBackupPath, agentsConfigPath, agentsFileText, deduplicateAgents, hashAgentsFile, ImportedBackupGuardError,
-  isAgentRecord, mergeExternalAgents, readConfigFileIfPresent, readTextFile,
+  isAgentRecord, mergeExternalAgents, normalizeHelperFields, readConfigFileIfPresent, readTextFile,
 } from './agents-file';
 import { pathExists } from './fs-utils';
 import { logFailure } from './log-failure';
@@ -182,13 +182,20 @@ export async function flushEntry(
   }
 }
 
-/** A held repair left the file as it was: take its records as the load did, the first of each ID, under its new ID. */
+/** A held repair left the file as it was: take its records as the load did, deduplicated, remapped and normalized (#6823). */
 function asLoaded(rows: DurableAgentConfig[], held: CacheEntry['heldRepair']): DurableAgentConfig[] {
   if (!held) return rows;
-  return deduplicateAgents(rows).agents.map((row) => {
+  const mapped = deduplicateAgents(rows).agents.map((row) => {
     const id = held.renamed?.get(row.id);
-    return id ? { ...row, id } : row;
+    const parentAgentId = !row.parentProjectPath && row.parentAgentId ? held.renamed?.get(row.parentAgentId) : undefined;
+    return {
+      ...row,
+      ...(id && { id }),
+      ...(parentAgentId && { parentAgentId }),
+    };
   });
+  normalizeHelperFields(mapped);
+  return mapped;
 }
 
 function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEntry['pendingFlush']> {

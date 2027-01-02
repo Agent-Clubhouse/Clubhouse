@@ -126,11 +126,18 @@ export function reassignForeignAgentIds(
   // Helpers (#2224) follow their parent to its new ID. A helper whose parent
   // is in another project (#2511) is not linked to anything here.
   const newIdFor = new Map(reassigned.map(({ agent, oldId }) => [oldId, agent.id]));
+  const reassignedByAgent = new Map(reassigned.map((item) => [item.agent, item]));
   for (let i = 0; i < result.length; i++) {
     if (result[i].parentProjectPath) continue;
     const parentId = result[i].parentAgentId;
     const newParentId = parentId ? newIdFor.get(parentId) : undefined;
-    if (newParentId) result[i] = { ...result[i], parentAgentId: newParentId };
+    if (newParentId) {
+      const updated = { ...result[i], parentAgentId: newParentId };
+      // Keep reassigned[] pointing at the live result entry so icon copies mutate it (#6823).
+      const item = reassignedByAgent.get(result[i]);
+      if (item) item.agent = updated;
+      result[i] = updated;
+    }
   }
 
   appLog('core:agent-config', 'warn', `Reassigned ${reassigned.length} durable agent ID(s) already used by another project`, {

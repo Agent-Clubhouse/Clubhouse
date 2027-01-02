@@ -162,11 +162,12 @@ async function readAgentsFromDisk(projectPath: string, verified?: VerifiedRecord
   return { agents: deduped, uncertain };
 }
 
-/** Save the repairs a load held back, unless a later write already has. A dropped entry is repaired when next loaded. */
-function saveHeldRepair(projectPath: string, iconsCopied: boolean): void {
+/** Save the repairs a load held back, unless a later write already has or the cache entry was replaced (#6823). */
+function saveHeldRepair(projectPath: string, expectedEntry: CacheEntry, iconsCopied: boolean): void {
   const entry = configCache.get(projectPath);
   // A write made while icons were still being copied saved the repairs, but not the new icon names.
-  if (!entry || !(entry.heldRepair || iconsCopied)) return;
+  // Never flush a different reloaded cache entry (which could write an empty unfiled list to disk).
+  if (!entry || entry !== expectedEntry || !(entry.heldRepair || iconsCopied)) return;
   entry.revision++;
   entry.dirty = true;
   invalidateColdWrites(projectPath);
@@ -215,7 +216,7 @@ export async function readAgents(projectPath: string, verified?: VerifiedRecords
       const renamed = reassignment && new Map(reassignment.reassigned.map(({ agent, oldId }) => [oldId, agent.id]));
       entry.heldRepair = { skipBackup: held.skipBackup, ...(renamed && { renamed }) };
       const iconsCopied = !!reassignment && await copyIconsForReassignedAgents(reassignment.reassigned);
-      afterDeletes(() => saveHeldRepair(projectPath, iconsCopied));
+      afterDeletes(() => saveHeldRepair(projectPath, entry, iconsCopied));
     } else if (reassignment) {
       // Mark dirty before awaiting so the agents.json watcher cannot drop the
       // reassignment from the cache before it is persisted.
@@ -223,10 +224,14 @@ export async function readAgents(projectPath: string, verified?: VerifiedRecords
       entry.dirty = true;
       invalidateColdWrites(projectPath);
       scheduleFlush(projectPath, entry);
-      if (await copyIconsForReassignedAgents(reassignment.reassigned)) {
-        entry.revision++;
-        entry.dirty = true;
-        scheduleFlush(projectPath, entry);
+      if (await copyIconsForReassignedAgents(reassignment.reassigned) && configCache.get(projectPath) === entry) {
+        if (isDeleteRunning()) {
+          afterDeletes(() => saveHeldRepair(projectPath, entry, true));
+        } else {
+          entry.revision++;
+          entry.dirty = true;
+          scheduleFlush(projectPath, entry);
+        }
       }
     }
   }
