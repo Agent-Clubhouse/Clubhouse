@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Agent } from '../../../shared/types';
 import { useChromeStore } from '../chromeStore';
 import { holdOrder } from './treeModel';
+import { stabilizeAgentsByProject } from './useSidebarOrder';
 
 /**
  * Keeps a Recent order still while someone is using a list (#2116): the
@@ -19,16 +20,23 @@ export function useHeldOrder<P extends { id: string }>(givenProjects: P[], given
   const held = useRef<{ projects: string[]; agents: Record<string, string[]> }>({ projects: [], agents: {} });
   const holdProjects = inUse && projectSort === 'recent';
   const holdAgents = inUse && agentSort === 'recent';
-  const projects = useMemo(
-    () => (holdProjects ? holdOrder(givenProjects, held.current.projects) : givenProjects),
-    [holdProjects, givenProjects],
-  );
-  const agentsByProject = useMemo(
-    () => (holdAgents
+  const prevHeldProjects = useRef<P[]>([]);
+  const projects = useMemo(() => {
+    const next = holdProjects ? holdOrder(givenProjects, held.current.projects) : givenProjects;
+    if (next.length !== prevHeldProjects.current.length || !next.every((p, i) => p === prevHeldProjects.current[i])) {
+      prevHeldProjects.current = next;
+    }
+    return prevHeldProjects.current;
+  }, [holdProjects, givenProjects]);
+  const prevHeldAgents = useRef<Record<string, Agent[]>>({});
+  const agentsByProject = useMemo(() => {
+    const next = holdAgents
       ? Object.fromEntries(Object.entries(givenAgents).map(([id, list]) => [id, holdOrder(list, held.current.agents[id] ?? [])]))
-      : givenAgents),
-    [holdAgents, givenAgents],
-  );
+      : givenAgents;
+    const stable = stabilizeAgentsByProject(prevHeldAgents.current, next);
+    prevHeldAgents.current = stable;
+    return stable;
+  }, [holdAgents, givenAgents]);
   useEffect(() => {
     if (!holdProjects) held.current.projects = givenProjects.map((p) => p.id);
     if (!holdAgents) {
