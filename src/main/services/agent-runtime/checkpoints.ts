@@ -38,6 +38,7 @@ import { randomUUID } from 'crypto';
 import type { ChangeStatus, ChangedFile, RevertResult } from '../../../shared/chat-checkpoints';
 import { errorText } from '../../../shared/error-text';
 import { keyedSerialQueue } from '../../util/serial-queue';
+import { logFailure } from '../log-failure';
 import { projectGitEnv } from '../project-git-env';
 import { cleanInheritedEnv, cleanSpawnEnv } from '../../util/shell';
 import {
@@ -358,8 +359,11 @@ async function seedIndex(root: string, indexFile: string, rereadAll: boolean): P
     // entry makes git re-hash them all.
     await fsp.utimes(indexFile, st.atime, rereadAll ? LONG_AGO : st.mtime);
     return;
-  } catch {
+  } catch (err) {
     // telemetry-exempt: no index yet (or an unusable one); fall back to HEAD
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      logFailure('core:checkpoints', 'Could not copy repository index; falling back to HEAD', err);
+    }
   }
   await seedFromHead(root, indexFile);
 }
@@ -690,8 +694,12 @@ async function removePath(root: string, filePath: string, beforeEffect: () => Pr
     (await beforeEffect())();
     try {
       await fsp.rmdir(path.join(root, dir));
-    } catch {
+    } catch (err) {
       // telemetry-exempt: directory not empty (or gone) ends the upward prune; expected stop condition
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTEMPTY' && code !== 'EEXIST') {
+        logFailure('core:checkpoints', 'Could not prune empty directory', err);
+      }
       break;
     }
     dir = path.dirname(dir);

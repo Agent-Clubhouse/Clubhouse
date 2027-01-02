@@ -12,6 +12,7 @@ import { replaceFile } from '../../util/atomic-file';
 import type { DurableAgentConfig } from '../../../shared/types';
 import type { OrchestratorProvider } from '../../orchestrators/types';
 import { managedStateDir } from './state-store';
+import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 
 /** Set at the switch, cleared by the first managed start. */
@@ -73,8 +74,12 @@ export async function discardBackup(agentId: string, name: string | null): Promi
 async function removeIfEmpty(dir: string): Promise<void> {
   try {
     if ((await fsp.readdir(dir)).length === 0) await fsp.rmdir(dir);
-  } catch {
+  } catch (err) {
     // telemetry-exempt: no folder, or something else in it
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== 'ENOENT' && code !== 'ENOTEMPTY' && code !== 'EEXIST') {
+      logFailure('core:managed', 'Failed to remove empty before-managed directory', err);
+    }
   }
 }
 
