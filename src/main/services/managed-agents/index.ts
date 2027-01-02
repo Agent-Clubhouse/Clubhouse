@@ -8,6 +8,7 @@ import { readSelectedDeliveryForDisplay } from './delivery-display-evidence';
 import { DisplayReadError } from '../display-read-error';
 import { agentDisplayInput, type DisplayReceipt, type DisplayValue } from '../display-settings';
 import { isDisposedAgent } from '../../../shared/agent-helpers';
+import { errorText } from '../../../shared/error-text';
 import { assetCatalogDir, createAssetCatalogStore } from '../asset-catalog/store';
 import * as agentConfig from '../agent-config';
 import * as projectStore from '../project-store';
@@ -103,7 +104,7 @@ export function managedAgents(): ManagedAgentsService {
           await removeManagedClaudeExcludes(agent.worktreePath);
         } catch (err) {
           // telemetry-exempt: the agent is already unmanaged; the entries only turn off parent CLAUDE.md files.
-          appLog('core:managed', 'warn', 'Could not remove the CLAUDE.md excludes Clubhouse added', { meta: { agentId: agent.id, error: err instanceof Error ? err.message : String(err) } });
+          appLog('core:managed', 'warn', 'Could not remove the CLAUDE.md excludes Clubhouse added', { meta: { agentId: agent.id, error: errorText(err) } });
         }
       },
     });
@@ -171,7 +172,7 @@ export async function deliverForSpawn(projectPath: string, agent: DurableAgentCo
     });
   } catch (err) {
     // The session still starts on whatever files are there; statusFor shows the bar with the reason.
-    failedDeliveries.set(agent.id, err instanceof Error ? err.message : String(err));
+    failedDeliveries.set(agent.id, errorText(err));
     broadcastToAllWindows(IPC.MANAGED.CHANGED);
     throw err;
   }

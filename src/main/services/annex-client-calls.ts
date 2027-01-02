@@ -1,8 +1,10 @@
 /** Every call this computer makes to a paired one, set up with the client's one way of sending a request. */
 import { randomBytes } from 'crypto';
 import { WebSocket } from 'ws';
+import { errorText } from '../../shared/error-text';
 import { HANDOFF_ARTIFACT_LIMITS, HANDOFF_ARTIFACT_ROUTES } from '../../shared/handoff-artifacts';
 import { OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
+import { isRecord } from '../../shared/records';
 import type { RemoteFileWatchUpdate } from '../../shared/remote-file-watch';
 import type { HandoffPolicyChange, HandoffPolicyIntent } from '../../shared/remote-handoff-policy';
 import type { RelationshipAction, RelationshipAdmission, RelationshipSelection } from '../../shared/remote-relationships';
@@ -92,7 +94,7 @@ function sendToSatelliteNow(fingerprint: string, message: Record<string, unknown
     return { sent: true };
   } catch (err) {
     // telemetry-exempt: logged as a warning and returned to the caller as a send_failed result.
-    const errorMsg = err instanceof Error ? err.message : String(err);
+    const errorMsg = errorText(err);
     appLog('core:annex-client', 'warn', 'sendToSatellite: send failed', {
       meta: { fingerprint, error: errorMsg },
     });
@@ -102,7 +104,7 @@ function sendToSatelliteNow(fingerprint: string, message: Record<string, unknown
 
 function isReverseClientFrame(message: Record<string, unknown>): message is Record<string, unknown> & Parameters<annexControl.ControlSubscription['send']>[0] {
   return typeof message.type === 'string'
-    && (message.payload === undefined || typeof message.payload === 'object' && message.payload !== null && !Array.isArray(message.payload))
+    && (message.payload === undefined || isRecord(message.payload))
     && (message.tc === undefined || typeof message.tc === 'string');
 }
 

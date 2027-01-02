@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as fsPromises from 'fs/promises';
 import * as path from 'path';
 import { createInterface } from 'readline';
+import { isRecord } from '../../shared/records';
 import { closingTranscriptByAgent, closingTranscripts, type HeadlessSession, runFinalizationStep, sessions } from './headless-session';
 import { StreamJsonEvent } from './jsonl-parser';
 import { appLog } from './log-service';
@@ -103,7 +104,7 @@ export function appendTranscriptEvent(
   event: StreamJsonEvent,
   logStream: fs.WriteStream,
 ): void {
-  if (typeof event === 'object' && event !== null && !Array.isArray(event) && typeof event._ts !== 'number') {
+  if (isRecord(event) && typeof event._ts !== 'number') {
     event._ts = Date.now();
   }
   const serialized = JSON.stringify(event);

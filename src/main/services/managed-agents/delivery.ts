@@ -12,6 +12,7 @@ import { assertRemoteManagementAuthority } from '../remote-management-authority'
  */
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { errorText } from '../../../shared/error-text';
 import { appLog } from '../log-service';
 import { type DurableAgentConfig } from '../../../shared/types';
 import type { OrchestratorProvider } from '../../orchestrators/types';
@@ -139,21 +140,21 @@ export async function deliverManagedSetup(params: {
       const { mergeAntigravityMcpServers } = await import('../../orchestrators/antigravity/mcp-config');
       await mergeAntigravityMcpServers(worktree, {}).catch((err: unknown) => {
         // telemetry-exempt: logged; this CLI's start goes ahead as it did before #3792.
-        appLog('core:managed', 'warn', 'Could not take Clubhouse\'s servers out of the Antigravity MCP file', { meta: { agentId: agent.id, error: err instanceof Error ? err.message : String(err) } });
+        appLog('core:managed', 'warn', 'Could not take Clubhouse\'s servers out of the Antigravity MCP file', { meta: { agentId: agent.id, error: errorText(err) } });
       });
     }
     // Another CLI that doesn't use AGENTS.md cleans up a stale untracked managed AGENTS.md (or strips any legacy Antigravity block from a tracked one). Codex replaces AGENTS.md whole.
     if (!providerDescriptor(provider.id)?.usesAgentsMdInstructions) {
       await removeAntigravityInstructionsBlock(worktree, (rel) => isTrackedFile(worktree, rel)).catch((err: unknown) => {
         // telemetry-exempt: logged; this CLI's start goes ahead as it did before #3792.
-        appLog('core:managed', 'warn', 'Could not clean up AGENTS.md from an earlier Antigravity start', { meta: { agentId: agent.id, error: err instanceof Error ? err.message : String(err) } });
+        appLog('core:managed', 'warn', 'Could not clean up AGENTS.md from an earlier Antigravity start', { meta: { agentId: agent.id, error: errorText(err) } });
       });
     }
   } catch (err) {
     if (!antigravity || isManagedStartRefused(err)) throw err;
     // Part of the setup may be on disk: the start doesn't go ahead on it.
     throw new ManagedStartRefused('antigravity_delivery_incomplete',
-      `The agent's setup couldn't be written in full (${err instanceof Error ? err.message : String(err)}), so it did not start. Wake it again.`, { cause: err });
+      `The agent's setup couldn't be written in full (${errorText(err)}), so it did not start. Wake it again.`, { cause: err });
   }
   const record = setupFingerprint(agent, resolved);
   const deliveredSkillFolders = new Set(resolved.skills.filter((sk) => !projectOwn.includes(sk.content.skillName)).map((sk) => sk.content.skillName));
