@@ -14,6 +14,7 @@ import { currentRequestTraceparent } from '../telemetry/facade';
 import { validatedTraceparent } from '../telemetry/trace-context';
 import { boundChatEvent, boundToolInput, OUTER_TOOL_INPUT_MAX_BYTES, PERMISSION_INPUT_MAX_BYTES, toolInputSizeBucket } from './annex-chat-bounds';
 import * as annexControl from './annex-control';
+import { CONTROL_SEND_BUFFER_MAX_BYTES } from './annex-control-limits';
 import * as eventReplay from './annex-event-replay';
 import { enforceFrameLimit, noteFrameSize, reportFrameOverLimit, type SnapshotForm } from './annex-frame-limits';
 import * as annexPeers from './annex-peers';
@@ -60,6 +61,10 @@ export const wsSnapshotCursor = new WeakMap<WebSocket, SnapshotCursor>();
 /** The last contiguous cursor handed to this socket, including its snapshot baseline. */
 export const wsDeliveredSeq = new WeakMap<WebSocket, number>();
 export const parkedSockets = new WeakMap<WebSocket, BackgroundLease>();
+/** Per-socket send-buffer cap for live `pty:data` broadcast frames (#4481). */
+export const PTY_SEND_BUFFER_MAX_BYTES = CONTROL_SEND_BUFFER_MAX_BYTES;
+/** Sockets paused from live `pty:data` broadcasts after crossing `PTY_SEND_BUFFER_MAX_BYTES` until drained and re-synced with a snapshot. */
+export const ptyBackpressuredSockets = new WeakSet<WebSocket>();
 
 export const agentKey = (projectId: string, agentId: string): string => JSON.stringify([projectId, agentId]);
 /** Every agent in a frame handed to a phone since the server started. Only these may be named as removed. */
@@ -164,6 +169,9 @@ function sendRendered(ws: WebSocket, render: () => RenderedPatch, seq?: number):
 export function sendWithCursor(ws: WebSocket, data: string, seq?: number, snapshotRevision?: number, done?: (err?: Error) => void): void {
   if (done) ws.send(data, done);
   else ws.send(data);
+  if (snapshotRevision !== undefined && (ws.bufferedAmount ?? 0) <= PTY_SEND_BUFFER_MAX_BYTES) {
+    ptyBackpressuredSockets.delete(ws);
+  }
   if (seq === undefined) return;
   const previous = wsDeliveredSeq.get(ws);
   if (snapshotRevision !== undefined) {
@@ -235,6 +243,7 @@ export function broadcastFrame(type: string, frame: string, form?: SnapshotForm,
   if (!wss?.clients.size) return 0;
   const data = enforceFrameLimit(frame, type);
   noteFrameSize(data, type);
+  const dataBytes = Buffer.byteLength(data);
   let sendFailures = 0;
   for (const client of wss.clients) {
     if (client.readyState === WebSocket.OPEN && (!form || snapshotFormOf(client) === form) && (!only || only(client))) {
@@ -250,6 +259,17 @@ export function broadcastFrame(type: string, frame: string, form?: SnapshotForm,
         if (audience && !current?.()) continue;
         if (held) holdFrame(held, data, current, seq);
         else {
+          if (type === 'pty:data') {
+            if (ptyBackpressuredSockets.has(client)) continue;
+            const queued = client.bufferedAmount ?? 0;
+            if (queued + dataBytes > PTY_SEND_BUFFER_MAX_BYTES) {
+              ptyBackpressuredSockets.add(client);
+              appLog('core:annex', 'warn', 'Paused pty:data frames for slow socket under send backpressure', {
+                meta: { bufferedAmount: queued, limitBytes: PTY_SEND_BUFFER_MAX_BYTES },
+              });
+              continue;
+            }
+          }
           sendWithCursor(client, data, seq, snapshotRevision);
           sent?.(client);
         }
@@ -261,7 +281,7 @@ export function broadcastFrame(type: string, frame: string, form?: SnapshotForm,
       }
     }
   }
-  recordBroadcast(type, Buffer.byteLength(data), sendFailures);
+  recordBroadcast(type, dataBytes, sendFailures);
   return sendFailures;
 }
 
