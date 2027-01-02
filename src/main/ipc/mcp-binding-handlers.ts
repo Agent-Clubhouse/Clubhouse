@@ -1,29 +1,19 @@
-import { readActionsForRemoteCaller } from '../services/annex-actions-read';
-import { createGrantAttentionNotifier } from '../services/grant-attention';
-import { networkEnabled } from '../services/annex-settings';
-import { startProjectLinksNetwork } from '../services/project-links-network';
-import { startLinkedProjectStateNetwork } from '../services/linked-project-state-network';
-import { startFederationControllerNetwork } from '../services/dispatcher-federation-network';
-import type { ReplicaNetworkOptions } from '../services/replica-network';
-import { startFederatedRequests } from '../services/dispatcher-federation-runtime';
-import { federationReceiver, readForController } from '../services/dispatcher-federation-receiver';
-import { GROUP_AGENT_CALL_ACTIVATED, nativeGroupCallReceiver } from '../services/annex-group-agent-calls';
-import { nativeWakeGrantReceiver } from '../services/annex-agent-wake-grants';
 /**
  * IPC handlers for MCP binding management.
  */
 
+import { BrowserWindow } from 'electron';
+import { IPC } from '../../shared/ipc-channels';
 import { isReservedPanelBrowserTargetId } from '../../shared/panel-browser';
 import { parseAgentAddress } from '../../shared/agent-address';
-import { federationBindingSource, learnFederationController, localFederationController, watchFederation } from '../services/dispatcher-federation';
-import { getDispatcherPresence, onDispatcherPresenceChanged, watchDispatcherPresence } from '../services/dispatcher-presence';
-import { watchPeerPages } from '../services/dispatcher/dispatcher-peer-pages';
+import { MCP_UNBIND_CANVAS_CLEANUP, type McpBindCause, type McpBindResult, type McpUnbindResult } from '../../shared/mcp-unbind';
+import type { ConnectionSourceKind } from '../../shared/connection-sources';
+import type { AddCardConnection } from '../../shared/remote-connections-parity';
+import type { SaveConnectionGuidance } from '../../shared/connection-guidance';
+import { createGrantAttentionNotifier } from '../services/grant-attention';
 import { federationDirection } from '../services/dispatcher-federation-policy';
 import { auditChanged } from '../services/settings-audit';
 import { watchSessionQuota } from '../services/provider-quota';
-import { BrowserWindow } from 'electron';
-import { IPC } from '../../shared/ipc-channels';
-import { watchMcpCallers } from '../services/orchestration-policy';
 import { bindingManager, bridgeServer } from '../services/clubhouse-mcp';
 import type { BindingTargetKind } from '../services/clubhouse-mcp';
 import { ensureMcpToolsRegistered, resetMcpToolsLoadedForTesting } from '../services/clubhouse-mcp/tools/loader';
@@ -36,82 +26,36 @@ import { agentRegistry } from '../services/agent-registry';
 import { appLog } from '../services/log-service';
 import { logFailure } from '../services/log-failure';
 import {
-  registerPersistedBindingSource,
-  rebuildPersistedBindings,
   markBindingRemovedByUser,
   clearBindingRemovedByUser,
   keepHeldBinding,
   listSoleOwnedPairs,
 } from '../services/persisted-bindings';
-import { canvasWireBindingSource } from '../services/canvas-wire-source';
-import { setManagedGroupProjects } from '../services/managed-group-projects';
-import { MCP_UNBIND_CANVAS_CLEANUP, type McpBindCause, type McpBindResult, type McpUnbindResult } from '../../shared/mcp-unbind';
-import { watchGroupProjectDelivery } from '../services/group-project-delivery';
-import { watchGroupProjectRoles } from '../services/group-project-roles';
-import {
-  beginAutoJoin, excludeMember, isMembershipManaged, managedGroupProjectIds, membershipBindingSource, watchGroupProjectMembership,
-} from '../services/group-project-membership';
-import { groupProjectHost } from '../services/group-project-host';
+import { excludeMember, isMembershipManaged } from '../services/group-project-membership';
 import { bindToGroupProject } from '../services/group-project-bind';
-import { helperWireBindingSource, watchHelperWires } from '../services/helper-wire-source';
-import { ORCHESTRATOR_CONNECTION_SOURCE_ID, orchestratorConnectionSource, watchOrchestratorConnections } from '../services/orchestrator-connections';
-import { dispatcherWireBindingSource, watchDispatcherWires } from '../services/dispatcher-wire-source';
-import { watchAgentCards } from '../services/dispatcher/dispatcher-agent-cards-watch';
-import { dispatcherConnectionSource, isRemovalUnsaved, listDispatcherLinksForUser, watchDispatcherConnections } from '../services/dispatcher-connections';
+import { ORCHESTRATOR_CONNECTION_SOURCE_ID } from '../services/orchestrator-connections';
+import { isRemovalUnsaved, listDispatcherLinksForUser } from '../services/dispatcher-connections';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { stringArg, objectArg, arrayArg, booleanArg } from './validation';
 import { handle, handleNoArgs, handleWithEvent, type Handle } from './handle';
 import { listConnectionSources, removeConnectionSource } from '../services/connection-sources';
-import type { ConnectionSourceKind } from '../../shared/connection-sources';
-import { migrateDispatcherLinkTools } from '../services/dispatcher-controls';
 import {
-  applyConnectionTools, connectAcrossMachines, makeTwoWay, migrateAutomaticConnectionTools, removeSourceAcrossMachines, setLocalWake, setToolsAcrossMachines, startConnectionGrants,
+  applyConnectionTools, connectAcrossMachines, makeTwoWay, removeSourceAcrossMachines, setLocalWake, setToolsAcrossMachines,
 } from '../services/connection-grants';
 import { listConnectionDirectionsForInspection, reenableRemoteConnection } from '../services/connection-grants-store';
 import { humanRoleWindow } from '../services/human-role-window';
-import { isNetworkComputer, startAgentCalls, syncLegacyFederationController } from '../services/annex-agent-calls';
-import { savedPairingIncarnation } from '../services/annex-pairing-incarnation';
-import { addCardConnection, listConnectionPickerTargets, startCardConnections } from '../services/connection-card';
-import type { AddCardConnection } from '../../shared/remote-connections-parity';
-import { startGroupProjectNetwork } from '../services/group-project-network';
-import { createPeerReconnectScheduler } from '../services/peer-reconnect-scheduler';
-import { groupProjectRemoteCreate } from '../services/group-project-remote-create';
-import * as annexEventBus from '../services/annex-event-bus';
-import { remoteGroupProjectGrantGate } from '../services/group-project-remote-grants';
-import { purgeGroupProjectViews } from '../services/group-project-delete-service';
-import { onMembershipChanged as onNetworkMembershipChanged, removedDevices } from '../services/annex-network-membership';
-import { injectPtyMessage } from '../services/group-project-lifecycle';
-import { authorizeQueuedAnnexCall, isConfigDispatcher, readConfigForRemoteCaller, readProjectsForRemoteCaller, reportAnnexDeliveryFailure } from '../services/annex-agent-call-host';
-import { nativeHeldMessageRecipient } from '../services/annex-held-recipient';
+import { addCardConnection, listConnectionPickerTargets } from '../services/connection-card';
 import * as annexPeers from '../services/annex-peers';
 import * as annexClient from '../services/annex-client';
-import * as annexControl from '../services/annex-control';
-import type { ControlFeature } from '../../shared/annex-control-protocol';
-import { ensureToolsLoaded, runAgentToolForRemoteCaller, setMcpToolsLoader } from '../services/clubhouse-mcp/tool-registry';
-import { mcpCallerKind } from '../services/clubhouse-mcp/mcp-call-gate';
-import * as projectStore from '../services/project-store';
+import { ensureToolsLoaded, setMcpToolsLoader } from '../services/clubhouse-mcp/tool-registry';
 import * as agentConfig from '../services/agent-config';
 import { getConnectionGuidance, getConnectionGuidanceCatalog, previewConnectionGuidance, saveConnectionGuidance, startConnectionGuidance } from '../services/connection-guidance';
-import type { SaveConnectionGuidance } from '../../shared/connection-guidance';
-import { dispatcherDisplayName, getDispatcherChatConfig, getDispatcherState, isDispatcherAgentId, isDispatcherChatAgentId, isDispatcherEnabled } from '../services/dispatcher/dispatcher-service';
+import { getDispatcherChatConfig, getDispatcherState } from '../services/dispatcher/dispatcher-service';
+import { startConnectionRuntime, type ConnectionRuntime } from '../services/connection-runtime';
 
 function federationEnd(id: string) {
   const parsed = parseAgentAddress(id);
   return { agentId: parsed.agentId, ...(parsed.machine && { machineId: parsed.machine }) };
-}
-
-/** An agent's name and project here, for another machine's view of a call or connection (#3064). */
-async function describeAgentHere(agentId: string): Promise<{ name: string; projectName?: string } | undefined> {
-  const dispatcher = getDispatcherState().config;
-  if (dispatcher?.id === agentId) return { name: dispatcher.name };
-  const chat = getDispatcherChatConfig();
-  if (chat?.id === agentId) return { name: chat.name };
-  if (mcpCallerKind(agentId) === 'quick' && agentRegistry.get(agentId)) return { name: agentId };
-  for (const project of await projectStore.peekProjects()) {
-    const agent = (await agentConfig.peekDurableConfigs(project.path)).find((a) => a.id === agentId);
-    if (agent) return { name: agent.name, projectName: project.displayName || project.name };
-  }
-  return undefined;
 }
 
 /**
@@ -444,10 +388,7 @@ export function ensureMcpBridgeStarted(): void {
   if (first) void restorePersistedBindings();
 }
 
-let persistedSourcesRegistered = false;
-/** What restorePersistedBindings started: talking to other computers, and everything else it watches. */
-const peerNetworks: Array<() => void> = [];
-const watches: Array<() => void> = [];
+let connectionRuntime: ConnectionRuntime | null = null;
 
 /**
  * Rebuild bindings from every persisted wire store (canvas wires, #1544,
@@ -462,190 +403,21 @@ const watches: Array<() => void> = [];
  */
 export function restorePersistedBindings(): Promise<void> {
   if (!handlersRegistered) return Promise.resolve();
-  if (!persistedSourcesRegistered) {
-    persistedSourcesRegistered = true;
-    // A group project whose members come from its record (#3357) isn't held by canvas wires.
-    setManagedGroupProjects(managedGroupProjectIds);
-    registerPersistedBindingSource(canvasWireBindingSource);
-    registerPersistedBindingSource(helperWireBindingSource);
-    watches.push(watchHelperWires(() => restorePersistedBindings()));
-    registerPersistedBindingSource(orchestratorConnectionSource);
-    watches.push(watchOrchestratorConnections(() => restorePersistedBindings()));
-    registerPersistedBindingSource(dispatcherWireBindingSource);
-    watches.push(watchDispatcherWires(() => restorePersistedBindings()));
-    // Cards are asked for on connect and on a setup change (#3041), once the agent has its wire.
-    watches.push(watchAgentCards());
-    // After the canvas source, so a pair the user also drew stays the user's.
-    registerPersistedBindingSource(dispatcherConnectionSource);
-    watches.push(watchDispatcherConnections(() => restorePersistedBindings()));
-    // Group project members (#3357): the membership record, not canvas wires.
-    registerPersistedBindingSource(membershipBindingSource);
-    watchGroupProjectMembership();
-    // Members hear about posts as notices (#3362).
-    watchGroupProjectDelivery();
-    // Lead and admin as grants; today's admins get them once (#3360).
-    watchGroupProjectRoles();
-    // Connection permissions (D129): the store sets each direction's tools, and the user's links are a source.
-    startConnectionGrants({
-      notify: (from, to, disabledTools) => broadcastToAllWindows(IPC.MCP_BINDING.CONNECTION_GRANTS_CHANGED, from, to, disabledTools),
-    });
-    watches.push(watchMcpCallers());
-    watches.push(startCardConnections());
-    // Agents across machines (#3064): calls to and from other machines' agents, and the connections between them.
-    registerPersistedBindingSource(federationBindingSource);
-    watches.push(watchFederation(() => {
-      void restorePersistedBindings();
-    }, (machine) => annexClient.canReachMachine(machine)));
-    let handoffsCancelled = false;
-    watches.push(() => { handoffsCancelled = true; });
-    void import(/* webpackChunkName: "handoff" */ '../services/handoff-host')
-      .then(({ startHandoffs }) => {
-        if (!handoffsCancelled) startHandoffs();
-      })
-      .catch((err) => {
-        logFailure('core:handoff', 'Failed to start handoffs', err, {}, 'error');
-      });
-    // Other computers' Dispatchers (#3349): one read-only snapshot, recomputed when its sources change.
-    watches.push(watchDispatcherPresence((machine) => annexClient.canReachMachine(machine), (machine) => annexClient.lastConfirmedConnectivity(machine)));
-    // And its memory pages for them, keyed by machine-qualified address.
-    watches.push(watchPeerPages({ remotes: () => getDispatcherPresence().remotes, enabled: isDispatcherEnabled, onChanged: onDispatcherPresenceChanged }));
-    const onConnected = (listener: (machine: string) => void) => annexClient.onMachineReachable(listener);
-    // Read from the open control connection each time (#5526); without one, callers ask over HTTP as before.
-    const peerAgreedFeature = (machine: string, feature: ControlFeature) => annexControl.peerAgreedFeature(machine, feature);
-    const reconnect = createPeerReconnectScheduler(onConnected);
-    peerNetworks.push(() => reconnect.stop());
-    peerNetworks.push(startAgentCalls({
-      reconnect,
-      ...(GROUP_AGENT_CALL_ACTIVATED && { groupReceiver: nativeGroupCallReceiver }),
-      wakeReceiver: nativeWakeGrantReceiver,
-      remoteDispatcher: federationReceiver,
-      federation: {
-        local: localFederationController, learn: learnFederationController,
-      },
-      transport: {
-        connected: (machine) => annexClient.canReachMachine(machine),
-        post: (machine, urlPath, body) => annexClient.postToMachine(machine, urlPath, body),
-        postDirectionReplica: (machine, urlPath, body) => annexClient.postToMachine(machine, urlPath, body, { maxResponseBytes: 1024 * 1024 }),
-        readProjectCatalog: (machine, query, options) => annexClient.requestAgentProjectCatalog(machine, query, options),
-        readActionsCatalog: (machine, query, options) => annexClient.requestAgentActionsCatalog(machine, query, options),
-        readDispatcher: (machine, query, options) => annexClient.requestDispatcherRead(machine, query, options),
-        supportsDurableDelivery: (machine) => annexClient.supportsDurableDelivery(machine),
-        supportsGroupCalls: (machine) => annexClient.supportsGroupAgentCalls(machine),
-        supportsWakeGrants: (machine) => annexClient.supportsAgentWakeGrants(machine),
-        supportsHeldMessages: (machine) => annexClient.supportsHeldAgentMessages(machine),
-        checkHeldMessage: (machine, query) => annexClient.requestHeldMessageCheck(machine, query),
-        readDeliveryReceipt: (machine, query) => annexClient.requestDirectCallReceipt(machine, query),
-        connectionGeneration: (machine) => annexClient.getSatellite(machine)?.connectionGeneration,
-        lastHeardAt: (machine) => annexClient.getSatellite(machine)?.snapshotAt,
-        machineName: (machine) => annexClient.machineAlias(machine),
-        onConnected,
-      },
-      runTool: runAgentToolForRemoteCaller,
-      configReader: { isDispatcher: isConfigDispatcher, read: readConfigForRemoteCaller },
-      projectReader: readProjectsForRemoteCaller,
-      actionsReader: readActionsForRemoteCaller,
-      dispatcherReader: readForController,
-      describeLocalAgent: describeAgentHere,
-      nameOfLocalSender: (id) => isDispatcherAgentId(id) ? dispatcherDisplayName()
-        : isDispatcherChatAgentId(id) ? dispatcherDisplayName() : undefined,
-      authorizeQueuedCall: authorizeQueuedAnnexCall,
-      heldRecipient: nativeHeldMessageRecipient,
-      onDeliveryFailure: reportAnnexDeliveryFailure,
-    }));
-    watches.push(startFederatedRequests());
-    const computerMembers = () => annexPeers.listPeers().map((p) => p.fingerprint.toLowerCase()).filter(isNetworkComputer);
-    const replicaOptions: ReplicaNetworkOptions = {
-      reconnect,
-      transport: {
-        connected: (machine) => annexClient.canReachMachine(machine),
-        post: (machine, urlPath, body) => annexClient.postToMachine(machine, urlPath, body, { maxResponseBytes: 1024 * 1024 }),
-        onConnected,
-        peerAgreedFeature,
-      },
-      isMember: (machine) => networkEnabled() && isNetworkComputer(machine),
-      members: () => networkEnabled() ? computerMembers() : [],
-      pairing: (machine) => { const peer = annexPeers.getPeer(machine); return peer && JSON.stringify([peer.tlsCertificateFingerprint, peer.pairingId]); },
-      onMembershipChanged: (listener) => onNetworkMembershipChanged(listener),
-    };
-    peerNetworks.push(startProjectLinksNetwork({ ...replicaOptions, removedComputers: () => removedDevices() }));
-    // Pin and Mark inactive of linked copies, on the same members and transport.
-    peerNetworks.push(startLinkedProjectStateNetwork(replicaOptions));
-    peerNetworks.push(startFederationControllerNetwork({
-      ...replicaOptions,
-      // Pausing direction sync still allows a paired desktop to exchange Dispatcher presence.
-      isMember: isNetworkComputer,
-      members: computerMembers,
-      pairing: (machine) => {
-        const peer = annexPeers.getPeer(machine);
-        return peer && JSON.stringify([peer.tlsCertificateFingerprint, peer.pairingId, savedPairingIncarnation(peer)]);
-      },
-      onLegacyPeer: syncLegacyFederationController,
-    }));
-    // Network group projects (#3363): copies of other computers' group projects, and writes to their hosts.
-    peerNetworks.push(startGroupProjectNetwork({
-      reconnect,
-      transport: {
-        connected: (machine) => annexClient.canReachMachine(machine),
-        post: (machine, urlPath, body, options) => annexClient.postToMachine(machine, urlPath, body, options),
-        onConnected,
-        peerAgreedFeature,
-        machineName: (machine) => annexClient.machineAlias(machine) || annexPeers.listPeers().find((p) => p.fingerprint.toLowerCase() === machine.toLowerCase())?.alias,
-      },
-      isMember: (machine) => isNetworkComputer(machine),
-      members: () => annexPeers.listPeers().map((p) => p.fingerprint.toLowerCase()).filter((fp) => isNetworkComputer(fp)),
-      onMembershipChanged: (listener) => onNetworkMembershipChanged(listener),
-      notifyAgent: (agentId, text) => injectPtyMessage(agentId, text),
-      purgeViews: (id) => purgeGroupProjectViews(id),
-    }));
-    // The host checks other computers' agents' writes against #3360's grants.
-    groupProjectHost.setRemoteWriteGate(remoteGroupProjectGrantGate);
-    // Creates other computers ask for wait for a person's approval here, on the Dispatcher's Needs you row (#3547).
-    groupProjectRemoteCreate.setHostDeps({
-      approvalPlace: () => {
-        const dispatcher = getDispatcherState();
-        if (!dispatcher.enabled || !dispatcher.agentId || !dispatcher.chatAgentId || !dispatcher.path) return null;
-        return { agentId: dispatcher.agentId, agentName: dispatcher.config?.name ?? dispatcherDisplayName(), projectPath: dispatcher.path };
-      },
-      afterCreate: async (project) => {
-        await beginAutoJoin(project.id);
-        annexEventBus.emitGroupProjectChanged('created', project);
-      },
-    });
+  if (!connectionRuntime) {
+    connectionRuntime = startConnectionRuntime();
   }
-  return rebuildPersistedBindings().then(async (): Promise<void> => {
-    // Once, after a rebuild has read every source: Dispatcher links from before #3215 get the new defaults.
-    await migrateDispatcherLinkTools().catch((err) => {
-      // telemetry-exempt: logged; it runs again after the next rebuild until it's done
-      logFailure('core:mcp', 'Could not give older Dispatcher links the new connection defaults', err);
-    });
-    // Bound members of project-scoped group projects become explicit, once, so scope only decides new joins (#3355).
-    await groupProjectHost.recordScopedWireMembers().catch((err) => {
-      // telemetry-exempt: logged; it runs again after the next rebuild until each group project is marked
-      logFailure('core:group-project', 'Could not record current group project members before scope checks', err);
-    });
-    // And connections from before the 2026-11-09 defaults keep the tools they now start with (#3214).
-    await migrateAutomaticConnectionTools(
-      [helperWireBindingSource.id, dispatcherWireBindingSource.id, orchestratorConnectionSource.id],
-      [canvasWireBindingSource.id],
-    ).catch((err) => {
-      // telemetry-exempt: logged; it runs again after the next rebuild until it's done
-      logFailure('core:mcp', 'Could not save the starting tools of older helper and Dispatcher links', err);
-    });
-  }, (err): void => {
-    logFailure('core:mcp', 'Persisted binding rebuild failed', err, {}, 'error');
-  });
+  return connectionRuntime.rebuild();
 }
 
 export function stopPeerNetworks(): void {
-  for (const stop of peerNetworks.splice(0)) stop();
+  connectionRuntime?.stopPeerNetworks();
 }
 
 /** For testing only: reset the registration guard so handlers can be re-registered. */
 export function _resetHandlersForTesting(): void {
   handlersRegistered = false;
-  persistedSourcesRegistered = false;
-  stopPeerNetworks();
-  for (const stop of watches.splice(0)) stop();
+  connectionRuntime?.stop();
+  connectionRuntime = null;
   bridgeState = 'idle';
   setMcpToolsLoader(null);
   resetMcpToolsLoadedForTesting();
