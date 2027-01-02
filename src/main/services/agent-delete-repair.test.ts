@@ -421,7 +421,7 @@ describe('settings repair while a delete is under way (#6823)', () => {
         await asked.promise;
         configWatchers.get(copy)!.watch.stop();
         fs.rmSync(agentsFile(copy));
-        dropCacheEntry(copy);
+        dropCacheEntry(copy, configCache.get(copy)!);
         expect(await readAgents(copy)).toEqual([]);
       } finally {
         copying.resolve();
@@ -446,7 +446,7 @@ describe('settings repair while a delete is under way (#6823)', () => {
     const checking = deferredVoid();
     const deleting = withDeleteReview(
       async () => { checking.resolve(); await gate.promise; throw new Error('refused'); },
-      runDelete,
+      () => runDelete(),
     );
     const settled = rejects
       ? expect(deleting).rejects.toThrow('refused')
