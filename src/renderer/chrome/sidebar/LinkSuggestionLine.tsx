@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { useLinkSuggestions } from './projectLinks';
 import { useNetworkSidebarStore } from './networkSidebarStore';
 
@@ -6,7 +7,7 @@ import { useNetworkSidebarStore } from './networkSidebarStore';
  * the same project on another machine, by their shared git remote. One at a
  * time; Link groups them in the sidebar, Keep separate hides the suggestion.
  */
-export function LinkSuggestionLine() {
+export const LinkSuggestionLine = memo(function LinkSuggestionLine() {
   const suggestions = useLinkSuggestions();
   const link = useNetworkSidebarStore((s) => s.link);
   const keepSeparate = useNetworkSidebarStore((s) => s.keepSeparate);
@@ -41,4 +42,4 @@ export function LinkSuggestionLine() {
       <p className="text-ctp-overlay1 pt-1">You can change this later in project settings under Linked projects.</p>
     </div></>
   );
-}
+});

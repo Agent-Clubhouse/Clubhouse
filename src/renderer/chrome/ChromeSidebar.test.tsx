@@ -28,6 +28,10 @@ import {
   useChromeStore, SIDEBAR_DEFAULT, SIDEBAR_MIN, SIDEBAR_MAX, APP_ROW_LABELS_MIN_INNER, APP_ROW_LABELS_MIN_SIDEBAR, APP_ROW_SIDEBAR_INSET, APP_ROW_ICON_BUTTON_PX,
   appRowShowsLabels, syncProjectScopeWithActiveAgent,
 } from './chromeStore';
+import * as chromeStoreMod from './chromeStore';
+import * as pluginTabSurfacesMod from './pluginTabSurfaces';
+import * as projectLinksMod from './sidebar/projectLinks';
+import * as needsAttentionMod from './sidebar/useNeedsAttention';
 import { useGroupProjectsNavStore } from '../features/group-projects/groupProjectsNavStore';
 import { useNetworkSidebarStore, _resetNetworkSidebarForTesting } from './sidebar/networkSidebarStore';
 import { useAgentSettingsPages } from '../features/agents/agentSettingsPages';
@@ -2041,5 +2045,52 @@ describe('legacy full plugin navigation', () => {
     fireEvent.click(screen.getByTestId('chrome-plugin-row-legacy-full'));
     expect(useUIStore.getState()).toMatchObject({ explorerTab: 'plugin:app:legacy-full', activeHostId: null, projectExplorerTab: {} });
     expect(useProjectStore.getState().activeProjectId).toBeNull();
+  });
+
+  it('isolates AppRow, PluginTabRows, LinkSuggestionLine, and DispatcherRow from unrelated agent status ticks', async () => {
+    useProjectStore.setState({ projects: [{ id: 'p1', name: 'P1', path: '/p1' }] as never, activeProjectId: 'p1' });
+    useDispatcherStore.setState({
+      state: { ...DISPATCHER_OFF, enabled: true, chatAgentId: 'disp-chat', agentId: 'disp-work' } as never,
+      project: { id: DISPATCHER_PROJECT_ID, name: 'Dispatcher', path: '/disp' },
+    });
+    useAgentStore.setState({
+      agents: {
+        a1: { id: 'a1', projectId: 'p1', name: 'A1', kind: 'durable', status: 'running', color: 'teal' },
+        'disp-chat': { id: 'disp-chat', projectId: DISPATCHER_PROJECT_ID, name: 'Dispatcher', kind: 'durable', status: 'running', color: 'indigo' },
+      },
+      agentDetailedStatus: {},
+    });
+
+    const appRowSpy = vi.spyOn(chromeStoreMod, 'appRowShowsLabels');
+    const pluginTabsSpy = vi.spyOn(pluginTabSurfacesMod, 'useLegacyPluginTabs');
+    const linkSuggestionsSpy = vi.spyOn(projectLinksMod, 'useLinkSuggestions');
+    const controllerWaitingSpy = vi.spyOn(needsAttentionMod, 'useControllerWaiting');
+    try {
+      await renderSidebar(<ChromeSidebar />);
+      appRowSpy.mockClear();
+      pluginTabsSpy.mockClear();
+      linkSuggestionsSpy.mockClear();
+      controllerWaitingSpy.mockClear();
+
+      for (let i = 0; i < 5; i++) {
+        act(() => {
+          useAgentStore.setState({
+            agentDetailedStatus: {
+              a1: { state: 'working', message: `Step ${i}`, toolName: 'Bash', timestamp: Date.now() + i },
+            },
+          });
+        });
+      }
+
+      expect(appRowSpy).not.toHaveBeenCalled();
+      expect(pluginTabsSpy).not.toHaveBeenCalled();
+      expect(linkSuggestionsSpy).not.toHaveBeenCalled();
+      expect(controllerWaitingSpy).not.toHaveBeenCalled();
+    } finally {
+      appRowSpy.mockRestore();
+      pluginTabsSpy.mockRestore();
+      linkSuggestionsSpy.mockRestore();
+      controllerWaitingSpy.mockRestore();
+    }
   });
 });

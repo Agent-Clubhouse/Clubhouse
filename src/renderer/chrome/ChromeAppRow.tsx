@@ -1,6 +1,5 @@
 /** The sidebar's way to app views: Canvas, Group Projects and plugins, as a row or as a list. */
-import React from 'react';
-import { useCallback, useRef, useState } from 'react';
+import React, { memo, useCallback, useRef, useState } from 'react';
 import type { PluginRegistryEntry } from '../../shared/plugin-types';
 import { Tooltip } from '../components/Tooltip';
 import { TruncatedLabel } from '../components/TruncatedLabel';
@@ -32,7 +31,7 @@ function openPluginTab(tab: LegacyPluginTab, projectId: string | null) {
   });
 }
 
-export function PluginTabRows() {
+export const PluginTabRows = memo(function PluginTabRows() {
   const projectId = useProjectStore(s => s.activeProjectId);
   const explorerTab = useUIStore(s => s.explorerTab);
   const dispatcher = useUIStore(s => s.dispatcherOpen);
@@ -58,7 +57,7 @@ export function PluginTabRows() {
       })}
     </nav>
   );
-}
+});
 
 /**
  * The app row: Canvas and Group Projects (core entries, never in More), then
@@ -67,7 +66,7 @@ export function PluginTabRows() {
  * label and the rest are icons. A button's aria-label is always its label; a
  * tooltip shows while its label is hidden, or when a shown label is cut off.
  */
-export function AppRow({ overflow, explorerTab, onOpen }: {
+export const AppRow = memo(function AppRow({ overflow, explorerTab, onOpen }: {
   overflow: PluginRegistryEntry[];
   explorerTab: string;
   onOpen: (id: string) => void;
@@ -171,4 +170,4 @@ export function AppRow({ overflow, explorerTab, onOpen }: {
       )}
     </nav>
   );
-}
+});
