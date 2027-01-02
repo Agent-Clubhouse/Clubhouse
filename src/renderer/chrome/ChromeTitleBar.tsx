@@ -27,14 +27,14 @@ const SidebarIcon = (
   </svg>
 );
 
-function useWindowWidth(): number {
-  const [width, setWidth] = useState(() => window.innerWidth);
+function useShortBreadcrumb(): boolean {
+  const [short, setShort] = useState(() => window.innerWidth < BREADCRUMB_SHORT_BELOW);
   useEffect(() => {
-    const onResize = () => setWidth(window.innerWidth);
+    const onResize = () => setShort(window.innerWidth < BREADCRUMB_SHORT_BELOW);
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
-  return width;
+  return short;
 }
 
 /**
@@ -88,9 +88,16 @@ export function ChromeTitleBar() {
   const sidebarCollapsed = useChromeStore(sidebarHidden);
   const toggleSidebar = useChromeStore((s) => s.toggleSidebar);
   const activeProjectId = useProjectStore(s => s.activeProjectId);
-  const activeProject = useProjectStore(s => s.projects.find(project => project.id === activeProjectId));
-  const remoteProject = useRemoteProjectStore(s => Object.values(s.satelliteProjects).flat().find(project => project.id === activeProjectId));
-  const shortBreadcrumb = useWindowWidth() < BREADCRUMB_SHORT_BELOW;
+  const activeProject = useProjectStore(s => activeProjectId ? s.projects.find(project => project.id === activeProjectId) : undefined);
+  const remoteProject = useRemoteProjectStore(s => {
+    if (!activeProjectId || activeProject) return undefined;
+    for (const projects of Object.values(s.satelliteProjects)) {
+      const match = projects.find(project => project.id === activeProjectId);
+      if (match) return match;
+    }
+    return undefined;
+  });
+  const shortBreadcrumb = useShortBreadcrumb();
   const panelScope = useAgentPanelStore(s => s.activeScope);
   const panelOpen = useAgentPanelStore(s => panelScope ? s.panels[panelScopeKey(panelScope)]?.open ?? false : false);
 
