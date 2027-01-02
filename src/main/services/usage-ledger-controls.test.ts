@@ -152,7 +152,13 @@ it('cancels a backfill queued behind a blocked withUsageLedger read without scan
   }) + '\n');
 
   let releaseRead!: () => void;
-  const blockedRead = withUsageLedger(() => new Promise<void>((resolve) => { releaseRead = resolve; }));
+  let readStartedResolve!: () => void;
+  const readStarted = new Promise<void>((resolve) => { readStartedResolve = resolve; });
+  const blockedRead = withUsageLedger(() => new Promise<void>((resolve) => {
+    releaseRead = resolve;
+    readStartedResolve();
+  }));
+  await readStarted;
 
   const seen: UsageBackfillProgress[] = [];
   const queuedBackfill = runManagedUsageBackfill({
